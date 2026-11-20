@@ -576,6 +576,11 @@ def test_incident_survives_configuration_change(provider_pg, monkeypatch, action
 
 @pytest.mark.parametrize("contract", [
     execution_contracts.test_transient_fault_is_persistent_but_phone_waits_sixty_seconds,
+    execution_contracts.test_brief_invalid_sample_gap_keeps_evidence_without_phone_pair,
+    execution_contracts.test_recovery_cancels_unsent_failure_without_pushing_recovery,
+    execution_contracts.test_queued_price_notice_must_still_describe_current_incident,
+    execution_contracts.test_late_http_receipt_gets_one_recovery_on_patrol,
+    execution_contracts.test_unsent_retention_gap_gets_one_factual_notice_after_recovery,
     execution_contracts.test_incident_projection_is_idempotent_and_keeps_recovery,
     execution_contracts.test_calendar_close_does_not_claim_disconnected_source_recovered,
     execution_contracts.test_edit_to_complex_rule_ends_price_fault_observation_without_claiming_recovery,
@@ -639,3 +644,13 @@ def test_control_change_serializes_with_signal_commit(collecting, action):
 @pytest.mark.parametrize("frame", ["M1", "W1"])
 def test_final_close_across_dst(provider_pg, monkeypatch, week, frame):
     close_contracts.test_final_session_close_is_consumed_during_weekend_across_dst(provider_pg[0], monkeypatch, week, frame)
+
+
+@pytest.mark.parametrize("duration", [2000, 120000])
+def test_replayed_gap_notification_contract(provider_pg, monkeypatch, duration):
+    execution_contracts.test_backlog_gap_uses_first_valid_acquisition_not_evaluation_time(provider_pg[0], monkeypatch, duration)
+
+
+@pytest.mark.parametrize("first_reason", ["input_retention_exceeded", "price_sample_gap"])
+def test_multiple_gap_notification_contract(provider_pg, monkeypatch, first_reason):
+    execution_contracts.test_later_short_gap_cannot_erase_significant_gap_in_same_batch(provider_pg[0], monkeypatch, first_reason)

@@ -3401,6 +3401,7 @@ async function update(m) {
   if (m.type === "mobile-command" && mobileMode && ready) {
     try {
       if (m.action === "locate-event") {void mobileEventLocation?.locate(m.target);}
+      else if (m.action === "relocate-event") {void mobileEventLocation?.locate({...m.target,viewResolution:widget.activeChart().resolution()});}
       else if (m.action === "clear-event") mobileEventLocation?.clear();
       else if (m.action === "latest-event") {void mobileEventLocation?.latest();}
       else if (m.action === "indicators") await indicatorPicker.open();

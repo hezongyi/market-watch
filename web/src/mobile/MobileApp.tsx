@@ -199,7 +199,8 @@ export default function MobileApp() {
       readSnapshot<"dark" | "light">(value, "theme"),
     ]);
     if (!active()) return;
-    setSymbol(selected?.value || "");
+    // Explicit event navigation wins over a late startup preference read.
+    if (!eventActive.current) setSymbol(selected?.value || "");
     setTheme(appearance?.value || "dark");
   };
   const refresh = useCallback(async () => {

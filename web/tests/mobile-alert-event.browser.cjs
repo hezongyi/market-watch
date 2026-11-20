@@ -77,7 +77,8 @@ const server=http.createServer(async(req,res)=>{
        const label=end-(Math.min(candleQuery.limit || 100,500)-i)*step;const start=label-(candleQuery.timeframe==='D1'?2*3600000:0);
        const close=100+priceOffset+Math.sin(i/13)*1.2+Math.sin(i/4)*.25+i*.006,open=close+Math.sin(i*2)*.15;return {start,end:start+step,...(candleQuery.timeframe==='D1'?{chart_time:label}:{}),open:open.toFixed(2),high:(Math.max(open,close)+.12).toFixed(2),low:(Math.min(open,close)-.12).toFixed(2),close:close.toFixed(2),complete:true,revision:1};
      });
-     const result={bars,has_more:false,pending:[],revision_id:'b'.repeat(64),input_revision:1,as_of:Date.now()};return json(url.pathname==='/api/charts/history-loads'?{load:{id:'fixture-load',state:'ready',pages:1},result}:result);
+     if(candleQuery.timeframe==='D1' && (!candleQuery.before || candleQuery.before>=Date.now())) {const label=Math.floor(Date.now()/86400000)*86400000,start=label-2*3600000;bars.push({start,end:start+86400000,chart_time:label,open:'101',high:'102',low:'100',close:'101',complete:false,revision:1});}
+     const result={bars,has_more:true,next_before:bars[0]?.start,pending:[],revision_id:'b'.repeat(64),input_revision:1,as_of:Date.now()};return json(url.pathname==='/api/charts/history-loads'?{load:{id:'fixture-load',state:'ready',pages:1},result}:result);
    }
    if(url.pathname==='/api/market-data/quotes')return json((query.symbols || []).map(n=>({n,s:'ok',v:{lp:101,ch:1,chp:1}})));
    if(url.pathname.startsWith('/api/charts/indicator-demands/'))return json({ok:true});
@@ -98,7 +99,7 @@ const server=http.createServer(async(req,res)=>{
  if(/^chart\.[a-f0-9]+\.js$/.test(path.basename(file)))body=Buffer.from(`const Original=TradingView.widget;TradingView.widget=function(...args){const widget=new Original(...args);globalThis.MW_TEST_WIDGET=widget;globalThis.MW_TEST_OPTIONS=args[0];return widget;};\n`+body);
  if(/^chart\.[a-f0-9]+\.js$/.test(path.basename(file)))body=Buffer.from(body.toString()+`
 const originalMount=MWChartAdapter.mount;MWChartAdapter.mount=(root,app)=>originalMount(root,{...app,workspace:async(...args)=>{if(window.MW_TEST_SAVE_HOLD)await new Promise(resolve=>window.MW_TEST_RELEASE_SAVE=resolve);const result=await app.workspace(...args);window.MW_TEST_SAVE_COUNT=(window.MW_TEST_SAVE_COUNT||0)+1;return result;}});`);
- 
+
  res.end(body);
 });
 (async()=>{
@@ -106,11 +107,26 @@ const originalMount=MWChartAdapter.mount;MWChartAdapter.mount=(root,app)=>origin
  const base=`http://127.0.0.1:${server.address().port}`,dialog=()=>page.getByRole('dialog').last();
  const locate=async()=>{await page.getByRole('button',{name:'查看触发位置',exact:true}).click();await expect(page.getByRole('button',{name:'返回触发记录',exact:true})).toBeVisible();await expect.poll(()=>page.evaluate(()=>{try{return MW_TEST_WIDGET.activeChart().getAllShapes().length}catch{return 0}}),{timeout:30000}).toBe(2);};
  try{
+ await page.goto(base+'/m/chart?event=fixture-event');
+ await expect(page.getByRole('region',{name:'触发位置',exact:true})).toBeVisible({timeout:30000});
+ await expect(page.getByRole('button',{name:'定位触发',exact:true})).toBeEnabled({timeout:30000});
+ await expect(page.getByRole('heading',{name:'选择要查看的品种',exact:true})).toHaveCount(0);
+ checks.push('cold event deep link keeps its explicit symbol while startup preferences restore');
  await page.goto(base+'/m/alerts?signal=fixture-event');await expect(dialog()).toHaveAccessibleName('触发详情');await locate();
  const actual=await page.evaluate(()=>({range:MW_TEST_WIDGET.activeChart().getVisibleRange(),symbol:MW_TEST_WIDGET.activeChart().symbolExt().ticker,resolution:MW_TEST_WIDGET.activeChart().resolution(),shapes:MW_TEST_WIDGET.activeChart().getAllShapes().map(x=>({name:x.name,points:MW_TEST_WIDGET.activeChart().getShapeById(x.id).getPoints()}))}));
  assert.equal(actual.symbol,ticker);assert.equal(actual.resolution,'60');assert(actual.range.from<=anchor/1000&&actual.range.to>=anchor/1000);assert(actual.shapes.some(x=>x.points[0].time===anchor/1000));
  const saved=await page.evaluate(()=>new Promise(r=>MW_TEST_WIDGET.save(r)));assert(!JSON.stringify(saved).includes('判定柱'),'event marker never persists');
  await page.screenshot({path:path.join(out,'event-located-375.png')});
+ for(const resolution of ['5','1D','60']) {
+
+   await page.evaluate(resolution=>MW_TEST_WIDGET.activeChart().setResolution(resolution),resolution);
+   await expect.poll(()=>page.evaluate(()=>MW_TEST_WIDGET.activeChart().getAllShapes().length),{timeout:30000}).toBe(2);
+   await expect(page.getByRole('button',{name:'定位触发',exact:true})).toBeEnabled();
+   const projected=await page.evaluate(()=>({resolution:MW_TEST_WIDGET.activeChart().resolution(),range:MW_TEST_WIDGET.activeChart().getVisibleRange(),points:MW_TEST_WIDGET.activeChart().getAllShapes().map(x=>MW_TEST_WIDGET.activeChart().getShapeById(x.id).getPoints())}));
+   assert.equal(projected.resolution,resolution);assert(projected.points.some(points=>points[0].time>=projected.range.from && points[0].time<=projected.range.to));
+ }
+ checks.push('H1 event retains two verified overlays across M5/D1/H1 without changing event evidence');
+
  await page.getByRole('button',{name:'查看最新',exact:true}).click();await expect.poll(()=>page.evaluate(()=>MW_TEST_WIDGET.activeChart().getTimeScale().rightOffset())).toBe(5);await expect.poll(()=>page.evaluate(()=>MW_TEST_WIDGET.activeChart().getAllShapes().length)).toBe(0);
  await page.getByRole('button',{name:'返回触发记录',exact:true}).click();await expect(dialog()).toHaveAccessibleName('触发详情');await expect(page.getByRole('button',{name:'查看触发位置',exact:true})).toBeVisible();
  await locate();await page.getByRole('link',{name:'数据',exact:true}).click();await page.waitForTimeout(650);await expect(page.locator('[data-mobile-overlay="true"]')).toHaveCount(0);
@@ -125,6 +141,19 @@ const originalMount=MWChartAdapter.mount;MWChartAdapter.mount=(root,app)=>origin
  await page.reload();await expect(dialog()).toHaveAccessibleName('触发详情');await locate();
  const daily=await page.evaluate(()=>({resolution:MW_TEST_WIDGET.activeChart().resolution(),points:MW_TEST_WIDGET.activeChart().getAllShapes().map(x=>MW_TEST_WIDGET.activeChart().getShapeById(x.id).getPoints())}));
  assert.equal(daily.resolution,'1D');assert(daily.points.some(points=>points[0].time===(event.evidence.observation.bar.start+2*3600000)/1000));
+ await page.evaluate(()=>MW_TEST_WIDGET.activeChart().setResolution('5'));
+ await expect.poll(()=>page.evaluate(()=>MW_TEST_WIDGET.activeChart().getAllShapes().length),{timeout:30000}).toBe(2);
+ const minutePoints=await page.evaluate(()=>MW_TEST_WIDGET.activeChart().getAllShapes().map(x=>MW_TEST_WIDGET.activeChart().getShapeById(x.id).getPoints()));
+ assert(minutePoints.some(points=>points[0].time===Math.floor((event.evidence.observation.bar.end-1)/300000)*300),'D1 close projects onto final M5 confirmation bar');
+ await page.getByRole('button',{name:'查看最新',exact:true}).click();
+ await page.getByRole('button',{name:'定位触发',exact:true}).click();
+ await expect.poll(()=>page.evaluate(()=>MW_TEST_WIDGET.activeChart().getAllShapes().length),{timeout:30000}).toBe(2);
+ assert.equal(await page.evaluate(()=>MW_TEST_WIDGET.activeChart().resolution()),'5','re-locate keeps chosen period');
+ await page.getByRole('button',{name:'触发依据',exact:true}).click();
+ await expect(page.getByText('M5 · 标记对应触发时点',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'触发依据',exact:true}).click();
+ checks.push('NY17 D1 event projects to actual final M5 candle; latest/re-locate retains M5; evidence expands on demand');
+
  for(const theme of ['light','dark'])for(const width of [375,412])for(const font of [14,21]){await page.evaluate(({theme,font})=>{document.querySelector('.mobile-app').setAttribute('data-theme',theme);document.documentElement.style.fontSize=font+'px';},{theme,font});await page.setViewportSize({width,height:812});await page.waitForTimeout(400);assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));await page.screenshot({path:path.join(out,`event-${theme}-${width}-${font}.png`)});}
  checks.push('NY17 D1 actual start differs from chart label: exact mapped candle + 375/412 light/dark/150% layout');
  await page.goto(base+'/m/more?briefing='+reportId);await expect(dialog().getByRole('button',{name:/EURUSD/})).toBeVisible();
@@ -132,5 +161,5 @@ const originalMount=MWChartAdapter.mount;MWChartAdapter.mount=(root,app)=>origin
  await dialog().getByRole('button',{name:/EURUSD/}).click();await expect(page.getByRole('button',{name:'返回简报',exact:true})).toBeVisible();await page.getByRole('button',{name:'返回简报',exact:true}).click();await expect(dialog()).toHaveAccessibleName('市场简报');await expect(dialog().getByRole('button',{name:/EURUSD/})).toBeVisible();assert.equal(await scroll.evaluate(el=>el.scrollTop),beforeScroll);
  checks.push('briefing exact same ticker D1 chart→return retains report and scroll');
  assert(!requests.some(r=>r.method==='POST'&&/\/ack|\/handled|\/lifecycle|\/retry/.test(r.path)),'view never handles/acknowledges/edits rule');assert.deepEqual(errors,[]);fs.writeFileSync(path.join(out,'proof.json'),JSON.stringify({checks,actual,errors},null,2));console.log(JSON.stringify({passed:true,checks,errors}));
- }catch(e){await page.screenshot({path:path.join(out,'failure.png')});console.log('DIAGNOSTICS',JSON.stringify({body:await page.locator('body').innerText(),errors,requests:requests.slice(-20),chart:await page.evaluate(()=>{try{return {symbol:MW_TEST_WIDGET.activeChart().symbol(),ready:MW_TEST_WIDGET.activeChart().dataReady(),shapes:MW_TEST_WIDGET.activeChart().getAllShapes()}}catch(e){return String(e)}})}));throw e;}finally{await context.close();await browser.close();await new Promise(r=>server.close(r));}
+ }catch(e){await page.screenshot({path:path.join(out,'failure.png')});console.log('DIAGNOSTICS',JSON.stringify({body:await page.locator('body').innerText(),errors,requests:requests.slice(-20),chart:await page.evaluate(()=>{try{return {symbol:MW_TEST_WIDGET.activeChart().symbol(),resolution:MW_TEST_WIDGET.activeChart().resolution(),rows:(()=>{const rows=[];MW_TEST_WIDGET.activeChart()._chartWidget.model().model().mainSeries().data().each((_,r)=>{rows.push(r[0])});return rows.slice(0,3).concat(rows.slice(-3))})(),ready:MW_TEST_WIDGET.activeChart().dataReady(),shapes:MW_TEST_WIDGET.activeChart().getAllShapes()}}catch(e){return String(e)}})}));throw e;}finally{await context.close();await browser.close();await new Promise(r=>server.close(r));}
 })().catch(e=>{console.error(e);process.exitCode=1;});
