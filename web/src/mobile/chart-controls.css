@@ -278,18 +278,18 @@
   }
 }
 
-.mobile-chart .chart-event-summary { flex: 0 0 auto; padding: 4px 14px 6px; border-bottom: 1px solid var(--line); display:flex; flex-direction:column; gap:2px; max-height:35dvh; overflow:auto; }
+.mobile-chart .chart-event-summary { flex: 0 0 auto; padding: 0 12px 2px; border-bottom: 1px solid var(--line); display:flex; flex-direction:column; gap:0; max-height:35dvh; overflow:auto; }
 .mobile-chart .chart-event-heading {display:flex;align-items:center;gap:6px;min-width:0;}
 .mobile-chart .chart-event-heading .mobile-header-icon {flex-shrink:0;margin-left:-8px;}
 .mobile-chart .chart-event-copy {min-width:0;flex:1;}
 .mobile-chart .chart-event-copy strong {display:block;font-size:.92rem;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.mobile-chart .chart-event-meta {display:flex;flex-wrap:wrap;gap:3px 10px;color:var(--muted);font-size:.74rem;line-height:1.5;font-variant-numeric:tabular-nums;}
+.mobile-chart .chart-event-meta {display:flex;flex-wrap:wrap;gap:1px 8px;color:var(--muted);font-size:.7rem;line-height:1.45;font-variant-numeric:tabular-nums;}
 .mobile-chart .chart-event-tools {display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap;}
-.mobile-chart .chart-event-price {display:flex;align-items:baseline;gap:6px;font-size:.8rem;min-width:0;overflow-wrap:anywhere;}
+.mobile-chart .chart-event-price {display:inline-flex;align-items:baseline;gap:4px;min-width:0;overflow-wrap:anywhere;}
 .mobile-chart .chart-event-price span {color:var(--muted);white-space:nowrap;}
-.mobile-chart .chart-event-price b {font-weight:550;font-variant-numeric:tabular-nums;}
+.mobile-chart .chart-event-price b {font-weight:500;color:var(--text);font-variant-numeric:tabular-nums;}
 .mobile-chart .chart-event-actions {display:flex;gap:2px;flex-wrap:wrap;}
-.mobile-chart .chart-event-actions [data-slot="button"] {min-height:44px;padding:0 9px;font-size:.8rem;background:transparent;border-color:transparent;box-shadow:none;}
+.mobile-chart .chart-event-actions [data-slot="button"] {min-height:44px;min-width:44px;background:transparent;border-color:transparent;box-shadow:none;}
 .mobile-chart .chart-event-actions [data-slot="button"]:hover {background:var(--line);}
 .mobile-chart .chart-event-summary p {margin:0;color:var(--muted);font-size:.78rem;line-height:1.5;}
 .mobile-chart .chart-event-feedback {padding:3px 0;}

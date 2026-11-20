@@ -117,6 +117,21 @@ const originalMount=MWChartAdapter.mount;MWChartAdapter.mount=(root,app)=>origin
  assert.equal(actual.symbol,ticker);assert.equal(actual.resolution,'60');assert(actual.range.from<=anchor/1000&&actual.range.to>=anchor/1000);assert(actual.shapes.some(x=>x.points[0].time===anchor/1000));
  const saved=await page.evaluate(()=>new Promise(r=>MW_TEST_WIDGET.save(r)));assert(!JSON.stringify(saved).includes('判定柱'),'event marker never persists');
  await page.screenshot({path:path.join(out,'event-located-375.png')});
+ const initialRange=await page.evaluate(()=>MW_TEST_WIDGET.activeChart().getVisibleRange());
+ await page.getByRole('button',{name:'隐藏触发线和阈值线',exact:true}).click();
+ await expect.poll(()=>page.evaluate(()=>MW_TEST_WIDGET.activeChart().getAllShapes().every(x=>MW_TEST_WIDGET.activeChart().getShapeById(x.id).getProperties().visible===false))).toBe(true);
+ assert.deepEqual(await page.evaluate(()=>MW_TEST_WIDGET.activeChart().getVisibleRange()),initialRange);
+ await page.screenshot({path:path.join(out,'event-markers-hidden.png')});
+ await page.evaluate(()=>MW_TEST_WIDGET.activeChart().setResolution('5'));
+ await expect(page.getByRole('button',{name:'显示触发线和阈值线',exact:true})).toBeEnabled({timeout:30000});
+ await expect.poll(()=>page.evaluate(()=>MW_TEST_WIDGET.activeChart().getAllShapes().length)).toBe(2);
+ assert(await page.evaluate(()=>MW_TEST_WIDGET.activeChart().getAllShapes().every(x=>MW_TEST_WIDGET.activeChart().getShapeById(x.id).getProperties().visible===false)));
+ const hiddenRange=await page.evaluate(()=>MW_TEST_WIDGET.activeChart().getVisibleRange());
+ await page.getByRole('button',{name:'显示触发线和阈值线',exact:true}).click();
+ await expect.poll(()=>page.evaluate(()=>MW_TEST_WIDGET.activeChart().getAllShapes().every(x=>MW_TEST_WIDGET.activeChart().getShapeById(x.id).getProperties().visible===true))).toBe(true);
+ assert.deepEqual(await page.evaluate(()=>MW_TEST_WIDGET.activeChart().getVisibleRange()),hiddenRange);
+ checks.push('marker toggle hides both native drawings, preserves range, persists through timeframe switch and restores without re-location');
+
  for(const resolution of ['5','1D','60']) {
 
    await page.evaluate(resolution=>MW_TEST_WIDGET.activeChart().setResolution(resolution),resolution);

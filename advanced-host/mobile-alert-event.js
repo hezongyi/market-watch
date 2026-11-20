@@ -3,6 +3,11 @@ function mobileAlertEvent(widget, container, send, readRows, readEventBar) {
   const chart = widget.activeChart();
   let generation = 0, entities = [], stopped = false, active, ownChange = false;
   let tail = Promise.resolve(), restoreView, periodTimer;
+  let markersVisible=true, markerEvent;
+  function setMarkersVisible(visible) {
+    markersVisible=visible;
+    for(const id of entities)chart.getShapeById(id).setProperties({visible},false);
+  }
   const documents = new Set();
   const view = () => ({...identity(), range:chart.getVisibleRange()});
   const identity = () => ({ symbol: chart.symbolExt?.()?.ticker || chart.symbol(), resolution: chart.resolution() });
@@ -53,6 +58,7 @@ function mobileAlertEvent(widget, container, send, readRows, readEventBar) {
     }finally{ownChange=false;}
   }
   async function locate(target) {
+    if(markerEvent!==target.eventId){markersVisible=true;markerEvent=target.eventId;}
     clear(false); restoreView=undefined; const version = generation;
     const initialView=view();
     const resolution=target.viewResolution || target.resolution;
@@ -118,7 +124,7 @@ function mobileAlertEvent(widget, container, send, readRows, readEventBar) {
       const row=matched && rows.find(r=>r[0]===matched.time);
       if(!row)throw Error('该时段没有可核实的历史 K 线');
       const options={lock:true,disableSelection:true,disableSave:true,disableUndo:true,showInObjectsTree:false};
-      const add = async (point, value) => { const id=await chart.createShape(point,{...options,...value}); if(!current()){if(id)try{chart.removeEntity(id);}catch{};throw Error('cancelled');} if(id)entities.push(id); };
+      const add = async (point, value) => { const id=await chart.createShape(point,{...options,...value}); if(!current()){if(id)try{chart.removeEntity(id);}catch{};throw Error('cancelled');} if(id){entities.push(id);chart.getShapeById(id).setProperties({visible:markersVisible},false);} };
       await add({time:row[0]},{shape:'vertical_line',text:projected?'触发位置':target.anchorKind==='evidence-bar'?'判定柱':target.anchorKind==='intrabar-time'?'触发时点':'判定柱待核实',overrides:{linecolor:'#7189ad',linestyle:2,linewidth:1,showLabel:true}});
       const price=Number(target.threshold);
       if(target.leftKind==='price' && Number.isFinite(price))await add({time:row[0],price},{shape:'horizontal_line',text:'当时阈值',overrides:{linecolor:'#7189ad',linestyle:2,linewidth:1,showLabel:true}});
@@ -130,5 +136,5 @@ function mobileAlertEvent(widget, container, send, readRows, readEventBar) {
     catch(error) {if(current()){clear();restoreView=initialView;void enqueue(restoreCancelled).catch(()=>{});send({type:'mobile-event-location',token:target.token,eventId:target.eventId,...identity(),status:'error',reason:String(error.message||error)});}}
     finally {clearTimeout(timer);}
   }
-  return {locate,clear,latest(){clear(false);restoreView=undefined;return enqueue(()=>{if(!stopped)chart.getTimeScale().setRightOffset(5);});},dispose(){stopped=true;clear(false);clearInterval(frames);chart.onSymbolChanged().unsubscribe(null,changed);chart.onIntervalChanged().unsubscribe(null,changed);for(const root of documents){root.removeEventListener('pointerdown',gesture,true);root.removeEventListener('pointerup',gestureEnd,true);}documents.clear();}};
+  return {locate,clear,setMarkersVisible,latest(){clear(false);restoreView=undefined;return enqueue(()=>{if(!stopped)chart.getTimeScale().setRightOffset(5);});},dispose(){stopped=true;clear(false);clearInterval(frames);chart.onSymbolChanged().unsubscribe(null,changed);chart.onIntervalChanged().unsubscribe(null,changed);for(const root of documents){root.removeEventListener('pointerdown',gesture,true);root.removeEventListener('pointerup',gestureEnd,true);}documents.clear();}};
 }

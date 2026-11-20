@@ -83,6 +83,7 @@ export default forwardRef<
   ref,
 ) {
   const [eventStatus,setEventStatus]=useState<{status:string;reason:string;resolution?:string}>({status:"waiting",reason:""});
+  const [eventMarkersHidden,setEventMarkersHidden]=useState(false);
   const eventCurrent=useRef(eventTarget);eventCurrent.current=eventTarget;
   const navigate=useNavigate();
   const [priceEditor,setPriceEditor]=useState<{context?:AlertContext;row?:AlertRow;config:AlertConfig;label:string;source?:string;name?:string} | null>(null);
@@ -605,9 +606,13 @@ export default forwardRef<
       });
   }, [theme, ready]);
   useEffect(() => {
+    setEventMarkersHidden(false);
     setEventStatus({status:"waiting",reason:""});
     if(!ready || !visible)return;
-    if(eventTarget)void chart.current?.update({type:"mobile-command",action:"locate-event",target:eventTarget});
+    if(eventTarget){
+      void chart.current?.update({type:"mobile-command",action:"event-markers-visible",visible:true});
+      void chart.current?.update({type:"mobile-command",action:"locate-event",target:eventTarget});
+    }
     else void chart.current?.update({type:"mobile-command",action:"clear-event"});
     return ()=>{void chart.current?.update({type:"mobile-command",action:"clear-event"});};
   },[ready,visible,eventTarget]);
@@ -633,6 +638,7 @@ export default forwardRef<
         <h1 className="sr-only">图表</h1>
         {returnFromBriefing && !eventTarget && <div className="chart-event-actions"><Button variant="ghost" onClick={returnFromBriefing}>返回简报</Button></div>}
         {eventTarget && <EventLocationSummary key={eventTarget.eventId} target={eventTarget} status={eventStatus} back={returnFromEvent}
+          markersHidden={eventMarkersHidden} toggleMarkers={()=>{const hidden=!eventMarkersHidden;setEventMarkersHidden(hidden);void chart.current?.update({type:"mobile-command",action:"event-markers-visible",visible:!hidden});}}
           locate={()=>void chart.current?.update({type:"mobile-command",action:"relocate-event",target:eventTarget})}
           latest={()=>{void chart.current?.update({type:"mobile-command",action:"latest-event"});setEventStatus({status:"latest",reason:""});}} />}
         <div className="chart-workspace" style={{"--chart-toolbar-height":`${toolbarHeight}px`} as React.CSSProperties} aria-busy={!ready && !failure}>
