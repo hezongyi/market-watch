@@ -7,6 +7,7 @@ function nativeAlertPriceLines({
   read,
   edit,
   rangeEditLabel = "编辑",
+  formatTime = value => new Date(value).toLocaleString("zh-CN",{hour12:false}),
   action,
   readonly = false,
   report = () => {},
@@ -92,7 +93,7 @@ function nativeAlertPriceLines({
   }
   function rangeDescription(row) {
     return descriptionText(row)+' · '+(row.config.expires_at
-      ? new Date(row.config.expires_at-1).toLocaleString('zh-CN',{hour12:false})+' 截止'
+      ? formatTime(row.config.expires_at-1)+' 截止'
       : '不限到期');
   }
   function controls(entry) {

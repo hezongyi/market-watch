@@ -1,3 +1,4 @@
+import { displayClock } from "./displayTime";
 import { logEvent } from "./logs";
 import {
   useCallback,
@@ -74,7 +75,7 @@ type Quote = {
   [key: string]: any;
 };
 const stamp = (value?: number | null) =>
-  value ? new Date(value).toLocaleTimeString("zh-CN", { hour12: false }) : "等待首次通信";
+  value ? displayClock(value) : "等待首次通信";
 const code = (ticker: string, quote?: Quote) => {
   if (quote?.v?.short_name) return quote.v.short_name;
   const fallback = ticker.replace(/^MW[PHC]:/, "");

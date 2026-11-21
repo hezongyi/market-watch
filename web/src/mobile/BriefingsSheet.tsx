@@ -1,3 +1,4 @@
+import { displayTime, displayDay } from "./displayTime";
 import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { api, errorMessage, ApiError } from "../api";
@@ -17,13 +18,7 @@ import { Skeleton } from "./components/ui/skeleton";
 import { useOverlayActive } from "./WatchOverlays";
 import { logFailure } from "./logs";
 
-const stamp = (value?: number | null) =>
-  value
-    ? new Date(value).toLocaleString("zh-CN", {
-        timeZone: "Asia/Shanghai",
-        hour12: false,
-      })
-    : "—";
+const stamp = (value?: number | null) => value ? displayTime(value) : "—";
 export const displayPercent = (value: string) => {
   const rounded = Number(value).toFixed(2);
   return Number(rounded) === 0
@@ -249,9 +244,7 @@ export default function BriefingsSheet({
                 {selected.mode === "preview" ? "预览 · 不推送" : "每日晨报"}
               </small>
               <h3>
-                {new Date(selected.cutoff_at).toLocaleDateString("zh-CN", {
-                  timeZone: "Asia/Shanghai",
-                })}
+                {displayDay(selected.cutoff_at)}
               </h3>
               <p>
                 {names[selected.status] || selected.status} ·{" "}
@@ -538,9 +531,7 @@ export default function BriefingsSheet({
           >
             <span>
               <strong>
-                {new Date(row.cutoff_at).toLocaleDateString("zh-CN", {
-                  timeZone: "Asia/Shanghai",
-                })}
+                {displayDay(row.cutoff_at)}
               </strong>
               <small>{names[row.status] || row.status}</small>
             </span>

@@ -1,3 +1,8 @@
+import { RuleCondition } from "./RulePrice";
+import AlertRuleQuote from "./AlertRuleQuote";
+import { useAlertQuotes, ruleTicker } from "./useAlertQuotes";
+import { fixedPrice } from "./alertDistance";
+import type { MobileMarket } from "./market";
 import { useContext } from "react";
 import { EventChartNavigation } from "./alertChartTarget";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -55,6 +60,7 @@ import { DataInput, DataSelect, DataMore } from "./DataFormParts";
 import { DataEmpty, DataLoading } from "./DataStates";
 
 type Props = {
+  connection?: MobileMarket;
   profile: Profile;
   online: boolean;
   visible: boolean;
@@ -78,6 +84,7 @@ type Editor = {
 };
 export default function AlertsPage({
   profile,
+  connection,
   online,
   visible,
   symbol,
@@ -593,6 +600,8 @@ export default function AlertsPage({
     );
   };
   const filtered = (filter === "archived" ? archived : rows).filter(matches);
+  const quoteList = useRef<HTMLDivElement>(null);
+  const ruleQuotes = useAlertQuotes(filtered, quoteList, visible && tab === "rules", online, connection, report);
   const stateLabel = (
     {
       current: "当前规则",
@@ -735,14 +744,12 @@ export default function AlertsPage({
                           : "选一个自建品种，设置价格或指标条件。"}
                       </DataEmpty>
                     ) : (
-                      <div className="alert-rule-list">
+                      <div className="alert-rule-list" ref={quoteList}>
                         {filtered.map((row) => {
                           const identity = ruleIdentity(row);
-                          const checked = (row.execution || row.activity)
-                            ?.last_checked_at;
                           const state = ruleState(row, monitor, clockNow);
                           return (
-                            <article className="alert-rule" key={row.id}>
+                            <article className="alert-rule" key={row.id} data-rule-ticker={row.status === "active" && fixedPrice(row.config) ? ruleTicker(row) : undefined}>
                               <Button
                                 variant="plain"
                                 className="alert-rule-open"
@@ -759,16 +766,17 @@ export default function AlertsPage({
                                     identity.code.length > 12 || undefined
                                   }
                                 >
-                                  <SymbolInfo {...identity} />
+                                  <div className="alert-rule-identity"><SymbolInfo {...identity} /></div>
                                   <div className="alert-rule-condition">
-                                    <strong>{row.condition_summary}</strong>
+                                    <RuleCondition config={row.config} precision={row.market_identity?.precision} fallback={row.condition_summary} />
                                     <small>
                                       {row.config.mode === "close"
                                         ? `${row.config.timeframe} 收盘`
                                         : "触价"}{" "}
-                                      · {row.count}/{row.max_triggers} 次
+                                      · <span className="alert-rule-count">{row.count}/{row.max_triggers} 次</span>
                                     </small>
                                   </div>
+                                  {row.status === "active" && fixedPrice(row.config) && <AlertRuleQuote row={row} quote={ruleQuotes.quotes[ruleTicker(row)]} connected={ruleQuotes.connected && online && ruleQuotes.aligned.has(ruleTicker(row))} now={clockNow} />}
                                 </div>
                               </Button>
                               <div className="alert-rule-status">
@@ -782,12 +790,7 @@ export default function AlertsPage({
                                 {state.attention && state.message && (
                                   <small>{state.message}</small>
                                 )}
-                                {checked && !state.attention && (
-                                  <small className="alert-rule-checked">
-                                    {monitor.verified ? "最近检查" : "上次检查"}{" "}
-                                    {stamp(checked)}
-                                  </small>
-                                )}
+                                {row.config.expires_at && <small className="alert-rule-expiry">{stamp(row.config.expires_at)} 截止</small>}
                                 {row.execution?.last_gap?.unrecoverable && (
                                   <small>曾中断，部分时段无法补判</small>
                                 )}
@@ -914,7 +917,7 @@ export default function AlertsPage({
                   </div>
                 </div>
                 <h3 className="alert-condition-title">
-                  {selected.condition_summary}
+                  <RuleCondition config={selected.config} precision={selected.market_identity?.precision} fallback={selected.condition_summary} />
                 </h3>
                 <div className="alert-detail-summary" aria-label="规则设置">
                   <span>

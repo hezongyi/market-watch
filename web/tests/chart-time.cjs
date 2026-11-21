@@ -108,6 +108,7 @@ let active = a,
   cb;
 const history = [];
 const bridge = vm.createContext({
+  mobileMode: false,
   ready: false,
   loading: true,
   send: () => {},

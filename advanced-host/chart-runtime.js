@@ -108,6 +108,7 @@ const watchlistMetadata = new Map();
 let rangeGuard, edgeGuard, demandReporter, progressivePages, progressivePoll, beforeInitialHistory, initialSymbol;
 let prewarming = false;
 let autoSave, editRevision = 0, manualSavePending = false;
+let mobileTimezone = "Asia/Shanghai";
 let mobileMode = false, mobileSaveTimer, mobileSaving, mobileCrosshair = false;
 // The SHA-verified native chartSaved handler reads this after the async save
 // adapter completes, so saving A cannot acknowledge a later edit B.
@@ -283,7 +284,15 @@ function bindTimezoneEvents() {
   for (let index = 0; index < widget.chartsCount(); index++) {
     const api = widget.chart(index).getTimezoneApi?.();
     if (!api?.onTimezoneChanged) continue;
-    const changed = () => refreshQuotePresentation();
+    const changed = () => {
+      if (mobileMode) {
+        let zone = api.getTimezone().id;
+        if (zone === "exchange") zone = presentationFor(widget.chart(index).symbol())?.timezone || "UTC";
+        if (zone === "Etc/UTC") zone = "UTC";
+        if (zone !== mobileTimezone) {mobileTimezone = zone; send({type:"mobile-timezone",zone});}
+      }
+      refreshQuotePresentation();
+    };
     api.onTimezoneChanged().subscribe(null, changed);
     timezoneBindings.set(api, changed);
     const chart = widget.chart(index);
@@ -2826,6 +2835,7 @@ function boot(
     ...(!chartState && decode(doc.symbol || "XAUUSD").series_kind === "managed" && ["1D", "1W", "1M"].includes(doc.interval)
       ? { timeframe: "3M" }
       : {}),
+    ...(mobileMode ? {timezone: mobileTimezone === "UTC" ? "Etc/UTC" : mobileTimezone} : {}),
     locale: "zh",
     custom_formatters: { priceFormatterFactory: chartPriceFormatter },
     custom_translate_function: (original, singular, translated) => {
@@ -2909,6 +2919,7 @@ function boot(
     .catch((e) => send({ type: "error", error: String(e) }));
   widget.onChartReady(async () => {
     if (mobileMode) {
+      widget.activeChart().getTimezoneApi().setTimezone(mobileTimezone === "UTC" ? "Etc/UTC" : mobileTimezone);
       await widget.headerReady();
       const report = error => send({type: "error", error: String(error)});
       indicatorPicker = mobileChartNativeIndicators(widget, container.querySelector('iframe').contentDocument);
@@ -3400,7 +3411,11 @@ async function update(m) {
   }
   if (m.type === "mobile-command" && mobileMode && ready) {
     try {
-      if (m.action === "locate-event") {void mobileEventLocation?.locate(m.target);}
+      if (m.action === "timezone") {
+        mobileTimezone = m.zone || "Asia/Shanghai";
+        widget.activeChart().getTimezoneApi().setTimezone(mobileTimezone === "UTC" ? "Etc/UTC" : mobileTimezone);
+      }
+      else if (m.action === "locate-event") {void mobileEventLocation?.locate(m.target);}
       else if (m.action === "relocate-event") {void mobileEventLocation?.locate({...m.target,viewResolution:widget.activeChart().resolution()});}
       else if (m.action === "event-markers-visible") mobileEventLocation?.setMarkersVisible(m.visible);
       else if (m.action === "clear-event") mobileEventLocation?.clear();
@@ -3506,6 +3521,7 @@ async function update(m) {
     }
   } else if (m.type === "init" && !widget) {
     mobileMode = m.mode === "mobile";
+    if (mobileMode) mobileTimezone = m.mobile_timezone || "Asia/Shanghai";
     if (mobileMode && typeof m.mobile_client === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(m.mobile_client))
       clientId = m.mobile_client;
     requestPolicy.capacity(m.history_load_available);

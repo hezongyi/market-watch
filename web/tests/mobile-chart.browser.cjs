@@ -9,6 +9,7 @@ const provider='MWP:YAHOO:AAPL';
 const now=Date.now();
 const alertRule={id:'fixture-rule',name:'EURUSD H1',status:'paused',health:'ready',version:1,control_revision:1,run:1,count:0,max_triggers:1,created_at:Date.now(),updated_at:Date.now(),display_identity:{code:'EURUSD',source:'composite'},condition_summary:'价格 上穿 101',runtime:{},config:{name:'EURUSD H1',instrument:id,series_kind:'composite',source:'composite',timeframe:'H1',mode:'close',condition:{relation:'cross_up',left:{kind:'price'},right:{kind:'constant',value:'101'}},max_triggers:1,expires_at:null,message:'',notify_web:true,notify_ntfy:false,late_delivery:'log_only',association:null,calculation_version:'chart-python-v1'}};
 const priceRules=[alertRule];
+let displayTimezone="Asia/Shanghai", displayFailure=false;
 let logged=false,shellRevision=0,brokenInstall=false,delayLogin=false,pendingLogin;
 const server=http.createServer(async(req,res)=>{
  const url=new URL(req.url,'http://localhost');
@@ -38,6 +39,10 @@ const server=http.createServer(async(req,res)=>{
    if(url.pathname==='/api/session')return logged?json({csrf:'test-csrf',subject:'admin'}):json({detail:'未登录'},401);
    if(url.pathname==='/api/login'){logged=true;if(delayLogin){pendingLogin=()=>json({csrf:'test-csrf',subject:'admin'});return;}return json({csrf:'test-csrf',subject:'admin'});}
    if(url.pathname==='/api/logout'){logged=false;return json({ok:true});}
+   if(url.pathname==='/api/settings/mobile-display'){
+    if(req.method==='POST'){if(displayFailure)return json({detail:'设置保存失败'},503);displayTimezone=query.timezone;}
+    return json({timezone:displayTimezone});
+   }
    if(url.pathname==='/api/advanced-charts/preferences')return json([]);
    if(url.pathname==='/api/market-data/composites/'+id)return json({id,source:'composite',frames:['M1','M5','H1','D1'],status:'ready'});
    if(url.pathname==='/api/market-data/series/page')return json({items:[{ticker,symbol:'EURUSD · 日内观察组合',source:'composite',instrument_name:'受控组合',description:'受控浏览器测试组合',series_kind:'composite'},{ticker:provider,symbol:'AAPL',description:'苹果',instrument_name:'苹果',source:'yahoo',series_kind:'provider',frames:['M1','M5','H1','D1']}]});
@@ -303,6 +308,9 @@ const originalMount=MWChartAdapter.mount;MWChartAdapter.mount=(root,app)=>origin
   await page.evaluate(ticker=>new Promise((resolve,reject)=>{const r=indexedDB.open('mw-mobile',2);r.onerror=()=>reject(r.error);r.onsuccess=()=>{const db=r.result,tx=db.transaction('records','readwrite');tx.objectStore('records').put({value:ticker,readAt:Date.now()},[location.origin,'admin',1,'chart-selection']);tx.oncomplete=()=>{db.close();resolve();};tx.onerror=()=>reject(tx.error);};}),ticker);await page.reload();
   await expect(page.getByRole('status',{name:'准备图表'})).toBeVisible();await shot('loading-dark-412');
   catalogMode='ok';releaseCatalog();await widgetReady();await expect(page.locator('.mobile-chart-canvas iframe')).toHaveAttribute('src',/\/charting_library_[a-f0-9]+\/sameorigin\.html$/);await shot('chart-dark-412');
+  if(process.env.MOBILE_CHART_TIMEZONE_ONLY){
+    await require('./mobile-chart-timezone.scenario.cjs')({page,widgetReady,shot,errors,requests,getZone:()=>displayTimezone,setFailure:value=>displayFailure=value});return;
+  }
   const nativeTouch=await page.locator('.mobile-chart-canvas iframe').evaluate(async node=>{
     const win=node.contentWindow;let load;
     win.webpackChunktradingview.push([[Date.now()],{},require=>{load=require;}]);

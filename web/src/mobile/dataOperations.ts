@@ -1,3 +1,4 @@
+import { displayTime } from "./displayTime";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { logEvent } from "./logs";
 import {
@@ -22,17 +23,7 @@ export const dataSources = [
   { value: "akshare", label: "AKShare" },
   { value: "fxcm", label: "FXCM Demo" },
 ];
-export const dataTime = (value?: number | null) =>
-  value == null
-    ? "—"
-    : new Intl.DateTimeFormat("zh-CN", {
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: false,
-      }).format(new Date(value));
+export const dataTime = (value?: number | null) => value == null ? "—" : displayTime(value);
 export const sourceName = (source: string) =>
   dataSources.find((row) => row.value === source)?.label || source;
 export const recentDate = () =>

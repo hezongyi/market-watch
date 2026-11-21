@@ -336,3 +336,11 @@
 .mobile-more .ntfy-save-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; }
 .mobile-more .ntfy-save-error { display: flex; flex-direction: column; gap: 8px; }
 .mobile-more .ntfy-save-error p { margin: 0; }
+.display-timezone-panel { display: flex; flex-direction: column; gap: 16px; }
+.display-timezone-options { max-height: 36dvh; overflow-y: auto; overscroll-behavior: contain; gap: 0; }
+.display-timezone-option { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 0; border-bottom: 1px solid var(--quiet-line); }
+.display-timezone-option > span { min-width: 0; overflow-wrap: anywhere; }
+.display-timezone-option small { display: block; color: var(--muted); font-size: .857143rem; }
+.display-timezone-save { display: grid; gap: 8px; }
+.display-timezone-save > button { width: 100%; }
+.mobile-settings-loading { min-height: 120px; }

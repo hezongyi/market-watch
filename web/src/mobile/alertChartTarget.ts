@@ -11,6 +11,7 @@ export type AlertChartTarget = {
   anchorMs: number;
   bar?: { start: number; end: number };
   anchorKind: "evidence-bar" | "intrabar-time" | "approximate-time";
+  precision?: number;
   price: string;
   threshold: string;
   observed: string;
@@ -83,6 +84,7 @@ export function alertChartTarget(
       : config.mode === "intrabar"
         ? "intrabar-time"
         : "approximate-time",
+    precision: typeof market?.precision === "number" ? market.precision : undefined,
     price: event.price,
     threshold: event.threshold,
     observed: event.evidence.left || "未记录",

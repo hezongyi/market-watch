@@ -50,6 +50,7 @@ function chartAlertBridge({
   const priceLines = typeof nativeAlertPriceLines === "function" ? nativeAlertPriceLines({
     readonly,
     rangeEditLabel: mobile ? "编辑" : "查看规则",
+    formatTime: mobile && typeof quoteTimeText === "function" ? value => quoteTimeText(value) : undefined,
     move: typeof movePrice === "function" ? async (row, price, presentation) => {
       if (readonly || disposed || isLoading()) throw Error("告警当前不可编辑");
       const saved = isPrice(row) ? await rpc({op:"price_edit", alert_id:row.id,

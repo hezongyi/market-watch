@@ -1,3 +1,5 @@
+import { useContext } from "react";
+import { DisplayPreferences } from "./displayPreferences";
 import type { AlertChartTarget } from "./alertChartTarget";
 import { EventLocationSummary } from "./EventLocationSummary";
 import {
@@ -82,6 +84,8 @@ export default forwardRef<
   },
   ref,
 ) {
+  const display = useContext(DisplayPreferences);
+  const displayPrefs = useRef(display); displayPrefs.current = display;
   const [eventStatus,setEventStatus]=useState<{status:string;reason:string;resolution?:string}>({status:"waiting",reason:""});
   const [eventMarkersHidden,setEventMarkersHidden]=useState(false);
   const eventCurrent=useRef(eventTarget);eventCurrent.current=eventTarget;
@@ -300,6 +304,7 @@ export default forwardRef<
               type: "init",
               mode: "mobile",
               mobile_client: connection.client,
+              mobile_timezone: displayPrefs.current.zone,
               readonly: false,
               workspace: null,
               document: {
@@ -316,6 +321,12 @@ export default forwardRef<
               history_capabilities: capabilities,
               preferences: await localSettings("preferences", { op: "read" }),
             });
+          } else if (message.type === "mobile-timezone") {
+            const old = displayPrefs.current.zone;
+            if (message.zone !== old) {
+              const saved = await displayPrefs.current.save(message.zone);
+              if (!saved && !stopped) updateChart({type:"mobile-command",action:"timezone",zone:displayPrefs.current.zone});
+            }
           } else if(message.type === "chart-alert-context") {
             const context=message.context as AlertContext;
             if(context?.series_kind!=="composite" || context.line || context.indicator)return;
@@ -588,6 +599,9 @@ export default forwardRef<
       ...(requested ? { resolution: requested.resolution } : {}),
     });
   }, [symbol, ready, target, eventTarget]);
+  useEffect(() => {
+    if (ready) void chart.current?.update({type:"mobile-command",action:"timezone",zone:display.zone});
+  }, [display.zone, ready]);
   useEffect(() => {
     if (!visible && ready)
       void chart.current?.update({ type: "mobile-command", action: "leave" });

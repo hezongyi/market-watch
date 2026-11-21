@@ -1,3 +1,6 @@
+import { displayTime } from "./displayTime";
+import { useContext } from "react";
+import { DisplayPreferences } from "./displayPreferences";
 import { PreviousDayAlertNote } from "../advanced/PreviousDayAlertNote";
 import { logEvent, logFailure } from "./logs";
 import { useEffect, useRef, useState } from "react";
@@ -12,7 +15,7 @@ import {
   type Capabilities,
   type IndicatorSpec,
 } from "../advanced/chartAlerts";
-import { dateTimeInput } from "../time/chartTime";
+import { dateTimeInput, wallTimeCandidates, offsetLabel } from "../time/chartTime";
 import { admission, savePriceRule, uncertainError } from "./alerts";
 import MobileSheet from "./MobileSheet";
 import { MobileConfirm } from "./WatchOverlays";
@@ -67,6 +70,9 @@ export default function PriceRuleSheet({
   maintain,
   recheck,
 }: Props) {
+  const {zone} = useContext(DisplayPreferences);
+  const [expiryError, setExpiryError] = useState("");
+  const [expiryChoices, setExpiryChoices] = useState<number[]>([]);
   const [draft, setDraft] = useState(() => structuredClone(initial));
   const [caps, setCaps] = useState<Capabilities>();
   const [busy, setBusy] = useState(false),
@@ -79,8 +85,9 @@ export default function PriceRuleSheet({
     [unknown, setUnknown] = useState(false),
     [reload, setReload] = useState(false);
   const [expiryText, setExpiryText] = useState(() =>
-    dateTimeInput(initial.expires_at, "UTC"),
+    dateTimeInput(initial.expires_at, zone),
   );
+  useEffect(() => {setExpiryText(dateTimeInput(draft.expires_at, zone)); setExpiryError(""); setExpiryChoices([]);}, [zone]);
   const [moreOpen, setMoreOpen] = useState(false);
   const [capabilityRetry, setCapabilityRetry] = useState(0),
     [capabilityError, setCapabilityError] = useState("");
@@ -165,6 +172,7 @@ export default function PriceRuleSheet({
     )
       return;
     // Preserve exact stored precision unless the user edits the expiry field.
+    if (expiryError) {setError(expiryError); return;}
     const expiry = draft.expires_at;
     if (
       !unknown &&
@@ -309,7 +317,7 @@ export default function PriceRuleSheet({
         <div className="alert-editor-symbol">
           <SymbolInfo code={label} name={name} source={source} custom />
         </div>
-        {preset && <PreviousDayAlertNote preset={preset} />}
+        {preset && <PreviousDayAlertNote preset={preset} formatTime={displayTime} />}
         <FieldGroup>
           {indicator && (
             <>
@@ -580,7 +588,7 @@ export default function PriceRuleSheet({
               }
             />
             <Field>
-              <FieldLabel htmlFor="alert-expiry">到期时间（UTC）</FieldLabel>
+              <FieldLabel htmlFor="alert-expiry">到期时间（{offsetLabel(draft.expires_at ?? Date.now(), zone)}）</FieldLabel>
               <Input
                 id="alert-expiry"
                 type="datetime-local"
@@ -588,14 +596,15 @@ export default function PriceRuleSheet({
                 disabled={locked}
                 onChange={(event) => {
                   setExpiryText(event.target.value);
-                  change({
-                    expires_at: event.target.value
-                      ? Date.parse(event.target.value + "Z")
-                      : null,
-                  });
+                  const candidates = event.target.value ? wallTimeCandidates(event.target.value, zone) : [];
+                  setExpiryChoices(candidates.length > 1 ? candidates : []);
+                  setExpiryError(event.target.value && candidates.length !== 1 ? candidates.length > 1 ? "该时间出现两次，请选择夏令时切换前或切换后的明确时间" : "该时区不存在此时间" : "");
+                  if (!event.target.value || candidates.length === 1) change({expires_at: candidates[0] ?? null});
                 }}
               />
-              <FieldDescription>留空表示不限到期；按 UTC 输入</FieldDescription>
+              <FieldDescription>留空表示不限到期；按 {zone} 输入，交易日截止规则保持原定义。</FieldDescription>
+              {expiryError && <FieldError>{expiryError}</FieldError>}
+              {expiryChoices.map(at => <Button key={at} type="button" variant="outline" disabled={locked} onClick={() => {change({expires_at:at}); setExpiryError(""); setExpiryChoices([]);}}>使用 {offsetLabel(at, zone)} · {displayTime(at)}</Button>)}
               {expiryText && (
                 <Button
                   type="button"
@@ -603,6 +612,8 @@ export default function PriceRuleSheet({
                   disabled={locked}
                   onClick={() => {
                     setExpiryText("");
+                    setExpiryError("");
+                    setExpiryChoices([]);
                     change({ expires_at: null });
                   }}
                 >

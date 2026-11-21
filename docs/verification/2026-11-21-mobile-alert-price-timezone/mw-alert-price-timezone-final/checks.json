@@ -1,0 +1,20 @@
+{
+  "passed": true,
+  "checks": [
+    "exact series identity and wrong-source rejection",
+    "same ticker listener deduplication",
+    "live SSE update and stale state",
+    "five/three/two digit precision and fractional pip typography",
+    "UTC+8 default and failed-save preservation",
+    "UTC persistence and unchanged expiry instant",
+    "save spanning offline/reconnect releases busy state",
+    "DST gap rejects input and fold requires explicit offset",
+    "375/412 light/dark 100/150% snapshots"
+  ],
+  "displayWrites": [
+    "UTC",
+    "UTC",
+    "America/New_York"
+  ],
+  "errors": []
+}
