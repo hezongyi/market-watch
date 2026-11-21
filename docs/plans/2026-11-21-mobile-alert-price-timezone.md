@@ -1,6 +1,6 @@
 # 手机告警规则：实时参考价、价格排版与统一显示时区
 
-状态：已获认可，代码实现及本地行为/截图验证通过；开发实例部署因本机磁盘余量不足待完成。2026-11-21 更新。
+状态：代码实现、本地行为/截图验证及 Ubuntu `mw-dev` 实际部署验收完成；待用户 Android 真机体验确认。2026-11-21 更新。
 
 实施分支：`feat/mobile-alert-price-timezone-20261121`，工作树 `/home/quant/repos/market-watch-alert-price-timezone-20261121`，基线 `73c9d3eb61a3d307ff13704cabaa7247a91ed77f`。验证记录：[实施与验证](../verification/2026-11-21-mobile-alert-price-timezone/README.md)。
 

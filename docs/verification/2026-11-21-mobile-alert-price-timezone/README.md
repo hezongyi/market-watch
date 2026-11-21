@@ -4,7 +4,7 @@
 
 最终本地构建 shell：`ef0dc88a7945242f`。
 
-代码基线 `73c9d3eb61a3d307ff13704cabaa7247a91ed77f`；实施分支 `feat/mobile-alert-price-timezone-20261121`。目前完成源码、构建、隔离夹具行为与截图验收。**尚未部署开发实例，不能作为真实 Android 或真实供源持续健康的证明。**
+代码基线 `73c9d3eb61a3d307ff13704cabaa7247a91ed77f`；实施分支 `feat/mobile-alert-price-timezone-20261121`。已完成源码、构建、夹具行为/截图及开发实例真实页面验收，并部署到 Ubuntu Docker `mw-dev`。**浏览器验收不代替 Android 真机，也不证明旧的上游供源问题已经恢复。**
 
 ## 实现
 
@@ -51,20 +51,42 @@ PYTHONPATH=backend /home/quant/repos/market-watch/.venv/bin/python -m pytest \
 
 独立 Spec 与 Standards review 发现并修复：蜡烛采样 readiness、较老确认价携带的新降级状态被丢弃、保存途中网络变化卡住，以及规则条件变更不更新订阅。修复后两个 reviewer 均只读复核通过。
 
-## 开发部署状态与下一步
+## 开发实例部署与验收
 
-实际主机为 Ubuntu Docker，持久项目 `mw-dev`，用户地址 https://quant.kookvv.com:8443 。本次未改任何真实规则、次数、告警记录、供源和通知配置。
+2026-11-21 已部署；实际主机 Ubuntu 本机 Docker，项目 `mw-dev`，用户地址 https://quant.kookvv.com:8443 。构建提交 `69698562`，shell `ef0dc88a7945242f`。此后文档提交不改变所部署代码。
 
-部署前已记录容器/挂载及持久启动配置的私有快照：`~/.local/share/market-watch-dev/evidence/alert-price-timezone-20261121/`（包含私有信息，不提交）。已核实当前实际镜像：
+前次因磁盘约400MB不足暂停；本轮重新核实余量7.7GB后构建，不另行清理用户资源。通过 `mw-docker build --task mobile-alert-price-timezone-20261121 --project mw-dev --purpose development` 分别构建 API/Web（Web 显式仓库根 context），只定向重建以下三个服务：
 
-- API / notification-worker / market-runtime：`sha256:58287792e73ce88d0f691957f188eb6bc2d9b73c2d0ad8d55a7b3942b992290d`。
-- web：`sha256:75b21a67a980bea3196b3aec13151919bb215ae1686a937f1e60f588efec8fc4`。
-- data-worker：`sha256:e1b48c618fa5437d83bb9b2b975407c7da4494b9ddaf02c8bfa865ac90c169cc`，保留。
+| 服务 | 当前固定镜像 ID |
+|---|---|
+| api / notification-worker | `sha256:781f21d1d3046643509916eea99b8e1c39ce9be7ed52e09140ed3763275f10f0` |
+| web | `sha256:461262e3306e424e2a19f9f879e330bf758351ae8fccffda272488cc2cf41ad3` |
 
-本机根文件系统142G，仅约400MB可用，未冒险启动 Docker 构建或替换容器。已请求允许清理可重建下载/包管理缓存，尚待回复；不可清理数据库、镜像、分支或工作树来绕过这个节点。
+- 运行配置同步至持久入口 `~/.local/share/market-watch-dev/updates/mw-mobile-resume-20261117/run.json`。实际镜像与启动配置一致，API包245个源文件逐一匹配本工作树。
+- market-runtime、data-worker、PG、TLS、ntfy 容器 ID/启动时间不变；全部挂载和环境变量映射保持一致。未重置数据库或迁移 schema。
+- 11 条规则的 ID、配置、生命周期、版本、运行次数、触发次数和到期瞬间不变；16 个不可变版本及237项静态偏好保持不变。worker健康、运行状态及订阅读取产生的状态游标可自然推进。
+- HTTPS证书正常校验。域名 `/readyz`、手机页面、认证 session、时区、告警、health、chart manifest 均200；未认证时区接口401。
+- 实际新 Service Worker 字节与本地验证构建相同。APK更新清单未改变，下载文件SHA-256匹配；没有新增原生APK改动。
+- 真正登录已部署页面，设备时区设纽约：更多默认UTC+8、时区抽屉选中北京时间；真实许可widget使用原规则完整品种ID及 Asia/Shanghai，并实际出图；切页保留同一widget。告警与数据页正常出画面，浏览器pageerror为0。
+- 实际活动规则 XAUUSD 在部署前后都是 `health=stale / execution=recovering`，检查时间继续推进；API报价为较早已确认M1收盘、`fetch_status=unavailable / quote_ready=false`。UI正确显示末次价及UTC+8采样时间，隐藏实时距离。本轮未修复或宣称其供源恢复。
+- 日志另可见 Yahoo metadata 上游 SSL 网络失败，相关代码未变。本轮没有把单个上游请求500误记成时区/告警页面验收失败，也不宣称全部供源健康。
+- 已在实际通知worker内只读核验读取Asia/Shanghai偏好并将UTC跨日时间格式化为UTC+8；未调用投递。
+- 实际实例验收无规则/偏好/ack/通知写入；未发送真实ntfy。写流程、保存失败、DST与通知载荷继续以本目录明确夹具验证为证。
 
-后续：重新核实实例未被其他任务推进；腾足构建空间后用 `mw-docker build` 构建有归属的 web/API 候选，只定向更新 `web api notification-worker`，保留 market-runtime、data-worker、PG、TLS、ntfy 与下载挂载，核对并同步持久 run.json。通过同域名实际认证只读检查与浏览器截图后更新本文状态和镜像。
+脱敏结果见 [deployment-summary.json](deployment-summary.json)。真实页面截图、请求证据、前后完整配置存于私有目录 `~/.local/share/market-watch-dev/evidence/alert-price-timezone-20261121/deployment/`，不提交含真实账户或cookie的资料。
 
-启动/停止沿用 `mw-dev up` / `mw-dev stop`（待部署本任务时依然只用 Compose `up -d --no-build --no-deps` 更新所需服务）。回退仅恢复本次三个服务的旧镜像引用，并同样定向重建；不整体覆盖其他任务配置，不恢复/改写数据库。
+### 运行与回退
 
-尚需：开发实例部署后只读 smoke；用户 Android 真机查看布局、时区和原生图表。未合并、未打 tag、未发布 Unraid。此前“触发定位来源不一致”未复现，不将其声称为本次已修复。
+当前状态查询 `mw-dev status`。本次定向更新命令：
+
+```bash
+docker compose -p mw-dev \
+  -f ~/.local/share/market-watch-dev/updates/mw-mobile-resume-20261117/run.json \
+  up -d --no-build --no-deps api notification-worker web
+```
+
+停止本次三个服务可用 `mw-dev stop api notification-worker web`（会中断对应功能；本轮未执行）。重新启动/重建沿用上面的定向更新命令，完整实例操作仍为 `mw-dev up` / `mw-dev stop`。
+
+回退旧 API/通知镜像 `sha256:58287792e73ce88d0f691957f188eb6bc2d9b73c2d0ad8d55a7b3942b992290d`，旧Web镜像 `sha256:75b21a67a980bea3196b3aec13151919bb215ae1686a937f1e60f588efec8fc4` 已保留。私有 `deployment/rollback.py` 先确认当前仍是本候选，再只恢复这三个服务的镜像引用与容器，保留其他配置及数据库；本轮未执行回退。
+
+待用户 Android 真机查看布局、时区和原生图表。未合并、未打 tag、未发布 Unraid。此前“触发定位来源不一致”未复现，不将其声称为本次已修复。

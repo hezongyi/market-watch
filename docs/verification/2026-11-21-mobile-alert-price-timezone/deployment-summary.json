@@ -1,0 +1,115 @@
+{
+  "passed": true,
+  "at": "2026-11-21T08:46:54.358250+00:00",
+  "host": "Ubuntu local Docker",
+  "project": "mw-dev",
+  "url": "https://quant.kookvv.com:8443",
+  "commit": "69698562",
+  "web_shell": "ef0dc88a7945242f",
+  "images": {
+    "api": "sha256:781f21d1d3046643509916eea99b8e1c39ce9be7ed52e09140ed3763275f10f0",
+    "notification-worker": "sha256:781f21d1d3046643509916eea99b8e1c39ce9be7ed52e09140ed3763275f10f0",
+    "web": "sha256:461262e3306e424e2a19f9f879e330bf758351ae8fccffda272488cc2cf41ad3"
+  },
+  "http": {
+    "passed": true,
+    "checks": [
+      {
+        "path": "/readyz",
+        "status": 200
+      },
+      {
+        "path": "/m/alerts",
+        "status": 200
+      },
+      {
+        "path": "/api/session",
+        "status": 200
+      },
+      {
+        "path": "/api/settings/mobile-display",
+        "status": 200
+      },
+      {
+        "path": "/api/chart-alerts/page?limit=50",
+        "status": 200
+      },
+      {
+        "path": "/api/health",
+        "status": 200
+      },
+      {
+        "path": "/downloads/android-update.json",
+        "status": 200
+      },
+      {
+        "path": "/chart-assets.json",
+        "status": 200
+      },
+      {
+        "path": "/m/sw.js",
+        "status": 200
+      }
+    ]
+  },
+  "containers": {
+    "changed": [
+      "web",
+      "api",
+      "notification-worker"
+    ],
+    "preserved_container_ids": [
+      "market-runtime",
+      "data-worker",
+      "tls",
+      "postgres",
+      "ntfy"
+    ],
+    "mounts_identical": true,
+    "environment_identical": true
+  },
+  "data": {
+    "rule_ids_versions_counts_config_unchanged": true,
+    "rules": 11,
+    "immutable_versions": 16,
+    "static_preferences_unchanged": true,
+    "static_preferences_checked": 237,
+    "runtime_status_keys_may_advance": true,
+    "existing_active_rule": {
+      "health_before": "stale",
+      "health_after": "stale",
+      "execution_before": "recovering",
+      "execution_after": "recovering",
+      "last_check_advanced": true,
+      "count_unchanged": true
+    }
+  },
+  "downloads": {
+    "manifest_unchanged": true,
+    "apk_matches_manifest_sha256": true,
+    "served_sw_matches_build": true
+  },
+  "actual_browser": {
+    "passed": true,
+    "checks": [
+      "authenticated deployed mobile display API defaults UTC+8",
+      "real rule card and exact-series quote rendered",
+      "More timezone drawer reads persisted default without device-timezone flash",
+      "actual deployed licensed widget initializes same series and UTC+8 on New York device",
+      "chart survives mobile navigation",
+      "data page still loads"
+    ],
+    "console_page_errors": [],
+    "real_business_writes": []
+  },
+  "limitations": [
+    "Android system WebView not exercised",
+    "Existing active XAUUSD source was already stale before deployment; no new real ntfy test sent"
+  ],
+  "notification_worker": {
+    "running_candidate_verified": true,
+    "reads_display_timezone": "Asia/Shanghai",
+    "utc_cross_day_format_checked": true,
+    "real_ntfy_send": false
+  }
+}
