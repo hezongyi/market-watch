@@ -267,6 +267,13 @@ def _publish(db, version, frames):
             "last_success": frame.last_success, "error": frame.error,
             "request_count": frame.attempts,
             "inherited_version": frame.inherited_version_id if inherited or frame.status != "success" else None}
+        if plan and frame.status == "success" and not inherited and frame.timeframe in plan.frame_plan:
+            from .history_mode_maintenance import retry_late_daily_publication
+
+            rules = {key: dict(value) for key, value in plan.frame_plan.items()}
+            retry_late_daily_publication(plan, dataset, frame, merged["last"], rules[frame.timeframe])
+            plan.frame_plan = rules
+            plan.next_at = min(rule["next_due"] for rule in rules.values())
     db.flush()
     chunks = list(db.scalars(select(HistoryChunk).where(HistoryChunk.version_id == version.id)
                             .order_by(HistoryChunk.timeframe, HistoryChunk.start)))

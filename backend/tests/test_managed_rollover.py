@@ -154,7 +154,8 @@ def test_fixed_price_alert_defers_auto_activation_and_remains_active(database, m
     assert result["status"] == "deferred", result
     assert "固定价格告警" in result["reason"]
     cycle = switch_schedule.activation_cycle()
-    assert not cycle["candidates"] and cycle["skipped"]
+    # The early protection leaves this not-yet-shadowed window unqueued.
+    assert not cycle["candidates"]
     with database() as db:
         assert db.get(ChartAlert, old_rule).status == "active"
         assert not frozen(db.get(CompositePreparation, active))
@@ -170,6 +171,41 @@ def test_new_fixed_rule_after_preflight_is_checked_again_at_activation(database,
     assert cycle["candidates"] == [] and cycle["skipped"]
     with database() as db:
         assert db.get(ChartAlert, old_rule).status == "active"
+        assert db.get(MarketComposite, composite).active_revision_id == active
+        assert db.scalar(select(func.count()).select_from(MarketSwitchRun).where(
+            MarketSwitchRun.kind == "revision_activation")) == 0
+
+
+def test_fixed_price_protection_skips_shadow_and_existing_ready_windows(database, monkeypatch):
+    composite, active, _, ident, _ = candidate(database, monkeypatch)
+    assert rollover.reconcile(composite, budget=16)["status"] == "ready"
+    rule, _ = rules(database, monkeypatch, composite, active, ident, fixed=True)
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("protected baseline must not prepare or activate")
+
+    monkeypatch.setattr(rollover.baseline_shadow, "shadow", unexpected)
+    for _ in range(3):
+        assert rollover.reconcile(composite)["status"] == "deferred"
+        result = switch_schedule.activation_cycle(activate=unexpected)
+        assert not result["candidates"]
+        assert "固定价格告警" in result["skipped"][0]["reason"]
+    with database() as db:
+        assert db.get(ChartAlert, rule).status == "active"
+        assert db.get(MarketComposite, composite).active_revision_id == active
+        assert db.scalar(select(func.count()).select_from(CompositeRevision)) == 2
+
+
+def test_managed_candidate_losing_readiness_defers_without_error_attempt(database, monkeypatch):
+    composite, active, _, ident, _ = candidate(database, monkeypatch)
+    assert rollover.reconcile(composite, budget=16)["status"] == "ready"
+    with database.begin() as db:
+        prep = db.get(CompositePreparation, ident)
+        prep.state = {**prep.state, "activation_input_revision": None}
+    result = switch_schedule.activation_cycle()
+    assert not result["candidates"]
+    assert "追赶" in result["skipped"][0]["reason"]
+    with database() as db:
         assert db.get(MarketComposite, composite).active_revision_id == active
         assert db.scalar(select(func.count()).select_from(MarketSwitchRun).where(
             MarketSwitchRun.kind == "revision_activation")) == 0

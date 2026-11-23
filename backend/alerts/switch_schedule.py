@@ -175,6 +175,11 @@ def _deferral(db, row, activation_kind):
     # activate() would refuse it, so it waits for a new window.
     if composite.active_revision_id != row.previous_revision_id:
         return "window_superseded"
+    if row.kind == "managed_rollover":
+        from .composite_alerts import fixed_price_blockers
+        blocked = fixed_price_blockers(db, composite)
+        if blocked:
+            return "；".join(item["reason"] for item in blocked)[:1000]
     # One activation attempt per candidate revision; a failed or partial attempt
     # is retried explicitly, never by this loop.
     if db.scalar(select(MarketSwitchRun.id).where(

@@ -27,10 +27,52 @@ pytestmark = pytest.mark.skipif(not os.getenv("TEST_POSTGRES_URL"), reason="Requ
     contracts.test_same_day_correction_creates_only_one_new_candidate,
     contracts.test_substantial_missing_tail_with_unchanged_watermark_cannot_activate,
     contracts.test_newest_materially_degraded_fixed_history_does_not_hide_good_version,
+    contracts.test_fixed_price_protection_skips_shadow_and_existing_ready_windows,
+    contracts.test_managed_candidate_losing_readiness_defers_without_error_attempt,
 ], ids=lambda contract: contract.__name__)
 def test_postgres_rotation(provider_pg, monkeypatch, contract):
     factory, _ = provider_pg
     contract(factory, monkeypatch)
+
+
+def test_tail_refresh_waits_for_activation_without_owning_preparations(provider_pg, monkeypatch):
+    from alerts import managed_rollover as rollover
+    from alerts.composite_revisions import activate
+    from alerts.storage import CompositePreparation, CompositeRevision, MarketComposite
+
+    factory, engine = provider_pg
+    composite, active, _, ident, _ = contracts.candidate(factory, monkeypatch)
+    assert rollover.reconcile(composite, budget=16)["status"] == "ready"
+    waiting = threading.Event()
+
+    def observed(_conn, _cursor, statement, _params, _context, _many):
+        if threading.current_thread().name.startswith("tail-refresh") and "market_datasets" in statement and "FOR UPDATE" in statement:
+            waiting.set()
+
+    def refresh():
+        try:
+            with factory.begin() as db:
+                db.execute(text("SET LOCAL lock_timeout = '5s'"))
+                rollover.refresh_tail(db, db.get(CompositeRevision, ident))
+            return "refreshed"
+        except rollover.Deferred:
+            return "already_switched"
+
+    event.listen(engine, "before_cursor_execute", observed)
+    try:
+        with ThreadPoolExecutor(1, thread_name_prefix="tail-refresh") as pool:
+            with factory.begin() as db:
+                rollover.lock_scope(db, db.get(MarketComposite, composite))
+                future = pool.submit(refresh)
+                assert waiting.wait(5), "refresh must wait on datasets before owning a preparation"
+                list(db.scalars(select(CompositePreparation).where(
+                    CompositePreparation.revision_id.in_((active, ident)))
+                    .order_by(CompositePreparation.revision_id).with_for_update(nowait=True)))
+                assert activate(db, composite, ident, {"request_id": "auto:refresh-race",
+                    "expected_revision_id": active}).revision_id == ident
+            assert future.result(timeout=10) == "already_switched"
+    finally:
+        event.remove(engine, "before_cursor_execute", observed)
 
 
 @pytest.mark.parametrize("operation", ["edit", "resume", "evaluate"])
