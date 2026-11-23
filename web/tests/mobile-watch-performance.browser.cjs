@@ -1,14 +1,12 @@
-const { auditHeaderIcons } = require('./mobile-header-icons.helper.cjs');
 // Real built mobile UI, explicit API doubles; no supplier or Android-device claim.
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),http=require('node:http');
 const {chromium,expect}=require('@playwright/test');
-const first='MWP:TEST',second='MWP:SECOND',third='MWP:THIRD';
-let remote={kind:'setting',name:'mw.watchlists.v1',tool:'',revision:3,content:{envelope:'keep',value:{active:'a',unknown:'keep',lists:[
-  {id:'a',title:'第一组',symbols:[first,second],unknown:'keep-list'}, {id:'b',title:'第二组',symbols:[second]}
-]}}},logged=false,conflict=false;
-const writes=[],clients=new Set(),streams=new Set(),errors=[],subscriptions=new Map();let holdSave=false,pendingSave;let maxStreams=0,holdQuotes=false,quoteReads=0,sparkReads=0,unsubscribes=0,quotePrice=123.45,sparkVersion=1,quoteReadAt=1000;const pendingQuotes=[];
-const dist=path.resolve('dist'),controlsOutput=process.env.MOBILE_WATCH_OUTPUT||'/tmp/mw-watch-controls-regression';
-fs.mkdirSync(controlsOutput,{recursive:true});
+const first='MWP:TEST',second='MWP:SECOND',polled='MWP:AKSHARE:600519';
+const remote={kind:'setting',name:'mw.watchlists.v1',tool:'',revision:3,content:{envelope:'keep',value:{active:'a',unknown:'keep',lists:[
+  {id:'a',title:'第一组',symbols:[first,second,polled],unknown:'keep-list'}, {id:'b',title:'第二组',symbols:[second]}
+]}}};let logged=false;
+const quoteReads=[],streams=new Set(),errors=[],subscriptions=new Map();
+const dist=path.resolve('dist');
 const server=http.createServer(async(req,res)=>{
  const url=new URL(req.url,'http://localhost');let raw='';for await(const chunk of req)raw+=chunk;
  const body=raw?JSON.parse(raw):{};
@@ -17,39 +15,25 @@ const server=http.createServer(async(req,res)=>{
  if(url.pathname==='/api/health')return json({ntfy_configured:false,delivery_enabled:false,chart_alerts:{loop:{state:'idle'}}});
  if(url.pathname==='/api/login'){logged=true;return json({csrf:'test',subject:'admin'});}
  if(url.pathname==='/api/advanced-charts/preferences')return json([remote]);
- if(url.pathname==='/api/advanced-charts/preferences/save'){
-  writes.push(body);
-  if(holdSave)await new Promise(resolve=>pendingSave=resolve);
-  if(conflict||body.revision!==remote.revision)return json({detail:'自选冲突'},409);
-  remote={...remote,...body,revision:remote.revision+1};return json(remote);
- }
  if(url.pathname==='/api/market-data/center/dataset-summaries')return json({items:[],total:0});
- if(url.pathname==='/api/market-data/series/page'){
-  const query=url.searchParams.get('query');
-  if(query==='old')return setTimeout(()=>json({items:[{ticker:first,symbol:'OLD-RESULT'}]}),700);
-  return json({items:[{ticker:third,symbol:query==='new'?'NEW-RESULT':'THIRD',description:'真实身份测试 · 原生 · 测试来源'}],next_offset:null});
- }
  if(url.pathname==='/api/market-data/resolve')return json({id:body.instrument,source:'binance',basis:'last',frames:['M1','M5','H1'],precision:2});
  if(url.pathname==='/api/market-data/quotes'){
-  quoteReads++; writes.push({quotes:body});
-  const reply=()=>json(body.symbols.map(n=>({n,s:'ok',v:{short_name:n.slice(4),description:'测试名称 · 原生 · 测试来源',lp:quotePrice,read_at:quoteReadAt,chp:1.2,fetch_status:'ok'}})));
-  if(holdQuotes){pendingQuotes.push(reply);return;}return reply();
+  quoteReads.push(body);
+  return json(body.symbols.map(n=>({n,s:'ok',v:{short_name:n.slice(4),description:'测试名称 · 原生 · 测试来源',lp:123.45,read_at:1000,chp:1.2,fetch_status:'ok'}})));
  }
  if(url.pathname==='/api/market-data/sparklines'){
-  sparkReads++;
   const left=Math.floor(Date.now()/86400000)*86400000;
   return json({as_of:Date.now(),items:body.items.map(item=>({ticker:item.ticker,revision:null,window_start:left,window_end:left+86400000,timeframe:'M1',
-   points:[{time:left,price:'122',gap_before:false},{time:left+60000,price:'123',gap_before:false},{time:left+180000*sparkVersion,price:String(123.45+sparkVersion),gap_before:true}],status:'partial',last_data_at:left+180000}))});
+   points:[{time:left,price:'122',gap_before:false},{time:left+60000,price:'123',gap_before:false},{time:left+180000,price:'124.45',gap_before:true}],status:'partial',last_data_at:left+180000}))});
  }
  if(url.pathname==='/api/charts/stream/events'){
-  clients.add(url.searchParams.get('client'));streams.add(res);maxStreams=Math.max(maxStreams,streams.size);
+  streams.add(res);
   res.writeHead(200,{'Content-Type':'text/event-stream'});res.write('retry: 100\n\nevent: heartbeat\ndata: {}\n\n');
   res.on('close',()=>streams.delete(res));return;
  }
  if(url.pathname.startsWith('/api/charts/stream/')){
-  clients.add(body.client);
   if(url.pathname.endsWith('/subscribe'))subscriptions.set(body.listener,body);
-  if(url.pathname.endsWith('/unsubscribe')){unsubscribes++;subscriptions.delete(body.listener);}
+  if(url.pathname.endsWith('/unsubscribe'))subscriptions.delete(body.listener);
   return json({ok:true});
  }
  if(url.pathname.startsWith('/api/'))return json({detail:'Unexpected API '+url.pathname},404);
@@ -73,10 +57,10 @@ const server=http.createServer(async(req,res)=>{
   Object.defineProperty(Intl.NumberFormat.prototype,'format',{configurable:true,get(){const fn=getter.call(this);return value=>{if(Number(value)===123.45)window.__work.otherFormats++;return fn(value)}}});
  });
  try{
-  await page.goto('http://127.0.0.1:'+server.address().port+'/m/');
   page.on('pageerror',error=>errors.push(error.message));
+  await page.goto('http://127.0.0.1:'+server.address().port+'/m/');
   await page.getByLabel('密码',{exact:true}).fill('test');await page.getByRole('button',{name:'登录',exact:true}).click();
-  await expect(page.locator('.mobile-watch-row')).toHaveCount(2);
+  await expect(page.locator('.mobile-watch-row')).toHaveCount(3);
   await expect(page.locator('.mobile-watch-row.stale')).toHaveCount(0);
   await expect(page.locator('.mobile-watch-price').first()).toContainText('123.45');
   await page.waitForTimeout(1200);
@@ -88,7 +72,8 @@ const server=http.createServer(async(req,res)=>{
   const counts=await page.evaluate(()=>window.__work);
   assert(counts.puts<=3,`60 ticks must coalesce disk writes, got ${counts.puts}`);
   assert(counts.otherFormats<=2,`unchanged row must not reformat on another symbol's ticks, got ${counts.otherFormats}`);
-  assert(writes.filter(x=>x.quotes).every(x=>x.quotes.snapshot_only===true),'streamed quotes read committed snapshots without supplier IO');
+  assert(quoteReads.filter(q=>q.symbols.includes(first)).every(q=>q.snapshot_only===true && !q.symbols.includes(polled)), 'streamed quotes read committed snapshots without supplier IO');
+  assert(quoteReads.some(q=>q.snapshot_only===false && q.symbols.length===1 && q.symbols[0]===polled), 'non-streaming sources retain their normal read path');
   // Keep the transport while the page is hidden, but defer list presentation.
   await page.getByRole('link',{name:'更多',exact:true}).click();await page.waitForTimeout(200);
   for(const response of streams)response.write('data: '+JSON.stringify({listener:subscription.listener,generation:subscription.generation,sequence:200,type:'quotes',quotes:[{s:'ok',v:{short_name:'TEST',lp:300,chp:2,read_at:20000,fetch_status:'ok'}}]})+'\n\n');

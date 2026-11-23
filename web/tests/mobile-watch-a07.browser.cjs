@@ -125,7 +125,9 @@ const server = http.createServer(async (req, res) => {
             market_session: i === 4 && stockSessionPhase === "waiting" ? "scheduled_open" : "unknown",
             chp: [0.69, -0.22, 1.63, 1.24, -0.45, 0.56][i],
             fetch_status: "ok",
-            quote_time: Date.now(),
+            // Keep the current-opening fixture at the same instant as its last bar.
+            quote_time: i === 4
+              ? Math.floor(Date.now() / 86400000) * 86400000 + 120000 : Date.now(),
           },
         };
       }),

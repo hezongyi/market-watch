@@ -1,0 +1,36 @@
+{
+  "at": "2026-11-23T02:28:49.114Z",
+  "environment": "Ubuntu Docker Chromium; 412x915 mobile viewport; CPU throttle 4; existing mw-dev; no real device trace",
+  "scenario": "watch 10s; data/alerts/more/watch 4s each; watch 10s; exclude tasks before 11s",
+  "baseline": {
+    "steady_long_count": 28,
+    "steady_long_total_ms": 2173,
+    "steady_long_max_ms": 174,
+    "all_puts": 183,
+    "all_sse": 129,
+    "all_idb_open": 177,
+    "all_mutations": 4755
+  },
+  "candidate": {
+    "steady_long_count": 6,
+    "steady_long_total_ms": 541,
+    "steady_long_max_ms": 144,
+    "all_puts": 56,
+    "all_sse": 169,
+    "all_idb_open": 64,
+    "all_mutations": 1603
+  },
+  "errors": [],
+  "caveat": "Different live input and concurrent fixture browser activity; descriptive comparison, not a controlled phone speed percentage.",
+  "candidate_repeat_original_probe": {
+    "at": "2026-11-23T02:41:05.719Z",
+    "steady_long_count": 7,
+    "steady_long_total_ms": 776,
+    "steady_long_max_ms": 178,
+    "all_puts": 54,
+    "all_sse": 132,
+    "all_idb_open": 64,
+    "all_mutations": 1712,
+    "errors": []
+  }
+}
