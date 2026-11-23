@@ -32,6 +32,10 @@ from .provider_transport import (
 log = logging.getLogger(__name__)
 
 
+class DelayedPricingStream(httpx.ReadTimeout):
+    """Connected transport carrying continuously outdated source observations."""
+
+
 class TransportTrace:
     """Translate HTTPcore events to bounded diagnostics, discarding metadata."""
 
@@ -229,10 +233,10 @@ class OandaPractice:
             trace.rest_failed("catalog", error, response)
             raise
 
-    def _account_json(self, endpoint, *, params=None):
+    def _account_json(self, endpoint, *, params=None, cancelled=None):
         response = self.rest_get(
             'https://api-fxpractice.oanda.com/v3/accounts/' + self.account_id + '/' + endpoint,
-            operation=endpoint, headers=self.headers, params=params)
+            operation=endpoint, headers=self.headers, params=params, cancelled=cancelled)
         response.raise_for_status()
         return response.json()
 
@@ -410,16 +414,52 @@ class OandaPractice:
     def stream(self, identities, *, epoch, stopped=None):
         retry = AuthRetry(operation="pricing_stream", token=self.token, account=self.account_id,
                           deadline=time.monotonic() + 15, cancelled=stopped)
+        sequence = 0
         while True:
             if stopped and stopped():
                 return
             retry.check()
             try:
-                yield from self._stream_once(identities, epoch=epoch, stopped=stopped, retry=retry)
+                for event in self._stream_once(identities, epoch=epoch, stopped=stopped, retry=retry):
+                    if isinstance(event, QuoteEvent):
+                        sequence = event.sequence
+                    yield event
+                return
+            except DelayedPricingStream:
+                # Use actual BID/ASK quotes from the same account, not forming
+                # candle closes. Stay in this connection's generation so REST
+                # confirmation can finish instead of restarting its warm-up.
+                log.warning('pricing_stream_fallback epoch=%s transport=rest_pricing', epoch)
+                yield from self._quote_snapshots(identities, epoch=epoch, sequence=sequence, stopped=stopped)
                 return
             except httpx.HTTPStatusError as error:
                 if retry.accepted or error.response.status_code != 401 or not retry.wait():
                     raise
+
+    def _quote_snapshots(self, identities, *, epoch, sequence, stopped):
+        from .config import settings
+
+        while not stopped or not stopped():
+            started = time.monotonic()
+            payload = self._account_json('pricing', params={
+                'instruments': ','.join(sorted(identities))}, cancelled=stopped)
+            prices = payload.get('prices')
+            if (not isinstance(prices, list) or len(prices) != len(identities)
+                    or {row.get('instrument') for row in prices if isinstance(row, dict)} != set(identities)):
+                raise ValueError('OANDA account pricing snapshot is incomplete')
+            received_at = self.clock()
+            for raw in prices:
+                if stopped and stopped():
+                    return
+                sequence += 1
+                yield price_event(raw, identities, epoch=epoch, sequence=sequence, received_at=received_at)
+            # The shared supplier budget still applies. Poll one batch rather
+            # than one request per symbol, and remain promptly cancellable.
+            deadline = started + settings.oanda_rest_interval_seconds
+            while time.monotonic() < deadline:
+                if stopped and stopped():
+                    return
+                time.sleep(min(0.1, max(0, deadline - time.monotonic())))
 
     def _stream_once(self, identities, *, epoch, stopped, retry):
         decoder = NDJSONDecoder()
@@ -478,7 +518,7 @@ class OandaPractice:
                             if received_at - since >= 15000:
                                 log.warning('pricing_stream_stale epoch=%s source_age_ms=%s stale_ms=%s',
                                     epoch, age, received_at - since)
-                                raise httpx.ReadTimeout('OANDA stream source time is persistently delayed')
+                                raise DelayedPricingStream('OANDA stream source time is persistently delayed')
                         yield event
                 decoder.finish()
         except httpx.HTTPError as error:
