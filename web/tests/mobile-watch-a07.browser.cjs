@@ -473,12 +473,12 @@ const server = http.createServer(async (req, res) => {
     assert.equal(preferenceReads,beforePull,'short pull never refreshes');
     slowPreferences=500;
     await swipe(160,304,false);
-    await expect(page.locator('.mobile-pull-refresh')).toHaveText('松开刷新');
+    await expect(page.locator('.mobile-watch .mobile-pull-refresh')).toHaveText('松开刷新');
     await page.screenshot({animations: "disabled",path:path.join(output,'pull-release.png')});
     await touch.send('Input.dispatchTouchEvent', {type:'touchEnd',touchPoints:[]});
-    await expect(page.locator('.mobile-pull-refresh')).toHaveText('正在刷新…');
+    await expect(page.locator('.mobile-watch .mobile-pull-refresh')).toHaveText('正在刷新…');
     await page.screenshot({animations: "disabled",path:path.join(output,'pull-loading.png')});
-    await expect(page.locator('.mobile-pull-refresh')).toBeEmpty({timeout:15000});
+    await expect(page.locator('.mobile-watch .mobile-pull-refresh')).toBeEmpty({timeout:15000});
     assert(preferenceReads>beforePull,'pull refresh re-reads the watchlist');
     slowPreferences=0;
     // Refresh feedback must finish after visible observations, even if history is slow.
@@ -487,7 +487,7 @@ const server = http.createServer(async (req, res) => {
     await page.route('**/api/market-data/sparklines/prepare', route => { heldHistory.push(route); });
     await swipe(160,304);
     await expect.poll(() => heldHistory.length).toBeGreaterThan(0);
-    await expect(page.locator('.mobile-pull-refresh')).toBeEmpty({timeout:1500});
+    await expect(page.locator('.mobile-watch .mobile-pull-refresh')).toBeEmpty({timeout:1500});
     assert(heldHistory.length > 0 && heldQuotes.length > 0, 'supplier quotes and history remain pending when pull feedback closes');
     await page.screenshot({animations: "disabled",path:path.join(output,'pull-complete-history-pending.png')});
     for (const route of heldHistory) await route.fulfill({json:{as_of:Date.now(),items:[],preparation:'ready'}});

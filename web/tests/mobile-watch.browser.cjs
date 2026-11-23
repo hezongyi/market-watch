@@ -105,9 +105,12 @@ const server=http.createServer(async(req,res)=>{
   assert(subscription,'hidden Watch retains its quote listener');
   const beforeLive=await page.locator('.mobile-watch-row').first().locator('.mobile-spark svg').innerHTML(),beforeLiveHistory=sparkReads;
   for(const stream of streams)stream.write('data: '+JSON.stringify({listener:subscription.listener,generation:subscription.generation,sequence:1,type:'quotes',quotes:[{s:'ok',v:{short_name:'TEST',lp:124.56,chp:2.1,fetch_status:'ok',quote_time:Date.now()}}]})+'\n\n');
+  await expect(page.locator('.mobile-watch-price').first()).toContainText('123.45');
+  assert.equal(sparkReads,beforeLiveHistory,'hidden live tail must not trigger historical requests');
+  await page.getByRole('link',{name:'自选',exact:true}).click();
   await expect(page.locator('.mobile-watch-price').first()).toContainText('124.56');
   await expect.poll(()=>page.locator('.mobile-watch-row').first().locator('.mobile-spark svg').innerHTML(),{timeout:2000,message:'received quote must update the sparkline immediately without waiting for historical refresh'}).not.toBe(beforeLive);
-  assert.equal(sparkReads,beforeLiveHistory,'live tail must not trigger historical requests');
+  assert(sparkReads<=beforeLiveHistory+1,'returning to Watch refreshes history once without extra live-tail requests');
   // Simulate Android WebView visibility while another app is in front.
   await page.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));});
   await expect.poll(()=>streams.size).toBe(0);

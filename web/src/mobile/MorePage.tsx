@@ -140,7 +140,7 @@ export default function MorePage({
   const [switchServer, setSwitchServer] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const pendingRecords = useRef(false);
-  useEffect(() => connection?.observe(setTransport), [connection]);
+  useEffect(() => visible ? connection?.observe(setTransport) : undefined, [connection, visible]);
   async function refresh() {
     if (!online) {
       report("连接核验后可读取服务状态");

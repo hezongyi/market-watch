@@ -556,6 +556,36 @@ const assert = require("node:assert/strict"),
   releaseObservation({ok:true});await cleaning;assert.equal(finished,true);
   sandbox.testAPI=async()=>{throw Error("server unavailable");};
   await assert.rejects(sync.action({action:"observe",event_id:"s:log",kind:"handled",wait_for_sync:true}),/server unavailable/);
+  // Mobile empty polls must retain history references/cursor without rewriting the full cache.
+  const idle = fixture(); idle.pending.clear(); idle.runtime.mobile = true;
+  idle.runtime.after = "same"; idle.runtime.epoch = "epoch";
+  idle.runtime.state.events = [live];
+  let progressWrites = 0, pollCount = 0;
+  idle.runtime.store.saveProgress = async () => { progressWrites++; };
+  sandbox.testAPI = async path => {
+    assert(path.startsWith("/notification-center/changes")); pollCount++;
+    return {changes:[],after:"same",epoch:"epoch",server_time:Date.now(),more:false,unread:0};
+  };
+  const originalEvents = idle.runtime.state.events;
+  await idle.runtime.cycle(0);
+  assert.equal(progressWrites, 0, "empty mobile polls do not rewrite 200 cached events");
+  assert.equal(idle.runtime.state.events, originalEvents);
+  // Catch-up yields between bounded batches while preserving every accepted alert and cursor.
+  const catchup = fixture(); catchup.pending.clear(); catchup.runtime.mobile = true;
+  catchup.runtime.after="cursor-0";catchup.runtime.epoch="epoch";
+  const durableCursors=[]; const alerts=[]; let changeCalls=0;
+  catchup.runtime.store.saveProgress=async (...args)=>{durableCursors.push(args[1]);alerts.push(...args[6]);};
+  sandbox.testAPI=async path=>{
+    assert(path.includes("/changes?") && path.endsWith("&limit=50")); changeCalls++;
+    return {changes:[{kind:"created",event_id:"s:trade-"+changeCalls,body:{...live,id:"s:trade-"+changeCalls,source_kind:"chart_alert",kind:"alert",attention:true}}],
+      after:"cursor-"+changeCalls,epoch:"epoch",server_time:Date.now(),more:changeCalls<2,unread:0,alert_unread:changeCalls};
+  };
+  await catchup.runtime.cycle(0);
+  assert.equal(changeCalls,1,"mobile catch-up yields after one batch");
+  await catchup.runtime.cycle(0);
+  assert.deepEqual(durableCursors,["cursor-1","cursor-2"]);
+  assert.deepEqual(alerts.map(x=>x.id),["s:trade-1","s:trade-2"],"no skipped trading alert");
+  assert.equal(catchup.runtime.state.alertUnread,2);
   console.log(
     "PASS notification intake isolation, permanent rejection, accepted projection gap and business outcome",
   );

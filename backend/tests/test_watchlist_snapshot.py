@@ -25,6 +25,7 @@ def test_mixed_snapshot_never_opens_upstream_and_keeps_real_observation(database
     assert rows[0]['v']['lp'] == 1.123
     assert rows[0]['n'] == 'MWP:'+META['id']
     assert rows[0]['v']['read_at'] == stamp
+    assert rows[0]["v"]["display_precision"] == META["precision"]
     assert len(rows)==2
 
 
