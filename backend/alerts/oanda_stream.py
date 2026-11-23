@@ -427,6 +427,7 @@ class OandaPractice:
         trace = TransportTrace()
         trace.phase, trace.route = "request", "upstream"
         last_record = None
+        stale_since = None
         response = None
         # A failed proxy TLS upgrade can leave HTTPcore's CONNECT connection
         # ACTIVE, occupying the only pool slot. Each owned stream attempt has
@@ -458,8 +459,24 @@ class OandaPractice:
                     for raw in decoder.feed(chunk):
                         sequence += 1
                         last_record = time.monotonic()
-                        yield price_event(raw, identities, epoch=epoch, sequence=sequence,
-                                          received_at=self.clock())
+                        received_at = self.clock()
+                        event = price_event(raw, identities, epoch=epoch, sequence=sequence,
+                                            received_at=received_at)
+                        source_time = event.source_time if isinstance(event, QuoteEvent) else event['source_time']
+                        age = received_at - source_time
+                        if 0 <= age <= 15000:
+                            # A fresh heartbeat proves transport progress even
+                            # when an individual instrument's snapshot is old.
+                            stale_since = None
+                        elif stale_since is None:
+                            stale_since = received_at
+                        elif received_at - stale_since >= 15000:
+                            log.warning('pricing_stream_stale epoch=%s source_age_ms=%s stale_ms=%s',
+                                epoch, age, received_at - stale_since)
+                            # Records arriving is not enough: buffered old data
+                            # must enter the existing bounded reconnect path.
+                            raise httpx.ReadTimeout('OANDA stream source time is persistently delayed')
+                        yield event
                 decoder.finish()
         except httpx.HTTPError as error:
             phase, route, kind, status, body_kind, elapsed = trace.failure(error, response)

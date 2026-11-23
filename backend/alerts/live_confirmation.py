@@ -25,6 +25,19 @@ def health(db, state):
     return dict(row.value) if row and row.value.get('epoch') == state.epoch else {}
 
 
+def advance_query(db, state, start, end):
+    """Advance a successfully retried prefix without certifying unknown minutes.
+
+    The caller must first exclude observed-but-unconfirmed minutes. Keep the
+    incident and its original evidence open until actual current data recovers.
+    """
+    value = health(db, state)
+    if value.get('open') and start <= value.get('window_start', start) < end:
+        row = db.get(Preference, 'live_confirmation:v1:' + state.dataset_id)
+        row.value = {**value, 'window_start': end,
+                     'window_end': max(value.get('window_end', end), end)}
+
+
 def sampling_evidence(db, state, *, result=None):
     """Safe sampling evidence, independent of the confirmation incident."""
     key = 'live_sampling:v1:' + state.dataset_id

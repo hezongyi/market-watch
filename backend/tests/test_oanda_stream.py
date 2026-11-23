@@ -115,6 +115,37 @@ def test_two_instruments_use_one_stream_and_snapshot():
     assert events[0].connection_epoch == 3 and events[1]["type"] == "heartbeat"
 
 
+def test_continuously_delayed_stream_exits_instead_of_staying_connected(caplog):
+    class Delayed(httpx.SyncByteStream):
+        def __iter__(self):
+            for _ in range(4):
+                yield (json.dumps(price()) + "\n").encode()
+
+    clock = iter((125000, 135000, 145000, 155000))
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(
+            200, stream=Delayed()))) as client:
+        adapter = OandaPractice(token="private-token", account_id="private-account",
+            stream_client=client, rest_client=client, clock=lambda: next(clock))
+        events = adapter.stream({"EUR_USD": oanda_identity()}, epoch=3)
+        assert next(events).received_at == 125000
+        assert next(events).received_at == 135000
+        with pytest.raises(httpx.ReadTimeout, match="source"):
+            next(events)
+    assert "pricing_stream_stale" in caplog.text
+    assert "private-token" not in caplog.text and "private-account" not in caplog.text
+
+
+def test_fresh_heartbeat_prevents_reconnecting_for_one_old_snapshot():
+    records = [price(), {"type": "HEARTBEAT", "time": "135.0"}, price(),
+               {"type": "HEARTBEAT", "time": "155.0"}]
+    clock = iter((125000, 135000, 145000, 155000))
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(
+            200, content="".join(json.dumps(row) + "\n" for row in records)))) as client:
+        adapter = OandaPractice(token="test", account_id="test-account",
+            stream_client=client, rest_client=client, clock=lambda: next(clock))
+        assert len(list(adapter.stream({"EUR_USD": oanda_identity()}, epoch=3))) == 4
+
+
 @pytest.mark.parametrize("phase", ["receive_headers", "receive_body"])
 def test_stream_timeout_identifies_actual_http_phase_without_private_fields(caplog, phase):
     class Handler(BaseHTTPRequestHandler):
