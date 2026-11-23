@@ -427,7 +427,7 @@ class OandaPractice:
         trace = TransportTrace()
         trace.phase, trace.route = "request", "upstream"
         last_record = None
-        stale_since = None
+        delayed = {}
         response = None
         # A failed proxy TLS upgrade can leave HTTPcore's CONNECT connection
         # ACTIVE, occupying the only pool slot. Each owned stream attempt has
@@ -464,18 +464,21 @@ class OandaPractice:
                                             received_at=received_at)
                         source_time = event.source_time if isinstance(event, QuoteEvent) else event['source_time']
                         age = received_at - source_time
+                        key = raw.get('instrument', 'HEARTBEAT')
                         if 0 <= age <= 15000:
-                            # A fresh heartbeat proves transport progress even
-                            # when an individual instrument's snapshot is old.
-                            stale_since = None
-                        elif stale_since is None:
-                            stale_since = received_at
-                        elif received_at - stale_since >= 15000:
-                            log.warning('pricing_stream_stale epoch=%s source_age_ms=%s stale_ms=%s',
-                                epoch, age, received_at - stale_since)
-                            # Records arriving is not enough: buffered old data
-                            # must enter the existing bounded reconnect path.
-                            raise httpx.ReadTimeout('OANDA stream source time is persistently delayed')
+                            delayed.pop(key, None)
+                        elif age > 15000:
+                            since, previous = delayed.get(key, (received_at, received_at))
+                            # One old snapshot, or sparse unchanged quotes, is
+                            # not continuous transport delay. Fresh heartbeats
+                            # must not mask actively arriving delayed prices.
+                            if received_at - previous > 15000:
+                                since = received_at
+                            delayed[key] = (since, received_at)
+                            if received_at - since >= 15000:
+                                log.warning('pricing_stream_stale epoch=%s source_age_ms=%s stale_ms=%s',
+                                    epoch, age, received_at - since)
+                                raise httpx.ReadTimeout('OANDA stream source time is persistently delayed')
                         yield event
                 decoder.finish()
         except httpx.HTTPError as error:

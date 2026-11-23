@@ -135,7 +135,7 @@ def test_continuously_delayed_stream_exits_instead_of_staying_connected(caplog):
     assert "private-token" not in caplog.text and "private-account" not in caplog.text
 
 
-def test_fresh_heartbeat_prevents_reconnecting_for_one_old_snapshot():
+def test_sparse_old_snapshots_with_fresh_heartbeat_do_not_restart_stream():
     records = [price(), {"type": "HEARTBEAT", "time": "135.0"}, price(),
                {"type": "HEARTBEAT", "time": "155.0"}]
     clock = iter((125000, 135000, 145000, 155000))
@@ -144,6 +144,18 @@ def test_fresh_heartbeat_prevents_reconnecting_for_one_old_snapshot():
         adapter = OandaPractice(token="test", account_id="test-account",
             stream_client=client, rest_client=client, clock=lambda: next(clock))
         assert len(list(adapter.stream({"EUR_USD": oanda_identity()}, epoch=3))) == 4
+
+
+def test_fresh_heartbeats_do_not_mask_continuously_delayed_prices():
+    records = [price(), {"type": "HEARTBEAT", "time": "130.0"}, price(),
+               {"type": "HEARTBEAT", "time": "140.0"}, price()]
+    clock = iter((125000, 130000, 135000, 140000, 145000))
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(
+            200, content="".join(json.dumps(row) + "\n" for row in records)))) as client:
+        adapter = OandaPractice(token="test", account_id="test-account",
+            stream_client=client, rest_client=client, clock=lambda: next(clock))
+        with pytest.raises(httpx.ReadTimeout, match="source"):
+            list(adapter.stream({"EUR_USD": oanda_identity()}, epoch=3))
 
 
 @pytest.mark.parametrize("phase", ["receive_headers", "receive_body"])
