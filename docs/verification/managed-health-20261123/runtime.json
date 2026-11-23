@@ -1,0 +1,204 @@
+{
+  "sample_window": [
+    "2026-11-23T15:49:48.262036+00:00",
+    "2026-11-23T15:51:48.404128+00:00"
+  ],
+  "samples": 5,
+  "live": {
+    "GBPJPY": {
+      "quality": [
+        "healthy",
+        "healthy",
+        "healthy",
+        "healthy",
+        "healthy"
+      ],
+      "quote_age_ms": [
+        836,
+        6296
+      ],
+      "confirmed_first": 1795448940000,
+      "confirmed_last": 1795449060000,
+      "sequence_first": 961,
+      "sequence_last": 3130,
+      "final_ready": true,
+      "errors": 0
+    },
+    "USDJPY": {
+      "quality": [
+        "healthy",
+        "healthy",
+        "healthy",
+        "healthy",
+        "healthy"
+      ],
+      "quote_age_ms": [
+        848,
+        6491
+      ],
+      "confirmed_first": 1795448940000,
+      "confirmed_last": 1795449060000,
+      "sequence_first": 959,
+      "sequence_last": 3129,
+      "final_ready": true,
+      "errors": 0
+    },
+    "GBPUSD": {
+      "quality": [
+        "healthy",
+        "healthy",
+        "healthy",
+        "healthy",
+        "healthy"
+      ],
+      "quote_age_ms": [
+        1026,
+        6369
+      ],
+      "confirmed_first": 1795448940000,
+      "confirmed_last": 1795449060000,
+      "sequence_first": 960,
+      "sequence_last": 3123,
+      "final_ready": true,
+      "errors": 0
+    },
+    "EURUSD": {
+      "quality": [
+        "healthy",
+        "healthy",
+        "healthy",
+        "healthy",
+        "healthy"
+      ],
+      "quote_age_ms": [
+        841,
+        6410
+      ],
+      "confirmed_first": 1795448940000,
+      "confirmed_last": 1795449060000,
+      "sequence_first": 958,
+      "sequence_last": 3127,
+      "final_ready": true,
+      "errors": 0
+    },
+    "XAUUSD": {
+      "quality": [
+        "healthy",
+        "healthy",
+        "healthy",
+        "healthy",
+        "healthy"
+      ],
+      "quote_age_ms": [
+        1056,
+        6561
+      ],
+      "confirmed_first": 1795448940000,
+      "confirmed_last": 1795449060000,
+      "sequence_first": 957,
+      "sequence_last": 3126,
+      "final_ready": true,
+      "errors": 0
+    },
+    "AUDJPY": {
+      "quality": [
+        "healthy",
+        "healthy",
+        "healthy",
+        "healthy",
+        "healthy"
+      ],
+      "quote_age_ms": [
+        1123,
+        6308
+      ],
+      "confirmed_first": 1795448940000,
+      "confirmed_last": 1795449060000,
+      "sequence_first": 962,
+      "sequence_last": 3124,
+      "final_ready": true,
+      "errors": 0
+    },
+    "USDCAD": {
+      "quality": [
+        "healthy",
+        "healthy",
+        "healthy",
+        "healthy",
+        "healthy"
+      ],
+      "quote_age_ms": [
+        670,
+        7428
+      ],
+      "confirmed_first": 1795448940000,
+      "confirmed_last": 1795449060000,
+      "sequence_first": 947,
+      "sequence_last": 3128,
+      "final_ready": true,
+      "errors": 0
+    },
+    "NZDUSD": {
+      "quality": [
+        "recovering",
+        "healthy",
+        "healthy",
+        "healthy",
+        "healthy"
+      ],
+      "quote_age_ms": [
+        1063,
+        7530
+      ],
+      "confirmed_first": 1795448880000,
+      "confirmed_last": 1795449060000,
+      "sequence_first": 951,
+      "sequence_last": 3125,
+      "final_ready": true,
+      "errors": 0
+    },
+    "AUDUSD": {
+      "quality": [
+        "healthy",
+        "healthy",
+        "healthy",
+        "healthy",
+        "healthy"
+      ],
+      "quote_age_ms": [
+        1561,
+        6636
+      ],
+      "confirmed_first": 1795448940000,
+      "confirmed_last": 1795449060000,
+      "sequence_first": 955,
+      "sequence_last": 3079,
+      "final_ready": true,
+      "errors": 0
+    }
+  },
+  "all_81_aggregates_caught_up": true,
+  "datasets_available": 21,
+  "hk": {
+    "latest_daily_trading_date": "2026-11-23",
+    "D1_W1_MN": "published",
+    "close": "27.52"
+  },
+  "postgres": {
+    "since": "2026-11-23T15:48:36Z",
+    "until": "2026-11-23T15:53:28.868300+00:00",
+    "errors": 0,
+    "deadlocks": 0
+  },
+  "runtime": {
+    "market-runtime": {
+      "rollover_failures": 0,
+      "errors": 0
+    },
+    "data-worker": {
+      "rollover_failures": 0,
+      "errors": 0
+    }
+  },
+  "unchanged_business": true
+}
