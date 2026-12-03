@@ -2,7 +2,7 @@
 
 ## 候选、范围与分类
 
-基线 `origin/main@f6ce9d33`，工作分支 `feat/dev-closeout-20261203`，成果来源 `fix/managed-health-20261123@46d29433`。应用源码保持来源版本不变，本次补充 Issue 草案、脱敏代理事件、收口证据，并同步一处旧测试的通知预期。
+基线 `origin/main@f6ce9d33`，工作分支 `feat/dev-closeout-20261203`，成果来源 `fix/managed-health-20261123@46d29433`。应用源码保持来源版本不变，本次补充 Issue 草案、脱敏代理事件、收口证据，并同步旧测试的通知预期与固定时钟隔离。
 
 相对 main 的原始成果有 21 个提交：#147 的六个原始提交、十二个其他普通提交及三个集成合并提交。main 和 #147 head `45f2aee9` 都是收口候选的祖先，无需重放旧冲突。完整需求与范围见 [Issue 草案](../../issues/dev-closeout-20261203.md)。
 
@@ -32,6 +32,10 @@
 其他测试入口限制也已区分：Vite 在只读 node_modules 下需要独立临时目录；许可图表流程需要完整 native 构建和明确的 probe 路径。本地 ops 全量尝试因应用镜像不含 Docker CLI 停止，不宣称其通过，交由 PR 的标准 CI runner 执行完整 ops/Compose 检查。PR CI 尚需以 GitHub 最终结果为准，不能引用 #147 的旧绿灯。
 
 首轮完整 CI 发现 `test_composite_alerts.py` 的旧测试仍要求 15–30 秒已恢复报价缺口发送两条系统通知，与本次收口的短故障抑制规格冲突。独立执行同用例复现（1 failed / 1 passed）；同步系统通知/Outbox 数量为零、随后真实触发仅一条 Outbox。保留缺口审计、基准重建、无误触发及后续真实触发/去重断言；长缺口与真实投递后恢复通知仍由既有 execution 用例覆盖。随后 composite_alerts 与 price_alert_execution 两文件 **59 passed**，增量 Standards/Spec 均通过。不修改应用行为来迎合旧断言。
+
+第二轮 CI 在通过 1011 项后发现 `test_confirmation_session.py` 的固定历史夹具只冻结 worker/adapter 时钟，遗漏 `live_window`；真实日期超过夹具 30 天后触发正确的保留窗口限制。仅补齐该测试的时钟冻结，保留全部探测次数、闭市跳过及错误状态断言；完整文件 **10 passed**，增量 Standards/Spec 各 0 项发现。应用的 30 天窗口策略不变。
+
+本地额外全量探索运行在未提供 PostgreSQL 的应用镜像内，结果为 1938 passed、651 skipped、2 failed、3 errors 后按上限停止，不能认定全量通过。其中一项为上述时钟问题；FXCM 取消测试依赖的 `/usr/bin/python3` 不在精简应用镜像中，临时 runner 补齐解释器路径后完整 FXCM 文件 **29 passed**，不修改产品或测试。三项 provider fixture 错误为缺少 `TEST_POSTGRES_URL`；完整带 PostgreSQL 的 CI 仍是最终门槛。
 
 ## 实际运行版本对照
 
