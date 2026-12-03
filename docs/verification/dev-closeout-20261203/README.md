@@ -2,7 +2,7 @@
 
 ## 候选、范围与分类
 
-基线 `origin/main@f6ce9d33`，工作分支 `feat/dev-closeout-20261203`，成果来源 `fix/managed-health-20261123@46d29433`。应用源码保持来源版本不变，本次补充 Issue 草案、脱敏代理事件及收口证据。
+基线 `origin/main@f6ce9d33`，工作分支 `feat/dev-closeout-20261203`，成果来源 `fix/managed-health-20261123@46d29433`。应用源码保持来源版本不变，本次补充 Issue 草案、脱敏代理事件、收口证据，并同步一处旧测试的通知预期。
 
 相对 main 的原始成果有 21 个提交：#147 的六个原始提交、十二个其他普通提交及三个集成合并提交。main 和 #147 head `45f2aee9` 都是收口候选的祖先，无需重放旧冲突。完整需求与范围见 [Issue 草案](../../issues/dev-closeout-20261203.md)。
 
@@ -30,6 +30,8 @@
 继续运行剩余价格并发用例时，首个测试库的 512 MiB tmpfs 被 WAL 占满并退出，该轮不能计为通过。故障状态及日志已私存，未删除故障容器；其临时合成数据随 tmpfs 卸载丢失，无法事后补作 dump，不宣称完成该库归档。后续测试库显式使用 1 GiB tmpfs、128 MiB max_wal_size、30 秒 checkpoint，余下 24 项全部通过。以上均为任务合成测试库，不涉及开发或生产数据库。
 
 其他测试入口限制也已区分：Vite 在只读 node_modules 下需要独立临时目录；许可图表流程需要完整 native 构建和明确的 probe 路径。本地 ops 全量尝试因应用镜像不含 Docker CLI 停止，不宣称其通过，交由 PR 的标准 CI runner 执行完整 ops/Compose 检查。PR CI 尚需以 GitHub 最终结果为准，不能引用 #147 的旧绿灯。
+
+首轮完整 CI 发现 `test_composite_alerts.py` 的旧测试仍要求 15–30 秒已恢复报价缺口发送两条系统通知，与本次收口的短故障抑制规格冲突。独立执行同用例复现（1 failed / 1 passed）；同步系统通知/Outbox 数量为零、随后真实触发仅一条 Outbox。保留缺口审计、基准重建、无误触发及后续真实触发/去重断言；长缺口与真实投递后恢复通知仍由既有 execution 用例覆盖。随后 composite_alerts 与 price_alert_execution 两文件 **59 passed**，增量 Standards/Spec 均通过。不修改应用行为来迎合旧断言。
 
 ## 实际运行版本对照
 
