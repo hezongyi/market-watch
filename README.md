@@ -1,88 +1,74 @@
 # 守望 · Market Watch
 
-当前分支候选（2026-10-26）：Advanced Charts 为唯一业务前端，网页与 MCP 共用 ChartAlert；旧 Watch、兼容图表和历史演练的活动入口已退役，历史记录保留。一个 Web 镜像提供同源静态资源、API、MCP 和 SSE。告警循环仍由 API 持有，API 停机期间判定暂停。实施及验证见 [完成审计](docs/verification/single-frontend-20261026/completion-audit.md)。以下版本段落属于历史交付，不代表本候选已发布生产。
+个人使用、个人维护的行情与告警工具。支持外汇、黄金、加密资产和股票的原生行情、自建历史与实时接续，提供专业图表、Python 指标、后台告警、通知、手机端及 MCP。
 
-个人外汇、黄金和比特币监控网站。当前源码版本 **v1.26.0**，改进 Python 指标结果复用、参数切换与布局恢复，统一 OANDA 平台历史和实时 candle 的账户价格口径。新增可回退迁移 `av49_indicator_demands`，无新增依赖；验收范围、已知边界与生产前检查见 [源码交付](docs/indicator-parity-v1.26.0-source-delivery.md)。
+**当前源码基线：v2.0.18，main `47967ff7`（2026-12-04）。** PR #149 已合并，PR CI 与合并后的 main CI 均通过。源码标签、运行镜像和生产部署分别记录，不能从 Git tag 推断实例已升级。
 
-本次为源码发布。Ubuntu 真实行情及组合行情已复验，用户认可指标加载体验并决定收口；严格性能矩阵原始未达标记录保留。正式生产迁移、开盘新柱接续及休市重启后的报价恢复仍须按发布清单验证。历史生产交付见 [v1.25.7 记录](docs/oanda-rest-v1.25.7-production-delivery.md)，实际生产版本须在部署前只读核实。
+[当前状态与后续事项](docs/current-status.md) · [操作指南](docs/operating-guide.md) · [版本身份与历史](docs/versioning.md) · [开发约束](AGENTS.md)
 
-v1.14.1 保留固定自建历史、实时接续组合及可审计修订；部署前需迁移至 `aq44_aggregation_service_order`，按发布身份执行覆盖 `--until-complete --verify`。应用回退及重新升级步骤见 [发布说明](docs/verification/issue-13/release-pr.md)；本次为源码发布。
+## 功能与边界
 
-v1.13.0 新增主图空白处双击最大化／恢复，并加强 Ubuntu 验收退役的 PG/TLS 镜像身份校验；发布范围见 [v1.13.0 交付](docs/chart-maximize-v1.13.0-source-delivery.md)。
+- Web 以 Advanced Charts 为业务图表入口；手机 `/m/` 与 Android WebView 壳复用网页业务能力。
+- 原生行情按供应商能力提供；自建行情维护不可变历史版本，可选择实时接续。不同来源、账户和价格口径保持独立身份。
+- HTTP 与 MCP 共用查询和 ChartAlert 用例；告警使用版本、生命周期及幂等事务管理，事件与 Outbox 保持一致。
+- ChartAlert 支持价格、区间、画线及已支持指标条件，提供有限触发次数、事件定位、参考价格和时区显示。
+- Android 壳当前为 `0.1.6 / versionCode 7`；通知通过 ntfy 投递，点击与确认分别处理，不由网页连接承担锁屏投递。
+- 旧 Watch、兼容图表及历史演练的活动入口已退役，历史记录和必要兼容数据保留。旧 Android 精确响停工程也属于历史实现。
 
-v1.12.1 增加 Ubuntu 专用 BuildKit、任务归属构建、数据库恢复验证后的验收退役和磁盘监控；维护版本说明见 [v1.12.1 交付](docs/ubuntu-docker-v1.12.1-source-delivery.md)。
+## 运行职责
 
-v1.12.0 新增多图范围映射、原生同步设置和按实际操作图跟随的柱宽同步；矩形高低价标签只左右避让。源码发布、Ubuntu验收及运行镜像边界见 [v1.12.0 交付](docs/chart-range-v1.12.0-source-delivery.md)。
+| 服务 | 当前职责 |
+|---|---|
+| api | HTTP、MCP、认证与查询；不持有持续告警循环 |
+| market-runtime | 自建报价与确认、组合聚合、告警指标、ChartAlert 判定及基线激活 |
+| data-worker | 原生行情浏览需求、历史网络与计算、图表准备、候选准备和有界保留处理 |
+| notification-worker | 简报生成、通知投影、到期投递、通知保留及运行健康提醒 |
+| web | 同源静态页面与 API/MCP/SSE 转发 |
 
-v1.11.0 新增 Advanced Charts 后台持久价格、区间、画线及四指标告警，支持单次或有限 2/3 次触发；关闭网页仍继续监控。审阅修复、Ubuntu 实例及源码发布见 [v1.11.0 交付](docs/chart-alerts-v1.11.0-source-delivery.md)。
+API 停机不会暂停 market-runtime 的判定，但会影响网页操作和经 API 到达的确认。历史初始化与修复仍需要 data-worker。行情、确认 K 线、具体规则和手机实收应分别验证。
 
-v1.10.0 新增原生 HTTP MCP，默认关闭，使用独立 agent 凭据并提供 13 项能力。接入见[原生 MCP 使用文档](docs/native-mcp-usage.md)，源码发布和真实验收来源见[v1.10.0 交付](docs/native-mcp-v1.10.0-source-delivery.md)。本次只发布源码；生产状态以[v1.8.0 生产记录](docs/chart-v1.8.0-delivery.md)为准。
+职责入口见 [告警与指标维护](docs/strategy-maintenance.md)。部署模板为 [compose.production.yaml](compose.production.yaml)，实际实例须按有效配置核实。
 
-v1.7.0 增加原生视窗历史储备，并修复缓存重置及 Yahoo PG-only 储备边界。功能要求见 [实施计划](docs/native-viewport-history-buffer-plan.md)，发布与部署记录见 [v1.7.0 交付](docs/chart-v1.7.0-delivery.md)。
+## 当前开发实例
 
-版本变化见 [更新日志](CHANGELOG.md)，发布规则见 [版本维护](docs/versioning.md)。后续功能选项见[图表能力清单](docs/advanced-charts-v31-future-integration-capability-research.md)，MT4 接入路线见[Windows 桥接研究](docs/mt4-live-trading-bridge-research.md)。
+应用运行于 **Ubuntu 本机 Docker `mw-dev`**，入口为 <https://quant.kookvv.com:8443/m/>，本机 HTTPS 18443；业务数据库沿用既有远端开发数据库，已只读核对为 PostgreSQL 14.24。
 
-Android APK 的个人使用、低维护选型与手机界面分析见 [讨论与研究归档](docs/research/android-apk-discussion-record-20261011.md)，包含当前建议及早期通知研究的范围说明。
-
-历史 v1.7.0 发布：PR #6 已合入 main，附注标签 `v1.7.0` 指向 `e40eaac` 并已推送。Unraid 生产已从 v1.5.0 升级；四类镜像由该标签源码构建，实际镜像、备份恢复与验收见 [v1.7.0-production.json](deploy/releases/v1.7.0-production.json)。
-
-源码主目录：`/home/quant/repos/market-watch`；独立开发工作树继续保留。Python发行包名为`market-watch`，导入路径继续使用`alerts`。生产服务、数据库、部署和备份路径保留`trading-alerts`相关名称。既有隔离实例与历史镜像保留原清单；生产的后续升级以 v1.8.0 生产清单为准。生产已应用 `p17_volume`→`q18_yahoo_catalog` 加法迁移，仅增加目录元数据；此处 Yahoo 关闭状态属于该次历史交付；当前生产状态须在发布前只读核实。现行生产模板按 AGENTS.md 保持 `ALERTS_YAHOO_ENABLED=true`，并保留私有代理配置。历史量partial限制及既有Volume迁移/回退见[v1.3.3本机交付](docs/chart-v1.3.3-delivery.md)，账户回退要求见[v1.5.0源码交付](docs/chart-v1.5.0-source-delivery.md)。
-
-## 当前实例
-
-生产网站：**https://trade.kookvv.com:8443**，运行于Unraid（192.168.7.33），使用独立PostgreSQL14生产库。外汇/黄金为OANDA Practice Bid M1，比特币为Binance BTCUSDT成交价M1，系统自行聚合其他周期。
-
-Ubuntu为开发机，`.env`使用独立开发库，真实手机投递关闭。生产沿用已测试的ntfy.sh主题。凭据存放在受限文件中，不提交Git，也不通过网站提供。
-
-生产 PostgreSQL 已只读核实为 14.24；Market Watch 数据库和角色保留临时 `jit=off`。源码的应用默认策略为继承，可按服务显式开启或关闭。Ubuntu 开发／验收统一固定 PG14.24，根 Compose 使用新的 `postgres14-data`，不复用旧 PG17 数据目录。实现、验证和生产后续灰度范围见 [JIT 策略交付](docs/pg-jit-policy-implementation-20261015.md)。
-
-使用方法见[操作指南](docs/operating-guide.md)，版本、升级与回退见[Unraid部署](deploy/remote-docker.md)。
-
-## 指标预警
-
-ChartAlert 支持当前图表告警条件、来源绑定、有限触发次数与独立事件确认；具体能力由原生告警表单和服务端校验确定。网页与 MCP 使用相同的配置、版本及幂等事务。代码入口与维护边界见 [告警与指标维护](docs/strategy-maintenance.md)。
-
-## 本地开发
-
-需要 Python 3.11+、Node 22+，每项任务使用独立 worktree、依赖目录与 Ubuntu Docker project。按 [AGENTS.md](AGENTS.md) 和 [Ubuntu Docker 生命周期](deploy/ubuntu/README.md) 使用受管构建、独立 PostgreSQL 14.24、端口及私有配置；不在 Unraid 启动开发实例。完整 Web 构建需要本机固定版本许可图表库，库文件不提交 Git。
-
-本候选实际运行地址、镜像 ID 和保留数据库的启动/停止命令见 [验收进度](docs/verification/single-frontend-20261026/progress.md)。新任务应另建 project 和私有配置，不复用本任务的可写数据库。
-
-## 验证
+持久入口：
 
 ```bash
-.venv/bin/pytest -q
-.venv/bin/ruff check backend
-cd web
-npm run build
+mw-dev status
+mw-dev up
+mw-dev stop
 ```
 
-## 备份
+`up` / `stop` 会改变服务状态；先检查当前任务和实际 launcher。当前 launcher 使用私有展开配置，不能用源码 Compose 覆盖现有镜像、下载挂载或数据库设置。启动停止说明与实际镜像见[当前状态](docs/current-status.md)。
 
-当前实例可运行 `.venv/bin/python -m alerts.backup`，生成私密备份与校验清单。SQLite / PostgreSQL 恢复验证及每日任务见 [备份与恢复](deploy/backup-and-restore.md)。
+生产是独立的 Unraid 正式实例；当前版本须在具体发布任务中核实。本轮未发布生产。
 
-## 生产部署
+## 本地开发与验证
 
-生产使用独立 `compose.release.yaml`，复用 Unraid 现有 PG14；固定配置见 [v1.7.0-production.yaml](deploy/releases/v1.7.0-production.yaml)，操作步骤见 [部署手册](deploy/remote-docker.md)。该发布文件单独使用，不与旧 Compose 文件叠加。
+需要 Python 3.11+、Node 22+。从已核实的最新 `origin/main` 创建独立 worktree/branch。开发、验证与验收只在 Ubuntu Docker 进行；常规验收复用持久 `mw-dev`，破坏性数据库测试使用隔离数据库。
 
-API异常退出自动恢复、HTTPS浏览器登录及手机确认已验证；锁屏验收由用户确认通过，整机重启测试按用户要求取消，详见交付矩阵。使用ntfy原生应用，不开发配套APK。
+构建按 [Ubuntu Docker 生命周期](deploy/ubuntu/README.md) 使用 `mw-docker`，明确 task、project 和用途。不要在 Unraid 创建开发或测试实例。
 
-## 复用项目
+在准备好的 Ubuntu Docker 工具环境中，按改动选择：
 
-TA-Lib Python（BSD-2-Clause）、NumPy（BSD-3-Clause）、FastAPI（MIT）、React（MIT）、dukascopy-node（MIT）、ntfy。业务入口统一为 Advanced Charts；许可图表库需在本机单独安装，不随源码分发。旧 Watch、兼容图表和历史演练已退役，历史记录保留。锁文件固定实际安装依赖。
+```bash
+python -m pytest -q
+python -m ruff check backend
+cd web
+npm run build:ui
+```
 
-## 专业图表工作区（v1.1.0）
+`build:ui` 是公共 CI 的 UI 构建。完整图表构建使用 `npm run build`，需要本机固定版本的许可图表库；许可资源不提交 Git。真实 PostgreSQL 并发、原生图表及 Android 真机验收各有独立证据边界。
 
-当前直接进入 `/advanced-charts/:workspaceId?`，支持多工作区、多图同步、画线和 Python 指标；登录、账户与设置属于同一应用。下列 v1.1.0 链接仅作历史记录。
-[操作与维护](docs/chart-workspace-implementation.md) · [验收记录](docs/chart-workspace-acceptance.md)。
-专业图表已在 Unraid 生产部署；当前版本与验收以 v1.8.0 生产清单为准。
+Android 当前工程与验收入口见 [mobile/client/README.md](mobile/client/README.md)；本轮手动清单见[当前版本真机验收](docs/acceptance/mobile-current-20261204.md)。
 
-## 原生 MCP（开发分支）
+## 版本与发布
 
-为 Codex 等受控 agent 提供同进程 Streamable HTTP `/mcp`，通过注册表开放行情、指标、告警及已保存画线。默认关闭；使用独立可撤销 Bearer 凭据。实现、Codex 配置和隔离验收步骤见 [原生 MCP 使用与开发](docs/native-mcp-usage.md)。真实 HTTPS SDK/Codex 与图表告警组合验收见 [MCP 验收](docs/verification/native-mcp/acceptance.md)及 [v1.11.0 交付](docs/chart-alerts-v1.11.0-source-delivery.md)。
+- Git tag 标识源码集合；Python/web 包元数据目前仍为 `1.27.0`，不用于判定运行版本。
+- 发布与回退以源码 SHA、固定镜像引用、数据库 revision 和该次清单为依据。
+- [版本说明](docs/versioning.md)保留历史版本决策，[更新日志](CHANGELOG.md)记录源码变更；[源码收口证据](docs/verification/dev-closeout-20261203/README.md)说明 v2.0.18 的验收范围。
+- 合并、正式 tag 与生产部署按 [AGENTS.md](AGENTS.md) 的授权边界分别执行。
 
-## Ubuntu Docker 构建与资源回收
-
-本机使用专用BuildKit、任务归属标签和验收结束退役流程，缓存回收目标8 GiB；每日记录容量，低于20 GiB本地告警。构建与维护命令见 [Ubuntu Docker 生命周期](deploy/ubuntu/README.md)。
-
-当前前端构建和 Ubuntu 隔离验收见 [单前端验收记录](docs/verification/single-frontend-20261026/progress.md)，实现边界见 [收敛方案](docs/single-frontend-chartalert-consolidation-plan-20261026.md)。
+数据库和通知凭据、代理配置、TLS 私钥、许可库及完整浏览器状态均存放在仓库外或忽略目录中。

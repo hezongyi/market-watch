@@ -1,6 +1,6 @@
-# 守望 Android 外壳（A 阶段）
+# 守望 Android WebView 外壳
 
-当前应用基线 v2.0.6 / A06（最初从 v2.0.5 实施，2026-11-11 按用户要求变基）；本目录是新建工程，不恢复归档 Android 工程。
+当前源码基线为 v2.0.18，壳版本为 0.1.6 / versionCode 7；源码标签与 APK 版本独立。工程最初按 v2.0.6 / A06 创建，不恢复归档 Android 精确提醒工程。当前下载链路与真机步骤见[2026-12-04 验收清单](../../docs/acceptance/mobile-current-20261204.md)。
 
 - applicationId：`com.kookvv.marketwatch`，versionCode：`7`，versionName：`0.1.6`。
 - 工具链：JDK 17、Gradle 8.11.1（wrapper 固定 distribution SHA-256）、AGP 8.9.2、Kotlin 2.1.20、compile/target SDK 35、min SDK 26。
@@ -20,7 +20,7 @@ cd mobile/client
 ./gradlew :app:assembleDebug :app:lintDebug
 ```
 
-Debug APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。首次构建通过，lint 为 0 errors / 12 warnings（版本更新建议、中文资源化、图标/备份规则及已做运行时特性检查的提示）；不设 lint baseline。Debug 专用网络安全配置仅为 `192.168.7.232` 增加本任务公共开发 CA；私钥在 gitignored `.tools/dev-tls/`。Release 不包含该配置或 CA，仍使用系统信任链。发行签名使用仓库外的私有文件，当前未配置发行签名、未验收覆盖升级。不要提交 `local.properties`、签名文件、凭据或完整浏览器状态。
+Debug APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。首次构建通过，lint 为 0 errors / 12 warnings（版本更新建议、中文资源化、图标/备份规则及已做运行时特性检查的提示）；不设 lint baseline。Debug 专用网络安全配置仅为 `192.168.7.232` 增加开发 CA；私钥在 gitignored `.tools/dev-tls/`。Release 不包含该配置或 CA，仍使用系统信任链。首次构建时未配置发行签名；当前已发布 APK 的签名应以实际产物核实，覆盖升级仍需真机验证。不要提交 `local.properties`、签名文件、凭据或完整浏览器状态。
 
 Android 工具链可通过 `ANDROID_HOME`、`GRADLE_USER_HOME` 指向仓库外或已有任务的 SDK/缓存。下载的官方 Gradle 8.11.1 distribution 已校验与 wrapper 相同的 SHA-256。2026-11-17 设备 `adb devices -l` 为空；常规验收使用 Ubuntu 持久开发实例 `https://192.168.7.232:18443`。
 
