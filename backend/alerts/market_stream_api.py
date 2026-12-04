@@ -13,6 +13,7 @@ from . import market_stream as stream
 from .chart_data import FRAMES
 from .chart_indicators import validate
 from .chart_query import DataQuery
+from .query_errors import QueryError
 from .storage import CompositeRevision, Instrument, transaction
 
 
@@ -86,7 +87,18 @@ def resolve(body):
         from .provider_cache import identity as provider_identity
         from .provider_chart import metadata
 
-        meta = metadata(query.instrument)
+        if query.instrument.startswith("YAHOO:"):
+            try:
+                # Admission reuses maintained identity; workers still refresh
+                # metadata and invalidate adjusted history on supplier changes.
+                meta = metadata(query.instrument, cached_only=True)
+            except QueryError as error:
+                if error.status_code != 503:
+                    raise
+                # A seeded catalog has no price basis until first validation.
+                meta = metadata(query.instrument)
+        else:
+            meta = metadata(query.instrument)
         identity["dataset_id"] = provider_identity(meta, query.timeframe if body.kind == "bars" else "M1")
         identity["metadata"] = meta
         from .config import settings
@@ -137,6 +149,9 @@ def router(authenticated):
                                    body.generation, identity, query, state)
         except CompositeNotEstablished as error:
             raise HTTPException(422, {"code": "COMPOSITE_NOT_ESTABLISHED", "message": str(error), "retryable": False}) from None
+        except TimeoutError:
+            raise HTTPException(503, {"code": "SUBSCRIPTION_METADATA_TIMEOUT",
+                "message": "行情元信息暂不可用，请稍后重试", "retryable": True}) from None
         except (ValueError, TypeError, KeyError) as error:
             raise HTTPException(422, str(error)) from None
 
