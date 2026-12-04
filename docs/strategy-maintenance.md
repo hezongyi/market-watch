@@ -6,7 +6,7 @@
 
 - `chart_alert_domain.py`：条件、观测和纯判定；`chart_alert_service.py`：`AlertConfig`、版本、生命周期和事件/通知事务。
 - `chart_alert_application.py`：HTTP/MCP 共用的来源绑定、关联验证、用例组织、序列化和查询；两个 Adapter 分别转换协议错误，不互相调用。
-- `chart_alert_worker.py` 与 `composite_alerts.py`：读取已支持来源的输入并推进同一规则。`alert_monitor.py` 由 API 生命周期持有；API 停机期间判定暂停。
+- `chart_alert_worker.py` 与 `composite_alerts.py`：读取已支持来源的输入并推进同一规则。默认由 `market_runtime.py` 的 `chart_alert` 角色运行 `alert_monitor.py`；API 停机不会暂停判定。API 只承担协议与用例入口，历史初始化／修复由 `data_runtime.py` 负责。可选独立 `alert_runtime.py` 复用同一个告警所有权锁，不与默认内嵌判定并行启用。
 - `chart_indicators.py`：指标目录、参数校验及 `register(name, metadata, calculator)`；`indicator_state.py` 等保留递归计算起点和检查点。通用行情读取在 `chart_query.py`，供 HTTP/MCP/worker 共享。
 
 ## 修改规则与指标
@@ -17,4 +17,4 @@
 
 验证至少覆盖等号/上下穿、开始前不通知、临时/完成柱、重复观察、版本冲突、暂停恢复、次数与事件/Outbox 原子性。涉及行情时增加相同身份下 HTTP/MCP/worker 与图表读数的回归；涉及持久状态时使用独立 Ubuntu PostgreSQL 验证恢复和兼容性。测试位置为 `backend/tests/test_chart_alert_*`、`test_composite_alerts*` 和对应指标测试。
 
-网页不执行用户任意 Python 源码。当前候选的范围、验证和回退见 [完成审计](verification/single-frontend-20261026/completion-audit.md)。
+网页不执行用户任意 Python 源码。当前源码与运行身份见[当前状态](current-status.md)；单前端迁移历史见[完成审计](verification/single-frontend-20261026/completion-audit.md)。

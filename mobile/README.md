@@ -1,4 +1,6 @@
-# 守望 Android 提醒应用
+# 历史 Android 精确提醒工程
+
+本文件记录早期设备配对与精确响停实现，活动入口已退役，不是当前安装或验收指南。当前 Android WebView 壳为 [`client/`](client/README.md)，通知投递沿用 ntfy；当前版本的手动验收见[清单](../docs/acceptance/mobile-current-20261204.md)。以下构建和使用步骤仅作历史记录。
 
 本应用复用 ntfy 的到达广播作为同步提示，也每 5 秒向已配对的网站同步未确认事件。网络请求只访问用户配置的 HTTPS 网站；不会根据外部广播中的 URL 或内容直接响铃。
 

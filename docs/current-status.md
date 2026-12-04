@@ -1,0 +1,70 @@
+# 当前状态与后续事项
+
+更新：2026-12-04。此页是当前导航；专项验收保留原始日期、候选及边界，不批量改写历史文档。
+
+## 源码与检查
+
+- main 基线：`47967ff78d53aeb33eedb57c8e802b9e1d3ca030`，附注标签 `v2.0.18` 指向该提交。
+- PR #149 已合并，#147 已由其替代关闭；12 月 4 日检查时没有打开的 PR 或 Issue。
+- [PR CI](https://github.com/hezongyi/market-watch/actions/runs/47229510178)与[合并后 main CI](https://github.com/hezongyi/market-watch/actions/runs/47240447298)各 8 项成功。PR 完整后端 4674 passed、3 skipped，另有 PostgreSQL 兼容、运维、Web、Android 与 Compose 检查。
+- 合并后的 tree 与受测候选 `51e91bac` 相同。包元数据仍为 `1.27.0`；身份解释见[版本说明](versioning.md)。
+- 目前源码包含前日高低模板、最终收盘确认、事件定位、显示时区、手机性能及行情／历史恢复成果，详见[收口范围](issues/dev-closeout-20261203.md)与[验收记录](verification/dev-closeout-20261203/README.md)。
+
+## 实际运行与数据库
+
+2026-12-04 01:58 UTC 只读核对：应用在 Ubuntu 本机 Docker `mw-dev`，入口 <https://quant.kookvv.com:8443/m/>，本机 HTTPS 18443。业务数据库沿用既有 Unraid 开发库；没有在 Unraid 创建验收实例。
+
+| 服务 | 实际 image ID | 源码关系 |
+|---|---|---|
+| api、market-runtime、data-worker | `sha256:f291065d5a9587d348d939322f68e817889447e8efb7c6b69a6814fe8afa9359` | 已安装 Python 源码与 v2.0.18 一致 |
+| web | `sha256:e7ca008bd4a47a4cd7d1183f35ce4941b307d4dcf1b2d486a7d1ae77724e4eba` | 构建输入与 `7e4b17bf` 相同；本轮未替换镜像 |
+| notification-worker | `sha256:233bb3384e3196ac8a0add86e7500d8e4b424f4cd1dcf099ea4668b3a5a2a845` | 通知关键模块一致；11 个行情／历史模块保留较早版本 |
+
+通知组差异已记录，不能描述为“所有服务整包都与 tag 相同”，也不能仅据镜像较早认定通知故障。`ntfy` 与 TLS 服务保持原实例。
+
+数据库只读结果：PostgreSQL **14.24**，`alembic_version` 与当前源码唯一迁移 head 均为 **`bf59_history_block_sharing`**。API、行情及数据容器自 11 月 23 日启动，本轮镜像、启动时间、业务配置未改变。
+
+持久入口为 `mw-dev status`、`mw-dev up`、`mw-dev stop`。当前本机 launcher 读取私有 `~/.local/share/market-watch-dev/updates/mw-mobile-resume-20261117/run.json`，并使用既有远端开发库适配；不是直接按仓库默认 Compose 启动。需要定向操作时：
+
+```bash
+docker compose -p mw-dev \
+  -f ~/.local/share/market-watch-dev/updates/mw-mobile-resume-20261117/run.json \
+  ps
+# 确有该次任务授权时，使用相同参数定向 up -d --no-build --no-deps <服务> 或 stop <服务>。
+```
+
+生产为独立 Unraid 正式实例。本轮未重新核查其版本、传输镜像或部署应用；源码标签不代表生产已升级。
+
+## 当前职责
+
+- `api.py`：认证、HTTP/MCP、查询与业务请求，不启动持续告警循环。
+- `market_runtime.py`：报价与确认、组合聚合、告警指标、ChartAlert、激活及角色所有权。
+- `data_runtime.py`：供应商浏览需求、连接维护、历史网络／计算、图表准备、shadow 与保留处理。
+- `notification_runtime.py`：简报、通知投影、投递、保留及健康提醒。
+- Web 与 Android 壳复用手机业务界面，ntfy 承担手机通知线路。
+
+API 停机不暂停市场运行组判定。API ready、角色进度、报价、确认 K 线、规则执行与手机实收是六层不同证据。没有 active 规则时，角色心跳不能作为当前触发行为的证明。
+
+## 已知边界与本轮后续
+
+用户于 2026-12-04 认可整理、稳定性观察、真机验收及按测量优化，明确暂不考虑备份和恢复能力核查。本轮不重新纳入该项。
+
+| 项目 | 当前状态 | 后续依据 |
+|---|---|---|
+| 版本、运行文档 | 本分支已整理，等待 CI／合并 | [本轮范围](issues/runtime-status-20261204.md) |
+| 行情长期稳定性 | 有截止时间的只读观察进行中 | [本轮观察与测量](verification/runtime-status-20261204/README.md)；结束前不声明通过 |
+| Android 真机 | 用户选择按清单操作并反馈 | [当前版本手动清单](acceptance/mobile-current-20261204.md) |
+| 当前手机性能 | 三轮测量完成，发现 Yahoo 订阅约 8 秒后 500，进入独立修复 | [历史手机性能证据](verification/mobile-performance-20261123/README.md)；当前结果见本轮记录 |
+| ATR 判定时延 | 旧场景偏差保留，未被本次 CI 自动关闭 | [独立性能事项](verification/runtime-market-20261026/performance-followup-20261028.md) |
+| 真实备用供源自动切换 | 已有能力／fixture 合同，尚无真实备用供应商交付结论 | [运行组验收索引](verification/runtime-market-20261026/acceptance-matrix-index.md) |
+
+12 月 4 日 09:43–09:44（北京时间）三次采样中，9 个品种报价序号和确认前沿均推进，candle/recovery 均就绪；XAUUSD 报价年龄 279–1019 ms。NZDUSD 末次报价年龄 27742 ms，quote_ready=false。以上是短时结果；开闭市按会话证据分别解释，不插值、不伪造源时间。
+
+开发实例当时 active 规则为 0、自动投递关闭。当前手机测试和升级仍需实机结果。长期观察期间业务自然变化按采样时间记录，不把此处快照写成固定默认配置。
+
+## 历史入口
+
+- [交付历史](delivery-status.md)：早期阶段记录，顶部链接回本页。
+- [手机批次实施记录](plans/pending/README.md)：目录名 pending 不表示所有项目仍未实现。
+- [Android 当前工程](../mobile/client/README.md)：旧精确提醒工程仅存历史。
+- [XAUUSD 专用代理事件](verification/oanda-egress-20261201/README.md)：健康检查误判已修复，本轮不调整私有代理。
