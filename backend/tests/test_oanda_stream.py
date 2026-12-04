@@ -115,6 +115,90 @@ def test_two_instruments_use_one_stream_and_snapshot():
     assert events[0].connection_epoch == 3 and events[1]["type"] == "heartbeat"
 
 
+def test_continuously_delayed_stream_uses_actual_account_quotes(caplog):
+    class Delayed(httpx.SyncByteStream):
+        def __iter__(self):
+            for _ in range(4):
+                yield (json.dumps(price()) + "\n").encode()
+
+    clock = iter((125000, 135000, 145000, 155000))
+    def handle(request):
+        if request.url.host == 'stream-fxpractice.oanda.com':
+            return httpx.Response(200, stream=Delayed())
+        assert request.url.path.endswith('/pricing')
+        return httpx.Response(200, json={'prices': [{**price(), 'time': '154.0',
+            'asks': [{'price': '1.10003'}], 'tradeable': True}]})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        adapter = OandaPractice(token="private-token", account_id="private-account",
+            stream_client=client, rest_client=client, clock=lambda: next(clock))
+        events = adapter.stream({"EUR_USD": oanda_identity()}, epoch=3)
+        assert next(events).received_at == 125000
+        assert next(events).received_at == 135000
+        current = next(events)
+        assert current.sequence == 3 and current.connection_epoch == 3
+        assert current.source_time == 154000 and current.received_at == 155000
+        assert current.bid == '1.10001' and current.ask == '1.10003' and current.tradeable
+        events.close()
+    assert "pricing_stream_stale" in caplog.text
+    assert "pricing_stream_fallback" in caplog.text
+    assert "private-token" not in caplog.text and "private-account" not in caplog.text
+
+
+def test_sparse_old_snapshots_with_fresh_heartbeat_do_not_restart_stream():
+    records = [price(), {"type": "HEARTBEAT", "time": "135.0"}, price(),
+               {"type": "HEARTBEAT", "time": "155.0"}]
+    clock = iter((125000, 135000, 145000, 155000))
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(
+            200, content="".join(json.dumps(row) + "\n" for row in records)))) as client:
+        adapter = OandaPractice(token="test", account_id="test-account",
+            stream_client=client, rest_client=client, clock=lambda: next(clock))
+        assert len(list(adapter.stream({"EUR_USD": oanda_identity()}, epoch=3))) == 4
+
+
+def test_fresh_heartbeats_do_not_mask_continuously_delayed_prices():
+    records = [price(), {"type": "HEARTBEAT", "time": "130.0"}, price(),
+               {"type": "HEARTBEAT", "time": "140.0"}, price()]
+    clock = iter((125000, 130000, 135000, 140000, 145000, 155000))
+
+    def handle(request):
+        if request.url.host == 'stream-fxpractice.oanda.com':
+            return httpx.Response(200, content="".join(json.dumps(row) + "\n" for row in records))
+        return httpx.Response(200, json={'prices': [{**price(), 'time': '154.0'}]})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        adapter = OandaPractice(token="test", account_id="test-account",
+            stream_client=client, rest_client=client, clock=lambda: next(clock))
+        events = adapter.stream({"EUR_USD": oanda_identity()}, epoch=3)
+        for _ in range(4):
+            next(events)
+        current = next(events)
+        assert current.source_time == 154000 and current.sequence == 4
+        events.close()
+
+
+def test_quote_fallback_is_batched_cancellable_and_preserves_source_clock():
+    calls = []
+    stopped = threading.Event()
+
+    def handle(request):
+        calls.append(request)
+        assert request.url.params['instruments'] == 'EUR_USD,XAU_USD'
+        return httpx.Response(200, json={'prices': [price(), {**price(), 'instrument': 'XAU_USD'}]})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        adapter = OandaPractice(token='test', account_id='test-account', rest_client=client, clock=lambda: 125000)
+        events = adapter._quote_snapshots({'EUR_USD': oanda_identity(),
+            'XAU_USD': oanda_identity().model_copy(update={'provider_symbol': 'XAU_USD'})},
+            epoch=3, sequence=10, stopped=stopped.is_set)
+        first, second = next(events), next(events)
+        assert [first.sequence, second.sequence] == [11, 12]
+        assert first.source_time == second.source_time == 60123
+        assert first.received_at == second.received_at == 125000
+        stopped.set()
+        assert list(events) == [] and len(calls) == 1
+
+
 @pytest.mark.parametrize("phase", ["receive_headers", "receive_body"])
 def test_stream_timeout_identifies_actual_http_phase_without_private_fields(caplog, phase):
     class Handler(BaseHTTPRequestHandler):

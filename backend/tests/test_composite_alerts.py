@@ -439,8 +439,10 @@ def test_intrabar_quote_gap_without_worker_stale_check_rebuilds_baseline(databas
         assert evidence["observation_gap_ms"] == gap
         assert db.scalar(select(func.count()).select_from(SignalRow)) == 0
         assert db.scalar(select(func.count()).select_from(Notification).where(Notification.kind == "signal")) == 0
-        assert db.scalar(select(func.count()).select_from(Notification).where(Notification.kind == "system")) == 2
-        assert db.scalar(select(func.count()).select_from(Outbox)) == 2
+        # A recovered 15–30s sample gap keeps its audit and fresh baseline,
+        # but must not send stale failure/recovery phone notices.
+        assert db.scalar(select(func.count()).select_from(Notification).where(Notification.kind == "system")) == 0
+        assert db.scalar(select(func.count()).select_from(Outbox)) == 0
         assert evaluate(db, ident, now=stamp + gap) == []
     quote(gap + 1000, "1.11", 3)
     with database.begin() as db:
@@ -452,7 +454,7 @@ def test_intrabar_quote_gap_without_worker_stale_check_rebuilds_baseline(databas
         assert db.get(ChartAlert, ident).count == 1
         assert db.scalar(select(func.count()).select_from(SignalRow)) == 1
         assert db.scalar(select(func.count()).select_from(Notification).where(Notification.kind == "signal")) == 1
-        assert db.scalar(select(func.count()).select_from(Outbox)) == 3
+        assert db.scalar(select(func.count()).select_from(Outbox)) == 1
 
 
 def switching_rule(database, monkeypatch):

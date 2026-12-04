@@ -927,6 +927,12 @@ def commit_confirmation(ownership, epoch, batch, *, now=None, operation="candles
                 for at in range(pending_start, pending_end, 60000))))
         if fully_confirmed:
             outcome(db, state, stamp=stamp)
+        elif operation == 'candles' and not pending_observations:
+            # Successful empty responses do not prove closure, but must not
+            # pin recovery forever to a historical unknown/closed interval.
+            from .live_confirmation import advance_query
+
+            advance_query(db, state, batch.window_start, batch.window_end)
         late = next((row for row in pending_observations if stamp >= row.start+90000), None)
         if operation == 'candles' and late:
             late.failures += 1

@@ -119,6 +119,25 @@ function event(index) {
     ack_at: null,
   };
 }
+let displayTimezone = "Asia/Shanghai", displayFailure = false;
+const quoteSubscriptions = new Map(), quoteStreams = new Map(), quoteOverrides = new Map();
+const quoteWrites = [], displayWrites = [];
+function ruleQuote(ticker) {
+  const row = rows.find(row => "MWC:" + row.config.instrument === ticker);
+  const overrides = quoteOverrides.get(ticker) || {};
+  const price = overrides.price || ({EURUSD:"1.09544",USDJPY:"154.250",XAUUSD:"3558.428",AAPL:"190.50"}[row?.display_identity?.code] || "1.09544");
+  const at = overrides.at || Date.now();
+  const identity = overrides.identity || row?.market_identity?.target_identity || {};
+  return {n:ticker,s:"ok",v:{lp:Number(price),display_precision:row?.market_identity?.precision ?? 5,fetch_status:overrides.fetch_status || "ok",quote_ready:overrides.quote_ready ?? true,price_type:overrides.price_type || "sampled_bid",quote_time:at,read_at:Date.now(),source_identity:identity,market_session:overrides.closed ? "closed" : "scheduled_open"},snapshot:{price,observed_at:at,source_identity:identity,candle_ready:overrides.candle_ready ?? false}};
+}
+function emitQuotes(ticker, overrides={}) {
+  quoteOverrides.set(ticker,overrides);
+  for (const args of quoteSubscriptions.values()) {
+    if ("MWC:" + args.query.instrument !== ticker) continue;
+    const stream = quoteStreams.get(args.client);
+    if (stream && !stream.destroyed) stream.write("data: " + JSON.stringify({type:"quotes",listener:args.listener,generation:args.generation,sequence:++args.testSequence,quotes:[ruleQuote(ticker)]}) + "\n\n");
+  }
+}
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
   let raw = "";
@@ -133,6 +152,19 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === "/api/login") {
     logged = true;
     return json({ csrf: "test", subject: "admin" });
+  }
+  if (url.pathname === "/api/settings/mobile-display") {
+    if(req.method === "POST") {displayWrites.push(body);if(displayFailure)return json({detail:"设置保存失败"},503);displayTimezone=body.timezone;}
+    return json({timezone:displayTimezone});
+  }
+  if (url.pathname === "/api/market-data/quotes") return json((body.symbols || []).map(ruleQuote));
+  if (url.pathname === "/api/charts/stream/subscribe") {quoteWrites.push(body);quoteSubscriptions.set(body.client+"|"+body.listener,{...body,testSequence:Math.max(body.sequence || 0,quoteSubscriptions.get(body.client+"|"+body.listener)?.testSequence || 0)});return json({ok:true});}
+  if (url.pathname === "/api/charts/stream/unsubscribe") {quoteSubscriptions.delete(body.client+"|"+body.listener);return json({ok:true});}
+  if (url.pathname === "/api/charts/stream/events") {
+    res.writeHead(200,{"Content-Type":"text/event-stream"});res.write("event: heartbeat\ndata: {}\n\n");
+    quoteStreams.set(url.searchParams.get("client"),res);
+    const heartbeat=setInterval(()=>{if(!res.destroyed)res.write("event: heartbeat\ndata: {}\n\n");},3000);
+    res.on("close",()=>clearInterval(heartbeat));return;
   }
   if (url.pathname === "/api/advanced-charts/preferences") return json([]);
   if (url.pathname === "/api/health") {
@@ -439,6 +471,11 @@ const server = http.createServer(async (req, res) => {
     await expect(
       page.getByRole("button", { name: "创建告警", exact: true }).first(),
     ).toBeEnabled();
+    if (process.env.MOBILE_ALERT_PRICE_TIMEZONE === '1') {
+      allowClose=true;
+      await require('./mobile-alert-price-timezone.scenario.cjs')({page,context,out,shot,close,refresh,choose,pick,errors,instrument,datasetId,revision,setRows:value=>{rows=value;},emitQuotes,quoteWrites,quoteSubscriptions,displayWrites,setDisplayFailure:value=>{displayFailure=value;}});
+      return;
+    }
     if (process.env.MOBILE_ALERT_PUSH_DEFAULT === '1') {
       await require('./mobile-alert-push-default.scenario.cjs')({page, pick, close, refresh, shot, errors,
         rows, createBodies, setPhoneEnabled: value => { phoneEnabled = value; }});

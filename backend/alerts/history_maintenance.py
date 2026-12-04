@@ -60,8 +60,9 @@ def configuration_revision(plan):
               "overlap_minutes", "paused", "archived")
     values = {key: getattr(plan, key) for key in fields}
     if plan.frame_plan:
+        from .history_mode_maintenance import RUNTIME_FIELDS
         values["frame_plan"] = {frame: {key: value for key, value in rules.items()
-            if key not in ("next_due", "last_success", "consecutive_failures")}
+            if key not in RUNTIME_FIELDS}
             for frame, rules in plan.frame_plan.items()}
     return hashlib.sha256(json.dumps(values,
         sort_keys=True, separators=(",", ":")).encode()).hexdigest()

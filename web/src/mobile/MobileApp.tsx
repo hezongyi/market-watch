@@ -1,3 +1,4 @@
+import { DisplayPreferences, useMobileDisplay } from "./displayPreferences";
 import { alertChartTarget, EventChartNavigation, type AlertChartTarget } from "./alertChartTarget";
 import type { AlertEvent } from "../advanced/chartAlerts";
 import {
@@ -63,6 +64,7 @@ export default function MobileApp() {
     [state, setState] = useState<"loading" | "login" | "online" | "offline">(
       "loading",
     );
+  const display = useMobileDisplay(profile, state === "online");
   const [password, setPassword] = useState(""),
     [busy, setBusy] = useState(false);
   const [loginError, setLoginError] = useState<LoginError>();
@@ -199,7 +201,8 @@ export default function MobileApp() {
       readSnapshot<"dark" | "light">(value, "theme"),
     ]);
     if (!active()) return;
-    setSymbol(selected?.value || "");
+    // Explicit event navigation wins over a late startup preference read.
+    if (!eventActive.current) setSymbol(selected?.value || "");
     setTheme(appearance?.value || "dark");
   };
   const refresh = useCallback(async () => {
@@ -479,6 +482,7 @@ export default function MobileApp() {
     );
   }
   return (
+    <DisplayPreferences.Provider value={display}>
     <EventChartNavigation.Provider value={{suspended:Boolean(eventId) || Boolean(eventActive.current && eventReturn.current?.path !== location.pathname+location.search),open:openEventChart}}>
     <div
       className="mobile-app"
@@ -511,7 +515,7 @@ export default function MobileApp() {
                         if (window.MWMobileHost) shell.configure();
             }}
           />
-        ) : (
+        ) : !display.ready ? <div className="mobile-settings-loading" aria-busy="true" aria-label="读取显示设置" /> : (
           <>
             {profile &&
               verified &&
@@ -605,6 +609,7 @@ export default function MobileApp() {
               <AlertsPage
                 key={profile.origin + profile.subject}
                 profile={profile}
+                connection={connection}
                 online={state === "online"}
                 visible={location.pathname === "/alerts"}
                 symbol={symbol}
@@ -690,5 +695,6 @@ export default function MobileApp() {
       )}
     </div>
     </EventChartNavigation.Provider>
+    </DisplayPreferences.Provider>
   );
 }

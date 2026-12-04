@@ -190,6 +190,8 @@ def claim():
             occurred = instant(signal.occurred_at).astimezone(ZoneInfo("Asia/Shanghai")).isoformat()
             title = signal_title(signal)
             message = signal_message(signal) if signal.evidence.get("chart_alert") else f"价格 {signal.price} / 阈值 {signal.threshold}\n发生时间 {occurred}\n信号 {signal.id}\n请使用“确认”停止后续提醒。"
+            from .mobile_display import delivery_message, read_display
+            message = delivery_message(message, signal.occurred_at, read_display(db)["timezone"])
             click = notification_link("signal", signal.id)
         else:
             title = note.payload.get("title", "守望运行通知")

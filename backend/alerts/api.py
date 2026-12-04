@@ -22,6 +22,7 @@ from .chart_series import is_gold
 from .config import settings
 from .domain import calendar_for, previous_session
 from .logging_config import configure_api_logging
+from .mobile_display import MobileDisplay, read_display, save_display
 from .notification_transport import (
     TransportInput,
     check_connection,
@@ -647,6 +648,20 @@ class NotificationSettings(BaseModel):
         if self.quiet_enabled and self.quiet_start == self.quiet_end:
             raise ValueError("静音开始与结束时间不能相同")
         return self
+
+
+
+
+@app.get("/api/settings/mobile-display", dependencies=[Depends(authenticated)])
+def mobile_display():
+    with transaction() as db:
+        return read_display(db)
+
+
+@app.post("/api/settings/mobile-display", dependencies=[Depends(authenticated)])
+def save_mobile_display(body: MobileDisplay):
+    with transaction() as db:
+        return save_display(db, body)
 
 
 @app.get("/api/settings/notifications", dependencies=[Depends(authenticated)])

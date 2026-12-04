@@ -276,6 +276,7 @@ jobs:
           npx playwright install chromium
           node tests/mobile-watch.browser.cjs
           node tests/mobile-watch-resume.browser.cjs
+          node tests/mobile-watch-performance.browser.cjs
           node tests/mobile-alerts.browser.cjs
           node tests/mobile-pending.browser.cjs
           node tests/saved-layout-startup.browser.cjs

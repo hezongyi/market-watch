@@ -42,6 +42,18 @@ def obsolete_system_notice(db, note, *, at):
     incident = payload.get("incident_id", "")
     if payload.get("resolved_at"):
         return True
+    if incident.startswith("price:"):
+        from .storage import ChartAlert
+
+        alert = db.get(ChartAlert, payload.get("context", {}).get("alert_id"))
+        if not alert:
+            return True
+        if incident.endswith(":failure"):
+            return (alert.runtime.get("incident") or {}).get("id") != incident.removesuffix(":failure")
+        if incident.endswith(":recovery"):
+            last = alert.runtime.get("last_incident") or {}
+            return (bool(alert.runtime.get("incident")) or last.get("id") != incident.removesuffix(":recovery")
+                or at - note.created_at > 300_000 or not accepted(db, last.get("phone_notification_id")))
     if (incident.startswith("runtime-recovery:") or incident.endswith(":recovery")) and at - note.created_at > 300_000:
         return True  # Old recovery information must not outlive a later failure/retry backlog.
     if incident.startswith("runtime-faults:"):

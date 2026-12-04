@@ -1,3 +1,7 @@
+import { useContext } from "react";
+import { DisplayPreferences } from "./displayPreferences";
+import DisplayTimezoneSheet from "./DisplayTimezoneSheet";
+import { displayTime, displayOffset } from "./displayTime";
 import BriefingsSheet from "./BriefingsSheet";
 import PositionCalculatorSheet from "./PositionCalculatorSheet";
 import type { Profile } from "./cache";
@@ -20,6 +24,7 @@ import {
   Wifi,
   Download,
   ScrollText,
+  Globe,
 } from "lucide-react";
 import { api, errorMessage } from "../api";
 import type { MobileMarket } from "./market";
@@ -34,8 +39,9 @@ import {
 } from "./components/ui/collapsible";
 import type { useMobileShell } from "./shell";
 
-type Panel = "briefings" | "position" | "connection" | "notifications" | "about" | "update";
+type Panel = "timezone" | "briefings" | "position" | "connection" | "notifications" | "about" | "update";
 const titles: Record<Panel, string> = {
+  timezone: "显示时区",
   briefings: "市场简报",
   position: "头寸计算",
   connection: "连接状态",
@@ -46,19 +52,7 @@ const titles: Record<Panel, string> = {
 
 function MoreTime({ value }: { value: unknown }) {
   if (typeof value !== "number" || !value) return <>尚无记录</>;
-  const date = new Date(value);
-  return (
-    <time className="more-time" dateTime={date.toISOString()}>
-      <span>
-        {date.toLocaleDateString("zh-CN", {
-          year: "numeric",
-          month: "2-digit",
-          day: "2-digit",
-        })}
-      </span>
-      <span>{date.toLocaleTimeString("zh-CN", { hour12: false })}</span>
-    </time>
-  );
+  return <time className="more-time" dateTime={new Date(value).toISOString()}>{displayTime(value)}</time>;
 }
 
 function Setting({
@@ -121,6 +115,7 @@ export default function MorePage({
   logout(): Promise<void>;
   report(message: string): void;
 }) {
+  const display = useContext(DisplayPreferences);
   const briefingBack=useRef<(()=>boolean)|undefined>(undefined);
   const [briefingDirty,setBriefingDirty]=useState(false);
   const [briefingBusy,setBriefingBusy]=useState(false);
@@ -145,7 +140,7 @@ export default function MorePage({
   const [switchServer, setSwitchServer] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const pendingRecords = useRef(false);
-  useEffect(() => connection?.observe(setTransport), [connection]);
+  useEffect(() => visible ? connection?.observe(setTransport) : undefined, [connection, visible]);
   async function refresh() {
     if (!online) {
       report("连接核验后可读取服务状态");
@@ -247,6 +242,7 @@ export default function MorePage({
               toggle={theme === "dark"}
               onClick={setTheme}
             />
+            <Setting icon={<Globe />} label="显示时区" value={display.zone === "Asia/Shanghai" ? "UTC+8" : displayOffset()} onClick={() => setPanel("timezone")} />
             <Setting
               icon={<ScrollText />}
               label="日志"
@@ -311,7 +307,7 @@ export default function MorePage({
           open={Boolean(panel) && visible}
           retain={panel === "briefings"}
           dirty={(panel === "notifications" && notificationDirty) || (panel === "briefings" && briefingDirty)}
-          dismissible={!notificationBusy && !briefingBusy}
+          dismissible={!notificationBusy && !briefingBusy && !display.saving}
           title={panel ? titles[panel] : "设置"}
           close={() => {if(panel === "briefings" && briefingBack.current?.())return;setPanel(undefined);}}
           onClosed={() => {
@@ -385,6 +381,7 @@ export default function MorePage({
                 )}
             </div>
           )}
+          {panel === "timezone" && <DisplayTimezoneSheet online={online} />}
           {panel === "connection" && (
             <div className="more-panel">
               <div className="more-connection-state" role="status">

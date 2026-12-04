@@ -1,0 +1,41 @@
+{
+  "checks": [
+    "cold event deep link keeps its explicit symbol while startup preferences restore",
+    "H1 event retains two verified overlays across M5/D1/H1 without changing event evidence",
+    "actual licensed widget: event→exact identity/hour/actual bar, transient marker excluded from save, latest resets range, return detail, main-nav abandon",
+    "global records nested return retains detail; abandon never reopens hidden parent",
+    "rule record return preserves the exact event and parent",
+    "NY17 D1 event projects to actual final M5 candle; latest/re-locate retains M5; evidence expands on demand",
+    "NY17 D1 actual start differs from chart label: exact mapped candle + 375/412 light/dark/150% layout",
+    "briefing exact same ticker D1 chart→return retains report and scroll"
+  ],
+  "actual": {
+    "range": {
+      "from": 1795046400,
+      "to": 1795226400
+    },
+    "symbol": "MWC:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "resolution": "60",
+    "shapes": [
+      {
+        "name": "vertical_line",
+        "points": [
+          {
+            "price": 99.43,
+            "time": 1795176000
+          }
+        ]
+      },
+      {
+        "name": "horizontal_line",
+        "points": [
+          {
+            "price": 101,
+            "time": 1794808800
+          }
+        ]
+      }
+    ]
+  },
+  "errors": []
+}

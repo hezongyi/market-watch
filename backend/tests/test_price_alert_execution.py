@@ -7,7 +7,7 @@ from alerts.chart_alert_service import create, current_version, lifecycle
 from alerts.chart_alert_worker import evaluate
 from alerts.config import settings
 from alerts.price_alert_reasons import NotificationConfigurationError
-from alerts.storage import Audit, ChartAlert, Notification, Outbox
+from alerts.storage import Audit, ChartAlert, DeliveryAttempt, Notification, Outbox
 from sqlalchemy import func, select
 from test_composite_alerts import armed, config, live
 from test_price_alert_settlement import publish
@@ -15,6 +15,134 @@ from test_price_alert_settlement import publish
 
 def system_notes(db):
     return list(db.scalars(select(Notification).where(Notification.kind == "system").order_by(Notification.created_at)))
+
+
+def test_brief_invalid_sample_gap_keeps_evidence_without_phone_pair(database, monkeypatch):
+    ident, _, _, _, stamp = armed(database, monkeypatch, notify_ntfy=True)
+    with database.begin() as db:
+        alert = db.get(ChartAlert, ident)
+        execution.gap(db, alert, now=stamp, reason="invalid_price_sample", start=stamp - 2000, end=stamp)
+        execution.transition(db, alert, state="monitoring", now=stamp + 1)
+        assert system_notes(db) == []
+        assert alert.runtime["last_gap"]["unrecoverable"] is True
+        assert alert.runtime["needs_baseline"] is True
+        assert db.scalar(select(Audit).where(Audit.kind == "chart_alert_unobserved"))
+
+
+def test_recovery_cancels_unsent_failure_without_pushing_recovery(database, monkeypatch):
+    ident, _, _, _, stamp = armed(database, monkeypatch, notify_ntfy=True)
+    with database.begin() as db:
+        alert = db.get(ChartAlert, ident)
+        execution.transition(db, alert, state="recovering", now=stamp, reason="price_input_unavailable")
+        execution.phone_due(db, alert, now=stamp + 60000)
+        note = system_notes(db)[0]
+        execution.transition(db, alert, state="monitoring", now=stamp + 60001)
+        assert len(system_notes(db)) == 1
+        assert db.scalar(select(Outbox).where(Outbox.notification_id == note.id)).status == "cancelled"
+        assert note.payload["resolved_at"] == stamp + 60001
+        assert note.ack_at is None
+
+
+def test_queued_price_notice_must_still_describe_current_incident(database, monkeypatch):
+    from alerts.notification_policy import obsolete_system_notice
+
+    ident, _, _, _, stamp = armed(database, monkeypatch, notify_ntfy=True)
+    with database.begin() as db:
+        alert = db.get(ChartAlert, ident)
+        execution.transition(db, alert, state="blocked", now=stamp, reason="realtime_disabled")
+        failure = system_notes(db)[0]
+        assert not obsolete_system_notice(db, failure, at=stamp)
+        db.add(DeliveryAttempt(notification_id=failure.id, at=stamp, status="accepted", details={}))
+        execution.transition(db, alert, state="monitoring", now=stamp + 1)
+        recovery = system_notes(db)[1]
+        assert obsolete_system_notice(db, failure, at=stamp + 1)
+        assert not obsolete_system_notice(db, recovery, at=stamp + 1)
+        execution.transition(db, alert, state="recovering", now=stamp + 2, reason="price_input_unavailable")
+        assert obsolete_system_notice(db, recovery, at=stamp + 2)
+
+
+def test_late_http_receipt_gets_one_recovery_on_patrol(database, monkeypatch):
+    ident, _, _, _, stamp = armed(database, monkeypatch, notify_ntfy=True)
+    with database.begin() as db:
+        alert = db.get(ChartAlert, ident)
+        execution.transition(db, alert, state="blocked", now=stamp, reason="realtime_disabled")
+        failure = system_notes(db)[0]
+        outbox = db.scalar(select(Outbox).where(Outbox.notification_id == failure.id))
+        outbox.status, outbox.lease_until = "sending", stamp + 60000
+        execution.transition(db, alert, state="monitoring", now=stamp + 1)
+        assert len(system_notes(db)) == 1
+        db.add(DeliveryAttempt(notification_id=failure.id, at=stamp + 2, status="accepted", details={}))
+        execution.refresh_phone(db, alert, now=stamp + 3)
+        execution.refresh_phone(db, alert, now=stamp + 4)
+        assert len(system_notes(db)) == 2
+        assert system_notes(db)[1].payload["incident_id"].endswith(":recovery")
+
+
+def test_unsent_retention_gap_gets_one_factual_notice_after_recovery(database, monkeypatch):
+    from alerts.notification_policy import obsolete_system_notice
+
+    ident, _, _, _, stamp = armed(database, monkeypatch, notify_ntfy=True)
+    with database.begin() as db:
+        alert = db.get(ChartAlert, ident)
+        execution.gap(db, alert, now=stamp, reason="input_retention_exceeded", start=stamp - 1000, end=stamp)
+        execution.transition(db, alert, state="monitoring", now=stamp + 1)
+        notes = system_notes(db)
+        assert len(notes) == 2
+        assert notes[0].payload["resolved_at"] == stamp + 1
+        assert notes[1].payload["title"] == "价格告警监控缺口"
+        assert "以下区间已结束" in notes[1].payload["message"]
+        assert "未能判定是否触发" in notes[1].payload["message"]
+        assert not obsolete_system_notice(db, notes[1], at=stamp + 2)
+        execution.transition(db, alert, state="recovering", now=stamp + 2, reason="price_input_unavailable")
+        assert not obsolete_system_notice(db, notes[1], at=stamp + 2)
+
+
+@pytest.mark.parametrize("duration", [2000, 120000])
+def test_backlog_gap_uses_first_valid_acquisition_not_evaluation_time(database, monkeypatch, duration):
+    from alerts.market_contracts import DatasetIdentity
+    from alerts.price_alert_inputs import interrupt
+
+    ident, _, revision, seam, stamp = armed(database, monkeypatch, mode="intrabar", notify_ntfy=True)
+    publish(database, ident, stamp + 100, "1.110", 1)
+    with database.begin() as db:
+        alert = db.get(ChartAlert, ident)
+        evaluate(db, ident, now=stamp + 100)
+        identity = DatasetIdentity.model_validate(current_version(db, alert).market_identity["target_identity"])
+        interrupt(db, identity.key, now=stamp + 200, epoch=1, reason="invalid_price_sample")
+    live(database, revision, stamp + duration, seam + 600000)
+    publish(database, ident, stamp + duration, "1.110", 2)
+    with database.begin() as db:
+        interrupt(db, identity.key, now=stamp + duration + 100, epoch=1, reason="invalid_price_sample")
+    live(database, revision, stamp + duration + 3000, seam + 600000)
+    publish(database, ident, stamp + duration + 3000, "1.110", 3)
+    live(database, revision, stamp + 300000, seam + 600000)
+    with database.begin() as db:
+        assert evaluate(db, ident, now=stamp + 300000) == []
+        alert = db.get(ChartAlert, ident)
+        assert alert.runtime["last_gap"]["end"] == stamp + duration + 3000
+        assert alert.runtime["last_gap"]["unrecoverable"]
+        notes = system_notes(db)
+        assert len(notes) == (1 if duration >= 60000 else 0)
+        if notes:
+            assert notes[0].payload["incident_id"].endswith(":gap")
+            assert alert.runtime["last_incident"]["report_gap"]["end"] == stamp + duration
+
+
+@pytest.mark.parametrize("first_reason", ["input_retention_exceeded", "price_sample_gap"])
+def test_later_short_gap_cannot_erase_significant_gap_in_same_batch(database, monkeypatch, first_reason):
+    ident, _, _, _, stamp = armed(database, monkeypatch, notify_ntfy=True)
+    with database.begin() as db:
+        alert = db.get(ChartAlert, ident)
+        execution.gap(db, alert, now=stamp, reason=first_reason, start=stamp - 120000, end=stamp - 3000)
+        execution.gap(db, alert, now=stamp, reason="invalid_price_sample", start=stamp - 2000, end=stamp)
+        execution.transition(db, alert, state="monitoring", now=stamp + 1)
+        execution.refresh_phone(db, alert, now=stamp + 2)
+        notes = system_notes(db)
+        gaps = [note for note in notes if note.payload["incident_id"].endswith(":gap")]
+        assert len(gaps) == 1
+        assert alert.runtime["last_incident"]["report_gap"]["reason_code"] == first_reason
+        assert alert.runtime["last_gap"]["reason_code"] == "invalid_price_sample"
+        assert "当前已恢复" not in gaps[0].payload["message"]
 
 
 def test_transient_fault_is_persistent_but_phone_waits_sixty_seconds(database, monkeypatch):
@@ -38,6 +166,7 @@ def test_transient_fault_is_persistent_but_phone_waits_sixty_seconds(database, m
         assert len(notes) == 1 and notes[0].payload["incident_id"] == incident + ":failure"
         assert alert.runtime["execution_notification"]["status"] == "pending"
         assert alert.runtime["execution_notification"]["device_received"] is False
+        db.add(DeliveryAttempt(notification_id=notes[0].id, at=stamp + 60101, status="accepted", details={}))
     live(database, revision, stamp + 60200, seam + 600000)
     with database.begin() as db:
         evaluate(db, ident, now=stamp + 60200)
@@ -61,6 +190,8 @@ def test_irrecoverable_gap_notifies_immediately_and_recovery_retains_interval(da
     with database.begin() as db:
         alert = db.get(ChartAlert, ident)
         execution.gap(db, alert, now=stamp, reason="input_retention_exceeded", start=stamp - 1000, end=stamp)
+        note = system_notes(db)[0]
+        db.add(DeliveryAttempt(notification_id=note.id, at=stamp, status="accepted", details={}))
         execution.transition(db, alert, state="monitoring", now=stamp + 1)
         notes = system_notes(db)
         assert len(notes) == 2

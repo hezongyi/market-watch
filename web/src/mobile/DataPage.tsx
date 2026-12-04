@@ -1,3 +1,4 @@
+import { displayTime } from "./displayTime";
 import { logEvent } from "./logs";
 import SymbolIdentityRow from "./SymbolIdentityRow";
 import { sourceLabel, configurationDifference } from "./marketIdentity";
@@ -73,15 +74,7 @@ import {
   type MarketRow as Row,
 } from "./dataMarkets";
 
-const dateTime = (value: number) =>
-  new Date(value).toLocaleString("zh-CN", {
-    hour12: false,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+const dateTime = (value: number) => displayTime(value);
 
 const sources = [
   ["", "全部来源"],

@@ -1032,6 +1032,7 @@ def quote_snapshot(body: QuoteQuery, *, previous_close=None, provider_page=None)
                 row = local_snapshot(meta)
                 values = row['v']
                 values.update(short_name=shown, exchange=meta.get('exchange', meta['source'].upper()),
+                    display_precision=meta.get('display_precision', meta.get('precision')),
                     description=meta.get('presentation_description', meta['name'] + ' · 平台'),
                     **session_status(meta['source'], meta['symbol'], now_ms(), metadata=meta))
                 values.pop('description_base', None)

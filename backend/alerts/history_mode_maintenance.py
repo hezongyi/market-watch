@@ -1,8 +1,44 @@
 """Editable per-input schedules, separate from runtime due/success timestamps."""
 
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
+
 from sqlalchemy import select
 
 from .storage import DatasetFrameSource, now_ms
+
+RUNTIME_FIELDS = ("next_due", "last_success", "consecutive_failures", "publication_day", "publication_retries")
+
+
+def retry_late_daily_publication(plan, dataset, frame, last_end, rule):
+    """Recheck a late stock snapshot twice, without declaring holidays missing.
+
+    A successful HTTP snapshot can still precede the supplier's daily publish.
+    Keep its valid history and schedule two cheap follow-ups three hours apart.
+    This is a bounded refresh hint, never an inferred bar or a coverage verdict.
+    """
+    identity = dataset.identity
+    if (plan.frequency != "daily" or rule.get("schedule") != "daily"
+            or frame.timeframe != "D1" or identity.get("source") != "akshare"
+            or not last_end or not frame.observed_at):
+        return
+    from .provider_akshare import symbol_rules
+
+    info = symbol_rules(identity["provider_symbol"], identity.get("source_family"))
+    if info["source_family"] not in ("sina-hk", "sina-a", "tencent-a", "eastmoney-a"):
+        return
+    zone = ZoneInfo(info["timezone"])
+    local = datetime.fromtimestamp(min(frame.end, frame.observed_at) / 1000, UTC).astimezone(zone)
+    latest = datetime.fromtimestamp(last_end / 1000, UTC).astimezone(zone).date()
+    if local.weekday() >= 5 or local.hour * 60 + local.minute < info["close_minute"]:
+        return
+    day = local.date().isoformat()
+    retries = rule.get("publication_retries", 0) if rule.get("publication_day") == day else 0
+    rule.update(publication_day=day, publication_retries=retries)
+    if latest >= local.date() or retries >= 2:
+        return
+    rule["publication_retries"] = retries + 1
+    rule["next_due"] = min(rule["next_due"], now_ms() + 3 * 3600000)
 
 
 def configure_frames(db, dataset, outputs, requested, previous, *, target_start,
@@ -39,6 +75,8 @@ def configure_frames(db, dataset, outputs, requested, previous, *, target_start,
             now_ms() + rules["interval_minutes"] * 60000 if rules["schedule"] == "interval"
             else next_daily(now_ms(), daily_minute, timezone)), "last_success": old.get("last_success"),
             "consecutive_failures": old.get("consecutive_failures", 0) if same else 0}
+        if same:
+            result[frame].update({key: old[key] for key in ("publication_day", "publication_retries") if key in old})
     return result
 
 

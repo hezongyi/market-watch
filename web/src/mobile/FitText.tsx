@@ -1,8 +1,11 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 
 /** Shrink inside a fixed column; neither long codes nor quotes can steal chart width. */
-export default function FitText({ text, children }: { text: string; children?: ReactNode }) {
+export default function FitText({ text, children, numeric = false }: { text: string; children?: ReactNode; numeric?: boolean }) {
   const box = useRef<HTMLSpanElement>(null), content = useRef<HTMLSpanElement>(null);
+  // Prices inherit tabular numerals. Equal-shaped numbers have identical widths,
+  // including the fractional-pip markup; changing digits needs no forced layout.
+  const shape = numeric ? text.replace(/\d/g, "0") : text;
   useLayoutEffect(() => {
     const outer = box.current!, inner = content.current!;
     let width = -1, active = true;
@@ -28,6 +31,6 @@ export default function FitText({ text, children }: { text: string; children?: R
     fit();
     void document.fonts.ready.then(fit);
     return () => { active = false; observer.disconnect(); };
-  }, [text]);
+  }, [shape]);
   return <span ref={box} className="mobile-fit-text"><span ref={content} className="mobile-fit-content">{children ?? text}</span></span>;
 }

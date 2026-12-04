@@ -1,3 +1,4 @@
+import { displayTime, displayClock, displayDay, displayZone } from "./displayTime";
 import { sourceLabel } from "./marketIdentity";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Copy, Download, Search } from "lucide-react";
@@ -16,7 +17,7 @@ import {
 } from "./components/ui/collapsible";
 import { logSnapshot, subscribeLogs, refreshLogs, type LogEntry } from "./logs";
 const time = (value: number) =>
-  new Date(value).toLocaleString("zh-CN", { hour12: false });
+  displayTime(value);
 const label = (row: LogEntry) =>
   row.result === "recovery"
     ? "恢复"
@@ -36,7 +37,7 @@ function LogRow({ row }: { row: LogEntry }) {
         render={<Button variant="plain" className="mobile-log-summary" />}
       >
         <span>
-          <time>{new Date(row.at).toLocaleTimeString("zh-CN", {hour12:false})}</time>
+          <time>{displayClock(row.at)}</time>
           <em data-level={row.level}>{label(row)}</em>
           <strong>{row.action}</strong>
           {row.count > 1 && <small>×{row.count}</small>}
@@ -174,7 +175,7 @@ export default function LogsSheet({
                         {
                           exportedAt: new Date().toISOString(),
                           timezone:
-                            Intl.DateTimeFormat().resolvedOptions().timeZone,
+                            displayZone(),
                           entries: state.rows,
                         },
                         null,
@@ -222,10 +223,10 @@ export default function LogsSheet({
           {rows.map((row, i) => (
             <div key={row.id}>
               {(!i ||
-                new Date(row.at).toDateString() !==
-                  new Date(rows[i - 1].at).toDateString()) && (
+                displayDay(row.at) !==
+                  displayDay(rows[i - 1].at)) && (
                 <h3 className="mobile-log-date">
-                  {new Date(row.at).toLocaleDateString("zh-CN")}
+                  {displayDay(row.at)}
                 </h3>
               )}
               <LogRow row={row} />

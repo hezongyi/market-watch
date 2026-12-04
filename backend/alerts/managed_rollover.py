@@ -187,6 +187,9 @@ def _candidate(composite_id):
 
     with transaction() as db:
         composite = lock_scope(db, db.get(MarketComposite, composite_id))
+        blocked = composite_alerts.fixed_price_blockers(db, composite)
+        if blocked:
+            raise Deferred("；".join(item["reason"] for item in blocked)[:1000])
         selected = plan(db, composite_id)
         if selected is None:
             if status(db, composite_id).get("status") != "updated":
@@ -219,6 +222,9 @@ def refresh_tail(db, candidate):
     Refresh the immutable activation input when that fanout advances it; a
     missing tail is explicitly queried rather than activated minutes behind.
     """
+    # Match activation before touching either preparation. A caller that owns
+    # only a preparation can deadlock with activation's dataset/preparation locks.
+    lock_scope(db, db.get(MarketComposite, candidate.composite_id), candidate)
     ids = sorted({candidate.id, candidate.parent_revision_id})
     preps = {p.revision_id: p for p in db.scalars(select(CompositePreparation).where(
         CompositePreparation.revision_id.in_(ids)).order_by(CompositePreparation.revision_id)

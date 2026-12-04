@@ -901,6 +901,16 @@ html.theme-dark .mw-native-alert-shell {
   background: var(--alert-border);
 }
 
+.alert-preset-note {
+  display: grid;
+  gap: 4px;
+  padding: 10px 0;
+  color: var(--muted, #787b86);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 /* PAIO has six independent groups; keep the default rule form short. */
 .alert-paio-group summary {
   cursor: pointer;

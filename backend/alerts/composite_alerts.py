@@ -283,6 +283,16 @@ def relocatable(db, previous, target, config, bound, *, input_revision, source=N
     return True, None
 
 
+def fixed_price_blockers(db, composite):
+    """Cheap preflight; the activation transaction still rechecks locked rules."""
+    from .chart_alert_service import AlertConfig
+    from .price_alert_inputs import is_price_rule
+
+    return [{"alert_id": alert.id, "reason": "固定价格告警“" + alert.name + "”绑定当前基线"}
+            for version, alert in bound_rules(db, composite.id)
+            if is_price_rule(AlertConfig.model_validate(version.config))]
+
+
 def automatic_blockers(db, composite, target, progress):
     """Read/lock current rules; an automatic rotation must keep them running."""
     from .baseline_shadow import _paused_rules

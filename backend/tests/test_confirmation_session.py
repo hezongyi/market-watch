@@ -226,6 +226,7 @@ def test_worker_and_real_adapter_bound_unknown_probes_and_skip_verified_closure(
 
     factory, owner, epoch, identity = weekend
     monkeypatch.setattr(live, 'now_ms', lambda: STAMP)
+    monkeypatch.setattr('alerts.live_window.now_ms', lambda: STAMP)
     monkeypatch.setattr(oanda_worker, 'now_ms', lambda: STAMP)
     calls = []
 

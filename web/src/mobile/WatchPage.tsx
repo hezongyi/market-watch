@@ -1,5 +1,7 @@
+import { displayClock } from "./displayTime";
 import { logEvent } from "./logs";
 import {
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -35,6 +37,7 @@ import {
 import { type MobileMarket, seriesIdentity } from "./market";
 import { sparklineExpires, sparklineLoader, sparklinePaths, sparklineScale, sparklineWithQuote, mergeSparkline, sparklineNeedsRecheck, type Sparkline } from "./sparklines";
 import FitText from "./FitText";
+import { snapshotWriter } from "./snapshotWriter";
 import SymbolInfo from "./SymbolInfo";
 import { HeaderIconButton } from "./components/HeaderIconButton";
 import { SymbolAddButton } from "./SymbolSearch";
@@ -74,7 +77,7 @@ type Quote = {
   [key: string]: any;
 };
 const stamp = (value?: number | null) =>
-  value ? new Date(value).toLocaleTimeString("zh-CN", { hour12: false }) : "等待首次通信";
+  value ? displayClock(value) : "等待首次通信";
 const code = (ticker: string, quote?: Quote) => {
   if (quote?.v?.short_name) return quote.v.short_name;
   const fallback = ticker.replace(/^MW[PHC]:/, "");
@@ -257,6 +260,77 @@ function Spark({
   );
 }
 
+const WatchRow = memo(function WatchRow({ ticker, quote, item, sparkState, online, foreground, aligned, connected, open }: {
+  ticker: string; quote?: Quote; item?: Sparkline; sparkState?: "loading" | "error";
+  online: boolean; foreground: boolean; aligned: boolean; connected: boolean;
+  open(ticker: string): void;
+}) {
+  const value = quote?.v,
+    price = value?.lp,
+    change = value?.chp;
+  const stale =
+    !online ||
+    !connected ||
+    !aligned ||
+    quote?.s !== "ok" ||
+    (value?.fetch_status && value.fetch_status !== "ok");
+  const revision = quote?.snapshot?.revision_id;
+  const identity = compactIdentity(ticker, quote);
+  const displayCode = code(ticker, quote);
+  const displayPrice = formatWatchPrice(price, value?.display_precision, displayCode);
+  const priceParts = watchPriceParts(displayPrice);
+  const displayChange = typeof change === "number" ? `${change >= 0 ? "+" : ""}${change.toFixed(2)}%` : "—";
+  return (
+    <Button variant="plain"
+      key={ticker}
+      data-ticker={ticker}
+      data-delayed={typeof value?.delay_seconds === "number" && value.delay_seconds > 0 || undefined}
+      title={value?.description}
+      className={`mobile-watch-row ${stale ? "stale" : ""} ${typeof change === "number" ? (change >= 0 ? "positive" : "negative") : ""}`}
+      onClick={() => open(ticker)}
+    >
+      <SymbolInfo compact code={displayCode} name={identity.name} source={identity.provider} sourceDescription={identity.series} custom={identity.custom} />
+      <Spark
+        instrument={displayCode}
+        online={online}
+        quote={!stale && foreground ? quote : undefined}
+        state={sparkState}
+        item={
+          item?.status !== "unavailable" && revision && item?.revision?.composite_revision_id !== revision
+            ? undefined
+            : item
+        }
+      />
+      <span className="mobile-watch-price">
+        <strong
+          aria-label={typeof change === "number" ? `涨跌幅 ${change.toFixed(2)}%` : "涨跌幅暂无"}
+          className={
+            typeof change !== "number"
+              ? ""
+              : change >= 0
+                ? "up"
+                : "down"
+          }
+        >
+          <FitText numeric text={displayChange} />
+        </strong>
+        <small className="mobile-watch-last-price" title={typeof price === "number" ? String(price) : undefined}>
+          <FitText numeric text={displayPrice}>
+            {priceParts.prefix}<b className="mobile-price-pips">{priceParts.focus}</b>{priceParts.tail && <sup>{priceParts.tail}</sup>}
+          </FitText>
+        </small>
+        {typeof value?.delay_seconds === "number" &&
+          value.delay_seconds > 0 && (
+            <small className="mobile-watch-delay">
+              延迟{Math.ceil(value.delay_seconds / 60)}分
+            </small>
+          )}
+      </span>
+    </Button>
+  );
+
+});
+
 export default function WatchPage({
   profile,
   online,
@@ -344,7 +418,22 @@ export default function WatchPage({
     if (hydrated) firstSymbol?.(symbols[0] || "");
   }, [hydrated, symbols[0], firstSymbol]);
   const currentQuotes = useRef(quotes);
-  currentQuotes.current = quotes;
+  const openRef = useRef(open); openRef.current = open;
+  const openTicker = useCallback((ticker: string) => openRef.current(ticker), []);
+  const quoteWriter = useMemo(() => snapshotWriter<Record<string, Quote>>(profile, "watch-quotes"),
+    [profile.origin, profile.subject, profile.generation]);
+  useEffect(() => {
+    const flush = () => { if (document.hidden) void quoteWriter.flush(); };
+    const pagehide = () => { void quoteWriter.flush(); };
+    document.addEventListener("visibilitychange", flush);
+    addEventListener("pagehide", pagehide);
+    return () => {
+      document.removeEventListener("visibilitychange", flush);
+      removeEventListener("pagehide", pagehide);
+      void quoteWriter.flush();
+    };
+  }, [quoteWriter]);
+  useLayoutEffect(() => { if (visible) setQuotes(currentQuotes.current); }, [visible]);
   const sparkReload = useRef<(() => void) | undefined>(undefined);
   const pageVisible = useRef(visible); pageVisible.current = visible;
   const lastSparkTrigger = useRef(0);
@@ -409,7 +498,8 @@ export default function WatchPage({
         }
         scrollPositions.current = scroll?.value || {};
         setGroup(selection?.value || "");
-        setQuotes(quote?.value || {});
+        currentQuotes.current = quote?.value || {};
+        setQuotes(currentQuotes.current);
         setSparks(
           Object.fromEntries(
             Object.entries(spark?.value || {}).filter(
@@ -462,7 +552,11 @@ export default function WatchPage({
     document.addEventListener("visibilitychange", change);
     return () => document.removeEventListener("visibilitychange", change);
   }, []);
-  useEffect(() => connection?.observe(setTransport), [connection]);
+  useEffect(() => connection?.observe(value => setTransport(previous => {
+    const clock = (state?: MarketTransportState) => Math.floor(Math.max(state?.messageAt || 0, state?.heartbeatAt || 0) / 1000);
+    return previous?.state === value.state && previous.openedAt === value.openedAt && clock(previous) === clock(value)
+      ? previous : value;
+  })), [connection]);
   useEffect(() => {
     const boundary = Math.min(
       ...Object.values(sparks).map(sparklineExpires),
@@ -544,6 +638,7 @@ export default function WatchPage({
         query: { ...seriesIdentity(ticker), timeframe: "M1", limit: 2 },
       }));
     const received = new Set<string>();
+    let frame: number | undefined;
     let ready = false,
       hasOpened = false,
       openedAt: number | null = null,
@@ -567,32 +662,34 @@ export default function WatchPage({
         next[row.n] = row;
       }
       currentQuotes.current = next;
-      setQuotes(next);
+      if (pageVisible.current && frame === undefined) frame = requestAnimationFrame(() => {
+        frame = undefined;
+        if (!controller.signal.aborted && pageVisible.current) setQuotes(currentQuotes.current);
+      });
       if (Date.now() - lastSparkTrigger.current >= 10000 && rows.some(row => sparklineNeedsRecheck(currentSparks.current[row.n], row))) {
         lastSparkTrigger.current = Date.now(); sparkReload.current?.();
       }
       if (ready)
         setAligned(
-          (previous) => new Set([...previous, ...rows.map((row) => row.n)]),
+          (previous) => rows.every(row => previous.has(row.n)) ? previous : new Set([...previous, ...rows.map((row) => row.n)]),
         );
-      void writeSnapshot(profile, "watch-quotes", next).catch(() => {});
+      quoteWriter.stage(next);
     };
     const loadSnapshot = () => {
       snapshot?.abort();
       const request = (snapshot = new AbortController()),
         token = ++snapshotEpoch;
-      void api<Quote[]>(
-        "/market-data/quotes",
-        { symbols: visibleRows, client: connection.client },
-        request.signal,
-      )
-        .then((rows) => {
-          if (!request.signal.aborted && token === snapshotEpoch) update(rows);
-        })
-        .catch((error) => {
-          if (!request.signal.aborted && !controller.signal.aborted)
-            report(String(error));
-        });
+      // The SSE worker owns refresh. Native snapshots must not wait on suppliers.
+      // The few sources without quote subscriptions retain their existing read path.
+      const streams = visibleRows.filter(ticker => !/^(MWP:)?(?:AKSHARE|TENCENT):/.test(ticker));
+      const polled = visibleRows.filter(ticker => !streams.includes(ticker));
+      for (const [symbols, snapshotOnly] of [[streams, true], [polled, false]] as const) {
+        if (!symbols.length) continue;
+        void api<Quote[]>("/market-data/quotes",
+          { symbols, client: connection.client, snapshot_only: snapshotOnly }, request.signal)
+          .then(rows => { if (!request.signal.aborted && token === snapshotEpoch) update(rows); })
+          .catch(error => { if (!request.signal.aborted && !controller.signal.aborted) report(String(error)); });
+      }
     };
     loadSnapshot();
     const stopObserving = connection.observe((state) => {
@@ -632,6 +729,7 @@ export default function WatchPage({
         .catch((error) => report(String(error)));
     return () => {
       ++quotesEpoch.current;
+      if (frame !== undefined) cancelAnimationFrame(frame);
       controller.abort();
       snapshot?.abort();
       stopObserving();
@@ -644,6 +742,7 @@ export default function WatchPage({
     connection,
     rowKey,
     refreshSerial,
+    quoteWriter,
     profile.origin,
     profile.subject,
     report,
@@ -913,73 +1012,9 @@ export default function WatchPage({
             按需选择品种，建立自己的行情清单。
           </MobileEmpty>
         ) : null}
-        {symbols.map((ticker) => {
-          const quote = quotes[ticker],
-            value = quote?.v,
-            price = value?.lp,
-            change = value?.chp;
-          const stale =
-            !online ||
-            transport?.state !== "open" ||
-            !aligned.has(ticker) ||
-            quote?.s !== "ok" ||
-            (value?.fetch_status && value.fetch_status !== "ok");
-          const item = sparks[ticker],
-            revision = quote?.snapshot?.revision_id;
-          const identity = compactIdentity(ticker, quote);
-          const displayCode = code(ticker, quote);
-          const displayPrice = formatWatchPrice(price, value?.display_precision, displayCode);
-          const priceParts = watchPriceParts(displayPrice);
-          const displayChange = typeof change === "number" ? `${change >= 0 ? "+" : ""}${change.toFixed(2)}%` : "—";
-          return (
-            <Button variant="plain"
-              key={ticker}
-              data-ticker={ticker}
-              data-delayed={typeof value?.delay_seconds === "number" && value.delay_seconds > 0 || undefined}
-              title={value?.description}
-              className={`mobile-watch-row ${stale ? "stale" : ""} ${typeof change === "number" ? (change >= 0 ? "positive" : "negative") : ""}`}
-              onClick={() => open(ticker)}
-            >
-              <SymbolInfo compact code={displayCode} name={identity.name} source={identity.provider} sourceDescription={identity.series} custom={identity.custom} />
-              <Spark
-                instrument={displayCode}
-                online={online}
-                quote={!stale && foreground ? quote : undefined}
-                state={sparkStates[ticker]}
-                item={
-                  item?.status !== "unavailable" && revision && item?.revision?.composite_revision_id !== revision
-                    ? undefined
-                    : item
-                }
-              />
-              <span className="mobile-watch-price">
-                <strong
-                  aria-label={typeof change === "number" ? `涨跌幅 ${change.toFixed(2)}%` : "涨跌幅暂无"}
-                  className={
-                    typeof change !== "number"
-                      ? ""
-                      : change >= 0
-                        ? "up"
-                        : "down"
-                  }
-                >
-                  <FitText text={displayChange} />
-                </strong>
-                <small className="mobile-watch-last-price" title={typeof price === "number" ? String(price) : undefined}>
-                  <FitText text={displayPrice}>
-                    {priceParts.prefix}<b className="mobile-price-pips">{priceParts.focus}</b>{priceParts.tail && <sup>{priceParts.tail}</sup>}
-                  </FitText>
-                </small>
-                {typeof value?.delay_seconds === "number" &&
-                  value.delay_seconds > 0 && (
-                    <small className="mobile-watch-delay">
-                      延迟{Math.ceil(value.delay_seconds / 60)}分
-                    </small>
-                  )}
-              </span>
-            </Button>
-          );
-        })}
+        {symbols.map((ticker) => <WatchRow key={ticker} ticker={ticker} quote={quotes[ticker]}
+          item={sparks[ticker]} sparkState={sparkStates[ticker]} online={online} foreground={foreground}
+          aligned={aligned.has(ticker)} connected={transport?.state === "open"} open={openTicker} />)}
       </div>
       <MobileSheet open={searching} fullHeight title="添加自选"
         headerActions={<SymbolSearchFilterButton state={searchFilters} />}

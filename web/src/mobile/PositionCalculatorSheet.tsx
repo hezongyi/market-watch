@@ -1,3 +1,4 @@
+import { displayTime } from "./displayTime";
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, Copy, RefreshCw } from "lucide-react";
 import { api, errorMessage } from "../api";
@@ -374,7 +375,7 @@ export default function PositionCalculatorSheet({
             <small className="more-description">
               固定参考汇率估算，可手填；
               {preferences.rates[preset.conversion]?.at
-                ? `参考时间 ${new Date(preferences.rates[preset.conversion].at!).toLocaleString("zh-CN")}`
+                ? `参考时间 ${displayTime(preferences.rates[preset.conversion].at!)}`
                 : "手填换算价 · 沿用本机记忆"}
               。
             </small>
@@ -451,7 +452,7 @@ export default function PositionCalculatorSheet({
             <p className="more-description">Dukascopy · Bid · M1 参考价</p>
             <p>
               {reference
-                ? `${reference.price} · ${reference.at ? new Date(reference.at).toLocaleString("zh-CN") : "数据时间未知"}`
+                ? `${reference.price} · ${reference.at ? displayTime(reference.at) : "数据时间未知"}`
                 : referenceError ||
                   (online ? "尚无参考价" : "离线，可直接手填")}
             </p>

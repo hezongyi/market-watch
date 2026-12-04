@@ -165,6 +165,16 @@ def evaluate_intrabar(db, alert, version, config, now, *, clock=None):
             if record:
                 events.append(record)
             if recovering:
+                gap_info = alert.runtime.get("last_gap")
+                if gap_info and gap_info.get("unrecoverable"):
+                    # Use acquisition time, not evaluator wall time: replaying
+                    # old backlog must not turn a short gap into a long outage.
+                    alert.runtime = {**alert.runtime, "last_gap": {**gap_info,
+                        "end": max(gap_info.get("end") or row.received_at, row.received_at),
+                        "first_valid_received_at": row.received_at}}
+                    from .chart_alert_execution import remember_gap
+
+                    remember_gap(alert)
                 db.add(Audit(kind="chart_alert_baseline", at=now, details={"alert_id": alert.id,
                     "version": alert.version, "run": alert.run, "cursor": row.sequence,
                     "price": row.price, "mode": row.mode, "reason": "recovery_baseline"}))

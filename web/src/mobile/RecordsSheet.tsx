@@ -23,10 +23,8 @@ import {
   TabsContent,
   TabsPanels,
 } from "./components/ui/tabs";
-export const stamp = (value: unknown) =>
-  typeof value === "number" && value
-    ? new Date(value).toLocaleString()
-    : "尚无记录";
+export { stamp } from "./alertTime";
+import { stamp } from "./alertTime";
 
 export default function RecordsSheet({
   open = true,

@@ -1,0 +1,111 @@
+{
+  "samples": [
+    {
+      "at": "2026-11-23T14:47:50.487Z",
+      "quality": "healthy",
+      "age": 5825,
+      "sequence": 1721,
+      "bid": "1.09354",
+      "confirmed": 1795445220000,
+      "confirmation_error": null,
+      "quote_ready": true,
+      "row_stale": false,
+      "visible_price": "1.09351"
+    },
+    {
+      "at": "2026-11-23T14:47:53.580Z",
+      "quality": "healthy",
+      "age": 4337,
+      "sequence": 1730,
+      "bid": "1.09362",
+      "confirmed": 1795445220000,
+      "confirmation_error": null,
+      "quote_ready": true,
+      "row_stale": false,
+      "visible_price": "1.09354"
+    },
+    {
+      "at": "2026-11-23T14:47:56.749Z",
+      "quality": "healthy",
+      "age": 2635,
+      "sequence": 1739,
+      "bid": "1.09369",
+      "confirmed": 1795445220000,
+      "confirmation_error": null,
+      "quote_ready": true,
+      "row_stale": false,
+      "visible_price": "1.09362"
+    },
+    {
+      "at": "2026-11-23T14:48:00.363Z",
+      "quality": "healthy",
+      "age": 3518,
+      "sequence": 1748,
+      "bid": "1.09371",
+      "confirmed": 1795445220000,
+      "confirmation_error": null,
+      "quote_ready": true,
+      "row_stale": false,
+      "visible_price": "1.09371"
+    },
+    {
+      "at": "2026-11-23T14:48:03.436Z",
+      "quality": "healthy",
+      "age": 3145,
+      "sequence": 1766,
+      "bid": "1.09376",
+      "confirmed": 1795445220000,
+      "confirmation_error": null,
+      "quote_ready": true,
+      "row_stale": false,
+      "visible_price": "1.09376"
+    },
+    {
+      "at": "2026-11-23T14:48:06.892Z",
+      "quality": "healthy",
+      "age": 3403,
+      "sequence": 1775,
+      "bid": "1.09377",
+      "confirmed": 1795445220000,
+      "confirmation_error": null,
+      "quote_ready": true,
+      "row_stale": false,
+      "visible_price": "1.09377"
+    },
+    {
+      "at": "2026-11-23T14:48:10.052Z",
+      "quality": "healthy",
+      "age": 2657,
+      "sequence": 1793,
+      "bid": "1.09368",
+      "confirmed": 1795445220000,
+      "confirmation_error": null,
+      "quote_ready": true,
+      "row_stale": false,
+      "visible_price": "1.09372"
+    },
+    {
+      "at": "2026-11-23T14:48:13.151Z",
+      "quality": "healthy",
+      "age": 1381,
+      "sequence": 1811,
+      "bid": "1.09366",
+      "confirmed": 1795445220000,
+      "confirmation_error": null,
+      "quote_ready": true,
+      "row_stale": false,
+      "visible_price": "1.09366"
+    }
+  ],
+  "browser_errors": [],
+  "gap": {
+    "start": 1795430640000,
+    "end": 1795445280000,
+    "canonical_minutes": 244,
+    "range_minutes": 244,
+    "pending_observed_minutes": 0,
+    "composite_confirmed_end": 1795445280000,
+    "first": 1795430640000,
+    "last": 1795445220000
+  }
+}

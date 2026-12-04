@@ -942,15 +942,23 @@ export class NoticeRuntime {
         });
       }
       let more = false;
-      for (let batch = 0; batch < 10; batch++) {
+      for (let batch = 0; batch < (this.mobile ? 1 : 10); batch++) {
         const requestStarted = performance.now();
         phase = "读取新消息";
         const result = await api(
-          base + "/changes?after=" + encodeURIComponent(this.after),
+          base + "/changes?after=" + encodeURIComponent(this.after) + (this.mobile ? "&limit=50" : ""),
         );
         if (!this.current(generation)) return;
         phase = "保存同步进度";
         this.clock(result.server_time, performance.now() - requestStarted);
+        // An empty poll carries a clock/unread snapshot, not 200 new history rows.
+        // Keep the durable cursor transaction for every actual change.
+        if (this.mobile && !result.changes.length && result.after === this.after && result.epoch === this.epoch) {
+          this.patch({ unread: result.system_unread ?? result.unread ?? this.state.unread,
+            alertUnread: result.alert_unread ?? this.state.alertUnread });
+          more = result.more;
+          break;
+        }
         const rows = new Map(this.state.events.map((row) => [row.id, row]));
         const candidates: Notice[] = [];
         for (const change of result.changes) {
@@ -1123,7 +1131,7 @@ export class NoticeRuntime {
       await this.loadPending(generation);
       void this.playCandidates();
       void this.pop();
-      this.schedule(generation, more ? 20 : 2000);
+      this.schedule(generation, more ? (this.mobile ? 100 : 20) : 2000);
     } catch (error) {
       if (!this.current(generation)) return;
       if (error instanceof ApiError && error.status === 401) {

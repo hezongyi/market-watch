@@ -1,6 +1,7 @@
+import json
+import os
 from decimal import Decimal as D
 from types import SimpleNamespace
-import os
 
 import httpx
 import pytest
@@ -10,7 +11,7 @@ from alerts.chart_alert_message import signal_message, signal_title
 from alerts.chart_alert_service import AlertConfig, consume, create
 from alerts.storage import ChartAlert, ChartAlertVersion, Notification, Outbox, SignalRow
 from sqlalchemy import select
-from test_provider_postgres import provider_pg
+from test_provider_postgres import provider_pg as provider_pg
 
 
 @pytest.mark.parametrize("kind,source,instrument,symbol,shown", [
@@ -117,3 +118,7 @@ def test_indicator_message_preserves_units_and_delivery_retry_does_not_increment
         assert db.scalar(select(Notification.status)) == "server_accepted"
         assert db.scalar(select(Outbox.attempts)) == 2
         assert len(attempted) == 2
+        payload = json.loads(attempted[-1].content)
+        assert "发生时间 1970-01-01 08:00:01 UTC+08:00" in payload["message"]
+        assert "发生时间 1970-01-01T00:00:01" in signal_message(db.scalar(select(SignalRow)))
+        assert payload["actions"][0]["label"] == "确认"

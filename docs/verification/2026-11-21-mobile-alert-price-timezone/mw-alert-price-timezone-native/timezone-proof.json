@@ -1,0 +1,11 @@
+{
+  "checks": [
+    "mobile native UTC+8 default",
+    "More changes native timezone in place retaining studies",
+    "native timezone writes same global preference",
+    "failed native save reverts chart",
+    "reload restores global native zone",
+    "no desktop preference writes"
+  ],
+  "errors": []
+}

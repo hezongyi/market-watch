@@ -44,6 +44,7 @@
   min-width: 0;
 }
 .mobile-alerts .alert-rule {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 44px;
   align-items: center;
@@ -54,7 +55,7 @@
 }
 .mobile-alerts button.alert-rule-open {
   display: block;
-  grid-column: 1 / -1;
+  grid-column: 1;
   width: 100%;
   min-width: 0;
   padding: 0;
@@ -71,10 +72,29 @@
 }
 .mobile-alerts .alert-rule-heading {
   display: grid;
-  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.65fr);
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px 16px;
   width: 100%;
 }
+.mobile-alerts .alert-rule-identity { grid-column: 1 / -1; padding-right: 0; }
+.mobile-alerts .alert-rule-identity .symbol-info { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: baseline; gap: 0 8px; }
+.mobile-alerts .alert-rule-identity .symbol-origin { grid-column: 1 / -1; }
+.mobile-alerts .alert-rule-identity .symbol-description { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mobile-alerts .alert-rule > [data-slot="switch"] { grid-row: 1; grid-column: 2; align-self: start; margin-top: 4px; }
+.mobile-alerts .alert-rule-condition { justify-content: center; gap: 5px; }
+.alert-threshold { display: flex; flex-direction: column; gap: 3px; }
+.alert-threshold > span:first-child { font-size: .857143rem; color: var(--muted); }
+.alert-price-number { display: inline-block; color: var(--muted); font-size: 1.07143rem; line-height: 1.45; font-weight: 450; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.alert-price-number[data-fit] { display: block; width: 100%; min-width: 0; }
+.alert-price-number b { font-size: 1.25em; font-weight: 500; color: inherit; }
+.alert-price-number sup { font-size: .72em; vertical-align: super; margin-left: 1px; }
+.alert-price-number .alert-price-exact { display: block; font-size: .714286rem; white-space: normal; overflow-wrap: anywhere; color: var(--muted); }
+.alert-price-range { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 6px; }
+.alert-rule-quote { display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 3px; min-width: 0; color: var(--muted); }
+.alert-rule-quote .alert-price-number { text-align: right; }
+.alert-rule-quote .alert-quote-label, .alert-rule-quote > small { font-size: .785714rem; line-height: 1.45; text-align: right; overflow-wrap: anywhere; }
+.mobile-alerts .alert-rule-status { grid-column: 1 / -1; }
+.mobile-alerts .alert-rule-status .alert-rule-expiry { flex: 0 1 auto; margin-left: auto; text-align: right; font-size: .785714rem; }
 .mobile-alerts .alert-rule .symbol-info {
   gap: 3px;
 }
@@ -102,6 +122,7 @@
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
+.mobile-alerts .alert-rule-count { white-space: nowrap; }
 .mobile-alerts .alert-rule-condition small {
   color: var(--muted);
   font-size: 0.857143rem;
@@ -627,9 +648,6 @@
   border: 0;
   font-size: 0.928571rem;
 }
-.mobile-alerts .alert-rule-heading {
-  grid-template-columns: minmax(6.1rem, 0.85fr) minmax(0, 1.65fr);
-}
 .mobile-alerts .alert-list-end {
   display: flex;
   justify-content: center;
@@ -794,4 +812,14 @@
 }
 :is(.mobile-alerts, .mobile-price-editor) .alert-switch-field > [data-slot="switch"] {
   flex-shrink: 0;
+}
+
+.mobile-controls .alert-preset-note {
+  display: grid;
+  gap: 4px;
+  padding: 0 0 12px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }

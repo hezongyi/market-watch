@@ -1,4 +1,7 @@
+import { useContext } from "react";
+import { DisplayPreferences } from "./displayPreferences";
 import type { AlertChartTarget } from "./alertChartTarget";
+import { EventLocationSummary } from "./EventLocationSummary";
 import {
   forwardRef,
   useEffect,
@@ -38,7 +41,7 @@ import { chartSymbolKey, sameChartSymbol } from "./chartIdentity";
 import { chartTiming } from "./chartTimings";
 import { mobileChartHistory } from "./chartHistory";
 import { alertRuntime } from "../runtime/alerts";
-import { freshDraft, isChartPrice, type AlertConfig, type AlertContext, type AlertRow, type Capabilities } from "../advanced/chartAlerts";
+import { freshDraft, isChartPrice, isChartRange, type AlertConfig, type AlertContext, type AlertRow, type Capabilities } from "../advanced/chartAlerts";
 import PriceRuleSheet from "./PriceRuleSheet";
 import { useNavigate } from "react-router-dom";
 const timeframes: Record<string, string> = {"1":"M1","5":"M5","15":"M15","30":"M30","60":"H1","240":"H4","1D":"D1","1W":"W1","1M":"MN"};
@@ -81,10 +84,11 @@ export default forwardRef<
   },
   ref,
 ) {
-  const [eventStatus,setEventStatus]=useState({status:"waiting",reason:""});
-  const [eventAttempt,setEventAttempt]=useState(0);
+  const display = useContext(DisplayPreferences);
+  const displayPrefs = useRef(display); displayPrefs.current = display;
+  const [eventStatus,setEventStatus]=useState<{status:string;reason:string;resolution?:string}>({status:"waiting",reason:""});
+  const [eventMarkersHidden,setEventMarkersHidden]=useState(false);
   const eventCurrent=useRef(eventTarget);eventCurrent.current=eventTarget;
-  const eventLatest=useRef(false);
   const navigate=useNavigate();
   const [priceEditor,setPriceEditor]=useState<{context?:AlertContext;row?:AlertRow;config:AlertConfig;label:string;source?:string;name?:string} | null>(null);
   const [priceEditorOpen,setPriceEditorOpen]=useState(false);
@@ -282,7 +286,7 @@ export default forwardRef<
         const handle = async () => {
           if (message.type === "mobile-event-location") {
             const target=eventCurrent.current;
-            if(target && target.eventId===message.eventId && target.token===message.token) setEventStatus({status:message.status,reason:message.reason || ""});
+            if(target && target.eventId===message.eventId && target.token===message.token) setEventStatus({status:message.status,reason:message.reason || "",resolution:message.resolution});
           } else if (message.type === "loaded") {
             const [[catalog, capabilities], [saved, preferences]] = await Promise.all([configuration, local]);
             if (stopped) return;
@@ -300,6 +304,7 @@ export default forwardRef<
               type: "init",
               mode: "mobile",
               mobile_client: connection.client,
+              mobile_timezone: displayPrefs.current.zone,
               readonly: false,
               workspace: null,
               document: {
@@ -316,6 +321,12 @@ export default forwardRef<
               history_capabilities: capabilities,
               preferences: await localSettings("preferences", { op: "read" }),
             });
+          } else if (message.type === "mobile-timezone") {
+            const old = displayPrefs.current.zone;
+            if (message.zone !== old) {
+              const saved = await displayPrefs.current.save(message.zone);
+              if (!saved && !stopped) updateChart({type:"mobile-command",action:"timezone",zone:displayPrefs.current.zone});
+            }
           } else if(message.type === "chart-alert-context") {
             const context=message.context as AlertContext;
             if(context?.series_kind!=="composite" || context.line || context.indicator)return;
@@ -323,7 +334,7 @@ export default forwardRef<
             setPriceEditor({context,config:freshDraft(context),label:context.display_identity?.code || context.display_label || "价格告警",source:context.display_source,name:context.display_name});setPriceEditorOpen(true);
           } else if(message.type === "chart-alert-price-edit") {
             const row=message.row as AlertRow;
-            if(row?.config?.series_kind!=="composite" || !isChartPrice(row.config))return;
+            if(row?.config?.series_kind!=="composite" || (!isChartPrice(row.config) && !isChartRange(row.config)))return;
             const query={instrument:row.config.instrument,series_kind:"composite",timeframe:row.config.timeframe};
             const [caps,meta]=await Promise.all([
               api<Capabilities>("/chart-alerts/capabilities",query,AbortSignal.timeout(15000)),
@@ -589,6 +600,9 @@ export default forwardRef<
     });
   }, [symbol, ready, target, eventTarget]);
   useEffect(() => {
+    if (ready) void chart.current?.update({type:"mobile-command",action:"timezone",zone:display.zone});
+  }, [display.zone, ready]);
+  useEffect(() => {
     if (!visible && ready)
       void chart.current?.update({ type: "mobile-command", action: "leave" });
     if (visible) preparation.foreground(symbol);
@@ -606,12 +620,16 @@ export default forwardRef<
       });
   }, [theme, ready]);
   useEffect(() => {
-    eventLatest.current=false;setEventStatus({status:"waiting",reason:""});
+    setEventMarkersHidden(false);
+    setEventStatus({status:"waiting",reason:""});
     if(!ready || !visible)return;
-    if(eventTarget)void chart.current?.update({type:"mobile-command",action:"locate-event",target:eventTarget});
+    if(eventTarget){
+      void chart.current?.update({type:"mobile-command",action:"event-markers-visible",visible:true});
+      void chart.current?.update({type:"mobile-command",action:"locate-event",target:eventTarget});
+    }
     else void chart.current?.update({type:"mobile-command",action:"clear-event"});
     return ()=>{void chart.current?.update({type:"mobile-command",action:"clear-event"});};
-  },[ready,visible,eventTarget,eventAttempt]);
+  },[ready,visible,eventTarget]);
   const retrySave = async () => {
     setSavePending(true);
     try { await flush(); setOperationError(""); }
@@ -626,18 +644,17 @@ export default forwardRef<
     >
       <MobileOverlaysProvider>
         {priceEditor && <PriceRuleSheet key={priceEditor.row?.id || priceEditor.context?.request_id}
-          initial={priceEditor.config} editing={priceEditor.row} label={priceEditor.label} source={priceEditor.source} name={priceEditor.name}
+          preset={priceEditor.context?.previous_day} initial={priceEditor.config} editing={priceEditor.row} label={priceEditor.label} source={priceEditor.source} name={priceEditor.name}
           frames={Object.values(timeframes)} online={chartOnline} ntfy={phoneAvailable}
           open={priceEditorOpen && visible} close={()=>setPriceEditorOpen(false)} onClosed={()=>setPriceEditor(null)}
           saved={row=>{setPriceEditorOpen(false);void chart.current?.update({type:'chart-alert-price-saved',row});}}
           maintain={()=>{setPriceEditorOpen(false);navigate('/data?'+new URLSearchParams({query:priceEditor.label}));}} report={report} />}
         <h1 className="sr-only">图表</h1>
         {returnFromBriefing && !eventTarget && <div className="chart-event-actions"><Button variant="ghost" onClick={returnFromBriefing}>返回简报</Button></div>}
-        {eventTarget && <section className="chart-event-summary" aria-label="触发位置">
-          <div><strong>{eventTarget.summary}</strong><small>{new Date(eventTarget.occurredAtMs).toLocaleString("zh-CN")} · {eventTarget.resolution} · 触发价 {eventTarget.price}</small><small>{eventTarget.leftKind === "indicator" ? `观察值 ${eventTarget.observed} · ${eventTarget.unit} · ` : ""}{eventTarget.leftKind === "price" ? "当时阈值" : "指标阈值"} {eventTarget.threshold} · 条件取自触发时记录，历史行情可能有修订</small></div>
-          <div className="chart-event-actions"><Button variant="outline" onClick={returnFromEvent}>返回触发记录</Button>{eventStatus.status === "error" || eventStatus.status === "changed" ? <Button variant="ghost" onClick={()=>setEventAttempt(x=>x+1)}>重试定位</Button> : <Button variant="ghost" onClick={()=>{eventLatest.current=true;void chart.current?.update({type:"mobile-command",action:"latest-event"});setEventStatus({status:"latest",reason:""});}}>查看最新</Button>}</div>
-          {eventStatus.reason && <p role="status">{eventStatus.reason}</p>}
-        </section>}
+        {eventTarget && <EventLocationSummary key={eventTarget.eventId} target={eventTarget} status={eventStatus} back={returnFromEvent}
+          markersHidden={eventMarkersHidden} toggleMarkers={()=>{const hidden=!eventMarkersHidden;setEventMarkersHidden(hidden);void chart.current?.update({type:"mobile-command",action:"event-markers-visible",visible:!hidden});}}
+          locate={()=>void chart.current?.update({type:"mobile-command",action:"relocate-event",target:eventTarget})}
+          latest={()=>{void chart.current?.update({type:"mobile-command",action:"latest-event"});setEventStatus({status:"latest",reason:""});}} />}
         <div className="chart-workspace" style={{"--chart-toolbar-height":`${toolbarHeight}px`} as React.CSSProperties} aria-busy={!ready && !failure}>
           <div className="mobile-chart-canvas" ref={root} />
           {operationError && ready && !historyFailure && (

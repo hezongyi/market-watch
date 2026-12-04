@@ -2,17 +2,38 @@
 function mobileAlertEvent(widget, container, send, readRows, readEventBar) {
   const chart = widget.activeChart();
   let generation = 0, entities = [], stopped = false, active, ownChange = false;
-  let tail = Promise.resolve(), restoreView;
+  let tail = Promise.resolve(), restoreView, periodTimer;
+  let markersVisible=true, markerEvent;
+  function setMarkersVisible(visible) {
+    markersVisible=visible;
+    for(const id of entities)chart.getShapeById(id).setProperties({visible},false);
+  }
   const documents = new Set();
   const view = () => ({...identity(), range:chart.getVisibleRange()});
   const identity = () => ({ symbol: chart.symbolExt?.()?.ticker || chart.symbol(), resolution: chart.resolution() });
   function clear(restore = true) {
+    clearTimeout(periodTimer);
     if (restore && active?.locating) restoreView = view();
     generation++; active = undefined;
     for (const id of entities) { try { chart.removeEntity(id); } catch {} }
     entities = [];
   }
-  const changed = () => { if (!ownChange && active && (!MWSeries.same(identity().symbol,active.symbol) || identity().resolution!==active.resolution)) { const target=active; clear(); send({type:'mobile-event-location',...target,status:'changed',reason:'已切换图表'}); } };
+  const changed = () => {
+    if (ownChange || !active) return;
+    const selected=identity(), target=active;
+    if (!MWSeries.same(selected.symbol,target.symbol)) {
+      clear();send({type:'mobile-event-location',...target,status:'changed',reason:'已切换品种，可重新定位触发记录'});
+    } else if(selected.resolution!==target.resolution) {
+      // A period switch changes the projection, never the event evidence.
+      clearTimeout(periodTimer);
+      // The native interval event precedes replacement of its series model.
+      // Defer until its handler completes before reading ranges/dataReady.
+      periodTimer=setTimeout(()=>{
+        if(active===target && identity().resolution===selected.resolution)
+          void locate({...target.target,viewResolution:selected.resolution});
+      },0);
+    }
+  };
   chart.onSymbolChanged().subscribe(null,changed); chart.onIntervalChanged().subscribe(null,changed);
   const gesture=()=>{if(active?.locating){const target=active;clear();send({type:'mobile-event-location',...target,status:'changed',reason:'定位已取消，可重新定位'});}};
   const gestureEnd=()=>{if(restoreView)restoreView=view();};
@@ -37,9 +58,14 @@ function mobileAlertEvent(widget, container, send, readRows, readEventBar) {
     }finally{ownChange=false;}
   }
   async function locate(target) {
+    if(markerEvent!==target.eventId){markersVisible=true;markerEvent=target.eventId;}
     clear(false); restoreView=undefined; const version = generation;
     const initialView=view();
-    active = {token:target.token,eventId:target.eventId,symbol:target.symbol,resolution:target.resolution,locating:true};
+    const resolution=target.viewResolution || target.resolution;
+    const projected=resolution!==target.resolution;
+    const lookup=projected ? {...target,bar:undefined,anchorMs:target.bar ? target.bar.end-1 : target.anchorMs} : target;
+    active = {token:target.token,eventId:target.eventId,symbol:target.symbol,resolution,locating:true,target};
+    send({type:'mobile-event-location',token:target.token,eventId:target.eventId,resolution,status:'locating'});
     const current = () => !stopped && generation === version;
     const check = () => { if (!current()) throw Error('cancelled'); };
     let timer;
@@ -56,36 +82,50 @@ function mobileAlertEvent(widget, container, send, readRows, readEventBar) {
           const ok=await chart.setSymbol(target.symbol); check();
           if(ok===false)throw Error('行情身份无法加载');
         }
-        if(chart.resolution()!==target.resolution) { await chart.setResolution(target.resolution); check(); }
+        if(chart.resolution()!==resolution) { await chart.setResolution(resolution); check(); }
       } finally {ownChange=false;}
-      if(!MWSeries.same(identity().symbol,target.symbol)||chart.resolution()!==target.resolution)throw Error('图表已切换');
+      if(!MWSeries.same(identity().symbol,target.symbol)||chart.resolution()!==resolution)throw Error('图表已切换');
       await waitReady(); check();
       const widths={'1':60,'5':300,'15':900,'30':1800,'60':3600,'240':14400,'1D':86400,'1W':604800,'1M':2678400};
-      let anchor=(readEventBar?.(chart,target)?.time ?? target.anchorMs/1000);
-      const width=target.bar ? (target.bar.end-target.bar.start)/1000 : widths[target.resolution];
+      let anchor=(readEventBar?.(chart,lookup)?.time ?? lookup.anchorMs/1000);
+      const width=!projected && target.bar ? (target.bar.end-target.bar.start)/1000 : widths[resolution];
       const includesAnchor=()=>{const value=chart.getVisibleRange();return value && value.from<=anchor && value.to>=anchor;};
       if(!includesAnchor()) {
-        try {await chart.setVisibleRange({from:anchor-width*60,to:anchor+width*20},{rejectByTimeout:18000});}
+        // Keep a loaded bar on the right while requesting an older point. A
+        // range wholly before loaded data is clipped by the native widget and
+        // can resolve before it has requested the target history.
+        const last=(readRows(chart) || []).at(-1)?.[0];
+        try {await chart.setVisibleRange({from:anchor-width*60,to:projected ? Math.max(anchor+width*20,(last ?? anchor)+width*3) : anchor+width*20},{rejectByTimeout:18000});}
         catch(error){if(!includesAnchor())throw error;}
         check();
       }
       await waitReady(); check();
-      const matched=readEventBar?.(chart,target);
-      if(matched)anchor=matched.time;
+      // dataReady can belong to the prior visible range while the native
+      // widget is still appending older bars requested by setVisibleRange.
+      // Do not narrow that request until the exact accepted bar is present.
+      let matched;
+      const until=Date.now()+15000;
+      while(current() && Date.now()<until) {
+        matched=readEventBar?.(chart,lookup);
+        if(matched && (readRows(chart) || []).some(row=>row[0]===matched.time))break;
+        await new Promise(resolve=>setTimeout(resolve,100));
+      }
+      check();
+      if(!matched || !(readRows(chart) || []).some(row=>row[0]===matched.time))throw Error('该时段没有可核实的历史 K 线');
+      anchor=matched.time;
       const range=chart.getVisibleRange();
-      if(!range || anchor<range.from || anchor>range.to) {
-        await chart.setVisibleRange({from:anchor-width*6,to:anchor+width*3},{rejectByTimeout:20000});check();
+      if(!range || anchor<range.from || anchor>range.to || projected && range.to-range.from>width*100) {
+        await chart.setVisibleRange({from:anchor-width*40,to:anchor+width*20},{rejectByTimeout:20000});check();
+        await waitReady();check();
       }
       const actual=chart.getVisibleRange(), rows=readRows(chart) || [];
-      if(!MWSeries.same(identity().symbol,target.symbol)||chart.resolution()!==target.resolution)throw Error('图表已切换');
+      if(!MWSeries.same(identity().symbol,target.symbol)||chart.resolution()!==resolution)throw Error('图表已切换');
       if(!actual || anchor<actual.from || anchor>actual.to)throw Error('目标时间不在可见范围');
-      let row;
-      if(target.bar)row=matched && rows.find(r=>r[0]===matched.time);
-      else row=matched && rows.find(r=>r[0]===matched.time);
+      const row=matched && rows.find(r=>r[0]===matched.time);
       if(!row)throw Error('该时段没有可核实的历史 K 线');
       const options={lock:true,disableSelection:true,disableSave:true,disableUndo:true,showInObjectsTree:false};
-      const add = async (point, value) => { const id=await chart.createShape(point,{...options,...value}); if(!current()){if(id)try{chart.removeEntity(id);}catch{};throw Error('cancelled');} if(id)entities.push(id); };
-      await add({time:row[0]},{shape:'vertical_line',text:target.anchorKind==='evidence-bar'?'判定柱':target.anchorKind==='intrabar-time'?'触发时点':'判定柱待核实',overrides:{linecolor:'#7189ad',linestyle:2,linewidth:1,showLabel:true}});
+      const add = async (point, value) => { const id=await chart.createShape(point,{...options,...value}); if(!current()){if(id)try{chart.removeEntity(id);}catch{};throw Error('cancelled');} if(id){entities.push(id);chart.getShapeById(id).setProperties({visible:markersVisible},false);} };
+      await add({time:row[0]},{shape:'vertical_line',text:projected?'触发位置':target.anchorKind==='evidence-bar'?'判定柱':target.anchorKind==='intrabar-time'?'触发时点':'判定柱待核实',overrides:{linecolor:'#7189ad',linestyle:2,linewidth:1,showLabel:true}});
       const price=Number(target.threshold);
       if(target.leftKind==='price' && Number.isFinite(price))await add({time:row[0],price},{shape:'horizontal_line',text:'当时阈值',overrides:{linecolor:'#7189ad',linestyle:2,linewidth:1,showLabel:true}});
       check();active.locating=false;
@@ -96,5 +136,5 @@ function mobileAlertEvent(widget, container, send, readRows, readEventBar) {
     catch(error) {if(current()){clear();restoreView=initialView;void enqueue(restoreCancelled).catch(()=>{});send({type:'mobile-event-location',token:target.token,eventId:target.eventId,...identity(),status:'error',reason:String(error.message||error)});}}
     finally {clearTimeout(timer);}
   }
-  return {locate,clear,latest(){clear(false);restoreView=undefined;return enqueue(()=>{if(!stopped)chart.getTimeScale().setRightOffset(5);});},dispose(){stopped=true;clear(false);clearInterval(frames);chart.onSymbolChanged().unsubscribe(null,changed);chart.onIntervalChanged().unsubscribe(null,changed);for(const root of documents){root.removeEventListener('pointerdown',gesture,true);root.removeEventListener('pointerup',gestureEnd,true);}documents.clear();}};
+  return {locate,clear,setMarkersVisible,latest(){clear(false);restoreView=undefined;return enqueue(()=>{if(!stopped)chart.getTimeScale().setRightOffset(5);});},dispose(){stopped=true;clear(false);clearInterval(frames);chart.onSymbolChanged().unsubscribe(null,changed);chart.onIntervalChanged().unsubscribe(null,changed);for(const root of documents){root.removeEventListener('pointerdown',gesture,true);root.removeEventListener('pointerup',gestureEnd,true);}documents.clear();}};
 }

@@ -1,3 +1,6 @@
+import { formatAlertMessage } from "../time/chartTime";
+import { displayZone } from "./displayTime";
+import { RulePrice } from "./RulePrice";
 import { useContext, useEffect, useRef, useState } from "react";
 import { api, errorMessage } from "../api";
 import {
@@ -334,7 +337,7 @@ export default function AlertRecords({
           </strong>
           <div className="alert-event-bottom">
             <time>{stamp(event.occurred_at)}</time>
-            <span>触发价 {event.price}</span>
+            <span>触发价 <RulePrice value={event.price} precision={(event.evidence as any).market_identity?.precision} /></span>
           </div>
         </Button>
       ))}
@@ -384,11 +387,11 @@ export default function AlertRecords({
             <dl className="alert-facts">
               <div>
                 <dt>触发价格</dt>
-                <dd>{selected.price}</dd>
+                <dd><RulePrice value={selected.price} precision={(selected.evidence as any).market_identity?.precision} /></dd>
               </div>
               <div>
                 <dt>目标</dt>
-                <dd>{selected.threshold}</dd>
+                <dd><RulePrice value={selected.threshold} precision={selected.evidence.config.condition.left.kind === "price" ? (selected.evidence as any).market_identity?.precision : undefined} threshold /></dd>
               </div>
               <div>
                 <dt>发生时间</dt>
@@ -416,7 +419,7 @@ export default function AlertRecords({
             </dl>
             <EventChartButton event={selected} online={online} disabled={busy} open={() => { pendingChart.current = selected; setOpened(false); }} />
             {selected.message && (
-              <p className="alert-muted">{selected.message}</p>
+              <p className="alert-muted">{formatAlertMessage(selected.message, selected.occurred_at, displayZone())}</p>
             )}
             {(error || detailReadError) && (
               <p role="alert" className="mobile-inline-error">

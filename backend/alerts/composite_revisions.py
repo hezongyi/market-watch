@@ -298,9 +298,16 @@ def activate(db, composite_id, revision_id, body):
     require_window(revision.seam, now=now_ms())
     if composite.active_revision_id != body.expected_revision_id or revision.parent_revision_id != body.expected_revision_id:
         raise ValueError("启用修订已改变，禁止覆盖并发切换；请重新建立修订")
-    db.scalar(select(CompositePreparation).where(CompositePreparation.revision_id == revision.id).with_for_update())
+    # Fanout visits revisions in this same order. Lock the full freeze set now:
+    # taking the candidate first and its parent later inverted refresh_tail.
+    list(db.scalars(select(CompositePreparation).join(CompositeRevision).where(
+        CompositeRevision.composite_id == composite.id).order_by(CompositePreparation.revision_id)
+        .with_for_update(of=CompositePreparation).execution_options(populate_existing=True)))
     progress = readiness(db, revision)
     if not progress["ready"]:
+        if managed:
+            from .managed_rollover import Deferred
+            raise Deferred("候选正在追赶最新确认分钟或周期")
         raise ValueError("新修订尚未完成固定M1、周期和指标准备")
     mapping = db.get(RealtimeMapping, revision.mapping_id)
     if db.get(MarketDataset, mapping.target_dataset_id).identity["account_scope"] != account_scope():
@@ -332,8 +339,8 @@ def preparation_tick():
     for ident in revisions:
         with transaction() as db:
             revision = db.get(CompositeRevision, ident)
-            version = db.get(HistoryVersion, revision.history_version_id)
-            db.scalar(select(MarketDataset.id).where(MarketDataset.id == version.dataset_id).with_for_update())
+            from .managed_rollover import lock_scope
+            lock_scope(db, db.get(MarketComposite, revision.composite_id), revision)
             db.scalar(select(CompositePreparation).where(CompositePreparation.revision_id == revision.id)
                 .with_for_update())
             readiness(db, revision, enqueue=True)
