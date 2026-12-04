@@ -2,7 +2,8 @@
 
 ## 范围与风险
 
-基线为 `v2.0.18 / 47967ff7`，工作树 `market-watch-runtime-status-20261204`。本轮为 P0 文档整理，业务源码、依赖、schema 和运行配置不变。用户明确排除备份与恢复能力核查；未执行该类检查。
+基线为 `v2.0.18 / 47967ff7`，工作树 `market-watch-runtime-status-20261204`。本 PR 为 P0 文档整理，不含业务源码、依赖、schema 或运行配置修改。
+测量发现的问题在独立 PR #151 修复并更新开发 API，下文分别记录。用户明确排除备份与恢复能力核查；未执行该类检查。
 
 当前状态入口为 [`docs/current-status.md`](../../current-status.md)，任务范围见[Issue 草案](../../issues/runtime-status-20261204.md)。只读运行证据与性能原始记录私存于 `~/.local/share/market-watch-dev/updates/runtime-status-20261204/`，不提交凭据、用户截图、私有配置或完整 API 响应。
 
@@ -55,11 +56,28 @@ docker stop -t 20 mw-status-observe-20261204
 
 三轮均出现 `/api/charts/stream/subscribe` 约 8 秒后 500。实际 API traceback 指向 `market_stream_api.resolve → provider_chart.metadata → yahoo_catalog.chart_metadata → provider_yahoo.metadata` 的 TimeoutError。该事实进入独立分支 `fix/yahoo-stream-metadata-20261204` 处理；不把页面没有 JS 异常当作行情订阅正常。本轮文档 PR 不包含该修复。
 
+### 独立修复复测
+
+[Draft PR #151](https://github.com/hezongyi/market-watch/pull/151)（`1465ff4a`）复用完整本地 Yahoo 元信息，保留首次加载的供源验证、正常后台刷新和价格读取。
+Ubuntu Docker 针对性回归 124 passed / 80 PostgreSQL-dependent skipped，Ruff 通过。
+2026-12-04 02:21 UTC 只替换持久 `mw-dev` 的 API；其余四个应用容器未重启，
+规则生命周期和不可变版本摘要保持一致。候选镜像见[当前状态](../../current-status.md)。
+
+同一脚本和页面三轮复测：注册 21/19/23 次全部 HTTP 200、0 JS 错误；
+中位耗时 1412/1042/2580 ms，最大 3133/2492/5520 ms。
+每轮仍拦截曲线 prepare，部分轮次还阻止通知观察写入；不将此结果等同完整曲线预热或真机通过。
+长任务总时长 395/500/699 ms，输入与基线不同，不宣称 CPU 性能提高。
+运行 API 的只读 resolve 探针覆盖四个已过期完整目录，禁止元信息供源调用仍通过（2.7–28.4 ms）。
+注册成功不证明 Yahoo 新鲜价格已恢复。
+
+此次 API 切换是长期观察背景之一，不把整个观察期表述为固定 API 镜像。
+私有配置留档、浏览器明细及注册延迟见 `~/.local/share/market-watch-dev/updates/yahoo-stream-metadata-20261204/`。
+
 ## 验证进度
 
 - 文档本人自审、`git diff --check` 通过；Ubuntu Docker 检查 13 份文档、101 个相对链接，无缺失。
-- PR CI：待提交后以最终 head 核实。
+- PR #150 首次 head `71ca18ef` CI 8/8 成功；本文后续状态更新另按最终 head 核实。
 - 长期观察：进行中。
-- 当前性能测量：三轮完成；订阅超时问题进入独立修复，未标记解决。
+- 当前性能测量：基线三轮及修复后三轮完成；订阅修复 R1 通过，PR #151 CI 进行中。
 - Android 真机：待用户反馈。
 - 生产：未操作；本轮没有创建 tag 或合并 main。

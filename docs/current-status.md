@@ -5,24 +5,29 @@
 ## 源码与检查
 
 - main 基线：`47967ff78d53aeb33eedb57c8e802b9e1d3ca030`，附注标签 `v2.0.18` 指向该提交。
-- PR #149 已合并，#147 已由其替代关闭；12 月 4 日检查时没有打开的 PR 或 Issue。
+- PR #149 已合并，#147 已由其替代关闭；12 月 4 日初检无打开的 PR 或 Issue。
+  后续本轮创建文档 [Draft PR #150](https://github.com/hezongyi/market-watch/pull/150)
+  和订阅修复 [Draft PR #151](https://github.com/hezongyi/market-watch/pull/151)，均未合并。
 - [PR CI](https://github.com/hezongyi/market-watch/actions/runs/47229510178)与[合并后 main CI](https://github.com/hezongyi/market-watch/actions/runs/47240447298)各 8 项成功。PR 完整后端 4674 passed、3 skipped，另有 PostgreSQL 兼容、运维、Web、Android 与 Compose 检查。
 - 合并后的 tree 与受测候选 `51e91bac` 相同。包元数据仍为 `1.27.0`；身份解释见[版本说明](versioning.md)。
 - 目前源码包含前日高低模板、最终收盘确认、事件定位、显示时区、手机性能及行情／历史恢复成果，详见[收口范围](issues/dev-closeout-20261203.md)与[验收记录](verification/dev-closeout-20261203/README.md)。
 
 ## 实际运行与数据库
 
-2026-12-04 01:58 UTC 只读核对：应用在 Ubuntu 本机 Docker `mw-dev`，入口 <https://quant.kookvv.com:8443/m/>，本机 HTTPS 18443。业务数据库沿用既有 Unraid 开发库；没有在 Unraid 创建验收实例。
+2026-12-04 01:58 UTC 初检、02:21 UTC API 更新：应用在 Ubuntu 本机 Docker `mw-dev`，入口 <https://quant.kookvv.com:8443/m/>，本机 HTTPS 18443。业务数据库沿用既有 Unraid 开发库；没有在 Unraid 创建验收实例。
 
 | 服务 | 实际 image ID | 源码关系 |
 |---|---|---|
-| api、market-runtime、data-worker | `sha256:f291065d5a9587d348d939322f68e817889447e8efb7c6b69a6814fe8afa9359` | 已安装 Python 源码与 v2.0.18 一致 |
+| api | `sha256:3d46fd4e143522066e9fec9845547c0afbc1af9c20dc43704916809a934e3c68` | v2.0.18 加 PR #151 的 Yahoo 订阅修复，候选 commit `1465ff4a` |
+| market-runtime、data-worker | `sha256:f291065d5a9587d348d939322f68e817889447e8efb7c6b69a6814fe8afa9359` | 已安装 Python 源码与 v2.0.18 一致 |
 | web | `sha256:e7ca008bd4a47a4cd7d1183f35ce4941b307d4dcf1b2d486a7d1ae77724e4eba` | 构建输入与 `7e4b17bf` 相同；本轮未替换镜像 |
 | notification-worker | `sha256:233bb3384e3196ac8a0add86e7500d8e4b424f4cd1dcf099ea4668b3a5a2a845` | 通知关键模块一致；11 个行情／历史模块保留较早版本 |
 
 通知组差异已记录，不能描述为“所有服务整包都与 tag 相同”，也不能仅据镜像较早认定通知故障。`ntfy` 与 TLS 服务保持原实例。
 
-数据库只读结果：PostgreSQL **14.24**，`alembic_version` 与当前源码唯一迁移 head 均为 **`bf59_history_block_sharing`**。API、行情及数据容器自 11 月 23 日启动，本轮镜像、启动时间、业务配置未改变。
+数据库只读结果：PostgreSQL **14.24**，`alembic_version` 与当前源码唯一迁移 head 均为 **`bf59_history_block_sharing`**。
+API 于 02:21 UTC 定向重建，其余四个应用容器 ID／启动时间保持原值。
+13 条规则生命周期和 18 个不可变规则版本在切换前后 SELECT 摘要相同；持久配置仅更新 API image。
 
 持久入口为 `mw-dev status`、`mw-dev up`、`mw-dev stop`。当前本机 launcher 读取私有 `~/.local/share/market-watch-dev/updates/mw-mobile-resume-20261117/run.json`，并使用既有远端开发库适配；不是直接按仓库默认 Compose 启动。需要定向操作时：
 
@@ -54,7 +59,7 @@ API 停机不暂停市场运行组判定。API ready、角色进度、报价、�
 | 版本、运行文档 | 本分支已整理，等待 CI／合并 | [本轮范围](issues/runtime-status-20261204.md) |
 | 行情长期稳定性 | 有截止时间的只读观察进行中 | [本轮观察与测量](verification/runtime-status-20261204/README.md)；结束前不声明通过 |
 | Android 真机 | 用户选择按清单操作并反馈 | [当前版本手动清单](acceptance/mobile-current-20261204.md) |
-| 当前手机性能 | 三轮测量完成，发现 Yahoo 订阅约 8 秒后 500，进入独立修复 | [历史手机性能证据](verification/mobile-performance-20261123/README.md)；当前结果见本轮记录 |
+| 当前手机性能 | 原三轮发现 Yahoo 订阅约 8 秒后 500；PR #151 修复已部署开发实例，复测 63/63 注册成功，CI 进行中 | [历史手机性能证据](verification/mobile-performance-20261123/README.md)；当前结果见本轮记录 |
 | ATR 判定时延 | 旧场景偏差保留，未被本次 CI 自动关闭 | [独立性能事项](verification/runtime-market-20261026/performance-followup-20261028.md) |
 | 真实备用供源自动切换 | 已有能力／fixture 合同，尚无真实备用供应商交付结论 | [运行组验收索引](verification/runtime-market-20261026/acceptance-matrix-index.md) |
 
