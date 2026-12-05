@@ -1,0 +1,39 @@
+# Isolated demo bridge candidate
+
+This package is **not Windows-compiled or demo-terminal verified**. Do not attach it to a
+live terminal. `MW_DWX_Server_MT4.mq4` refuses anything except an exact bound demo/USD
+identity; `PermitDemoTrades` defaults false. Use a separate terminal installation and data
+directory. Do not switch the user's live login or copy credentials to Linux.
+
+The file/order model is adapted from DWX Connect fixed at
+`ca43c7ba5c0a4dcc5d7906e68f64f5e5be56b142`; retain `ea/LICENSE.dwx` when distributing.
+The original wrapping integer command queue/reset is not exposed. UUID journals in
+`MQL4/Files/MWBridge` survive restarts and must not be removed to retry a command.
+
+Install Python 3.11+ and `websockets==17.1` in the isolated Windows environment. Copy this
+directory with its parent `adapters` layout, compile the EA in that demo terminal's
+MetaEditor, set exact BoundBroker/BoundServer/BoundDemoLogin/TerminalId and attach once.
+Begin with PermitDemoTrades=false and verify continuous account, orders, history, contract
+and Bid/Ask identity through Linux and the phone. EA compilation is a mandatory remaining
+check, not inferred from Python tests.
+
+Private agent JSON fields: `url` (verified wss bridge path including account ID), `token`,
+`identity` (exact bound broker/server/login/environment=demo/currency=USD/terminal_id),
+`terminal_files` (absolute demo MQL4/Files/MWBridge directory), `journal_path` (private SQLite).
+Do not commit this JSON. Restrict its Windows ACL to the operator/service user.
+
+From the copied package root:
+
+```powershell
+python -m adapters.mt4.agent.agent --config C:\private\mw-demo-bridge.json
+```
+
+Stop with Ctrl+C; query Linux `/api/trading/state` for status. No Windows inbound port is
+needed. To run on login, a Windows scheduled task may invoke that same command with exact
+Python path and working directory; do not configure automatic startup on an unverified
+terminal. Status and diagnoses must redact token and account number.
+
+The agent and EA write durable receipt/execute records before handoff/calls. They never
+repeat an uncertain broker mutation. Unknown freezes the Linux account. A partial close
+that changes ticket is deliberately unknown until an explicit broker relation is verified;
+no comment matching or automatic position replacement is implemented.

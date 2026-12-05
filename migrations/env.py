@@ -2,6 +2,7 @@ from alembic import context
 from sqlalchemy import create_engine
 from alerts.config import settings
 from alerts.storage import Base
+from alerts.trading import models as trading_models  # noqa: F401
 
 config = context.config
 target_metadata = Base.metadata

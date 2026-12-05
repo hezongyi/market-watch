@@ -1,0 +1,41 @@
+# MT4 bridge v1 (candidate)
+
+Status: implementation in progress; no Windows compile or demo-terminal evidence yet.
+
+Only a separately bound **demo / USD** terminal is accepted. Binding identity is the exact
+broker, server, login, environment, currency and terminal installation ID. Browser responses
+mask login; full identity stays in private bridge configuration and database. Never attach to
+the user's live terminal. Binding and account grants are operator-only CLI operations.
+
+Windows initiates WSS `/api/trading/bridge/{account_id}` with `X-Bridge-Token`. Backend
+stores SHA256 only. Use normal verified TLS; do not disable certificate checks. Session
+credentials, MCP tokens and bridge tokens are different authorities. The bridge needs no
+Windows inbound listener. Nginx must pass Upgrade/Connection headers on this path.
+
+The server sends `hello {protocol: "mw-mt4-v1", generation}`. A fresh existing executor
+blocks connection replacement for 20 seconds. Reconnection increments a durable generation
+and marks dispatched/executing calls unknown. Old generations cannot dispatch or update state.
+
+Windows sends `snapshot {body: Snapshot}` and `receipt {body: Receipt}`; the exact schemas
+live in `backend/alerts/trading/schemas.py`. Integers are UTC milliseconds only where named;
+broker-native times remain strings. Money, lots, prices are finite decimal strings, tickets
+strings. Snapshots have sequence, capture time, completeness/errors and explicit history
+coverage/truncation. Missing tickets in a snapshot never prove closure.
+
+Server sends `command {command_id, request_id, intent_hash, generation, identity, expires_at,
+payload}` only **after** committing dispatched state. It sends `query_results {command_ids}`
+for unknown results, never a new execution ID. No component retries an uncertain broker call.
+Receipts distinguish executing/succeeded/rejected/unknown. Success requires broker facts;
+late contradictory receipts append evidence without rewriting a final result. Acceptance
+of a pending order is `pending`, never a claim of a fill.
+
+Backend and Windows use persistent journals. EA must durably record executing before its
+broker call and final result after it; it must not reset those records on EA/agent restart.
+The terminal rechecks exact identity, current generation, deadline, permissions, quote,
+contract, ticket preconditions, protection and limits immediately before execution. Omitted
+SL/TP preserve values; explicit decimal `0` clears, null is rejected.
+
+Unknown freezes new module mutations for the whole account, including management. Existing
+broker orders/SL/TP remain. Read-only sync continues; use MT4 to investigate. There is no
+"ignore unknown" button or terminal failover. A changed partial-close ticket needs explicit
+broker-confirmed linkage; comments or a vanished ticket are insufficient.

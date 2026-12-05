@@ -1,0 +1,195 @@
+// Market Watch demo bridge. Adapted from Darwinex DWX Connect's file/order model.
+// Upstream ca43c7ba5c0a4dcc5d7906e68f64f5e5be56b142, BSD-3-Clause.
+// Copyright (c) 2017-2021 Darwinex. See LICENSE.dwx.
+// Project changes: exact demo binding, atomic snapshots, durable UUID journal,
+// generation/deadline fencing, ticket preconditions, omitted protection retention.
+#property strict
+#property version "0.1"
+
+input string TerminalId = "SET-ISOLATED-DEMO-ID";
+input string BoundBroker = "";
+input string BoundServer = "";
+input int BoundDemoLogin = 0;
+input bool PermitDemoTrades = false;
+input int HistoryLimit = 1000;
+string root = "MWBridge\\";
+
+string Q(string s) {
+   StringReplace(s,"\\","\\\\"); StringReplace(s,"\"","\\\"");
+   StringReplace(s,"\r"," "); StringReplace(s,"\n"," "); StringReplace(s,"\t"," ");
+   return "\""+s+"\"";
+}
+string N(double value) { return Q(DoubleToString(value,10)); }
+string B(bool value) { return value ? "true" : "false"; }
+string TypeName(int type) {
+   switch(type) {
+      case OP_BUY:return "buy"; case OP_SELL:return "sell";
+      case OP_BUYLIMIT:return "buy_limit"; case OP_SELLLIMIT:return "sell_limit";
+      case OP_BUYSTOP:return "buy_stop"; case OP_SELLSTOP:return "sell_stop";
+   }
+   return "unsupported";
+}
+int TypeCode(string name) {
+   for(int i=0;i<6;i++) if(TypeName(i)==name) return i;
+   return -1;
+}
+bool Bound() {
+   return IsDemo() && AccountNumber()==BoundDemoLogin && AccountCompany()==BoundBroker &&
+      AccountServer()==BoundServer && AccountCurrency()=="USD" && TerminalId!="SET-ISOLATED-DEMO-ID";
+}
+bool Atomic(string name,string body) {
+   int f=FileOpen(root+name+".tmp",FILE_WRITE|FILE_TXT|FILE_ANSI,0,CP_UTF8);
+   if(f==INVALID_HANDLE) return false;
+   bool written=FileWriteString(f,body)>0; FileFlush(f); FileClose(f);
+   return written && FileMove(root+name+".tmp",0,root+name,FILE_REWRITE);
+}
+string Read(string name) {
+   int f=FileOpen(root+name,FILE_READ|FILE_TXT|FILE_ANSI,0,CP_UTF8);
+   if(f==INVALID_HANDLE) return "";
+   string value=FileReadString(f); FileClose(f); return value;
+}
+string Identity() {
+   return "{\"broker\":"+Q(AccountCompany())+",\"server\":"+Q(AccountServer())+
+      ",\"login\":"+Q(IntegerToString(AccountNumber()))+",\"environment\":\"demo\",\"currency\":\"USD\",\"terminal_id\":"+Q(TerminalId)+"}";
+}
+string RuleVersion(string s) {
+   return s+":"+DoubleToString(MarketInfo(s,MODE_TICKSIZE),8)+":"+
+      DoubleToString(MarketInfo(s,MODE_LOTSTEP),4)+":"+
+      IntegerToString((int)MarketInfo(s,MODE_STOPLEVEL))+":"+
+      IntegerToString((int)MarketInfo(s,MODE_FREEZELEVEL));
+}
+string SelectedOrder(bool historical=false) {
+   string status=historical ? (OrderType()<2 ? "closed":"cancelled") : (OrderType()<2 ? "position":"pending");
+   return "{\"ticket\":"+Q(IntegerToString(OrderTicket()))+",\"symbol\":"+Q(OrderSymbol())+
+      ",\"order_type\":"+Q(TypeName(OrderType()))+",\"lots\":"+N(OrderLots())+
+      ",\"open_price\":"+N(OrderOpenPrice())+",\"sl\":"+N(OrderStopLoss())+",\"tp\":"+N(OrderTakeProfit())+
+      ",\"status\":"+Q(status)+",\"broker_time\":"+Q(TimeToString(historical ? OrderCloseTime():OrderOpenTime(),TIME_DATE|TIME_SECONDS))+
+      ",\"commission\":"+N(OrderCommission())+",\"swap\":"+N(OrderSwap())+",\"profit\":"+N(OrderProfit())+"}";
+}
+void Publish() {
+   if(!Bound()) return; // Never export a live identity as demo.
+   string symbols[3]={"EURUSD","XAUUSD","USDCAD"};
+   string rules="[",quotes="{"; bool complete=true;
+   long utc=(long)TimeGMT()*1000;
+   for(int i=0;i<3;i++) {
+      string s=symbols[i]; SymbolSelect(s,true);
+      double point=MarketInfo(s,MODE_POINT), tick=MarketInfo(s,MODE_TICKSIZE)*point;
+      if(i>0) {rules+=",";quotes+=",";}
+      rules+="{\"symbol\":"+Q(s)+",\"version\":"+Q(RuleVersion(s))+",\"tick_size\":"+N(tick)+
+         ",\"tick_value\":"+N(MarketInfo(s,MODE_TICKVALUE))+",\"lot_min\":"+N(MarketInfo(s,MODE_MINLOT))+
+         ",\"lot_step\":"+N(MarketInfo(s,MODE_LOTSTEP))+",\"lot_max\":"+N(MarketInfo(s,MODE_MAXLOT))+
+         ",\"stop_distance\":"+N(MarketInfo(s,MODE_STOPLEVEL)*point)+",\"freeze_distance\":"+N(MarketInfo(s,MODE_FREEZELEVEL)*point)+
+         ",\"margin_per_lot\":"+N(MarketInfo(s,MODE_MARGINREQUIRED))+",\"trade_allowed\":"+B(MarketInfo(s,MODE_TRADEALLOWED)>0)+"}";
+      datetime native=(datetime)MarketInfo(s,MODE_TIME);
+      long age=(long)MathMax(0,(long)TimeCurrent()-(long)native)*1000;
+      quotes+=Q(s)+":{\"bid\":"+N(MarketInfo(s,MODE_BID))+",\"ask\":"+N(MarketInfo(s,MODE_ASK))+
+         ",\"observed_at\":"+IntegerToString(utc-age)+",\"broker_time\":"+Q(TimeToString(native,TIME_DATE|TIME_SECONDS))+"}";
+   }
+   string orders="["; int total=OrdersTotal(); bool first=true;
+   for(int j=0;j<total;j++) {
+      if(!OrderSelect(j,SELECT_BY_POS,MODE_TRADES)) {complete=false;continue;}
+      if(OrderType()>5) {complete=false;continue;}
+      if(!first) orders+=","; first=false; orders+=SelectedOrder();
+   }
+   if(OrdersTotal()!=total) complete=false;
+   string history="["; int count=0,historyTotal=OrdersHistoryTotal(); first=true;
+   for(int k=historyTotal-1;k>=0 && count<HistoryLimit;k--) {
+      if(!OrderSelect(k,SELECT_BY_POS,MODE_HISTORY) || OrderType()>5) continue;
+      if(!first) history+=","; first=false; history+=SelectedOrder(true); count++;
+   }
+   Atomic("snapshot.json","{\"identity\":"+Identity()+",\"sequence\":1,\"captured_at\":"+IntegerToString(utc)+
+      ",\"ea_online\":true,\"broker_online\":"+B(IsConnected())+",\"trading_allowed\":"+B(PermitDemoTrades && IsTradeAllowed())+
+      ",\"balance\":"+N(AccountBalance())+",\"equity\":"+N(AccountEquity())+",\"free_margin\":"+N(AccountFreeMargin())+
+      ",\"instruments\":"+rules+"],\"quotes\":"+quotes+"},\"orders\":"+orders+"],\"history\":"+history+
+      "],\"history_from\":null,\"history_truncated\":true,\"complete\":"+B(complete)+",\"errors\":[]}");
+}
+void Result(string id,string hash,string state,string reason,bool verified,string order="null",string extra="") {
+   Atomic(id+".result.json","{\"command_id\":"+Q(id)+",\"state\":"+Q(state)+",\"evidence\":{\"intent_hash\":"+Q(hash)+
+      ",\"broker_verified\":"+B(verified)+",\"journal_recovered\":true,\"reason\":"+Q(reason)+",\"order\":"+order+extra+"}}");
+}
+bool StepValid(double amount,double step) { return step>0 && MathAbs(amount/step-MathRound(amount/step))<0.0000001; }
+void Execute() {
+   string text=Read("command.tsv"); if(text=="") return;
+   string p[]; if(StringSplit(text,'\t',p)!=25) return;
+   string id=p[1],hash=p[2];
+   if(StringLen(id)!=36 || StringFind(id,"\\")>=0 || StringFind(id,"/")>=0) return;
+   if(FileIsExist(root+id+".result.json")) return;
+   // A durable executing record survived a crash: report unknown, never call broker again.
+   if(FileIsExist(root+id+".executing")) {Result(id,hash,"unknown","execution interrupted; inspect broker facts",false);return;}
+   string lease[]; StringSplit(Read("session.tsv"),'\t',lease);
+   if(ArraySize(lease)!=2 || p[3]!=lease[0] || (long)TimeGMT()>StringToInteger(lease[1])) return;
+   if(p[0]!="mw-mt4-v1" || !Bound() || p[5]!=AccountCompany() || p[6]!=AccountServer() ||
+      (int)StringToInteger(p[7])!=AccountNumber() || p[8]!=TerminalId) {Result(id,hash,"rejected","identity mismatch",false);return;}
+   if((long)TimeGMT()>StringToInteger(p[4])) {Result(id,hash,"rejected","deadline expired",false);return;}
+   if(!PermitDemoTrades || !IsConnected() || !IsTradeAllowed()) {Result(id,hash,"rejected","demo trade permission disabled",false);return;}
+   string action=p[9],s=p[10]; int type=TypeCode(p[11]);
+   if(s!="EURUSD" && s!="XAUUSD" && s!="USDCAD") {Result(id,hash,"rejected","symbol not allowed",false);return;}
+   if(p[23]!=RuleVersion(s)) {Result(id,hash,"rejected","contract changed",false);return;}
+   double bid=MarketInfo(s,MODE_BID),ask=MarketInfo(s,MODE_ASK),point=MarketInfo(s,MODE_POINT);
+   double tick=MarketInfo(s,MODE_TICKSIZE)*point,step=MarketInfo(s,MODE_LOTSTEP),minimum=MarketInfo(s,MODE_MINLOT);
+   double spread=StringToDouble(p[21]),deviation=StringToDouble(p[22]),maxLoss=StringToDouble(p[24]);
+   if(ask<=0 || bid<=0 || ask-bid>spread || spread<=0 || deviation<=0 || maxLoss<=0 ||
+      TimeCurrent()-(datetime)MarketInfo(s,MODE_TIME)>15) {Result(id,hash,"rejected","quote/limits invalid",false);return;}
+   int ticket=(int)StringToInteger(p[16]); double lots=StringToDouble(p[12]);
+   double price=StringToDouble(p[13]),sl=StringToDouble(p[14]),tp=StringToDouble(p[15]);
+   double originalLots=0; datetime expiry=0;
+   if(action!="open") {
+      if(!OrderSelect(ticket,SELECT_BY_TICKET) || OrderCloseTime()!=0 || OrderSymbol()!=s ||
+         MathAbs(OrderLots()-StringToDouble(p[17]))>0.00000001 || MathAbs(OrderOpenPrice()-StringToDouble(p[18]))>tick/2 ||
+         MathAbs(OrderStopLoss()-StringToDouble(p[19]))>tick/2 || MathAbs(OrderTakeProfit()-StringToDouble(p[20]))>tick/2) {
+         Result(id,hash,"rejected","ticket precondition changed",false);return;
+      }
+      type=OrderType(); originalLots=OrderLots(); expiry=OrderExpiration();
+      if(p[13]=="") price=OrderOpenPrice();
+      if(p[14]=="") sl=OrderStopLoss();
+      if(p[15]=="") tp=OrderTakeProfit();
+      if((action=="cancel" && type<2) || (action=="close" && type>=2)) {Result(id,hash,"rejected","ticket kind changed",false);return;}
+   }
+   if((action=="open" || action=="close") && (lots<minimum || lots>MarketInfo(s,MODE_MAXLOT) || !StepValid(lots,step))) {
+      Result(id,hash,"rejected","invalid quantity",false);return;
+   }
+   if(action=="close") {
+      double remainder=originalLots-lots;
+      if(remainder<0 || (remainder>0.00000001 && (remainder<minimum || !StepValid(remainder,step)))) {Result(id,hash,"rejected","invalid remainder",false);return;}
+   }
+   if(action=="open" || action=="modify") {
+      if(type<0 || (price>0 && !StepValid(price,tick)) || !StepValid(sl,tick) || !StepValid(tp,tick)) {Result(id,hash,"rejected","price step",false);return;}
+      bool buy=type==OP_BUY || type==OP_BUYLIMIT || type==OP_BUYSTOP;
+      double market=buy?ask:bid,reference=type<2?market:price;
+      double distance=MathMax(MarketInfo(s,MODE_STOPLEVEL),MarketInfo(s,MODE_FREEZELEVEL))*point;
+      if(action=="open" && type<2 && MathAbs(price-market)>deviation) {Result(id,hash,"rejected","deviation",false);return;}
+      if(action=="open" && sl<=0) {Result(id,hash,"rejected","initial SL required",false);return;}
+      if((sl>0 && (buy?reference-sl:sl-reference)<distance) || (tp>0 && (buy?tp-reference:reference-tp)<distance)) {Result(id,hash,"rejected","protection distance",false);return;}
+      double risk=MathAbs(reference-sl)/tick*MarketInfo(s,MODE_TICKVALUE)*(action=="open"?lots:originalLots);
+      if(sl>0 && risk>maxLoss) {Result(id,hash,"rejected","risk limit",false);return;}
+      if(action=="open" && type<2) price=market;
+   }
+   // Must be flushed before the first and only broker call for this UUID.
+   if(!Atomic(id+".executing",hash)) return;
+   int slip=(int)MathFloor(deviation/point),error=0; bool ok=false;
+   ResetLastError();
+   if(action=="open") {ticket=OrderSend(s,type,lots,price,slip,sl,tp,"MW:"+StringSubstr(id,0,20),0,0);ok=ticket>=0;}
+   else if(action=="modify") ok=OrderModify(ticket,price,sl,tp,expiry);
+   else if(action=="cancel") ok=OrderDelete(ticket);
+   else if(action=="close") ok=OrderClose(ticket,lots,type==OP_BUY?bid:ask,slip);
+   error=GetLastError();
+   if(!ok) {
+      string state=(error==128 || error==6 || error==4 || error==137 || action=="")?"unknown":"rejected";
+      Result(id,hash,state,"MT4 error "+IntegerToString(error),false);return;
+   }
+   if(!OrderSelect(ticket,SELECT_BY_TICKET)) {Result(id,hash,"unknown","broker accepted; ticket not readable",false);return;}
+   if(action=="close" && lots<originalLots-0.00000001) {
+      if(OrderCloseTime()==0 && MathAbs(OrderLots()-(originalLots-lots))<0.00000001) {
+         Result(id,hash,"succeeded","partial close",true,SelectedOrder(),",\"closed_lots\":"+N(lots)+",\"remaining_ticket\":"+Q(IntegerToString(ticket))+",\"remaining_order\":"+SelectedOrder());
+      } else Result(id,hash,"unknown","partial close changed ticket; explicit broker linkage required",false);
+      return;
+   }
+   Result(id,hash,"succeeded","broker confirmed",true,SelectedOrder(OrderCloseTime()!=0));
+}
+int OnInit() {
+   if(!Bound()) {Print("Market Watch: exact isolated demo binding required");return INIT_FAILED;}
+   FolderCreate("MWBridge"); EventSetTimer(1); return INIT_SUCCEEDED;
+}
+void OnDeinit(const int reason) {EventKillTimer();} // Never reset/delete journals.
+void OnTimer() {Publish();Execute();Publish();}
+void OnTick() {} // File protocol is intentionally sampled, not every-tick execution.

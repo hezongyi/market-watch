@@ -22,13 +22,17 @@ def run(profile, *, stop=None, handle_signals=True, on_alert=None):
         from . import notification_runtime
 
         notification_runtime.run(stop=stop, handle_signals=handle_signals)
+    elif profile == "trading":
+        from .trading import worker
+
+        worker.run(stop=stop, handle_signals=handle_signals)
     else:
         raise ValueError(f"Unsupported runtime profile: {profile}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--profile", choices=("market", "alert", "data", "notifications"), required=True)
+    parser.add_argument("--profile", choices=("market", "alert", "data", "notifications", "trading"), required=True)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)

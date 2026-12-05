@@ -1,0 +1,245 @@
+"""Version-one contracts. Prices and quantities must be finite decimal strings."""
+
+import re
+from decimal import Decimal
+from typing import Annotated, Literal
+
+from pydantic import BeforeValidator, Field, model_validator
+
+from ..capabilities.models import Input
+
+
+def decimal_string(value):
+    if not isinstance(value, str) or not re.fullmatch(r"-?\d{1,18}(\.\d{1,10})?", value):
+        raise ValueError("Use a finite decimal string (at most 10 decimal places)")
+    return value
+
+
+Price = Annotated[str, BeforeValidator(decimal_string)]
+Identifier = Annotated[str, Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_.:-]+$")]
+
+
+class Identity(Input):
+    broker: str = Field(min_length=1, max_length=100)
+    server: str = Field(min_length=1, max_length=100)
+    login: str = Field(min_length=1, max_length=32, pattern=r"^\d+$")
+    environment: Literal["demo"]
+    currency: Literal["USD"]
+    terminal_id: Identifier
+
+
+class Instrument(Input):
+    symbol: str = Field(min_length=1, max_length=32)
+    version: Identifier
+    tick_size: Price
+    tick_value: Price
+    lot_min: Price
+    lot_step: Price
+    lot_max: Price
+    stop_distance: Price
+    freeze_distance: Price
+    margin_per_lot: Price
+    trade_allowed: bool
+
+    @model_validator(mode="after")
+    def positive(self):
+        for key in ("tick_size", "tick_value", "lot_min", "lot_step", "lot_max", "margin_per_lot"):
+            if Decimal(getattr(self, key)) <= 0:
+                raise ValueError(f"{key} must be positive")
+        if min(Decimal(self.stop_distance), Decimal(self.freeze_distance)) < 0:
+            raise ValueError("Distances cannot be negative")
+        return self
+
+
+class Quote(Input):
+    bid: Price
+    ask: Price
+    observed_at: int = Field(ge=0)
+    broker_time: str
+
+    @model_validator(mode="after")
+    def valid(self):
+        if not 0 < Decimal(self.bid) <= Decimal(self.ask):
+            raise ValueError("Invalid Bid/Ask")
+        return self
+
+
+OrderType = Literal["buy", "sell", "buy_limit", "sell_limit", "buy_stop", "sell_stop"]
+
+
+class Order(Input):
+    ticket: Identifier
+    symbol: str
+    order_type: OrderType
+    lots: Price
+    open_price: Price
+    sl: Price
+    tp: Price
+    status: Literal["pending", "position", "closed", "cancelled"]
+    broker_time: str
+    commission: Price = "0"
+    swap: Price = "0"
+    profit: Price = "0"
+
+
+class Snapshot(Input):
+    identity: Identity
+    sequence: int = Field(gt=0)
+    captured_at: int = Field(gt=0)
+    ea_online: bool
+    broker_online: bool
+    trading_allowed: bool
+    balance: Price
+    equity: Price
+    free_margin: Price
+    instruments: list[Instrument] = Field(max_length=1000)
+    quotes: dict[str, Quote]
+    orders: list[Order] = Field(max_length=10000)
+    history: list[Order] = Field(max_length=10000)
+    history_from: str | None
+    history_truncated: bool
+    complete: bool
+    errors: list[str] = Field(default_factory=list, max_length=100)
+
+
+class Action(Input):
+    action: Literal["open", "modify", "cancel", "close"]
+    symbol: Literal["EURUSD", "XAUUSD", "USDCAD"]
+    rule_version: Identifier
+    order_type: OrderType | None = None
+    ticket: Identifier | None = None
+    expected_order_hash: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    position_step: str | None = Field(default=None, max_length=40)
+    original_fraction: Price | None = None
+    lots: Price | None = None
+    price: Price | None = None
+    sl: Price | None = None
+    tp: Price | None = None
+    max_spread: Price
+    max_deviation: Price
+    max_loss_usd: Price
+
+    @model_validator(mode="after")
+    def shape(self):
+        if any(Decimal(getattr(self, f)) <= 0 for f in ("max_spread", "max_deviation", "max_loss_usd")):
+            raise ValueError("Explicit positive spread, deviation and risk limits required")
+        if self.action == "open":
+            if not self.order_type or self.ticket or self.lots is None or self.price is None or self.sl is None:
+                raise ValueError("Opening needs type, lots, reference price and initial SL")
+            if Decimal(self.sl) <= 0:
+                raise ValueError("Initial protective SL required")
+        elif not self.position_step and (not self.ticket or not self.expected_order_hash):
+            raise ValueError("Ticket and expected_order_hash required")
+        if self.position_step and (self.ticket or self.expected_order_hash or self.action not in {"close", "modify", "cancel"}):
+            raise ValueError("Managed position references cannot supply a ticket or open/cancel action")
+        if self.original_fraction is not None and (self.action != "close" or not self.position_step or
+                                                   not 0 < Decimal(self.original_fraction) <= 1):
+            raise ValueError("Original fraction is only valid for a managed close, in (0,1]")
+        if self.action == "close" and self.lots is None and self.original_fraction is None:
+            raise ValueError("Closing needs explicit lots")
+        if self.action == "modify" and not ({"sl", "tp", "price"} & self.model_fields_set):
+            raise ValueError("Modification is empty")
+        return self
+
+
+class Condition(Input):
+    kind: Literal["immediate", "cross_above", "cross_below", "expiry"] = "immediate"
+    # Execution quotes are a distinct, explicitly approved rule version.
+    source: Literal["mt4_bid_v1"] = "mt4_bid_v1"
+    threshold: Price | None = None
+
+    @model_validator(mode="after")
+    def threshold_required(self):
+        if self.kind in {"cross_above", "cross_below"} and (self.threshold is None or Decimal(self.threshold) <= 0):
+            raise ValueError("Crossing requires a positive threshold")
+        return self
+
+
+class Step(Input):
+    id: str = Field(min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_-]+$")
+    after: str | None = None
+    condition: Condition = Field(default_factory=Condition)
+    intent: Action
+
+
+class PlanSpec(Input):
+    title: str = Field(min_length=1, max_length=120)
+    expires_at: int = Field(gt=0)
+    max_account_risk_usd: Price
+    steps: list[Step] = Field(min_length=1, max_length=30)
+
+    @model_validator(mode="after")
+    def ordered_steps(self):
+        seen = set()
+        entries = set()
+        fractions = {}
+        for step in self.steps:
+            if step.id in seen or (step.after is not None and step.after not in seen):
+                raise ValueError("Unique ordered step IDs and earlier dependencies required")
+            seen.add(step.id)
+            if step.condition.kind == "expiry" and step.intent.action != "cancel":
+                raise ValueError("Expiry steps may only cancel an unfilled pending order")
+            if step.intent.action == "open":
+                entries.add(step.id)
+            if step.intent.position_step:
+                ref = step.intent.position_step
+                if ref not in entries or ref == step.id:
+                    raise ValueError("Position reference must name an earlier approved opening step")
+                if step.intent.original_fraction is not None:
+                    fractions[ref] = fractions.get(ref, Decimal(0)) + Decimal(step.intent.original_fraction)
+                    if fractions[ref] > 1:
+                        raise ValueError("Original-position exit responsibilities cannot exceed one")
+        if Decimal(self.max_account_risk_usd) <= 0:
+            raise ValueError("Positive cumulative account risk limit required")
+        return self
+
+
+class AccountQuery(Input):
+    account_id: Identifier
+
+
+class PlanQuery(AccountQuery):
+    plan_id: Identifier
+
+
+class SavePlan(AccountQuery):
+    idempotency_key: Identifier
+    plan_id: Identifier | None = None
+    expected_version: int = Field(ge=0)
+    spec: PlanSpec
+
+
+class ApprovePlan(PlanQuery):
+    version: int = Field(gt=0)
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    idempotency_key: Identifier
+
+
+class SubmitCommand(PlanQuery):
+    version: int = Field(gt=0)
+    step_id: str = Field(min_length=1, max_length=40)
+    idempotency_key: Identifier
+
+
+class CommandQuery(AccountQuery):
+    command_id: Identifier
+
+
+class ControlPlan(PlanQuery):
+    version: int = Field(gt=0)
+    control: Literal["activate", "pause_entries", "stop_management"]
+    idempotency_key: Identifier
+
+
+class EventQuery(AccountQuery):
+    plan_id: Identifier | None = None
+    command_id: Identifier | None = None
+    before: Identifier | None = None
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+class Receipt(Input):
+    command_id: Identifier
+    state: Literal["executing", "succeeded", "rejected", "unknown"]
+    evidence: dict
+    occurred_at: int | None = None
