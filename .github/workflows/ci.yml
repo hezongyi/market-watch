@@ -308,6 +308,11 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+          cache: gradle
+          cache-dependency-path: |
+            mobile/client/**/*.gradle*
+            mobile/client/gradle.properties
+            mobile/client/gradle/wrapper/gradle-wrapper.properties
       - name: Set up Android tools
         uses: android-actions/setup-android@v3
         with:

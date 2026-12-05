@@ -1,10 +1,12 @@
 # 版本身份（2026-12-04）
 
-当前正式源码 tag 为 `v2.0.18`，指向 main 合并提交 `47967ff78d53aeb33eedb57c8e802b9e1d3ca030`，PR #149 与合并后 main CI 均通过。实际运行身份见[当前状态](current-status.md)。
+当前正式源码 tag 为 `v2.0.19`，指向 main 合并提交 `fea467444e4a3408451c452080a6fd28bfb1befa`，包含 PR #150 与 #151。
+两个 PR CI 均通过；合并后 main 的 Android 下载限流任务于 12 月 5 日重跑通过，最终 8/8 success。
+这是源码标签，未部署生产。实际运行身份见[当前状态](current-status.md)。
 
 | 身份 | 当前取值与用途 |
 |---|---|
-| Git tag / commit | 标识受测源码集合；核实使用 `git rev-parse 'v2.0.18^{commit}'` |
+| Git tag / commit | 标识受测源码集合；核实使用 `git rev-parse 'v2.0.19^{commit}'` |
 | Python/web 包元数据 | 当前仍为 `1.27.0`；近期 v2.0.x 标签未同步修改它，不能用于判断应用已部署版本 |
 | Docker 镜像 | 按实际 image ID / 固定发布引用核实；源码相同应以文件或构建输入比较证明 |
 | 数据库 revision | 按目标库 `alembic_version` 核实，与源码和镜像分别记录 |
