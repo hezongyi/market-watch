@@ -1,15 +1,16 @@
 # 当前状态与后续事项
 
-更新：2026-12-04。此页是当前导航；专项验收保留原始日期、候选及边界，不批量改写历史文档。
+更新：2026-12-05。此页是当前导航；专项验收保留原始日期、候选及边界，不批量改写历史文档。
 
 ## 源码与检查
 
-- main 基线：`47967ff78d53aeb33eedb57c8e802b9e1d3ca030`，附注标签 `v2.0.18` 指向该提交。
-- PR #149 已合并，#147 已由其替代关闭；12 月 4 日初检无打开的 PR 或 Issue。
-  后续本轮创建文档 [Draft PR #150](https://github.com/hezongyi/market-watch/pull/150)
-  和订阅修复 [Draft PR #151](https://github.com/hezongyi/market-watch/pull/151)，均未合并。
-- [PR CI](https://github.com/hezongyi/market-watch/actions/runs/47229510178)与[合并后 main CI](https://github.com/hezongyi/market-watch/actions/runs/47240447298)各 8 项成功。PR 完整后端 4674 passed、3 skipped，另有 PostgreSQL 兼容、运维、Web、Android 与 Compose 检查。
-- 合并后的 tree 与受测候选 `51e91bac` 相同。包元数据仍为 `1.27.0`；身份解释见[版本说明](versioning.md)。
+- main 基线：`fea467444e4a3408451c452080a6fd28bfb1befa`，附注标签 `v2.0.19` 指向该提交。
+- [PR #150](https://github.com/hezongyi/market-watch/pull/150) 文档和
+  [PR #151](https://github.com/hezongyi/market-watch/pull/151) Yahoo 订阅修复均已合并；PR CI 各 8 项成功。
+- [合并后 main CI](https://github.com/hezongyi/market-watch/actions/runs/47265746187)
+  首次 Android 依赖下载遇 Maven 429；12 月 5 日只重跑失败任务，attempt 2 后最终 8/8 success。
+- main tree 与 #150 同步主线后的受测 head `f2973351` 相同；包元数据仍为 `1.27.0`，
+  APK 仍为 `0.1.6 / versionCode 7`。身份解释见[版本说明](versioning.md)。
 - 目前源码包含前日高低模板、最终收盘确认、事件定位、显示时区、手机性能及行情／历史恢复成果，详见[收口范围](issues/dev-closeout-20261203.md)与[验收记录](verification/dev-closeout-20261203/README.md)。
 
 ## 实际运行与数据库
@@ -56,10 +57,11 @@ API 停机不暂停市场运行组判定。API ready、角色进度、报价、�
 
 | 项目 | 当前状态 | 后续依据 |
 |---|---|---|
-| 版本、运行文档 | 本分支已整理，等待 CI／合并 | [本轮范围](issues/runtime-status-20261204.md) |
+| 版本、运行文档 | #150 已合并，v2.0.19 已推送；后续诊断更新另行 PR | [本轮范围](issues/runtime-status-20261204.md) |
 | 行情长期稳定性 | 有截止时间的只读观察进行中 | [本轮观察与测量](verification/runtime-status-20261204/README.md)；结束前不声明通过 |
-| Android 真机 | 用户选择按清单操作并反馈 | [当前版本手动清单](acceptance/mobile-current-20261204.md) |
-| 当前手机性能 | 原三轮发现 Yahoo 订阅约 8 秒后 500；PR #151 修复已部署开发实例，复测 63/63 注册成功，CI 进行中 | [历史手机性能证据](verification/mobile-performance-20261123/README.md)；当前结果见本轮记录 |
+| Android 真机 | 12 月 5 日用户要求暂缓，保持未完成 | [当前版本手动清单](acceptance/mobile-current-20261204.md) |
+| 当前手机性能 | PR #151 已合并，修复已部署开发实例，复测 63/63 注册成功，PR CI 全绿 | [历史手机性能证据](verification/mobile-performance-20261123/README.md)；当前结果见本轮记录 |
+| 观测异常 | 盘中短时错误自行恢复；周末旧错误与未知会话分别记录。黄金/欧元有限会话 profile 已过期，其余多个品种缺失 | [12 月 5 日排查](verification/runtime-observation-20261205/README.md)；后续需重新核对有限运行会话配置 |
 | ATR 判定时延 | 旧场景偏差保留，未被本次 CI 自动关闭 | [独立性能事项](verification/runtime-market-20261026/performance-followup-20261028.md) |
 | 真实备用供源自动切换 | 已有能力／fixture 合同，尚无真实备用供应商交付结论 | [运行组验收索引](verification/runtime-market-20261026/acceptance-matrix-index.md) |
 
