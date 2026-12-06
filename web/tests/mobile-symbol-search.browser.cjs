@@ -69,10 +69,10 @@ const server = http.createServer(async (req, res) => {
  const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||undefined});
  const context=await browser.newContext({viewport:{width:375,height:812},isMobile:true,hasTouch:true,serviceWorkers:'block'}),page=await context.newPage();
  page.on('pageerror',e=>errors.push(e.message));
- const dialog=()=>page.getByRole('dialog').last(), rows=()=>page.locator('.symbol-search-row');
+ const dialog=()=>page.getByRole('dialog').last(), rows=()=>dialog().locator('.symbol-search-row');
  const settle=()=>page.waitForTimeout(400);
  const close=async()=>{await dialog().getByRole('button',{name:'关闭',exact:true}).click();await settle();};
- const bottom=async()=>{await page.locator('.symbol-search-footer').scrollIntoViewIfNeeded();await settle();};
+ const bottom=async()=>{await dialog().locator('.symbol-search-footer').scrollIntoViewIfNeeded();await settle();};
  try {
   await page.goto('http://127.0.0.1:'+server.address().port+'/m/watch');await page.getByLabel('密码',{exact:true}).fill('fixture');await page.getByRole('button',{name:'登录',exact:true}).click();
   await checkHeaderFeedback(page,page.getByRole('button',{name:'添加自选',exact:true}));
