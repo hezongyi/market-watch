@@ -3,16 +3,34 @@
 from copy import deepcopy
 
 import pytest
-from sqlalchemy import select
-
-from adapters.mt4.agent.journal import Journal
-from adapters.mt4.agent.mock import MockTerminal
 from alerts.storage import now_ms
 from alerts.trading import bridge, management, service
 from alerts.trading import models as m
 from alerts.trading import schemas as s
 from alerts.trading.conditions import atr_threshold, crossing, freeze_observed_root
-from test_trading_commands import account_id, approved, intent, snapshot  # noqa: F401
+from sqlalchemy import select
+from test_trading_commands import approved, intent, snapshot
+
+from adapters.mt4.agent.journal import Journal
+from adapters.mt4.agent.mock import MockTerminal
+
+
+@pytest.fixture
+def account_id(database):
+    snap = snapshot()
+    with database.begin() as db:
+        account = m.Account(
+            identity=snap.identity.model_dump(),
+            token_hash=bridge.digest_token("test-token"),
+            enabled=True,
+            snapshot=snap.model_dump(),
+            observed_at=now_ms(),
+            generation=1,
+            sequence=1,
+        )
+        db.add(account)
+        db.flush()
+        return account.id
 
 
 def roundtrip(factory, aid, terminal):
@@ -88,13 +106,15 @@ def test_agent_durable_handoff_and_broker_lost_receipt(tmp_path):
     assert journal.receive(frame)
     receipt = terminal.execute(frame)
     # Receipt is lost; restart all local state before any acknowledgement.
-    journal.close(); terminal.close()
+    journal.close()
+    terminal.close()
     journal = Journal(tmp_path / "agent.db")
     terminal = MockTerminal(tmp_path / "broker.db", snapshot().model_dump())
     assert not journal.receive(frame)
     assert terminal.query("uuid") == receipt
     assert len(terminal.snapshot()["orders"]) == 1
-    journal.close(); terminal.close()
+    journal.close()
+    terminal.close()
 
 
 def test_atr_shift_restart_gap_and_future_root():

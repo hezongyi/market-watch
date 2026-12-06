@@ -14,14 +14,20 @@ Verified on Ubuntu Docker using existing `market-watch-api:yahoo-stream-metadata
 as the dependency environment with read-only source mounts, no network or broker connection:
 
 - 10 initial trading Interface tests passed.
-- Trading + existing native MCP regression: 35 passed (47.32s).
-- Expanded trading + persistent synthetic broker suite: 20 passed (2.64s), including all six
+- Trading + existing native MCP regression: 45 passed (46.93s).
+- Expanded trading + persistent synthetic broker suite: 20 passed (2.30s), including all six
   order types, broker/agent restart with lost receipt, original half A/B exits and ticket changes,
   no fake crossing on ATR threshold version shift, future root evidence rejected.
 - Import and SQLite bootstrap passed. `git diff --check` passed at the recorded checkpoint.
 
-Tests were subsequently extended/implementation changed: final results must be appended before
-claiming a completed candidate. These are source tests, not installed-wheel acceptance.
+The final source test run was 45 passed. These are source tests, not installed-wheel acceptance.
+
+The frontend `npm run build:ui` completed successfully in an isolated Node 22 container
+(TypeScript, Vite and data-center bundle); the mobile chunk is ~674 kB before gzip. Browser
+screenshots and interaction matrix remain outstanding.
+
+`alembic upgrade head` succeeded against an isolated SQLite database and reports `bg60_trading`
+as the sole head. The additive migration keeps trading evidence tables on application rollback.
 
 Outstanding checks and scope (do not silently drop):
 

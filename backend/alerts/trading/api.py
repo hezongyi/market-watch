@@ -5,9 +5,9 @@ import json
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
-from starlette.websockets import WebSocketState
 from pydantic import ValidationError
 from sqlalchemy import select
+from starlette.websockets import WebSocketState
 
 from ..capabilities.context import CapabilityError
 from ..storage import transaction
