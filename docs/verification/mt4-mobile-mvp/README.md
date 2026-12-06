@@ -33,11 +33,11 @@ they do not establish that the installed wheel contains those changes.
 - Relevant Ruff checks passed. Frontend TypeScript/Vite UI builds passed (mobile ~683kB raw).
 - Built-page browser fixture matrix passed at375/412px, light/dark,100%/150% font; nested back,
   original-share summary, dirty-form preservation, short viewport, same-key retry, approval once,
-  accepted distinct from filled, unknown freeze and offline/export. Updated navigation/touch
-  evidence is being collected against the final frontend.
+  accepted distinct from filled, unknown freeze and offline/export. Native touch before release, offline event retention and read-only related-plan navigation
+  also passed on the final installed Web. A plan outside the first page refreshes after approval.
 - Genuine isolated **PostgreSQL14.24** concurrency, predecessor bf59→bg60 additive migration,
-  repeatability and installed HTTP/MCP routes passed (initial11 / later12 tests). Final installed
-  candidate will be checked separately after the stable source commit.
+  repeatability and installed HTTP/MCP routes passed (initial11 / later12 tests). The final installed API at source58d67a63 passed38 tests (32.18s), including PostgreSQL,
+  migration, HTTP/MCP/WebSocket, commands, notification and runtime-health selections.
 
 The prior SQLite migration claim was invalid: that command supplied the wrong environment
 variable prefix. It is withdrawn. Rely on the genuine isolated PostgreSQL migration evidence.
@@ -64,7 +64,32 @@ expanded config under `~/.local/share/market-watch-dev/updates/mw-mobile-resume-
 Before update, API/worker source was compared with running images: the deployed dirty
 market_stream_api.py is preserved exactly; notification worker has no additional dirty Python.
 Main remains586d811. Preserve all source/proxy/credentials/APK mounts and unrelated workers.
-The final deployment version, read-only checks and rollback manifest are recorded separately.
+The deployed source is58d67a63, clean at build. [Exact images and prior versions](development-deployment.json),
+[read-only HTTPS smoke](dev-readonly-smoke.json), [browser proof](browser/proof.json).
+
+The additive bf59→bg60 migration completed on the existing remote development PostgreSQL14.24.
+API/Web/notification worker were replaced; trading-worker was added (512MiB,0.5CPU,pool2).
+Ready, session-authenticated account empty-state, existing market directory, mobile shell and APK
+manifest returned200. WSS with verified TLS rejected an unbound executor403; a full real account
+WSS session remains untested. The trading loop reports idle/progress with no error and zero accounts.
+Unrelated data/market/TLS/ntfy containers retained exact IDs/start times; APK manifest is unchanged.
+
+To start/stop only this background service with the actual persistent config:
+
+```bash
+docker compose -p mw-dev -f ~/.local/share/market-watch-dev/updates/mw-mobile-resume-20261117/run.json up -d --no-build --no-deps trading-worker
+docker compose -p mw-dev -f ~/.local/share/market-watch-dev/updates/mw-mobile-resume-20261117/run.json stop trading-worker
+```
+
+Application rollback: stop trading-worker; restore only the prior API/Web/notification image
+references and original trading-monitor flags from the private saved config, then recreate those
+three services with --no-build --no-deps. Retain the additive trading tables/evidence; do not downgrade
+the schema or restore a full old config over later unrelated edits. Exact previous images are above.
+The repository launcher now recognizes trading-worker; the existing installed launcher still imports
+the other main worktree, so the explicit Compose command above is the service-specific control.
+
+Screenshots are synthetic fixtures, except any separately identified actual-development screenshot.
+Example [plan at150% text](browser/plan-light-375-21.png), [touch before release](browser/swipe-before-release.png).
 
 ## Remaining acceptance boundaries
 

@@ -1,0 +1,53 @@
+{
+  "source": "58d67a631be059bd6f3d105f93b18563a020eccc",
+  "date": "2026-12-06",
+  "host": "Ubuntu Docker",
+  "origin": "https://quant.kookvv.com:8443/m/",
+  "before": {
+    "api": {
+      "image": "sha256:3d46fd4e143522066e9fec9845547c0afbc1af9c20dc43704916809a934e3c68"
+    },
+    "web": {
+      "image": "sha256:e7ca008bd4a47a4cd7d1183f35ce4941b307d4dcf1b2d486a7d1ae77724e4eba"
+    },
+    "notification-worker": {
+      "image": "sha256:233bb3384e3196ac8a0add86e7500d8e4b424f4cd1dcf099ea4668b3a5a2a845"
+    }
+  },
+  "candidate": {
+    "api": {
+      "image": "sha256:e426d6ecac8612489978798fd89e06921ade99002b0ab6afeca46f54ae20bb67",
+      "container": "84570842c3650329f251b4fc58aa49f44cccf359f73c647f74704a62387b086c",
+      "started_at": "2026-12-06T02:52:13.937076813Z"
+    },
+    "web": {
+      "image": "sha256:d6fe95224172d0d1d781103f915c57d1835b9db30fa2a5780b1092286d5cc56c",
+      "container": "9ed2c481e21dfd3f426659c19b8981b9845c589dce2359765bbd7a819c188ab4",
+      "started_at": "2026-12-06T02:52:20.75365025Z"
+    },
+    "notification-worker": {
+      "image": "sha256:e426d6ecac8612489978798fd89e06921ade99002b0ab6afeca46f54ae20bb67",
+      "container": "62e9dd84d905f5b97fc602d54893439d60d8ca86f9889454ea5ca12dc9c3d350",
+      "started_at": "2026-12-06T02:52:13.951654846Z"
+    },
+    "trading-worker": {
+      "image": "sha256:e426d6ecac8612489978798fd89e06921ade99002b0ab6afeca46f54ae20bb67",
+      "container": "371dc0c52d577f8f4b1fded544e195c2f05f10eb9c7e1dd3e61ecee432169abb",
+      "started_at": "2026-12-06T02:52:13.930067213Z"
+    }
+  },
+  "schema_before": "bf59_history_block_sharing",
+  "schema_after": "bg60_trading",
+  "bound_trading_accounts": 0,
+  "unrelated_services_preserved": [
+    "data-worker",
+    "market-runtime",
+    "tls",
+    "ntfy"
+  ],
+  "wss": {
+    "verified_tls": true,
+    "unbound_handshake_http": 403
+  },
+  "private_rollback_config": "/tmp/mw-mt4-mvp-20261206-private/deploy/run.before.json"
+}

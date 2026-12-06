@@ -11,14 +11,14 @@ const spec = { title: '模拟计划 · 原始份额与保护检查', expires_at:
 const plan = { id: 'plan-fixture', version: 1, approved_version: null, state: 'draft', spec, approved_spec: null, digest: 'a'.repeat(64), commands: [] };
 const account = { id: 'demo-fixture', identity: { broker: 'Synthetic Demo', server: 'isolated-demo', login: '••••456', environment: 'demo', currency: 'USD' }, blockers: [], plans: [plan], snapshot: { balance: '10000', equity: '10000', free_margin: '9800', ea_online: true, broker_online: true, trading_allowed: true, instruments: [{ symbol: 'EURUSD', version: 'v1', lot_min: '0.01', lot_step: '0.01' }], quotes: { EURUSD: { bid: '1.10000', ask: '1.10010', observed_at: Date.now() } }, orders: [{ ticket: '12345678', symbol: 'EURUSD', order_type: 'buy', lots: '0.12', open_price: '1.10010', sl: '1.09000', tp: '1.12000', status: 'position', expected_order_hash: 'b'.repeat(64) }], history: [], history_truncated: true } };
 const errors = [], requests = [], streams = new Set();
-let failSave = false, failSubmit = false, submitKey, saved;
+let failSave = false, failSubmit = false, hideLinkedPlan = false, submitKey, saved;
 const server = http.createServer(async (req, res) => {
  const url = new URL(req.url, 'http://localhost'); let raw = ''; for await (const c of req) raw += c;
  const json = (v, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)); };
  if (url.pathname.startsWith('/api/')) requests.push({ path: url.pathname, method: req.method, body: raw ? JSON.parse(raw) : undefined });
  if (url.pathname === '/api/session') return json({ csrf: 'test', subject: 'admin' });
  if (url.pathname === '/api/health') return json({ version: 'fixture', ntfy_configured: false, delivery_enabled: false });
- if (url.pathname === '/api/trading/accounts') return json({ items: [account] });
+ if (url.pathname === '/api/trading/accounts') return json({ items: [{ ...account, plans: hideLinkedPlan ? account.plans.filter(p => p.id !== plan.id) : account.plans }] });
  if (url.pathname === '/api/trading/plans/plan-fixture') return json(plan);
  if (url.pathname === '/api/trading/preview') return json({ issues: [] });
  if (url.pathname === '/api/trading/plans') {
@@ -123,11 +123,15 @@ const server = http.createServer(async (req, res) => {
   await expect(dialog().getByText('交易结果未知', { exact: true })).toBeVisible();
   await context.setOffline(false); await page.evaluate(() => dispatchEvent(new Event('online')));
   await close();
+  hideLinkedPlan = true; account.blockers = [];
   const writesBefore = requests.filter(r => r.path.startsWith('/api/trading/') && r.method === 'POST').length;
   await page.goto('http://127.0.0.1:' + server.address().port + '/m/more?panel=trading&account=demo-fixture&plan=plan-fixture&command=command-fixture');
   await expect(dialog()).toHaveAccessibleName('审阅交易计划');
   await expect(dialog().getByText(spec.title, { exact: true })).toBeVisible();
   assert.equal(requests.filter(r => r.path.startsWith('/api/trading/') && r.method === 'POST').length, writesBefore, 'notification plan link is read only');
+  await dialog().getByRole('button', { name: '批准当前版本', exact: true }).click();
+  await expect(dialog().getByRole('button', { name: '批准当前版本', exact: true })).toHaveCount(0);
+  await expect(dialog().getByRole('button', { name: '激活批准计划', exact: true })).toBeVisible();
   assert.deepEqual(errors, []);
   fs.writeFileSync(path.join(out, 'proof.json'), JSON.stringify({ checks: ['eight viewport/theme/font combinations', 'native touch follows finger before release', 'nested drawer Android back', 'original fraction review', 'dirty form cancel preserves fields', 'short form viewport', 'save retry same body and key', 'approve once, submit retry same key', 'accepted distinct from filled', 'unknown freezes writes', 'events export', 'offline preserves events', 'notification plan link reads without mutations'], errors }, null, 2));
   console.log('mobile trading browser acceptance passed: ' + out);
