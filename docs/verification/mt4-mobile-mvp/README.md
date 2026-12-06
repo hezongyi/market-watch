@@ -7,7 +7,7 @@ background management and durable external execution. No real order or productio
 
 ## Candidate behavior
 
-M1 implements exact demo/USD binding, account-specific grants, account/rules/Bid/Ask/orders/history
+M1 implements exact demo/USD-or-CHF binding, account-specific grants, account/rules/Bid/Ask/orders/history
 and outbound WSS. M2 implements six order types, modify/cancel/full/partial close, session+CSRF
 mobile version approval, transaction-only shared HTTP/MCP, durable UUID execution and unknown
 account freeze. M3 adds background deterministic conditions, original-position exit shares,
@@ -122,3 +122,26 @@ lint annotations follow the existing API convention and have no runtime effect.
 The configured Windows SSH alias win-309 was checked on2026-12-06; SSH banner exchange timed
 out. A reachable SSH alias and isolated Demo terminal directory were requested. No Windows
 terminal, login or trade permission was changed.
+
+
+## CHF continuation (2026-12-06)
+
+The user explicitly approved CHF support after the isolated Demo account proved CHF,
+connected and Demo. Windows win-think has a separate portable MT4 at
+`C:\App\MarketWatch-MT4-Demo`; the original terminal remains unchanged. EA compilation
+passes with one version-format warning. EA is attached using an exact private binding,
+PermitDemoTrades=false; actual snapshots show EA/broker online, complete traversal, zero
+orders and Friday quotes with observed_at=0. No binding was inferred from a server name.
+
+Account money remains CHF. Plans keep their immutable USD risk budgets; backend entry/modify,
+sizing and receipt checks plus EA checks convert CHF loss using fresh broker USDCHF Bid.
+Missing/stale/future FX blocks additional risk; missing FX on a fill produces unknown.
+Margin compares native required margin with native free margin. Phone labels native account
+money and USD budgets separately. The real terminal exposed the previous tick-size Point
+multiplier error; price increment now uses SYMBOL_TRADE_TICK_SIZE directly. QuoteClock.mqh
+waits for a newly observed tick and expires prices independently of frozen TimeCurrent.
+
+Trading source regressions, native MQL clock checks, installed-image WSS acceptance and
+updated development deployment evidence will be recorded below once completed. Prior
+Windows/Demo pending statements above describe the earlier candidate; actual broker-order
+round trips, live source warmup and deferred Android physical checks remain outstanding.

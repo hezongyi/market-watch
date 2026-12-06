@@ -134,6 +134,7 @@ export default function TradingPage({ online, target, stateChanged }: { online: 
     {!account ? <p role="status">尚未绑定模拟账户。完成独立终端配对后可查看账户和交易草稿。</p> : <>
       {accounts.length > 1 && <MobileSelect label="模拟账户" value={account.id} onChange={setAccountId} items={accounts.map(a => ({ value: a.id, label: `${a.identity.server} ${a.identity.login}` }))} />}
       <div className="trading-account"><Badge variant="outline">模拟 · {account.identity.currency}</Badge><strong>{account.identity.broker} {account.identity.login}</strong></div>
+      <p className="more-description">账户金额以 {account.identity.currency} 计；计划风险上限以 USD 计。{account.identity.currency === "CHF" && "风险按券商 USDCHF Bid 换算，汇率过期时停止新增风险。"}</p>
       <p className="more-description">{account.identity.server} · 读取于 {readAt ? new Date(readAt).toLocaleTimeString() : "尚未同步"}</p>
       {account.blockers.length > 0 && <p role="status" className="mobile-inline-error">交易暂不可用：{account.blockers.map(b => blockerLabels[b] || b).join("、")}</p>}
       <Tabs swipe value={tab} onValueChange={v => setTab(String(v))}>
@@ -141,11 +142,12 @@ export default function TradingPage({ online, target, stateChanged }: { online: 
         <TabsPanels>
         <TabsContent value="overview">
           <dl className="mobile-facts">
-            {[["余额", account.snapshot.balance], ["权益", account.snapshot.equity], ["可用保证金", account.snapshot.free_margin],
+            {[[`余额 ${account.identity.currency}`, account.snapshot.balance], [`权益 ${account.identity.currency}`, account.snapshot.equity], [`可用保证金 ${account.identity.currency}`, account.snapshot.free_margin],
               ["EA", account.snapshot.ea_online ? "在线" : "离线"], ["券商", account.snapshot.broker_online ? "在线" : "离线"],
               ["终端交易许可", account.snapshot.trading_allowed ? "已开启" : "已关闭"]].map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value || "尚未同步"}</dd></div>)}
           </dl>
-          {Object.entries(account.snapshot.quotes || {}).map(([symbol, q]) => <section className="trading-step" key={symbol}><strong>{symbol}</strong><p>Bid {q.bid} / Ask {q.ask}</p><small>报价时间 {new Date(q.observed_at).toLocaleString()}</small></section>)}
+          {account.identity.currency === "CHF" && <p className="more-description">USDCHF 换算报价：{account.snapshot.usd_chf_quote ? `Bid ${account.snapshot.usd_chf_quote.bid} / Ask ${account.snapshot.usd_chf_quote.ask} · ${account.snapshot.usd_chf_quote.observed_at ? new Date(account.snapshot.usd_chf_quote.observed_at).toLocaleString() : "等待新报价"}` : "尚未同步"}</p>}
+          {Object.entries(account.snapshot.quotes || {}).map(([symbol, q]) => <section className="trading-step" key={symbol}><strong>{symbol}</strong><p>Bid {q.bid} / Ask {q.ask}</p><small>报价时间 {q.observed_at ? new Date(q.observed_at).toLocaleString() : "等待新报价"}</small></section>)}
           <p className="more-description">分析来源与券商执行报价分别保存。Windows / EA 离线时，动态条件与管理暂停；已有券商挂单和 SL/TP 仍由券商处理。</p>
         </TabsContent>
         <TabsContent value="plans">

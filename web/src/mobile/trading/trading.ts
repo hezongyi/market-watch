@@ -18,6 +18,7 @@ export type Account = { id: string; identity: { broker: string; server: string; 
     ea_online?: boolean; broker_online?: boolean; trading_allowed?: boolean; history_truncated?: boolean;
     instruments?: { symbol: string; version: string; lot_min: string; lot_step: string }[];
     quotes?: Record<string, { bid: string; ask: string; observed_at: number }>;
+    usd_chf_quote?: { bid: string; ask: string; observed_at: number } | null;
     orders: Order[]; history?: Order[] } };
 export type TradingEvent = { id: string; kind: string; observed_at: number; occurred_at?: number; plan_id?: string; command_id?: string; payload: Record<string, unknown> };
 

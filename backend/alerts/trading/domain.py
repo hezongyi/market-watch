@@ -5,6 +5,7 @@ import json
 from decimal import Decimal
 
 from ..capabilities.context import CapabilityError
+from .money import usd_rate
 from .schemas import Action
 
 D = Decimal
@@ -93,10 +94,11 @@ def check_intent(account, payload, at, *, risk_limit):
     reference = market if order_type in {"buy", "sell"} else price
     distance = max(D(rule["stop_distance"]), D(rule["freeze_distance"]))
     if intent.action in {"open", "modify"}:
+        rate = usd_rate(account, at)
         if intent.action == "modify":
             effective_sl = D(payload.get("sl", ticket["sl"]))
             entry = price if ticket["status"] == "pending" else D(ticket["open_price"])
-            loss = max(D(0), (entry - effective_sl) * (1 if buy else -1)) / tick * D(rule["tick_value"]) * D(ticket["lots"])
+            loss = max(D(0), (entry - effective_sl) * (1 if buy else -1)) / tick * D(rule["tick_value"]) * D(ticket["lots"]) * rate
             if effective_sl and (loss > D(intent.max_loss_usd) or loss > D(risk_limit)):
                 fail("RISK_LIMIT", "Modified protection exceeds approved USD budget")
     if intent.action == "open":
@@ -115,7 +117,7 @@ def check_intent(account, payload, at, *, risk_limit):
                 if gap <= 0 or gap < distance:
                     fail("PROTECTION_DISTANCE", f"{key} is on the wrong side or too close")
     if intent.action == "open":
-        loss = abs(reference - D(intent.sl)) / tick * D(rule["tick_value"]) * D(intent.lots)
+        loss = abs(reference - D(intent.sl)) / tick * D(rule["tick_value"]) * D(intent.lots) * rate
         if loss > D(intent.max_loss_usd) or loss > D(risk_limit):
             fail("RISK_LIMIT", "Initial risk exceeds approved USD budget")
         if D(rule["margin_per_lot"]) * D(intent.lots) > D(snap["free_margin"]):
@@ -129,7 +131,7 @@ def check_intent(account, payload, at, *, risk_limit):
             if not contract or D(row["sl"]) <= 0:
                 fail("ACCOUNT_RISK_UNKNOWN", "All active account exposure needs known protection/rules")
             total += (max(D(0), (D(row["open_price"]) - D(row["sl"])) * (1 if row["order_type"].startswith("buy") else -1)) /
-                      D(contract["tick_size"]) * D(contract["tick_value"]) * D(row["lots"]))
+                      D(contract["tick_size"]) * D(contract["tick_value"]) * D(row["lots"]) * rate)
         if intent.action == "modify" and not D(payload.get("sl", ticket["sl"])) and intent.protection_policy != "explicit_clear_sl_demo_v1":
             fail("ACCOUNT_RISK_UNKNOWN", "Cleared protection cannot satisfy a finite approved account risk budget")
         if total > D(risk_limit) and intent.protection_policy != "explicit_clear_sl_demo_v1":

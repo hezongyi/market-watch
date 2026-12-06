@@ -76,7 +76,13 @@ const server = http.createServer(async (req, res) => {
    await expect(dialog()).toHaveAccessibleName('交易'); await close();
   }
   await page.setViewportSize({ width: 375, height: 812 }); await page.evaluate(() => document.documentElement.style.fontSize = '14px');
+  account.identity.currency = 'CHF';
+  account.snapshot.usd_chf_quote = { bid: '0.80', ask: '0.82', observed_at: 0 };
   await open();
+  await expect(dialog().getByText('余额 CHF', { exact: true })).toBeVisible();
+  await expect(dialog().getByText(/USDCHF 换算报价：Bid 0.80.*等待新报价/)).toBeVisible();
+  await expect(dialog().getByText(/账户金额以 CHF 计；计划风险上限以 USD 计/)).toBeVisible();
+  await shot('chf-account-stale-fx');
   const cdp = await context.newCDPSession(page);
   const overview = dialog().getByRole('tabpanel', { name: '概览', exact: true });
   const bounds = await overview.boundingBox();
@@ -95,6 +101,7 @@ const server = http.createServer(async (req, res) => {
   await dialog().getByRole('tab', { name: '订单', exact: true }).click();
   await dialog().getByRole('button', { name: '新建模拟交易', exact: true }).click();
   await expect(dialog()).toHaveAccessibleName('审阅模拟交易');
+  await expect(dialog().getByText(/账户币种 CHF；下方风险上限仍以 USD 填写/)).toBeVisible();
   await dialog().getByLabel('手数', { exact: true }).fill('0.10');
   await page.evaluate(() => dispatchEvent(new Event('mw-mobile-back', { cancelable: true })));
   await expect(page.getByRole('alertdialog')).toBeVisible();
@@ -133,7 +140,7 @@ const server = http.createServer(async (req, res) => {
   await expect(dialog().getByRole('button', { name: '批准当前版本', exact: true })).toHaveCount(0);
   await expect(dialog().getByRole('button', { name: '激活批准计划', exact: true })).toBeVisible();
   assert.deepEqual(errors, []);
-  fs.writeFileSync(path.join(out, 'proof.json'), JSON.stringify({ checks: ['eight viewport/theme/font combinations', 'native touch follows finger before release', 'nested drawer Android back', 'original fraction review', 'dirty form cancel preserves fields', 'short form viewport', 'save retry same body and key', 'approve once, submit retry same key', 'accepted distinct from filled', 'unknown freezes writes', 'events export', 'offline preserves events', 'notification plan link reads without mutations'], errors }, null, 2));
+  fs.writeFileSync(path.join(out, 'proof.json'), JSON.stringify({ checks: ['CHF native money / USD risk / stale FX labels', 'eight viewport/theme/font combinations', 'native touch follows finger before release', 'nested drawer Android back', 'original fraction review', 'dirty form cancel preserves fields', 'short form viewport', 'save retry same body and key', 'approve once, submit retry same key', 'accepted distinct from filled', 'unknown freezes writes', 'events export', 'offline preserves events', 'notification plan link reads without mutations'], errors }, null, 2));
   console.log('mobile trading browser acceptance passed: ' + out);
  } finally { for (const s of streams) s.end(); await context.close(); await browser.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

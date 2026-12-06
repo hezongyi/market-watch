@@ -1,7 +1,7 @@
 # Isolated demo bridge candidate
 
-This package is **not Windows-compiled or demo-terminal verified**. Do not attach it to a
-live terminal. `MW_DWX_Server_MT4.mq4` refuses anything except an exact bound demo/USD
+This package compiles on the isolated win-think terminal; broker-order acceptance is still incomplete. Do not attach it to a
+live terminal. `MW_DWX_Server_MT4.mq4` refuses anything except an exact bound demo/USD-or-CHF
 identity; `PermitDemoTrades` defaults false. Use a separate terminal installation and data
 directory. Do not switch the user's live login or copy credentials to Linux.
 
@@ -12,13 +12,12 @@ The original wrapping integer command queue/reset is not exposed. UUID journals 
 
 Install Python 3.11+ and `websockets==17.1` in the isolated Windows environment. Copy this
 directory with its parent `adapters` layout, compile the EA in that demo terminal's
-MetaEditor, set exact BoundBroker/BoundServer/BoundDemoLogin/TerminalId and attach once.
+MetaEditor, set exact BoundBroker/BoundServer/BoundDemoLogin/BoundCurrency/TerminalId and attach once.
 Begin with PermitDemoTrades=false and verify continuous account, orders, history, contract
-and Bid/Ask identity through Linux and the phone. EA compilation is a mandatory remaining
-check, not inferred from Python tests.
+and Bid/Ask identity through Linux and the phone. Compilation alone does not establish actual broker execution.
 
 Private agent JSON fields: `url` (verified wss bridge path including account ID), `token`,
-`identity` (exact bound broker/server/login/environment=demo/currency=USD/terminal_id),
+`identity` (exact bound broker/server/login/environment=demo/currency=USD-or-CHF/terminal_id),
 `terminal_files` (absolute demo MQL4/Files/MWBridge directory), `journal_path` (private SQLite).
 Do not commit this JSON. Restrict its Windows ACL to the operator/service user.
 
@@ -49,3 +48,9 @@ Linux background management uses `python -m alerts.runtime --profile trading`; e
 `ALERTS_TRADING_RUNTIME_ENABLED=true` on API/notification monitors when deploying that service.
 It reports actual loop progress as `trading_management`; a phone/notification process is not
 required to execute an already approved plan. No account is created or enabled automatically.
+
+CHF native balances, P&L, margin and tick values remain CHF. Approved risk budgets stay USD;
+backend sizing/checks/receipts and EA checks use native loss / fresh broker USDCHF Bid.
+Missing/stale conversion blocks opens and modifications; close/cancel do not require FX.
+QuoteClock.mqh waits for newly observed ticks after startup; timer updates never refresh old
+prices across market closure. Tick size uses SYMBOL_TRADE_TICK_SIZE in price units.

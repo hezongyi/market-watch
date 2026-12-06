@@ -81,3 +81,8 @@ an unknown or pending result. Events retain both occurrence (when known) and obs
 history coverage and native broker times are explicit. Do not equate missing history with no trade.
 
 Development evidence and actual capability limits: [verification](../verification/mt4-mobile-mvp/README.md).
+
+USD/CHF accounts: account money uses `identity.currency`; all approved `_usd` budgets and
+`risk_budget_usd_v1` retain USD semantics. CHF loss is converted using fresh broker USDCHF Bid
+in `snapshot.usd_chf_quote`. Missing/stale FX stops opens/modifies/sizing, never silently treats
+CHF as USD. FX lost during fill verification produces unknown. Existing USD plans are unchanged.

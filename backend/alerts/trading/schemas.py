@@ -24,7 +24,7 @@ class Identity(Input):
     server: str = Field(min_length=1, max_length=100)
     login: str = Field(min_length=1, max_length=32, pattern=r"^\d+$")
     environment: Literal["demo"]
-    currency: Literal["USD"]
+    currency: Literal["USD", "CHF"]
     terminal_id: Identifier
 
 
@@ -94,6 +94,7 @@ class Snapshot(Input):
     free_margin: Price
     instruments: list[Instrument] = Field(max_length=1000)
     quotes: dict[str, Quote]
+    usd_chf_quote: Quote | None = None
     orders: list[Order] = Field(max_length=10000)
     history: list[Order] = Field(max_length=10000)
     history_from: str | None

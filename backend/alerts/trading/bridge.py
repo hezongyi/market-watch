@@ -131,23 +131,31 @@ def receipt(db, acct, generation, body):
             if not rule:
                 violations.append("filled_risk_unknown")
             if rule and D(fact.sl) > 0:
-                risk = max(D(0), (D(fact.open_price) - D(fact.sl)) * (1 if fact.order_type.startswith("buy") else -1))
-                risk = risk / D(rule["tick_size"]) * D(rule["tick_value"]) * D(fact.lots)
-                if risk > D(cmd.payload["max_loss_usd"]):
-                    violations.append("filled_risk_outside_approved_limit")
-                total = risk
-                for other in acct.snapshot.get("orders", []):
-                    if other["ticket"] == fact.ticket:
-                        continue
-                    contract = next((r for r in acct.snapshot.get("instruments", []) if r["symbol"] == other["symbol"]), None)
-                    if not contract or D(other["sl"]) <= 0:
-                        violations.append("filled_account_risk_unknown")
-                        break
-                    total += (max(D(0), (D(other["open_price"]) - D(other["sl"])) * (1 if other["order_type"].startswith("buy") else -1)) /
-                              D(contract["tick_size"]) * D(contract["tick_value"]) * D(other["lots"]))
-                revision = db.get(m.Revision, (cmd.plan_id, cmd.version))
-                if total > D(revision.spec["max_account_risk_usd"]):
-                    violations.append("filled_account_risk_outside_approved_limit")
+                from ..capabilities.context import CapabilityError
+                from .money import usd_rate
+                try:
+                    rate = usd_rate(acct, now_ms())
+                except CapabilityError:
+                    rate = None
+                    violations.append("filled_currency_conversion_unknown")
+                if rate is not None:
+                    risk = max(D(0), (D(fact.open_price) - D(fact.sl)) * (1 if fact.order_type.startswith("buy") else -1))
+                    risk = risk / D(rule["tick_size"]) * D(rule["tick_value"]) * D(fact.lots) * rate
+                    if risk > D(cmd.payload["max_loss_usd"]):
+                        violations.append("filled_risk_outside_approved_limit")
+                    total = risk
+                    for other in acct.snapshot.get("orders", []):
+                        if other["ticket"] == fact.ticket:
+                            continue
+                        contract = next((r for r in acct.snapshot.get("instruments", []) if r["symbol"] == other["symbol"]), None)
+                        if not contract or D(other["sl"]) <= 0:
+                            violations.append("filled_account_risk_unknown")
+                            break
+                        total += (max(D(0), (D(other["open_price"]) - D(other["sl"])) * (1 if other["order_type"].startswith("buy") else -1)) /
+                                  D(contract["tick_size"]) * D(contract["tick_value"]) * D(other["lots"]) * rate)
+                    revision = db.get(m.Revision, (cmd.plan_id, cmd.version))
+                    if total > D(revision.spec["max_account_risk_usd"]):
+                        violations.append("filled_account_risk_outside_approved_limit")
             if violations:
                 cmd.state, cmd.updated_at = "unknown", now_ms()
                 cmd.result = {**body.evidence, "protection_violations": violations}

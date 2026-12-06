@@ -40,6 +40,7 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
   ];
   return <div className="mobile-trading">
     <p>{actions[action]} · 模拟账户 {account.identity.login}</p>
+    {account.identity.currency === "CHF" && <p className="more-description">账户币种 CHF；下方风险上限仍以 USD 填写，按券商 USDCHF Bid 换算。汇率过期时禁止新增风险。</p>}
     {order && <p>订单 {order.ticket} · {order.symbol} · {order.lots} 手</p>}
     {!plan ? <FieldGroup>
       {action === "open" && <><Field><FieldLabel>品种</FieldLabel><MobileSelect label="交易品种" value={symbol} onChange={v => edit(setSymbol, v)} items={(account.snapshot.instruments || []).filter(i => ["EURUSD", "XAUUSD", "USDCAD"].includes(i.symbol)).map(i => ({ value: i.symbol, label: i.symbol }))} /></Field>

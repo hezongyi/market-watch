@@ -1,0 +1,21 @@
+"""Native broker money and approved USD risk are distinct units."""
+
+from decimal import Decimal
+
+from ..capabilities.context import CapabilityError
+
+
+def usd_rate(account, at):
+    """Conservative USD cost of one account-currency unit, using executable Bid."""
+    currency = account.identity.get("currency")
+    if currency == "USD":
+        return Decimal(1)
+    if currency != "CHF":
+        raise CapabilityError("CURRENCY_UNSUPPORTED", "Only USD/CHF demo accounts are supported")
+    quote = account.snapshot.get("usd_chf_quote")
+    if not quote or not 0 <= at - quote.get("observed_at", 0) <= 15_000:
+        raise CapabilityError("FX_QUOTE_STALE", "Fresh broker USDCHF Bid/Ask required for CHF risk conversion")
+    bid, ask = Decimal(quote["bid"]), Decimal(quote["ask"])
+    if not 0 < bid <= ask:
+        raise CapabilityError("FX_QUOTE_INVALID", "Invalid broker USDCHF Bid/Ask")
+    return Decimal(1) / bid

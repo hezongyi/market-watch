@@ -260,9 +260,11 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
             payload["price"] = quote["ask"] if payload["order_type"] == "buy" else quote["bid"]
     if step.intent.sizing == "risk_budget_usd_v1":
         from decimal import ROUND_DOWN, Decimal
+
+        from .money import usd_rate
         rule = next(r for r in acct.snapshot["instruments"] if r["symbol"] == step.intent.symbol)
         loss_per_lot = (abs(Decimal(payload["price"]) - Decimal(payload["sl"])) /
-                        Decimal(rule["tick_size"]) * Decimal(rule["tick_value"]))
+                        Decimal(rule["tick_size"]) * Decimal(rule["tick_value"]) * usd_rate(acct, now_ms()))
         if loss_per_lot <= 0:
             fail("RISK_LIMIT", "Protected entry distance must be positive")
         lots = min(Decimal(step.intent.lots), Decimal(step.intent.max_loss_usd) / loss_per_lot)
