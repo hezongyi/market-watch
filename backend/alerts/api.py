@@ -520,6 +520,8 @@ def health():
             "market_runtime": runtime_health(db, MARKET_ROLES),
             "data_runtime": runtime_health(db, data_roles()),
             "notification_runtime": runtime_health(db, NOTIFICATION_ROLES),
+            "trading_runtime": runtime_health(db, ("trading_management",))
+                if settings.trading_runtime_enabled else [],
             "backup": backup_health(db),
             "market_incidents": market_incidents(db),
             "last_notification_test": last_test_result,
