@@ -180,3 +180,46 @@ source full warmup remain unverified. Market closure is not a passed execution c
 Android physical-device checks and a new full backup/restore drill remain deferred.
 No real orders, production deployment, merge or formal tag. User assistance is currently
 unnecessary; only an unavoidable interactive login/confirmation would need the user.
+
+
+## Final CHF recovery/layout deployment (2026-12-06)
+
+Clean source29033698 Web is installed at the development origin above, image
+`sha256:d0bc9f5c116f0235c90904bc91fb960a76fa7ac06ef430c983d4a2b977a4ce67`.
+API and trading-worker retain clean sourceee9f18c6 image
+`sha256:3565e2e380356278df284657f9bb8fe6d9d91bd9cdb8001eead0cd0b774247ef`.
+The Windows agent/run.ps1 files match source29033698 SHA256s exactly; its directory's older
+58d67a63 suffix is only a retained installation path. No schema change in this follow-up.
+
+- [Exact deployment and unchanged services](chf/chf-layout-development-deployment.json).
+  Only Web was recreated for this patch; API/trading/data/notification/market/TLS/ntfy
+  container IDs, image IDs and start times are unchanged from the CHF deployment.
+- [Real CHF bridge snapshot and worker health](chf/chf-live-bridge-state.json),
+  [manual Windows task and agent hashes](chf/windows-bridge-task-final.json).
+- [Installed-Web fixture matrix](chf/proof.json): full browser regression passed after
+  extracting the actual image's static files; screenshots inspected at normal and150% text.
+- [Actual TLS/authenticated read-only proof](chf/dev-chf-layout-browser-proof.json) and
+  [actual CHF page](chf/dev-chf-layout-readonly-412.png): no page errors, disabled trade
+  controls, correct CHF/USD labels, no trading writes, full-width horizontal tabs.
+  The temporary20-minute acceptance session was revoked and its private files removed.
+- Final focused source recovery/CHF run:10 passed,1.66s; Ruff agent/recovery selection passed.
+  Both independent follow-up reviews report no P1/P2. CI source29033698 is
+  [run47660142034](https://github.com/hezongyi/market-watch/actions/runs/47660142034);
+  its final status is tracked on Draft PR154, not inferred from the previous successful run.
+
+Windows control (SSH win-think, existing interactive user):
+
+```powershell
+Start-ScheduledTask -TaskName 'MarketWatch-MT4-Demo-20261206'
+Start-ScheduledTask -TaskName 'MarketWatch-MT4-Bridge-20261206'
+Get-ScheduledTask -TaskName 'MarketWatch-MT4-Bridge-20261206'
+```
+
+Both tasks have no automatic trigger. For stopping, Stop-ScheduledTask alone is insufficient:
+inspect Win32_Process; stop only the module/config-matched Python redirector/interpreter
+under the separate installation, then confirm absence and backend offline status. Leave all
+journals/locks intact. Close only the separate Demo terminal when stopping MT4.
+
+For application rollback restore only the previous Web image reference from the private
+run.before-layout.json and run Compose up --no-build --no-deps web. The previous image is
+recorded in the deployment JSON; do not overwrite the whole config or alter the database.

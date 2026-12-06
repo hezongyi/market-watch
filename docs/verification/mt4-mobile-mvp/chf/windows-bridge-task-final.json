@@ -1,0 +1,32 @@
+{
+    "sampledAt":  "2026-12-06T14:22:33.4921435Z",
+    "host":  "win-think",
+    "taskName":  "MarketWatch-MT4-Bridge-20261206",
+    "taskState":  "Running",
+    "automaticTriggers":  0,
+    "processes":  [
+                      {
+                          "ProcessId":  11496,
+                          "ParentProcessId":  6220
+                      },
+                      {
+                          "ProcessId":  1672,
+                          "ParentProcessId":  11496
+                      }
+                  ],
+    "files":  [
+                  {
+                      "file":  "agent.py",
+                      "sha256":  "1b847cdcebe220fffd753a467cadd7f95bfe0c5a982531b618f8727ec2caf72a"
+                  },
+                  {
+                      "file":  "files.py",
+                      "sha256":  "15f076d9495c4d22ec75342479b70f9689059008a5ff6d931c01d1802cdd4266"
+                  },
+                  {
+                      "file":  "run.ps1",
+                      "sha256":  "1757d9846798cd9e1112454c6ddec9ba39a37f08d2836a132a2d96b54efcc073"
+                  }
+              ]
+}
+
