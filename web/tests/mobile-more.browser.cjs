@@ -214,10 +214,12 @@ const server=http.createServer(async(req,res)=>{
   await page.clock.fastForward(31_000);
   await expect.poll(()=>sessionReads).toBeGreaterThan(beforeExpiry);
   await expect(dialog()).toContainText('已到期');
+  sessionStatus='valid';await dialog().getByRole('button',{name:'刷新时段配置',exact:true}).click();
+  await expect(dialog().getByRole('button',{name:/时段配置/})).toContainText('有效');
   failSessions=true;
   await dialog().getByRole('button',{name:'刷新时段配置',exact:true}).click();
   await expect(dialog()).toContainText('时段配置暂时不可用');await expect(dialog()).toContainText('上次核对');
-  await expect(dialog()).toContainText('已到期');failSessions=false;
+  await expect(dialog().getByRole('button',{name:/时段配置/})).toContainText('上次核对');failSessions=false;
   await dialog().getByRole('button',{name:'刷新时段配置',exact:true}).click();
   await expect(dialog().getByText('时段配置暂时不可用',{exact:true})).toHaveCount(0);
   holdSessions=true;

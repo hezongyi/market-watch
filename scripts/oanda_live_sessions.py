@@ -19,7 +19,10 @@ def generate(scope, start, end, symbols):
     supported['XAU_USD'] = 18
     if not symbols or set(symbols) - supported.keys():
         raise ValueError('Reviewed SG hours support only the explicit allowlist; unsupported: ' + ', '.join(sorted(set(symbols) - supported.keys())))
-    if start.tzinfo is None or end.tzinfo is None or not 0 < (end - start).total_seconds() <= 7*86400:
+    if start.tzinfo is None or end.tzinfo is None:
+        raise ValueError('Review requires timezone-aware boundaries')
+    start, end = start.astimezone(UTC), end.astimezone(UTC)
+    if not 0 < (end - start).total_seconds() <= 7*86400:
         raise ValueError('Re-review this operational profile at least weekly')
     result = {}
     for symbol in symbols:

@@ -73,7 +73,7 @@ export default function SessionHealthPanel({ state }: { state: ReturnType<typeof
   const affected = data?.items.filter(row => row.status !== 'valid').length || 0;
   return <Collapsible className="more-environment" data-session-health>
     <CollapsibleTrigger render={<Button variant="ghost" className="more-environment-trigger" />}>
-      时段配置 · {data ? data.items.length ? affected ? `${affected} 项需核对` : '有效' : '无待核对品种' : '尚未核对'}
+      时段配置 · {(!online || error) && data ? '上次核对 · ' : ''}{data ? data.items.length ? affected ? `${affected} 项需核对` : '有效' : '无待核对品种' : '尚未核对'}
       <ChevronDown data-icon="inline-end" aria-hidden="true" />
     </CollapsibleTrigger>
     <CollapsibleContent>
