@@ -108,3 +108,10 @@ def test_registered_live_datasets_are_deduplicated_by_full_identity(database, mo
         assert len(result["items"]) == 2
         assert all(row["status"] == "valid" for row in result["items"])
         assert not db.new and not db.dirty and not db.deleted
+
+
+def test_generator_enforces_seven_actual_days_across_fall_dst():
+    zone = ZoneInfo("America/New_York")
+    with pytest.raises(ValueError, match="weekly"):
+        generator()(SCOPE, datetime(2026, 10, 30, tzinfo=zone),
+                    datetime(2026, 11, 6, tzinfo=zone), ["USD_CAD"])
