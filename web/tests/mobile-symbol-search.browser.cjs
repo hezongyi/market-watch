@@ -141,7 +141,7 @@ const server = http.createServer(async (req, res) => {
   await page.getByRole('link',{name:'自选',exact:true}).click();
   await page.getByRole('button',{name:'添加自选',exact:true}).click();
   await expect(rows().first()).toBeVisible();
-  await expect(page.locator('.symbol-search-footer')).toContainText('正在加载');
+  await expect(dialog().locator('.symbol-search-footer')).toContainText('正在加载');
   const watchY=(await dialog().getByRole('searchbox').boundingBox()).y;
   await page.waitForTimeout(1400);
   assert(Math.abs((await dialog().getByRole('searchbox').boundingBox()).y-watchY)<1,'cached watch refresh keeps input position');
@@ -149,7 +149,7 @@ const server = http.createServer(async (req, res) => {
   await page.getByRole('link',{name:'数据',exact:true}).click();
   await page.getByRole('button',{name:'添加自建',exact:true}).click();
   await expect(page.locator('.data-catalog-row').first()).toBeVisible();
-  await expect(page.locator('.symbol-search-footer')).toContainText('正在加载');
+  await expect(dialog().locator('.symbol-search-footer')).toContainText('正在加载');
   const createY=(await dialog().getByRole('searchbox').boundingBox()).y;
   await page.waitForTimeout(1400);
   assert(Math.abs((await dialog().getByRole('searchbox').boundingBox()).y-createY)<1,'cached create refresh keeps input position');
@@ -157,7 +157,7 @@ const server = http.createServer(async (req, res) => {
   assert.deepEqual(await page.evaluate(()=>window.__searchHints),[]);
   await context.setOffline(true);
   await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
-  await expect(page.locator('.symbol-search-footer')).toContainText('离线');
+  await expect(dialog().locator('.symbol-search-footer')).toContainText('离线');
   await expect(dialog()).not.toContainText(/上次目录|联网后核验/);
   await context.setOffline(false);searchDelay=0;await close();
   // Advanced filters are opt-in, shared by both adding flows, and qualify every
