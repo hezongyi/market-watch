@@ -77,6 +77,11 @@ class BuildDefaultsTests(unittest.TestCase):
             git("add", ".")
             git("commit", "-qm", "first")
             git("tag", "v1")
+            (context / ".git/info/exclude").write_text("ignored/\n")
+            ignored = context / "ignored"
+            ignored.mkdir()
+            (ignored / "Dockerfile").write_text("FROM scratch")
+            self.assertIsNone(m.source_identity(ignored)["source_sha"], "ignored custom contexts cannot inherit a parent tag")
             identity = m.source_identity(context)
             self.assertEqual(identity, {"source_sha": git("rev-parse", "HEAD"), "source_tag": "v1", "dirty": False})
             (context / "source").write_text("dirty")

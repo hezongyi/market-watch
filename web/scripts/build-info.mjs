@@ -15,6 +15,7 @@ export function buildInfo() {
   if (process.env.MW_BUILD_INFO) return normalizeBuild(JSON.parse(process.env.MW_BUILD_INFO));
   try {
     const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    if (!git('ls-files', '--', '.')) return normalizeBuild(null);
     const source_sha = git('rev-parse', 'HEAD');
     const dirty = Boolean(git('status', '--porcelain'));
     let source_tag = null;

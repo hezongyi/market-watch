@@ -147,6 +147,8 @@ def source_identity(context):
             ["git", "-C", str(context), *values], stderr=subprocess.DEVNULL).decode().strip()
 
     try:
+        if not git("ls-files", "--", "."):
+            return {"source_sha": None, "source_tag": None, "dirty": None}
         commit = git("rev-parse", "HEAD")
         dirty = bool(git("status", "--porcelain"))
         tag = None

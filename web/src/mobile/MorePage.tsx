@@ -152,6 +152,7 @@ export default function MorePage({
     }
     if (refreshing) return;
     const target = profile;
+    const identity = (value?: Profile) => JSON.stringify([value?.origin, value?.subject, value?.schema, value?.generation || 0]);
     const controller = new AbortController();
     healthRequest.current?.abort();
     healthRequest.current = controller;
@@ -159,7 +160,7 @@ export default function MorePage({
     setConnectionError("");
     try {
       const result = await api<unknown>("/health", undefined, controller.signal);
-      if (controller.signal.aborted || healthProfile.current !== target) return;
+      if (controller.signal.aborted || identity(healthProfile.current) !== identity(target)) return;
       const checked = Date.now();
       setHealth(parseHealth(result));
       setServerBuilds(result, checked, target);
@@ -351,7 +352,7 @@ export default function MorePage({
                   <dd className="more-version">{buildLabel(WEB_BUILD)}</dd>
                 </div>
               </dl>
-              {candidate?.source_sha && candidate.source_sha !== WEB_BUILD.source_sha && <p className="more-description">可用网页更新：{buildLabel(candidate)}</p>}
+              {candidate?.source_sha && JSON.stringify(candidate) !== JSON.stringify(WEB_BUILD) && <p className="more-description">可用网页更新：{buildLabel(candidate)}</p>}
               <p className="more-description" role="status">
                 {shell.appUpdate?.label ||
                   "检查应用和网页更新，保留服务器设置与本机数据。"}
