@@ -77,6 +77,7 @@ class BuildDefaultsTests(unittest.TestCase):
             git("add", ".")
             git("commit", "-qm", "first")
             git("tag", "v1")
+            (context / ".git/info").mkdir(exist_ok=True)
             (context / ".git/info/exclude").write_text("ignored/\n")
             ignored = context / "ignored"
             ignored.mkdir()
