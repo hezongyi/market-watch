@@ -8,7 +8,8 @@ import type { Profile } from "./cache";
 import NotificationSettings from "./NotificationSettings";
 import { useLocation } from "react-router-dom";
 import LogsSheet from "./LogsSheet";
-import { setLogVersions } from "./logs";
+import { setLogVersions, setServerBuilds } from "./logs";
+import { WEB_BUILD, buildLabel, parseBuild, parseHealth, type BuildInfo, type HealthResponse } from "./health";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Bell,
@@ -126,11 +127,14 @@ export default function MorePage({
   const [connectionError, setConnectionError] = useState("");
   const [updateError, setUpdateError] = useState("");
   const pendingLogRecords = useRef(false);
-  const [health, setHealth] = useState<any>();
+  const [health, setHealth] = useState<HealthResponse>();
   const [transport, setTransport] = useState<MarketTransportState>();
   const [readAt, setReadAt] = useState<number>();
   const [refreshing, setRefreshing] = useState(false);
-  const [version, setVersion] = useState("");
+  const [candidate, setCandidate] = useState<BuildInfo>();
+  const healthRequest = useRef<AbortController | undefined>(undefined);
+  const healthProfile = useRef(profile);
+  healthProfile.current = profile;
   const location = useLocation();
   const [panel, setPanel] = useState<Panel | undefined>(() => new URLSearchParams(location.search).get("panel") === "notifications" ? "notifications" : undefined);
   useEffect(() => {
@@ -147,34 +151,51 @@ export default function MorePage({
       return;
     }
     if (refreshing) return;
+    const target = profile;
+    const identity = (value?: Profile) => JSON.stringify([value?.origin, value?.subject, value?.schema, value?.generation || 0]);
+    const controller = new AbortController();
+    healthRequest.current?.abort();
+    healthRequest.current = controller;
     setRefreshing(true);
     setConnectionError("");
     try {
-      setHealth(await api("/health"));
-      setReadAt(Date.now());
+      const result = await api<unknown>("/health", undefined, controller.signal);
+      if (controller.signal.aborted || identity(healthProfile.current) !== identity(target)) return;
+      const checked = Date.now();
+      setHealth(parseHealth(result));
+      setServerBuilds(result, checked, target);
+      setReadAt(checked);
     } catch (error) {
+      if (controller.signal.aborted) return;
       setConnectionError(errorMessage(error));
       report(errorMessage(error));
     } finally {
-      setRefreshing(false);
+      if (healthRequest.current === controller) setRefreshing(false);
     }
   }
   useEffect(() => {
-    if (online) void refresh();
-  }, [online]);
+    setHealth(undefined);
+    setReadAt(undefined);
+  }, [profile?.origin, profile?.subject, profile?.generation]);
+  useEffect(() => {
+    if (online && visible) void refresh();
+    return () => { healthRequest.current?.abort(); setRefreshing(false); };
+  }, [online, visible, profile?.origin, profile?.subject, profile?.generation]);
+  useEffect(() => {
+    setLogVersions(buildLabel(WEB_BUILD), shell.info?.appVersion);
+  }, [shell.info?.appVersion]);
   useEffect(() => {
     const controller = new AbortController();
     void fetch("/m/shell-manifest.json", { signal: controller.signal })
       .then((response) => response.json())
       .then((value) => {
         if (!controller.signal.aborted) {
-          setVersion(value.version || "");
-          setLogVersions(value.version, shell.info?.appVersion);
+          setCandidate(parseBuild(value.build));
         }
       })
       .catch(() => {});
     return () => controller.abort();
-  }, []);
+  }, [panel]);
   const sse = !online
     ? "等待连接"
     : transport?.state === "open"
@@ -328,9 +349,10 @@ export default function MorePage({
                 </div>
                 <div>
                   <dt>网页构建</dt>
-                  <dd className="more-version">{version || "正在读取…"}</dd>
+                  <dd className="more-version">{buildLabel(WEB_BUILD)}</dd>
                 </div>
               </dl>
+              {candidate?.source_sha && JSON.stringify(candidate) !== JSON.stringify(WEB_BUILD) && <p className="more-description">可用网页更新：{buildLabel(candidate)}</p>}
               <p className="more-description" role="status">
                 {shell.appUpdate?.label ||
                   "检查应用和网页更新，保留服务器设置与本机数据。"}
@@ -448,13 +470,28 @@ export default function MorePage({
                 </div>
                 <div>
                   <dt>网页构建</dt>
-                  <dd className="more-version">{version || "版本待读取"}</dd>
+                  <dd className="more-version">{buildLabel(WEB_BUILD)}</dd>
                 </div>
                 <div>
                   <dt>服务器版本</dt>
-                  <dd>{health?.version || "服务器未提供版本标识"}</dd>
+                  <dd>{health ? buildLabel(health.build) : "未知"}</dd>
                 </div>
               </dl>
+              <p className="more-description">{!online || connectionError ? "上次核对" : "核对时间"}：<MoreTime value={readAt} /></p>
+              {connectionError && <p className="mobile-inline-error" role="alert">{connectionError}</p>}
+              <Collapsible className="more-environment">
+                <CollapsibleTrigger render={<Button variant="ghost" className="more-environment-trigger" />}>
+                  后台版本<ChevronDown data-icon="inline-end" aria-hidden="true" />
+                </CollapsibleTrigger>
+                <CollapsibleContent>
+                  <dl className="mobile-facts more-facts">
+                    {health?.roles.map(role => <div className="more-fact-wide" key={role.role}>
+                      <dt>{role.role}</dt><dd className="more-version">{buildLabel(role.build)} · {role.state === "stale" ? "心跳陈旧" : role.state === "missing" ? "无记录" : "最后记录"} · <MoreTime value={role.checked_at || role.started_at} /></dd>
+                    </div>)}
+                    {!health?.roles.length && <div><dt>后台</dt><dd>未知</dd></div>}
+                  </dl>
+                </CollapsibleContent>
+              </Collapsible>
               <Collapsible className="more-environment">
                 <CollapsibleTrigger
                   render={
@@ -469,6 +506,10 @@ export default function MorePage({
                 </CollapsibleTrigger>
                 <CollapsibleContent>
                   <dl className="mobile-facts more-facts">
+                    <div className="more-fact-wide"><dt>网页源码</dt><dd className="more-version">{WEB_BUILD.source_sha || "未知"}</dd></div>
+                    <div className="more-fact-wide"><dt>网页构建时间</dt><dd>{WEB_BUILD.built_at || "未知"}</dd></div>
+                    <div className="more-fact-wide"><dt>API 源码</dt><dd className="more-version">{health?.build.source_sha || "未知"}</dd></div>
+                    <div className="more-fact-wide"><dt>API 构建时间</dt><dd>{health?.build.built_at || "未知"}</dd></div>
                     <div>
                       <dt>客户端</dt>
                       <dd>{shell.info ? "Android" : "手机浏览器"}</dd>

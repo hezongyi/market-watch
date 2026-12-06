@@ -14,7 +14,9 @@ COPY migrations ./migrations
 COPY alembic.ini ./
 COPY scripts/volume_backfill.py ./scripts/volume_backfill.py
 COPY scripts/oanda_live_sessions.py ./scripts/oanda_live_sessions.py
-RUN pip install --no-cache-dir --no-deps .
+ARG MW_BUILD_INFO={}
+RUN MW_BUILD_INFO="$MW_BUILD_INFO" python backend/alerts/build_info.py backend/alerts/_build_info.json \
+    && pip install --no-cache-dir --no-deps .
 COPY --from=adapter /adapter ./adapters/dukascopy
 RUN useradd --uid 10001 --create-home app
 USER app

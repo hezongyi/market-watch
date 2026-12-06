@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -63,6 +64,38 @@ class AcceptanceNameTests(unittest.TestCase):
 
 
 class BuildDefaultsTests(unittest.TestCase):
+    def test_context_identity_uses_exact_clean_tag_and_never_another_repo(self):
+        with tempfile.TemporaryDirectory() as directory:
+            context = Path(directory)
+            def git(*args):
+                return subprocess.check_output(["git", "-C", str(context), *args]).decode().strip()
+            self.assertIsNone(m.source_identity(context)["source_sha"])
+            git("init", "-q")
+            git("config", "user.email", "fixture@example.invalid")
+            git("config", "user.name", "fixture")
+            (context / "source").write_text("first")
+            git("add", ".")
+            git("commit", "-qm", "first")
+            git("tag", "v1")
+            (context / ".git/info").mkdir(exist_ok=True)
+            (context / ".git/info/exclude").write_text("ignored/\n")
+            ignored = context / "ignored"
+            ignored.mkdir()
+            (ignored / "Dockerfile").write_text("FROM scratch")
+            self.assertIsNone(m.source_identity(ignored)["source_sha"], "ignored custom contexts cannot inherit a parent tag")
+            identity = m.source_identity(context)
+            self.assertEqual(identity, {"source_sha": git("rev-parse", "HEAD"), "source_tag": "v1", "dirty": False})
+            (context / "source").write_text("dirty")
+            self.assertTrue(m.source_identity(context)["dirty"])
+            self.assertIsNone(m.source_identity(context)["source_tag"])
+            git("commit", "-qam", "next")
+            self.assertIsNone(m.source_identity(context)["source_tag"], "ancestor tags are not artifact versions")
+            labels = m.context_labels({m.PREFIX + "built-at": "2026-12-06T00:00:00Z"}, context)
+            artifact = json.loads(m.artifact_build_arg(labels).split("=", 1)[1])
+            self.assertEqual(artifact["source_sha"], git("rev-parse", "HEAD"))
+            self.assertEqual(artifact["source_sha"], labels["org.opencontainers.image.revision"])
+            self.assertEqual(artifact["built_at"], labels["org.opencontainers.image.created"])
+
     def test_default_component_sources_and_dockerfile(self):
         for component, directory, dockerfile in (
             ("api", ROOT, ROOT / "Dockerfile"),
