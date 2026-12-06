@@ -108,6 +108,24 @@ def test_dispatch_commit_then_reconnect_never_resends(database, account_id):
             bridge.dispatch(db, a, 1)
 
 
+def test_unknown_freezes_every_mutation_entrypoint(database, account_id):
+    with database.begin() as db:
+        a = service.account(db, account_id)
+        q = approved(db, a)
+        command = service.submit_command(db, a, q)
+        db.get(m.Command, command["id"]).state = "unknown"
+        with pytest.raises(CapabilityError, match="frozen"):
+            service.save_plan(db, a, s.SavePlan(account_id=a.id, expected_version=0,
+                idempotency_key="new", spec={"title": "new", "expires_at": now_ms() + 10000,
+                "max_account_risk_usd": "100", "steps": [{"id": "entry", "intent": intent()}]}))
+        with pytest.raises(CapabilityError, match="frozen"):
+            service.approve_plan(db, a, s.ApprovePlan(account_id=a.id, plan_id=q.plan_id,
+                version=1, digest="0" * 64, idempotency_key="approve-new"))
+        with pytest.raises(CapabilityError, match="frozen"):
+            service.control_plan(db, a, s.ControlPlan(account_id=a.id, plan_id=q.plan_id,
+                version=1, control="pause_entries", idempotency_key="pause"))
+
+
 def test_receipt_success_requires_broker_evidence(database, account_id):
     with database.begin() as db:
         a = service.account(db, account_id)

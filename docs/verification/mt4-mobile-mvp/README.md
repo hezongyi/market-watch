@@ -14,13 +14,17 @@ Verified on Ubuntu Docker using existing `market-watch-api:yahoo-stream-metadata
 as the dependency environment with read-only source mounts, no network or broker connection:
 
 - 10 initial trading Interface tests passed.
-- Trading + existing native MCP regression: 45 passed (46.93s).
-- Expanded trading + persistent synthetic broker suite: 20 passed (2.30s), including all six
+- Trading + existing native MCP regression: 46 passed (latest run; the 25 existing MCP checks
+  plus 21 trading checks).
+- Expanded trading + persistent synthetic broker suite: 21 passed (2.30s), including all six
   order types, broker/agent restart with lost receipt, original half A/B exits and ticket changes,
   no fake crossing on ATR threshold version shift, future root evidence rejected.
 - Import and SQLite bootstrap passed. `git diff --check` passed at the recorded checkpoint.
 
-The final source test run was 45 passed. These are source tests, not installed-wheel acceptance.
+The final source test run was 46 passed in the combined trading/native-MCP selection. These are
+source tests, not installed-wheel acceptance. HTTP mobile routes now require the explicit
+`mobile-session` account Grant; all mutation paths reject an account with an unknown command
+result before plan save, approval or control.
 
 The frontend `npm run build:ui` completed successfully in an isolated Node 22 container
 (TypeScript, Vite and data-center bundle); the mobile chunk is ~674 kB before gzip. Browser

@@ -3,8 +3,9 @@
 import asyncio
 import json
 import time
+from types import SimpleNamespace
 
-from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 from sqlalchemy import select
 from starlette.websockets import WebSocketState
@@ -26,51 +27,57 @@ def invoke(operation):
 
 
 def router(authenticated):
+    def mobile_context(request: Request, _csrf=Depends(authenticated)):
+        # The personal app has one authenticated subject; its explicit Grant is
+        # still required per bound demo account and is created by the operator CLI.
+        return SimpleNamespace(agent_id="mobile-session")
+
     routes = APIRouter(prefix="/api/trading", dependencies=[Depends(authenticated)])
 
     @routes.get("/accounts")
-    def accounts():
-        return invoke(lambda db: {"items": [service.state(db, a) for a in db.scalars(select(m.Account))]})
+    def accounts(ctx=Depends(mobile_context)):
+        return invoke(lambda db: {"items": [service.state(db, a) for a in db.scalars(select(m.Account))
+                                      if db.get(m.Grant, (ctx.agent_id, a.id))]})
 
     @routes.get("/state")
-    def state(account_id: str):
-        return invoke(lambda db: service.state(db, service.account(db, account_id)))
+    def state(account_id: str, ctx=Depends(mobile_context)):
+        return invoke(lambda db: service.state(db, service.account(db, account_id, ctx)))
 
     @routes.post("/plans")
-    def save(q: s.SavePlan):
-        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id), q, service.save_plan))
+    def save(q: s.SavePlan, ctx=Depends(mobile_context)):
+        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True), q, service.save_plan))
 
     @routes.get("/plans/{plan_id}")
-    def get_plan(plan_id: str, account_id: str):
-        return invoke(lambda db: service.plan_view(db, service.plan(db, service.account(db, account_id), plan_id)))
+    def get_plan(plan_id: str, account_id: str, ctx=Depends(mobile_context)):
+        return invoke(lambda db: service.plan_view(db, service.plan(db, service.account(db, account_id, ctx), plan_id)))
 
     @routes.post("/preview")
-    def preview(q: s.PlanQuery):
-        return invoke(lambda db: service.preview(db, service.account(db, q.account_id),
-                                                service.plan(db, service.account(db, q.account_id), q.plan_id)))
+    def preview(q: s.PlanQuery, ctx=Depends(mobile_context)):
+        return invoke(lambda db: service.preview(db, service.account(db, q.account_id, ctx),
+                                                service.plan(db, service.account(db, q.account_id, ctx), q.plan_id)))
 
     @routes.post("/approve")
-    def approve(q: s.ApprovePlan):
+    def approve(q: s.ApprovePlan, ctx=Depends(mobile_context)):
         # There is deliberately no MCP equivalent of this session-authenticated operation.
-        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id), q, service.approve_plan))
+        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True), q, service.approve_plan))
 
     @routes.post("/commands")
-    def submit(q: s.SubmitCommand):
-        return invoke(lambda db: service.submit_command(db, service.account(db, q.account_id), q))
+    def submit(q: s.SubmitCommand, ctx=Depends(mobile_context)):
+        return invoke(lambda db: service.submit_command(db, service.account(db, q.account_id, ctx, write=True), q))
 
     @routes.get("/commands/{command_id}")
-    def command(command_id: str, account_id: str):
-        return invoke(lambda db: service.get_command(db, service.account(db, account_id), command_id))
+    def command(command_id: str, account_id: str, ctx=Depends(mobile_context)):
+        return invoke(lambda db: service.get_command(db, service.account(db, account_id, ctx), command_id))
 
     @routes.post("/control")
-    def control(q: s.ControlPlan):
-        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id), q, service.control_plan))
+    def control(q: s.ControlPlan, ctx=Depends(mobile_context)):
+        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True), q, service.control_plan))
 
     @routes.get("/events")
     def events(account_id: str, plan_id: str | None = None, command_id: str | None = None,
-               before: str | None = None, limit: int = 50):
+               before: str | None = None, limit: int = 50, ctx=Depends(mobile_context)):
         q = s.EventQuery(account_id=account_id, plan_id=plan_id, command_id=command_id, before=before, limit=limit)
-        return invoke(lambda db: service.list_events(db, service.account(db, q.account_id), q))
+        return invoke(lambda db: service.list_events(db, service.account(db, q.account_id, ctx), q))
 
     return routes
 

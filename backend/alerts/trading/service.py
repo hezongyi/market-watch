@@ -17,9 +17,17 @@ def account(db, account_id, ctx=None, *, write=False):
         grant = db.get(m.Grant, (ctx.agent_id, account_id))
         if not grant or (write and not grant.write):
             fail("FORBIDDEN", "Credential is not granted this account/action")
+    if write and db.scalar(select(m.Command.id).where(m.Command.account_id == account_id,
+                                                     m.Command.state == "unknown")):
+        fail("RESULT_UNKNOWN", "Account mutations are frozen until the broker result is verified")
     if row.identity["environment"] != "demo":
         fail("DEMO_ONLY", "This implementation only accepts demo bindings")
     return row
+
+
+def ensure_mutable(db, acct):
+    if db.scalar(select(m.Command.id).where(m.Command.account_id == acct.id, m.Command.state == "unknown")):
+        fail("RESULT_UNKNOWN", "Account mutations are frozen until the broker result is verified")
 
 
 def event(db, acct, kind, payload, *, plan_id=None, command_id=None, key=None, occurred_at=None):
@@ -80,6 +88,7 @@ def idempotent(db, acct, query, operation):
 
 
 def save_plan(db, acct, q):
+    ensure_mutable(db, acct)
     if q.spec.expires_at <= now_ms():
         fail("PLAN_EXPIRED", "Plan expiry must be in the future")
     if q.plan_id:
@@ -122,6 +131,7 @@ def preview(db, acct, row):
 
 
 def approve_plan(db, acct, q):
+    ensure_mutable(db, acct)
     row = plan(db, acct, q.plan_id)
     rev = db.get(m.Revision, (row.id, row.version))
     if row.version != q.version or rev.digest != q.digest:
@@ -200,6 +210,7 @@ def submit_command(db, acct, q, *, triggered=False):
 
 
 def control_plan(db, acct, q):
+    ensure_mutable(db, acct)
     row, _ = approved(db, acct, q)
     row.state = {"activate": "active", "pause_entries": "paused_entries", "stop_management": "stopped"}[q.control]
     event(db, acct, "plan_control", {"control": q.control, "version": q.version}, plan_id=row.id)

@@ -32,6 +32,7 @@ def main():
             row = Account(identity=identity.model_dump(), token_hash=digest_token(token), enabled=False)
             db.add(row)
             db.flush()
+            db.add(Grant(agent_id="mobile-session", account_id=row.id, write=True))
             # O_EXCL via x avoids overwriting a working bridge token.
             import os
             descriptor = os.open(args.token_output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
