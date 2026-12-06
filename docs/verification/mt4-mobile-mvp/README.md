@@ -112,3 +112,13 @@ Additional deployment/notification regression:34 passed,62 subtests. The first t
 lacked Docker CLI inside the test container; rerun with read-only Docker/Compose binaries
 passed, without Docker socket or daemon operations. CI now runs the browser trading regression
 and PostgreSQL trading concurrency/migration tests in a dedicated trading_test database.
+
+CI follow-up: the full legacy migration rollback test now expects the newest trading evidence
+fence; the notice-index downgrade test pins bd57 so unrelated later fences do not mask its
+own round trip. Targeted SQLite4 and PostgreSQL2 migration regressions passed. The older
+price-v2 downgrade guard remains covered by its dedicated migration tests. Deferred-router
+lint annotations follow the existing API convention and have no runtime effect.
+
+The configured Windows SSH alias win-309 was checked on2026-12-06; SSH banner exchange timed
+out. A reachable SSH alias and isolated Demo terminal directory were requested. No Windows
+terminal, login or trade permission was changed.
