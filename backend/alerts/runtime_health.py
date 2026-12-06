@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
+from . import build_info
 from .config import settings
 from .storage import Preference, now_ms, transaction
 
@@ -151,7 +152,7 @@ class Progress:
                 deployment=settings.runtime_deployment, boot_id=self.boot_id,
                 started_at=stamp, starts=[*starts, stamp], state="starting",
                 checked_at=None, last_success_at=None, error_type=None,
-                stale_after_ms=self.deadline_ms)
+                stale_after_ms=self.deadline_ms, build=build_info.read())
 
     def record(self, *, state="idle", error=None, completed=True, watermark=None):
         stamp = now_ms()

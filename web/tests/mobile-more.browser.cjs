@@ -5,7 +5,8 @@ const {chromium,expect}=require('@playwright/test');
 const dist=path.resolve('dist'),out=process.env.MOBILE_MORE_OUTPUT||'/tmp/mw-mobile-more';
 fs.mkdirSync(out,{recursive:true});
 let logged=true,healthReads=0,failHealth=false,holdHealth=false,releaseHealth;
-let healthResult={version:'fixture-1',ntfy_configured:true,delivery_enabled:true,chart_alerts:{loop:{state:'idle'}}};
+const fixtureBuild={source_sha:'b'.repeat(40),source_tag:null,dirty:false,built_at:'2026-12-06T00:00:00Z'};
+let healthResult={build:fixtureBuild,market_runtime:[{role:'pricing',state:'stale',checked_at:Date.now()-600000,build:{...fixtureBuild,source_sha:'a'.repeat(40)}},{role:'realtime',state:'missing'}],version:'fixture-1',ntfy_configured:true,delivery_enabled:true,chart_alerts:{loop:{state:'idle'}}};
 const streams=new Set(),errors=[],requests=[];
 const record={id:'fixture-record',title:'行情数据连接恢复 · 长标题布局检查',message:'供应商已恢复连接，历史告警记录仍可查阅。',instrument:'EURUSD',severity:'info',occurred_at:Date.now(),handled_at:null};
 const server=http.createServer(async(req,res)=>{
@@ -69,6 +70,11 @@ const server=http.createServer(async(req,res)=>{
     await page.getByRole('button',{name:new RegExp(label)}).click();await shot(`${name}-${theme}-${font}`);await audit();
     if(name==='about'){
      await expect(dialog().getByText('fixture-webview',{exact:true})).toHaveCount(0);
+     await expect(dialog().getByText('bbbbbbbbbbbb',{exact:true})).toBeVisible();
+     await dialog().getByRole('button',{name:'后台版本',exact:true}).click();
+     await expect(dialog()).toContainText('aaaaaaaaaaaa');
+     await expect(dialog()).toContainText('心跳陈旧');
+     await expect(dialog()).toContainText('未知');
      await dialog().getByRole('button',{name:'运行环境',exact:true}).click();
      await expect(dialog().getByText('fixture-webview',{exact:true})).toBeVisible();await shot(`environment-${theme}-${font}`);
     }
@@ -144,7 +150,7 @@ const server=http.createServer(async(req,res)=>{
     await page.evaluate(()=>{window.copiedLog='';Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.copiedLog=text}}});});
     await row.locator('.mobile-log-summary').click();await row.getByRole('button',{name:'复制条目',exact:true}).click();await expect(row.getByRole('button',{name:'已复制',exact:true})).toBeVisible();assert((await page.evaluate(()=>window.copiedLog)).includes('健康状态'));
     const downloadPromise=page.waitForEvent('download');await dialog().getByRole('button',{name:'导出脱敏日志',exact:true}).click();const download=await downloadPromise;
-    const data=JSON.parse(fs.readFileSync(await download.path(),'utf8'));assert(data.timezone);assert(data.entries.some(r=>r.message.includes('健康状态')));assert(!JSON.stringify(data).includes('test-csrf'));
+    const data=JSON.parse(fs.readFileSync(await download.path(),'utf8'));assert.equal(data.versions.server.build.source_sha,'b'.repeat(40));assert(data.versions.server.roles.some(r=>r.build.source_sha==='a'.repeat(40)));assert(data.timezone);assert(data.entries.some(r=>r.message.includes('健康状态')));assert(!JSON.stringify(data).includes('test-csrf'));
    }
    await close();
   }

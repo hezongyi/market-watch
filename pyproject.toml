@@ -19,6 +19,9 @@ dependencies = [
 calendar = ["pandas_market_calendars==5.4.0"]
 dev = ["pytest>=8,<10", "pytest-asyncio>=0.24,<2", "ruff>=0.9,<1"]
 
+[tool.setuptools.package-data]
+alerts = ["_build_info.json"]
+
 [tool.setuptools.packages.find]
 where = ["backend"]
 

@@ -448,6 +448,9 @@ def readyz(response: Response):
 
 @app.get("/api/health", dependencies=[Depends(authenticated)])
 def health():
+    from . import build_info
+
+    build = build_info.read()
     from .chart_alert_health import summary as chart_alert_health
     from .runtime_health import MARKET_ROLES, NOTIFICATION_ROLES, data_roles
     from .runtime_health import summary as runtime_health
@@ -509,6 +512,8 @@ def health():
                     "at": grant.value["ack_at"],
                 }
         return {
+            "build": build,
+            "version": build_info.version(build),
             "time": now_ms(),
             "pending_notifications": pending,
             "chart_alerts": chart_alert_health(db),
