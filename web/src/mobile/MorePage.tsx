@@ -4,6 +4,7 @@ import DisplayTimezoneSheet from "./DisplayTimezoneSheet";
 import { displayTime, displayOffset } from "./displayTime";
 import BriefingsSheet from "./BriefingsSheet";
 import PositionCalculatorSheet from "./PositionCalculatorSheet";
+import SessionHealthPanel, { useSessionHealth } from "./SessionHealthPanel";
 import type { Profile } from "./cache";
 import NotificationSettings from "./NotificationSettings";
 import { useLocation } from "react-router-dom";
@@ -141,6 +142,7 @@ export default function MorePage({
     if (new URLSearchParams(location.search).get("panel") === "notifications") setPanel("notifications");
   }, [location.key]);
   useEffect(()=>{const value=new URLSearchParams(location.search).get("briefing");if(location.pathname==="/more" && value && /^[a-f0-9-]{36}$/.test(value)){setBriefingTarget(value);setPanel("briefings");}},[location.key]);
+  const sessions = useSessionHealth(visible && panel === "connection", online, profile);
   const [switchServer, setSwitchServer] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const pendingRecords = useRef(false);
@@ -441,6 +443,7 @@ export default function MorePage({
                   </dd>
                 </div>
               </dl>
+              <SessionHealthPanel state={sessions} />
               <div className="mobile-sheet-actions more-panel-actions">
                 <Button
                   variant="outline"
