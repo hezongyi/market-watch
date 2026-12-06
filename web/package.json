@@ -9,7 +9,8 @@
     "preview": "vite preview --host 127.0.0.1",
     "build:login-preview": "tsc -b && vite build --config vite.login-preview.config.ts",
     "build:ui": "tsc -b && vite build && node scripts/build-data-center.mjs",
-    "test:single-frontend": "node scripts/test-single-frontend.mjs"
+    "test:single-frontend": "node scripts/test-single-frontend.mjs",
+    "test:mobile-smoke": "node scripts/test-mobile-smoke.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

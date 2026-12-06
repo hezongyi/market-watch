@@ -32,3 +32,5 @@ advanced-host/charting_library_*/
 
 # Task-local APK delivery; never commit binary candidates.
 /web/vendor/downloads/
+
+web/artifacts/

@@ -294,6 +294,18 @@ jobs:
           node tests/notice-page-exit.browser.cjs
           npm run test:single-frontend -- --unit
 
+      - name: Mobile critical flows
+        working-directory: web
+        run: npm run test:mobile-smoke
+
+      - name: Upload mobile failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-smoke-failure
+          path: web/artifacts/mobile-smoke/
+          retention-days: 7
+
   android_checks:
     name: Android checks
     needs: changes
@@ -319,9 +331,19 @@ jobs:
           packages: platform-tools
       - name: Install Android SDK 35
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
-      - name: Build and lint debug shell
+      - name: Build, lint and test debug shell
         working-directory: mobile/client
-        run: ./gradlew :app:assembleDebug :app:lintDebug --no-daemon
+        run: ./gradlew :app:assembleDebug :app:lintDebug :app:testDebugUnitTest --no-daemon
+
+      - name: Upload Android failure reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-failure-reports
+          path: |
+            mobile/client/app/build/reports/
+            mobile/client/app/build/test-results/
+          retention-days: 7
 
   compose_checks:
     name: Compose checks
@@ -388,14 +410,14 @@ jobs:
     # Keep the protected contexts, including when heavy jobs are skipped.
     # always() also reports failure if classification failed or a job was cancelled.
     name: ${{ matrix.check }}
-    needs: [changes, backend_checks, web_checks, compose_checks]
+    needs: [changes, backend_checks, web_checks, compose_checks, android_checks]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
-        check: [backend, web, compose]
+        check: [backend, web, compose, android]
     steps:
       - name: Check out source
         uses: actions/checkout@v4
