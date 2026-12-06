@@ -72,6 +72,10 @@ API/Web/notification worker were replaced; trading-worker was added (512MiB,0.5C
 Ready, session-authenticated account empty-state, existing market directory, mobile shell and APK
 manifest returned200. WSS with verified TLS rejected an unbound executor403; a full real account
 WSS session remains untested. The trading loop reports idle/progress with no error and zero accounts.
+Actual installed Web, verified TLS/session and unbound trading drawer were checked in Chromium
+with no page errors or blocked writes: [runtime browser proof](dev-browser-proof.json),
+[development screenshot](dev-unbound-412.png). The helper initially lacked NSS dlopen modules;
+read-only copied modules fixed that test-container problem without changing the application.
 Unrelated data/market/TLS/ntfy containers retained exact IDs/start times; APK manifest is unchanged.
 
 To start/stop only this background service with the actual persistent config:
