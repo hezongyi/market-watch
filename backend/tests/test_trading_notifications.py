@@ -7,8 +7,10 @@ from alerts.storage import NoticeEvent, Notification, Outbox
 from alerts.trading import models as m
 from alerts.trading import service
 from sqlalchemy import func, select
-from test_trading_commands import approved
-from test_trading_commands import account_id  # noqa: F401
+from test_trading_commands import (
+    account_id,  # noqa: F401
+    approved,
+)
 
 
 @pytest.mark.parametrize('push', [False, True])
