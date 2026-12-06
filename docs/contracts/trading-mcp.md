@@ -1,0 +1,88 @@
+# Trading MCP v1 (demo candidate)
+
+All eight tools are registered in `alerts.trading.capabilities`. Input schemas are generated
+from `alerts.trading.schemas`; HTTP and MCP call the same transaction-only Interface.
+
+| Tool | Scope | Input model |
+| --- | --- | --- |
+| trading_get_state | trading:read | StateQuery |
+| trading_list_events | trading:read | EventQuery |
+| trading_get_plan | trading:read | PlanQuery |
+| trading_preview_plan | trading:read | PlanQuery |
+| trading_get_command | trading:read | CommandQuery |
+| trading_save_plan | trading:write | SavePlan |
+| trading_submit_command | trading:write | SubmitCommand |
+| trading_control_plan | trading:write | ControlPlan |
+
+Existing market/alert scopes grant no trading permissions. Operators must also grant the
+agent ID access to an exact account (and write separately). Bridge tokens grant no MCP
+permissions. All bindings are demo-only; no live capability exists in this candidate.
+
+Save an immutable draft with `account_id`, `expected_version: 0`, `idempotency_key`, `spec`.
+The spec includes expiry, cumulative account risk in USD and ordered, named steps. Every
+step has an exact intent: symbol, contract version, action, quantity/protection and explicit
+spread/deviation/loss limits. No risk defaults are inherited from historical plans.
+
+Read `trading_preview_plan` with `{account_id, plan_id}`. The phone shows the entire current
+revision and its digest; only a logged-in browser with CSRF may approve that version using
+`POST /api/trading/approve`. **There is no assistant approval tool or approved=true flag.**
+
+After mobile approval, submit `{account_id, plan_id, version, step_id, idempotency_key}`.
+The approved step determines the intent; callers cannot expand it by passing new parameters.
+Keep the same idempotency key after timeout and query `trading_get_command` with the returned
+command ID. Accepted/dispatched/executing are not broker success. Pending acceptance is not
+a fill. Repeated submission of the same approved step resolves to the original command.
+
+Editing creates a new revision awaiting approval. Existing commands remain bound to the old
+approved revision. Controls are explicit: activate, pause_entries, stop_management, archive. These do
+not imply cancel or close; those require separately approved, ticket-specific intents.
+Archive requires a fresh complete snapshot, no active/unknown command or live plan exposure,
+and explicit broker closure history or verified close/cancel/remainder receipts. Missing tickets
+alone never prove closure. Filled positions are preserved at expiry; failed expiry cancellation
+stops management with unresolved-pending evidence.
+
+`StateQuery` accepts `order_offset`, `history_offset`, `plan_offset` (nonnegative). Pages contain
+at most 200 orders, 50 broker-history rows, 20 plans; `page.next_*_offset` identifies continuation.
+`EventQuery` accepts optional plan/command filters and opaque `before`, limit 1–200 (default50).
+The phone export labels account identity, export time and currently loaded scope; it is not a
+complete broker statement. Account grants are rechecked even when a write-operation is replayed.
+
+Versioned M3 conditions: `mt4_bid_v1`, `mt4_r_v1` (long Bid / short executable Ask), and
+`composite_atr03_h4_v1`. Dynamic bindings pin composite/revision/history-version/mapping/calendar;
+use the existing authenticated self-built live owner and shared full-origin H4 ATR14 engine,
+observed valid bars, multiplier exactly0.3. Latest ended-H4 ATR stays frozen within the current
+H4, including an input outage. Recovery and threshold/version/epoch changes reset the crossing
+baseline; they cannot create a synthetic crossing. Plan condition evidence exposes availability.
+The actual live full-origin warmup path still needs acceptance evidence.
+
+`root_policy=fixed_sl_v1` preserves the explicit approved SL. The optional
+`submit_observed_h4_demo_v1` freezes the observed current H4 root at submission; this is an
+explicit Demo candidate, not confirmation of the original strategy's root-freeze policy.
+`sizing=risk_budget_usd_v1` floors to lot step, with supplied lots as a ceiling.
+`sl_policy=entry_break_even_v1` uses actual original entry before fees. Original-position exit
+fractions consume separate approved shares even if a partial close keeps the same ticket.
+
+Protection omission preserves; null rejects; TP0 explicitly clears. SL0 additionally requires
+`protection_policy=explicit_clear_sl_demo_v1`, is prominently reviewed as unprotected Demo
+exposure, and reports unknown account risk. The default finite-risk policy rejects SL clearing.
+Future entries remain blocked while any active account exposure has unknown risk.
+
+`spec.notify_ntfy` defaults false. Result/unknown/rejection/management-blocked events always
+create a durable trading notification; only an approved explicit opt-in queues Outbox delivery.
+Delivery obeys existing trading-alert `quiet_enabled` settings (not `system_quiet_enabled`) and
+the global delivery switch. Notification acknowledgment only records receipt. The phone can
+open the associated plan/command read-only; neither a notification click nor receipt executes.
+
+Important error codes: FORBIDDEN, NOT_FOUND, VERSION_CONFLICT, IDEMPOTENCY_CONFLICT,
+NOT_APPROVED, PLAN_EXPIRED, PREVIEW_BLOCKED, TICKET_CONFLICT, INSTRUMENT_CHANGED,
+QUOTE_STALE, SPREAD_LIMIT, DEVIATION_LIMIT, LOT_STEP, LOT_REMAINDER, PROTECTION_DISTANCE,
+RISK_LIMIT, ACCOUNT_RISK_LIMIT, RECONCILIATION_REQUIRED. Never change request ID to evade
+an unknown or pending result. Events retain both occurrence (when known) and observation time;
+history coverage and native broker times are explicit. Do not equate missing history with no trade.
+
+Development evidence and actual capability limits: [verification](../verification/mt4-mobile-mvp/README.md).
+
+USD/CHF accounts: account money uses `identity.currency`; all approved `_usd` budgets and
+`risk_budget_usd_v1` retain USD semantics. CHF loss is converted using fresh broker USDCHF Bid
+in `snapshot.usd_chf_quote`. Missing/stale FX stops opens/modifies/sizing, never silently treats
+CHF as USD. FX lost during fill verification produces unknown. Existing USD plans are unchanged.

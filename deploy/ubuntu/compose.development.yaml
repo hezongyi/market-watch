@@ -10,6 +10,7 @@ x-app: &app
   env_file: ${MW_PRIVATE_DIR:?}/backend.env
   environment: &app-environment
     ALERTS_DATABASE_EXPECTED_VERSION: '140024'
+    ALERTS_TRADING_RUNTIME_ENABLED: 'true'
   volumes:
     - ${MW_PRIVATE_DIR:?}/fxcm:/opt/market-watch/fxcm:ro
   depends_on:
@@ -75,6 +76,17 @@ services:
       <<: *app-environment
       ALERTS_DATABASE_APPLICATION_NAME: mw-dev-notifications
       ALERTS_DATABASE_POOL_SIZE: '4'
+  trading-worker:
+    <<: *app
+    command: [python, -m, alerts.runtime, --profile, trading]
+    mem_limit: 512m
+    cpus: 0.5
+    environment:
+      <<: *app-environment
+      ALERTS_DATABASE_APPLICATION_NAME: mw-dev-trading
+      ALERTS_DATABASE_POOL_SIZE: '2'
+      ALERTS_DATABASE_MAX_OVERFLOW: '0'
+      ALERTS_DELIVERY_ENABLED: 'false'
   web:
     <<: *limits
     image: ${MW_WEB_IMAGE:?}

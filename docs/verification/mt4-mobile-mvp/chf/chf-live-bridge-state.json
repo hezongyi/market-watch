@@ -1,0 +1,38 @@
+{
+  "accounts": [
+    {
+      "currency": "CHF",
+      "environment": "demo",
+      "enabled": false,
+      "generation": 11,
+      "sequence": 38,
+      "heartbeat_ms": 556,
+      "ea_online": true,
+      "broker_online": true,
+      "trading_allowed": false,
+      "complete": true,
+      "orders": 0,
+      "quotes_unobserved": true,
+      "fx_unobserved": true
+    }
+  ],
+  "commands": 0,
+  "worker": [
+    {
+      "group": "trading",
+      "role": "trading_management",
+      "deployment": "mw-dev",
+      "boot_id": "fafa7b1f-2a3d-4361-86f6-41a58c30e647",
+      "started_at": 1796564977680,
+      "starts": [
+        1796564977680
+      ],
+      "state": "idle",
+      "checked_at": 1796566903604,
+      "last_success_at": 1796566903604,
+      "error_type": null,
+      "stale_after_ms": 15000
+    }
+  ],
+  "sampled_at": "2026-12-06T14:21:47.155774+00:00"
+}

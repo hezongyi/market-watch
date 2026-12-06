@@ -1,0 +1,126 @@
+"""HTTP session/CSRF and actual shared MCP write-operation authorization."""
+
+import time
+
+import pytest
+from alerts.api import authenticated, digest
+from alerts.capabilities.actions import build_registry
+from alerts.capabilities.context import CallContext, CapabilityError
+from alerts.mcp.adapter import write_operation
+from alerts.storage import AgentCredential, LoginSession, now_ms
+from alerts.trading import models as m
+from alerts.trading.api import router
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from test_trading_commands import intent, snapshot
+
+
+@pytest.fixture
+def trading_client(database):
+    snap = snapshot()
+    with database.begin() as db:
+        acct = m.Account(identity=snap.identity.model_dump(), token_hash=digest("bridge-token"),
+                         snapshot=snap.model_dump(), enabled=True, observed_at=now_ms(), generation=1, sequence=1)
+        db.add(acct)
+        db.flush()
+        aid = acct.id
+        db.add(LoginSession(token_hash=digest("browser"), csrf="csrf", expires=now_ms() + 60_000))
+        db.add(m.Grant(agent_id="mobile-session", account_id=aid, write=True))
+        db.add(m.Grant(agent_id="test-assistant", account_id=aid, write=True))
+        db.add(AgentCredential(token_hash=digest("assistant"), agent_id="test-assistant",
+                               scopes=["trading:read", "trading:write"], expires_at=now_ms() + 60_000))
+    app = FastAPI()
+    app.include_router(router(authenticated))
+    with TestClient(app, base_url="https://testserver") as client:
+        yield client, aid
+
+
+def test_session_csrf_account_grant_and_mcp_cannot_self_approve(trading_client, database):
+    client, aid = trading_client
+    assert client.get("/api/trading/accounts").status_code == 401
+    client.cookies.set("session", "browser")
+    assert client.get("/api/trading/accounts").json()["items"][0]["id"] == aid
+    spec = {"title": "HTTP/MCP demo", "expires_at": now_ms() + 60_000,
+            "max_account_risk_usd": "400", "steps": [{"id": "entry", "intent": intent()}]}
+    query = {"account_id": aid, "expected_version": 0, "idempotency_key": "draft", "spec": spec}
+    assert client.post("/api/trading/plans", json=query).status_code == 403
+    ctx = CallContext("test-assistant", digest("assistant"), frozenset({"trading:read", "trading:write"}),
+                      "test", time.monotonic() + 60)
+    registry = build_registry()
+    save = registry.resolve("trading_save_plan", ctx.scopes)
+    draft = write_operation(ctx, save, save.input_model.model_validate(query))
+    submit = registry.resolve("trading_submit_command", ctx.scopes)
+    submit_query = {"account_id": aid, "plan_id": draft["id"], "version": 1,
+                    "step_id": "entry", "idempotency_key": "execution"}
+    with pytest.raises(CapabilityError, match="approved"):
+        write_operation(ctx, submit, submit.input_model.model_validate(submit_query))
+    with pytest.raises(CapabilityError):
+        registry.resolve("trading_approve_plan", ctx.scopes)
+    confirm = {"account_id": aid, "plan_id": draft["id"], "version": 1,
+               "digest": draft["digest"], "idempotency_key": "approve"}
+    assert client.post("/api/trading/approve", json=confirm).status_code == 403
+    response = client.post("/api/trading/approve", json=confirm, headers={"X-CSRF-Token": "csrf"})
+    assert response.status_code == 200, response.text
+    command = write_operation(ctx, submit, submit.input_model.model_validate(submit_query))
+    via_http = client.post("/api/trading/commands", json=submit_query, headers={"X-CSRF-Token": "csrf"})
+    assert via_http.status_code == 200
+    assert via_http.json()["id"] == command["id"]
+    assert via_http.json()["state"] == "accepted"
+    with database.begin() as db:
+        db.delete(db.get(m.Grant, ("mobile-session", aid)))
+        db.delete(db.get(m.Grant, ("test-assistant", aid)))
+    assert client.get("/api/trading/accounts").json() == {"items": []}
+    assert client.get("/api/trading/state", params={"account_id": aid}).status_code == 403
+    with pytest.raises(CapabilityError, match="granted"):
+        write_operation(ctx, save, save.input_model.model_validate(query))
+    with pytest.raises(CapabilityError, match="granted"):
+        write_operation(ctx, save, save.input_model.model_validate({**query, "idempotency_key": "other"}))
+
+
+def test_installed_application_exposes_trading_routes(trading_client):
+    from alerts.api import app
+
+    client = TestClient(app, base_url="https://testserver")
+    assert client.get("/api/trading/accounts").status_code == 401
+    client.cookies.set("session", "browser")
+    response = client.get("/api/trading/accounts")
+    assert response.status_code == 200, response.text
+    assert response.json()["items"][0]["id"] == trading_client[1]
+    client.close()
+
+
+def test_websocket_dispatches_committed_command_and_requires_broker_facts(trading_client, database):
+    from alerts.trading.api import bridge_router
+    from alerts.trading.domain import digest as intent_digest
+
+    client, aid = trading_client
+    client.app.include_router(bridge_router())
+    with database.begin() as db:
+        db.get(m.Account, aid).observed_at = 1
+    with client.websocket_connect(f'/api/trading/bridge/{aid}', headers={'X-Bridge-Token': 'bridge-token'}) as ws:
+        hello = ws.receive_json()
+        assert hello['protocol'] == 'mw-mt4-v1'
+        ws.send_json({'type': 'snapshot', 'body': snapshot().model_dump()})
+        assert ws.receive_json() == {'type': 'ack', 'for': 'snapshot'}
+        client.cookies.set('session', 'browser')
+        headers = {'X-CSRF-Token': 'csrf'}
+        q = {'account_id': aid, 'expected_version': 0, 'idempotency_key': 'websocket-plan',
+             'spec': {'title': 'websocket demo', 'expires_at': now_ms() + 60000, 'max_account_risk_usd': '400',
+                      'steps': [{'id': 'entry', 'intent': intent()}]}}
+        p = client.post('/api/trading/plans', json=q, headers=headers).json()
+        confirm = {'account_id': aid, 'plan_id': p['id'], 'version': 1, 'digest': p['digest'], 'idempotency_key': 'approve-ws'}
+        assert client.post('/api/trading/approve', json=confirm, headers=headers).status_code == 200
+        submitted = client.post('/api/trading/commands', json={'account_id': aid, 'plan_id': p['id'],
+            'version': 1, 'step_id': 'entry', 'idempotency_key': 'execute-ws'}, headers=headers).json()
+        frame = ws.receive_json()
+        assert frame['command_id'] == submitted['id']
+        with database() as db:
+            assert db.get(m.Command, submitted['id']).state == 'dispatched'
+        order = {'ticket': 'synthetic-ticket', 'symbol': 'EURUSD', 'order_type': 'buy', 'lots': '0.10',
+                 'open_price': '1.10010', 'sl': '0', 'tp': '1.12000', 'status': 'position', 'broker_time': 'native'}
+        ws.send_json({'type': 'receipt', 'body': {'command_id': submitted['id'], 'state': 'succeeded',
+            'evidence': {'order': order, 'broker_verified': True, 'intent_hash': intent_digest(frame['payload'])}}})
+        assert ws.receive_json()['for'] == 'receipt'
+        result = client.get('/api/trading/commands/' + submitted['id'], params={'account_id': aid}).json()
+        assert result['state'] == 'unknown'
+        assert result['result']['protection_violations'] == ['initial_protection_missing']

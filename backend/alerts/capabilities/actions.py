@@ -455,4 +455,7 @@ def build_registry():
     from .composite import register_composite
 
     register_composite(registry)
+    from ..trading.capabilities import register as register_trading
+
+    register_trading(registry)
     return registry.freeze()

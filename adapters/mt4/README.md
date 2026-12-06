@@ -1,0 +1,72 @@
+# Isolated demo bridge candidate
+
+This package compiles on the isolated win-think terminal; broker-order acceptance is still incomplete. Do not attach it to a
+live terminal. `MW_DWX_Server_MT4.mq4` refuses anything except an exact bound demo/USD-or-CHF
+identity; `PermitDemoTrades` defaults false. Use a separate terminal installation and data
+directory. Do not switch the user's live login or copy credentials to Linux.
+
+The file/order model is adapted from DWX Connect fixed at
+`ca43c7ba5c0a4dcc5d7906e68f64f5e5be56b142`; retain `ea/LICENSE.dwx` when distributing.
+The original wrapping integer command queue/reset is not exposed. UUID journals in
+`MQL4/Files/MWBridge` survive restarts and must not be removed to retry a command.
+
+Install Python 3.11+ and `websockets==17.1` in the isolated Windows environment. Copy this
+directory with its parent `adapters` layout, compile the EA in that demo terminal's
+MetaEditor, set exact BoundBroker/BoundServer/BoundDemoLogin/BoundCurrency/TerminalId and attach once.
+Begin with PermitDemoTrades=false and verify continuous account, orders, history, contract
+and Bid/Ask identity through Linux and the phone. Compilation alone does not establish actual broker execution.
+
+Private agent JSON fields: `url` (verified wss bridge path including account ID), `token`,
+`identity` (exact bound broker/server/login/environment=demo/currency=USD-or-CHF/terminal_id),
+`terminal_files` (absolute demo MQL4/Files/MWBridge directory), `journal_path` (private SQLite).
+Do not commit this JSON. Restrict its Windows ACL to the operator/service user.
+
+From the copied package root:
+
+```powershell
+python -m adapters.mt4.agent.agent --config C:\private\mw-demo-bridge.json
+```
+
+Stop with Ctrl+C; query Linux `/api/trading/state` for status. No Windows inbound port is
+needed. To run on login, a Windows scheduled task may invoke that same command with exact
+Python path and working directory; do not configure automatic startup on an unverified
+terminal. Status and diagnoses must redact token and account number.
+
+For a manually started Windows task, use `agent/run.ps1 -Python <venv-python.exe> -Config
+<private-config.json>` with no automatic trigger until verified. The wrapper waits for Python
+and redirects OS stdout/stderr handles directly. PowerShell5.1's native stderr redirection
+with ErrorActionPreference=Stop can otherwise kill the bridge on its first retry warning.
+The Python loop retries stale/missing EA snapshots and HTTP handshake failures (including
+the backend's short busy fence) without changing command IDs or deleting journals.
+Identity/protocol/ticket-precondition mismatches remain fatal and require investigation.
+
+`Stop-ScheduledTask` can leave the Start-Process Python child running. Before restarting,
+inspect Win32_Process and terminate only the Python venv redirector/interpreter whose
+command line exactly identifies this module and private config and whose executable is
+inside the isolated installation. Verify the old processes have exited, then start the
+manual task and check that its state remains Running and backend sequence advances.
+Never delete agent.lock or either execution journal to resolve ownership. A redirector
+and its child interpreter are one executor; a second independent interpreter is not.
+
+The agent and EA write durable receipt/execute records before handoff/calls. They never
+repeat an uncertain broker mutation. Unknown freezes the Linux account. A partial close
+that changes ticket is deliberately unknown until an explicit broker relation is verified;
+no comment matching or automatic position replacement is implemented.
+
+The Python agent owns `agent.lock` for its lifetime (Windows byte lock / Linux flock).
+Only one agent may write a terminal's lease or command file. Before handoff it verifies the
+current ticket hash against the approved dispatch. The EA retains the highest generation in
+`generation.txt` and checks a27-field TSV including cumulative USD risk and explicit SL-clear
+policy. Backend checks broker-confirmed initial protection, actual price/quantity and filled
+risk again. This source review and Linux synthetic testing do not establish MQL4 compatibility.
+
+Linux background management uses `python -m alerts.runtime --profile trading`; enable
+`ALERTS_TRADING_RUNTIME_ENABLED=true` on API/notification monitors when deploying that service.
+It reports actual loop progress as `trading_management`; a phone/notification process is not
+required to execute an already approved plan. No account is created or enabled automatically.
+
+CHF native balances, P&L, margin and tick values remain CHF. Approved risk budgets stay USD;
+backend sizing/checks/receipts and EA checks use native loss / fresh broker USDCHF Bid.
+Missing/stale conversion blocks opens and modifications; close/cancel do not require FX.
+QuoteClock.mqh waits for newly observed ticks after startup; timer updates never refresh old
+prices across market closure. Tick size uses SYMBOL_TRADE_TICK_SIZE in price units.

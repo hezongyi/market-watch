@@ -1,0 +1,140 @@
+"""Deterministic checks; terminal checks remain authoritative at execution time."""
+
+import hashlib
+import json
+from decimal import Decimal
+
+from ..capabilities.context import CapabilityError
+from .money import usd_rate
+from .schemas import Action
+
+D = Decimal
+FRESH_MS = 15_000
+ACTIVE = {"accepted", "dispatched", "executing", "unknown"}
+TERMINAL = {"succeeded", "rejected", "expired"}
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+
+
+def fail(code, message):
+    raise CapabilityError(code, message)
+
+
+def order_hash(row):
+    # Floating P&L and observation time must not invalidate a ticket edit.
+    return digest({k: row[k] for k in ("ticket", "symbol", "order_type", "lots", "open_price", "sl", "tp", "status")})
+
+
+def blockers(account, at):
+    snapshot = account.snapshot
+    result = []
+    if not account.enabled:
+        result.append("ACCOUNT_DISABLED")
+    if account.identity.get("environment") != "demo":
+        result.append("DEMO_ONLY")
+    if not account.observed_at or not 0 <= at - account.observed_at <= FRESH_MS:
+        result.append("BRIDGE_OFFLINE")
+    if not snapshot or not 0 <= at - snapshot.get("captured_at", 0) <= FRESH_MS:
+        result.append("SNAPSHOT_STALE")
+    for key in ("ea_online", "broker_online", "trading_allowed", "complete"):
+        if not snapshot.get(key):
+            result.append(key.upper())
+    if snapshot.get("errors"):
+        result.append("SNAPSHOT_ERRORS")
+    return result
+
+
+def check_intent(account, payload, at, *, risk_limit):
+    intent = Action.model_validate(payload)
+    blocked = blockers(account, at)
+    if blocked:
+        fail("NOT_READY", ", ".join(blocked))
+    snap = account.snapshot
+    rule = next((r for r in snap["instruments"] if r["symbol"] == intent.symbol), None)
+    quote = snap["quotes"].get(intent.symbol)
+    if not rule or not rule["trade_allowed"] or rule["version"] != intent.rule_version:
+        fail("INSTRUMENT_CHANGED", "Exact symbol and approved contract version required")
+    if not quote or not 0 <= at - quote["observed_at"] <= FRESH_MS:
+        fail("QUOTE_STALE", "Fresh execution Bid/Ask required")
+    bid, ask = D(quote["bid"]), D(quote["ask"])
+    if ask - bid > D(intent.max_spread):
+        fail("SPREAD_LIMIT", "Spread exceeds the approved limit")
+    ticket = next((o for o in snap["orders"] if o["ticket"] == intent.ticket), None)
+    if intent.action != "open":
+        if not ticket or order_hash(ticket) != intent.expected_order_hash:
+            fail("TICKET_CONFLICT", "Ticket changed or is missing; review current broker facts")
+        if ticket["symbol"] != intent.symbol:
+            fail("TICKET_CONFLICT", "Ticket belongs to a different symbol")
+        if intent.action == "close" and ticket["status"] != "position":
+            fail("TICKET_CONFLICT", "Only positions can be closed")
+        if intent.action == "cancel" and ticket["status"] != "pending":
+            fail("TICKET_CONFLICT", "Only pending orders can be cancelled")
+    tick = D(rule["tick_size"])
+    for key in ("price", "sl", "tp"):
+        value = payload.get(key)
+        if key in payload and value is None:
+            fail("INVALID_ARGUMENT", "Omit protection to preserve it; use decimal 0 to clear it")
+        if value is not None and (D(value) < 0 or D(value) % tick):
+            fail("PRICE_STEP", f"{key} violates tick size")
+    if intent.lots is not None:
+        lots = D(intent.lots)
+        if not D(rule["lot_min"]) <= lots <= D(rule["lot_max"]) or lots % D(rule["lot_step"]):
+            fail("LOT_STEP", "Quantity violates broker minimum/maximum/step")
+        if intent.action == "close":
+            left = D(ticket["lots"]) - lots
+            if left < 0 or (left and (left < D(rule["lot_min"]) or left % D(rule["lot_step"]))):
+                fail("LOT_REMAINDER", "Close would leave an invalid quantity")
+    order_type = intent.order_type if intent.action == "open" else ticket["order_type"]
+    buy = order_type.startswith("buy")
+    market = ask if buy else bid
+    price = D(intent.price) if intent.price is not None else D(ticket["open_price"])
+    reference = market if order_type in {"buy", "sell"} else price
+    distance = max(D(rule["stop_distance"]), D(rule["freeze_distance"]))
+    if intent.action in {"open", "modify"}:
+        rate = usd_rate(account, at)
+        if intent.action == "modify":
+            effective_sl = D(payload.get("sl", ticket["sl"]))
+            entry = price if ticket["status"] == "pending" else D(ticket["open_price"])
+            loss = max(D(0), (entry - effective_sl) * (1 if buy else -1)) / tick * D(rule["tick_value"]) * D(ticket["lots"]) * rate
+            if effective_sl and (loss > D(intent.max_loss_usd) or loss > D(risk_limit)):
+                fail("RISK_LIMIT", "Modified protection exceeds approved USD budget")
+    if intent.action == "open":
+        if order_type in {"buy", "sell"} and abs(price - market) > D(intent.max_deviation):
+            fail("DEVIATION_LIMIT", "Execution quote moved beyond approved deviation")
+        if order_type in {"buy_limit", "sell_stop"} and market - price < distance:
+            fail("PENDING_DISTANCE", "Pending price is too high/close")
+        if order_type in {"buy_stop", "sell_limit"} and price - market < distance:
+            fail("PENDING_DISTANCE", "Pending price is too low/close")
+    if intent.action in {"open", "modify"}:
+        for key in ("sl", "tp"):
+            raw = payload.get(key, ticket[key] if ticket else "0")
+            value = D(raw)
+            if value:
+                gap = (reference - value) if (key == "sl") == buy else (value - reference)
+                if gap <= 0 or gap < distance:
+                    fail("PROTECTION_DISTANCE", f"{key} is on the wrong side or too close")
+    if intent.action == "open":
+        loss = abs(reference - D(intent.sl)) / tick * D(rule["tick_value"]) * D(intent.lots) * rate
+        if loss > D(intent.max_loss_usd) or loss > D(risk_limit):
+            fail("RISK_LIMIT", "Initial risk exceeds approved USD budget")
+        if D(rule["margin_per_lot"]) * D(intent.lots) > D(snap["free_margin"]):
+            fail("MARGIN_LIMIT", "Insufficient observed free margin")
+    if intent.action in {"open", "modify"}:
+        total = loss
+        for row in snap["orders"]:
+            if ticket and row["ticket"] == ticket["ticket"]:
+                continue
+            contract = next((r for r in snap["instruments"] if r["symbol"] == row["symbol"]), None)
+            if not contract or D(row["sl"]) <= 0:
+                fail("ACCOUNT_RISK_UNKNOWN", "All active account exposure needs known protection/rules")
+            total += (max(D(0), (D(row["open_price"]) - D(row["sl"])) * (1 if row["order_type"].startswith("buy") else -1)) /
+                      D(contract["tick_size"]) * D(contract["tick_value"]) * D(row["lots"]) * rate)
+        if intent.action == "modify" and not D(payload.get("sl", ticket["sl"])) and intent.protection_policy != "explicit_clear_sl_demo_v1":
+            fail("ACCOUNT_RISK_UNKNOWN", "Cleared protection cannot satisfy a finite approved account risk budget")
+        if total > D(risk_limit) and intent.protection_policy != "explicit_clear_sl_demo_v1":
+            fail("ACCOUNT_RISK_LIMIT", "Cumulative protected exposure exceeds approved account limit")
+    return {"symbol": intent.symbol, "quote": quote, "rule_version": rule["version"],
+            "terminal_check_required": True, "account_risk_unknown": intent.protection_policy == "explicit_clear_sl_demo_v1"}

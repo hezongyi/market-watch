@@ -1,0 +1,39 @@
+{
+  "/readyz": {
+    "status": 200,
+    "bytes": 39
+  },
+  "/api/health": {
+    "status": 200,
+    "bytes": 17792
+  },
+  "/api/session": {
+    "status": 200,
+    "bytes": 61
+  },
+  "/api/trading/accounts": {
+    "status": 200,
+    "bytes": 12,
+    "empty_unbound": true
+  },
+  "/api/market-data/series/page?limit=2": {
+    "status": 200,
+    "bytes": 34635
+  },
+  "/m/": {
+    "status": 200,
+    "bytes": 755
+  },
+  "/downloads/android-update.json": {
+    "status": 200,
+    "bytes": 344,
+    "unchanged": true
+  },
+  "unrelated_services_preserved": true,
+  "unchanged_services": [
+    "market-runtime",
+    "tls",
+    "ntfy"
+  ],
+  "data_worker_updated_for_history_reference_protection": true
+}

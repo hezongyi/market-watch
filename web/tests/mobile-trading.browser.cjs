@@ -1,0 +1,155 @@
+// Built mobile app, synthetic HTTP fixtures only. No broker or Android-device claim.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const http = require('node:http');
+const { chromium, expect } = require('@playwright/test');
+const dist = path.resolve('dist'), out = process.env.MOBILE_TRADING_OUTPUT || '/tmp/mw-mobile-trading';
+fs.mkdirSync(out, { recursive: true });
+const intent = { action: 'open', symbol: 'EURUSD', rule_version: 'v1', order_type: 'buy', lots: '0.12', price: '1.10010', sl: '1.09000', tp: '1.12000', max_spread: '0.00030', max_deviation: '0.00020', max_loss_usd: '200' };
+const spec = { title: '模拟计划 · 原始份额与保护检查', expires_at: Date.now() + 3600000, max_account_risk_usd: '400', steps: [{ id: 'entry', intent }, { id: 'exit', after: 'entry', intent: { ...intent, action: 'close', lots: undefined, position_step: 'entry', original_fraction: '0.5' } }] };
+const plan = { id: 'plan-fixture', version: 1, approved_version: null, state: 'draft', spec, approved_spec: null, digest: 'a'.repeat(64), commands: [] };
+const account = { id: 'demo-fixture', identity: { broker: 'Synthetic Demo', server: 'isolated-demo', login: '••••456', environment: 'demo', currency: 'USD' }, blockers: [], plans: [plan], snapshot: { balance: '10000', equity: '10000', free_margin: '9800', ea_online: true, broker_online: true, trading_allowed: true, instruments: [{ symbol: 'EURUSD', version: 'v1', lot_min: '0.01', lot_step: '0.01' }], quotes: { EURUSD: { bid: '1.10000', ask: '1.10010', observed_at: Date.now() } }, orders: [{ ticket: '12345678', symbol: 'EURUSD', order_type: 'buy', lots: '0.12', open_price: '1.10010', sl: '1.09000', tp: '1.12000', status: 'position', expected_order_hash: 'b'.repeat(64) }], history: [], history_truncated: true } };
+const errors = [], requests = [], streams = new Set();
+let failSave = false, failSubmit = false, hideLinkedPlan = false, submitKey, saved;
+const server = http.createServer(async (req, res) => {
+ const url = new URL(req.url, 'http://localhost'); let raw = ''; for await (const c of req) raw += c;
+ const json = (v, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)); };
+ if (url.pathname.startsWith('/api/')) requests.push({ path: url.pathname, method: req.method, body: raw ? JSON.parse(raw) : undefined });
+ if (url.pathname === '/api/session') return json({ csrf: 'test', subject: 'admin' });
+ if (url.pathname === '/api/health') return json({ version: 'fixture', ntfy_configured: false, delivery_enabled: false });
+ if (url.pathname === '/api/trading/accounts') return json({ items: [{ ...account, plans: hideLinkedPlan ? account.plans.filter(p => p.id !== plan.id) : account.plans }] });
+ if (url.pathname === '/api/trading/plans/plan-fixture') return json(plan);
+ if (url.pathname === '/api/trading/preview') return json({ issues: [] });
+ if (url.pathname === '/api/trading/plans') {
+  if (failSave) { failSave = false; return json({ detail: '模拟保存超时，请查询同一请求' }, 504); }
+  const q = JSON.parse(raw); saved = { ...plan, id: 'manual-fixture', spec: q.spec, commands: [] }; account.plans.push(saved); return json(saved);
+ }
+ if (url.pathname === '/api/trading/approve') {
+  const p = account.plans.find(p => p.id === JSON.parse(raw).plan_id); p.approved_version = 1; p.approved_spec = p.spec; p.state = 'approved'; return json(p);
+ }
+ if (url.pathname === '/api/trading/commands') {
+  const q = JSON.parse(raw); submitKey ||= q.idempotency_key; assert.equal(q.idempotency_key, submitKey);
+  if (failSubmit) { failSubmit = false; return json({ detail: '回执暂未收到，查询同一请求' }, 504); }
+  const command = { id: 'command-fixture', state: 'accepted', step_id: 'manual', payload: saved.spec.steps[0].intent };
+  saved.commands = [command]; return json(command);
+ }
+ if (url.pathname === '/api/trading/control') return json(plan);
+ if (url.pathname === '/api/trading/events') return json({ items: [{ id: 'event-fixture', kind: 'command_unknown', observed_at: Date.now(), command_id: 'command-fixture', payload: { reason: '模拟未知结果' } }], next_cursor: null });
+ if (url.pathname === '/api/settings/notifications') return json({ system_quiet_enabled: true, quiet_start: '23:00', quiet_end: '07:00', timezone: 'Asia/Shanghai' });
+ if (url.pathname === '/api/advanced-charts/preferences') return json([]);
+ if (url.pathname === '/api/notification-center/snapshot') return json({ events: [], cursor: 'fixture' });
+ if (url.pathname === '/api/market-data/series/page') return json({ items: [], next_offset: null });
+ if (url.pathname === '/api/charts/stream/events') { streams.add(res); res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write('event: heartbeat\ndata: {}\n\n'); req.on('close', () => streams.delete(res)); return; }
+ if (url.pathname.startsWith('/api/charts/stream/')) return json({ ok: true });
+ if (url.pathname.startsWith('/api/')) return json({}, 404);
+ let file = path.join(dist, decodeURIComponent(url.pathname));
+ if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
+ if (!fs.existsSync(file) && url.pathname.startsWith('/m')) file = path.join(dist, 'm/index.html');
+ if (!file.startsWith(dist + path.sep) || !fs.existsSync(file)) { res.writeHead(404); return res.end(); }
+ res.writeHead(200, { 'Content-Type': { '.js': 'application/javascript', '.css': 'text/css', '.html': 'text/html', '.svg': 'image/svg+xml' }[path.extname(file)] || 'application/octet-stream' }); res.end(fs.readFileSync(file));
+});
+(async () => {
+ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+ const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE, args: ['--no-sandbox'] });
+ const context = await browser.newContext({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true, serviceWorkers: 'block' }), page = await context.newPage();
+ page.on('pageerror', e => errors.push(e.message));
+ const dialog = () => page.getByRole('dialog').last();
+ const settle = () => page.waitForTimeout(400);
+ const close = async () => { const handle = await dialog().elementHandle(); await dialog().getByRole('button', { name: '关闭', exact: true }).click(); await expect.poll(() => handle.evaluate(el => el.isConnected)).toBe(false); };
+ const open = async () => { await page.getByRole('button', { name: /^交易 MT4/ }).click(); await expect(dialog()).toHaveAccessibleName('交易'); };
+ const shot = async name => { await settle(); assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name + ' page overflow'); assert(await dialog().evaluate(el => el.scrollWidth <= el.clientWidth + 1), name + ' drawer overflow'); await page.screenshot({ path: path.join(out, name + '.png') }); };
+ try {
+  await page.goto('http://127.0.0.1:' + server.address().port + '/m/more');
+  await expect(page.getByRole('heading', { name: '我的守望' })).toBeVisible();
+  for (const theme of ['light', 'dark']) for (const width of [375, 412]) for (const font of [14, 21]) {
+   if (await page.locator('.mobile-app').getAttribute('data-theme') !== theme) await page.getByRole('button', { name: /显示主题/ }).click();
+   await page.setViewportSize({ width, height: 812 }); await page.evaluate(f => document.documentElement.style.fontSize = f + 'px', font);
+   await open(); await expect(dialog().getByText('Synthetic Demo ••••456')).toBeVisible();
+   const geometry = await dialog().evaluate(el => {
+    const list=el.querySelector('[role="tablist"]'), root=list.closest('[data-slot="tabs"]');
+    const panel=el.querySelector('[role="tabpanel"]'), r=root.getBoundingClientRect(), l=list.getBoundingClientRect(), p=panel.getBoundingClientRect();
+    return { root:r.width, list:l.width, panel:p.width, listBottom:l.bottom, panelTop:p.top, listHeight:l.height,
+      tabs:[...list.querySelectorAll('[role="tab"]')].map(t=>({width:t.getBoundingClientRect().width,height:t.getBoundingClientRect().height,top:t.getBoundingClientRect().top})) };
+   });
+   assert(geometry.list >= geometry.root-2 && geometry.panel >= geometry.root-2, 'tabs and panel span the trading width');
+   assert(geometry.panelTop >= geometry.listBottom-2 && geometry.listHeight < 100, 'horizontal tabs precede the panel');
+   assert(geometry.tabs.every(t=>t.width>=44 && t.height>=44 && Math.abs(t.top-geometry.tabs[0].top)<2), 'four touch tabs share one row');
+   await shot(`overview-${theme}-${width}-${font}`);
+   await dialog().getByRole('tab', { name: '计划', exact: true }).click();
+   await dialog().getByRole('button', { name: /模拟计划/ }).click();
+   await expect(dialog()).toHaveAccessibleName('审阅交易计划');
+   await expect(dialog().getByText(/原始仓位的 50%/)).toBeVisible();
+   await shot(`plan-${theme}-${width}-${font}`);
+   await page.evaluate(() => dispatchEvent(new Event('mw-mobile-back', { cancelable: true })));
+   await expect(dialog()).toHaveAccessibleName('交易'); await close();
+  }
+  await page.setViewportSize({ width: 375, height: 812 }); await page.evaluate(() => document.documentElement.style.fontSize = '14px');
+  account.identity.currency = 'CHF';
+  account.snapshot.usd_chf_quote = { bid: '0.80', ask: '0.82', observed_at: 0 };
+  await open();
+  await expect(dialog().getByText('余额 CHF', { exact: true })).toBeVisible();
+  await expect(dialog().getByText(/USDCHF 换算报价：Bid 0.80.*等待新报价/)).toBeVisible();
+  await expect(dialog().getByText(/账户金额以 CHF 计；计划风险上限以 USD 计/)).toBeVisible();
+  await shot('chf-account-stale-fx');
+  const cdp = await context.newCDPSession(page);
+  const overview = dialog().getByRole('tabpanel', { name: '概览', exact: true });
+  const bounds = await overview.boundingBox();
+  const y = Math.min(bounds.y + 80, 600), x = 310;
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+  for (let step = 1; step <= 8; step++) {
+   await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x - step * 20, y }] });
+   await page.waitForTimeout(16);
+  }
+  const dragged = await overview.boundingBox();
+  assert(dragged.x < bounds.x - 40, 'panel follows touch before release');
+  await page.screenshot({ path: path.join(out, 'swipe-before-release.png') });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await expect(dialog().getByRole('tab', { name: '计划', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await cdp.detach();
+  await dialog().getByRole('tab', { name: '订单', exact: true }).click();
+  await dialog().getByRole('button', { name: '新建模拟交易', exact: true }).click();
+  await expect(dialog()).toHaveAccessibleName('审阅模拟交易');
+  await expect(dialog().getByText(/账户币种 CHF；下方风险上限仍以 USD 填写/)).toBeVisible();
+  await dialog().getByLabel('手数', { exact: true }).fill('0.10');
+  await page.evaluate(() => dispatchEvent(new Event('mw-mobile-back', { cancelable: true })));
+  await expect(page.getByRole('alertdialog')).toBeVisible();
+  await page.getByRole('alertdialog').getByRole('button', { name: /继续编辑|取消/ }).click();
+  await expect(dialog().getByLabel('手数', { exact: true })).toHaveValue('0.10');
+  for (const [label, value] of [['价格 / 市价参考', '1.10010'], ['止损', '1.09000'], ['止盈', '1.12000'], ['最大点差（价格单位）', '0.00030'], ['最大成交偏离（价格单位）', '0.00020'], ['单步风险上限 USD', '200'], ['账户累计风险上限 USD', '400']]) await dialog().getByLabel(label, { exact: true }).fill(value);
+  await page.setViewportSize({ width: 375, height: 480 });
+  await dialog().getByRole('button', { name: '保存并审阅' }).scrollIntoViewIfNeeded(); await shot('form-short');
+  failSave = true; await dialog().getByRole('button', { name: '保存并审阅' }).click();
+  await expect(dialog().getByRole('alert')).toContainText('模拟保存超时');
+  await dialog().getByRole('button', { name: '保存并审阅' }).click();
+  const saves = requests.filter(r => r.path === '/api/trading/plans'); assert.equal(saves.length, 2); assert.deepEqual(saves[0].body, saves[1].body);
+  failSubmit = true; await dialog().getByRole('button', { name: '确认模拟交易 / 查询同一请求' }).click();
+  await expect(dialog().getByRole('alert')).toContainText('回执暂未收到');
+  await dialog().getByRole('button', { name: '确认模拟交易 / 查询同一请求' }).click();
+  await expect(dialog().getByRole('status')).toContainText('已受理'); await shot('accepted-not-filled'); await close();
+  assert.equal(requests.filter(r => r.path === '/api/trading/approve').length, 1);
+  account.blockers = ['RESULT_UNKNOWN']; await dialog().getByRole('button', { name: '刷新状态' }).click();
+  await expect(dialog().getByText(/存在未知结果/)).toBeVisible(); await expect(dialog().getByRole('button', { name: '新建模拟交易' })).toBeDisabled();
+  await dialog().getByRole('tab', { name: '记录', exact: true }).click();
+  await expect(dialog().getByText('交易结果未知', { exact: true })).toBeVisible();
+  const downloadPromise = page.waitForEvent('download'); await dialog().getByRole('button', { name: '导出当前记录' }).click();
+  const download = await downloadPromise; assert(JSON.parse(fs.readFileSync(await download.path(), 'utf8')).events[0].id === 'event-fixture');
+  await context.setOffline(true); await page.evaluate(() => dispatchEvent(new Event('offline')));
+  await expect(dialog().getByText(/当前离线/)).toBeVisible(); await shot('unknown-offline');
+  await expect(dialog().getByText('交易结果未知', { exact: true })).toBeVisible();
+  await context.setOffline(false); await page.evaluate(() => dispatchEvent(new Event('online')));
+  await close();
+  hideLinkedPlan = true; account.blockers = [];
+  const writesBefore = requests.filter(r => r.path.startsWith('/api/trading/') && r.method === 'POST').length;
+  await page.goto('http://127.0.0.1:' + server.address().port + '/m/more?panel=trading&account=demo-fixture&plan=plan-fixture&command=command-fixture');
+  await expect(dialog()).toHaveAccessibleName('审阅交易计划');
+  await expect(dialog().getByText(spec.title, { exact: true })).toBeVisible();
+  assert.equal(requests.filter(r => r.path.startsWith('/api/trading/') && r.method === 'POST').length, writesBefore, 'notification plan link is read only');
+  await dialog().getByRole('button', { name: '批准当前版本', exact: true }).click();
+  await expect(dialog().getByRole('button', { name: '批准当前版本', exact: true })).toHaveCount(0);
+  await expect(dialog().getByRole('button', { name: '激活批准计划', exact: true })).toBeVisible();
+  assert.deepEqual(errors, []);
+  fs.writeFileSync(path.join(out, 'proof.json'), JSON.stringify({ checks: ['CHF native money / USD risk / stale FX labels', 'eight viewport/theme/font combinations', 'native touch follows finger before release', 'nested drawer Android back', 'original fraction review', 'dirty form cancel preserves fields', 'short form viewport', 'save retry same body and key', 'approve once, submit retry same key', 'accepted distinct from filled', 'unknown freezes writes', 'events export', 'offline preserves events', 'notification plan link reads without mutations'], errors }, null, 2));
+  console.log('mobile trading browser acceptance passed: ' + out);
+ } finally { for (const s of streams) s.end(); await context.close(); await browser.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
+})().catch(e => { console.error(e); process.exitCode = 1; });

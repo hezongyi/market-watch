@@ -20,8 +20,10 @@ def test_pending_notice_query_ignores_large_unrelated_history_and_downgrade_keep
     config.set_main_option('script_location', str(root/'migrations'))
     monkeypatch.setattr(settings, 'database_url',
                         postgres_alerts.url.render_as_string(hide_password=False))
-    command.upgrade(config, 'head')
-    command.upgrade(config, 'head')
+    # Exercise this index's downgrade independently of newer evidence-retention
+    # fences. Rejoin the current head after verifying the index round trip.
+    command.upgrade(config, 'bd57_notice_source_poll_index')
+    command.upgrade(config, 'bd57_notice_source_poll_index')
     with postgres_alerts.begin() as conn:
         conn.execute(text("INSERT INTO audit_events(kind,at,details) "
             "SELECT 'notice_source',0,'{}'::json FROM generate_series(1,2000)"))

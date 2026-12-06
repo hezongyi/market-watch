@@ -123,6 +123,7 @@ export const severityLabels: Record<string, string> = {
 };
 export const sourceLabels: Record<string, string> = {
   runtime: "后台运行",
+  trading: "模拟交易",
   chart_alert: "交易告警",
   chart_alert_execution: "告警执行",
   workspace: "工作区",
