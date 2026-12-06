@@ -120,6 +120,17 @@ class ChangeClassificationTests(unittest.TestCase):
 
 
 class RequiredCheckTests(unittest.TestCase):
+    def test_android_is_a_stable_required_context_with_real_unit_tests(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        required = workflow.split("  required:\n", 1)[1]
+        self.assertIn("needs: [changes, backend_checks, web_checks, compose_checks, android_checks]", required)
+        self.assertIn("check: [backend, web, compose, android]", required)
+        self.assertIn("if: ${{ always() }}", required)
+        android = workflow.split("  android_checks:\n", 1)[1].split("  compose_checks:", 1)[0]
+        for task in [":app:assembleDebug", ":app:lintDebug", ":app:testDebugUnitTest"]:
+            self.assertIn(task, android)
+        self.assertIn("npm run test:mobile-smoke", workflow)
+
     def report(self, classification, docs_only, result):
         env = dict(os.environ, CLASSIFICATION_RESULT=classification,
                    DOCS_ONLY=docs_only, CHECK_RESULT=result)
