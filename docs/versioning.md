@@ -1,3 +1,15 @@
+# 质量改进候选的构建身份（2026-12-06）
+
+本轮需求基线 `v2.0.20` / `586d811004cb99ef6d04cbeed032abafec5171ef`，实现以 A/B/C Draft PR 交付；没有创建正式 tag、合并或发布生产。
+
+候选 API 从安装包 `_build_info.json` 读取 build，后台角色在 claim 时各自记录本进程 build；旧记录保持未知并保留心跳/陈旧时间。手机当前网页从自身 JS bundle 读取身份，服务器候选更新单列。同 SHA 的不同 built_at 仍为不同构建。未知字段保持 null，不借用 API 的版本，也不以 1.27.0 包版本或进程启动时间替代。
+
+build 包含 source_sha、精确 clean source_tag、dirty、UTC built_at；任务/OCI 标签使用同一份输入。镜像 ID、source SHA、安装产物与 MT4 集成边界见[本轮验收](verification/v2020-quality-20261206/README.md)。持久 mw-dev 尚未切换，不能把候选身份写成正在运行版本。APK 不因网页功能或标签对齐而增版。
+
+以下记录保留各历史日期的发布事实。
+
+---
+
 # 版本身份（2026-12-04）
 
 当前正式源码 tag 为 `v2.0.19`，指向 main 合并提交 `fea467444e4a3408451c452080a6fd28bfb1befa`，包含 PR #150 与 #151。
