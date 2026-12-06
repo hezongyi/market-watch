@@ -20,6 +20,7 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [plan, setPlan] = useState<Plan>(), [result, setResult] = useState("");
   const request = useRef<unknown>(undefined), keys = useRef({ save: crypto.randomUUID(), approve: crypto.randomUUID(), submit: crypto.randomUUID() });
+  const [, redraw] = useState(0);
   const dirty = useRef(false);
   const approvalDone = useRef(false);
   function edit(setter: (v: string) => void, value: string) { setter(value); dirty.current = true; stateChanged(true, false); }
@@ -54,7 +55,7 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
             ...(action === "open" ? { order_type: type, lots, price, sl, ...(tp ? { tp } : {}) } : {}),
             ...(order ? { ticket: order.ticket, expected_order_hash: order.expected_order_hash } : {}),
             ...(action === "close" ? { lots } : {}),
-            ...(action === "modify" ? { ...(sl ? { sl } : {}), ...(tp ? { tp } : {}), ...(price ? { price } : {}) } : {}),
+            ...(action === "modify" ? { ...(sl === "0" ? { protection_policy: "explicit_clear_sl_demo_v1" } : {}), ...(sl ? { sl } : {}), ...(tp ? { tp } : {}), ...(price ? { price } : {}) } : {}),
           };
           request.current = { account_id: account.id, expected_version: 0, idempotency_key: keys.current.save,
             spec: { title: `${actions[action]} ${symbol}`, expires_at: Date.now() + Number(minutes) * 60_000,
@@ -64,7 +65,7 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
         const preview = await trading.preview(account.id, saved.id);
         if (preview.issues.length) throw new Error(preview.issues.join("、"));
       })}>{busy ? "正在预检…" : "保存并审阅"}</Button>
-      {request.current !== undefined && <Button variant="outline" disabled={busy} onClick={() => { request.current = undefined; keys.current.save = crypto.randomUUID(); }}>重新填写意图</Button>}
+      {request.current !== undefined && <Button variant="outline" disabled={busy} onClick={() => { request.current = undefined; keys.current.save = crypto.randomUUID(); redraw(n => n + 1); }}>重新填写意图</Button>}
     </FieldGroup> : <>
       <PlanSummary spec={plan.spec} />
       <p className="more-description">确认后提交版本 {plan.version}。受理后请查看券商结果；网络超时使用同一请求查询，不重新创建订单。</p>

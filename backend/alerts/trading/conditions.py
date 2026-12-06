@@ -8,7 +8,8 @@ def crossing(previous, current, kind):
         return False
     if current["observed_at"] - previous["observed_at"] > 15_000:
         return False
-    if previous["threshold_version"] != current["threshold_version"]:
+    if (previous["threshold_version"] != current["threshold_version"] or
+            previous.get("epoch") != current.get("epoch") or previous.get("mode") != current.get("mode")):
         return False
     a, b, threshold = Decimal(previous["price"]), Decimal(current["price"]), Decimal(current["threshold"])
     return a <= threshold < b if kind == "cross_above" else a >= threshold > b

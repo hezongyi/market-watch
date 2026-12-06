@@ -9,7 +9,8 @@ from .journal import canonical, digest
 
 
 class MockTerminal:
-    def __init__(self, path, snapshot):
+    def __init__(self, path, snapshot, *, preserve_ticket=False):
+        self.preserve_ticket = preserve_ticket
         self.db = sqlite3.connect(path)
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("CREATE TABLE IF NOT EXISTS facts (key TEXT PRIMARY KEY, body TEXT NOT NULL)")
@@ -74,7 +75,7 @@ class MockTerminal:
                 snap["history"].append(closed)
                 snap["orders"].remove(target)
                 if left:
-                    remaining = {**target, "lots": str(left), "ticket": frame["command_id"] + ".remainder"}
+                    remaining = {**target, "lots": str(left), "ticket": target["ticket"] if self.preserve_ticket else frame["command_id"] + ".remainder"}
                     snap["orders"].append(remaining)
                     relation = {"previous_ticket": target["ticket"], "remaining_ticket": remaining["ticket"],
                                 "remaining_order": remaining, "closed_lots": str(amount)}

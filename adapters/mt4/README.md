@@ -37,3 +37,15 @@ The agent and EA write durable receipt/execute records before handoff/calls. The
 repeat an uncertain broker mutation. Unknown freezes the Linux account. A partial close
 that changes ticket is deliberately unknown until an explicit broker relation is verified;
 no comment matching or automatic position replacement is implemented.
+
+The Python agent owns `agent.lock` for its lifetime (Windows byte lock / Linux flock).
+Only one agent may write a terminal's lease or command file. Before handoff it verifies the
+current ticket hash against the approved dispatch. The EA retains the highest generation in
+`generation.txt` and checks a27-field TSV including cumulative USD risk and explicit SL-clear
+policy. Backend checks broker-confirmed initial protection, actual price/quantity and filled
+risk again. This source review and Linux synthetic testing do not establish MQL4 compatibility.
+
+Linux background management uses `python -m alerts.runtime --profile trading`; enable
+`ALERTS_TRADING_RUNTIME_ENABLED=true` on API/notification monitors when deploying that service.
+It reports actual loop progress as `trading_management`; a phone/notification process is not
+required to execute an already approved plan. No account is created or enabled automatically.

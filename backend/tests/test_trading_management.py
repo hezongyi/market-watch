@@ -3,6 +3,7 @@
 from copy import deepcopy
 
 import pytest
+from alerts.capabilities.context import CapabilityError
 from alerts.storage import now_ms
 from alerts.trading import bridge, management, service
 from alerts.trading import models as m
@@ -97,6 +98,30 @@ def test_original_halves_consume_full_original_in_any_order(database, account_id
     terminal.close()
 
 
+@pytest.mark.parametrize("preserve_ticket", [True, False])
+def test_three_partial_closes_follow_every_receipt(database, account_id, tmp_path, preserve_ticket):
+    terminal = MockTerminal(tmp_path / "broker.db", snapshot().model_dump(), preserve_ticket=preserve_ticket)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        close = {k: v for k, v in intent().items() if k in
+                 {"symbol", "rule_version", "max_spread", "max_deviation", "max_loss_usd"}}
+        close.update(action="close", position_step="entry", original_fraction="0.25")
+        p = service.save_plan(db, acct, s.SavePlan(account_id=acct.id, expected_version=0, idempotency_key="save",
+            spec={"title": "quarters", "expires_at": now_ms() + 300_000, "max_account_risk_usd": "400",
+                  "steps": [{"id": "entry", "intent": intent(lots="0.12")}]+[
+                      {"id": f"exit{i}", "after": "entry", "intent": close} for i in range(4)]}))
+        service.approve_plan(db, acct, s.ApprovePlan(account_id=acct.id, plan_id=p["id"], version=1,
+            digest=p["digest"], idempotency_key="approve"))
+        service.control_plan(db, acct, s.ControlPlan(account_id=acct.id, plan_id=p["id"], version=1,
+            control="activate", idempotency_key="activate"))
+    for _ in range(5):
+        with database.begin() as db:
+            management.tick(db, service.account(db, account_id))
+        roundtrip(database, account_id, terminal)
+    assert terminal.snapshot()["orders"] == []
+    terminal.close()
+
+
 def test_agent_durable_handoff_and_broker_lost_receipt(tmp_path):
     journal = Journal(tmp_path / "agent.db")
     terminal = MockTerminal(tmp_path / "broker.db", snapshot().model_dump())
@@ -141,3 +166,138 @@ def test_missing_ticket_does_not_mean_closed(database, account_id):
         acct.snapshot = deepcopy(acct.snapshot)
         # A complete empty order traversal still cannot resolve an uncertain OrderSend.
         assert service.get_command(db, acct, command["id"])["state"] == "dispatched"
+
+
+def test_file_terminal_has_one_process_owner_and_keeps_ticket_precondition(tmp_path):
+    import json
+
+    from adapters.mt4.agent.files import FileTerminal
+
+    snap = snapshot().model_dump()
+    (tmp_path / 'snapshot.json').write_text(json.dumps(snap))
+    terminal = FileTerminal(tmp_path, snap['identity'])
+    with pytest.raises(ValueError, match='Another bridge agent'):
+        FileTerminal(tmp_path, snap['identity'])
+    frame = {'identity': snap['identity'], 'payload': {**intent(action='modify'), 'ticket': 'missing',
+             'expected_order_hash': 'a' * 64}}
+    with pytest.raises(ValueError, match='order changed'):
+        terminal.execute(frame)
+    assert not (tmp_path / 'command.tsv').exists()
+    terminal.lock.close()
+
+
+@pytest.mark.parametrize('filled', [False, True])
+def test_expiry_cancels_pending_but_preserves_filled_position(database, account_id, tmp_path, monkeypatch, filled):
+    terminal = MockTerminal(tmp_path / 'broker.db', snapshot().model_dump())
+    expiry = now_ms() + 60000
+    cancel = {k: v for k, v in intent().items() if k in
+              {'symbol', 'rule_version', 'max_spread', 'max_deviation', 'max_loss_usd'}}
+    cancel.update(action='cancel', position_step='entry')
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        p = service.save_plan(db, acct, s.SavePlan(account_id=acct.id, expected_version=0, idempotency_key='save',
+            spec={'title': 'expiry', 'expires_at': expiry, 'max_account_risk_usd': '400', 'steps': [
+                {'id': 'entry', 'intent': intent(order_type='buy_limit', price='1.09900')},
+                {'id': 'cancel', 'after': 'entry', 'condition': {'kind': 'expiry'}, 'intent': cancel}]}))
+        service.approve_plan(db, acct, s.ApprovePlan(account_id=acct.id, plan_id=p['id'], version=1,
+            digest=p['digest'], idempotency_key='approve'))
+        service.control_plan(db, acct, s.ControlPlan(account_id=acct.id, plan_id=p['id'], version=1,
+            control='activate', idempotency_key='activate'))
+        management.tick(db, acct)
+    roundtrip(database, account_id, terminal)
+    monkeypatch.setattr(management, 'now_ms', lambda: expiry + 1)
+    monkeypatch.setattr(service, 'now_ms', lambda: expiry + 1)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        acct.observed_at = expiry
+        acct.snapshot = deepcopy(acct.snapshot)
+        acct.snapshot['captured_at'] = expiry
+        acct.snapshot['quotes']['EURUSD']['observed_at'] = expiry
+        if filled:
+            acct.snapshot['orders'][0].update(status='position', order_type='buy')
+        management.tick(db, acct)
+        cancellation = db.scalar(select(m.Command).where(m.Command.step_id == 'cancel'))
+        assert (cancellation is None) == filled
+        if filled:
+            assert db.get(m.Plan, p['id']).state == 'expired'
+            assert acct.snapshot['orders'][0]['status'] == 'position'
+            with pytest.raises(CapabilityError, match='exposure'):
+                service.control_plan(db, acct, s.ControlPlan(account_id=acct.id, plan_id=p['id'], version=1,
+                    control='archive', idempotency_key='archive'))
+    terminal.close()
+
+
+def test_failed_expiry_cancel_stops_with_unresolved_evidence(database, account_id):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        q = approved(db, acct)
+        p = db.get(m.Plan, q.plan_id)
+        rev = db.get(m.Revision, (p.id, 1))
+        cancel = {k: v for k, v in intent().items() if k in
+                  {'symbol', 'rule_version', 'max_spread', 'max_deviation', 'max_loss_usd'}}
+        cancel.update(action='cancel', position_step='entry')
+        rev.spec = {**rev.spec, 'expires_at': now_ms() - 1, 'steps': [*rev.spec['steps'],
+                    {'id': 'cancel', 'after': 'entry', 'condition': {'kind': 'expiry'}, 'intent': cancel}]}
+        p.state = 'active'
+        db.add(m.Command(id='failed-cancel', account_id=acct.id, plan_id=p.id, version=1, step_id='cancel',
+                         request_id='cancel', intent_hash='a' * 64, payload=cancel, state='rejected', expires_at=now_ms()))
+        db.flush()
+        management.tick(db, acct)
+        assert p.state == 'stopped'
+        fact = db.scalar(select(m.Event).where(m.Event.kind == 'management_blocked'))
+        assert fact.payload['unresolved_pending_order'] is True
+        assert not db.scalar(select(m.Event).where(m.Event.kind == 'plan_expired'))
+
+
+@pytest.mark.parametrize('was_pending', [False, True])
+def test_archive_requires_positive_history_when_broker_closed_outside_module(database, account_id, tmp_path, was_pending):
+    terminal = MockTerminal(tmp_path / 'broker.db', snapshot().model_dump())
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        q = approved(db, acct)
+        if was_pending:
+            rev = db.get(m.Revision, (q.plan_id, 1))
+            step = {**rev.spec['steps'][0], 'intent': intent(order_type='buy_limit', price='1.09900')}
+            rev.spec = {**rev.spec, 'steps': [step]}
+        service.submit_command(db, acct, q)
+    roundtrip(database, account_id, terminal)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        closed = {**acct.snapshot['orders'][0], 'status': 'closed', 'order_type': 'buy'}
+        acct.snapshot = {**acct.snapshot, 'orders': []}
+        query = s.ControlPlan(account_id=acct.id, plan_id=q.plan_id, version=1,
+                              control='archive', idempotency_key='archive')
+        with pytest.raises(CapabilityError, match='missing ticket is insufficient'):
+            service.control_plan(db, acct, query)
+        acct.snapshot = {**acct.snapshot, 'history': [closed]}
+        assert service.control_plan(db, acct, query)['state'] == 'archived'
+    terminal.close()
+
+
+@pytest.mark.parametrize('preserve_ticket', [False, True])
+def test_archive_partial_remainder_closed_by_broker(database, account_id, tmp_path, preserve_ticket):
+    terminal = MockTerminal(tmp_path / 'broker.db', snapshot().model_dump(), preserve_ticket=preserve_ticket)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        q = approved(db, acct)
+        rev = db.get(m.Revision, (q.plan_id, 1))
+        close = {k: v for k, v in intent().items() if k in {'symbol', 'rule_version', 'max_spread', 'max_deviation', 'max_loss_usd'}}
+        close.update(action='close', position_step='entry', original_fraction='0.5')
+        rev.spec = {**rev.spec, 'steps': [*rev.spec['steps'], {'id': 'half', 'after': 'entry', 'intent': close}]}
+        service.submit_command(db, acct, q)
+    roundtrip(database, account_id, terminal)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        service.submit_command(db, acct, s.SubmitCommand(account_id=acct.id, plan_id=q.plan_id, version=1,
+            step_id='half', idempotency_key='half'))
+    roundtrip(database, account_id, terminal)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        remaining = {**acct.snapshot['orders'][0], 'status': 'closed', 'broker_time': 'later'}
+        acct.snapshot = {**acct.snapshot, 'orders': []}
+        query = s.ControlPlan(account_id=acct.id, plan_id=q.plan_id, version=1, control='archive', idempotency_key='archive')
+        with pytest.raises(CapabilityError, match='missing ticket is insufficient'):
+            service.control_plan(db, acct, query)
+        acct.snapshot = {**acct.snapshot, 'history': [*acct.snapshot['history'], remaining]}
+        assert service.control_plan(db, acct, query)['state'] == 'archived'
+    terminal.close()

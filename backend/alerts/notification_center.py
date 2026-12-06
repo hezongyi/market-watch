@@ -190,7 +190,7 @@ def signal_event_id(signal_id):
 
 def _system_notification(db, state, ident):
     note = db.get(Notification, ident)
-    if not note or note.kind != 'system' or note.created_at < now_ms() - 30 * 86400_000:
+    if not note or note.kind not in ('system', 'trading') or note.created_at < now_ms() - 30 * 86400_000:
         return None
     payload = note.payload
     recovery = (payload.get('incident_id', '').startswith('runtime-recovery:')
@@ -205,9 +205,10 @@ def _system_notification(db, state, ident):
             'notify_web': False}
     event = db.get(NoticeEvent, event_id)
     if event is None:
-        event = _new_event(db, state, ident=event_id, source_kind='runtime',
+        event = _new_event(db, state, ident=event_id, source_kind='trading' if note.kind == 'trading' else 'runtime',
             source_id=note.id, occurred_at=note.created_at, body=body,
-            severity='info' if recovery else 'warning', kind='recovery' if recovery else 'failure',
+            severity=payload.get('severity', 'warning') if note.kind == 'trading' else ('info' if recovery else 'warning'),
+            kind='trade' if note.kind == 'trading' else ('recovery' if recovery else 'failure'),
             backfill=note.created_at < state.started_at)
     elif any(event.body.get(key) != value for key, value in body.items()):
         event.body = clean({**event.body, **body})
@@ -752,7 +753,7 @@ def backfill(db, *, limit=100):
         ~exists(select(NoticeSourceReceipt.source_key).where(NoticeSourceReceipt.source_key == 'backfill:' + SignalRow.id)))
         .order_by(SignalRow.occurred_at, SignalRow.id).limit(limit)))
     count = 0
-    for note in db.scalars(select(Notification).where(Notification.kind == 'system',
+    for note in db.scalars(select(Notification).where(Notification.kind.in_(('system', 'trading')),
             Notification.created_at >= now_ms() - 30 * 86400_000,
             ~exists(select(NoticeEvent.id).where(NoticeEvent.id == 'n:' + Notification.id)),
             ~exists(select(NoticeSourceReceipt.source_key).where(

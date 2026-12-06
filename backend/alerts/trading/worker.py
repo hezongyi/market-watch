@@ -15,6 +15,7 @@ def step():
         ids = list(db.scalars(select(Account.id)))
     for account_id in ids:
         with transaction() as db:
+            runtime_health.assert_current(db)
             tick(db, account(db, account_id))
 
 
@@ -28,4 +29,12 @@ def loop(stop):
 def run(*, stop=None, handle_signals=True):
     bootstrap()
     # Account row locks and unique step keys serialize duplicate workers safely.
-    run_group((Loop("trading_management", loop),), stop=stop, handle_signals=handle_signals)
+    reporter = runtime_health.Progress("trading", "trading_management", runtime_health.boot())
+    reporter.claim()
+
+    def execute(shared_stop):
+        with runtime_health.reporting(reporter):
+            loop(shared_stop)
+
+    run_group((Loop("trading_management", execute),), stop=stop, handle_signals=handle_signals,
+              on_state=lambda role, state, error: reporter.record(state=state, error=error, completed=False))

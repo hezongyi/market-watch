@@ -13,6 +13,7 @@ input int BoundDemoLogin = 0;
 input bool PermitDemoTrades = false;
 input int HistoryLimit = 1000;
 string root = "MWBridge\\";
+long highestGeneration = 0;
 
 string Q(string s) {
    StringReplace(s,"\\","\\\\"); StringReplace(s,"\"","\\\"");
@@ -110,14 +111,21 @@ void Result(string id,string hash,string state,string reason,bool verified,strin
 bool StepValid(double amount,double step) { return step>0 && MathAbs(amount/step-MathRound(amount/step))<0.0000001; }
 void Execute() {
    string text=Read("command.tsv"); if(text=="") return;
-   string p[]; if(StringSplit(text,'\t',p)!=25) return;
+   string p[]; if(StringSplit(text,'\t',p)!=27) return;
    string id=p[1],hash=p[2];
    if(StringLen(id)!=36 || StringFind(id,"\\")>=0 || StringFind(id,"/")>=0) return;
    if(FileIsExist(root+id+".result.json")) return;
    // A durable executing record survived a crash: report unknown, never call broker again.
    if(FileIsExist(root+id+".executing")) {Result(id,hash,"unknown","execution interrupted; inspect broker facts",false);return;}
    string lease[]; StringSplit(Read("session.tsv"),'\t',lease);
-   if(ArraySize(lease)!=2 || p[3]!=lease[0] || (long)TimeGMT()>StringToInteger(lease[1])) return;
+   if(ArraySize(lease)!=2) return;
+   long generation=StringToInteger(lease[0]);
+   if(generation<highestGeneration) return;
+   if(generation>highestGeneration) {
+      if(!Atomic("generation.txt",IntegerToString(generation))) return;
+      highestGeneration=generation;
+   }
+   if(p[3]!=lease[0] || (long)TimeGMT()>StringToInteger(lease[1])) return;
    if(p[0]!="mw-mt4-v1" || !Bound() || p[5]!=AccountCompany() || p[6]!=AccountServer() ||
       (int)StringToInteger(p[7])!=AccountNumber() || p[8]!=TerminalId) {Result(id,hash,"rejected","identity mismatch",false);return;}
    if((long)TimeGMT()>StringToInteger(p[4])) {Result(id,hash,"rejected","deadline expired",false);return;}
@@ -160,8 +168,25 @@ void Execute() {
       if(action=="open" && type<2 && MathAbs(price-market)>deviation) {Result(id,hash,"rejected","deviation",false);return;}
       if(action=="open" && sl<=0) {Result(id,hash,"rejected","initial SL required",false);return;}
       if((sl>0 && (buy?reference-sl:sl-reference)<distance) || (tp>0 && (buy?tp-reference:reference-tp)<distance)) {Result(id,hash,"rejected","protection distance",false);return;}
-      double risk=MathAbs(reference-sl)/tick*MarketInfo(s,MODE_TICKVALUE)*(action=="open"?lots:originalLots);
+      double riskDistance=action=="open"?MathAbs(reference-sl):MathMax(0,((type>=2?price:OrderOpenPrice())-sl)*(buy?1:-1));
+      double risk=riskDistance/tick*MarketInfo(s,MODE_TICKVALUE)*(action=="open"?lots:originalLots);
       if(sl>0 && risk>maxLoss) {Result(id,hash,"rejected","risk limit",false);return;}
+      bool explicitClear=action=="modify" && sl==0 && p[26]=="explicit_clear_sl_demo_v1";
+      double accountLimit=StringToDouble(p[25]),totalRisk=explicitClear?0:risk;
+      if(accountLimit<=0 || (sl<=0 && !explicitClear)) {Result(id,hash,"rejected","account risk unknown",false);return;}
+      for(int position=0;position<OrdersTotal();position++) {
+         if(!OrderSelect(position,SELECT_BY_POS,MODE_TRADES)) {Result(id,hash,"rejected","account traversal failed",false);return;}
+         if(action=="modify" && OrderTicket()==ticket) continue;
+         string otherSymbol=OrderSymbol();
+         double otherTick=MarketInfo(otherSymbol,MODE_TICKSIZE)*MarketInfo(otherSymbol,MODE_POINT);
+         double otherValue=MarketInfo(otherSymbol,MODE_TICKVALUE);
+         if(OrderType()>5 || otherTick<=0 || otherValue<=0 || OrderStopLoss()<=0) {Result(id,hash,"rejected","account risk unknown",false);return;}
+         bool otherBuy=OrderType()==OP_BUY || OrderType()==OP_BUYLIMIT || OrderType()==OP_BUYSTOP;
+         totalRisk+=MathMax(0,(OrderOpenPrice()-OrderStopLoss())*(otherBuy?1:-1))/otherTick*otherValue*OrderLots();
+      }
+      if(!explicitClear && totalRisk>accountLimit) {Result(id,hash,"rejected","account risk limit",false);return;}
+      // Account traversal changes MT4's selected order; restore the target.
+      if(action=="modify" && !OrderSelect(ticket,SELECT_BY_TICKET)) {Result(id,hash,"rejected","target vanished",false);return;}
       if(action=="open" && type<2) price=market;
    }
    // Must be flushed before the first and only broker call for this UUID.
@@ -188,7 +213,7 @@ void Execute() {
 }
 int OnInit() {
    if(!Bound()) {Print("Market Watch: exact isolated demo binding required");return INIT_FAILED;}
-   FolderCreate("MWBridge"); EventSetTimer(1); return INIT_SUCCEEDED;
+   FolderCreate("MWBridge"); highestGeneration=StringToInteger(Read("generation.txt")); EventSetTimer(1); return INIT_SUCCEEDED;
 }
 void OnDeinit(const int reason) {EventKillTimer();} // Never reset/delete journals.
 void OnTimer() {Publish();Execute();Publish();}

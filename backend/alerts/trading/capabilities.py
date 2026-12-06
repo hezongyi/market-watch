@@ -9,7 +9,7 @@ from . import service
 
 def register(registry):
     entries = [
-        ("trading_get_state", s.AccountQuery, "read", lambda db, a, q: service.state(db, a)),
+        ("trading_get_state", s.StateQuery, "read", lambda db, a, q: service.state(db, a, q)),
         ("trading_list_events", s.EventQuery, "read", service.list_events),
         ("trading_get_plan", s.PlanQuery, "read", lambda db, a, q: service.plan_view(db, service.plan(db, a, q.plan_id))),
         ("trading_preview_plan", s.PlanQuery, "read", lambda db, a, q: service.preview(db, a, service.plan(db, a, q.plan_id))),

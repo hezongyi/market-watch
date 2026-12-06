@@ -21,6 +21,24 @@ class FileTerminal:
         self.identity = identity
         if not self.root.is_dir():
             raise ValueError("Select an existing isolated demo terminal MWBridge directory")
+        # OS releases this lifetime lock on crash; a second agent cannot rewrite
+        # the same terminal lease or command file while the old process lives.
+        self.lock = (self.root / "agent.lock").open("a+b")
+        try:
+            if os.name == "nt":
+                import msvcrt
+                self.lock.seek(0)
+                if not self.lock.read(1):
+                    self.lock.write(b"0")
+                    self.lock.flush()
+                self.lock.seek(0)
+                msvcrt.locking(self.lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            self.lock.close()
+            raise ValueError("Another bridge agent owns this terminal directory") from None
 
     def lease(self, generation):
         atomic(self.root / "session.tsv", f"{generation}\t{int(time.time()) + 15}\n")
@@ -44,13 +62,19 @@ class FileTerminal:
             raise ValueError("Bound identity mismatch")
         action = frame["payload"]
         order = next((o for o in snap["orders"] if o["ticket"] == action.get("ticket")), {})
+        if action["action"] != "open":
+            from .journal import digest
+            keys = ("ticket", "symbol", "order_type", "lots", "open_price", "sl", "tp", "status")
+            if not order or digest({k: order[k] for k in keys}) != action.get("expected_order_hash"):
+                raise ValueError("Terminal order changed after backend dispatch; do not execute")
         fields = ["mw-mt4-v1", frame["command_id"], frame["intent_hash"], frame["generation"],
                   frame["expires_at"] // 1000, self.identity["broker"], self.identity["server"],
                   self.identity["login"], self.identity["terminal_id"], action["action"], action["symbol"],
                   action.get("order_type", ""), action.get("lots", ""), action.get("price", ""),
                   action.get("sl", ""), action.get("tp", ""), action.get("ticket", ""),
                   order.get("lots", ""), order.get("open_price", ""), order.get("sl", ""), order.get("tp", ""),
-                  action["max_spread"], action["max_deviation"], action["rule_version"], action["max_loss_usd"]]
+                  action["max_spread"], action["max_deviation"], action["rule_version"], action["max_loss_usd"],
+                  frame["max_account_risk_usd"], action.get("protection_policy", "bounded_risk_v1")]
         values = [str(v) for v in fields]
         if any(any(c in v for c in "\t\r\n") for v in values):
             raise ValueError("Invalid terminal protocol delimiter")

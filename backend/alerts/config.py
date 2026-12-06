@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     runtime_deployment: str = Field(default="default", pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     runtime_startup_grace_seconds: int = Field(default=60, ge=0, le=600)
     market_runtime_chart_alert_enabled: bool = True
+    trading_runtime_enabled: bool = False
     # Confirmed weekly policy: the Sunday 01:00 UTC window activates a candidate
     # the shadow report marked ready, without a per-switch approval.
     # ALERTS_SWITCH_AUTO_ACTIVATE_ENABLED (default: true).

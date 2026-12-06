@@ -142,6 +142,59 @@ def test_receipt_success_requires_broker_evidence(database, account_id):
         assert service.get_command(db, a, cmd["id"])["state"] == "succeeded"
 
 
+@pytest.mark.parametrize("changes,violation", [
+    ({"sl": "1.08000"}, "initial_sl_changed"),
+    ({"tp": "0"}, "initial_tp_changed"),
+    ({"open_price": "1.10100"}, "opening_price_outside_approved_limit"),
+])
+def test_executed_open_outside_approved_intent_freezes_account(database, account_id, changes, violation):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        cmd = service.submit_command(db, acct, approved(db, acct))
+        bridge.dispatch(db, acct, 1)
+        fact = {"ticket": "42", "symbol": "EURUSD", "order_type": "buy", "lots": "0.10",
+                "open_price": "1.10010", "sl": "1.09000", "tp": "1.12000", "status": "position",
+                "broker_time": "native", **changes}
+        bridge.receipt(db, acct, 1, s.Receipt(command_id=cmd["id"], state="succeeded",
+            evidence={"broker_verified": True, "intent_hash": digest(cmd["payload"]), "order": fact}))
+        result = service.get_command(db, acct, cmd["id"])
+        assert result["state"] == "unknown"
+        assert violation in result["result"]["protection_violations"]
+        assert "RESULT_UNKNOWN" in service.state(db, acct)["blockers"]
+
+
+@pytest.mark.parametrize("already_synced", [False, True])
+def test_slippage_checks_actual_account_risk_without_double_count(database, account_id, already_synced):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        q = approved(db, acct)
+        rev = db.get(m.Revision, (q.plan_id, 1))
+        rev.spec = {**rev.spec, "max_account_risk_usd": "101"}
+        cmd = service.submit_command(db, acct, q)
+        bridge.dispatch(db, acct, 1)
+        fact = {"ticket": "42", "symbol": "EURUSD", "order_type": "buy", "lots": "0.10",
+                "open_price": "1.10020", "sl": "1.09000", "tp": "1.12000", "status": "position", "broker_time": "native"}
+        if already_synced:
+            acct.snapshot = {**acct.snapshot, "orders": [fact]}
+        bridge.receipt(db, acct, 1, s.Receipt(command_id=cmd["id"], state="succeeded",
+            evidence={"broker_verified": True, "intent_hash": digest(cmd["payload"]), "order": fact}))
+        result = service.get_command(db, acct, cmd["id"])
+        assert result["state"] == "unknown"
+        assert result["result"]["protection_violations"] == ["filled_account_risk_outside_approved_limit"]
+
+
+def test_pending_modify_risk_uses_new_entry_price(database, account_id):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        order = {"ticket": "42", "symbol": "EURUSD", "order_type": "buy_limit", "lots": "0.10",
+                 "open_price": "1.09800", "sl": "1.09000", "tp": "1.12000", "status": "pending", "broker_time": "native"}
+        acct.snapshot = {**acct.snapshot, "orders": [order]}
+        payload = intent(action="modify", order_type=None, ticket="42", expected_order_hash=order_hash(order),
+                         price="1.09900", max_loss_usd="85")
+        with pytest.raises(CapabilityError, match="Modified protection"):
+            check_intent(acct, payload, now_ms(), risk_limit="400")
+
+
 def test_partial_close_and_omitted_protection(database, account_id):
     with database.begin() as db:
         a = service.account(db, account_id)
@@ -193,3 +246,22 @@ def test_modified_draft_does_not_change_approved_revision(database, account_id):
         assert service.submit_command(db, a, q)["version"] == 1
         with pytest.raises(CapabilityError, match="approved"):
             service.submit_command(db, a, q.model_copy(update={"version": 2, "idempotency_key": "new"}))
+
+
+def test_modify_checks_other_positions_and_explicit_clear_policy(database, account_id):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        order = {'ticket': 'one', 'symbol': 'EURUSD', 'order_type': 'buy', 'lots': '0.10',
+                 'open_price': '1.10000', 'sl': '1.09900', 'tp': '1.12000', 'status': 'position', 'broker_time': 'native'}
+        other = {**order, 'ticket': 'two', 'sl': '1.09100'}
+        acct.snapshot = {**acct.snapshot, 'orders': [order, other]}
+        payload = {k: v for k, v in intent().items() if k in
+                   {'symbol', 'rule_version', 'max_spread', 'max_deviation', 'max_loss_usd'}}
+        payload.update(action='modify', ticket='one', expected_order_hash=order_hash(order), sl='1.09700')
+        with pytest.raises(CapabilityError, match='Cumulative'):
+            check_intent(acct, payload, now_ms(), risk_limit='100')
+        payload['sl'] = '0'
+        with pytest.raises(CapabilityError, match='Cleared protection'):
+            check_intent(acct, payload, now_ms(), risk_limit='400')
+        payload['protection_policy'] = 'explicit_clear_sl_demo_v1'
+        assert check_intent(acct, payload, now_ms(), risk_limit='400')['account_risk_unknown']

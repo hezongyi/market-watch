@@ -81,7 +81,7 @@ def dispatch(db, acct, generation):
     event(db, acct, "command_dispatched", {"generation": generation}, command_id=cmd.id, plan_id=cmd.plan_id)
     return {"type": "command", "command_id": cmd.id, "request_id": cmd.request_id,
             "intent_hash": digest(cmd.payload), "generation": generation, "identity": acct.identity,
-            "expires_at": cmd.expires_at, "payload": cmd.payload}
+            "expires_at": cmd.expires_at, "max_account_risk_usd": rev.spec["max_account_risk_usd"], "payload": cmd.payload}
 
 
 def receipt(db, acct, generation, body):
@@ -112,7 +112,54 @@ def receipt(db, acct, generation, body):
         fact = Order.model_validate(body.evidence.get("order"))
         if fact.symbol != cmd.payload["symbol"] or body.evidence.get("intent_hash") != digest(cmd.payload):
             fail("INVALID_RECEIPT", "Broker evidence does not match the dispatched intent")
+        if cmd.payload["action"] == "open":
+            from decimal import Decimal
+            D = Decimal
+            violations = []
+            if fact.order_type != cmd.payload["order_type"] or D(fact.lots) != D(cmd.payload["lots"]):
+                violations.append("opening_quantity_or_direction_changed")
+            if D(fact.sl) <= 0:
+                violations.append("initial_protection_missing")
+            elif D(fact.sl) != D(cmd.payload["sl"]):
+                violations.append("initial_sl_changed")
+            if D(fact.tp) != D(cmd.payload.get("tp", "0")):
+                violations.append("initial_tp_changed")
+            market = cmd.payload["order_type"] in {"buy", "sell"}
+            if abs(D(fact.open_price) - D(cmd.payload["price"])) > (D(cmd.payload["max_deviation"]) if market else D(0)):
+                violations.append("opening_price_outside_approved_limit")
+            rule = next((r for r in acct.snapshot.get("instruments", []) if r["symbol"] == fact.symbol), None)
+            if not rule:
+                violations.append("filled_risk_unknown")
+            if rule and D(fact.sl) > 0:
+                risk = max(D(0), (D(fact.open_price) - D(fact.sl)) * (1 if fact.order_type.startswith("buy") else -1))
+                risk = risk / D(rule["tick_size"]) * D(rule["tick_value"]) * D(fact.lots)
+                if risk > D(cmd.payload["max_loss_usd"]):
+                    violations.append("filled_risk_outside_approved_limit")
+                total = risk
+                for other in acct.snapshot.get("orders", []):
+                    if other["ticket"] == fact.ticket:
+                        continue
+                    contract = next((r for r in acct.snapshot.get("instruments", []) if r["symbol"] == other["symbol"]), None)
+                    if not contract or D(other["sl"]) <= 0:
+                        violations.append("filled_account_risk_unknown")
+                        break
+                    total += (max(D(0), (D(other["open_price"]) - D(other["sl"])) * (1 if other["order_type"].startswith("buy") else -1)) /
+                              D(contract["tick_size"]) * D(contract["tick_value"]) * D(other["lots"]))
+                revision = db.get(m.Revision, (cmd.plan_id, cmd.version))
+                if total > D(revision.spec["max_account_risk_usd"]):
+                    violations.append("filled_account_risk_outside_approved_limit")
+            if violations:
+                cmd.state, cmd.updated_at = "unknown", now_ms()
+                cmd.result = {**body.evidence, "protection_violations": violations}
+                event(db, acct, "command_unknown", {"reason": "broker_result_outside_approved_protection",
+                      "violations": violations}, key=f"command:{cmd.id}:protection", command_id=cmd.id, plan_id=cmd.plan_id)
+                return
+    changed = cmd.state != body.state
     cmd.state, cmd.result, cmd.updated_at = body.state, body.evidence, now_ms()
+    if changed and body.state != "executing":
+        event(db, acct, "command_" + body.state, {"state": body.state, "result": body.evidence},
+              key=f"command:{cmd.id}:{body.state}", command_id=cmd.id, plan_id=cmd.plan_id,
+              occurred_at=body.occurred_at)
 
 
 def expire_commands(db, acct):

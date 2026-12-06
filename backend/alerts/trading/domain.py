@@ -95,7 +95,8 @@ def check_intent(account, payload, at, *, risk_limit):
     if intent.action in {"open", "modify"}:
         if intent.action == "modify":
             effective_sl = D(payload.get("sl", ticket["sl"]))
-            loss = abs(reference - effective_sl) / tick * D(rule["tick_value"]) * D(ticket["lots"])
+            entry = price if ticket["status"] == "pending" else D(ticket["open_price"])
+            loss = max(D(0), (entry - effective_sl) * (1 if buy else -1)) / tick * D(rule["tick_value"]) * D(ticket["lots"])
             if effective_sl and (loss > D(intent.max_loss_usd) or loss > D(risk_limit)):
                 fail("RISK_LIMIT", "Modified protection exceeds approved USD budget")
     if intent.action == "open":
@@ -119,14 +120,19 @@ def check_intent(account, payload, at, *, risk_limit):
             fail("RISK_LIMIT", "Initial risk exceeds approved USD budget")
         if D(rule["margin_per_lot"]) * D(intent.lots) > D(snap["free_margin"]):
             fail("MARGIN_LIMIT", "Insufficient observed free margin")
+    if intent.action in {"open", "modify"}:
         total = loss
         for row in snap["orders"]:
+            if ticket and row["ticket"] == ticket["ticket"]:
+                continue
             contract = next((r for r in snap["instruments"] if r["symbol"] == row["symbol"]), None)
             if not contract or D(row["sl"]) <= 0:
                 fail("ACCOUNT_RISK_UNKNOWN", "All active account exposure needs known protection/rules")
-            total += (abs(D(row["open_price"]) - D(row["sl"])) / D(contract["tick_size"])
-                      * D(contract["tick_value"]) * D(row["lots"]))
-        if total > D(risk_limit):
+            total += (max(D(0), (D(row["open_price"]) - D(row["sl"])) * (1 if row["order_type"].startswith("buy") else -1)) /
+                      D(contract["tick_size"]) * D(contract["tick_value"]) * D(row["lots"]))
+        if intent.action == "modify" and not D(payload.get("sl", ticket["sl"])) and intent.protection_policy != "explicit_clear_sl_demo_v1":
+            fail("ACCOUNT_RISK_UNKNOWN", "Cleared protection cannot satisfy a finite approved account risk budget")
+        if total > D(risk_limit) and intent.protection_policy != "explicit_clear_sl_demo_v1":
             fail("ACCOUNT_RISK_LIMIT", "Cumulative protected exposure exceeds approved account limit")
     return {"symbol": intent.symbol, "quote": quote, "rule_version": rule["version"],
-            "terminal_check_required": True}
+            "terminal_check_required": True, "account_risk_unknown": intent.protection_policy == "explicit_clear_sl_demo_v1"}

@@ -5,7 +5,7 @@ from `alerts.trading.schemas`; HTTP and MCP call the same transaction-only Inter
 
 | Tool | Scope | Input model |
 | --- | --- | --- |
-| trading_get_state | trading:read | AccountQuery |
+| trading_get_state | trading:read | StateQuery |
 | trading_list_events | trading:read | EventQuery |
 | trading_get_plan | trading:read | PlanQuery |
 | trading_preview_plan | trading:read | PlanQuery |
@@ -34,8 +34,44 @@ command ID. Accepted/dispatched/executing are not broker success. Pending accept
 a fill. Repeated submission of the same approved step resolves to the original command.
 
 Editing creates a new revision awaiting approval. Existing commands remain bound to the old
-approved revision. Controls are explicit: activate, pause_entries, stop_management. These do
+approved revision. Controls are explicit: activate, pause_entries, stop_management, archive. These do
 not imply cancel or close; those require separately approved, ticket-specific intents.
+Archive requires a fresh complete snapshot, no active/unknown command or live plan exposure,
+and explicit broker closure history or verified close/cancel/remainder receipts. Missing tickets
+alone never prove closure. Filled positions are preserved at expiry; failed expiry cancellation
+stops management with unresolved-pending evidence.
+
+`StateQuery` accepts `order_offset`, `history_offset`, `plan_offset` (nonnegative). Pages contain
+at most 200 orders, 50 broker-history rows, 20 plans; `page.next_*_offset` identifies continuation.
+`EventQuery` accepts optional plan/command filters and opaque `before`, limit 1–200 (default50).
+The phone export labels account identity, export time and currently loaded scope; it is not a
+complete broker statement. Account grants are rechecked even when a write-operation is replayed.
+
+Versioned M3 conditions: `mt4_bid_v1`, `mt4_r_v1` (long Bid / short executable Ask), and
+`composite_atr03_h4_v1`. Dynamic bindings pin composite/revision/history-version/mapping/calendar;
+use the existing authenticated self-built live owner and shared full-origin H4 ATR14 engine,
+observed valid bars, multiplier exactly0.3. Latest ended-H4 ATR stays frozen within the current
+H4, including an input outage. Recovery and threshold/version/epoch changes reset the crossing
+baseline; they cannot create a synthetic crossing. Plan condition evidence exposes availability.
+The actual live full-origin warmup path still needs acceptance evidence.
+
+`root_policy=fixed_sl_v1` preserves the explicit approved SL. The optional
+`submit_observed_h4_demo_v1` freezes the observed current H4 root at submission; this is an
+explicit Demo candidate, not confirmation of the original strategy's root-freeze policy.
+`sizing=risk_budget_usd_v1` floors to lot step, with supplied lots as a ceiling.
+`sl_policy=entry_break_even_v1` uses actual original entry before fees. Original-position exit
+fractions consume separate approved shares even if a partial close keeps the same ticket.
+
+Protection omission preserves; null rejects; TP0 explicitly clears. SL0 additionally requires
+`protection_policy=explicit_clear_sl_demo_v1`, is prominently reviewed as unprotected Demo
+exposure, and reports unknown account risk. The default finite-risk policy rejects SL clearing.
+Future entries remain blocked while any active account exposure has unknown risk.
+
+`spec.notify_ntfy` defaults false. Result/unknown/rejection/management-blocked events always
+create a durable trading notification; only an approved explicit opt-in queues Outbox delivery.
+Delivery obeys existing trading-alert `quiet_enabled` settings (not `system_quiet_enabled`) and
+the global delivery switch. Notification acknowledgment only records receipt. The phone can
+open the associated plan/command read-only; neither a notification click nor receipt executes.
 
 Important error codes: FORBIDDEN, NOT_FOUND, VERSION_CONFLICT, IDEMPOTENCY_CONFLICT,
 NOT_APPROVED, PLAN_EXPIRED, PREVIEW_BLOCKED, TICKET_CONFLICT, INSTRUMENT_CHANGED,

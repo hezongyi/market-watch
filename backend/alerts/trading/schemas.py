@@ -115,6 +115,9 @@ class Action(Input):
     price: Price | None = None
     sl: Price | None = None
     tp: Price | None = None
+    sizing: Literal["fixed_lots_v1", "risk_budget_usd_v1"] = "fixed_lots_v1"
+    protection_policy: Literal["bounded_risk_v1", "explicit_clear_sl_demo_v1"] = "bounded_risk_v1"
+    sl_policy: Literal["fixed_v1", "entry_break_even_v1"] = "fixed_v1"
     max_spread: Price
     max_deviation: Price
     max_loss_usd: Price
@@ -137,20 +140,45 @@ class Action(Input):
             raise ValueError("Original fraction is only valid for a managed close, in (0,1]")
         if self.action == "close" and self.lots is None and self.original_fraction is None:
             raise ValueError("Closing needs explicit lots")
-        if self.action == "modify" and not ({"sl", "tp", "price"} & self.model_fields_set):
+        if self.protection_policy == "explicit_clear_sl_demo_v1" and (self.action != "modify" or self.sl != "0"):
+            raise ValueError("Explicit unprotected demo policy only allows a reviewed SL clear")
+        if self.sizing != "fixed_lots_v1" and self.action != "open":
+            raise ValueError("Risk sizing only applies to entry")
+        if self.sl_policy != "fixed_v1" and (self.action != "modify" or not self.position_step or self.sl is not None):
+            raise ValueError("Break-even needs a managed modify without a fixed SL")
+        if self.action == "modify" and self.sl_policy == "fixed_v1" and not ({"sl", "tp", "price"} & self.model_fields_set):
             raise ValueError("Modification is empty")
         return self
+
+
+class CompositeATR(Input):
+    composite_id: Identifier
+    revision_id: Identifier
+    history_version_id: Identifier | None = None
+    mapping_id: Identifier | None = None
+    calendar: Literal["utc", "ny17"]
+    boundary: Price
+    direction: Literal["above", "below"]
+    multiplier: Literal["0.3"] = "0.3"
+    period: Literal[14] = 14
+    root_policy: Literal["fixed_sl_v1", "submit_observed_h4_demo_v1"] = "fixed_sl_v1"
+    input_policy: Literal["observed_valid_bars_v1"] = "observed_valid_bars_v1"
 
 
 class Condition(Input):
     kind: Literal["immediate", "cross_above", "cross_below", "expiry"] = "immediate"
     # Execution quotes are a distinct, explicitly approved rule version.
-    source: Literal["mt4_bid_v1"] = "mt4_bid_v1"
+    source: Literal["mt4_bid_v1", "mt4_r_v1", "composite_atr03_h4_v1"] = "mt4_bid_v1"
+    dynamic: CompositeATR | None = None
     threshold: Price | None = None
 
     @model_validator(mode="after")
     def threshold_required(self):
-        if self.kind in {"cross_above", "cross_below"} and (self.threshold is None or Decimal(self.threshold) <= 0):
+        if (self.source == "composite_atr03_h4_v1") != (self.dynamic is not None):
+            raise ValueError("Dynamic source requires its explicit self-built binding")
+        if self.dynamic and self.kind not in {"cross_above", "cross_below"}:
+            raise ValueError("Dynamic conditions require a crossing")
+        if self.kind in {"cross_above", "cross_below"} and not self.dynamic and (self.threshold is None or Decimal(self.threshold) <= 0):
             raise ValueError("Crossing requires a positive threshold")
         return self
 
@@ -166,6 +194,7 @@ class PlanSpec(Input):
     title: str = Field(min_length=1, max_length=120)
     expires_at: int = Field(gt=0)
     max_account_risk_usd: Price
+    notify_ntfy: bool = False
     steps: list[Step] = Field(min_length=1, max_length=30)
 
     @model_validator(mode="after")
@@ -177,6 +206,15 @@ class PlanSpec(Input):
             if step.id in seen or (step.after is not None and step.after not in seen):
                 raise ValueError("Unique ordered step IDs and earlier dependencies required")
             seen.add(step.id)
+            if step.condition.source == "mt4_r_v1" and not step.intent.position_step:
+                raise ValueError("R conditions require a managed original-position reference")
+            if step.condition.dynamic:
+                binding = step.condition.dynamic
+                expected = "cross_above" if binding.direction == "above" else "cross_below"
+                if step.condition.kind != expected:
+                    raise ValueError("ATR threshold direction must match the crossing")
+                if binding.root_policy != "fixed_sl_v1" and (step.intent.action != "open" or step.intent.order_type not in {"buy", "sell"}):
+                    raise ValueError("Observed root demo policy only supports protected market entry")
             if step.condition.kind == "expiry" and step.intent.action != "cancel":
                 raise ValueError("Expiry steps may only cancel an unfilled pending order")
             if step.intent.action == "open":
@@ -196,6 +234,12 @@ class PlanSpec(Input):
 
 class AccountQuery(Input):
     account_id: Identifier
+
+
+class StateQuery(AccountQuery):
+    order_offset: int = Field(default=0, ge=0)
+    history_offset: int = Field(default=0, ge=0)
+    plan_offset: int = Field(default=0, ge=0)
 
 
 class PlanQuery(AccountQuery):
@@ -227,7 +271,7 @@ class CommandQuery(AccountQuery):
 
 class ControlPlan(PlanQuery):
     version: int = Field(gt=0)
-    control: Literal["activate", "pause_entries", "stop_management"]
+    control: Literal["activate", "pause_entries", "stop_management", "archive"]
     idempotency_key: Identifier
 
 

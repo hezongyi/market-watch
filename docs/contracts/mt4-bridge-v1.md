@@ -22,18 +22,24 @@ broker-native times remain strings. Money, lots, prices are finite decimal strin
 strings. Snapshots have sequence, capture time, completeness/errors and explicit history
 coverage/truncation. Missing tickets in a snapshot never prove closure.
 
-Server sends `command {command_id, request_id, intent_hash, generation, identity, expires_at,
+Server sends `command {command_id, request_id, intent_hash, generation, identity, expires_at, max_account_risk_usd,
 payload}` only **after** committing dispatched state. It sends `query_results {command_ids}`
 for unknown results, never a new execution ID. No component retries an uncertain broker call.
 Receipts distinguish executing/succeeded/rejected/unknown. Success requires broker facts;
 late contradictory receipts append evidence without rewriting a final result. Acceptance
 of a pending order is `pending`, never a claim of a fill.
+Open receipts compare quantity/direction, exact initial SL/TP, permitted market deviation
+(exact pending price), actual filled single-order and cumulative account risk. An out-of-scope
+broker result is persisted as unknown and freezes the account; it is never silently resent.
 
 Backend and Windows use persistent journals. EA must durably record executing before its
 broker call and final result after it; it must not reset those records on EA/agent restart.
 The terminal rechecks exact identity, current generation, deadline, permissions, quote,
 contract, ticket preconditions, protection and limits immediately before execution. Omitted
 SL/TP preserve values; explicit decimal `0` clears, null is rejected.
+The local TSV candidate has27 fields, ending with approved cumulative USD risk and protection
+policy. Agent takes an OS lifetime lock on its terminal directory; EA persists the highest
+generation in `generation.txt`. Do not remove either journal or fencing evidence to retry.
 
 Unknown freezes new module mutations for the whole account, including management. Existing
 broker orders/SL/TP remain. Read-only sync continues; use MT4 to investigate. There is no

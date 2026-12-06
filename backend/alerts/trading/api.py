@@ -40,8 +40,8 @@ def router(authenticated):
                                       if db.get(m.Grant, (ctx.agent_id, a.id))]})
 
     @routes.get("/state")
-    def state(account_id: str, ctx=Depends(mobile_context)):
-        return invoke(lambda db: service.state(db, service.account(db, account_id, ctx)))
+    def state(q: s.StateQuery = Depends(), ctx=Depends(mobile_context)):
+        return invoke(lambda db: service.state(db, service.account(db, q.account_id, ctx), q))
 
     @routes.post("/plans")
     def save(q: s.SavePlan, ctx=Depends(mobile_context)):
@@ -74,9 +74,7 @@ def router(authenticated):
         return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True), q, service.control_plan))
 
     @routes.get("/events")
-    def events(account_id: str, plan_id: str | None = None, command_id: str | None = None,
-               before: str | None = None, limit: int = 50, ctx=Depends(mobile_context)):
-        q = s.EventQuery(account_id=account_id, plan_id=plan_id, command_id=command_id, before=before, limit=limit)
+    def events(q: s.EventQuery = Depends(), ctx=Depends(mobile_context)):
         return invoke(lambda db: service.list_events(db, service.account(db, q.account_id, ctx), q))
 
     return routes

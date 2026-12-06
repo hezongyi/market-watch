@@ -138,7 +138,8 @@ export default function MorePage({
   const location = useLocation();
   const [panel, setPanel] = useState<Panel | undefined>(() => new URLSearchParams(location.search).get("panel") === "notifications" ? "notifications" : undefined);
   useEffect(() => {
-    if (new URLSearchParams(location.search).get("panel") === "notifications") setPanel("notifications");
+    const requested = new URLSearchParams(location.search).get("panel");
+    if (requested === "notifications" || requested === "trading") setPanel(requested);
   }, [location.key]);
   useEffect(()=>{const value=new URLSearchParams(location.search).get("briefing");if(location.pathname==="/more" && value && /^[a-f0-9-]{36}$/.test(value)){setBriefingTarget(value);setPanel("briefings");}},[location.key]);
   const [switchServer, setSwitchServer] = useState(false);
@@ -324,7 +325,7 @@ export default function MorePage({
         >
           {panel === "briefings" && profile && <BriefingsSheet backRef={briefingBack} profile={profile} online={online && visible} target={briefingTarget} state={(dirty,busy)=>{setBriefingDirty(dirty);setBriefingBusy(busy);}} openChart={ticker=>openChart?.(ticker)} />}
           {panel === "position" && profile && <PositionCalculatorSheet profile={profile} online={online} />}
-          {panel === "trading" && profile && <TradingPage key={profile.subject} online={online && visible} stateChanged={(dirty, busy) => { setTradingDirty(dirty); setTradingBusy(busy); }} />}
+          {panel === "trading" && profile && <TradingPage key={profile.subject} target={new URLSearchParams(location.search)} online={online && visible} stateChanged={(dirty, busy) => { setTradingDirty(dirty); setTradingBusy(busy); }} />}
           {panel === "update" && (
             <div className="more-panel">
               <dl className="mobile-facts more-facts">
