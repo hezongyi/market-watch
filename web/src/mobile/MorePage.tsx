@@ -5,6 +5,7 @@ import { displayTime, displayOffset } from "./displayTime";
 import BriefingsSheet from "./BriefingsSheet";
 import PositionCalculatorSheet from "./PositionCalculatorSheet";
 import SessionHealthPanel, { useSessionHealth } from "./SessionHealthPanel";
+import TradingPage from "./trading/TradingPage";
 import type { Profile } from "./cache";
 import NotificationSettings from "./NotificationSettings";
 import { useLocation } from "react-router-dom";
@@ -41,11 +42,12 @@ import {
 } from "./components/ui/collapsible";
 import type { useMobileShell } from "./shell";
 
-type Panel = "timezone" | "briefings" | "position" | "connection" | "notifications" | "about" | "update";
+type Panel = "timezone" | "briefings" | "position" | "trading" | "connection" | "notifications" | "about" | "update";
 const titles: Record<Panel, string> = {
   timezone: "显示时区",
   briefings: "市场简报",
   position: "头寸计算",
+  trading: "交易",
   connection: "连接状态",
   notifications: "后台通知",
   about: "关于守望",
@@ -124,6 +126,8 @@ export default function MorePage({
   const [briefingTarget,setBriefingTarget]=useState<string>();
   const [notificationDirty, setNotificationDirty] = useState(false);
   const [notificationBusy, setNotificationBusy] = useState(false);
+  const [tradingDirty, setTradingDirty] = useState(false);
+  const [tradingBusy, setTradingBusy] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const [connectionError, setConnectionError] = useState("");
   const [updateError, setUpdateError] = useState("");
@@ -139,7 +143,8 @@ export default function MorePage({
   const location = useLocation();
   const [panel, setPanel] = useState<Panel | undefined>(() => new URLSearchParams(location.search).get("panel") === "notifications" ? "notifications" : undefined);
   useEffect(() => {
-    if (new URLSearchParams(location.search).get("panel") === "notifications") setPanel("notifications");
+    const requested = new URLSearchParams(location.search).get("panel");
+    if (requested === "notifications" || requested === "trading") setPanel(requested);
   }, [location.key]);
   useEffect(()=>{const value=new URLSearchParams(location.search).get("briefing");if(location.pathname==="/more" && value && /^[a-f0-9-]{36}$/.test(value)){setBriefingTarget(value);setPanel("briefings");}},[location.key]);
   const sessions = useSessionHealth(visible && panel === "connection", online, profile);
@@ -253,7 +258,7 @@ export default function MorePage({
           </div>
         </section>
         <section className="mobile-setting-group" aria-labelledby="more-tools">
-          <h2 id="more-tools">交易工具</h2><div><Setting icon={<Calculator />} label="头寸计算" value="MT4 · USD" onClick={() => setPanel("position")} /></div>
+          <h2 id="more-tools">交易工具</h2><div><Setting icon={<Calculator />} label="头寸计算" value="MT4 · USD" onClick={() => setPanel("position")} /><Setting icon={<ScrollText />} label="交易" value="MT4 · 模拟" onClick={() => setPanel("trading")} /></div>
         </section>
         <section className="mobile-setting-group" aria-labelledby="more-app">
           <h2 id="more-app">应用</h2>
@@ -329,8 +334,9 @@ export default function MorePage({
         <MobileSheet
           open={Boolean(panel) && visible}
           retain={panel === "briefings"}
-          dirty={(panel === "notifications" && notificationDirty) || (panel === "briefings" && briefingDirty)}
-          dismissible={!notificationBusy && !briefingBusy && !display.saving}
+          dirty={(panel === "notifications" && notificationDirty) || (panel === "briefings" && briefingDirty) || (panel === "trading" && tradingDirty)}
+          dismissible={!notificationBusy && !briefingBusy && !tradingBusy && !display.saving}
+          fullHeight={panel === "trading"}
           title={panel ? titles[panel] : "设置"}
           close={() => {if(panel === "briefings" && briefingBack.current?.())return;setPanel(undefined);}}
           onClosed={() => {
@@ -342,6 +348,7 @@ export default function MorePage({
         >
           {panel === "briefings" && profile && <BriefingsSheet backRef={briefingBack} profile={profile} online={online && visible} target={briefingTarget} state={(dirty,busy)=>{setBriefingDirty(dirty);setBriefingBusy(busy);}} openChart={ticker=>openChart?.(ticker)} />}
           {panel === "position" && profile && <PositionCalculatorSheet profile={profile} online={online} />}
+          {panel === "trading" && profile && <TradingPage key={profile.subject} target={new URLSearchParams(location.search)} online={online && visible} stateChanged={(dirty, busy) => { setTradingDirty(dirty); setTradingBusy(busy); }} />}
           {panel === "update" && (
             <div className="more-panel">
               <dl className="mobile-facts more-facts">

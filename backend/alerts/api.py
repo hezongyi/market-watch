@@ -982,3 +982,9 @@ app.include_router(notification_center_router(authenticated))
 from .briefing_api import router as briefing_router  # noqa: E402
 
 app.include_router(briefing_router(authenticated))
+
+from .trading.api import bridge_router as trading_bridge_router  # noqa: E402
+from .trading.api import router as trading_router  # noqa: E402
+
+app.include_router(trading_router(authenticated))
+app.include_router(trading_bridge_router())

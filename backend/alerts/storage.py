@@ -1147,6 +1147,8 @@ def transaction():
 
 
 def bootstrap(db_engine=engine):
+    from .trading import models as trading_models  # noqa: F401
+
     # Serialize first start across the API and both workers on PostgreSQL.
     with db_engine.begin() as connection:
         if db_engine.dialect.name == "postgresql":

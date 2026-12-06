@@ -53,6 +53,7 @@ jobs:
     env:
       TEST_POSTGRES_URL: postgresql+psycopg://ci:ci@127.0.0.1:5432/ci
       CHART_ALERT_TEST_DATABASE_URL: postgresql+psycopg://ci:ci@127.0.0.1:5432/ci
+      TRADING_TEST_POSTGRES_URL: postgresql+psycopg://ci:ci@127.0.0.1:5432/trading_test
     services:
       postgres:
         image: postgres:14.24-bookworm
@@ -105,6 +106,8 @@ jobs:
           if version != "140024":
               raise SystemExit(f"expected PostgreSQL 14.24 (140024), got {version}")
           print(f"PostgreSQL server_version_num={version}")
+          with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+              connection.execute(text("CREATE DATABASE trading_test"))
 
       - name: Ruff changed Python files
         if: needs.changes.outputs.backend_changed == 'true'
@@ -279,6 +282,7 @@ jobs:
           node tests/mobile-watch-performance.browser.cjs
           node tests/mobile-alerts.browser.cjs
           node tests/mobile-pending.browser.cjs
+          node tests/mobile-trading.browser.cjs
           node tests/saved-layout-startup.browser.cjs
           node tests/chart-stream-shared.browser.cjs
           node tests/advanced-watchlist-layout.browser.cjs

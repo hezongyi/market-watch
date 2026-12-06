@@ -1,0 +1,29 @@
+{
+  "source": "290336983ea3efd43351d39c213d8508ede30561",
+  "host": "Ubuntu Docker",
+  "origin": "https://quant.kookvv.com:8443/m/",
+  "sampled_at": "2026-12-06T14:21:47.155774+00:00",
+  "updated": {
+    "web": {
+      "id": "36e09f2f58e751cad24d92f97f7a6acb22abaace977c2f72ba58bed2d6b56982",
+      "image": "sha256:d0bc9f5c116f0235c90904bc91fb960a76fa7ac06ef430c983d4a2b977a4ce67",
+      "started_at": "2026-12-06T14:20:47.709090056Z"
+    }
+  },
+  "previous_web": {
+    "id": "d4e7067dc2ed8cd5afcd53ad06e882e9ae07e748136e5eca583ca63992cce7ac",
+    "image": "sha256:51599a13c9f4dfe6089f0dcb726ea5e258555681fd7c535b0166ae8efe48ccfd",
+    "started_at": "2026-12-06T13:49:39.57402036Z"
+  },
+  "unchanged_services": [
+    "api",
+    "trading-worker",
+    "data-worker",
+    "notification-worker",
+    "market-runtime",
+    "ntfy",
+    "tls"
+  ],
+  "schema_change": false,
+  "rollback": "Restore only services.web.image from private run.before-layout.json and recreate web --no-build --no-deps. Keep all journals, bindings, data, other services and later configuration."
+}

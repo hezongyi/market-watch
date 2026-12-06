@@ -65,7 +65,7 @@ def signal_created(mapper, connection, signal):
 def phone_state(mapper, connection, note):
     if not any(inspect(note).attrs[key].history.has_changes() for key in ('status', 'ack_at', 'payload')):
         return
-    if note.kind == 'system':
+    if note.kind in ('system', 'trading'):
         _append(connection, 'system_notice', note.id, {'notification_id': note.id})
         return
     if _chart_signal(connection, note.signal_id):
@@ -77,7 +77,7 @@ def phone_state(mapper, connection, note):
 def phone_attempt(mapper, connection, attempt):
     note = connection.execute(select(Notification.__table__).where(
         Notification.id == attempt.notification_id)).mappings().first()
-    if note and note['kind'] == 'system':
+    if note and note['kind'] in ('system', 'trading'):
         _append(connection, 'system_notice', attempt.notification_id,
                 {'notification_id': attempt.notification_id})
         return

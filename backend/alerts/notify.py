@@ -94,7 +94,7 @@ def claim():
             .where(eligible, or_(
                 Notification.kind == "test",
                 Notification.kind == "briefing",
-                (Notification.kind == "system") & transport["enabled"],
+                (Notification.kind.in_(("system", "trading"))) & transport["enabled"],
                 (Notification.kind == "signal") & transport["enabled"]
                 & SignalRow.chart_alert_id.is_not(None) & SignalRow.watch_id.is_(None),
             ))
@@ -198,7 +198,7 @@ def claim():
             message = note.payload.get("message", "")
             alert_id = note.payload.get("context", {}).get("alert_id")
             click = notification_link(note.kind, alert=bool(alert_id),
-                notification_id=note.id if note.kind == "system" else None)
+                notification_id=note.id if note.kind in {"system", "trading"} else None)
         priority = config["priority"]
         if note.kind == "system":
             priority = min(priority, 2 if system_recovery else 3)

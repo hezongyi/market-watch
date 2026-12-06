@@ -59,7 +59,8 @@ def expected_roles():
                    and (role != "switch_activation" or settings.switch_auto_activate_enabled))
     return (tuple(f"market:{role}" for role in market)
             + tuple(f"data:{role}" for role in data_roles() if role != "data_ownership")
-            + tuple(f"notifications:{role}" for role in NOTIFICATION_ROLES))
+            + tuple(f"notifications:{role}" for role in NOTIFICATION_ROLES)
+            + (("trading:trading_management",) if settings.trading_runtime_enabled else ()))
 
 
 def key(role):
