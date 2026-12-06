@@ -1,6 +1,14 @@
 # 当前状态与后续事项
 
-更新：2026-12-05。此页是当前导航；专项验收保留原始日期、候选及边界，不批量改写历史文档。
+更新：2026-12-06。此页是当前导航；专项验收保留原始日期、候选及边界，不批量改写历史文档。
+
+## 12 月 6 日质量改进候选
+
+当前 main/tag 需求基线为 `v2.0.20` / `586d811004cb99ef6d04cbeed032abafec5171ef`。四项改进按 A→B→C 形成 Draft PR [#156](https://github.com/hezongyi/market-watch/pull/156)、[#157](https://github.com/hezongyi/market-watch/pull/157)、[#158](https://github.com/hezongyi/market-watch/pull/158)。构建身份、时段摘要、手机回归与 MT4 集成证据见[本轮验收](verification/v2020-quality-20261206/README.md)。
+
+已生成保留 MT4 的 API/Web 候选并完成隔离和手机测试；持久 mw-dev 尚未切换，有限时段配置仅完成只读预演（原 expired=2/missing=7，候选 valid=9）。另一 MT4 session 正在使用实例，切换窗口待用户协调。Android required 的 CI 入口已通过，main 保护追加须待 A 获准合并后落实。未合并、打正式 tag 或部署生产。
+
+以下是原 12 月 4–5 日状态快照，镜像不代表 12 月 6 日实时运行版本；后续切换前重新读取 launcher。
 
 ## 源码与检查
 
