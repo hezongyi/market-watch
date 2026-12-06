@@ -5,7 +5,8 @@
 .mobile-trading .trading-hash { overflow-wrap: anywhere; font-size: .85rem; color: var(--muted); }
 .mobile-trading .trading-plan-row { width: 100%; height: auto; min-height: 64px; justify-content: flex-start; white-space: normal; text-align: left; }
 .mobile-trading .trading-plan-row small { display: block; margin-top: 6px; color: var(--muted); }
-.mobile-trading [role="tablist"] { width: 100%; }
+.mobile-trading > [data-slot="tabs"] { display: flex; flex-direction: column; min-width: 0; gap: 16px; }
+.mobile-trading [role="tablist"] { width: 100%; height: auto; min-height: 50px; flex: none; }
 .mobile-trading [role="tab"] { min-height: 44px; }
 .mobile-trading [data-slot="button"], .mobile-trading input { min-height: 48px; }
 .mobile-trading .mobile-facts > div { align-items: start; gap: 12px; }

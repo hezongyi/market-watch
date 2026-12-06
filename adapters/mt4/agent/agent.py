@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
-from websockets.exceptions import ConnectionClosed
+from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import connect
 
 from .files import FileTerminal
@@ -69,7 +69,7 @@ def run(config):
                             if result:
                                 journal.save_result(key, result)
                                 ws.send(json.dumps({"type": "receipt", "body": result}))
-        except (OSError, ConnectionClosed, TimeoutError):
+        except (OSError, ConnectionClosed, InvalidStatus, TimeoutError):
             logging.warning("Bridge transport unavailable; reconnecting without replay")
             time.sleep(5)
 

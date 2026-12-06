@@ -66,6 +66,15 @@ const server = http.createServer(async (req, res) => {
    if (await page.locator('.mobile-app').getAttribute('data-theme') !== theme) await page.getByRole('button', { name: /显示主题/ }).click();
    await page.setViewportSize({ width, height: 812 }); await page.evaluate(f => document.documentElement.style.fontSize = f + 'px', font);
    await open(); await expect(dialog().getByText('Synthetic Demo ••••456')).toBeVisible();
+   const geometry = await dialog().evaluate(el => {
+    const list=el.querySelector('[role="tablist"]'), root=list.closest('[data-slot="tabs"]');
+    const panel=el.querySelector('[role="tabpanel"]'), r=root.getBoundingClientRect(), l=list.getBoundingClientRect(), p=panel.getBoundingClientRect();
+    return { root:r.width, list:l.width, panel:p.width, listBottom:l.bottom, panelTop:p.top, listHeight:l.height,
+      tabs:[...list.querySelectorAll('[role="tab"]')].map(t=>({width:t.getBoundingClientRect().width,height:t.getBoundingClientRect().height,top:t.getBoundingClientRect().top})) };
+   });
+   assert(geometry.list >= geometry.root-2 && geometry.panel >= geometry.root-2, 'tabs and panel span the trading width');
+   assert(geometry.panelTop >= geometry.listBottom-2 && geometry.listHeight < 100, 'horizontal tabs precede the panel');
+   assert(geometry.tabs.every(t=>t.width>=44 && t.height>=44 && Math.abs(t.top-geometry.tabs[0].top)<2), 'four touch tabs share one row');
    await shot(`overview-${theme}-${width}-${font}`);
    await dialog().getByRole('tab', { name: '计划', exact: true }).click();
    await dialog().getByRole('button', { name: /模拟计划/ }).click();

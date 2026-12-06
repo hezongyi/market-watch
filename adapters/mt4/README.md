@@ -32,6 +32,22 @@ needed. To run on login, a Windows scheduled task may invoke that same command w
 Python path and working directory; do not configure automatic startup on an unverified
 terminal. Status and diagnoses must redact token and account number.
 
+For a manually started Windows task, use `agent/run.ps1 -Python <venv-python.exe> -Config
+<private-config.json>` with no automatic trigger until verified. The wrapper waits for Python
+and redirects OS stdout/stderr handles directly. PowerShell5.1's native stderr redirection
+with ErrorActionPreference=Stop can otherwise kill the bridge on its first retry warning.
+The Python loop retries stale/missing EA snapshots and HTTP handshake failures (including
+the backend's short busy fence) without changing command IDs or deleting journals.
+Identity/protocol/ticket-precondition mismatches remain fatal and require investigation.
+
+`Stop-ScheduledTask` can leave the Start-Process Python child running. Before restarting,
+inspect Win32_Process and terminate only the Python venv redirector/interpreter whose
+command line exactly identifies this module and private config and whose executable is
+inside the isolated installation. Verify the old processes have exited, then start the
+manual task and check that its state remains Running and backend sequence advances.
+Never delete agent.lock or either execution journal to resolve ownership. A redirector
+and its child interpreter are one executor; a second independent interpreter is not.
+
 The agent and EA write durable receipt/execute records before handoff/calls. They never
 repeat an uncertain broker mutation. Unknown freezes the Linux account. A partial close
 that changes ticket is deliberately unknown until an explicit broker relation is verified;

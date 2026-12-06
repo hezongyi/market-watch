@@ -46,7 +46,7 @@ class FileTerminal:
     def snapshot(self):
         path = self.root / "snapshot.json"
         if time.time() - path.stat().st_mtime > 15:
-            raise ValueError("EA snapshot is stale")
+            raise OSError("EA snapshot is stale")
         snap = json.loads(path.read_text(encoding="utf-8-sig"))
         if snap["identity"] != self.identity or snap["identity"]["environment"] != "demo":
             raise ValueError("Demo terminal identity mismatch")

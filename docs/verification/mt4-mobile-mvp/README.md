@@ -141,7 +141,42 @@ money and USD budgets separately. The real terminal exposed the previous tick-si
 multiplier error; price increment now uses SYMBOL_TRADE_TICK_SIZE directly. QuoteClock.mqh
 waits for a newly observed tick and expires prices independently of frozen TimeCurrent.
 
-Trading source regressions, native MQL clock checks, installed-image WSS acceptance and
-updated development deployment evidence will be recorded below once completed. Prior
-Windows/Demo pending statements above describe the earlier candidate; actual broker-order
-round trips, live source warmup and deferred Android physical checks remain outstanding.
+The following continuation supersedes earlier unbound-account and Windows-pending status.
+
+- CHF source regressions:56 passed. Clean source ee9f18c6 installed API (no PYTHONPATH
+  source override), isolated PostgreSQL/migration/HTTP/MCP/WebSocket selection:59 passed.
+- The real Windows EA is attached and the TLS WSS bridge is bound. One CHF Demo account
+  remains **enabled=false**, EA **PermitDemoTrades=false**; backend and journal commands=0,
+  broker orders=0. Generations and snapshot sequences advance; trading worker is idle,
+  has fresh progress and no error. No live identity or original MT4 installation was modified.
+- Actual terminal shutdown produced offline/stale status. On restarting the separate terminal,
+  the same agent recovered automatically, retaining its journal. A real stale snapshot had
+  exposed a fatal ValueError; it is now a retryable OSError. Temporary handshake403 also
+  retries. Identity/protocol/ticket mismatches remain fatal. Regression first failed on the old
+  exception, then passed; recovery/management/CHF selection:30 passed.
+- PowerShell5.1 native stderr with ErrorActionPreference=Stop had killed the task wrapper on
+  the first warning. The checked-in run.ps1 uses direct OS redirection and waits for Python.
+  Stop-ScheduledTask left the old child alive; exact module/config/path-matched processes
+  were stopped, without deleting locks, then the formal task was started successfully.
+  One venv redirector/interpreter pair remains. See adapter README for the stop caveat.
+- Native QuoteClock test script **compiled but was not executed**; there is no eight-case
+  native runtime result. Actual cold-start/weekend snapshots retain observed_at=0, and
+  real terminal outage/recovery was verified. These are narrower evidence.
+- The old browser fixture missed a Tabs orientation error: four tabs were squeezed into a
+  vertical strip. Earlier screenshots are not final visual acceptance. A scoped column layout
+  and nonshrinking tablist fix the trading page. Added geometry assertions failed before the
+  fix and pass after it at375/412px, light/dark and100%/150% font. New screenshots were
+  visually checked; both independent reviewers report no P1/P2 for this patch.
+- ee9f18c6 CI [run47656722217](https://github.com/hezongyi/market-watch/actions/runs/47656722217)
+  completed successfully. The final recovery/layout follow-up CI is recorded in PR154.
+
+Latest local evidence is under `/tmp/mw-mt4-mvp-20261206-evidence/`; `browser-chf-layout/`
+contains corrected synthetic layouts. `browser-chf-installed/` and the old
+`dev-chf-readonly-412.png` show the earlier bad layout and are diagnostic evidence only.
+Final installed-Web and real authenticated screenshots are recorded after deployment below.
+
+Actual broker-order round trips, protection, partial-close ticket behavior and live dynamic
+source full warmup remain unverified. Market closure is not a passed execution check.
+Android physical-device checks and a new full backup/restore drill remain deferred.
+No real orders, production deployment, merge or formal tag. User assistance is currently
+unnecessary; only an unavoidable interactive login/confirmation would need the user.
