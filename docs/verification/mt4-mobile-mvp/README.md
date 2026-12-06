@@ -68,7 +68,7 @@ The deployed source is58d67a63, clean at build. [Exact images and prior versions
 [read-only HTTPS smoke](dev-readonly-smoke.json), [browser proof](browser/proof.json).
 
 The additive bf59→bg60 migration completed on the existing remote development PostgreSQL14.24.
-API/Web/notification worker were replaced; trading-worker was added (512MiB,0.5CPU,pool2).
+API/Web/notification/data workers were replaced; trading-worker was added (512MiB,0.5CPU,pool2).
 Ready, session-authenticated account empty-state, existing market directory, mobile shell and APK
 manifest returned200. WSS with verified TLS rejected an unbound executor403; a full real account
 WSS session remains untested. The trading loop reports idle/progress with no error and zero accounts.
@@ -76,7 +76,8 @@ Actual installed Web, verified TLS/session and unbound trading drawer were check
 with no page errors or blocked writes: [runtime browser proof](dev-browser-proof.json),
 [development screenshot](dev-unbound-412.png). The helper initially lacked NSS dlopen modules;
 read-only copied modules fixed that test-container problem without changing the application.
-Unrelated data/market/TLS/ntfy containers retained exact IDs/start times; APK manifest is unchanged.
+The data worker was subsequently updated for trading-plan history reference retention, after
+verifying all deployed Python files against the candidate. Market/TLS/ntfy containers retained exact IDs/start times; APK manifest is unchanged.
 
 To start/stop only this background service with the actual persistent config:
 
@@ -85,9 +86,9 @@ docker compose -p mw-dev -f ~/.local/share/market-watch-dev/updates/mw-mobile-re
 docker compose -p mw-dev -f ~/.local/share/market-watch-dev/updates/mw-mobile-resume-20261117/run.json stop trading-worker
 ```
 
-Application rollback: stop trading-worker; restore only the prior API/Web/notification image
+Application rollback: stop trading-worker; restore only the prior API/Web/notification/data image
 references and original trading-monitor flags from the private saved config, then recreate those
-three services with --no-build --no-deps. Retain the additive trading tables/evidence; do not downgrade
+four services with --no-build --no-deps. Retain the additive trading tables/evidence; do not downgrade
 the schema or restore a full old config over later unrelated edits. Exact previous images are above.
 The repository launcher now recognizes trading-worker; the existing installed launcher still imports
 the other main worktree, so the explicit Compose command above is the service-specific control.
@@ -106,3 +107,8 @@ Example [plan at150% text](browser/plan-light-375-21.png), [touch before release
   the user deferred that checklist and a new full backup/restore drill.
 - No real orders, production deployment, merge or formal tag. Do not remove journals or retry
   uncertain broker operations to make tests pass. Daily trading assistant is a separate task.
+
+Additional deployment/notification regression:34 passed,62 subtests. The first tooling run
+lacked Docker CLI inside the test container; rerun with read-only Docker/Compose binaries
+passed, without Docker socket or daemon operations. CI now runs the browser trading regression
+and PostgreSQL trading concurrency/migration tests in a dedicated trading_test database.

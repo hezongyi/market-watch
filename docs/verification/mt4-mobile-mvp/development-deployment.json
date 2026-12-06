@@ -12,6 +12,9 @@
     },
     "notification-worker": {
       "image": "sha256:233bb3384e3196ac8a0add86e7500d8e4b424f4cd1dcf099ea4668b3a5a2a845"
+    },
+    "data-worker": {
+      "image": "sha256:f291065d5a9587d348d939322f68e817889447e8efb7c6b69a6814fe8afa9359"
     }
   },
   "candidate": {
@@ -34,13 +37,18 @@
       "image": "sha256:e426d6ecac8612489978798fd89e06921ade99002b0ab6afeca46f54ae20bb67",
       "container": "371dc0c52d577f8f4b1fded544e195c2f05f10eb9c7e1dd3e61ecee432169abb",
       "started_at": "2026-12-06T02:52:13.930067213Z"
+    },
+    "data-worker": {
+      "image": "sha256:e426d6ecac8612489978798fd89e06921ade99002b0ab6afeca46f54ae20bb67",
+      "container": "c9970e50145a41294939106c44c223ff684a62af3ce10cafd78cb3c74fdb5b5e",
+      "started_at": "2026-12-06T02:58:49.531643552Z",
+      "reason": "trading revision references participate in history retention"
     }
   },
   "schema_before": "bf59_history_block_sharing",
   "schema_after": "bg60_trading",
   "bound_trading_accounts": 0,
   "unrelated_services_preserved": [
-    "data-worker",
     "market-runtime",
     "tls",
     "ntfy"

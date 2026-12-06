@@ -29,5 +29,11 @@
     "bytes": 344,
     "unchanged": true
   },
-  "unrelated_services_preserved": true
+  "unrelated_services_preserved": true,
+  "unchanged_services": [
+    "market-runtime",
+    "tls",
+    "ntfy"
+  ],
+  "data_worker_updated_for_history_reference_protection": true
 }
