@@ -87,6 +87,8 @@ const server = http.createServer(async (req, res) => {
   await expect(nativeZero()).toHaveCount(0);assert(!pref.content.value.lists[0].symbols.includes('MWP:N0'),'other group membership is hidden globally');
   const nativeOne=()=>rows().filter({hasNotText:'自建'}).filter({has:page.locator('strong').filter({hasText:/^ITEM1$/})}).first();
   const searchCallsBeforeAdd=calls.length;
+  await nativeOne().getByRole('button',{name:'添加 ITEM1',exact:true}).scrollIntoViewIfNeeded();
+  await settle();
   const nativeY=(await nativeOne().boundingBox()).y;
   await nativeOne().getByRole('button',{name:'添加 ITEM1',exact:true}).click();
   await expect(nativeOne().getByRole('button',{name:'已添加 ITEM1',exact:true})).toBeDisabled();
