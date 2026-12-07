@@ -3,6 +3,9 @@
 All eight tools are registered in `alerts.trading.capabilities`. Input schemas are generated
 from `alerts.trading.schemas`; HTTP and MCP call the same transaction-only Interface.
 
+For the configured development Agent, official HTTPS SDK client and phone approval workflow,
+see [Agent connection runbook](../runbooks/trading-mcp-agent.md).
+
 | Tool | Scope | Input model |
 | --- | --- | --- |
 | trading_get_state | trading:read | StateQuery |
