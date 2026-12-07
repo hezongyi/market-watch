@@ -223,3 +223,36 @@ journals/locks intact. Close only the separate Demo terminal when stopping MT4.
 For application rollback restore only the previous Web image reference from the private
 run.before-layout.json and run Compose up --no-build --no-deps web. The previous image is
 recorded in the deployment JSON; do not overwrite the whole config or alter the database.
+
+
+## 开市前准备阶段更新
+
+用户要求本阶段先完成开发和本地验证，延后PR/CI。最新运行候选、五项工作、
+真实原生测试和连续模拟结果以 [开市前阶段记录](preopen/README.md) 为准；
+这优先于上文旧版本、旧截图和QuoteClock“仅编译”的状态。
+操作手册见 [Demo准备与验收](../../../adapters/mt4/ACCEPTANCE.md)。
+本阶段改动仍未提交，不能用基础HEAD替代运行源码身份。
+
+## 开市后真实 Demo 阶段更新
+
+最新记录见 [2026-12-07 开市联验](open-20261207/README.md)，优先于上文“周末只读/未下单”的旧状态。
+CHF Demo 已完成三品种基础往返、四类挂单，以及后台连续半平换 ticket 自动恢复、余仓全平和到期撤单。
+12个计划归档、32条指令成功、0订单/0在途/0 unknown；账户和EA已恢复禁用。
+104项本地回归通过；动态来源日历及真实完整条件计划仍有缺项。全部未提交，继续按用户要求延后PR/CI。
+
+## 动态计划及断线恢复补充完成
+
+最新状态见 [2026-12-07 补充验收](closure-20261207/README.md)，优先于上一节尚有缺项的状态。
+三品种有限运行日历已复核，USDCAD白名单及日历已补齐；三品种当前修订的真实H4 ATR已预热。
+一份真实黄金Demo计划已完成自建ATR条件穿越入场、实际成交价R保本、原份额两次各半退出、
+远价挂单到期撤销及归档。独立隔离PG另完成真实券商丢回报、应用WebSocket断开与SSH执行进程重建，
+unknown后同UUID恢复，禁止再次交付；不混称公网WSS丢包或API进程重启。
+最终开发账本14计划归档/38指令成功，隔离故障库2指令成功；终端journal40、0未决、0订单。
+账户和EA再次禁用，正常桥接在线，短期会话已撤销。120项本地回归通过，未提交、PR/CI仍暂缓。
+Android真机、新全库恢复和原H4根部策略继续按原边界保留。
+
+## 日历续期与集中提交
+
+用户随后授权执行日历续期/提醒，以及本阶段统一提交、PR和CI；历史“暂缓PR/CI”说明不再限制本轮。
+最新运行配置、提醒和验证见 [阶段收口](stage-close-20261207/README.md)。三品种审核窗续到
+2026-12-14 SG08:00，提前24小时及到期各一次提醒；不自动续期、不启用交易。

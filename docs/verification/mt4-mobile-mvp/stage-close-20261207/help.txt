@@ -1,0 +1,112 @@
+Hours of operation in OANDA Asia Pacific
+Skip To Main Content
+Account
+Settings
+Logout
+placeholder
+Account
+Settings
+Logout
+Filter:
+All Files
+Submit Search
+You are here:
+You are currently viewing information relevant to
+OANDA Asia Pacific
+. If you have contracted with
+another
+OANDA
+division
+, select that division from the dropdown list to switch to the relevant site
+Division
+OANDA Corporation
+OANDA (Canada) Corporation
+OANDA Europe Limited
+OANDA Australia
+OANDA Asia Pacific
+OANDA Global Markets
+OANDA TMS
+Hours of operation in
+OANDA Asia Pacific
+When can I trade?
+Our hours of operation
+coincide with the global financial markets. The trading hours are subject to change during daylight saving time and certain public holidays.
+Can I open or close positions when the markets are closed?
+You cannot close existing positions or open new positions when the markets are closed. You can, however, place or modify entry, stop-loss
+, take-profit and trailing stop
+orders.
+What should I keep in mind during market closing hours ?
+Spreads (the difference between the bid price and ask price) typically widen daily for non-FX CFDs and before the markets close for all other asset classes, and could trigger orders and/or margin
+closeouts
+.
+Ensure that you maintain sufficient margin in your
+OANDA
+Trade
+The actual execution of buying or selling an asset, resulting in a completed transaction.
+account at all times to avoid a margin
+closeout
+. To reduce the risk of a margin
+closeout
+, you could consider various options, such as
+to reduce or close
+your overall positions or
+add
+more funds to your
+OANDA
+Trade
+account. To reduce the likelihood of unwanted order execution, you could also consider options such as widening your take-profits
+, stop-losses or trailing-stops
+prior to the market close.
+What should I keep in mind when the market resumes trading?
+Market prices may significantly change or “gap” when the market resumes trading. This change could trigger orders, which would be executed at the prevailing market rate. For example, if a price moves against you, a stop-loss order may be triggered at a different price to the price specified on your order. This could result in additional losses.
+Why can’t I trade some instruments during the hours of operation?
+We do not guarantee to quote all instruments during our hours of operation. There are numerous market reasons which may cause an instrument to either temporarily or permanently be withdrawn, hence preventing the opening of new positions.
+Trading
+Instruments
+Tools
+Accounts
+Hours of operation
+Holiday trading hours
+Products
+Forex CFDs
+Share CFDs
+Indices CFDs
+Commodities CFDs
+Crypto CFDs
+Platforms
+OANDA mobile
+OANDA web
+TradingView
+MetaTrader 4
+MetaTrader 5
+Resources
+Help
+Skills and insights
+News and views
+About
+OANDA Group
+Awards
+Become a partner
+Careers
+Legal documents
+Security practices
+Cookies Settings
+Get started with the OANDA app
+Download on the App store
+Get it on Google Play
+Trade
+The actual execution of buying or selling an asset, resulting in a completed transaction.
+on TradingView
+Singapore
+© 1996 -
+2026
+OANDA Corporation. All rights reserved. "OANDA", "fxTrade" and OANDA's "fx" family of trademarks are owned by OANDA Corporation. All other trademarks appearing on this website are the property of their respective owners.
+Contracts for Difference (CFDs) are leveraged products and carry a high level of risk. It may not be suitable for everyone. We advise you to carefully consider whether trading is appropriate for you in light of your personal circumstances. You may lose more than you deposit. Information on this website is general in nature. It should not be construed as investment or financial advice. We recommend that you seek independent financial advice and ensure you fully understand the risks involved before trading. Trading through an online platform carries additional risks. Refer to our legal section
+here
+.
+OANDA Asia Pacific Pte Ltd (Co. Reg. No 200704926K) holds a Capital Markets Services Licence issued by the Monetary Authority of Singapore.
+OANDA Asia Pacific Pte Ltd has its office at 1 Raffles Place #26-02, One Raffles Place Tower 1 Singapore 048616.
+This advertisement has not been reviewed by the Monetary Authority of Singapore.
+Leverage
+The use of borrowed capital to open positions larger than what the actual capital permits.
+trading is high risk. Losses can exceed deposits.

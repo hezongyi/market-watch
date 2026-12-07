@@ -1,0 +1,26 @@
+[
+  {
+    "name": "hours",
+    "url": "https://www.oanda.com/sg-en/trading/hours-of-operation/",
+    "final_url": "https://www.oanda.com/sg-en/trading/hours-of-operation/",
+    "status": 200,
+    "at": "2026-12-07T03:09:09.905120+00:00",
+    "sha256": "1eaca3f5a0f96eb6b765899fae64b359ee0204a165304a9ce7d9ca1a0d619d2b"
+  },
+  {
+    "name": "holidays",
+    "url": "https://www.oanda.com/sg-en/trading/holiday-trading-hours/",
+    "final_url": "https://www.oanda.com/sg-en/trading/holiday-trading-hours/",
+    "status": 200,
+    "at": "2026-12-07T03:09:12.244517+00:00",
+    "sha256": "0f03f8b9b97992a96dec01b89edc2c1204bdbfbfdb3438397881ad352bf4558a"
+  },
+  {
+    "name": "help",
+    "url": "https://help.oanda.com/sg/en/faqs/hours-of-operation.htm",
+    "final_url": "https://help.oanda.com/sg/en/faqs/hours-of-operation.htm",
+    "status": 200,
+    "at": "2026-12-07T03:09:14.765986+00:00",
+    "sha256": "12a3bdcdf1342924474c9512de8f3a282ffb0ed8482324f084d0ab22506aedcc"
+  }
+]

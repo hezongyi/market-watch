@@ -1,0 +1,17 @@
+{
+  "classification": "F1",
+  "isolated_postgres": true,
+  "installed_package_path": "/usr/local/lib/python3.11/site-packages/alerts",
+  "installed_tests": 157,
+  "duration_seconds": 33.51,
+  "source_reminder_notification_tests": 43,
+  "ruff_changed_python_files": 26,
+  "ruff": "passed",
+  "diff_check": "passed",
+  "money_format": "passed",
+  "reviews": {
+    "standards": "no new P1/P2",
+    "spec": "no new P1/P2"
+  },
+  "no_real_notifications_sent": true
+}

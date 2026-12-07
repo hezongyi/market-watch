@@ -42,6 +42,10 @@ def obsolete_system_notice(db, note, *, at):
     incident = payload.get("incident_id", "")
     if payload.get("resolved_at"):
         return True
+    if incident.startswith("session-review:"):
+        from .live_session_review import current_notice
+
+        return not current_notice(note, at=at)
     if incident.startswith("price:"):
         from .storage import ChartAlert
 
