@@ -66,7 +66,7 @@ self.addEventListener('fetch',event=>{
 writeFileSync(new URL("m/sw.js", dist), worker);
 writeFileSync(
   new URL("m/shell-manifest.json", dist),
-  JSON.stringify({ version, files }, null, 2) + "\n",
+  JSON.stringify({ version, files, build: JSON.parse(readFileSync(new URL("build-info.json", dist))) }, null, 2) + "\n",
 );
 console.log(
   `Mobile shell ${version}: ${files.length} public resources; native library excluded`,

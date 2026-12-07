@@ -130,4 +130,4 @@ def test_usdcad_reviewed_regular_fx_preserves_daily_edges_and_expiry():
                           at('2026-12-07T02:00:00+00:00'))['market_session'] == 'unknown'
     import pytest
     with pytest.raises(ValueError, match='only'):
-        generator()(scope, start, end, ['NZD_USD'])
+        generator()(scope, start, end, ['EUR_CHF'])

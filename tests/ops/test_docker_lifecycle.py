@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -63,6 +64,76 @@ class AcceptanceNameTests(unittest.TestCase):
 
 
 class BuildDefaultsTests(unittest.TestCase):
+    def test_compose_metadata_follows_each_services_own_context(self):
+        with tempfile.TemporaryDirectory() as directory:
+            contexts = [Path(directory) / name for name in ("api", "web")]
+            for context in contexts:
+                context.mkdir()
+                (context / "Dockerfile").write_text("FROM scratch\n")
+            config = {"services": {
+                "api": {"image": "fixture:api", "build": {"context": str(contexts[0])}},
+                "web": {"image": "fixture:web", "build": {"context": str(contexts[1])}},
+                "database": {"image": "postgres:14.24"},
+            }}
+            identities = {
+                contexts[0]: {"source_sha": "a" * 40, "source_tag": "v-fixture", "dirty": False},
+                contexts[1]: {"source_sha": None, "source_tag": None, "dirty": None},
+            }
+            labels = {m.PREFIX + "built-at": "2026-12-06T00:00:00+00:00"}
+            args = SimpleNamespace(repo=directory, project="mw-test", env_file=None,
+                                   file=[], base_source="registry", services=[])
+            docker = mock.Mock()
+            docker.json.return_value = config
+
+            def capture_override(*cmd, **kwargs):
+                override = json.loads(Path(cmd[cmd.index("--file") + 1]).read_text())
+                self.assertEqual(set(override["services"]), {"api", "web"})
+                for name, context in zip(("api", "web"), contexts):
+                    build = override["services"][name]["build"]
+                    artifact = json.loads(build["args"]["MW_BUILD_INFO"])
+                    self.assertEqual(artifact, {**identities[context], "built_at": labels[m.PREFIX + "built-at"]})
+                    self.assertEqual(build["labels"]["org.opencontainers.image.revision"], artifact["source_sha"] or "")
+                    self.assertEqual(build["labels"]["org.opencontainers.image.created"], artifact["built_at"])
+
+            docker.run.side_effect = capture_override
+            with mock.patch.object(m, "labels_for", return_value=labels), \
+                 mock.patch.object(m, "source_identity", side_effect=lambda context: identities[context]), \
+                 mock.patch.object(m, "check_build_tag"):
+                m.compose(docker, args)
+            docker.run.assert_called_once()
+
+    def test_context_identity_uses_exact_clean_tag_and_never_another_repo(self):
+        with tempfile.TemporaryDirectory() as directory:
+            context = Path(directory)
+            def git(*args):
+                return subprocess.check_output(["git", "-C", str(context), *args]).decode().strip()
+            self.assertIsNone(m.source_identity(context)["source_sha"])
+            git("init", "-q")
+            git("config", "user.email", "fixture@example.invalid")
+            git("config", "user.name", "fixture")
+            (context / "source").write_text("first")
+            git("add", ".")
+            git("commit", "-qm", "first")
+            git("tag", "v1")
+            (context / ".git/info").mkdir(exist_ok=True)
+            (context / ".git/info/exclude").write_text("ignored/\n")
+            ignored = context / "ignored"
+            ignored.mkdir()
+            (ignored / "Dockerfile").write_text("FROM scratch")
+            self.assertIsNone(m.source_identity(ignored)["source_sha"], "ignored custom contexts cannot inherit a parent tag")
+            identity = m.source_identity(context)
+            self.assertEqual(identity, {"source_sha": git("rev-parse", "HEAD"), "source_tag": "v1", "dirty": False})
+            (context / "source").write_text("dirty")
+            self.assertTrue(m.source_identity(context)["dirty"])
+            self.assertIsNone(m.source_identity(context)["source_tag"])
+            git("commit", "-qam", "next")
+            self.assertIsNone(m.source_identity(context)["source_tag"], "ancestor tags are not artifact versions")
+            labels = m.context_labels({m.PREFIX + "built-at": "2026-12-06T00:00:00Z"}, context)
+            artifact = json.loads(m.artifact_build_arg(labels).split("=", 1)[1])
+            self.assertEqual(artifact["source_sha"], git("rev-parse", "HEAD"))
+            self.assertEqual(artifact["source_sha"], labels["org.opencontainers.image.revision"])
+            self.assertEqual(artifact["built_at"], labels["org.opencontainers.image.created"])
+
     def test_default_component_sources_and_dockerfile(self):
         for component, directory, dockerfile in (
             ("api", ROOT, ROOT / "Dockerfile"),

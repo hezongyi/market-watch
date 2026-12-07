@@ -1,10 +1,10 @@
 # OANDA 有限运行会话规则复核
 
-适用 EUR_USD、GBP_USD、USD_CAD、XAU_USD 的 OANDA SG / v20 Practice 运行状态与调度。配置入口为 `ALERTS_OANDA_LIVE_SESSION_PROFILES`，生成器为 `scripts/oanda_live_sessions.py`。本说明不授权生产配置更新或重启。
+适用 EUR_USD、GBP_USD、USD_CAD、USD_JPY、AUD_USD、AUD_JPY、GBP_JPY、NZD_USD、XAU_USD 的 OANDA SG / v20 Practice 运行状态与调度。配置入口为 `ALERTS_OANDA_LIVE_SESSION_PROFILES`，生成器为 `scripts/oanda_live_sessions.py`。本说明不授权生产配置更新或重启。
 
 ## 审核与生成
 
-1. 重新阅读 [SG 常规时段](https://www.oanda.com/sg-en/trading/hours-of-operation/)及 [假日安排](https://www.oanda.com/sg-en/trading/holiday-trading-hours/)，保存获取时刻、适用实体与所选日期。常规表只支持生成器的四个白名单品种；若窗口有特殊安排，先核实并显式表达特殊闭市，不能直接使用常规表输出。
+1. 重新阅读 [SG 常规时段](https://www.oanda.com/sg-en/trading/hours-of-operation/)及 [假日安排](https://www.oanda.com/sg-en/trading/holiday-trading-hours/)，保存获取时刻、适用实体与所选日期。常规表只支持生成器的九个白名单品种；若窗口有特殊安排，先核实并显式表达特殊闭市，不能直接使用常规表输出。
 2. 从私有部署配置核对完整身份：`source=oanda`、`channel=v20`、`environment=practice`、精确 `provider_symbol` 和不透明 `account_scope`。scope 不提交、不写入报告，也不使用实际账号代替。
 3. 选有时区且不超过七天的审核窗。到期前重新核对官方证据；跨 DST 时核对纽约当地时间与 UTC 的换算，跨假日时核对对应日期。不得只延长旧配置日期或自动无限续期。
 4. 在私有目录生成候选。以下 scope 为占位符，实际参数由私有配置读取；避免将真实值放入共享日志或命令历史。
@@ -23,6 +23,8 @@
 5. 脱敏核对候选与旧配置：品种、revision、审核窗、时区、每周闭市范围、特殊闭市、完整身份是否一致。报告只记录身份匹配结果，不记录 scope 原值。
 
 ## 判读与验证
+
+NZD_USD 另有 Auckland 当地暂停，生成器在有限窗内转换为 UTC closures；七天上限按 UTC 实际时长核验。九品种只代表生成器支持，配置应用仍按当前目标和证据选择；不会自动扩大现有三品种的后台到期通知。
 
 FX 的官方纽约时间为 17:05–16:59，黄金为 18:05–16:59。实现只确认完整闭市内部，收市分钟及复市前边界仍为 unknown；`next_session_at` 指闭市内部结束边界。`scheduled_open` 只代表计划，不证明报价或 M1 可用。
 

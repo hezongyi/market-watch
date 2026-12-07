@@ -69,10 +69,10 @@ const server = http.createServer(async (req, res) => {
  const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||undefined});
  const context=await browser.newContext({viewport:{width:375,height:812},isMobile:true,hasTouch:true,serviceWorkers:'block'}),page=await context.newPage();
  page.on('pageerror',e=>errors.push(e.message));
- const dialog=()=>page.getByRole('dialog').last(), rows=()=>page.locator('.symbol-search-row');
+ const dialog=()=>page.getByRole('dialog').last(), rows=()=>dialog().locator('.symbol-search-row');
  const settle=()=>page.waitForTimeout(400);
  const close=async()=>{await dialog().getByRole('button',{name:'关闭',exact:true}).click();await settle();};
- const bottom=async()=>{await page.locator('.symbol-search-footer').scrollIntoViewIfNeeded();await settle();};
+ const bottom=async()=>{await dialog().locator('.symbol-search-footer').scrollIntoViewIfNeeded();await settle();};
  try {
   await page.goto('http://127.0.0.1:'+server.address().port+'/m/watch');await page.getByLabel('密码',{exact:true}).fill('fixture');await page.getByRole('button',{name:'登录',exact:true}).click();
   await checkHeaderFeedback(page,page.getByRole('button',{name:'添加自选',exact:true}));
@@ -87,6 +87,8 @@ const server = http.createServer(async (req, res) => {
   await expect(nativeZero()).toHaveCount(0);assert(!pref.content.value.lists[0].symbols.includes('MWP:N0'),'other group membership is hidden globally');
   const nativeOne=()=>rows().filter({hasNotText:'自建'}).filter({has:page.locator('strong').filter({hasText:/^ITEM1$/})}).first();
   const searchCallsBeforeAdd=calls.length;
+  await nativeOne().getByRole('button',{name:'添加 ITEM1',exact:true}).scrollIntoViewIfNeeded();
+  await settle();
   const nativeY=(await nativeOne().boundingBox()).y;
   await nativeOne().getByRole('button',{name:'添加 ITEM1',exact:true}).click();
   await expect(nativeOne().getByRole('button',{name:'已添加 ITEM1',exact:true})).toBeDisabled();
@@ -139,7 +141,7 @@ const server = http.createServer(async (req, res) => {
   await page.getByRole('link',{name:'自选',exact:true}).click();
   await page.getByRole('button',{name:'添加自选',exact:true}).click();
   await expect(rows().first()).toBeVisible();
-  await expect(page.locator('.symbol-search-footer')).toContainText('正在加载');
+  await expect(dialog().locator('.symbol-search-footer')).toContainText('正在加载');
   const watchY=(await dialog().getByRole('searchbox').boundingBox()).y;
   await page.waitForTimeout(1400);
   assert(Math.abs((await dialog().getByRole('searchbox').boundingBox()).y-watchY)<1,'cached watch refresh keeps input position');
@@ -147,7 +149,7 @@ const server = http.createServer(async (req, res) => {
   await page.getByRole('link',{name:'数据',exact:true}).click();
   await page.getByRole('button',{name:'添加自建',exact:true}).click();
   await expect(page.locator('.data-catalog-row').first()).toBeVisible();
-  await expect(page.locator('.symbol-search-footer')).toContainText('正在加载');
+  await expect(dialog().locator('.symbol-search-footer')).toContainText('正在加载');
   const createY=(await dialog().getByRole('searchbox').boundingBox()).y;
   await page.waitForTimeout(1400);
   assert(Math.abs((await dialog().getByRole('searchbox').boundingBox()).y-createY)<1,'cached create refresh keeps input position');
@@ -155,7 +157,7 @@ const server = http.createServer(async (req, res) => {
   assert.deepEqual(await page.evaluate(()=>window.__searchHints),[]);
   await context.setOffline(true);
   await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
-  await expect(page.locator('.symbol-search-footer')).toContainText('离线');
+  await expect(dialog().locator('.symbol-search-footer')).toContainText('离线');
   await expect(dialog()).not.toContainText(/上次目录|联网后核验/);
   await context.setOffline(false);searchDelay=0;await close();
   // Advanced filters are opt-in, shared by both adding flows, and qualify every

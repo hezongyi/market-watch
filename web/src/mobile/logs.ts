@@ -1,3 +1,4 @@
+import { WEB_BUILD, parseHealth, type HealthResponse } from "./health";
 /** Local support history. Reuses the v2 records store; no database upgrade/reset. */
 import {
   readSnapshot,
@@ -152,8 +153,20 @@ function persist(value: Bucket) {
     });
   }, 80);
 }
+let serverBuilds: { readAt: number; build: HealthResponse["build"]; roles: HealthResponse["roles"] } | undefined;
+export function setServerBuilds(value: unknown, readAt: number, target?: Profile) {
+  if (!target || !profileActive(target) || key(target) !== key(profile)) return;
+  const parsed = parseHealth(value);
+  serverBuilds = { readAt, build: parsed.build, roles: parsed.roles };
+}
+export function diagnosticVersions() {
+  return { web: WEB_BUILD, appVersion, server: serverBuilds ? structuredClone(serverBuilds) : null,
+    serverEvidence: serverBuilds ? "last_checked" : "unknown" };
+}
 export function setLogProfile(value?: Profile) {
-  profile = value || profileFor(location.origin, "anonymous");
+  const next = value || profileFor(location.origin, "anonymous");
+  if (key(next) !== key(profile)) serverBuilds = undefined;
+  profile = next;
   const current = bucket();
   void load(current).then(() => persist(current));
   emit();
@@ -226,6 +239,7 @@ export const logSnapshot = () => bucket().state;
 addEventListener("mw-mobile-local-cleared", () => {
   for (const value of buckets.values()) clearTimeout(value.timer);
   buckets.clear();
+  serverBuilds = undefined;
   profile = profileFor(location.origin, "anonymous");
   const current = bucket();
   // clearOrigin has fenced old profiles but its delete transaction is pending.

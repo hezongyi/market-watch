@@ -1,0 +1,74 @@
+[
+  {
+    "image": "market-watch-api:v2020-quality-cb12f45f",
+    "id": "sha256:6b30469551ad7ada416d46184270ef585f7a251ad67c8a6d57365b611b125fc9",
+    "labels": {
+      "io.market-watch.built-at": "2026-12-06T14:58:27.236791+00:00",
+      "io.market-watch.commit": "cb12f45f79e63612e96df7dd2e2dc86bdfb6487f",
+      "io.market-watch.dirty": "false",
+      "io.market-watch.expires-at": "2026-12-13T14:58:27.236791+00:00",
+      "io.market-watch.managed": "true",
+      "io.market-watch.project": "mw-dev",
+      "io.market-watch.purpose": "acceptance",
+      "io.market-watch.source-tag": "",
+      "io.market-watch.task": "mw-v2020-quality-20261206",
+      "org.opencontainers.image.created": "2026-12-06T14:58:27.236791+00:00",
+      "org.opencontainers.image.revision": "cb12f45f79e63612e96df7dd2e2dc86bdfb6487f",
+      "org.opencontainers.image.version": ""
+    }
+  },
+  {
+    "image": "market-watch-api:quality-mt4-integration-1",
+    "id": "sha256:141a26d787d8f65846b5e950b03136f7806e555a2aa2749ecb9804cd12ab1111",
+    "labels": {
+      "io.market-watch.built-at": "2026-12-06T15:01:07.926076+00:00",
+      "io.market-watch.commit": "20ad7202c5e5a80b5713dd1d5fca7cdf56e7ca73",
+      "io.market-watch.dirty": "false",
+      "io.market-watch.expires-at": "2026-12-13T15:01:07.926076+00:00",
+      "io.market-watch.managed": "true",
+      "io.market-watch.project": "mw-dev",
+      "io.market-watch.purpose": "acceptance",
+      "io.market-watch.source-tag": "",
+      "io.market-watch.task": "mw-v2020-quality-20261206",
+      "org.opencontainers.image.created": "2026-12-06T15:01:07.926076+00:00",
+      "org.opencontainers.image.revision": "20ad7202c5e5a80b5713dd1d5fca7cdf56e7ca73",
+      "org.opencontainers.image.version": ""
+    }
+  },
+  {
+    "image": "market-watch-api:quality-mt4-integration-2",
+    "id": "sha256:8274e1784a3245ac7699404d64a454dd3d13d97b7c99556fef6997740410f172",
+    "labels": {
+      "io.market-watch.built-at": "2026-12-06T15:05:32.481745+00:00",
+      "io.market-watch.commit": "a570dcbddf89469869850d3705ccecb453e51139",
+      "io.market-watch.dirty": "false",
+      "io.market-watch.expires-at": "2026-12-13T15:05:32.481745+00:00",
+      "io.market-watch.managed": "true",
+      "io.market-watch.project": "mw-dev",
+      "io.market-watch.purpose": "acceptance",
+      "io.market-watch.source-tag": "",
+      "io.market-watch.task": "mw-v2020-quality-20261206",
+      "org.opencontainers.image.created": "2026-12-06T15:05:32.481745+00:00",
+      "org.opencontainers.image.revision": "a570dcbddf89469869850d3705ccecb453e51139",
+      "org.opencontainers.image.version": ""
+    }
+  },
+  {
+    "image": "market-watch-web:quality-mt4-integration-1",
+    "id": "sha256:00a957fb8fd02bf2b19289e784b18a1998671bddf64a513f3583f2cd6e7afa56",
+    "labels": {
+      "io.market-watch.built-at": "2026-12-06T15:02:38.940978+00:00",
+      "io.market-watch.commit": "20ad7202c5e5a80b5713dd1d5fca7cdf56e7ca73",
+      "io.market-watch.dirty": "false",
+      "io.market-watch.expires-at": "2026-12-13T15:02:38.940978+00:00",
+      "io.market-watch.managed": "true",
+      "io.market-watch.project": "mw-dev",
+      "io.market-watch.purpose": "acceptance",
+      "io.market-watch.source-tag": "",
+      "io.market-watch.task": "mw-v2020-quality-20261206",
+      "org.opencontainers.image.created": "2026-12-06T15:02:38.940978+00:00",
+      "org.opencontainers.image.revision": "20ad7202c5e5a80b5713dd1d5fca7cdf56e7ca73",
+      "org.opencontainers.image.version": ""
+    }
+  }
+]

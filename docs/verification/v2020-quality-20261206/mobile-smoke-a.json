@@ -1,0 +1,30 @@
+[
+  {
+    "name": "login",
+    "status": 0,
+    "signal": null,
+    "duration_ms": 18848,
+    "output": "/workspace/web/artifacts/mobile-smoke/login"
+  },
+  {
+    "name": "data-workflow",
+    "status": 0,
+    "signal": null,
+    "duration_ms": 104587,
+    "output": "/workspace/web/artifacts/mobile-smoke/data-workflow"
+  },
+  {
+    "name": "symbol-search",
+    "status": 0,
+    "signal": null,
+    "duration_ms": 60793,
+    "output": "/workspace/web/artifacts/mobile-smoke/symbol-search"
+  },
+  {
+    "name": "more",
+    "status": 0,
+    "signal": null,
+    "duration_ms": 106316,
+    "output": "/workspace/web/artifacts/mobile-smoke/more"
+  }
+]
