@@ -1,0 +1,299 @@
+{
+  "ready": {
+    "status": "ready",
+    "time": 1796635268810
+  },
+  "api_build": {
+    "source_sha": "288e59cb9e202acba550a2e807f8df4336eaee18",
+    "source_tag": null,
+    "dirty": false,
+    "built_at": "2026-12-07T09:15:39.653391+00:00"
+  },
+  "roles": {
+    "market_runtime": [
+      {
+        "role": "pricing",
+        "state": "running",
+        "build": null
+      },
+      {
+        "role": "realtime",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "composite_aggregate",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "alert_indicator",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "chart_alert",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "switch_activation",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "market_ownership",
+        "state": "idle",
+        "build": null
+      }
+    ],
+    "data_runtime": [
+      {
+        "role": "provider_live_oanda",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "provider_warm_oanda",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "provider_live_binance",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "provider_warm_binance",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "provider_live_yahoo",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "provider_warm_yahoo",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "provider_live_dukascopy",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "provider_warm_dukascopy",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "provider_live_akshare",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "provider_warm_akshare",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "provider_live_fxcm",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "provider_warm_fxcm",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "provider_transport_oanda",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "provider_transport_binance",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "provider_transport_dukascopy",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "provider_janitor",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "catalog_runtime",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "chart_history",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "history_network",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "history_compute",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "native_history",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "chart_aggregation",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "market_stream",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "switch_shadow",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "retention",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "data_ownership",
+        "state": "idle",
+        "build": null
+      }
+    ],
+    "notification_runtime": [
+      {
+        "role": "briefing_generation",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "notification_projection",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "notification_retention",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "notification_delivery",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "notification_ownership",
+        "state": "idle",
+        "build": null
+      },
+      {
+        "role": "notification_health",
+        "state": "idle",
+        "build": null
+      }
+    ],
+    "trading_runtime": [
+      {
+        "role": "trading_management",
+        "state": "idle",
+        "build": null
+      }
+    ]
+  },
+  "session": {
+    "counts": {
+      "valid": 3,
+      "expiring": 0,
+      "expired": 0,
+      "not_yet_valid": 0,
+      "missing": 6,
+      "identity_mismatch": 0,
+      "invalid": 0
+    },
+    "checked_at": 1796635268611,
+    "http": null,
+    "items": [
+      {
+        "symbol": "XAU_USD",
+        "status": "valid",
+        "revision": "oanda-sg-reviewed-20261207-through-20261214",
+        "end": "2026-12-14T00:00:00+00:00"
+      },
+      {
+        "symbol": "USD_JPY",
+        "status": "missing",
+        "revision": null,
+        "end": null
+      },
+      {
+        "symbol": "GBP_USD",
+        "status": "missing",
+        "revision": null,
+        "end": null
+      },
+      {
+        "symbol": "AUD_USD",
+        "status": "missing",
+        "revision": null,
+        "end": null
+      },
+      {
+        "symbol": "EUR_USD",
+        "status": "valid",
+        "revision": "oanda-sg-reviewed-20261207-through-20261214",
+        "end": "2026-12-14T00:00:00+00:00"
+      },
+      {
+        "symbol": "AUD_JPY",
+        "status": "missing",
+        "revision": null,
+        "end": null
+      },
+      {
+        "symbol": "USD_CAD",
+        "status": "valid",
+        "revision": "oanda-sg-reviewed-20261207-through-20261214",
+        "end": "2026-12-14T00:00:00+00:00"
+      },
+      {
+        "symbol": "GBP_JPY",
+        "status": "missing",
+        "revision": null,
+        "end": null
+      },
+      {
+        "symbol": "NZD_USD",
+        "status": "missing",
+        "revision": null,
+        "end": null
+      }
+    ]
+  },
+  "trading_accounts_visible": 1,
+  "web_build": {
+    "source_sha": "288e59cb9e202acba550a2e807f8df4336eaee18",
+    "source_tag": null,
+    "dirty": false,
+    "built_at": "2026-12-07T09:16:34.821447+00:00"
+  },
+  "android_update_version": "0.1.6"
+}
