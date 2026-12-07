@@ -74,3 +74,25 @@ async def test_restart_and_expiry_never_reissue_a_turn(tmp_path, monkeypatch):
     await runner.process(call, tmp_path, tmp_path, 900)
     assert outcomes[0] == ("found", "completed", "saved")
     assert [row[:2] for row in outcomes[1:]] == [("unknown", "uncertain"), ("old", "expired")]
+
+
+@pytest.mark.asyncio
+async def test_weekly_bootstrap_error_is_attached_to_event(tmp_path, monkeypatch):
+    import time
+
+    from scripts import alert_observer as runner
+
+    event = {"id": "new-week", "occurred_at": time.time() * 1000, "evidence": {"config": {}}}
+    writes = []
+    async def call(name, body):
+        if name == runner.WRITE:
+            writes.append(body)
+        else:
+            return {"items": [event] if body["review_status"] == "pending" else []}
+
+    def unavailable(*_):
+        raise RuntimeError("model endpoint unavailable")
+
+    monkeypatch.setattr(runner, "weekly_session", unavailable)
+    await runner.process(call, tmp_path, tmp_path, 900)
+    assert [(w["event_id"], w["status"], w["session_id"]) for w in writes] == [("new-week", "failed", None)]
