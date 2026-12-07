@@ -56,8 +56,8 @@ def router(authenticated):
         return read_operation(application.rules_page, status=status, limit=limit, before=before)
 
     @api.get("/events")
-    def events(alert_id: str | None = None, limit: int = 100):
-        return read_operation(application.events, alert_id=alert_id, limit=limit)
+    def events(alert_id: str | None = None, limit: int = 100, review_status: application.ReviewStatus | None = None):
+        return read_operation(application.events, alert_id=alert_id, limit=limit, review_status=review_status)
 
     @api.get("/events/page")
     def event_page(alert_id: str | None = None, limit: int = 50, before: str | None = None):

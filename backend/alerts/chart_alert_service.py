@@ -42,6 +42,18 @@ class Association(Contract):
     chart_index: int | None = Field(default=None, ge=0, le=7)
 
 
+class AssistantReview(Contract):
+    focus: str = Field(default="", max_length=500)
+    plan_id: str | None = Field(default=None, min_length=1, max_length=36)
+    plan_version: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def pinned_plan(self):
+        if (self.plan_id is None) != (self.plan_version is None):
+            raise ValueError("关联计划需要同时指定计划 ID 和版本")
+        return self
+
+
 class AlertConfig(Contract):
     name: str = Field(min_length=1, max_length=100)
     instrument: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9:_-]+$")
@@ -56,6 +68,8 @@ class AlertConfig(Contract):
     message: str = Field(default="", max_length=2000)
     notify_web: bool = True
     notify_ntfy: bool = False
+    # Omitting the disabled option preserves existing alert and MCP intent hashes.
+    assistant_review: AssistantReview | None = Field(default=None, exclude_if=lambda value: value is None)
     late_delivery: Literal["log_only", "notify"] = "log_only"
     association: Association | None = None
     calculation_version: Literal["chart-python-v1"] = "chart-python-v1"
@@ -516,7 +530,8 @@ def consume(db, alert_id, observation: Observation, *, detected_at=None, baselin
                                  "observation": observation.evidence or {}})
     db.add(record)
     db.flush()
-    notification = Notification(signal_id=record.id, created_at=detected_at, status=(
+    notification = Notification(signal_id=record.id, created_at=detected_at,
+                                review_status="pending" if config.assistant_review else None, status=(
         "late_suppressed" if config.notify_ntfy and late and config.late_delivery == "log_only"
         else "pending" if config.notify_ntfy else "web_only"
     ))

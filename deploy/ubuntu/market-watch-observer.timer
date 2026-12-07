@@ -1,0 +1,10 @@
+[Unit]
+Description=Poll Market Watch for observation-only alert reviews
+
+[Timer]
+OnStartupSec=30s
+OnUnitInactiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

@@ -1,3 +1,4 @@
+import { reviewLabels } from "../advanced/chartAlerts";
 import { formatAlertMessage } from "../time/chartTime";
 import { displayZone } from "./displayTime";
 import { RulePrice } from "./RulePrice";
@@ -418,6 +419,11 @@ export default function AlertRecords({
               </div>
             </dl>
             <EventChartButton event={selected} online={online} disabled={busy} open={() => { pendingChart.current = selected; setOpened(false); }} />
+            {selected.assistant_review && <section>
+              <strong>交易助手 · {reviewLabels[selected.assistant_review.status]}</strong>
+              {selected.assistant_review.summary && <p>{selected.assistant_review.summary}</p>}
+              {selected.assistant_review.session_id && <p className="alert-muted">Codex 会话 <code>{selected.assistant_review.session_id}</code></p>}
+            </section>}
             {selected.message && (
               <p className="alert-muted">{formatAlertMessage(selected.message, selected.occurred_at, displayZone())}</p>
             )}

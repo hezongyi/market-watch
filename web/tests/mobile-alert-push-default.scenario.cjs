@@ -4,6 +4,7 @@ const { expect } = require('@playwright/test');
 
 module.exports = async ({page, pick, close, refresh, shot, errors, rows, createBodies, setPhoneEnabled}) => {
   const push = form => form.getByRole('switch', {name: '手机推送', exact: true});
+  const wake = form => form.getByRole('switch', {name: '唤醒交易助手', exact: true});
   const detail = () => page.getByRole('dialog', {name: '规则详情', exact: true});
   const edit = () => page.getByRole('dialog', {name: '编辑告警', exact: true});
   const fill = async form => {
@@ -13,6 +14,7 @@ module.exports = async ({page, pick, close, refresh, shot, errors, rows, createB
   // An available transport enables a new mobile rule, and the submitted config
   // retains that choice through the existing lost-response recovery flow.
   let form = await pick();
+  await expect(wake(form)).not.toBeChecked();
   await expect(push(form)).toBeEnabled();
   await expect(push(form)).toBeChecked();
   await fill(form);
@@ -31,14 +33,19 @@ module.exports = async ({page, pick, close, refresh, shot, errors, rows, createB
   form = await pick();
   await expect(push(form)).toBeChecked();
   await push(form).click();
+  await wake(form).click();
+  await form.getByLabel("到区后看什么").fill("观察收盘位置");
   await refresh();
   await expect(push(form)).not.toBeChecked();
   await fill(form);
   await form.getByRole('button', {name: '创建告警', exact: true}).click();
   await expect(form).toHaveCount(0);
   assert.equal(createBodies.at(-1).config.notify_ntfy, false);
+  assert.equal(createBodies.at(-1).config.assistant_review.focus, "观察收盘位置");
   assert.equal(rows.length, 2);
   await detail().getByRole('button', {name: '编辑条件', exact: true}).click();
+  await expect(wake(edit())).toBeChecked();
+  await expect(edit().getByLabel("到区后看什么")).toHaveValue("观察收盘位置");
   await expect(push(edit())).not.toBeChecked();
   await expect(push(edit())).toBeEnabled();
   await close(edit());

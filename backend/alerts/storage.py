@@ -13,6 +13,7 @@ from sqlalchemy import (
     Numeric,
     Sequence,
     String,
+    Text,
     UniqueConstraint,
     create_engine,
     event,
@@ -959,6 +960,10 @@ def immutable_composite_signal(mapper, connection, target):
 
 class Notification(Base):
     __tablename__ = "notifications"
+    __table_args__ = (
+        Index("ix_notifications_review_queue", "review_status", "created_at",
+              postgresql_where=text("review_status IS NOT NULL"), sqlite_where=text("review_status IS NOT NULL")),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     signal_id: Mapped[str | None] = mapped_column(ForeignKey("signals.id"), unique=True)
     kind: Mapped[str] = mapped_column(String(16), default="signal", server_default="signal")
@@ -966,6 +971,9 @@ class Notification(Base):
     status: Mapped[str] = mapped_column(default="pending")
     ack_at: Mapped[int | None] = mapped_column(BigInteger)
     ack_hash: Mapped[str | None]
+    review_status: Mapped[str | None] = mapped_column(String(16))
+    review_session_id: Mapped[str | None] = mapped_column(String(36))
+    review_summary: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[int] = mapped_column(BigInteger, default=now_ms)
 
 

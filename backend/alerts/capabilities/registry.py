@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from .context import CapabilityError
 
-SCOPES = frozenset({"market:read", "market:write", "analysis:read", "charts:read", "alerts:read", "alerts:write", "trading:read", "trading:write"})
+SCOPES = frozenset({"market:read", "market:write", "analysis:read", "charts:read", "alerts:read", "alerts:write", "trading:read", "trading:write", "reviews:write"})
 
 
 @dataclass(frozen=True)

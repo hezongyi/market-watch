@@ -1,3 +1,4 @@
+import { newAssistantReview } from "./chartAlerts";
 import { PreviousDayAlertNote } from "./PreviousDayAlertNote";
 import { useChartTime } from "../time/ChartTimeContext";
 import { formatTimestamp } from "../time/chartTime";
@@ -275,6 +276,7 @@ export function ChartAlertDialog({
     [name, setName] = useState(initial.name);
   const [web, setWeb] = useState(initial.notify_web),
     [phone, setPhone] = useState(initial.notify_ntfy),
+    [review, setReview] = useState(initial.assistant_review),
     [late, setLate] = useState(initial.late_delivery);
   const mounted = useRef(true),
     submitting = useRef(false);
@@ -568,6 +570,7 @@ export function ChartAlertDialog({
     setMessage(draft.message);
     setWeb(draft.notify_web);
     setPhone(draft.notify_ntfy);
+    setReview(draft.assistant_review);
     setLate(draft.late_delivery);
     setPage(value);
   }
@@ -735,6 +738,12 @@ export function ChartAlertDialog({
               /></div>
               {fieldErrors.filter((issue) => issue.field === "notify_ntfy").map((issue) => <p key={issue.field} role="alert">{issue.message}</p>)}
               <p>需要后台已配置通道并启用投递。服务接受与设备接收分别记录。</p>
+              <AlertCheckbox label="唤醒交易助手" checked={!!review}
+                onChange={(enabled) => setReview(enabled ? newAssistantReview() : undefined)} />
+              {review && <label>到区后看什么
+                <input value={review.focus} maxLength={500} placeholder="可选"
+                  onChange={(event) => setReview({...review, focus: event.target.value})} />
+              </label>}
               <label>
                 迟到事件
                 <AlertSelect
@@ -1010,6 +1019,7 @@ export function ChartAlertDialog({
                     {[
                       draft.notify_web ? "网页" : "",
                       draft.notify_ntfy ? "ntfy" : "",
+                      draft.assistant_review ? "交易助手" : "",
                     ]
                       .filter(Boolean)
                       .join(" / ") || "仅日志"}
@@ -1400,6 +1410,7 @@ export function ChartAlertDialog({
                     change({
                       notify_web: web,
                       notify_ntfy: phone,
+                      assistant_review: review,
                       late_delivery: late,
                     });
                   setError("");

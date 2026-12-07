@@ -1,0 +1,8 @@
+[Unit]
+Description=Review opted-in Market Watch alerts in the weekly observation session
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/market-watch/observer.env
+ExecStart=/usr/bin/env python3 ${OBSERVER_SCRIPT} --instance ${MW_INSTANCE} --config ${MW_CONNECTION} --state ${MW_OBSERVER_STATE} --codex-home ${MW_OBSERVER_CODEX_HOME}
+UMask=0077
