@@ -1,0 +1,83 @@
+{
+  "host": "Ubuntu Docker mw-dev; Windows win-think isolated Demo terminal",
+  "origin": "https://quant.kookvv.com:8443/m/",
+  "base_head": "f734097c689c391ae1a6fb13f76bd293c7f60c91",
+  "uncommitted_candidate": true,
+  "containers": [
+    {
+      "name": "/mw-dev-api-1",
+      "id": "90e12ec4cbee440e1b7a0ac8c60814d7f407300fc0ebdf657e52b9fb22fa6542",
+      "image": "sha256:73c95b2896518b9f5bbc02f4344fc7a6a0cfb13e6b3b55571c11e8300e452f0d",
+      "started": "2026-12-06T23:31:31.61713278Z",
+      "service": "api"
+    },
+    {
+      "name": "/mw-dev-trading-worker-1",
+      "id": "e4730798443bc55d873b0d907e100fdcc363ff72fb8042259c4db7f8c137afc9",
+      "image": "sha256:73c95b2896518b9f5bbc02f4344fc7a6a0cfb13e6b3b55571c11e8300e452f0d",
+      "started": "2026-12-06T23:31:26.333630984Z",
+      "service": "trading-worker"
+    },
+    {
+      "name": "/mw-dev-web-1",
+      "id": "62f9d8e385c4e8817f21e05f3a718c418a7f60c28272a1441606df425687058f",
+      "image": "sha256:f5ed8c14207a78e5899e1a981abc14ccb563d320aa136c9f1ffefe103cad03a6",
+      "started": "2026-12-06T15:02:48.505572773Z",
+      "service": "web"
+    },
+    {
+      "name": "/mw-dev-data-worker-1",
+      "id": "c9970e50145a41294939106c44c223ff684a62af3ce10cafd78cb3c74fdb5b5e",
+      "image": "sha256:e426d6ecac8612489978798fd89e06921ade99002b0ab6afeca46f54ae20bb67",
+      "started": "2026-12-06T02:58:49.531643552Z",
+      "service": "data-worker"
+    },
+    {
+      "name": "/mw-dev-notification-worker-1",
+      "id": "62e9dd84d905f5b97fc602d54893439d60d8ca86f9889454ea5ca12dc9c3d350",
+      "image": "sha256:e426d6ecac8612489978798fd89e06921ade99002b0ab6afeca46f54ae20bb67",
+      "started": "2026-12-06T02:52:13.951654846Z",
+      "service": "notification-worker"
+    },
+    {
+      "name": "/mw-dev-market-runtime-1",
+      "id": "66593082ce56b0a962fa0391f80967e3b7e30e863081817da61cd23a6cb1a76c",
+      "image": "sha256:f291065d5a9587d348d939322f68e817889447e8efb7c6b69a6814fe8afa9359",
+      "started": "2026-11-23T15:48:39.014356239Z",
+      "service": "market-runtime"
+    },
+    {
+      "name": "/mw-dev-ntfy-1",
+      "id": "8a88e1740a25d702725f1de07f02e99b382288c16884371fd7c794945747bb42",
+      "image": "sha256:9a16317fbe74277ee68d1823b035c7e06d7249126ddb8fe27557a6789a0a586d",
+      "started": "2026-11-21T09:30:54.201375818Z",
+      "service": "ntfy"
+    },
+    {
+      "name": "/mw-dev-tls-1",
+      "id": "568d3311ae5e28f2078e99467d372d5fa3bbdaa2707950a21c3a5d346c449833",
+      "image": "sha256:201aafcbd9cdd5385d5aaf610b45389944d8c2269c4a6f10e6fdf39f76cab592",
+      "started": "2026-11-16T22:37:19.152845538Z",
+      "service": "tls"
+    }
+  ],
+  "unchanged_services": [
+    "web",
+    "data-worker",
+    "notification-worker",
+    "market-runtime",
+    "ntfy",
+    "tls"
+  ],
+  "source_sha256": {
+    "adapters/mt4/ea/MW_DWX_Server_MT4.mq4": "94a9b721dad65ecb70640076dfb84d182db3341719ef32526f6dc4cfab9bf4f4",
+    "adapters/mt4/ea/tests/CancellationHistoryTest.mq4": "1ff3ae2cbd38c7a1b528beda4c301a0a2400794eaf4c9e3ac6b2e725e19bbf1e",
+    "adapters/mt4/agent/agent.py": "7f336028d5ae31c71c6e7552246daf5dc61095b225ab6063018781334572abe6",
+    "adapters/mt4/agent/reconcile.py": "7677c7af02dae650dec275f00b304bc132d38c1c9fa78c5ba878e49791ec3a76",
+    "backend/alerts/trading/admin.py": "12984187be682fd62e0ad58692c7c233dc1b0785a46292b0ec0341aede048813",
+    "backend/alerts/trading/bridge.py": "7a6d5a57bb67867b6978560e59c527987b3f5e83c97ce65252da9f8b1e662a3f",
+    "backend/alerts/trading/management.py": "f457e87d29cf85c6319f353a4a5c4de1515b87a9d7f58580ed96aecc24452730",
+    "backend/alerts/trading/inputs.py": "df9fc44121f48bccf174120f19f0d8a21c4bfa787184eb75603fd44253df1044"
+  },
+  "rollback": "Restore only api/trading-worker image fields from private run.before-open.json, then compose up -d --no-build --no-deps api trading-worker; preserve all other settings/data/journals."
+}

@@ -1,0 +1,31 @@
+{
+  "source": "ee9f18c61a2a247f77442de0ed2a2cd24b179f15",
+  "origin": "https://quant.kookvv.com:8443/m/",
+  "host": "Ubuntu Docker",
+  "updated": {
+    "api": {
+      "id": "94d0d2e7dc4756eec393050ba84a3c4d664a15f2fcd01d80a1768bbf3f9a2db4",
+      "image": "sha256:3565e2e380356278df284657f9bb8fe6d9d91bd9cdb8001eead0cd0b774247ef",
+      "started_at": "2026-12-06T13:49:34.838988312Z"
+    },
+    "web": {
+      "id": "d4e7067dc2ed8cd5afcd53ad06e882e9ae07e748136e5eca583ca63992cce7ac",
+      "image": "sha256:51599a13c9f4dfe6089f0dcb726ea5e258555681fd7c535b0166ae8efe48ccfd",
+      "started_at": "2026-12-06T13:49:39.57402036Z"
+    },
+    "trading-worker": {
+      "id": "05f147d4c08334c6e613595e10bebfa76b9b3d5d9dcc003216eae1e7c279fbfc",
+      "image": "sha256:3565e2e380356278df284657f9bb8fe6d9d91bd9cdb8001eead0cd0b774247ef",
+      "started_at": "2026-12-06T13:49:34.842206686Z"
+    }
+  },
+  "unchanged_services": [
+    "data-worker",
+    "notification-worker",
+    "market-runtime",
+    "ntfy",
+    "tls"
+  ],
+  "schema_change": false,
+  "rollback": "Stop Windows bridge and trading-worker; restore only API/trading-worker/Web image refs from private run.before-chf.json. Retain additive schema, account binding, tokens and journals; do not restore whole config over later edits."
+}

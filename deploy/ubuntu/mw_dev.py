@@ -83,7 +83,7 @@ def main():
     args = parser.parse_args()
     if not (STATE / 'compose.env').is_file():
         parser.error(f'Prepare private configuration in {STATE} first')
-    allowed = {'api', 'market-runtime', 'data-worker', 'notification-worker', 'web', 'tls', 'postgres', 'ntfy', 'frontend'}
+    allowed = {'api', 'market-runtime', 'data-worker', 'notification-worker', 'trading-worker', 'web', 'tls', 'postgres', 'ntfy', 'frontend'}
     if set(args.services) - allowed:
         parser.error('Unknown service')
     if args.command == 'up':
@@ -127,7 +127,7 @@ def main():
     elif args.command == 'migrate':
         backup()
         # Leave writers stopped if migration fails; do not hide incompatible schema.
-        compose('stop', 'api', 'market-runtime', 'data-worker', 'notification-worker')
+        compose('stop', 'api', 'market-runtime', 'data-worker', 'notification-worker', 'trading-worker')
         compose('run', '--rm', '--no-deps', 'migrate')
         compose('up', '-d', '--no-build')
     elif args.command == 'credentials':

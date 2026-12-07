@@ -1,0 +1,22 @@
+{
+  "origin": "https://quant.kookvv.com:8443",
+  "checks": [
+    "actual installed Web",
+    "verified TLS and session",
+    "bound CHF Demo, EA/broker online, complete empty order traversal, USD risk units, old weekend quotes not fresh, disabled trade controls",
+    "no trading writes",
+    "no page errors"
+  ],
+  "blocked": [
+    "/api/notification-center/observations"
+  ],
+  "errors": [],
+  "geometry": {
+    "root": 378,
+    "list": 378,
+    "panel": 410,
+    "listBottom": 524.9375,
+    "panelTop": 554.9375,
+    "listHeight": 50
+  }
+}

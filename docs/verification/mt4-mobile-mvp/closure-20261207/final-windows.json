@@ -1,0 +1,47 @@
+{
+    "terminalAutomaticTriggers":  0,
+    "permitDemoTrades":  false,
+    "temporaryTasksRemoved":  true,
+    "bridge":  {
+                   "taskState":  "Running",
+                   "executors":  1,
+                   "pythonProcesses":  2,
+                   "automaticTriggers":  0,
+                   "local":  {
+                                 "sampled_at":  1796612266314,
+                                 "demo_binding":  true,
+                                 "currency":  "CHF",
+                                 "snapshot":  {
+                                                  "identity_matches":  true,
+                                                  "file_age_seconds":  0.814,
+                                                  "fresh_file":  true,
+                                                  "sequence":  1,
+                                                  "ea_online":  true,
+                                                  "broker_online":  true,
+                                                  "trading_allowed":  false,
+                                                  "complete":  true,
+                                                  "orders":  0,
+                                                  "history_rows":  18,
+                                                  "history_truncated":  true,
+                                                  "quote_fresh":  {
+                                                                      "EURUSD":  true,
+                                                                      "XAUUSD":  true,
+                                                                      "USDCAD":  true
+                                                                  },
+                                                  "fx_fresh":  true
+                                              },
+                                 "journal":  {
+                                                 "exists":  true,
+                                                 "commands":  40,
+                                                 "awaiting_result":  0
+                                             },
+                                 "ea_journal":  {
+                                                    "executing_files":  40,
+                                                    "result_files":  40,
+                                                    "lock_file_exists":  true
+                                                }
+                             }
+               },
+    "terminalTaskState":  "Running"
+}
+

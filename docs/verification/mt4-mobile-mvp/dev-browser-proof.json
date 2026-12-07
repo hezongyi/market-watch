@@ -1,0 +1,12 @@
+{
+  "origin": "https://quant.kookvv.com:8443",
+  "checks": [
+    "actual installed Web",
+    "verified TLS and session",
+    "trading drawer unbound empty state",
+    "no trading writes",
+    "no page errors"
+  ],
+  "blocked": [],
+  "errors": []
+}

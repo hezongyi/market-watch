@@ -1,0 +1,6 @@
+{
+  "acceptance_session_revoked": true,
+  "authenticated_get_after_revocation": 401,
+  "local_and_container_auth_removed": true,
+  "other_sessions_unchanged": true
+}

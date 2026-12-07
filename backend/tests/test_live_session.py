@@ -110,3 +110,24 @@ def test_gbp_is_reviewed_fx_only_and_profile_window_stays_finite():
         generate(scope, start, end, ['USD_TRY'])
     with pytest.raises(ValueError, match='weekly'):
         generate(scope, start, datetime.fromisoformat('2026-11-02T00:00:00+00:00'), ['GBP_USD'])
+
+
+def test_usdcad_reviewed_regular_fx_preserves_daily_edges_and_expiry():
+    scope = 'sha256:' + hashlib.sha256(b'test-account').hexdigest()
+    start, end = map(datetime.fromisoformat, ['2026-12-07T00:00:00+00:00', '2026-12-08T00:00:00+00:00'])
+    profiles = generator()(scope, start, end, ['EUR_USD', 'USD_CAD', 'XAU_USD'])
+    assert profiles['USD_CAD']['source_session']['weekly_closures'] == profiles['EUR_USD']['source_session']['weekly_closures']
+    identity = DatasetIdentity(source='oanda', channel='v20', environment='practice', account_scope=scope,
+        provider_symbol='USD_CAD', basis='bid', calendar_version='candidate').model_dump()
+    for stamp, expected in [('2026-12-07T02:00:00+00:00', 'scheduled_open'),
+                            ('2026-12-07T21:59:00+00:00', 'unknown'),
+                            ('2026-12-07T22:00:00+00:00', 'closed'),
+                            ('2026-12-07T22:04:00+00:00', 'unknown'),
+                            ('2026-12-07T22:05:00+00:00', 'scheduled_open'),
+                            ('2026-12-08T00:00:00+00:00', 'unknown')]:
+        assert session_status(identity, profiles['USD_CAD'], at(stamp))['market_session'] == expected
+    assert session_status(identity | {'provider_symbol': 'NZD_USD'}, profiles['USD_CAD'],
+                          at('2026-12-07T02:00:00+00:00'))['market_session'] == 'unknown'
+    import pytest
+    with pytest.raises(ValueError, match='only'):
+        generator()(scope, start, end, ['NZD_USD'])

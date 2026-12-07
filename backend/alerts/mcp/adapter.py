@@ -54,6 +54,10 @@ def write_operation(ctx, capability, body):
         try:
             with transaction() as db:
                 reauthorize(db, ctx, capability)
+                if capability.name.startswith("trading_"):
+                    # Replays must also honor a revoked account grant.
+                    from ..trading.service import account
+                    account(db, body.account_id, ctx, write=True)
                 existing = db.scalar(
                     select(AgentOperation).where(
                         AgentOperation.agent_id == ctx.agent_id,

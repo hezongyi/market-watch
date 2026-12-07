@@ -1,0 +1,30 @@
+{
+    "task":  "Running",
+    "files":  [
+                  {
+                      "file":  "agent.py",
+                      "sha256":  "9215af6d59ca869288a52876cacd84daf906e52598982c3d4ae9f3711ebda28c"
+                  },
+                  {
+                      "file":  "diagnostics.py",
+                      "sha256":  "44e92a76bf0aa98030e3f4ed322534d47290e0fb092335437ac752c2e6defc1f"
+                  },
+                  {
+                      "file":  "control.ps1",
+                      "sha256":  "5dbd76ed8d2649cf7c3fcaa8c1c477a5a33d1a76a8ca66df81230858c9acb058"
+                  },
+                  {
+                      "file":  "run.ps1",
+                      "sha256":  "1757d9846798cd9e1112454c6ddec9ba39a37f08d2836a132a2d96b54efcc073"
+                  },
+                  {
+                      "file":  "QuoteClock.mqh",
+                      "sha256":  "1acdee88905b178f6ac54eeec0bbfd6c530a39d4a7e6133cd31c774657bbf7c9"
+                  },
+                  {
+                      "file":  "QuoteClockTest.mq4",
+                      "sha256":  "a8190d77b648fd8d3791cba9a7de4e79f2e76d4d71f429af09c23858e6a6de06"
+                  }
+              ]
+}
+

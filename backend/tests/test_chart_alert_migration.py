@@ -128,11 +128,11 @@ def full_legacy_upgrade(engine, monkeypatch):
             consume(db, ident, sample(i, price), detected_at=i*300_000)
         assert db.get(ChartAlert, ident).status == "completed"
         assert len(list(db.scalars(select(SignalRow).where(SignalRow.chart_alert_id == ident)))) == 3
-    with pytest.raises(RuntimeError, match="pause price-v2 writers before code rollback"):
+    with pytest.raises(RuntimeError, match="Trading evidence must be retained"):
         command.downgrade(alembic, "r19_native_history_loads")
     with engine.connect() as connection:
-        # The additive notice migration refuses downgrade before any DDL of its own;
-        # application rollback preserves both legacy and notification evidence.
+        # The newest trading migration refuses downgrade before any DDL;
+        # application rollback preserves legacy, notification and trading evidence.
         # A refusal below the head leaves the chain stamped at that revision, so the
         # schema version is only asserted after rejoining the live head below.
         assert connection.execute(text("SELECT count(*) FROM signals")).scalar() == 4

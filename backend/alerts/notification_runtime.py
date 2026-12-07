@@ -147,6 +147,9 @@ def inspect_health(*, startup_grace_until=0):
 
     now = now_ms()
     with transaction() as db:
+        from .live_session_review import inspect as inspect_session_reviews
+
+        inspect_session_reviews(db, at=now)
         # A bounded maintenance window pauses role checks; it is never recovery.
         window = maintenance(db, at=now)
         faults = []

@@ -70,6 +70,9 @@ def string_values(value):
 
 def reference_values(row):
     """All durable runtime writers of dataset references, including JSON owners."""
+    from .trading.models import Revision as TradingRevision
+    if isinstance(row, TradingRevision):
+        return row.spec
     if isinstance(row, Replay):
         return {"instrument_id": row.instrument_id, "dataset_version": row.dataset_version,
                 "input_manifest": row.input_manifest}
@@ -212,6 +215,7 @@ def lock_reference_values(db, document, *, shared=False, reject_retired=True):
 
 
 def references(db, dataset_id):
+    from .trading.models import Revision as TradingRevision
     dataset = db.get(MarketDataset, dataset_id)
     if not dataset:
         raise ValueError("数据集不存在")
@@ -229,13 +233,14 @@ def references(db, dataset_id):
         add("strategy", watch.id, f"策略（{watch.status}）")
     for model, kind, label in ((CompositeWatchBinding, "strategy", "固定组合策略输入"),
                                (ChartAlertVersion, "chart_alert", "预警版本与审计"),
+                               (TradingRevision, "trading_plan", "交易计划批准来源与审计"),
                                (AdvancedPreference, "workspace", "保存的图表自选与偏好"),
                                (ChartWorkspace, "workspace", "保存的图表工作区"),
                                (AdvancedWorkspace, "workspace", "保存的高级工作区"),
                                (SignalRow, "signal", "历史策略事件")):
         for row in db.scalars(select(model).execution_options(yield_per=100)):
             if keys.intersection(string_values(reference_values(row))):
-                add(kind, row.watch_id if isinstance(row, CompositeWatchBinding) else row.id, label)
+                add(kind, row.watch_id if isinstance(row, CompositeWatchBinding) else f"{row.plan_id}:{row.version}" if isinstance(row, TradingRevision) else row.id, label)
     for version in db.scalars(select(HistoryVersion).where(HistoryVersion.dataset_id != dataset_id)):
         if set(versions).intersection(string_values(version.manifest)):
             add("derivation", version.id, "其他数据集派生版本")

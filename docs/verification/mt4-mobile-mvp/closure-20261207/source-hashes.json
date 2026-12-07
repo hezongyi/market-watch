@@ -1,0 +1,28 @@
+[
+  {
+    "file": "scripts/oanda_live_sessions.py",
+    "sha256": "4dec331129b69b20d3b158132cdfb6e828fe238e0fbf238c756bd136bd625899"
+  },
+  {
+    "file": "backend/tests/test_live_session.py",
+    "sha256": "7be3a971d5ac29622d06139ef39f5f58de15298cff43e83360a988603288629e"
+  },
+  {
+    "file": "fault_backend.py",
+    "sha256": "a41b8ed75c4acec44ff96c898280b3a19a4f0d3dcdfc2cec3c8ca756834ff1fb",
+    "executed_source": "private task script",
+    "archived_formatted_sha256": "1647aae3d8d0e421759af49b92dafce45a1d8084fba295a0899f99d27e41f47d"
+  },
+  {
+    "file": "fault_terminal.py",
+    "sha256": "a5aedac71dc73f551390879654523345c90262c411efc2313800c6ce539ef968",
+    "executed_source": "private task script",
+    "archived_formatted_sha256": "612b23133f0f65420843375f07a698bec59ef2668bced29a1e3cad20f1da2aaf"
+  },
+  {
+    "file": "fault_relay.py",
+    "sha256": "5365bc28ec774fd86b31dcbe560b0f08a423505812f8bd59366fafb1b4006893",
+    "executed_source": "private task script",
+    "archived_formatted_sha256": "6622cca098d4a177d3ec9abdb5b1e7b206560141120c2d5548ed8f1d7372b00a"
+  }
+]

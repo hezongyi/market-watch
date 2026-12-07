@@ -1,0 +1,28 @@
+"""MCP trading tools share browser transactions; no approval capability exists."""
+
+from ..capabilities.models import Record
+from ..capabilities.registry import Capability
+from ..storage import transaction
+from . import schemas as s
+from . import service
+
+
+def register(registry):
+    entries = [
+        ("trading_get_state", s.StateQuery, "read", lambda db, a, q: service.state(db, a, q)),
+        ("trading_list_events", s.EventQuery, "read", service.list_events),
+        ("trading_get_plan", s.PlanQuery, "read", lambda db, a, q: service.plan_view(db, service.plan(db, a, q.plan_id))),
+        ("trading_preview_plan", s.PlanQuery, "read", lambda db, a, q: service.preview(db, a, service.plan(db, a, q.plan_id))),
+        ("trading_get_command", s.CommandQuery, "read", lambda db, a, q: service.get_command(db, a, q.command_id)),
+        ("trading_save_plan", s.SavePlan, "write", lambda db, a, q: service.idempotent(db, a, q, service.save_plan)),
+        ("trading_submit_command", s.SubmitCommand, "write", service.submit_command),
+        ("trading_control_plan", s.ControlPlan, "write", lambda db, a, q: service.idempotent(db, a, q, service.control_plan)),
+    ]
+    for name, model, effect, operation in entries:
+        def handler(ctx, q, db=None, *, op=operation, write=effect == "write"):
+            if db is not None:
+                return op(db, service.account(db, q.account_id, ctx, write=write), q)
+            with transaction() as session:
+                return op(session, service.account(session, q.account_id, ctx, write=write), q)
+        registry.register(Capability(name, "Demo-only durable trading. Mobile approval, explicit account grant and fixed revision required. Accepted is not filled; query the same command after timeout.",
+                                     model, Record, frozenset({"trading:" + effect}), effect, handler))

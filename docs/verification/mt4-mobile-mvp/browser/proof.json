@@ -1,0 +1,18 @@
+{
+  "checks": [
+    "eight viewport/theme/font combinations",
+    "native touch follows finger before release",
+    "nested drawer Android back",
+    "original fraction review",
+    "dirty form cancel preserves fields",
+    "short form viewport",
+    "save retry same body and key",
+    "approve once, submit retry same key",
+    "accepted distinct from filled",
+    "unknown freezes writes",
+    "events export",
+    "offline preserves events",
+    "notification plan link reads without mutations"
+  ],
+  "errors": []
+}

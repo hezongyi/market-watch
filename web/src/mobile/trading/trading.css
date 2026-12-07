@@ -1,0 +1,13 @@
+.mobile-trading { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.mobile-trading .trading-account, .mobile-trading .trading-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.mobile-trading .trading-step { border-bottom: 1px solid var(--line); padding: 14px 0; min-width: 0; }
+.mobile-trading p, .mobile-trading dd, .mobile-trading strong { overflow-wrap: anywhere; }
+.mobile-trading .trading-hash { overflow-wrap: anywhere; font-size: .85rem; color: var(--muted); }
+.mobile-trading .trading-plan-row { width: 100%; height: auto; min-height: 64px; justify-content: flex-start; white-space: normal; text-align: left; }
+.mobile-trading .trading-plan-row small { display: block; margin-top: 6px; color: var(--muted); }
+.mobile-trading > [data-slot="tabs"] { display: flex; flex-direction: column; min-width: 0; gap: 16px; }
+.mobile-trading [role="tablist"] { width: 100%; height: auto; min-height: 50px; flex: none; }
+.mobile-trading [role="tab"] { min-height: 44px; }
+.mobile-trading [data-slot="button"], .mobile-trading input { min-height: 48px; }
+.mobile-trading .mobile-facts > div { align-items: start; gap: 12px; }
+.mobile-trading .mobile-facts dd { max-width: 65%; }

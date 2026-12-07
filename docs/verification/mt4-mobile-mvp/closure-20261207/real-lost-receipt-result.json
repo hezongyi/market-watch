@@ -1,0 +1,98 @@
+{
+  "schema": "trading_real_fault_713308fae980465f867272fcbb7c1a22",
+  "plan_id": "64b9dffa-febd-4768-b770-9eca0c14a9ab",
+  "state": "archived",
+  "commands": [
+    {
+      "id": "77d9bb7c-bd01-4d76-85ab-cf45a5109af9",
+      "state": "succeeded",
+      "step": "entry",
+      "payload": {
+        "action": "open",
+        "symbol": "EURUSD",
+        "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+        "order_type": "buy",
+        "lots": "0.01",
+        "price": "1.0818500000",
+        "sl": "1.0798500000",
+        "tp": "1.0858500000",
+        "max_spread": "0.001",
+        "max_deviation": "0.0005",
+        "max_loss_usd": "5"
+      },
+      "result": {
+        "intent_hash": "7e943c9746dca3d5656f2b902b8cc5a043c071ceb2694a85b1b09f6653e0b4c4",
+        "broker_verified": true,
+        "journal_recovered": true,
+        "reason": "broker confirmed",
+        "order": {
+          "ticket": "34615354",
+          "symbol": "EURUSD",
+          "order_type": "buy",
+          "lots": "0.0100000000",
+          "open_price": "1.0818600000",
+          "sl": "1.0798500000",
+          "tp": "1.0858500000",
+          "status": "position",
+          "broker_time": "2026.12.07 04:41:10",
+          "commission": "-0.0700000000",
+          "swap": "0.0000000000",
+          "profit": "-0.0200000000"
+        }
+      }
+    },
+    {
+      "id": "172f1723-4244-4676-a686-cbeb77e62914",
+      "state": "succeeded",
+      "step": "close",
+      "payload": {
+        "action": "close",
+        "symbol": "EURUSD",
+        "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+        "lots": "0.01",
+        "max_spread": "0.001",
+        "max_deviation": "0.0005",
+        "max_loss_usd": "5",
+        "ticket": "34615354",
+        "expected_order_hash": "75bdc6431c378f5b609267509bcafacdab84d3b893e1619857e3f1dc8e065fba"
+      },
+      "result": {
+        "intent_hash": "1e94b023f2421edc5d8975e939b8aa83f923e8e98673f7bb108d59219b210fc6",
+        "broker_verified": true,
+        "journal_recovered": true,
+        "reason": "broker confirmed",
+        "order": {
+          "ticket": "34615354",
+          "symbol": "EURUSD",
+          "order_type": "buy",
+          "lots": "0.0100000000",
+          "open_price": "1.0818600000",
+          "sl": "1.0798500000",
+          "tp": "1.0858500000",
+          "status": "closed",
+          "broker_time": "2026.12.07 04:41:33",
+          "commission": "-0.0700000000",
+          "swap": "0.0000000000",
+          "profit": "-0.0400000000"
+        }
+      }
+    }
+  ],
+  "new_broker_history": [
+    {
+      "ticket": "34615354",
+      "symbol": "EURUSD",
+      "order_type": "buy",
+      "lots": "0.0100000000",
+      "open_price": "1.0818600000",
+      "sl": "1.0798500000",
+      "tp": "1.0858500000",
+      "status": "closed",
+      "broker_time": "2026.12.07 04:41:33",
+      "commission": "-0.0700000000",
+      "swap": "0.0000000000",
+      "profit": "-0.0400000000"
+    }
+  ],
+  "production_or_dev_fault_injection": false
+}

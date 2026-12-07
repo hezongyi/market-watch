@@ -1,4 +1,5 @@
 import { useContext } from "react";
+import { useNavigate } from "react-router-dom";
 import { EventChartNavigation } from "./alertChartTarget";
 import { logEvent } from "./logs";
 import { useEffect, useRef, useState } from "react";
@@ -48,6 +49,8 @@ export default function RecordsSheet({
   report(message: string): void;
 }) {
   const eventChart = useContext(EventChartNavigation);
+  const navigate = useNavigate();
+  const tradingPath = useRef<string | undefined>(undefined);
   const suspended=useRef(false);suspended.current=eventChart.suspended;
   useEffect(()=>{const abandon=()=>close();addEventListener("mw-event-chart-abandon",abandon);return()=>removeEventListener("mw-event-chart-abandon",abandon);},[close]);
   const [tab, setTab] = useState(initialTab);
@@ -141,6 +144,11 @@ export default function RecordsSheet({
             setSelected(undefined);
             setError("");
             setTimeline([]);
+            if (tradingPath.current) {
+              const path = tradingPath.current;
+              tradingPath.current = undefined;
+              navigate(path);
+            }
           }}
         >
           {targetLoading && <p role="status">正在读取这条通知…</p>}
@@ -197,10 +205,18 @@ export default function RecordsSheet({
               <>
                 <p>{noticeInstrument(selected)}</p>
                 <p>{selected.message}</p>
+                {selected.source_kind === "trading" && typeof selected.context.trading_account_id === "string" && typeof selected.context.plan_id === "string" && <Button
+                  variant="outline" disabled={!online || busy} onClick={() => {
+                    const params = new URLSearchParams({ panel: "trading", account: String(selected.context.trading_account_id), plan: String(selected.context.plan_id) });
+                    if (typeof selected.context.command_id === "string") params.set("command", selected.context.command_id);
+                    tradingPath.current = `/more?${params}`;
+                    setSelected(undefined);
+                    close();
+                  }}>查看关联计划与指令</Button>}
                 <p>发生 {stamp(selected.occurred_at)}</p>
                 {selected.notification_status && <p>{selected.ack_at ? "已确认收到" : "尚未确认收到"}
                   {selected.resolved_at ? ` · 已恢复 ${stamp(selected.resolved_at)}` : ""}</p>}
-                {selected.source_kind !== "runtime" && <p>
+                {!["runtime", "trading"].includes(selected.source_kind) && <p>
                   {selected.handled_at
                     ? "已处理 " + stamp(selected.handled_at)
                     : "未处理"}
@@ -208,7 +224,7 @@ export default function RecordsSheet({
                 {selected.observation_status === "ended" && (
                   <p>页面观察已结束；未确认恢复。</p>
                 )}
-                {selected.incident && selected.source_kind !== "runtime" && (
+                {selected.incident && !["runtime", "trading"].includes(selected.source_kind) && (
                   <p>
                     {selected.incident.closed_at
                       ? "已恢复 " + stamp(selected.incident.closed_at)
@@ -234,14 +250,14 @@ export default function RecordsSheet({
                       `服务器记录 ${stamp(row.received_at)} · 客户端报告 ${stamp(row.reported_at)}`}</p>
                   </article>
                 ))}
-                {selected.notification_id && selected.source_kind === "runtime" && <Button
+                {selected.notification_id && ["runtime", "trading"].includes(selected.source_kind) && <Button
                   disabled={!online || busy || Boolean(selected.ack_at)} onClick={() => {
                     setBusy(true);
                     void api(`/notifications/${encodeURIComponent(selected.notification_id!)}/ack`, {})
                       .then(() => api<Notice>(`/notification-center/notifications/${encodeURIComponent(selected.notification_id!)}`))
                       .then(setSelected).catch(error => setError(errorMessage(error))).finally(() => setBusy(false));
                   }}>{selected.ack_at ? "已确认收到" : "确认收到"}</Button>}
-                {selected.source_kind !== "runtime" && <Button
+                {!["runtime", "trading"].includes(selected.source_kind) && <Button
                   variant="outline"
                   disabled={!online || busy || Boolean(selected.handled_at)}
                   onClick={() => void confirmNotice(selected)}
@@ -346,7 +362,7 @@ function HistoryRecords({
             <strong>{notice.title}</strong>
             <span>
               {noticeInstrument(notice)} ·{" "}
-              {notice.source_kind === "runtime" ? (notice.ack_at ? "已确认收到" : "未确认收到") : (notice.handled_at ? "已处理" : "未处理")} ·{" "}
+              {["runtime", "trading"].includes(notice.source_kind) ? (notice.ack_at ? "已确认收到" : "未确认收到") : (notice.handled_at ? "已处理" : "未处理")} ·{" "}
               {severityLabels[notice.severity] || notice.severity}
             </span>
             <span>{notice.message}</span>

@@ -1,0 +1,89 @@
+"""Run with python -m adapters.mt4.agent.agent --config private.json.
+
+Only a file adapter for a separately bound demo terminal is available here.
+"""
+
+import argparse
+import json
+import logging
+import time
+from pathlib import Path
+from urllib.parse import urlparse
+
+from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidStatus
+from websockets.sync.client import connect
+
+from .files import FileTerminal
+from .journal import Journal
+from .reconcile import recover
+
+
+def run(config):
+    parsed = urlparse(config["url"])
+    if parsed.scheme != "wss" or parsed.username or parsed.password or parsed.query:
+        raise ValueError("Use verified WSS without URL credentials/query")
+    terminal = FileTerminal(config["terminal_files"], config["identity"])
+    journal = Journal(config["journal_path"])
+    while True:
+        try:
+            with connect(config["url"], additional_headers={"X-Bridge-Token": config["token"]},
+                         max_size=4_000_000, open_timeout=10, close_timeout=5) as ws:
+                hello = json.loads(ws.recv(timeout=10))
+                if hello.get("protocol") != "mw-mt4-v1":
+                    raise ValueError("Protocol mismatch")
+                generation = hello["generation"]
+                sequence, synced = 0, 0.0
+                while True:
+                    if time.monotonic() - synced >= 1:
+                        terminal.lease(generation)
+                        snap = terminal.snapshot()
+                        sequence += 1
+                        snap["sequence"] = sequence
+                        ws.send(json.dumps({"type": "snapshot", "body": snap}))
+                        synced = time.monotonic()
+                    try:
+                        frame = json.loads(ws.recv(timeout=0.2))
+                    except TimeoutError:
+                        continue
+                    if frame["type"] == "command":
+                        if frame["generation"] != generation or frame["identity"] != config["identity"]:
+                            raise ValueError("Executor identity mismatch")
+                        fresh = journal.receive(frame)
+                        if fresh:
+                            # This one handoff follows the FULL SQLite commit above.
+                            terminal.execute(frame)
+                        # Existing uncertain handoffs are queried, never rewritten.
+                        result = terminal.query(frame["command_id"]) or {
+                            "command_id": frame["command_id"], "state": "executing", "evidence": {}}
+                        journal.save_result(frame["command_id"], result)
+                        ws.send(json.dumps({"type": "receipt", "body": result}))
+                    elif frame["type"] == "query_results":
+                        for key in frame["command_ids"]:
+                            result = terminal.query(key) or journal.result(key)
+                            if result and result["state"] == "unknown":
+                                result = recover(config, key) or result
+                            if result and result["state"] in {"succeeded", "rejected", "unknown"}:
+                                journal.save_result(key, result)
+                                ws.send(json.dumps({"type": "receipt", "body": result}))
+                    # Poll committed pending receipts, independent of the phone/app.
+                    for key, in journal.db.execute("SELECT id FROM commands WHERE result IS NOT NULL"):
+                        old = journal.result(key)
+                        if old["state"] == "executing":
+                            result = terminal.query(key)
+                            if result:
+                                journal.save_result(key, result)
+                                ws.send(json.dumps({"type": "receipt", "body": result}))
+        except (OSError, ConnectionClosed, InvalidStatus, InvalidMessage, TimeoutError):
+            logging.warning("Bridge transport unavailable; reconnecting without replay")
+            time.sleep(5)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", required=True)
+    args = parser.parse_args()
+    run(json.loads(Path(args.config).read_text(encoding="utf-8-sig")))
+
+
+if __name__ == "__main__":
+    main()

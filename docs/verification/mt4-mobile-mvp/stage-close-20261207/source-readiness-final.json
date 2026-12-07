@@ -1,0 +1,140 @@
+[
+  {
+    "symbol": "USDCAD",
+    "at": 1796613720536,
+    "composite_id": "54ef74f0522cfce9b29f2ad14743bf51c345c6e46208119402c18dab2b3b0982",
+    "revision_id": "dd2d9adc-b432-4752-a525-3b221e98e8a2",
+    "session": {
+      "market_session": "scheduled_open",
+      "next_session_at": null,
+      "calendar_verified": true,
+      "profile_revision": "oanda-sg-reviewed-20261207-through-20261214",
+      "profile_reason": null,
+      "reviewed_start": "2026-12-07T00:00:00+00:00",
+      "reviewed_end": "2026-12-14T00:00:00+00:00"
+    },
+    "live": {
+      "connection": "connected",
+      "owned": true,
+      "confirmed_tail_ready": true,
+      "quote_age_ms": 1934,
+      "sample_ready": true,
+      "connection_error": null
+    },
+    "status": "ready",
+    "sample": {
+      "source": "composite_atr03_h4_v1",
+      "source_id": "54ef74f0522cfce9b29f2ad14743bf51c345c6e46208119402c18dab2b3b0982",
+      "revision": "dd2d9adc-b432-4752-a525-3b221e98e8a2",
+      "price": "1.42322",
+      "observed_at": 1796613718988,
+      "threshold": "1.0009094408224854871",
+      "threshold_version": "dd2d9adc-b432-4752-a525-3b221e98e8a2:1796608800000:1.0009094408224854871",
+      "epoch": 2899,
+      "mode": "stream_quote",
+      "frozen_atr": {
+        "h4_start": 1796608800000,
+        "h4_end": 1796623200000,
+        "atr": "0.003031469408284957",
+        "run_id": "004a1708a2c805f1b1b9d5e4a0c00e8cb7b4a1db0f79ecd7a89ce0835d8b1bb9",
+        "closed_bar_start": 1796594400000,
+        "input_revision": 183,
+        "algorithm": "observed-v1:fixed-indicator-state-v3",
+        "history_version_id": "3376a091-cb85-4588-a0f3-d8331edd5762",
+        "history_checksum": "9ab637ae2f2e0b8160ba648d359b428dfa8082ac5c57d79e2217285f2805a9f7"
+      }
+    }
+  },
+  {
+    "symbol": "EURUSD",
+    "at": 1796613721001,
+    "composite_id": "8c490df00408ed7102d9106e2ad6d3991d3e6488de0b0905d92a2ec052343cbb",
+    "revision_id": "d47c3a3b-35f0-4541-b5ce-1ab7577780a8",
+    "session": {
+      "market_session": "scheduled_open",
+      "next_session_at": null,
+      "calendar_verified": true,
+      "profile_revision": "oanda-sg-reviewed-20261207-through-20261214",
+      "profile_reason": null,
+      "reviewed_start": "2026-12-07T00:00:00+00:00",
+      "reviewed_end": "2026-12-14T00:00:00+00:00"
+    },
+    "live": {
+      "connection": "connected",
+      "owned": true,
+      "confirmed_tail_ready": true,
+      "quote_age_ms": 1236,
+      "sample_ready": true,
+      "connection_error": null
+    },
+    "status": "ready",
+    "sample": {
+      "source": "composite_atr03_h4_v1",
+      "source_id": "8c490df00408ed7102d9106e2ad6d3991d3e6488de0b0905d92a2ec052343cbb",
+      "revision": "d47c3a3b-35f0-4541-b5ce-1ab7577780a8",
+      "price": "1.08206",
+      "observed_at": 1796613719849,
+      "threshold": "1.0006873843098707863",
+      "threshold_version": "d47c3a3b-35f0-4541-b5ce-1ab7577780a8:1796608800000:1.0006873843098707863",
+      "epoch": 2899,
+      "mode": "stream_quote",
+      "frozen_atr": {
+        "h4_start": 1796608800000,
+        "h4_end": 1796623200000,
+        "atr": "0.002291281032902621",
+        "run_id": "53a628fc53d33b37d09923e570f930a5c6e54d15bb1c56872a0190fd48be69ed",
+        "closed_bar_start": 1796594400000,
+        "input_revision": 184,
+        "algorithm": "observed-v1:fixed-indicator-state-v3",
+        "history_version_id": "59a412bb-ef54-4038-b5f0-76aae761e119",
+        "history_checksum": "2441faf8abbae88669481932fa71a3b31e52cdf5d1441c95a25858c05ad0cf5e"
+      }
+    }
+  },
+  {
+    "symbol": "XAUUSD",
+    "at": 1796613721074,
+    "composite_id": "4087caee7e525a3864ee1b083b8fe65f6ddd13a738d72681ec92cd46d5615ea6",
+    "revision_id": "16a428c8-67b1-4342-8cb7-164049a0640d",
+    "session": {
+      "market_session": "scheduled_open",
+      "next_session_at": null,
+      "calendar_verified": true,
+      "profile_revision": "oanda-sg-reviewed-20261207-through-20261214",
+      "profile_reason": null,
+      "reviewed_start": "2026-12-07T00:00:00+00:00",
+      "reviewed_end": "2026-12-14T00:00:00+00:00"
+    },
+    "live": {
+      "connection": "connected",
+      "owned": true,
+      "confirmed_tail_ready": true,
+      "quote_age_ms": 223,
+      "sample_ready": true,
+      "connection_error": null
+    },
+    "status": "ready",
+    "sample": {
+      "source": "composite_atr03_h4_v1",
+      "source_id": "4087caee7e525a3864ee1b083b8fe65f6ddd13a738d72681ec92cd46d5615ea6",
+      "revision": "16a428c8-67b1-4342-8cb7-164049a0640d",
+      "price": "3777.205",
+      "observed_at": 1796613720981,
+      "threshold": "15.432263381125168",
+      "threshold_version": "16a428c8-67b1-4342-8cb7-164049a0640d:1796608800000:15.432263381125168",
+      "epoch": 2899,
+      "mode": "stream_quote",
+      "frozen_atr": {
+        "h4_start": 1796608800000,
+        "h4_end": 1796623200000,
+        "atr": "48.10754460375056",
+        "run_id": "a810e5b1721dd4ce784e193940f518d8d3f43da36cbcc9b1d24688252c3762ee",
+        "closed_bar_start": 1796594400000,
+        "input_revision": 179,
+        "algorithm": "observed-v1:fixed-indicator-state-v3",
+        "history_version_id": "8c267efa-d863-4c43-94eb-82d5a5c0fe27",
+        "history_checksum": "34e1277792609cb59cc3bd143d03686980b1931d65676aaf7c284a8da3eb961d"
+      }
+    }
+  }
+]

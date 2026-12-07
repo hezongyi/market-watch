@@ -1,0 +1,49 @@
+{
+  "schema": "trading_real_fault_713308fae980465f867272fcbb7c1a22",
+  "isolated_database": true,
+  "transport": "ASGI websocket + real SSH terminal RPC",
+  "trace": [
+    {
+      "at": 1796611270335,
+      "stage": "isolated_schema_created",
+      "generation": 35
+    },
+    {
+      "at": 1796611271669,
+      "stage": "broker_committed_receipt_deliberately_withheld",
+      "command_id": "77d9bb7c-bd01-4d76-85ab-cf45a5109af9",
+      "ticket": "34615354",
+      "protected": true,
+      "actual_handoffs": 1
+    },
+    {
+      "at": 1796611271671,
+      "stage": "websocket_closed_backend_connections_disposed"
+    },
+    {
+      "at": 1796611271689,
+      "stage": "ssh_terminal_agent_process_restarted",
+      "previous_handoffs": 1
+    },
+    {
+      "at": 1796611293314,
+      "stage": "unknown_recovered_from_same_uuid_without_second_handoff",
+      "command_id": "77d9bb7c-bd01-4d76-85ab-cf45a5109af9",
+      "ticket": "34615354",
+      "unknown_mutation_frozen": true,
+      "duplicate_handoff": false,
+      "generation": 36
+    },
+    {
+      "at": 1796611294930,
+      "stage": "closed_archived_final_broker_history_proves_single_entry",
+      "plan_id": "64b9dffa-febd-4768-b770-9eca0c14a9ab",
+      "entry_command": "77d9bb7c-bd01-4d76-85ab-cf45a5109af9",
+      "close_command": "172f1723-4244-4676-a686-cbeb77e62914",
+      "ticket": "34615354",
+      "commands": 2,
+      "final_orders": 0,
+      "new_closed_tickets": 1
+    }
+  ]
+}
