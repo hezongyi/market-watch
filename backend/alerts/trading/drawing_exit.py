@@ -1,8 +1,10 @@
 """Bind an approved exit to immutable two-anchor chart alert geometry."""
 
+from types import SimpleNamespace
+
 from sqlalchemy import select
 
-from ..storage import ChartAlert, ChartAlertVersion, SignalRow
+from ..storage import ChartAlert, ChartAlertVersion, SignalRow, now_ms
 from .domain import fail
 
 
@@ -21,6 +23,26 @@ def check_binding(db, step):
             (config.get("association") or {}).get("object_kind") != "drawing" or
             version.market_identity.get("symbol", "").replace("/", "").replace("_", "") != step.intent.symbol):
         fail("DRAWING_BINDING_CHANGED", "画线告警需要匹配品种、双锚点及批准的触发口径")
+    at = now_ms()
+    points = [SimpleNamespace(time=p["time"]) for p in line["points"]]
+    try:
+        if config.get("series_kind") == "composite":
+            from ..composite_alerts import geometry_rows
+
+            rows, _ = geometry_rows(db, config["instrument"], config["timeframe"], points,
+                                    revision_id=version.market_identity["composite_revision_id"], now=at)
+        else:
+            from ..chart_alert_worker import stored_rows
+
+            cfg = SimpleNamespace(instrument=config["instrument"], timeframe=config["timeframe"],
+                                  published=config.get("published", False), calculation_origin=config.get("calculation_origin"))
+            rows, _ = stored_rows(db, version, cfg, at)
+        confirmed = {r.get("chart_time", r["start"]) for r in rows
+                     if r["end"] <= at and r.get("source_confirmed", r.get("complete"))}
+        if any(p.time not in confirmed for p in points):
+            raise ValueError("画线锚点必须落在两根已确认的实际 K 线上")
+    except (ValueError, KeyError) as error:
+        fail("DRAWING_BINDING_CHANGED", str(error))
     return version
 
 

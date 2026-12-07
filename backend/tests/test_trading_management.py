@@ -411,9 +411,11 @@ def test_minimum_lot_half_needs_approved_fallback(database, account_id, tmp_path
 
 
 @pytest.mark.parametrize("rest_first", [False, True])
-def test_simultaneous_target_and_drawing_recheck_quantity(database, account_id, tmp_path, rest_first):
+def test_simultaneous_target_and_drawing_recheck_quantity(database, account_id, tmp_path, rest_first, monkeypatch):
     from alerts.storage import ChartAlert, ChartAlertVersion, SignalRow
 
+    rows = [{"start":t, "end":t+1, "complete":True} for t in (1, 2)]
+    monkeypatch.setattr("alerts.chart_alert_worker.stored_rows", lambda *args: (rows, {}))
     terminal = MockTerminal(tmp_path / "broker.db", snapshot().model_dump())
     with database.begin() as db:
         a = service.account(db, account_id)
@@ -422,7 +424,7 @@ def test_simultaneous_target_and_drawing_recheck_quantity(database, account_id, 
         db.flush()
         line_id = alert.id
         db.add(ChartAlertVersion(alert_id=line_id, version=1, effective_at=now_ms(), market_identity={"symbol":"EURUSD"},
-            config={"association":{"object_kind":"drawing"}, "mode":"intrabar", "condition":{"relation":"cross_down",
+            config={"instrument":"test-eurusd","timeframe":"H4","association":{"object_kind":"drawing"}, "mode":"intrabar", "condition":{"relation":"cross_down",
                     "left":{"kind":"price"}, "right":{"line":{"points":[{"time":1}, {"time":2}]}}}}))
         exits = [{"id":"half", "condition":{"kind":"cross_above", "threshold":"1.10005"},
                   "intent":managed_exit(original_fraction="0.5")}, {"id":"rest", "condition":{"kind":"drawing_cross",
@@ -431,6 +433,9 @@ def test_simultaneous_target_and_drawing_recheck_quantity(database, account_id, 
         plan = service.save_plan(db, a, s.SavePlan(account_id=a.id, expected_version=0, idempotency_key="save",
             spec={"title":"two exits", "expires_at":now_ms()+90_000, "max_account_risk_usd":"400",
                   "steps":[{"id":"entry", "intent":intent(lots="0.02")}, *(exits[::-1] if rest_first else exits)]}))
+        rows[-1]["complete"] = False
+        assert "DRAWING_BINDING_CHANGED" in service.preview(db, a, db.get(m.Plan, plan["id"]))["issues"]
+        rows[-1]["complete"] = True
         service.approve_plan(db, a, s.ApprovePlan(account_id=a.id, plan_id=plan["id"], version=1,
                              digest=plan["digest"], idempotency_key="approve"))
         service.control_plan(db, a, s.ControlPlan(account_id=a.id, plan_id=plan["id"], version=1,
@@ -504,3 +509,72 @@ def test_entry_cutoff_enforced_in_manual_submit_dispatch_and_worker(database, ac
         assert error.value.code == "ENTRY_DEADLINE"
         management.tick(db, a)
         assert row.state == "active"
+
+
+def test_same_ticket_ea_receipt_and_late_history(database, account_id, tmp_path):
+    from alerts.trading.reconciliation import broker_review, record_snapshot
+
+    terminal = MockTerminal(tmp_path / "broker.db", snapshot().model_dump(), preserve_ticket=True)
+    with database.begin() as db:
+        a = service.account(db, account_id)
+        q = approved(db, a)
+        rev = db.get(m.Revision, (q.plan_id, 1))
+        rev.spec = {**rev.spec, "steps":[*rev.spec["steps"], {"id":"half", "intent":managed_exit(original_fraction="0.5")}]}
+        service.submit_command(db, a, q)
+    roundtrip(database, account_id, terminal)
+    with database.begin() as db:
+        a = service.account(db, account_id)
+        service.submit_command(db, a, q.model_copy(update={"step_id":"half","idempotency_key":"half"}))
+        frame = bridge.dispatch(db, a, 1)
+    receipt = terminal.execute(frame)
+    # The real EA returns the remaining position in both fields on a same-ticket partial close.
+    receipt["evidence"]["order"] = receipt["evidence"]["remaining_order"]
+    with database.begin() as db:
+        a = service.account(db, account_id)
+        bridge.receipt(db, a, 1, s.Receipt(**receipt))
+        snap = terminal.snapshot()
+        snap["sequence"] = a.sequence + 1
+        assert len(snap["history"]) == 1
+        first = {**snap["history"][0], "broker_time":"2026.12.07 19:00:00", "close_price":"1.10200"}
+        snap["history"] = []
+        bridge.sync(db, a, 1, s.Snapshot(**snap))
+        commands = list(db.scalars(select(m.Command)))
+        assert broker_review(a, commands)["quantity_difference"] == {}
+        last = {**first,"broker_time":"2026.12.07 19:01:00","close_price":"1.10100"}
+        snap.update(orders=[],history=[last])
+        record_snapshot(db, a, snap)
+        assert db.scalar(select(m.Event.id).where(m.Event.kind=="broker_exit_observed"))
+        snap["history"] = [last,first]
+        for _ in range(2):
+            record_snapshot(db, a, snap)
+        closed = db.scalars(select(m.Event).where(m.Event.kind=="broker_ticket_closed")).all()
+        assert len(closed)==1 and closed[0].payload["order"]["close_price"]=="1.10100"
+        same_second = {**first, "close_price":"1.10090"}
+        a.snapshot={**snap,"history":[first,same_second]}
+        assert len(broker_review(a, commands)["history"])==2
+        assert not broker_review(a, commands)["quantity_difference"]
+    terminal.close()
+
+
+def test_gap_fill_above_budget_pauses_new_entries_and_preserves_actual_entry(database, account_id, tmp_path):
+    terminal = MockTerminal(tmp_path / "broker.db", snapshot().model_dump())
+    with database.begin() as db:
+        a = service.account(db, account_id)
+        q = approved(db, a)
+        rev = db.get(m.Revision, (q.plan_id,1))
+        pending = intent(order_type="buy_stop",price="1.10100",sl="1.10000",max_loss_usd="15")
+        rev.spec = {**rev.spec,"steps":[{"id":"entry","intent":pending}]}
+        service.submit_command(db,a,q)
+    roundtrip(database,account_id,terminal)
+    with database.begin() as db:
+        a=service.account(db,account_id)
+        snap=terminal.snapshot()
+        snap["orders"][0].update(order_type="buy",status="position",open_price="1.10200")
+        snap["sequence"]=a.sequence+1
+        bridge.sync(db,a,1,s.Snapshot(**snap))
+        entry=db.scalar(select(m.Command))
+        assert management.filled_order(db,a,entry)["open_price"]=="1.10200"
+        ticket=snap["orders"][0]["ticket"]
+        assert a.snapshot["protection_conflicts"][ticket]["reason"]=="fill_exceeds_step_budget"
+        assert "PROTECTION_CHANGED" in service.preview(db,a,db.get(m.Plan,q.plan_id))["issues"]
+    terminal.close()

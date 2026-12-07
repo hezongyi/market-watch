@@ -99,25 +99,29 @@ def plan_view(db, row, *, with_broker_review=True):
     revision = db.get(m.Revision, (row.id, row.version))
     approved = db.get(m.Revision, (row.id, row.approved_version)) if row.approved_version else None
     commands = list(db.scalars(select(m.Command).where(m.Command.plan_id == row.id)))
-    review = {"broker_review": broker_review(db.get(m.Account, row.account_id), commands)} if with_broker_review else {}
+    account_row = db.get(m.Account, row.account_id) if with_broker_review else None
+    conditions = list(db.scalars(select(m.ConditionState).where(m.ConditionState.plan_id == row.id,
+                                  m.ConditionState.version == row.approved_version)))
+    review = {"broker_review": broker_review(account_row, commands)} if with_broker_review else {}
     if with_broker_review:
         steps = approved.spec["steps"] if approved else []
         submitted = {c.step_id for c in commands if c.version == row.approved_version}
+        submitted.update(c.step_id for c in conditions if c.evidence.get("entry_skipped") or c.evidence.get("consumed"))
         filled = {c.step_id for c in commands if c.version == row.approved_version and c.state == "succeeded"}
         live = bool(review["broker_review"]["orders"])
         cutoff = approved and (approved.spec.get("entry_deadline") or approved.spec["expires_at"])
         review["broker_review"]["next_steps"] = [
             s["id"] for s in steps if row.state in {"active", "approved", "paused_entries", "expiring"}
             and s["id"] not in submitted and (not s.get("after") or s["after"] in filled)
-            and (s["intent"]["action"] != "open" or (row.state != "paused_entries" and now_ms() < cutoff))
+            and (s["intent"]["action"] != "open" or (row.state != "paused_entries" and now_ms() < cutoff
+                and not account_row.snapshot.get("protection_conflicts")))
             and (not s["intent"].get("position_step") or live)]
     return {**review, "id": row.id, "account_id": row.account_id, "version": row.version,
             "approved_version": row.approved_version, "state": row.state,
             "spec": revision.spec, "digest": revision.digest,
             "approved_spec": approved.spec if approved else None,
             "conditions": [{"step_id": c.step_id, "version": c.version, "evidence": c.evidence}
-                           for c in db.scalars(select(m.ConditionState).where(m.ConditionState.plan_id == row.id,
-                               m.ConditionState.version == row.approved_version))],
+                           for c in conditions],
             "commands": [command_view(c) for c in commands]}
 
 

@@ -18,7 +18,8 @@ def matches(original, order):
 
 
 def history_key(order):
-    return (order["ticket"], order["status"], order["broker_time"], Decimal(order["lots"]).normalize().to_eng_string())
+    return (order["ticket"], order["status"], order["broker_time"], Decimal(order["lots"]).normalize().to_eng_string(),
+            order.get("close_price"))
 
 
 def inventory(commands, snapshot):
@@ -34,7 +35,9 @@ def inventory(commands, snapshot):
             protection[ticket] = order
             if cmd.payload["action"] == "open" or ticket not in origins:
                 origins[ticket] = (order, cmd)
-        if cmd.payload["action"] in {"close", "cancel"} and order.get("status") in {"closed", "cancelled"}:
+        if remainder and result.get("closed_lots"):
+            receipt_quantity[cmd.payload["ticket"]] += Decimal(result["closed_lots"])
+        elif cmd.payload["action"] in {"close", "cancel"} and order.get("status") in {"closed", "cancelled"}:
             receipt_quantity[order["ticket"]] += Decimal(order["lots"])
         if remainder:
             ticket = remainder["ticket"]
@@ -65,11 +68,33 @@ def inventory(commands, snapshot):
 def broker_review(acct, commands):
     snap = acct.snapshot
     _, live, history, gaps, changed = inventory(commands, snap)
+    if "protection_conflicts" in snap:
+        changed = {t: v for t, v in snap["protection_conflicts"].items() if t in live}
     return {"observed_at": acct.observed_at, "complete": snap.get("complete", False),
             "history_truncated": snap.get("history_truncated", True), "history_from": snap.get("history_from"),
             "orders": list(live.values()), "history": [o for rows in history.values() for o in rows.values()],
             "unmatched_tickets": sorted(gaps), "quantity_difference": gaps, "protection_conflicts": changed,
             "unresolved_commands": [c.id for c in commands if c.state in ACTIVE]}
+
+
+def pending_fill_risk(original, live, cmd, snapshot):
+    if original["status"] != "pending" or live["status"] != "position":
+        return None
+    sign = 1 if live["order_type"] == "buy" else -1
+    if sign * (Decimal(live["open_price"]) - Decimal(original["open_price"])) <= 0:
+        return None
+    rule = next((r for r in snapshot["instruments"] if r["symbol"] == live["symbol"]), None)
+    if not rule:
+        return "contract_unavailable"
+    fx = Decimal(1)
+    if snapshot["identity"]["currency"] == "CHF":
+        quote = snapshot.get("usd_chf_quote")
+        if not quote or not 0 <= snapshot["captured_at"] - quote["observed_at"] <= 15000:
+            return "fill_fx_unavailable"
+        fx = Decimal(quote["bid"])
+    exposure = sign * (Decimal(live["open_price"]) - Decimal(live["sl"]))
+    risk = max(Decimal(0), exposure) * Decimal(live["lots"]) * Decimal(rule["tick_value"]) / Decimal(rule["tick_size"]) / fx
+    return "fill_exceeds_step_budget" if risk > Decimal(cmd.payload["max_loss_usd"]) else None
 
 
 def record_snapshot(db, acct, snapshot, *, check_protection=True):
@@ -98,9 +123,13 @@ def record_snapshot(db, acct, snapshot, *, check_protection=True):
         if check_protection:
             for ticket, live_order in live.items():
                 expected = {k: protection[ticket][k] for k in ("sl", "tp")}
-                if ticket in in_flight or (Decimal(live_order["sl"]) > 0 and all(
+                original, opening = origins[ticket]
+                risk = pending_fill_risk(original, live_order, opening, snapshot)
+                if ticket in in_flight or (not risk and Decimal(live_order["sl"]) > 0 and all(
                         Decimal(live_order[k]) == Decimal(v) for k, v in expected.items())):
                     continue
+                if risk:
+                    expected["reason"] = risk
                 conflicts[ticket] = expected
                 if acct.snapshot.get("protection_conflicts", {}).get(ticket) != expected:
                     event(db, acct, "protection_changed", {"order": live[ticket], "expected": expected}, plan_id=plan_id)
@@ -117,9 +146,12 @@ def record_snapshot(db, acct, snapshot, *, check_protection=True):
                       not any((c.result or {}).get("remaining_ticket") not in (None, ticket)
                               and c.payload.get("ticket") == ticket for c in commands)):
                     kind = "broker_ticket_closed"
+                elif ticket in gaps and ticket not in live:
+                    # Incomplete history cannot establish whether this was the last exit.
+                    kind = "broker_exit_observed"
                 else:
                     kind = "broker_partial_exit"
                 event(db, acct, kind, {"order": order, "history_truncated": snapshot["history_truncated"]},
-                      key="broker-history:" + digest(history_key(order)), plan_id=plan_id, command_id=cmd.id)
+                      key=kind + ":" + digest(history_key(order)), plan_id=plan_id, command_id=cmd.id)
     if check_protection:
         snapshot["protection_conflicts"] = conflicts

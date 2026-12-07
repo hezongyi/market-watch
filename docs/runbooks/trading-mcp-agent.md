@@ -133,3 +133,19 @@ Windows及开发实例操作见 [MT4验收手册](../../adapters/mt4/ACCEPTANCE.
 2. 对上一日的批准计划调用 `trading_get_plan`。按 `broker_review.orders` 记录票号、实际手数、有效 SL/TP。用 `history` 核对退出手数和券商平仓价；字段缺失时填“未提供”。
 3. 下一动作取 `broker_review.next_steps`，结合批准版本的条件、`entry_deadline`、`expires_at` 和计划状态说明是等待、需要激活还是管理已截止。用 `trading_list_events` 核对触发依据及券商回执。待核对的原命令按 UUID 查询。
 4. 摘要写明“实仓及保护、下一动作、异常”。列出历史截断、`quantity_difference`、`protection_conflicts`、`unresolved_commands`。在手机「交易 → 计划」点开同一版本可逐项对账。晨检的运行时间由使用者选定。
+
+### 2026-12-08 开发实例验收（UTC+8）
+
+- 上一根已收 EURUSD H4 低点减 0.3×ATR14 的模拟计划在入场窗口内没有触发，零指令归档。随后用固定的联通性测试位触发同一 H4 计算链，实际下穿样本为 1.08705。按当时可见高点 1.08718 加 0.00080 得到止损 1.08798。
+- 独立 CHF Demo 卖出 0.02 手，成交价 1.08709。按已批准的执行依赖平掉 0.01 手，券商换票后按原指令查询确认余票，再平余下 0.01 手。券商历史平仓价为 1.08716、1.08719。计划归档，持仓、挂单、在途和未知命令全部为零。
+- 临时登录会话注销后返回 401。后端账户和 EA 权限恢复关闭。观察消费者使用独立凭据，交易 worker 在独立容器中执行这些规则。画线退出与两个条件同时触发在隔离用例中验收。
+- 开发主机使用 Ubuntu 本机 Docker 的 `mw-dev`。已登录的用户可打开 `https://192.168.7.232:18443/m/trading`。本轮沿用私有启动清单，服务级启停如下。日常使用保持开发实例运行。
+
+```bash
+launcher="$HOME/.local/share/market-watch-dev/updates/mw-mobile-resume-20261117/run.json"
+docker compose -p mw-dev -f "$launcher" up -d --no-build --no-deps api trading-worker web
+# 维护窗口中，核对未决指令和余仓保护后执行
+docker compose -p mw-dev -f "$launcher" stop trading-worker api web
+```
+
+部署前后清单保存在开发主机 `~/.local/share/market-watch-dev/updates/oms-lifecycle*-20261207/`。回退时先暂停新增入场、核对余仓和未决指令；只从对应前置清单恢复本轮变更的这三个服务镜像。Windows Demo 的前版 EA 源码和编译文件存放于安装目录 `Private\oms-lifecycle-candidate\previous`。

@@ -53,6 +53,8 @@ def check_intent(account, payload, at, *, risk_limit):
     if blocked:
         fail("NOT_READY", ", ".join(blocked))
     snap = account.snapshot
+    if intent.action == "open" and snap.get("reconcile_next_snapshot"):
+        fail("DEPENDENCY_PENDING", "Waiting for a broker capture after the previous receipt")
     if intent.action == "open" and snap.get("protection_conflicts"):
         fail("PROTECTION_CHANGED", "Broker protection differs from confirmed protection; new entries paused")
     rule = next((r for r in snap["instruments"] if r["symbol"] == intent.symbol), None)

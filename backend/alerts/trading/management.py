@@ -179,9 +179,12 @@ def tick(db, acct):
                 continue
             if plan.state == "paused_entries" and step.intent.action == "open":
                 continue
-            if step.after and not db.scalar(select(m.Command.id).where(m.Command.plan_id == plan.id,
-                    m.Command.version == plan.approved_version, m.Command.step_id == step.after, m.Command.state == "succeeded")):
-                continue
+            dependency = None
+            if step.after:
+                dependency = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
+                    m.Command.version == plan.approved_version, m.Command.step_id == step.after, m.Command.state == "succeeded"))
+                if not dependency:
+                    continue
             if db.scalar(select(m.Command.id).where(m.Command.plan_id == plan.id,
                                  m.Command.version == plan.approved_version, m.Command.step_id == step.id)):
                 continue
@@ -216,7 +219,7 @@ def tick(db, acct):
                 if not entry:
                     continue
                 order = (entry.result or {}).get("order", {})
-                since = entry.updated_at
+                since = max(entry.updated_at, dependency.updated_at if dependency else 0)
                 if order.get("status") == "pending":
                     fill = db.scalar(select(m.Event).where(m.Event.account_id == acct.id,
                         m.Event.source_key == "fill:" + entry.id))
