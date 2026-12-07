@@ -134,6 +134,14 @@ Windows及开发实例操作见 [MT4验收手册](../../adapters/mt4/ACCEPTANCE.
 3. 下一动作取 `broker_review.next_steps`，结合批准版本的条件、`entry_deadline`、`expires_at` 和计划状态说明是等待、需要激活还是管理已截止。用 `trading_list_events` 核对触发依据及券商回执。待核对的原命令按 UUID 查询。
 4. 摘要写明“实仓及保护、下一动作、异常”。列出历史截断、`quantity_difference`、`protection_conflicts`、`unresolved_commands`。在手机「交易 → 计划」点开同一版本可逐项对账。晨检的运行时间由使用者选定。
 
+已安装的告警观察入口也可以单次输出 Markdown 晨检。使用观察凭据和要核对的计划 ID，输出可交给日常助手或另存为 Obsidian 笔记。该模式只读取交易 MCP，按账户分页收集活动订单，不启动模型，也不改变告警定时器。将 `oms_morning.py` 与 `alert_observer.py`、`mcp_connection.py` 一起安装。
+
+```bash
+python ~/.local/share/market-watch-observer/bin/alert_observer.py \
+  --instance mw-dev --config ~/.config/market-watch/mcp/mw-dev-observer.json \
+  --morning-plan "$plan_id"
+```
+
 ### 2026-12-08 开发实例验收（UTC+8）
 
 - 上一根已收 EURUSD H4 低点减 0.3×ATR14 的模拟计划在入场窗口内没有触发，零指令归档。随后用固定的联通性测试位触发同一 H4 计算链，实际下穿样本为 1.08705。按当时可见高点 1.08718 加 0.00080 得到止损 1.08798。
