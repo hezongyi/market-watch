@@ -1,0 +1,128 @@
+# Agent 接入 MT4 模拟交易
+
+适用 Ubuntu Docker `mw-dev`。源码基线 `v2.1.0` / main `3022a27f`，服务端已有八个交易工具；
+本手册补充实际 HTTPS 客户端与使用入口，不表示生产部署或真实账户可用。
+
+## 已配置的连接
+
+- 私有配置：`~/.config/market-watch/mcp/mw-dev-trading.json`。
+- 实例：`mw-dev`；HTTPS MCP：`https://192.168.7.232:18443/mcp`。
+- 独立交易 Agent：`mw-dev-trading-agent-20261207`，仅 `trading:read`、`trading:write`。
+- 账户授权只绑定既有 `win-think-mw-demo-20261206` CHF 模拟终端，不授予其他账户。
+- 令牌文件在 `~/.local/share/market-watch-dev/trading/mcp-20261207/agent.token`，文件权限0600、目录0700。
+- 本次凭据有效至 **2026-12-08 15:48:36（UTC+8）**。到期需要运维续签，不自动扩大权限或绕过401。
+
+原 `mw-dev.json` 行情连接和全局 Codex 配置保留。交易连接是独立配置；它只有交易工具，
+不提供行情研究所需的 `market:read` / `analysis:read`。需要行情时使用已有独立行情连接。
+桥接长期令牌与 Agent MCP 令牌用途不同，不能互换。
+
+## 新 Agent 会话
+
+本机已安装包装入口：
+
+```bash
+mw-trading-agent
+```
+
+它调用 `mw-mcp-use` 的连接启动器，为新 Codex 会话加载交易连接、私有令牌环境变量及开发CA，
+不把令牌写入命令参数或全局TOML。包装器仅存在于本机，未提交私人配置。
+已开始的会话不会自动增加原生工具；这次实际验收使用官方SDK直接连接同一HTTPS MCP。
+
+只检查配置解析、不启动模型：
+
+```bash
+mw-trading-agent mcp get mw-dev --json
+```
+
+实际网络验证必须调用工具，不能用配置解析成功代替。
+
+## 当前会话的实际 HTTPS 调用
+
+仓库根目录执行，Python环境使用 `requirements.lock` 中的官方MCP SDK依赖：
+
+```bash
+python scripts/trading_mcp.py \
+  --config ~/.config/market-watch/mcp/mw-dev-trading.json \
+  --output /private/task/tools.json
+
+python scripts/trading_mcp.py \
+  --config ~/.config/market-watch/mcp/mw-dev-trading.json \
+  --tool trading_get_state --args-file /private/task/state-query.json \
+  --output /private/task/state-result.json
+```
+
+参数文件为JSON对象；`account_id` 从所选私有配置读取，并与该配置精确一致。输出使用新文件名，
+保留实例、endpoint、时间、初始化结果及完整工具返回，文件0600。报价、订单及券商事实也按私有资料保管。
+客户端校验TLS、拒绝重定向、不自动重试写操作，仅允许八个已发现交易工具。
+
+## 一次计划的操作顺序
+
+1. `trading_get_state`：核对精确模拟账户、完整且新鲜的快照、合约版本、报价、USDCHF换算报价、在途/unknown及当前敞口。
+2. `trading_save_plan`：保存固定参数的版本草稿。新计划 `expected_version=0`；修改带 `plan_id` 和当前版本。
+   保存请求及 `idempotency_key` 后再发送，不从历史计划继承风险默认值。
+3. `trading_preview_plan`：预检；后续引用入场步骤的改单/平仓在成交后再次校验。预检成功不保证成交。
+4. 用户在登录页面查看版本和digest，点击“批准当前版本”。用户明确委托Agent批准该次模拟验收时，
+   可以通过临时登录会话及CSRF批准，记录委托来源并在验收后撤销该会话；不得记作用户手机点击。
+   MCP无批准工具，不能据一次委托开放未来任意计划的自动批准。
+5. 选择明确执行方式：逐步 `trading_submit_command`，或用 `trading_control_plan` 激活既有条件计划由后台执行。
+   手动MCP验收时只批准，暂不激活，避免将后台提交误记为MCP提交。
+6. `trading_get_command` 回查同一UUID直至券商结果。`accepted` / `dispatched` / `executing`不算成交。
+   每步确认后等待完整快照同步，再执行依赖步骤。
+7. `trading_list_events` 核对事件；全部平仓/撤单、无在途/unknown，并有正面券商关闭证据后，再用
+   `trading_control_plan(control="archive")` 归档。
+
+手机计划直达链接：`https://quant.kookvv.com:8443/m/more?panel=trading&account=<account_id>&plan=<plan_id>`。
+链接不含登录会话；用户使用自己的登录状态。批准和激活是两个不同操作。
+
+执行步骤请求形状：
+
+```json
+{
+  "account_id": "<exact-granted-demo-account>",
+  "plan_id": "<saved-plan>",
+  "version": 1,
+  "step_id": "<approved-step>",
+  "idempotency_key": "<persist-before-first-send>"
+}
+```
+
+读取结果在输出 `result.structuredContent`；先检查 `result.isError`，不能把HTTP200视为业务成功。
+写操作超时后先查询原计划/指令；如需要重放，只使用原请求和原key。不能改key或价格逃避unknown。
+计划修改产生新版本，需要重新批准，旧批准不覆盖修改内容。
+
+## 连续调用与限流
+
+单次CLI会执行initialize、initialized通知、发现工具和业务调用，每步都占用服务端HTTP请求额度。
+默认每凭据60次/分钟。不要在高频循环中反复启动单次CLI或重复initialize；连续查询复用连接：
+
+```python
+import asyncio
+from scripts.trading_mcp import open_client
+
+async def read_back(config, account_id, plan_id):
+    async with open_client(config, "mw-dev") as client:
+        state = await client.call("trading_get_state", {"account_id": account_id})
+        plan = await client.call("trading_get_plan", {
+            "account_id": account_id, "plan_id": plan_id,
+        })
+        return state, plan
+```
+
+复用客户端串行处理调用并间隔至少1.3秒，为默认额度留余量；同凭据其他进程或更低配置额度仍可能触发429。
+不会修改额度、创建新凭据绕限流或自动重试写入。429/传输错误后先查原UUID/计划，不换key重开仓。
+2026-12-07真实验收遇到的限流在首笔成交后停止后续提交，原持仓有SL/TP；核对原UUID和持仓后，
+使用原批准计划及原key继续改单和平仓，最终全部成功、无重复开仓。验收证据见下方记录。
+
+## 运维与结束条件
+
+Agent授权、后端账户enabled、EA `PermitDemoTrades` 是三个不同层次。MCP不提供启用账户或开启EA的工具。
+只在已授权的独立Demo验收临时启用后两项；完成时先核对0订单、0在途/unknown，再禁用后端及EA。
+禁用不是平仓；不得通过改数据库终态、删除journal/代次/锁或重发订单解决不确定结果。
+
+遇到结果unknown、快照不完整、身份/规则不匹配、报价或CHF换算过期、审批版本变化，立即停止新增操作，
+保留原UUID及证据。客户端不会签发/续签凭据，也不会切换到生产或其他账户。
+
+协议和全部字段见 [Trading MCP契约](../contracts/trading-mcp.md)；
+Windows及开发实例操作见 [MT4验收手册](../../adapters/mt4/ACCEPTANCE.md)。
+
+本次实际联调结果见 [MCP交易闭环验收](../verification/mt4-mobile-mvp/mcp-20261207/README.md)。
