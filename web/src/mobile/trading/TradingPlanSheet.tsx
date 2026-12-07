@@ -1,13 +1,14 @@
 import { useRef, useState } from "react";
 import { errorMessage } from "../../api";
 import { Button } from "../components/ui/button";
+import { displayTime } from "../displayTime";
 import { Badge } from "../components/ui/badge";
 import { actions, orderTypes, planPhases, phases, trading, type Plan, type Spec } from "./trading";
 
 export function PlanSummary({ spec }: { spec: Spec }) {
   return <section className="trading-summary">
     <h3>{spec.title}</h3>
-    <dl className="mobile-facts"><div><dt>手机推送</dt><dd>{spec.notify_ntfy ? "按交易告警通知与静音设置发送" : "仅保留事件记录"}</dd></div><div><dt>有效至</dt><dd>{new Date(spec.expires_at).toLocaleString()}</dd></div>
+    <dl className="mobile-facts"><div><dt>手机推送</dt><dd>{spec.notify_ntfy ? "按交易告警通知与静音设置发送" : "仅保留事件记录"}</dd></div><div><dt>有效至</dt><dd>{displayTime(spec.expires_at)}</dd></div>
       <div><dt>账户累计风险上限</dt><dd>{spec.max_account_risk_usd} USD</dd></div></dl>
     {spec.steps.map(step => <section className="trading-step" key={step.id}>
       {step.intent.protection_policy === "explicit_clear_sl_demo_v1" && <p role="alert">明确清除止损：该 Demo 仓位将失去止损保护，账户累计风险不可计算；新的入场会被阻断。</p>}
@@ -69,7 +70,7 @@ export default function TradingPlanSheet({ accountId, plan, disabled, changed, b
         <Button variant="outline" disabled={disabled || busy} onClick={() => void act("archive", key => trading.control(accountId, plan, "archive", key))}>核对后归档</Button>
       </>}
     </div>
-    {plan.conditions?.map(c => <section className="trading-step" key={c.step_id}><strong>{c.step_id} · 条件观测</strong><p>{c.evidence.reason || `${c.evidence.source} · 阈值 ${c.evidence.threshold}`}</p><small>{new Date(c.evidence.unavailable_at || c.evidence.observed_at || 0).toLocaleString()}</small></section>)}
+    {plan.conditions?.map(c => <section className="trading-step" key={c.step_id}><strong>{c.step_id} · 条件观测</strong><p>{c.evidence.reason || `${c.evidence.source} · 阈值 ${c.evidence.threshold}`}</p><small>{displayTime(c.evidence.unavailable_at || c.evidence.observed_at)}</small></section>)}
     {plan.commands.map(cmd => <section className="trading-step" key={cmd.id}><strong>{cmd.step_id} · {phases[cmd.state] || cmd.state}</strong><p className="trading-hash">{cmd.id}</p></section>)}
   </div>;
 }

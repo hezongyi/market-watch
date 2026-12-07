@@ -71,7 +71,7 @@ python scripts/trading_mcp.py \
 7. `trading_list_events` 核对事件；全部平仓/撤单、无在途/unknown，并有正面券商关闭证据后，再用
    `trading_control_plan(control="archive")` 归档。
 
-手机计划直达链接：`https://quant.kookvv.com:8443/m/more?panel=trading&account=<account_id>&plan=<plan_id>`。
+手机计划直达链接：`https://quant.kookvv.com:8443/m/trading?account=<account_id>&plan=<plan_id>`。
 链接不含登录会话；用户使用自己的登录状态。批准和激活是两个不同操作。
 
 执行步骤请求形状：

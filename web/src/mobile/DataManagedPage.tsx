@@ -19,6 +19,7 @@ import { HeaderIconButton } from "./components/HeaderIconButton";
 import { SymbolAddButton } from "./SymbolSearch";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
+  ArrowLeft,
   ChevronRight,
   Search,
   Database,
@@ -76,6 +77,7 @@ import DataMaintenanceSheet, {
 import DataContinuationSheet from "./DataContinuationSheet";
 
 type Props = {
+  returnToMore?(): void;
   profile: Profile;
   online: boolean;
   visible: boolean;
@@ -686,7 +688,10 @@ export default function DataManagedPage(props: Props) {
   return (
     <div className="mobile-data-body mobile-data-surface data-managed">
       <header className="mobile-title data-title">
-        <h1>数据</h1>
+        <div className="data-parent-title">
+          {props.returnToMore && <HeaderIconButton icon={ArrowLeft} label="返回更多" onClick={props.returnToMore} />}
+          <h1>数据</h1>
+        </div>
         <div className="data-header-actions">
           <HeaderIconButton
             icon={Search}

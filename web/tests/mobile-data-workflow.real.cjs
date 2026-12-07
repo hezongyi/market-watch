@@ -212,6 +212,7 @@ const check = (message) => { if (!proof.checks.includes(message)) proof.checks.p
       await expect.poll(() => candles.some(b => Array.isArray(b.bars) && b.bars.length > 0), { timeout: 60000 }).toBe(true);
       check('Mobile managed live chart opens licensed native widget and receives real nonempty candles');
       await shot('real-mobile-chart');
+      await page.getByRole('link', { name: '更多', exact: true }).click();
       await page.getByRole('link', { name: '数据', exact: true }).click();
       await expect(page.getByRole('button', { name: '添加自建', exact: true })).toBeVisible();
     } else if (phase === 'inspect') {

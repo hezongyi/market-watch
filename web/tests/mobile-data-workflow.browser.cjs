@@ -1344,6 +1344,7 @@ const server = http.createServer(async (req, res) => {
         (await page.locator(".mobile-app").getAttribute("data-theme")) !== value
       )
         await page.getByRole("button", { name: /显示主题/ }).click();
+      await page.getByRole('link', { name: '更多', exact: true }).click();
       await page.getByRole("link", { name: "数据", exact: true }).click();
     }
     for (const color of ["light", "dark"])
@@ -1508,6 +1509,7 @@ const server = http.createServer(async (req, res) => {
         ),
       )
       .toBe(true);
+    await page.getByRole('link', { name: '更多', exact: true }).click();
     await page.getByRole("link", { name: "数据", exact: true }).click();
     await details("XAUUSD");
     await expect(

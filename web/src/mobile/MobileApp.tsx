@@ -10,8 +10,8 @@ import {
   useState,
   type FormEvent,
 } from "react";
-import { NavLink, useLocation, useNavigate } from "react-router-dom";
-import { Bell, CandlestickChart, ChevronRight, Database, Ellipsis, List } from "lucide-react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Bell, CandlestickChart, ChevronRight, ArrowLeftRight, Ellipsis, List } from "lucide-react";
 import { api, ApiError, errorMessage, setCsrf } from "../api";
 import MobileChart, { type MobileChartHandle } from "./MobileChart";
 import {
@@ -31,6 +31,7 @@ import { useMobileShell } from "./shell";
 import { mobileMarket, type MobileMarket } from "./market";
 import WatchPage from "./WatchPage";
 import DataPage from "./DataPage";
+import TradingPage from "./trading/TradingPage";
 import { logEvent, logFailure, setLogProfile } from "./logs";
 import AlertsPage from "./AlertsPage";
 import MorePage from "./MorePage";
@@ -54,7 +55,7 @@ const pages = [
   { path: "/", label: "自选", Icon: List },
   { path: "/chart", label: "图表", Icon: CandlestickChart },
   { path: "/alerts", label: "告警", Icon: Bell },
-  { path: "/data", label: "数据", Icon: Database },
+  { path: "/trading", label: "交易", Icon: ArrowLeftRight },
   { path: "/more", label: "更多", Icon: Ellipsis },
 ];
 export default function MobileApp() {
@@ -330,9 +331,17 @@ export default function MobileApp() {
     if (location.pathname === "/chart") setChartOpened(true);
   }, [location.pathname]);
   useEffect(() => {
-    if (!pages.some((page) => page.path === location.pathname))
+    const params = new URLSearchParams(location.search);
+    if (location.pathname === "/more" && params.get("panel") === "trading") {
+      params.delete("panel");
+      navigate({ pathname: "/trading", search: params.toString() }, { replace: true });
+    } else if (location.pathname !== "/data" && !pages.some((page) => page.path === location.pathname))
       navigate("/", { replace: true });
-  }, [location.pathname, navigate]);
+  }, [location.pathname, location.search, navigate]);
+  const returnToMore = useCallback(() => {
+    if (location.state?.fromMore) navigate(-1);
+    else navigate("/more", { replace: true });
+  }, [location.state, navigate]);
   useEffect(() => {
     const back = (event: Event) => {
       // On Window, target listeners may run in registration order even when
@@ -350,7 +359,8 @@ export default function MobileApp() {
         if (eventId) { await returnFromEvent(); return; }
         if (location.pathname === "/chart" && new URLSearchParams(location.search).get("from") === "briefing") { await flush(); navigate(-1); return; }
         await flush();
-        if (location.pathname !== "/") navigate("/");
+        if (location.pathname === "/data") returnToMore();
+        else if (location.pathname !== "/") navigate("/");
         else shell.exit();
       })().catch((error) => report(String(error)));
     };
@@ -358,6 +368,7 @@ export default function MobileApp() {
     return () => removeEventListener("mw-mobile-back", back);
   }, [
     location.pathname,
+    returnToMore,
     eventId,
     password,
     busy,
@@ -594,6 +605,7 @@ export default function MobileApp() {
             )}
             {profile && (
               <DataPage
+                returnToMore={returnToMore}
                 profile={profile}
                 online={state === "online"}
                 visible={location.pathname === "/data"}
@@ -621,6 +633,10 @@ export default function MobileApp() {
                 closeRecords={() => setRecords(false)}
                 report={scopedReports["告警"]}
               />
+            )}
+            {profile && location.pathname === "/trading" && (
+              <TradingPage key={JSON.stringify([profile.origin, profile.subject, profile.generation])}
+                online={state === "online" && verified} target={new URLSearchParams(location.search)} />
             )}
             {profile && (
               <MorePage
@@ -650,10 +666,11 @@ export default function MobileApp() {
       {profile && state !== "login" && (
         <nav ref={navigation} className="mobile-nav" aria-label="主导航">
           {pages.map(({ path, label, Icon }) => (
-            <NavLink
+            <Link
               key={path}
               to={path}
-              end
+              className={(location.pathname === "/data" ? "/more" : location.pathname) === path ? "active" : undefined}
+              aria-current={location.pathname === path ? "page" : location.pathname === "/data" && path === "/more" ? "location" : undefined}
               onClick={(event) => {
                 if (location.pathname !== "/chart" || path === "/chart") return;
                 event.preventDefault();
@@ -689,7 +706,7 @@ export default function MobileApp() {
                     </small>
                   )}
               </span>
-            </NavLink>
+            </Link>
           ))}
         </nav>
       )}

@@ -14,6 +14,7 @@ import "./login-controls.css";
 import "./chart-controls.css";
 import "./logs.css";
 import "./alerts-controls.css";
+import "./trading/trading.css";
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

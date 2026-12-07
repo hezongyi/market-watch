@@ -113,6 +113,7 @@ function statusLabel(status?: string) {
 }
 
 type DataPageProps = {
+  returnToMore?(): void;
   profile: Profile;
   online: boolean;
   visible: boolean;

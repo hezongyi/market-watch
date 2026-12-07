@@ -241,6 +241,7 @@ const server = http.createServer(async (req, res) => {
       (await page.locator(".mobile-health-stats > div").count()) === 3,
       "A06 alert overview has monitoring / attention / paused counts",
     );
+    await page.getByRole('link', { name: '更多', exact: true }).click();
     await page.getByRole("link", { name: "数据", exact: true }).click();
     await expect(page.locator(".mobile-series")).toHaveCount(2);
     check(
@@ -277,6 +278,7 @@ const server = http.createServer(async (req, res) => {
                   response.status() === 200,
               )
             : undefined;
+        if (name === "数据") await page.getByRole("link", { name: "更多", exact: true }).click();
         await page.getByRole("link", { name, exact: true }).click();
         await dataReady;
         if (name === "数据")
@@ -318,6 +320,7 @@ const server = http.createServer(async (req, res) => {
                   response.status() === 200,
               )
             : undefined;
+        if (name === "数据") await page.getByRole("link", { name: "更多", exact: true }).click();
         await page.getByRole("link", { name, exact: true }).click();
         await dataReady;
         if (name === "数据")
