@@ -10,7 +10,7 @@
 
 ## Ubuntu 开发实例
 
-1. 先执行 Alembic 增量到 `bh61_alert_reviews`，再更新 API、读取告警配置的行情及数据 worker 和 Web。旧通知的复核字段均为空。回退先停消费者，归档本功能新增规则或编辑关闭开关，保留观察记录。老 worker 采用严格的配置校验，回退前应确认活跃规则的**当前版本**均无 `assistant_review`。
+1. 先执行 Alembic 增量到 `bh61_alert_reviews`，再更新 API、读取告警配置的行情、数据及通知 worker 和 Web。旧通知的复核字段均为空。回退先停消费者，归档本功能新增规则或编辑关闭开关，保留观察记录。老 worker 采用严格的配置校验，回退前应确认活跃规则的**当前版本**均无 `assistant_review`。
 2. 使用实例既有的 TLS CA 和 MCP 签发流程，建立独立的 `mw-dev-observer.json`，格式与交易客户端的连接文件相同，需要 instance、url、ca_file 和 token_file。授权 `alerts:read` 和 `reviews:write`。按需加入 `market:read`；账户只读另需 `trading:read` 和对应账户的只读 grant。服务启动时验证发现目录里的唯一写工具为 `chart_alerts_update_review`。令牌及连接文件保存在私有目录；在凭据到期前轮换。
 3. Ubuntu 主机准备项目依赖中的 Python MCP SDK、bubblewrap 和支持 `exec --json`、`exec resume` 的 Codex。为观察专设 Codex home，接入已有模型身份和模型路由。脚本仅加载模型路由，把 Codex 限制在只读沙箱内；外层文件系统隔离仅暴露运行库、专用 Codex home 和只读工作目录。MCP 令牌放在两者之外。
 4. 在 `~/.config/market-watch/observer.env` 设置 PATH（包含对应 Python 和 codex）、OBSERVER_SCRIPT（本仓库 scripts/alert_observer.py 的绝对路径）、MW_INSTANCE、MW_CONNECTION、MW_OBSERVER_STATE 和 MW_OBSERVER_CODEX_HOME。每个实例只使用一份独立状态目录和一个运行入口。把同目录下的 mcp_connection.py 与观察脚本一起安装。

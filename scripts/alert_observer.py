@@ -26,9 +26,8 @@ WRITE = "chart_alerts_update_review"
 BOOTSTRAP = "本会话用于本周 Market Watch 告警的观察复核，用户可继续追问。仅回复：观察会话就绪。"
 
 
-def codex_command(home, work, session_id=None):
+def codex_command(home, work, config, session_id=None):
     # Only inherit model routing. In particular, ignore configured MCP servers, tools and hooks.
-    config = tomllib.loads((home / "config.toml").read_text()) if (home / "config.toml").exists() else {}
     cmd = ["codex", "exec", "--ignore-user-config", "--skip-git-repo-check", "--json",
            "--sandbox", "read-only", "-C", str(work), "-c", 'approval_policy="never"',
            "-c", 'web_search="disabled"']
@@ -68,8 +67,13 @@ def codex_turn(home, work, prompt, session_id=None):
     env = {k: v for k, v in os.environ.items() if k in {
         "HOME", "PATH", "USER", "LANG", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
         "OPENAI_API_KEY", "SSL_CERT_FILE", "CODEX_CA_CERTIFICATE"}}
+    config = tomllib.loads((home / "config.toml").read_text()) if (home / "config.toml").exists() else {}
+    provider = config.get("model_providers", {}).get(config.get("model_provider"), {})
+    key = provider.get("env_key")
+    if key and key in os.environ:
+        env[key] = os.environ[key]
     env.update(CODEX_HOME=str(home), HOME=str(home.parent), PATH="/usr/bin:/bin")
-    with subprocess.Popen(codex_command(home, work, session_id), cwd=work, env=env,
+    with subprocess.Popen(codex_command(home, work, config, session_id), cwd=work, env=env,
                           start_new_session=True, text=True, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
         try:
@@ -166,7 +170,11 @@ async def process(call, home, work, max_age):
             elif expired(row, max_age):
                 await update(row, "expired", summary="超过本次观察有效期，仅保留触发记录。")
             else:
-                session = weekly_session(home, work)
+                try:
+                    session = weekly_session(home, work)
+                except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+                    await update(row, "failed", summary="每周观察会话启动失败，请检查本机 Codex 连接。")
+                    return
                 await update(row, "running", session)
                 if expired(row, max_age):
                     await update(row, "expired", session, "等待会话期间已过期，仅保留触发记录。")

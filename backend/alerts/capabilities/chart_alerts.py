@@ -114,7 +114,7 @@ def update_review(ctx, query, db):
         raise CapabilityError("DATA_UNAVAILABLE", "Event has no assistant review")
     session_id = str(query.session_id) if query.session_id else None
     if note.review_status == "pending":
-        allowed = query.status in ("running", "expired")
+        allowed = query.status in ("running", "expired") or (query.status == "failed" and session_id is None)
     else:
         allowed = (note.review_status == "running" and query.status in ("completed", "uncertain", "failed", "expired")
                    and note.review_session_id == session_id)
