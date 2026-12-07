@@ -125,6 +125,7 @@ const server = http.createServer(async (req, res) => {
   const nativeTwo=()=>rows().filter({hasNotText:'自建'}).filter({has:page.locator('strong').filter({hasText:/^ITEM2$/})}).first();
   await nativeTwo().getByRole('button',{name:'添加 ITEM2',exact:true}).click();
   await expect(nativeTwo().getByRole('button',{name:'已添加 ITEM2',exact:true})).toBeDisabled();assert(pref.content.value.lists[1].symbols.includes('MWP:N2'));assert(!pref.content.value.lists[0].symbols.includes('MWP:N2'));await expect(page.locator('.mobile-toast')).toHaveCount(0);await close();
+  await page.getByRole('link', { name: '更多', exact: true }).click();
   await page.getByRole('link' ,{name:'数据',exact:true}).click();await page.getByRole('button',{name:'添加自建',exact:true}).click();await expect(page.locator('.data-catalog-row')).toHaveCount(25);await bottom();await expect(page.locator('.data-catalog-row')).toHaveCount(50);
   const catalogScroll=page.locator('.mobile-drawer-scroll').last();await catalogScroll.evaluate(el=>el.scrollTop=600);
   await page.locator('.data-catalog-row').nth(9).click();await expect(dialog().getByRole('button',{name:'更换品种',exact:true})).toBeVisible();await dialog().getByRole('button',{name:'更换品种',exact:true}).click();await expect(page.locator('.data-catalog-row')).toHaveCount(50);assert(await catalogScroll.evaluate(el=>el.scrollTop)>400,'creation return keeps position');await bottom();await expect(page.locator('.data-catalog-row')).toHaveCount(55);
@@ -146,6 +147,7 @@ const server = http.createServer(async (req, res) => {
   await page.waitForTimeout(1400);
   assert(Math.abs((await dialog().getByRole('searchbox').boundingBox()).y-watchY)<1,'cached watch refresh keeps input position');
   await expect(dialog()).not.toContainText(/上次读取|联网后核验/);await close();
+  await page.getByRole('link', { name: '更多', exact: true }).click();
   await page.getByRole('link',{name:'数据',exact:true}).click();
   await page.getByRole('button',{name:'添加自建',exact:true}).click();
   await expect(page.locator('.data-catalog-row').first()).toBeVisible();
@@ -165,6 +167,7 @@ const server = http.createServer(async (req, res) => {
   const choose=async(label,value)=>{await dialog().getByRole('combobox',{name:label,exact:true}).click();await page.getByRole('option',{name:value,exact:true}).click();await settle();};
   const enhance=()=>dialog().getByRole('button',{name:'增强搜索',exact:true});
   for(const flow of ['watch','catalog']){
+   if (flow === 'catalog') await page.getByRole('link', { name: '更多', exact: true }).click();
    await page.getByRole('link',{name:flow==='watch'?'自选':'数据',exact:true}).click();
    const entry=()=>page.getByRole('button',{name:flow==='watch'?'添加自选':'添加自建',exact:true});
    await entry().click();await expect(rows().first()).toBeVisible();

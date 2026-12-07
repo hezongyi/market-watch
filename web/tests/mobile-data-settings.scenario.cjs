@@ -94,6 +94,7 @@ module.exports = async ({page, context, server, datasets, mappings, make, entrie
     await page.getByRole('link',{name:'更多',exact:true}).click();
     if (await page.locator('.mobile-app').getAttribute('data-theme')!==theme)
       await page.getByRole('button',{name:/显示主题/}).click();
+    await page.getByRole('link', { name: '更多', exact: true }).click();
     await page.getByRole('link',{name:'数据',exact:true}).click();
     await page.setViewportSize({width,height:880});
     await page.evaluate(font=>document.documentElement.style.fontSize=font+'px',font);
@@ -110,6 +111,7 @@ module.exports = async ({page, context, server, datasets, mappings, make, entrie
   await expect(logs.locator('.mobile-log-row').filter({hasText:'连接认证失败，系统自动重试'})).toBeVisible();
   await shot('04-runtime-logged');
   await close('日志');
+  await page.getByRole('link', { name: '更多', exact: true }).click();
   await page.getByRole('link',{name:'数据',exact:true}).click();
   await context.setOffline(true);
   await expect(eur().getByRole('switch')).toBeDisabled();

@@ -1587,3 +1587,5 @@
   justify-content: center;
   padding: 12px;
 }
+
+.mobile-data .data-parent-title { display: flex; align-items: center; gap: 4px; }

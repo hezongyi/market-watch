@@ -55,19 +55,33 @@ const server = http.createServer(async (req, res) => {
  const context = await browser.newContext({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true, serviceWorkers: 'block' }), page = await context.newPage();
  page.on('pageerror', e => errors.push(e.message));
  const dialog = () => page.getByRole('dialog').last();
+ const trade = page.getByRole('region', { name: '交易', exact: true });
+ const nav = page.getByRole('navigation', { name: '主导航' });
  const settle = () => page.waitForTimeout(400);
  const close = async () => { const handle = await dialog().elementHandle(); await dialog().getByRole('button', { name: '关闭', exact: true }).click(); await expect.poll(() => handle.evaluate(el => el.isConnected)).toBe(false); };
- const open = async () => { await page.getByRole('button', { name: /^交易 MT4/ }).click(); await expect(dialog()).toHaveAccessibleName('交易'); };
- const shot = async name => { await settle(); assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name + ' page overflow'); assert(await dialog().evaluate(el => el.scrollWidth <= el.clientWidth + 1), name + ' drawer overflow'); await page.screenshot({ path: path.join(out, name + '.png') }); };
+ const open = async () => { await nav.getByRole('link', { name: '交易', exact: true }).click(); await expect(trade).toBeVisible(); };
+ const shot = async name => {
+  await settle();
+  const surface = await dialog().count() ? dialog() : trade;
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name + ' page overflow');
+  assert(await surface.evaluate(el => el.scrollWidth <= el.clientWidth + 1), name + ' content overflow');
+  await page.screenshot({ path: path.join(out, name + '.png') });
+ };
  try {
   await page.goto('http://127.0.0.1:' + server.address().port + '/m/more');
   await expect(page.getByRole('heading', { name: '我的守望' })).toBeVisible();
+  assert.deepEqual(await nav.getByRole('link').allTextContents(), ['自选','图表','告警','交易','更多']);
+  await page.getByRole('link', { name: '数据', exact: true }).click();
+  await expect(page).toHaveURL(/\/m\/data$/);
+  await expect(nav.getByRole('link', { name: '更多' })).toHaveAttribute('aria-current', 'location');
+  await page.getByRole('button', { name: '返回更多' }).click();
+  await expect(page).toHaveURL(/\/m\/more$/);
   for (const theme of ['light', 'dark']) for (const width of [375, 412]) for (const font of [14, 21]) {
    if (await page.locator('.mobile-app').getAttribute('data-theme') !== theme) await page.getByRole('button', { name: /显示主题/ }).click();
    await page.setViewportSize({ width, height: 812 }); await page.evaluate(f => document.documentElement.style.fontSize = f + 'px', font);
-   await open(); await expect(dialog().getByText('Synthetic Demo ••••456')).toBeVisible();
-   await expect(dialog().locator('.mobile-facts > div').filter({has:page.locator('dt', {hasText:'余额 USD'})}).locator('dd')).toHaveText('10,000.00');
-   const geometry = await dialog().evaluate(el => {
+   await open(); await expect(trade.getByText('Synthetic Demo ••••456')).toBeVisible();
+   await expect(trade.locator('.trading-assets dl > div').filter({has:page.locator('dt', {hasText:'余额 USD'})}).locator('dd')).toHaveText('10,000.00');
+   const geometry = await trade.evaluate(el => {
     const list=el.querySelector('[role="tablist"]'), root=list.closest('[data-slot="tabs"]');
     const panel=el.querySelector('[role="tabpanel"]'), r=root.getBoundingClientRect(), l=list.getBoundingClientRect(), p=panel.getBoundingClientRect();
     return { root:r.width, list:l.width, panel:p.width, listBottom:l.bottom, panelTop:p.top, listHeight:l.height,
@@ -77,24 +91,25 @@ const server = http.createServer(async (req, res) => {
    assert(geometry.panelTop >= geometry.listBottom-2 && geometry.listHeight < 100, 'horizontal tabs precede the panel');
    assert(geometry.tabs.every(t=>t.width>=44 && t.height>=44 && Math.abs(t.top-geometry.tabs[0].top)<2), 'four touch tabs share one row');
    await shot(`overview-${theme}-${width}-${font}`);
-   await dialog().getByRole('tab', { name: '计划', exact: true }).click();
-   await dialog().getByRole('button', { name: /模拟计划/ }).click();
+   await trade.getByRole('tab', { name: '计划', exact: true }).click();
+   await trade.getByRole('button', { name: /模拟计划/ }).click();
    await expect(dialog()).toHaveAccessibleName('审阅交易计划');
    await expect(dialog().getByText(/原始仓位的 50%/)).toBeVisible();
    await shot(`plan-${theme}-${width}-${font}`);
    await page.evaluate(() => dispatchEvent(new Event('mw-mobile-back', { cancelable: true })));
-   await expect(dialog()).toHaveAccessibleName('交易'); await close();
+   await expect(dialog()).toHaveCount(0); await expect(trade.getByRole('tab', { name: '计划' })).toHaveAttribute('aria-selected', 'true');
+   await nav.getByRole('link', { name: '更多' }).click();
   }
   await page.setViewportSize({ width: 375, height: 812 }); await page.evaluate(() => document.documentElement.style.fontSize = '14px');
   account.identity.currency = 'CHF';
   account.snapshot.usd_chf_quote = { bid: '0.80', ask: '0.82', observed_at: 0 };
   await open();
-  await expect(dialog().getByText('余额 CHF', { exact: true })).toBeVisible();
-  await expect(dialog().getByText(/USDCHF 换算报价：Bid 0.8 \/ Ask 0.82.*等待新报价/)).toBeVisible();
-  await expect(dialog().getByText(/账户金额以 CHF 计；计划风险上限以 USD 计/)).toBeVisible();
+  await expect(trade.getByText('余额 CHF', { exact: true })).toBeVisible();
+  await expect(trade.getByText(/USDCHF 换算报价：Bid 0.8 \/ Ask 0.82.*等待新报价/)).toBeVisible();
+  await expect(trade.getByText(/账户金额以 CHF 计；计划风险上限以 USD 计/)).toBeVisible();
   await shot('chf-account-stale-fx');
   const cdp = await context.newCDPSession(page);
-  const overview = dialog().getByRole('tabpanel', { name: '概览', exact: true });
+  const overview = trade.getByRole('tabpanel', { name: '概览', exact: true });
   const bounds = await overview.boundingBox();
   const y = Math.min(bounds.y + 80, 600), x = 310;
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
@@ -106,10 +121,10 @@ const server = http.createServer(async (req, res) => {
   assert(dragged.x < bounds.x - 40, 'panel follows touch before release');
   await page.screenshot({ path: path.join(out, 'swipe-before-release.png') });
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-  await expect(dialog().getByRole('tab', { name: '计划', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(trade.getByRole('tab', { name: '计划', exact: true })).toHaveAttribute('aria-selected', 'true');
   await cdp.detach();
-  await dialog().getByRole('tab', { name: '订单', exact: true }).click();
-  await dialog().getByRole('button', { name: '新建模拟交易', exact: true }).click();
+  await trade.getByRole('tab', { name: '订单', exact: true }).click();
+  await trade.getByRole('button', { name: '新建模拟交易', exact: true }).click();
   await expect(dialog()).toHaveAccessibleName('审阅模拟交易');
   await expect(dialog().getByText(/账户币种 CHF；下方风险上限仍以 USD 填写/)).toBeVisible();
   await dialog().getByLabel('手数', { exact: true }).fill('0.10');
@@ -129,17 +144,20 @@ const server = http.createServer(async (req, res) => {
   await dialog().getByRole('button', { name: '确认模拟交易 / 查询同一请求' }).click();
   await expect(dialog().getByRole('status')).toContainText('已受理'); await shot('accepted-not-filled'); await close();
   assert.equal(requests.filter(r => r.path === '/api/trading/approve').length, 1);
-  account.blockers = ['RESULT_UNKNOWN']; await dialog().getByRole('button', { name: '刷新状态' }).click();
-  await expect(dialog().getByText(/存在未知结果/)).toBeVisible(); await expect(dialog().getByRole('button', { name: '新建模拟交易' })).toBeDisabled();
-  await dialog().getByRole('tab', { name: '记录', exact: true }).click();
-  await expect(dialog().getByText('交易结果未知', { exact: true })).toBeVisible();
-  const downloadPromise = page.waitForEvent('download'); await dialog().getByRole('button', { name: '导出当前记录' }).click();
+  account.blockers = ['RESULT_UNKNOWN']; await trade.getByRole('button', { name: '刷新状态' }).click();
+  await expect(trade.getByText(/存在未知结果/)).toBeVisible(); await expect(trade.getByRole('button', { name: '新建模拟交易' })).toBeDisabled();
+  await trade.getByRole('tab', { name: '记录', exact: true }).click();
+  await expect(trade.getByText('交易结果未知', { exact: true })).toBeVisible();
+  await trade.getByText('券商历史', { exact: true }).click();
+  await expect(trade.getByText('暂无券商历史', { exact: true })).toBeVisible();
+  await trade.getByText('券商历史', { exact: true }).click();
+  const downloadPromise = page.waitForEvent('download'); await trade.getByRole('button', { name: '导出当前记录' }).click();
   const download = await downloadPromise; assert(JSON.parse(fs.readFileSync(await download.path(), 'utf8')).events[0].id === 'event-fixture');
   await context.setOffline(true); await page.evaluate(() => dispatchEvent(new Event('offline')));
-  await expect(dialog().getByText(/当前离线/)).toBeVisible(); await shot('unknown-offline');
-  await expect(dialog().getByText('交易结果未知', { exact: true })).toBeVisible();
+  await expect(trade.getByText(/当前离线/)).toBeVisible(); await shot('unknown-offline');
+  await expect(trade.getByText('交易结果未知', { exact: true })).toBeVisible();
   await context.setOffline(false); await page.evaluate(() => dispatchEvent(new Event('online')));
-  await close();
+  await nav.getByRole('link', { name: '更多' }).click();
   hideLinkedPlan = true; account.blockers = [];
   const writesBefore = requests.filter(r => r.path.startsWith('/api/trading/') && r.method === 'POST').length;
   await page.goto('http://127.0.0.1:' + server.address().port + '/m/more?panel=trading&account=demo-fixture&plan=plan-fixture&command=command-fixture');
@@ -149,8 +167,14 @@ const server = http.createServer(async (req, res) => {
   await dialog().getByRole('button', { name: '批准当前版本', exact: true }).click();
   await expect(dialog().getByRole('button', { name: '批准当前版本', exact: true })).toHaveCount(0);
   await expect(dialog().getByRole('button', { name: '激活批准计划', exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/m\/trading\?account=demo-fixture&plan=plan-fixture&command=command-fixture$/);
+  await close();
+  await nav.getByRole('link', { name: '更多' }).click();
+  const reads = requests.filter(r => r.path === '/api/trading/accounts').length;
+  await page.waitForTimeout(3300);
+  assert.equal(requests.filter(r => r.path === '/api/trading/accounts').length, reads, 'leaving stops account polling');
   assert.deepEqual(errors, []);
-  fs.writeFileSync(path.join(out, 'proof.json'), JSON.stringify({ checks: ['CHF native money / USD risk / stale FX labels', 'eight viewport/theme/font combinations', 'native touch follows finger before release', 'nested drawer Android back', 'original fraction review', 'dirty form cancel preserves fields', 'short form viewport', 'save retry same body and key', 'approve once, submit retry same key', 'accepted distinct from filled', 'unknown freezes writes', 'events export', 'offline preserves events', 'notification plan link reads without mutations'], errors }, null, 2));
+  fs.writeFileSync(path.join(out, 'proof.json'), JSON.stringify({ checks: ['CHF native money / USD risk / stale FX labels', 'eight viewport/theme/font combinations', 'native touch follows finger before release', 'system back returns from review to trading tab', 'More data entry and return', 'leaving trading stops polling', 'original fraction review', 'dirty form cancel preserves fields', 'short form viewport', 'save retry same body and key', 'approve once, submit retry same key', 'accepted distinct from filled', 'unknown freezes writes', 'events export', 'offline preserves events', 'notification plan link reads without mutations'], errors }, null, 2));
   console.log('mobile trading browser acceptance passed: ' + out);
  } finally { for (const s of streams) s.end(); await context.close(); await browser.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

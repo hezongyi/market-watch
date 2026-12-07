@@ -154,6 +154,7 @@ module.exports = async ({
   await expect(rows).toHaveCount(56);
   await expect.poll(() => scroll.evaluate((el) => el.scrollTop)).toBe(position);
   await page.getByRole("link", { name: "更多", exact: true }).click();
+  await page.getByRole('link', { name: '更多', exact: true }).click();
   await page.getByRole("link", { name: "数据", exact: true }).click();
   await expect(tab("外汇")).toHaveAttribute("aria-selected", "true");
   await expect.poll(() => scroll.evaluate((el) => el.scrollTop)).toBe(position);
@@ -303,6 +304,7 @@ module.exports = async ({
           theme
         )
           await page.getByRole("button", { name: /显示主题/ }).click();
+        await page.getByRole('link', { name: '更多', exact: true }).click();
         await page.getByRole("link", { name: "数据", exact: true }).click();
         await page.setViewportSize({ width, height: 880 });
         await page.evaluate(

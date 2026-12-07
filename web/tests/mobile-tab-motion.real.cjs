@@ -39,6 +39,7 @@ fs.mkdirSync(out, { recursive: true });
     for (const theme of ['light', 'dark']) for (const width of [375, 412]) for (const font of [14, 21]) {
       await page.getByRole('link', { name: '更多', exact: true }).click();
       if (await page.locator('.mobile-app').getAttribute('data-theme') !== theme) await page.getByRole('button', { name: /显示主题/ }).click();
+      await page.getByRole('link', { name: '更多', exact: true }).click();
       await page.getByRole('link', { name: '数据', exact: true }).click();
       await page.setViewportSize({ width, height: 880 });
       await page.evaluate(font => document.documentElement.style.fontSize = font + 'px', font);

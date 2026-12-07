@@ -112,6 +112,7 @@ const server=http.createServer(async(req,res)=>{
    assert.equal(await page.evaluate(()=>window.MW_TEST_WIDGET.activeChart().getStudyById(window.MW_TEST_WIDGET.activeChart().getAllStudies()[0].id).getInputValues().find(v=>v.id==='length').value),9);
    checks.push('real native layout and RSI parameter restore from IDB');
    await page.evaluate(()=>navigator.serviceWorker.ready);
+   await page.getByRole('link', { name: '更多', exact: true }).click();
    await page.getByRole('link',{name:'数据',exact:true}).click();
    await expect(page).toHaveURL(/\/m\/data$/);
    await expect(page.getByText('还没有自建行情',{exact:true})).toBeVisible();
