@@ -18,7 +18,7 @@ F1：安装产物身份、additive runtime JSON 和有限时段配置摘要；�
 
 ## 本次验证
 
-代码候选 `288e59cb9e202acba550a2e807f8df4336eaee18`，后续提交仅整理证据，不改运行代码。
+代码候选 `288e59cb9e202acba550a2e807f8df4336eaee18`，后续提交整理证据并修复下述测试时钟竞态，不改运行代码。
 
 | 检查 | 结果 |
 | --- | --- |
@@ -59,6 +59,6 @@ Standards：0阻塞、1可选维护建议；Spec：0代码findings。
 
 ## PR 与 CI
 
-替代单PR [#161](https://github.com/hezongyi/market-watch/pull/161)，base main/v2.1.1。初始实现CI 47787780269；本次证据提交后以 #161 当前 checks 的最终运行结论为准。只有本次新CI完成后才关闭被取代的 #156–#159，保留其分支、讨论和历史原结果。Issue #155继续记录分支保护与独立运维余项；不自动关闭未落地事项。
+替代单PR [#161](https://github.com/hezongyi/market-watch/pull/161)，base main/v2.1.1。初始实现CI 47787780269被证据提交取消；47789678400中Web/Android/Compose通过，后端4704通过后在交易生命周期fixture遇到SNAPSHOT_STALE（1失败、3跳过）。原测试先冻结时钟再读取真实时间快照，跨越毫秒边界会使快照处于未来；Docker内注入1毫秒偏差精确复现同一失败。将模拟时钟起点设为初始快照captured_at后，同一注入下四个币种/票据组合全部通过，产品新鲜度检查不变。随后完整trading测试组101通过、3个未配置PG前置跳过，Ruff通过；原真实PG验收结果仍适用于未改运行代码。以 #161 当前 checks 的最终运行结论为准。只有本次新CI完成后才关闭被取代的 #156–#159，保留其分支、讨论和历史原结果。Issue #155继续记录分支保护与独立运维余项；不自动关闭未落地事项。
 
 分支保护仍 strict backend/web/compose、GitHub Actions App15368；android summary 代码已包含，保护追加须在获准合并、main 真实产生 context 后落实。原四个 PR 待替代 PR 通过后标记 superseded 并关闭，原分支保留。
