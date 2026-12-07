@@ -45,7 +45,18 @@ def sync(db, acct, generation, snapshot):
         fail("SNAPSHOT_SEQUENCE", "Snapshot is old or repeated")
     if not 0 <= now_ms() - snapshot.captured_at <= 15_000:
         fail("SNAPSHOT_STALE", "Snapshot capture time must be recent UTC")
-    acct.snapshot = snapshot.model_dump(mode="json")
+    incoming = snapshot.model_dump(mode="json", exclude_none=False)
+    # Floating profit changes every tick. Reconcile only structural/snapshot coverage changes.
+    def inventory(snap):
+        return [(o["ticket"], o["status"], o["lots"], o["sl"], o["tp"], o["open_price"]) for o in snap.get("orders", [])]
+
+    if (not acct.sequence or acct.snapshot.get("reconcile_next_snapshot") or inventory(acct.snapshot) != inventory(incoming) or
+            any(acct.snapshot.get(k) != incoming.get(k) for k in ("history", "complete", "errors", "broker_online"))):
+        from .reconciliation import record_snapshot
+
+        record_snapshot(db, acct, incoming)
+    incoming.setdefault("protection_conflicts", acct.snapshot.get("protection_conflicts", {}))
+    acct.snapshot = incoming
     acct.sequence = snapshot.sequence
     acct.observed_at = now_ms()
 
@@ -171,6 +182,12 @@ def receipt(db, acct, generation, body):
                 return
     changed = cmd.state != body.state
     cmd.state, cmd.result, cmd.updated_at = body.state, body.evidence, now_ms()
+    if changed and body.state == "succeeded" and acct.snapshot:
+        from .reconciliation import record_snapshot
+
+        db.flush()
+        record_snapshot(db, acct, acct.snapshot, check_protection=False)
+        acct.snapshot = {**acct.snapshot, "reconcile_next_snapshot": True}
     if changed and body.state != "executing":
         event(db, acct, "command_" + body.state, {"state": body.state, "result": body.evidence},
               key=f"command:{cmd.id}:{body.state}", command_id=cmd.id, plan_id=cmd.plan_id,

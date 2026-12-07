@@ -1,7 +1,8 @@
 """Deterministic approved steps. Account locks serialize simultaneous exits."""
 
-from decimal import ROUND_DOWN, Decimal
+from decimal import Decimal
 
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from ..capabilities.context import CapabilityError
@@ -9,6 +10,7 @@ from ..storage import now_ms
 from . import models as m
 from .conditions import crossing
 from .domain import ACTIVE, blockers, fail, order_hash
+from .exits import fractional_lots
 from .schemas import PlanSpec, SubmitCommand
 from .service import event
 
@@ -53,9 +55,17 @@ def resolve_position(db, acct, plan_id, version, intent):
     order = next((o for o in acct.snapshot.get("orders", []) if o["ticket"] == ticket), None)
     statuses = {"pending"} if intent.action == "cancel" else (
         {"pending", "position"} if intent.action == "modify" else {"position"})
+    if not order:
+        from .reconciliation import broker_review
+
+        facts = broker_review(acct, related)
+        if ticket not in facts["unmatched_tickets"] and any(o["ticket"] == ticket for o in facts["history"]):
+            fail("POSITION_CLOSED", "Broker history confirms the original position is closed")
     if not order or order["status"] not in statuses:
         fail("DEPENDENCY_PENDING", "Entry has not filled or its live position is not synchronized")
     if Decimal(order["lots"]) != expected_lots:
+        if acct.snapshot.get("reconcile_next_snapshot"):
+            fail("DEPENDENCY_PENDING", "Waiting for broker snapshot after receipt")
         fail("MANUAL_POSITION_CONFLICT", "Manual position change conflicts with original shares; no replacement entry")
     expected = original
     for cmd in related:
@@ -64,23 +74,33 @@ def resolve_position(db, acct, plan_id, version, intent):
         if (cmd.result or {}).get("remaining_ticket") == ticket:
             expected = cmd.result["remaining_order"]
     if any(Decimal(order[k]) != Decimal(expected[k]) for k in ("sl", "tp")):
+        if acct.snapshot.get("reconcile_next_snapshot"):
+            fail("DEPENDENCY_PENDING", "Waiting for broker snapshot after receipt")
         fail("MANUAL_POSITION_CONFLICT", "Protection changed outside this approved management chain")
     if intent.sl_policy == "entry_break_even_v1":
-        payload["sl"] = original["open_price"]
+        payload["sl"] = filled_order(db, acct, entry)["open_price"]
     payload.pop("sl_policy", None)
     payload.pop("position_step", None)
     fraction = payload.pop("original_fraction", None)
+    remaining = payload.pop("close_remaining", False)
+    payload.pop("small_share_policy", None)
     payload.update(ticket=ticket, expected_order_hash=order_hash(order))
-    if fraction is not None:
+    if remaining:
+        payload["lots"] = order["lots"]
+    elif fraction is not None:
         rule = next(r for r in acct.snapshot["instruments"] if r["symbol"] == intent.symbol)
-        lots = Decimal(original["lots"]) * Decimal(fraction)
-        step = Decimal(rule["lot_step"])
-        # Approved v1 policy is floor-to-step; never round upward to the minimum.
-        lots = (lots / step).to_integral_value(rounding=ROUND_DOWN) * step
-        if lots < Decimal(rule["lot_min"]) or lots > expected_lots:
-            fail("SHARE_UNEXECUTABLE", "Original share is below minimum or exceeds the verified remainder")
-        payload["lots"] = str(lots)
+        payload["lots"] = str(fractional_lots(Decimal(original["lots"]), expected_lots, intent, rule))
     return payload
+
+
+def filled_order(db, acct, entry):
+    order = entry.result["order"]
+    if order["status"] == "position":
+        return order
+    fact = db.scalar(select(m.Event).where(m.Event.account_id == acct.id, m.Event.source_key == "fill:" + entry.id))
+    if not fact:
+        fail("DEPENDENCY_PENDING", "Pending entry has no confirmed fill")
+    return fact.payload["order"]
 
 
 def tick(db, acct):
@@ -93,9 +113,16 @@ def tick(db, acct):
         return
     for plan in db.scalars(select(m.Plan).where(m.Plan.account_id == acct.id,
                          m.Plan.state.in_({"active", "paused_entries", "expiring"}))):
-        spec = PlanSpec.model_validate(db.get(m.Revision, (plan.id, plan.approved_version)).spec)
-        if spec.expires_at <= now_ms():
-            pending_expiry = []
+        try:
+            spec = PlanSpec.model_validate(db.get(m.Revision, (plan.id, plan.approved_version)).spec)
+        except ValidationError:
+            plan.state = "stopped"
+            event(db, acct, "management_blocked", {"reason": "invalid_approved_version"}, plan_id=plan.id)
+            continue
+        entry_closed = now_ms() >= (spec.entry_deadline or spec.expires_at)
+        ended = now_ms() >= spec.expires_at
+        pending_expiry = []
+        if entry_closed:
             failed_expiry = False
             for expiry in (s for s in spec.steps if s.condition.kind == "expiry"):
                 command = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
@@ -114,30 +141,92 @@ def tick(db, acct):
                     m.Command.version == plan.approved_version, m.Command.step_id == ref)) if ref else None
                 target = expiry.intent.ticket or ((entry.result or {}).get("order") or {}).get("ticket") if entry else expiry.intent.ticket
                 live = next((o for o in acct.snapshot["orders"] if o["ticket"] == target), None)
-                if (entry is None and ref) or (entry and entry.state in {"rejected", "expired"}) or (live and live["status"] != "pending"):
+                terminal_history = any(o["ticket"] == target and o["status"] in {"cancelled", "closed"}
+                                       for o in acct.snapshot.get("history", []))
+                if (not live and terminal_history) or (entry is None and ref) or (entry and entry.state in {"rejected", "expired"}) or (live and live["status"] != "pending"):
                     event(db, acct, "expiry_cancel_skipped", {"step_id": expiry.id,
                           "reason": "entry_not_pending", "existing_position_unchanged": True}, plan_id=plan.id, key=skip_key)
                     continue
+                if not live and ended:
+                    plan.state = "stopped"
+                    event(db, acct, "management_blocked", {"reason": "expiry_ticket_unverified",
+                          "step_id": expiry.id, "ticket": target}, plan_id=plan.id)
+                    failed_expiry = True
+                    break
                 pending_expiry.append(expiry)
             if failed_expiry:
                 continue
-            if not pending_expiry:
+            if ended and not pending_expiry:
                 plan.state = "expired"
-                event(db, acct, "plan_expired", {"existing_positions_unchanged": True}, plan_id=plan.id)
+                from .reconciliation import broker_review
+
+                commands = db.scalars(select(m.Command).where(m.Command.plan_id == plan.id,
+                                                               m.Command.version == plan.approved_version)).all()
+                facts = broker_review(acct, commands)
+                event(db, acct, "plan_expired", {"existing_positions_unchanged": True,
+                      "broker_orders_at_deadline": facts["orders"], "unmatched_tickets": facts["unmatched_tickets"],
+                      "history_truncated": facts["history_truncated"]}, plan_id=plan.id)
                 continue
-            plan.state = "expiring"
+            if ended:
+                plan.state = "expiring"
+        ready = []
         for step in spec.steps:
-            if (spec.expires_at <= now_ms()) != (step.condition.kind == "expiry"):
+            if step.condition.kind == "expiry" and step not in pending_expiry:
+                continue
+            if ended and step.condition.kind != "expiry":
+                continue
+            if (entry_closed or acct.snapshot.get("protection_conflicts")) and step.intent.action == "open":
                 continue
             if plan.state == "paused_entries" and step.intent.action == "open":
+                continue
+            if step.after and not db.scalar(select(m.Command.id).where(m.Command.plan_id == plan.id,
+                    m.Command.version == plan.approved_version, m.Command.step_id == step.after, m.Command.state == "succeeded")):
                 continue
             if db.scalar(select(m.Command.id).where(m.Command.plan_id == plan.id,
                                  m.Command.version == plan.approved_version, m.Command.step_id == step.id)):
                 continue
+            key = (plan.id, plan.approved_version, step.id)
+            row = db.get(m.ConditionState, key)
             current = None
-            if step.condition.kind in {"cross_above", "cross_below"}:
-                key = (plan.id, plan.approved_version, step.id)
-                row = db.get(m.ConditionState, key)
+            if row and (row.evidence.get("consumed") or row.evidence.get("entry_skipped")):
+                continue
+            if row and row.evidence.get("exit_triggered"):
+                try:
+                    resolve_position(db, acct, plan.id, plan.approved_version, step.intent)
+                except CapabilityError as error:
+                    if error.code == "POSITION_CLOSED":
+                        row.evidence = {**row.evidence, "exit_triggered": False, "consumed": True}
+                        continue
+                    if error.code == "DEPENDENCY_PENDING":
+                        continue
+                    plan.state = "stopped"
+                    event(db, acct, "management_blocked", error.result(), plan_id=plan.id)
+                    break
+                current = row.evidence
+                if not 0 <= now_ms() - current["observed_at"] <= 15_000:
+                    plan.state = "stopped"
+                    event(db, acct, "management_blocked", {"reason": "exit_signal_stale", "step_id": step.id},
+                          plan_id=plan.id)
+                    break
+            elif step.condition.drawing:
+                from .drawing_exit import observed_cross
+
+                entry = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id, m.Command.version == plan.approved_version,
+                    m.Command.step_id == step.intent.position_step, m.Command.state == "succeeded"))
+                if not entry:
+                    continue
+                order = (entry.result or {}).get("order", {})
+                since = entry.updated_at
+                if order.get("status") == "pending":
+                    fill = db.scalar(select(m.Event).where(m.Event.account_id == acct.id,
+                        m.Event.source_key == "fill:" + entry.id))
+                    if not fill:
+                        continue
+                    since = max(since, fill.observed_at)
+                current = observed_cross(db, step.condition.drawing, since, now_ms())
+                if not current:
+                    continue
+            elif step.condition.kind in {"cross_above", "cross_below"}:
                 try:
                     if step.condition.dynamic:
                         from .inputs import composite_sample
@@ -153,7 +242,7 @@ def tick(db, acct):
                                 m.Command.state == "succeeded"))
                             if not entry or not (entry.result or {}).get("order"):
                                 continue
-                            original = entry.result["order"]
+                            original = filled_order(db, acct, entry)
                             risk = abs(Decimal(original["open_price"]) - Decimal(original["sl"]))
                             if risk <= 0:
                                 fail("ORIGINAL_R_UNKNOWN", "Original protected risk is not positive")
@@ -179,9 +268,30 @@ def tick(db, acct):
                 if row:
                     row.evidence = current
                 else:
-                    db.add(m.ConditionState(plan_id=plan.id, version=plan.approved_version, step_id=step.id, evidence=current))
+                    row = m.ConditionState(plan_id=plan.id, version=plan.approved_version, step_id=step.id, evidence=current)
+                    db.add(row)
                 if not fired:
                     continue
+            if current and step.intent.position_step and not current.get("exit_triggered"):
+                # Latch only an eligible position's exit. Persist simultaneous triggers
+                # before dispatching the first step in approved list order.
+                try:
+                    resolve_position(db, acct, plan.id, plan.approved_version, step.intent)
+                except CapabilityError as error:
+                    if error.code in {"DEPENDENCY_PENDING", "POSITION_CLOSED"}:
+                        continue
+                    plan.state = "stopped"
+                    event(db, acct, "management_blocked", error.result(), plan_id=plan.id)
+                    break
+                current = {**current, "exit_triggered": True}
+                if row:
+                    row.evidence = current
+                else:
+                    db.add(m.ConditionState(plan_id=plan.id, version=plan.approved_version, step_id=step.id, evidence=current))
+            ready.append((step, current))
+        if plan.state == "stopped":
+            continue
+        for step, current in ready:
             try:
                 command = submit_command(db, acct, SubmitCommand(account_id=acct.id, plan_id=plan.id,
                     version=plan.approved_version, step_id=step.id,
@@ -189,7 +299,16 @@ def tick(db, acct):
                 event(db, acct, "management_triggered", {"step_id": step.id}, plan_id=plan.id, command_id=command["id"])
                 return
             except CapabilityError as error:
-                if error.code in {"DEPENDENCY_PENDING", "ENTRIES_PAUSED"}:
+                if error.code == "SHARE_UNEXECUTABLE" and step.intent.action == "open":
+                    state = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
+                    evidence = {**(current or {}), "entry_skipped": True, "reason": error.code}
+                    if state:
+                        state.evidence = evidence
+                    else:
+                        db.add(m.ConditionState(plan_id=plan.id, version=plan.approved_version, step_id=step.id, evidence=evidence))
+                    event(db, acct, "entry_skipped", {"step_id": step.id, "reason": error.code}, plan_id=plan.id)
+                    continue
+                if error.code in {"DEPENDENCY_PENDING", "ENTRIES_PAUSED", "POSITION_CLOSED"}:
                     continue
                 plan.state = "stopped"
                 event(db, acct, "management_blocked", error.result(), plan_id=plan.id)

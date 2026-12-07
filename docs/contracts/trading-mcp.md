@@ -89,3 +89,19 @@ USD/CHF accounts: account money uses `identity.currency`; all approved `_usd` bu
 `risk_budget_usd_v1` retain USD semantics. CHF loss is converted using fresh broker USDCHF Bid
 in `snapshot.usd_chf_quote`. Missing/stale FX stops opens/modifies/sizing, never silently treats
 CHF as USD. FX lost during fill verification produces unknown. Existing USD plans are unchanged.
+
+## Managing a single entry through reconciliation
+
+A plan may set `entry_deadline` in UTC milliseconds. At this time new openings expire and a pre-approved `expiry` step cancels its still-pending target. Position management continues until `expires_at`. Omit the field to use the original single deadline. On a protected market entry, `dynamic.stop_buffer` is an absolute price distance outside the frozen H4 low (buy) or high (sell). Risk sizing and broker preflight use the resulting stop.
+
+A managed close names its earlier same-symbol opening in `intent.position_step`. Use `original_fraction: "0.5"` to close half of the original quantity, or `close_remaining: true` for the verified remainder. For a fractional exit, `small_share_policy` defaults to `skip_entry`. The explicitly approved value `close_remaining` allows a full exit when the proposed fraction or leftover fails the broker lot rules. Both preview and submission check lot sizes, including the quantity actually resolved by dynamic sizing.
+
+A two-anchor line exit uses one existing alert version, for example:
+
+```json
+{"kind":"drawing_cross","source":"chart_alert_v1","drawing":{"alert_id":"<alert-id>","version":1,"mode":"intrabar"}}
+```
+
+Use the mode defined by that version, either `intrabar` or `close`. Create and review the binding before approval. The worker consumes a matching post-fill signal while it is fresh. Simultaneous eligible exits are evaluated in approved step order and use the broker-confirmed remainder. A newly drawn or revised line requires a new review. An expired observation or ambiguous ticket relationship requires reconciliation.
+
+`trading_get_plan` includes `broker_review` for the plan's tickets. It contains the snapshot time and completeness, active orders with current SL/TP, available history with optional `close_price`, history coverage, pending command IDs, unmatched quantities, protection conflicts and pending step IDs. Use `trading_get_state` for other account exposure and freshness blockers. Compare actual history to the plan before archiving. A missing close price or reason stays unknown. Broker-native timestamps and the UTC snapshot time are distinct.

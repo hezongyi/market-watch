@@ -77,6 +77,7 @@ class Order(Input):
     tp: Price
     status: Literal["pending", "position", "closed", "cancelled"]
     broker_time: str
+    close_price: Price | None = None
     commission: Price = "0"
     swap: Price = "0"
     profit: Price = "0"
@@ -112,6 +113,8 @@ class Action(Input):
     expected_order_hash: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     position_step: str | None = Field(default=None, max_length=40)
     original_fraction: Price | None = None
+    close_remaining: bool = False
+    small_share_policy: Literal["skip_entry", "close_remaining"] = "skip_entry"
     lots: Price | None = None
     price: Price | None = None
     sl: Price | None = None
@@ -139,7 +142,12 @@ class Action(Input):
         if self.original_fraction is not None and (self.action != "close" or not self.position_step or
                                                    not 0 < Decimal(self.original_fraction) <= 1):
             raise ValueError("Original fraction is only valid for a managed close, in (0,1]")
-        if self.action == "close" and self.lots is None and self.original_fraction is None:
+        if self.small_share_policy != "skip_entry" and self.original_fraction is None:
+            raise ValueError("A fallback applies only to a fractional exit")
+        if self.close_remaining and (self.action != "close" or not self.position_step or
+                                     self.original_fraction is not None or self.lots is not None):
+            raise ValueError("A remainder exit must refer only to the verified position")
+        if self.action == "close" and self.lots is None and self.original_fraction is None and not self.close_remaining:
             raise ValueError("Closing needs explicit lots")
         if self.protection_policy == "explicit_clear_sl_demo_v1" and (self.action != "modify" or self.sl != "0"):
             raise ValueError("Explicit unprotected demo policy only allows a reviewed SL clear")
@@ -162,19 +170,33 @@ class CompositeATR(Input):
     direction: Literal["above", "below"]
     multiplier: Literal["0.3"] = "0.3"
     period: Literal[14] = 14
+    stop_buffer: Price = "0"
     root_policy: Literal["fixed_sl_v1", "submit_observed_h4_demo_v1"] = "fixed_sl_v1"
     input_policy: Literal["observed_valid_bars_v1"] = "observed_valid_bars_v1"
 
 
+class DrawingExit(Input):
+    alert_id: Identifier
+    version: int = Field(gt=0)
+    mode: Literal["close", "intrabar"]
+
+
 class Condition(Input):
-    kind: Literal["immediate", "cross_above", "cross_below", "expiry"] = "immediate"
+    kind: Literal["immediate", "cross_above", "cross_below", "expiry", "drawing_cross"] = "immediate"
     # Execution quotes are a distinct, explicitly approved rule version.
-    source: Literal["mt4_bid_v1", "mt4_r_v1", "composite_atr03_h4_v1"] = "mt4_bid_v1"
+    source: Literal["mt4_bid_v1", "mt4_r_v1", "composite_atr03_h4_v1", "chart_alert_v1"] = "mt4_bid_v1"
+    drawing: DrawingExit | None = None
     dynamic: CompositeATR | None = None
     threshold: Price | None = None
 
     @model_validator(mode="after")
     def threshold_required(self):
+        if (self.kind == "drawing_cross") != (self.drawing is not None):
+            raise ValueError("Drawing exit requires a versioned alert and crossing mode")
+        if self.drawing and (self.threshold is not None or self.source != "chart_alert_v1"):
+            raise ValueError("Drawing crossing uses its pinned chart alert only")
+        if self.source == "chart_alert_v1" and not self.drawing:
+            raise ValueError("Chart alert source requires a drawing")
         if (self.source == "composite_atr03_h4_v1") != (self.dynamic is not None):
             raise ValueError("Dynamic source requires its explicit self-built binding")
         if self.dynamic and self.kind not in {"cross_above", "cross_below"}:
@@ -194,14 +216,17 @@ class Step(Input):
 class PlanSpec(Input):
     title: str = Field(min_length=1, max_length=120)
     expires_at: int = Field(gt=0)
+    entry_deadline: int | None = Field(default=None, gt=0)
     max_account_risk_usd: Price
     notify_ntfy: bool = False
     steps: list[Step] = Field(min_length=1, max_length=30)
 
     @model_validator(mode="after")
     def ordered_steps(self):
+        if self.entry_deadline and self.entry_deadline > self.expires_at:
+            raise ValueError("Entry deadline must not exceed management expiry")
         seen = set()
-        entries = set()
+        entries = {}
         fractions = {}
         for step in self.steps:
             if step.id in seen or (step.after is not None and step.after not in seen):
@@ -209,7 +234,12 @@ class PlanSpec(Input):
             seen.add(step.id)
             if step.condition.source == "mt4_r_v1" and not step.intent.position_step:
                 raise ValueError("R conditions require a managed original-position reference")
+            if step.condition.drawing and (step.intent.action != "close" or not step.intent.position_step):
+                raise ValueError("Drawing alerts may only trigger exits of an approved position")
             if step.condition.dynamic:
+                if (Decimal(step.condition.dynamic.stop_buffer) < 0 or
+                    (Decimal(step.condition.dynamic.stop_buffer) and step.condition.dynamic.root_policy == "fixed_sl_v1")):
+                    raise ValueError("A nonnegative buffer requires an observed H4 root")
                 binding = step.condition.dynamic
                 expected = "cross_above" if binding.direction == "above" else "cross_below"
                 if step.condition.kind != expected:
@@ -219,11 +249,13 @@ class PlanSpec(Input):
             if step.condition.kind == "expiry" and step.intent.action != "cancel":
                 raise ValueError("Expiry steps may only cancel an unfilled pending order")
             if step.intent.action == "open":
-                entries.add(step.id)
+                entries[step.id] = step.intent.symbol
             if step.intent.position_step:
                 ref = step.intent.position_step
                 if ref not in entries or ref == step.id:
                     raise ValueError("Position reference must name an earlier approved opening step")
+                if entries[ref] != step.intent.symbol:
+                    raise ValueError("Exit symbol must match its opening step")
                 if step.intent.original_fraction is not None:
                     fractions[ref] = fractions.get(ref, Decimal(0)) + Decimal(step.intent.original_fraction)
                     if fractions[ref] > 1:

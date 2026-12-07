@@ -53,6 +53,8 @@ def check_intent(account, payload, at, *, risk_limit):
     if blocked:
         fail("NOT_READY", ", ".join(blocked))
     snap = account.snapshot
+    if intent.action == "open" and snap.get("protection_conflicts"):
+        fail("PROTECTION_CHANGED", "Broker protection differs from confirmed protection; new entries paused")
     rule = next((r for r in snap["instruments"] if r["symbol"] == intent.symbol), None)
     quote = snap["quotes"].get(intent.symbol)
     if not rule or not rule["trade_allowed"] or rule["version"] != intent.rule_version:

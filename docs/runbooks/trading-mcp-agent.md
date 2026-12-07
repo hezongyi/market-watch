@@ -126,3 +126,10 @@ Agent授权、后端账户enabled、EA `PermitDemoTrades` 是三个不同层次�
 Windows及开发实例操作见 [MT4验收手册](../../adapters/mt4/ACCEPTANCE.md)。
 
 本次实际联调结果见 [MCP交易闭环验收](../verification/mt4-mobile-mvp/mcp-20261207/README.md)。
+
+## 单笔计划的次晨对账
+
+1. 调用 `trading_get_state` 核对 UTC 快照时间、账户币种、桥接和券商状态。按返回的分页游标取完持仓。单独标出未归属本计划的活动订单。
+2. 对上一日的批准计划调用 `trading_get_plan`。按 `broker_review.orders` 记录票号、实际手数、有效 SL/TP。用 `history` 核对退出手数和券商平仓价；字段缺失时填“未提供”。
+3. 下一动作取 `broker_review.next_steps`，结合批准版本的条件、`entry_deadline`、`expires_at` 和计划状态说明是等待、需要激活还是管理已截止。用 `trading_list_events` 核对触发依据及券商回执。待核对的原命令按 UUID 查询。
+4. 摘要写明“实仓及保护、下一动作、异常”。列出历史截断、`quantity_difference`、`protection_conflicts`、`unresolved_commands`。在手机「交易 → 计划」点开同一版本可逐项对账。晨检的运行时间由使用者选定。
