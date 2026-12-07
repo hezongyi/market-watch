@@ -23,6 +23,8 @@ def main():
     grant.add_argument("--write", action="store_true")
     enable = actions.add_parser("enable-demo")
     enable.add_argument("--account-id", required=True)
+    disable = actions.add_parser("disable-demo")
+    disable.add_argument("--account-id", required=True)
     args = parser.parse_args()
     bootstrap()
     with transaction() as db:
@@ -51,7 +53,8 @@ def main():
             row = db.get(Account, args.account_id)
             if not row or row.identity["environment"] != "demo":
                 raise ValueError("Demo binding required")
-            row.enabled = True
+            # Disabling blocks new execution without rewriting orders or results.
+            row.enabled = args.action == "enable-demo"
 
 
 if __name__ == "__main__":

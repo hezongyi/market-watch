@@ -23,6 +23,8 @@ class MockTerminal:
         snap["captured_at"] = at
         for quote in snap["quotes"].values():
             quote["observed_at"] = at
+        if snap.get("usd_chf_quote"):
+            snap["usd_chf_quote"]["observed_at"] = at
         return snap
 
     def query(self, command_id):

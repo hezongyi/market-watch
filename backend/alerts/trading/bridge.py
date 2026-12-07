@@ -112,6 +112,13 @@ def receipt(db, acct, generation, body):
         fact = Order.model_validate(body.evidence.get("order"))
         if fact.symbol != cmd.payload["symbol"] or body.evidence.get("intent_hash") != digest(cmd.payload):
             fail("INVALID_RECEIPT", "Broker evidence does not match the dispatched intent")
+        action = cmd.payload["action"]
+        if action == "cancel" and (fact.ticket != cmd.payload["ticket"] or fact.status != "cancelled"):
+            cmd.state, cmd.updated_at = "unknown", now_ms()
+            cmd.result = {**body.evidence, "confirmation_violations": ["cancellation_not_confirmed"]}
+            event(db, acct, "command_unknown", {"reason": "cancellation_not_confirmed"},
+                  key=f"command:{cmd.id}:confirmation", command_id=cmd.id, plan_id=cmd.plan_id)
+            return
         if cmd.payload["action"] == "open":
             from decimal import Decimal
             D = Decimal

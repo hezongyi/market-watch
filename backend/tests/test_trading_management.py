@@ -301,3 +301,75 @@ def test_archive_partial_remainder_closed_by_broker(database, account_id, tmp_pa
         acct.snapshot = {**acct.snapshot, 'history': [*acct.snapshot['history'], remaining]}
         assert service.control_plan(db, acct, query)['state'] == 'archived'
     terminal.close()
+
+
+@pytest.mark.parametrize("stale_cancel", [False, True])
+@pytest.mark.parametrize("order_type,price,new_price", [
+    ("buy_limit", "1.09800", "1.09700"),
+    ("sell_limit", "1.10200", "1.10300"),
+    ("buy_stop", "1.10200", "1.10300"),
+    ("sell_stop", "1.09800", "1.09700"),
+])
+def test_managed_pending_modify_preserves_protection_then_cancels(
+    database, account_id, tmp_path, order_type, price, new_price, stale_cancel
+):
+    terminal = MockTerminal(tmp_path / "pending.db", snapshot().model_dump())
+    buy = order_type.startswith("buy")
+    protection = {"sl": "1.09000" if buy else "1.11000", "tp": "1.12000" if buy else "1.08000"}
+    base = {k: v for k, v in intent().items() if k in
+            {"symbol", "rule_version", "max_spread", "max_deviation", "max_loss_usd"}}
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        p = service.save_plan(db, acct, s.SavePlan(account_id=acct.id, expected_version=0,
+            idempotency_key="save-pending", spec={"title": "pending lifecycle",
+                "expires_at": now_ms() + 300_000, "max_account_risk_usd": "400", "steps": [
+                    {"id": "entry", "intent": intent(order_type=order_type, price=price, **protection)},
+                    {"id": "modify", "after": "entry", "intent": {**base, "action": "modify",
+                        "position_step": "entry", "price": new_price}},
+                    {"id": "cancel", "after": "modify", "intent": {**base, "action": "cancel",
+                        "position_step": "entry"}},
+                ]}))
+        service.approve_plan(db, acct, s.ApprovePlan(account_id=acct.id, plan_id=p["id"],
+            version=1, digest=p["digest"], idempotency_key="approve-pending"))
+    for step in ("entry", "modify", "cancel"):
+        with database.begin() as db:
+            service.submit_command(db, service.account(db, account_id), s.SubmitCommand(
+                account_id=account_id, plan_id=p["id"], version=1, step_id=step, idempotency_key=step))
+        if step == "cancel" and stale_cancel:
+            with database.begin() as db:
+                frame = bridge.dispatch(db, service.account(db, account_id), 1)
+            receipt = terminal.execute(frame)
+            stale = deepcopy(receipt)
+            stale["evidence"]["order"]["status"] = "pending"
+            with database.begin() as db:
+                acct = service.account(db, account_id)
+                bridge.receipt(db, acct, 1, s.Receipt.model_validate(stale))
+                command = db.get(m.Command, frame["command_id"])
+                assert command.state == "unknown"
+                assert command.result["confirmation_violations"] == ["cancellation_not_confirmed"]
+                with pytest.raises(CapabilityError, match="frozen"):
+                    service.account(db, account_id, write=True)
+            # A durable query returns final broker history for the SAME UUID;
+            # recovery changes no intent and never invokes OrderDelete again.
+            receipt = terminal.query(frame["command_id"])
+            with database.begin() as db:
+                acct = service.account(db, account_id)
+                bridge.receipt(db, acct, 1, s.Receipt.model_validate(receipt))
+                current = terminal.snapshot()
+                current["sequence"] = acct.sequence + 1
+                bridge.sync(db, acct, 1, s.Snapshot.model_validate(current))
+                assert db.get(m.Command, frame["command_id"]).state == "succeeded"
+        else:
+            frame, receipt = roundtrip(database, account_id, terminal)
+        assert receipt["state"] == "succeeded"
+        if step == "modify":
+            assert "sl" not in frame["payload"] and "tp" not in frame["payload"]
+            order = receipt["evidence"]["order"]
+            assert order["open_price"] == new_price and order["status"] == "pending"
+            assert {k: order[k] for k in protection} == protection
+    assert terminal.snapshot()["orders"] == []
+    with database.begin() as db:
+        result = service.control_plan(db, service.account(db, account_id), s.ControlPlan(
+            account_id=account_id, plan_id=p["id"], version=1, control="archive", idempotency_key="archive"))
+        assert result["state"] == "archived"
+    terminal.close()

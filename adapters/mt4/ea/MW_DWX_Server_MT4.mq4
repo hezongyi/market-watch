@@ -120,14 +120,43 @@ void Result(string id,string hash,string state,string reason,bool verified,strin
       ",\"broker_verified\":"+B(verified)+",\"journal_recovered\":true,\"reason\":"+Q(reason)+",\"order\":"+order+extra+"}}");
 }
 bool StepValid(double amount,double step) { return step>0 && MathAbs(amount/step-MathRound(amount/step))<0.0000001; }
+bool CancellationHistoryMatches(string &p[]) {
+   // A delayed broker history update can resolve this exact cancellation even
+   // after a restart. This path only reads facts; no quote/permission/lease is
+   // needed and it must never call a trading function or guess a new ticket.
+   if(p[0]!="mw-mt4-v1" || p[9]!="cancel" || !Bound() ||
+      p[5]!=AccountCompany() || p[6]!=AccountServer() ||
+      (int)StringToInteger(p[7])!=AccountNumber() || p[8]!=TerminalId ||
+      Read(p[1]+".executing")!=p[2]) return false;
+   int ticket=(int)StringToInteger(p[16]); string s=p[10];
+   double tick=SymbolInfoDouble(s,SYMBOL_TRADE_TICK_SIZE);
+   if(tick<=0 || !OrderSelect(ticket,SELECT_BY_TICKET) || OrderTicket()!=ticket ||
+      OrderCloseTime()==0 || OrderType()<2 || OrderType()>5 || OrderSymbol()!=s ||
+      MathAbs(OrderLots()-StringToDouble(p[17]))>0.00000001 ||
+      MathAbs(OrderOpenPrice()-StringToDouble(p[18]))>tick/2 ||
+      MathAbs(OrderStopLoss()-StringToDouble(p[19]))>tick/2 ||
+      MathAbs(OrderTakeProfit()-StringToDouble(p[20]))>tick/2) return false;
+   return true;
+}
+bool RecoverCancellation(string &p[]) {
+   if(!CancellationHistoryMatches(p)) return false;
+   Result(p[1],p[2],"succeeded","cancellation confirmed by broker history",true,SelectedOrder(true));
+   return true;
+}
 void Execute() {
    string text=Read("command.tsv"); if(text=="") return;
    string p[]; if(StringSplit(text,'\t',p)!=27) return;
    string id=p[1],hash=p[2];
    if(StringLen(id)!=36 || StringFind(id,"\\")>=0 || StringFind(id,"/")>=0) return;
-   if(FileIsExist(root+id+".result.json")) return;
+   if(FileIsExist(root+id+".result.json")) {
+      if(StringFind(Read(id+".result.json"),"\"state\":\"unknown\"")>=0) RecoverCancellation(p);
+      return;
+   }
    // A durable executing record survived a crash: report unknown, never call broker again.
-   if(FileIsExist(root+id+".executing")) {Result(id,hash,"unknown","execution interrupted; inspect broker facts",false);return;}
+   if(FileIsExist(root+id+".executing")) {
+      if(!RecoverCancellation(p)) Result(id,hash,"unknown","execution interrupted; inspect broker facts",false);
+      return;
+   }
    string lease[]; StringSplit(Read("session.tsv"),'\t',lease);
    if(ArraySize(lease)!=2) return;
    long generation=StringToInteger(lease[0]);
@@ -215,7 +244,27 @@ void Execute() {
       string state=(error==128 || error==6 || error==4 || error==137 || action=="")?"unknown":"rejected";
       Result(id,hash,state,"MT4 error "+IntegerToString(error),false);return;
    }
-   if(!OrderSelect(ticket,SELECT_BY_TICKET)) {Result(id,hash,"unknown","broker accepted; ticket not readable",false);return;}
+   // Broker calls can return before the terminal's selected-order cache catches
+   // up (observed on a real Demo cancellation). Only refresh facts here; never
+   // repeat the broker call. A crash still leaves .executing and becomes unknown.
+   bool confirmed=false;
+   for(int observation=0;observation<50 && !IsStopped();observation++) {
+      if(OrderSelect(ticket,SELECT_BY_TICKET)) {
+         bool historical=OrderCloseTime()!=0;
+         if(action=="cancel") confirmed=historical && OrderType()>=2;
+         else if(action=="close") {
+            if(lots<originalLots-0.00000001)
+               confirmed=!historical && MathAbs(OrderLots()-(originalLots-lots))<0.00000001;
+            else confirmed=historical && OrderType()<2 && MathAbs(OrderLots()-lots)<0.00000001;
+         } else confirmed=!historical && OrderType()==type && MathAbs(OrderLots()-lots)<0.00000001;
+         if(action=="modify") confirmed=!historical && OrderType()==type &&
+            MathAbs(OrderStopLoss()-sl)<tick/2 && MathAbs(OrderTakeProfit()-tp)<tick/2 &&
+            (type<2 || MathAbs(OrderOpenPrice()-price)<tick/2);
+         if(confirmed) break;
+      }
+      Sleep(100);
+   }
+   if(!confirmed) {Result(id,hash,"unknown","broker accepted; final ticket facts not confirmed",false);return;}
    if(action=="close" && lots<originalLots-0.00000001) {
       if(OrderCloseTime()==0 && MathAbs(OrderLots()-(originalLots-lots))<0.00000001) {
          Result(id,hash,"succeeded","partial close",true,SelectedOrder(),",\"closed_lots\":"+N(lots)+",\"remaining_ticket\":"+Q(IntegerToString(ticket))+",\"remaining_order\":"+SelectedOrder());

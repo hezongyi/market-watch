@@ -11,6 +11,7 @@ import TradingOrderSheet from "./TradingOrderSheet";
 import TradingPlanSheet from "./TradingPlanSheet";
 import { actions, blockerLabels, eventLabels, planPhases, phases, trading, type Account, type Intent, type Order, type Plan, type TradingEvent } from "./trading";
 import "./trading.css";
+import { money, price } from "./format";
 
 export default function TradingPage({ online, target, stateChanged }: { online: boolean; target?: URLSearchParams; stateChanged(dirty: boolean, busy: boolean): void }) {
   const active = useOverlayActive();
@@ -142,12 +143,12 @@ export default function TradingPage({ online, target, stateChanged }: { online: 
         <TabsPanels>
         <TabsContent value="overview">
           <dl className="mobile-facts">
-            {[[`余额 ${account.identity.currency}`, account.snapshot.balance], [`权益 ${account.identity.currency}`, account.snapshot.equity], [`可用保证金 ${account.identity.currency}`, account.snapshot.free_margin],
+            {[[`余额 ${account.identity.currency}`, money(account.snapshot.balance)], [`权益 ${account.identity.currency}`, money(account.snapshot.equity)], [`可用保证金 ${account.identity.currency}`, money(account.snapshot.free_margin)],
               ["EA", account.snapshot.ea_online ? "在线" : "离线"], ["券商", account.snapshot.broker_online ? "在线" : "离线"],
               ["终端交易许可", account.snapshot.trading_allowed ? "已开启" : "已关闭"]].map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value || "尚未同步"}</dd></div>)}
           </dl>
-          {account.identity.currency === "CHF" && <p className="more-description">USDCHF 换算报价：{account.snapshot.usd_chf_quote ? `Bid ${account.snapshot.usd_chf_quote.bid} / Ask ${account.snapshot.usd_chf_quote.ask} · ${account.snapshot.usd_chf_quote.observed_at ? new Date(account.snapshot.usd_chf_quote.observed_at).toLocaleString() : "等待新报价"}` : "尚未同步"}</p>}
-          {Object.entries(account.snapshot.quotes || {}).map(([symbol, q]) => <section className="trading-step" key={symbol}><strong>{symbol}</strong><p>Bid {q.bid} / Ask {q.ask}</p><small>报价时间 {q.observed_at ? new Date(q.observed_at).toLocaleString() : "等待新报价"}</small></section>)}
+          {account.identity.currency === "CHF" && <p className="more-description">USDCHF 换算报价：{account.snapshot.usd_chf_quote ? `Bid ${price(account.snapshot.usd_chf_quote.bid)} / Ask ${price(account.snapshot.usd_chf_quote.ask)} · ${account.snapshot.usd_chf_quote.observed_at ? new Date(account.snapshot.usd_chf_quote.observed_at).toLocaleString() : "等待新报价"}` : "尚未同步"}</p>}
+          {Object.entries(account.snapshot.quotes || {}).map(([symbol, q]) => <section className="trading-step" key={symbol}><strong>{symbol}</strong><p>Bid {price(q.bid)} / Ask {price(q.ask)}</p><small>报价时间 {q.observed_at ? new Date(q.observed_at).toLocaleString() : "等待新报价"}</small></section>)}
           <p className="more-description">分析来源与券商执行报价分别保存。Windows / EA 离线时，动态条件与管理暂停；已有券商挂单和 SL/TP 仍由券商处理。</p>
         </TabsContent>
         <TabsContent value="plans">
@@ -175,7 +176,7 @@ export default function TradingPage({ online, target, stateChanged }: { online: 
           }}>导出当前记录</Button>
           <p className="more-description">券商历史{account.snapshot.history_truncated ? "可能截断，仅覆盖终端已加载部分" : "按终端报告范围读取"}。原生券商时间不代表已核验 UTC。</p>
           <h3>券商可读历史</h3>
-          {(account.snapshot.history || []).map((o, i) => <section className="trading-step" key={`${o.ticket}-${i}`}><strong>{o.symbol} · {o.order_type} · {o.lots} 手</strong><p>订单 {o.ticket} · {o.status}</p><p>价格 {o.open_price} · SL {o.sl} / TP {o.tp}</p><p>佣金 {o.commission ?? "未知"} · 隔夜费 {o.swap ?? "未知"} · 盈亏 {o.profit ?? "未知"}</p><small>券商原生时间 {o.broker_time || "未知"}</small></section>)}
+          {(account.snapshot.history || []).map((o, i) => <section className="trading-step" key={`${o.ticket}-${i}`}><strong>{o.symbol} · {o.order_type} · {o.lots} 手</strong><p>订单 {o.ticket} · {o.status}</p><p>价格 {price(o.open_price)} · SL {price(o.sl)} / TP {price(o.tp)}</p><p>佣金 {o.commission == null ? "未知" : money(o.commission)} · 隔夜费 {o.swap == null ? "未知" : money(o.swap)} · 盈亏 {o.profit == null ? "未知" : money(o.profit)} {account.identity.currency}</p><small>券商原生时间 {o.broker_time || "未知"}</small></section>)}
           {account.page?.next_history_offset != null && <Button variant="outline" disabled={snapshotPageBusy || !online} onClick={() => void more("history_offset", account.page?.next_history_offset)}>更多券商历史</Button>}
           <h3>交易事件</h3>
           {!events.length && <p>暂无交易事件</p>}{events.map(e => <section className="trading-step" key={e.id}><strong>{eventLabels[e.kind] || e.kind}</strong><p>{new Date(e.observed_at).toLocaleString()}</p><p>{String(e.payload.reason || (e.payload.result as Record<string, unknown> | undefined)?.reason || "")}</p><small className="trading-hash">{e.command_id || e.plan_id || e.id}</small></section>)}

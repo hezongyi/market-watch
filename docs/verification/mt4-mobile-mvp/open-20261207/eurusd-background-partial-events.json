@@ -1,0 +1,462 @@
+{
+  "items": [
+    {
+      "id": "384e769a-be24-4605-8676-59bee55001e2",
+      "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+      "command_id": "b660bd4d-60ec-4f96-a186-6358c8ebf0b4",
+      "kind": "command_succeeded",
+      "occurred_at": null,
+      "observed_at": 1796600207937,
+      "payload": {
+        "state": "succeeded",
+        "result": {
+          "intent_hash": "53e748af3403cd9bbb7467b6983e05c132ba14bfa60f73b77c01c4c153d98813",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614959",
+            "symbol": "EURUSD",
+            "order_type": "buy",
+            "lots": "0.0100000000",
+            "open_price": "1.0821500000",
+            "sl": "1.0801500000",
+            "tp": "1.0861500000",
+            "status": "closed",
+            "broker_time": "2026.12.07 01:36:46",
+            "commission": "-0.0600000000",
+            "swap": "0.0000000000",
+            "profit": "-0.0300000000"
+          }
+        }
+      }
+    },
+    {
+      "id": "1cfa889b-9dcc-4410-ba48-b05d88864c97",
+      "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+      "command_id": "b660bd4d-60ec-4f96-a186-6358c8ebf0b4",
+      "kind": "bridge_receipt",
+      "occurred_at": null,
+      "observed_at": 1796600207935,
+      "payload": {
+        "command_id": "b660bd4d-60ec-4f96-a186-6358c8ebf0b4",
+        "state": "succeeded",
+        "evidence": {
+          "intent_hash": "53e748af3403cd9bbb7467b6983e05c132ba14bfa60f73b77c01c4c153d98813",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614959",
+            "symbol": "EURUSD",
+            "order_type": "buy",
+            "lots": "0.0100000000",
+            "open_price": "1.0821500000",
+            "sl": "1.0801500000",
+            "tp": "1.0861500000",
+            "status": "closed",
+            "broker_time": "2026.12.07 01:36:46",
+            "commission": "-0.0600000000",
+            "swap": "0.0000000000",
+            "profit": "-0.0300000000"
+          }
+        },
+        "occurred_at": null
+      }
+    },
+    {
+      "id": "22ba20f3-1c8b-4475-a82f-a7bb6dc77ec7",
+      "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+      "command_id": "b660bd4d-60ec-4f96-a186-6358c8ebf0b4",
+      "kind": "bridge_receipt",
+      "occurred_at": null,
+      "observed_at": 1796600206475,
+      "payload": {
+        "command_id": "b660bd4d-60ec-4f96-a186-6358c8ebf0b4",
+        "state": "executing",
+        "evidence": {},
+        "occurred_at": null
+      }
+    },
+    {
+      "id": "d3afd31f-59af-482d-bbed-ed137a2334bf",
+      "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+      "command_id": "b660bd4d-60ec-4f96-a186-6358c8ebf0b4",
+      "kind": "command_dispatched",
+      "occurred_at": null,
+      "observed_at": 1796600206456,
+      "payload": {
+        "generation": 28
+      }
+    },
+    {
+      "id": "2602fcb8-93a4-4cf7-815b-2341017671b2",
+      "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+      "command_id": "b660bd4d-60ec-4f96-a186-6358c8ebf0b4",
+      "kind": "management_triggered",
+      "occurred_at": null,
+      "observed_at": 1796600206269,
+      "payload": {
+        "step_id": "close"
+      }
+    },
+    {
+      "id": "1bbdcca3-6706-48a2-bac9-738c22be3736",
+      "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+      "command_id": "b660bd4d-60ec-4f96-a186-6358c8ebf0b4",
+      "kind": "command_accepted",
+      "occurred_at": null,
+      "observed_at": 1796600206267,
+      "payload": {
+        "state": "accepted",
+        "trigger_evidence": null
+      }
+    },
+    {
+      "id": "cd4e72c4-48bd-492c-abec-c012b0d269a1",
+      "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+      "command_id": "9d33bfd1-aeac-4e7f-8264-f8669fb6fb1e",
+      "kind": "command_succeeded",
+      "occurred_at": null,
+      "observed_at": 1796600205935,
+      "payload": {
+        "state": "succeeded",
+        "result": {
+          "intent_hash": "830aa9e3742a03b49c183cf98208839b11df81acf2499a573f65a469651e8ff8",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "partial close verified by explicit broker remainder record and history",
+          "order": {
+            "ticket": "34614958",
+            "symbol": "EURUSD",
+            "order_type": "buy",
+            "lots": "0.0100000000",
+            "open_price": "1.0821500000",
+            "sl": "1.0801500000",
+            "tp": "1.0861500000",
+            "status": "closed",
+            "broker_time": "2026.12.07 01:36:39",
+            "commission": "-0.0700000000",
+            "swap": "0.0000000000",
+            "profit": "-0.0200000000"
+          },
+          "closed_lots": "0.0100000000",
+          "remaining_ticket": "34614959",
+          "remaining_order": {
+            "ticket": "34614959",
+            "symbol": "EURUSD",
+            "order_type": "buy",
+            "lots": "0.0100000000",
+            "open_price": "1.0821500000",
+            "sl": "1.0801500000",
+            "tp": "1.0861500000",
+            "status": "position",
+            "broker_time": "2026.12.07 01:36:37",
+            "commission": "-0.0600000000",
+            "swap": "0.0000000000",
+            "profit": "-0.0300000000"
+          },
+          "broker_linkage": {
+            "method": "mt4_terminal_remainder_log_v1",
+            "original_ticket": "34614958",
+            "remaining_ticket": "34614959",
+            "record_sha256": "79147925284331ce074a6fe8917de5221998a2a1a976fd88ee99405ed8aa768c",
+            "observed_at": 1796600200223
+          }
+        }
+      }
+    },
+    {
+      "id": "de53cd40-68d1-4ac3-bea9-67300e9cc181",
+      "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+      "command_id": "9d33bfd1-aeac-4e7f-8264-f8669fb6fb1e",
+      "kind": "bridge_receipt",
+      "occurred_at": null,
+      "observed_at": 1796600205933,
+      "payload": {
+        "command_id": "9d33bfd1-aeac-4e7f-8264-f8669fb6fb1e",
+        "state": "succeeded",
+        "evidence": {
+          "intent_hash": "830aa9e3742a03b49c183cf98208839b11df81acf2499a573f65a469651e8ff8",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "partial close verified by explicit broker remainder record and history",
+          "order": {
+            "ticket": "34614958",
+            "symbol": "EURUSD",
+            "order_type": "buy",
+            "lots": "0.0100000000",
+            "open_price": "1.0821500000",
+            "sl": "1.0801500000",
+            "tp": "1.0861500000",
+            "status": "closed",
+            "broker_time": "2026.12.07 01:36:39",
+            "commission": "-0.0700000000",
+            "swap": "0.0000000000",
+            "profit": "-0.0200000000"
+          },
+          "closed_lots": "0.0100000000",
+          "remaining_ticket": "34614959",
+          "remaining_order": {
+            "ticket": "34614959",
+            "symbol": "EURUSD",
+            "order_type": "buy",
+            "lots": "0.0100000000",
+            "open_price": "1.0821500000",
+            "sl": "1.0801500000",
+            "tp": "1.0861500000",
+            "status": "position",
+            "broker_time": "2026.12.07 01:36:37",
+            "commission": "-0.0600000000",
+            "swap": "0.0000000000",
+            "profit": "-0.0300000000"
+          },
+          "broker_linkage": {
+            "method": "mt4_terminal_remainder_log_v1",
+            "original_ticket": "34614958",
+            "remaining_ticket": "34614959",
+            "record_sha256": "79147925284331ce074a6fe8917de5221998a2a1a976fd88ee99405ed8aa768c",
+            "observed_at": 1796600200223
+          }
+        },
+        "occurred_at": null
+      }
+    },
+    {
+      "id": "281028be-5055-47de-8916-e16f2fe6a360",
+      "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+      "command_id": "9d33bfd1-aeac-4e7f-8264-f8669fb6fb1e",
+      "kind": "command_unknown",
+      "occurred_at": null,
+      "observed_at": 1796600205897,
+      "payload": {
+        "state": "unknown",
+        "result": {
+          "intent_hash": "830aa9e3742a03b49c183cf98208839b11df81acf2499a573f65a469651e8ff8",
+          "broker_verified": false,
+          "journal_recovered": true,
+          "reason": "broker accepted; final ticket facts not confirmed",
+          "order": null
+        }
+      }
+    },
+    {
+      "id": "30a98774-bdbd-440c-9293-9bf21587815f",
+      "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+      "command_id": "9d33bfd1-aeac-4e7f-8264-f8669fb6fb1e",
+      "kind": "bridge_receipt",
+      "occurred_at": null,
+      "observed_at": 1796600205894,
+      "payload": {
+        "command_id": "9d33bfd1-aeac-4e7f-8264-f8669fb6fb1e",
+        "state": "unknown",
+        "evidence": {
+          "intent_hash": "830aa9e3742a03b49c183cf98208839b11df81acf2499a573f65a469651e8ff8",
+          "broker_verified": false,
+          "journal_recovered": true,
+          "reason": "broker accepted; final ticket facts not confirmed",
+          "order": null
+        },
+        "occurred_at": null
+      }
+    },
+    {
+      "id": "7a109bf6-78a1-4dda-add1-56bf8842c7b3",
+      "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+      "command_id": "9d33bfd1-aeac-4e7f-8264-f8669fb6fb1e",
+      "kind": "bridge_receipt",
+      "occurred_at": null,
+      "observed_at": 1796600199709,
+      "payload": {
+        "command_id": "9d33bfd1-aeac-4e7f-8264-f8669fb6fb1e",
+        "state": "executing",
+        "evidence": {},
+        "occurred_at": null
+      }
+    },
+    {
+      "id": "3a1cac7c-bf2a-4085-ade6-cb78b1ea7c84",
+      "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+      "command_id": "9d33bfd1-aeac-4e7f-8264-f8669fb6fb1e",
+      "kind": "command_dispatched",
+      "occurred_at": null,
+      "observed_at": 1796600199687,
+      "payload": {
+        "generation": 28
+      }
+    },
+    {
+      "id": "8337aacf-345d-4db5-99aa-807c6ebe4b56",
+      "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+      "command_id": "9d33bfd1-aeac-4e7f-8264-f8669fb6fb1e",
+      "kind": "management_triggered",
+      "occurred_at": null,
+      "observed_at": 1796600199196,
+      "payload": {
+        "step_id": "partial"
+      }
+    },
+    {
+      "id": "7a048c17-96aa-4021-9217-4e2ed82d2b5b",
+      "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+      "command_id": "9d33bfd1-aeac-4e7f-8264-f8669fb6fb1e",
+      "kind": "command_accepted",
+      "occurred_at": null,
+      "observed_at": 1796600199194,
+      "payload": {
+        "state": "accepted",
+        "trigger_evidence": null
+      }
+    },
+    {
+      "id": "cf82f3b7-4667-456c-a4e0-f1f11b848f75",
+      "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+      "command_id": "7d4ec20d-e584-41aa-8d6b-199ab0fe1c15",
+      "kind": "command_succeeded",
+      "occurred_at": null,
+      "observed_at": 1796600198551,
+      "payload": {
+        "state": "succeeded",
+        "result": {
+          "intent_hash": "c3c7c6197848156ad50b09758fc786ec6980dd80f03e92ef0fd564ecb7e74dd7",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614958",
+            "symbol": "EURUSD",
+            "order_type": "buy",
+            "lots": "0.0200000000",
+            "open_price": "1.0821500000",
+            "sl": "1.0801500000",
+            "tp": "1.0861500000",
+            "status": "position",
+            "broker_time": "2026.12.07 01:36:37",
+            "commission": "-0.1300000000",
+            "swap": "0.0000000000",
+            "profit": "-0.0800000000"
+          }
+        }
+      }
+    },
+    {
+      "id": "3f7f54ba-da06-4f60-9f36-9334490c17c0",
+      "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+      "command_id": "7d4ec20d-e584-41aa-8d6b-199ab0fe1c15",
+      "kind": "bridge_receipt",
+      "occurred_at": null,
+      "observed_at": 1796600198548,
+      "payload": {
+        "command_id": "7d4ec20d-e584-41aa-8d6b-199ab0fe1c15",
+        "state": "succeeded",
+        "evidence": {
+          "intent_hash": "c3c7c6197848156ad50b09758fc786ec6980dd80f03e92ef0fd564ecb7e74dd7",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614958",
+            "symbol": "EURUSD",
+            "order_type": "buy",
+            "lots": "0.0200000000",
+            "open_price": "1.0821500000",
+            "sl": "1.0801500000",
+            "tp": "1.0861500000",
+            "status": "position",
+            "broker_time": "2026.12.07 01:36:37",
+            "commission": "-0.1300000000",
+            "swap": "0.0000000000",
+            "profit": "-0.0800000000"
+          }
+        },
+        "occurred_at": null
+      }
+    },
+    {
+      "id": "e52019fe-fe9c-448c-9141-89c75f405bf5",
+      "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+      "command_id": "7d4ec20d-e584-41aa-8d6b-199ab0fe1c15",
+      "kind": "bridge_receipt",
+      "occurred_at": null,
+      "observed_at": 1796600197501,
+      "payload": {
+        "command_id": "7d4ec20d-e584-41aa-8d6b-199ab0fe1c15",
+        "state": "executing",
+        "evidence": {},
+        "occurred_at": null
+      }
+    },
+    {
+      "id": "014f0af5-7baa-47dc-b99b-0c1845ef57d0",
+      "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+      "command_id": "7d4ec20d-e584-41aa-8d6b-199ab0fe1c15",
+      "kind": "command_dispatched",
+      "occurred_at": null,
+      "observed_at": 1796600197476,
+      "payload": {
+        "generation": 28
+      }
+    },
+    {
+      "id": "ac567c36-87e4-45f7-bec2-6bae54d11686",
+      "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+      "command_id": "7d4ec20d-e584-41aa-8d6b-199ab0fe1c15",
+      "kind": "management_triggered",
+      "occurred_at": null,
+      "observed_at": 1796600197159,
+      "payload": {
+        "step_id": "entry"
+      }
+    },
+    {
+      "id": "27ae4245-f330-4bd7-a0bd-e3633b010dac",
+      "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+      "command_id": "7d4ec20d-e584-41aa-8d6b-199ab0fe1c15",
+      "kind": "command_accepted",
+      "occurred_at": null,
+      "observed_at": 1796600197157,
+      "payload": {
+        "state": "accepted",
+        "trigger_evidence": null
+      }
+    },
+    {
+      "id": "0bf01d20-98e1-4635-ab34-3497bf2200cb",
+      "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+      "command_id": null,
+      "kind": "plan_control",
+      "occurred_at": null,
+      "observed_at": 1796600196170,
+      "payload": {
+        "control": "activate",
+        "version": 1
+      }
+    },
+    {
+      "id": "3e52b0d0-f6e4-4ccf-88a6-6e21d8fbee97",
+      "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+      "command_id": null,
+      "kind": "plan_approved",
+      "occurred_at": null,
+      "observed_at": 1796600196104,
+      "payload": {
+        "version": 1,
+        "digest": "827ac52055a2e0a455defe19bbdb12251d8e1a01c4ec448f30ccf8f4f11d677a",
+        "approved_by": "mobile-session",
+        "approval_channel": "session_csrf"
+      }
+    },
+    {
+      "id": "855a88b5-9569-437d-92e8-093de8b183e3",
+      "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+      "command_id": null,
+      "kind": "plan_saved",
+      "occurred_at": null,
+      "observed_at": 1796600195994,
+      "payload": {
+        "version": 1
+      }
+    }
+  ],
+  "next_cursor": null
+}

@@ -66,6 +66,7 @@ const server = http.createServer(async (req, res) => {
    if (await page.locator('.mobile-app').getAttribute('data-theme') !== theme) await page.getByRole('button', { name: /显示主题/ }).click();
    await page.setViewportSize({ width, height: 812 }); await page.evaluate(f => document.documentElement.style.fontSize = f + 'px', font);
    await open(); await expect(dialog().getByText('Synthetic Demo ••••456')).toBeVisible();
+   await expect(dialog().locator('.mobile-facts > div').filter({has:page.locator('dt', {hasText:'余额 USD'})}).locator('dd')).toHaveText('10,000.00');
    const geometry = await dialog().evaluate(el => {
     const list=el.querySelector('[role="tablist"]'), root=list.closest('[data-slot="tabs"]');
     const panel=el.querySelector('[role="tabpanel"]'), r=root.getBoundingClientRect(), l=list.getBoundingClientRect(), p=panel.getBoundingClientRect();
@@ -89,7 +90,7 @@ const server = http.createServer(async (req, res) => {
   account.snapshot.usd_chf_quote = { bid: '0.80', ask: '0.82', observed_at: 0 };
   await open();
   await expect(dialog().getByText('余额 CHF', { exact: true })).toBeVisible();
-  await expect(dialog().getByText(/USDCHF 换算报价：Bid 0.80.*等待新报价/)).toBeVisible();
+  await expect(dialog().getByText(/USDCHF 换算报价：Bid 0.8 \/ Ask 0.82.*等待新报价/)).toBeVisible();
   await expect(dialog().getByText(/账户金额以 CHF 计；计划风险上限以 USD 计/)).toBeVisible();
   await shot('chf-account-stale-fx');
   const cdp = await context.newCDPSession(page);

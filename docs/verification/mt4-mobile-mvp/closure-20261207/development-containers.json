@@ -1,0 +1,58 @@
+[
+  {
+    "name": "/mw-dev-api-1",
+    "id": "519fbcc5534a2d7d56ad383657acb6da6e4a02bd34ded32fd81908510f5b9346",
+    "image": "sha256:73c95b2896518b9f5bbc02f4344fc7a6a0cfb13e6b3b55571c11e8300e452f0d",
+    "started": "2026-12-07T02:29:55.997045091Z",
+    "service": "api"
+  },
+  {
+    "name": "/mw-dev-trading-worker-1",
+    "id": "46852ef5c81920b4926db21469d52b682496e5ea35c3dcc8de35f3218a04960c",
+    "image": "sha256:73c95b2896518b9f5bbc02f4344fc7a6a0cfb13e6b3b55571c11e8300e452f0d",
+    "started": "2026-12-07T02:29:56.013672158Z",
+    "service": "trading-worker"
+  },
+  {
+    "name": "/mw-dev-web-1",
+    "id": "62f9d8e385c4e8817f21e05f3a718c418a7f60c28272a1441606df425687058f",
+    "image": "sha256:f5ed8c14207a78e5899e1a981abc14ccb563d320aa136c9f1ffefe103cad03a6",
+    "started": "2026-12-06T15:02:48.505572773Z",
+    "service": "web"
+  },
+  {
+    "name": "/mw-dev-data-worker-1",
+    "id": "151fd071fd7923084204c7d9fad5be3cca8dac3724808670432773dad1eb4fc5",
+    "image": "sha256:e426d6ecac8612489978798fd89e06921ade99002b0ab6afeca46f54ae20bb67",
+    "started": "2026-12-07T02:29:56.00408426Z",
+    "service": "data-worker"
+  },
+  {
+    "name": "/mw-dev-market-runtime-1",
+    "id": "f9f9f49b04ed9cf30b4ab7b6ab05bf255c6a7ae38349ed1f80b9c66fb535bba4",
+    "image": "sha256:f291065d5a9587d348d939322f68e817889447e8efb7c6b69a6814fe8afa9359",
+    "started": "2026-12-07T02:29:56.015070381Z",
+    "service": "market-runtime"
+  },
+  {
+    "name": "/mw-dev-notification-worker-1",
+    "id": "011ac850bf0b60a91f6e2e97b620f2b4bc079c97fc0614f385edfda23317f303",
+    "image": "sha256:e426d6ecac8612489978798fd89e06921ade99002b0ab6afeca46f54ae20bb67",
+    "started": "2026-12-07T02:29:56.010448531Z",
+    "service": "notification-worker"
+  },
+  {
+    "name": "/mw-dev-tls-1",
+    "id": "568d3311ae5e28f2078e99467d372d5fa3bbdaa2707950a21c3a5d346c449833",
+    "image": "sha256:201aafcbd9cdd5385d5aaf610b45389944d8c2269c4a6f10e6fdf39f76cab592",
+    "started": "2026-11-16T22:37:19.152845538Z",
+    "service": "tls"
+  },
+  {
+    "name": "/mw-dev-ntfy-1",
+    "id": "8a88e1740a25d702725f1de07f02e99b382288c16884371fd7c794945747bb42",
+    "image": "sha256:9a16317fbe74277ee68d1823b035c7e06d7249126ddb8fe27557a6789a0a586d",
+    "started": "2026-11-21T09:30:54.201375818Z",
+    "service": "ntfy"
+  }
+]

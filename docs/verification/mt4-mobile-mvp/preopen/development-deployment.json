@@ -1,0 +1,36 @@
+{
+  "sampled_at": "2026-12-06T15:06:26.162415+00:00",
+  "host": "Ubuntu Docker",
+  "origin": "https://quant.kookvv.com:8443/m/",
+  "base_commit": "f734097c689c391ae1a6fb13f76bd293c7f60c91",
+  "uncommitted_candidate": true,
+  "updated": {
+    "web": {
+      "id": "62f9d8e385c4e8817f21e05f3a718c418a7f60c28272a1441606df425687058f",
+      "image": "sha256:f5ed8c14207a78e5899e1a981abc14ccb563d320aa136c9f1ffefe103cad03a6",
+      "started_at": "2026-12-06T15:02:48.505572773Z"
+    }
+  },
+  "previous_web": {
+    "id": "36e09f2f58e751cad24d92f97f7a6acb22abaace977c2f72ba58bed2d6b56982",
+    "image": "sha256:d0bc9f5c116f0235c90904bc91fb960a76fa7ac06ef430c983d4a2b977a4ce67",
+    "started_at": "2026-12-06T14:20:47.709090056Z"
+  },
+  "unchanged_services": [
+    "api",
+    "trading-worker",
+    "data-worker",
+    "notification-worker",
+    "market-runtime",
+    "ntfy",
+    "tls"
+  ],
+  "schema_change": false,
+  "web_source_sha256": {
+    "web/src/mobile/trading/TradingPage.tsx": "3645cfab99b7b8335c7947b75433c3692a5eca69539e0bc1c4ac75ab47e7ef5e",
+    "web/src/mobile/trading/format.ts": "09ead96f15fc829568e19ba1a9667be40a0e3e7cfcff424bd62edd93091102d7",
+    "web/tests/mobile-trading.browser.cjs": "cf1e3cbfdf9cc12b529a9c43afdbf1aa334349d3e2e2f52792550c7ccfe02a4a",
+    "web/tests/mobile-trading-format.cjs": "f69b97aece176449a1821bc500e0d94298b8da5cc991ca72574d579991543ec3"
+  },
+  "rollback": "Restore only services.web.image from private run.before-preopen.json; Compose up -d --no-build --no-deps web. Keep all journals, binding, data and other configuration."
+}

@@ -1,0 +1,1421 @@
+{
+  "plan": {
+    "id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+    "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+    "version": 1,
+    "approved_version": 1,
+    "state": "archived",
+    "spec": {
+      "title": "Demo natural downward ATR crossing, 0.1R BE, halves, expiry",
+      "expires_at": 1796612206948,
+      "max_account_risk_usd": "15",
+      "notify_ntfy": false,
+      "steps": [
+        {
+          "id": "entry",
+          "condition": {
+            "kind": "cross_below",
+            "source": "composite_atr03_h4_v1",
+            "dynamic": {
+              "composite_id": "4087caee7e525a3864ee1b083b8fe65f6ddd13a738d72681ec92cd46d5615ea6",
+              "revision_id": "16a428c8-67b1-4342-8cb7-164049a0640d",
+              "calendar": "ny17",
+              "boundary": "3784.5472633811",
+              "direction": "below",
+              "root_policy": "fixed_sl_v1",
+              "history_version_id": "8c267efa-d863-4c43-94eb-82d5a5c0fe27",
+              "mapping_id": "a0ecebffb9ed825c5f9b96e4afc2591308457ef0994fabc2491eb42fe5c14e90"
+            }
+          },
+          "intent": {
+            "action": "open",
+            "symbol": "XAUUSD",
+            "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+            "order_type": "sell",
+            "lots": "0.02",
+            "price": "3770.2250000000",
+            "sl": "3773.2250000000",
+            "tp": "3764.2250000000",
+            "max_spread": "1.5",
+            "max_deviation": "1",
+            "max_loss_usd": "10"
+          }
+        },
+        {
+          "id": "protect",
+          "after": "entry",
+          "condition": {
+            "kind": "cross_above",
+            "source": "mt4_r_v1",
+            "threshold": "0.1"
+          },
+          "intent": {
+            "action": "modify",
+            "symbol": "XAUUSD",
+            "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+            "position_step": "entry",
+            "sl_policy": "entry_break_even_v1",
+            "max_spread": "1.5",
+            "max_deviation": "1",
+            "max_loss_usd": "10"
+          }
+        },
+        {
+          "id": "partial",
+          "after": "protect",
+          "intent": {
+            "action": "close",
+            "symbol": "XAUUSD",
+            "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+            "position_step": "entry",
+            "original_fraction": "0.5",
+            "max_spread": "1.5",
+            "max_deviation": "1",
+            "max_loss_usd": "10"
+          }
+        },
+        {
+          "id": "close",
+          "after": "partial",
+          "intent": {
+            "action": "close",
+            "symbol": "XAUUSD",
+            "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+            "position_step": "entry",
+            "original_fraction": "0.5",
+            "max_spread": "1.5",
+            "max_deviation": "1",
+            "max_loss_usd": "10"
+          }
+        },
+        {
+          "id": "pending",
+          "after": "close",
+          "intent": {
+            "action": "open",
+            "symbol": "XAUUSD",
+            "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+            "order_type": "sell_limit",
+            "lots": "0.01",
+            "price": "3820.2250000000",
+            "sl": "3823.2250000000",
+            "tp": "3814.2250000000",
+            "max_spread": "1.5",
+            "max_deviation": "1",
+            "max_loss_usd": "10"
+          }
+        },
+        {
+          "id": "expiry",
+          "after": "pending",
+          "condition": {
+            "kind": "expiry"
+          },
+          "intent": {
+            "action": "cancel",
+            "symbol": "XAUUSD",
+            "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+            "position_step": "pending",
+            "max_spread": "1.5",
+            "max_deviation": "1",
+            "max_loss_usd": "10"
+          }
+        }
+      ]
+    },
+    "digest": "4469e7843eec3a959d2540716455da257f6fdb19e3eb6e89c7eb5a0349131771",
+    "approved_spec": {
+      "title": "Demo natural downward ATR crossing, 0.1R BE, halves, expiry",
+      "expires_at": 1796612206948,
+      "max_account_risk_usd": "15",
+      "notify_ntfy": false,
+      "steps": [
+        {
+          "id": "entry",
+          "condition": {
+            "kind": "cross_below",
+            "source": "composite_atr03_h4_v1",
+            "dynamic": {
+              "composite_id": "4087caee7e525a3864ee1b083b8fe65f6ddd13a738d72681ec92cd46d5615ea6",
+              "revision_id": "16a428c8-67b1-4342-8cb7-164049a0640d",
+              "calendar": "ny17",
+              "boundary": "3784.5472633811",
+              "direction": "below",
+              "root_policy": "fixed_sl_v1",
+              "history_version_id": "8c267efa-d863-4c43-94eb-82d5a5c0fe27",
+              "mapping_id": "a0ecebffb9ed825c5f9b96e4afc2591308457ef0994fabc2491eb42fe5c14e90"
+            }
+          },
+          "intent": {
+            "action": "open",
+            "symbol": "XAUUSD",
+            "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+            "order_type": "sell",
+            "lots": "0.02",
+            "price": "3770.2250000000",
+            "sl": "3773.2250000000",
+            "tp": "3764.2250000000",
+            "max_spread": "1.5",
+            "max_deviation": "1",
+            "max_loss_usd": "10"
+          }
+        },
+        {
+          "id": "protect",
+          "after": "entry",
+          "condition": {
+            "kind": "cross_above",
+            "source": "mt4_r_v1",
+            "threshold": "0.1"
+          },
+          "intent": {
+            "action": "modify",
+            "symbol": "XAUUSD",
+            "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+            "position_step": "entry",
+            "sl_policy": "entry_break_even_v1",
+            "max_spread": "1.5",
+            "max_deviation": "1",
+            "max_loss_usd": "10"
+          }
+        },
+        {
+          "id": "partial",
+          "after": "protect",
+          "intent": {
+            "action": "close",
+            "symbol": "XAUUSD",
+            "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+            "position_step": "entry",
+            "original_fraction": "0.5",
+            "max_spread": "1.5",
+            "max_deviation": "1",
+            "max_loss_usd": "10"
+          }
+        },
+        {
+          "id": "close",
+          "after": "partial",
+          "intent": {
+            "action": "close",
+            "symbol": "XAUUSD",
+            "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+            "position_step": "entry",
+            "original_fraction": "0.5",
+            "max_spread": "1.5",
+            "max_deviation": "1",
+            "max_loss_usd": "10"
+          }
+        },
+        {
+          "id": "pending",
+          "after": "close",
+          "intent": {
+            "action": "open",
+            "symbol": "XAUUSD",
+            "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+            "order_type": "sell_limit",
+            "lots": "0.01",
+            "price": "3820.2250000000",
+            "sl": "3823.2250000000",
+            "tp": "3814.2250000000",
+            "max_spread": "1.5",
+            "max_deviation": "1",
+            "max_loss_usd": "10"
+          }
+        },
+        {
+          "id": "expiry",
+          "after": "pending",
+          "condition": {
+            "kind": "expiry"
+          },
+          "intent": {
+            "action": "cancel",
+            "symbol": "XAUUSD",
+            "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+            "position_step": "pending",
+            "max_spread": "1.5",
+            "max_deviation": "1",
+            "max_loss_usd": "10"
+          }
+        }
+      ]
+    },
+    "conditions": [
+      {
+        "step_id": "entry",
+        "version": 1,
+        "evidence": {
+          "source": "composite_atr03_h4_v1",
+          "source_id": "4087caee7e525a3864ee1b083b8fe65f6ddd13a738d72681ec92cd46d5615ea6",
+          "revision": "16a428c8-67b1-4342-8cb7-164049a0640d",
+          "price": "3770.055",
+          "observed_at": 1796611616347,
+          "threshold": "3770.114999999974832",
+          "threshold_version": "16a428c8-67b1-4342-8cb7-164049a0640d:1796608800000:3770.114999999974832",
+          "epoch": 2898,
+          "mode": "stream_quote",
+          "frozen_atr": {
+            "h4_start": 1796608800000,
+            "h4_end": 1796623200000,
+            "atr": "48.10754460375056",
+            "run_id": "dbc51944d8e632ef92ba6c0c220ebde79550d131c981fac519b18e37f09e9aa2",
+            "closed_bar_start": 1796594400000,
+            "input_revision": 145,
+            "algorithm": "observed-v1:fixed-indicator-state-v3",
+            "history_version_id": "8c267efa-d863-4c43-94eb-82d5a5c0fe27",
+            "history_checksum": "34e1277792609cb59cc3bd143d03686980b1931d65676aaf7c284a8da3eb961d"
+          }
+        }
+      },
+      {
+        "step_id": "protect",
+        "version": 1,
+        "evidence": {
+          "price": "0.2993827160493827160493827160",
+          "threshold": "0.1",
+          "threshold_version": "1:0.1",
+          "observed_at": 1796611621000,
+          "source": "mt4_r_v1"
+        }
+      }
+    ],
+    "commands": [
+      {
+        "id": "0b4c09be-a206-435c-91c2-af811478ff46",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "auto:6ae8b7c7-8390-4459-8e9c-6145fa78eee5:1:expiry",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "version": 1,
+        "step_id": "expiry",
+        "payload": {
+          "action": "cancel",
+          "symbol": "XAUUSD",
+          "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+          "max_spread": "1.5",
+          "max_deviation": "1",
+          "max_loss_usd": "10",
+          "ticket": "34615362",
+          "expected_order_hash": "cdde1a4e39cdb3794f4cbe14944f721dae250389c2642400b8a974aa80d85e35"
+        },
+        "state": "succeeded",
+        "expires_at": 1796612237852,
+        "updated_at": 1796612209745,
+        "result": {
+          "intent_hash": "095555ce861b7910c671cdb4e894b122092af90181ce18726462bb66ebd80974",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34615362",
+            "symbol": "XAUUSD",
+            "order_type": "sell_limit",
+            "lots": "0.0100000000",
+            "open_price": "3820.2250000000",
+            "sl": "3823.2250000000",
+            "tp": "3814.2250000000",
+            "status": "cancelled",
+            "broker_time": "2026.12.07 04:56:48",
+            "commission": "0.0000000000",
+            "swap": "0.0000000000",
+            "profit": "0.0000000000"
+          }
+        }
+      },
+      {
+        "id": "1d5298b8-67c4-4c57-a51e-609f2b9e289f",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "auto:6ae8b7c7-8390-4459-8e9c-6145fa78eee5:1:protect",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "version": 1,
+        "step_id": "protect",
+        "payload": {
+          "action": "modify",
+          "symbol": "XAUUSD",
+          "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+          "max_spread": "1.5",
+          "max_deviation": "1",
+          "max_loss_usd": "10",
+          "sl": "3769.9850000000",
+          "ticket": "34615360",
+          "expected_order_hash": "fe330768f877d48919e1edd15d3cf8800f2b067ce6696bbc69ca8a221c4e77c5"
+        },
+        "state": "succeeded",
+        "expires_at": 1796611652602,
+        "updated_at": 1796611624873,
+        "result": {
+          "intent_hash": "4fb335443cdf12d776a582f327e93ab66bafae7225688ffe09e5c4dd8b9c8d84",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34615360",
+            "symbol": "XAUUSD",
+            "order_type": "sell",
+            "lots": "0.0200000000",
+            "open_price": "3769.9850000000",
+            "sl": "3769.9850000000",
+            "tp": "3764.2250000000",
+            "status": "position",
+            "broker_time": "2026.12.07 04:46:56",
+            "commission": "-0.6400000000",
+            "swap": "0.0000000000",
+            "profit": "3.4900000000"
+          }
+        }
+      },
+      {
+        "id": "c05cd37f-b24d-4d2b-a293-c5a81556d83b",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "auto:6ae8b7c7-8390-4459-8e9c-6145fa78eee5:1:entry",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "version": 1,
+        "step_id": "entry",
+        "payload": {
+          "action": "open",
+          "symbol": "XAUUSD",
+          "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+          "order_type": "sell",
+          "lots": "0.02",
+          "price": "3770.2450000000",
+          "sl": "3773.2250000000",
+          "tp": "3764.2250000000",
+          "max_spread": "1.5",
+          "max_deviation": "1",
+          "max_loss_usd": "10"
+        },
+        "state": "succeeded",
+        "expires_at": 1796611646464,
+        "updated_at": 1796611618637,
+        "result": {
+          "intent_hash": "4409a51051d5de473dcd099186e9a0a600a03747a76820375a3f2b103e426d82",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34615360",
+            "symbol": "XAUUSD",
+            "order_type": "sell",
+            "lots": "0.0200000000",
+            "open_price": "3769.9850000000",
+            "sl": "3773.2250000000",
+            "tp": "3764.2250000000",
+            "status": "position",
+            "broker_time": "2026.12.07 04:46:56",
+            "commission": "-0.6400000000",
+            "swap": "0.0000000000",
+            "profit": "-0.9200000000"
+          }
+        }
+      },
+      {
+        "id": "c2b2f979-aa9f-4eed-8fb1-4f8b0b58e121",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "auto:6ae8b7c7-8390-4459-8e9c-6145fa78eee5:1:partial",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "version": 1,
+        "step_id": "partial",
+        "payload": {
+          "action": "close",
+          "symbol": "XAUUSD",
+          "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+          "max_spread": "1.5",
+          "max_deviation": "1",
+          "max_loss_usd": "10",
+          "ticket": "34615360",
+          "expected_order_hash": "6f54f69355ef9d050b0a79fcf423a5a8e9d1d59a6005724125f1e850f6e2fa37",
+          "lots": "0.0100000000"
+        },
+        "state": "succeeded",
+        "expires_at": 1796611655643,
+        "updated_at": 1796611633280,
+        "result": {
+          "intent_hash": "7f1a9f16508d034e2eae99086f56913c2afaf08ca97c482cb346e0940a45711e",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "partial close verified by explicit broker remainder record and history",
+          "order": {
+            "ticket": "34615360",
+            "symbol": "XAUUSD",
+            "order_type": "sell",
+            "lots": "0.0100000000",
+            "open_price": "3769.9850000000",
+            "sl": "3769.9850000000",
+            "tp": "3764.2250000000",
+            "status": "closed",
+            "broker_time": "2026.12.07 04:47:06",
+            "commission": "-0.3200000000",
+            "swap": "0.0000000000",
+            "profit": "1.4300000000"
+          },
+          "closed_lots": "0.0100000000",
+          "remaining_ticket": "34615361",
+          "remaining_order": {
+            "ticket": "34615361",
+            "symbol": "XAUUSD",
+            "order_type": "sell",
+            "lots": "0.0100000000",
+            "open_price": "3769.9850000000",
+            "sl": "3769.9850000000",
+            "tp": "3764.2250000000",
+            "status": "position",
+            "broker_time": "2026.12.07 04:46:56",
+            "commission": "-0.3200000000",
+            "swap": "0.0000000000",
+            "profit": "1.1700000000"
+          },
+          "broker_linkage": {
+            "method": "mt4_terminal_remainder_log_v1",
+            "original_ticket": "34615360",
+            "remaining_ticket": "34615361",
+            "record_sha256": "3aa49feffcf52f85c869ce6962df55f4ca47e90a9b0c199ac41de6affadf6cb4",
+            "observed_at": 1796611627609
+          }
+        }
+      },
+      {
+        "id": "dd54954b-da54-45b1-bd42-69cda729d6e5",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "auto:6ae8b7c7-8390-4459-8e9c-6145fa78eee5:1:close",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "version": 1,
+        "step_id": "close",
+        "payload": {
+          "action": "close",
+          "symbol": "XAUUSD",
+          "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+          "max_spread": "1.5",
+          "max_deviation": "1",
+          "max_loss_usd": "10",
+          "ticket": "34615361",
+          "expected_order_hash": "abcd8c73b011cb5f833685085aafdd73259614fccf8c2cffc2fcb256894e3521",
+          "lots": "0.0100000000"
+        },
+        "state": "succeeded",
+        "expires_at": 1796611663768,
+        "updated_at": 1796611635298,
+        "result": {
+          "intent_hash": "0623db7744d4224d65b12d0cfa489f6335eccff3b75c05b48bc993ff2fd3ca0b",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34615361",
+            "symbol": "XAUUSD",
+            "order_type": "sell",
+            "lots": "0.0100000000",
+            "open_price": "3769.9850000000",
+            "sl": "3769.9850000000",
+            "tp": "3764.2250000000",
+            "status": "closed",
+            "broker_time": "2026.12.07 04:47:14",
+            "commission": "-0.3200000000",
+            "swap": "0.0000000000",
+            "profit": "1.2100000000"
+          }
+        }
+      },
+      {
+        "id": "065cc080-eb22-4bf9-9b2d-5e8cb4353dc2",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "auto:6ae8b7c7-8390-4459-8e9c-6145fa78eee5:1:pending",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "version": 1,
+        "step_id": "pending",
+        "payload": {
+          "action": "open",
+          "symbol": "XAUUSD",
+          "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+          "order_type": "sell_limit",
+          "lots": "0.01",
+          "price": "3820.2250000000",
+          "sl": "3823.2250000000",
+          "tp": "3814.2250000000",
+          "max_spread": "1.5",
+          "max_deviation": "1",
+          "max_loss_usd": "10"
+        },
+        "state": "succeeded",
+        "expires_at": 1796611665800,
+        "updated_at": 1796611637340,
+        "result": {
+          "intent_hash": "3ecf7b0e832e8bcd24cd7bfde5b380e6fa30ba3dea0e92e5b0aac324cc9894e9",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34615362",
+            "symbol": "XAUUSD",
+            "order_type": "sell_limit",
+            "lots": "0.0100000000",
+            "open_price": "3820.2250000000",
+            "sl": "3823.2250000000",
+            "tp": "3814.2250000000",
+            "status": "pending",
+            "broker_time": "2026.12.07 04:47:15",
+            "commission": "0.0000000000",
+            "swap": "0.0000000000",
+            "profit": "0.0000000000"
+          }
+        }
+      }
+    ]
+  },
+  "events": {
+    "items": [
+      {
+        "id": "d34c5652-87ca-49af-bad0-fc81bd56da4e",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": null,
+        "kind": "plan_archived",
+        "occurred_at": null,
+        "observed_at": 1796612210516,
+        "payload": {
+          "version": 1
+        }
+      },
+      {
+        "id": "dd08a06f-cb7e-454c-8395-10806a38bbd3",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": null,
+        "kind": "plan_expired",
+        "occurred_at": null,
+        "observed_at": 1796612209886,
+        "payload": {
+          "existing_positions_unchanged": true
+        }
+      },
+      {
+        "id": "8ba0a652-764f-4665-a719-147ceb1a6594",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "0b4c09be-a206-435c-91c2-af811478ff46",
+        "kind": "command_succeeded",
+        "occurred_at": null,
+        "observed_at": 1796612209747,
+        "payload": {
+          "state": "succeeded",
+          "result": {
+            "intent_hash": "095555ce861b7910c671cdb4e894b122092af90181ce18726462bb66ebd80974",
+            "broker_verified": true,
+            "journal_recovered": true,
+            "reason": "broker confirmed",
+            "order": {
+              "ticket": "34615362",
+              "symbol": "XAUUSD",
+              "order_type": "sell_limit",
+              "lots": "0.0100000000",
+              "open_price": "3820.2250000000",
+              "sl": "3823.2250000000",
+              "tp": "3814.2250000000",
+              "status": "cancelled",
+              "broker_time": "2026.12.07 04:56:48",
+              "commission": "0.0000000000",
+              "swap": "0.0000000000",
+              "profit": "0.0000000000"
+            }
+          }
+        }
+      },
+      {
+        "id": "0f75eef2-ff64-4ea9-929d-5685133983ed",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "0b4c09be-a206-435c-91c2-af811478ff46",
+        "kind": "bridge_receipt",
+        "occurred_at": null,
+        "observed_at": 1796612209746,
+        "payload": {
+          "command_id": "0b4c09be-a206-435c-91c2-af811478ff46",
+          "state": "succeeded",
+          "evidence": {
+            "intent_hash": "095555ce861b7910c671cdb4e894b122092af90181ce18726462bb66ebd80974",
+            "broker_verified": true,
+            "journal_recovered": true,
+            "reason": "broker confirmed",
+            "order": {
+              "ticket": "34615362",
+              "symbol": "XAUUSD",
+              "order_type": "sell_limit",
+              "lots": "0.0100000000",
+              "open_price": "3820.2250000000",
+              "sl": "3823.2250000000",
+              "tp": "3814.2250000000",
+              "status": "cancelled",
+              "broker_time": "2026.12.07 04:56:48",
+              "commission": "0.0000000000",
+              "swap": "0.0000000000",
+              "profit": "0.0000000000"
+            }
+          },
+          "occurred_at": null
+        }
+      },
+      {
+        "id": "4bbcf924-4481-4b69-afb2-dd2ca6db538a",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "0b4c09be-a206-435c-91c2-af811478ff46",
+        "kind": "bridge_receipt",
+        "occurred_at": null,
+        "observed_at": 1796612208079,
+        "payload": {
+          "command_id": "0b4c09be-a206-435c-91c2-af811478ff46",
+          "state": "executing",
+          "evidence": {},
+          "occurred_at": null
+        }
+      },
+      {
+        "id": "ad746b66-39bb-418d-ba63-80026b46ed00",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "0b4c09be-a206-435c-91c2-af811478ff46",
+        "kind": "command_dispatched",
+        "occurred_at": null,
+        "observed_at": 1796612208055,
+        "payload": {
+          "generation": 36
+        }
+      },
+      {
+        "id": "a6814315-d8a9-4dc1-b9a7-b9a94de22343",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "0b4c09be-a206-435c-91c2-af811478ff46",
+        "kind": "management_triggered",
+        "occurred_at": null,
+        "observed_at": 1796612207858,
+        "payload": {
+          "step_id": "expiry"
+        }
+      },
+      {
+        "id": "54128375-251e-4de3-b91e-841c31d51f7b",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "0b4c09be-a206-435c-91c2-af811478ff46",
+        "kind": "command_accepted",
+        "occurred_at": null,
+        "observed_at": 1796612207855,
+        "payload": {
+          "state": "accepted",
+          "trigger_evidence": null
+        }
+      },
+      {
+        "id": "ba70aafe-478c-4871-9e43-c1330a97e72e",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "065cc080-eb22-4bf9-9b2d-5e8cb4353dc2",
+        "kind": "command_succeeded",
+        "occurred_at": null,
+        "observed_at": 1796611637342,
+        "payload": {
+          "state": "succeeded",
+          "result": {
+            "intent_hash": "3ecf7b0e832e8bcd24cd7bfde5b380e6fa30ba3dea0e92e5b0aac324cc9894e9",
+            "broker_verified": true,
+            "journal_recovered": true,
+            "reason": "broker confirmed",
+            "order": {
+              "ticket": "34615362",
+              "symbol": "XAUUSD",
+              "order_type": "sell_limit",
+              "lots": "0.0100000000",
+              "open_price": "3820.2250000000",
+              "sl": "3823.2250000000",
+              "tp": "3814.2250000000",
+              "status": "pending",
+              "broker_time": "2026.12.07 04:47:15",
+              "commission": "0.0000000000",
+              "swap": "0.0000000000",
+              "profit": "0.0000000000"
+            }
+          }
+        }
+      },
+      {
+        "id": "07c72f50-2367-497e-945c-f3a47a8bb505",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "065cc080-eb22-4bf9-9b2d-5e8cb4353dc2",
+        "kind": "bridge_receipt",
+        "occurred_at": null,
+        "observed_at": 1796611637337,
+        "payload": {
+          "command_id": "065cc080-eb22-4bf9-9b2d-5e8cb4353dc2",
+          "state": "succeeded",
+          "evidence": {
+            "intent_hash": "3ecf7b0e832e8bcd24cd7bfde5b380e6fa30ba3dea0e92e5b0aac324cc9894e9",
+            "broker_verified": true,
+            "journal_recovered": true,
+            "reason": "broker confirmed",
+            "order": {
+              "ticket": "34615362",
+              "symbol": "XAUUSD",
+              "order_type": "sell_limit",
+              "lots": "0.0100000000",
+              "open_price": "3820.2250000000",
+              "sl": "3823.2250000000",
+              "tp": "3814.2250000000",
+              "status": "pending",
+              "broker_time": "2026.12.07 04:47:15",
+              "commission": "0.0000000000",
+              "swap": "0.0000000000",
+              "profit": "0.0000000000"
+            }
+          },
+          "occurred_at": null
+        }
+      },
+      {
+        "id": "c70d50bf-2c92-4e7e-92d8-220510eead50",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "065cc080-eb22-4bf9-9b2d-5e8cb4353dc2",
+        "kind": "bridge_receipt",
+        "occurred_at": null,
+        "observed_at": 1796611635861,
+        "payload": {
+          "command_id": "065cc080-eb22-4bf9-9b2d-5e8cb4353dc2",
+          "state": "executing",
+          "evidence": {},
+          "occurred_at": null
+        }
+      },
+      {
+        "id": "0e658168-2aa3-4371-af23-83da5860e8ab",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "065cc080-eb22-4bf9-9b2d-5e8cb4353dc2",
+        "kind": "command_dispatched",
+        "occurred_at": null,
+        "observed_at": 1796611635835,
+        "payload": {
+          "generation": 36
+        }
+      },
+      {
+        "id": "f6e41d56-847e-40df-96a2-5ffe8d60e952",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "065cc080-eb22-4bf9-9b2d-5e8cb4353dc2",
+        "kind": "management_triggered",
+        "occurred_at": null,
+        "observed_at": 1796611635808,
+        "payload": {
+          "step_id": "pending"
+        }
+      },
+      {
+        "id": "d579a444-94d1-4877-8163-5c458c463265",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "065cc080-eb22-4bf9-9b2d-5e8cb4353dc2",
+        "kind": "command_accepted",
+        "occurred_at": null,
+        "observed_at": 1796611635806,
+        "payload": {
+          "state": "accepted",
+          "trigger_evidence": null
+        }
+      },
+      {
+        "id": "6def1934-e761-45ca-82f4-48ed5dfd41f2",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "dd54954b-da54-45b1-bd42-69cda729d6e5",
+        "kind": "command_succeeded",
+        "occurred_at": null,
+        "observed_at": 1796611635302,
+        "payload": {
+          "state": "succeeded",
+          "result": {
+            "intent_hash": "0623db7744d4224d65b12d0cfa489f6335eccff3b75c05b48bc993ff2fd3ca0b",
+            "broker_verified": true,
+            "journal_recovered": true,
+            "reason": "broker confirmed",
+            "order": {
+              "ticket": "34615361",
+              "symbol": "XAUUSD",
+              "order_type": "sell",
+              "lots": "0.0100000000",
+              "open_price": "3769.9850000000",
+              "sl": "3769.9850000000",
+              "tp": "3764.2250000000",
+              "status": "closed",
+              "broker_time": "2026.12.07 04:47:14",
+              "commission": "-0.3200000000",
+              "swap": "0.0000000000",
+              "profit": "1.2100000000"
+            }
+          }
+        }
+      },
+      {
+        "id": "a3324125-7187-4543-a2b3-c47ff0654df0",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "dd54954b-da54-45b1-bd42-69cda729d6e5",
+        "kind": "bridge_receipt",
+        "occurred_at": null,
+        "observed_at": 1796611635300,
+        "payload": {
+          "command_id": "dd54954b-da54-45b1-bd42-69cda729d6e5",
+          "state": "succeeded",
+          "evidence": {
+            "intent_hash": "0623db7744d4224d65b12d0cfa489f6335eccff3b75c05b48bc993ff2fd3ca0b",
+            "broker_verified": true,
+            "journal_recovered": true,
+            "reason": "broker confirmed",
+            "order": {
+              "ticket": "34615361",
+              "symbol": "XAUUSD",
+              "order_type": "sell",
+              "lots": "0.0100000000",
+              "open_price": "3769.9850000000",
+              "sl": "3769.9850000000",
+              "tp": "3764.2250000000",
+              "status": "closed",
+              "broker_time": "2026.12.07 04:47:14",
+              "commission": "-0.3200000000",
+              "swap": "0.0000000000",
+              "profit": "1.2100000000"
+            }
+          },
+          "occurred_at": null
+        }
+      },
+      {
+        "id": "ff8adc19-0aae-421e-8e24-7f06937a3329",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "dd54954b-da54-45b1-bd42-69cda729d6e5",
+        "kind": "bridge_receipt",
+        "occurred_at": null,
+        "observed_at": 1796611633828,
+        "payload": {
+          "command_id": "dd54954b-da54-45b1-bd42-69cda729d6e5",
+          "state": "executing",
+          "evidence": {},
+          "occurred_at": null
+        }
+      },
+      {
+        "id": "2a33315b-fe4c-4530-9cc5-a98bbdba7544",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "dd54954b-da54-45b1-bd42-69cda729d6e5",
+        "kind": "command_dispatched",
+        "occurred_at": null,
+        "observed_at": 1796611633805,
+        "payload": {
+          "generation": 36
+        }
+      },
+      {
+        "id": "5e2c0b3f-2a7a-407f-81dd-2be96326eae4",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "dd54954b-da54-45b1-bd42-69cda729d6e5",
+        "kind": "management_triggered",
+        "occurred_at": null,
+        "observed_at": 1796611633773,
+        "payload": {
+          "step_id": "close"
+        }
+      },
+      {
+        "id": "59c6d574-0348-41dd-a3e8-52a93e1e2f57",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "dd54954b-da54-45b1-bd42-69cda729d6e5",
+        "kind": "command_accepted",
+        "occurred_at": null,
+        "observed_at": 1796611633771,
+        "payload": {
+          "state": "accepted",
+          "trigger_evidence": null
+        }
+      },
+      {
+        "id": "91346a98-c0cd-408f-bf20-70046f2e0221",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "c2b2f979-aa9f-4eed-8fb1-4f8b0b58e121",
+        "kind": "command_succeeded",
+        "occurred_at": null,
+        "observed_at": 1796611633284,
+        "payload": {
+          "state": "succeeded",
+          "result": {
+            "intent_hash": "7f1a9f16508d034e2eae99086f56913c2afaf08ca97c482cb346e0940a45711e",
+            "broker_verified": true,
+            "journal_recovered": true,
+            "reason": "partial close verified by explicit broker remainder record and history",
+            "order": {
+              "ticket": "34615360",
+              "symbol": "XAUUSD",
+              "order_type": "sell",
+              "lots": "0.0100000000",
+              "open_price": "3769.9850000000",
+              "sl": "3769.9850000000",
+              "tp": "3764.2250000000",
+              "status": "closed",
+              "broker_time": "2026.12.07 04:47:06",
+              "commission": "-0.3200000000",
+              "swap": "0.0000000000",
+              "profit": "1.4300000000"
+            },
+            "closed_lots": "0.0100000000",
+            "remaining_ticket": "34615361",
+            "remaining_order": {
+              "ticket": "34615361",
+              "symbol": "XAUUSD",
+              "order_type": "sell",
+              "lots": "0.0100000000",
+              "open_price": "3769.9850000000",
+              "sl": "3769.9850000000",
+              "tp": "3764.2250000000",
+              "status": "position",
+              "broker_time": "2026.12.07 04:46:56",
+              "commission": "-0.3200000000",
+              "swap": "0.0000000000",
+              "profit": "1.1700000000"
+            },
+            "broker_linkage": {
+              "method": "mt4_terminal_remainder_log_v1",
+              "original_ticket": "34615360",
+              "remaining_ticket": "34615361",
+              "record_sha256": "3aa49feffcf52f85c869ce6962df55f4ca47e90a9b0c199ac41de6affadf6cb4",
+              "observed_at": 1796611627609
+            }
+          }
+        }
+      },
+      {
+        "id": "60a75e68-36f0-4bdc-837c-a3ba35484366",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "c2b2f979-aa9f-4eed-8fb1-4f8b0b58e121",
+        "kind": "bridge_receipt",
+        "occurred_at": null,
+        "observed_at": 1796611633282,
+        "payload": {
+          "command_id": "c2b2f979-aa9f-4eed-8fb1-4f8b0b58e121",
+          "state": "succeeded",
+          "evidence": {
+            "intent_hash": "7f1a9f16508d034e2eae99086f56913c2afaf08ca97c482cb346e0940a45711e",
+            "broker_verified": true,
+            "journal_recovered": true,
+            "reason": "partial close verified by explicit broker remainder record and history",
+            "order": {
+              "ticket": "34615360",
+              "symbol": "XAUUSD",
+              "order_type": "sell",
+              "lots": "0.0100000000",
+              "open_price": "3769.9850000000",
+              "sl": "3769.9850000000",
+              "tp": "3764.2250000000",
+              "status": "closed",
+              "broker_time": "2026.12.07 04:47:06",
+              "commission": "-0.3200000000",
+              "swap": "0.0000000000",
+              "profit": "1.4300000000"
+            },
+            "closed_lots": "0.0100000000",
+            "remaining_ticket": "34615361",
+            "remaining_order": {
+              "ticket": "34615361",
+              "symbol": "XAUUSD",
+              "order_type": "sell",
+              "lots": "0.0100000000",
+              "open_price": "3769.9850000000",
+              "sl": "3769.9850000000",
+              "tp": "3764.2250000000",
+              "status": "position",
+              "broker_time": "2026.12.07 04:46:56",
+              "commission": "-0.3200000000",
+              "swap": "0.0000000000",
+              "profit": "1.1700000000"
+            },
+            "broker_linkage": {
+              "method": "mt4_terminal_remainder_log_v1",
+              "original_ticket": "34615360",
+              "remaining_ticket": "34615361",
+              "record_sha256": "3aa49feffcf52f85c869ce6962df55f4ca47e90a9b0c199ac41de6affadf6cb4",
+              "observed_at": 1796611627609
+            }
+          },
+          "occurred_at": null
+        }
+      },
+      {
+        "id": "3527f278-e087-47d0-b051-2f1f61f7da87",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "c2b2f979-aa9f-4eed-8fb1-4f8b0b58e121",
+        "kind": "command_unknown",
+        "occurred_at": null,
+        "observed_at": 1796611633198,
+        "payload": {
+          "state": "unknown",
+          "result": {
+            "intent_hash": "7f1a9f16508d034e2eae99086f56913c2afaf08ca97c482cb346e0940a45711e",
+            "broker_verified": false,
+            "journal_recovered": true,
+            "reason": "broker accepted; final ticket facts not confirmed",
+            "order": null
+          }
+        }
+      },
+      {
+        "id": "11178683-172e-4dec-b321-e43500cffb6f",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "c2b2f979-aa9f-4eed-8fb1-4f8b0b58e121",
+        "kind": "bridge_receipt",
+        "occurred_at": null,
+        "observed_at": 1796611633193,
+        "payload": {
+          "command_id": "c2b2f979-aa9f-4eed-8fb1-4f8b0b58e121",
+          "state": "unknown",
+          "evidence": {
+            "intent_hash": "7f1a9f16508d034e2eae99086f56913c2afaf08ca97c482cb346e0940a45711e",
+            "broker_verified": false,
+            "journal_recovered": true,
+            "reason": "broker accepted; final ticket facts not confirmed",
+            "order": null
+          },
+          "occurred_at": null
+        }
+      },
+      {
+        "id": "b2053abb-1953-4ba3-824a-1cc4008b8422",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "c2b2f979-aa9f-4eed-8fb1-4f8b0b58e121",
+        "kind": "bridge_receipt",
+        "occurred_at": null,
+        "observed_at": 1796611625939,
+        "payload": {
+          "command_id": "c2b2f979-aa9f-4eed-8fb1-4f8b0b58e121",
+          "state": "executing",
+          "evidence": {},
+          "occurred_at": null
+        }
+      },
+      {
+        "id": "8fc58f9d-f673-4a5e-a643-794b0216432e",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "c2b2f979-aa9f-4eed-8fb1-4f8b0b58e121",
+        "kind": "command_dispatched",
+        "occurred_at": null,
+        "observed_at": 1796611625917,
+        "payload": {
+          "generation": 36
+        }
+      },
+      {
+        "id": "7a8f9268-b747-4270-9bad-8262c46c0417",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "c2b2f979-aa9f-4eed-8fb1-4f8b0b58e121",
+        "kind": "management_triggered",
+        "occurred_at": null,
+        "observed_at": 1796611625649,
+        "payload": {
+          "step_id": "partial"
+        }
+      },
+      {
+        "id": "441257d4-e266-436a-9d05-35abddc069fc",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "c2b2f979-aa9f-4eed-8fb1-4f8b0b58e121",
+        "kind": "command_accepted",
+        "occurred_at": null,
+        "observed_at": 1796611625646,
+        "payload": {
+          "state": "accepted",
+          "trigger_evidence": null
+        }
+      },
+      {
+        "id": "a360e809-33a4-436c-9cfe-5f29a25ae45f",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "1d5298b8-67c4-4c57-a51e-609f2b9e289f",
+        "kind": "command_succeeded",
+        "occurred_at": null,
+        "observed_at": 1796611624879,
+        "payload": {
+          "state": "succeeded",
+          "result": {
+            "intent_hash": "4fb335443cdf12d776a582f327e93ab66bafae7225688ffe09e5c4dd8b9c8d84",
+            "broker_verified": true,
+            "journal_recovered": true,
+            "reason": "broker confirmed",
+            "order": {
+              "ticket": "34615360",
+              "symbol": "XAUUSD",
+              "order_type": "sell",
+              "lots": "0.0200000000",
+              "open_price": "3769.9850000000",
+              "sl": "3769.9850000000",
+              "tp": "3764.2250000000",
+              "status": "position",
+              "broker_time": "2026.12.07 04:46:56",
+              "commission": "-0.6400000000",
+              "swap": "0.0000000000",
+              "profit": "3.4900000000"
+            }
+          }
+        }
+      },
+      {
+        "id": "c40ab3e6-a0b3-4bcf-b216-4d916f1d3d13",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "1d5298b8-67c4-4c57-a51e-609f2b9e289f",
+        "kind": "bridge_receipt",
+        "occurred_at": null,
+        "observed_at": 1796611624875,
+        "payload": {
+          "command_id": "1d5298b8-67c4-4c57-a51e-609f2b9e289f",
+          "state": "succeeded",
+          "evidence": {
+            "intent_hash": "4fb335443cdf12d776a582f327e93ab66bafae7225688ffe09e5c4dd8b9c8d84",
+            "broker_verified": true,
+            "journal_recovered": true,
+            "reason": "broker confirmed",
+            "order": {
+              "ticket": "34615360",
+              "symbol": "XAUUSD",
+              "order_type": "sell",
+              "lots": "0.0200000000",
+              "open_price": "3769.9850000000",
+              "sl": "3769.9850000000",
+              "tp": "3764.2250000000",
+              "status": "position",
+              "broker_time": "2026.12.07 04:46:56",
+              "commission": "-0.6400000000",
+              "swap": "0.0000000000",
+              "profit": "3.4900000000"
+            }
+          },
+          "occurred_at": null
+        }
+      },
+      {
+        "id": "52825209-5c21-44fd-81a9-ece379596002",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "1d5298b8-67c4-4c57-a51e-609f2b9e289f",
+        "kind": "bridge_receipt",
+        "occurred_at": null,
+        "observed_at": 1796611622798,
+        "payload": {
+          "command_id": "1d5298b8-67c4-4c57-a51e-609f2b9e289f",
+          "state": "executing",
+          "evidence": {},
+          "occurred_at": null
+        }
+      },
+      {
+        "id": "36323dd8-b6e8-448c-9b36-53ed2135dcf4",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "1d5298b8-67c4-4c57-a51e-609f2b9e289f",
+        "kind": "command_dispatched",
+        "occurred_at": null,
+        "observed_at": 1796611622764,
+        "payload": {
+          "generation": 36
+        }
+      },
+      {
+        "id": "ac5c79b8-9a60-4126-980a-6927a70f872c",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "1d5298b8-67c4-4c57-a51e-609f2b9e289f",
+        "kind": "management_triggered",
+        "occurred_at": null,
+        "observed_at": 1796611622608,
+        "payload": {
+          "step_id": "protect"
+        }
+      },
+      {
+        "id": "17229f6e-e600-450e-8f15-136291d18dff",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "1d5298b8-67c4-4c57-a51e-609f2b9e289f",
+        "kind": "command_accepted",
+        "occurred_at": null,
+        "observed_at": 1796611622606,
+        "payload": {
+          "state": "accepted",
+          "trigger_evidence": {
+            "price": "0.2993827160493827160493827160",
+            "threshold": "0.1",
+            "threshold_version": "1:0.1",
+            "observed_at": 1796611621000,
+            "source": "mt4_r_v1"
+          }
+        }
+      },
+      {
+        "id": "851c1de4-58f1-47ac-ba06-819b36417d51",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "c05cd37f-b24d-4d2b-a293-c5a81556d83b",
+        "kind": "command_succeeded",
+        "occurred_at": null,
+        "observed_at": 1796611618639,
+        "payload": {
+          "state": "succeeded",
+          "result": {
+            "intent_hash": "4409a51051d5de473dcd099186e9a0a600a03747a76820375a3f2b103e426d82",
+            "broker_verified": true,
+            "journal_recovered": true,
+            "reason": "broker confirmed",
+            "order": {
+              "ticket": "34615360",
+              "symbol": "XAUUSD",
+              "order_type": "sell",
+              "lots": "0.0200000000",
+              "open_price": "3769.9850000000",
+              "sl": "3773.2250000000",
+              "tp": "3764.2250000000",
+              "status": "position",
+              "broker_time": "2026.12.07 04:46:56",
+              "commission": "-0.6400000000",
+              "swap": "0.0000000000",
+              "profit": "-0.9200000000"
+            }
+          }
+        }
+      },
+      {
+        "id": "99019fd4-d0d5-42db-bb0f-c2b4d559ff2f",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "c05cd37f-b24d-4d2b-a293-c5a81556d83b",
+        "kind": "bridge_receipt",
+        "occurred_at": null,
+        "observed_at": 1796611618636,
+        "payload": {
+          "command_id": "c05cd37f-b24d-4d2b-a293-c5a81556d83b",
+          "state": "succeeded",
+          "evidence": {
+            "intent_hash": "4409a51051d5de473dcd099186e9a0a600a03747a76820375a3f2b103e426d82",
+            "broker_verified": true,
+            "journal_recovered": true,
+            "reason": "broker confirmed",
+            "order": {
+              "ticket": "34615360",
+              "symbol": "XAUUSD",
+              "order_type": "sell",
+              "lots": "0.0200000000",
+              "open_price": "3769.9850000000",
+              "sl": "3773.2250000000",
+              "tp": "3764.2250000000",
+              "status": "position",
+              "broker_time": "2026.12.07 04:46:56",
+              "commission": "-0.6400000000",
+              "swap": "0.0000000000",
+              "profit": "-0.9200000000"
+            }
+          },
+          "occurred_at": null
+        }
+      },
+      {
+        "id": "6f656a4d-39fd-45a7-ab3b-005d12c4609b",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "c05cd37f-b24d-4d2b-a293-c5a81556d83b",
+        "kind": "bridge_receipt",
+        "occurred_at": null,
+        "observed_at": 1796611616552,
+        "payload": {
+          "command_id": "c05cd37f-b24d-4d2b-a293-c5a81556d83b",
+          "state": "executing",
+          "evidence": {},
+          "occurred_at": null
+        }
+      },
+      {
+        "id": "650979ff-a05d-43a7-9b8a-e62adc8064c2",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "c05cd37f-b24d-4d2b-a293-c5a81556d83b",
+        "kind": "command_dispatched",
+        "occurred_at": null,
+        "observed_at": 1796611616531,
+        "payload": {
+          "generation": 36
+        }
+      },
+      {
+        "id": "aa8e5f16-6737-4a40-a8ee-99c87f4e9c65",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "c05cd37f-b24d-4d2b-a293-c5a81556d83b",
+        "kind": "management_triggered",
+        "occurred_at": null,
+        "observed_at": 1796611616473,
+        "payload": {
+          "step_id": "entry"
+        }
+      },
+      {
+        "id": "5ab68f9f-9948-4e2f-b461-2595a5123495",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": "c05cd37f-b24d-4d2b-a293-c5a81556d83b",
+        "kind": "command_accepted",
+        "occurred_at": null,
+        "observed_at": 1796611616471,
+        "payload": {
+          "state": "accepted",
+          "trigger_evidence": {
+            "source": "composite_atr03_h4_v1",
+            "source_id": "4087caee7e525a3864ee1b083b8fe65f6ddd13a738d72681ec92cd46d5615ea6",
+            "revision": "16a428c8-67b1-4342-8cb7-164049a0640d",
+            "price": "3770.055",
+            "observed_at": 1796611616347,
+            "threshold": "3770.114999999974832",
+            "threshold_version": "16a428c8-67b1-4342-8cb7-164049a0640d:1796608800000:3770.114999999974832",
+            "epoch": 2898,
+            "mode": "stream_quote",
+            "frozen_atr": {
+              "h4_start": 1796608800000,
+              "h4_end": 1796623200000,
+              "atr": "48.10754460375056",
+              "run_id": "dbc51944d8e632ef92ba6c0c220ebde79550d131c981fac519b18e37f09e9aa2",
+              "closed_bar_start": 1796594400000,
+              "input_revision": 145,
+              "algorithm": "observed-v1:fixed-indicator-state-v3",
+              "history_version_id": "8c267efa-d863-4c43-94eb-82d5a5c0fe27",
+              "history_checksum": "34e1277792609cb59cc3bd143d03686980b1931d65676aaf7c284a8da3eb961d"
+            }
+          }
+        }
+      },
+      {
+        "id": "81eaf963-7d99-453b-ba36-a388220bebef",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": null,
+        "kind": "plan_control",
+        "occurred_at": null,
+        "observed_at": 1796611607211,
+        "payload": {
+          "control": "activate",
+          "version": 1
+        }
+      },
+      {
+        "id": "a4acb25c-bf86-4867-baa3-e2098a033261",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": null,
+        "kind": "plan_approved",
+        "occurred_at": null,
+        "observed_at": 1796611607144,
+        "payload": {
+          "version": 1,
+          "digest": "4469e7843eec3a959d2540716455da257f6fdb19e3eb6e89c7eb5a0349131771",
+          "approved_by": "mobile-session",
+          "approval_channel": "session_csrf"
+        }
+      },
+      {
+        "id": "771c8239-5c25-4401-aecf-95a3f97c95fe",
+        "plan_id": "6ae8b7c7-8390-4459-8e9c-6145fa78eee5",
+        "command_id": null,
+        "kind": "plan_saved",
+        "occurred_at": null,
+        "observed_at": 1796611607020,
+        "payload": {
+          "version": 1
+        }
+      }
+    ],
+    "next_cursor": null
+  },
+  "execution_command_posts": 0,
+  "manual_reconciliation_calls": 0,
+  "assertions": {
+    "initial_sl_present": true,
+    "break_even_equals_actual_fill": true,
+    "fraction_lots_total": "0.0200000000",
+    "expiry_cancel_verified": true,
+    "final_orders": 0
+  }
+}

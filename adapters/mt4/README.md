@@ -70,3 +70,9 @@ backend sizing/checks/receipts and EA checks use native loss / fresh broker USDC
 Missing/stale conversion blocks opens and modifications; close/cancel do not require FX.
 QuoteClock.mqh waits for newly observed ticks after startup; timer updates never refresh old
 prices across market closure. Tick size uses SYMBOL_TRADE_TICK_SIZE in price units.
+
+The checked-in `agent/control.ps1` now provides Start/Stop/Restart/Status/Diagnose,
+including exact task/installation/module/config ownership checks and child termination.
+`agent/diagnostics.py` reads local facts without taking the writer lock or exposing credentials.
+See [preparation, native tests and Demo acceptance](ACCEPTANCE.md) for runnable controls,
+read-only HTTPS preflight, full synthetic lifecycle and market-open evidence requirements.

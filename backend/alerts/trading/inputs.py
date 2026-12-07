@@ -26,7 +26,8 @@ def composite_sample(db, binding, previous, *, at):
     live = live_snapshot(db, revision, now=at)
     sample = sampled_observation(live)
     if (not sample or not live.get("confirmed_tail_ready") or
-            live.get("market_session") != "open" or not 0 <= at - sample["observed_at"] <= 15_000):
+            live.get("market_session") != "scheduled_open" or live.get("calendar_verified") is not True or
+            not 0 <= at - sample["observed_at"] <= 15_000):
         fail("ANALYSIS_INPUT_PENDING", "Self-built price/confirmation/session is not ready")
     h4_start, h4_end = period(at, "H4", binding.calendar)
     frozen = (previous or {}).get("frozen_atr")

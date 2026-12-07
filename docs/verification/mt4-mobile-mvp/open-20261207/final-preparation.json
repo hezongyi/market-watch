@@ -1,0 +1,130 @@
+{
+  "schema": "mt4-demo-acceptance-v1",
+  "sampled_at": 1796600297489,
+  "currency": "CHF",
+  "read_only": true,
+  "checks": {
+    "demo": true,
+    "backend_binding": true,
+    "local_binding": true,
+    "local_journal_settled": true,
+    "supported_currency": true,
+    "contracts": true,
+    "bridge_fresh": true,
+    "snapshot_fresh": true,
+    "ea_online": true,
+    "broker_online": true,
+    "complete": true,
+    "no_snapshot_errors": true,
+    "empty_orders": true,
+    "no_unknown_results": true,
+    "all_plans_read": true,
+    "no_active_commands": true,
+    "no_active_plans": true
+  },
+  "quote_fresh": {
+    "EURUSD": true,
+    "XAUUSD": true,
+    "USDCAD": true
+  },
+  "fx_fresh": true,
+  "trading_enabled": false,
+  "blocker_codes": [
+    "ACCOUNT_DISABLED",
+    "TRADING_ALLOWED"
+  ],
+  "prepared": true,
+  "ready_for_market_tests": false,
+  "execution_log": [
+    {
+      "step": "protected_market_buy_sell",
+      "status": "not_run",
+      "request_id": null,
+      "command_id": null,
+      "broker_ticket": null,
+      "observed_at": null,
+      "result": null
+    },
+    {
+      "step": "four_pending_order_types",
+      "status": "not_run",
+      "request_id": null,
+      "command_id": null,
+      "broker_ticket": null,
+      "observed_at": null,
+      "result": null
+    },
+    {
+      "step": "modify_preserves_protection",
+      "status": "not_run",
+      "request_id": null,
+      "command_id": null,
+      "broker_ticket": null,
+      "observed_at": null,
+      "result": null
+    },
+    {
+      "step": "cancel_pending",
+      "status": "not_run",
+      "request_id": null,
+      "command_id": null,
+      "broker_ticket": null,
+      "observed_at": null,
+      "result": null
+    },
+    {
+      "step": "partial_close_ticket_and_quantity",
+      "status": "not_run",
+      "request_id": null,
+      "command_id": null,
+      "broker_ticket": null,
+      "observed_at": null,
+      "result": null
+    },
+    {
+      "step": "full_close_and_history",
+      "status": "not_run",
+      "request_id": null,
+      "command_id": null,
+      "broker_ticket": null,
+      "observed_at": null,
+      "result": null
+    },
+    {
+      "step": "same_request_no_duplicate",
+      "status": "not_run",
+      "request_id": null,
+      "command_id": null,
+      "broker_ticket": null,
+      "observed_at": null,
+      "result": null
+    },
+    {
+      "step": "lost_receipt_reconcile_without_resend",
+      "status": "not_run",
+      "request_id": null,
+      "command_id": null,
+      "broker_ticket": null,
+      "observed_at": null,
+      "result": null
+    },
+    {
+      "step": "approved_plan_entry_protection_exits",
+      "status": "not_run",
+      "request_id": null,
+      "command_id": null,
+      "broker_ticket": null,
+      "observed_at": null,
+      "result": null
+    },
+    {
+      "step": "expiry_cancel_and_positive_proof_archive",
+      "status": "not_run",
+      "request_id": null,
+      "command_id": null,
+      "broker_ticket": null,
+      "observed_at": null,
+      "result": null
+    }
+  ]
+}

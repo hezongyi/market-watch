@@ -1,0 +1,273 @@
+{
+  "id": "f17fedbc-3da6-4abb-b80b-0c54a1bf3d0f",
+  "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+  "version": 1,
+  "approved_version": 1,
+  "state": "archived",
+  "spec": {
+    "title": "Demo natural ATR crossing, 0.1R BE, original halves, expiry",
+    "expires_at": 1796611586323,
+    "max_account_risk_usd": "15",
+    "notify_ntfy": false,
+    "steps": [
+      {
+        "id": "entry",
+        "condition": {
+          "kind": "cross_above",
+          "source": "composite_atr03_h4_v1",
+          "dynamic": {
+            "composite_id": "4087caee7e525a3864ee1b083b8fe65f6ddd13a738d72681ec92cd46d5615ea6",
+            "revision_id": "16a428c8-67b1-4342-8cb7-164049a0640d",
+            "calendar": "ny17",
+            "boundary": "3758.6327366189",
+            "direction": "above",
+            "root_policy": "fixed_sl_v1",
+            "history_version_id": "8c267efa-d863-4c43-94eb-82d5a5c0fe27",
+            "mapping_id": "a0ecebffb9ed825c5f9b96e4afc2591308457ef0994fabc2491eb42fe5c14e90"
+          }
+        },
+        "intent": {
+          "action": "open",
+          "symbol": "XAUUSD",
+          "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+          "order_type": "buy",
+          "lots": "0.02",
+          "price": "3773.4500000000",
+          "sl": "3770.4500000000",
+          "tp": "3779.4500000000",
+          "max_spread": "1.5",
+          "max_deviation": "1",
+          "max_loss_usd": "10"
+        }
+      },
+      {
+        "id": "protect",
+        "after": "entry",
+        "condition": {
+          "kind": "cross_above",
+          "source": "mt4_r_v1",
+          "threshold": "0.1"
+        },
+        "intent": {
+          "action": "modify",
+          "symbol": "XAUUSD",
+          "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+          "position_step": "entry",
+          "sl_policy": "entry_break_even_v1",
+          "max_spread": "1.5",
+          "max_deviation": "1",
+          "max_loss_usd": "10"
+        }
+      },
+      {
+        "id": "partial",
+        "after": "protect",
+        "intent": {
+          "action": "close",
+          "symbol": "XAUUSD",
+          "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+          "position_step": "entry",
+          "original_fraction": "0.5",
+          "max_spread": "1.5",
+          "max_deviation": "1",
+          "max_loss_usd": "10"
+        }
+      },
+      {
+        "id": "close",
+        "after": "partial",
+        "intent": {
+          "action": "close",
+          "symbol": "XAUUSD",
+          "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+          "position_step": "entry",
+          "original_fraction": "0.5",
+          "max_spread": "1.5",
+          "max_deviation": "1",
+          "max_loss_usd": "10"
+        }
+      },
+      {
+        "id": "pending",
+        "after": "close",
+        "intent": {
+          "action": "open",
+          "symbol": "XAUUSD",
+          "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+          "order_type": "buy_limit",
+          "lots": "0.01",
+          "price": "3723.4500000000",
+          "sl": "3720.4500000000",
+          "tp": "3729.4500000000",
+          "max_spread": "1.5",
+          "max_deviation": "1",
+          "max_loss_usd": "10"
+        }
+      },
+      {
+        "id": "expiry",
+        "after": "pending",
+        "condition": {
+          "kind": "expiry"
+        },
+        "intent": {
+          "action": "cancel",
+          "symbol": "XAUUSD",
+          "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+          "position_step": "pending",
+          "max_spread": "1.5",
+          "max_deviation": "1",
+          "max_loss_usd": "10"
+        }
+      }
+    ]
+  },
+  "digest": "a01b73b30b10f0af672a94c0d73954bfd589d29204da3b6ea978c047c7ff5419",
+  "approved_spec": {
+    "title": "Demo natural ATR crossing, 0.1R BE, original halves, expiry",
+    "expires_at": 1796611586323,
+    "max_account_risk_usd": "15",
+    "notify_ntfy": false,
+    "steps": [
+      {
+        "id": "entry",
+        "condition": {
+          "kind": "cross_above",
+          "source": "composite_atr03_h4_v1",
+          "dynamic": {
+            "composite_id": "4087caee7e525a3864ee1b083b8fe65f6ddd13a738d72681ec92cd46d5615ea6",
+            "revision_id": "16a428c8-67b1-4342-8cb7-164049a0640d",
+            "calendar": "ny17",
+            "boundary": "3758.6327366189",
+            "direction": "above",
+            "root_policy": "fixed_sl_v1",
+            "history_version_id": "8c267efa-d863-4c43-94eb-82d5a5c0fe27",
+            "mapping_id": "a0ecebffb9ed825c5f9b96e4afc2591308457ef0994fabc2491eb42fe5c14e90"
+          }
+        },
+        "intent": {
+          "action": "open",
+          "symbol": "XAUUSD",
+          "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+          "order_type": "buy",
+          "lots": "0.02",
+          "price": "3773.4500000000",
+          "sl": "3770.4500000000",
+          "tp": "3779.4500000000",
+          "max_spread": "1.5",
+          "max_deviation": "1",
+          "max_loss_usd": "10"
+        }
+      },
+      {
+        "id": "protect",
+        "after": "entry",
+        "condition": {
+          "kind": "cross_above",
+          "source": "mt4_r_v1",
+          "threshold": "0.1"
+        },
+        "intent": {
+          "action": "modify",
+          "symbol": "XAUUSD",
+          "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+          "position_step": "entry",
+          "sl_policy": "entry_break_even_v1",
+          "max_spread": "1.5",
+          "max_deviation": "1",
+          "max_loss_usd": "10"
+        }
+      },
+      {
+        "id": "partial",
+        "after": "protect",
+        "intent": {
+          "action": "close",
+          "symbol": "XAUUSD",
+          "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+          "position_step": "entry",
+          "original_fraction": "0.5",
+          "max_spread": "1.5",
+          "max_deviation": "1",
+          "max_loss_usd": "10"
+        }
+      },
+      {
+        "id": "close",
+        "after": "partial",
+        "intent": {
+          "action": "close",
+          "symbol": "XAUUSD",
+          "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+          "position_step": "entry",
+          "original_fraction": "0.5",
+          "max_spread": "1.5",
+          "max_deviation": "1",
+          "max_loss_usd": "10"
+        }
+      },
+      {
+        "id": "pending",
+        "after": "close",
+        "intent": {
+          "action": "open",
+          "symbol": "XAUUSD",
+          "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+          "order_type": "buy_limit",
+          "lots": "0.01",
+          "price": "3723.4500000000",
+          "sl": "3720.4500000000",
+          "tp": "3729.4500000000",
+          "max_spread": "1.5",
+          "max_deviation": "1",
+          "max_loss_usd": "10"
+        }
+      },
+      {
+        "id": "expiry",
+        "after": "pending",
+        "condition": {
+          "kind": "expiry"
+        },
+        "intent": {
+          "action": "cancel",
+          "symbol": "XAUUSD",
+          "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+          "position_step": "pending",
+          "max_spread": "1.5",
+          "max_deviation": "1",
+          "max_loss_usd": "10"
+        }
+      }
+    ]
+  },
+  "conditions": [
+    {
+      "step_id": "entry",
+      "version": 1,
+      "evidence": {
+        "source": "composite_atr03_h4_v1",
+        "source_id": "4087caee7e525a3864ee1b083b8fe65f6ddd13a738d72681ec92cd46d5615ea6",
+        "revision": "16a428c8-67b1-4342-8cb7-164049a0640d",
+        "price": "3769.575",
+        "observed_at": 1796611585320,
+        "threshold": "3773.065000000025168",
+        "threshold_version": "16a428c8-67b1-4342-8cb7-164049a0640d:1796608800000:3773.065000000025168",
+        "epoch": 2898,
+        "mode": "stream_quote",
+        "frozen_atr": {
+          "h4_start": 1796608800000,
+          "h4_end": 1796623200000,
+          "atr": "48.10754460375056",
+          "run_id": "128e376f0a7e68bfc41e1edc14d0200ff4e47b31e4657742c09a02b1c073d8d3",
+          "closed_bar_start": 1796594400000,
+          "input_revision": 135,
+          "algorithm": "observed-v1:fixed-indicator-state-v3",
+          "history_version_id": "8c267efa-d863-4c43-94eb-82d5a5c0fe27",
+          "history_checksum": "34e1277792609cb59cc3bd143d03686980b1931d65676aaf7c284a8da3eb961d"
+        }
+      }
+    }
+  ],
+  "commands": []
+}

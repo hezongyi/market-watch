@@ -1,0 +1,1601 @@
+[
+  {
+    "case": "eurusd-buy-001",
+    "results": [
+      {
+        "id": "793897dd-174f-4bce-80af-5e32120fe21e",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "e2b1c103-d748-42c6-951a-0a78ba137615",
+        "plan_id": "27e5226e-44f0-45db-a091-f2c25c1c985c",
+        "version": 1,
+        "step_id": "close",
+        "payload": {
+          "action": "close",
+          "symbol": "EURUSD",
+          "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+          "lots": "0.01",
+          "max_spread": "0.001",
+          "max_deviation": "0.0005",
+          "max_loss_usd": "5",
+          "ticket": "34614887",
+          "expected_order_hash": "0e7397f0bfa84f0b527caa7068a0ed4f10fc2d299407b087c48337c027fc0b6e"
+        },
+        "state": "succeeded",
+        "expires_at": 1796598469223,
+        "updated_at": 1796598440971,
+        "result": {
+          "intent_hash": "4eb9b14730d2198b15de01a87d0a842a10a8db98537dcf66420b57de4e13a1ac",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614887",
+            "symbol": "EURUSD",
+            "order_type": "buy",
+            "lots": "0.0100000000",
+            "open_price": "1.0822600000",
+            "sl": "1.0802600000",
+            "tp": "1.0872600000",
+            "status": "closed",
+            "broker_time": "2026.12.07 01:07:19",
+            "commission": "-0.0700000000",
+            "swap": "0.0000000000",
+            "profit": "-0.0400000000"
+          }
+        }
+      },
+      {
+        "id": "a90333ed-ab7b-4345-885c-333d258d7400",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "c7e0c5f2-2223-4cfe-99a1-83434b72abce",
+        "plan_id": "27e5226e-44f0-45db-a091-f2c25c1c985c",
+        "version": 1,
+        "step_id": "entry",
+        "payload": {
+          "action": "open",
+          "symbol": "EURUSD",
+          "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+          "order_type": "buy",
+          "lots": "0.01",
+          "price": "1.0822600000",
+          "sl": "1.0802600000",
+          "tp": "1.0872600000",
+          "max_spread": "0.001",
+          "max_deviation": "0.0005",
+          "max_loss_usd": "5"
+        },
+        "state": "succeeded",
+        "expires_at": 1796598460372,
+        "updated_at": 1796598431486,
+        "result": {
+          "intent_hash": "8d3a0ca2bb77483baec32894d1d0342ce30de1b93354cd4d7889a83fe0cb8fe9",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614887",
+            "symbol": "EURUSD",
+            "order_type": "buy",
+            "lots": "0.0100000000",
+            "open_price": "1.0822600000",
+            "sl": "1.0802600000",
+            "tp": "1.0872600000",
+            "status": "position",
+            "broker_time": "2026.12.07 01:07:10",
+            "commission": "-0.0700000000",
+            "swap": "0.0000000000",
+            "profit": "-0.0600000000"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case": "eurusd-sell-001",
+    "results": [
+      {
+        "id": "58ad4705-2932-482d-a3ea-3af7ca675ad4",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "7be3301a-1a91-46cf-a534-9105d1746010",
+        "plan_id": "ede7372c-5bba-4992-b9df-9f1e3aa43e95",
+        "version": 1,
+        "step_id": "close",
+        "payload": {
+          "action": "close",
+          "symbol": "EURUSD",
+          "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+          "lots": "0.01",
+          "max_spread": "0.001",
+          "max_deviation": "0.0005",
+          "max_loss_usd": "10",
+          "ticket": "34614893",
+          "expected_order_hash": "e25d6d5b10ce2f804198fa32ce1e7c458d2b8fd6e245349a583c229e12c41889"
+        },
+        "state": "succeeded",
+        "expires_at": 1796598526758,
+        "updated_at": 1796598498866,
+        "result": {
+          "intent_hash": "9182b9c4cc89438425fd0e984242ba277e3fb73ee95e0d7b5ba84d4cdb5cc076",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614893",
+            "symbol": "EURUSD",
+            "order_type": "sell",
+            "lots": "0.0100000000",
+            "open_price": "1.0822300000",
+            "sl": "1.0842300000",
+            "tp": "1.0782300000",
+            "status": "closed",
+            "broker_time": "2026.12.07 01:08:17",
+            "commission": "-0.0700000000",
+            "swap": "0.0000000000",
+            "profit": "-0.0400000000"
+          }
+        }
+      },
+      {
+        "id": "0d78cbd3-3b15-4e0a-b6a5-9bb52f9908df",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "2aa7bdf9-60f5-47d5-b939-aa2e0de190f4",
+        "plan_id": "ede7372c-5bba-4992-b9df-9f1e3aa43e95",
+        "version": 1,
+        "step_id": "entry",
+        "payload": {
+          "action": "open",
+          "symbol": "EURUSD",
+          "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+          "order_type": "sell",
+          "lots": "0.01",
+          "price": "1.0822300000",
+          "sl": "1.0842300000",
+          "tp": "1.0782300000",
+          "max_spread": "0.001",
+          "max_deviation": "0.0005",
+          "max_loss_usd": "10"
+        },
+        "state": "succeeded",
+        "expires_at": 1796598523965,
+        "updated_at": 1796598495724,
+        "result": {
+          "intent_hash": "8c45590b9401c8fa99d71f56e15e606206f7d129aed2204da63341695deca190",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614893",
+            "symbol": "EURUSD",
+            "order_type": "sell",
+            "lots": "0.0100000000",
+            "open_price": "1.0822300000",
+            "sl": "1.0842300000",
+            "tp": "1.0782300000",
+            "status": "position",
+            "broker_time": "2026.12.07 01:08:14",
+            "commission": "-0.0700000000",
+            "swap": "0.0000000000",
+            "profit": "-0.0400000000"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case": "usdcad-buy-001",
+    "results": [
+      {
+        "id": "51d0cbb4-52a0-4ee2-9ccd-d570a928a64f",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "42d35335-9ed4-4a03-bece-1faf470991b1",
+        "plan_id": "c8f2484f-c712-4ca6-a27a-8e32b9b937e3",
+        "version": 1,
+        "step_id": "close",
+        "payload": {
+          "action": "close",
+          "symbol": "USDCAD",
+          "rule_version": "USDCAD:0.00001000:0.0100:0:0",
+          "lots": "0.01",
+          "max_spread": "0.001",
+          "max_deviation": "0.0005",
+          "max_loss_usd": "10",
+          "ticket": "34614896",
+          "expected_order_hash": "3e5e2bda18b9307394a3b2bd0b302ae5628cf8dd791deb5d7a41afd7cd843be8"
+        },
+        "state": "succeeded",
+        "expires_at": 1796598595130,
+        "updated_at": 1796598566956,
+        "result": {
+          "intent_hash": "d7fc8e50d8bf8f3a7c1550d772bcd9f538ef6b553c22155cdf6c7414a93c1bbd",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614896",
+            "symbol": "USDCAD",
+            "order_type": "buy",
+            "lots": "0.0100000000",
+            "open_price": "1.4229600000",
+            "sl": "1.4209600000",
+            "tp": "1.4269600000",
+            "status": "closed",
+            "broker_time": "2026.12.07 01:09:25",
+            "commission": "-0.0600000000",
+            "swap": "0.0000000000",
+            "profit": "-0.2100000000"
+          }
+        }
+      },
+      {
+        "id": "68190478-c1e8-478d-8a82-8ffc5f1333f3",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "a4fd1fa1-9f3e-44c7-bfd0-2530ae77b145",
+        "plan_id": "c8f2484f-c712-4ca6-a27a-8e32b9b937e3",
+        "version": 1,
+        "step_id": "entry",
+        "payload": {
+          "action": "open",
+          "symbol": "USDCAD",
+          "rule_version": "USDCAD:0.00001000:0.0100:0:0",
+          "order_type": "buy",
+          "lots": "0.01",
+          "price": "1.4229600000",
+          "sl": "1.4209600000",
+          "tp": "1.4269600000",
+          "max_spread": "0.001",
+          "max_deviation": "0.0005",
+          "max_loss_usd": "10"
+        },
+        "state": "succeeded",
+        "expires_at": 1796598592597,
+        "updated_at": 1796598564912,
+        "result": {
+          "intent_hash": "7a5e4558f9a26784bba155d64835cac9b35717c222372684b87aad8a0b1d69ce",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614896",
+            "symbol": "USDCAD",
+            "order_type": "buy",
+            "lots": "0.0100000000",
+            "open_price": "1.4229600000",
+            "sl": "1.4209600000",
+            "tp": "1.4269600000",
+            "status": "position",
+            "broker_time": "2026.12.07 01:09:23",
+            "commission": "-0.0600000000",
+            "swap": "0.0000000000",
+            "profit": "-0.2100000000"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case": "xauusd-buy-001",
+    "results": [
+      {
+        "id": "234d5b8e-07e6-4227-89ec-797ea141e419",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "adeafd29-5c85-4525-b584-0dcea0621980",
+        "plan_id": "e276293b-701c-4bb8-9d4f-9c8dd8e1396a",
+        "version": 1,
+        "step_id": "close",
+        "payload": {
+          "action": "close",
+          "symbol": "XAUUSD",
+          "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+          "lots": "0.01",
+          "max_spread": "2",
+          "max_deviation": "1",
+          "max_loss_usd": "10",
+          "ticket": "34614899",
+          "expected_order_hash": "39d8fa3aaf1ea3a3dc1435efd3078522a12aee7cd174c1fe998b74c64b33ebc2"
+        },
+        "state": "succeeded",
+        "expires_at": 1796598617269,
+        "updated_at": 1796598588769,
+        "result": {
+          "intent_hash": "0040525e335a26c945c85aa682c1fdf328dcfff32406c24242a1c02b1d81de14",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614899",
+            "symbol": "XAUUSD",
+            "order_type": "buy",
+            "lots": "0.0100000000",
+            "open_price": "3797.1450000000",
+            "sl": "3791.5850000000",
+            "tp": "3806.5850000000",
+            "status": "closed",
+            "broker_time": "2026.12.07 01:09:47",
+            "commission": "-0.3200000000",
+            "swap": "0.0000000000",
+            "profit": "-0.5400000000"
+          }
+        }
+      },
+      {
+        "id": "b5279b96-f963-4ee6-b18f-92954ad448b4",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "3d6733ad-48a1-4be0-9577-6e97d9fbcf4b",
+        "plan_id": "e276293b-701c-4bb8-9d4f-9c8dd8e1396a",
+        "version": 1,
+        "step_id": "entry",
+        "payload": {
+          "action": "open",
+          "symbol": "XAUUSD",
+          "rule_version": "XAUUSD:0.00100000:0.0100:0:0",
+          "order_type": "buy",
+          "lots": "0.01",
+          "price": "3796.5850000000",
+          "sl": "3791.5850000000",
+          "tp": "3806.5850000000",
+          "max_spread": "2",
+          "max_deviation": "1",
+          "max_loss_usd": "10"
+        },
+        "state": "succeeded",
+        "expires_at": 1796598614784,
+        "updated_at": 1796598586735,
+        "result": {
+          "intent_hash": "2738abf65916338d5a883ef878f72aa7b5710a8cb9dbbc0a7a6d305cfb44cff3",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614899",
+            "symbol": "XAUUSD",
+            "order_type": "buy",
+            "lots": "0.0100000000",
+            "open_price": "3797.1450000000",
+            "sl": "3791.5850000000",
+            "tp": "3806.5850000000",
+            "status": "position",
+            "broker_time": "2026.12.07 01:09:45",
+            "commission": "-0.3200000000",
+            "swap": "0.0000000000",
+            "profit": "-0.3100000000"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case": "eurusd-buy-limit-confirmed",
+    "results": [
+      {
+        "id": "2f22888b-a937-4665-9449-475ce06f0f6c",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "276aa804-3b2d-4a1a-ab31-b4f0de189bd4",
+        "plan_id": "6a768c62-9caa-409e-bc2b-e1563d886d2d",
+        "version": 1,
+        "step_id": "cancel",
+        "payload": {
+          "action": "cancel",
+          "symbol": "EURUSD",
+          "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+          "max_spread": "0.001",
+          "max_deviation": "0.0005",
+          "max_loss_usd": "10",
+          "ticket": "34614925",
+          "expected_order_hash": "623ca10b8c3020e2761468666f591ef55aad25241aa024a74d56f9ced91c3942"
+        },
+        "state": "succeeded",
+        "expires_at": 1796599301959,
+        "updated_at": 1796599273311,
+        "result": {
+          "intent_hash": "4be9553a7be7dba2406ccf7183911ec4084ab7a2165bb9febb00f9c5731863d7",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614925",
+            "symbol": "EURUSD",
+            "order_type": "buy_limit",
+            "lots": "0.0100000000",
+            "open_price": "1.0772700000",
+            "sl": "1.0762700000",
+            "tp": "1.0822700000",
+            "status": "cancelled",
+            "broker_time": "2026.12.07 01:21:12",
+            "commission": "0.0000000000",
+            "swap": "0.0000000000",
+            "profit": "0.0000000000"
+          }
+        }
+      },
+      {
+        "id": "2566f691-e55e-4929-808e-3de7604b83ee",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "5f70e197-0e98-4431-9e37-0f0606fd0aa6",
+        "plan_id": "6a768c62-9caa-409e-bc2b-e1563d886d2d",
+        "version": 1,
+        "step_id": "entry",
+        "payload": {
+          "action": "open",
+          "symbol": "EURUSD",
+          "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+          "order_type": "buy_limit",
+          "lots": "0.01",
+          "price": "1.0782700000",
+          "sl": "1.0762700000",
+          "tp": "1.0822700000",
+          "max_spread": "0.001",
+          "max_deviation": "0.0005",
+          "max_loss_usd": "10"
+        },
+        "state": "succeeded",
+        "expires_at": 1796599296723,
+        "updated_at": 1796599269101,
+        "result": {
+          "intent_hash": "19fc5aed94d8963ede0b4befb77b856ba6377f83f96c2d39614c46c1f2538bb1",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614925",
+            "symbol": "EURUSD",
+            "order_type": "buy_limit",
+            "lots": "0.0100000000",
+            "open_price": "1.0782700000",
+            "sl": "1.0762700000",
+            "tp": "1.0822700000",
+            "status": "pending",
+            "broker_time": "2026.12.07 01:21:07",
+            "commission": "0.0000000000",
+            "swap": "0.0000000000",
+            "profit": "0.0000000000"
+          }
+        }
+      },
+      {
+        "id": "3ebb90f6-b4fd-43e9-906a-e4285b4f29d4",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "33f806fc-3489-4e33-91b5-940a01e8b816",
+        "plan_id": "6a768c62-9caa-409e-bc2b-e1563d886d2d",
+        "version": 1,
+        "step_id": "modify",
+        "payload": {
+          "action": "modify",
+          "symbol": "EURUSD",
+          "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+          "price": "1.0772700000",
+          "max_spread": "0.001",
+          "max_deviation": "0.0005",
+          "max_loss_usd": "10",
+          "ticket": "34614925",
+          "expected_order_hash": "a40f91db2c92ab8e4134f4d3efd6f72846da89b3082635d84c2c5ccd8c9c2b55"
+        },
+        "state": "succeeded",
+        "expires_at": 1796599299414,
+        "updated_at": 1796599271188,
+        "result": {
+          "intent_hash": "863d9fbf168ea87d90c6af9535a82c166f4bfb5ed869f4d9574f5e02fe46e305",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614925",
+            "symbol": "EURUSD",
+            "order_type": "buy_limit",
+            "lots": "0.0100000000",
+            "open_price": "1.0772700000",
+            "sl": "1.0762700000",
+            "tp": "1.0822700000",
+            "status": "pending",
+            "broker_time": "2026.12.07 01:21:07",
+            "commission": "0.0000000000",
+            "swap": "0.0000000000",
+            "profit": "0.0000000000"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case": "eurusd-sell-limit-confirmed",
+    "results": [
+      {
+        "id": "de0bfe33-c191-48c7-93c5-fcfca93ec386",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "0d297adc-2e61-4826-b86e-cdfde6f5f88d",
+        "plan_id": "5adf7208-de28-4ba0-a64a-7b083193277d",
+        "version": 1,
+        "step_id": "cancel",
+        "payload": {
+          "action": "cancel",
+          "symbol": "EURUSD",
+          "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+          "max_spread": "0.001",
+          "max_deviation": "0.0005",
+          "max_loss_usd": "10",
+          "ticket": "34614928",
+          "expected_order_hash": "2db8be4f1ce77dccd1d3fdd4aaa702749c6c73bfc9a69a5139aadd6042424dd4"
+        },
+        "state": "succeeded",
+        "expires_at": 1796599322982,
+        "updated_at": 1796599295271,
+        "result": {
+          "intent_hash": "bf161fc2e342a69d1feee47d346cbf6d8a97e8c68be2a4894bdc297d34589d6e",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614928",
+            "symbol": "EURUSD",
+            "order_type": "sell_limit",
+            "lots": "0.0100000000",
+            "open_price": "1.0871500000",
+            "sl": "1.0881500000",
+            "tp": "1.0821500000",
+            "status": "cancelled",
+            "broker_time": "2026.12.07 01:21:33",
+            "commission": "0.0000000000",
+            "swap": "0.0000000000",
+            "profit": "0.0000000000"
+          }
+        }
+      },
+      {
+        "id": "3c057ebe-b98c-4871-99db-de4651631424",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "1726c46d-bb81-4733-b34a-f5d98dd3e4fb",
+        "plan_id": "5adf7208-de28-4ba0-a64a-7b083193277d",
+        "version": 1,
+        "step_id": "entry",
+        "payload": {
+          "action": "open",
+          "symbol": "EURUSD",
+          "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+          "order_type": "sell_limit",
+          "lots": "0.01",
+          "price": "1.0861500000",
+          "sl": "1.0881500000",
+          "tp": "1.0821500000",
+          "max_spread": "0.001",
+          "max_deviation": "0.0005",
+          "max_loss_usd": "10"
+        },
+        "state": "succeeded",
+        "expires_at": 1796599317702,
+        "updated_at": 1796599288981,
+        "result": {
+          "intent_hash": "0e6806fc4b9017274fce0d8710a91249a2de071ecf9787d4939038917a6ad130",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614928",
+            "symbol": "EURUSD",
+            "order_type": "sell_limit",
+            "lots": "0.0100000000",
+            "open_price": "1.0861500000",
+            "sl": "1.0881500000",
+            "tp": "1.0821500000",
+            "status": "pending",
+            "broker_time": "2026.12.07 01:21:27",
+            "commission": "0.0000000000",
+            "swap": "0.0000000000",
+            "profit": "0.0000000000"
+          }
+        }
+      },
+      {
+        "id": "0045e539-f5d7-4124-a283-b0fcb5a84460",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "d796f03d-fbe3-428a-b55d-e5bc8e798e8a",
+        "plan_id": "5adf7208-de28-4ba0-a64a-7b083193277d",
+        "version": 1,
+        "step_id": "modify",
+        "payload": {
+          "action": "modify",
+          "symbol": "EURUSD",
+          "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+          "price": "1.0871500000",
+          "max_spread": "0.001",
+          "max_deviation": "0.0005",
+          "max_loss_usd": "10",
+          "ticket": "34614928",
+          "expected_order_hash": "9f745813747467c70849be02a39082c974f31fbe8bb56704c5edc5677a7b7a3e"
+        },
+        "state": "succeeded",
+        "expires_at": 1796599319712,
+        "updated_at": 1796599292102,
+        "result": {
+          "intent_hash": "5b7466d3a76585c490089e7ca52fd0f7afcc16c517cdab57e6930d0246a21983",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614928",
+            "symbol": "EURUSD",
+            "order_type": "sell_limit",
+            "lots": "0.0100000000",
+            "open_price": "1.0871500000",
+            "sl": "1.0881500000",
+            "tp": "1.0821500000",
+            "status": "pending",
+            "broker_time": "2026.12.07 01:21:27",
+            "commission": "0.0000000000",
+            "swap": "0.0000000000",
+            "profit": "0.0000000000"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case": "eurusd-buy-stop-confirmed",
+    "results": [
+      {
+        "id": "916c4e92-826a-49a8-bc69-68bd4b093ca9",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "e5a52505-c049-4232-b9d7-09bbd6e57de3",
+        "plan_id": "89de0c94-2afc-4e74-a354-8e0e4bdf3d25",
+        "version": 1,
+        "step_id": "cancel",
+        "payload": {
+          "action": "cancel",
+          "symbol": "EURUSD",
+          "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+          "max_spread": "0.001",
+          "max_deviation": "0.0005",
+          "max_loss_usd": "10",
+          "ticket": "34614929",
+          "expected_order_hash": "bbb8ac069c5245557c8f66359c98e2bf0389c6914493fed1151eaddb700b4d88"
+        },
+        "state": "succeeded",
+        "expires_at": 1796599349623,
+        "updated_at": 1796599320463,
+        "result": {
+          "intent_hash": "3490355a2dce2adc4e6d6ec90ddb1ddefb8fa9e1da63fd04f7c789bd9bbdf515",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614929",
+            "symbol": "EURUSD",
+            "order_type": "buy_stop",
+            "lots": "0.0100000000",
+            "open_price": "1.0871400000",
+            "sl": "1.0841400000",
+            "tp": "1.0901400000",
+            "status": "cancelled",
+            "broker_time": "2026.12.07 01:21:59",
+            "commission": "0.0000000000",
+            "swap": "0.0000000000",
+            "profit": "0.0000000000"
+          }
+        }
+      },
+      {
+        "id": "f0f6d2e3-87db-4e9f-b25e-824ae63cd77d",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "f4a9eb83-55d0-41e1-81c0-16d4d0c7a752",
+        "plan_id": "89de0c94-2afc-4e74-a354-8e0e4bdf3d25",
+        "version": 1,
+        "step_id": "entry",
+        "payload": {
+          "action": "open",
+          "symbol": "EURUSD",
+          "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+          "order_type": "buy_stop",
+          "lots": "0.01",
+          "price": "1.0861400000",
+          "sl": "1.0841400000",
+          "tp": "1.0901400000",
+          "max_spread": "0.001",
+          "max_deviation": "0.0005",
+          "max_loss_usd": "10"
+        },
+        "state": "succeeded",
+        "expires_at": 1796599344783,
+        "updated_at": 1796599317016,
+        "result": {
+          "intent_hash": "88aa8013e6d09a20673add366fd1646fcf9a546d068a49176767110e46b123aa",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614929",
+            "symbol": "EURUSD",
+            "order_type": "buy_stop",
+            "lots": "0.0100000000",
+            "open_price": "1.0861400000",
+            "sl": "1.0841400000",
+            "tp": "1.0901400000",
+            "status": "pending",
+            "broker_time": "2026.12.07 01:21:55",
+            "commission": "0.0000000000",
+            "swap": "0.0000000000",
+            "profit": "0.0000000000"
+          }
+        }
+      },
+      {
+        "id": "c81d14ff-f72c-4423-a456-674c8e998835",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "0836657a-218f-4c1d-b7a4-fdf8b4239f84",
+        "plan_id": "89de0c94-2afc-4e74-a354-8e0e4bdf3d25",
+        "version": 1,
+        "step_id": "modify",
+        "payload": {
+          "action": "modify",
+          "symbol": "EURUSD",
+          "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+          "price": "1.0871400000",
+          "max_spread": "0.001",
+          "max_deviation": "0.0005",
+          "max_loss_usd": "10",
+          "ticket": "34614929",
+          "expected_order_hash": "a2ac3bad24066a3483dc0170c2273aa678dbfaa3f6e639760136b5cbc69aa09c"
+        },
+        "state": "succeeded",
+        "expires_at": 1796599347219,
+        "updated_at": 1796599318243,
+        "result": {
+          "intent_hash": "0da3cc1a0eea0682e2425638321c94bdff0f28f2d4b754d6921ff218f1fc9314",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614929",
+            "symbol": "EURUSD",
+            "order_type": "buy_stop",
+            "lots": "0.0100000000",
+            "open_price": "1.0871400000",
+            "sl": "1.0841400000",
+            "tp": "1.0901400000",
+            "status": "pending",
+            "broker_time": "2026.12.07 01:21:55",
+            "commission": "0.0000000000",
+            "swap": "0.0000000000",
+            "profit": "0.0000000000"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case": "eurusd-sell-stop-confirmed",
+    "results": [
+      {
+        "id": "50141c83-a50c-4614-aa6f-4265cf866640",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "334da9df-fc5a-46b0-a1c2-b808ef24c8ce",
+        "plan_id": "6b8045ae-bca3-4bbf-8195-5591b4e3370d",
+        "version": 1,
+        "step_id": "cancel",
+        "payload": {
+          "action": "cancel",
+          "symbol": "EURUSD",
+          "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+          "max_spread": "0.001",
+          "max_deviation": "0.0005",
+          "max_loss_usd": "10",
+          "ticket": "34614930",
+          "expected_order_hash": "43d5dc44b97bd44773c002d625be2d4c932b84a4359e2b1981afe0b719a1144f"
+        },
+        "state": "succeeded",
+        "expires_at": 1796599381453,
+        "updated_at": 1796599352698,
+        "result": {
+          "intent_hash": "6f31fee3c01319cc06b5af7a1148bf8dc9e3587f4204511a851f7bfce7106e92",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614930",
+            "symbol": "EURUSD",
+            "order_type": "sell_stop",
+            "lots": "0.0100000000",
+            "open_price": "1.0771200000",
+            "sl": "1.0801200000",
+            "tp": "1.0741200000",
+            "status": "cancelled",
+            "broker_time": "2026.12.07 01:22:31",
+            "commission": "0.0000000000",
+            "swap": "0.0000000000",
+            "profit": "0.0000000000"
+          }
+        }
+      },
+      {
+        "id": "95fc9b51-7dad-4f29-a55b-9eaafe1c5033",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "42a95ece-99c3-4e41-b693-8c4517007254",
+        "plan_id": "6b8045ae-bca3-4bbf-8195-5591b4e3370d",
+        "version": 1,
+        "step_id": "entry",
+        "payload": {
+          "action": "open",
+          "symbol": "EURUSD",
+          "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+          "order_type": "sell_stop",
+          "lots": "0.01",
+          "price": "1.0781200000",
+          "sl": "1.0801200000",
+          "tp": "1.0741200000",
+          "max_spread": "0.001",
+          "max_deviation": "0.0005",
+          "max_loss_usd": "10"
+        },
+        "state": "succeeded",
+        "expires_at": 1796599376923,
+        "updated_at": 1796599348487,
+        "result": {
+          "intent_hash": "5da097e4a452c6abcbdefb525614e5485b20f8e2eeee739bdc92e85b0846c73b",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614930",
+            "symbol": "EURUSD",
+            "order_type": "sell_stop",
+            "lots": "0.0100000000",
+            "open_price": "1.0781200000",
+            "sl": "1.0801200000",
+            "tp": "1.0741200000",
+            "status": "pending",
+            "broker_time": "2026.12.07 01:22:27",
+            "commission": "0.0000000000",
+            "swap": "0.0000000000",
+            "profit": "0.0000000000"
+          }
+        }
+      },
+      {
+        "id": "9be26584-fcf0-41b3-8cc4-a3316008e240",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "2ae64ecb-ee62-409d-8b34-ed2ca9abfc76",
+        "plan_id": "6b8045ae-bca3-4bbf-8195-5591b4e3370d",
+        "version": 1,
+        "step_id": "modify",
+        "payload": {
+          "action": "modify",
+          "symbol": "EURUSD",
+          "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+          "price": "1.0771200000",
+          "max_spread": "0.001",
+          "max_deviation": "0.0005",
+          "max_loss_usd": "10",
+          "ticket": "34614930",
+          "expected_order_hash": "31dcc7300f526061d590a82b811b553fb7ec811127bdcc3508d3f79671e69c45"
+        },
+        "state": "succeeded",
+        "expires_at": 1796599378950,
+        "updated_at": 1796599350593,
+        "result": {
+          "intent_hash": "ab97d9c5ddbc636b9d25ccdee82404ac71a072ca61305020f3cdbff4170f80a7",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614930",
+            "symbol": "EURUSD",
+            "order_type": "sell_stop",
+            "lots": "0.0100000000",
+            "open_price": "1.0771200000",
+            "sl": "1.0801200000",
+            "tp": "1.0741200000",
+            "status": "pending",
+            "broker_time": "2026.12.07 01:22:27",
+            "commission": "0.0000000000",
+            "swap": "0.0000000000",
+            "profit": "0.0000000000"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case": "eurusd-partial-002",
+    "results": [
+      {
+        "id": "a26b8d46-f122-48f8-95d8-44e7b054d0c5",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "3ef5691b-65f9-4918-a487-02df6b8835b4",
+        "plan_id": "55617240-2e11-4613-933a-f0ea1ad21d96",
+        "version": 1,
+        "step_id": "close",
+        "payload": {
+          "action": "close",
+          "symbol": "EURUSD",
+          "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+          "lots": "0.01",
+          "max_spread": "0.001",
+          "max_deviation": "0.0005",
+          "max_loss_usd": "10",
+          "ticket": "34614932",
+          "expected_order_hash": "9b0aa622572590fb36735a59990ed4bc9b9decac60bc933b0070c1d953c44600"
+        },
+        "state": "succeeded",
+        "expires_at": 1796599711225,
+        "updated_at": 1796599683491,
+        "result": {
+          "intent_hash": "41bb73c95001b86571cde7eb15ee1c82d1b29c212d4e73248b149b4419f381bf",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614932",
+            "symbol": "EURUSD",
+            "order_type": "buy",
+            "lots": "0.0100000000",
+            "open_price": "1.0821600000",
+            "sl": "1.0801400000",
+            "tp": "1.0861400000",
+            "status": "closed",
+            "broker_time": "2026.12.07 01:28:01",
+            "commission": "-0.0600000000",
+            "swap": "0.0000000000",
+            "profit": "-0.1300000000"
+          }
+        }
+      },
+      {
+        "id": "873d4b0f-eb3a-432f-b6b2-f2d0ec5f8890",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "832ba53a-5587-4746-bd89-6c0b1f769347",
+        "plan_id": "55617240-2e11-4613-933a-f0ea1ad21d96",
+        "version": 1,
+        "step_id": "entry",
+        "payload": {
+          "action": "open",
+          "symbol": "EURUSD",
+          "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+          "order_type": "buy",
+          "lots": "0.02",
+          "price": "1.0821400000",
+          "sl": "1.0801400000",
+          "tp": "1.0861400000",
+          "max_spread": "0.001",
+          "max_deviation": "0.0005",
+          "max_loss_usd": "10"
+        },
+        "state": "succeeded",
+        "expires_at": 1796599408232,
+        "updated_at": 1796599379578,
+        "result": {
+          "intent_hash": "e1e50fd7b185a8b5d2327ad0b0582fd9498b484519a349e6cacbf7f7fff52082",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "broker confirmed",
+          "order": {
+            "ticket": "34614931",
+            "symbol": "EURUSD",
+            "order_type": "buy",
+            "lots": "0.0200000000",
+            "open_price": "1.0821600000",
+            "sl": "1.0801400000",
+            "tp": "1.0861400000",
+            "status": "position",
+            "broker_time": "2026.12.07 01:22:58",
+            "commission": "-0.1300000000",
+            "swap": "0.0000000000",
+            "profit": "-0.0800000000"
+          }
+        }
+      },
+      {
+        "id": "c4b8a2d6-c389-4adc-b014-33212e53b6df",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "74dd791b-356d-4850-8636-7e9b055721ce",
+        "plan_id": "55617240-2e11-4613-933a-f0ea1ad21d96",
+        "version": 1,
+        "step_id": "partial",
+        "payload": {
+          "action": "close",
+          "symbol": "EURUSD",
+          "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+          "max_spread": "0.001",
+          "max_deviation": "0.0005",
+          "max_loss_usd": "10",
+          "ticket": "34614931",
+          "expected_order_hash": "906649fb16ee646439c9611d941dc8748eefc7a67a99e62027fffa9a77d14223",
+          "lots": "0.0100000000"
+        },
+        "state": "unknown",
+        "expires_at": 1796599410109,
+        "updated_at": 1796599386826,
+        "result": {
+          "intent_hash": "a7c4dd3434c82943838ef90675e8f373e833b932a0c9dfd03a9c72638a667d1e",
+          "broker_verified": false,
+          "journal_recovered": true,
+          "reason": "broker accepted; final ticket facts not confirmed",
+          "order": null
+        }
+      },
+      {
+        "id": "c4b8a2d6-c389-4adc-b014-33212e53b6df",
+        "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+        "request_id": "74dd791b-356d-4850-8636-7e9b055721ce",
+        "plan_id": "55617240-2e11-4613-933a-f0ea1ad21d96",
+        "version": 1,
+        "step_id": "partial",
+        "payload": {
+          "action": "close",
+          "symbol": "EURUSD",
+          "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+          "max_spread": "0.001",
+          "max_deviation": "0.0005",
+          "max_loss_usd": "10",
+          "ticket": "34614931",
+          "expected_order_hash": "906649fb16ee646439c9611d941dc8748eefc7a67a99e62027fffa9a77d14223",
+          "lots": "0.0100000000"
+        },
+        "state": "succeeded",
+        "expires_at": 1796599410109,
+        "updated_at": 1796599680150,
+        "result": {
+          "intent_hash": "a7c4dd3434c82943838ef90675e8f373e833b932a0c9dfd03a9c72638a667d1e",
+          "broker_verified": true,
+          "journal_recovered": true,
+          "reason": "partial close verified by explicit broker remainder record and history",
+          "order": {
+            "ticket": "34614931",
+            "symbol": "EURUSD",
+            "order_type": "buy",
+            "lots": "0.0100000000",
+            "open_price": "1.0821600000",
+            "sl": "1.0801400000",
+            "tp": "1.0861400000",
+            "status": "closed",
+            "broker_time": "2026.12.07 01:23:00",
+            "commission": "-0.0700000000",
+            "swap": "0.0000000000",
+            "profit": "-0.0500000000"
+          },
+          "closed_lots": "0.0100000000",
+          "remaining_ticket": "34614932",
+          "remaining_order": {
+            "ticket": "34614932",
+            "symbol": "EURUSD",
+            "order_type": "buy",
+            "lots": "0.0100000000",
+            "open_price": "1.0821600000",
+            "sl": "1.0801400000",
+            "tp": "1.0861400000",
+            "status": "position",
+            "broker_time": "2026.12.07 01:22:58",
+            "commission": "-0.0600000000",
+            "swap": "0.0000000000",
+            "profit": "-0.1000000000"
+          },
+          "broker_linkage": {
+            "method": "mt4_terminal_remainder_log_v1",
+            "original_ticket": "34614931",
+            "remaining_ticket": "34614932",
+            "record_sha256": "ae3fd46bbbe84f3a863e6a952871589179114ddb5ebe917a66661e29a73217bc",
+            "observed_at": 1796599381345
+          }
+        }
+      }
+    ]
+  },
+  {
+    "case": "eurusd-background-expiry",
+    "plan": {
+      "id": "35d06ef7-dad3-488d-91cc-8e10860722f4",
+      "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+      "version": 1,
+      "approved_version": 1,
+      "state": "expired",
+      "spec": {
+        "title": "Demo background pending expiry; browser closed",
+        "expires_at": 1796599803105,
+        "max_account_risk_usd": "20",
+        "notify_ntfy": false,
+        "steps": [
+          {
+            "id": "entry",
+            "intent": {
+              "action": "open",
+              "symbol": "EURUSD",
+              "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+              "order_type": "buy_limit",
+              "lots": "0.01",
+              "price": "1.0780400000",
+              "sl": "1.0760400000",
+              "tp": "1.0820400000",
+              "max_spread": "0.001",
+              "max_deviation": "0.0005",
+              "max_loss_usd": "10"
+            }
+          },
+          {
+            "id": "modify",
+            "after": "entry",
+            "intent": {
+              "action": "modify",
+              "symbol": "EURUSD",
+              "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+              "position_step": "entry",
+              "price": "1.0770400000",
+              "max_spread": "0.001",
+              "max_deviation": "0.0005",
+              "max_loss_usd": "10"
+            }
+          },
+          {
+            "id": "expiry",
+            "after": "modify",
+            "condition": {
+              "kind": "expiry"
+            },
+            "intent": {
+              "action": "cancel",
+              "symbol": "EURUSD",
+              "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+              "position_step": "entry",
+              "max_spread": "0.001",
+              "max_deviation": "0.0005",
+              "max_loss_usd": "10"
+            }
+          }
+        ]
+      },
+      "digest": "729ae776f85d1371ee789cef65191fbcb480f20a9c34607bf8d9250c7f02c624",
+      "approved_spec": {
+        "title": "Demo background pending expiry; browser closed",
+        "expires_at": 1796599803105,
+        "max_account_risk_usd": "20",
+        "notify_ntfy": false,
+        "steps": [
+          {
+            "id": "entry",
+            "intent": {
+              "action": "open",
+              "symbol": "EURUSD",
+              "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+              "order_type": "buy_limit",
+              "lots": "0.01",
+              "price": "1.0780400000",
+              "sl": "1.0760400000",
+              "tp": "1.0820400000",
+              "max_spread": "0.001",
+              "max_deviation": "0.0005",
+              "max_loss_usd": "10"
+            }
+          },
+          {
+            "id": "modify",
+            "after": "entry",
+            "intent": {
+              "action": "modify",
+              "symbol": "EURUSD",
+              "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+              "position_step": "entry",
+              "price": "1.0770400000",
+              "max_spread": "0.001",
+              "max_deviation": "0.0005",
+              "max_loss_usd": "10"
+            }
+          },
+          {
+            "id": "expiry",
+            "after": "modify",
+            "condition": {
+              "kind": "expiry"
+            },
+            "intent": {
+              "action": "cancel",
+              "symbol": "EURUSD",
+              "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+              "position_step": "entry",
+              "max_spread": "0.001",
+              "max_deviation": "0.0005",
+              "max_loss_usd": "10"
+            }
+          }
+        ]
+      },
+      "conditions": [],
+      "commands": [
+        {
+          "id": "d9b32776-d2f4-46f0-90cf-cd9b4f45cf53",
+          "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+          "request_id": "auto:35d06ef7-dad3-488d-91cc-8e10860722f4:1:entry",
+          "plan_id": "35d06ef7-dad3-488d-91cc-8e10860722f4",
+          "version": 1,
+          "step_id": "entry",
+          "payload": {
+            "action": "open",
+            "symbol": "EURUSD",
+            "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+            "order_type": "buy_limit",
+            "lots": "0.01",
+            "price": "1.0780400000",
+            "sl": "1.0760400000",
+            "tp": "1.0820400000",
+            "max_spread": "0.001",
+            "max_deviation": "0.0005",
+            "max_loss_usd": "10"
+          },
+          "state": "succeeded",
+          "expires_at": 1796599788800,
+          "updated_at": 1796599760024,
+          "result": {
+            "intent_hash": "0904ee1fa3750045d7b5cf4f05681736815d3ea62a8c5476543065ea9dd0122f",
+            "broker_verified": true,
+            "journal_recovered": true,
+            "reason": "broker confirmed",
+            "order": {
+              "ticket": "34614941",
+              "symbol": "EURUSD",
+              "order_type": "buy_limit",
+              "lots": "0.0100000000",
+              "open_price": "1.0780400000",
+              "sl": "1.0760400000",
+              "tp": "1.0820400000",
+              "status": "pending",
+              "broker_time": "2026.12.07 01:29:18",
+              "commission": "0.0000000000",
+              "swap": "0.0000000000",
+              "profit": "0.0000000000"
+            }
+          }
+        },
+        {
+          "id": "60949a49-185a-43e1-afdd-b59a01f39fce",
+          "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+          "request_id": "auto:35d06ef7-dad3-488d-91cc-8e10860722f4:1:expiry",
+          "plan_id": "35d06ef7-dad3-488d-91cc-8e10860722f4",
+          "version": 1,
+          "step_id": "expiry",
+          "payload": {
+            "action": "cancel",
+            "symbol": "EURUSD",
+            "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+            "max_spread": "0.001",
+            "max_deviation": "0.0005",
+            "max_loss_usd": "10",
+            "ticket": "34614941",
+            "expected_order_hash": "df200b179a5560a0f41bc7915ada88272a96f9d7137e7c1c38d823c891719929"
+          },
+          "state": "succeeded",
+          "expires_at": 1796599833804,
+          "updated_at": 1796599805934,
+          "result": {
+            "intent_hash": "7dc383bc1e260df20d2bc7af6a55273c12ba8bd3d950f428b069423d3a5f58d9",
+            "broker_verified": true,
+            "journal_recovered": true,
+            "reason": "broker confirmed",
+            "order": {
+              "ticket": "34614941",
+              "symbol": "EURUSD",
+              "order_type": "buy_limit",
+              "lots": "0.0100000000",
+              "open_price": "1.0770400000",
+              "sl": "1.0760400000",
+              "tp": "1.0820400000",
+              "status": "cancelled",
+              "broker_time": "2026.12.07 01:30:04",
+              "commission": "0.0000000000",
+              "swap": "0.0000000000",
+              "profit": "0.0000000000"
+            }
+          }
+        },
+        {
+          "id": "2c4a9817-3dbd-463e-9604-f65c14a2a7d5",
+          "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+          "request_id": "auto:35d06ef7-dad3-488d-91cc-8e10860722f4:1:modify",
+          "plan_id": "35d06ef7-dad3-488d-91cc-8e10860722f4",
+          "version": 1,
+          "step_id": "modify",
+          "payload": {
+            "action": "modify",
+            "symbol": "EURUSD",
+            "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+            "price": "1.0770400000",
+            "max_spread": "0.001",
+            "max_deviation": "0.0005",
+            "max_loss_usd": "10",
+            "ticket": "34614941",
+            "expected_order_hash": "80d5acdac62ef3b53390613e905f7f4e47258063ef4f6f342744ea3d84bbfdba"
+          },
+          "state": "succeeded",
+          "expires_at": 1796599790897,
+          "updated_at": 1796599762237,
+          "result": {
+            "intent_hash": "c1e3369413cce44805706ad4a9368bc23cb769e5deff614241db8b141254386c",
+            "broker_verified": true,
+            "journal_recovered": true,
+            "reason": "broker confirmed",
+            "order": {
+              "ticket": "34614941",
+              "symbol": "EURUSD",
+              "order_type": "buy_limit",
+              "lots": "0.0100000000",
+              "open_price": "1.0770400000",
+              "sl": "1.0760400000",
+              "tp": "1.0820400000",
+              "status": "pending",
+              "broker_time": "2026.12.07 01:29:18",
+              "commission": "0.0000000000",
+              "swap": "0.0000000000",
+              "profit": "0.0000000000"
+            }
+          }
+        }
+      ]
+    },
+    "execution_commands_posted_by_driver": 0,
+    "manual_reconciliation_calls": 0
+  },
+  {
+    "case": "eurusd-background-partial",
+    "plan": {
+      "id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+      "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+      "version": 1,
+      "approved_version": 1,
+      "state": "active",
+      "spec": {
+        "title": "Demo automatic partial-close recovery; browser closed",
+        "expires_at": 1796600795945,
+        "max_account_risk_usd": "20",
+        "notify_ntfy": false,
+        "steps": [
+          {
+            "id": "entry",
+            "intent": {
+              "action": "open",
+              "symbol": "EURUSD",
+              "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+              "order_type": "buy",
+              "lots": "0.02",
+              "price": "1.0821500000",
+              "sl": "1.0801500000",
+              "tp": "1.0861500000",
+              "max_spread": "0.001",
+              "max_deviation": "0.0005",
+              "max_loss_usd": "10"
+            }
+          },
+          {
+            "id": "partial",
+            "after": "entry",
+            "intent": {
+              "action": "close",
+              "symbol": "EURUSD",
+              "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+              "position_step": "entry",
+              "original_fraction": "0.5",
+              "max_spread": "0.001",
+              "max_deviation": "0.0005",
+              "max_loss_usd": "10"
+            }
+          },
+          {
+            "id": "close",
+            "after": "partial",
+            "intent": {
+              "action": "close",
+              "symbol": "EURUSD",
+              "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+              "position_step": "entry",
+              "original_fraction": "0.5",
+              "max_spread": "0.001",
+              "max_deviation": "0.0005",
+              "max_loss_usd": "10"
+            }
+          }
+        ]
+      },
+      "digest": "827ac52055a2e0a455defe19bbdb12251d8e1a01c4ec448f30ccf8f4f11d677a",
+      "approved_spec": {
+        "title": "Demo automatic partial-close recovery; browser closed",
+        "expires_at": 1796600795945,
+        "max_account_risk_usd": "20",
+        "notify_ntfy": false,
+        "steps": [
+          {
+            "id": "entry",
+            "intent": {
+              "action": "open",
+              "symbol": "EURUSD",
+              "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+              "order_type": "buy",
+              "lots": "0.02",
+              "price": "1.0821500000",
+              "sl": "1.0801500000",
+              "tp": "1.0861500000",
+              "max_spread": "0.001",
+              "max_deviation": "0.0005",
+              "max_loss_usd": "10"
+            }
+          },
+          {
+            "id": "partial",
+            "after": "entry",
+            "intent": {
+              "action": "close",
+              "symbol": "EURUSD",
+              "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+              "position_step": "entry",
+              "original_fraction": "0.5",
+              "max_spread": "0.001",
+              "max_deviation": "0.0005",
+              "max_loss_usd": "10"
+            }
+          },
+          {
+            "id": "close",
+            "after": "partial",
+            "intent": {
+              "action": "close",
+              "symbol": "EURUSD",
+              "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+              "position_step": "entry",
+              "original_fraction": "0.5",
+              "max_spread": "0.001",
+              "max_deviation": "0.0005",
+              "max_loss_usd": "10"
+            }
+          }
+        ]
+      },
+      "conditions": [],
+      "commands": [
+        {
+          "id": "7d4ec20d-e584-41aa-8d6b-199ab0fe1c15",
+          "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+          "request_id": "auto:18f19fd6-b7ac-492f-abf6-a5b6e893baba:1:entry",
+          "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+          "version": 1,
+          "step_id": "entry",
+          "payload": {
+            "action": "open",
+            "symbol": "EURUSD",
+            "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+            "order_type": "buy",
+            "lots": "0.02",
+            "price": "1.0821500000",
+            "sl": "1.0801500000",
+            "tp": "1.0861500000",
+            "max_spread": "0.001",
+            "max_deviation": "0.0005",
+            "max_loss_usd": "10"
+          },
+          "state": "succeeded",
+          "expires_at": 1796600227151,
+          "updated_at": 1796600198549,
+          "result": {
+            "intent_hash": "c3c7c6197848156ad50b09758fc786ec6980dd80f03e92ef0fd564ecb7e74dd7",
+            "broker_verified": true,
+            "journal_recovered": true,
+            "reason": "broker confirmed",
+            "order": {
+              "ticket": "34614958",
+              "symbol": "EURUSD",
+              "order_type": "buy",
+              "lots": "0.0200000000",
+              "open_price": "1.0821500000",
+              "sl": "1.0801500000",
+              "tp": "1.0861500000",
+              "status": "position",
+              "broker_time": "2026.12.07 01:36:37",
+              "commission": "-0.1300000000",
+              "swap": "0.0000000000",
+              "profit": "-0.0800000000"
+            }
+          }
+        },
+        {
+          "id": "9d33bfd1-aeac-4e7f-8264-f8669fb6fb1e",
+          "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+          "request_id": "auto:18f19fd6-b7ac-492f-abf6-a5b6e893baba:1:partial",
+          "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+          "version": 1,
+          "step_id": "partial",
+          "payload": {
+            "action": "close",
+            "symbol": "EURUSD",
+            "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+            "max_spread": "0.001",
+            "max_deviation": "0.0005",
+            "max_loss_usd": "10",
+            "ticket": "34614958",
+            "expected_order_hash": "9e37ddd4fa955a4ca08de38e2d5e86a0355c7c72cbb73cb41b77f500adf7008c",
+            "lots": "0.0100000000"
+          },
+          "state": "succeeded",
+          "expires_at": 1796600229192,
+          "updated_at": 1796600205930,
+          "result": {
+            "intent_hash": "830aa9e3742a03b49c183cf98208839b11df81acf2499a573f65a469651e8ff8",
+            "broker_verified": true,
+            "journal_recovered": true,
+            "reason": "partial close verified by explicit broker remainder record and history",
+            "order": {
+              "ticket": "34614958",
+              "symbol": "EURUSD",
+              "order_type": "buy",
+              "lots": "0.0100000000",
+              "open_price": "1.0821500000",
+              "sl": "1.0801500000",
+              "tp": "1.0861500000",
+              "status": "closed",
+              "broker_time": "2026.12.07 01:36:39",
+              "commission": "-0.0700000000",
+              "swap": "0.0000000000",
+              "profit": "-0.0200000000"
+            },
+            "closed_lots": "0.0100000000",
+            "remaining_ticket": "34614959",
+            "remaining_order": {
+              "ticket": "34614959",
+              "symbol": "EURUSD",
+              "order_type": "buy",
+              "lots": "0.0100000000",
+              "open_price": "1.0821500000",
+              "sl": "1.0801500000",
+              "tp": "1.0861500000",
+              "status": "position",
+              "broker_time": "2026.12.07 01:36:37",
+              "commission": "-0.0600000000",
+              "swap": "0.0000000000",
+              "profit": "-0.0300000000"
+            },
+            "broker_linkage": {
+              "method": "mt4_terminal_remainder_log_v1",
+              "original_ticket": "34614958",
+              "remaining_ticket": "34614959",
+              "record_sha256": "79147925284331ce074a6fe8917de5221998a2a1a976fd88ee99405ed8aa768c",
+              "observed_at": 1796600200223
+            }
+          }
+        },
+        {
+          "id": "b660bd4d-60ec-4f96-a186-6358c8ebf0b4",
+          "account_id": "f39960b8-457e-4de0-9bf3-4ecb4f204092",
+          "request_id": "auto:18f19fd6-b7ac-492f-abf6-a5b6e893baba:1:close",
+          "plan_id": "18f19fd6-b7ac-492f-abf6-a5b6e893baba",
+          "version": 1,
+          "step_id": "close",
+          "payload": {
+            "action": "close",
+            "symbol": "EURUSD",
+            "rule_version": "EURUSD:0.00001000:0.0100:0:0",
+            "max_spread": "0.001",
+            "max_deviation": "0.0005",
+            "max_loss_usd": "10",
+            "ticket": "34614959",
+            "expected_order_hash": "57fdc067195a190a845364e631375b2816993ff8c241b0f0fbb0b5f73b033b52",
+            "lots": "0.0100000000"
+          },
+          "state": "succeeded",
+          "expires_at": 1796600236265,
+          "updated_at": 1796600207933,
+          "result": {
+            "intent_hash": "53e748af3403cd9bbb7467b6983e05c132ba14bfa60f73b77c01c4c153d98813",
+            "broker_verified": true,
+            "journal_recovered": true,
+            "reason": "broker confirmed",
+            "order": {
+              "ticket": "34614959",
+              "symbol": "EURUSD",
+              "order_type": "buy",
+              "lots": "0.0100000000",
+              "open_price": "1.0821500000",
+              "sl": "1.0801500000",
+              "tp": "1.0861500000",
+              "status": "closed",
+              "broker_time": "2026.12.07 01:36:46",
+              "commission": "-0.0600000000",
+              "swap": "0.0000000000",
+              "profit": "-0.0300000000"
+            }
+          }
+        }
+      ]
+    },
+    "execution_commands_posted_by_driver": 0,
+    "manual_reconciliation_calls": 0
+  }
+]

@@ -14,9 +14,9 @@ HOURS = 'https://www.oanda.com/sg-en/trading/hours-of-operation/'
 
 
 def generate(scope, start, end, symbols):
-    supported = {'EUR_USD': 17, 'GBP_USD': 17, 'XAU_USD': 18}
+    supported = {'EUR_USD': 17, 'GBP_USD': 17, 'USD_CAD': 17, 'XAU_USD': 18}
     if not symbols or set(symbols) - supported.keys():
-        raise ValueError('Reviewed SG hours support only EUR_USD, GBP_USD and XAU_USD here')
+        raise ValueError('Reviewed SG hours support only EUR_USD, GBP_USD, USD_CAD and XAU_USD here')
     if (end - start).total_seconds() > 7*86400:
         raise ValueError('Re-review this operational profile at least weekly')
     result = {}

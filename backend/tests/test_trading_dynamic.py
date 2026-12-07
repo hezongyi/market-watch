@@ -16,13 +16,16 @@ from test_trading_management import roundtrip
 from adapters.mt4.agent.mock import MockTerminal
 
 
-def test_existing_self_built_owner_and_frozen_h4_atr(database, monkeypatch):
+@pytest.mark.parametrize("session,verified", [
+    ("scheduled_open", True), ("scheduled_open", False), ("unknown", False), ("closed", True),
+])
+def test_existing_self_built_owner_and_frozen_h4_atr(database, monkeypatch, session, verified):
     from alerts.composite_series import period
 
     composite, revision_id, _ = populated(database, monkeypatch)
     at = 200010000
     quote_state(database, revision_id, at, ready=True)
-    monkeypatch.setattr('alerts.composite_quotes.session_status', lambda *a: {'market_session': 'open'})
+    monkeypatch.setattr('alerts.composite_quotes.session_status', lambda *a: {'market_session': session, 'calendar_verified': verified})
     monkeypatch.setattr('alerts.live_confirmation.health', lambda *a: {})
     with database.begin() as db:
         revision = db.get(CompositeRevision, revision_id)
@@ -30,6 +33,11 @@ def test_existing_self_built_owner_and_frozen_h4_atr(database, monkeypatch):
                                  calendar=revision.rules['aggregation_calendar'], boundary='1.12', direction='above')
         start, end = period(at, 'H4', binding.calendar)
         previous = {'frozen_atr': {'h4_start': start, 'h4_end': end, 'atr': '0.01', 'run_id': 'simulation-fixed-origin'}}
+        if session != "scheduled_open" or not verified:
+            from alerts.capabilities.context import CapabilityError
+            with pytest.raises((ValueError, CapabilityError)):
+                inputs.composite_sample(db, binding, previous, at=at)
+            return
         current = inputs.composite_sample(db, binding, previous, at=at)
         assert current['threshold'] == '1.123'
         assert current['revision'] == revision_id

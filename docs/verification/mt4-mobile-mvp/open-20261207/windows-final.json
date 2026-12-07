@@ -1,0 +1,64 @@
+{
+    "hashes":  [
+                   {
+                       "sha256":  "94a9b721dad65ecb70640076dfb84d182db3341719ef32526f6dc4cfab9bf4f4",
+                       "name":  "MW_DWX_Server_MT4.mq4"
+                   },
+                   {
+                       "sha256":  "c0da427e53430590f8546c17f39b4fcc2d94ebdd2ba3f61ba9b06dfeaeef364f",
+                       "name":  "MW_DWX_Server_MT4.ex4"
+                   },
+                   {
+                       "sha256":  "7f336028d5ae31c71c6e7552246daf5dc61095b225ab6063018781334572abe6",
+                       "name":  "agent.py"
+                   },
+                   {
+                       "sha256":  "7677c7af02dae650dec275f00b304bc132d38c1c9fa78c5ba878e49791ec3a76",
+                       "name":  "reconcile.py"
+                   }
+               ],
+    "diagnostics":  {
+                        "taskState":  "Running",
+                        "executors":  1,
+                        "pythonProcesses":  2,
+                        "automaticTriggers":  0,
+                        "local":  {
+                                      "sampled_at":  1796600294791,
+                                      "demo_binding":  true,
+                                      "currency":  "CHF",
+                                      "snapshot":  {
+                                                       "identity_matches":  true,
+                                                       "file_age_seconds":  0.821,
+                                                       "fresh_file":  true,
+                                                       "sequence":  1,
+                                                       "ea_online":  true,
+                                                       "broker_online":  true,
+                                                       "trading_allowed":  false,
+                                                       "complete":  true,
+                                                       "orders":  0,
+                                                       "history_rows":  14,
+                                                       "history_truncated":  true,
+                                                       "quote_fresh":  {
+                                                                           "EURUSD":  true,
+                                                                           "XAUUSD":  true,
+                                                                           "USDCAD":  true
+                                                                       },
+                                                       "fx_fresh":  true
+                                                   },
+                                      "journal":  {
+                                                      "exists":  true,
+                                                      "commands":  32,
+                                                      "awaiting_result":  0
+                                                  },
+                                      "ea_journal":  {
+                                                         "executing_files":  32,
+                                                         "result_files":  32,
+                                                         "lock_file_exists":  true
+                                                     }
+                                  }
+                    },
+    "lastTemporaryTaskRemoved":  true,
+    "extraChartPresent":  false,
+    "permitDemoTrades":  false
+}
+

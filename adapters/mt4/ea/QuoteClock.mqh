@@ -8,6 +8,7 @@ long quoteUtc[4];
 uint quoteMonotonic[4];
 
 void ObserveQuote(int index,datetime native,double bid,double ask,long utc,uint monotonic,bool receivedTick=false) {
+   if(native<=0 || bid<=0 || ask<bid) { quoteUtc[index]=0; quoteMonotonic[index]=0; }
    bool changed=quoteSeen[index] && native>=quoteNative[index] && (native!=quoteNative[index] || bid!=quoteBid[index] || ask!=quoteAsk[index]);
    if(native>0 && bid>0 && ask>=bid && (changed || receivedTick)) {
       quoteUtc[index]=utc; quoteMonotonic[index]=monotonic;
@@ -27,7 +28,7 @@ void ObserveBrokerQuotes(string receivedSymbol="") {
    }
 }
 bool QuoteFreshAt(int index,long utc,uint monotonic) {
-   return index>=0 && quoteUtc[index]>0 && utc>=quoteUtc[index] && utc-quoteUtc[index]<=15000 &&
+   return index>=0 && index<4 && quoteSeen[index] && quoteUtc[index]>0 && utc>=quoteUtc[index] && utc-quoteUtc[index]<=15000 &&
       (uint)(monotonic-quoteMonotonic[index])<=15000;
 }
 bool QuoteFresh(string symbol) {

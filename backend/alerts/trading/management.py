@@ -51,8 +51,9 @@ def resolve_position(db, acct, plan_id, version, intent):
             fail("TICKET_RELATION_UNKNOWN", "Partial-close remainder requires broker-confirmed linkage")
         ticket = result["remaining_ticket"]
     order = next((o for o in acct.snapshot.get("orders", []) if o["ticket"] == ticket), None)
-    needed_status = "pending" if intent.action == "cancel" else "position"
-    if not order or order["status"] != needed_status:
+    statuses = {"pending"} if intent.action == "cancel" else (
+        {"pending", "position"} if intent.action == "modify" else {"position"})
+    if not order or order["status"] not in statuses:
         fail("DEPENDENCY_PENDING", "Entry has not filled or its live position is not synchronized")
     if Decimal(order["lots"]) != expected_lots:
         fail("MANUAL_POSITION_CONFLICT", "Manual position change conflicts with original shares; no replacement entry")

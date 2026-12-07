@@ -10,11 +10,12 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
-from websockets.exceptions import ConnectionClosed, InvalidStatus
+from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidStatus
 from websockets.sync.client import connect
 
 from .files import FileTerminal
 from .journal import Journal
+from .reconcile import recover
 
 
 def run(config):
@@ -59,7 +60,10 @@ def run(config):
                     elif frame["type"] == "query_results":
                         for key in frame["command_ids"]:
                             result = terminal.query(key) or journal.result(key)
+                            if result and result["state"] == "unknown":
+                                result = recover(config, key) or result
                             if result and result["state"] in {"succeeded", "rejected", "unknown"}:
+                                journal.save_result(key, result)
                                 ws.send(json.dumps({"type": "receipt", "body": result}))
                     # Poll committed pending receipts, independent of the phone/app.
                     for key, in journal.db.execute("SELECT id FROM commands WHERE result IS NOT NULL"):
@@ -69,7 +73,7 @@ def run(config):
                             if result:
                                 journal.save_result(key, result)
                                 ws.send(json.dumps({"type": "receipt", "body": result}))
-        except (OSError, ConnectionClosed, InvalidStatus, TimeoutError):
+        except (OSError, ConnectionClosed, InvalidStatus, InvalidMessage, TimeoutError):
             logging.warning("Bridge transport unavailable; reconnecting without replay")
             time.sleep(5)
 

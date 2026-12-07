@@ -1,0 +1,19 @@
+{
+  "synthetic": true,
+  "currency": "USD",
+  "preserve_ticket": true,
+  "trace": [
+    "one immutable plan approved and activated",
+    "entry: broker committed; receipt lost",
+    "backend/agent/broker restarted; unknown frozen; durable query recovered without execute",
+    "protect: confirmed",
+    "half: confirmed",
+    "rest: confirmed",
+    "pending: confirmed",
+    "expiry: confirmed",
+    "expiry cancelled pending; positive close/cancel evidence archived the plan"
+  ],
+  "commands": 6,
+  "final_orders": 0,
+  "state": "archived"
+}

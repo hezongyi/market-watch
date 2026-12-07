@@ -1,0 +1,82 @@
+[
+    {
+        "operation":  "Stop",
+        "report":  {
+                       "taskState":  "Ready",
+                       "executors":  0,
+                       "pythonProcesses":  0,
+                       "automaticTriggers":  0
+                   }
+    },
+    {
+        "operation":  "Start",
+        "report":  {
+                       "taskState":  "Running",
+                       "executors":  1,
+                       "pythonProcesses":  2,
+                       "automaticTriggers":  0
+                   }
+    },
+    {
+        "operation":  "Start",
+        "report":  {
+                       "taskState":  "Running",
+                       "executors":  1,
+                       "pythonProcesses":  2,
+                       "automaticTriggers":  0
+                   }
+    },
+    {
+        "operation":  "Restart",
+        "report":  {
+                       "taskState":  "Running",
+                       "executors":  1,
+                       "pythonProcesses":  2,
+                       "automaticTriggers":  0
+                   }
+    },
+    {
+        "operation":  "Diagnose",
+        "report":  {
+                       "taskState":  "Running",
+                       "executors":  1,
+                       "pythonProcesses":  2,
+                       "automaticTriggers":  0,
+                       "local":  {
+                                     "sampled_at":  1796569361694,
+                                     "demo_binding":  true,
+                                     "currency":  "CHF",
+                                     "snapshot":  {
+                                                      "identity_matches":  true,
+                                                      "file_age_seconds":  0.4,
+                                                      "fresh_file":  true,
+                                                      "sequence":  1,
+                                                      "ea_online":  true,
+                                                      "broker_online":  true,
+                                                      "trading_allowed":  false,
+                                                      "complete":  true,
+                                                      "orders":  0,
+                                                      "history_rows":  0,
+                                                      "history_truncated":  true,
+                                                      "quote_fresh":  {
+                                                                          "EURUSD":  false,
+                                                                          "XAUUSD":  false,
+                                                                          "USDCAD":  false
+                                                                      },
+                                                      "fx_fresh":  false
+                                                  },
+                                     "journal":  {
+                                                     "exists":  true,
+                                                     "commands":  0,
+                                                     "awaiting_result":  0
+                                                 },
+                                     "ea_journal":  {
+                                                        "executing_files":  0,
+                                                        "result_files":  0,
+                                                        "lock_file_exists":  true
+                                                    }
+                                 }
+                   }
+    }
+]
+

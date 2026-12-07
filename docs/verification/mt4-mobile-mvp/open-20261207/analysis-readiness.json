@@ -1,0 +1,46 @@
+{
+  "dynamic_execution": "blocked",
+  "calendar": {
+    "EURUSD": {
+      "reason": "outside_reviewed_window",
+      "reviewed_start": "2026-10-11T00:00:00Z",
+      "reviewed_end": "2026-10-18T00:00:00Z"
+    },
+    "XAUUSD": {
+      "reason": "outside_reviewed_window",
+      "reviewed_start": "2026-10-11T00:00:00Z",
+      "reviewed_end": "2026-10-18T00:00:00Z"
+    },
+    "USDCAD": {
+      "reason": "missing_profile"
+    }
+  },
+  "changed_calendar_configuration": false,
+  "changed_user_strategy": false,
+  "eurusd_atr_full_origin": {
+    "at": 1796599864143,
+    "symbol": "EURUSD",
+    "run_id": "172b37be620ff04d20b470e4e64f473edbc1b1845ad63b476798837f9d17e2b3",
+    "status": "complete",
+    "algorithm": "observed-v1:fixed-indicator-state-v3",
+    "cursor": 1796594400000,
+    "last_output": {
+      "dependency_origin": 1609711200000,
+      "end": 1796421600000,
+      "initialized": true,
+      "input_quality": {
+        "coverage": "unverified",
+        "dependency_origin": 1609711200000,
+        "provisional": false,
+        "reason_code": null,
+        "required_samples": 15,
+        "sample_size": 9243
+      },
+      "seam_dependency": false,
+      "start": 1796407200000,
+      "values": {
+        "value": 0.002301379573895135
+      }
+    }
+  }
+}
