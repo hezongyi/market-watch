@@ -117,27 +117,23 @@ def full_legacy_upgrade(engine, monkeypatch):
         assert old.chart_alert_id is None and old.evidence == {"legacy": ["kept", 1]}
         migrated_note = db.get(Notification, "legacy-note")
         assert migrated_note.signal_id == old.id and migrated_note.kind == "signal"
-        assert migrated_note.payload == {}
+        assert migrated_note.payload == {} and migrated_note.review_status is None
         queue = db.get(Outbox, "legacy-outbox")
         assert (queue.notification_id, queue.attempts, queue.next_at, queue.error) == (
             "legacy-note", 2, 600_000, "isolated retry",
         )
-        ident = create(db, "full-migration", config(notify_ntfy=True), at=0).id
+        ident = create(db, "full-migration", config(notify_ntfy=True, assistant_review={}), at=0).id
         consume(db, ident, sample(0, 9), detected_at=0)
         for i, price in enumerate([11, 9, 11, 9, 11], 1):
             consume(db, ident, sample(i, price), detected_at=i*300_000)
         assert db.get(ChartAlert, ident).status == "completed"
         assert len(list(db.scalars(select(SignalRow).where(SignalRow.chart_alert_id == ident)))) == 3
-    with pytest.raises(RuntimeError, match="Trading evidence must be retained"):
+    with pytest.raises(RuntimeError, match="Retain observation evidence"):
         command.downgrade(alembic, "r19_native_history_loads")
     with engine.connect() as connection:
-        # The newest trading migration refuses downgrade before any DDL;
-        # application rollback preserves legacy, notification and trading evidence.
-        # A refusal below the head leaves the chain stamped at that revision, so the
-        # schema version is only asserted after rejoining the live head below.
-        assert connection.execute(text("SELECT count(*) FROM signals")).scalar() == 4
-    # Empty market-data branch can downgrade before the populated alert branch
-    # refuses rollback. Rejoin head before testing a full-schema backup.
+        assert connection.scalar(text("SELECT count(*) FROM signals")) == 4
+        assert connection.scalar(text("SELECT count(*) FROM notifications WHERE review_status='pending'")) == 3
+        assert connection.scalar(text("SELECT count(*) FROM notifications WHERE review_status IS NULL")) == 1
     command.upgrade(alembic, "head")
     with engine.connect() as connection:
         from alembic.script import ScriptDirectory
