@@ -26,11 +26,13 @@ from adapters.mt4.agent.mock import MockTerminal
 @pytest.mark.parametrize("currency", ["USD", "CHF"])
 @pytest.mark.parametrize("preserve_ticket", [False, True])
 def test_approved_plan_lifecycle_with_lost_receipt_and_restart(tmp_path, monkeypatch, currency, preserve_ticket):
-    clock = [storage.now_ms()]
+    snap = snapshot().model_dump()
+    # Start the simulated clock at the snapshot, so a real millisecond boundary
+    # cannot make the initial broker facts appear to come from the future.
+    clock = [snap["captured_at"]]
     for module in (bridge, management, service):
         monkeypatch.setattr(module, "now_ms", lambda: clock[0])
     monkeypatch.setattr(mock, "time", SimpleNamespace(time=lambda: clock[0] / 1000))
-    snap = snapshot().model_dump()
     snap["identity"]["currency"] = currency
     if currency == "CHF":
         snap["instruments"][0]["tick_value"] = "0.8"

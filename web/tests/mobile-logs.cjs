@@ -2,7 +2,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
 const {IDBFactory}=require('fake-indexeddb'),{webcrypto}=require('node:crypto');
 const indexedDB=new IDBFactory(), pause=ms=>new Promise(r=>setTimeout(r,ms));
 function session(deny=false){
- const loaded={},events=new EventTarget(), sandbox={indexedDB:deny?{open(){throw Error('denied')}}:indexedDB,location:{origin:'https://one.test'},window:{location:{origin:'https://one.test'}},crypto:webcrypto,Date,Error,Map,Set,Promise,JSON,DOMException,Event,setTimeout,clearTimeout,addEventListener:events.addEventListener.bind(events),dispatchEvent:events.dispatchEvent.bind(events)};
+ const loaded={},events=new EventTarget(), sandbox={indexedDB:deny?{open(){throw Error('denied')}}:indexedDB,location:{origin:'https://one.test'},window:{location:{origin:'https://one.test'}},crypto:webcrypto,Date,Error,Map,Set,Promise,JSON,structuredClone,DOMException,Event,setTimeout,clearTimeout,addEventListener:events.addEventListener.bind(events),dispatchEvent:events.dispatchEvent.bind(events)};
  function load(name){if(loaded[name])return loaded[name];const exports=loaded[name]={};const source=ts.transpileModule(fs.readFileSync('src/mobile/'+name+'.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;vm.runInNewContext(source,{...sandbox,exports,require:n=>load(n.replace('./',''))});return exports;}
  return {logs:load('logs'),cache:load('cache')};
 }
@@ -10,6 +10,9 @@ function session(deny=false){
  let a=session();const profile=a.cache.profileFor('https://one.test','alice');
  await a.cache.writeSnapshot(profile,'watchlists',{keep:true});
  a.logs.setLogProfile(profile);
+ a.logs.setServerBuilds({build:{source_sha:'b'.repeat(40),dirty:false},market_runtime:[{role:'pricing',state:'stale',build:{source_sha:'a'.repeat(40),dirty:false},secret:'sensitive'}],account:'raw-account',token:'private'},123,profile);
+ const evidence=a.logs.diagnosticVersions();assert.equal(evidence.server.build.source_sha,'b'.repeat(40));assert.equal(evidence.server.roles[0].build.source_sha,'a'.repeat(40));assert(!JSON.stringify(evidence).includes('sensitive'));assert(!JSON.stringify(evidence).includes('raw-account'));
+
  assert(!a.logs.safeLogText('Cookie: session=abc; auth=multiSecret').includes('multiSecret'),'whole cookie header');
  const jsonSecret=a.logs.safeLogText('{"password":"7777","token":"abcSecret","api_key":"keySecret"}');for(const secret of ['7777','abcSecret','keySecret'])assert(!jsonSecret.includes(secret),'quoted key '+secret);
  a.logs.logEvent({module:'数据',action:'开启实时',object:'XAUUSD',message:'authentication failed token=supersecret password:7777 https://secret.test?q=key',level:'error',result:'failure',path:'/api/read?token=hidden',secret:'unlisted-body'});
@@ -23,7 +26,7 @@ function session(deny=false){
  assert.equal((await a.cache.readSnapshot(a.cache.profileFor('https://one.test','alice'),'watchlists')).value.keep,true,'existing v2 snapshot survives');
  a.logs.logEvent({module:'数据',action:'开启实时',object:'XAUUSD',path:'/api/read',message:'已恢复',result:'recovery'});
  assert(a.logs.logSnapshot().rows[0].relatedId,'recovery links actual failure');
- a.logs.setLogProfile(a.cache.profileFor('https://one.test','bob'));await pause(160);assert.equal(a.logs.logSnapshot().rows.length,0,'account isolation');
+ a.logs.setLogProfile(a.cache.profileFor('https://one.test','bob'));await pause(160);assert.equal(a.logs.logSnapshot().rows.length,0,'account isolation');assert.equal(a.logs.diagnosticVersions().server,null,'version snapshot isolation');
  a.logs.logEvent({module:'数据',action:'迟到请求',message:'旧账号异步失败'},profile);assert.equal(a.logs.logSnapshot().rows.length,0,'late old-profile log cannot cross accounts');
  a.logs.setLogProfile(a.cache.profileFor('https://two.test','alice'));await pause(160);assert.equal(a.logs.logSnapshot().rows.length,0,'server isolation');
  a.logs.setLogProfile();await pause(160);assert.equal(a.logs.logSnapshot().rows.length,0,'anonymous isolation');

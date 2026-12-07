@@ -629,7 +629,7 @@ const server = http.createServer(async (req, res) => {
 });
 (async () => {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||undefined});
   const context = await browser.newContext({
       viewport: { width: 412, height: 915 },
       isMobile: true,
@@ -1490,6 +1490,9 @@ const server = http.createServer(async (req, res) => {
     assert.deepEqual(remote.content.value.lists[0].symbols,[watchedTicker]);
     await close('自建行情');await setSelection('');remote=savedRemote;
     proof.checks.push('detail has product range and separate tags without technical expansion or group picker; current/all/deleted/no group, reopen duplicate and conflict retry verified');
+    // Public CI covers all data mutations above; the native chart handoff needs
+    // the private licensed library and is executed separately on Ubuntu.
+    if (process.env.MOBILE_DATA_SKIP_PRIVATE_CHART !== "1") {
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await details();
     await dialog("自建行情")
@@ -1514,6 +1517,9 @@ const server = http.createServer(async (req, res) => {
     proof.checks.push(
       "managed chart handoff selects exact MWC identity and releases detail state before returning to another dataset",
     );
+    } else {
+      proof.privateChartHandoff = "deferred: run this script without MOBILE_DATA_SKIP_PRIVATE_CHART against a licensed full build";
+    }
     assert.deepEqual(errors, []);
     proof.passed = true;
     proof.writes = writes.map((w) => ({ path: w.path }));

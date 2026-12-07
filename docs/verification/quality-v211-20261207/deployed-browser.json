@@ -1,0 +1,13 @@
+{
+  "passed": true,
+  "checks": [
+    "login via existing session flow",
+    "executing Web and API build 288e59cb",
+    "independent trading role disclosure",
+    "actual finite profile revision retained",
+    "missing profiles explicitly shown",
+    "existing trading drawer read-only"
+  ],
+  "browser_tls": "certificate bypass for screenshot only; HTTPS chain verified separately with configured CA",
+  "errors": []
+}

@@ -48,6 +48,13 @@ def router(authenticated):
                 'account_scope': scope}.items())]
         return {'provider': provider_status(), 'datasets': datasets}
 
+    @routes.get('/session-config')
+    def session_config():
+        from .live_session_health import summary
+
+        with transaction() as db:
+            return summary(db)
+
     @routes.post("/demand")
     def demand(body: Demand):
         with transaction() as db:

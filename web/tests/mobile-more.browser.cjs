@@ -5,15 +5,27 @@ const {chromium,expect}=require('@playwright/test');
 const dist=path.resolve('dist'),out=process.env.MOBILE_MORE_OUTPUT||'/tmp/mw-mobile-more';
 fs.mkdirSync(out,{recursive:true});
 let logged=true,healthReads=0,failHealth=false,holdHealth=false,releaseHealth;
-let healthResult={version:'fixture-1',ntfy_configured:true,delivery_enabled:true,chart_alerts:{loop:{state:'idle'}}};
+const fixtureBuild={source_sha:'b'.repeat(40),source_tag:null,dirty:false,built_at:'2026-12-06T00:00:00Z'};
+let manifestBuild=JSON.parse(fs.readFileSync(path.join(dist,'build-info.json'),'utf8'));
+let healthResult={build:fixtureBuild,market_runtime:[{role:'pricing',state:'stale',checked_at:Date.now()-600000,build:{...fixtureBuild,source_sha:'a'.repeat(40)}},{role:'realtime',state:'missing'}],version:'fixture-1',ntfy_configured:true,delivery_enabled:true,chart_alerts:{loop:{state:'idle'}}};
+let sessionReads=0,failSessions=false,holdSessions=false,releaseSessions,cancelledSessions=0;
+let sessionStatus='expiring';
+const sessionFixture=()=>({checked_at:Date.now(),expiring_within_ms:86400000,unused_profiles:[],items:[{dataset_id:'fixture',identity:{source:'oanda',channel:'v20',environment:'practice',provider_symbol:'USD_CAD'},profile_revision:'fixture-week',reviewed_start:'2026-12-06T00:00:00Z',reviewed_end:'2026-12-13T00:00:00Z',status:sessionStatus,market_session:'closed'}]});
 const streams=new Set(),errors=[],requests=[];
 const record={id:'fixture-record',title:'行情数据连接恢复 · 长标题布局检查',message:'供应商已恢复连接，历史告警记录仍可查阅。',instrument:'EURUSD',severity:'info',occurred_at:Date.now(),handled_at:null};
 const server=http.createServer(async(req,res)=>{
  const url=new URL(req.url,'http://localhost');let raw='';for await(const c of req)raw+=c;
  const json=(v,status=200)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(v));};
+ if(url.pathname==='/m/shell-manifest.json')return json({version:'fixture-shell',files:[],build:manifestBuild});
  if(url.pathname.startsWith('/api/'))requests.push({path:url.pathname,method:req.method});
  if(url.pathname==='/api/session')return logged?json({csrf:'test',subject:'admin'}):json({},401);
  if(url.pathname==='/api/logout'){logged=false;return json({ok:true});}
+ if(url.pathname==='/api/market-data/live/session-config'){
+  sessionReads++;res.on('close',()=>{if(!res.writableEnded)cancelledSessions++});
+  if(holdSessions)await new Promise(resolve=>releaseSessions=resolve);
+  if(res.destroyed)return;
+  return failSessions?json({detail:'时段配置暂时不可用',retryable:false},500):json(sessionFixture());
+ }
  if(url.pathname==='/api/health'){
   healthReads++;if(holdHealth)await new Promise(resolve=>releaseHealth=resolve);
   return failHealth?json({detail:'健康状态暂时不可用'},503):json(healthResult);
@@ -39,7 +51,7 @@ const server=http.createServer(async(req,res)=>{
 });
 (async()=>{
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
- const browser=await chromium.launch(),context=await browser.newContext({viewport:{width:375,height:812},isMobile:true,hasTouch:true,serviceWorkers:'block'}),page=await context.newPage();
+ const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||undefined}),context=await browser.newContext({viewport:{width:375,height:812},isMobile:true,hasTouch:true,serviceWorkers:'block'}),page=await context.newPage();
  const proof={screenshots:[],layouts:[],errors,checks:[]};
  page.on('pageerror',e=>errors.push(e.message));
  await context.addInitScript(()=>{
@@ -64,11 +76,16 @@ const server=http.createServer(async(req,res)=>{
    await page.setViewportSize({width,height:812});if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('button',{name:/显示主题/}).click();await expect(page.locator('.mobile-app')).toHaveAttribute('data-theme',theme);await expect(page.getByRole('button',{name:/显示主题/})).toContainText(theme==='dark'?'深色':'浅色');await page.evaluate(font=>{document.documentElement.style.fontSize=font+'px'},font);
    await shot(`more-${theme}-${width}-${font}`);await audit();
    const rows=await page.locator('.mobile-setting-row').evaluateAll(els=>els.map(el=>({height:el.getBoundingClientRect().height,width:el.getBoundingClientRect().width,separator:getComputedStyle(el).borderBottomWidth,overflow:el.scrollWidth>el.clientWidth+1})));
-   assert(rows.every(r=>r.height>=48&&!r.overflow));assert.equal(rows[0].separator,'1px','consecutive settings have a quiet separator');assert.equal(rows[2].separator,'0px','group ends without a boxed edge');proof.layouts.push({theme,width,font,rows});
+   assert(rows.every(r=>r.height>=48&&!r.overflow));const groups=await page.locator('.mobile-setting-group').evaluateAll(els=>els.map(el=>[...el.querySelectorAll('.mobile-setting-row')].map(row=>getComputedStyle(row).borderBottomWidth)).filter(rows=>rows.length));assert(groups.every(rows=>rows.at(-1)==='0px'&&rows.slice(0,-1).every(border=>border==='1px')),'each settings group has separators only between its rows');proof.layouts.push({theme,width,font,rows});
    if(width===375){for(const [label,name] of [['连接状态','connection'],['后台通知','notifications'],['检查更新','update'],['关于守望','about']]){
     await page.getByRole('button',{name:new RegExp(label)}).click();await shot(`${name}-${theme}-${font}`);await audit();
     if(name==='about'){
      await expect(dialog().getByText('fixture-webview',{exact:true})).toHaveCount(0);
+     await expect(dialog().getByText('bbbbbbbbbbbb',{exact:true})).toBeVisible();
+     await dialog().getByRole('button',{name:'后台版本',exact:true}).click();
+     await expect(dialog()).toContainText('aaaaaaaaaaaa');
+     await expect(dialog()).toContainText('心跳陈旧');
+     await expect(dialog()).toContainText('未知');
      await dialog().getByRole('button',{name:'运行环境',exact:true}).click();
      await expect(dialog().getByText('fixture-webview',{exact:true})).toBeVisible();await shot(`environment-${theme}-${font}`);
     }
@@ -82,7 +99,7 @@ const server=http.createServer(async(req,res)=>{
   await page.getByRole('button',{name:/显示主题/}).click();await expect(page.locator('.mobile-app')).toHaveAttribute('data-theme',themeBefore);
   await page.getByRole('button',{name:/连接状态/}).click();
   holdHealth=true;await dialog().getByRole('button',{name:'刷新服务状态',exact:true}).click();await expect.poll(()=>Boolean(releaseHealth)).toBe(true);
-  await expect(dialog().getByRole('button',{name:'正在刷新…',exact:true})).toBeDisabled();holdHealth=false;releaseHealth();
+  await expect(dialog().getByRole('button',{name:'正在刷新…',exact:true})).toBeDisabled();await page.evaluate(()=>dispatchEvent(new Event('online')));holdHealth=false;releaseHealth();
   await expect(dialog().getByRole('button',{name:'刷新服务状态',exact:true})).toBeEnabled();
   failHealth=true;await dialog().getByRole('button',{name:'刷新服务状态',exact:true}).click();
   await expect(dialog().getByRole('alert')).toContainText('健康状态暂时不可用');await expect(page.locator('.mobile-toast')).toHaveCount(0);failHealth=false;
@@ -91,8 +108,17 @@ const server=http.createServer(async(req,res)=>{
   await expect(page.getByRole('alertdialog')).toHaveCount(0);await expect(dialog()).toHaveAccessibleName('连接状态');
   assert.equal(requests.filter(r=>r.path==='/api/logout').length,0,'cancel server switch never logs out');
   await close();
+  const executing=JSON.parse(fs.readFileSync(path.join(dist,'build-info.json'),'utf8'));
+  manifestBuild={...executing,built_at:'2030-01-01T00:00:00Z'};
+  if(!manifestBuild.source_sha)manifestBuild.source_sha='c'.repeat(40);
   await page.getByRole('button',{name:/检查更新/}).click();
+  await expect(dialog()).toContainText('可用网页更新');
   await expect(dialog().getByRole('alert')).toHaveCount(0);await close();
+  await page.getByRole('button',{name:/关于守望/}).click();
+  await dialog().getByRole('button',{name:'运行环境',exact:true}).click();
+  await expect(dialog()).not.toContainText('2030-01-01');
+  if(executing.source_sha)await expect(dialog()).toContainText(executing.source_sha);
+  await close();
   await page.getByRole('button',{name:/连接状态/}).click();
   await dialog().getByRole('button',{name:'刷新服务状态',exact:true}).click();
   await expect(dialog().getByRole('alert')).toHaveCount(0);
@@ -144,7 +170,7 @@ const server=http.createServer(async(req,res)=>{
     await page.evaluate(()=>{window.copiedLog='';Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.copiedLog=text}}});});
     await row.locator('.mobile-log-summary').click();await row.getByRole('button',{name:'复制条目',exact:true}).click();await expect(row.getByRole('button',{name:'已复制',exact:true})).toBeVisible();assert((await page.evaluate(()=>window.copiedLog)).includes('健康状态'));
     const downloadPromise=page.waitForEvent('download');await dialog().getByRole('button',{name:'导出脱敏日志',exact:true}).click();const download=await downloadPromise;
-    const data=JSON.parse(fs.readFileSync(await download.path(),'utf8'));assert(data.timezone);assert(data.entries.some(r=>r.message.includes('健康状态')));assert(!JSON.stringify(data).includes('test-csrf'));
+    const data=JSON.parse(fs.readFileSync(await download.path(),'utf8'));assert.equal(data.versions.server.build.source_sha,'b'.repeat(40));assert(data.versions.server.roles.some(r=>r.build.source_sha==='a'.repeat(40)));assert(data.timezone);assert(data.entries.some(r=>r.message.includes('健康状态')));assert(!JSON.stringify(data).includes('test-csrf'));
    }
    await close();
   }
@@ -180,6 +206,31 @@ const server=http.createServer(async(req,res)=>{
   await shot('connection-offline');await close();
   await context.setOffline(false);await page.evaluate(()=>dispatchEvent(new Event('online')));
   await expect(page.getByRole('button',{name:/连接状态/})).not.toContainText('等待连接');
+  await page.clock.install();
+  await page.getByRole('button',{name:/连接状态/}).click();
+  await page.getByRole('button',{name:/^时段配置/}).click();
+  await expect(dialog()).toContainText('即将到期');await expect(dialog()).toContainText('休市');
+  sessionStatus='expired';const beforeExpiry=sessionReads;
+  await page.clock.fastForward(31_000);
+  await expect.poll(()=>sessionReads).toBeGreaterThan(beforeExpiry);
+  await expect(dialog()).toContainText('已到期');
+  sessionStatus='valid';await dialog().getByRole('button',{name:'刷新时段配置',exact:true}).click();
+  await expect(dialog().getByRole('button',{name:/^时段配置/})).toContainText('有效');
+  failSessions=true;
+  await dialog().getByRole('button',{name:'刷新时段配置',exact:true}).click();
+  await expect(dialog()).toContainText('时段配置暂时不可用');await expect(dialog()).toContainText('上次核对');
+  await expect(dialog().getByRole('button',{name:/^时段配置/})).toContainText('上次核对');failSessions=false;
+  await dialog().getByRole('button',{name:'刷新时段配置',exact:true}).click();
+  await expect(dialog().getByText('时段配置暂时不可用',{exact:true})).toHaveCount(0);
+  holdSessions=true;
+  await dialog().getByRole('button',{name:'刷新时段配置',exact:true}).click();
+  await expect.poll(()=>Boolean(releaseSessions)).toBe(true);
+  await page.evaluate(()=>dispatchEvent(new Event('mw-mobile-back',{cancelable:true})));
+  await page.clock.runFor(500);await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect.poll(()=>cancelledSessions).toBeGreaterThan(0);
+  holdSessions=false;releaseSessions();
+  const afterClose=sessionReads;await page.clock.fastForward(61_000);assert.equal(sessionReads,afterClose,'closed details stop reads');
+  proof.sessionChecks=['finite session expiry auto-refresh','separate closed-market state','read failure retains timestamped evidence','recovery and close cancellation'];
   await page.getByRole('button',{name:'退出登录',exact:true}).click();await expect(page.getByLabel('密码',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'登录',exact:true})).toBeEnabled();assert.equal(requests.filter(r=>r.path==='/api/logout').length,1);
   assert.deepEqual(errors,[]);

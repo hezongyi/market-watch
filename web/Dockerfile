@@ -6,7 +6,8 @@ COPY web/ ./
 COPY advanced-host/ /app/advanced-host/
 ARG NATIVE_RESERVE_ENABLED=true
 ENV NATIVE_RESERVE_ENABLED=${NATIVE_RESERVE_ENABLED}
-RUN npm run build
+ARG MW_BUILD_INFO={}
+RUN MW_BUILD_INFO="$MW_BUILD_INFO" npm run build
 FROM nginx:1.28-alpine
 COPY --from=build /app/web/dist /usr/share/nginx/html
 COPY --from=build /app/web/src/app/MAGIC_UI_LICENSE.md /usr/share/nginx/html/MAGIC_UI_LICENSE.md

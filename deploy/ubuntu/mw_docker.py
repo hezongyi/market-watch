@@ -140,24 +140,60 @@ def register(task, project, purpose):
     )
 
 
+def source_identity(context):
+    """Read the source context's own Git identity, never an unrelated --repo."""
+    def git(*values):
+        return subprocess.check_output(
+            ["git", "-C", str(context), *values], stderr=subprocess.DEVNULL).decode().strip()
+
+    try:
+        if not git("ls-files", "--", "."):
+            return {"source_sha": None, "source_tag": None, "dirty": None}
+        commit = git("rev-parse", "HEAD")
+        dirty = bool(git("status", "--porcelain"))
+        tag = None
+        if not dirty:
+            try:
+                tag = git("describe", "--tags", "--exact-match", "HEAD")
+            except subprocess.CalledProcessError:
+                pass
+        return {"source_sha": commit, "source_tag": tag, "dirty": dirty}
+    except (OSError, subprocess.CalledProcessError):
+        return {"source_sha": None, "source_tag": None, "dirty": None}
+
+
+def context_labels(labels, context):
+    identity = source_identity(context)
+    return {**labels, PREFIX + "commit": identity["source_sha"] or "",
+            PREFIX + "source-tag": identity["source_tag"] or "",
+            PREFIX + "dirty": str(identity["dirty"]).lower() if identity["dirty"] is not None else "unknown",
+            "org.opencontainers.image.revision": identity["source_sha"] or "",
+            "org.opencontainers.image.version": identity["source_tag"] or "",
+            "org.opencontainers.image.created": labels[PREFIX + "built-at"]}
+
+
+def artifact_build_arg(labels):
+    return "MW_BUILD_INFO=" + json.dumps({
+        "source_sha": labels.get(PREFIX + "commit") or None,
+        "source_tag": labels.get(PREFIX + "source-tag") or None,
+        "dirty": {"true": True, "false": False}.get(labels.get(PREFIX + "dirty")),
+        "built_at": labels.get(PREFIX + "built-at"),
+    }, separators=(",", ":"))
+
+
 def labels_for(args):
     valid_name(args.task)
     project = valid_name(args.project or args.task)
-    repo = Path(args.repo).resolve()
-    commit = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"]).decode().strip()
-    dirty = bool(subprocess.check_output(["git", "-C", str(repo), "status", "--porcelain"]))
     built = now()
     expires = (built + dt.timedelta(days=args.retain_days)).isoformat()
-    labels = {
+    labels = context_labels({
         PREFIX + "managed": "true",
         PREFIX + "task": args.task,
         PREFIX + "project": project,
         PREFIX + "purpose": args.purpose,
-        PREFIX + "commit": commit,
-        PREFIX + "dirty": str(dirty).lower(),
         PREFIX + "built-at": built.isoformat(),
         PREFIX + "expires-at": expires if args.purpose in ("development", "acceptance") else "",
-    }
+    }, Path(args.repo).resolve())
     register(args.task, project, args.purpose)
     return labels
 
@@ -269,6 +305,8 @@ def build(docker, args):
         if args.context
         else (repo / {"api": ".", "web": "."}[args.component])
     )
+    if args.context:
+        labels = context_labels(labels, context)
     file = (
         Path(args.file).resolve()
         if args.file
@@ -292,7 +330,10 @@ def build(docker, args):
     for k, v in labels.items():
         cmd += ["--label", k + "=" + v]
     for v in args.build_arg:
+        if v.split("=", 1)[0] == "MW_BUILD_INFO":
+            raise ValueError("MW_BUILD_INFO is derived from the actual build context")
         cmd += ["--build-arg", v]
+    cmd += ["--build-arg", artifact_build_arg(labels)]
     with base_contexts(docker, [file], args.base_source) as bases:
         for ref, source in bases.items():
             cmd += ["--build-context", ref + "=" + source]
@@ -318,7 +359,7 @@ def compose(docker, args):
         cmd += ["--file", str(Path(file).resolve())]
     config = docker.json(*cmd, "config", "--format", "json")  # Never print config/env.
     services = {
-        name: {"build": {"labels": labels}}
+        name: {"build": {"labels": context_labels(labels, Path(value["build"]["context"]))}}
         for name, value in config["services"].items()
         if value.get("build")
     }
@@ -326,7 +367,8 @@ def compose(docker, args):
         raise ValueError("Compose project has no buildable services")
     for name, value in config["services"].items():
         if name in services:
-            check_build_tag(docker, value.get("image") or args.project + "-" + name, labels)
+            check_build_tag(docker, value.get("image") or args.project + "-" + name,
+                            services[name]["build"]["labels"])
     # Compose/Bake consumes a small JSON override, including the image labels.
     files = []
     for value in config["services"].values():
@@ -336,6 +378,8 @@ def compose(docker, args):
     with base_contexts(docker, files, args.base_source) as bases:
         for value in services.values():
             value["build"]["additional_contexts"] = bases
+            value["build"]["args"] = {"MW_BUILD_INFO": artifact_build_arg(
+                value["build"]["labels"]).split("=", 1)[1]}
         with tempfile.NamedTemporaryFile(mode="w", suffix=".json") as f:
             json.dump({"services": services}, f)
             f.flush()

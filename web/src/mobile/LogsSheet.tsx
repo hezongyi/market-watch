@@ -15,7 +15,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "./components/ui/collapsible";
-import { logSnapshot, subscribeLogs, refreshLogs, type LogEntry } from "./logs";
+import { diagnosticVersions, logSnapshot, subscribeLogs, refreshLogs, type LogEntry } from "./logs";
 const time = (value: number) =>
   displayTime(value);
 const label = (row: LogEntry) =>
@@ -174,6 +174,7 @@ export default function LogsSheet({
                       JSON.stringify(
                         {
                           exportedAt: new Date().toISOString(),
+                          versions: diagnosticVersions(),
                           timezone:
                             displayZone(),
                           entries: state.rows,
