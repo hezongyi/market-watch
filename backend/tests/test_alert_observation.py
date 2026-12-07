@@ -1,5 +1,6 @@
 """Review state is per event and independent of alert edits, phone delivery and trading."""
 import json
+import os
 from uuid import uuid4
 
 import pytest
@@ -10,6 +11,7 @@ from alerts.chart_alert_service import consume, create, edit
 from alerts.storage import Outbox
 from sqlalchemy import select
 from test_chart_alert_service import config, sample
+from test_provider_postgres import provider_pg as provider_pg
 
 
 def test_paired_crossing_and_claim(database):
@@ -96,3 +98,38 @@ async def test_weekly_bootstrap_error_is_attached_to_event(tmp_path, monkeypatch
     monkeypatch.setattr(runner, "weekly_session", unavailable)
     await runner.process(call, tmp_path, tmp_path, 900)
     assert [(w["event_id"], w["status"], w["session_id"]) for w in writes] == [("new-week", "failed", None)]
+
+
+@pytest.mark.skipif(not os.getenv("TEST_POSTGRES_URL"), reason="Requires isolated Ubuntu PostgreSQL")
+def test_concurrent_claims_are_serialized_in_postgres(provider_pg):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from alerts.storage import Instrument
+
+    factory, _ = provider_pg
+    with factory.begin() as db:
+        db.add(Instrument(id="EURUSD", symbol="EUR_USD", label="fixture", source="dukascopy",
+                          basis="bid", calendar="ny17", precision=5, enabled=True))
+    with factory.begin() as db:
+        ident = create(db, "pg-claim", config(assistant_review={}), at=300000).id
+        consume(db, ident, sample(1, 9), detected_at=300001)
+        event_id = consume(db, ident, sample(2, 11), detected_at=600001).id
+    gate = Barrier(2)
+
+    def claim(session_id):
+        with factory.begin() as db:
+            gate.wait(timeout=5)
+            try:
+                update_review(None, ReviewUpdate(event_id=event_id, session_id=session_id,
+                              status="running", idempotency_key=session_id), db)
+                return session_id
+            except CapabilityError as exc:
+                assert exc.code == "BUSINESS_CONFLICT"
+                return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        winners = list(filter(None, pool.map(claim, [str(uuid4()), str(uuid4())])))
+    assert len(winners) == 1
+    with factory() as db:
+        assert app.read_event(db, event_id)["assistant_review"]["session_id"] == winners[0]
