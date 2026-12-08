@@ -99,7 +99,7 @@ const originalMount=MWChartAdapter.mount;MWChartAdapter.mount=(root,app)=>origin
 });
 (async()=>{
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
- const browser=await chromium.launch(),context=await browser.newContext({viewport:{width:412,height:915},isMobile:true,hasTouch:true,serviceWorkers:'block'}),page=await context.newPage();
+ const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE}),context=await browser.newContext({viewport:{width:412,height:915},isMobile:true,hasTouch:true,serviceWorkers:'block'}),page=await context.newPage();
  // Replay the APK navigation policy: a blob iframe is cancelled before its
  // document can request any bundles. Normal same-origin HTTPS frames pass.
  await context.addInitScript(()=>{
@@ -308,6 +308,21 @@ const originalMount=MWChartAdapter.mount;MWChartAdapter.mount=(root,app)=>origin
   await page.evaluate(ticker=>new Promise((resolve,reject)=>{const r=indexedDB.open('mw-mobile',2);r.onerror=()=>reject(r.error);r.onsuccess=()=>{const db=r.result,tx=db.transaction('records','readwrite');tx.objectStore('records').put({value:ticker,readAt:Date.now()},[location.origin,'admin',1,'chart-selection']);tx.oncomplete=()=>{db.close();resolve();};tx.onerror=()=>reject(tx.error);};}),ticker);await page.reload();
   await expect(page.getByRole('status',{name:'准备图表'})).toBeVisible();await shot('loading-dark-412');
   catalogMode='ok';releaseCatalog();await widgetReady();await expect(page.locator('.mobile-chart-canvas iframe')).toHaveAttribute('src',/\/charting_library_[a-f0-9]+\/sameorigin\.html$/);await shot('chart-dark-412');
+  if(process.env.MOBILE_CHART_PULL_ONLY){
+    const toolbar=native().locator('.mw-mobile-header-row').first();
+    await expect(toolbar).toBeVisible();
+    const box=await toolbar.boundingBox(), x=box.x+60, y=box.y+box.height/2;
+    const touch=await context.newCDPSession(page);
+    const fresh=page.waitForRequest(req=>['/api/charts/data','/api/charts/history-loads'].includes(new URL(req.url()).pathname));
+    await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
+    for(let i=1;i<=7;i++)await touch.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x,y:y+24*i}]});
+    await expect(page.getByText('松开刷新',{exact:true})).toBeVisible();
+    await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    const payload=(await fresh).postDataJSON(), query=payload.query || payload;
+    assert.equal(query.instrument,id);
+    await widgetReady();assert.deepEqual(errors,[]);
+    console.log('PASS native chart toolbar pull reads the selected instrument');return;
+  }
   if(process.env.MOBILE_CHART_TIMEZONE_ONLY){
     await require('./mobile-chart-timezone.scenario.cjs')({page,widgetReady,shot,errors,requests,getZone:()=>displayTimezone,setFailure:value=>displayFailure=value});return;
   }

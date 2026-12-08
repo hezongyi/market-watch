@@ -78,7 +78,11 @@ export default function TradingPage({ online, target, session }: { online: boole
   const targetRequest = useRef<AbortController | null>(null);
   const activeAccount = useRef("");
   activeAccount.current = accountId;
-  function selectAccount(id: string) {
+  function selectAccount(id: string, freshSnapshot = false) {
+    if (id !== activeAccount.current && !freshSnapshot) {
+      setVerifiedRead(false);
+      setRefresh(value => value + 1);
+    }
     targetRequest.current?.abort();
     activeAccount.current = id; session.selected = id;
     setAccountId(id); setSheetOpen(false); setSheet(undefined); closeAccounts();
@@ -122,7 +126,7 @@ export default function TradingPage({ online, target, session }: { online: boole
           const result = await trading.accounts(controller.signal);
           if (stopped) return;
           if (!result.items.some(a => a.id === activeAccount.current)) {
-            selectAccount((result.items.find(a => a.identity.environment === "demo") ?? result.items[0])?.id || "");
+            selectAccount((result.items.find(a => a.identity.environment === "demo") ?? result.items[0])?.id || "", true);
           }
           session.accounts = result.items; session.readAt = Date.now();
           setAccounts(result.items); setReadAt(session.readAt); setVerifiedRead(true); setError("");
@@ -132,7 +136,7 @@ export default function TradingPage({ online, target, session }: { online: boole
     }
     void load();
     return () => { stopped = true; clearTimeout(timer); controller.abort(); };
-  }, [online, refresh, expanded, session, accountId]);
+  }, [online, refresh, expanded, session]);
   useEffect(() => {
     eventPageRequest.current?.abort(); setEventPageBusy(false);
     if (eventsAccount.current !== account?.id) {

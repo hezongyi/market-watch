@@ -659,7 +659,7 @@ export default forwardRef<
           latest={()=>{void chart.current?.update({type:"mobile-command",action:"latest-event"});setEventStatus({status:"latest",reason:""});}} />}
         <div className="chart-workspace" style={{"--chart-toolbar-height":`${toolbarHeight}px`} as React.CSSProperties} aria-busy={!ready && !failure}>
           <div className="mobile-chart-canvas" ref={root} />
-          <PagePullRefresh surface={root} toolbar enabled={visible && ready && chartOnline && !priceEditorOpen && !confirmLeave}
+          <PagePullRefresh surface={root} toolbar enabled={visible && ready && !priceEditorOpen && !confirmLeave}
             refreshing={pulling} refresh={() => {
               setPulling(true);
               void Promise.resolve(chart.current?.update({ type: "mobile-pull-refresh" }))

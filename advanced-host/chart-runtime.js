@@ -3266,10 +3266,10 @@ function completeRequest(m) {
 }
 async function update(m) {
   if (disposed) return;
-  if(m.type==='mobile-pull-refresh' && mobileMode && ready && !loading) {
+  if(m.type==='mobile-pull-refresh' && mobileMode && ready) {
     const active=widget.activeChart();
     const symbol=active.symbolExt?.()?.ticker || active.symbol();
-    await reloadHistory(symbol,active.resolution());
+    if(!await reloadHistory(symbol,active.resolution())) throw Error('图表暂未刷新，请稍后下拉重试');
     return;
   }
   if(m.type==='mobile-history-refreshed' && mobileMode && Object.values(frames).includes(m.timeframe)) {
