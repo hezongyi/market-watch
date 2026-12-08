@@ -10,6 +10,7 @@ const previous = process.env.MOBILE_PREVIOUS_DIST;
 assert.ok(previous, 'Set MOBILE_PREVIOUS_DIST to a previous mobile build');
 const current = path.resolve('dist');
 let deployed = previous;
+let damageEntry = false;
 const missing = new Set();
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
@@ -24,6 +25,9 @@ const server = http.createServer((req, res) => {
     return send(200, 'application/json', JSON.stringify(replies[url.pathname] ?? {}));
   }
   // Reproduce a previously cached /m/ response while the new assets are deployed.
+  if (damageEntry && /^\/m\/index\.[a-f0-9]+\.html$/.test(url.pathname)) {
+    return send(200, 'text/html', fs.readFileSync(path.join(previous,'m/index.html')));
+  }
   const entry = url.pathname === '/m/' || url.pathname === '/m/more';
   const file = entry ? path.join(previous,'m/index.html') : path.join(deployed,url.pathname);
   if (!fs.existsSync(file)) {
@@ -36,9 +40,13 @@ const server = http.createServer((req, res) => {
 
 (async () => {
   await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
-  const browser = await chromium.launch({executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE});
+  const profile = fs.mkdtempSync(path.join(require('node:os').tmpdir(),'mw-shell-profile-'));
+  const launch = () => chromium.launchPersistentContext(profile,{
+    executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
+    viewport:{width:375,height:812},hasTouch:true,isMobile:true,
+  });
+  let context = await launch();
   try {
-    const context = await browser.newContext({viewport:{width:375,height:812},hasTouch:true,isMobile:true});
     const origin = 'http://127.0.0.1:' + server.address().port;
     const page = await context.newPage();
     await page.goto(origin+'/m/more');
@@ -46,6 +54,25 @@ const server = http.createServer((req, res) => {
     await page.reload();
     await expect(page.getByRole('heading',{name:'我的守望'})).toBeVisible();
     deployed = current;
+    await page.evaluate(() => localStorage.setItem('mw-upgrade-fixture','retained'));
+    if (fs.readdirSync(path.join(current,'m')).some(name=>/^index\.[a-f0-9]+\.html$/.test(name))) {
+      damageEntry = true;
+      const state = await page.evaluate(async () => {
+        const reg = await navigator.serviceWorker.ready;
+        const result = new Promise(resolve => reg.addEventListener('updatefound',() => {
+          const worker = reg.installing;
+          worker.addEventListener('statechange',() => {
+            if (worker.state === 'redundant' || worker.state === 'installed') resolve(worker.state);
+          });
+        }, {once:true}));
+        await reg.update();
+        return result;
+      });
+      assert.equal(state,'redundant','HTTP 200 containing the wrong HTML must not install');
+      await page.reload();
+      await expect(page.getByRole('heading',{name:'我的守望'})).toBeVisible();
+      damageEntry = false;
+    }
     await page.getByRole('button',{name:/检查更新/}).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByRole('button',{name:'检查更新',exact:true}).click();
@@ -54,17 +81,18 @@ const server = http.createServer((req, res) => {
     const entryScript = fs.readFileSync(path.join(current,'m/index.html'),'utf8').match(/<script[^>]+src="([^"]+)"/)[1];
     async function boots(p) {
       const script = await p.locator('script[type=module][src]').getAttribute('src');
-      const mounted = await p.getByRole('navigation',{name:'主导航'}).isVisible().catch(()=>false);
       try {await expect(p.getByRole('navigation',{name:'主导航'})).toBeVisible({timeout:3500});}
-      catch {return {script,mounted,missing:[...missing]};}
+      catch {return {script,mounted:false,missing:[...missing]};}
       return {script,mounted:true};
     }
     const updated = await boots(page);
-    await page.close();
+    await context.close();
+    context = await launch();
     const reopened = await context.newPage();
     await reopened.goto(origin+'/m/');
     const result = {updated, reopened:await boots(reopened)};
+    assert.equal(await reopened.evaluate(()=>localStorage.getItem('mw-upgrade-fixture')),'retained');
     console.log(JSON.stringify(result));
     assert.deepEqual(result, {updated:{script:entryScript,mounted:true},reopened:{script:entryScript,mounted:true}});
-  } finally {await browser.close();server.closeAllConnections();server.close();}
+  } finally {await context.close();server.closeAllConnections();server.close();fs.rmSync(profile,{recursive:true,force:true});}
 })().catch(error=>{console.error(error);process.exitCode=1;});
