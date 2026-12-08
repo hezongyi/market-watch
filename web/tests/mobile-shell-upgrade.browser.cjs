@@ -92,7 +92,11 @@ const server = http.createServer((req, res) => {
     await reopened.goto(origin+'/m/');
     const result = {updated, reopened:await boots(reopened)};
     assert.equal(await reopened.evaluate(()=>localStorage.getItem('mw-upgrade-fixture')),'retained');
-    console.log(JSON.stringify(result));
+    await context.setOffline(true);
+    await reopened.reload();
+    const offline = await boots(reopened);
+    console.log(JSON.stringify({...result,offline}));
+    assert.deepEqual(offline,{script:entryScript,mounted:true},'installed shell can still boot offline');
     assert.deepEqual(result, {updated:{script:entryScript,mounted:true},reopened:{script:entryScript,mounted:true}});
   } finally {await context.close();server.closeAllConnections();server.close();fs.rmSync(profile,{recursive:true,force:true});}
 })().catch(error=>{console.error(error);process.exitCode=1;});
