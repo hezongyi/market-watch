@@ -163,7 +163,8 @@ const server = http.createServer(async (req, res) => {
   await expect(primary).toHaveText('9,880.00');await expect(drawdown).toHaveText('−1.20%');
   await expect(trade.locator('.trading-assets')).not.toContainText(/EURUSD|已暂停开仓/);
   await expect(trade.getByText(/逐时数据/)).toHaveCount(0);
-  await trade.locator('.equity-facts dd').first().click();
+  const facts=await trade.locator('.equity-facts dd').first().boundingBox();
+  await page.touchscreen.tap(facts.x+facts.width/2,facts.y+facts.height/2);
   await expect(dialog().getByText('EURUSD 报价过期')).toBeVisible();
   await expect(dialog().getByRole('button',{name:'手动恢复开仓'})).toBeDisabled();
   await close();
