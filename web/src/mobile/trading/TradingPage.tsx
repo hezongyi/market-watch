@@ -50,7 +50,7 @@ function AccountIdentity({ account, channel, trigger = false }: { account: Accou
 }
 
 export default function TradingPage({ online, target, session }: { online: boolean; target: URLSearchParams; session: TradingSession }) {
-  const surface = useRef<HTMLElement>(null);
+  const surface = useRef<HTMLDivElement>(null);
   const [pulling, setPulling] = useState(false);
   const [verifiedRead, setVerifiedRead] = useState(false);
   const eventPageRequest = useRef<AbortController | null>(null);
@@ -88,6 +88,7 @@ export default function TradingPage({ online, target, session }: { online: boole
     setAccountId(id); setSheetOpen(false); setSheet(undefined); closeAccounts();
     setTab("overview"); setEvents([]); setEventCursor(null); setExpanded(false); setError("");
   }
+  useEffect(() => { if (surface.current) surface.current.scrollTop = 0; }, [accountId, tab]);
   const targetAccount = target.get("account"), targetPlan = target.get("plan"), targetCommand = target.get("command");
   const openedTarget = useRef("");
   useEffect(() => {
@@ -128,6 +129,7 @@ export default function TradingPage({ online, target, session }: { online: boole
           if (!result.items.some(a => a.id === activeAccount.current)) {
             selectAccount((result.items.find(a => a.identity.environment === "demo") ?? result.items[0])?.id || "", true);
           }
+          result.items.forEach(a => session.rememberEquity(a));
           session.accounts = result.items; session.readAt = Date.now();
           setAccounts(result.items); setReadAt(session.readAt); setVerifiedRead(true); setError("");
         }
@@ -207,7 +209,7 @@ export default function TradingPage({ online, target, session }: { online: boole
       <ChevronRight aria-hidden="true" />
     </Button>;
   }
-  return <section ref={surface} className="mobile-content mobile-controls mobile-trading trading-page" aria-label="交易">
+  return <section className="mobile-content mobile-controls mobile-trading trading-page" aria-label="交易">
     <MobileOverlaysProvider>
     <header className="mobile-title">
       <Button variant="plain" className="mobile-group-button trading-account-trigger" aria-label={account ? `选择交易账户，当前为${accountMode(account)} ${account.identity.currency}，${account.identity.broker} ${account.display_login ?? account.identity.login}，${channelStates[channel].label}` : "选择交易账户"}
@@ -216,6 +218,9 @@ export default function TradingPage({ online, target, session }: { online: boole
       </Button>
 
     </header>
+      <Tabs swipe value={tab} onValueChange={v => setTab(String(v))}>
+        {account && <div className="mobile-page-tabs-nav"><TabsList variant="line" aria-label="交易视图">{[["overview", "概览"], ["plans", "计划"], ["orders", "订单"], ["events", "记录"]].map(([value, label]) => <TabsTrigger value={value} key={value}>{label}</TabsTrigger>)}</TabsList></div>}
+        <div className="trading-panel-scroll" ref={surface}>
     <PagePullRefresh surface={surface} enabled={online && !sheetOpen && !accountsOpen && !busy && !snapshotPageBusy}
       scope={accountId + tab} refreshing={pulling} refresh={() => {setPulling(true); changed();}} />
     {!online && <p className="trading-notice" role="status">当前离线，仅显示本次页面已读取的状态。交易操作已停用。</p>}
@@ -224,8 +229,6 @@ export default function TradingPage({ online, target, session }: { online: boole
     {targetCommand && targetAccount === account?.id && <p className="trading-hash">关联指令：{targetCommand}</p>}
     {!account ? <p className="trading-empty" role="status">{readAt ? "当前账户不可用。请核对账户授权。" : !online ? "尚无可显示的账户快照" : error ? "未能读取账户，请刷新重试" : ""}</p> : <>
       {optionalBlockers.length > 0 && <div role="status" className="trading-notice"><CirclePause aria-hidden="true" /><div><strong>交易暂不可用</strong><p>{optionalBlockers.map(b => blockerLabels[b] || b).join("、")}</p></div></div>}
-      <Tabs swipe value={tab} onValueChange={v => setTab(String(v))}>
-        <div className="mobile-page-tabs-nav"><TabsList variant="line" aria-label="交易视图">{[["overview", "概览"], ["plans", "计划"], ["orders", "订单"], ["events", "记录"]].map(([value, label]) => <TabsTrigger value={value} key={value}>{label}</TabsTrigger>)}</TabsList></div>
         <TabsPanels>
         <TabsContent value="overview">
           <TradingOverview session={session} key={account.id} account={account} online={online} unavailable={unavailable} active={tab === "overview"} refresh={refresh} changed={changed} />
@@ -281,8 +284,9 @@ export default function TradingPage({ online, target, session }: { online: boole
           {eventCursor && <Button variant="outline" disabled={!online || eventPageBusy} onClick={() => void olderEvents()}>更早记录</Button>}
         </TabsContent>
         </TabsPanels>
+        </>}
+        </div>
       </Tabs>
-    </>}
     <MobileSheet title={sheet?.kind === "plan" ? "审阅交易计划" : `审阅${account ? accountMode(account) : ""}交易`} open={sheetOpen && !!account && sheetAccountId.current === account.id} dirty={dirty} dismissible={!busy} close={() => setSheetOpen(false)} onClosed={() => setSheet(undefined)}>
       {account && account.id === sheetAccountId.current && sheet?.kind === "order" && <TradingOrderSheet key={`${sheet.action}-${sheet.order?.ticket || "new"}`} account={account} online={canDraft} executable={!disabled} order={sheet.order} action={sheet.action} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
       {account && account.id === sheetAccountId.current && sheet?.kind === "plan" && <TradingPlanSheet key={`${account.id}-${sheet.plan.id}`} accountLabel={`${accountMode(account)} · ${account.identity.login}`} accountId={account.id} plan={sheet.plan} disabled={disabled} changed={changed} busyChanged={setBusy} />}

@@ -28,11 +28,9 @@ function points(history?: EquityHistory): Point[] {
 }
 
 function Plot({ data, average, currency }: { data: Point[]; average: boolean; currency: string }) {
-  const [selected, setSelected] = useState<number>();
   const last = data.at(-1);
-  const focus = data.find(p => p.hour === selected) || last;
   const values = data.flatMap(p => [p.real, p.equity, average ? p.average : null].filter((n): n is number => n !== null));
-  if (!last || !focus || !values.length) return <p className="equity-chart-empty">等待首条有效小时记录</p>;
+  if (!last || !values.length) return <p className="equity-chart-empty">等待首条有效小时记录</p>;
   const low = Math.min(...values), high = Math.max(...values);
   const pad = Math.max((high - low) * .1, Math.abs(high) * .0001, .01);
   const first = data[0].hour, span = last.hour - first;
@@ -59,33 +57,20 @@ function Plot({ data, average, currency }: { data: Point[]; average: boolean; cu
     finish();
     return lines.join(" ");
   }
-  function selectAt(fraction: number) {
-    const time = first + Math.max(0, Math.min(1, fraction)) * span;
-    setSelected(data.reduce((a, b) => Math.abs(a.hour-time) <= Math.abs(b.hour-time) ? a : b).hour);
-  }
   const fmt = (v: number | null) => v == null ? "—" : v.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
   const date = (t: number) => new Intl.DateTimeFormat("zh-CN", {month: "numeric", day: "numeric", timeZone: displayZone()}).format(t);
   return <>
     <div className="equity-plot">
-      <svg viewBox="0 0 300 114" preserveAspectRatio="none" aria-label={`权益趋势，${currency}，最高 ${fmt(high)}，最低 ${fmt(low)}`} role="img"
-        onPointerDown={e => {const box = e.currentTarget.getBoundingClientRect(); selectAt((e.clientX-box.left)/box.width);}}>
+      <svg viewBox="0 0 300 114" preserveAspectRatio="none" aria-label={`权益趋势，${currency}，最高 ${fmt(high)}，最低 ${fmt(low)}`} role="img">
         {[7, 56, 105].map(y => <line key={y} x2="300" y1={y} y2={y} className="equity-grid" />)}
         <path d={paths("real", true)} className="equity-area" />
         <path d={paths("equity")} className="equity-line broker" />
         <path d={paths("real")} className="equity-line real" />
         {average && <path d={paths("average")} className="equity-line average" />}
-        {selected != null && <line x1={x(focus.hour)} x2={x(focus.hour)} y2="112" className="equity-guide" />}
       </svg>
       <span className="equity-axis"><span>{fmt(high)}</span>{high !== low && <span>{fmt(low)}</span>}</span>
     </div>
     <div className="equity-dates"><span>{date(first)}</span><span>{date(last.hour)}</span></div>
-    <details className="equity-values" open={selected != null || undefined} onToggle={e => { if (!e.currentTarget.open) setSelected(undefined); }}>
-      <summary>逐时数据 · {displayTime(focus.hour)}</summary>
-      {data.length > 1 && <input aria-label="选择小时记录" type="range" min="0" max={data.length-1}
-        value={data.indexOf(focus)} onChange={e => setSelected(data[Number(e.target.value)].hour)} />}
-      <p>真实权益 {fmt(focus.real)} · 账户权益 {fmt(focus.equity)} {currency}</p>
-      {average && <p>7 日均线 {fmt(focus.average)}</p>}
-    </details>
   </>;
 }
 

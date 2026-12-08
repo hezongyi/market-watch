@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { readSnapshot } from "../cache";
 import { Info } from "lucide-react";
 import { errorMessage } from "../../api";
 import MobileSelect from "../MobileSelect";
@@ -7,7 +8,24 @@ import { Button } from "../components/ui/button";
 import { displayTime } from "../displayTime";
 import EquityChart from "./EquityChart";
 import { money } from "./format";
-import { trading, type TradingSession, type Account } from "./trading";
+import { equityReadingKeys, trading, type EquityReading, type TradingSession, type Account } from "./trading";
+
+// Disk restoration only supplies display values. A newer broker read always wins.
+function useLastReading(session: TradingSession, key: string) {
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    if (!session.profile || session.readings.has(key)) return;
+    let active = true;
+    void readSnapshot<EquityReading>(session.profile, key).then(row => {
+      if (active && row && !session.readings.has(key)) {
+        session.readings.set(key, row.value);
+        redraw(n => n + 1);
+      }
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [session, key]);
+  return session.readings.get(key);
+}
 
 export default function TradingOverview({ session, account, online, unavailable, active, refresh, changed }: {
   session: TradingSession; account: Account; online: boolean; unavailable: boolean; active: boolean; refresh: number; changed(): void;
@@ -18,9 +36,14 @@ export default function TradingOverview({ session, account, online, unavailable,
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const { snapshot, equity_risk: risk, identity: { currency } } = account;
-  const reason = unavailable && risk?.real_equity != null ? `上次更新 ${displayTime(snapshot.captured_at, true)}` : risk?.reason;
-  const value = risk?.real_equity;
-  const pct = risk?.percent == null ? null : Number(risk.percent);
+  const keys = equityReadingKeys(account);
+  const lastReal = useLastReading(session, keys.real), savedDrawdown = useLastReading(session, keys.drawdown);
+  const lastDrawdown = risk?.year == null || savedDrawdown?.year === risk.year ? savedDrawdown : undefined;
+  const value = risk?.real_equity ?? lastReal?.value;
+  const currentPct = risk?.percent == null ? null : Number(risk.percent);
+  const pct = currentPct ?? (lastDrawdown ? Number(lastDrawdown.value) : null);
+  const band = currentPct == null ? lastDrawdown?.band : risk?.band;
+  const retained = (risk?.real_equity == null && value != null) || (currentPct == null && pct != null);
   function close() { setDetails(false); setConfirm(undefined); setReference(undefined); setError(""); }
   async function applyReference() {
     if (!reference) return;
@@ -41,12 +64,10 @@ export default function TradingOverview({ session, account, online, unavailable,
     <section className="trading-assets" aria-label="账户资金">
       <button type="button" className="equity-head" onClick={() => setDetails(true)} aria-haspopup="dialog">
         <span className="equity-primary"><span className="equity-label">真实权益 <small>{currency}</small> <Info size={13} /></span>
-          <strong>{value == null ? "—" : money(value)}</strong></span>
-        <span className="equity-comparison"><span className="equity-label">较年度高点</span>
-          <b data-band={pct == null ? "unknown" : risk?.band}>{pct == null ? "—" : (pct < 0 ? "−" : pct > 0 ? "+" : "") + Math.abs(pct).toFixed(2) + "%"}</b></span>
+          <strong>{value == null ? "待计算" : money(value)}</strong></span>
+        <span className="equity-comparison"><span className="equity-label">最大回撤</span>
+          <b data-band={band}>{pct == null ? "待计算" : (pct < 0 ? "−" : pct > 0 ? "+" : "") + Math.abs(pct).toFixed(2) + "%"}</b></span>
       </button>
-      {(reason || risk?.basis_reason) && <p className="equity-note" role="status">{reason || risk?.basis_reason}</p>}
-      {risk?.paused && <Button className="equity-pause" variant="outline" onClick={() => setDetails(true)}>已暂停开仓 · 查看</Button>}
       <dl className="equity-facts">{[["账户权益", snapshot.equity], ["余额", snapshot.balance], ["可用保证金", snapshot.free_margin]].map(([label, amount]) =>
         <div key={label}><dt>{label}</dt><dd>{amount == null ? "—" : money(amount)}</dd></div>)}</dl>
     </section>
@@ -56,6 +77,9 @@ export default function TradingOverview({ session, account, online, unavailable,
       <div className="mobile-trading equity-detail">
         {confirm ? <p>恢复后，已批准计划可以继续新增风险。每次提交仍会试算年度回撤。</p> : <>
           <p>假设所有持仓按止损价退出，所有挂单按委托价成交后也按止损价退出，账户预计剩余的金额。跳空、滑点和成交费用会影响实际结果。</p>
+          {retained && <p>概览保留了上次有效的计算结果。</p>}
+          {risk?.reason && <p>{risk.reason}</p>}
+          {risk?.paused && <p>已暂停开仓</p>}
           {risk?.basis_reason && <p role="status">{risk.basis_reason}</p>}
           <dl className="mobile-facts">
             <div><dt>风控年度</dt><dd><MobileSelect label="风控参考年度" disabled={busy || unavailable || !risk?.years?.length}
@@ -71,12 +95,12 @@ export default function TradingOverview({ session, account, online, unavailable,
             <div><dt>高点时间</dt><dd>{displayTime(risk?.peak_at ?? undefined)}</dd></div>
             {risk?.adjusted_peak && Number(risk.peak) !== Number(risk.adjusted_peak) && <div><dt>出入金校正后高点</dt><dd>{money(risk.adjusted_peak)} {currency}</dd></div>}
           </dl>
-          <p className="more-description">回撤按真实权益与所选年度已观测的账户权益高点计算。达到 5% 提醒关注，达到 10% 预警，超过 15% 暂停新增风险。撤单、减仓和收紧止损仍可操作。</p>
+          <p className="more-description">卡片的「最大回撤」表示当前真实权益相对所选年度账户权益高点的变化，已校正出入金。达到 5% 提醒关注，达到 10% 预警，超过 15% 暂停新增风险。撤单、减仓和收紧止损仍可操作。</p>
         </>}
         {error && <p role="alert">{error}</p>}
-        {risk?.paused && !reference && <Button disabled={busy || unavailable || pct == null || pct < -15}
+        {risk?.paused && !reference && <Button disabled={busy || unavailable || currentPct == null || currentPct < -15}
           onClick={() => confirm ? void resume() : risk.paused_at && setConfirm({ at: risk.paused_at, key: crypto.randomUUID() })}>{busy ? "处理中…" : confirm ? "确认恢复开仓" : "手动恢复开仓"}</Button>}
-        {risk?.paused && (pct == null || pct < -15) && <p className="more-description">回撤回到 15% 以内且数据有效后可恢复。</p>}
+        {risk?.paused && (currentPct == null || currentPct < -15) && <p className="more-description">回撤回到 15% 以内且数据有效后可恢复。</p>}
       </div>
     </MobileSheet>
   </>;

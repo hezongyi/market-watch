@@ -78,7 +78,8 @@ const server = http.createServer(async (req, res) => {
  const close = async () => { const handle = await dialog().elementHandle(); await dialog().getByRole('button', { name: '关闭', exact: true }).click(); await expect.poll(() => handle.evaluate(el => el.isConnected)).toBe(false); };
  const open = async () => { await nav.getByRole('link', { name: '交易', exact: true }).click(); await expect(trade).toBeVisible(); };
  const touch = await context.newCDPSession(page);
- const pull = async (surface = trade) => {
+ const pull = async (surface = trade.locator('.trading-panel-scroll')) => {
+  await surface.evaluate(el => {el.scrollTop=0;});
   await page.evaluate(() => window.scrollTo(0,0));
   const box = await surface.boundingBox();
   const x = box.x + box.width - 32, y = Math.max(box.y, 0) + 24;
@@ -145,6 +146,36 @@ const server = http.createServer(async (req, res) => {
   const channelIcon = trade.locator('.trading-account-trigger .trading-channel');
   await expect(trade.getByText('连接与报价')).toHaveCount(0);
   await expect(channelIcon).toHaveAttribute('title','交易通道就绪');
+  const header = trade.getByRole('tablist'), primary = trade.locator('.equity-primary strong'), drawdown = trade.locator('.equity-comparison b');
+  await expect(trade.getByText('最大回撤',{exact:true})).toBeVisible();
+  const beforeRisk = {...account.equity_risk};
+  account.equity_risk = {...beforeRisk, real_equity:null, percent:null, reason:'EURUSD 报价过期', band:'unknown', paused:true};
+  const bar = await header.boundingBox(), scroll = trade.locator('.trading-panel-scroll'), pane = await scroll.boundingBox();
+  const xPull = pane.x+90, yPull = pane.y+18;
+  await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:xPull,y:yPull}]});
+  for(let i=1;i<=7;i++)await touch.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:xPull,y:yPull+24*i}]});
+  const indicator=trade.getByText('松开刷新',{exact:true});
+  await expect(indicator).toBeVisible();
+  assert(Math.abs((await header.boundingBox()).y-bar.y)<1);
+  assert((await indicator.boundingBox()).y>=bar.y+bar.height-1);
+  const refreshed=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/trading/accounts'&&r.ok());
+  await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await refreshed;
+  await expect(primary).toHaveText('9,880.00');await expect(drawdown).toHaveText('−1.20%');
+  await expect(trade.locator('.trading-assets')).not.toContainText(/EURUSD|已暂停开仓/);
+  await expect(trade.getByText(/逐时数据/)).toHaveCount(0);
+  await trade.locator('.equity-facts dd').first().click();
+  await expect(dialog().getByText('EURUSD 报价过期')).toBeVisible();
+  await expect(dialog().getByRole('button',{name:'手动恢复开仓'})).toBeDisabled();
+  await close();
+  // Returning to a fresh Web document can still recover each last valid reading.
+  await page.reload();await expect(primary).toHaveText('9,880.00');await expect(drawdown).toHaveText('−1.20%');
+  account.equity_risk = {...account.equity_risk,real_equity:'0'};
+  await pull();await expect(primary).toHaveText('0.00');await expect(drawdown).toHaveText('−1.20%');
+  account.equity_risk = {...account.equity_risk,year:2025};
+  await pull();await expect(drawdown).toHaveText('待计算');
+  account.equity_risk = {...beforeRisk,percent:'0'};
+  await pull();await expect(drawdown).toHaveText('0.00%');await expect(primary).toHaveText('9,880.00');
+  account.equity_risk = beforeRisk;
   for (const blocker of ['EA_ONLINE', 'BROKER_ONLINE', 'TRADING_ALLOWED', 'SNAPSHOT_STALE']) {
    account.blockers = [blocker];
    await pull();

@@ -1,3 +1,4 @@
+import { writeSnapshot, type Profile } from "../cache";
 import { api } from "../../api";
 
 export type Order = { ticket: string; symbol: string; order_type: string; lots: string;
@@ -45,7 +46,32 @@ export const actions: Record<string, string> = { open: "开仓 / 挂单", modify
 export const orderTypes = [ { value: "buy", label: "市价买入" }, { value: "sell", label: "市价卖出" },
   { value: "buy_limit", label: "买入限价" }, { value: "sell_limit", label: "卖出限价" },
   { value: "buy_stop", label: "买入止损挂单" }, { value: "sell_stop", label: "卖出止损挂单" } ];
+export type EquityReading = { value: string; band?: EquityRisk["band"]; year?: number };
+
+export function equityReadingKeys(account: Account) {
+  const prefix = JSON.stringify(["equity-card", account.id, account.identity.currency]);
+  return { real: prefix, drawdown: prefix + "/drawdown" };
+}
+
 export class TradingSession {
+  constructor(readonly profile?: Profile) {}
+  readonly readings = new Map<string, EquityReading>();
+
+  rememberEquity(account: Account) {
+    const risk = account.equity_risk;
+    if (!risk) return;
+    const keys = equityReadingKeys(account);
+    const save = (key: string, value: string, band?: EquityRisk["band"], year?: number) => {
+      const previous = this.readings.get(key);
+      if (previous?.value === value && previous.band === band && previous.year === year) return;
+      const reading = {value, band, year};
+      this.readings.set(key, reading);
+      if (this.profile) void writeSnapshot(this.profile, key, reading).catch(() => {});
+    };
+    if (risk.real_equity != null) save(keys.real, risk.real_equity);
+    if (risk.percent != null && risk.year != null) save(keys.drawdown, risk.percent, risk.band, risk.year);
+  }
+
   accounts: Account[] = [];
   selected = "";
   readAt?: number;

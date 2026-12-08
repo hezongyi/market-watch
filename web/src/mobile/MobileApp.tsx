@@ -111,7 +111,7 @@ export default function MobileApp() {
     const target = profile || profileFor(window.location.origin, "anonymous");
     return Object.fromEntries(["图表", "自选", "数据", "告警", "更多", "行情"].map(module => [module, (value: string) => logFailure(module, "运行反馈", value, undefined, target)]));
   }, [profile?.origin, profile?.subject, profile?.generation]);
-  const tradingSession = useMemo(() => new TradingSession(), [profile?.origin, profile?.subject, profile?.generation]);
+  const tradingSession = useMemo(() => new TradingSession(profile), [profile?.origin, profile?.subject, profile?.generation]);
   const preparation = useMemo(() => profile && verified
     ? mobileChartPreparation(profile) : undefined,
     [profile?.origin, profile?.subject, profile?.generation, verified]);
