@@ -15,7 +15,7 @@ from alerts.trading.domain import check_intent, digest, order_hash
 
 def snapshot():
     at = now_ms()
-    return s.Snapshot(cash_operations=[], broker_clock=at // 1000, identity={"broker": "mock", "server": "demo", "login": "123456",
+    return s.Snapshot(broker_credit="0", closed_net="0", cash_operations=[], broker_clock=at // 1000, identity={"broker": "mock", "server": "demo", "login": "123456",
         "environment": "demo", "currency": "USD", "terminal_id": "isolated-mock"},
         sequence=1, captured_at=at, ea_online=True, broker_online=True, trading_allowed=True,
         balance="10000", equity="10000", free_margin="10000", instruments=[{

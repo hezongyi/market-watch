@@ -20,7 +20,9 @@ def calendar_year(at):
 
 def drawdown(real, peak):
     if real is not None and peak is not None and D(peak) > 0:
-        return (real - D(peak)) * 100 / D(peak)
+        # Remove only Decimal division noise after capital scaling. Display rounds separately.
+        value = (real - D(peak)) * 100 / D(peak)
+        return round(value, 12) if abs(value) < 1_000_000 else value
     return None
 
 
@@ -77,6 +79,24 @@ def record_hour(db, acct, at, *, snap=None, real=None, reason="该小时未收�
         row.balance, row.equity, row.free_margin = (snap[k] for k in ("balance", "equity", "free_margin"))
 
 
+def settlement(db, acct, snap):
+    """Wait for balance and broker history to agree, in either arrival order."""
+    if (snap.get("cash_operations") is None or not snap.get("broker_clock")
+            or snap.get("closed_net") is None or snap.get("broker_credit") is None):
+        return "等待券商资金流水"
+    capital = D(snap["balance"]) + D(snap["broker_credit"])
+    ledger = D(snap["closed_net"]) + sum(D(op["amount"]) for op in snap["cash_operations"])
+    # A constant offset supports a terminal whose loaded history starts after inception.
+    key = "trading.equity.ledger:" + acct.id
+    anchor = db.get(Preference, key)
+    offset = capital - ledger
+    if not anchor:
+        db.add(Preference(key=key, value={"offset": format(offset, "f")}))
+    elif abs(offset - D(anchor.value["offset"])) >= D("0.01"):
+        return "资金变动待券商流水核对"
+    return None
+
+
 def apply_cash(db, acct, row, previous, flows, equity, at):
     # A transfer during a disconnect or at New Year still belongs to the account.
     ledger = previous or row
@@ -106,7 +126,8 @@ def observe(db, acct, snap):
     real, reason = scenario(snap, at)
     equity = D(snap["equity"])
     flows = snap.get("cash_operations")
-    flow_ready = flows is not None and bool(snap.get("broker_clock"))
+    basis_reason = settlement(db, acct, snap) if valid else "等待完整券商快照"
+    flow_ready = basis_reason is None
     if valid and flow_ready:
         previous = None
         if row is None:
@@ -140,7 +161,7 @@ def observe(db, acct, snap):
         years = list(db.scalars(select(m.EquityYear.year).where(m.EquityYear.account_id == acct.id)
                                 .order_by(m.EquityYear.year.desc())))
     snap["equity_risk"] = {
-        "basis_ready": flow_ready and valid, "calendar_year": year, "year": fixed or year, "fixed_year": fixed,
+        "basis_reason": basis_reason, "basis_ready": flow_ready and valid, "calendar_year": year, "year": fixed or year, "fixed_year": fixed,
         "years": years, "started_at": baseline.started_at if baseline else None, "peak_at": baseline.peak_at if baseline else None,
         "peak": baseline.peak if baseline else None, "adjusted_peak": baseline.adjusted_peak if baseline else None,
         "paused": bool(row and row.paused), "paused_at": row.paused_at if row else None, "hour": hour,
@@ -157,7 +178,7 @@ def view(acct, at):
     return {**{k: state.get(k) for k in ("year", "fixed_year", "calendar_year", "years", "started_at", "peak_at", "peak", "adjusted_peak", "paused", "paused_at")},
             "difference": format(real - D(peak), "f") if real is not None and pct is not None else None,
             "hour_complete": bool(state.get("hour_complete")),
-            "basis_reason": None if state.get("basis_ready") else "等待券商资金流水",
+            "basis_reason": state.get("basis_reason") or ("年度高点缺少可比较资金基准" if peak is not None and D(peak) <= 0 else None),
             "real_equity": format(real, "f") if real is not None else None,
             "percent": format(pct, "f") if pct is not None else None, "band": band(pct), "reason": reason}
 
@@ -185,7 +206,7 @@ def check_change(acct, intent, ticket, reference, rule, at):
         fail("DEPENDENCY_PENDING", "等待券商更新上一笔指令的账户快照")
     state = snap.get("equity_risk", {})
     if snap.get("cash_operations") is None or state.get("basis_ready") is False:
-        fail("EQUITY_BASIS_PENDING", "等待券商资金流水核对年度基准")
+        fail("EQUITY_BASIS_PENDING", state.get("basis_reason") or "等待券商资金流水核对年度基准")
     if state.get("paused"):
         fail("EQUITY_PAUSED", "年度回撤已触发暂停开仓，可撤单、减仓或收紧止损")
     real, reason = scenario(snap, at)

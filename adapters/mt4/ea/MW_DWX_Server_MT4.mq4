@@ -4,7 +4,7 @@
 // Project changes: exact demo binding, atomic snapshots, durable UUID journal,
 // generation/deadline fencing, ticket preconditions, omitted protection retention.
 #property strict
-#property version "1.103"
+#property version "1.104"
 #include "QuoteClock.mqh"
 
 input string TerminalId = "SET-ISOLATED-DEMO-ID";
@@ -124,24 +124,29 @@ void Publish() {
       if(!OrderSelect(k,SELECT_BY_POS,MODE_HISTORY) || OrderType()>5) continue;
       if(!first) history+=","; first=false; history+=SelectedOrder(true); count++;
    }
-   static string cash="["; static int scanned=-1; static double previousBalance=0,previousCredit=0;
+   static string cash="["; static int scanned=-1; static uint lastScan=0;
+   static double previousBalance=0,previousCredit=0,closedNet=0;
    double balance=AccountBalance(),credit=AccountCredit();
-   if(scanned!=historyTotal || previousBalance!=balance || previousCredit!=credit) {
-   cash="["; bool firstCash=true; bool cashComplete=true;
-   for(int h=historyTotal-1;h>=0;h--) {
-      if(!OrderSelect(h,SELECT_BY_POS,MODE_HISTORY)) {cashComplete=false;continue;}
-      if(OrderType()!=6 && OrderType()!=7) continue; // MT4 balance and credit operations.
-      if(!firstCash) cash+=","; firstCash=false;
-      cash+="{\"ticket\":"+Q(IntegerToString(OrderTicket()))+",\"amount\":"+N(OrderProfit())+
-         ",\"broker_time\":"+IntegerToString((long)OrderOpenTime())+"}";
-   }
-   scanned=cashComplete?historyTotal:-1; previousBalance=balance; previousCredit=credit;
-   if(!cashComplete) complete=false;
+   if(scanned!=historyTotal || previousBalance!=balance || previousCredit!=credit || GetTickCount()-lastScan>=60000) {
+      cash="["; closedNet=0; bool firstCash=true,cashComplete=true;
+      for(int h=historyTotal-1;h>=0;h--) {
+         if(!OrderSelect(h,SELECT_BY_POS,MODE_HISTORY)) {cashComplete=false;continue;}
+         if(OrderType()<=5) {
+            closedNet+=OrderProfit()+OrderSwap()+OrderCommission();
+            continue;
+         }
+         if(OrderType()!=6 && OrderType()!=7) continue; // Balance and credit operations.
+         if(!firstCash) cash+=","; firstCash=false;
+         cash+="{\"ticket\":"+Q(IntegerToString(OrderTicket()))+",\"amount\":"+N(OrderProfit())+
+            ",\"broker_time\":"+IntegerToString((long)OrderOpenTime())+"}";
+      }
+      scanned=cashComplete?historyTotal:-1; previousBalance=balance; previousCredit=credit; lastScan=GetTickCount();
+      if(!cashComplete) complete=false;
    }
    if(balance!=AccountBalance() || credit!=AccountCredit() || OrdersHistoryTotal()!=historyTotal) complete=false;
    Atomic("snapshot.json","{\"identity\":"+Identity()+",\"sequence\":1,\"captured_at\":"+IntegerToString(utc)+
-      ",\"cash_operations\":"+cash+"],\"broker_clock\":"+IntegerToString((long)TimeCurrent())+",\"ea_online\":true,\"broker_online\":"+B(IsConnected())+",\"trading_allowed\":"+B(Permitted())+
-      ",\"balance\":"+N(AccountBalance())+",\"equity\":"+N(AccountEquity())+",\"free_margin\":"+N(AccountFreeMargin())+
+      ",\"broker_credit\":"+N(credit)+",\"closed_net\":"+N(closedNet)+",\"cash_operations\":"+cash+"],\"broker_clock\":"+IntegerToString((long)TimeCurrent())+",\"ea_online\":true,\"broker_online\":"+B(IsConnected())+",\"trading_allowed\":"+B(Permitted())+
+      ",\"balance\":"+N(balance)+",\"equity\":"+N(AccountEquity())+",\"free_margin\":"+N(AccountFreeMargin())+
       ",\"instruments\":"+rules+"],\"quotes\":"+quotes+"},\"usd_chf_quote\":"+(AccountCurrency()=="CHF"?QuoteJson("USDCHF"):"null")+",\"orders\":"+orders+"],\"history\":"+history+
       "],\"history_from\":null,\"history_truncated\":true,\"complete\":"+B(complete)+",\"errors\":[]}");
 }

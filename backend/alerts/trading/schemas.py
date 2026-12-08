@@ -99,6 +99,8 @@ class CashOperation(Input):
 
 
 class Snapshot(Input):
+    broker_credit: Price | None = None
+    closed_net: Price | None = None
     broker_clock: int | None = Field(default=None, ge=0)
     cash_operations: list[CashOperation] | None = None
     identity: Identity

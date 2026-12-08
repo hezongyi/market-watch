@@ -35,7 +35,8 @@ def test_full_stop_scenario_and_unknown_quotes():
 
 
 def observe(db, acct, amount, at, **extra):
-    snap = {**snapshot().model_dump(), "captured_at": at, "equity": amount, "balance": amount, **extra}
+    balance = 10000 + sum(Decimal(op["amount"]) for op in extra.get("cash_operations") or [])
+    snap = {**snapshot().model_dump(), "captured_at": at, "equity": amount, "balance": str(balance), **extra}
     snap["quotes"]["EURUSD"]["observed_at"] = at
     equity.observe(db, acct, snap)
     acct.snapshot = snap
@@ -147,3 +148,28 @@ def test_selected_reference_is_persistent_cash_adjusted_and_does_not_clear_pause
         assert equity.set_year(db, a, change)["paused"]
         with pytest.raises(CapabilityError, match="参考年度已变更"):
             equity.set_year(db, a, change)
+
+
+@pytest.mark.parametrize("amount", [5000, -5000])
+def test_balance_before_cash_receipt_does_not_move_the_peak(database, account_id, amount):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        at = now_ms()
+        observe(db, acct, "10000", at)
+        value = str(10000 + amount)
+        pending = observe(db, acct, value, at, balance=value)
+        assert pending["percent"] is None and pending["peak"] == "10000" and not pending["paused"]
+        cash = [{"ticket":"cash", "amount":str(amount), "broker_time":at//1000}]
+        final = observe(db, acct, value, at, cash_operations=cash)
+        assert Decimal(final["percent"]) == 0 and not final["paused"]
+
+
+def test_cash_scaling_at_exact_limit_keeps_entries_unlatched(database, account_id):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        at = now_ms()
+        observe(db, acct, "10000", at)
+        observe(db, acct, "8500", at)
+        cash = [{"ticket":"cash", "amount":"1500", "broker_time":at//1000}]
+        risk = observe(db, acct, "10000", at, cash_operations=cash)
+        assert Decimal(risk["percent"]) == -15 and not risk["paused"]

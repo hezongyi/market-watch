@@ -122,4 +122,6 @@ The mobile risk detail can pin an observed reference year per account. The defau
 the UTC+8 calendar year. Changing the reference recalculates the limit and can latch a new
 pause. Only a separate explicit resume clears a latched pause. Historical peaks retain the
 original observed amount and timestamp plus the comparison value adjusted for later cash
-transfers. Chart period selection has no effect on the execution reference.
+transfers. If a balance/credit movement arrives before the matching cash or realized-trade
+history, the reference and automatic latch wait for settlement. New risk remains blocked
+until the evidence agrees. Chart period selection has no effect on the execution reference.

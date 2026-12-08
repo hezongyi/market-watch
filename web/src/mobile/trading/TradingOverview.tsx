@@ -45,7 +45,7 @@ export default function TradingOverview({ account, online, unavailable, active, 
         <span className="equity-comparison"><span className="equity-label">较年度高点</span>
           <b data-band={pct == null ? "unknown" : risk?.band}>{pct == null ? "—" : (pct < 0 ? "−" : pct > 0 ? "+" : "") + Math.abs(pct).toFixed(2) + "%"}</b></span>
       </button>
-      {reason && <p className="equity-note" role="status">{reason}</p>}
+      {(reason || risk?.basis_reason) && <p className="equity-note" role="status">{reason || risk?.basis_reason}</p>}
       {risk?.paused && <Button className="equity-pause" variant="outline" onClick={() => setDetails(true)}>已暂停开仓 · 查看</Button>}
       <dl className="equity-facts">{[["账户权益", snapshot.equity], ["余额", snapshot.balance], ["可用保证金", snapshot.free_margin]].map(([label, amount]) =>
         <div key={label}><dt>{label}</dt><dd>{amount == null ? "—" : money(amount)}</dd></div>)}</dl>
