@@ -9,6 +9,7 @@ import MobileSelect from "../MobileSelect";
 import { MobileOverlaysProvider } from "../WatchOverlays";
 import { ChevronRight, CirclePause, RefreshCw, Plus, Download } from "lucide-react";
 import { HeaderIconButton } from "../components/HeaderIconButton";
+import TradingDisclosure from "./TradingDisclosure";
 import TradingOverview from "./TradingOverview";
 import { displayTime } from "../displayTime";
 import TradingOrderSheet from "./TradingOrderSheet";
@@ -53,10 +54,9 @@ export default function TradingPage({ online, target }: { online: boolean; targe
     void trading.plan(account.id, reviewingPlanId, controller.signal).then(plan => {
       if (controller.signal.aborted) return;
       setSheet(current => current?.kind === "plan" && current.plan.id === plan.id ? { kind: "plan", plan } : current);
-      setAccounts(items => items.map(a => a.id === account.id ? { ...a, plans: a.plans.map(p => p.id === plan.id ? plan : p) } : a));
     }).catch(e => { if (!controller.signal.aborted) setError(errorMessage(e)); });
     return () => controller.abort();
-  }, [online, sheetOpen, reviewingPlanId, account?.id, refresh]);
+  }, [online, sheetOpen, reviewingPlanId, account?.id, refresh, readAt]);
   useEffect(() => {
     if (!online || expanded) return;
     const controller = new AbortController();
@@ -128,6 +128,13 @@ export default function TradingPage({ online, target }: { online: boolean; targe
     finally { if (!controller.signal.aborted) setSnapshotPageBusy(false); }
   }
   function open(value: NonNullable<typeof sheet>) { setSheet(value); setSheetOpen(true); }
+  const archivedPlans = account?.plans.filter(p => p.state === "archived") || [];
+  function planRow(p: Plan) {
+    return <Button variant="ghost" className="trading-plan-row" key={p.id} onClick={() => open({ kind: "plan", plan: p })}>
+      <span><strong>{p.spec.title}</strong><small>{planPhases[p.state] || p.state} · v{p.version}{p.approved_version && p.approved_version !== p.version ? ` · 仍按 v${p.approved_version} 管理` : ""}</small></span>
+      <ChevronRight aria-hidden="true" />
+    </Button>;
+  }
   return <section className="mobile-content mobile-controls mobile-trading trading-page" aria-labelledby="trading-title">
     <MobileOverlaysProvider>
     <header className="mobile-title">
@@ -141,43 +148,48 @@ export default function TradingPage({ online, target }: { online: boolean; targe
     {!account ? <p className="trading-empty" role="status">{readAt ? "尚未绑定模拟账户。完成独立终端配对后可查看账户和交易草稿。" : !online ? "尚无可显示的账户快照" : error ? "未能读取账户，请刷新重试" : "正在读取模拟账户…"}</p> : <>
       <div className="trading-identity">
         {accounts.length > 1
-          ? <MobileSelect label="模拟账户" value={account.id} onChange={id => { setAccountId(id); changed(); }} items={accounts.map(a => ({ value: a.id, label: `${a.identity.broker} ${a.identity.login}` }))} />
-          : <strong>{account.identity.broker} {account.identity.login}</strong>}
-        <span>{account.identity.server} · {account.identity.currency}</span>
+          ? <MobileSelect label="模拟账户" value={account.id} onChange={id => { setAccountId(id); changed(); }} items={accounts.map(a => ({ value: a.id, label: `${a.identity.broker} ${a.identity.login} · ${a.identity.currency}` }))} />
+          : <div><strong>{account.identity.broker} {account.identity.login}</strong> · {account.identity.currency}</div>}
+
       </div>
       {account.blockers.length > 0 && <div role="status" className="trading-notice"><CirclePause aria-hidden="true" /><div><strong>交易暂不可用</strong><p>{account.blockers.map(b => blockerLabels[b] || b).join("、")}</p></div></div>}
       <Tabs swipe value={tab} onValueChange={v => setTab(String(v))}>
         <div className="mobile-page-tabs-nav"><TabsList variant="line" aria-label="交易视图">{[["overview", "概览"], ["plans", "计划"], ["orders", "订单"], ["events", "记录"]].map(([value, label]) => <TabsTrigger value={value} key={value}>{label}</TabsTrigger>)}</TabsList></div>
         <TabsPanels>
         <TabsContent value="overview">
-          <TradingOverview account={account} readAt={readAt} />
+          <TradingOverview account={account} readAt={readAt} onNavigate={setTab} />
         </TabsContent>
         <TabsContent value="plans">
           {!account.plans.length && <p className="trading-empty">暂无计划。助手草稿和手机交易意图会在这里出现。</p>}
-          {account.plans.map(p => <Button variant="ghost" className="trading-plan-row" key={p.id} onClick={() => open({ kind: "plan", plan: p })}>
-            <span><strong>{p.spec.title}</strong><small>{planPhases[p.state] || p.state} · 版本 {p.version} · {p.approved_version ? `已批准 v${p.approved_version}` : "待批准"}</small></span>
-            <ChevronRight aria-hidden="true" />
-          </Button>)}
+          {account.plans.filter(p => p.state !== "archived").map(planRow)}
+          {archivedPlans.length > 0 && <TradingDisclosure title="已归档计划" meta={`${archivedPlans.length} 份已读取`}>
+            {archivedPlans.map(planRow)}
+          </TradingDisclosure>}
           {account.page?.next_plan_offset != null && <Button variant="outline" disabled={snapshotPageBusy || !online} onClick={() => void more("plan_offset", account.page?.next_plan_offset)}>更多计划</Button>}
         </TabsContent>
         <TabsContent value="orders">
           <Button className="trading-create" disabled={disabled} onClick={() => open({ kind: "order", action: "open" })}><Plus data-icon="inline-start" aria-hidden="true" />新建模拟交易</Button>
-          {[["position", "持仓"], ["pending", "挂单"]].map(([status, label]) => <section key={status}><h3>{label}</h3>
-            {!account.snapshot.orders.some(o => o.status === status) && <p className="trading-empty">暂无{label}</p>}
-            {account.snapshot.orders.filter(o => o.status === status).map(o => <section className="trading-step" key={o.ticket}>
-              <strong>{o.symbol} · {orderTypes.find(t => t.value === o.order_type)?.label || o.order_type} · {o.lots} 手</strong><p>订单 {o.ticket}</p><p>止损 {price(o.sl)} · 止盈 {price(o.tp)}</p>
-              <div className="trading-actions"><Button variant="outline" disabled={disabled} onClick={() => open({ kind: "order", action: "modify", order: o })}>修改</Button>
-                <Button variant="outline" disabled={disabled} onClick={() => open({ kind: "order", action: status === "pending" ? "cancel" : "close", order: o })}>{status === "pending" ? "撤单" : "全平 / 部分平仓"}</Button></div>
-            </section>)}
-          </section>)}
+          {!account.snapshot.orders.length && <p className="trading-empty">{account.snapshot.complete ? "本次快照没有持仓或挂单" : "尚无完整的订单快照"}</p>}
+          {[["position", "持仓"], ["pending", "挂单"]].map(([status, label]) => {
+            const orders = account.snapshot.orders.filter(order => order.status === status);
+            if (!orders.length) return null;
+            return <section key={status}><h3>{label}</h3>
+              {orders.map(o => <section className="trading-ticket" key={o.ticket}>
+                <div className="trading-order-title"><strong>{o.symbol}</strong><span>{o.lots} 手</span></div>
+                <small>{orderTypes.find(t => t.value === o.order_type)?.label || o.order_type} · #{o.ticket}</small>
+                <dl className="trading-protection"><div><dt>止损</dt><dd>{price(o.sl)}</dd></div><div><dt>止盈</dt><dd>{price(o.tp)}</dd></div></dl>
+                <div className="trading-actions"><Button variant="outline" disabled={disabled} onClick={() => open({ kind: "order", action: "modify", order: o })}>修改</Button>
+                  <Button variant="outline" disabled={disabled} onClick={() => open({ kind: "order", action: status === "pending" ? "cancel" : "close", order: o })}>{status === "pending" ? "撤单" : "平仓"}</Button></div>
+              </section>)}
+            </section>;
+          })}
           {account.page?.next_order_offset != null && <Button variant="outline" disabled={snapshotPageBusy || !online} onClick={() => void more("order_offset", account.page?.next_order_offset)}>更多订单</Button>}
-          <h3>指令结果</h3>{!account.plans.some(p => p.commands.length) && <p className="trading-empty">暂无指令结果</p>}{account.plans.flatMap(p => p.commands).map(c => <section className="trading-step" key={c.id}><strong>{phases[c.state] || c.state}</strong><p>{actions[c.payload.action]} · {c.payload.symbol}</p><small className="trading-hash">{c.id}</small></section>)}
+          {account.plans.some(p => p.commands.length > 0) && <><h3>指令结果</h3>{account.plans.flatMap(p => p.commands).map(c =>
+            <TradingDisclosure key={c.id} title={phases[c.state] || c.state} meta={`${actions[c.payload.action]} · ${c.payload.symbol}`}>
+              <p className="trading-hash">指令编号 {c.id}</p>
+            </TradingDisclosure>)}</>}
         </TabsContent>
         <TabsContent value="events">
-          <Button variant="outline" disabled={!events.length && !account.snapshot.history?.length} onClick={() => {
-            const url = URL.createObjectURL(new Blob([JSON.stringify({ exported_at: new Date().toISOString(), account: account.identity, scope: "当前已读取分页", events, history: account.snapshot.history || [] }, null, 2)], { type: "application/json" }));
-            const link = document.createElement("a"); link.href = url; link.download = "trading-events.json"; link.click(); URL.revokeObjectURL(url);
-          }}><Download data-icon="inline-start" aria-hidden="true" />导出当前记录</Button>
           <details className="trading-history">
             <summary>券商历史<ChevronRight aria-hidden="true" /></summary>
           <p className="more-description">券商历史{account.snapshot.history_truncated ? "可能截断，仅覆盖终端已加载部分" : "按终端报告范围读取"}。原生券商时间不代表已核验 UTC。</p>
@@ -185,8 +197,16 @@ export default function TradingPage({ online, target }: { online: boolean; targe
           {(account.snapshot.history || []).map((o, i) => <section className="trading-step" key={`${o.ticket}-${i}`}><strong>{o.symbol} · {orderTypes.find(t => t.value === o.order_type)?.label || o.order_type} · {o.lots} 手</strong><p>订单 {o.ticket} · {o.status}</p><p>开仓价 {price(o.open_price)}{o.status === "closed" && ` · 平仓价 ${price(o.close_price ?? undefined)}`} · SL {price(o.sl)} / TP {price(o.tp)}</p><p>佣金 {o.commission == null ? "未知" : money(o.commission)} · 隔夜费 {o.swap == null ? "未知" : money(o.swap)} · 盈亏 {o.profit == null ? "未知" : money(o.profit)} {account.identity.currency}</p><small>券商原生时间 {o.broker_time || "未知"}</small></section>)}
           {account.page?.next_history_offset != null && <Button variant="outline" disabled={snapshotPageBusy || !online} onClick={() => void more("history_offset", account.page?.next_history_offset)}>更多券商历史</Button>}
           </details>
-          <h3>交易事件</h3>
-          {!events.length && <p className="trading-empty">暂无交易事件</p>}{events.map(e => <section className="trading-step" key={e.id}><strong>{eventLabels[e.kind] || e.kind}</strong><p>{displayTime(e.observed_at)}</p><p>{String(e.payload.reason || (e.payload.result as Record<string, unknown> | undefined)?.reason || "")}</p><small className="trading-hash">{e.command_id || e.plan_id || e.id}</small></section>)}
+          <div className="trading-section-title"><h3>交易事件</h3><Button variant="ghost" aria-label="导出当前记录" disabled={!events.length && !account.snapshot.history?.length} onClick={() => {
+            const url = URL.createObjectURL(new Blob([JSON.stringify({ exported_at: new Date().toISOString(), account: account.identity, scope: "当前已读取分页", events, history: account.snapshot.history || [] }, null, 2)], { type: "application/json" }));
+            const link = document.createElement("a"); link.href = url; link.download = "trading-events.json"; link.click(); URL.revokeObjectURL(url);
+          }}><Download data-icon="inline-start" aria-hidden="true" />导出</Button></div>
+          {!events.length && <p className="trading-empty">暂无交易事件</p>}{events.map(e => <article className="trading-event" key={e.id}>
+            <TradingDisclosure title={eventLabels[e.kind] || e.kind} meta={displayTime(e.observed_at, true)}>
+              <p className="trading-hash">关联编号 {e.command_id || e.plan_id || e.id}</p>
+            </TradingDisclosure>
+            {Boolean(e.payload.reason || (e.payload.result as Record<string, unknown> | undefined)?.reason) && <p>{String(e.payload.reason || (e.payload.result as Record<string, unknown> | undefined)?.reason)}</p>}
+          </article>)}
           {eventCursor && <Button variant="outline" disabled={!online || eventPageBusy} onClick={() => void olderEvents()}>更早记录</Button>}
         </TabsContent>
         </TabsPanels>
@@ -194,7 +214,7 @@ export default function TradingPage({ online, target }: { online: boolean; targe
     </>}
     <MobileSheet title={sheet?.kind === "plan" ? "审阅交易计划" : "审阅模拟交易"} open={sheetOpen} dirty={dirty} dismissible={!busy} close={() => setSheetOpen(false)} onClosed={() => setSheet(undefined)}>
       {account && sheet?.kind === "order" && <TradingOrderSheet key={`${sheet.action}-${sheet.order?.ticket || "new"}`} account={account} online={!disabled} order={sheet.order} action={sheet.action} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
-      {account && sheet?.kind === "plan" && <TradingPlanSheet accountId={account.id} plan={account.plans.find(p => p.id === sheet.plan.id) || sheet.plan} disabled={disabled} changed={changed} busyChanged={setBusy} />}
+      {account && sheet?.kind === "plan" && <TradingPlanSheet accountId={account.id} plan={sheet.plan} disabled={disabled} changed={changed} busyChanged={setBusy} />}
     </MobileSheet>
     </MobileOverlaysProvider>
   </section>;

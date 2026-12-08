@@ -17,7 +17,7 @@ export type Plan = { id: string; version: number; approved_version: number | nul
 export type Account = { id: string; identity: { broker: string; server: string; login: string; environment: string; currency: string };
   page?: { orders_total: number; history_total: number; plans_total: number; next_order_offset: number | null; next_history_offset: number | null; next_plan_offset: number | null };
   observed_at: number | null; blockers: string[]; plans: Plan[];
-  snapshot: { equity?: string; balance?: string; free_margin?: string; captured_at?: number;
+  snapshot: { complete?: boolean; equity?: string; balance?: string; free_margin?: string; captured_at?: number;
     ea_online?: boolean; broker_online?: boolean; trading_allowed?: boolean; history_truncated?: boolean;
     instruments?: { symbol: string; version: string; lot_min: string; lot_step: string }[];
     quotes?: Record<string, { bid: string; ask: string; observed_at: number }>;
