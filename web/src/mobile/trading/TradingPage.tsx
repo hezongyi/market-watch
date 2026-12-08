@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { errorMessage } from "../../api";
 import { Button } from "../components/ui/button";
-import { Badge } from "../components/ui/badge";
+import { RadioGroup, RadioGroupItem } from "../components/ui/radio-group";
+import { Switch } from "../components/ui/switch";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs";
 import { TabsPanels } from "../components/TabsPanels";
 import MobileSheet from "../MobileSheet";
-import MobileSelect from "../MobileSelect";
 import { MobileOverlaysProvider } from "../WatchOverlays";
-import { ChevronRight, CirclePause, RefreshCw, Plus, Download } from "lucide-react";
+import { ChevronDown, ChevronRight, CirclePause, RefreshCw, Plus, Download } from "lucide-react";
 import { HeaderIconButton } from "../components/HeaderIconButton";
 import TradingDisclosure from "./TradingDisclosure";
 import TradingOverview from "./TradingOverview";
@@ -30,8 +30,15 @@ export default function TradingPage({ online, target }: { online: boolean; targe
   const [sheet, setSheet] = useState<{ kind: "order"; order?: Order; action: Intent["action"] } | { kind: "plan"; plan: Plan }>();
   const [sheetOpen, setSheetOpen] = useState(false), [dirty, setDirty] = useState(false), [busy, setBusy] = useState(false);
   const account = accounts.find(a => a.id === accountId);
+  const [accountsOpen, setAccountsOpen] = useState(false);
   const [switchRequest, setSwitchRequest] = useState<{ accountId: string; enabled: boolean; key: string }>();
   const [switchBusy, setSwitchBusy] = useState(false), [switchError, setSwitchError] = useState("");
+  const switchAccount = accounts.find(a => a.id === switchRequest?.accountId);
+  function closeAccounts() {
+    setAccountsOpen(false);
+    setSwitchRequest(undefined);
+    setSwitchError("");
+  }
   const sheetAccountId = useRef("");
   const enabled = account?.enabled ?? !account?.blockers.includes("ACCOUNT_DISABLED");
   const targetRequest = useRef<AbortController | null>(null);
@@ -40,13 +47,13 @@ export default function TradingPage({ online, target }: { online: boolean; targe
   function selectAccount(id: string) {
     targetRequest.current?.abort();
     activeAccount.current = id;
-    setAccountId(id); setSheetOpen(false); setSheet(undefined); setSwitchRequest(undefined);
+    setAccountId(id); setSheetOpen(false); setSheet(undefined); closeAccounts();
     setTab("overview"); setEvents([]); setEventCursor(null); setExpanded(false); setError("");
   }
   const targetAccount = target.get("account"), targetPlan = target.get("plan"), targetCommand = target.get("command");
   const openedTarget = useRef("");
   useEffect(() => {
-    if (!online || !targetAccount || !targetPlan || !accounts.length || busy || dirty || switchRequest || sheetOpen) return;
+    if (!online || !targetAccount || !targetPlan || !accounts.length || busy || dirty || accountsOpen || sheetOpen) return;
     const key = `${targetAccount}:${targetPlan}:${targetCommand || ""}`;
     if (openedTarget.current === key) return;
     if (!accounts.some(a => a.id === targetAccount)) { setError("关联交易账户不可访问，请检查账户授权。"); return; }
@@ -58,7 +65,7 @@ export default function TradingPage({ online, target }: { online: boolean; targe
       setTab("plans"); setSheet({ kind: "plan", plan }); setSheetOpen(true);
     }).catch(e => { if (!controller.signal.aborted) setError(errorMessage(e)); });
     return () => controller.abort();
-  }, [online, targetAccount, targetPlan, targetCommand, accounts.length, busy, dirty, sheetOpen, switchRequest]);
+  }, [online, targetAccount, targetPlan, targetCommand, accounts.length, busy, dirty, sheetOpen, accountsOpen]);
   const changed = () => { setExpanded(false); setRefresh(r => r + 1); };
   const reviewingPlanId = sheet?.kind === "plan" ? sheet.plan.id : undefined;
   useEffect(() => {
@@ -156,7 +163,11 @@ export default function TradingPage({ online, target }: { online: boolean; targe
   return <section className="mobile-content mobile-controls mobile-trading trading-page" aria-labelledby="trading-title">
     <MobileOverlaysProvider>
     <header className="mobile-title">
-      <div className="trading-heading"><h1 id="trading-title">交易</h1><Badge variant="outline">MT4 {account ? accountMode(account) : ""}</Badge></div>
+      <Button variant="plain" className="mobile-group-button trading-account-trigger" aria-label={account ? `选择交易账户，当前为${accountMode(account)} ${account.identity.currency}` : "选择交易账户"}
+        aria-haspopup="dialog" aria-expanded={accountsOpen} disabled={!account} onClick={() => setAccountsOpen(true)}>
+        <span><span id="trading-title">交易</span>{account && <small>{accountMode(account)} · {account.identity.currency}</small>}</span>
+        <ChevronDown aria-hidden="true" />
+      </Button>
       <HeaderIconButton icon={RefreshCw} label="刷新状态" disabled={!online} onClick={changed} />
     </header>
     {!online && <p className="trading-notice" role="status">当前离线，仅显示本次页面已读取的状态。交易操作已停用。</p>}
@@ -164,18 +175,6 @@ export default function TradingPage({ online, target }: { online: boolean; targe
     {error && <p className="mobile-inline-error" role="alert">{error}</p>}
     {targetCommand && targetAccount === account?.id && <p className="trading-hash">关联指令：{targetCommand}</p>}
     {!account ? <p className="trading-empty" role="status">{readAt ? "当前账户不可用。请核对账户授权。" : !online ? "尚无可显示的账户快照" : error ? "未能读取账户，请刷新重试" : "正在读取交易账户…"}</p> : <>
-      <div className="trading-identity">
-        {accounts.length > 1
-          ? <MobileSelect label="切换交易账户" value={account.id} onChange={selectAccount} items={accounts.map(a => ({ value: a.id, label: `${accountMode(a)} · ${a.identity.broker} ${a.identity.login} · ${a.identity.currency}` }))} />
-          : <div><strong>{account.identity.broker} {account.identity.login}</strong> · {account.identity.currency}</div>}
-
-      </div>
-      {typeof account.enabled === "boolean" && <div className="trading-execution">
-        <span>{accountMode(account)}交易{enabled ? "已开启" : "已关闭"}</span>
-        <Button variant="ghost" disabled={!online || stale || switchBusy} onClick={() => {
-          setSwitchError(""); setSwitchRequest({accountId: account.id, enabled: !enabled, key: crypto.randomUUID()});
-        }}>{enabled ? "关闭交易" : "启用交易"}</Button>
-      </div>}
       {optionalBlockers.length > 0 && <div role="status" className="trading-notice"><CirclePause aria-hidden="true" /><div><strong>交易暂不可用</strong><p>{optionalBlockers.map(b => blockerLabels[b] || b).join("、")}</p></div></div>}
       <Tabs swipe value={tab} onValueChange={v => setTab(String(v))}>
         <div className="mobile-page-tabs-nav"><TabsList variant="line" aria-label="交易视图">{[["overview", "概览"], ["plans", "计划"], ["orders", "订单"], ["events", "记录"]].map(([value, label]) => <TabsTrigger value={value} key={value}>{label}</TabsTrigger>)}</TabsList></div>
@@ -240,23 +239,44 @@ export default function TradingPage({ online, target }: { online: boolean; targe
       {account && account.id === sheetAccountId.current && sheet?.kind === "order" && <TradingOrderSheet key={`${sheet.action}-${sheet.order?.ticket || "new"}`} account={account} online={canDraft} executable={!disabled} order={sheet.order} action={sheet.action} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
       {account && account.id === sheetAccountId.current && sheet?.kind === "plan" && <TradingPlanSheet key={`${account.id}-${sheet.plan.id}`} accountLabel={`${accountMode(account)} · ${account.identity.login}`} accountId={account.id} plan={sheet.plan} disabled={disabled} changed={changed} busyChanged={setBusy} />}
     </MobileSheet>
-    <MobileSheet title={switchRequest?.enabled ? "启用账户交易" : "关闭账户交易"} open={!!account && switchRequest?.accountId === account.id}
-      dismissible={!switchBusy} close={() => setSwitchRequest(undefined)}>
-      {account && switchRequest && <div className="mobile-trading">
-        <strong>{accountMode(account)} · {account.identity.broker} {account.identity.login} · {account.identity.currency}</strong>
-        <p>{switchRequest.enabled ? "开启后可执行本账户已批准的计划。草稿和已停止的计划需单独操作。"
+    <MobileSheet title={switchAccount && switchRequest ? (switchRequest.enabled ? "启用账户交易" : "关闭账户交易") : "交易账户"}
+      open={accountsOpen && !!account} dismissible={!switchBusy} close={closeAccounts}>
+      {switchAccount && switchRequest ? <div className="mobile-trading">
+        <strong>{accountMode(switchAccount)} · {switchAccount.identity.currency} · {switchAccount.identity.broker} {switchAccount.identity.login}</strong>
+        <p>{switchRequest.enabled ? "开启后，可执行此账户已批准的计划。草稿仍需批准，已停止的计划需手动恢复。"
           : "关闭后将停止计划管理和未发送的指令。已发送的指令仍可能成交，券商已有持仓、挂单和止损止盈继续有效。"}</p>
         {switchError && <p role="alert">{switchError}</p>}
-        <Button disabled={switchBusy || !online} onClick={async () => {
-          if (switchBusy || switchRequest.accountId !== account.id) return;
-          setSwitchBusy(true); setSwitchError("");
-          try {
-            await trading.execution(account, switchRequest.enabled, switchRequest.key);
-            setSwitchRequest(undefined); changed();
-          } catch (e) { setSwitchError(errorMessage(e)); }
-          finally { setSwitchBusy(false); }
-        }}>{switchBusy ? "处理中…" : `确认${switchRequest.enabled ? "启用" : "关闭"}${accountMode(account)}交易`}</Button>
-      </div>}
+        <div className="trading-form-actions">
+          <Button variant="outline" disabled={switchBusy} onClick={() => setSwitchRequest(undefined)}>取消</Button>
+          <Button disabled={switchBusy || !online || stale || expanded} onClick={async () => {
+            if (switchBusy) return;
+            setSwitchBusy(true); setSwitchError("");
+            try {
+              const saved = await trading.execution(switchAccount, switchRequest.enabled, switchRequest.key);
+              setAccounts(items => items.map(a => a.id === saved.id ? { ...a, enabled: saved.enabled } : a));
+              setSwitchRequest(undefined); changed();
+            } catch (e) { setSwitchError(errorMessage(e)); }
+            finally { setSwitchBusy(false); }
+          }}>{switchBusy ? "处理中…" : `确认${switchRequest.enabled ? "启用" : "关闭"}${accountMode(switchAccount)}交易`}</Button>
+        </div>
+      </div> : <RadioGroup value={accountId} aria-label="选择交易账户" className="watch-group-list trading-account-list"
+        onValueChange={value => selectAccount(String(value))}>
+        {accounts.map(a => <div className="trading-account-choice" key={a.id}>
+          <RadioGroupItem value={a.id} variant="row" aria-label={`${accountMode(a)} ${a.identity.currency} ${a.identity.broker} ${a.identity.login}`}
+            onClick={() => { if (a.id === accountId) closeAccounts(); }}>
+            <span className="trading-account-name"><strong>{accountMode(a)} · {a.identity.currency}</strong>
+              <small>{a.identity.broker} {a.identity.login}</small></span>
+          </RadioGroupItem>
+          {typeof a.enabled === "boolean" && <label className="trading-account-permission">
+            <Switch size="lg" checked={a.enabled} disabled={!online || stale || expanded || switchBusy}
+              aria-label={`${accountMode(a)} ${a.identity.currency} ${a.identity.login} 交易许可`}
+              onCheckedChange={next => {
+                setSwitchError(""); setSwitchRequest({ accountId: a.id, enabled: next, key: crypto.randomUUID() });
+              }} />
+            <small>{a.enabled ? "交易已开" : "交易已关"}</small>
+          </label>}
+        </div>)}
+      </RadioGroup>}
     </MobileSheet>
     </MobileOverlaysProvider>
   </section>;

@@ -90,7 +90,7 @@ const server = http.createServer(async (req, res) => {
   for (const theme of ['light', 'dark']) for (const width of [375, 412]) for (const font of [14, 21]) {
    if (await page.locator('.mobile-app').getAttribute('data-theme') !== theme) await page.getByRole('button', { name: /显示主题/ }).click();
    await page.setViewportSize({ width, height: 812 }); await page.evaluate(f => document.documentElement.style.fontSize = f + 'px', font);
-   await open(); await expect(trade.getByText('Synthetic Demo ••••456')).toBeVisible();
+   await open(); await expect(trade.getByRole('button', { name: /选择交易账户，当前为模拟/ })).toBeVisible();
    await expect(trade.locator('.trading-assets dl > div').filter({has:page.locator('dt', {hasText:'余额 USD'})}).locator('dd')).toHaveText('10,000.00');
    const geometry = await trade.evaluate(el => {
     const list=el.querySelector('[role="tablist"]'), root=list.closest('[data-slot="tabs"]');
@@ -220,24 +220,39 @@ const server = http.createServer(async (req, res) => {
   assert.equal(requests.filter(r => r.path === '/api/trading/accounts').length, reads, 'leaving stops account polling');
   dual = true; account.enabled = true;
   await page.goto('http://127.0.0.1:' + server.address().port + '/m/trading');
-  const choose = trade.getByRole('combobox', {name:'切换交易账户'});
+  const choose = trade.getByRole('button', {name:/选择交易账户，当前为/});
+  const liveSwitch = () => dialog().getByRole('switch', {name:/实盘.*交易许可/});
   await expect(choose).toContainText('模拟');
-  await choose.click(); await page.getByRole('option', {name:/实盘/}).click();
-  await expect(trade.getByText('实盘交易已关闭')).toBeVisible();
+  await choose.click();
+  await expect(dialog().getByRole('radio', {name:/模拟/})).toBeChecked();
+  await expect(liveSwitch()).not.toBeChecked();
+  for (const width of [375, 412]) for (const font of [14, 21]) {
+   await page.setViewportSize({ width, height: 812 });
+   await page.evaluate(f => document.documentElement.style.fontSize = f+'px', font);
+   await shot(`account-drawer-${width}-${font}`);
+  }
+  await liveSwitch().click();
+  await expect(dialog().getByRole('button', {name:'确认启用实盘交易'})).toBeVisible();
+  await dialog().getByRole('button', {name:'取消',exact:true}).click();
+  await expect(liveSwitch()).not.toBeChecked();
+  assert.equal(requests.filter(r => r.path === '/api/trading/execution').length, 0);
+  await liveSwitch().click();
+  await dialog().getByRole('button', {name:'确认启用实盘交易'}).click();
+  await expect(liveSwitch()).toBeChecked();
+  await expect(dialog().getByRole('radio', {name:/模拟/})).toBeChecked();
+  await liveSwitch().click();
+  await dialog().getByRole('button', {name:'确认关闭实盘交易'}).click();
+  await expect(liveSwitch()).not.toBeChecked();
+  await dialog().getByRole('radio', {name:/实盘/}).click();
+  await expect(dialog()).toHaveCount(0);
+  await expect(choose).toContainText('实盘');
   await trade.getByRole('tab', {name:'计划',exact:true}).click();
   await expect(trade.getByText(/暂无计划/)).toBeVisible();
   await trade.getByRole('tab', {name:'订单',exact:true}).click();
   await expect(trade.getByRole('button', {name:'准备交易草稿'})).toBeEnabled();
-  await trade.getByRole('button', {name:'启用交易'}).click();
-  await expect(dialog().getByRole('button', {name:'确认启用实盘交易'})).toBeVisible();
-  await close();
-  assert.equal(requests.filter(r => r.path === '/api/trading/execution').length, 0);
-  await trade.getByRole('button', {name:'启用交易'}).click();
-  await dialog().getByRole('button', {name:'确认启用实盘交易'}).click();
-  await expect(trade.getByText('实盘交易已开启')).toBeVisible();
-  await choose.click(); await page.getByRole('option', {name:/模拟/}).click();
-  await expect(trade.getByText('模拟交易已开启')).toBeVisible();
-  assert.equal(requests.filter(r => r.path === '/api/trading/execution').length, 1);
+  await choose.click(); await dialog().getByRole('radio', {name:/模拟/}).click();
+  await expect(choose).toContainText('模拟');
+  assert.equal(requests.filter(r => r.path === '/api/trading/execution').length, 2);
   assert.deepEqual(errors, []);
   fs.writeFileSync(path.join(out, 'proof.json'), JSON.stringify({ checks: ['CHF native money / USD risk / stale FX labels', 'eight viewport/theme/font combinations', 'native touch follows finger before release', 'system back returns from review to trading tab', 'More data entry and return', 'leaving trading stops polling', 'original fraction review', 'dirty form cancel preserves fields', 'short form viewport', 'save retry same body and key', 'approve once, submit retry same key', 'accepted distinct from filled', 'unknown freezes writes', 'events export', 'offline preserves events', 'notification plan link reads without mutations'], errors }, null, 2));
   console.log('mobile trading browser acceptance passed: ' + out);
