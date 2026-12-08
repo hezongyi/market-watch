@@ -124,3 +124,52 @@ def test_websocket_dispatches_committed_command_and_requires_broker_facts(tradin
         result = client.get('/api/trading/commands/' + submitted['id'], params={'account_id': aid}).json()
         assert result['state'] == 'unknown'
         assert result['result']['protection_violations'] == ['initial_protection_missing']
+
+
+def test_live_switch_and_account_scoped_mcp(trading_client, database):
+    client, demo = trading_client
+    client.cookies.set("session", "browser")
+    headers = {"X-CSRF-Token": "csrf"}
+    ctx = CallContext("test-assistant", digest("assistant"), frozenset({"trading:read", "trading:write"}),
+                      "test", time.monotonic() + 60)
+    registry = build_registry()
+    discover = registry.resolve("trading_list_accounts", ctx.scopes)
+    with database.begin() as db:
+        facts = snapshot().model_dump()
+        facts["identity"]["environment"] = "live"
+        a = m.Account(identity=facts["identity"], snapshot=facts, observed_at=now_ms(), token_hash="isolated-live")
+        db.add(a)
+        db.flush()
+        live = a.id
+        db.add(m.Grant(agent_id="mobile-session", account_id=live, write=True))
+        assert [r["id"] for r in discover.handler(ctx, discover.input_model(), db)["items"]] == [demo]
+        db.add(m.Grant(agent_id="test-assistant", account_id=live, write=True))
+    def call(name, **args):
+        tool = registry.resolve(name, ctx.scopes)
+        return write_operation(ctx, tool, tool.input_model.model_validate(args))
+    spec = {"title": "same name", "expires_at": now_ms() + 90000, "max_account_risk_usd": "400",
+            "steps": [{"id": "entry", "intent": intent()}]}
+    draft = call("trading_save_plan", account_id=live, expected_version=0, idempotency_key="draft-live", spec=spec)
+    plan = dict(account_id=live, plan_id=draft["id"], version=1)
+    command = dict(**plan, step_id="entry", idempotency_key="same-step")
+    with pytest.raises(CapabilityError, match="disabled"):
+        call("trading_submit_command", **command)
+    def switch(enabled, key):
+        return client.post("/api/trading/execution", json=dict(account_id=live, enabled=enabled,
+                           environment="live", idempotency_key=key), headers=headers)
+    assert switch(True, "on").json()["enabled"]
+    approve = dict(**plan, digest=draft["digest"], idempotency_key="approve")
+    assert client.post("/api/trading/approve", json=approve, headers=headers).status_code == 200
+    with pytest.raises(CapabilityError, match="Unknown plan"):
+        call("trading_submit_command", **{**command, "account_id": demo})
+    submitted = call("trading_submit_command", **command)
+    assert submitted["account_id"] == live
+    assert call("trading_submit_command", **command)["id"] == submitted["id"]
+    assert not switch(False, "off").json()["enabled"]
+    assert switch(True, "again").json()["enabled"]
+    with database.begin() as db:
+        assert db.get(m.Account, demo).enabled
+        assert db.get(m.Command, submitted["id"]).state == "rejected"
+        assert db.get(m.Plan, plan["plan_id"]).state == "stopped"
+        items = discover.handler(ctx, discover.input_model(), db)["items"]
+        assert {r["id"] for r in items} == {live, demo}

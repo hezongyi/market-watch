@@ -223,13 +223,13 @@ def test_decimal_contract_rejects_floats_and_nonfinite(field, value):
         s.Action.model_validate(intent(**{field: value}))
 
 
-def test_live_binding_rejected_and_snapshot_identity_fenced(database, account_id):
+def test_unknown_environment_rejected_and_live_snapshot_identity_fenced(database, account_id):
     with pytest.raises(ValueError):
-        s.Identity.model_validate({**snapshot().identity.model_dump(), "environment": "live"})
+        s.Identity.model_validate({**snapshot().identity.model_dump(), "environment": "unrecognized"})
     with database.begin() as db:
         a = service.account(db, account_id)
         wrong = snapshot()
-        wrong.identity.login = "99999"
+        wrong.identity.environment = "live"
         with pytest.raises(CapabilityError, match="match binding"):
             bridge.sync(db, a, 1, wrong)
 

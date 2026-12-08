@@ -41,7 +41,7 @@ def proposal(config, installation, command_id, *, at=None):
     root = Path(config["terminal_files"]).resolve()
     require(root == installation / "MQL4" / "Files" / "MWBridge", "Isolated terminal directory mismatch")
     identity = config["identity"]
-    require(identity["environment"] == "demo" and identity["currency"] in {"USD", "CHF"}, "Demo binding required")
+    require(identity["environment"] in {"demo", "live"} and identity["currency"] in {"USD", "CHF"}, "Exact MT4 binding required")
     journal = Path(config["journal_path"]).resolve()
     require(journal.is_relative_to(installation), "Journal must belong to isolated installation")
     with sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True) as db:

@@ -36,8 +36,12 @@ def router(authenticated):
 
     @routes.get("/accounts")
     def accounts(ctx=Depends(mobile_context)):
-        return invoke(lambda db: {"items": [service.state(db, a) for a in db.scalars(select(m.Account))
-                                      if db.get(m.Grant, (ctx.agent_id, a.id))]})
+        return invoke(lambda db: {"items": [service.state(db, a) for a in service.visible_accounts(db, ctx)]})
+
+    @routes.post("/execution")
+    def execution(q: s.ExecutionSwitch, ctx=Depends(mobile_context)):
+        return invoke(lambda db: service.idempotent(db, service.account(
+            db, q.account_id, ctx, write=True, allow_unknown=not q.enabled), q, service.set_execution))
 
     @routes.get("/state")
     def state(q: s.StateQuery = Depends(), ctx=Depends(mobile_context)):

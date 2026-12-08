@@ -114,3 +114,5 @@
 .trading-event .trading-history { margin: 0; border: 0; }
 .trading-event > p { margin: 0 0 12px; color: var(--muted); }
 .trading-event summary small { max-width: 50%; }
+.trading-execution { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--line); font-size: .93rem; }
+.trading-execution button[data-slot="button"] { min-height: 44px; color: var(--accent); background: transparent; border: 0; }

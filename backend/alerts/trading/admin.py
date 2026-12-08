@@ -14,9 +14,10 @@ from .schemas import Identity
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
-    bind = actions.add_parser("bind-demo")
-    bind.add_argument("--identity-file", required=True)
-    bind.add_argument("--token-output", required=True)
+    for name in ("bind-demo", "bind-live"):
+        bind = actions.add_parser(name)
+        bind.add_argument("--identity-file", required=True)
+        bind.add_argument("--token-output", required=True)
     grant = actions.add_parser("grant")
     grant.add_argument("--account-id", required=True)
     grant.add_argument("--agent-id", required=True)
@@ -28,8 +29,13 @@ def main():
     args = parser.parse_args()
     bootstrap()
     with transaction() as db:
-        if args.action == "bind-demo":
+        if args.action in {"bind-demo", "bind-live"}:
             identity = Identity.model_validate_json(Path(args.identity_file).read_text())
+            if args.action != "bind-" + identity.environment:
+                raise ValueError("Binding environment must match requested action")
+            if any((a.identity["broker"], a.identity["server"], a.identity["login"]) ==
+                   (identity.broker, identity.server, identity.login) for a in db.query(Account)):
+                raise ValueError("This broker account is already paired")
             token = secrets.token_urlsafe(48)
             row = Account(identity=identity.model_dump(), token_hash=digest_token(token), enabled=False)
             db.add(row)
@@ -54,7 +60,11 @@ def main():
             if not row or row.identity["environment"] != "demo":
                 raise ValueError("Demo binding required")
             # Disabling blocks new execution without rewriting orders or results.
-            row.enabled = args.action == "enable-demo"
+            from .service import account, set_execution
+            from .schemas import ExecutionSwitch
+            row = account(db, row.id)
+            set_execution(db, row, ExecutionSwitch(account_id=row.id, environment="demo",
+                          enabled=args.action == "enable-demo", idempotency_key="operator"), require_ready=False)
 
 
 if __name__ == "__main__":

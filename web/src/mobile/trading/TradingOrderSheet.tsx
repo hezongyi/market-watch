@@ -7,10 +7,10 @@ import { displayTime } from "../displayTime";
 import { price as formatPrice } from "./format";
 import MobileSelect from "../MobileSelect";
 import { PlanSummary } from "./TradingPlanSheet";
-import { actions, orderTypes, phases, trading, type Account, type Intent, type Order, type Plan } from "./trading";
+import { accountMode, actions, orderTypes, phases, trading, type Account, type Intent, type Order, type Plan } from "./trading";
 
-export default function TradingOrderSheet({ account, order, action = "open", online, changed, stateChanged }: {
-  account: Account; order?: Order; action?: Intent["action"]; online: boolean; changed(): void;
+export default function TradingOrderSheet({ account, order, action = "open", online, executable, changed, stateChanged }: {
+  account: Account; order?: Order; action?: Intent["action"]; online: boolean; executable: boolean; changed(): void;
   stateChanged(dirty: boolean, busy: boolean): void;
 }) {
   const instruments = (account.snapshot.instruments || []).filter(i => ["EURUSD", "XAUUSD", "USDCAD"].includes(i.symbol));
@@ -68,11 +68,14 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
   }
   return <div className="mobile-trading">
     <div className="trading-context"><strong>{actions[action]}{order && ` · ${order.symbol}`}</strong>
-      <small>{account.identity.currency} 模拟账户 {account.identity.login}{order && ` · #${order.ticket}`}</small></div>
+      <small>{account.identity.currency} {accountMode(account)}账户 {account.identity.login}{order && ` · #${order.ticket}`}</small></div>
     {!plan ? <form className="trading-form" onSubmit={e => {
       e.preventDefault();
       if (stage === "order") {
         if (action === "modify" && !price && !sl && !tp) { setError("请填写至少一项修改。"); return; }
+        if (action === "modify" && account.identity.environment === "live" && sl && Number(sl) === 0) {
+          setError("实盘持仓须保留止损。"); return;
+        }
         setError(""); setStage("risk"); return;
       }
       void perform(saveForReview);
@@ -92,7 +95,7 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
           {field("trade-price", action === "open" && ["buy", "sell"].includes(type) ? "市价参考" : "订单价格", price, setPrice, action === "open")}
           <div className="trading-field-pair">{field("trade-sl", "止损", sl, setSl, action === "open")}
             {field("trade-tp", action === "open" ? "止盈（选填）" : "止盈", tp, setTp, false)}</div>
-          {action === "modify" && <p className="more-description">留空保留原值。止损或止盈填 0 会清除该项保护。</p>}
+          {action === "modify" && <p className="more-description">留空保留原值。{account.identity.environment === "live" ? "实盘须保留止损，止盈填 0 可清除。" : "止损或止盈填 0 会清除该项保护。"}</p>}
         </>}
         <Button type="submit" disabled={busy || !online}>下一步：风险限制</Button>
       </FieldGroup> : <FieldGroup>
@@ -112,8 +115,8 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
       </FieldGroup>}
     </form> : <>
       <PlanSummary spec={plan.spec} />
-      <p className="more-description">确认后提交版本 {plan.version}。受理后请查看券商结果；网络超时使用同一请求查询，不重新创建订单。</p>
-      {!result && <Button disabled={busy || !online} onClick={() => void perform(async () => {
+      <p className="more-description">{executable ? `确认后提交版本 ${plan.version}。受理后请查看券商结果。` : "草稿已保存，当前账户尚不能执行。可稍后从计划页审阅。"}</p>
+      {!result && executable && <Button disabled={busy || !online} onClick={() => void perform(async () => {
         if (!approvalDone.current) {
           const preview = await trading.preview(account.id, plan.id);
           if (preview.issues.length) throw new Error(preview.issues.join("、"));
@@ -124,7 +127,7 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
         const command = await trading.submit(account.id, plan, "manual", keys.current.submit);
         setResult(`${phases[command.state] || command.state} · ${command.id}`);
         dirty.current = false; stateChanged(false, false); changed();
-      })}>{busy ? "提交中…" : submitAttempted.current ? "查询同一请求" : "确认模拟交易"}</Button>}
+      })}>{busy ? "提交中…" : submitAttempted.current ? "查询同一请求" : `确认${accountMode(account)}交易`}</Button>}
     </>}
     {result && <p role="status">{result}</p>}
     {error && <p role="alert" className="mobile-inline-error">{error}</p>}

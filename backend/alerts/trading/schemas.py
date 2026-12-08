@@ -23,7 +23,7 @@ class Identity(Input):
     broker: str = Field(min_length=1, max_length=100)
     server: str = Field(min_length=1, max_length=100)
     login: str = Field(min_length=1, max_length=32, pattern=r"^\d+$")
-    environment: Literal["demo"]
+    environment: Literal["demo", "live"]
     currency: Literal["USD", "CHF"]
     terminal_id: Identifier
 
@@ -267,6 +267,12 @@ class PlanSpec(Input):
 
 class AccountQuery(Input):
     account_id: Identifier
+
+
+class ExecutionSwitch(AccountQuery):
+    environment: Literal["demo", "live"]
+    enabled: bool
+    idempotency_key: Identifier
 
 
 class StateQuery(AccountQuery):

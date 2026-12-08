@@ -3,7 +3,7 @@
 from decimal import Decimal
 
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from ..capabilities.context import CapabilityError
 from ..storage import now_ms
@@ -226,7 +226,9 @@ def tick(db, acct):
                     if not fill:
                         continue
                     since = max(since, fill.observed_at)
-                current = observed_cross(db, step.condition.drawing, since, now_ms())
+                resumed = db.scalar(select(func.max(m.Event.observed_at)).where(
+                    m.Event.plan_id == plan.id, m.Event.kind == "plan_reactivated"))
+                current = observed_cross(db, step.condition.drawing, max(since, resumed or 0), now_ms())
                 if not current:
                     continue
             elif step.condition.kind in {"cross_above", "cross_below"}:

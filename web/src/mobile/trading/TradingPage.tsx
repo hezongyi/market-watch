@@ -14,7 +14,7 @@ import TradingOverview from "./TradingOverview";
 import { displayTime } from "../displayTime";
 import TradingOrderSheet from "./TradingOrderSheet";
 import TradingPlanSheet from "./TradingPlanSheet";
-import { actions, blockerLabels, eventLabels, orderTypes, planPhases, phases, trading, type Account, type Intent, type Order, type Plan, type TradingEvent } from "./trading";
+import { accountMode, actions, blockerLabels, eventLabels, orderTypes, planPhases, phases, trading, type Account, type Intent, type Order, type Plan, type TradingEvent } from "./trading";
 import { money, price } from "./format";
 
 export default function TradingPage({ online, target }: { online: boolean; target: URLSearchParams }) {
@@ -29,23 +29,36 @@ export default function TradingPage({ online, target }: { online: boolean; targe
   const [tab, setTab] = useState("overview"), [eventCursor, setEventCursor] = useState<string | null>(null), [events, setEvents] = useState<TradingEvent[]>([]);
   const [sheet, setSheet] = useState<{ kind: "order"; order?: Order; action: Intent["action"] } | { kind: "plan"; plan: Plan }>();
   const [sheetOpen, setSheetOpen] = useState(false), [dirty, setDirty] = useState(false), [busy, setBusy] = useState(false);
-  const account = accounts.find(a => a.id === accountId) || accounts[0];
+  const account = accounts.find(a => a.id === accountId);
+  const [switchRequest, setSwitchRequest] = useState<{ accountId: string; enabled: boolean; key: string }>();
+  const [switchBusy, setSwitchBusy] = useState(false), [switchError, setSwitchError] = useState("");
+  const sheetAccountId = useRef("");
+  const enabled = account?.enabled ?? !account?.blockers.includes("ACCOUNT_DISABLED");
+  const targetRequest = useRef<AbortController | null>(null);
+  const activeAccount = useRef("");
+  activeAccount.current = accountId;
+  function selectAccount(id: string) {
+    targetRequest.current?.abort();
+    activeAccount.current = id;
+    setAccountId(id); setSheetOpen(false); setSheet(undefined); setSwitchRequest(undefined);
+    setTab("overview"); setEvents([]); setEventCursor(null); setExpanded(false); setError("");
+  }
   const targetAccount = target.get("account"), targetPlan = target.get("plan"), targetCommand = target.get("command");
   const openedTarget = useRef("");
   useEffect(() => {
-    if (!online || !targetAccount || !targetPlan || !accounts.length) return;
+    if (!online || !targetAccount || !targetPlan || !accounts.length || busy || dirty || switchRequest || sheetOpen) return;
     const key = `${targetAccount}:${targetPlan}:${targetCommand || ""}`;
     if (openedTarget.current === key) return;
-    if (!accounts.some(a => a.id === targetAccount)) { setError("关联模拟账户不可访问，请检查账户授权。"); return; }
+    if (!accounts.some(a => a.id === targetAccount)) { setError("关联交易账户不可访问，请检查账户授权。"); return; }
     const controller = new AbortController();
-    setAccountId(targetAccount);
+    selectAccount(targetAccount); targetRequest.current = controller;
     void trading.plan(targetAccount, targetPlan, controller.signal).then(plan => {
-      if (controller.signal.aborted) return;
-      openedTarget.current = key;
+      if (controller.signal.aborted || activeAccount.current !== targetAccount) return;
+      openedTarget.current = key; sheetAccountId.current = targetAccount;
       setTab("plans"); setSheet({ kind: "plan", plan }); setSheetOpen(true);
     }).catch(e => { if (!controller.signal.aborted) setError(errorMessage(e)); });
     return () => controller.abort();
-  }, [online, targetAccount, targetPlan, targetCommand, accounts.length]);
+  }, [online, targetAccount, targetPlan, targetCommand, accounts.length, busy, dirty, sheetOpen, switchRequest]);
   const changed = () => { setExpanded(false); setRefresh(r => r + 1); };
   const reviewingPlanId = sheet?.kind === "plan" ? sheet.plan.id : undefined;
   useEffect(() => {
@@ -67,6 +80,9 @@ export default function TradingPage({ online, target }: { online: boolean; targe
         if (!document.hidden) {
           const result = await trading.accounts(controller.signal);
           if (stopped) return;
+          if (!result.items.some(a => a.id === activeAccount.current)) {
+            selectAccount((result.items.find(a => a.identity.environment === "demo") ?? result.items[0])?.id || "");
+          }
           setAccounts(result.items); setReadAt(Date.now()); setError("");
         }
       } catch (e) { if (!stopped) setError(errorMessage(e)); }
@@ -127,7 +143,9 @@ export default function TradingPage({ online, target }: { online: boolean; targe
     } catch (e) { if (!controller.signal.aborted) setError(errorMessage(e)); }
     finally { if (!controller.signal.aborted) setSnapshotPageBusy(false); }
   }
-  function open(value: NonNullable<typeof sheet>) { setSheet(value); setSheetOpen(true); }
+  function open(value: NonNullable<typeof sheet>) { sheetAccountId.current = account?.id || ""; setSheet(value); setSheetOpen(true); }
+  const canDraft = !!account && !expanded && online && !stale && !error && account.blockers.every(b => ["ACCOUNT_DISABLED", "TRADING_ALLOWED"].includes(b));
+  const optionalBlockers = account?.blockers.filter(b => enabled || !["ACCOUNT_DISABLED", "TRADING_ALLOWED"].includes(b)) || [];
   const archivedPlans = account?.plans.filter(p => p.state === "archived") || [];
   function planRow(p: Plan) {
     return <Button variant="ghost" className="trading-plan-row" key={p.id} onClick={() => open({ kind: "plan", plan: p })}>
@@ -138,21 +156,27 @@ export default function TradingPage({ online, target }: { online: boolean; targe
   return <section className="mobile-content mobile-controls mobile-trading trading-page" aria-labelledby="trading-title">
     <MobileOverlaysProvider>
     <header className="mobile-title">
-      <div className="trading-heading"><h1 id="trading-title">交易</h1><Badge variant="outline">MT4 模拟</Badge></div>
+      <div className="trading-heading"><h1 id="trading-title">交易</h1><Badge variant="outline">MT4 {account ? accountMode(account) : ""}</Badge></div>
       <HeaderIconButton icon={RefreshCw} label="刷新状态" disabled={!online} onClick={changed} />
     </header>
     {!online && <p className="trading-notice" role="status">当前离线，仅显示本次页面已读取的状态。交易操作已停用。</p>}
     {expanded && <p className="trading-notice" role="status">正在浏览分页快照，自动刷新已暂停。刷新状态后可继续交易。</p>}
     {error && <p className="mobile-inline-error" role="alert">{error}</p>}
-    {targetCommand && <p className="trading-hash">关联指令：{targetCommand}</p>}
-    {!account ? <p className="trading-empty" role="status">{readAt ? "尚未绑定模拟账户。完成独立终端配对后可查看账户和交易草稿。" : !online ? "尚无可显示的账户快照" : error ? "未能读取账户，请刷新重试" : "正在读取模拟账户…"}</p> : <>
+    {targetCommand && targetAccount === account?.id && <p className="trading-hash">关联指令：{targetCommand}</p>}
+    {!account ? <p className="trading-empty" role="status">{readAt ? "当前账户不可用。请核对账户授权。" : !online ? "尚无可显示的账户快照" : error ? "未能读取账户，请刷新重试" : "正在读取交易账户…"}</p> : <>
       <div className="trading-identity">
         {accounts.length > 1
-          ? <MobileSelect label="模拟账户" value={account.id} onChange={id => { setAccountId(id); changed(); }} items={accounts.map(a => ({ value: a.id, label: `${a.identity.broker} ${a.identity.login} · ${a.identity.currency}` }))} />
+          ? <MobileSelect label="切换交易账户" value={account.id} onChange={selectAccount} items={accounts.map(a => ({ value: a.id, label: `${accountMode(a)} · ${a.identity.broker} ${a.identity.login} · ${a.identity.currency}` }))} />
           : <div><strong>{account.identity.broker} {account.identity.login}</strong> · {account.identity.currency}</div>}
 
       </div>
-      {account.blockers.length > 0 && <div role="status" className="trading-notice"><CirclePause aria-hidden="true" /><div><strong>交易暂不可用</strong><p>{account.blockers.map(b => blockerLabels[b] || b).join("、")}</p></div></div>}
+      {typeof account.enabled === "boolean" && <div className="trading-execution">
+        <span>{accountMode(account)}交易{enabled ? "已开启" : "已关闭"}</span>
+        <Button variant="ghost" disabled={!online || stale || switchBusy} onClick={() => {
+          setSwitchError(""); setSwitchRequest({accountId: account.id, enabled: !enabled, key: crypto.randomUUID()});
+        }}>{enabled ? "关闭交易" : "启用交易"}</Button>
+      </div>}
+      {optionalBlockers.length > 0 && <div role="status" className="trading-notice"><CirclePause aria-hidden="true" /><div><strong>交易暂不可用</strong><p>{optionalBlockers.map(b => blockerLabels[b] || b).join("、")}</p></div></div>}
       <Tabs swipe value={tab} onValueChange={v => setTab(String(v))}>
         <div className="mobile-page-tabs-nav"><TabsList variant="line" aria-label="交易视图">{[["overview", "概览"], ["plans", "计划"], ["orders", "订单"], ["events", "记录"]].map(([value, label]) => <TabsTrigger value={value} key={value}>{label}</TabsTrigger>)}</TabsList></div>
         <TabsPanels>
@@ -168,7 +192,7 @@ export default function TradingPage({ online, target }: { online: boolean; targe
           {account.page?.next_plan_offset != null && <Button variant="outline" disabled={snapshotPageBusy || !online} onClick={() => void more("plan_offset", account.page?.next_plan_offset)}>更多计划</Button>}
         </TabsContent>
         <TabsContent value="orders">
-          <Button className="trading-create" disabled={disabled} onClick={() => open({ kind: "order", action: "open" })}><Plus data-icon="inline-start" aria-hidden="true" />新建模拟交易</Button>
+          <Button className="trading-create" disabled={!canDraft} onClick={() => open({ kind: "order", action: "open" })}><Plus data-icon="inline-start" aria-hidden="true" />{enabled ? `新建${accountMode(account)}交易` : "准备交易草稿"}</Button>
           {!account.snapshot.orders.length && <p className="trading-empty">{account.snapshot.complete ? "本次快照没有持仓或挂单" : "尚无完整的订单快照"}</p>}
           {[["position", "持仓"], ["pending", "挂单"]].map(([status, label]) => {
             const orders = account.snapshot.orders.filter(order => order.status === status);
@@ -212,9 +236,27 @@ export default function TradingPage({ online, target }: { online: boolean; targe
         </TabsPanels>
       </Tabs>
     </>}
-    <MobileSheet title={sheet?.kind === "plan" ? "审阅交易计划" : "审阅模拟交易"} open={sheetOpen} dirty={dirty} dismissible={!busy} close={() => setSheetOpen(false)} onClosed={() => setSheet(undefined)}>
-      {account && sheet?.kind === "order" && <TradingOrderSheet key={`${sheet.action}-${sheet.order?.ticket || "new"}`} account={account} online={!disabled} order={sheet.order} action={sheet.action} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
-      {account && sheet?.kind === "plan" && <TradingPlanSheet accountId={account.id} plan={sheet.plan} disabled={disabled} changed={changed} busyChanged={setBusy} />}
+    <MobileSheet title={sheet?.kind === "plan" ? "审阅交易计划" : `审阅${account ? accountMode(account) : ""}交易`} open={sheetOpen && !!account && sheetAccountId.current === account.id} dirty={dirty} dismissible={!busy} close={() => setSheetOpen(false)} onClosed={() => setSheet(undefined)}>
+      {account && account.id === sheetAccountId.current && sheet?.kind === "order" && <TradingOrderSheet key={`${sheet.action}-${sheet.order?.ticket || "new"}`} account={account} online={canDraft} executable={!disabled} order={sheet.order} action={sheet.action} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
+      {account && account.id === sheetAccountId.current && sheet?.kind === "plan" && <TradingPlanSheet key={`${account.id}-${sheet.plan.id}`} accountLabel={`${accountMode(account)} · ${account.identity.login}`} accountId={account.id} plan={sheet.plan} disabled={disabled} changed={changed} busyChanged={setBusy} />}
+    </MobileSheet>
+    <MobileSheet title={switchRequest?.enabled ? "启用账户交易" : "关闭账户交易"} open={!!account && switchRequest?.accountId === account.id}
+      dismissible={!switchBusy} close={() => setSwitchRequest(undefined)}>
+      {account && switchRequest && <div className="mobile-trading">
+        <strong>{accountMode(account)} · {account.identity.broker} {account.identity.login} · {account.identity.currency}</strong>
+        <p>{switchRequest.enabled ? "开启后可执行本账户已批准的计划。草稿和已停止的计划需单独操作。"
+          : "关闭后将停止计划管理和未发送的指令。已发送的指令仍可能成交，券商已有持仓、挂单和止损止盈继续有效。"}</p>
+        {switchError && <p role="alert">{switchError}</p>}
+        <Button disabled={switchBusy || !online} onClick={async () => {
+          if (switchBusy || switchRequest.accountId !== account.id) return;
+          setSwitchBusy(true); setSwitchError("");
+          try {
+            await trading.execution(account, switchRequest.enabled, switchRequest.key);
+            setSwitchRequest(undefined); changed();
+          } catch (e) { setSwitchError(errorMessage(e)); }
+          finally { setSwitchBusy(false); }
+        }}>{switchBusy ? "处理中…" : `确认${switchRequest.enabled ? "启用" : "关闭"}${accountMode(account)}交易`}</Button>
+      </div>}
     </MobileSheet>
     </MobileOverlaysProvider>
   </section>;

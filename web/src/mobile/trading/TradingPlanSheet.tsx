@@ -49,8 +49,8 @@ export function PlanSummary({ spec, showTitle = true }: { spec: Spec; showTitle?
   </section>;
 }
 
-export default function TradingPlanSheet({ accountId, plan, disabled, changed, busyChanged }: {
-  accountId: string; plan: Plan; disabled: boolean; changed(): void; busyChanged?(busy: boolean): void;
+export default function TradingPlanSheet({ accountLabel, accountId, plan, disabled, changed, busyChanged }: {
+  accountLabel: string; accountId: string; plan: Plan; disabled: boolean; changed(): void; busyChanged?(busy: boolean): void;
 }) {
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const keys = useRef<Record<string, string>>({});
@@ -63,7 +63,7 @@ export default function TradingPlanSheet({ accountId, plan, disabled, changed, b
     finally { setBusy(false); busyChanged?.(false); }
   }
   return <div className="mobile-trading">
-    <div className="trading-context"><Badge variant="outline">{planPhases[plan.state] || plan.state} · v{plan.version}</Badge><h3>{plan.spec.title}</h3></div>
+    <div className="trading-context"><Badge variant="outline">{accountLabel} · {planPhases[plan.state] || plan.state} · v{plan.version}</Badge><h3>{plan.spec.title}</h3></div>
     {plan.broker_review && <section className="trading-review">
       <p><strong>下一步</strong> · {plan.broker_review.next_steps.join("、") || "无待执行步骤"}</p>
       {Object.entries(plan.broker_review.quantity_difference).map(([ticket, lots]) => <p role="alert" key={ticket}>#{ticket} 数量待核对，差额 {lots} 手</p>)}

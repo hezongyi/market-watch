@@ -33,7 +33,7 @@ def blockers(account, at):
     result = []
     if not account.enabled:
         result.append("ACCOUNT_DISABLED")
-    if account.identity.get("environment") != "demo":
+    if account.identity.get("environment") not in {"live", "demo"}:
         result.append("DEMO_ONLY")
     if not account.observed_at or not 0 <= at - account.observed_at <= FRESH_MS:
         result.append("BRIDGE_OFFLINE")
@@ -47,9 +47,13 @@ def blockers(account, at):
     return result
 
 
-def check_intent(account, payload, at, *, risk_limit):
+def check_intent(account, payload, at, *, risk_limit, preview_only=False):
     intent = Action.model_validate(payload)
     blocked = blockers(account, at)
+    if preview_only:
+        blocked = [b for b in blocked if b not in {"ACCOUNT_DISABLED", "TRADING_ALLOWED"}]
+    if account.identity.get("environment") == "live" and intent.protection_policy == "explicit_clear_sl_demo_v1":
+        fail("DEMO_POLICY", "Removing stop protection with the Demo policy requires a demo account")
     if blocked:
         fail("NOT_READY", ", ".join(blocked))
     snap = account.snapshot

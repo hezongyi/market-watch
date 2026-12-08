@@ -36,7 +36,7 @@ export default function TradingOverview({
   const connections = [
     ["EA", snapshot.ea_online, "在线", "离线"],
     ["券商", snapshot.broker_online, "在线", "离线"],
-    ["交易许可", snapshot.trading_allowed, "已开启", "已关闭"],
+    ["EA 交易许可", snapshot.trading_allowed, "已开启", "已关闭"],
   ] as const;
 
   return (

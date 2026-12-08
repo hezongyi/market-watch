@@ -14,7 +14,7 @@ export type Plan = { id: string; version: number; approved_version: number | nul
     history_truncated: boolean; quantity_difference: Record<string, string>; protection_conflicts: Record<string, unknown>;
     unresolved_commands: string[]; next_steps: string[] };
   spec: Spec; conditions?: { step_id: string; version: number; evidence: { reason?: string; unavailable_at?: number; observed_at?: number; threshold?: string; source?: string } }[]; approved_spec: Spec | null; digest: string; commands: Command[] };
-export type Account = { id: string; identity: { broker: string; server: string; login: string; environment: string; currency: string };
+export type Account = { id: string; enabled?: boolean; identity: { broker: string; server: string; login: string; environment: string; currency: string };
   page?: { orders_total: number; history_total: number; plans_total: number; next_order_offset: number | null; next_history_offset: number | null; next_plan_offset: number | null };
   observed_at: number | null; blockers: string[]; plans: Plan[];
   snapshot: { complete?: boolean; equity?: string; balance?: string; free_margin?: string; captured_at?: number;
@@ -25,9 +25,13 @@ export type Account = { id: string; identity: { broker: string; server: string; 
     orders: Order[]; history?: Order[] } };
 export type TradingEvent = { id: string; kind: string; observed_at: number; occurred_at?: number; plan_id?: string; command_id?: string; payload: Record<string, unknown> };
 
+export function accountMode(account: Account) {
+  return account.identity.environment === "live" ? "实盘" : "模拟";
+}
+
 export const planPhases: Record<string, string> = { draft: "草稿", approved: "已批准", active: "管理中", paused_entries: "已暂停新增", expiring: "到期处理中", expired: "已到期", stopped: "管理已停止", archived: "已归档" };
 export const blockerLabels: Record<string, string> = { RESULT_UNKNOWN: "存在未知结果，请用 MT4 核对", ACCOUNT_DISABLED: "账户尚未启用", BRIDGE_OFFLINE: "桥接离线", SNAPSHOT_STALE: "账户状态已过期", EA_ONLINE: "EA 离线", BROKER_ONLINE: "券商离线", TRADING_ALLOWED: "终端交易许可关闭", COMPLETE: "账户遍历不完整", SNAPSHOT_ERRORS: "终端读取异常", DEMO_ONLY: "仅允许模拟账户" };
-export const eventLabels: Record<string, string> = { entry_skipped: "手数不足，已跳过入场", broker_exit_observed: "已见平仓记录，余量待核对", protection_changed: "券商保护异常，已暂停新增风险", broker_entry_filled: "挂单已成交", broker_ticket_closed: "券商历史已平仓", broker_partial_exit: "券商历史分批平仓", broker_order_cancelled: "券商历史挂单已撤销", command_accepted: "指令已受理", command_dispatched: "指令已发送", command_unknown: "交易结果未知", command_succeeded: "券商已确认", command_rejected: "交易已拒绝", command_expired: "指令已过期", bridge_receipt: "终端回报", management_blocked: "管理已停止", management_triggered: "管理条件触发", plan_saved: "计划已保存", plan_approved: "计划已批准", plan_control: "计划控制", plan_expired: "计划已到期", plan_archived: "计划已归档", expiry_cancel_skipped: "到期核对：入场已非挂单" };
+export const eventLabels: Record<string, string> = { plan_reactivated: "计划重新激活", execution_enabled: "账户交易已开启", execution_disabled: "账户交易已关闭", entry_skipped: "手数不足，已跳过入场", broker_exit_observed: "已见平仓记录，余量待核对", protection_changed: "券商保护异常，已暂停新增风险", broker_entry_filled: "挂单已成交", broker_ticket_closed: "券商历史已平仓", broker_partial_exit: "券商历史分批平仓", broker_order_cancelled: "券商历史挂单已撤销", command_accepted: "指令已受理", command_dispatched: "指令已发送", command_unknown: "交易结果未知", command_succeeded: "券商已确认", command_rejected: "交易已拒绝", command_expired: "指令已过期", bridge_receipt: "终端回报", management_blocked: "管理已停止", management_triggered: "管理条件触发", plan_saved: "计划已保存", plan_approved: "计划已批准", plan_control: "计划控制", plan_expired: "计划已到期", plan_archived: "计划已归档", expiry_cancel_skipped: "到期核对：入场已非挂单" };
 export const phases: Record<string, string> = { accepted: "已受理", dispatched: "已发送，等待终端", executing: "终端处理中",
   succeeded: "券商已确认", rejected: "已拒绝", unknown: "结果未知，请用 MT4 核对", expired: "已过期" };
 export const actions: Record<string, string> = { open: "开仓 / 挂单", modify: "修改订单", cancel: "撤销挂单", close: "平仓" };
@@ -35,6 +39,9 @@ export const orderTypes = [ { value: "buy", label: "市价买入" }, { value: "s
   { value: "buy_limit", label: "买入限价" }, { value: "sell_limit", label: "卖出限价" },
   { value: "buy_stop", label: "买入止损挂单" }, { value: "sell_stop", label: "卖出止损挂单" } ];
 export const trading = {
+  execution: (account: Account, enabled: boolean, key: string) => api<{id: string; enabled: boolean}>("/trading/execution", {
+    account_id: account.id, environment: account.identity.environment, enabled, idempotency_key: key,
+  }),
   accounts: (signal?: AbortSignal) => api<{ items: Account[] }>("/trading/accounts", undefined, signal),
   plan: (account: string, plan: string, signal?: AbortSignal) => api<Plan>(`/trading/plans/${encodeURIComponent(plan)}?account_id=${encodeURIComponent(account)}`, undefined, signal),
   save: (body: unknown) => api<Plan>("/trading/plans", body),

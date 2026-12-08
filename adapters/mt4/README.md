@@ -1,9 +1,20 @@
-# Isolated demo bridge candidate
+# Separate MT4 demo and live bridges
 
-This package compiles on the isolated win-think terminal; broker-order acceptance is still incomplete. Do not attach it to a
-live terminal. `MW_DWX_Server_MT4.mq4` refuses anything except an exact bound demo/USD-or-CHF
-identity; `PermitDemoTrades` defaults false. Use a separate terminal installation and data
-directory. Do not switch the user's live login or copy credentials to Linux.
+Use one portable MT4 installation, terminal ID, Windows task, bridge token and pair of execution journals
+per broker account. Each installation runs only its own Market Watch EA. Leave the source terminal intact.
+Existing demo bindings retain their account ID and credentials. USD and CHF are supported.
+
+Use `python -m alerts.trading.admin bind-demo` or `bind-live` with `--identity-file <private.json>
+--token-output <new-private.json>` to pair the exact broker, server, login, currency, environment and terminal ID.
+Binding creates a mobile grant and starts with backend execution disabled. For MCP use
+`grant --agent-id <agent> --account-id <id> --write` for each authorized account. Keep tokens on trusted hosts.
+
+Match BoundEnvironment, BoundBroker, BoundServer, BoundCurrency, TerminalId and BoundDemoLogin or BoundLiveLogin
+to the terminal. PermitDemoTrades and PermitLiveTrades default false. Enable only the matching EA permission
+in the isolated terminal. Check the broker connection and fresh snapshot before changing the independent backend
+switch in the phone. Closing execution stops managed plans and rejects unsent commands. In-flight commands
+can still settle; existing broker orders and protections remain. Reopening does not restart stopped plans.
+After restarting either bridge, check its identity, outstanding results, journal and advancing snapshot sequence.
 
 The file/order model is adapted from DWX Connect fixed at
 `ca43c7ba5c0a4dcc5d7906e68f64f5e5be56b142`; retain `ea/LICENSE.dwx` when distributing.
@@ -11,14 +22,14 @@ The original wrapping integer command queue/reset is not exposed. UUID journals 
 `MQL4/Files/MWBridge` survive restarts and must not be removed to retry a command.
 
 Install Python 3.11+ and `websockets==17.1` in the isolated Windows environment. Copy this
-directory with its parent `adapters` layout, compile the EA in that demo terminal's
-MetaEditor, set exact BoundBroker/BoundServer/BoundDemoLogin/BoundCurrency/TerminalId and attach once.
+directory with its parent `adapters` layout, compile the EA in that separate terminal's
+MetaEditor, set the exact environment-specific binding above and attach once.
 Begin with PermitDemoTrades=false and verify continuous account, orders, history, contract
 and Bid/Ask identity through Linux and the phone. Compilation alone does not establish actual broker execution.
 
 Private agent JSON fields: `url` (verified wss bridge path including account ID), `token`,
-`identity` (exact bound broker/server/login/environment=demo/currency=USD-or-CHF/terminal_id),
-`terminal_files` (absolute demo MQL4/Files/MWBridge directory), `journal_path` (private SQLite).
+`identity` (exact bound broker/server/login/environment=demo-or-live/currency=USD-or-CHF/terminal_id),
+`terminal_files` (absolute isolated MQL4/Files/MWBridge directory), `journal_path` (private SQLite).
 Do not commit this JSON. Restrict its Windows ACL to the operator/service user.
 
 From the copied package root:

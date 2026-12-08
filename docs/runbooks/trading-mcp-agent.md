@@ -1,20 +1,14 @@
-# Agent 接入 MT4 模拟交易
+# Agent 接入 MT4 双账户交易
 
-适用 Ubuntu Docker `mw-dev`。源码基线 `v2.1.0` / main `3022a27f`，服务端已有八个交易工具；
-本手册补充实际 HTTPS 客户端与使用入口，不表示生产部署或真实账户可用。
+开发实例 `mw-dev` 提供 HTTPS MCP 入口 `https://192.168.7.232:18443/mcp`。
+私有配置 `~/.config/market-watch/mcp/mw-dev-trading.json` 指向独立交易凭据和开发 CA。
+凭据期限见配置中的 `credential_expires_at`。续签使用同一 Agent 和既有交易 scopes。
 
-## 已配置的连接
-
-- 私有配置：`~/.config/market-watch/mcp/mw-dev-trading.json`。
-- 实例：`mw-dev`；HTTPS MCP：`https://192.168.7.232:18443/mcp`。
-- 独立交易 Agent：`mw-dev-trading-agent-20261207`，仅 `trading:read`、`trading:write`。
-- 账户授权只绑定既有 `win-think-mw-demo-20261206` CHF 模拟终端，不授予其他账户。
-- 令牌文件在 `~/.local/share/market-watch-dev/trading/mcp-20261207/agent.token`，文件权限0600、目录0700。
-- 本次凭据有效至 **2026-12-08 15:48:36（UTC+8）**。到期需要运维续签，不自动扩大权限或绕过401。
-
-原 `mw-dev.json` 行情连接和全局 Codex 配置保留。交易连接是独立配置；它只有交易工具，
-不提供行情研究所需的 `market:read` / `analysis:read`。需要行情时使用已有独立行情连接。
-桥接长期令牌与 Agent MCP 令牌用途不同，不能互换。
+单账户配置沿用 `account_id`。多账户可增设 `account_ids` 数组，列出允许客户端操作的账户；
+服务端逐账户检查 grant。用 `trading_list_accounts({})` 取得已授权账户的环境、脱敏身份、
+币种和交易开关。选择账户后，每次读取、保存草稿、查询计划和提交步骤都显式传该 ID。
+手机左上角可切换账户，实盘初始关闭，仍可查资金、持仓、历史及准备草稿。开启交易和批准计划均在手机完成。
+交易连接使用 `trading:read` 和 `trading:write`，行情研究继续使用原有行情连接。
 
 ## 新 Agent 会话
 
@@ -51,13 +45,13 @@ python scripts/trading_mcp.py \
   --output /private/task/state-result.json
 ```
 
-参数文件为JSON对象；`account_id` 从所选私有配置读取，并与该配置精确一致。输出使用新文件名，
+参数文件为JSON对象；`account_id` 从已授权列表选择，并与该次计划所属账户精确一致。输出使用新文件名，
 保留实例、endpoint、时间、初始化结果及完整工具返回，文件0600。报价、订单及券商事实也按私有资料保管。
-客户端校验TLS、拒绝重定向、不自动重试写操作，仅允许八个已发现交易工具。
+客户端校验TLS、拒绝重定向、不自动重试写操作，仅允许当前凭据可发现的九个交易工具。
 
 ## 一次计划的操作顺序
 
-1. `trading_get_state`：核对精确模拟账户、完整且新鲜的快照、合约版本、报价、USDCHF换算报价、在途/unknown及当前敞口。
+1. `trading_get_state`：核对所选账户的身份和环境、完整且新鲜的快照、合约版本、报价、USDCHF换算报价、在途/unknown及当前敞口。
 2. `trading_save_plan`：保存固定参数的版本草稿。新计划 `expected_version=0`；修改带 `plan_id` 和当前版本。
    保存请求及 `idempotency_key` 后再发送，不从历史计划继承风险默认值。
 3. `trading_preview_plan`：预检；后续引用入场步骤的改单/平仓在成交后再次校验。预检成功不保证成交。
@@ -78,7 +72,7 @@ python scripts/trading_mcp.py \
 
 ```json
 {
-  "account_id": "<exact-granted-demo-account>",
+  "account_id": "<exact-granted-account>",
   "plan_id": "<saved-plan>",
   "version": 1,
   "step_id": "<approved-step>",

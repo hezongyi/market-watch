@@ -13,6 +13,9 @@ const review = { observed_at: Date.now(), complete: true, orders: [], history: [
 const plan = { broker_review: review, id: 'plan-fixture', version: 1, approved_version: null, state: 'draft', spec, approved_spec: null, digest: 'a'.repeat(64), commands: [] };
 const account = { id: 'demo-fixture', identity: { broker: 'Synthetic Demo', server: 'isolated-demo', login: '••••456', environment: 'demo', currency: 'USD' }, blockers: [], plans: [plan], snapshot: { complete: true, balance: '10000', equity: '10000', free_margin: '9800', ea_online: true, broker_online: true, trading_allowed: true, instruments: [{ symbol: 'EURUSD', version: 'v1', lot_min: '0.01', lot_step: '0.01' }], quotes: { EURUSD: { bid: '1.10000', ask: '1.10010', observed_at: Date.now() } }, orders: [{ ticket: '12345678', symbol: 'EURUSD', order_type: 'buy', lots: '0.12', open_price: '1.10010', sl: '1.09000', tp: '1.12000', status: 'position', expected_order_hash: 'b'.repeat(64) }], history: [], history_truncated: true } };
 const errors = [], requests = [], streams = new Set();
+const live = { ...account, id: 'live-fixture', identity: { ...account.identity, environment: 'live', broker: 'Synthetic Live' },
+ enabled: false, blockers: ['ACCOUNT_DISABLED'], plans: [], snapshot: { ...account.snapshot, orders: [] } };
+let dual = false;
 let failSave = false, failSubmit = false, hideLinkedPlan = false, submitKey, saved;
 const server = http.createServer(async (req, res) => {
  const url = new URL(req.url, 'http://localhost'); let raw = ''; for await (const c of req) raw += c;
@@ -20,7 +23,13 @@ const server = http.createServer(async (req, res) => {
  if (url.pathname.startsWith('/api/')) requests.push({ path: url.pathname, method: req.method, body: raw ? JSON.parse(raw) : undefined });
  if (url.pathname === '/api/session') return json({ csrf: 'test', subject: 'admin' });
  if (url.pathname === '/api/health') return json({ version: 'fixture', ntfy_configured: false, delivery_enabled: false });
- if (url.pathname === '/api/trading/accounts') return json({ items: [{ ...account, plans: account.plans.filter(p => !hideLinkedPlan || p.id !== plan.id).map(({broker_review, ...row}) => row) }] });
+ if (url.pathname === '/api/trading/accounts') return json({ items: [{ ...account, plans: account.plans.filter(p => !hideLinkedPlan || p.id !== plan.id).map(({broker_review, ...row}) => row) }, ...(dual ? [live] : [])] });
+ if (url.pathname === '/api/trading/execution') {
+  const q = JSON.parse(raw);
+  if (q.account_id !== live.id || q.environment !== 'live') return json({}, 409);
+  live.enabled = q.enabled; live.blockers = q.enabled ? [] : ['ACCOUNT_DISABLED'];
+  return json(live);
+ }
  if (url.pathname === '/api/trading/plans/plan-fixture') return json(plan);
  if (url.pathname === '/api/trading/preview') return json({ issues: [] });
  if (url.pathname === '/api/trading/plans') {
@@ -209,6 +218,26 @@ const server = http.createServer(async (req, res) => {
   const reads = requests.filter(r => r.path === '/api/trading/accounts').length;
   await page.waitForTimeout(3300);
   assert.equal(requests.filter(r => r.path === '/api/trading/accounts').length, reads, 'leaving stops account polling');
+  dual = true; account.enabled = true;
+  await page.goto('http://127.0.0.1:' + server.address().port + '/m/trading');
+  const choose = trade.getByRole('combobox', {name:'切换交易账户'});
+  await expect(choose).toContainText('模拟');
+  await choose.click(); await page.getByRole('option', {name:/实盘/}).click();
+  await expect(trade.getByText('实盘交易已关闭')).toBeVisible();
+  await trade.getByRole('tab', {name:'计划',exact:true}).click();
+  await expect(trade.getByText(/暂无计划/)).toBeVisible();
+  await trade.getByRole('tab', {name:'订单',exact:true}).click();
+  await expect(trade.getByRole('button', {name:'准备交易草稿'})).toBeEnabled();
+  await trade.getByRole('button', {name:'启用交易'}).click();
+  await expect(dialog().getByRole('button', {name:'确认启用实盘交易'})).toBeVisible();
+  await close();
+  assert.equal(requests.filter(r => r.path === '/api/trading/execution').length, 0);
+  await trade.getByRole('button', {name:'启用交易'}).click();
+  await dialog().getByRole('button', {name:'确认启用实盘交易'}).click();
+  await expect(trade.getByText('实盘交易已开启')).toBeVisible();
+  await choose.click(); await page.getByRole('option', {name:/模拟/}).click();
+  await expect(trade.getByText('模拟交易已开启')).toBeVisible();
+  assert.equal(requests.filter(r => r.path === '/api/trading/execution').length, 1);
   assert.deepEqual(errors, []);
   fs.writeFileSync(path.join(out, 'proof.json'), JSON.stringify({ checks: ['CHF native money / USD risk / stale FX labels', 'eight viewport/theme/font combinations', 'native touch follows finger before release', 'system back returns from review to trading tab', 'More data entry and return', 'leaving trading stops polling', 'original fraction review', 'dirty form cancel preserves fields', 'short form viewport', 'save retry same body and key', 'approve once, submit retry same key', 'accepted distinct from filled', 'unknown freezes writes', 'events export', 'offline preserves events', 'notification plan link reads without mutations'], errors }, null, 2));
   console.log('mobile trading browser acceptance passed: ' + out);

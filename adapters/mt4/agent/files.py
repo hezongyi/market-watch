@@ -48,8 +48,8 @@ class FileTerminal:
         if time.time() - path.stat().st_mtime > 15:
             raise OSError("EA snapshot is stale")
         snap = json.loads(path.read_text(encoding="utf-8-sig"))
-        if snap["identity"] != self.identity or snap["identity"]["environment"] != "demo":
-            raise ValueError("Demo terminal identity mismatch")
+        if snap["identity"] != self.identity or snap["identity"]["environment"] not in {"demo", "live"}:
+            raise ValueError("MT4 terminal identity mismatch")
         return snap
 
     def query(self, command_id):
@@ -67,7 +67,8 @@ class FileTerminal:
             keys = ("ticket", "symbol", "order_type", "lots", "open_price", "sl", "tp", "status")
             if not order or digest({k: order[k] for k in keys}) != action.get("expected_order_hash"):
                 raise ValueError("Terminal order changed after backend dispatch; do not execute")
-        fields = ["mw-mt4-v1", frame["command_id"], frame["intent_hash"], frame["generation"],
+        protocol = "mw-mt4-live-v1" if self.identity["environment"] == "live" else "mw-mt4-v1"
+        fields = [protocol, frame["command_id"], frame["intent_hash"], frame["generation"],
                   frame["expires_at"] // 1000, self.identity["broker"], self.identity["server"],
                   self.identity["login"], self.identity["terminal_id"], action["action"], action["symbol"],
                   action.get("order_type", ""), action.get("lots", ""), action.get("price", ""),

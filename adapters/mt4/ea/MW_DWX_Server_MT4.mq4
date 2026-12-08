@@ -13,6 +13,9 @@ input string BoundServer = "";
 input int BoundDemoLogin = 0;
 input string BoundCurrency = "USD";
 input bool PermitDemoTrades = false;
+input string BoundEnvironment = "demo";
+input int BoundLiveLogin = 0;
+input bool PermitLiveTrades = false;
 input int HistoryLimit = 1000;
 string root = "MWBridge\\";
 long highestGeneration = 0;
@@ -37,7 +40,9 @@ int TypeCode(string name) {
    return -1;
 }
 bool Bound() {
-   return IsDemo() && AccountNumber()==BoundDemoLogin && AccountCompany()==BoundBroker &&
+   bool live=BoundEnvironment=="live" && AccountInfoInteger(ACCOUNT_TRADE_MODE)==ACCOUNT_TRADE_MODE_REAL && AccountNumber()==BoundLiveLogin;
+   bool demo=BoundEnvironment=="demo" && IsDemo() && AccountNumber()==BoundDemoLogin;
+   return (demo || live) && AccountNumber()>0 && AccountCompany()==BoundBroker &&
       AccountServer()==BoundServer && (BoundCurrency=="USD" || BoundCurrency=="CHF") &&
       AccountCurrency()==BoundCurrency && TerminalId!="SET-ISOLATED-DEMO-ID";
 }
@@ -52,9 +57,11 @@ string Read(string name) {
    if(f==INVALID_HANDLE) return "";
    string value=FileReadString(f); FileClose(f); return value;
 }
+bool Permitted() { return (BoundEnvironment=="live" ? PermitLiveTrades : PermitDemoTrades) && IsTradeAllowed(); }
+string FileProtocol() { return BoundEnvironment=="live" ? "mw-mt4-live-v1" : "mw-mt4-v1"; }
 string Identity() {
    return "{\"broker\":"+Q(AccountCompany())+",\"server\":"+Q(AccountServer())+
-      ",\"login\":"+Q(IntegerToString(AccountNumber()))+",\"environment\":\"demo\",\"currency\":"+Q(AccountCurrency())+",\"terminal_id\":"+Q(TerminalId)+"}";
+      ",\"login\":"+Q(IntegerToString(AccountNumber()))+",\"environment\":"+Q(BoundEnvironment)+",\"currency\":"+Q(AccountCurrency())+",\"terminal_id\":"+Q(TerminalId)+"}";
 }
 string QuoteJson(string s) {
    datetime native=(datetime)MarketInfo(s,MODE_TIME);
@@ -111,7 +118,7 @@ void Publish() {
       if(!first) history+=","; first=false; history+=SelectedOrder(true); count++;
    }
    Atomic("snapshot.json","{\"identity\":"+Identity()+",\"sequence\":1,\"captured_at\":"+IntegerToString(utc)+
-      ",\"ea_online\":true,\"broker_online\":"+B(IsConnected())+",\"trading_allowed\":"+B(PermitDemoTrades && IsTradeAllowed())+
+      ",\"ea_online\":true,\"broker_online\":"+B(IsConnected())+",\"trading_allowed\":"+B(Permitted())+
       ",\"balance\":"+N(AccountBalance())+",\"equity\":"+N(AccountEquity())+",\"free_margin\":"+N(AccountFreeMargin())+
       ",\"instruments\":"+rules+"],\"quotes\":"+quotes+"},\"usd_chf_quote\":"+(AccountCurrency()=="CHF"?QuoteJson("USDCHF"):"null")+",\"orders\":"+orders+"],\"history\":"+history+
       "],\"history_from\":null,\"history_truncated\":true,\"complete\":"+B(complete)+",\"errors\":[]}");
@@ -125,7 +132,7 @@ bool CancellationHistoryMatches(string &p[]) {
    // A delayed broker history update can resolve this exact cancellation even
    // after a restart. This path only reads facts; no quote/permission/lease is
    // needed and it must never call a trading function or guess a new ticket.
-   if(p[0]!="mw-mt4-v1" || p[9]!="cancel" || !Bound() ||
+   if(p[0]!=FileProtocol() || p[9]!="cancel" || !Bound() ||
       p[5]!=AccountCompany() || p[6]!=AccountServer() ||
       (int)StringToInteger(p[7])!=AccountNumber() || p[8]!=TerminalId ||
       Read(p[1]+".executing")!=p[2]) return false;
@@ -167,11 +174,12 @@ void Execute() {
       highestGeneration=generation;
    }
    if(p[3]!=lease[0] || (long)TimeGMT()>StringToInteger(lease[1])) return;
-   if(p[0]!="mw-mt4-v1" || !Bound() || p[5]!=AccountCompany() || p[6]!=AccountServer() ||
+   if(p[0]!=FileProtocol() || !Bound() || p[5]!=AccountCompany() || p[6]!=AccountServer() ||
       (int)StringToInteger(p[7])!=AccountNumber() || p[8]!=TerminalId) {Result(id,hash,"rejected","identity mismatch",false);return;}
    if((long)TimeGMT()>=StringToInteger(p[4])) {Result(id,hash,"rejected","deadline expired",false);return;}
-   if(!PermitDemoTrades || !IsConnected() || !IsTradeAllowed()) {Result(id,hash,"rejected","demo trade permission disabled",false);return;}
+   if(!Permitted() || !IsConnected()) {Result(id,hash,"rejected","terminal trade permission disabled",false);return;}
    string action=p[9],s=p[10]; int type=TypeCode(p[11]);
+   if(BoundEnvironment=="live" && p[26]=="explicit_clear_sl_demo_v1") {Result(id,hash,"rejected","demo-only protection policy",false);return;}
    if(s!="EURUSD" && s!="XAUUSD" && s!="USDCAD") {Result(id,hash,"rejected","symbol not allowed",false);return;}
    if(p[23]!=RuleVersion(s)) {Result(id,hash,"rejected","contract changed",false);return;}
    double bid=MarketInfo(s,MODE_BID),ask=MarketInfo(s,MODE_ASK),point=MarketInfo(s,MODE_POINT);

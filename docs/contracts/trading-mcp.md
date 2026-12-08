@@ -1,6 +1,6 @@
-# Trading MCP v1 (demo candidate)
+# Trading MCP v1
 
-All eight tools are registered in `alerts.trading.capabilities`. Input schemas are generated
+All nine tools are registered in `alerts.trading.capabilities`. Input schemas are generated
 from `alerts.trading.schemas`; HTTP and MCP call the same transaction-only Interface.
 
 For the configured development Agent, official HTTPS SDK client and phone approval workflow,
@@ -8,6 +8,7 @@ see [Agent connection runbook](../runbooks/trading-mcp-agent.md).
 
 | Tool | Scope | Input model |
 | --- | --- | --- |
+| trading_list_accounts | trading:read | Empty |
 | trading_get_state | trading:read | StateQuery |
 | trading_list_events | trading:read | EventQuery |
 | trading_get_plan | trading:read | PlanQuery |
@@ -19,7 +20,10 @@ see [Agent connection runbook](../runbooks/trading-mcp-agent.md).
 
 Existing market/alert scopes grant no trading permissions. Operators must also grant the
 agent ID access to an exact account (and write separately). Bridge tokens grant no MCP
-permissions. All bindings are demo-only; no live capability exists in this candidate.
+permissions. Each demo or live binding has its own execution switch. Discovery returns masked identities and
+the switch state for each granted account. All other tools require an explicit account ID.
+A disabled account permits reading, saving and previewing drafts. Enabling execution is a
+separate authenticated phone action and does not approve a revision or restart a stopped plan.
 
 Save an immutable draft with `account_id`, `expected_version: 0`, `idempotency_key`, `spec`.
 The spec includes expiry, cumulative account risk in USD and ordered, named steps. Every
