@@ -128,7 +128,8 @@ def full_legacy_upgrade(engine, monkeypatch):
             consume(db, ident, sample(i, price), detected_at=i*300_000)
         assert db.get(ChartAlert, ident).status == "completed"
         assert len(list(db.scalars(select(SignalRow).where(SignalRow.chart_alert_id == ident)))) == 3
-    with pytest.raises(RuntimeError, match="Retain observation evidence"):
+    # The latest additive migration now protects the equity ledger first.
+    with pytest.raises(RuntimeError, match="Retain equity history"):
         command.downgrade(alembic, "r19_native_history_loads")
     with engine.connect() as connection:
         assert connection.scalar(text("SELECT count(*) FROM signals")) == 4
