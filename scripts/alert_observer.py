@@ -18,8 +18,10 @@ from zoneinfo import ZoneInfo
 
 if __package__:
     from .mcp_connection import open_mcp_session
+    from .oms_morning import morning_note
 else:
     from mcp_connection import open_mcp_session
+    from oms_morning import morning_note
 
 READ = "chart_alerts_events"
 WRITE = "chart_alerts_update_review"
@@ -193,7 +195,7 @@ async def process(call, home, work, max_age):
 
 
 async def poll(args):
-    async with open_mcp_session(args.config, args.instance) as (session, _, _, tools):
+    async with open_mcp_session(args.config, args.instance) as (session, config, _, tools):
         writes = {t.name for t in tools if not t.annotations or not t.annotations.read_only_hint}
         if writes != {WRITE} or not any(t.name == READ for t in tools):
             raise ValueError("Observer requires an event reader and only the review write capability")
@@ -204,17 +206,29 @@ async def poll(args):
                 raise RuntimeError(f"{name} did not succeed")
             return response.structured_content
 
-        await process(call, args.codex_home, args.state, args.max_age_seconds)
+        if args.morning_plan:
+            readers = {t.name for t in tools if t.annotations and t.annotations.read_only_hint}
+            if not {"trading_get_state", "trading_get_plan"} <= readers or not config.get("account_id"):
+                raise ValueError("Morning review requires the bound trading read tools")
+            print(await morning_note(call, config["account_id"], args.morning_plan), end="")
+        else:
+            await process(call, args.codex_home, args.state, args.max_age_seconds)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--instance", required=True)
     parser.add_argument("--config", type=Path, required=True)
-    parser.add_argument("--state", type=Path, required=True, help="Private per-instance working directory")
-    parser.add_argument("--codex-home", type=Path, required=True, help="Dedicated observer profile")
+    parser.add_argument("--state", type=Path, help="Private per-instance working directory")
+    parser.add_argument("--codex-home", type=Path, help="Dedicated observer profile")
     parser.add_argument("--max-age-seconds", type=int, default=900)
+    parser.add_argument("--morning-plan", help="Print a read-only Markdown reconciliation for this plan")
     args = parser.parse_args()
+    if args.morning_plan:
+        asyncio.run(poll(args))
+        return
+    if not args.state or not args.codex_home:
+        parser.error("observation polling requires --state and --codex-home")
     if args.max_age_seconds <= 0:
         parser.error("max-age-seconds must be positive")
     args.state = args.state.resolve()

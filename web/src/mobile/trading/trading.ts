@@ -1,15 +1,18 @@
 import { api } from "../../api";
 
 export type Order = { ticket: string; symbol: string; order_type: string; lots: string;
-  open_price: string; broker_time?: string; commission?: string; swap?: string; profit?: string; sl: string; tp: string; status: string; expected_order_hash: string };
+  close_price?: string | null; open_price: string; broker_time?: string; commission?: string; swap?: string; profit?: string; sl: string; tp: string; status: string; expected_order_hash: string };
 export type Intent = { action: "open" | "modify" | "cancel" | "close"; symbol: string;
   rule_version: string; order_type?: string; lots?: string; price?: string; sl?: string;
-  tp?: string; sizing?: string; protection_policy?: string; sl_policy?: string; position_step?: string; original_fraction?: string; ticket?: string; expected_order_hash?: string; max_spread: string;
+  tp?: string; sizing?: string; protection_policy?: string; sl_policy?: string; position_step?: string; original_fraction?: string; close_remaining?: boolean; small_share_policy?: string; ticket?: string; expected_order_hash?: string; max_spread: string;
   max_deviation: string; max_loss_usd: string };
-export type Step = { id: string; after?: string; condition?: { kind: string; source?: string; threshold?: string; dynamic?: { composite_id: string; revision_id: string; calendar: string; boundary: string; direction: string; root_policy: string } }; intent: Intent };
-export type Spec = { title: string; expires_at: number; max_account_risk_usd: string; notify_ntfy?: boolean; steps: Step[] };
+export type Step = { id: string; after?: string; condition?: { kind: string; source?: string; threshold?: string; drawing?: {alert_id: string; version: number; mode: string}; dynamic?: {stop_buffer?: string; composite_id: string; revision_id: string; calendar: string; boundary: string; direction: string; root_policy: string } }; intent: Intent };
+export type Spec = { title: string; entry_deadline?: number | null; expires_at: number; max_account_risk_usd: string; notify_ntfy?: boolean; steps: Step[] };
 export type Command = { id: string; step_id: string; state: string; result?: Record<string, unknown>; payload: Intent };
 export type Plan = { id: string; version: number; approved_version: number | null; state: string;
+  broker_review?: { observed_at: number | null; orders: Order[]; history: Order[]; complete: boolean;
+    history_truncated: boolean; quantity_difference: Record<string, string>; protection_conflicts: Record<string, unknown>;
+    unresolved_commands: string[]; next_steps: string[] };
   spec: Spec; conditions?: { step_id: string; version: number; evidence: { reason?: string; unavailable_at?: number; observed_at?: number; threshold?: string; source?: string } }[]; approved_spec: Spec | null; digest: string; commands: Command[] };
 export type Account = { id: string; identity: { broker: string; server: string; login: string; environment: string; currency: string };
   page?: { orders_total: number; history_total: number; plans_total: number; next_order_offset: number | null; next_history_offset: number | null; next_plan_offset: number | null };
@@ -24,7 +27,7 @@ export type TradingEvent = { id: string; kind: string; observed_at: number; occu
 
 export const planPhases: Record<string, string> = { draft: "草稿", approved: "已批准", active: "管理中", paused_entries: "已暂停新增", expiring: "到期处理中", expired: "已到期", stopped: "管理已停止", archived: "已归档" };
 export const blockerLabels: Record<string, string> = { RESULT_UNKNOWN: "存在未知结果，请用 MT4 核对", ACCOUNT_DISABLED: "账户尚未启用", BRIDGE_OFFLINE: "桥接离线", SNAPSHOT_STALE: "账户状态已过期", EA_ONLINE: "EA 离线", BROKER_ONLINE: "券商离线", TRADING_ALLOWED: "终端交易许可关闭", COMPLETE: "账户遍历不完整", SNAPSHOT_ERRORS: "终端读取异常", DEMO_ONLY: "仅允许模拟账户" };
-export const eventLabels: Record<string, string> = { command_accepted: "指令已受理", command_dispatched: "指令已发送", command_unknown: "交易结果未知", command_succeeded: "券商已确认", command_rejected: "交易已拒绝", command_expired: "指令已过期", bridge_receipt: "终端回报", management_blocked: "管理已停止", management_triggered: "管理条件触发", plan_saved: "计划已保存", plan_approved: "计划已批准", plan_control: "计划控制", plan_expired: "计划已到期", plan_archived: "计划已归档", expiry_cancel_skipped: "到期核对：入场已非挂单" };
+export const eventLabels: Record<string, string> = { entry_skipped: "手数不足，已跳过入场", broker_exit_observed: "已见平仓记录，余量待核对", protection_changed: "券商保护异常，已暂停新增风险", broker_entry_filled: "挂单已成交", broker_ticket_closed: "券商历史已平仓", broker_partial_exit: "券商历史分批平仓", broker_order_cancelled: "券商历史挂单已撤销", command_accepted: "指令已受理", command_dispatched: "指令已发送", command_unknown: "交易结果未知", command_succeeded: "券商已确认", command_rejected: "交易已拒绝", command_expired: "指令已过期", bridge_receipt: "终端回报", management_blocked: "管理已停止", management_triggered: "管理条件触发", plan_saved: "计划已保存", plan_approved: "计划已批准", plan_control: "计划控制", plan_expired: "计划已到期", plan_archived: "计划已归档", expiry_cancel_skipped: "到期核对：入场已非挂单" };
 export const phases: Record<string, string> = { accepted: "已受理", dispatched: "已发送，等待终端", executing: "终端处理中",
   succeeded: "券商已确认", rejected: "已拒绝", unknown: "结果未知，请用 MT4 核对", expired: "已过期" };
 export const actions: Record<string, string> = { open: "开仓 / 挂单", modify: "修改订单", cancel: "撤销挂单", close: "平仓" };

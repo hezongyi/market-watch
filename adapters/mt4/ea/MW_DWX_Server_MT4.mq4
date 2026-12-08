@@ -4,7 +4,7 @@
 // Project changes: exact demo binding, atomic snapshots, durable UUID journal,
 // generation/deadline fencing, ticket preconditions, omitted protection retention.
 #property strict
-#property version "0.101"
+#property version "1.102"
 #include "QuoteClock.mqh"
 
 input string TerminalId = "SET-ISOLATED-DEMO-ID";
@@ -79,6 +79,7 @@ string SelectedOrder(bool historical=false) {
       ",\"order_type\":"+Q(TypeName(OrderType()))+",\"lots\":"+N(OrderLots())+
       ",\"open_price\":"+N(OrderOpenPrice())+",\"sl\":"+N(OrderStopLoss())+",\"tp\":"+N(OrderTakeProfit())+
       ",\"status\":"+Q(status)+",\"broker_time\":"+Q(TimeToString(historical ? OrderCloseTime():OrderOpenTime(),TIME_DATE|TIME_SECONDS))+
+      (historical && OrderType()<2 ? ",\"close_price\":"+N(OrderClosePrice()) : "")+
       ",\"commission\":"+N(OrderCommission())+",\"swap\":"+N(OrderSwap())+",\"profit\":"+N(OrderProfit())+"}";
 }
 void Publish() {
@@ -168,7 +169,7 @@ void Execute() {
    if(p[3]!=lease[0] || (long)TimeGMT()>StringToInteger(lease[1])) return;
    if(p[0]!="mw-mt4-v1" || !Bound() || p[5]!=AccountCompany() || p[6]!=AccountServer() ||
       (int)StringToInteger(p[7])!=AccountNumber() || p[8]!=TerminalId) {Result(id,hash,"rejected","identity mismatch",false);return;}
-   if((long)TimeGMT()>StringToInteger(p[4])) {Result(id,hash,"rejected","deadline expired",false);return;}
+   if((long)TimeGMT()>=StringToInteger(p[4])) {Result(id,hash,"rejected","deadline expired",false);return;}
    if(!PermitDemoTrades || !IsConnected() || !IsTradeAllowed()) {Result(id,hash,"rejected","demo trade permission disabled",false);return;}
    string action=p[9],s=p[10]; int type=TypeCode(p[11]);
    if(s!="EURUSD" && s!="XAUUSD" && s!="USDCAD") {Result(id,hash,"rejected","symbol not allowed",false);return;}
@@ -232,6 +233,7 @@ void Execute() {
       if(action=="open" && type<2) price=market;
    }
    // Must be flushed before the first and only broker call for this UUID.
+   if((long)TimeGMT()>=StringToInteger(p[4])) {Result(id,hash,"rejected","deadline expired",false);return;}
    if(!Atomic(id+".executing",hash)) return;
    int slip=(int)MathFloor(deviation/point),error=0; bool ok=false;
    ResetLastError();

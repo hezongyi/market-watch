@@ -148,3 +148,41 @@ def test_break_even_uses_actual_entry_and_r_crossing(database, tmp_path, short):
         cmd = db.scalar(select(m.Command).where(m.Command.step_id == 'protect'))
         assert cmd.payload['sl'] == ('1.10000' if short else '1.10010')
     terminal.close()
+
+
+@pytest.mark.parametrize("side,expected_sl", [("buy", "1.09490"), ("sell", "1.10610")])
+def test_root_buffer_counts_against_dynamic_budget_and_rechecks_fraction(database, monkeypatch, side, expected_sl):
+    from alerts.capabilities.context import CapabilityError
+    from test_trading_management import managed_exit
+
+    cid, rid, _ = populated(database, monkeypatch)
+    at = now_ms()
+    snap = snapshot()
+    with database.begin() as db:
+        a = m.Account(identity=snap.identity.model_dump(), token_hash=bridge.digest_token("buffer"),
+                      enabled=True, snapshot=snap.model_dump(), observed_at=at, generation=1, sequence=1)
+        db.add(a)
+        db.flush()
+        binding = dict(composite_id=cid, revision_id=rid, calendar="ny17", boundary="1.1",
+                       direction="below" if side=="sell" else "above", root_policy="submit_observed_h4_demo_v1",
+                       stop_buffer="0.00010")
+        entry = intent(order_type=side, lots="0.10", max_loss_usd="10", sizing="risk_budget_usd_v1",
+                       tp="1.08" if side=="sell" else "1.12")
+        for fallback in ["skip_entry", "close_remaining"]:
+            plan = service.save_plan(db, a, s.SavePlan(account_id=a.id, expected_version=0, idempotency_key=fallback,
+                spec={"title":"buffer", "expires_at":at+90_000, "max_account_risk_usd":"400", "steps":[
+                    {"id":"entry","intent":entry,"condition":{"kind":"cross_"+binding["direction"],
+                     "source":"composite_atr03_h4_v1","dynamic":binding}},
+                    {"id":"half","intent":managed_exit(original_fraction="0.5",small_share_policy=fallback)}]}))
+            service.approve_plan(db, a, s.ApprovePlan(account_id=a.id,plan_id=plan["id"],version=1,
+                                digest=plan["digest"],idempotency_key="approve"+fallback))
+            q = s.SubmitCommand(account_id=a.id,plan_id=plan["id"],version=1,step_id="entry",idempotency_key="enter"+fallback)
+            evidence = {"observed_at":at,"root":{"source_id":cid,"revision":rid,"h4_start":at-1000,
+                        "observed_at":at,"low":"1.09500","high":"1.10600"}}
+            if fallback == "skip_entry":
+                with pytest.raises(CapabilityError) as error:
+                    service.submit_command(db,a,q,triggered=True,trigger_evidence=evidence)
+                assert error.value.code == "SHARE_UNEXECUTABLE"
+            else:
+                payload = service.submit_command(db,a,q,triggered=True,trigger_evidence=evidence)["payload"]
+                assert payload["lots"] == "0.01" and payload["sl"] == expected_sl
