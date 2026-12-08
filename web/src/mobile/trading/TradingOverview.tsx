@@ -7,10 +7,10 @@ import { Button } from "../components/ui/button";
 import { displayTime } from "../displayTime";
 import EquityChart from "./EquityChart";
 import { money } from "./format";
-import { trading, type Account } from "./trading";
+import { trading, type TradingSession, type Account } from "./trading";
 
-export default function TradingOverview({ account, online, unavailable, active, refresh, changed }: {
-  account: Account; online: boolean; unavailable: boolean; active: boolean; refresh: number; changed(): void;
+export default function TradingOverview({ session, account, online, unavailable, active, refresh, changed }: {
+  session: TradingSession; account: Account; online: boolean; unavailable: boolean; active: boolean; refresh: number; changed(): void;
 }) {
   const [details, setDetails] = useState(false);
   const [confirm, setConfirm] = useState<{ at: number; key: string }>();
@@ -18,9 +18,9 @@ export default function TradingOverview({ account, online, unavailable, active, 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const { snapshot, equity_risk: risk, identity: { currency } } = account;
-  const reason = unavailable ? "等待刷新账户快照" : risk?.reason;
-  const value = reason ? null : risk?.real_equity;
-  const pct = reason || risk?.percent == null ? null : Number(risk.percent);
+  const reason = unavailable && risk?.real_equity != null ? `上次更新 ${displayTime(snapshot.captured_at, true)}` : risk?.reason;
+  const value = risk?.real_equity;
+  const pct = risk?.percent == null ? null : Number(risk.percent);
   function close() { setDetails(false); setConfirm(undefined); setReference(undefined); setError(""); }
   async function applyReference() {
     if (!reference) return;
@@ -50,7 +50,7 @@ export default function TradingOverview({ account, online, unavailable, active, 
       <dl className="equity-facts">{[["账户权益", snapshot.equity], ["余额", snapshot.balance], ["可用保证金", snapshot.free_margin]].map(([label, amount]) =>
         <div key={label}><dt>{label}</dt><dd>{amount == null ? "—" : money(amount)}</dd></div>)}</dl>
     </section>
-    <EquityChart accountId={account.id} currency={currency} active={active && online} year={risk?.calendar_year ?? risk?.year ?? new Date().getFullYear()}
+    <EquityChart session={session} accountId={account.id} currency={currency} active={active && online} year={risk?.calendar_year ?? risk?.year ?? new Date().getFullYear()}
       refresh={refresh} complete={!!risk?.hour_complete} hour={Math.floor((snapshot.captured_at || 0) / 3600000)} />
     <MobileSheet title={confirm ? "恢复本账户开仓？" : "真实权益与年度回撤"} open={details} dismissible={!busy} close={close}>
       <div className="mobile-trading equity-detail">

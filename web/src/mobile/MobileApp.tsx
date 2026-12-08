@@ -31,6 +31,7 @@ import { useMobileShell } from "./shell";
 import { mobileMarket, type MobileMarket } from "./market";
 import WatchPage from "./WatchPage";
 import DataPage from "./DataPage";
+import { TradingSession } from "./trading/trading";
 import TradingPage from "./trading/TradingPage";
 import { logEvent, logFailure, setLogProfile } from "./logs";
 import AlertsPage from "./AlertsPage";
@@ -110,6 +111,7 @@ export default function MobileApp() {
     const target = profile || profileFor(window.location.origin, "anonymous");
     return Object.fromEntries(["图表", "自选", "数据", "告警", "更多", "行情"].map(module => [module, (value: string) => logFailure(module, "运行反馈", value, undefined, target)]));
   }, [profile?.origin, profile?.subject, profile?.generation]);
+  const tradingSession = useMemo(() => new TradingSession(), [profile?.origin, profile?.subject, profile?.generation]);
   const preparation = useMemo(() => profile && verified
     ? mobileChartPreparation(profile) : undefined,
     [profile?.origin, profile?.subject, profile?.generation, verified]);
@@ -636,7 +638,7 @@ export default function MobileApp() {
             )}
             {profile && location.pathname === "/trading" && (
               <TradingPage key={JSON.stringify([profile.origin, profile.subject, profile.generation])}
-                online={state === "online" && verified} target={new URLSearchParams(location.search)} />
+                session={tradingSession} online={state === "online" && verified} target={new URLSearchParams(location.search)} />
             )}
             {profile && (
               <MorePage

@@ -1,25 +1,27 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 
 export const PULL_THRESHOLD = 56;
-export function usePullRefresh(target: RefObject<HTMLDivElement | null>, enabled: boolean, refreshing: boolean, refresh: () => void, scope?: string) {
+export function usePullRefresh(target: RefObject<HTMLElement | null> | (() => HTMLElement | null | undefined), enabled: boolean, refreshing: boolean, refresh: () => void, scope?: string, canStart?: (event: TouchEvent) => boolean) {
   const [distance, setDistance] = useState(0);
-  const current = useRef({ refreshing, refresh });
-  current.current = { refreshing, refresh };
+  const current = useRef({ refreshing, refresh, target, canStart });
+  current.current = { refreshing, refresh, target, canStart };
   useEffect(() => {
-    const node = target.current;
-    if (!node || !enabled) { setDistance(0); return; }
+    const source = current.current.target;
+    const node = typeof source === "function" ? source() : source.current;
+    setDistance(0);
+    if (!node || !enabled) return;
     let start: {x:number;y:number} | undefined, amount = 0;
     const reset = () => { start = undefined; amount = 0; setDistance(0); };
     const begin = (event: TouchEvent) => {
-      if (event.touches.length !== 1 || node.scrollTop > 0 || current.current.refreshing) return reset();
+      if (event.touches.length !== 1 || node.scrollTop > 0 || current.current.refreshing || current.current.canStart?.(event) === false) return reset();
       const point = event.touches[0]; start = {x:point.clientX,y:point.clientY};
     };
     const move = (event: TouchEvent) => {
       if (!start) return;
       if (event.touches.length !== 1) return reset();
       const point = event.touches[0], dy = point.clientY-start.y, dx = Math.abs(point.clientX-start.x);
+      if (Math.max(Math.abs(dy), dx) < 8) return;
       if (dy <= 0 || dx > dy) return reset();
-      if (dy < 8) return;
       if (event.cancelable) event.preventDefault();
       amount = Math.min(84, dy * 0.45); setDistance(amount);
     };
@@ -35,6 +37,6 @@ export function usePullRefresh(target: RefObject<HTMLDivElement | null>, enabled
       node.removeEventListener("touchstart", begin); node.removeEventListener("touchmove", move);
       node.removeEventListener("touchend", end); node.removeEventListener("touchcancel", reset);
     };
-  }, [target, enabled, scope]);
+  }, [enabled, scope]);
   return distance;
 }

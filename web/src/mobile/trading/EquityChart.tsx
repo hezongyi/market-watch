@@ -3,7 +3,7 @@ import { errorMessage } from "../../api";
 import { Button } from "../components/ui/button";
 import MobileSelect from "../MobileSelect";
 import { displayTime, displayZone } from "../displayTime";
-import { trading, type EquityHistory, type EquityPeriod } from "./trading";
+import { trading, type EquityHistory, type EquityPeriod, type TradingSession } from "./trading";
 
 const HOUR = 3600000;
 type Point = { hour: number; real: number | null; equity: number | null; average: number | null };
@@ -89,22 +89,24 @@ function Plot({ data, average, currency }: { data: Point[]; average: boolean; cu
   </>;
 }
 
-export default function EquityChart({ accountId, currency, active, year, hour, complete, refresh }: {
-  accountId: string; currency: string; active: boolean; year: number; hour: number; complete: boolean; refresh: number;
+export default function EquityChart({ session, accountId, currency, active, year, hour, complete, refresh }: {
+  session: TradingSession; accountId: string; currency: string; active: boolean; year: number; hour: number; complete: boolean; refresh: number;
 }) {
   const [period, setPeriod] = useState<EquityPeriod>("30"), [chosenYear, setYear] = useState(year);
-  const [average, setAverage] = useState(false), [result, setResult] = useState<EquityHistory>();
+  const cacheKey = JSON.stringify([accountId, period, period === "year" ? chosenYear : null]);
+  const [average, setAverage] = useState(false), [, updated] = useState(0);
+  const result = session.histories.get(cacheKey);
   const [error, setError] = useState(""), [retry, setRetry] = useState(0);
   const [years, setYears] = useState([year]);
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
-    setError(""); setResult(undefined);
+    setError("");
     void trading.history(accountId, period, chosenYear, controller.signal).then(data => {
-      if (!controller.signal.aborted) { setResult(data); setYears(Array.from(new Set([year, ...data.years]))); }
+      if (!controller.signal.aborted) { session.histories.set(cacheKey, data); updated(n => n + 1); setYears(Array.from(new Set([year, ...data.years]))); }
     }).catch(e => {if (!controller.signal.aborted) setError(errorMessage(e));});
     return () => controller.abort();
-  }, [active, accountId, period, chosenYear, year, hour, complete, refresh, retry]);
+  }, [active, session, cacheKey, accountId, period, chosenYear, year, hour, complete, refresh, retry]);
   const data = useMemo(() => points(result), [result]);
   return <section className="equity-history" aria-label="权益趋势">
     <header><h2>权益趋势</h2><div className="equity-periods" aria-label="趋势时间范围">
@@ -115,8 +117,8 @@ export default function EquityChart({ accountId, currency, active, year, hour, c
     {period === "year" && chosenYear !== year && result?.annual && <p className="equity-note">当年账户权益高点 {Number(result.annual.peak).toLocaleString()} {currency} · {displayTime(result.annual.peak_at)}</p>}
     <div className="equity-legend"><span>真实权益</span><span>账户权益</span>
       <button type="button" aria-pressed={average} onClick={() => setAverage(v => !v)}>7 日均线</button></div>
-    {error ? <div role="alert" className="equity-chart-empty">{error} <Button variant="ghost" onClick={() => setRetry(v => v+1)}>重试</Button></div>
-      : !result ? <p className="equity-chart-empty">{active ? "正在读取小时记录…" : "等待连接"}</p>
+    {error && <div role="alert" className="equity-chart-empty">{error} <Button variant="ghost" onClick={() => setRetry(v => v+1)}>重试</Button></div>}
+    {!result ? <div className="equity-chart-empty" aria-busy={active}>{active ? "" : "等待连接"}</div>
       : <Plot key={period + chosenYear} data={data} average={average} currency={currency} />}
     {result && data.length === 1 && <p className="equity-note">已记录首个小时，下一条记录后即可连成趋势。</p>}
     {result && average && !data.some(p => p.average != null) && <p className="equity-note">积累 7 天记录后，按最近 7 天有效的小时样本计算均线。</p>}

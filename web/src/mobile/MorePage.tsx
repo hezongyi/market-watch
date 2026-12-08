@@ -32,6 +32,7 @@ import {
 import { api, errorMessage } from "../api";
 import type { MobileMarket } from "./market";
 import type { MarketTransportState } from "../advanced/providerSubscriptions";
+import PagePullRefresh from "./PagePullRefresh";
 import MobileSheet from "./MobileSheet";
 import { MobileOverlaysProvider, MobileConfirm } from "./WatchOverlays";
 import { Button } from "./components/ui/button";
@@ -118,6 +119,8 @@ export default function MorePage({
   logout(): Promise<void>;
   report(message: string): void;
 }) {
+  const surface = useRef<HTMLElement>(null);
+  const [pulling, setPulling] = useState(false);
   const display = useContext(DisplayPreferences);
   const briefingBack=useRef<(()=>boolean)|undefined>(undefined);
   const [briefingDirty,setBriefingDirty]=useState(false);
@@ -219,6 +222,7 @@ export default function MorePage({
         : "未启用";
   return (
     <section
+      ref={surface}
       className="mobile-content mobile-more mobile-controls"
       hidden={!visible}
       aria-label="更多设置"
@@ -230,6 +234,8 @@ export default function MorePage({
           </span>
           <h1>我的守望</h1>
         </header>
+        <PagePullRefresh surface={surface} enabled={visible && online && !panel && !logsOpen && !switchServer}
+          refreshing={pulling} refresh={() => { if (!refreshing) {setPulling(true); void refresh().finally(() => setPulling(false));} }} />
         <section className="mobile-setting-group" aria-labelledby="more-market">
           <h2 id="more-market">服务与通知</h2>
           <div>

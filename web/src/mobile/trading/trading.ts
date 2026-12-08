@@ -45,6 +45,14 @@ export const actions: Record<string, string> = { open: "开仓 / 挂单", modify
 export const orderTypes = [ { value: "buy", label: "市价买入" }, { value: "sell", label: "市价卖出" },
   { value: "buy_limit", label: "买入限价" }, { value: "sell_limit", label: "卖出限价" },
   { value: "buy_stop", label: "买入止损挂单" }, { value: "sell_stop", label: "卖出止损挂单" } ];
+export class TradingSession {
+  accounts: Account[] = [];
+  selected = "";
+  readAt?: number;
+  readonly events = new Map<string, { items: TradingEvent[]; next_cursor: string | null }>();
+  readonly histories = new Map<string, EquityHistory>();
+}
+
 export const trading = {
   history: (accountId: string, period: EquityPeriod, year: number, signal: AbortSignal) =>
     api<EquityHistory>(`/trading/equity/history?${new URLSearchParams({ account_id: accountId, period, year: String(year) })}`, undefined, signal),

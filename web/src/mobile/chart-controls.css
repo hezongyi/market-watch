@@ -305,3 +305,5 @@
 .mobile-chart .chart-event-detail p {padding-bottom:8px;}
 @media (prefers-reduced-motion:reduce) {.mobile-chart .chart-event-detail,.mobile-chart .chart-event-detail-trigger svg {transition:none;}}
 .chart-event-entry {padding:16px;}
+
+.mobile-chart .page-pull-feedback { position: absolute; top: var(--chart-toolbar-height); left: 0; right: 0; z-index: 3; background: var(--surface); pointer-events: none; }

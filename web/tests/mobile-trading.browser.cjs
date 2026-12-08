@@ -77,6 +77,15 @@ const server = http.createServer(async (req, res) => {
  const settle = () => page.waitForTimeout(850);
  const close = async () => { const handle = await dialog().elementHandle(); await dialog().getByRole('button', { name: '关闭', exact: true }).click(); await expect.poll(() => handle.evaluate(el => el.isConnected)).toBe(false); };
  const open = async () => { await nav.getByRole('link', { name: '交易', exact: true }).click(); await expect(trade).toBeVisible(); };
+ const touch = await context.newCDPSession(page);
+ const pull = async (surface = trade) => {
+  await page.evaluate(() => window.scrollTo(0,0));
+  const box = await surface.boundingBox();
+  const x = box.x + box.width - 32, y = Math.max(box.y, 0) + 24;
+  await touch.send('Input.dispatchTouchEvent', {type:'touchStart',touchPoints:[{x,y}]});
+  for (let i=1;i<=7;i++) await touch.send('Input.dispatchTouchEvent', {type:'touchMove',touchPoints:[{x,y:y+24*i}]});
+  await touch.send('Input.dispatchTouchEvent', {type:'touchEnd',touchPoints:[]});
+ };
  const shot = async name => {
   await settle();
   const surface = await dialog().count() ? dialog() : trade;
@@ -87,6 +96,10 @@ const server = http.createServer(async (req, res) => {
  try {
   await page.goto('http://127.0.0.1:' + server.address().port + '/m/more');
   await expect(page.getByRole('heading', { name: '我的守望' })).toBeVisible();
+  const more = page.getByRole('region',{name:'更多设置'});
+  const healthRead = page.waitForRequest(req=>new URL(req.url()).pathname==='/api/health');
+  await pull(more);
+  await healthRead;
   assert.deepEqual(await nav.getByRole('link').allTextContents(), ['自选','图表','告警','交易','更多']);
   await page.getByRole('link', { name: '数据', exact: true }).click();
   await expect(page).toHaveURL(/\/m\/data$/);
@@ -134,10 +147,10 @@ const server = http.createServer(async (req, res) => {
   await expect(channelIcon).toHaveAttribute('title','交易通道就绪');
   for (const blocker of ['EA_ONLINE', 'BROKER_ONLINE', 'TRADING_ALLOWED', 'SNAPSHOT_STALE']) {
    account.blockers = [blocker];
-   await trade.getByRole('button', { name:'刷新状态' }).click();
+   await pull();
    await expect(channelIcon).toHaveAttribute('data-state','blocked');
    account.blockers = [];
-   await trade.getByRole('button', { name:'刷新状态' }).click();
+   await pull();
    await expect(channelIcon).toHaveAttribute('data-state','ready');
   }
   const cdp = await context.newCDPSession(page);
@@ -162,13 +175,13 @@ const server = http.createServer(async (req, res) => {
   await expect(dialog().getByText(/部分平仓/)).toBeVisible();
   await close();
   account.snapshot.orders.push({...account.snapshot.orders[0], ticket:'99999999', status:'pending', order_type:'buy_limit'});
-  await trade.getByRole('button', { name:'刷新状态' }).click();
+  await pull();
   await trade.getByRole('button', { name:'撤单', exact:true }).click();
   await expect(dialog().getByRole('heading', { name:'风险限制' })).toBeVisible();
   await expect(dialog().getByText(/#99999999/)).toBeVisible();
   await close();
   account.snapshot.orders.pop();
-  await trade.getByRole('button', { name:'刷新状态' }).click();
+  await pull();
   await expect(trade.getByRole('button', {name:'撤单', exact:true})).toHaveCount(0);
   await trade.getByRole('button', { name: '修改', exact: true }).click();
   await dialog().getByRole('button', { name: /下一步/ }).click();
@@ -203,7 +216,7 @@ const server = http.createServer(async (req, res) => {
   await dialog().getByRole('button', { name: '查询同一请求' }).click();
   await expect(dialog().getByRole('status')).toContainText('已受理'); await shot('accepted-not-filled'); await close();
   assert.equal(requests.filter(r => r.path === '/api/trading/approve').length, 1);
-  account.blockers = ['RESULT_UNKNOWN']; await trade.getByRole('button', { name: '刷新状态' }).click();
+  account.blockers = ['RESULT_UNKNOWN']; await pull();
   await expect(trade.getByText(/存在未知结果/)).toBeVisible(); await expect(trade.getByRole('button', { name: '新建模拟交易' })).toBeDisabled();
   await trade.getByRole('tab', { name: '记录', exact: true }).click();
   await expect(trade.getByText('交易结果未知', { exact: true })).toBeVisible();
@@ -296,11 +309,30 @@ const server = http.createServer(async (req, res) => {
   await expect(choose).toContainText('模拟');
   assert.equal(requests.filter(r => r.path === '/api/trading/execution').length, 2);
   await expect(channelIcon).toHaveAttribute('data-state','ready');
+  await expect(trade.getByRole('button',{name:'刷新状态'})).toHaveCount(0);
+  // Returning must paint the selected account before the network response.
+  await choose.click(); await dialog().getByRole('radio', {name:/实盘/}).click();
+  await nav.getByRole('link',{name:'更多'}).click();
+  let releaseReturn;
+  const waitReturn = new Promise(resolve => {releaseReturn=resolve;});
+  const heldReturn = async route => {await waitReturn; await route.continue();};
+  await page.route('**/api/trading/accounts', heldReturn);
+  try {
+   await open();
+   await expect(choose.locator('.trading-account-login')).toHaveText(live.display_login);
+   await expect(trade.locator('.equity-facts dd').first()).toHaveText('10,000.00');
+   await expect(channelIcon).toHaveAttribute('data-state','blocked');
+   live.snapshot.equity='10050';
+  } finally {releaseReturn();}
+  await expect(trade.locator('.equity-facts dd').first()).toHaveText('10,050.00');
+  await page.unroute('**/api/trading/accounts',heldReturn);
+  await choose.click(); await dialog().getByRole('radio',{name:/模拟/}).click();
+  await expect(channelIcon).toHaveAttribute('data-state','ready');
   // A request can hang after the last successful poll while navigator is still online.
   let release;
   const held = new Promise(resolve => { release = resolve; });
   await page.route('**/api/trading/accounts', async route => { await held; await route.continue(); });
-  await trade.getByRole('button',{name:'刷新状态'}).click();
+  await pull();
   try {
    await expect(channelIcon).toHaveAttribute('data-state','blocked',{timeout:18000});
   } finally { release(); }

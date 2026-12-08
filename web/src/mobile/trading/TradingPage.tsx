@@ -8,14 +8,14 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs"
 import { TabsPanels } from "../components/TabsPanels";
 import MobileSheet from "../MobileSheet";
 import { MobileOverlaysProvider } from "../WatchOverlays";
-import { ChevronDown, ChevronRight, CircleCheck, CircleAlert, CirclePause, RefreshCw, Plus, Download } from "lucide-react";
-import { HeaderIconButton } from "../components/HeaderIconButton";
+import { ChevronDown, ChevronRight, CircleCheck, CircleAlert, CirclePause, Plus, Download } from "lucide-react";
+import PagePullRefresh from "../PagePullRefresh";
 import TradingDisclosure from "./TradingDisclosure";
 import TradingOverview from "./TradingOverview";
 import { displayTime } from "../displayTime";
 import TradingOrderSheet from "./TradingOrderSheet";
 import TradingPlanSheet from "./TradingPlanSheet";
-import { accountMode, actions, blockerLabels, eventLabels, orderTypes, planPhases, phases, trading, type Account, type Intent, type Order, type Plan, type TradingEvent } from "./trading";
+import { accountMode, actions, blockerLabels, eventLabels, orderTypes, planPhases, phases, trading, type Account, type Intent, type Order, type Plan, type TradingEvent, type TradingSession } from "./trading";
 import { money, price } from "./format";
 
 const channelStates = {
@@ -49,15 +49,18 @@ function AccountIdentity({ account, channel, trigger = false }: { account: Accou
   </span>;
 }
 
-export default function TradingPage({ online, target }: { online: boolean; target: URLSearchParams }) {
+export default function TradingPage({ online, target, session }: { online: boolean; target: URLSearchParams; session: TradingSession }) {
+  const surface = useRef<HTMLElement>(null);
+  const [pulling, setPulling] = useState(false);
+  const [verifiedRead, setVerifiedRead] = useState(false);
   const eventPageRequest = useRef<AbortController | null>(null);
   const snapshotPageRequest = useRef<AbortController | null>(null);
   const [snapshotPageBusy, setSnapshotPageBusy] = useState(false);
   const eventsAccount = useRef<string | undefined>(undefined);
   const [eventPageBusy, setEventPageBusy] = useState(false);
-  const [accounts, setAccounts] = useState<Account[]>([]), [accountId, setAccountId] = useState("");
+  const [accounts, setAccounts] = useState<Account[]>(session.accounts), [accountId, setAccountId] = useState(session.selected);
   const [expanded, setExpanded] = useState(false);
-  const [error, setError] = useState(""), [refresh, setRefresh] = useState(0), [readAt, setReadAt] = useState<number>();
+  const [error, setError] = useState(""), [refresh, setRefresh] = useState(0), [readAt, setReadAt] = useState(session.readAt);
   const [tab, setTab] = useState("overview"), [eventCursor, setEventCursor] = useState<string | null>(null), [events, setEvents] = useState<TradingEvent[]>([]);
   const [sheet, setSheet] = useState<{ kind: "order"; order?: Order; action: Intent["action"] } | { kind: "plan"; plan: Plan }>();
   const [sheetOpen, setSheetOpen] = useState(false), [dirty, setDirty] = useState(false), [busy, setBusy] = useState(false);
@@ -77,7 +80,7 @@ export default function TradingPage({ online, target }: { online: boolean; targe
   activeAccount.current = accountId;
   function selectAccount(id: string) {
     targetRequest.current?.abort();
-    activeAccount.current = id;
+    activeAccount.current = id; session.selected = id;
     setAccountId(id); setSheetOpen(false); setSheet(undefined); closeAccounts();
     setTab("overview"); setEvents([]); setEventCursor(null); setExpanded(false); setError("");
   }
@@ -109,7 +112,7 @@ export default function TradingPage({ online, target }: { online: boolean; targe
     return () => controller.abort();
   }, [online, sheetOpen, reviewingPlanId, account?.id, refresh, readAt]);
   useEffect(() => {
-    if (!online || expanded) return;
+    if (!online || expanded) { setPulling(false); return; }
     const controller = new AbortController();
     let stopped = false, timer: ReturnType<typeof setTimeout>;
     async function load() {
@@ -121,27 +124,29 @@ export default function TradingPage({ online, target }: { online: boolean; targe
           if (!result.items.some(a => a.id === activeAccount.current)) {
             selectAccount((result.items.find(a => a.identity.environment === "demo") ?? result.items[0])?.id || "");
           }
-          setAccounts(result.items); setReadAt(Date.now()); setError("");
+          session.accounts = result.items; session.readAt = Date.now();
+          setAccounts(result.items); setReadAt(session.readAt); setVerifiedRead(true); setError("");
         }
       } catch (e) { if (!stopped) setError(errorMessage(e)); }
-      finally { if (!stopped) timer = setTimeout(() => void load(), 3000); }
+      finally { if (!stopped) { setPulling(false); timer = setTimeout(() => void load(), 3000); } }
     }
     void load();
     return () => { stopped = true; clearTimeout(timer); controller.abort(); };
-  }, [online, refresh, expanded]);
+  }, [online, refresh, expanded, session, accountId]);
   useEffect(() => {
     eventPageRequest.current?.abort(); setEventPageBusy(false);
     if (eventsAccount.current !== account?.id) {
       eventsAccount.current = account?.id;
-      setEvents([]); setEventCursor(null);
+      const previous = account && session.events.get(account.id);
+      setEvents(previous?.items ?? []); setEventCursor(previous?.next_cursor ?? null);
     }
     if (!online || !account || tab !== "events") return;
     const controller = new AbortController();
     void trading.events(account.id, controller.signal).then(r => {
-      if (!controller.signal.aborted) { setEvents(r.items); setEventCursor(r.next_cursor); }
+      if (!controller.signal.aborted) { session.events.set(account.id, r); setEvents(r.items); setEventCursor(r.next_cursor); }
     }).catch(e => { if (!controller.signal.aborted) setError(errorMessage(e)); });
     return () => { controller.abort(); eventPageRequest.current?.abort(); };
-  }, [online, account?.id, tab, refresh]);
+  }, [online, account?.id, tab, refresh, session]);
   useEffect(() => {
     snapshotPageRequest.current?.abort(); setSnapshotPageBusy(false);
     return () => snapshotPageRequest.current?.abort();
@@ -166,7 +171,7 @@ export default function TradingPage({ online, target }: { online: boolean; targe
     const timer = setTimeout(() => setExpiredRead(readAt), Math.max(0, readAt + 15_000 - Date.now()));
     return () => clearTimeout(timer);
   }, [readAt]);
-  const stale = !readAt || expiredRead === readAt || Date.now() - readAt >= 15_000;
+  const stale = pulling || !verifiedRead || !readAt || expiredRead === readAt || Date.now() - readAt >= 15_000;
   const unavailable = !online || stale || expanded || Boolean(error);
   const { channel, enabled, blockers: optionalBlockers } = accountStatus(account, unavailable);
   const disabled = !account || channel !== "ready";
@@ -198,26 +203,28 @@ export default function TradingPage({ online, target }: { online: boolean; targe
       <ChevronRight aria-hidden="true" />
     </Button>;
   }
-  return <section className="mobile-content mobile-controls mobile-trading trading-page" aria-label="交易">
+  return <section ref={surface} className="mobile-content mobile-controls mobile-trading trading-page" aria-label="交易">
     <MobileOverlaysProvider>
     <header className="mobile-title">
       <Button variant="plain" className="mobile-group-button trading-account-trigger" aria-label={account ? `选择交易账户，当前为${accountMode(account)} ${account.identity.currency}，${account.identity.broker} ${account.display_login ?? account.identity.login}，${channelStates[channel].label}` : "选择交易账户"}
         aria-haspopup="dialog" aria-expanded={accountsOpen} disabled={!account} onClick={() => setAccountsOpen(true)}>
         {account ? <AccountIdentity account={account} channel={channel} trigger /> : "交易账户"}
       </Button>
-      <HeaderIconButton icon={RefreshCw} label="刷新状态" disabled={!online} onClick={changed} />
+
     </header>
+    <PagePullRefresh surface={surface} enabled={online && !sheetOpen && !accountsOpen && !busy && !snapshotPageBusy}
+      scope={accountId + tab} refreshing={pulling} refresh={() => {setPulling(true); changed();}} />
     {!online && <p className="trading-notice" role="status">当前离线，仅显示本次页面已读取的状态。交易操作已停用。</p>}
-    {expanded && <p className="trading-notice" role="status">正在浏览分页快照，自动刷新已暂停。刷新状态后可继续交易。</p>}
+    {expanded && <p className="trading-notice" role="status">正在浏览分页快照，自动刷新已暂停。下拉刷新后可继续交易。</p>}
     {error && <p className="mobile-inline-error" role="alert">{error}</p>}
     {targetCommand && targetAccount === account?.id && <p className="trading-hash">关联指令：{targetCommand}</p>}
-    {!account ? <p className="trading-empty" role="status">{readAt ? "当前账户不可用。请核对账户授权。" : !online ? "尚无可显示的账户快照" : error ? "未能读取账户，请刷新重试" : "正在读取交易账户…"}</p> : <>
+    {!account ? <p className="trading-empty" role="status">{readAt ? "当前账户不可用。请核对账户授权。" : !online ? "尚无可显示的账户快照" : error ? "未能读取账户，请刷新重试" : ""}</p> : <>
       {optionalBlockers.length > 0 && <div role="status" className="trading-notice"><CirclePause aria-hidden="true" /><div><strong>交易暂不可用</strong><p>{optionalBlockers.map(b => blockerLabels[b] || b).join("、")}</p></div></div>}
       <Tabs swipe value={tab} onValueChange={v => setTab(String(v))}>
         <div className="mobile-page-tabs-nav"><TabsList variant="line" aria-label="交易视图">{[["overview", "概览"], ["plans", "计划"], ["orders", "订单"], ["events", "记录"]].map(([value, label]) => <TabsTrigger value={value} key={value}>{label}</TabsTrigger>)}</TabsList></div>
         <TabsPanels>
         <TabsContent value="overview">
-          <TradingOverview key={account.id} account={account} online={online} unavailable={unavailable} active={tab === "overview"} refresh={refresh} changed={changed} />
+          <TradingOverview session={session} key={account.id} account={account} online={online} unavailable={unavailable} active={tab === "overview"} refresh={refresh} changed={changed} />
         </TabsContent>
         <TabsContent value="plans">
           {!account.plans.length && <p className="trading-empty">暂无计划。助手草稿和手机交易意图会在这里出现。</p>}
