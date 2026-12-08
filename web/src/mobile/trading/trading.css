@@ -127,7 +127,7 @@
   border: 0; border-radius: 5px; height: auto; padding: 2px 5px;
   font-size: .79rem; font-weight: 600; line-height: 1.35; background: var(--surface2); color: var(--muted);
 }
-.trading-account-tags [data-mode="demo"] { background: var(--selected); color: var(--accent); }
+.trading-account-tags [data-mode="demo"] { background: color-mix(in srgb,var(--accent) 18%,var(--surface)); color: var(--accent); }
 .trading-account-tags [data-mode="live"] { background: color-mix(in srgb,var(--warning) 15%,var(--surface)); color: var(--warning); }
 .trading-account-list .trading-account-choice {
   display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 6px;
@@ -139,7 +139,8 @@
   position: absolute; inset-inline-start: 3px; margin: 0; width: 16px;
 }
 .trading-account-choice + .trading-account-choice { border-top: 1px solid var(--line); padding-top: 3px; }
-.trading-account-permission {
+.trading-account-choice .trading-account-permission {
+  margin: 0;
   display: grid; min-width: 48px; min-height: 48px; gap: 3px; place-content: center; justify-items: center;
   cursor: pointer; white-space: nowrap;
 }

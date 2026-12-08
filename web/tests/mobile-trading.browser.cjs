@@ -241,6 +241,10 @@ const server = http.createServer(async (req, res) => {
     assert(geometry.below && geometry.right <= geometry.limit + 1, 'broker above complete account details');
     if (font === 14) assert(geometry.aligned, 'account number and tags fit the second line');
    }
+   if (font === 14) {
+    const heights = await dialog().locator('.trading-account-choice').evaluateAll(rows => rows.map(row => row.getBoundingClientRect().height));
+    assert(heights.every(height => height >= 48 && height < 72), 'compact rows keep separate touch targets');
+   }
    await shot(`account-drawer-${width}-${font}`);
   }
   await liveSwitch().click();
