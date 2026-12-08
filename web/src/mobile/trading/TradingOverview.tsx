@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Info } from "lucide-react";
 import { errorMessage } from "../../api";
+import MobileSelect from "../MobileSelect";
 import MobileSheet from "../MobileSheet";
 import { Button } from "../components/ui/button";
 import { displayTime } from "../displayTime";
@@ -13,13 +14,21 @@ export default function TradingOverview({ account, online, unavailable, active, 
 }) {
   const [details, setDetails] = useState(false);
   const [confirm, setConfirm] = useState<{ at: number; key: string }>();
+  const [reference, setReference] = useState<{ year: number | null; previous: number | null; key: string }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const { snapshot, equity_risk: risk, identity: { currency } } = account;
   const reason = unavailable ? "等待刷新账户快照" : risk?.reason;
   const value = reason ? null : risk?.real_equity;
   const pct = reason || risk?.percent == null ? null : Number(risk.percent);
-  function close() { setDetails(false); setConfirm(undefined); setError(""); }
+  function close() { setDetails(false); setConfirm(undefined); setReference(undefined); setError(""); }
+  async function applyReference() {
+    if (!reference) return;
+    setBusy(true); setError("");
+    try { await trading.setEquityYear(account.id, reference.year, reference.previous, reference.key); changed(); close(); }
+    catch (e) { setError(errorMessage(e)); }
+    finally { setBusy(false); }
+  }
   async function resume() {
     if (!confirm) return;
     setBusy(true); setError("");
@@ -41,7 +50,7 @@ export default function TradingOverview({ account, online, unavailable, active, 
       <dl className="equity-facts">{[["账户权益", snapshot.equity], ["余额", snapshot.balance], ["可用保证金", snapshot.free_margin]].map(([label, amount]) =>
         <div key={label}><dt>{label}</dt><dd>{amount == null ? "—" : money(amount)}</dd></div>)}</dl>
     </section>
-    <EquityChart accountId={account.id} currency={currency} active={active && online} year={risk?.year ?? new Date().getFullYear()}
+    <EquityChart accountId={account.id} currency={currency} active={active && online} year={risk?.calendar_year ?? risk?.year ?? new Date().getFullYear()}
       refresh={refresh} complete={!!risk?.hour_complete} hour={Math.floor((snapshot.captured_at || 0) / 3600000)} />
     <MobileSheet title={confirm ? "恢复本账户开仓？" : "真实权益与年度回撤"} open={details} dismissible={!busy} close={close}>
       <div className="mobile-trading equity-detail">
@@ -49,16 +58,23 @@ export default function TradingOverview({ account, online, unavailable, active, 
           <p>假设所有持仓按止损价退出，所有挂单按委托价成交后也按止损价退出，账户预计剩余的金额。跳空、滑点和成交费用会影响实际结果。</p>
           {risk?.basis_reason && <p role="status">{risk.basis_reason}</p>}
           <dl className="mobile-facts">
-            <div><dt>风控年度</dt><dd>{risk?.year ?? "—"} · UTC+8</dd></div>
+            <div><dt>风控年度</dt><dd><MobileSelect label="风控参考年度" disabled={busy || unavailable || !risk?.years?.length}
+              value={String(reference ? reference.year ?? "auto" : risk?.fixed_year ?? "auto")}
+              items={[{value:"auto", label:"跟随当前年度"}, ...(risk?.years || []).map(y => ({value:String(y), label:y+" 年"}))]}
+              onChange={v => { const year = v === "auto" ? null : Number(v); setError("");
+                setReference(year === (risk?.fixed_year ?? null) ? undefined : {year, previous:risk?.fixed_year ?? null, key:crypto.randomUUID()}); }} /></dd></div>
+            {reference && <div><dt>切换后重新计算</dt><dd><Button disabled={busy || unavailable} onClick={() => void applyReference()}>应用参考年度</Button></dd></div>}
+            <div><dt>当前参考年度</dt><dd>{risk?.year ?? "—"} · UTC+8</dd></div>
             <div><dt>开始观测</dt><dd>{displayTime(risk?.started_at ?? undefined)}</dd></div>
             <div><dt>账户权益高点</dt><dd>{money(risk?.peak ?? undefined)} {currency}</dd></div>
+            {risk?.difference != null && <div><dt>距比较高点</dt><dd>{money(risk.difference)} {currency}</dd></div>}
             <div><dt>高点时间</dt><dd>{displayTime(risk?.peak_at ?? undefined)}</dd></div>
             {risk?.adjusted_peak && Number(risk.peak) !== Number(risk.adjusted_peak) && <div><dt>出入金校正后高点</dt><dd>{money(risk.adjusted_peak)} {currency}</dd></div>}
           </dl>
-          <p className="more-description">回撤按真实权益与本年度已观测的账户权益高点计算。达到 5% 提醒关注，达到 10% 预警，超过 15% 暂停新增风险。撤单、减仓和收紧止损仍可操作。</p>
+          <p className="more-description">回撤按真实权益与所选年度已观测的账户权益高点计算。达到 5% 提醒关注，达到 10% 预警，超过 15% 暂停新增风险。撤单、减仓和收紧止损仍可操作。</p>
         </>}
         {error && <p role="alert">{error}</p>}
-        {risk?.paused && <Button disabled={busy || unavailable || pct == null || pct < -15}
+        {risk?.paused && !reference && <Button disabled={busy || unavailable || pct == null || pct < -15}
           onClick={() => confirm ? void resume() : risk.paused_at && setConfirm({ at: risk.paused_at, key: crypto.randomUUID() })}>{busy ? "处理中…" : confirm ? "确认恢复开仓" : "手动恢复开仓"}</Button>}
         {risk?.paused && (pct == null || pct < -15) && <p className="more-description">回撤回到 15% 以内且数据有效后可恢复。</p>}
       </div>

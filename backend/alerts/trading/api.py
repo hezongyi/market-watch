@@ -59,6 +59,10 @@ def router(authenticated):
     def equity_history(q: s.EquityHistoryQuery = Depends(), ctx=Depends(mobile_context)):
         return invoke(lambda db: equity.history(db, service.account(db, q.account_id, ctx), q))
 
+    @routes.post("/equity/reference")
+    def equity_reference(q: s.EquityReference, ctx=Depends(mobile_context)):
+        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True), q, equity.set_year))
+
     @routes.post("/equity/resume")
     def equity_resume(q: s.ResumeEquity, ctx=Depends(mobile_context)):
         return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True), q, equity.resume))

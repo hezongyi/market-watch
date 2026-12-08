@@ -291,6 +291,12 @@ class EquityHistoryQuery(AccountQuery):
     year: int | None = Field(default=None, ge=2000, le=2100)
 
 
+class EquityReference(AccountQuery):
+    year: int | None = Field(ge=2000, le=2100)
+    expected_year: int | None = Field(ge=2000, le=2100)
+    idempotency_key: Identifier
+
+
 class ResumeEquity(AccountQuery):
     paused_at: int = Field(gt=0)
     idempotency_key: Identifier

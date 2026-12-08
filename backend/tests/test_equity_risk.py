@@ -124,3 +124,26 @@ def test_year_boundary_keeps_pause_per_account(database, account_id):
         db.flush()
         assert not observe(db, b, "100", at+1000)["paused"]
         assert len(list(db.scalars(select(m.EquityYear)))) == 3
+
+
+def test_selected_reference_is_persistent_cash_adjusted_and_does_not_clear_pause(database, account_id, monkeypatch):
+    end_2026 = 1798732799000
+    at = end_2026 + 2000
+    monkeypatch.setattr(equity, "now_ms", lambda: at)
+    with database.begin() as db:
+        a = service.account(db, account_id)
+        observe(db, a, "10000", end_2026)
+        assert observe(db, a, "8400", at)["year"] == 2027
+        change = s.EquityReference(account_id=a.id, year=2026, expected_year=None, idempotency_key="reference")
+        risk = service.idempotent(db, a, change, equity.set_year)
+        assert risk["paused"] and risk["year"] == 2026 and Decimal(risk["percent"]) == -16
+    with database.begin() as db:
+        a = service.account(db, account_id)
+        # 4,200 deposited at unchanged markets. Historical benchmark must scale too.
+        cash = [{"ticket":"deposit", "amount":"4200", "broker_time":snapshot().broker_clock+1}]
+        risk = observe(db, a, "12600", at, cash_operations=cash)
+        assert risk["year"] == 2026 and Decimal(risk["percent"]) == -16 and risk["peak"] == "10000"
+        change = s.EquityReference(account_id=a.id, year=None, expected_year=2026, idempotency_key="auto")
+        assert equity.set_year(db, a, change)["paused"]
+        with pytest.raises(CapabilityError, match="参考年度已变更"):
+            equity.set_year(db, a, change)

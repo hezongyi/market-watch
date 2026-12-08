@@ -5,7 +5,7 @@ from decimal import Decimal
 
 from sqlalchemy import select
 
-from ..storage import now_ms
+from ..storage import Preference, now_ms
 from . import models as m
 from .domain import FRESH_MS, fail
 
@@ -77,6 +77,27 @@ def record_hour(db, acct, at, *, snap=None, real=None, reason="该小时未收�
         row.balance, row.equity, row.free_margin = (snap[k] for k in ("balance", "equity", "free_margin"))
 
 
+def apply_cash(db, acct, row, previous, flows, equity, at):
+    # A transfer during a disconnect or at New Year still belongs to the account.
+    ledger = previous or row
+    changes = {op["ticket"]: op["amount"] for op in flows if op["broker_time"] >= ledger.broker_start
+               and ledger.cash_seen.get(op["ticket"]) != op["amount"]}
+    if not changes:
+        return
+    delta = sum(D(v) - D(ledger.cash_seen.get(k, "0")) for k, v in changes.items())
+    row.cash_seen = {**ledger.cash_seen, **changes}
+    before_flow = equity - delta
+    for annual in db.scalars(select(m.EquityYear).where(m.EquityYear.account_id == acct.id)):
+        if previous and annual.year == row.year:
+            continue  # Its first observation is already on the post-transfer capital basis.
+        if before_flow > 0 and equity > 0:
+            annual.adjusted_peak = format(D(annual.adjusted_peak) * equity / before_flow, "f")
+        elif annual.year == row.year:
+            annual.peak, annual.adjusted_peak, annual.peak_at = str(equity), str(equity), at
+        else:
+            annual.adjusted_peak = "0"  # A fully withdrawn historical capital base cannot be scaled.
+
+
 def observe(db, acct, snap):
     at = snap["captured_at"]
     year = calendar_year(at)
@@ -85,43 +106,43 @@ def observe(db, acct, snap):
     real, reason = scenario(snap, at)
     equity = D(snap["equity"])
     flows = snap.get("cash_operations")
-    cash = {op["ticket"]: op["amount"] for op in flows or []}
     flow_ready = flows is not None and bool(snap.get("broker_clock"))
     if valid and flow_ready:
+        previous = None
         if row is None:
             previous = db.scalar(select(m.EquityYear).where(m.EquityYear.account_id == acct.id,
                 m.EquityYear.year < year).order_by(m.EquityYear.year.desc()).limit(1))
             row = m.EquityYear(account_id=acct.id, year=year, started_at=at, peak_at=at,
                 peak=str(equity), adjusted_peak=str(equity), paused=bool(previous and previous.paused),
                 paused_at=previous.paused_at if previous and previous.paused else None,
-                cash_seen=cash, broker_start=snap.get("broker_clock"))
+                cash_seen=previous.cash_seen if previous else {op["ticket"]: op["amount"] for op in flows},
+                broker_start=previous.broker_start if previous else snap["broker_clock"])
             db.add(row)
-        else:
-            changes = {op["ticket"]: op["amount"] for op in flows
-                       if op["broker_time"] >= row.broker_start and row.cash_seen.get(op["ticket"]) != op["amount"]}
-            if changes:
-                delta = sum(D(v) - D(row.cash_seen.get(k, "0")) for k, v in changes.items())
-                # Keep the pre-transfer percentage drawdown through a pure cash movement.
-                before_flow = equity - delta
-                if before_flow > 0 and equity > 0:
-                    row.adjusted_peak = format(D(row.adjusted_peak) * equity / before_flow, "f")
-                else:
-                    row.peak, row.adjusted_peak, row.peak_at = str(equity), str(equity), at
-                row.cash_seen = {**row.cash_seen, **changes}
+        apply_cash(db, acct, row, previous, flows, equity, at)
         if equity > D(row.adjusted_peak):
             row.peak, row.adjusted_peak, row.peak_at = str(equity), str(equity), at
-        pct = drawdown(real, row.adjusted_peak)
+    pref = db.get(Preference, "trading.equity.year:" + acct.id)
+    fixed = pref.value["year"] if pref else None
+    baseline = db.get(m.EquityYear, (acct.id, fixed)) if fixed and fixed != year else row
+    if row and baseline and valid and flow_ready:
+        pct = drawdown(real, baseline.adjusted_peak)
         if pct is not None and pct < -15 and not row.paused:
             from .service import event
             row.paused, row.paused_at = True, at
-            event(db, acct, "equity_entries_paused", {"year": year, "percent": str(pct)})
+            event(db, acct, "equity_entries_paused", {"year": baseline.year, "percent": str(pct)})
     previous_hour = acct.snapshot.get("equity_risk", {}).get("hour")
     hour = at // HOUR * HOUR
     if previous_hour != hour or not acct.snapshot.get("equity_risk", {}).get("hour_complete"):
         record_hour(db, acct, at, snap=snap if valid else None, real=real, reason=reason)
+    prior = acct.snapshot.get("equity_risk", {})
+    years = prior.get("years")
+    if not years or prior.get("calendar_year") != year or (row and year not in years):
+        years = list(db.scalars(select(m.EquityYear.year).where(m.EquityYear.account_id == acct.id)
+                                .order_by(m.EquityYear.year.desc())))
     snap["equity_risk"] = {
-        "basis_ready": flow_ready and valid, "year": year, "started_at": row.started_at if row else None, "peak_at": row.peak_at if row else None,
-        "peak": row.peak if row else None, "adjusted_peak": row.adjusted_peak if row else None,
+        "basis_ready": flow_ready and valid, "calendar_year": year, "year": fixed or year, "fixed_year": fixed,
+        "years": years, "started_at": baseline.started_at if baseline else None, "peak_at": baseline.peak_at if baseline else None,
+        "peak": baseline.peak if baseline else None, "adjusted_peak": baseline.adjusted_peak if baseline else None,
         "paused": bool(row and row.paused), "paused_at": row.paused_at if row else None, "hour": hour,
         "hour_complete": real is not None or (previous_hour == hour and acct.snapshot["equity_risk"].get("hour_complete")),
     }
@@ -133,7 +154,8 @@ def view(acct, at):
     real, reason = scenario(snap, at)
     peak = state.get("adjusted_peak")
     pct = drawdown(real, peak) if state.get("basis_ready") else None
-    return {**{k: state.get(k) for k in ("year", "started_at", "peak_at", "peak", "adjusted_peak", "paused", "paused_at")},
+    return {**{k: state.get(k) for k in ("year", "fixed_year", "calendar_year", "years", "started_at", "peak_at", "peak", "adjusted_peak", "paused", "paused_at")},
+            "difference": format(real - D(peak), "f") if real is not None and pct is not None else None,
             "hour_complete": bool(state.get("hour_complete")),
             "basis_reason": None if state.get("basis_ready") else "等待券商资金流水",
             "real_equity": format(real, "f") if real is not None else None,
@@ -159,6 +181,8 @@ def check_change(acct, intent, ticket, reference, rule, at):
     else:
         change = (D(intent.sl) - reference) * sign
         lots = D(intent.lots)
+    if snap.get("reconcile_next_snapshot"):
+        fail("DEPENDENCY_PENDING", "等待券商更新上一笔指令的账户快照")
     state = snap.get("equity_risk", {})
     if snap.get("cash_operations") is None or state.get("basis_ready") is False:
         fail("EQUITY_BASIS_PENDING", "等待券商资金流水核对年度基准")
@@ -176,6 +200,26 @@ def check_change(acct, intent, ticket, reference, rule, at):
         fail("EQUITY_LIMIT", f"预计较年度高点 {pct:.3f}%，超过 15% 暂停线")
 
 
+def set_year(db, acct, q):
+    at = now_ms()
+    current = view(acct, at)
+    if current["fixed_year"] != q.expected_year:
+        fail("VERSION_CONFLICT", "参考年度已变更，请刷新后再试")
+    if current["reason"] or not acct.snapshot.get("equity_risk", {}).get("basis_ready"):
+        fail("NOT_READY", "请等待完整的账户快照和资金流水")
+    selected = db.get(m.EquityYear, (acct.id, q.year or calendar_year(at)))
+    if selected is None or D(selected.adjusted_peak) <= 0:
+        fail("INVALID_ARGUMENT", "该年度缺少可比较的账户权益高点")
+    db.merge(Preference(key="trading.equity.year:" + acct.id, value={"year": q.year}))
+    db.flush()
+    snap = dict(acct.snapshot)
+    observe(db, acct, snap)
+    acct.snapshot = snap
+    from .service import event
+    event(db, acct, "equity_reference_changed", {"year": q.year})
+    return view(acct, at)
+
+
 def resume(db, acct, q):
     risk = view(acct, now_ms())
     if not risk["paused"]:
@@ -184,7 +228,7 @@ def resume(db, acct, q):
         fail("VERSION_CONFLICT", "暂停状态已变化，请重新查看账户")
     if risk["percent"] is None or D(risk["percent"]) < -15:
         fail("EQUITY_LIMIT", "需要新鲜完整快照且回撤回到 15% 以内")
-    row = db.get(m.EquityYear, (acct.id, risk["year"]))
+    row = db.get(m.EquityYear, (acct.id, calendar_year(acct.snapshot["captured_at"])))
     row.paused = False
     acct.snapshot = {**acct.snapshot, "equity_risk": {**acct.snapshot["equity_risk"], "paused": False}}
     from .service import event

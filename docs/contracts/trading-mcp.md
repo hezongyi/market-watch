@@ -117,3 +117,9 @@ A two-anchor line exit uses one existing alert version, for example:
 Use the mode defined by that version, either `intrabar` or `close`. Create and review the binding before approval. The worker consumes a matching post-fill signal while it is fresh. Simultaneous eligible exits are evaluated in approved step order and use the broker-confirmed remainder. A newly drawn or revised line requires a new review. An expired observation or ambiguous ticket relationship requires reconciliation.
 
 `trading_get_plan` includes `broker_review` for the plan's tickets. It contains the snapshot time and completeness, active orders with current SL/TP, available history with optional `close_price`, history coverage, pending command IDs, unmatched quantities, protection conflicts and pending step IDs. Use `trading_get_state` for other account exposure and freshness blockers. Compare actual history to the plan before archiving. A missing close price or reason stays unknown. Broker-native timestamps and the UTC snapshot time are distinct.
+
+The mobile risk detail can pin an observed reference year per account. The default follows
+the UTC+8 calendar year. Changing the reference recalculates the limit and can latch a new
+pause. Only a separate explicit resume clears a latched pause. Historical peaks retain the
+original observed amount and timestamp plus the comparison value adjusted for later cash
+transfers. Chart period selection has no effect on the execution reference.
