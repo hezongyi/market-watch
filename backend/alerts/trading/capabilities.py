@@ -3,8 +3,8 @@
 from ..capabilities.models import Empty, Record
 from ..capabilities.registry import Capability
 from ..storage import transaction
-from . import schemas as s
 from . import equity, service
+from . import schemas as s
 
 
 def register(registry):

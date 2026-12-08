@@ -1,13 +1,15 @@
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import func, select
-
 from alerts.capabilities.context import CapabilityError
 from alerts.storage import now_ms
-from alerts.trading import bridge, equity, models as m, schemas as s, service
+from alerts.trading import bridge, equity, service
+from alerts.trading import models as m
+from alerts.trading import schemas as s
 from alerts.trading.domain import check_intent, order_hash
-from test_trading_commands import account_id, approved, intent, snapshot
+from sqlalchemy import func, select
+from test_trading_commands import account_id as account_id
+from test_trading_commands import approved, intent, snapshot
 
 
 def order(ticket="p", **changes):

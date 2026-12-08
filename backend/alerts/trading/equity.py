@@ -1,6 +1,6 @@
 """Stop scenarios use deposit-currency tick values from the same broker capture."""
 
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from sqlalchemy import select
