@@ -235,6 +235,14 @@ const server = http.createServer(async (req, res) => {
   await choose.click();
   await expect(dialog().getByRole('radio', {name:/模拟/})).toBeChecked();
   await expect(liveSwitch()).not.toBeChecked();
+  const rowChannel = mode => dialog().getByRole('radio', {name:new RegExp(mode)}).locator('.trading-channel');
+  await expect(rowChannel('模拟')).toHaveAttribute('data-state','ready');
+  await expect(rowChannel('实盘')).toHaveAttribute('data-state','closed');
+  live.blockers.push('BROKER_ONLINE');
+  await expect(rowChannel('实盘')).toHaveAttribute('data-state','blocked');
+  await expect(rowChannel('模拟')).toHaveAttribute('data-state','ready');
+  live.blockers = ['ACCOUNT_DISABLED'];
+  await expect(rowChannel('实盘')).toHaveAttribute('data-state','closed');
   for (const width of [320, 375, 412]) for (const font of [14, 21]) {
    await page.setViewportSize({ width, height: 812 });
    await page.evaluate(f => document.documentElement.style.fontSize = f+'px', font);
@@ -262,6 +270,7 @@ const server = http.createServer(async (req, res) => {
   await liveSwitch().click();
   await dialog().getByRole('button', {name:'确认启用实盘交易'}).click();
   await expect(liveSwitch()).toBeChecked();
+  await expect(rowChannel('实盘')).toHaveAttribute('data-state','ready');
   await expect(dialog().getByRole('radio', {name:/模拟/})).toBeChecked();
   await liveSwitch().click();
   await dialog().getByRole('button', {name:'确认关闭实盘交易'}).click();

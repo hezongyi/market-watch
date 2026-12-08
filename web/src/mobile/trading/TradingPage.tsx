@@ -25,10 +25,17 @@ const channelStates = {
 } as const;
 type ChannelState = keyof typeof channelStates;
 
-function AccountIdentity({ account, channel }: { account: Account; channel?: ChannelState }) {
+function accountStatus(account: Account | undefined, unavailable: boolean) {
+  const enabled = account?.enabled ?? !account?.blockers.includes("ACCOUNT_DISABLED");
+  const blockers = account?.blockers.filter(b => enabled || !["ACCOUNT_DISABLED", "TRADING_ALLOWED"].includes(b)) ?? [];
+  const channel: ChannelState = !account || unavailable || blockers.length ? "blocked" : enabled ? "ready" : "closed";
+  return { channel, enabled, blockers };
+}
+
+function AccountIdentity({ account, channel, trigger = false }: { account: Account; channel?: ChannelState; trigger?: boolean }) {
   const indicator = channel && channelStates[channel];
   return <span className="trading-account-name">
-    <span className="trading-account-broker">{account.identity.broker}{indicator && <ChevronDown aria-hidden="true" />}</span>
+    <span className="trading-account-broker">{account.identity.broker}{trigger && <ChevronDown aria-hidden="true" />}</span>
     <span className="trading-account-details">
       <span className="trading-account-login">{account.display_login ?? account.identity.login}</span>
       <span className="trading-account-tags">
@@ -65,7 +72,6 @@ export default function TradingPage({ online, target }: { online: boolean; targe
     setSwitchError("");
   }
   const sheetAccountId = useRef("");
-  const enabled = account?.enabled ?? !account?.blockers.includes("ACCOUNT_DISABLED");
   const targetRequest = useRef<AbortController | null>(null);
   const activeAccount = useRef("");
   activeAccount.current = accountId;
@@ -161,10 +167,8 @@ export default function TradingPage({ online, target }: { online: boolean; targe
     return () => clearTimeout(timer);
   }, [readAt]);
   const stale = !readAt || expiredRead === readAt || Date.now() - readAt >= 15_000;
-  const optionalBlockers = account?.blockers.filter(b => enabled || !["ACCOUNT_DISABLED", "TRADING_ALLOWED"].includes(b)) || [];
-  // The server folds EA, broker, terminal permission and snapshot checks into blockers.
-  const unavailable = !online || stale || expanded || Boolean(error) || optionalBlockers.length > 0;
-  const channel: ChannelState = unavailable ? "blocked" : enabled ? "ready" : "closed";
+  const unavailable = !online || stale || expanded || Boolean(error);
+  const { channel, enabled, blockers: optionalBlockers } = accountStatus(account, unavailable);
   const disabled = !account || channel !== "ready";
   async function more(offset: "order_offset" | "history_offset" | "plan_offset", value: number | null | undefined) {
     if (!account || value == null || snapshotPageBusy || !online) return;
@@ -199,7 +203,7 @@ export default function TradingPage({ online, target }: { online: boolean; targe
     <header className="mobile-title">
       <Button variant="plain" className="mobile-group-button trading-account-trigger" aria-label={account ? `选择交易账户，当前为${accountMode(account)} ${account.identity.currency}，${account.identity.broker} ${account.display_login ?? account.identity.login}，${channelStates[channel].label}` : "选择交易账户"}
         aria-haspopup="dialog" aria-expanded={accountsOpen} disabled={!account} onClick={() => setAccountsOpen(true)}>
-        {account ? <AccountIdentity account={account} channel={channel} /> : "交易账户"}
+        {account ? <AccountIdentity account={account} channel={channel} trigger /> : "交易账户"}
       </Button>
       <HeaderIconButton icon={RefreshCw} label="刷新状态" disabled={!online} onClick={changed} />
     </header>
@@ -295,20 +299,23 @@ export default function TradingPage({ online, target }: { online: boolean; targe
         </div>
       </div> : <RadioGroup value={accountId} aria-label="选择交易账户" className="watch-group-list trading-account-list"
         onValueChange={value => selectAccount(String(value))}>
-        {accounts.map(a => <div className="trading-account-choice" key={a.id}>
-          <RadioGroupItem value={a.id} variant="row" aria-label={`${accountMode(a)} ${a.identity.currency} ${a.identity.broker} ${a.display_login ?? a.identity.login}`}
-            onClick={() => { if (a.id === accountId) closeAccounts(); }}>
-            <AccountIdentity account={a} />
-          </RadioGroupItem>
-          {typeof a.enabled === "boolean" && <label className="trading-account-permission">
-            <Switch size="lg" checked={a.enabled} disabled={!online || stale || expanded || switchBusy}
-              aria-label={`${accountMode(a)} ${a.identity.currency} ${a.display_login ?? a.identity.login} 交易许可`}
-              onCheckedChange={next => {
-                setSwitchError(""); setSwitchRequest({ accountId: a.id, enabled: next, key: crypto.randomUUID() });
-              }} />
-            <small>{a.enabled ? "交易已开" : "交易已关"}</small>
-          </label>}
-        </div>)}
+        {accounts.map(a => {
+          const { channel: rowChannel } = accountStatus(a, unavailable);
+          return <div className="trading-account-choice" key={a.id}>
+            <RadioGroupItem value={a.id} variant="row" aria-label={`${accountMode(a)} ${a.identity.currency} ${a.identity.broker} ${a.display_login ?? a.identity.login}，${channelStates[rowChannel].label}`}
+              onClick={() => { if (a.id === accountId) closeAccounts(); }}>
+              <AccountIdentity account={a} channel={rowChannel} />
+            </RadioGroupItem>
+            {typeof a.enabled === "boolean" && <label className="trading-account-permission">
+              <Switch size="lg" checked={a.enabled} disabled={!online || stale || expanded || switchBusy}
+                aria-label={`${accountMode(a)} ${a.identity.currency} ${a.display_login ?? a.identity.login} 交易许可`}
+                onCheckedChange={next => {
+                  setSwitchError(""); setSwitchRequest({ accountId: a.id, enabled: next, key: crypto.randomUUID() });
+                }} />
+              <small>{a.enabled ? "交易已开" : "交易已关"}</small>
+            </label>}
+          </div>;
+        })}
       </RadioGroup>}
     </MobileSheet>
     </MobileOverlaysProvider>
