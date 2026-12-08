@@ -121,11 +121,17 @@ const server = http.createServer(async (req, res) => {
   account.snapshot.usd_chf_quote = { bid: '0.80', ask: '0.82', observed_at: 0 };
   await open();
   await expect(trade.getByText('余额 CHF', { exact: true })).toBeVisible();
-  await trade.locator('summary').filter({hasText: '连接与报价'}).click();
-  await expect(trade.getByText(/USDCHF 换算报价：Bid 0.8 \/ Ask 0.82.*等待新报价/)).toBeVisible();
-  await expect(trade.getByText(/账户金额以 CHF 计；计划风险上限以 USD 计/)).toBeVisible();
-  await shot('chf-account-stale-fx');
-  await trade.locator('summary').filter({hasText: '连接与报价'}).click();
+  const channelIcon = trade.locator('.trading-account-trigger .trading-channel');
+  await expect(trade.getByText('连接与报价')).toHaveCount(0);
+  await expect(channelIcon).toHaveAttribute('title','交易通道就绪');
+  for (const blocker of ['EA_ONLINE', 'BROKER_ONLINE', 'TRADING_ALLOWED', 'SNAPSHOT_STALE']) {
+   account.blockers = [blocker];
+   await trade.getByRole('button', { name:'刷新状态' }).click();
+   await expect(channelIcon).toHaveAttribute('data-state','blocked');
+   account.blockers = [];
+   await trade.getByRole('button', { name:'刷新状态' }).click();
+   await expect(channelIcon).toHaveAttribute('data-state','ready');
+  }
   const cdp = await context.newCDPSession(page);
   const overview = trade.getByRole('tabpanel', { name: '概览', exact: true });
   const bounds = await overview.boundingBox();
@@ -199,6 +205,7 @@ const server = http.createServer(async (req, res) => {
   const downloadPromise = page.waitForEvent('download'); await trade.getByRole('button', { name: '导出当前记录' }).click();
   const download = await downloadPromise; assert(JSON.parse(fs.readFileSync(await download.path(), 'utf8')).events[0].id === 'event-fixture');
   await context.setOffline(true); await page.evaluate(() => dispatchEvent(new Event('offline')));
+  await expect(channelIcon).toHaveAttribute('data-state','blocked');
   await expect(trade.getByText(/当前离线/)).toBeVisible(); await shot('unknown-offline');
   await expect(trade.getByText('交易结果未知', { exact: true })).toBeVisible();
   await context.setOffline(false); await page.evaluate(() => dispatchEvent(new Event('online')));
@@ -261,6 +268,7 @@ const server = http.createServer(async (req, res) => {
   await expect(liveSwitch()).not.toBeChecked();
   await dialog().getByRole('radio', {name:/实盘/}).click();
   await expect(dialog()).toHaveCount(0);
+  await expect(channelIcon).toHaveAttribute('title','账户交易已关闭');
   await expect(choose.locator('.trading-account-login')).toHaveText(live.display_login);
   await expect(choose.locator('[data-slot=badge]')).toHaveText(['MT4 实盘','USD']);
   await trade.getByRole('tab', {name:'计划',exact:true}).click();
@@ -270,8 +278,18 @@ const server = http.createServer(async (req, res) => {
   await choose.click(); await dialog().getByRole('radio', {name:/模拟/}).click();
   await expect(choose).toContainText('模拟');
   assert.equal(requests.filter(r => r.path === '/api/trading/execution').length, 2);
+  await expect(channelIcon).toHaveAttribute('data-state','ready');
+  // A request can hang after the last successful poll while navigator is still online.
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/trading/accounts', async route => { await held; await route.continue(); });
+  await trade.getByRole('button',{name:'刷新状态'}).click();
+  try {
+   await expect(channelIcon).toHaveAttribute('data-state','blocked',{timeout:18000});
+  } finally { release(); }
+  await expect(channelIcon).toHaveAttribute('data-state','ready');
   assert.deepEqual(errors, []);
-  fs.writeFileSync(path.join(out, 'proof.json'), JSON.stringify({ checks: ['CHF native money / USD risk / stale FX labels', 'eight viewport/theme/font combinations', 'native touch follows finger before release', 'system back returns from review to trading tab', 'More data entry and return', 'leaving trading stops polling', 'original fraction review', 'dirty form cancel preserves fields', 'short form viewport', 'save retry same body and key', 'approve once, submit retry same key', 'accepted distinct from filled', 'unknown freezes writes', 'events export', 'offline preserves events', 'notification plan link reads without mutations'], errors }, null, 2));
+  fs.writeFileSync(path.join(out, 'proof.json'), JSON.stringify({ checks: ['CHF native money / USD risk; consolidated account channel and stalled poll expiry', 'eight viewport/theme/font combinations', 'native touch follows finger before release', 'system back returns from review to trading tab', 'More data entry and return', 'leaving trading stops polling', 'original fraction review', 'dirty form cancel preserves fields', 'short form viewport', 'save retry same body and key', 'approve once, submit retry same key', 'accepted distinct from filled', 'unknown freezes writes', 'events export', 'offline preserves events', 'notification plan link reads without mutations'], errors }, null, 2));
   console.log('mobile trading browser acceptance passed: ' + out);
  } finally { for (const s of streams) s.end(); await context.close(); await browser.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

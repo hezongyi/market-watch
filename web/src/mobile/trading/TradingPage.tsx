@@ -8,7 +8,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs"
 import { TabsPanels } from "../components/TabsPanels";
 import MobileSheet from "../MobileSheet";
 import { MobileOverlaysProvider } from "../WatchOverlays";
-import { ChevronDown, ChevronRight, CirclePause, RefreshCw, Plus, Download } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleCheck, CircleAlert, CirclePause, RefreshCw, Plus, Download } from "lucide-react";
 import { HeaderIconButton } from "../components/HeaderIconButton";
 import TradingDisclosure from "./TradingDisclosure";
 import TradingOverview from "./TradingOverview";
@@ -18,14 +18,25 @@ import TradingPlanSheet from "./TradingPlanSheet";
 import { accountMode, actions, blockerLabels, eventLabels, orderTypes, planPhases, phases, trading, type Account, type Intent, type Order, type Plan, type TradingEvent } from "./trading";
 import { money, price } from "./format";
 
-function AccountIdentity({ account, trigger = false }: { account: Account; trigger?: boolean }) {
+const channelStates = {
+  ready: { icon: CircleCheck, label: "交易通道就绪" },
+  closed: { icon: CirclePause, label: "账户交易已关闭" },
+  blocked: { icon: CircleAlert, label: "交易暂不可用" },
+} as const;
+type ChannelState = keyof typeof channelStates;
+
+function AccountIdentity({ account, channel }: { account: Account; channel?: ChannelState }) {
+  const indicator = channel && channelStates[channel];
   return <span className="trading-account-name">
-    <span className="trading-account-broker">{account.identity.broker}{trigger && <ChevronDown aria-hidden="true" />}</span>
+    <span className="trading-account-broker">{account.identity.broker}{indicator && <ChevronDown aria-hidden="true" />}</span>
     <span className="trading-account-details">
       <span className="trading-account-login">{account.display_login ?? account.identity.login}</span>
       <span className="trading-account-tags">
         <Badge variant="outline" data-mode={account.identity.environment}>MT4 {accountMode(account)}</Badge>
         <Badge variant="outline">{account.identity.currency}</Badge>
+        {indicator && <span className="trading-channel" data-state={channel} title={indicator.label}>
+          <indicator.icon aria-hidden="true" />
+        </span>}
       </span>
     </span>
   </span>;
@@ -143,8 +154,18 @@ export default function TradingPage({ online, target }: { online: boolean; targe
     finally { if (!controller.signal.aborted) setEventPageBusy(false); }
   }
   useEffect(() => { if (!sheetOpen) { setDirty(false); setBusy(false); } }, [sheetOpen]);
-  const stale = !readAt || Date.now() - readAt > 15_000;
-  const disabled = expanded || !online || stale || Boolean(error) || !account || account.blockers.length > 0;
+  const [expiredRead, setExpiredRead] = useState<number>();
+  useEffect(() => {
+    if (!readAt) return;
+    const timer = setTimeout(() => setExpiredRead(readAt), Math.max(0, readAt + 15_000 - Date.now()));
+    return () => clearTimeout(timer);
+  }, [readAt]);
+  const stale = !readAt || expiredRead === readAt || Date.now() - readAt >= 15_000;
+  const optionalBlockers = account?.blockers.filter(b => enabled || !["ACCOUNT_DISABLED", "TRADING_ALLOWED"].includes(b)) || [];
+  // The server folds EA, broker, terminal permission and snapshot checks into blockers.
+  const unavailable = !online || stale || expanded || Boolean(error) || optionalBlockers.length > 0;
+  const channel: ChannelState = unavailable ? "blocked" : enabled ? "ready" : "closed";
+  const disabled = !account || channel !== "ready";
   async function more(offset: "order_offset" | "history_offset" | "plan_offset", value: number | null | undefined) {
     if (!account || value == null || snapshotPageBusy || !online) return;
     const controller = new AbortController(); snapshotPageRequest.current = controller;
@@ -166,7 +187,6 @@ export default function TradingPage({ online, target }: { online: boolean; targe
   }
   function open(value: NonNullable<typeof sheet>) { sheetAccountId.current = account?.id || ""; setSheet(value); setSheetOpen(true); }
   const canDraft = !!account && !expanded && online && !stale && !error && account.blockers.every(b => ["ACCOUNT_DISABLED", "TRADING_ALLOWED"].includes(b));
-  const optionalBlockers = account?.blockers.filter(b => enabled || !["ACCOUNT_DISABLED", "TRADING_ALLOWED"].includes(b)) || [];
   const archivedPlans = account?.plans.filter(p => p.state === "archived") || [];
   function planRow(p: Plan) {
     return <Button variant="ghost" className="trading-plan-row" key={p.id} onClick={() => open({ kind: "plan", plan: p })}>
@@ -177,9 +197,9 @@ export default function TradingPage({ online, target }: { online: boolean; targe
   return <section className="mobile-content mobile-controls mobile-trading trading-page" aria-label="交易">
     <MobileOverlaysProvider>
     <header className="mobile-title">
-      <Button variant="plain" className="mobile-group-button trading-account-trigger" aria-label={account ? `选择交易账户，当前为${accountMode(account)} ${account.identity.currency}，${account.identity.broker} ${account.display_login ?? account.identity.login}` : "选择交易账户"}
+      <Button variant="plain" className="mobile-group-button trading-account-trigger" aria-label={account ? `选择交易账户，当前为${accountMode(account)} ${account.identity.currency}，${account.identity.broker} ${account.display_login ?? account.identity.login}，${channelStates[channel].label}` : "选择交易账户"}
         aria-haspopup="dialog" aria-expanded={accountsOpen} disabled={!account} onClick={() => setAccountsOpen(true)}>
-        {account ? <AccountIdentity account={account} trigger /> : "交易账户"}
+        {account ? <AccountIdentity account={account} channel={channel} /> : "交易账户"}
       </Button>
       <HeaderIconButton icon={RefreshCw} label="刷新状态" disabled={!online} onClick={changed} />
     </header>
@@ -193,7 +213,7 @@ export default function TradingPage({ online, target }: { online: boolean; targe
         <div className="mobile-page-tabs-nav"><TabsList variant="line" aria-label="交易视图">{[["overview", "概览"], ["plans", "计划"], ["orders", "订单"], ["events", "记录"]].map(([value, label]) => <TabsTrigger value={value} key={value}>{label}</TabsTrigger>)}</TabsList></div>
         <TabsPanels>
         <TabsContent value="overview">
-          <TradingOverview account={account} readAt={readAt} onNavigate={setTab} />
+          <TradingOverview account={account} onNavigate={setTab} />
         </TabsContent>
         <TabsContent value="plans">
           {!account.plans.length && <p className="trading-empty">暂无计划。助手草稿和手机交易意图会在这里出现。</p>}
@@ -253,6 +273,7 @@ export default function TradingPage({ online, target }: { online: boolean; targe
       {account && account.id === sheetAccountId.current && sheet?.kind === "plan" && <TradingPlanSheet key={`${account.id}-${sheet.plan.id}`} accountLabel={`${accountMode(account)} · ${account.identity.login}`} accountId={account.id} plan={sheet.plan} disabled={disabled} changed={changed} busyChanged={setBusy} />}
     </MobileSheet>
     <MobileSheet title={switchAccount && switchRequest ? (switchRequest.enabled ? "启用账户交易" : "关闭账户交易") : "交易账户"}
+      description={switchRequest ? undefined : `当前账户 · ${channelStates[channel].label}`}
       open={accountsOpen && !!account} dismissible={!switchBusy} close={closeAccounts}>
       {switchAccount && switchRequest ? <div className="mobile-trading">
         <AccountIdentity account={switchAccount} />
