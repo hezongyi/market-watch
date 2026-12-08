@@ -981,6 +981,7 @@ export default function AlertsPage({
                   <div>
                     <dt>提醒</dt>
                     <dd>
+                      {selected.config.assistant_review ? "唤醒交易助手 · " : ""}
                       {selected.config.notify_ntfy ? "手机推送 · " : ""}
                       {selected.config.notify_web ? "应用内" : "仅记录"}
                     </dd>

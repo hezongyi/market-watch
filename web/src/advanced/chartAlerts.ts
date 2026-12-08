@@ -42,7 +42,14 @@ export type Association = {
   native_object_id?: string | null;
   chart_index?: number | null;
 };
+export type AssistantReview = {
+  focus: string;
+  plan_id: string | null;
+  plan_version: number | null;
+};
+export const newAssistantReview = (): AssistantReview => ({focus: "", plan_id: null, plan_version: null});
 export type AlertConfig = {
+  assistant_review?: AssistantReview | null;
   name: string;
   instrument: string;
   series_kind: "managed" | "provider" | "composite";
@@ -176,7 +183,10 @@ export function offsetSnapshot(value: unknown): string | null {
   return [v.base_target, v.atr, v.signed_offset, v.threshold].every(x => typeof x === "string")
     ? `原目标 ${v.base_target} · ATR ${v.atr} · 偏移 ${v.signed_offset} · 实际边界 ${v.threshold}` : null;
 }
+export const reviewLabels = {pending: "等待复核", running: "复核中", completed: "已复核",
+  uncertain: "待核对", failed: "复核失败", expired: "已过期"} as const;
 export type AlertEvent = {
+  assistant_review?: {status: keyof typeof reviewLabels; session_id: string | null; summary: string | null} | null;
   device_received_at?: number | null;
   delivery_attempts?: number;
   next_delivery_at?: number | null;

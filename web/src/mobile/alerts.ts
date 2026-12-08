@@ -62,7 +62,7 @@ function canonical(value: any): string {
   if (value && typeof value === "object")
     return (
       "{" +
-      Object.keys(value)
+      Object.keys(value).filter((key) => value[key] !== undefined)
         .sort()
         .map((key) => JSON.stringify(key) + ":" + canonical(value[key]))
         .join(",") +

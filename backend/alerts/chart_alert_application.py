@@ -312,7 +312,11 @@ def rules_page(db, status: str | None = None, limit: int = 50, before: str | Non
     return {"items": items, "has_more": has_more, "next_cursor": cursor}
 
 
-def events(db, alert_id: str | None = None, limit: int = 100, *, before: str | None = None, event_id: str | None = None):
+ReviewStatus = Literal["pending", "running", "completed", "failed", "uncertain", "expired"]
+
+
+def events(db, alert_id: str | None = None, limit: int = 100, *, before: str | None = None,
+           event_id: str | None = None, review_status: ReviewStatus | None = None):
     if not 1 <= limit <= 500 or alert_id and len(alert_id) > 36:
         raise ValueError("日志请求超出范围")
     query = select(SignalRow, Notification, Outbox).join(Notification, Notification.signal_id == SignalRow.id).outerjoin(
@@ -320,6 +324,8 @@ def events(db, alert_id: str | None = None, limit: int = 100, *, before: str | N
     ).where(SignalRow.chart_alert_id.is_not(None))
     if alert_id:
         query = query.where(SignalRow.chart_alert_id == alert_id)
+    if review_status is not None:
+        query = query.where(Notification.review_status == review_status)
     if event_id:
         query = query.where(SignalRow.id == event_id)
     if before:
@@ -332,8 +338,9 @@ def events(db, alert_id: str | None = None, limit: int = 100, *, before: str | N
         except (ValueError, TypeError, UnicodeError) as exc:
             raise ValueError("无效触发记录游标") from exc
         query = query.where(tuple_(SignalRow.occurred_at, SignalRow.created_at, SignalRow.id) < tuple(cursor))
-    records = list(db.execute(query.order_by(
-        SignalRow.occurred_at.desc(), SignalRow.created_at.desc(), SignalRow.id.desc()).limit(limit)))
+    order = (SignalRow.occurred_at, SignalRow.created_at, SignalRow.id)
+    records = list(db.execute(query.order_by(*(
+        order if review_status else [column.desc() for column in order])).limit(limit)))
     from .notification_center import SUBJECT
 
     notices = {notice.source_id: notice for notice in db.scalars(select(NoticeEvent).where(
@@ -353,6 +360,8 @@ def events(db, alert_id: str | None = None, limit: int = 100, *, before: str | N
              "direction": record.direction, "price": record.evidence.get("price", str(record.price)),
              "threshold": record.evidence.get("threshold", str(record.threshold)), "evidence": record.evidence,
              "message": signal_message(record), "notification_id": notification.id,
+             "assistant_review": ({"status": notification.review_status, "session_id": notification.review_session_id,
+                                   "summary": notification.review_summary} if notification.review_status else None),
              "notification_status": notification.status, "ack_at": notification.ack_at,
              "device_received_at": received.get(notification.id),
              "delivery_attempts": task.attempts if task else 0,

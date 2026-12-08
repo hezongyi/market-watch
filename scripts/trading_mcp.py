@@ -8,38 +8,19 @@ import argparse
 import asyncio
 import json
 import os
-import ssl
 import sys
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
 
-import httpx2
-from mcp import ClientSession
-from mcp.client.streamable_http import streamable_http_client
-from mcp.types import PaginatedRequestParams
+if __package__:
+    from .mcp_connection import open_mcp_session
+else:
+    from mcp_connection import open_mcp_session
 
 READ = frozenset({"trading_get_state", "trading_list_events", "trading_get_plan",
                   "trading_preview_plan", "trading_get_command"})
 WRITE = frozenset({"trading_save_plan", "trading_submit_command", "trading_control_plan"})
-
-
-def connection(path, instance):
-    config = json.loads(Path(path).expanduser().read_text())
-    if config["instance"] != instance:
-        raise ValueError("Connection belongs to a different instance")
-    url = urlsplit(config["url"])
-    if (url.scheme != "https" or not url.hostname or url.username or url.password
-            or url.query or url.fragment):
-        raise ValueError("Use an HTTPS MCP endpoint without embedded credentials")
-    token = Path(config["token_file"]).expanduser().read_text().strip()
-    if not token or "\n" in token or "\r" in token:
-        raise ValueError("Token file must contain a single token")
-    tls = ssl.create_default_context()
-    if config.get("ca_file"):
-        tls.load_verify_locations(cafile=str(Path(config["ca_file"]).expanduser()))
-    return config, token, tls
 
 
 class TradingClient:
@@ -80,26 +61,8 @@ class TradingClient:
 
 @asynccontextmanager
 async def open_client(config_path, instance):
-    config, token, tls = connection(config_path, instance)
-    async with httpx2.AsyncClient(
-        verify=tls, trust_env=False, follow_redirects=False,
-        headers={"Authorization": "Bearer " + token}, timeout=45,
-    ) as http:
-        async with streamable_http_client(config["url"], http_client=http) as streams:
-            async with ClientSession(streams[0], streams[1], read_timeout_seconds=45) as session:
-                initialized = await session.initialize()
-                tools, cursor = [], None
-                seen = set()
-                while True:
-                    page = await session.list_tools(params=PaginatedRequestParams(cursor=cursor) if cursor else None)
-                    tools.extend(page.tools)
-                    cursor = page.next_cursor
-                    if not cursor:
-                        break
-                    if cursor in seen:
-                        raise ValueError("Tool discovery cursor repeated")
-                    seen.add(cursor)
-                yield TradingClient(session, config, instance, initialized, tools)
+    async with open_mcp_session(config_path, instance) as (session, config, initialized, tools):
+        yield TradingClient(session, config, instance, initialized, tools)
 
 
 async def invoke(config_path, instance, name=None, arguments=None):

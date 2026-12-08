@@ -665,6 +665,8 @@ const server = http.createServer(async (req, res) => {
     await expect(detail()).toContainText("准备中");
     await close(detail());
     events = [event(0), event(1), event(2), event(3), event(4)];
+    events[0].assistant_review = {status: "completed", session_id: "cabb1e00-4444-4000-8000-000000000001",
+      summary: "触价已确认，等待收盘观察。"};
     await page.getByRole("tab", { name: "事件记录", exact: true }).click();
     await expect(page.locator(".alert-event-row").first()).toBeVisible();
     await expect
@@ -673,6 +675,9 @@ const server = http.createServer(async (req, res) => {
     await shot("records-375-dark");
     await page.locator(".alert-event-row").first().click();
     let ev = page.getByRole("dialog", { name: "触发详情", exact: true });
+    await expect(ev).toContainText("交易助手 · 已复核");
+    await expect(ev).toContainText(events[0].assistant_review.summary);
+    await expect(ev).toContainText(events[0].assistant_review.session_id);
     handledFail = true;
     await ev.getByRole("button", { name: "处理本次提醒", exact: true }).click();
     await expect(ev.getByRole("alert")).toContainText("处理状态需核查");
@@ -792,7 +797,10 @@ const server = http.createServer(async (req, res) => {
           const toggle = node.querySelector('[role="switch"]');
           const rect = toggle.getBoundingClientRect();
           const hit = getComputedStyle(toggle, "::after");
-          return rect.y + parseFloat(hit.top) < button.bottom || rect.x + parseFloat(hit.left) < 0 || rect.right - parseFloat(hit.right) > innerWidth ? [{text:node.textContent,button:button.toJSON(),toggle:rect.toJSON(),hit:{top:hit.top,left:hit.left,right:hit.right}}] : [];
+          const left = rect.left + parseFloat(hit.left), right = rect.right - parseFloat(hit.right);
+          const top = rect.top + parseFloat(hit.top), bottom = rect.bottom - parseFloat(hit.bottom);
+          const overlap = left < button.right && right > button.left && top < button.bottom && bottom > button.top;
+          return overlap || left < 0 || right > innerWidth ? [{text:node.textContent,button:button.toJSON(),toggle:rect.toJSON(),hit:{top:hit.top,left:hit.left,right:hit.right}}] : [];
         }));
         assert.deepEqual(issues, [], "rule details and switch have separate touch targets");
       };

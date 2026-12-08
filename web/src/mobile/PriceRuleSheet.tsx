@@ -1,3 +1,4 @@
+import { newAssistantReview } from "../advanced/chartAlerts";
 import { displayTime } from "./displayTime";
 import { useContext } from "react";
 import { DisplayPreferences } from "./displayPreferences";
@@ -533,6 +534,23 @@ export default function PriceRuleSheet({
               onCheckedChange={(notify_ntfy) => change({ notify_ntfy })}
             />
           </Field>
+          <Field orientation="horizontal" className="alert-switch-field">
+            <div>
+              <FieldLabel htmlFor="alert-wake">唤醒交易助手</FieldLabel>
+              <FieldDescription>触发后在本周 Codex 会话留下观察判断</FieldDescription>
+            </div>
+            <Switch size="lg" id="alert-wake" checked={!!draft.assistant_review} disabled={locked}
+              onCheckedChange={(on) => change({assistant_review: on ? newAssistantReview() : undefined})} />
+          </Field>
+          {draft.assistant_review && (
+            <Field>
+              <FieldLabel htmlFor="alert-focus">到区后看什么</FieldLabel>
+              <Input id="alert-focus" value={draft.assistant_review.focus} disabled={locked} maxLength={500}
+                placeholder="可选，例如观察收盘是否站稳"
+                onChange={(event) => change({assistant_review: {...draft.assistant_review!, focus: event.target.value}})} />
+              {draft.assistant_review.plan_id && <FieldDescription>关联计划 {draft.assistant_review.plan_id} · v{draft.assistant_review.plan_version}</FieldDescription>}
+            </Field>
+          )}
         </FieldGroup>
         <DataMore title="更多设置" open={moreOpen} onOpenChange={setMoreOpen}>
           <FieldGroup>

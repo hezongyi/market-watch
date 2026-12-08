@@ -41,15 +41,9 @@ def test_real_old_head_upgrade_preserves_preferences_and_notifications(monkeypat
     try:
         command.upgrade(config, "bd57_notice_source_poll_index")
         with factory.begin() as db:
-            db.add(
-                Notification(
-                    id="migration-fixture",
-                    kind="system",
-                    status="recorded",
-                    created_at=NOW,
-                    payload={"message": "keep"},
-                )
-            )
+            db.execute(Notification.__table__.insert().values(
+                id="migration-fixture", kind="system", status="recorded",
+                created_at=NOW, payload={"message": "keep"}))
             db.add(
                 AdvancedPreference(
                     id="migration-watch",
@@ -63,10 +57,11 @@ def test_real_old_head_upgrade_preserves_preferences_and_notifications(monkeypat
         command.upgrade(config, "head")
         with factory() as db:
             assert db.get(Notification, "migration-fixture").payload == {"message": "keep"}
+            assert db.get(Notification, "migration-fixture").review_status is None
             assert db.get(AdvancedPreference, "migration-watch").revision == 4
             assert (
                 db.scalar(text("SELECT version_num FROM alembic_version"))
-                == "bg60_trading"
+                == "bh61_alert_reviews"
             )
             assert db.scalar(text("SELECT count(*) FROM briefing_plans")) == 0, (
                 "Never enable daily sends on upgrade"
