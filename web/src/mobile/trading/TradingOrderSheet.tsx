@@ -49,7 +49,7 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
         ...(action === "open" ? { order_type: type, lots, price, sl, ...(tp ? { tp } : {}) } : {}),
         ...(order ? { ticket: order.ticket, expected_order_hash: order.expected_order_hash } : {}),
         ...(action === "close" ? { lots } : {}),
-        ...(action === "modify" ? { ...(sl === "0" ? { protection_policy: "explicit_clear_sl_demo_v1" } : {}), ...(sl ? { sl } : {}), ...(tp ? { tp } : {}), ...(price ? { price } : {}) } : {}),
+        ...(action === "modify" ? { ...(sl ? { sl } : {}), ...(tp ? { tp } : {}), ...(price ? { price } : {}) } : {}),
       };
       request.current = { account_id: account.id, expected_version: 0, idempotency_key: keys.current.save,
         spec: { title: `${actions[action]} ${symbol}`, expires_at: Date.now() + Number(minutes) * 60_000,
@@ -57,7 +57,7 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
     }
     const saved = await trading.save(request.current); setPlan(saved); changed();
     const preview = await trading.preview(account.id, saved.id);
-    if (preview.issues.length) throw new Error(preview.issues.join("、"));
+    if (preview.issues.length) throw new Error(preview.steps?.find(s => s.error?.message)?.error?.message || preview.issues.join("、"));
   }
   const locked = busy || request.current !== undefined;
   const instrument = instruments.find(i => i.symbol === symbol);
@@ -73,8 +73,8 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
       e.preventDefault();
       if (stage === "order") {
         if (action === "modify" && !price && !sl && !tp) { setError("请填写至少一项修改。"); return; }
-        if (action === "modify" && account.identity.environment === "live" && sl && Number(sl) === 0) {
-          setError("实盘持仓须保留止损。"); return;
+        if ((action === "modify" || action === "open") && sl && Number(sl) <= 0) {
+          setError("止损必须大于 0。"); return;
         }
         setError(""); setStage("risk"); return;
       }
@@ -95,7 +95,7 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
           {field("trade-price", action === "open" && ["buy", "sell"].includes(type) ? "市价参考" : "订单价格", price, setPrice, action === "open")}
           <div className="trading-field-pair">{field("trade-sl", "止损", sl, setSl, action === "open")}
             {field("trade-tp", action === "open" ? "止盈（选填）" : "止盈", tp, setTp, false)}</div>
-          {action === "modify" && <p className="more-description">留空保留原值。{account.identity.environment === "live" ? "实盘须保留止损，止盈填 0 可清除。" : "止损或止盈填 0 会清除该项保护。"}</p>}
+          {action === "modify" && <p className="more-description">留空保留原值。须保留止损，止盈填 0 可清除。</p>}
         </>}
         <Button type="submit" disabled={busy || !online}>下一步：风险限制</Button>
       </FieldGroup> : <FieldGroup>
@@ -119,7 +119,7 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
       {!result && executable && <Button disabled={busy || !online} onClick={() => void perform(async () => {
         if (!approvalDone.current) {
           const preview = await trading.preview(account.id, plan.id);
-          if (preview.issues.length) throw new Error(preview.issues.join("、"));
+          if (preview.issues.length) throw new Error(preview.steps?.find(s => s.error?.message)?.error?.message || preview.issues.join("、"));
           await trading.approve(account.id, plan, keys.current.approve);
           approvalDone.current = true;
         }

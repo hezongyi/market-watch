@@ -217,7 +217,7 @@ export default function TradingPage({ online, target }: { online: boolean; targe
         <div className="mobile-page-tabs-nav"><TabsList variant="line" aria-label="交易视图">{[["overview", "概览"], ["plans", "计划"], ["orders", "订单"], ["events", "记录"]].map(([value, label]) => <TabsTrigger value={value} key={value}>{label}</TabsTrigger>)}</TabsList></div>
         <TabsPanels>
         <TabsContent value="overview">
-          <TradingOverview account={account} onNavigate={setTab} />
+          <TradingOverview key={account.id} account={account} online={online} unavailable={unavailable} active={tab === "overview"} refresh={refresh} changed={changed} />
         </TabsContent>
         <TabsContent value="plans">
           {!account.plans.length && <p className="trading-empty">暂无计划。助手草稿和手机交易意图会在这里出现。</p>}

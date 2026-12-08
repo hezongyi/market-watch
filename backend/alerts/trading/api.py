@@ -20,7 +20,7 @@ from starlette.websockets import WebSocketState
 
 from ..capabilities.context import CapabilityError
 from ..storage import transaction
-from . import bridge, service
+from . import bridge, equity, service
 from . import models as m
 from . import schemas as s
 
@@ -54,6 +54,14 @@ def router(authenticated):
     def execution(q: s.ExecutionSwitch, ctx=Depends(mobile_context)):
         return invoke(lambda db: service.idempotent(db, service.account(
             db, q.account_id, ctx, write=True, allow_unknown=not q.enabled), q, service.set_execution))
+
+    @routes.get("/equity/history")
+    def equity_history(q: s.EquityHistoryQuery = Depends(), ctx=Depends(mobile_context)):
+        return invoke(lambda db: equity.history(db, service.account(db, q.account_id, ctx), q))
+
+    @routes.post("/equity/resume")
+    def equity_resume(q: s.ResumeEquity, ctx=Depends(mobile_context)):
+        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True), q, equity.resume))
 
     @routes.get("/state")
     def state(q: s.StateQuery = Depends(), ctx=Depends(mobile_context)):

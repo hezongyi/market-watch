@@ -16,7 +16,7 @@ export function PlanSummary({ spec, showTitle = true }: { spec: Spec; showTitle?
       <div><dt>账户累计风险上限</dt><dd>{spec.max_account_risk_usd} USD</dd></div></dl>
     {spec.steps.filter(step => step.intent.action === "close").length > 1 && <p>退出同时触发时按下列顺序，以上一步券商确认后的余量为准。</p>}
     {spec.steps.map((step, index) => <section className="trading-step" key={step.id}>
-      {step.intent.protection_policy === "explicit_clear_sl_demo_v1" && <p role="alert">明确清除止损：该 Demo 仓位将失去止损保护，账户累计风险不可计算；新的入场会被阻断。</p>}
+      {step.intent.protection_policy === "explicit_clear_sl_demo_v1" && <p role="alert">此旧计划要求清除止损，已禁止执行。</p>}
       <h4><span>{index + 1}</span>{actions[step.intent.action]} · {step.intent.symbol}</h4>
       <dl className="mobile-facts">
         {step.intent.order_type && <div><dt>方向</dt><dd>{orderTypes.find(t => t.value === step.intent.order_type)?.label || step.intent.order_type}</dd></div>}
@@ -86,7 +86,7 @@ export default function TradingPlanSheet({ accountLabel, accountId, plan, disabl
     {plan.state !== "archived" && <div className="trading-actions">
       {plan.approved_version !== plan.version && <Button disabled={disabled || busy} onClick={() => void act("approve", async key => {
         const preview = await trading.preview(accountId, plan.id);
-        if (preview.issues.length) throw new Error(preview.issues.join("、"));
+        if (preview.issues.length) throw new Error(preview.steps?.find(s => s.error?.message)?.error?.message || preview.issues.join("、"));
         await trading.approve(accountId, plan, key);
       })}>批准当前版本</Button>}
       {plan.approved_version && <>

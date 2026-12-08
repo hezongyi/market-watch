@@ -1,0 +1,126 @@
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import func, select
+
+from alerts.capabilities.context import CapabilityError
+from alerts.storage import now_ms
+from alerts.trading import bridge, equity, models as m, schemas as s, service
+from alerts.trading.domain import check_intent, order_hash
+from test_trading_commands import account_id, approved, intent, snapshot
+
+
+def order(ticket="p", **changes):
+    return dict({"ticket": ticket, "symbol": "EURUSD", "status": "position", "lots": "0.1",
+                 "open_price": "1.1000", "sl": "1.0990", "tp": "0", "order_type": "buy",
+                 "broker_time": "native"}, **changes)
+
+
+def test_full_stop_scenario_and_unknown_quotes():
+    snap = snapshot().model_dump()
+    snap["orders"] = [order(), order("s", order_type="sell", sl="1.10210"),
+                      order("l", status="pending", order_type="buy_limit", open_price="1.09", sl="1.08")]
+    at = snap["captured_at"]
+    # Long mark-to-bid -10, short mark-to-ask -20, unfilled pending -100.
+    assert equity.scenario(snap, at) == (Decimal("9870"), None)
+    snap["orders"] *= 100
+    assert equity.scenario(snap, at)[0] == -3000
+    snap["quotes"]["EURUSD"]["observed_at"] -= 20000
+    assert equity.scenario(snap, at)[0] is None
+    snap["orders"] = [order("external", symbol="GBPUSD", valuation={
+        "tick_size": "0.00001", "tick_value": "1", "bid": "1.1", "ask": "1.1001", "observed_at": at})]
+    assert equity.scenario(snap, at)[0] == 9990
+    snap["orders"][0]["sl"] = "0"
+    assert "缺少止损" in equity.scenario(snap, at)[1]
+
+
+def observe(db, acct, amount, at, **extra):
+    snap = {**snapshot().model_dump(), "captured_at": at, "equity": amount, "balance": amount, **extra}
+    snap["quotes"]["EURUSD"]["observed_at"] = at
+    equity.observe(db, acct, snap)
+    acct.snapshot = snap
+    db.flush()
+    return equity.view(acct, at)
+
+
+@pytest.mark.parametrize("pct,band", [("0","normal"),("-5","watch"),("-9.99","watch"),("-10","warning"),
+                                       ("-15","warning"),("-15.00001","limit")])
+def test_exact_bands(pct, band):
+    assert equity.band(Decimal(pct)) == band
+
+
+def test_hour_peak_cash_and_manual_latch(database, account_id):
+    at = now_ms()
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        acct.enabled = False
+        observe(db, acct, "10000", at - 4000)
+        assert Decimal(observe(db, acct, "9000", at - 3000)["percent"]) == -10
+        cash = [{"ticket": "withdraw", "broker_time": at//1000, "amount": "-5000"}]
+        r = observe(db, acct, "4000", at - 2000, cash_operations=cash)
+        assert abs(Decimal(r["percent"]) + 10) < Decimal("1e-20") and not r["paused"]
+        assert r["peak"] == "10000"
+        pause = observe(db, acct, "3500", at-1000, cash_operations=cash)
+        assert pause["paused"]
+        request = s.ResumeEquity(account_id=acct.id, paused_at=pause["paused_at"], idempotency_key="resume")
+        with pytest.raises(CapabilityError):
+            equity.resume(db, acct, request)
+        assert observe(db, acct, "4500", at, cash_operations=cash)["paused"]
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        assert not equity.resume(db, acct, request)["paused"]
+        assert not acct.enabled
+        assert db.scalar(select(func.count()).select_from(m.Event).where(m.Event.kind=="equity_entries_paused")) == 1
+        rows = equity.history(db, acct, s.EquityHistoryQuery(account_id=acct.id))["items"]
+        assert rows[-1]["captured_at"] and rows[-1]["currency"] == "USD"
+        assert len(rows) in (1, 2)
+
+
+def test_offline_placeholder_is_repaired_and_legacy_flow_is_unknown(database, account_id):
+    with database.begin() as db:
+        a = service.account(db, account_id)
+        at = now_ms()
+        equity.record_hour(db, a, at)
+        db.flush()
+        risk = observe(db, a, "10000", at, cash_operations=None)
+        assert risk["percent"] is None and not risk["paused"]
+        r = observe(db, a, "8000", at, cash_operations=None)
+        assert not r["paused"]
+        assert db.get(m.EquityHour, (a.id, at//equity.HOUR*equity.HOUR)).real_equity == "10000"
+        with pytest.raises(CapabilityError, match="流水"):
+            check_intent(a, intent(), at, risk_limit="400")
+        assert Decimal(observe(db, a, "8000", at)["percent"]) == 0
+
+
+def test_dispatch_rechecks_drawdown_and_preserves_exits(database, account_id):
+    with database.begin() as db:
+        a = service.account(db, account_id)
+        q = approved(db, a)
+        service.submit_command(db, a, q)
+        at = now_ms()
+        observe(db, a, "10000", at)
+        observe(db, a, "8500", at)
+        assert bridge.dispatch(db, a, 1) is None
+        assert db.scalar(select(m.Command)).result["code"] == "EQUITY_LIMIT"
+        o = order(sl="1.09800")
+        observe(db, a, "8400", at, orders=[o, order("unprotected", sl="0")])
+        for action, fields in (("modify", {"sl":"1.09900"}), ("close", {"lots":"0.1"})):
+            payload = {k:v for k,v in intent().items() if k in {"symbol","rule_version","max_loss_usd","max_deviation","max_spread"}}
+            payload.update(action=action, ticket=o["ticket"], expected_order_hash=order_hash(o), **fields)
+            check_intent(a, payload, now_ms(), risk_limit="400")
+
+
+def test_year_boundary_keeps_pause_per_account(database, account_id):
+    with database.begin() as db:
+        a = service.account(db, account_id)
+        at = 1798732799000  # Just before 2027 in UTC+8.
+        observe(db, a, "10000", at-1000)
+        req = observe(db, a, "8000", at)
+        assert req["paused"]
+        risk = observe(db, a, "8000", at+1000)
+        assert risk["year"] == 2027 and risk["paused"] and Decimal(risk["percent"]) == 0
+        b = m.Account(identity=a.identity, token_hash=bridge.digest_token("separate"))
+        db.add(b)
+        db.flush()
+        assert not observe(db, b, "100", at+1000)["paused"]
+        assert len(list(db.scalars(select(m.EquityYear)))) == 3

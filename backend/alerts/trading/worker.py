@@ -4,24 +4,31 @@ from sqlalchemy import select
 
 from .. import runtime_health
 from ..runtime_supervisor import Loop, run_group
-from ..storage import bootstrap, transaction
+from ..storage import bootstrap, now_ms, transaction
+from .equity import HOUR, record_hour
 from .management import tick
 from .models import Account
 from .service import account
 
 
-def step():
+def step(*, sample_offline=False):
     with transaction() as db:
         ids = list(db.scalars(select(Account.id)))
     for account_id in ids:
         with transaction() as db:
             runtime_health.assert_current(db)
-            tick(db, account(db, account_id))
+            acct = account(db, account_id)
+            tick(db, acct)
+            if sample_offline:
+                record_hour(db, acct, now_ms())
 
 
 def loop(stop):
+    sampled = None
     while not stop.is_set():
-        step()
+        hour = now_ms() // HOUR
+        step(sample_offline=hour != sampled)
+        sampled = hour
         runtime_health.progress()
         stop.wait(1)
 

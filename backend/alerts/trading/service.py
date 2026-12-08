@@ -101,7 +101,9 @@ def set_execution(db, acct, q, *, require_ready=True):
 def state(db, acct, query=None):
     query = query or StateQuery(account_id=acct.id)
     snap = dict(acct.snapshot)
-    snap.pop("identity", None)
+    from .equity import view as equity_view
+    for key in ("identity", "cash_operations", "broker_clock", "equity_risk"):
+        snap.pop(key, None)
     all_orders = snap.get("orders", [])
     all_history = snap.get("history", [])
     snap["orders"] = [{**o, "expected_order_hash": order_hash(o)} for o in all_orders[query.order_offset:query.order_offset + 200]]
@@ -117,7 +119,7 @@ def state(db, acct, query=None):
         blocked.append("RESULT_UNKNOWN")
     return {**account_summary(acct), "observed_at": acct.observed_at,
             "blockers": blocked, "snapshot": snap, "generation": acct.generation,
-            "page": page, "plans": [plan_view(db, p, with_broker_review=False) for p in plans[:20]]}
+            "equity_risk": equity_view(acct, now_ms()), "page": page, "plans": [plan_view(db, p, with_broker_review=False) for p in plans[:20]]}
 
 
 def plan(db, acct, plan_id):
@@ -228,8 +230,11 @@ def preview(db, acct, row):
     from ..capabilities.context import CapabilityError
     from .exits import check_exit_sizes
     for step in spec.steps:
-        if acct.identity["environment"] == "live" and (step.intent.protection_policy == "explicit_clear_sl_demo_v1"
-                or (step.condition.dynamic and step.condition.dynamic.root_policy == "submit_observed_h4_demo_v1")):
+        if step.intent.protection_policy == "explicit_clear_sl_demo_v1" or (step.intent.action == "modify" and
+                step.intent.sl is not None and Decimal(step.intent.sl) <= 0):
+            issues.append("STOP_REQUIRED")
+            continue
+        if acct.identity["environment"] == "live" and step.condition.dynamic and step.condition.dynamic.root_policy == "submit_observed_h4_demo_v1":
             issues.append("DEMO_POLICY")
             continue
         if step.condition.drawing:

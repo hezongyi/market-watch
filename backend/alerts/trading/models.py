@@ -103,3 +103,31 @@ class ConditionState(Base):
     version: Mapped[int] = mapped_column(primary_key=True)
     step_id: Mapped[str] = mapped_column(String(40), primary_key=True)
     evidence: Mapped[dict] = mapped_column(JSON)
+
+
+class EquityYear(Base):
+    __tablename__ = "trading_equity_years"
+    account_id: Mapped[str] = mapped_column(ForeignKey("trading_accounts.id"), primary_key=True)
+    year: Mapped[int] = mapped_column(primary_key=True)
+    started_at: Mapped[int] = mapped_column(BigInteger)
+    peak_at: Mapped[int] = mapped_column(BigInteger)
+    peak: Mapped[str] = mapped_column(String(80))
+    adjusted_peak: Mapped[str] = mapped_column(String(80))
+    paused_at: Mapped[int | None] = mapped_column(BigInteger)
+    paused: Mapped[bool] = mapped_column(default=False)
+    # Broker balance/credit tickets already included in the peak basis.
+    cash_seen: Mapped[dict] = mapped_column(JSON)
+    broker_start: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class EquityHour(Base):
+    __tablename__ = "trading_equity_hours"
+    account_id: Mapped[str] = mapped_column(ForeignKey("trading_accounts.id"), primary_key=True)
+    hour: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    captured_at: Mapped[int | None] = mapped_column(BigInteger)
+    currency: Mapped[str] = mapped_column(String(3))
+    equity: Mapped[str | None] = mapped_column(String(80))
+    real_equity: Mapped[str | None] = mapped_column(String(80))
+    balance: Mapped[str | None] = mapped_column(String(80))
+    free_margin: Mapped[str | None] = mapped_column(String(80))
+    reason: Mapped[str | None] = mapped_column(String(120))

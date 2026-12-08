@@ -67,7 +67,16 @@ class Quote(Input):
 OrderType = Literal["buy", "sell", "buy_limit", "sell_limit", "buy_stop", "sell_stop"]
 
 
+class StopValuation(Input):
+    tick_size: Price
+    tick_value: Price
+    observed_at: int = Field(ge=0)
+    bid: Price
+    ask: Price
+
+
 class Order(Input):
+    valuation: StopValuation | None = None
     ticket: Identifier
     symbol: str
     order_type: OrderType
@@ -83,7 +92,15 @@ class Order(Input):
     profit: Price = "0"
 
 
+class CashOperation(Input):
+    ticket: Identifier
+    broker_time: int = Field(ge=0)
+    amount: Price
+
+
 class Snapshot(Input):
+    broker_clock: int | None = Field(default=None, ge=0)
+    cash_operations: list[CashOperation] | None = None
     identity: Identity
     sequence: int = Field(gt=0)
     captured_at: int = Field(gt=0)
@@ -267,6 +284,16 @@ class PlanSpec(Input):
 
 class AccountQuery(Input):
     account_id: Identifier
+
+
+class EquityHistoryQuery(AccountQuery):
+    period: Literal["7", "30", "year"] = "30"
+    year: int | None = Field(default=None, ge=2000, le=2100)
+
+
+class ResumeEquity(AccountQuery):
+    paused_at: int = Field(gt=0)
+    idempotency_key: Identifier
 
 
 class ExecutionSwitch(AccountQuery):

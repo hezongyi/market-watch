@@ -69,10 +69,18 @@ explicit Demo candidate, not confirmation of the original strategy's root-freeze
 `sl_policy=entry_break_even_v1` uses actual original entry before fees. Original-position exit
 fractions consume separate approved shares even if a partial close keeps the same ticket.
 
-Protection omission preserves; null rejects; TP0 explicitly clears. SL0 additionally requires
-`protection_policy=explicit_clear_sl_demo_v1`, is prominently reviewed as unprotected Demo
-exposure, and reports unknown account risk. The default finite-risk policy rejects SL clearing.
-Future entries remain blocked while any active account exposure has unknown risk.
+Omitting protection preserves the broker value. TP0 clears take-profit. Both environments
+require a positive effective stop on opens and modifications. Legacy Demo clear requests
+cannot execute. Closing and cancelling an unprotected ticket remain available.
+
+`trading_get_state.equity_risk` estimates all positions and pending orders at their stops in
+deposit currency. It compares this value with the observed calendar-year account equity peak
+(UTC+8), scaling the reference for broker-reported balance and credit flows. Missing quotes,
+stops or cash evidence leave the affected metric unavailable. At more than 15% drawdown an
+account latch blocks new risk until an authenticated mobile user resumes after recovery.
+Preview, submission and dispatch also test the proposed exposure. `trading_equity_history`
+returns the four hourly values per account, with actual capture time, gaps and up to 167 hours
+of moving-average warmup before the requested period. Hourly history begins on installation.
 
 `spec.notify_ntfy` defaults false. Result/unknown/rejection/management-blocked events always
 create a durable trading notification; only an approved explicit opt-in queues Outbox delivery.

@@ -65,6 +65,8 @@ def sync(db, acct, generation, snapshot):
 
         record_snapshot(db, acct, incoming)
     incoming.setdefault("protection_conflicts", acct.snapshot.get("protection_conflicts", {}))
+    from .equity import observe
+    observe(db, acct, incoming)
     acct.snapshot = incoming
     acct.sequence = snapshot.sequence
     acct.observed_at = now_ms()
@@ -175,7 +177,8 @@ def receipt(db, acct, generation, body):
                         if other["ticket"] == fact.ticket:
                             continue
                         contract = next((r for r in acct.snapshot.get("instruments", []) if r["symbol"] == other["symbol"]), None)
-                        if not contract or D(other["sl"]) <= 0:
+                        contract = contract or other.get("valuation")
+                        if not contract or D(contract["tick_size"]) <= 0 or D(contract["tick_value"]) <= 0 or D(other["sl"]) <= 0:
                             violations.append("filled_account_risk_unknown")
                             break
                         total += (max(D(0), (D(other["open_price"]) - D(other["sl"])) * (1 if other["order_type"].startswith("buy") else -1)) /

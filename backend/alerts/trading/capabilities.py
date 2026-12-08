@@ -4,7 +4,7 @@ from ..capabilities.models import Empty, Record
 from ..capabilities.registry import Capability
 from ..storage import transaction
 from . import schemas as s
-from . import service
+from . import equity, service
 
 
 def register(registry):
@@ -19,6 +19,7 @@ def register(registry):
                                  Empty, Record, frozenset({"trading:read"}), "read", list_accounts))
     entries = [
         ("trading_get_state", s.StateQuery, "read", lambda db, a, q: service.state(db, a, q)),
+        ("trading_equity_history", s.EquityHistoryQuery, "read", equity.history),
         ("trading_list_events", s.EventQuery, "read", service.list_events),
         ("trading_get_plan", s.PlanQuery, "read", lambda db, a, q: service.plan_view(db, service.plan(db, a, q.plan_id))),
         ("trading_preview_plan", s.PlanQuery, "read", lambda db, a, q: service.preview(db, a, service.plan(db, a, q.plan_id))),

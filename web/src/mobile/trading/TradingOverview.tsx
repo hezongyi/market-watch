@@ -1,67 +1,67 @@
-import { ChevronRight, ClipboardList, Layers } from "lucide-react";
+import { useState } from "react";
+import { Info } from "lucide-react";
+import { errorMessage } from "../../api";
+import MobileSheet from "../MobileSheet";
 import { Button } from "../components/ui/button";
+import { displayTime } from "../displayTime";
+import EquityChart from "./EquityChart";
 import { money } from "./format";
-import type { Account } from "./trading";
+import { trading, type Account } from "./trading";
 
-export default function TradingOverview({
-  account,
-  onNavigate,
-}: {
-  account: Account;
-  onNavigate(tab: "plans" | "orders"): void;
+export default function TradingOverview({ account, online, unavailable, active, refresh, changed }: {
+  account: Account; online: boolean; unavailable: boolean; active: boolean; refresh: number; changed(): void;
 }) {
-  const {
-    identity: { currency },
-    snapshot,
-  } = account;
-  const orderCount = account.page?.orders_total ?? snapshot.orders.length;
-  const planCount = account.page?.plans_total ?? account.plans.length;
-  const positions = snapshot.orders.filter(order => order.status === "position").length;
-  const pending = snapshot.orders.filter(order => order.status === "pending").length;
-  const drafts = account.plans.filter(plan => plan.state === "draft").length;
-  const active = account.plans.filter(plan => plan.state === "active").length;
-  const planSummary = [
-    drafts > 0 && `${drafts} 份草稿`,
-    active > 0 && `${active} 份管理中`,
-  ].filter(Boolean).join(" · ");
-  const orderSummary = [
-    positions > 0 && `${positions} 笔持仓`,
-    pending > 0 && `${pending} 笔挂单`,
-  ].filter(Boolean).join(" · ");
+  const [details, setDetails] = useState(false);
+  const [confirm, setConfirm] = useState<{ at: number; key: string }>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const { snapshot, equity_risk: risk, identity: { currency } } = account;
+  const reason = unavailable ? "等待刷新账户快照" : risk?.reason;
+  const value = reason ? null : risk?.real_equity;
+  const pct = reason || risk?.percent == null ? null : Number(risk.percent);
+  function close() { setDetails(false); setConfirm(undefined); setError(""); }
+  async function resume() {
+    if (!confirm) return;
+    setBusy(true); setError("");
+    try { await trading.resumeEquity(account.id, confirm.at, confirm.key); changed(); close(); }
+    catch (e) { setError(errorMessage(e)); }
+    finally { setBusy(false); }
+  }
 
-  return (
-    <>
-      <section className="trading-assets" aria-label="账户资金">
-        <dl>
-          <div className="trading-equity">
-            <dt>
-              账户权益 <span>{currency}</span>
-            </dt>
-            <dd>{money(snapshot.equity)}</dd>
-          </div>
-          <div>
-            <dt>余额 {currency}</dt>
-            <dd>{money(snapshot.balance)}</dd>
-          </div>
-          <div>
-            <dt>可用保证金 {currency}</dt>
-            <dd>{money(snapshot.free_margin)}</dd>
-          </div>
-        </dl>
-      </section>
-      <h2>交易动态</h2>
-      <div className="trading-activity">
-        <Button variant="ghost" onClick={() => onNavigate("plans")}>
-          <ClipboardList aria-hidden="true" /><span>交易计划</span>
-          <small>{account.page?.next_plan_offset == null && planSummary || `共 ${planCount} 份`}</small>
-          <ChevronRight aria-hidden="true" />
-        </Button>
-        <Button variant="ghost" onClick={() => onNavigate("orders")}>
-          <Layers aria-hidden="true" /><span>持仓与挂单</span>
-          <small>{account.page?.next_order_offset != null ? `共 ${orderCount} 笔` : orderSummary || (snapshot.complete ? "快照为空仓" : "等待完整快照")}</small>
-          <ChevronRight aria-hidden="true" />
-        </Button>
+  return <>
+    <section className="trading-assets" aria-label="账户资金">
+      <button type="button" className="equity-head" onClick={() => setDetails(true)} aria-haspopup="dialog">
+        <span className="equity-primary"><span className="equity-label">真实权益 <small>{currency}</small> <Info size={13} /></span>
+          <strong>{value == null ? "—" : money(value)}</strong></span>
+        <span className="equity-comparison"><span className="equity-label">较年度高点</span>
+          <b data-band={pct == null ? "unknown" : risk?.band}>{pct == null ? "—" : (pct < 0 ? "−" : pct > 0 ? "+" : "") + Math.abs(pct).toFixed(2) + "%"}</b></span>
+      </button>
+      {reason && <p className="equity-note" role="status">{reason}</p>}
+      {risk?.paused && <Button className="equity-pause" variant="outline" onClick={() => setDetails(true)}>已暂停开仓 · 查看</Button>}
+      <dl className="equity-facts">{[["账户权益", snapshot.equity], ["余额", snapshot.balance], ["可用保证金", snapshot.free_margin]].map(([label, amount]) =>
+        <div key={label}><dt>{label}</dt><dd>{amount == null ? "—" : money(amount)}</dd></div>)}</dl>
+    </section>
+    <EquityChart accountId={account.id} currency={currency} active={active && online} year={risk?.year ?? new Date().getFullYear()}
+      refresh={refresh} complete={!!risk?.hour_complete} hour={Math.floor((snapshot.captured_at || 0) / 3600000)} />
+    <MobileSheet title={confirm ? "恢复本账户开仓？" : "真实权益与年度回撤"} open={details} dismissible={!busy} close={close}>
+      <div className="mobile-trading equity-detail">
+        {confirm ? <p>恢复后，已批准计划可以继续新增风险。每次提交仍会试算年度回撤。</p> : <>
+          <p>假设所有持仓按止损价退出，所有挂单按委托价成交后也按止损价退出，账户预计剩余的金额。跳空、滑点和成交费用会影响实际结果。</p>
+          {risk?.basis_reason && <p role="status">{risk.basis_reason}</p>}
+          <dl className="mobile-facts">
+            <div><dt>风控年度</dt><dd>{risk?.year ?? "—"} · UTC+8</dd></div>
+            <div><dt>开始观测</dt><dd>{displayTime(risk?.started_at ?? undefined)}</dd></div>
+            <div><dt>账户权益高点</dt><dd>{money(risk?.peak ?? undefined)} {currency}</dd></div>
+            <div><dt>高点时间</dt><dd>{displayTime(risk?.peak_at ?? undefined)}</dd></div>
+            {risk?.adjusted_peak && Number(risk.peak) !== Number(risk.adjusted_peak) && <div><dt>出入金校正后高点</dt><dd>{money(risk.adjusted_peak)} {currency}</dd></div>}
+          </dl>
+          <p className="more-description">回撤按真实权益与本年度已观测的账户权益高点计算。达到 5% 提醒关注，达到 10% 预警，超过 15% 暂停新增风险。撤单、减仓和收紧止损仍可操作。</p>
+        </>}
+        {error && <p role="alert">{error}</p>}
+        {risk?.paused && <Button disabled={busy || unavailable || pct == null || pct < -15}
+          onClick={() => confirm ? void resume() : risk.paused_at && setConfirm({ at: risk.paused_at, key: crypto.randomUUID() })}>{busy ? "处理中…" : confirm ? "确认恢复开仓" : "手动恢复开仓"}</Button>}
+        {risk?.paused && (pct == null || pct < -15) && <p className="more-description">回撤回到 15% 以内且数据有效后可恢复。</p>}
       </div>
-    </>
-  );
+    </MobileSheet>
+  </>;
 }

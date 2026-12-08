@@ -142,3 +142,49 @@
 .trading-account-tags .trading-channel[data-state="ready"] { color: var(--up); }
 .trading-account-tags .trading-channel[data-state="blocked"] { color: var(--warning); }
 .trading-account-tags .trading-channel svg { width: 1.08rem; height: 1.08rem; }
+
+.trading-assets .equity-head { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; width: 100%; background: none; border: 0; color: var(--text); text-align: start; padding: 0; cursor: pointer; font: inherit; }
+.equity-primary, .equity-comparison { display: grid; gap: 4px; min-width: 0; }
+.equity-comparison { text-align: end; margin-inline-start: auto; }
+.equity-head .equity-label { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: .8rem; }
+.equity-label small { font: inherit; }
+.equity-comparison .equity-label { justify-content: end; }
+.equity-head strong, .equity-head b, .equity-facts dd { font-variant-numeric: tabular-nums; }
+.equity-head strong { font-size: clamp(1.7rem,8vw,2.4rem); line-height: 1.15; letter-spacing: -.035em; }
+.equity-head b { font-size: 1.16rem; line-height: 1.45; }
+.equity-head [data-band="watch"] { color: var(--accent); }
+.equity-head [data-band="warning"] { color: var(--warning); }
+.equity-head [data-band="limit"], .equity-pause { color: var(--danger, #c64242); }
+.trading-assets .equity-facts { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 13px; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
+.equity-facts dd { font-size: .94rem; overflow-wrap: anywhere; }
+.equity-note, .equity-values, .equity-chart-empty { font-size: .82rem; color: var(--muted); }
+.equity-note { margin: 8px 0 0; }
+.equity-pause { margin-top: 10px; }
+.equity-history { margin-top: 18px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); padding: 12px 16px; }
+.equity-history header { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; justify-content: space-between; }
+.equity-history header h2 { margin: 0; }
+.equity-periods { display: inline-flex; gap: 2px; }
+.equity-periods button, .equity-legend button { background: transparent; color: var(--muted); border: 0; font: inherit; cursor: pointer; min-height: 44px; }
+.equity-periods button { padding-inline: 8px; font-size: .82rem; }
+.equity-periods button[aria-pressed="true"] { font-weight: 650; color: var(--accent); text-decoration: underline; text-underline-offset: 6px; }
+.equity-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; font-size: .78rem; color: var(--muted); }
+.equity-legend > * { display: inline-flex; align-items: center; gap: 5px; }
+.equity-legend > *::before { content: ""; width: 10px; border-top: 2px solid var(--accent); }
+.equity-legend span:nth-child(2)::before { border-color: var(--muted); }
+.equity-legend button { margin-inline-start: auto; padding-inline: 3px; }
+.equity-legend button::before { border-color: currentColor; border-top-style: dashed; }
+.equity-legend button[aria-pressed="true"], .equity-line.average { color: var(--warning); }
+.equity-plot { display: flex; min-width: 0; align-items: stretch; gap: 6px; height: 120px; }
+.equity-plot svg { flex: 1; min-width: 0; height: 100%; overflow: visible; }
+.equity-axis { display: flex; flex-direction: column; justify-content: space-between; font-variant-numeric: tabular-nums; color: var(--muted); font-size: .68rem; text-align: end; padding-block: 4px; }
+.equity-grid, .equity-guide { stroke: var(--line); stroke-dasharray: 3 3; }
+.equity-area { fill: color-mix(in srgb,var(--accent) 11%,transparent); }
+.equity-line { stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; fill: none; vector-effect: non-scaling-stroke; }
+.equity-line.real { stroke: var(--accent); }
+.equity-line.broker { stroke: var(--muted); stroke-width: 1.5; }
+.equity-line.average { stroke: currentColor; stroke-width: 1.5; stroke-dasharray: 4 3; }
+.equity-dates { display: flex; justify-content: space-between; color: var(--muted); font-size: .73rem; margin-top: 4px; }
+.equity-values { margin-top: 6px; }
+.equity-values input { width: 100%; }
+.equity-detail p { line-height: 1.6; margin: 0; }
+.equity-chart-empty { min-height: 72px; display: grid; place-content: center; }

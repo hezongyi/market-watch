@@ -313,7 +313,8 @@ def tick(db, acct):
                         db.add(m.ConditionState(plan_id=plan.id, version=plan.approved_version, step_id=step.id, evidence=evidence))
                     event(db, acct, "entry_skipped", {"step_id": step.id, "reason": error.code}, plan_id=plan.id)
                     continue
-                if error.code in {"DEPENDENCY_PENDING", "ENTRIES_PAUSED", "POSITION_CLOSED"}:
+                if error.code in {"DEPENDENCY_PENDING", "ENTRIES_PAUSED", "POSITION_CLOSED", "EQUITY_PAUSED",
+                                   "EQUITY_LIMIT", "EQUITY_BASIS_PENDING", "ACCOUNT_RISK_UNKNOWN"}:
                     continue
                 plan.state = "stopped"
                 event(db, acct, "management_blocked", error.result(), plan_id=plan.id)
