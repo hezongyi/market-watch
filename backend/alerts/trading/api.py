@@ -5,7 +5,7 @@ import json
 import time
 from types import SimpleNamespace
 
-from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 from sqlalchemy import select
 from starlette.websockets import WebSocketState
@@ -35,8 +35,12 @@ def router(authenticated):
     routes = APIRouter(prefix="/api/trading", dependencies=[Depends(authenticated)])
 
     @routes.get("/accounts")
-    def accounts(ctx=Depends(mobile_context)):
-        return invoke(lambda db: {"items": [service.state(db, a) for a in service.visible_accounts(db, ctx)]})
+    def accounts(response: Response, ctx=Depends(mobile_context)):
+        response.headers["Cache-Control"] = "private, no-store"
+        return invoke(lambda db: {"items": [
+            {**service.state(db, a), "display_login": a.identity["login"]}
+            for a in service.visible_accounts(db, ctx)
+        ]})
 
     @routes.post("/execution")
     def execution(q: s.ExecutionSwitch, ctx=Depends(mobile_context)):

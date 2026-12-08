@@ -14,7 +14,7 @@ export type Plan = { id: string; version: number; approved_version: number | nul
     history_truncated: boolean; quantity_difference: Record<string, string>; protection_conflicts: Record<string, unknown>;
     unresolved_commands: string[]; next_steps: string[] };
   spec: Spec; conditions?: { step_id: string; version: number; evidence: { reason?: string; unavailable_at?: number; observed_at?: number; threshold?: string; source?: string } }[]; approved_spec: Spec | null; digest: string; commands: Command[] };
-export type Account = { id: string; enabled?: boolean; identity: { broker: string; server: string; login: string; environment: string; currency: string };
+export type Account = { id: string; display_login?: string; enabled?: boolean; identity: { broker: string; server: string; login: string; environment: string; currency: string };
   page?: { orders_total: number; history_total: number; plans_total: number; next_order_offset: number | null; next_history_offset: number | null; next_plan_offset: number | null };
   observed_at: number | null; blockers: string[]; plans: Plan[];
   snapshot: { complete?: boolean; equity?: string; balance?: string; free_margin?: string; captured_at?: number;

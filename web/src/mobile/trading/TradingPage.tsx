@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { errorMessage } from "../../api";
+import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { RadioGroup, RadioGroupItem } from "../components/ui/radio-group";
 import { Switch } from "../components/ui/switch";
@@ -16,6 +17,19 @@ import TradingOrderSheet from "./TradingOrderSheet";
 import TradingPlanSheet from "./TradingPlanSheet";
 import { accountMode, actions, blockerLabels, eventLabels, orderTypes, planPhases, phases, trading, type Account, type Intent, type Order, type Plan, type TradingEvent } from "./trading";
 import { money, price } from "./format";
+
+function AccountIdentity({ account, trigger = false }: { account: Account; trigger?: boolean }) {
+  return <span className="trading-account-name">
+    <span className="trading-account-broker">{account.identity.broker}{trigger && <ChevronDown aria-hidden="true" />}</span>
+    <span className="trading-account-details">
+      <span className="trading-account-login">{account.display_login ?? account.identity.login}</span>
+      <span className="trading-account-tags">
+        <Badge variant="outline" data-mode={account.identity.environment}>MT4 {accountMode(account)}</Badge>
+        <Badge variant="outline">{account.identity.currency}</Badge>
+      </span>
+    </span>
+  </span>;
+}
 
 export default function TradingPage({ online, target }: { online: boolean; target: URLSearchParams }) {
   const eventPageRequest = useRef<AbortController | null>(null);
@@ -160,13 +174,12 @@ export default function TradingPage({ online, target }: { online: boolean; targe
       <ChevronRight aria-hidden="true" />
     </Button>;
   }
-  return <section className="mobile-content mobile-controls mobile-trading trading-page" aria-labelledby="trading-title">
+  return <section className="mobile-content mobile-controls mobile-trading trading-page" aria-label="交易">
     <MobileOverlaysProvider>
     <header className="mobile-title">
-      <Button variant="plain" className="mobile-group-button trading-account-trigger" aria-label={account ? `选择交易账户，当前为${accountMode(account)} ${account.identity.currency}` : "选择交易账户"}
+      <Button variant="plain" className="mobile-group-button trading-account-trigger" aria-label={account ? `选择交易账户，当前为${accountMode(account)} ${account.identity.currency}，${account.identity.broker} ${account.display_login ?? account.identity.login}` : "选择交易账户"}
         aria-haspopup="dialog" aria-expanded={accountsOpen} disabled={!account} onClick={() => setAccountsOpen(true)}>
-        <span><span id="trading-title">交易</span>{account && <small>{accountMode(account)} · {account.identity.currency}</small>}</span>
-        <ChevronDown aria-hidden="true" />
+        {account ? <AccountIdentity account={account} trigger /> : "交易账户"}
       </Button>
       <HeaderIconButton icon={RefreshCw} label="刷新状态" disabled={!online} onClick={changed} />
     </header>
@@ -242,7 +255,7 @@ export default function TradingPage({ online, target }: { online: boolean; targe
     <MobileSheet title={switchAccount && switchRequest ? (switchRequest.enabled ? "启用账户交易" : "关闭账户交易") : "交易账户"}
       open={accountsOpen && !!account} dismissible={!switchBusy} close={closeAccounts}>
       {switchAccount && switchRequest ? <div className="mobile-trading">
-        <strong>{accountMode(switchAccount)} · {switchAccount.identity.currency} · {switchAccount.identity.broker} {switchAccount.identity.login}</strong>
+        <AccountIdentity account={switchAccount} />
         <p>{switchRequest.enabled ? "开启后，可执行此账户已批准的计划。草稿仍需批准，已停止的计划需手动恢复。"
           : "关闭后将停止计划管理和未发送的指令。已发送的指令仍可能成交，券商已有持仓、挂单和止损止盈继续有效。"}</p>
         {switchError && <p role="alert">{switchError}</p>}
@@ -262,14 +275,13 @@ export default function TradingPage({ online, target }: { online: boolean; targe
       </div> : <RadioGroup value={accountId} aria-label="选择交易账户" className="watch-group-list trading-account-list"
         onValueChange={value => selectAccount(String(value))}>
         {accounts.map(a => <div className="trading-account-choice" key={a.id}>
-          <RadioGroupItem value={a.id} variant="row" aria-label={`${accountMode(a)} ${a.identity.currency} ${a.identity.broker} ${a.identity.login}`}
+          <RadioGroupItem value={a.id} variant="row" aria-label={`${accountMode(a)} ${a.identity.currency} ${a.identity.broker} ${a.display_login ?? a.identity.login}`}
             onClick={() => { if (a.id === accountId) closeAccounts(); }}>
-            <span className="trading-account-name"><strong>{accountMode(a)} · {a.identity.currency}</strong>
-              <small>{a.identity.broker} {a.identity.login}</small></span>
+            <AccountIdentity account={a} />
           </RadioGroupItem>
           {typeof a.enabled === "boolean" && <label className="trading-account-permission">
             <Switch size="lg" checked={a.enabled} disabled={!online || stale || expanded || switchBusy}
-              aria-label={`${accountMode(a)} ${a.identity.currency} ${a.identity.login} 交易许可`}
+              aria-label={`${accountMode(a)} ${a.identity.currency} ${a.display_login ?? a.identity.login} 交易许可`}
               onCheckedChange={next => {
                 setSwitchError(""); setSwitchRequest({ accountId: a.id, enabled: next, key: crypto.randomUUID() });
               }} />

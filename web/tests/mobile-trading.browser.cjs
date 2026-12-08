@@ -11,9 +11,9 @@ const spec = { title: '模拟计划 · 原始份额与保护检查', expires_at:
 const review = { observed_at: Date.now(), complete: true, orders: [], history: [], history_truncated: true,
   quantity_difference: { '12345678': '0.01' }, protection_conflicts: {}, unresolved_commands: [], next_steps: ['exit'] };
 const plan = { broker_review: review, id: 'plan-fixture', version: 1, approved_version: null, state: 'draft', spec, approved_spec: null, digest: 'a'.repeat(64), commands: [] };
-const account = { id: 'demo-fixture', identity: { broker: 'Synthetic Demo', server: 'isolated-demo', login: '••••456', environment: 'demo', currency: 'USD' }, blockers: [], plans: [plan], snapshot: { complete: true, balance: '10000', equity: '10000', free_margin: '9800', ea_online: true, broker_online: true, trading_allowed: true, instruments: [{ symbol: 'EURUSD', version: 'v1', lot_min: '0.01', lot_step: '0.01' }], quotes: { EURUSD: { bid: '1.10000', ask: '1.10010', observed_at: Date.now() } }, orders: [{ ticket: '12345678', symbol: 'EURUSD', order_type: 'buy', lots: '0.12', open_price: '1.10010', sl: '1.09000', tp: '1.12000', status: 'position', expected_order_hash: 'b'.repeat(64) }], history: [], history_truncated: true } };
+const account = { id: 'demo-fixture', display_login: '71028456', identity: { broker: 'Synthetic Demo', server: 'isolated-demo', login: '••••456', environment: 'demo', currency: 'USD' }, blockers: [], plans: [plan], snapshot: { complete: true, balance: '10000', equity: '10000', free_margin: '9800', ea_online: true, broker_online: true, trading_allowed: true, instruments: [{ symbol: 'EURUSD', version: 'v1', lot_min: '0.01', lot_step: '0.01' }], quotes: { EURUSD: { bid: '1.10000', ask: '1.10010', observed_at: Date.now() } }, orders: [{ ticket: '12345678', symbol: 'EURUSD', order_type: 'buy', lots: '0.12', open_price: '1.10010', sl: '1.09000', tp: '1.12000', status: 'position', expected_order_hash: 'b'.repeat(64) }], history: [], history_truncated: true } };
 const errors = [], requests = [], streams = new Set();
-const live = { ...account, id: 'live-fixture', identity: { ...account.identity, environment: 'live', broker: 'Synthetic Live' },
+const live = { ...account, id: 'live-fixture', display_login: '90317456', identity: { ...account.identity, environment: 'live', broker: account.identity.broker },
  enabled: false, blockers: ['ACCOUNT_DISABLED'], plans: [], snapshot: { ...account.snapshot, orders: [] } };
 let dual = false;
 let failSave = false, failSubmit = false, hideLinkedPlan = false, submitKey, saved;
@@ -222,13 +222,25 @@ const server = http.createServer(async (req, res) => {
   await page.goto('http://127.0.0.1:' + server.address().port + '/m/trading');
   const choose = trade.getByRole('button', {name:/选择交易账户，当前为/});
   const liveSwitch = () => dialog().getByRole('switch', {name:/实盘.*交易许可/});
-  await expect(choose).toContainText('模拟');
+  await expect(choose.locator('.trading-account-broker')).toHaveText(account.identity.broker);
+  await expect(choose.locator('.trading-account-login')).toHaveText(account.display_login);
+  await expect(choose.locator('[data-slot=badge]')).toHaveText(['MT4 模拟', 'CHF']);
   await choose.click();
   await expect(dialog().getByRole('radio', {name:/模拟/})).toBeChecked();
   await expect(liveSwitch()).not.toBeChecked();
-  for (const width of [375, 412]) for (const font of [14, 21]) {
+  for (const width of [320, 375, 412]) for (const font of [14, 21]) {
    await page.setViewportSize({ width, height: 812 });
    await page.evaluate(f => document.documentElement.style.fontSize = f+'px', font);
+   for (const row of await dialog().getByRole('radio').all()) {
+    const geometry = await row.evaluate(el => {
+      const rect = selector => el.querySelector(selector).getBoundingClientRect();
+      const broker = rect('.trading-account-broker'), login = rect('.trading-account-login'), tag = rect('.trading-account-tags');
+      return { below: broker.bottom <= login.top + 1, aligned: tag.top < login.bottom && tag.bottom > login.top,
+        right: tag.right, limit: el.getBoundingClientRect().right };
+    });
+    assert(geometry.below && geometry.right <= geometry.limit + 1, 'broker above complete account details');
+    if (font === 14) assert(geometry.aligned, 'account number and tags fit the second line');
+   }
    await shot(`account-drawer-${width}-${font}`);
   }
   await liveSwitch().click();
@@ -245,7 +257,8 @@ const server = http.createServer(async (req, res) => {
   await expect(liveSwitch()).not.toBeChecked();
   await dialog().getByRole('radio', {name:/实盘/}).click();
   await expect(dialog()).toHaveCount(0);
-  await expect(choose).toContainText('实盘');
+  await expect(choose.locator('.trading-account-login')).toHaveText(live.display_login);
+  await expect(choose.locator('[data-slot=badge]')).toHaveText(['MT4 实盘','USD']);
   await trade.getByRole('tab', {name:'计划',exact:true}).click();
   await expect(trade.getByText(/暂无计划/)).toBeVisible();
   await trade.getByRole('tab', {name:'订单',exact:true}).click();

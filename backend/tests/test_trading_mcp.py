@@ -39,7 +39,13 @@ def test_session_csrf_account_grant_and_mcp_cannot_self_approve(trading_client, 
     client, aid = trading_client
     assert client.get("/api/trading/accounts").status_code == 401
     client.cookies.set("session", "browser")
-    assert client.get("/api/trading/accounts").json()["items"][0]["id"] == aid
+    response = client.get("/api/trading/accounts")
+    item, = response.json()["items"]
+    assert item["id"] == aid and item["display_login"] == "123456"
+    assert item["identity"]["login"] == "••••456"
+    assert "no-store" in response.headers["Cache-Control"]
+    state = client.get("/api/trading/state", params={"account_id": aid}).json()
+    assert "display_login" not in state and state["identity"]["login"] == "••••456"
     spec = {"title": "HTTP/MCP demo", "expires_at": now_ms() + 60_000,
             "max_account_risk_usd": "400", "steps": [{"id": "entry", "intent": intent()}]}
     query = {"account_id": aid, "expected_version": 0, "idempotency_key": "draft", "spec": spec}
