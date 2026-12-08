@@ -8,7 +8,8 @@ from pathlib import Path
 from ..storage import bootstrap, transaction
 from .bridge import digest_token
 from .models import Account, Grant
-from .schemas import Identity
+from .schemas import ExecutionSwitch, Identity
+from .service import account, set_execution
 
 
 def main():
@@ -59,9 +60,6 @@ def main():
             row = db.get(Account, args.account_id)
             if not row or row.identity["environment"] != "demo":
                 raise ValueError("Demo binding required")
-            # Disabling blocks new execution without rewriting orders or results.
-            from .service import account, set_execution
-            from .schemas import ExecutionSwitch
             row = account(db, row.id)
             set_execution(db, row, ExecutionSwitch(account_id=row.id, environment="demo",
                           enabled=args.action == "enable-demo", idempotency_key="operator"), require_ready=False)
