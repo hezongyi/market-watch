@@ -12,6 +12,7 @@ const review = { observed_at: Date.now(), complete: true, orders: [], history: [
   quantity_difference: { '12345678': '0.01' }, protection_conflicts: {}, unresolved_commands: [], next_steps: ['exit'] };
 const plan = { broker_review: review, id: 'plan-fixture', version: 1, approved_version: null, state: 'draft', spec, approved_spec: null, digest: 'a'.repeat(64), commands: [] };
 const account = { id: 'demo-fixture', display_login: '71028456', identity: { broker: 'Synthetic Demo', server: 'isolated-demo', login: '••••456', environment: 'demo', currency: 'USD' }, blockers: [], plans: [plan], snapshot: { complete: true, balance: '10000', equity: '10000', free_margin: '9800', ea_online: true, broker_online: true, trading_allowed: true, instruments: [{ symbol: 'EURUSD', version: 'v1', lot_min: '0.01', lot_step: '0.01' }], quotes: { EURUSD: { bid: '1.10000', ask: '1.10010', observed_at: Date.now() } }, orders: [{ ticket: '12345678', symbol: 'EURUSD', order_type: 'buy', lots: '0.12', open_price: '1.10010', sl: '1.09000', tp: '1.12000', status: 'position', expected_order_hash: 'b'.repeat(64) }], history: [], history_truncated: true } };
+account.equity_risk = {year:2026, calendar_year:2026, years:[2026], real_equity:'9880', percent:'-1.2', band:'normal', paused:false};
 const errors = [], requests = [], streams = new Set();
 const live = { ...account, id: 'live-fixture', display_login: '90317456', identity: { ...account.identity, environment: 'live', broker: account.identity.broker },
  enabled: false, blockers: ['ACCOUNT_DISABLED'], plans: [], snapshot: { ...account.snapshot, orders: [] } };
@@ -24,6 +25,11 @@ const server = http.createServer(async (req, res) => {
  if (url.pathname === '/api/session') return json({ csrf: 'test', subject: 'admin' });
  if (url.pathname === '/api/health') return json({ version: 'fixture', ntfy_configured: false, delivery_enabled: false });
  if (url.pathname === '/api/trading/accounts') return json({ items: [{ ...account, plans: account.plans.filter(p => !hideLinkedPlan || p.id !== plan.id).map(({broker_review, ...row}) => row) }, ...(dual ? [live] : [])] });
+ if (url.pathname === '/api/trading/equity/history') {
+  const hour = Math.floor(Date.now()/3600000)*3600000;
+  return json({start:hour, end:Date.now(), years:[2026], items:[{hour, captured_at:hour, currency:'USD',
+   equity:'10000', real_equity:'9880', balance:'10000', free_margin:'9800', reason:null}]});
+ }
  if (url.pathname === '/api/trading/execution') {
   const q = JSON.parse(raw);
   if (q.account_id !== live.id || q.environment !== 'live') return json({}, 409);
@@ -91,7 +97,7 @@ const server = http.createServer(async (req, res) => {
    if (await page.locator('.mobile-app').getAttribute('data-theme') !== theme) await page.getByRole('button', { name: /显示主题/ }).click();
    await page.setViewportSize({ width, height: 812 }); await page.evaluate(f => document.documentElement.style.fontSize = f + 'px', font);
    await open(); await expect(trade.getByRole('button', { name: /选择交易账户，当前为模拟/ })).toBeVisible();
-   await expect(trade.locator('.trading-assets dl > div').filter({has:page.locator('dt', {hasText:'余额 USD'})}).locator('dd')).toHaveText('10,000.00');
+   await expect(trade.locator('.trading-assets dl > div').filter({has:page.locator('dt', {hasText:'余额'})}).locator('dd')).toHaveText('10,000.00');
    const geometry = await trade.evaluate(el => {
     const list=el.querySelector('[role="tablist"]'), root=list.closest('[data-slot="tabs"]');
     const panel=el.querySelector('[role="tabpanel"]'), r=root.getBoundingClientRect(), l=list.getBoundingClientRect(), p=panel.getBoundingClientRect();
@@ -102,9 +108,11 @@ const server = http.createServer(async (req, res) => {
    assert(geometry.panelTop >= geometry.listBottom-2 && geometry.listHeight < 100, 'horizontal tabs precede the panel');
    assert(geometry.tabs.every(t=>t.width>=44 && t.height>=44 && Math.abs(t.top-geometry.tabs[0].top)<2), 'four touch tabs share one row');
    await expect(trade.getByRole('table')).toBeHidden();
-   await expect(trade.getByRole('button', { name: /交易计划.*1 份草稿/ })).toBeVisible();
+   await expect(trade.locator('.equity-primary strong')).toHaveText('9,880.00');
+   await expect(trade.getByText('−1.20%', {exact:true})).toBeVisible();
+   await expect(trade.getByRole('region', {name:'权益趋势'})).toBeVisible();
    await shot(`overview-${theme}-${width}-${font}`);
-   await trade.getByRole('button', { name: /交易计划.*1 份草稿/ }).click();
+   await trade.getByRole('tab', { name: '计划', exact:true }).click();
    await trade.getByRole('button', { name: /模拟计划/ }).click();
    await expect(dialog()).toHaveAccessibleName('审阅交易计划');
    await expect(dialog().getByText(/原始仓位的 50%/)).toBeVisible();
@@ -120,7 +128,7 @@ const server = http.createServer(async (req, res) => {
   account.identity.currency = 'CHF';
   account.snapshot.usd_chf_quote = { bid: '0.80', ask: '0.82', observed_at: 0 };
   await open();
-  await expect(trade.getByText('余额 CHF', { exact: true })).toBeVisible();
+  await expect(trade.locator('.equity-primary small')).toHaveText('CHF');
   const channelIcon = trade.locator('.trading-account-trigger .trading-channel');
   await expect(trade.getByText('连接与报价')).toHaveCount(0);
   await expect(channelIcon).toHaveAttribute('title','交易通道就绪');
