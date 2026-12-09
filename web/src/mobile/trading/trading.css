@@ -170,6 +170,12 @@
 .equity-periods { display: inline-flex; align-items: center; gap: 2px; }
 .equity-history .equity-periods button { background: transparent; color: var(--muted); border: 0; border-radius: 8px; font: inherit; font-size: .82rem; min-width: 42px; min-height: 44px; padding: 0 6px; cursor: pointer; }
 .equity-history .equity-periods button[aria-pressed="true"] { font-weight: 650; color: var(--accent); background: color-mix(in srgb,var(--accent) 10%,transparent); }
+.equity-history .equity-year-trigger { display: inline-flex; align-items: center; justify-content: center; gap: 3px; min-width: 54px; padding: 0 5px; }
+.equity-year-list { display: grid; gap: 4px; }
+.equity-year-list button { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 52px; padding: 0 14px; border: 1px solid transparent; border-radius: 12px; background: var(--surface); color: var(--text); text-align: start; font: inherit; cursor: pointer; }
+.equity-year-list button[aria-pressed="true"] { color: var(--accent); background: var(--selected); border-color: color-mix(in srgb, var(--accent) 28%, transparent); }
+.equity-year-list button span { display: inline-flex; align-items: center; gap: 8px; }
+.equity-year-list button small { color: var(--muted); font-size: .76rem; }
 .equity-history .equity-legend-trigger { display: inline-flex; align-items: center; gap: 5px; min-height: 44px; padding: 0; background: transparent; border: 0; color: var(--text); font: inherit; cursor: pointer; }
 .equity-legend-trigger svg { color: var(--muted); }
 .equity-legend { display: grid; gap: 16px; margin: 0; }

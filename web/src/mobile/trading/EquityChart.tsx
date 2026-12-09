@@ -1,9 +1,8 @@
 import { useEffect, useId, useMemo, useState } from "react";
-import { Info } from "lucide-react";
+import { Check, ChevronDown, Info } from "lucide-react";
 import MobileSheet from "../MobileSheet";
 import { errorMessage } from "../../api";
 import { Button } from "../components/ui/button";
-import MobileSelect from "../MobileSelect";
 import { displayTime } from "../displayTime";
 import { trading, type EquityDay, type EquityHistory, type EquityPeriod, type TradingSession } from "./trading";
 
@@ -137,12 +136,13 @@ export default function EquityChart({ session, accountId, currency, active, year
 }) {
   const [period, setPeriod] = useState<EquityPeriod>("6m"), [chosenYear, setYear] = useState(year);
   const [legendOpen, setLegendOpen] = useState(false);
+  const [yearsOpen, setYearsOpen] = useState(false);
   const cacheKey = JSON.stringify([accountId, period, period === "year" ? chosenYear : null]);
   const [, updated] = useState(0);
   const result = session.histories.get(cacheKey);
   const [error, setError] = useState(""), [retry, setRetry] = useState(0);
   const [historyYears, setHistoryYears] = useState<number[]>([]);
-  const years = [...new Set([year, ...historyYears])].sort((a, b) => b - a);
+  const years = [...historyYears].sort((a, b) => b - a);
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
@@ -162,10 +162,23 @@ export default function EquityChart({ session, accountId, currency, active, year
       aria-haspopup="dialog" aria-expanded={legendOpen} onClick={() => setLegendOpen(true)}>
       权益趋势 <Info size={15} aria-hidden="true" />
     </button></h2><div className="equity-periods" aria-label="趋势时间范围">
-      {(["30", "3m", "6m", "year"] as const).map(p => <button type="button" key={p} disabled={!active} aria-pressed={period === p} onClick={() => setPeriod(p)}>
-        {labels[p]}</button>)}</div></header>
-    {period === "year" && <MobileSelect disabled={!active} label="查看年度" value={String(chosenYear)} items={years.map(y => ({ value: String(y), label: y + " 年" }))}
-      onChange={v => setYear(Number(v))} />}
+      {(["30", "3m", "6m"] as const).map(p => <button type="button" key={p} disabled={!active} aria-pressed={period === p} onClick={() => setPeriod(p)}>
+        {labels[p]}</button>)}
+      {period === "year"
+        ? <button type="button" className="equity-year-trigger" disabled={!active} aria-pressed="true"
+            aria-label={`选择年度，当前为 ${chosenYear} 年`} aria-haspopup="dialog" aria-expanded={yearsOpen}
+            onClick={() => setYearsOpen(true)}>{chosenYear}<ChevronDown size={14} aria-hidden="true" /></button>
+        : <button type="button" disabled={!active} aria-pressed="false" onClick={() => setPeriod("year")}>{labels.year}</button>}
+    </div></header>
+    <MobileSheet title="选择年度" open={yearsOpen} close={() => setYearsOpen(false)}>
+      {years.length ? <div className="equity-year-list" role="group" aria-label="权益数据年度">
+        {years.map(value => <button type="button" key={value} aria-pressed={chosenYear === value}
+          onClick={() => { setYear(value); setYearsOpen(false); }}>
+          <span>{value} 年{value === year && <small>今年</small>}</span>
+          {chosenYear === value && <Check size={18} aria-hidden="true" />}
+        </button>)}
+      </div> : <p className="equity-chart-empty">暂无年度权益数据</p>}
+    </MobileSheet>
     {period === "year" && chosenYear !== year && result?.annual && <p className="equity-note">实测年度权益高点 {Number(result.annual.peak).toLocaleString()} {currency} · {displayTime(result.annual.peak_at)}</p>}
     <MobileSheet title="权益趋势图例" open={legendOpen} close={() => setLegendOpen(false)}>
       <dl className="equity-legend">
