@@ -142,6 +142,7 @@ const server = http.createServer(async (req, res) => {
   await expect(trend.getByText('缺少止损', {exact:true})).toBeVisible();
   await trend.getByRole('button', {name:'30天',exact:true}).click();
   await trend.getByRole('button', {name:'7 日均线'}).click();
+  await nav.getByRole('link', { name: '更多' }).click();
   for (const theme of ['light', 'dark']) for (const width of [375, 412]) for (const font of [14, 21]) {
    if (await page.locator('.mobile-app').getAttribute('data-theme') !== theme) await page.getByRole('button', { name: /显示主题/ }).click();
    await page.setViewportSize({ width, height: 812 }); await page.evaluate(f => document.documentElement.style.fontSize = f + 'px', font);
