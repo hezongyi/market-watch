@@ -147,7 +147,7 @@
 .trading-account-tags .trading-channel[data-state="blocked"] { color: var(--warning); }
 .trading-account-tags .trading-channel svg { width: 1.08rem; height: 1.08rem; }
 
-.trading-assets .equity-head { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; width: 100%; background: none; border: 0; color: var(--text); text-align: start; padding: 0; cursor: pointer; font: inherit; }
+.trading-assets .equity-head { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; width: 100%; background: none; border: 0; color: var(--text); text-align: start; padding: 6px 0 8px; cursor: pointer; font: inherit; }
 .trading-assets .equity-head::after { content: ""; position: absolute; inset: 0; border-radius: 16px; }
 .equity-primary, .equity-comparison { display: grid; gap: 4px; min-width: 0; }
 .equity-comparison { text-align: end; margin-inline-start: auto; }

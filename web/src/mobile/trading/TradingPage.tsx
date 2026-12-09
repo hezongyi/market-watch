@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { errorMessage } from "../../api";
+import { readSnapshot, writeSnapshot } from "../cache";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { RadioGroup, RadioGroupItem } from "../components/ui/radio-group";
@@ -17,6 +18,8 @@ import TradingOrderSheet from "./TradingOrderSheet";
 import TradingPlanSheet from "./TradingPlanSheet";
 import { accountMode, actions, blockerLabels, eventLabels, orderTypes, planPhases, phases, trading, type Account, type Intent, type Order, type Plan, type TradingEvent, type TradingSession } from "./trading";
 import { money, price } from "./format";
+
+const accountPreference = "trading-account-selection";
 
 const channelStates = {
   ready: { icon: CircleCheck, label: "交易通道就绪" },
@@ -125,9 +128,14 @@ export default function TradingPage({ online, target, session }: { online: boole
       try {
         if (!document.hidden) {
           const result = await trading.accounts(controller.signal);
+          const preference = !stopped && !activeAccount.current && result.items.length && session.profile
+            ? await readSnapshot<string>(session.profile, accountPreference).catch(() => undefined)
+            : undefined;
           if (stopped) return;
           if (!result.items.some(a => a.id === activeAccount.current)) {
-            selectAccount((result.items.find(a => a.identity.environment === "demo") ?? result.items[0])?.id || "", true);
+            const preferred = result.items.find(a => a.id === preference?.value);
+            const fallback = result.items.find(a => a.identity.environment === "demo") ?? result.items[0];
+            selectAccount((preferred ?? fallback)?.id ?? "", true);
           }
           result.items.forEach(a => session.rememberEquity(a));
           session.accounts = result.items; session.readAt = Date.now();
@@ -313,7 +321,11 @@ export default function TradingPage({ online, target, session }: { online: boole
           }}>{switchBusy ? "处理中…" : `确认${switchRequest.enabled ? "启用" : "关闭"}${accountMode(switchAccount)}交易`}</Button>
         </div>
       </div> : <RadioGroup value={accountId} aria-label="选择交易账户" className="watch-group-list trading-account-list"
-        onValueChange={value => selectAccount(String(value))}>
+        onValueChange={value => {
+          const id = String(value);
+          selectAccount(id);
+          if (session.profile) void writeSnapshot(session.profile, accountPreference, id).catch(() => {});
+        }}>
         {accounts.map(a => {
           const { channel: rowChannel } = accountStatus(a, unavailable);
           return <div className="trading-account-choice" key={a.id}>

@@ -421,6 +421,16 @@ const server = http.createServer(async (req, res) => {
   } finally {releaseReturn();}
   await expect(trade.locator('.equity-facts dd').first()).toHaveText('10,050.00');
   await page.unroute('**/api/trading/accounts',heldReturn);
+  // Reload starts a new trading session and restores the local account preference.
+  await page.reload();
+  await expect(choose.locator('.trading-account-login')).toHaveText(live.display_login);
+  await expect(trade.locator('.equity-facts dd').first()).toHaveText('10,050.00');
+  dual = false;
+  await page.reload();
+  await expect(choose).toContainText('模拟');
+  dual = true;
+  await page.reload();
+  await expect(choose.locator('.trading-account-login')).toHaveText(live.display_login);
   await choose.click(); await dialog().getByRole('radio',{name:/模拟/}).click();
   await expect(channelIcon).toHaveAttribute('data-state','ready');
   // A request can hang after the last successful poll while navigator is still online.
