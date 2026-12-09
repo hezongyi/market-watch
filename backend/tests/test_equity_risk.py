@@ -175,3 +175,40 @@ def test_cash_scaling_at_exact_limit_keeps_entries_unlatched(database, account_i
         cash = [{"ticket":"cash", "amount":"1500", "broker_time":at//1000}]
         risk = observe(db, acct, "10000", at, cash_operations=cash)
         assert Decimal(risk["percent"]) == -15 and not risk["paused"]
+
+
+def test_daily_history_uses_utc_and_keeps_estimates_out_of_the_risk_baseline(database, account_id, monkeypatch):
+    from datetime import datetime, timezone
+
+    boundary = int(datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp() * 1000)
+    monkeypatch.setattr(equity, "now_ms", lambda: boundary + equity.DAY + equity.HOUR)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        for hour, captured_at, value in [
+            (boundary - equity.DAY, None, "9000"),
+            (boundary, None, "9200"),
+            (boundary + equity.HOUR, boundary + equity.HOUR + 1, "9300"),
+            (boundary + equity.HOUR * 2, boundary + equity.HOUR * 2 + 1, "9400"),
+            (boundary + equity.HOUR * 3, None, None),
+            (boundary + equity.DAY, None, None),
+        ]:
+            db.add(m.EquityHour(account_id=acct.id, hour=hour, captured_at=captured_at,
+                                currency="USD", equity=value))
+        db.flush()
+        query = s.EquityHistoryQuery(account_id=acct.id, granularity="day")
+        result = equity.history(db, acct, query)
+        assert result["years"] == [2026, 2025]
+        rows = result["items"]
+        assert [(r["day"], r["source"], r["equity"]) for r in rows] == [
+            (boundary - 2 * equity.DAY, "estimated", "9000"),
+            (boundary - equity.DAY, "estimated", "9200"),
+            (boundary, "observed", "9400"),
+        ]
+        assert rows[-1]["as_of"] == boundary + 2 * equity.HOUR + 1 and rows[-1]["real_equity"] is None
+        annual = equity.history(db, acct, query.model_copy(update={"period": "year", "year": 2025}))
+        assert [r["equity"] for r in annual["items"]] == ["9000", "9200"]
+        assert annual["annual"] is None
+        hourly = equity.history(db, acct, s.EquityHistoryQuery(account_id=acct.id))
+        assert hourly["years"] == []
+        assert [r["equity"] for r in hourly["items"]][-4:] == ["9300", "9400", None, None]
+        assert all("source" not in row for row in hourly["items"])

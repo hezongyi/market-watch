@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from ..storage import Preference, now_ms
 from . import models as m
@@ -11,7 +11,9 @@ from .domain import FRESH_MS, fail
 
 D = Decimal
 HOUR = 3_600_000
+DAY = 24 * HOUR
 YEAR_ZONE = timezone(timedelta(hours=8))
+HISTORY_FIELDS = ("hour", "captured_at", "currency", "equity", "real_equity", "balance", "free_margin", "reason")
 
 
 def calendar_year(at):
@@ -257,20 +259,68 @@ def resume(db, acct, q):
     return view(acct, now_ms())
 
 
+def year_start(year, zone):
+    return int(datetime(year, 1, 1, tzinfo=zone).timestamp() * 1000)
+
+
+def daily_years(db, valid_rows, now):
+    hour = m.EquityHour
+    years = []
+    rows = valid_rows.order_by(hour.hour.desc()).limit(1)
+    latest = db.execute(rows.where(hour.hour <= now)).first()
+    while latest:
+        timestamp, captured = latest
+        year = datetime.fromtimestamp((captured or timestamp - 1) / 1000, timezone.utc).year
+        years.append(year)
+        cutoff = year_start(year, timezone.utc)
+        # A midnight backfill closes the preceding UTC date.
+        latest = db.execute(rows.where(or_(hour.hour < cutoff,
+            (hour.hour == cutoff) & hour.captured_at.is_(None)))).first()
+    return years
+
+
+def daily_history(db, acct, start, end, now):
+    hour = m.EquityHour
+    valid_rows = select(hour.hour, hour.captured_at).where(hour.account_id == acct.id, hour.equity.is_not(None))
+    years = daily_years(db, valid_rows, now)
+    if start > end:
+        return years, []
+    # Fetch six preceding days so the first visible day can have a seven-day average.
+    earliest = start - 6 * DAY
+    rows = db.scalars(select(hour).where(hour.account_id == acct.id, hour.equity.is_not(None),
+        hour.hour >= earliest, hour.hour <= min(now, end + 1)).order_by(hour.hour))
+    days = {}
+    for row in rows:
+        observed = row.captured_at is not None
+        as_of = row.captured_at if observed else row.hour
+        day = ((as_of if observed else as_of - 1) // DAY) * DAY
+        if not earliest <= day <= end or (not observed and day in days):
+            continue
+        days[day] = {**{k: getattr(row, k) for k in HISTORY_FIELDS}, "day": day, "as_of": as_of,
+                     "source": "observed" if observed else "estimated"}
+    return years, [days[day] for day in sorted(days)]
+
+
 def history(db, acct, q):
-    end = now_ms()
-    year = q.year or calendar_year(end)
+    now = now_ms()
+    daily = q.granularity == "day"
+    zone = timezone.utc if daily else YEAR_ZONE
+    year = q.year or datetime.fromtimestamp(now / 1000, zone).year
+    end = now
     if q.period == "year":
-        start = int(datetime(year, 1, 1, tzinfo=YEAR_ZONE).timestamp() * 1000)
-        end = min(end, int(datetime(year + 1, 1, 1, tzinfo=YEAR_ZONE).timestamp() * 1000) - 1)
+        start = year_start(year, zone)
+        end = min(end, year_start(year + 1, zone) - 1)
     else:
-        start = end // HOUR * HOUR - (int(q.period) * 24 - 1) * HOUR
+        interval = DAY if daily else HOUR
+        count = int(q.period) * (1 if daily else 24)
+        start = end // interval * interval - (count - 1) * interval
+    annual = db.get(m.EquityYear, (acct.id, year)) if q.period == "year" else None
+    result = {"start": start, "end": end, "annual": {
+        k: getattr(annual, k) for k in ("year", "started_at", "peak_at", "peak", "adjusted_peak")} if annual else None}
+    if daily:
+        years, items = daily_history(db, acct, start, end, now)
+        return {**result, "years": years, "items": items}
     rows = db.scalars(select(m.EquityHour).where(m.EquityHour.account_id == acct.id,
         m.EquityHour.hour >= start - 167 * HOUR, m.EquityHour.hour <= end).order_by(m.EquityHour.hour))
-    annual = db.get(m.EquityYear, (acct.id, year)) if q.period == "year" else None
-    return {"start": start, "end": end,
-        "annual": {k: getattr(annual, k) for k in ("year", "started_at", "peak_at", "peak", "adjusted_peak")} if annual else None,
-        "years": list(db.scalars(select(m.EquityYear.year)
-        .where(m.EquityYear.account_id == acct.id).order_by(m.EquityYear.year.desc()))),
-        "items": [{k: getattr(r, k) for k in ("hour", "captured_at", "currency", "equity", "real_equity",
-                                               "balance", "free_margin", "reason")} for r in rows]}
+    years = list(db.scalars(select(m.EquityYear.year).where(m.EquityYear.account_id == acct.id).order_by(m.EquityYear.year.desc())))
+    return {**result, "years": years, "items": [{k: getattr(row, k) for k in HISTORY_FIELDS} for row in rows]}

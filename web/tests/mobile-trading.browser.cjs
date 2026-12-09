@@ -26,9 +26,18 @@ const server = http.createServer(async (req, res) => {
  if (url.pathname === '/api/health') return json({ version: 'fixture', ntfy_configured: false, delivery_enabled: false });
  if (url.pathname === '/api/trading/accounts') return json({ items: [{ ...account, plans: account.plans.filter(p => !hideLinkedPlan || p.id !== plan.id).map(({broker_review, ...row}) => row) }, ...(dual ? [live] : [])] });
  if (url.pathname === '/api/trading/equity/history') {
-  const hour = Math.floor(Date.now()/3600000)*3600000;
-  return json({start:hour, end:Date.now(), years:[2026], items:[{hour, captured_at:hour, currency:'USD',
-   equity:'10000', real_equity:'9880', balance:'10000', free_margin:'9800', reason:null}]});
+  assert.equal(url.searchParams.get('granularity'), 'day');
+  const day = 86400000, prior = url.searchParams.get('year') === '2025';
+  const start = Date.UTC(prior ? 2025 : 2026, 10, 1);
+  const firstDay = prior ? 0 : -6;
+  const items = Array.from({length: prior ? 3 : 9}, (_, index) => {
+   const dayStart = start + (firstDay + index) * day;
+   const observed = !prior && index >= 7;
+   return {day:dayStart, as_of:dayStart + (observed ? day / 2 : day), source:observed ? 'observed' : 'estimated',
+    equity:'10000', real_equity:prior && index === 1 ? null : String(9880 + index),
+    reason:prior && index === 1 ? '缺少止损' : null};
+  });
+  return json({start, end:start+2*day, years:[2026,2025], items});
  }
  if (url.pathname === '/api/trading/execution') {
   const q = JSON.parse(raw);
@@ -107,6 +116,32 @@ const server = http.createServer(async (req, res) => {
   await expect(nav.getByRole('link', { name: '更多' })).toHaveAttribute('aria-current', 'location');
   await page.getByRole('button', { name: '返回更多' }).click();
   await expect(page).toHaveURL(/\/m\/more$/);
+  await open();
+  const trend = trade.getByRole('region', {name:'权益趋势'});
+  const picker = trend.getByRole('button', {name:/查看每日权益/});
+  const estimateLine = trend.locator('.equity-line.real.estimated');
+  const measuredLine = trend.locator('.equity-line.real.observed');
+  await expect(estimateLine).toHaveAttribute('d', /^M[^M]+L/);
+  await expect(measuredLine).toHaveAttribute('d', /^M[^M]+L/);
+  await expect(estimateLine).toHaveCSS('stroke-dasharray', '4px, 4px');
+  await picker.tap({position:{x:6,y:45}});
+  await expect(trend.getByText(/历史估算 ·/)).toBeVisible();
+  await picker.press('ArrowRight');
+  await expect(trend.getByText(/券商实测 ·/)).toBeVisible();
+  await picker.press('Escape');
+  await trend.getByRole('button', {name:'7 日均线'}).click();
+  await expect(trend.locator('.equity-line.average')).toHaveAttribute('d', /^M[^M]+L/);
+  await trend.getByRole('button', {name:'年度',exact:true}).click();
+  await trend.getByRole('combobox',{name:'查看年度'}).click();
+  await page.getByRole('option',{name:'2025 年'}).click();
+  await expect(trend.locator('.equity-line.broker.estimated')).toHaveAttribute('d', /^M[^M]+L[^M]+L/);
+  await expect(estimateLine).toHaveAttribute('d', /^M[^M]+M[^M]+$/);
+  await expect(measuredLine).toHaveAttribute('d', '');
+  const size = await picker.boundingBox();
+  await picker.tap({position:{x:size.width / 2,y:45}});
+  await expect(trend.getByText('缺少止损', {exact:true})).toBeVisible();
+  await trend.getByRole('button', {name:'30天',exact:true}).click();
+  await trend.getByRole('button', {name:'7 日均线'}).click();
   for (const theme of ['light', 'dark']) for (const width of [375, 412]) for (const font of [14, 21]) {
    if (await page.locator('.mobile-app').getAttribute('data-theme') !== theme) await page.getByRole('button', { name: /显示主题/ }).click();
    await page.setViewportSize({ width, height: 812 }); await page.evaluate(f => document.documentElement.style.fontSize = f + 'px', font);

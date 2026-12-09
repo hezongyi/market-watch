@@ -18,10 +18,10 @@ export type Plan = { id: string; version: number; approved_version: number | nul
 export type EquityRisk = { calendar_year?: number; fixed_year?: number | null; years?: number[]; difference?: string | null; paused_at: number | null; hour_complete?: boolean; basis_reason?: string | null; year: number | null; started_at: number | null; peak_at: number | null;
   peak: string | null; adjusted_peak: string | null; paused: boolean; real_equity: string | null;
   percent: string | null; band: "unknown" | "normal" | "watch" | "warning" | "limit"; reason: string | null };
-export type EquityHour = { hour: number; captured_at: number | null; equity: string | null; real_equity: string | null;
-  balance: string | null; free_margin: string | null; currency: string; reason: string | null };
+export type EquityDay = { day: number; as_of: number; source: "estimated" | "observed";
+  equity: string | null; real_equity: string | null; reason: string | null };
 export type EquityPeriod = "7" | "30" | "year";
-export type EquityHistory = { annual?: { peak: string; peak_at: number } | null; start: number; end: number; years: number[]; items: EquityHour[] };
+export type EquityHistory = { annual?: { peak: string; peak_at: number } | null; start: number; end: number; years: number[]; items: EquityDay[] };
 export type Account = { equity_risk?: EquityRisk; id: string; display_login?: string; enabled?: boolean; identity: { broker: string; server: string; login: string; environment: string; currency: string };
   page?: { orders_total: number; history_total: number; plans_total: number; next_order_offset: number | null; next_history_offset: number | null; next_plan_offset: number | null };
   observed_at: number | null; blockers: string[]; plans: Plan[];
@@ -81,7 +81,7 @@ export class TradingSession {
 
 export const trading = {
   history: (accountId: string, period: EquityPeriod, year: number, signal: AbortSignal) =>
-    api<EquityHistory>(`/trading/equity/history?${new URLSearchParams({ account_id: accountId, period, year: String(year) })}`, undefined, signal),
+    api<EquityHistory>(`/trading/equity/history?${new URLSearchParams({ account_id: accountId, period, year: String(year), granularity: "day" })}`, undefined, signal),
   setEquityYear: (account_id: string, year: number | null, expected_year: number | null, idempotency_key: string) =>
     api<EquityRisk>("/trading/equity/reference", { account_id, year, expected_year, idempotency_key }),
   resumeEquity: (account_id: string, paused_at: number, idempotency_key: string) =>
