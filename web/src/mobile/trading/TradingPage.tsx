@@ -16,8 +16,8 @@ import TradingOverview from "./TradingOverview";
 import { displayTime } from "../displayTime";
 import TradingOrderSheet from "./TradingOrderSheet";
 import TradingPlanSheet from "./TradingPlanSheet";
-import { accountMode, actions, blockerLabels, eventLabels, orderTypes, planPhases, phases, trading, type Account, type Intent, type Order, type Plan, type TradingEvent, type TradingSession } from "./trading";
-import { money, price } from "./format";
+import { accountMode, actions, blockerLabels, eventLabels, planPhases, phases, trading, type Account, type Intent, type Order, type Plan, type TradingEvent, type TradingSession } from "./trading";
+import { TradingOrderFacts, TradingOrderList } from "./TradingOrderList";
 
 const accountPreference = "trading-account-selection";
 
@@ -65,7 +65,8 @@ export default function TradingPage({ online, target, session }: { online: boole
   const [expanded, setExpanded] = useState(false);
   const [error, setError] = useState(""), [refresh, setRefresh] = useState(0), [readAt, setReadAt] = useState(session.readAt);
   const [tab, setTab] = useState("overview"), [eventCursor, setEventCursor] = useState<string | null>(null), [events, setEvents] = useState<TradingEvent[]>([]);
-  const [sheet, setSheet] = useState<{ kind: "order"; order?: Order; action: Intent["action"] } | { kind: "plan"; plan: Plan }>();
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [sheet, setSheet] = useState<{ kind: "order"; order?: Order; action: Intent["action"] } | { kind: "plan"; plan: Plan } | { kind: "detail"; order: Order }>();
   const [sheetOpen, setSheetOpen] = useState(false), [dirty, setDirty] = useState(false), [busy, setBusy] = useState(false);
   const account = accounts.find(a => a.id === accountId);
   const [accountsOpen, setAccountsOpen] = useState(false);
@@ -89,7 +90,7 @@ export default function TradingPage({ online, target, session }: { online: boole
     targetRequest.current?.abort();
     activeAccount.current = id; session.selected = id;
     setAccountId(id); setSheetOpen(false); setSheet(undefined); closeAccounts();
-    setTab("overview"); setEvents([]); setEventCursor(null); setExpanded(false); setError("");
+    setHistoryOpen(false); setTab("overview"); setEvents([]); setEventCursor(null); setExpanded(false); setError("");
   }
   useEffect(() => { if (surface.current) surface.current.scrollTop = 0; }, [accountId, tab]);
   const targetAccount = target.get("account"), targetPlan = target.get("plan"), targetCommand = target.get("command");
@@ -187,7 +188,7 @@ export default function TradingPage({ online, target, session }: { online: boole
   }, [readAt]);
   const stale = pulling || !verifiedRead || !readAt || expiredRead === readAt || Date.now() - readAt >= 15_000;
   const unavailable = !online || stale || expanded || Boolean(error);
-  const { channel, enabled, blockers: optionalBlockers } = accountStatus(account, unavailable);
+  const { channel, blockers: optionalBlockers } = accountStatus(account, unavailable);
   const disabled = !account || channel !== "ready";
   async function more(offset: "order_offset" | "history_offset" | "plan_offset", value: number | null | undefined) {
     if (!account || value == null || snapshotPageBusy || !online) return;
@@ -209,6 +210,13 @@ export default function TradingPage({ online, target, session }: { online: boole
     finally { if (!controller.signal.aborted) setSnapshotPageBusy(false); }
   }
   function open(value: NonNullable<typeof sheet>) { sheetAccountId.current = account?.id || ""; setSheet(value); setSheetOpen(true); }
+  const detailOrder = sheet?.kind === "detail" ? sheet.order : undefined;
+  const historical = detailOrder?.status === "closed" || detailOrder?.status === "cancelled";
+  const currentOrder = !historical && detailOrder ? account?.snapshot.orders.find(o =>
+    o.ticket === detailOrder.ticket && o.status === detailOrder.status) : undefined;
+  let sheetTitle = "审阅交易计划";
+  if (detailOrder) sheetTitle = historical ? "历史订单详情" : "订单详情";
+  if (sheet?.kind === "order") sheetTitle = sheet.action === "open" ? "新建交易计划" : actions[sheet.action];
   const canDraft = !!account && !expanded && online && !stale && !error && account.blockers.every(b => ["ACCOUNT_DISABLED", "TRADING_ALLOWED"].includes(b));
   const archivedPlans = account?.plans.filter(p => p.state === "archived") || [];
   function planRow(p: Plan) {
@@ -250,33 +258,30 @@ export default function TradingPage({ online, target, session }: { online: boole
           {account.page?.next_plan_offset != null && <Button variant="outline" disabled={snapshotPageBusy || !online} onClick={() => void more("plan_offset", account.page?.next_plan_offset)}>更多计划</Button>}
         </TabsContent>
         <TabsContent value="orders">
-          <Button className="trading-create" disabled={!canDraft} onClick={() => open({ kind: "order", action: "open" })}><Plus data-icon="inline-start" aria-hidden="true" />{enabled ? `新建${accountMode(account)}交易` : "准备交易草稿"}</Button>
+          <div className="trading-order-tools"><span>账户币种 · {account.identity.currency}</span>
+            <Button variant="ghost" disabled={!canDraft} onClick={() => open({ kind: "order", action: "open" })}><Plus aria-hidden="true" />新建交易计划</Button></div>
           {!account.snapshot.orders.length && <p className="trading-empty">{account.snapshot.complete ? "本次快照没有持仓或挂单" : "尚无完整的订单快照"}</p>}
           {[["position", "持仓"], ["pending", "挂单"]].map(([status, label]) => {
-            const orders = account.snapshot.orders.filter(order => order.status === status);
+            const orders = account.snapshot.orders.filter(o => o.status === status);
             if (!orders.length) return null;
-            return <section key={status}><h3>{label}</h3>
-              {orders.map(o => <section className="trading-ticket" key={o.ticket}>
-                <div className="trading-order-title"><strong>{o.symbol}</strong><span>{o.lots} 手</span></div>
-                <small>{orderTypes.find(t => t.value === o.order_type)?.label || o.order_type} · #{o.ticket}</small>
-                <dl className="trading-protection"><div><dt>止损</dt><dd>{price(o.sl)}</dd></div><div><dt>止盈</dt><dd>{price(o.tp)}</dd></div></dl>
-                <div className="trading-actions"><Button variant="outline" disabled={disabled} onClick={() => open({ kind: "order", action: "modify", order: o })}>修改</Button>
-                  <Button variant="outline" disabled={disabled} onClick={() => open({ kind: "order", action: status === "pending" ? "cancel" : "close", order: o })}>{status === "pending" ? "撤单" : "平仓"}</Button></div>
-              </section>)}
+            return <section key={status}><h3 className="trading-order-heading"><span>{label} <span className="order-count">{orders.length}{account.page?.next_order_offset != null && "+"}</span></span><small>{status === "position" ? "浮动盈亏" : "挂单价"}</small></h3>
+              <TradingOrderList orders={orders} onSelect={order => open({kind: "detail", order})} />
             </section>;
           })}
           {account.page?.next_order_offset != null && <Button variant="outline" disabled={snapshotPageBusy || !online} onClick={() => void more("order_offset", account.page?.next_order_offset)}>更多订单</Button>}
+          <Button variant="ghost" className="trading-history-link" onClick={() => { setHistoryOpen(true); setTab("events"); }}>查看历史订单<ChevronRight aria-hidden="true" /></Button>
           {account.plans.some(p => p.commands.length > 0) && <><h3>指令结果</h3>{account.plans.flatMap(p => p.commands).map(c =>
             <TradingDisclosure key={c.id} title={phases[c.state] || c.state} meta={`${actions[c.payload.action]} · ${c.payload.symbol}`}>
               <p className="trading-hash">指令编号 {c.id}</p>
             </TradingDisclosure>)}</>}
         </TabsContent>
         <TabsContent value="events">
-          <details className="trading-history">
-            <summary>券商历史<ChevronRight aria-hidden="true" /></summary>
+          <details className="trading-history" open={historyOpen}>
+            <summary onClick={e => { e.preventDefault(); setHistoryOpen(v => !v); }}>券商历史<ChevronRight aria-hidden="true" /></summary>
           <p className="more-description">券商历史{account.snapshot.history_truncated ? "可能截断，仅覆盖终端已加载部分" : "按终端报告范围读取"}。原生券商时间不代表已核验 UTC。</p>
           {!account.snapshot.history?.length && <p className="trading-empty">暂无券商历史</p>}
-          {(account.snapshot.history || []).map((o, i) => <section className="trading-step" key={`${o.ticket}-${i}`}><strong>{o.symbol} · {orderTypes.find(t => t.value === o.order_type)?.label || o.order_type} · {o.lots} 手</strong><p>订单 {o.ticket} · {o.status}</p><p>开仓价 {price(o.open_price)}{o.status === "closed" && ` · 平仓价 ${price(o.close_price ?? undefined)}`} · SL {price(o.sl)} / TP {price(o.tp)}</p><p>佣金 {o.commission == null ? "未知" : money(o.commission)} · 隔夜费 {o.swap == null ? "未知" : money(o.swap)} · 盈亏 {o.profit == null ? "未知" : money(o.profit)} {account.identity.currency}</p><small>券商原生时间 {o.broker_time || "未知"}</small></section>)}
+          {!!account.snapshot.history?.length && <><h3 className="trading-order-heading">历史订单<small>已实现净盈亏 · {account.identity.currency}</small></h3>
+            <TradingOrderList orders={account.snapshot.history} onSelect={order => open({kind: "detail", order})} /></>}
           {account.page?.next_history_offset != null && <Button variant="outline" disabled={snapshotPageBusy || !online} onClick={() => void more("history_offset", account.page?.next_history_offset)}>更多券商历史</Button>}
           </details>
           <div className="trading-section-title"><h3>交易事件</h3><Button variant="ghost" aria-label="导出当前记录" disabled={!events.length && !account.snapshot.history?.length} onClick={() => {
@@ -295,7 +300,14 @@ export default function TradingPage({ online, target, session }: { online: boole
         </>}
         </div>
       </Tabs>
-    <MobileSheet title={sheet?.kind === "plan" ? "审阅交易计划" : `审阅${account ? accountMode(account) : ""}交易`} open={sheetOpen && !!account && sheetAccountId.current === account.id} dirty={dirty} dismissible={!busy} close={() => setSheetOpen(false)} onClosed={() => setSheet(undefined)}>
+    <MobileSheet title={sheetTitle} open={sheetOpen && !!account && sheetAccountId.current === account.id} dirty={dirty} dismissible={!busy} close={() => setSheetOpen(false)} onClosed={() => setSheet(undefined)}>
+      {account && account.id === sheetAccountId.current && detailOrder && <>
+        <TradingOrderFacts order={currentOrder ?? detailOrder} currency={account.identity.currency} />
+        {!historical && (currentOrder ? <div className="trading-detail-actions">
+          <Button variant="outline" disabled={disabled} onClick={() => open({kind:"order", order:currentOrder, action:"modify"})}>修改</Button>
+          <Button variant="outline" disabled={disabled} onClick={() => open({kind:"order", order:currentOrder, action:currentOrder.status === "pending" ? "cancel" : "close"})}>{currentOrder.status === "pending" ? "撤单" : "平仓"}</Button>
+        </div> : <p role="status">此订单已不在当前快照中。</p>)}
+      </>}
       {account && account.id === sheetAccountId.current && sheet?.kind === "order" && <TradingOrderSheet key={`${sheet.action}-${sheet.order?.ticket || "new"}`} account={account} online={canDraft} executable={!disabled} order={sheet.order} action={sheet.action} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
       {account && account.id === sheetAccountId.current && sheet?.kind === "plan" && <TradingPlanSheet key={`${account.id}-${sheet.plan.id}`} accountLabel={`${accountMode(account)} · ${account.identity.login}`} accountId={account.id} plan={sheet.plan} disabled={disabled} changed={changed} busyChanged={setBusy} />}
     </MobileSheet>

@@ -42,7 +42,6 @@
 .trading-page .trading-empty { color: var(--muted); margin: 0; padding-block: 12px; }
 .trading-page .trading-plan-row { border-bottom: 1px solid var(--line); border-radius: 0; justify-content: space-between; padding: 12px 2px; }
 .trading-plan-row svg { flex: none; color: var(--muted); }
-.trading-page .trading-create { width: 100%; }
 .trading-page .trading-step p { margin: 4px 0; }
 .trading-page .trading-step small { color: var(--muted); }
 
@@ -58,8 +57,7 @@
 .trading-page .trading-assets { position: relative; padding: 18px 20px; background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 6%, var(--surface)), var(--surface) 75%); }
 .trading-equity dd { font-size: 2.4rem; }
 .trading-page h2 { margin: 24px 0 8px; }
-.trading-activity, .trading-ticket { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
-.trading-activity { padding: 0 14px; }
+.trading-activity { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 0 14px; }
 .trading-activity [data-slot="button"] { width: 100%; min-height: 58px; height: auto; padding: 8px 0; gap: 10px; justify-content: start; text-align: start; white-space: normal; }
 .trading-activity [data-slot="button"] + [data-slot="button"] { border-top: 1px solid var(--line); border-radius: 0; }
 .trading-activity span { font-weight: 600; font-size: 1rem; }
@@ -69,15 +67,22 @@
 .trading-history { margin: 12px 0 0; }
 .trading-history > summary { gap: 8px; font-size: .96rem; }
 .trading-history > summary svg { flex: none; }
-.trading-ticket { padding: 16px; margin-bottom: 10px; }
-.trading-order-title { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: baseline; font-variant-numeric: tabular-nums; }
-.trading-order-title strong { font-size: 1.16rem; }
-.trading-ticket > small, .trading-context small { color: var(--muted); }
-.trading-protection { display: flex; flex-wrap: wrap; gap: 16px; padding: 12px 0; margin: 0; }
-.trading-protection div { display: flex; gap: 6px; }
-.trading-protection dt { color: var(--muted); }
-.trading-protection dd { margin: 0; font-variant-numeric: tabular-nums; }
-.trading-ticket .trading-actions > button { flex: 1; }
+.trading-page .trading-order-heading, .trading-order-tools, .trading-order-row .order-line { display: flex; justify-content: space-between; gap: 6px; align-items: baseline; }
+.trading-order-tools { align-items: center; color: var(--muted); font-size: .85rem; }
+.trading-order-tools button { color: var(--accent); }
+.order-count, .trading-order-heading small, .order-identity small, .order-secondary, .trading-context small { color: var(--muted); font-size: .84rem; font-weight: 400; }
+.trading-order-list { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.trading-order-list .trading-order-row { display: grid; gap: 4px; width: 100%; min-height: 54px; padding: 10px 12px; text-align: start; font: inherit; font-variant-numeric: tabular-nums; border: 0; border-radius: 0; background: transparent; color: var(--text); }
+.trading-order-list .trading-order-row + .trading-order-row { border-top: 1px solid var(--line); }
+.trading-order-row:focus-visible { outline-offset: -3px; }
+.trading-order-row .order-line { flex-wrap: wrap; }
+.order-identity { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.order-line b { margin-inline-start: auto; overflow-wrap: anywhere; }
+.order-secondary svg { flex: none; align-self: center; margin-inline-start: auto; }
+.trade-gain { color: var(--up); } .trade-loss { color: var(--down); }
+.trading-page .trading-history-link { width: 100%; justify-content: space-between; margin-top: 8px; }
+.trading-detail-actions { display: flex; gap: 8px; margin-top: 14px; }
+.trading-detail-actions button { flex: 1; min-height: 44px; }
 .mobile-trading details > summary { min-height: 44px; align-content: center; cursor: pointer; }
 .trading-context { display: grid; justify-items: start; gap: 6px; }
 .trading-context h3, .trading-form h3 { margin: 0; font-size: 1.15rem; }
@@ -94,8 +99,6 @@
 .trading-activity button[data-slot="button"] { background: transparent; border: 0; border-radius: 0; }
 .trading-page button.trading-plan-row { background: transparent; border: 0; border-bottom: 1px solid var(--line); }
 .trading-activity button[data-slot="button"]:active, .trading-page .trading-plan-row:active { background: var(--selected); }
-.trading-page button.trading-create { background: var(--button); border-color: var(--button); color: white; }
-.trading-page button.trading-create:disabled { background: var(--surface2); border-color: var(--line); color: var(--muted); }
 .trading-summary .mobile-facts { margin: 8px 0; border: 0; }
 .trading-summary .mobile-facts > div { grid-template-columns: minmax(0, 40%) minmax(0, 1fr); padding: 5px 0; border: 0; }
 .trading-review > p { margin: 4px 0 8px; }

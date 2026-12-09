@@ -127,7 +127,7 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
         const command = await trading.submit(account.id, plan, "manual", keys.current.submit);
         setResult(`${phases[command.state] || command.state} · ${command.id}`);
         dirty.current = false; stateChanged(false, false); changed();
-      })}>{busy ? "提交中…" : submitAttempted.current ? "查询同一请求" : `确认${accountMode(account)}交易`}</Button>}
+      })}>{busy ? "提交中…" : submitAttempted.current ? "查询同一请求" : `确认提交到${accountMode(account)}账户`}</Button>}
     </>}
     {result && <p role="status">{result}</p>}
     {error && <p role="alert" className="mobile-inline-error">{error}</p>}
