@@ -261,7 +261,7 @@ export default function TradingPage({ online, target, session }: { online: boole
           </TradingDisclosure>}
           {account.page?.next_plan_offset != null && <Button variant="outline" disabled={snapshotPageBusy || !online} onClick={() => void more("plan_offset", account.page?.next_plan_offset)}>更多计划</Button>}
         </TabsContent>
-        <TabsContent value="orders">
+        <TabsContent value="orders" className="trading-orders-panel">
           {!account.snapshot.orders.length && <p className="trading-empty">{account.snapshot.complete ? "本次快照没有持仓或挂单" : "尚无完整的订单快照"}</p>}
           {[["position", "持仓"], ["pending", "挂单"]].map(([status, label]) => {
             const orders = account.snapshot.orders.filter(o => o.status === status);

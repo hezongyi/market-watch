@@ -37,32 +37,34 @@ function TradingOrderRow({ order, quote, onSelect }: { order: Order; quote?: Quo
   const detailId = `order-${order.ticket}-${openLevel || "level"}`;
   const level = openLevel === "sl" ? order.sl : order.tp;
   const levelName = openLevel === "sl" ? "止损" : "止盈";
-  return <article className="trading-order-row">
-    <button className="order-line trading-order-main" type="button" aria-haspopup="dialog" onClick={() => onSelect(order)}>
-      <span className="order-identity"><strong>{order.symbol}</strong>
-        <small>{side(order)} {order.lots}</small></span>
-      <b>{order.status === "cancelled" ? "已撤单" : order.status === "pending" ? price(order.open_price) :
-        <Profit value={historical ? netProfit(order) : order.profit} />}</b>
-      <ChevronRight size={14} aria-hidden="true" />
-    </button>
-    {historical
-      ? <div className="order-line order-secondary"><span>{timeLabel(order)} {order.broker_time || "时间未知"}</span></div>
-      : <>
-        <div className="order-levels">
-          <button type="button" aria-label={`查看止损价，当前为 ${protection(order.sl)}`} aria-expanded={openLevel === "sl"}
-            aria-controls={detailId} className={`order-level-trigger ${Number(order.sl) > 0 ? "" : "trade-loss"}`}
-            onClick={() => setOpenLevel(value => value === "sl" ? undefined : "sl")}>止损 {protection(order.sl)}</button>
-          <span aria-hidden="true">·</span>
-          <button type="button" aria-label={`查看止盈价，当前为 ${protection(order.tp)}`} aria-expanded={openLevel === "tp"}
-            aria-controls={detailId} className="order-level-trigger"
-            onClick={() => setOpenLevel(value => value === "tp" ? undefined : "tp")}>止盈 {protection(order.tp)}</button>
-        </div>
-        {openLevel && <div className="order-level-detail" id={detailId} aria-live="polite">
-          <span>{levelName}价 <strong>{protection(level)}</strong></span>
-          <span aria-hidden="true">→</span>
-          <span>当前价 <strong>{current == null ? "暂无报价" : price(current)}</strong></span>
-        </div>}
-      </>}
+  const position = order.status === "position";
+  return <article className="trading-order-row" data-position={position || undefined}>
+    <div className="trading-order-summary">
+      <button className="order-line trading-order-main" type="button" aria-haspopup="dialog" onClick={() => onSelect(order)}>
+        <span className="order-identity"><strong>{order.symbol}</strong>
+          <small>{side(order)} {order.lots}</small></span>
+        <b>{order.status === "cancelled" ? "已撤单" : order.status === "pending" ? price(order.open_price) :
+          <Profit value={historical ? netProfit(order) : order.profit} />}</b>
+        {!position && <ChevronRight size={14} aria-hidden="true" />}
+      </button>
+      {historical
+        ? <div className="order-line order-secondary"><span>{timeLabel(order)} {order.broker_time || "时间未知"}</span></div>
+        : <div className="order-levels">
+            <button type="button" aria-label={`查看止损价，当前为 ${protection(order.sl)}`} aria-expanded={openLevel === "sl"}
+              aria-controls={detailId} className={`order-level-trigger ${Number(order.sl) > 0 ? "" : "trade-loss"}`}
+              onClick={() => setOpenLevel(value => value === "sl" ? undefined : "sl")}>止损 {protection(order.sl)}</button>
+            <span aria-hidden="true">·</span>
+            <button type="button" aria-label={`查看止盈价，当前为 ${protection(order.tp)}`} aria-expanded={openLevel === "tp"}
+              aria-controls={detailId} className="order-level-trigger"
+              onClick={() => setOpenLevel(value => value === "tp" ? undefined : "tp")}>止盈 {protection(order.tp)}</button>
+            {position && <ChevronRight size={14} aria-hidden="true" />}
+          </div>}
+    </div>
+    {openLevel && <div className="order-level-detail" id={detailId} aria-live="polite">
+      <span>{levelName}价 <strong>{protection(level)}</strong></span>
+      <span aria-hidden="true">→</span>
+      <span>当前价 <strong>{current == null ? "暂无报价" : price(current)}</strong></span>
+    </div>}
   </article>;
 }
 

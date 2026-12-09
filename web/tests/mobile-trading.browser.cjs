@@ -287,6 +287,30 @@ const server = http.createServer(async (req, res) => {
   const positionRow = trade.locator('.trading-order-row').filter({hasText:'EURUSD'}).first();
   const position = positionRow.locator('.trading-order-main');
   const pending = trade.getByRole('button', {name:/EURUSD.*buy 0\.05/});
+  await expect(position).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
+  await expect(position).toHaveCSS('border-top-width','0px');
+  for (const width of [375,412]) for (const theme of ['light','dark']) for (const font of [14,21]) {
+    await page.setViewportSize({width,height:812});
+    await page.evaluate(({theme,font})=>{
+      document.querySelector('.mobile-app').dataset.theme=theme;
+      document.documentElement.style.fontSize=font+'px';
+    },{theme,font});
+    const row = await positionRow.evaluate(el=>{
+      const summary=el.querySelector('.trading-order-summary');
+      const first=summary.querySelector('.order-line').getBoundingClientRect();
+      const second=summary.querySelector('.order-levels').getBoundingClientRect();
+      const profit=summary.querySelector('b').getBoundingClientRect();
+      const arrow=summary.querySelector('svg').getBoundingClientRect();
+      const bounds=summary.getBoundingClientRect();
+      const clip=el.closest('[data-slot="carousel-content"]').getBoundingClientRect();
+      return {visible:bounds.bottom<=clip.bottom+1,fits:el.scrollWidth<=el.clientWidth+1,separate:second.top>=first.bottom,
+        right:Math.abs(profit.right-arrow.right)<1,touch:bounds.height>=54};
+    });
+    assert.deepEqual(row,{visible:true,fits:true,separate:true,right:true,touch:true});
+    await shot(`orders-${theme}-${width}-${font}`);
+  }
+  await page.setViewportSize({width:375,height:812});
+  await page.evaluate(()=>document.documentElement.style.fontSize='14px');
   await shot('orders');
   const stopButton=positionRow.getByRole('button',{name:'查看止损价，当前为 1.09'});
   await stopButton.tap();
