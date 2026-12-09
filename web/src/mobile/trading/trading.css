@@ -177,7 +177,7 @@
 .equity-plot { display: flex; min-width: 0; align-items: stretch; gap: 6px; height: 152px; }
 .equity-plot-surface { position: relative; flex: 1; min-width: 0; }
 .equity-plot svg { display: block; width: 100%; height: 100%; overflow: visible; }
-.equity-point-picker { position: absolute; inset: 0; border: 0; background: transparent; padding: 0; cursor: crosshair; touch-action: manipulation; }
+.equity-plot-surface > .equity-point-picker { position: absolute; inset: 0; border: 0; background: transparent; padding: 0; cursor: crosshair; touch-action: manipulation; }
 .equity-point-picker:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .equity-cursor { stroke: var(--muted); stroke-width: 1; vector-effect: non-scaling-stroke; pointer-events: none; }
 .equity-axis { display: grid; position: relative; font-variant-numeric: tabular-nums; color: var(--muted); font-size: .68rem; text-align: end; }

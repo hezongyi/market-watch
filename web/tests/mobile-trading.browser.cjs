@@ -124,8 +124,20 @@ const server = http.createServer(async (req, res) => {
   await expect(estimateLine).toHaveAttribute('d', /^M[^M]+L/);
   await expect(measuredLine).toHaveAttribute('d', /^M[^M]+L/);
   await expect(estimateLine).toHaveCSS('stroke-dasharray', '7px, 2px');
+  // Hiding the plotted lines must change actual pixels, both at rest and after tap release.
+  const assertPainted = async () => {
+   const surface = trend.locator('.equity-plot-surface');
+   const before = await surface.screenshot();
+   const lines = surface.locator('.equity-line');
+   await lines.evaluateAll(nodes => nodes.forEach(node => node.style.visibility = 'hidden'));
+   const withoutLines = await surface.screenshot();
+   await lines.evaluateAll(nodes => nodes.forEach(node => node.style.removeProperty('visibility')));
+   assert(!before.equals(withoutLines), 'equity curves must be visible without holding the chart');
+  };
+  await assertPainted();
   await picker.tap({position:{x:6,y:45}});
   await expect(trend.getByText(/历史估算 ·/)).toBeVisible();
+  await assertPainted();
   await picker.press('ArrowRight');
   await expect(trend.getByText(/券商实测 ·/)).toBeVisible();
   await picker.press('Escape');
