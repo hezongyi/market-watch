@@ -280,6 +280,10 @@ const server = http.createServer(async (req, res) => {
   await expect(trade.getByRole('tab', { name: '计划', exact: true })).toHaveAttribute('aria-selected', 'true');
   await cdp.detach();
   await trade.getByRole('tab', { name: '订单', exact: true }).click();
+  await expect(trade.getByText('账户币种')).toHaveCount(0);
+  const createPlan = trade.getByRole('button', {name:'新建交易计划',exact:true});
+  await expect(createPlan).toHaveClass(/mobile-header-icon/);
+  await expect(trade.getByRole('button', {name:'查看历史订单'})).toHaveCount(0);
   const position = trade.getByRole('button', {name:/EURUSD.*市价买入.*手/});
   const pending = trade.getByRole('button', {name:/EURUSD.*买入限价.*手/});
   await shot('orders');
@@ -305,7 +309,7 @@ const server = http.createServer(async (req, res) => {
   await dialog().getByRole('button', { name: /下一步/ }).click();
   await expect(dialog().getByRole('alert')).toContainText('至少一项修改');
   await close();
-  await trade.getByRole('button', { name: '新建交易计划', exact: true }).click();
+  await createPlan.click();
   await expect(dialog()).toHaveAccessibleName('新建交易计划');
   await expect(dialog().getByLabel('最大点差')).toHaveCount(0);
   await shot('order-entry');
@@ -337,9 +341,9 @@ const server = http.createServer(async (req, res) => {
   assert.equal(requests.filter(r => r.path === '/api/trading/approve').length, 1);
   account.blockers = ['RESULT_UNKNOWN']; await pull();
   await expect(trade.getByText(/存在未知结果/)).toBeVisible(); await expect(trade.getByRole('button', { name: '新建交易计划' })).toBeDisabled();
-  await trade.getByRole('button', {name:'查看历史订单'}).tap();
-  await expect(trade.getByRole('tab',{name:'记录',exact:true})).toHaveAttribute('aria-selected','true');
+  await trade.getByRole('tab',{name:'记录',exact:true}).tap();
   await expect(trade.getByText('交易结果未知', { exact: true })).toBeVisible();
+  await trade.getByText('券商历史', {exact:true}).tap();
   await expect(trade.getByText('暂无券商历史', { exact: true })).toBeVisible();
   account.snapshot.history = [
    {...account.snapshot.orders[0], ticket:'closed-fixture', status:'closed', profit:'12.345', commission:'-0.200', swap:'-0.005', broker_time:'2026.12.08 10:30:00'},

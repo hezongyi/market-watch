@@ -12,6 +12,7 @@ import { MobileOverlaysProvider } from "../WatchOverlays";
 import { ChevronDown, ChevronRight, CircleCheck, CircleAlert, CirclePause, Plus, Download } from "lucide-react";
 import PagePullRefresh from "../PagePullRefresh";
 import TradingDisclosure from "./TradingDisclosure";
+import { HeaderIconButton } from "../components/HeaderIconButton";
 import TradingOverview from "./TradingOverview";
 import { displayTime } from "../displayTime";
 import TradingOrderSheet from "./TradingOrderSheet";
@@ -232,7 +233,10 @@ export default function TradingPage({ online, target, session }: { online: boole
         aria-haspopup="dialog" aria-expanded={accountsOpen} disabled={!account} onClick={() => setAccountsOpen(true)}>
         {account ? <AccountIdentity account={account} channel={channel} trigger /> : "交易账户"}
       </Button>
-
+      <div className="mobile-header-actions">
+        <HeaderIconButton icon={Plus} label="新建交易计划" aria-haspopup="dialog" aria-expanded={sheetOpen && sheet?.kind === "order" && sheet.action === "open"}
+          disabled={!canDraft} onClick={() => open({ kind: "order", action: "open" })} />
+      </div>
     </header>
       <Tabs swipe value={tab} onValueChange={v => setTab(String(v))}>
         {account && <div className="mobile-page-tabs-nav"><TabsList variant="line" aria-label="交易视图">{[["overview", "概览"], ["plans", "计划"], ["orders", "订单"], ["events", "记录"]].map(([value, label]) => <TabsTrigger value={value} key={value}>{label}</TabsTrigger>)}</TabsList></div>}
@@ -258,8 +262,6 @@ export default function TradingPage({ online, target, session }: { online: boole
           {account.page?.next_plan_offset != null && <Button variant="outline" disabled={snapshotPageBusy || !online} onClick={() => void more("plan_offset", account.page?.next_plan_offset)}>更多计划</Button>}
         </TabsContent>
         <TabsContent value="orders">
-          <div className="trading-order-tools"><span>账户币种 · {account.identity.currency}</span>
-            <Button variant="ghost" disabled={!canDraft} onClick={() => open({ kind: "order", action: "open" })}><Plus aria-hidden="true" />新建交易计划</Button></div>
           {!account.snapshot.orders.length && <p className="trading-empty">{account.snapshot.complete ? "本次快照没有持仓或挂单" : "尚无完整的订单快照"}</p>}
           {[["position", "持仓"], ["pending", "挂单"]].map(([status, label]) => {
             const orders = account.snapshot.orders.filter(o => o.status === status);
@@ -269,7 +271,6 @@ export default function TradingPage({ online, target, session }: { online: boole
             </section>;
           })}
           {account.page?.next_order_offset != null && <Button variant="outline" disabled={snapshotPageBusy || !online} onClick={() => void more("order_offset", account.page?.next_order_offset)}>更多订单</Button>}
-          <Button variant="ghost" className="trading-history-link" onClick={() => { setHistoryOpen(true); setTab("events"); }}>查看历史订单<ChevronRight aria-hidden="true" /></Button>
           {account.plans.some(p => p.commands.length > 0) && <><h3>指令结果</h3>{account.plans.flatMap(p => p.commands).map(c =>
             <TradingDisclosure key={c.id} title={phases[c.state] || c.state} meta={`${actions[c.payload.action]} · ${c.payload.symbol}`}>
               <p className="trading-hash">指令编号 {c.id}</p>

@@ -68,8 +68,6 @@
 .trading-history > summary { gap: 8px; font-size: .96rem; }
 .trading-history > summary svg { flex: none; }
 .trading-page .trading-order-heading, .trading-order-tools, .trading-order-row .order-line { display: flex; justify-content: space-between; gap: 6px; align-items: baseline; }
-.trading-order-tools { align-items: center; color: var(--muted); font-size: .85rem; }
-.trading-order-tools button { color: var(--accent); }
 .order-count, .trading-order-heading small, .order-identity small, .order-secondary, .trading-context small { color: var(--muted); font-size: .84rem; font-weight: 400; }
 .trading-order-list { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 .trading-order-list .trading-order-row { display: grid; gap: 4px; width: 100%; min-height: 54px; padding: 10px 12px; text-align: start; font: inherit; font-variant-numeric: tabular-nums; border: 0; border-radius: 0; background: transparent; color: var(--text); }
@@ -80,7 +78,6 @@
 .order-line b { margin-inline-start: auto; overflow-wrap: anywhere; }
 .order-secondary svg { flex: none; align-self: center; margin-inline-start: auto; }
 .trade-gain { color: var(--up); } .trade-loss { color: var(--down); }
-.trading-page .trading-history-link { width: 100%; justify-content: space-between; margin-top: 8px; }
 .trading-detail-actions { display: flex; gap: 8px; margin-top: 14px; }
 .trading-detail-actions button { flex: 1; min-height: 44px; }
 .mobile-trading details > summary { min-height: 44px; align-content: center; cursor: pointer; }
