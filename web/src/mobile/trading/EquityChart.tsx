@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { errorMessage } from "../../api";
 import { Button } from "../components/ui/button";
 import MobileSelect from "../MobileSelect";
@@ -9,32 +9,19 @@ const DAY = 86_400_000;
 const shortDay = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", timeZone: "UTC" });
 const money = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 type Point = Pick<EquityDay, "day" | "as_of" | "source" | "reason"> & {
-  real: number | null; equity: number | null; average: number | null;
+  real: number | null; equity: number | null;
 };
 
 function points(history?: EquityHistory): Point[] {
   if (!history) return [];
-  const result: Point[] = [];
-  const window: { day: number; value: number }[] = [];
-  let sum = 0;
-  const first = history.items.find(row => row.real_equity != null)?.day;
-  for (const row of history.items) {
-    const real = row.real_equity == null ? null : Number(row.real_equity);
-    while (window.length && window[0].day <= row.day - 7 * DAY) sum -= window.shift()!.value;
-    if (real != null) {
-      window.push({ day: row.day, value: real });
-      sum += real;
-    }
-    if (row.day >= history.start) result.push({
-      day: row.day, as_of: row.as_of, source: row.source, reason: row.reason, real,
-      equity: row.equity == null ? null : Number(row.equity),
-      average: real != null && first != null && row.day - first >= 6 * DAY && window.length >= 2 ? sum / window.length : null,
-    });
-  }
-  return result;
+  return history.items.filter(row => row.day >= history.start).map(row => ({
+    ...row,
+    real: row.real_equity == null ? null : Number(row.real_equity),
+    equity: row.equity == null ? null : Number(row.equity),
+  }));
 }
 
-function linePaths(data: Point[], series: "equity" | "real" | "average", x: (day: number) => number, y: (value: number) => number) {
+function linePaths(data: Point[], series: "equity" | "real", x: (day: number) => number, y: (value: number) => number) {
   const paths = { observed: "", estimated: "", area: "" };
   let previous: Point | undefined;
   let start = 0;
@@ -69,10 +56,11 @@ function linePaths(data: Point[], series: "equity" | "real" | "average", x: (day
   return paths;
 }
 
-function Plot({ data, average, currency, active }: { data: Point[]; average: boolean; currency: string; active: boolean }) {
+function Plot({ data, currency, active }: { data: Point[]; currency: string; active: boolean }) {
+  const gradient = useId();
   const [selected, setSelected] = useState<number>();
   const last = data.at(-1);
-  const values = data.flatMap(point => [point.real, point.equity, average ? point.average : null].filter((value): value is number => value !== null));
+  const values = data.flatMap(point => [point.real, point.equity].filter((value): value is number => value !== null));
   if (!last || !values.length) return <p className="equity-chart-empty">等待首条有效权益记录</p>;
   const low = Math.min(...values), high = Math.max(...values);
   const pad = Math.max((high - low) * .1, Math.abs(high) * .0001, .01);
@@ -81,20 +69,27 @@ function Plot({ data, average, currency, active }: { data: Point[]; average: boo
   const y = (value: number) => +(105 - (value - low + pad) / (high - low + 2 * pad) * 99).toFixed(2);
   const real = linePaths(data, "real", x, y);
   const broker = linePaths(data, "equity", x, y);
-  const averagePaths = average ? linePaths(data, "average", x, y) : null;
+  const ticks = [...new Set([first, ...(span >= 14 * DAY ? [first + Math.round(span / (2 * DAY)) * DAY] : []), last.day])];
+  const levels = high === low ? [high] : [high, (high + low) / 2, low];
+  const axisMoney = new Intl.NumberFormat(undefined, { maximumFractionDigits: high - low < 2 ? 2 : 0 });
   const detail = data.find(point => point.day === selected);
   const amount = (value: number | null) => value == null ? "—" : money.format(value) + " " + currency;
   return <>
     <div className="equity-plot">
       <div className="equity-plot-surface">
         <svg viewBox="0 0 300 114" preserveAspectRatio="none" aria-label={`逐日权益，${currency}，最高 ${money.format(high)}，最低 ${money.format(low)}`} role="img">
-          {[7, 56, 105].map(y => <line key={y} x2="300" y1={y} y2={y} className="equity-grid" />)}
-          <path d={real.area} className="equity-area" />
+          <defs><linearGradient id={gradient} x2="0" y2="1" gradientUnits="objectBoundingBox">
+            <stop offset="0%" stopColor="var(--accent)" stopOpacity=".18" />
+            <stop offset="100%" stopColor="var(--accent)" stopOpacity=".015" />
+          </linearGradient></defs>
+          {levels.map(value =>
+            <line key={value} x1="4" x2="296" y1={y(value)} y2={y(value)} className="equity-grid" />)}
+          <path d={real.area} fill={`url(#${gradient})`} />
           <path d={broker.estimated} className="equity-line broker estimated" />
           <path d={broker.observed} className="equity-line broker observed" />
           <path d={real.estimated} className="equity-line real estimated" />
           <path d={real.observed} className="equity-line real observed" />
-          {averagePaths && <path d={averagePaths.estimated + averagePaths.observed} className="equity-line average" />}
+
           {detail && <line x1={x(detail.day)} x2={x(detail.day)} y1="4" y2="110" className="equity-cursor" />}
         </svg>
         <button type="button" className="equity-point-picker" aria-label="查看每日权益，使用左右方向键切换日期"
@@ -119,9 +114,10 @@ function Plot({ data, average, currency, active }: { data: Point[]; average: boo
             setSelected(data[Math.min(data.length - 1, Math.max(0, next))].day);
           }} />
       </div>
-      <span className="equity-axis"><span>{money.format(high)}</span>{high !== low && <span>{money.format(low)}</span>}</span>
+      <div className="equity-axis">{levels.map(value =>
+        <span key={value} style={{top: (y(value) / 114 * 100) + "%"}}>{axisMoney.format(value)}</span>)}</div>
     </div>
-    <div className="equity-dates"><span>{shortDay.format(first)}</span><span>{shortDay.format(last.day)}</span></div>
+    <div className="equity-dates">{ticks.map(day => <span key={day}>{shortDay.format(day)}</span>)}</div>
     {detail && <div className="equity-day-detail" aria-live="polite">
       <p><strong>{shortDay.format(detail.day)}</strong>
         <span>{detail.source === "estimated" ? "历史估算" : "券商实测"} · {displayTime(detail.as_of, true)}</span></p>
@@ -137,9 +133,9 @@ function Plot({ data, average, currency, active }: { data: Point[]; average: boo
 export default function EquityChart({ session, accountId, currency, active, year, hour, complete, refresh }: {
   session: TradingSession; accountId: string; currency: string; active: boolean; year: number; hour: number; complete: boolean; refresh: number;
 }) {
-  const [period, setPeriod] = useState<EquityPeriod>("30"), [chosenYear, setYear] = useState(year);
+  const [period, setPeriod] = useState<EquityPeriod>("6m"), [chosenYear, setYear] = useState(year);
   const cacheKey = JSON.stringify([accountId, period, period === "year" ? chosenYear : null]);
-  const [average, setAverage] = useState(false), [, updated] = useState(0);
+  const [, updated] = useState(0);
   const result = session.histories.get(cacheKey);
   const [error, setError] = useState(""), [retry, setRetry] = useState(0);
   const [historyYears, setHistoryYears] = useState<number[]>([]);
@@ -157,20 +153,18 @@ export default function EquityChart({ session, accountId, currency, active, year
     return () => controller.abort();
   }, [active, session, cacheKey, accountId, period, chosenYear, hour, complete, refresh, retry]);
   const data = useMemo(() => points(result), [result]);
-  const estimated = data.some(point => point.source === "estimated");
+  const labels = { "30": "30天", "3m": "3月", "6m": "6月", year: "年度" };
   return <section className="equity-history" aria-label="权益趋势">
     <header><h2>权益趋势</h2><div className="equity-periods" aria-label="趋势时间范围">
-      {(["7", "30", "year"] as const).map(p => <button type="button" key={p} disabled={!active} aria-pressed={period === p} onClick={() => setPeriod(p)}>
-        {p === "year" ? "年度" : p + "天"}</button>)}</div></header>
+      {(["30", "3m", "6m", "year"] as const).map(p => <button type="button" key={p} disabled={!active} aria-pressed={period === p} onClick={() => setPeriod(p)}>
+        {labels[p]}</button>)}</div></header>
     {period === "year" && <MobileSelect disabled={!active} label="查看年度" value={String(chosenYear)} items={years.map(y => ({ value: String(y), label: y + " 年" }))}
       onChange={v => setYear(Number(v))} />}
     {period === "year" && chosenYear !== year && result?.annual && <p className="equity-note">实测年度权益高点 {Number(result.annual.peak).toLocaleString()} {currency} · {displayTime(result.annual.peak_at)}</p>}
     <div className="equity-legend"><span>真实权益</span><span>账户权益</span>
-      <button type="button" aria-pressed={average} onClick={() => setAverage(v => !v)}>7 日均线</button></div>
+    </div>
     {error && <div role="alert" className="equity-chart-empty">{error} <Button variant="ghost" onClick={() => setRetry(v => v+1)}>重试</Button></div>}
     {!result ? <div className="equity-chart-empty" aria-busy={active}>{active ? "" : "等待连接"}</div>
-      : <Plot key={cacheKey} data={data} average={average} currency={currency} active={active} />}
-    {data.length > 0 && <div className="equity-source">{estimated && <span>虚线为历史估算</span>}<span>按 UTC 日期</span></div>}
-    {result && average && !data.some(p => p.average != null) && <p className="equity-note">有一周记录后显示最近 7 天的均线。</p>}
+      : <Plot key={cacheKey} data={data} currency={currency} active={active} />}
   </section>;
 }

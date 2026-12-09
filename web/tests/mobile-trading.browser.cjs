@@ -123,14 +123,17 @@ const server = http.createServer(async (req, res) => {
   const measuredLine = trend.locator('.equity-line.real.observed');
   await expect(estimateLine).toHaveAttribute('d', /^M[^M]+L/);
   await expect(measuredLine).toHaveAttribute('d', /^M[^M]+L/);
-  await expect(estimateLine).toHaveCSS('stroke-dasharray', '4px, 4px');
+  await expect(estimateLine).toHaveCSS('stroke-dasharray', '7px, 2px');
   await picker.tap({position:{x:6,y:45}});
   await expect(trend.getByText(/历史估算 ·/)).toBeVisible();
   await picker.press('ArrowRight');
   await expect(trend.getByText(/券商实测 ·/)).toBeVisible();
   await picker.press('Escape');
-  await trend.getByRole('button', {name:'7 日均线'}).click();
-  await expect(trend.locator('.equity-line.average')).toHaveAttribute('d', /^M[^M]+L/);
+  await expect(trend.getByRole('button', {name:'6月',exact:true})).toHaveAttribute('aria-pressed','true');
+  await expect(trend.getByText(/均线|按 UTC 日期|虚线为历史估算/)).toHaveCount(0);
+  const quarter = page.waitForRequest(r=>new URL(r.url()).searchParams.get('period') === '3m');
+  await trend.getByRole('button', {name:'3月',exact:true}).click();
+  await quarter;
   await trend.getByRole('button', {name:'年度',exact:true}).click();
   await trend.getByRole('combobox',{name:'查看年度'}).click();
   await page.getByRole('option',{name:'2025 年'}).click();
@@ -141,7 +144,6 @@ const server = http.createServer(async (req, res) => {
   await picker.tap({position:{x:size.width / 2,y:45}});
   await expect(trend.getByText('缺少止损', {exact:true})).toBeVisible();
   await trend.getByRole('button', {name:'30天',exact:true}).click();
-  await trend.getByRole('button', {name:'7 日均线'}).click();
   await nav.getByRole('link', { name: '更多' }).click();
   for (const theme of ['light', 'dark']) for (const width of [375, 412]) for (const font of [14, 21]) {
    if (await page.locator('.mobile-app').getAttribute('data-theme') !== theme) await page.getByRole('button', { name: /显示主题/ }).click();

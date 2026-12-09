@@ -212,3 +212,15 @@ def test_daily_history_uses_utc_and_keeps_estimates_out_of_the_risk_baseline(dat
         assert hourly["years"] == []
         assert [r["equity"] for r in hourly["items"]][-4:] == ["9300", "9400", None, None]
         assert all("source" not in row for row in hourly["items"])
+
+
+@pytest.mark.parametrize(("period", "expected"), [("3m", "2024-05-31"), ("6m", "2024-02-29")])
+def test_daily_rolling_calendar_months(database, account_id, monkeypatch, period, expected):
+    from datetime import datetime, timezone
+
+    at = datetime(2024, 8, 31, 13, tzinfo=timezone.utc)
+    monkeypatch.setattr(equity, "now_ms", lambda: int(at.timestamp() * 1000))
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        result = equity.history(db, acct, s.EquityHistoryQuery(account_id=acct.id, granularity="day", period=period))
+        assert datetime.fromtimestamp(result["start"] / 1000, timezone.utc).date().isoformat() == expected

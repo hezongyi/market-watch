@@ -1,5 +1,6 @@
 """Stop scenarios use deposit-currency tick values from the same broker capture."""
 
+from calendar import monthrange
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -310,6 +311,13 @@ def history(db, acct, q):
     if q.period == "year":
         start = year_start(year, zone)
         end = min(end, year_start(year + 1, zone) - 1)
+    elif q.period in {"3m", "6m"}:
+        today = datetime.fromtimestamp(now / 1000, zone).date()
+        index = today.year * 12 + today.month - 1 - int(q.period[:-1])
+        first_year, month_index = divmod(index, 12)
+        month = month_index + 1
+        first_day = min(today.day, monthrange(first_year, month)[1])
+        start = int(datetime(first_year, month, first_day, tzinfo=zone).timestamp() * 1000)
     else:
         interval = DAY if daily else HOUR
         count = int(q.period) * (1 if daily else 24)

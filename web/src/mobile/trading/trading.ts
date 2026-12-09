@@ -20,7 +20,7 @@ export type EquityRisk = { calendar_year?: number; fixed_year?: number | null; y
   percent: string | null; band: "unknown" | "normal" | "watch" | "warning" | "limit"; reason: string | null };
 export type EquityDay = { day: number; as_of: number; source: "estimated" | "observed";
   equity: string | null; real_equity: string | null; reason: string | null };
-export type EquityPeriod = "7" | "30" | "year";
+export type EquityPeriod = "30" | "3m" | "6m" | "year";
 export type EquityHistory = { annual?: { peak: string; peak_at: number } | null; start: number; end: number; years: number[]; items: EquityDay[] };
 export type Account = { equity_risk?: EquityRisk; id: string; display_login?: string; enabled?: boolean; identity: { broker: string; server: string; login: string; environment: string; currency: string };
   page?: { orders_total: number; history_total: number; plans_total: number; next_order_offset: number | null; next_history_offset: number | null; next_plan_offset: number | null };

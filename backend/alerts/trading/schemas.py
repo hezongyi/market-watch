@@ -289,7 +289,7 @@ class AccountQuery(Input):
 
 
 class EquityHistoryQuery(AccountQuery):
-    period: Literal["7", "30", "year"] = "30"
+    period: Literal["7", "30", "3m", "6m", "year"] = "30"
     year: int | None = Field(default=None, ge=2000, le=2100)
     granularity: Literal["hour", "day"] = "hour"
 
