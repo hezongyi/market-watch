@@ -119,6 +119,14 @@ const server = http.createServer(async (req, res) => {
   await open();
   const trend = trade.getByRole('region', {name:'权益趋势'});
   const picker = trend.getByRole('button', {name:/查看每日权益/});
+  const legend = trend.getByRole('button', {name:'权益趋势图例说明'});
+  await expect(legend).toHaveAttribute('aria-expanded','false');
+  await legend.tap();
+  await expect(dialog()).toHaveAccessibleName('权益趋势图例');
+  await expect(dialog().getByText('真实权益',{exact:true})).toBeVisible();
+  await expect(dialog().getByText('账户权益',{exact:true})).toBeVisible();
+  await page.evaluate(() => dispatchEvent(new Event('mw-mobile-back', { cancelable: true })));
+  await expect(dialog()).toHaveCount(0);
   const estimateLine = trend.locator('.equity-line.real.estimated');
   const measuredLine = trend.locator('.equity-line.real.observed');
   await expect(estimateLine).toHaveAttribute('d', /^M[^M]+L/);
@@ -175,6 +183,11 @@ const server = http.createServer(async (req, res) => {
    await expect(trade.locator('.equity-primary strong')).toHaveText('9,880.00');
    await expect(trade.getByText('−1.20%', {exact:true})).toBeVisible();
    await expect(trade.getByRole('region', {name:'权益趋势'})).toBeVisible();
+   const surface = await trend.locator('.equity-plot-surface').boundingBox();
+   const lastDate = await trend.locator('.equity-dates span').last().boundingBox();
+   const priceAxis = await trend.locator('.equity-axis').boundingBox();
+   assert(lastDate.y >= surface.y + surface.height - 1 && lastDate.x + lastDate.width <= surface.x + surface.width + 1, 'dates stay below the plot');
+   assert(priceAxis.x - lastDate.x - lastDate.width >= 8, 'last date stays clear of price labels');
    await shot(`overview-${theme}-${width}-${font}`);
    await trade.getByRole('tab', { name: '计划', exact:true }).click();
    await trade.getByRole('button', { name: /模拟计划/ }).click();

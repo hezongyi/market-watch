@@ -1,4 +1,6 @@
 import { useEffect, useId, useMemo, useState } from "react";
+import { Info } from "lucide-react";
+import MobileSheet from "../MobileSheet";
 import { errorMessage } from "../../api";
 import { Button } from "../components/ui/button";
 import MobileSelect from "../MobileSelect";
@@ -116,8 +118,8 @@ function Plot({ data, currency, active }: { data: Point[]; currency: string; act
       </div>
       <div className="equity-axis">{levels.map(value =>
         <span key={value} style={{top: (y(value) / 114 * 100) + "%"}}>{axisMoney.format(value)}</span>)}</div>
+      <div className="equity-dates">{ticks.map(day => <span key={day}>{shortDay.format(day)}</span>)}</div>
     </div>
-    <div className="equity-dates">{ticks.map(day => <span key={day}>{shortDay.format(day)}</span>)}</div>
     {detail && <div className="equity-day-detail" aria-live="polite">
       <p><strong>{shortDay.format(detail.day)}</strong>
         <span>{detail.source === "estimated" ? "历史估算" : "券商实测"} · {displayTime(detail.as_of, true)}</span></p>
@@ -134,6 +136,7 @@ export default function EquityChart({ session, accountId, currency, active, year
   session: TradingSession; accountId: string; currency: string; active: boolean; year: number; hour: number; complete: boolean; refresh: number;
 }) {
   const [period, setPeriod] = useState<EquityPeriod>("6m"), [chosenYear, setYear] = useState(year);
+  const [legendOpen, setLegendOpen] = useState(false);
   const cacheKey = JSON.stringify([accountId, period, period === "year" ? chosenYear : null]);
   const [, updated] = useState(0);
   const result = session.histories.get(cacheKey);
@@ -155,14 +158,21 @@ export default function EquityChart({ session, accountId, currency, active, year
   const data = useMemo(() => points(result), [result]);
   const labels = { "30": "30天", "3m": "3月", "6m": "6月", year: "年度" };
   return <section className="equity-history" aria-label="权益趋势">
-    <header><h2>权益趋势</h2><div className="equity-periods" aria-label="趋势时间范围">
+    <header><h2><button type="button" className="equity-legend-trigger" aria-label="权益趋势图例说明"
+      aria-haspopup="dialog" aria-expanded={legendOpen} onClick={() => setLegendOpen(true)}>
+      权益趋势 <Info size={15} aria-hidden="true" />
+    </button></h2><div className="equity-periods" aria-label="趋势时间范围">
       {(["30", "3m", "6m", "year"] as const).map(p => <button type="button" key={p} disabled={!active} aria-pressed={period === p} onClick={() => setPeriod(p)}>
         {labels[p]}</button>)}</div></header>
     {period === "year" && <MobileSelect disabled={!active} label="查看年度" value={String(chosenYear)} items={years.map(y => ({ value: String(y), label: y + " 年" }))}
       onChange={v => setYear(Number(v))} />}
     {period === "year" && chosenYear !== year && result?.annual && <p className="equity-note">实测年度权益高点 {Number(result.annual.peak).toLocaleString()} {currency} · {displayTime(result.annual.peak_at)}</p>}
-    <div className="equity-legend"><span>真实权益</span><span>账户权益</span>
-    </div>
+    <MobileSheet title="权益趋势图例" open={legendOpen} close={() => setLegendOpen(false)}>
+      <dl className="equity-legend">
+        <div><dt>真实权益</dt><dd>假设持仓和挂单都按设定止损退出，账户预计剩余的金额。</dd></div>
+        <div><dt>账户权益</dt><dd>计入持仓浮动盈亏后的账户金额。</dd></div>
+      </dl>
+    </MobileSheet>
     {error && <div role="alert" className="equity-chart-empty">{error} <Button variant="ghost" onClick={() => setRetry(v => v+1)}>重试</Button></div>}
     {!result ? <div className="equity-chart-empty" aria-busy={active}>{active ? "" : "等待连接"}</div>
       : <Plot key={cacheKey} data={data} currency={currency} active={active} />}
