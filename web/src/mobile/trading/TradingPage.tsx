@@ -267,7 +267,7 @@ export default function TradingPage({ online, target, session }: { online: boole
             const orders = account.snapshot.orders.filter(o => o.status === status);
             if (!orders.length) return null;
             return <section key={status}><h3 className="trading-order-heading"><span>{label} <span className="order-count">{orders.length}{account.page?.next_order_offset != null && "+"}</span></span><small>{status === "position" ? "浮动盈亏" : "挂单价"}</small></h3>
-              <TradingOrderList orders={orders} quotes={account.snapshot.quotes} onSelect={order => open({kind: "detail", order})} />
+              <TradingOrderList orders={orders} snapshot={account.snapshot} onSelect={order => open({kind: "detail", order})} />
             </section>;
           })}
           {account.page?.next_order_offset != null && <Button variant="outline" disabled={snapshotPageBusy || !online} onClick={() => void more("order_offset", account.page?.next_order_offset)}>更多订单</Button>}
@@ -282,7 +282,7 @@ export default function TradingPage({ online, target, session }: { online: boole
           <p className="more-description">券商历史{account.snapshot.history_truncated ? "可能截断，仅覆盖终端已加载部分" : "按终端报告范围读取"}。原生券商时间不代表已核验 UTC。</p>
           {!account.snapshot.history?.length && <p className="trading-empty">暂无券商历史</p>}
           {!!account.snapshot.history?.length && <><h3 className="trading-order-heading">历史订单<small>已实现净盈亏 · {account.identity.currency}</small></h3>
-            <TradingOrderList orders={account.snapshot.history} quotes={account.snapshot.quotes} onSelect={order => open({kind: "detail", order})} /></>}
+            <TradingOrderList orders={account.snapshot.history} snapshot={account.snapshot} onSelect={order => open({kind: "detail", order})} /></>}
           {account.page?.next_history_offset != null && <Button variant="outline" disabled={snapshotPageBusy || !online} onClick={() => void more("history_offset", account.page?.next_history_offset)}>更多券商历史</Button>}
           </details>
           <div className="trading-section-title"><h3>交易事件</h3><Button variant="ghost" aria-label="导出当前记录" disabled={!events.length && !account.snapshot.history?.length} onClick={() => {
@@ -303,7 +303,7 @@ export default function TradingPage({ online, target, session }: { online: boole
       </Tabs>
     <MobileSheet title={sheetTitle} open={sheetOpen && !!account && sheetAccountId.current === account.id} dirty={dirty} dismissible={!busy} close={() => setSheetOpen(false)} onClosed={() => setSheet(undefined)}>
       {account && account.id === sheetAccountId.current && detailOrder && <>
-        <TradingOrderFacts order={currentOrder ?? detailOrder} currency={account.identity.currency} />
+        <TradingOrderFacts order={currentOrder ?? detailOrder} currency={account.identity.currency} lotStep={account.snapshot.instruments?.find(i => i.symbol === detailOrder.symbol)?.lot_step} />
         {!historical && (currentOrder ? <div className="trading-detail-actions">
           <Button variant="outline" disabled={disabled} onClick={() => open({kind:"order", order:currentOrder, action:"modify"})}>修改</Button>
           <Button variant="outline" disabled={disabled} onClick={() => open({kind:"order", order:currentOrder, action:currentOrder.status === "pending" ? "cancel" : "close"})}>{currentOrder.status === "pending" ? "撤单" : "平仓"}</Button>

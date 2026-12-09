@@ -67,33 +67,18 @@
 .trading-history { margin: 12px 0 0; }
 .trading-history > summary { gap: 8px; font-size: .96rem; }
 .trading-history > summary svg { flex: none; }
-.trading-page .trading-order-heading, .trading-order-tools, .trading-order-row .order-line { display: flex; justify-content: space-between; gap: 6px; align-items: baseline; }
-.order-count, .trading-order-heading small, .order-identity small, .order-secondary, .trading-context small { color: var(--muted); font-size: .84rem; font-weight: 400; }
+.trading-page .trading-order-heading, .trading-order-row .order-line { display: flex; justify-content: space-between; gap: 6px; align-items: baseline; }
+.order-count, .trading-order-heading small, .order-identity small, .order-secondary, .order-prices, .trading-context small { color: var(--muted); font-size: .84rem; font-weight: 400; }
 .trading-order-list { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
-.trading-order-list .trading-order-row { padding: 4px 12px; font-variant-numeric: tabular-nums; }
+.trading-order-list .trading-order-row { display: grid; gap: 4px; width: 100%; min-height: 54px; padding: 10px 12px; border: 0; border-radius: 0; background: transparent; color: var(--text); font: inherit; font-variant-numeric: tabular-nums; text-align: start; }
 .trading-order-list .trading-order-row + .trading-order-row { border-top: 1px solid var(--line); }
-.trading-order-row .order-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; align-items: baseline; }
-.trading-order-main { border: 0; background: transparent; color: var(--text); font: inherit; text-align: start; }
-.trading-page .trading-order-row .order-level-trigger { min-height: 28px; padding: 2px 0; border: 0; border-radius: 0; background: transparent; color: var(--muted); font: inherit; font-size: .84rem; text-align: start; cursor: pointer; }
-.trading-order-main { width: 100%; min-height: 32px; padding: 4px 0 2px; }
-.trading-order-main > b { margin-inline-start: auto; overflow-wrap: anywhere; }
-.trading-order-main > svg { flex: none; align-self: center; color: var(--muted); }
-.trading-order-main:focus-visible, .trading-page .trading-order-row .order-level-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 4px; }
+.trading-order-row:focus-visible { outline-offset: -3px; }
+.trading-order-row .order-line { flex-wrap: wrap; }
+.trading-order-row b { margin-inline-start: auto; overflow-wrap: anywhere; }
 .order-identity { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
-.order-levels { display: flex; align-items: center; gap: 7px; min-height: 28px; color: var(--muted); font-size: .84rem; }
-.trading-page .trading-order-row .order-level-trigger[aria-expanded="true"] { color: var(--accent); }
-.order-level-detail { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; padding: 8px 10px; margin: 2px 0 8px; border-radius: 8px; background: color-mix(in srgb,var(--accent) 7%,var(--surface)); font-size: .82rem; color: var(--muted); }
-.order-level-detail strong { color: var(--text); font-variant-numeric: tabular-nums; }
-.order-secondary { min-height: 28px; align-items: center; }
-/* The full-row detail target sits behind the two independent protection controls. */
-.trading-page .trading-order-row[data-position] { padding: 0; }
-.trading-order-row[data-position] .trading-order-summary { position: relative; display: grid; gap: 4px; min-height: 54px; padding: 10px 12px; }
-.trading-order-row[data-position] .trading-order-main { min-height: 0; padding: 0; border: 0; border-radius: 0; background: transparent; }
-.trading-order-row[data-position] .trading-order-main::after { content: ""; position: absolute; inset: 0; }
-.trading-order-row[data-position] .order-levels { flex-wrap: wrap; min-height: 0; gap: 0 5px; }
-.trading-order-row[data-position] .order-level-trigger { position: relative; margin-block: -4px; }
-.trading-order-row[data-position] .order-levels svg { flex: none; margin-inline-start: auto; }
-.trading-order-row[data-position] .order-level-detail { margin-inline: 12px; }
+.order-prices, .order-secondary { display: flex; gap: 6px; align-items: baseline; }
+.order-prices { flex-wrap: wrap; }
+.order-secondary svg { flex: none; align-self: center; margin-inline-start: auto; }
 .trading-page .trading-orders-panel { display: flow-root; }
 .trade-gain { color: var(--up); } .trade-loss { color: var(--down); }
 .trading-detail-actions { display: flex; gap: 8px; margin-top: 14px; }

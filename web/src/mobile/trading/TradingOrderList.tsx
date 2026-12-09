@@ -1,9 +1,8 @@
-import { useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { decimalUnits, fixedUnits } from "../positionCalculator";
-import { money, price } from "./format";
-import { orderTypes, type Order } from "./trading";
-type Quote = { bid: string; ask: string };
+import { decimalPlaces, displayDecimal, money, price } from "./format";
+import { orderTypes, type Account, type Order } from "./trading";
+type Snapshot = Account["snapshot"];
 
 const side = (order: Order) => order.order_type.startsWith("buy") ? "buy" : "sell";
 const orderType = (order: Order) => orderTypes.find(t => t.value === order.order_type)?.label || order.order_type;
@@ -29,59 +28,47 @@ function Profit({ value }: { value?: string | null }) {
   return <span className={sign > 0 ? "trade-gain" : sign < 0 ? "trade-loss" : undefined}>{sign > 0 && "+"}{amount}</span>;
 }
 
-function TradingOrderRow({ order, quote, onSelect }: { order: Order; quote?: Quote; onSelect(order: Order): void }) {
-  const [openLevel, setOpenLevel] = useState<"sl" | "tp">();
-  const historical = order.status === "closed" || order.status === "cancelled";
-  const buy = order.order_type.startsWith("buy");
-  const current = quote ? (order.status === "position" ? (buy ? quote.bid : quote.ask) : (buy ? quote.ask : quote.bid)) : undefined;
-  const detailId = `order-${order.ticket}-${openLevel || "level"}`;
-  const level = openLevel === "sl" ? order.sl : order.tp;
-  const levelName = openLevel === "sl" ? "止损" : "止盈";
-  const position = order.status === "position";
-  return <article className="trading-order-row" data-position={position || undefined}>
-    <div className="trading-order-summary">
-      <button className="order-line trading-order-main" type="button" aria-haspopup="dialog" onClick={() => onSelect(order)}>
-        <span className="order-identity"><strong>{order.symbol}</strong>
-          <small>{side(order)} {order.lots}</small></span>
-        <b>{order.status === "cancelled" ? "已撤单" : order.status === "pending" ? price(order.open_price) :
-          <Profit value={historical ? netProfit(order) : order.profit} />}</b>
-        {!position && <ChevronRight size={14} aria-hidden="true" />}
-      </button>
-      {historical
-        ? <div className="order-line order-secondary"><span>{timeLabel(order)} {order.broker_time || "时间未知"}</span></div>
-        : <div className="order-levels">
-            <button type="button" aria-label={`查看止损价，当前为 ${protection(order.sl)}`} aria-expanded={openLevel === "sl"}
-              aria-controls={detailId} className={`order-level-trigger ${Number(order.sl) > 0 ? "" : "trade-loss"}`}
-              onClick={() => setOpenLevel(value => value === "sl" ? undefined : "sl")}>止损 {protection(order.sl)}</button>
-            <span aria-hidden="true">·</span>
-            <button type="button" aria-label={`查看止盈价，当前为 ${protection(order.tp)}`} aria-expanded={openLevel === "tp"}
-              aria-controls={detailId} className="order-level-trigger"
-              onClick={() => setOpenLevel(value => value === "tp" ? undefined : "tp")}>止盈 {protection(order.tp)}</button>
-            {position && <ChevronRight size={14} aria-hidden="true" />}
-          </div>}
-    </div>
-    {openLevel && <div className="order-level-detail" id={detailId} aria-live="polite">
-      <span>{levelName}价 <strong>{protection(level)}</strong></span>
-      <span aria-hidden="true">→</span>
-      <span>当前价 <strong>{current == null ? "暂无报价" : price(current)}</strong></span>
-    </div>}
-  </article>;
-}
-
-export function TradingOrderList({ orders, quotes, onSelect }: {
-  orders: Order[]; quotes?: Record<string, Quote>; onSelect(order: Order): void;
+function PositionPrices({ order, quote, tickSize }: {
+  order: Order; quote?: NonNullable<Snapshot["quotes"]>[string]; tickSize?: string;
 }) {
-  return <div className="trading-order-list">{orders.map(order =>
-    <TradingOrderRow key={JSON.stringify([order.ticket, order.status, order.lots, order.broker_time])}
-      order={order} quote={quotes?.[order.symbol]} onSelect={onSelect} />)}
-  </div>;
+  const valuation = order.valuation;
+  const latest = valuation && (!quote || valuation.observed_at > quote.observed_at) ? valuation : quote;
+  const current = side(order) === "buy" ? latest?.bid : latest?.ask;
+  const places = Math.max(decimalPlaces(tickSize ?? valuation?.tick_size), decimalPlaces(order.open_price), decimalPlaces(current));
+  return <span className="order-prices">
+    <span><span className="sr-only">入场价 </span>{displayDecimal(order.open_price, places)}</span>
+    <span aria-hidden="true">→</span>
+    <span><span className="sr-only">当前价 </span>{current ? displayDecimal(current, places) : "—"}</span>
+  </span>;
 }
 
-export function TradingOrderFacts({ order, currency }: { order: Order; currency: string }) {
+export function TradingOrderList({ orders, snapshot, onSelect }: {
+  orders: Order[]; snapshot: Snapshot; onSelect(order: Order): void;
+}) {
+  return <div className="trading-order-list">{orders.map(order => {
+    const rule = snapshot.instruments?.find(item => item.symbol === order.symbol);
+    const position = order.status === "position";
+    const pending = order.status === "pending";
+    return <button className="trading-order-row" type="button" aria-haspopup="dialog"
+      key={JSON.stringify([order.ticket, order.status, order.lots, order.broker_time])} onClick={() => onSelect(order)}>
+      <span className="order-line">
+        <span className="order-identity"><strong>{order.symbol}</strong>
+          <small>{side(order)} {displayDecimal(order.lots, decimalPlaces(rule?.lot_step))}</small></span>
+        <b>{pending ? price(order.open_price) : order.status === "cancelled" ? "已撤单" :
+          <Profit value={position ? order.profit : netProfit(order)} />}</b>
+      </span>
+      {position ? <PositionPrices order={order} quote={snapshot.quotes?.[order.symbol]} tickSize={rule?.tick_size} /> :
+        <span className="order-secondary">{pending ? orderType(order) : `${timeLabel(order)} ${order.broker_time || "时间未知"}`}
+          <ChevronRight size={14} aria-hidden="true" /></span>}
+    </button>;
+  })}</div>;
+}
+
+export function TradingOrderFacts({ order, currency, lotStep }: { order: Order; currency: string; lotStep?: string }) {
   const closed = order.status === "closed";
   const pending = order.status === "pending" || order.status === "cancelled";
   return <div className="mobile-trading trading-order-detail">
-    <strong>{order.symbol} · {orderType(order)} {order.lots} 手</strong>
+    <strong>{order.symbol} · {orderType(order)} {displayDecimal(order.lots, decimalPlaces(lotStep))} 手</strong>
     <dl className="mobile-facts">
       <div><dt>订单号</dt><dd>#{order.ticket}</dd></div>
       <div><dt>{pending ? "挂单价" : "开仓价"}</dt><dd>{price(order.open_price)}</dd></div>

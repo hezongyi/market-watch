@@ -11,7 +11,7 @@ const spec = { title: '模拟计划 · 原始份额与保护检查', expires_at:
 const review = { observed_at: Date.now(), complete: true, orders: [], history: [], history_truncated: true,
   quantity_difference: { '12345678': '0.01' }, protection_conflicts: {}, unresolved_commands: [], next_steps: ['exit'] };
 const plan = { broker_review: review, id: 'plan-fixture', version: 1, approved_version: null, state: 'draft', spec, approved_spec: null, digest: 'a'.repeat(64), commands: [] };
-const account = { id: 'demo-fixture', display_login: '71028456', identity: { broker: 'Synthetic Demo', server: 'isolated-demo', login: '••••456', environment: 'demo', currency: 'USD' }, blockers: [], plans: [plan], snapshot: { complete: true, balance: '10000', equity: '10000', free_margin: '9800', ea_online: true, broker_online: true, trading_allowed: true, instruments: [{ symbol: 'EURUSD', version: 'v1', lot_min: '0.01', lot_step: '0.01' }], quotes: { EURUSD: { bid: '1.09990', ask: '1.10010', observed_at: Date.now() } }, orders: [{ ticket: '12345678', symbol: 'EURUSD', order_type: 'buy', lots: '0.12', open_price: '1.10010', sl: '1.09000', tp: '1.12000', status: 'position', expected_order_hash: 'b'.repeat(64) }], history: [], history_truncated: true } };
+const account = { id: 'demo-fixture', display_login: '71028456', identity: { broker: 'Synthetic Demo', server: 'isolated-demo', login: '••••456', environment: 'demo', currency: 'USD' }, blockers: [], plans: [plan], snapshot: { complete: true, balance: '10000', equity: '10000', free_margin: '9800', ea_online: true, broker_online: true, trading_allowed: true, instruments: [{ symbol: 'EURUSD', version: 'v1', lot_min: '0.01', lot_step: '0.010000000', tick_size:'0.000010000' }], quotes: { EURUSD: { bid: '1.09990', ask: '1.10010', observed_at: Date.now() } }, orders: [{ ticket: '12345678', symbol: 'EURUSD', order_type: 'buy', lots: '0.200000000', open_price: '1.10010', sl: '1.09000', tp: '1.12000', status: 'position', expected_order_hash: 'b'.repeat(64) }], history: [], history_truncated: true } };
 account.equity_risk = {year:2026, calendar_year:2026, years:[2026], real_equity:'9880', percent:'-1.2', band:'normal', paused:false};
 const errors = [], requests = [], streams = new Set();
 const live = { ...account, id: 'live-fixture', display_login: '90317456', identity: { ...account.identity, environment: 'live', broker: account.identity.broker },
@@ -285,7 +285,7 @@ const server = http.createServer(async (req, res) => {
   await expect(createPlan).toHaveClass(/mobile-header-icon/);
   await expect(trade.getByRole('button', {name:'查看历史订单'})).toHaveCount(0);
   const positionRow = trade.locator('.trading-order-row').filter({hasText:'EURUSD'}).first();
-  const position = positionRow.locator('.trading-order-main');
+  const position = positionRow;
   const pending = trade.getByRole('button', {name:/EURUSD.*buy 0\.05/});
   await expect(position).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
   await expect(position).toHaveCSS('border-top-width','0px');
@@ -296,15 +296,14 @@ const server = http.createServer(async (req, res) => {
       document.documentElement.style.fontSize=font+'px';
     },{theme,font});
     const row = await positionRow.evaluate(el=>{
-      const summary=el.querySelector('.trading-order-summary');
+      const summary=el;
       const first=summary.querySelector('.order-line').getBoundingClientRect();
-      const second=summary.querySelector('.order-levels').getBoundingClientRect();
+      const second=summary.querySelector('.order-prices').getBoundingClientRect();
       const profit=summary.querySelector('b').getBoundingClientRect();
-      const arrow=summary.querySelector('svg').getBoundingClientRect();
       const bounds=summary.getBoundingClientRect();
       const clip=el.closest('[data-slot="carousel-content"]').getBoundingClientRect();
       return {visible:bounds.bottom<=clip.bottom+1,fits:el.scrollWidth<=el.clientWidth+1,separate:second.top>=first.bottom,
-        right:Math.abs(profit.right-arrow.right)<1,touch:bounds.height>=54};
+        right:Math.abs(profit.right-first.right)<1,touch:bounds.height>=54};
     });
     assert.deepEqual(row,{visible:true,fits:true,separate:true,right:true,touch:true});
     await shot(`orders-${theme}-${width}-${font}`);
@@ -312,25 +311,33 @@ const server = http.createServer(async (req, res) => {
   await page.setViewportSize({width:375,height:812});
   await page.evaluate(()=>document.documentElement.style.fontSize='14px');
   await shot('orders');
-  const stopButton=positionRow.getByRole('button',{name:'查看止损价，当前为 1.09'});
-  await stopButton.tap();
-  await expect(positionRow.getByText('止损价',{exact:false})).toBeVisible();
-  await expect(positionRow.getByText('当前价',{exact:false})).toBeVisible();
-  await expect(positionRow.locator('.order-level-detail')).toContainText('1.0999');
-  await expect(stopButton).toHaveAttribute('aria-expanded','true');
-  await expect(stopButton).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
-  await expect(stopButton).toHaveCSS('border-top-width','0px');
-  await shot('order-stop-price-comparison');
-  await positionRow.getByRole('button',{name:'查看止盈价，当前为 1.12'}).tap();
-  await expect(positionRow.locator('.order-level-detail')).toContainText('止盈价');
-  await expect(positionRow.locator('.order-level-detail')).toContainText('1.12');
-  await position.tap();
+  await expect(position).toHaveAccessibleName(/buy 0[.]20.*入场价 1[.]10010.*当前价 1[.]09990/);
+  await expect(position).not.toContainText(/止损|止盈/);
+  await expect(position.locator('button,svg')).toHaveCount(0);
+  await position.locator('.order-prices').tap();
   await expect(dialog()).toHaveAccessibleName('订单详情');
   await expect(dialog().getByText('#12345678')).toBeVisible();
+  await expect(dialog().getByText(/市价买入 0[.]20 手/)).toBeVisible();
+  await expect(dialog().getByText('1.09 / 1.12')).toBeVisible();
   await dialog().getByRole('button', { name: '平仓', exact: true }).click();
-  await expect(dialog().getByLabel('手数')).toHaveValue('0.12');
+  await expect(dialog().getByLabel('手数')).toHaveValue('0.200000000');
   await expect(dialog().getByText(/部分平仓/)).toBeVisible();
   await close();
+  const sellOrder = {...account.snapshot.orders[0], ticket:'sell-fixture', symbol:'SILVER', order_type:'sell', lots:'0.20300000'};
+  account.snapshot.instruments.push({symbol:'SILVER',lot_step:'0.001',tick_size:'0.001'});
+  account.snapshot.orders.push(sellOrder);
+  await pull();
+  const sellRow = trade.getByRole('button',{name:/SILVER.*sell 0[.]203/});
+  await expect(sellRow).toHaveAccessibleName(/当前价 —/);
+  sellOrder.valuation = {bid:'1.091',ask:'1.098',tick_size:'0.001',observed_at:Date.now()};
+  await pull();
+  await expect(sellRow).toHaveAccessibleName(/当前价 1[.]0980/);
+  account.snapshot.quotes.SILVER = {bid:'1.090',ask:'1.092',observed_at:sellOrder.valuation.observed_at+1000};
+  await pull();
+  await expect(sellRow).toHaveAccessibleName(/当前价 1[.]0920/);
+  account.snapshot.orders.pop();
+  account.snapshot.instruments.pop();
+  delete account.snapshot.quotes.SILVER;
   account.snapshot.orders.push({...account.snapshot.orders[0], ticket:'99999999', status:'pending', order_type:'buy_limit', lots:'0.05'});
   await pull();
   await pending.tap();
@@ -389,7 +396,7 @@ const server = http.createServer(async (req, res) => {
   await pull();
   const closedRow = trade.locator('.trading-order-row').filter({hasText:'平仓 2026.12.08'});
   await expect(closedRow).toContainText('+12.14');
-  await closedRow.locator('.trading-order-main').tap();
+  await closedRow.tap();
   await expect(dialog()).toHaveAccessibleName('历史订单详情');
   await expect(dialog().getByText('#closed-fixture')).toBeVisible();
   await expect(dialog().getByRole('button',{name:'平仓',exact:true})).toHaveCount(0);
