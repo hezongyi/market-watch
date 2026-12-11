@@ -15,3 +15,14 @@ export function price(value?: string): string {
   // executable price or converting it to a binary floating-point number.
   return /^-?\d+(\.\d+)?$/.test(value) ? value.replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "") : "未知";
 }
+
+// Pad to the broker's precision while preserving any finer digits in the stored fact.
+export function decimalPlaces(value?: string): number {
+  return price(value).split(".")[1]?.length ?? 0;
+}
+
+export function displayDecimal(value: string, places: number): string {
+  const [whole, fraction = ""] = price(value).split(".");
+  const digits = fraction.padEnd(places, "0");
+  return digits ? `${whole}.${digits}` : whole;
+}

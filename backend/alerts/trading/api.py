@@ -5,14 +5,22 @@ import json
 import time
 from types import SimpleNamespace
 
-from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    Request,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from pydantic import ValidationError
 from sqlalchemy import select
 from starlette.websockets import WebSocketState
 
 from ..capabilities.context import CapabilityError
 from ..storage import transaction
-from . import bridge, service
+from . import archive_query, bridge, equity, monthly, service
 from . import models as m
 from . import schemas as s
 
@@ -35,9 +43,49 @@ def router(authenticated):
     routes = APIRouter(prefix="/api/trading", dependencies=[Depends(authenticated)])
 
     @routes.get("/accounts")
-    def accounts(ctx=Depends(mobile_context)):
-        return invoke(lambda db: {"items": [service.state(db, a) for a in db.scalars(select(m.Account))
-                                      if db.get(m.Grant, (ctx.agent_id, a.id))]})
+    def accounts(response: Response, ctx=Depends(mobile_context)):
+        response.headers["Cache-Control"] = "private, no-store"
+        return invoke(lambda db: {"items": [
+            {**service.state(db, a), "display_login": a.identity["login"]}
+            for a in service.visible_accounts(db, ctx)
+        ]})
+
+    @routes.get("/archive/orders")
+    def archive_orders(q: s.ArchiveQuery = Depends(), ctx=Depends(mobile_context)):
+        return invoke(lambda db: archive_query.orders(db, service.account(db,q.account_id,ctx),q))
+
+    @routes.get("/archive/symbols")
+    def archive_symbols(q: s.ArchiveQuery = Depends(), ctx=Depends(mobile_context)):
+        return invoke(lambda db: archive_query.symbols(db, service.account(db,q.account_id,ctx),q))
+
+    @routes.get("/archive/detail")
+    def archive_detail(q: s.ArchiveDetail = Depends(), ctx=Depends(mobile_context)):
+        return invoke(lambda db: archive_query.detail(db, service.account(db,q.account_id,ctx),q))
+
+    @routes.post("/execution")
+    def execution(q: s.ExecutionSwitch, ctx=Depends(mobile_context)):
+        return invoke(lambda db: service.idempotent(db, service.account(
+            db, q.account_id, ctx, write=True, allow_unknown=not q.enabled), q, service.set_execution))
+
+    @routes.get("/equity/monthly")
+    def monthly_history(q: s.MonthlyQuery = Depends(), ctx=Depends(mobile_context)):
+        return invoke(lambda db: monthly.history(db, service.account(db, q.account_id, ctx), q))
+
+    @routes.get("/equity/monthly/orders")
+    def monthly_orders(q: s.MonthlyOrdersQuery = Depends(), ctx=Depends(mobile_context)):
+        return invoke(lambda db: monthly.orders(db, service.account(db, q.account_id, ctx), q))
+
+    @routes.get("/equity/history")
+    def equity_history(q: s.EquityHistoryQuery = Depends(), ctx=Depends(mobile_context)):
+        return invoke(lambda db: equity.history(db, service.account(db, q.account_id, ctx), q))
+
+    @routes.post("/equity/reference")
+    def equity_reference(q: s.EquityReference, ctx=Depends(mobile_context)):
+        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True), q, equity.set_year))
+
+    @routes.post("/equity/resume")
+    def equity_resume(q: s.ResumeEquity, ctx=Depends(mobile_context)):
+        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True), q, equity.resume))
 
     @routes.get("/state")
     def state(q: s.StateQuery = Depends(), ctx=Depends(mobile_context)):

@@ -1,15 +1,29 @@
 """MCP trading tools share browser transactions; no approval capability exists."""
 
-from ..capabilities.models import Record
+from ..capabilities.models import Empty, Record
 from ..capabilities.registry import Capability
 from ..storage import transaction
+from . import archive_query, equity, monthly, service
 from . import schemas as s
-from . import service
 
 
 def register(registry):
+    def list_accounts(ctx, q, db=None):
+        if db is None:
+            with transaction() as session:
+                return list_accounts(ctx, q, session)
+        return {"items": [service.account_summary(a) for a in service.visible_accounts(db, ctx)]}
+
+    registry.register(Capability("trading_list_accounts", "List only accounts granted to this credential. "
+                                 "Use the explicit account id on all plan and command calls.",
+                                 Empty, Record, frozenset({"trading:read"}), "read", list_accounts))
     entries = [
+        ("trading_archive_orders", s.ArchiveQuery, "read", archive_query.orders),
+        ("trading_archive_detail", s.ArchiveDetail, "read", archive_query.detail),
         ("trading_get_state", s.StateQuery, "read", lambda db, a, q: service.state(db, a, q)),
+        ("trading_monthly_pnl", s.MonthlyQuery, "read", monthly.history),
+        ("trading_monthly_orders", s.MonthlyOrdersQuery, "read", monthly.orders),
+        ("trading_equity_history", s.EquityHistoryQuery, "read", equity.history),
         ("trading_list_events", s.EventQuery, "read", service.list_events),
         ("trading_get_plan", s.PlanQuery, "read", lambda db, a, q: service.plan_view(db, service.plan(db, a, q.plan_id))),
         ("trading_preview_plan", s.PlanQuery, "read", lambda db, a, q: service.preview(db, a, service.plan(db, a, q.plan_id))),
@@ -24,5 +38,5 @@ def register(registry):
                 return op(db, service.account(db, q.account_id, ctx, write=write), q)
             with transaction() as session:
                 return op(session, service.account(session, q.account_id, ctx, write=write), q)
-        registry.register(Capability(name, "Demo-only durable trading. Mobile approval, explicit account grant and fixed revision required. Accepted is not filled; query the same command after timeout.",
+        registry.register(Capability(name, "Account-scoped MT4 trading. Mobile approval, explicit account grant and fixed revision required. Accepted is not filled; query the same command after timeout.",
                                      model, Record, frozenset({"trading:" + effect}), effect, handler))

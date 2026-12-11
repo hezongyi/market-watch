@@ -32,6 +32,7 @@ import {
 import { api, errorMessage } from "../api";
 import type { MobileMarket } from "./market";
 import type { MarketTransportState } from "../advanced/providerSubscriptions";
+import PagePullRefresh from "./PagePullRefresh";
 import MobileSheet from "./MobileSheet";
 import { MobileOverlaysProvider, MobileConfirm } from "./WatchOverlays";
 import { Button } from "./components/ui/button";
@@ -41,6 +42,7 @@ import {
   CollapsibleTrigger,
 } from "./components/ui/collapsible";
 import type { useMobileShell } from "./shell";
+import type { TradingSession } from "./trading/trading";
 
 type Panel = "timezone" | "briefings" | "position" | "connection" | "notifications" | "about" | "update";
 const titles: Record<Panel, string> = {
@@ -105,6 +107,7 @@ export default function MorePage({
   records,
   logout,
   report,
+  tradingSession,
 }: {
   online: boolean;
   profile?: Profile;
@@ -117,7 +120,10 @@ export default function MorePage({
   records(): void;
   logout(): Promise<void>;
   report(message: string): void;
+  tradingSession: TradingSession;
 }) {
+  const surface = useRef<HTMLElement>(null);
+  const [pulling, setPulling] = useState(false);
   const display = useContext(DisplayPreferences);
   const briefingBack=useRef<(()=>boolean)|undefined>(undefined);
   const [briefingDirty,setBriefingDirty]=useState(false);
@@ -219,6 +225,7 @@ export default function MorePage({
         : "未启用";
   return (
     <section
+      ref={surface}
       className="mobile-content mobile-more mobile-controls"
       hidden={!visible}
       aria-label="更多设置"
@@ -230,39 +237,26 @@ export default function MorePage({
           </span>
           <h1>我的守望</h1>
         </header>
-        <section className="mobile-setting-group" aria-labelledby="more-market">
-          <h2 id="more-market">服务与通知</h2>
-          <div>
-            <Setting
-              icon={<Wifi />}
-              label="连接状态"
-              value={sse}
-              onClick={() => setPanel("connection")}
-            />
-            <Setting
-              icon={<Bell />}
-              label="后台通知"
-              value={notificationState}
-              onClick={() => setPanel("notifications")}
-            />
-            <Setting icon={<Newspaper />} label="市场简报" value="每日晨报" onClick={() => {setBriefingTarget(undefined);setPanel("briefings");}} />
-            <Setting
-              icon={<History />}
-              label="告警记录"
-              value="触发与异常"
-              onClick={records}
-            />
-          </div>
-        </section>
+        <PagePullRefresh surface={surface} enabled={visible && online && !panel && !logsOpen && !switchServer}
+          refreshing={pulling} refresh={() => { if (!refreshing) {setPulling(true); void refresh().finally(() => setPulling(false));} }} />
         <section className="mobile-setting-group" aria-labelledby="more-tools">
           <h2 id="more-tools">行情与工具</h2>
           <div>
+            <Setting icon={<Newspaper />} label="市场简报" value="每日晨报" onClick={() => {setBriefingTarget(undefined);setPanel("briefings");}} />
+            <Setting icon={<Calculator />} label="头寸计算" value="MT4 · USD" onClick={() => setPanel("position")} />
             <Link to="/data" state={{ fromMore: true }} className="mobile-setting-row" aria-label="数据">
               <span className="more-setting-icon" aria-hidden="true"><Database /></span>
               <span className="more-setting-label">数据</span><small>自建行情与来源</small>
               <ChevronRight aria-hidden="true" />
             </Link>
-            <Setting icon={<Calculator />} label="头寸计算" value="MT4 · USD" onClick={() => setPanel("position")} />
+          </div>
+        </section>
+        <section className="mobile-setting-group" aria-labelledby="more-market">
+          <h2 id="more-market">服务与通知</h2>
+          <div>
+            <Setting icon={<Wifi />} label="连接状态" value={sse} onClick={() => setPanel("connection")} />
+            <Setting icon={<Bell />} label="后台通知" value={notificationState} onClick={() => setPanel("notifications")} />
+            <Setting icon={<History />} label="告警记录" value="触发与异常" onClick={records} />
           </div>
         </section>
         <section className="mobile-setting-group" aria-labelledby="more-app">
@@ -324,6 +318,7 @@ export default function MorePage({
         </Button>
         <LogsSheet
           open={logsOpen}
+          tradingSession={tradingSession}
           close={() => setLogsOpen(false)}
           records={() => {
             pendingLogRecords.current = true;

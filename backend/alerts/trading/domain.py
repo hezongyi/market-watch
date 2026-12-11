@@ -33,7 +33,7 @@ def blockers(account, at):
     result = []
     if not account.enabled:
         result.append("ACCOUNT_DISABLED")
-    if account.identity.get("environment") != "demo":
+    if account.identity.get("environment") not in {"live", "demo"}:
         result.append("DEMO_ONLY")
     if not account.observed_at or not 0 <= at - account.observed_at <= FRESH_MS:
         result.append("BRIDGE_OFFLINE")
@@ -47,9 +47,13 @@ def blockers(account, at):
     return result
 
 
-def check_intent(account, payload, at, *, risk_limit):
+def check_intent(account, payload, at, *, risk_limit, preview_only=False):
     intent = Action.model_validate(payload)
     blocked = blockers(account, at)
+    if preview_only:
+        blocked = [b for b in blocked if b not in {"ACCOUNT_DISABLED", "TRADING_ALLOWED"}]
+    if intent.protection_policy == "explicit_clear_sl_demo_v1" or (intent.action == "modify" and intent.sl is not None and D(intent.sl) <= 0):
+        fail("STOP_REQUIRED", "必须保留有效止损")
     if blocked:
         fail("NOT_READY", ", ".join(blocked))
     snap = account.snapshot
@@ -127,18 +131,23 @@ def check_intent(account, payload, at, *, risk_limit):
         if D(rule["margin_per_lot"]) * D(intent.lots) > D(snap["free_margin"]):
             fail("MARGIN_LIMIT", "Insufficient observed free margin")
     if intent.action in {"open", "modify"}:
+        from .equity import check_change
+        check_change(account, intent, ticket, reference, rule, at)
+        repair = (intent.action == "modify" and intent.price is None and intent.sl is not None and
+                  (D(ticket["sl"]) <= 0 or (D(intent.sl) - D(ticket["sl"])) * (1 if buy else -1) > 0))
         total = loss
         for row in snap["orders"]:
             if ticket and row["ticket"] == ticket["ticket"]:
                 continue
             contract = next((r for r in snap["instruments"] if r["symbol"] == row["symbol"]), None)
-            if not contract or D(row["sl"]) <= 0:
+            contract = contract or row.get("valuation")
+            if not contract or D(contract["tick_size"]) <= 0 or D(contract["tick_value"]) <= 0 or D(row["sl"]) <= 0:
+                if repair:
+                    continue
                 fail("ACCOUNT_RISK_UNKNOWN", "All active account exposure needs known protection/rules")
             total += (max(D(0), (D(row["open_price"]) - D(row["sl"])) * (1 if row["order_type"].startswith("buy") else -1)) /
                       D(contract["tick_size"]) * D(contract["tick_value"]) * D(row["lots"]) * rate)
-        if intent.action == "modify" and not D(payload.get("sl", ticket["sl"])) and intent.protection_policy != "explicit_clear_sl_demo_v1":
-            fail("ACCOUNT_RISK_UNKNOWN", "Cleared protection cannot satisfy a finite approved account risk budget")
-        if total > D(risk_limit) and intent.protection_policy != "explicit_clear_sl_demo_v1":
+        if total > D(risk_limit):
             fail("ACCOUNT_RISK_LIMIT", "Cumulative protected exposure exceeds approved account limit")
     return {"symbol": intent.symbol, "quote": quote, "rule_version": rule["version"],
-            "terminal_check_required": True, "account_risk_unknown": intent.protection_policy == "explicit_clear_sl_demo_v1"}
+            "terminal_check_required": True, "account_risk_unknown": False}

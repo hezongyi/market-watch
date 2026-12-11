@@ -31,6 +31,8 @@ import { useMobileShell } from "./shell";
 import { mobileMarket, type MobileMarket } from "./market";
 import WatchPage from "./WatchPage";
 import DataPage from "./DataPage";
+import { TradingSession } from "./trading/trading";
+import type { ArchivedTrade } from "./trading/ArchivePanel";
 import TradingPage from "./trading/TradingPage";
 import { logEvent, logFailure, setLogProfile } from "./logs";
 import AlertsPage from "./AlertsPage";
@@ -54,8 +56,8 @@ type Series = {
 const pages = [
   { path: "/", label: "自选", Icon: List },
   { path: "/chart", label: "图表", Icon: CandlestickChart },
-  { path: "/alerts", label: "告警", Icon: Bell },
   { path: "/trading", label: "交易", Icon: ArrowLeftRight },
+  { path: "/alerts", label: "告警", Icon: Bell },
   { path: "/more", label: "更多", Icon: Ellipsis },
 ];
 export default function MobileApp() {
@@ -110,6 +112,7 @@ export default function MobileApp() {
     const target = profile || profileFor(window.location.origin, "anonymous");
     return Object.fromEntries(["图表", "自选", "数据", "告警", "更多", "行情"].map(module => [module, (value: string) => logFailure(module, "运行反馈", value, undefined, target)]));
   }, [profile?.origin, profile?.subject, profile?.generation]);
+  const tradingSession = useMemo(() => new TradingSession(profile), [profile?.origin, profile?.subject, profile?.generation]);
   const preparation = useMemo(() => profile && verified
     ? mobileChartPreparation(profile) : undefined,
     [profile?.origin, profile?.subject, profile?.generation, verified]);
@@ -407,6 +410,19 @@ export default function MobileApp() {
       navigate("/chart?event="+encodeURIComponent(event.id));
     }catch(error){restore();report(errorMessage(error));}
   };
+  function openTradeChart(t:ArchivedTrade) {
+    const c=t.chart;
+    if(!c?.symbol||!c.open_ms||!c.close_ms||!t.open_price||!t.close_price)return;
+    const hours=(c.close_ms-c.open_ms)/3600000;
+    const target:AlertChartTarget={eventId:"trade-"+t.id,token:Date.now(),symbol:c.symbol,
+      resolution:hours<2?"1":hours<16?"15":hours<120?"60":hours<720?"240":"1D",
+      anchorMs:c.open_ms,occurredAtMs:c.open_ms,anchorKind:"intrabar-time",price:t.open_price,threshold:"",
+      observed:"",unit:"价格",leftKind:"price",summary:[t.symbol,t.side,t.lots].filter(Boolean).join(" · "),
+      trade:{endMs:c.close_ms,exit:t.close_price,sl:t.sl,source:c.source||"",symbolName:t.symbol}};
+    eventReturn.current={path:location.pathname+location.search,restore:()=>{}};eventActive.current=true;
+    setEventTarget(target);setChartTarget(target);setSymbol(target.symbol);setEventError("");
+    navigate("/chart?event="+encodeURIComponent(target.eventId));
+  }
   async function logout() {
     if (signingOut.current) return;
     signingOut.current = true;
@@ -634,12 +650,13 @@ export default function MobileApp() {
                 report={scopedReports["告警"]}
               />
             )}
-            {profile && location.pathname === "/trading" && (
+            {profile && (location.pathname === "/trading" || eventTarget?.trade) && (<div hidden={location.pathname!=="/trading"} style={{display:location.pathname==="/trading"?"contents":"none"}}>
               <TradingPage key={JSON.stringify([profile.origin, profile.subject, profile.generation])}
-                online={state === "online" && verified} target={new URLSearchParams(location.search)} />
+                session={tradingSession} openChart={openTradeChart} online={state === "online" && verified && location.pathname==="/trading"} target={new URLSearchParams(location.search)} /></div>
             )}
             {profile && (
               <MorePage
+                tradingSession={tradingSession}
                 profile={profile}
                 visible={location.pathname === "/more"}
                 openChart={ticker=>void select({ticker},"D1").then(()=>navigate("/chart?from=briefing",{replace:true})).catch(error=>report(errorMessage(error)))}

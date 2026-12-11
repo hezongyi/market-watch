@@ -23,7 +23,7 @@ class Identity(Input):
     broker: str = Field(min_length=1, max_length=100)
     server: str = Field(min_length=1, max_length=100)
     login: str = Field(min_length=1, max_length=32, pattern=r"^\d+$")
-    environment: Literal["demo"]
+    environment: Literal["demo", "live"]
     currency: Literal["USD", "CHF"]
     terminal_id: Identifier
 
@@ -67,7 +67,18 @@ class Quote(Input):
 OrderType = Literal["buy", "sell", "buy_limit", "sell_limit", "buy_stop", "sell_stop"]
 
 
+class StopValuation(Input):
+    tick_size: Price
+    tick_value: Price
+    observed_at: int = Field(ge=0)
+    bid: Price
+    ask: Price
+
+
 class Order(Input):
+    open_time: str | None = None
+    close_time: str | None = None
+    valuation: StopValuation | None = None
     ticket: Identifier
     symbol: str
     order_type: OrderType
@@ -83,7 +94,17 @@ class Order(Input):
     profit: Price = "0"
 
 
+class CashOperation(Input):
+    ticket: Identifier
+    broker_time: int = Field(ge=0)
+    amount: Price
+
+
 class Snapshot(Input):
+    broker_credit: Price | None = None
+    closed_net: Price | None = None
+    broker_clock: int | None = Field(default=None, ge=0)
+    cash_operations: list[CashOperation] | None = None
     identity: Identity
     sequence: int = Field(gt=0)
     captured_at: int = Field(gt=0)
@@ -269,6 +290,29 @@ class AccountQuery(Input):
     account_id: Identifier
 
 
+class EquityHistoryQuery(AccountQuery):
+    period: Literal["7", "30", "3m", "6m", "year"] = "30"
+    year: int | None = Field(default=None, ge=2000, le=2100)
+    granularity: Literal["hour", "day"] = "hour"
+
+
+class EquityReference(AccountQuery):
+    year: int | None = Field(ge=2000, le=2100)
+    expected_year: int | None = Field(ge=2000, le=2100)
+    idempotency_key: Identifier
+
+
+class ResumeEquity(AccountQuery):
+    paused_at: int = Field(gt=0)
+    idempotency_key: Identifier
+
+
+class ExecutionSwitch(AccountQuery):
+    environment: Literal["demo", "live"]
+    enabled: bool
+    idempotency_key: Identifier
+
+
 class StateQuery(AccountQuery):
     order_offset: int = Field(default=0, ge=0)
     history_offset: int = Field(default=0, ge=0)
@@ -320,3 +364,30 @@ class Receipt(Input):
     state: Literal["executing", "succeeded", "rejected", "unknown"]
     evidence: dict
     occurred_at: int | None = None
+
+
+class ArchiveQuery(Input):
+    account_id: Identifier
+    group: Literal["closed", "pending_history", "cash", "held"] = "closed"
+    symbol: str | None = Field(default=None, max_length=80)
+    start: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    end: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    cursor: str | None = Field(default=None, max_length=100)
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+class ArchiveDetail(Input):
+    account_id: Identifier
+    id: str = Field(min_length=64, max_length=64)
+
+
+class MonthlyQuery(AccountQuery):
+    year: int | None = Field(default=None, ge=1900, le=9998)
+
+
+class MonthlyOrdersQuery(AccountQuery):
+    year: int = Field(ge=1900, le=9998)
+    month: int = Field(ge=1, le=12)
+    mode: Literal["equity", "realized"] = "equity"
+    cursor: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1, le=200)

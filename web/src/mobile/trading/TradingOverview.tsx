@@ -1,105 +1,112 @@
-import { displayTime, displayClock } from "../displayTime";
-import { money, price } from "./format";
-import type { Account } from "./trading";
+import { useEffect, useState } from "react";
+import { readSnapshot } from "../cache";
+import { Info } from "lucide-react";
+import { errorMessage } from "../../api";
+import MobileSelect from "../MobileSelect";
+import MobileSheet from "../MobileSheet";
+import { Button } from "../components/ui/button";
+import { displayTime } from "../displayTime";
+import EquityChart from "./EquityChart";
+import MonthlyPnl, {type MonthlySelection} from "./MonthlyPnl";
+import { money } from "./format";
+import { equityReadingKeys, trading, type EquityReading, type TradingSession, type Account } from "./trading";
 
-export default function TradingOverview({
-  account,
-  readAt,
-}: {
-  account: Account;
-  readAt?: number;
+// Disk restoration only supplies display values. A newer broker read always wins.
+function useLastReading(session: TradingSession, key: string) {
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    if (!session.profile || session.readings.has(key)) return;
+    let active = true;
+    void readSnapshot<EquityReading>(session.profile, key).then(row => {
+      if (active && row && !session.readings.has(key)) {
+        session.readings.set(key, row.value);
+        redraw(n => n + 1);
+      }
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [session, key]);
+  return session.readings.get(key);
+}
+
+export default function TradingOverview({ session, account, online, unavailable, active, refresh, changed, selectMonth }: {
+  session: TradingSession; account: Account; online: boolean; unavailable: boolean; active: boolean; refresh: number; changed(): void; selectMonth(value:MonthlySelection):void;
 }) {
-  const {
-    identity: { currency },
-    snapshot,
-  } = account;
-  const quotes = Object.entries(snapshot.quotes || {});
-  const connections = [
-    ["EA", snapshot.ea_online, "在线", "离线"],
-    ["券商", snapshot.broker_online, "在线", "离线"],
-    ["交易许可", snapshot.trading_allowed, "已开启", "已关闭"],
-  ] as const;
+  const [details, setDetails] = useState(false);
+  const [confirm, setConfirm] = useState<{ at: number; key: string }>();
+  const [reference, setReference] = useState<{ year: number | null; previous: number | null; key: string }>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const { snapshot, equity_risk: risk, identity: { currency } } = account;
+  const keys = equityReadingKeys(account);
+  const lastReal = useLastReading(session, keys.real), savedDrawdown = useLastReading(session, keys.drawdown);
+  const lastDrawdown = risk?.year == null || savedDrawdown?.year === risk.year ? savedDrawdown : undefined;
+  const value = risk?.real_equity ?? lastReal?.value;
+  const currentPct = risk?.percent == null ? null : Number(risk.percent);
+  const pct = currentPct ?? (lastDrawdown ? Number(lastDrawdown.value) : null);
+  const band = currentPct == null ? lastDrawdown?.band : risk?.band;
+  const retained = (risk?.real_equity == null && value != null) || (currentPct == null && pct != null);
+  function close() { setDetails(false); setConfirm(undefined); setReference(undefined); setError(""); }
+  async function applyReference() {
+    if (!reference) return;
+    setBusy(true); setError("");
+    try { await trading.setEquityYear(account.id, reference.year, reference.previous, reference.key); changed(); close(); }
+    catch (e) { setError(errorMessage(e)); }
+    finally { setBusy(false); }
+  }
+  async function resume() {
+    if (!confirm) return;
+    setBusy(true); setError("");
+    try { await trading.resumeEquity(account.id, confirm.at, confirm.key); changed(); close(); }
+    catch (e) { setError(errorMessage(e)); }
+    finally { setBusy(false); }
+  }
 
-  return (
-    <>
-      <section className="trading-assets" aria-label="账户资金">
-        <dl>
-          <div className="trading-equity">
-            <dt>
-              账户权益 <span>{currency}</span>
-            </dt>
-            <dd>{money(snapshot.equity)}</dd>
-          </div>
-          <div>
-            <dt>余额 {currency}</dt>
-            <dd>{money(snapshot.balance)}</dd>
-          </div>
-          <div>
-            <dt>可用保证金 {currency}</dt>
-            <dd>{money(snapshot.free_margin)}</dd>
-          </div>
-        </dl>
-      </section>
-      <h2>终端状态</h2>
-      <dl className="trading-connections">
-        {connections.map(([label, value, enabled, disabled]) => (
-          <div key={label}>
-            <dt>{label}</dt>
-            <dd data-on={value === true}>
-              {value == null ? "未知" : value ? enabled : disabled}
-            </dd>
-          </div>
-        ))}
-      </dl>
-      <div className="trading-section-title">
-        <h2>券商报价</h2>
-        <small>{readAt && `读取于 ${displayClock(readAt)}`}</small>
+  const monthly = <MonthlyPnl accountId={account.id} currency={currency} active={active && online} refresh={refresh} hour={Math.floor((snapshot.captured_at || 0) / 3600000)} select={selectMonth}/>;
+  if (account.identity.environment==="archived") return <><EquityChart archived session={session} accountId={account.id} currency={currency}
+    active={active && online} year={new Date().getFullYear()} refresh={refresh} complete hour={0} />{monthly}</>;
+  return <>
+    <section className="trading-assets" aria-label="账户资金">
+      <button type="button" className="equity-head" onClick={() => setDetails(true)} aria-haspopup="dialog">
+        <span className="equity-primary"><span className="equity-label">真实权益 <small>{currency}</small> <Info size={13} /></span>
+          <strong>{value == null ? "待计算" : money(value)}</strong></span>
+        <span className="equity-comparison"><span className="equity-label">最大回撤</span>
+          <b data-band={band}>{pct == null ? "待计算" : (pct < 0 ? "−" : pct > 0 ? "+" : "") + Math.abs(pct).toFixed(2) + "%"}</b></span>
+      </button>
+      <dl className="equity-facts">{[["账户权益", snapshot.equity], ["余额", snapshot.balance], ["可用保证金", snapshot.free_margin]].map(([label, amount]) =>
+        <div key={label}><dt>{label}</dt><dd>{amount == null ? "—" : money(amount)}</dd></div>)}</dl>
+    </section>
+    <EquityChart key={account.id} session={session} accountId={account.id} currency={currency} active={active && online} year={risk?.calendar_year ?? risk?.year ?? new Date().getFullYear()}
+      refresh={refresh} complete={!!risk?.hour_complete} hour={Math.floor((snapshot.captured_at || 0) / 3600000)} />
+    {monthly}
+    <MobileSheet title={confirm ? "恢复本账户开仓？" : "真实权益与年度回撤"} open={details} dismissible={!busy} close={close}>
+      <div className="mobile-trading equity-detail">
+        {confirm ? <p>恢复后，已批准计划可以继续新增风险。每次提交仍会试算年度回撤。</p> : <>
+          <p>假设所有持仓按止损价退出，所有挂单按委托价成交后也按止损价退出，账户预计剩余的金额。跳空、滑点和成交费用会影响实际结果。</p>
+          {retained && <p>概览保留了上次有效的计算结果。</p>}
+          {risk?.reason && <p>{risk.reason}</p>}
+          {risk?.paused && <p>已暂停开仓</p>}
+          {risk?.basis_reason && <p role="status">{risk.basis_reason}</p>}
+          <dl className="mobile-facts">
+            <div><dt>风控年度</dt><dd><MobileSelect label="风控参考年度" disabled={busy || unavailable || !risk?.years?.length}
+              value={String(reference ? reference.year ?? "auto" : risk?.fixed_year ?? "auto")}
+              items={[{value:"auto", label:"跟随当前年度"}, ...(risk?.years || []).map(y => ({value:String(y), label:y+" 年"}))]}
+              onChange={v => { const year = v === "auto" ? null : Number(v); setError("");
+                setReference(year === (risk?.fixed_year ?? null) ? undefined : {year, previous:risk?.fixed_year ?? null, key:crypto.randomUUID()}); }} /></dd></div>
+            {reference && <div><dt>切换后重新计算</dt><dd><Button disabled={busy || unavailable} onClick={() => void applyReference()}>应用参考年度</Button></dd></div>}
+            <div><dt>当前参考年度</dt><dd>{risk?.year ?? "—"} · UTC+8</dd></div>
+            <div><dt>开始观测</dt><dd>{displayTime(risk?.started_at ?? undefined)}</dd></div>
+            <div><dt>账户权益高点</dt><dd>{money(risk?.peak ?? undefined)} {currency}</dd></div>
+            {risk?.difference != null && <div><dt>距比较高点</dt><dd>{money(risk.difference)} {currency}</dd></div>}
+            <div><dt>高点时间</dt><dd>{displayTime(risk?.peak_at ?? undefined)}</dd></div>
+            {risk?.adjusted_peak && Number(risk.peak) !== Number(risk.adjusted_peak) && <div><dt>出入金校正后高点</dt><dd>{money(risk.adjusted_peak)} {currency}</dd></div>}
+          </dl>
+          <p className="more-description">卡片的「最大回撤」表示当前真实权益相对所选年度账户权益高点的变化，已校正出入金。达到 5% 提醒关注，达到 10% 预警，超过 15% 暂停新增风险。撤单、减仓和收紧止损仍可操作。</p>
+        </>}
+        {error && <p role="alert">{error}</p>}
+        {risk?.paused && !reference && <Button disabled={busy || unavailable || currentPct == null || currentPct < -15}
+          onClick={() => confirm ? void resume() : risk.paused_at && setConfirm({ at: risk.paused_at, key: crypto.randomUUID() })}>{busy ? "处理中…" : confirm ? "确认恢复开仓" : "手动恢复开仓"}</Button>}
+        {risk?.paused && (currentPct == null || currentPct < -15) && <p className="more-description">回撤回到 15% 以内且数据有效后可恢复。</p>}
       </div>
-      {quotes.length > 0 ? (
-        <table className="trading-quotes">
-          <thead>
-            <tr>
-              <th scope="col">品种</th>
-              <th scope="col">买价 Bid</th>
-              <th scope="col">卖价 Ask</th>
-            </tr>
-          </thead>
-          <tbody>
-            {quotes.map(([symbol, q]) => (
-              <tr key={symbol}>
-                <th scope="row">
-                  {symbol}
-                  <small>
-                    {q.observed_at
-                      ? displayTime(q.observed_at, true)
-                      : "等待新报价"}
-                  </small>
-                </th>
-                <td>{price(q.bid)}</td>
-                <td>{price(q.ask)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      ) : (
-        <p className="trading-empty">暂无券商报价</p>
-      )}
-      <p className="trading-caption">
-        账户金额以 {currency} 计；计划风险上限以 USD 计。
-        {currency === "CHF" &&
-          "风险按券商 USDCHF Bid 换算，汇率过期时停止新增风险。"}
-      </p>
-      {currency === "CHF" && (
-        <p className="trading-caption">
-          USDCHF 换算报价：
-          {snapshot.usd_chf_quote
-            ? `Bid ${price(snapshot.usd_chf_quote.bid)} / Ask ${price(snapshot.usd_chf_quote.ask)} · ${snapshot.usd_chf_quote.observed_at ? displayTime(snapshot.usd_chf_quote.observed_at) : "等待新报价"}`
-            : "尚未同步"}
-        </p>
-      )}
-      <p className="trading-caption">
-        Windows 或 EA 离线时，动态管理暂停。已有挂单和止损止盈仍由券商处理。
-      </p>
-    </>
-  );
+    </MobileSheet>
+  </>;
 }

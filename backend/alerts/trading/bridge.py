@@ -39,7 +39,7 @@ def fence(acct, generation):
 
 def sync(db, acct, generation, snapshot):
     fence(acct, generation)
-    if snapshot.identity.model_dump() != acct.identity:
+    if any(acct.identity.get(k) != v for k, v in snapshot.identity.model_dump().items()):
         fail("IDENTITY_MISMATCH", "Broker/server/login/environment/currency/terminal must match binding")
     if snapshot.sequence <= acct.sequence:
         fail("SNAPSHOT_SEQUENCE", "Snapshot is old or repeated")
@@ -64,7 +64,12 @@ def sync(db, acct, generation, snapshot):
         from .reconciliation import record_snapshot
 
         record_snapshot(db, acct, incoming)
+    from .archive import capture
+    capture(db, acct, incoming, acct.snapshot if acct.snapshot.get("archive_started") else {})
+    incoming["archive_started"] = True if incoming["complete"] and incoming["broker_online"] else acct.snapshot.get("archive_started", False)
     incoming.setdefault("protection_conflicts", acct.snapshot.get("protection_conflicts", {}))
+    from .equity import observe
+    observe(db, acct, incoming)
     acct.snapshot = incoming
     acct.sequence = snapshot.sequence
     acct.observed_at = now_ms()
@@ -175,7 +180,8 @@ def receipt(db, acct, generation, body):
                         if other["ticket"] == fact.ticket:
                             continue
                         contract = next((r for r in acct.snapshot.get("instruments", []) if r["symbol"] == other["symbol"]), None)
-                        if not contract or D(other["sl"]) <= 0:
+                        contract = contract or other.get("valuation")
+                        if not contract or D(contract["tick_size"]) <= 0 or D(contract["tick_value"]) <= 0 or D(other["sl"]) <= 0:
                             violations.append("filled_account_risk_unknown")
                             break
                         total += (max(D(0), (D(other["open_price"]) - D(other["sl"])) * (1 if other["order_type"].startswith("buy") else -1)) /

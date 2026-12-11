@@ -14,8 +14,8 @@ if(!$configPath.StartsWith($root,[StringComparison]::OrdinalIgnoreCase) -or
     throw 'Python and private config must belong to the separate installation'
 }
 $binding=Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
-if($binding.identity.environment -ne 'demo' -or $binding.identity.currency -notin @('USD','CHF')) {
-    throw 'Only the exact USD/CHF Demo binding is supported'
+if($binding.identity.environment -notin @('demo','live') -or $binding.identity.currency -notin @('USD','CHF')) {
+    throw 'Only the exact USD/CHF MT4 binding is supported'
 }
 $modulePattern='(?:^|\s)-m\s+adapters\.mt4\.agent\.agent(?:\s|$)'
 $configPattern='(?:^|\s)--config\s+(?:"'+[regex]::Escape($configPath)+'"|'+[regex]::Escape($configPath)+')(?:\s|$)'

@@ -1,6 +1,7 @@
 import { createContext } from "react";
 import type { AlertEvent } from "../advanced/chartAlerts";
 export type AlertChartTarget = {
+  trade?: {endMs:number;exit:string;sl?:string;source:string;symbolName:string};
   compositeRevision?: string;
   historyVersion?: string;
   eventId: string;

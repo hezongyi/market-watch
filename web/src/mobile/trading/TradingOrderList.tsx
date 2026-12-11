@@ -1,0 +1,73 @@
+import { ChevronRight } from "lucide-react";
+import { netProfit } from "./orderPnl";
+import { decimalPlaces, displayDecimal, money, price } from "./format";
+import { orderTypes, type Account, type Order } from "./trading";
+type Snapshot = Account["snapshot"];
+
+const side = (order: Order) => order.order_type.startsWith("buy") ? "buy" : "sell";
+const orderType = (order: Order) => orderTypes.find(t => t.value === order.order_type)?.label || order.order_type;
+const protection = (value: string) => Number(value) === 0 ? "未设" : price(value);
+const timeLabel = (order: Order) => ({ position: "开仓", pending: "挂单", closed: "平仓", cancelled: "撤单" })[order.status];
+
+export function Profit({ value }: { value?: string | null }) {
+  if (value == null) return <>未知</>;
+  const amount = money(value);
+  const sign = amount === "0.00" ? 0 : Math.sign(Number(value));
+  return <span className={sign > 0 ? "trade-gain" : sign < 0 ? "trade-loss" : undefined}>{sign > 0 && "+"}{amount}</span>;
+}
+
+function PositionPrices({ order, quote, tickSize }: {
+  order: Order; quote?: NonNullable<Snapshot["quotes"]>[string]; tickSize?: string;
+}) {
+  const valuation = order.valuation;
+  const latest = valuation && (!quote || valuation.observed_at > quote.observed_at) ? valuation : quote;
+  const current = side(order) === "buy" ? latest?.bid : latest?.ask;
+  const places = Math.max(decimalPlaces(tickSize ?? valuation?.tick_size), decimalPlaces(order.open_price), decimalPlaces(current));
+  return <span className="order-prices">
+    <span><span className="sr-only">入场价 </span>{displayDecimal(order.open_price, places)}</span>
+    <span aria-hidden="true">→</span>
+    <span><span className="sr-only">当前价 </span>{current ? displayDecimal(current, places) : "—"}</span>
+  </span>;
+}
+
+export function TradingOrderList({ orders, snapshot, onSelect }: {
+  orders: Order[]; snapshot: Snapshot; onSelect(order: Order): void;
+}) {
+  return <div className="trading-order-list">{orders.map(order => {
+    const rule = snapshot.instruments?.find(item => item.symbol === order.symbol);
+    const position = order.status === "position";
+    const pending = order.status === "pending";
+    return <button className="trading-order-row" type="button" aria-haspopup="dialog"
+      key={JSON.stringify([order.ticket, order.status, order.lots, order.broker_time])} onClick={() => onSelect(order)}>
+      <span className="order-line">
+        <span className="order-identity"><strong>{order.symbol}</strong>
+          <small>{side(order)} {displayDecimal(order.lots, decimalPlaces(rule?.lot_step))}</small></span>
+        <b>{pending ? price(order.open_price) : order.status === "cancelled" ? "已撤单" :
+          <Profit value={netProfit(order)} />}</b>
+      </span>
+      {position ? <PositionPrices order={order} quote={snapshot.quotes?.[order.symbol]} tickSize={rule?.tick_size} /> :
+        <span className="order-secondary">{pending ? orderType(order) : `${timeLabel(order)} ${order.broker_time || "时间未知"}`}
+          <ChevronRight size={14} aria-hidden="true" /></span>}
+    </button>;
+  })}</div>;
+}
+
+export function TradingOrderFacts({ order, currency, lotStep }: { order: Order; currency: string; lotStep?: string }) {
+  const closed = order.status === "closed";
+  const pending = order.status === "pending" || order.status === "cancelled";
+  return <div className="mobile-trading trading-order-detail">
+    <strong>{order.symbol} · {orderType(order)} {displayDecimal(order.lots, decimalPlaces(lotStep))} 手</strong>
+    <dl className="mobile-facts">
+      <div><dt>订单号</dt><dd>#{order.ticket}</dd></div>
+      <div><dt>{pending ? "挂单价" : "开仓价"}</dt><dd>{price(order.open_price)}</dd></div>
+      {closed && <div><dt>平仓价</dt><dd>{price(order.close_price ?? undefined)}</dd></div>}
+      <div><dt>止损 / 止盈</dt><dd>{protection(order.sl)} / {protection(order.tp)}</dd></div>
+      <div><dt>{timeLabel(order)}时间（券商）</dt><dd>{order.broker_time || "未知"}</dd></div>
+      {(order.status !== "pending") && <>
+        <div><dt>{order.status === "position" ? "浮动盈亏" : "交易盈亏"}（{currency}）</dt><dd><Profit value={order.profit} /></dd></div>
+        <div><dt>佣金 / 隔夜费（{currency}）</dt><dd>{money(order.commission ?? undefined)} / {money(order.swap ?? undefined)}</dd></div>
+      </>}
+      {!pending && <div><dt>{closed ? "已实现净盈亏" : "净浮盈亏"}（{currency}）</dt><dd><Profit value={netProfit(order)} /></dd></div>}
+    </dl>
+  </div>;
+}

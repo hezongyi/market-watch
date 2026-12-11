@@ -10,7 +10,7 @@ from .domain import ACTIVE, blockers, check_intent, digest, fail, order_hash
 from .schemas import PlanSpec, StateQuery
 
 
-def account(db, account_id, ctx=None, *, write=False):
+def account(db, account_id, ctx=None, *, write=False, allow_unknown=False):
     # Serializes browser/MCP/worker/bridge on the same account, not on credentials.
     row = db.scalar(select(m.Account).where(m.Account.id == account_id).with_for_update())
     if row is None:
@@ -19,11 +19,13 @@ def account(db, account_id, ctx=None, *, write=False):
         grant = db.get(m.Grant, (ctx.agent_id, account_id))
         if not grant or (write and not grant.write):
             fail("FORBIDDEN", "Credential is not granted this account/action")
-    if write and db.scalar(select(m.Command.id).where(m.Command.account_id == account_id,
+    if write and row.identity["environment"] == "archived":
+        fail("FORBIDDEN", "Archived account is read-only")
+    if write and not allow_unknown and db.scalar(select(m.Command.id).where(m.Command.account_id == account_id,
                                                      m.Command.state == "unknown")):
         fail("RESULT_UNKNOWN", "Account mutations are frozen until the broker result is verified")
-    if row.identity["environment"] != "demo":
-        fail("DEMO_ONLY", "This implementation only accepts demo bindings")
+    if row.identity["environment"] not in {"demo", "live", "archived"}:
+        fail("UNSUPPORTED_ACCOUNT", "Unsupported MT4 account environment")
     return row
 
 
@@ -48,7 +50,7 @@ def event(db, acct, kind, payload, *, plan_id=None, command_id=None, key=None, o
         revision = db.get(m.Revision, (plan_id, plan_row.approved_version)) if plan_row and plan_row.approved_version else None
         note = Notification(id=ident, kind="trading", signal_id=None, status="pending" if
             revision and revision.spec.get("notify_ntfy", False) else "recorded", payload={
-                "title": labels[kind], "message": "请打开交易记录核对。确认收到通知不会批准或执行交易。",
+                "title": labels[kind] if acct.identity["environment"] == "demo" else labels[kind].replace("模拟", "实盘"), "message": "请打开交易记录核对。确认收到通知不会批准或执行交易。",
                 "context": {"trading_account_id": acct.id, "plan_id": plan_id, "command_id": command_id,
                             "trading_event_id": ident}, "severity": "info" if kind == "command_succeeded" else "warning"})
         db.add(note)
@@ -63,10 +65,47 @@ def command_view(row):
             "step_id", "payload", "state", "expires_at", "updated_at", "result")}
 
 
+def visible_accounts(db, ctx):
+    return db.scalars(select(m.Account).join(m.Grant).where(
+        m.Grant.agent_id == ctx.agent_id).order_by(m.Account.id)).all()
+
+
+def account_summary(acct):
+    return {"id": acct.id, "enabled": acct.enabled,
+            "identity": {**acct.identity, "login": "••••" + acct.identity["login"][-3:]}}
+
+
+def set_execution(db, acct, q, *, require_ready=True):
+    if q.environment != acct.identity["environment"]:
+        fail("IDENTITY_MISMATCH", "Account environment changed")
+    if acct.enabled and q.enabled:
+        return account_summary(acct)
+    if q.enabled:
+        ensure_mutable(db, acct)
+        causes = set(blockers(acct, now_ms())) - {"ACCOUNT_DISABLED"}
+        if causes and require_ready:
+            fail("NOT_READY", ", ".join(sorted(causes)))
+    for cmd in db.scalars(select(m.Command).where(m.Command.account_id == acct.id,
+                                                   m.Command.state == "accepted")):
+        cmd.state, cmd.updated_at = "rejected", now_ms()
+        cmd.result = {"reason": "account_execution_disabled"}
+        event(db, acct, "command_rejected", cmd.result, plan_id=cmd.plan_id, command_id=cmd.id)
+    for row in db.scalars(select(m.Plan).where(m.Plan.account_id == acct.id, m.Plan.state.in_(
+            {"approved", "active", "paused_entries", "expiring"}))):
+        row.state = "stopped"
+        event(db, acct, "plan_control", {"control": "stop_management", "reason": "account_execution_disabled"},
+              plan_id=row.id)
+    acct.enabled = q.enabled
+    event(db, acct, "execution_enabled" if q.enabled else "execution_disabled", {})
+    return account_summary(acct)
+
+
 def state(db, acct, query=None):
     query = query or StateQuery(account_id=acct.id)
     snap = dict(acct.snapshot)
-    snap.pop("identity", None)
+    from .equity import view as equity_view
+    for key in ("identity", "cash_operations", "broker_clock", "equity_risk"):
+        snap.pop(key, None)
     all_orders = snap.get("orders", [])
     all_history = snap.get("history", [])
     snap["orders"] = [{**o, "expected_order_hash": order_hash(o)} for o in all_orders[query.order_offset:query.order_offset + 200]]
@@ -80,10 +119,12 @@ def state(db, acct, query=None):
     blocked = blockers(acct, now_ms())
     if db.scalar(select(m.Command.id).where(m.Command.account_id == acct.id, m.Command.state == "unknown")):
         blocked.append("RESULT_UNKNOWN")
-    identity = {**acct.identity, "login": "••••" + acct.identity["login"][-3:]}
-    return {"id": acct.id, "identity": identity, "observed_at": acct.observed_at,
+    first_order = db.scalar(select(func.min(m.ArchiveOrder.opened)).where(
+        m.ArchiveOrder.account_id == acct.id)) if acct.identity["environment"] == "archived" else None
+    return {**account_summary(acct), "archive_first_year": int(first_order[:4]) if first_order else None,
+            "observed_at": acct.observed_at,
             "blockers": blocked, "snapshot": snap, "generation": acct.generation,
-            "page": page, "plans": [plan_view(db, p, with_broker_review=False) for p in plans[:20]]}
+            "equity_risk": equity_view(acct, now_ms()), "page": page, "plans": [plan_view(db, p, with_broker_review=False) for p in plans[:20]]}
 
 
 def plan(db, acct, plan_id):
@@ -185,7 +226,7 @@ def save_plan(db, acct, q):
 
 def preview(db, acct, row):
     spec = PlanSpec.model_validate(db.get(m.Revision, (row.id, row.version)).spec)
-    issues = blockers(acct, now_ms())
+    issues = [b for b in blockers(acct, now_ms()) if b not in {"ACCOUNT_DISABLED", "TRADING_ALLOWED"}]
     if acct.snapshot.get("protection_conflicts") and any(s.intent.action == "open" for s in spec.steps):
         issues.append("PROTECTION_CHANGED")
     if spec.expires_at <= now_ms():
@@ -194,6 +235,13 @@ def preview(db, acct, row):
     from ..capabilities.context import CapabilityError
     from .exits import check_exit_sizes
     for step in spec.steps:
+        if step.intent.protection_policy == "explicit_clear_sl_demo_v1" or (step.intent.action == "modify" and
+                step.intent.sl is not None and Decimal(step.intent.sl) <= 0):
+            issues.append("STOP_REQUIRED")
+            continue
+        if acct.identity["environment"] == "live" and step.condition.dynamic and step.condition.dynamic.root_policy == "submit_observed_h4_demo_v1":
+            issues.append("DEMO_POLICY")
+            continue
         if step.condition.drawing:
             from .drawing_exit import check_binding
 
@@ -220,7 +268,7 @@ def preview(db, acct, row):
             continue
         try:
             check = check_intent(acct, step.intent.model_dump(exclude_unset=True), now_ms(),
-                                 risk_limit=spec.max_account_risk_usd)
+                                 risk_limit=spec.max_account_risk_usd, preview_only=True)
             checks.append({"step_id": step.id, "check": check})
         except CapabilityError as error:
             checks.append({"step_id": step.id, "error": error.result()})
@@ -237,6 +285,9 @@ def approve_plan(db, acct, q):
         fail("VERSION_CONFLICT", "Confirmation must match the reviewed version and digest")
     if row.approved_version and row.approved_version != q.version:
         fail("APPROVAL_IN_USE", "Create a separate plan while an approved revision has exposure")
+    blocked = blockers(acct, now_ms())
+    if blocked:
+        fail("PREVIEW_BLOCKED", ", ".join(blocked))
     check = preview(db, acct, row)
     if check["issues"]:
         fail("PREVIEW_BLOCKED", ", ".join(check["issues"]))
@@ -270,6 +321,8 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
         if existing.intent_hash != expected:
             fail("IDEMPOTENCY_CONFLICT", "Request ID already has another intent")
         return command_view(existing)
+    if not acct.enabled:
+        fail("ACCOUNT_DISABLED", "Trading is disabled on this account")
     row, spec = approved(db, acct, q, allow_expired=triggered)
     step = next((s for s in spec.steps if s.id == q.step_id), None)
     if not step:
@@ -348,6 +401,8 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
 
 def control_plan(db, acct, q):
     ensure_mutable(db, acct)
+    if not acct.enabled and q.control in {"activate", "pause_entries"}:
+        fail("ACCOUNT_DISABLED", "Trading is disabled on this account")
     row, _ = approved(db, acct, q, allow_expired=q.control in {"stop_management", "archive"})
     if q.control == "archive":
         if set(blockers(acct, now_ms())) - {"ACCOUNT_DISABLED", "TRADING_ALLOWED"}:
@@ -365,6 +420,16 @@ def control_plan(db, acct, q):
         row.state = "archived"
         event(db, acct, "plan_archived", {"version": q.version}, plan_id=row.id)
         return plan_view(db, row)
+    if row.state == "archived":
+        fail("PLAN_STOPPED", "Archived plans cannot resume")
+    if q.control == "pause_entries" and row.state == "stopped":
+        fail("PLAN_STOPPED", "Reactivate the stopped plan first")
+    if q.control == "activate" and row.state == "stopped":
+        for obs in db.scalars(select(m.ConditionState).where(m.ConditionState.plan_id == row.id,
+                                                              m.ConditionState.version == q.version)):
+            if not (obs.evidence.get("consumed") or obs.evidence.get("entry_skipped")):
+                db.delete(obs)
+        event(db, acct, "plan_reactivated", {"version": q.version}, plan_id=row.id)
     row.state = {"activate": "active", "pause_entries": "paused_entries", "stop_management": "stopped"}[q.control]
     event(db, acct, "plan_control", {"control": q.control, "version": q.version}, plan_id=row.id)
     return plan_view(db, row)

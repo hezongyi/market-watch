@@ -1,6 +1,6 @@
-# Trading MCP v1 (demo candidate)
+# Trading MCP v1
 
-All eight tools are registered in `alerts.trading.capabilities`. Input schemas are generated
+All nine tools are registered in `alerts.trading.capabilities`. Input schemas are generated
 from `alerts.trading.schemas`; HTTP and MCP call the same transaction-only Interface.
 
 For the configured development Agent, official HTTPS SDK client and phone approval workflow,
@@ -8,6 +8,7 @@ see [Agent connection runbook](../runbooks/trading-mcp-agent.md).
 
 | Tool | Scope | Input model |
 | --- | --- | --- |
+| trading_list_accounts | trading:read | Empty |
 | trading_get_state | trading:read | StateQuery |
 | trading_list_events | trading:read | EventQuery |
 | trading_get_plan | trading:read | PlanQuery |
@@ -19,7 +20,10 @@ see [Agent connection runbook](../runbooks/trading-mcp-agent.md).
 
 Existing market/alert scopes grant no trading permissions. Operators must also grant the
 agent ID access to an exact account (and write separately). Bridge tokens grant no MCP
-permissions. All bindings are demo-only; no live capability exists in this candidate.
+permissions. Each demo or live binding has its own execution switch. Discovery returns masked identities and
+the switch state for each granted account. All other tools require an explicit account ID.
+A disabled account permits reading, saving and previewing drafts. Enabling execution is a
+separate authenticated phone action and does not approve a revision or restart a stopped plan.
 
 Save an immutable draft with `account_id`, `expected_version: 0`, `idempotency_key`, `spec`.
 The spec includes expiry, cumulative account risk in USD and ordered, named steps. Every
@@ -65,10 +69,18 @@ explicit Demo candidate, not confirmation of the original strategy's root-freeze
 `sl_policy=entry_break_even_v1` uses actual original entry before fees. Original-position exit
 fractions consume separate approved shares even if a partial close keeps the same ticket.
 
-Protection omission preserves; null rejects; TP0 explicitly clears. SL0 additionally requires
-`protection_policy=explicit_clear_sl_demo_v1`, is prominently reviewed as unprotected Demo
-exposure, and reports unknown account risk. The default finite-risk policy rejects SL clearing.
-Future entries remain blocked while any active account exposure has unknown risk.
+Omitting protection preserves the broker value. TP0 clears take-profit. Both environments
+require a positive effective stop on opens and modifications. Legacy Demo clear requests
+cannot execute. Closing and cancelling an unprotected ticket remain available.
+
+`trading_get_state.equity_risk` estimates all positions and pending orders at their stops in
+deposit currency. It compares this value with the observed calendar-year account equity peak
+(UTC+8), scaling the reference for broker-reported balance and credit flows. Missing quotes,
+stops or cash evidence leave the affected metric unavailable. At more than 15% drawdown an
+account latch blocks new risk until an authenticated mobile user resumes after recovery.
+Preview, submission and dispatch also test the proposed exposure. `trading_equity_history`
+returns the four hourly values per account, with actual capture time, gaps and up to 167 hours
+of moving-average warmup before the requested period. Hourly history begins on installation.
 
 `spec.notify_ntfy` defaults false. Result/unknown/rejection/management-blocked events always
 create a durable trading notification; only an approved explicit opt-in queues Outbox delivery.
@@ -105,3 +117,11 @@ A two-anchor line exit uses one existing alert version, for example:
 Use the mode defined by that version, either `intrabar` or `close`. Create and review the binding before approval. The worker consumes a matching post-fill signal while it is fresh. Simultaneous eligible exits are evaluated in approved step order and use the broker-confirmed remainder. A newly drawn or revised line requires a new review. An expired observation or ambiguous ticket relationship requires reconciliation.
 
 `trading_get_plan` includes `broker_review` for the plan's tickets. It contains the snapshot time and completeness, active orders with current SL/TP, available history with optional `close_price`, history coverage, pending command IDs, unmatched quantities, protection conflicts and pending step IDs. Use `trading_get_state` for other account exposure and freshness blockers. Compare actual history to the plan before archiving. A missing close price or reason stays unknown. Broker-native timestamps and the UTC snapshot time are distinct.
+
+The mobile risk detail can pin an observed reference year per account. The default follows
+the UTC+8 calendar year. Changing the reference recalculates the limit and can latch a new
+pause. Only a separate explicit resume clears a latched pause. Historical peaks retain the
+original observed amount and timestamp plus the comparison value adjusted for later cash
+transfers. If a balance/credit movement arrives before the matching cash or realized-trade
+history, the reference and automatic latch wait for settlement. New risk remains blocked
+until the evidence agrees. Chart period selection has no effect on the execution reference.

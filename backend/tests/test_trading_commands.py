@@ -15,7 +15,7 @@ from alerts.trading.domain import check_intent, digest, order_hash
 
 def snapshot():
     at = now_ms()
-    return s.Snapshot(identity={"broker": "mock", "server": "demo", "login": "123456",
+    return s.Snapshot(broker_credit="0", closed_net="0", cash_operations=[], broker_clock=at // 1000, identity={"broker": "mock", "server": "demo", "login": "123456",
         "environment": "demo", "currency": "USD", "terminal_id": "isolated-mock"},
         sequence=1, captured_at=at, ea_online=True, broker_online=True, trading_allowed=True,
         balance="10000", equity="10000", free_margin="10000", instruments=[{
@@ -223,13 +223,13 @@ def test_decimal_contract_rejects_floats_and_nonfinite(field, value):
         s.Action.model_validate(intent(**{field: value}))
 
 
-def test_live_binding_rejected_and_snapshot_identity_fenced(database, account_id):
+def test_unknown_environment_rejected_and_live_snapshot_identity_fenced(database, account_id):
     with pytest.raises(ValueError):
-        s.Identity.model_validate({**snapshot().identity.model_dump(), "environment": "live"})
+        s.Identity.model_validate({**snapshot().identity.model_dump(), "environment": "unrecognized"})
     with database.begin() as db:
         a = service.account(db, account_id)
         wrong = snapshot()
-        wrong.identity.login = "99999"
+        wrong.identity.environment = "live"
         with pytest.raises(CapabilityError, match="match binding"):
             bridge.sync(db, a, 1, wrong)
 
@@ -261,7 +261,8 @@ def test_modify_checks_other_positions_and_explicit_clear_policy(database, accou
         with pytest.raises(CapabilityError, match='Cumulative'):
             check_intent(acct, payload, now_ms(), risk_limit='100')
         payload['sl'] = '0'
-        with pytest.raises(CapabilityError, match='Cleared protection'):
+        with pytest.raises(CapabilityError, match='止损'):
             check_intent(acct, payload, now_ms(), risk_limit='400')
         payload['protection_policy'] = 'explicit_clear_sl_demo_v1'
-        assert check_intent(acct, payload, now_ms(), risk_limit='400')['account_risk_unknown']
+        with pytest.raises(CapabilityError, match='止损'):
+            check_intent(acct, payload, now_ms(), risk_limit='400')

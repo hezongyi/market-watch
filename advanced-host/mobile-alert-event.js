@@ -90,12 +90,22 @@ function mobileAlertEvent(widget, container, send, readRows, readEventBar) {
       let anchor=(readEventBar?.(chart,lookup)?.time ?? lookup.anchorMs/1000);
       const width=!projected && target.bar ? (target.bar.end-target.bar.start)/1000 : widths[resolution];
       const includesAnchor=()=>{const value=chart.getVisibleRange();return value && value.from<=anchor && value.to>=anchor;};
-      if(!includesAnchor()) {
+      const finish = target.trade ? target.trade.endMs / 1000 : anchor;
+      if(target.trade && (finish < anchor || finish-anchor > width*1000))throw Error('开平时间范围过长或无效，无法在当前周期定位');
+      const tradeRange=()=>{
+        const padding=Math.max(12*width,(finish-anchor)*0.12);
+        return {from:anchor-padding,to:finish+padding};
+      };
+      if(!includesAnchor() || target.trade && (chart.getVisibleRange()?.to ?? 0) < finish) {
         // Keep a loaded bar on the right while requesting an older point. A
         // range wholly before loaded data is clipped by the native widget and
         // can resolve before it has requested the target history.
         const last=(readRows(chart) || []).at(-1)?.[0];
-        try {await chart.setVisibleRange({from:anchor-width*60,to:projected ? Math.max(anchor+width*20,(last ?? anchor)+width*3) : anchor+width*20},{rejectByTimeout:18000});}
+        const desired=target.trade ? tradeRange() : {from:anchor-60*width,to:anchor+width*20};
+        // Bridge to already loaded data first; a wholly older range can be
+        // clipped before the native datafeed has requested either trade end.
+        if((target.trade || projected) && last != null && last>desired.to)desired.to=last+width*3;
+        try {await chart.setVisibleRange(desired,{rejectByTimeout:18000});}
         catch(error){if(!includesAnchor())throw error;}
         check();
       }
@@ -103,31 +113,59 @@ function mobileAlertEvent(widget, container, send, readRows, readEventBar) {
       // dataReady can belong to the prior visible range while the native
       // widget is still appending older bars requested by setVisibleRange.
       // Do not narrow that request until the exact accepted bar is present.
-      let matched;
+      let matched, exitMatched;
       const until=Date.now()+15000;
       while(current() && Date.now()<until) {
         matched=readEventBar?.(chart,lookup);
-        if(matched && (readRows(chart) || []).some(row=>row[0]===matched.time))break;
+        exitMatched=target.trade ? readEventBar?.(chart,{...lookup,bar:undefined,anchorMs:target.trade.endMs}) : undefined;
+        const rows=readRows(chart) || [];
+        if(matched && rows.some(row=>row[0]===matched.time) && (!target.trade || exitMatched && rows.some(row=>row[0]===exitMatched.time)))break;
         await new Promise(resolve=>setTimeout(resolve,100));
       }
       check();
       if(!matched || !(readRows(chart) || []).some(row=>row[0]===matched.time))throw Error('该时段没有可核实的历史 K 线');
+      if(target.trade && (!exitMatched || !(readRows(chart) || []).some(row=>row[0]===exitMatched.time)))throw Error('出场时段没有可核实的历史 K 线');
       anchor=matched.time;
       const range=chart.getVisibleRange();
-      if(!range || anchor<range.from || anchor>range.to || projected && range.to-range.from>width*100) {
-        await chart.setVisibleRange({from:anchor-width*40,to:anchor+width*20},{rejectByTimeout:20000});check();
+      if(target.trade || !range || anchor<range.from || anchor>range.to || projected && range.to-range.from>width*100) {
+        await chart.setVisibleRange(target.trade ? tradeRange() : {from:anchor-width*40,to:anchor+width*20},{rejectByTimeout:20000});check();
         await waitReady();check();
       }
       const actual=chart.getVisibleRange(), rows=readRows(chart) || [];
       if(!MWSeries.same(identity().symbol,target.symbol)||chart.resolution()!==resolution)throw Error('图表已切换');
       if(!actual || anchor<actual.from || anchor>actual.to)throw Error('目标时间不在可见范围');
+      if(target.trade && (exitMatched.time<actual.from || exitMatched.time>actual.to))throw Error('出场时间不在可见范围');
       const row=matched && rows.find(r=>r[0]===matched.time);
       if(!row)throw Error('该时段没有可核实的历史 K 线');
       const options={lock:true,disableSelection:true,disableSave:true,disableUndo:true,showInObjectsTree:false};
-      const add = async (point, value) => { const id=await chart.createShape(point,{...options,...value}); if(!current()){if(id)try{chart.removeEntity(id);}catch{};throw Error('cancelled');} if(id){entities.push(id);chart.getShapeById(id).setProperties({visible:markersVisible},false);} };
-      await add({time:row[0]},{shape:'vertical_line',text:projected?'触发位置':target.anchorKind==='evidence-bar'?'判定柱':target.anchorKind==='intrabar-time'?'触发时点':'判定柱待核实',overrides:{linecolor:'#7189ad',linestyle:2,linewidth:1,showLabel:true}});
-      const price=Number(target.threshold);
-      if(target.leftKind==='price' && Number.isFinite(price))await add({time:row[0],price},{shape:'horizontal_line',text:'当时阈值',overrides:{linecolor:'#7189ad',linestyle:2,linewidth:1,showLabel:true}});
+      const created=[];
+      const add = async (point, value) => { const id=await chart.createShape(point,{...options,...value}); if(!current()){if(id)try{chart.removeEntity(id);}catch{};throw Error('cancelled');} if(id){entities.push(id);created.push({id,point});chart.getShapeById(id).setProperties({visible:markersVisible},false);} };
+      if(target.trade) {
+        const rows=readRows(chart)||[];
+        const opened=rows.find(row=>row[0]===matched.time),closed=rows.find(row=>row[0]===exitMatched.time);
+        if(!opened||!closed)throw Error('历史行情中找不到对应成交时段');
+        // Prices already appear in the compact summary. Keep their guides
+        // quiet: same-price exits otherwise stack several labels on a phone.
+        await add({time:opened[0],price:Number(target.price)},{shape:'vertical_line',text:'',overrides:{linecolor:'#18794e',linestyle:2,linewidth:1,showLabel:false,showTime:false}});
+        await add({time:opened[0],price:Number(target.price)},{shape:'horizontal_line',text:'',overrides:{linecolor:'#18794e',linestyle:2,linewidth:1,showLabel:false}});
+        await add({time:closed[0],price:Number(target.trade.exit)},{shape:'vertical_line',text:'',overrides:{linecolor:'#b42318',linestyle:2,linewidth:1,showLabel:false,showTime:false}});
+        await add({time:closed[0],price:Number(target.trade.exit)},{shape:'horizontal_line',text:'',overrides:{linecolor:'#b42318',linestyle:2,linewidth:1,showLabel:false}});
+        const stop=Number(target.trade.sl);
+        if(stop>0)await add({time:opened[0],price:stop},{shape:'horizontal_line',text:'止损',overrides:{linecolor:'#b54708',textcolor:'#b54708',linestyle:1,linewidth:1,showLabel:true}});
+        // The native first drawing can retain the pre-load logical index as
+        // older bars are inserted. Re-anchor against the accepted candle
+        // times after the drawing batch has finished, rather than reporting
+        // success with an entry line outside the trade's visible range.
+        await new Promise(resolve=>setTimeout(resolve,0));check();
+        for(const {id,point} of created){
+          const shape=chart.getShapeById(id);
+          if(shape.getPoints()[0]?.time!==point.time)shape.setPoints([point]);
+        }
+      } else {
+        await add({time:row[0]},{shape:'vertical_line',text:projected?'触发位置':target.anchorKind==='evidence-bar'?'判定柱':target.anchorKind==='intrabar-time'?'触发时点':'判定柱待核实',overrides:{linecolor:'#7189ad',linestyle:2,linewidth:1,showLabel:true}});
+        const price=Number(target.threshold);
+        if(target.leftKind==='price' && Number.isFinite(price))await add({time:row[0],price},{shape:'horizontal_line',text:'当时阈值',overrides:{linecolor:'#7189ad',linestyle:2,linewidth:1,showLabel:true}});
+      }
       check();active.locating=false;
       send({type:'mobile-event-location',token:target.token,eventId:target.eventId,...identity(),status:'located',reason:matched?.versionChanged?'行情版本已更新，显示当前历史；条件取自触发记录':target.anchorKind==='approximate-time'?'判定柱待核实':undefined});
     };

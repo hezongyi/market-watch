@@ -1,0 +1,39 @@
+import { useEffect, useState } from "react";
+import { trading, type Account } from "./trading";
+
+// Read paginated orders from one broker snapshot; never sum across generations.
+export function usePnlOrders(account: Account | undefined, active: boolean) {
+  const [saved, setSaved] = useState<Account>();
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
+  const paged = account?.page?.next_order_offset != null;
+  useEffect(() => {
+    if (!active || !account || !paged) return;
+    const controller = new AbortController();
+    setError("");
+    void (async () => {
+      try {
+        const first = await trading.state(account.id, "order_offset", 0, controller.signal);
+        const orders = [...first.snapshot.orders];
+        let offset = first.page?.next_order_offset;
+        while (offset != null) {
+          const next = await trading.state(account.id, "order_offset", offset, controller.signal);
+          if (next.generation !== first.generation || next.observed_at !== first.observed_at || next.snapshot.captured_at !== first.snapshot.captured_at)
+            throw new Error("账户正在更新，稍后重试");
+          orders.push(...next.snapshot.orders);
+          const following = next.page?.next_order_offset;
+          if (following != null && following <= offset) throw new Error("订单分页未能继续，请重试");
+          offset = following;
+        }
+        if (first.page && orders.length !== first.page.orders_total) throw new Error("订单尚未读取完整，请重试");
+        if (!controller.signal.aborted) setSaved({...first, snapshot: {...first.snapshot, orders}});
+      } catch (e) {if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "未能读取全部订单");}
+    })();
+    return () => controller.abort();
+  }, [active, account, paged, retry]);
+  const source = paged ? saved?.id === account?.id ? saved : undefined : account;
+  return {orders: source?.snapshot.orders ?? account?.snapshot.orders ?? [], complete: !!source,
+    observedAt: source?.observed_at, snapshotComplete: source?.snapshot.complete,
+    outdated: paged && (source?.observed_at !== account?.observed_at || source?.generation !== account?.generation),
+    error: paged ? error : "", retry: () => setRetry(value => value + 1)};
+}

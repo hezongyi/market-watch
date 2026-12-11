@@ -1,4 +1,4 @@
-"""Call the eight Demo trading tools over the official HTTPS MCP transport.
+"""Call the account-scoped MT4 trading tools over the official HTTPS MCP transport.
 
 Credentials come from a private connection file. This client never approves a
 plan, enables an account, or retries a write after a connection failure.
@@ -18,8 +18,8 @@ if __package__:
 else:
     from mcp_connection import open_mcp_session
 
-READ = frozenset({"trading_get_state", "trading_list_events", "trading_get_plan",
-                  "trading_preview_plan", "trading_get_command"})
+READ = frozenset({"trading_list_accounts", "trading_get_state", "trading_list_events", "trading_get_plan",
+                  "trading_preview_plan", "trading_get_command", "trading_equity_history", "trading_monthly_pnl", "trading_monthly_orders", "trading_archive_orders", "trading_archive_detail"})
 WRITE = frozenset({"trading_save_plan", "trading_submit_command", "trading_control_plan"})
 
 
@@ -37,8 +37,10 @@ class TradingClient:
         if not isinstance(arguments, dict):
             raise ValueError("Arguments must be a JSON object")
         if name and name not in READ | WRITE:
-            raise ValueError("Only the eight trading tools are supported")
-        if name and arguments.get("account_id") != self.config["account_id"]:
+            raise ValueError("Only the account-scoped trading tools are supported")
+        allowed = self.config.get("account_ids", [self.config.get("account_id")])
+        if name and name != "trading_list_accounts" and (not arguments.get("account_id") or
+                                                         arguments["account_id"] not in allowed):
             raise ValueError("Explicit account_id must match this connection's account")
         if name:
             advertised = next((t for t in self.tools if t.name == name), None)

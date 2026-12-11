@@ -1,6 +1,6 @@
 """Run with python -m adapters.mt4.agent.agent --config private.json.
 
-Only a file adapter for a separately bound demo terminal is available here.
+The file adapter verifies the identity of its separately bound MT4 terminal.
 """
 
 import argparse

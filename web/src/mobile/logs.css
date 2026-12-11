@@ -76,6 +76,17 @@
 .mobile-log-detail dd {
   overflow-wrap: anywhere;
 }
+.mobile-log-detail pre {
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--muted);
+  font: 0.76rem/1.45 var(--font-mono, monospace);
+}
 
 .mobile-controls .mobile-control-drawer .mobile-log-tools button[data-slot="toggle-group-item"] {
   min-height: 44px;

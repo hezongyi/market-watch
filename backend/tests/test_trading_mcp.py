@@ -39,7 +39,13 @@ def test_session_csrf_account_grant_and_mcp_cannot_self_approve(trading_client, 
     client, aid = trading_client
     assert client.get("/api/trading/accounts").status_code == 401
     client.cookies.set("session", "browser")
-    assert client.get("/api/trading/accounts").json()["items"][0]["id"] == aid
+    response = client.get("/api/trading/accounts")
+    item, = response.json()["items"]
+    assert item["id"] == aid and item["display_login"] == "123456"
+    assert item["identity"]["login"] == "••••456"
+    assert "no-store" in response.headers["Cache-Control"]
+    state = client.get("/api/trading/state", params={"account_id": aid}).json()
+    assert "display_login" not in state and state["identity"]["login"] == "••••456"
     spec = {"title": "HTTP/MCP demo", "expires_at": now_ms() + 60_000,
             "max_account_risk_usd": "400", "steps": [{"id": "entry", "intent": intent()}]}
     query = {"account_id": aid, "expected_version": 0, "idempotency_key": "draft", "spec": spec}
@@ -124,3 +130,71 @@ def test_websocket_dispatches_committed_command_and_requires_broker_facts(tradin
         result = client.get('/api/trading/commands/' + submitted['id'], params={'account_id': aid}).json()
         assert result['state'] == 'unknown'
         assert result['result']['protection_violations'] == ['initial_protection_missing']
+
+
+def test_live_switch_and_account_scoped_mcp(trading_client, database):
+    client, demo = trading_client
+    client.cookies.set("session", "browser")
+    headers = {"X-CSRF-Token": "csrf"}
+    ctx = CallContext("test-assistant", digest("assistant"), frozenset({"trading:read", "trading:write"}),
+                      "test", time.monotonic() + 60)
+    registry = build_registry()
+    discover = registry.resolve("trading_list_accounts", ctx.scopes)
+    with database.begin() as db:
+        facts = snapshot().model_dump()
+        facts["identity"]["environment"] = "live"
+        a = m.Account(identity=facts["identity"], snapshot=facts, observed_at=now_ms(), token_hash="isolated-live")
+        db.add(a)
+        db.flush()
+        live = a.id
+        db.add(m.Grant(agent_id="mobile-session", account_id=live, write=True))
+        assert [r["id"] for r in discover.handler(ctx, discover.input_model(), db)["items"]] == [demo]
+        db.add(m.Grant(agent_id="test-assistant", account_id=live, write=True))
+    def call(name, **args):
+        tool = registry.resolve(name, ctx.scopes)
+        return write_operation(ctx, tool, tool.input_model.model_validate(args))
+    spec = {"title": "same name", "expires_at": now_ms() + 90000, "max_account_risk_usd": "400",
+            "steps": [{"id": "entry", "intent": intent()}]}
+    draft = call("trading_save_plan", account_id=live, expected_version=0, idempotency_key="draft-live", spec=spec)
+    plan = dict(account_id=live, plan_id=draft["id"], version=1)
+    command = dict(**plan, step_id="entry", idempotency_key="same-step")
+    with pytest.raises(CapabilityError, match="disabled"):
+        call("trading_submit_command", **command)
+    def switch(enabled, key):
+        return client.post("/api/trading/execution", json=dict(account_id=live, enabled=enabled,
+                           environment="live", idempotency_key=key), headers=headers)
+    assert switch(True, "on").json()["enabled"]
+    approve = dict(**plan, digest=draft["digest"], idempotency_key="approve")
+    assert client.post("/api/trading/approve", json=approve, headers=headers).status_code == 200
+    with pytest.raises(CapabilityError, match="Unknown plan"):
+        call("trading_submit_command", **{**command, "account_id": demo})
+    submitted = call("trading_submit_command", **command)
+    assert submitted["account_id"] == live
+    assert call("trading_submit_command", **command)["id"] == submitted["id"]
+    assert not switch(False, "off").json()["enabled"]
+    assert switch(True, "again").json()["enabled"]
+    with database.begin() as db:
+        assert db.get(m.Account, demo).enabled
+        assert db.get(m.Command, submitted["id"]).state == "rejected"
+        assert db.get(m.Plan, plan["plan_id"]).state == "stopped"
+        items = discover.handler(ctx, discover.input_model(), db)["items"]
+        assert {r["id"] for r in items} == {live, demo}
+
+
+def test_monthly_performance_is_read_only_and_account_scoped(trading_client):
+    client, aid = trading_client
+    assert client.get("/api/trading/equity/monthly",params={"account_id":aid}).status_code==401
+    client.cookies.set("session","browser")
+    result=client.get("/api/trading/equity/monthly",params={"account_id":aid,"year":2025})
+    assert result.status_code==200
+    assert len(result.json()["months"])==12
+    assert client.get("/api/trading/equity/monthly",params={"account_id":"ungranted"}).status_code in (403,404)
+    assert client.get("/api/trading/equity/monthly/orders",params={"account_id":aid,"year":2025,"month":13}).status_code==422
+    ctx=CallContext("test-assistant",digest("assistant"),frozenset({"trading:read"}),"test",time.monotonic()+60)
+    registry=build_registry()
+    for name,args in [("trading_monthly_pnl",{"year":2025}),("trading_monthly_orders",{"year":2025,"month":1})]:
+        tool=registry.resolve(name,ctx.scopes)
+        assert tool.effect=="read"
+        assert tool.handler(ctx,tool.input_model(account_id=aid,**args))
+        with pytest.raises(CapabilityError):
+            tool.handler(ctx,tool.input_model(account_id="ungranted",**args))
