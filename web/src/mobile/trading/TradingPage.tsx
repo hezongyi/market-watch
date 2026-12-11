@@ -83,6 +83,13 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const [switchRequest, setSwitchRequest] = useState<{ accountId: string; enabled: boolean; key: string }>();
   const [switchBusy, setSwitchBusy] = useState(false), [switchError, setSwitchError] = useState("");
   const switchAccount = accounts.find(a => a.id === switchRequest?.accountId);
+  const orderedAccounts = [...accounts].sort((left, right) => {
+    const leftArchived = left.identity.environment === "archived";
+    const rightArchived = right.identity.environment === "archived";
+    if (leftArchived !== rightArchived) return leftArchived ? 1 : -1;
+    if (!leftArchived) return 0;
+    return (right.archive_first_year ?? 0) - (left.archive_first_year ?? 0);
+  });
   function closeAccounts() {
     setAccountsOpen(false);
     setSwitchRequest(undefined);
@@ -333,7 +340,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
           selectAccount(id);
           if (session.profile) void writeSnapshot(session.profile, accountPreference, id).catch(() => {});
         }}>
-        {accounts.map(a => {
+        {orderedAccounts.map(a => {
           const { channel: rowChannel } = accountStatus(a, unavailable);
           return <div className="trading-account-choice" key={a.id}>
             <RadioGroupItem value={a.id} variant="row" aria-label={`${accountMode(a)} ${a.identity.currency} ${a.identity.broker} ${a.display_login ?? a.identity.login}，${a.identity.environment === "archived" ? `${a.archive_first_year ? a.archive_first_year + " 年起，" : ""}已归档` : channelStates[rowChannel].label}`}

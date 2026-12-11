@@ -30,6 +30,7 @@ let dual = false, archivedVisible = false, validArchiveChart = false;
 const chartId='a'.repeat(64),chartTicker='MWC:'+chartId;
 let archiveRows = [], failArchivePage = 0;
 const archived={...account,id:'archive-fixture',archive_first_year:2012,display_login:'71028444',identity:{broker:'NORD',server:'',login:'71028444',environment:'archived',currency:'USD'},enabled:false,blockers:['DEMO_ONLY'],plans:[],page:{orders_total:0,history_total:0,plans_total:0,next_order_offset:null,next_history_offset:null,next_plan_offset:null},snapshot:{complete:true,orders:[],history:[]}};
+const archivedRecent={...archived,id:'archive-recent-fixture',archive_first_year:2020,display_login:'71028455',identity:{...archived.identity,broker:'OANDA',login:'71028455'}};
 let failSave = false, failSubmit = false, hideLinkedPlan = false, submitKey, saved;
 const server = http.createServer(async (req, res) => {
  const url = new URL(req.url, 'http://localhost'); let raw = ''; for await (const c of req) raw += c;
@@ -39,7 +40,7 @@ const server = http.createServer(async (req, res) => {
  if (url.pathname === '/api/health') return json({ version: 'fixture', ntfy_configured: false, delivery_enabled: false });
  if(url.pathname==='/api/trading/state' && pnlPaged){const offset=Number(url.searchParams.get('order_offset')||0);return json({...account,generation:pnlMismatch&&offset?2:1,snapshot:{...account.snapshot,orders:account.snapshot.orders.slice(offset,offset+200)},page:{orders_total:201,next_order_offset:offset?null:200}});}
  if (url.pathname === '/api/trading/accounts' && pnlPaged) return json({items:[{...account,generation:1,snapshot:{...account.snapshot,orders:account.snapshot.orders.slice(0,200)},page:{orders_total:201,next_order_offset:200}},live]});
- if (url.pathname === '/api/trading/accounts') return json({ items: [{ ...account, plans: account.plans.filter(p => !hideLinkedPlan || p.id !== plan.id).map(({broker_review, ...row}) => row) }, ...(dual ? [live] : []), ...(archivedVisible ? [archived] : [])] });
+ if (url.pathname === '/api/trading/accounts') return json({ items: [{ ...account, plans: account.plans.filter(p => !hideLinkedPlan || p.id !== plan.id).map(({broker_review, ...row}) => row) }, ...(dual ? [live] : []), ...(archivedVisible ? [archived, archivedRecent] : [])] });
  if (url.pathname === '/api/trading/equity/monthly') {
   if(monthlyFail)return json({detail:'test failure'},503);
   const id=url.searchParams.get('account_id'),a=id===live.id?live:id===archived.id?archived:account;
@@ -214,7 +215,7 @@ const server = http.createServer(async (req, res) => {
    await page.reload();await expect(card.getByRole('button',{name:'选择盈亏年度'})).toContainText('2024');
    await trade.getByRole('button',{name:/选择交易账户/}).click();await dialog().getByRole('radio',{name:/实盘/}).click();
    await expect(card.locator('.monthly-total')).toHaveText('−120.00');
-   await trade.getByRole('button',{name:/选择交易账户/}).click();await dialog().getByRole('radio',{name:/已归档/}).click();
+   await trade.getByRole('button',{name:/选择交易账户/}).click();await dialog().getByRole('radio',{name:/2012 年起，已归档/}).click();
    await expect(card.locator('.monthly-total')).toHaveText('待统计');await card.getByRole('button',{name:'已实现',exact:true}).click();
    await expect(card.locator('.monthly-caption')).toContainText('原表 PL');
    await trade.getByRole('button',{name:/选择交易账户/}).click();await dialog().getByRole('radio',{name:/模拟/}).click();
@@ -315,7 +316,7 @@ const server = http.createServer(async (req, res) => {
    archivedVisible=true;validArchiveChart=true;
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
    await trade.getByRole('button',{name:/选择交易账户/}).click();
-   await dialog().getByRole('radio',{name:/已归档/}).click();
+   await dialog().getByRole('radio',{name:/2012 年起，已归档/}).click();
    await trade.getByRole('tab',{name:'历史',exact:true}).click();
    await trade.locator('.archive-list-row').first().click();
    await dialog().getByRole('button',{name:'查看成交图表'}).click();
@@ -818,7 +819,9 @@ const server = http.createServer(async (req, res) => {
   await expect(channelIcon).toHaveAttribute('data-state','ready');
   archivedVisible=true; await page.reload();
   await choose.click();
-  const archiveRadio=dialog().getByRole('radio',{name:/已归档/});
+  const accountOrder=await dialog().locator('.trading-account-choice').evaluateAll(rows=>rows.map(row=>row.querySelector('[data-kind="year"]')?.textContent || row.querySelector('[data-kind="mode"]')?.textContent));
+  assert.deepEqual(accountOrder,['MT4 模拟','MT4 实盘','2020','2012'],'active accounts stay first; archived accounts sort by latest first-order year');
+  const archiveRadio=dialog().getByRole('radio',{name:/2012 年起，已归档/});
   await expect(archiveRadio).toBeVisible();
   await expect(archiveRadio.locator('[data-slot=badge]')).toHaveText(['MT4 实盘', 'USD', '2012', '已归档']);
   assert.deepEqual(await archiveRadio.locator('[data-slot=badge]').evaluateAll(nodes => nodes.map(node => node.dataset.kind)), ['mode', 'currency', 'year', 'archive']);
