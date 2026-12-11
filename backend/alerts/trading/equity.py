@@ -303,6 +303,9 @@ def daily_history(db, acct, start, end, now):
 
 
 def history(db, acct, q):
+    if acct.identity["environment"] == "archived":
+        from .archive_query import realized_history
+        return realized_history(db, acct, q)
     now = now_ms()
     daily = q.granularity == "day"
     zone = timezone.utc if daily else YEAR_ZONE

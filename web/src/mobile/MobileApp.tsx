@@ -32,6 +32,7 @@ import { mobileMarket, type MobileMarket } from "./market";
 import WatchPage from "./WatchPage";
 import DataPage from "./DataPage";
 import { TradingSession } from "./trading/trading";
+import type { ArchivedTrade } from "./trading/ArchivePanel";
 import TradingPage from "./trading/TradingPage";
 import { logEvent, logFailure, setLogProfile } from "./logs";
 import AlertsPage from "./AlertsPage";
@@ -409,6 +410,19 @@ export default function MobileApp() {
       navigate("/chart?event="+encodeURIComponent(event.id));
     }catch(error){restore();report(errorMessage(error));}
   };
+  function openTradeChart(t:ArchivedTrade) {
+    const c=t.chart;
+    if(!c?.symbol||!c.open_ms||!c.close_ms||!t.open_price||!t.close_price)return;
+    const hours=(c.close_ms-c.open_ms)/3600000;
+    const target:AlertChartTarget={eventId:"trade-"+t.id,token:Date.now(),symbol:c.symbol,
+      resolution:hours<2?"1":hours<16?"15":hours<120?"60":hours<720?"240":"1D",
+      anchorMs:c.open_ms,occurredAtMs:c.open_ms,anchorKind:"intrabar-time",price:t.open_price,threshold:"",
+      observed:"",unit:"价格",leftKind:"price",summary:[t.symbol,t.side,t.lots].filter(Boolean).join(" · "),
+      trade:{endMs:c.close_ms,exit:t.close_price,sl:t.sl,source:c.source||"",symbolName:t.symbol}};
+    eventReturn.current={path:location.pathname+location.search,restore:()=>{}};eventActive.current=true;
+    setEventTarget(target);setChartTarget(target);setSymbol(target.symbol);setEventError("");
+    navigate("/chart?event="+encodeURIComponent(target.eventId));
+  }
   async function logout() {
     if (signingOut.current) return;
     signingOut.current = true;
@@ -636,12 +650,13 @@ export default function MobileApp() {
                 report={scopedReports["告警"]}
               />
             )}
-            {profile && location.pathname === "/trading" && (
+            {profile && (location.pathname === "/trading" || eventTarget?.trade) && (<div hidden={location.pathname!=="/trading"} style={{display:location.pathname==="/trading"?"contents":"none"}}>
               <TradingPage key={JSON.stringify([profile.origin, profile.subject, profile.generation])}
-                session={tradingSession} online={state === "online" && verified} target={new URLSearchParams(location.search)} />
+                session={tradingSession} openChart={openTradeChart} online={state === "online" && verified && location.pathname==="/trading"} target={new URLSearchParams(location.search)} /></div>
             )}
             {profile && (
               <MorePage
+                tradingSession={tradingSession}
                 profile={profile}
                 visible={location.pathname === "/more"}
                 openChart={ticker=>void select({ticker},"D1").then(()=>navigate("/chart?from=briefing",{replace:true})).catch(error=>report(errorMessage(error)))}

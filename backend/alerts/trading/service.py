@@ -19,10 +19,12 @@ def account(db, account_id, ctx=None, *, write=False, allow_unknown=False):
         grant = db.get(m.Grant, (ctx.agent_id, account_id))
         if not grant or (write and not grant.write):
             fail("FORBIDDEN", "Credential is not granted this account/action")
+    if write and row.identity["environment"] == "archived":
+        fail("FORBIDDEN", "Archived account is read-only")
     if write and not allow_unknown and db.scalar(select(m.Command.id).where(m.Command.account_id == account_id,
                                                      m.Command.state == "unknown")):
         fail("RESULT_UNKNOWN", "Account mutations are frozen until the broker result is verified")
-    if row.identity["environment"] not in {"demo", "live"}:
+    if row.identity["environment"] not in {"demo", "live", "archived"}:
         fail("UNSUPPORTED_ACCOUNT", "Unsupported MT4 account environment")
     return row
 
@@ -117,7 +119,10 @@ def state(db, acct, query=None):
     blocked = blockers(acct, now_ms())
     if db.scalar(select(m.Command.id).where(m.Command.account_id == acct.id, m.Command.state == "unknown")):
         blocked.append("RESULT_UNKNOWN")
-    return {**account_summary(acct), "observed_at": acct.observed_at,
+    first_order = db.scalar(select(func.min(m.ArchiveOrder.opened)).where(
+        m.ArchiveOrder.account_id == acct.id)) if acct.identity["environment"] == "archived" else None
+    return {**account_summary(acct), "archive_first_year": int(first_order[:4]) if first_order else None,
+            "observed_at": acct.observed_at,
             "blockers": blocked, "snapshot": snap, "generation": acct.generation,
             "equity_risk": equity_view(acct, now_ms()), "page": page, "plans": [plan_view(db, p, with_broker_review=False) for p in plans[:20]]}
 

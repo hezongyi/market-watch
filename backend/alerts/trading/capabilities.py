@@ -3,7 +3,7 @@
 from ..capabilities.models import Empty, Record
 from ..capabilities.registry import Capability
 from ..storage import transaction
-from . import equity, service
+from . import archive_query, equity, monthly, service
 from . import schemas as s
 
 
@@ -18,7 +18,11 @@ def register(registry):
                                  "Use the explicit account id on all plan and command calls.",
                                  Empty, Record, frozenset({"trading:read"}), "read", list_accounts))
     entries = [
+        ("trading_archive_orders", s.ArchiveQuery, "read", archive_query.orders),
+        ("trading_archive_detail", s.ArchiveDetail, "read", archive_query.detail),
         ("trading_get_state", s.StateQuery, "read", lambda db, a, q: service.state(db, a, q)),
+        ("trading_monthly_pnl", s.MonthlyQuery, "read", monthly.history),
+        ("trading_monthly_orders", s.MonthlyOrdersQuery, "read", monthly.orders),
         ("trading_equity_history", s.EquityHistoryQuery, "read", equity.history),
         ("trading_list_events", s.EventQuery, "read", service.list_events),
         ("trading_get_plan", s.PlanQuery, "read", lambda db, a, q: service.plan_view(db, service.plan(db, a, q.plan_id))),

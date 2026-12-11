@@ -175,3 +175,8 @@ CLI 只切换 Demo 执行许可，不清订单/回报/执行代次；禁用不�
 unknown时仅query同UUID。持久journal拒绝重复handoff，恢复后正面核对唯一券商票号并关闭归档。
 本次为ASGI WebSocket和真实SSH进程重建，不声称公网WSS丢包或API进程崩溃通过。
 不要盲目重跑失败驱动，先核对原UUID和broker事实；所有journal/结果/generation保留。
+
+
+## 2026-12-09 Archive timestamps
+
+Closed order payloads include the broker-native `open_time` and `close_time`. Legacy `broker_time` remains unchanged for protocol compatibility. The backend preserves the native strings and does not infer UTC without a verified account timezone.

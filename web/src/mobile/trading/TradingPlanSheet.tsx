@@ -98,6 +98,8 @@ export default function TradingPlanSheet({ accountLabel, accountId, plan, disabl
       </>}
     </div>}
     {plan.conditions?.map(c => <section className="trading-step" key={c.step_id}><strong>{c.step_id} · 条件观测</strong><p>{c.evidence.reason || `${c.evidence.source} · 阈值 ${c.evidence.threshold}`}</p><small>{displayTime(c.evidence.unavailable_at || c.evidence.observed_at)}</small></section>)}
-    {plan.commands.map(cmd => <section className="trading-step" key={cmd.id}><strong>{cmd.step_id} · {phases[cmd.state] || cmd.state}</strong><p className="trading-hash">{cmd.id}</p></section>)}
+    {plan.commands.map(cmd => <section className="trading-step" key={cmd.id}><strong>{cmd.step_id} · {phases[cmd.state] || cmd.state}</strong>
+      {cmd.state === "unknown" && <div className="trading-review"><p role="alert">{actions[cmd.payload.action]}结果待核对。请先在 MT4 核对此品种及订单的当前状态和历史，再到「更多 → 日志 → 交易」查看回执。确认前请勿重复提交。</p></div>}
+      <p className="trading-hash">{cmd.id}</p></section>)}
   </div>;
 }

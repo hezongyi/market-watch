@@ -121,11 +121,14 @@
 .trading-account-details { flex-wrap: wrap; gap: 3px 6px; }
 .trading-account-login { color: var(--text); font: 550 .95rem/1.35 ui-monospace, monospace; overflow-wrap: anywhere; }
 .trading-account-tags [data-slot="badge"] {
-  border: 0; border-radius: 5px; height: auto; padding: 2px 5px;
+  border: 1px solid transparent; border-radius: 5px; height: auto; padding: 2px 5px;
   font-size: .79rem; font-weight: 600; line-height: 1.35; background: var(--surface2); color: var(--muted);
 }
-.trading-account-tags [data-mode="demo"] { background: color-mix(in srgb,var(--accent) 18%,var(--surface)); color: var(--accent); }
-.trading-account-tags [data-mode="live"] { background: color-mix(in srgb,var(--warning) 15%,var(--surface)); color: var(--warning); }
+.trading-account-tags [data-kind="mode"][data-mode="demo"] { border-color: color-mix(in srgb,var(--accent) 30%,var(--surface)); background: color-mix(in srgb,var(--accent) 15%,var(--surface)); color: var(--accent); }
+.trading-account-tags [data-kind="mode"][data-mode="live"] { border-color: color-mix(in srgb,var(--warning) 32%,var(--surface)); background: color-mix(in srgb,var(--warning) 13%,var(--surface)); color: var(--warning); }
+.trading-account-tags [data-kind="currency"] { border-color: var(--line); background: transparent; color: var(--muted); font-weight: 550; }
+.trading-account-tags [data-kind="year"] { border-color: color-mix(in srgb,var(--up) 34%,var(--surface)); background: color-mix(in srgb,var(--up) 13%,var(--surface)); color: var(--up); font-variant-numeric: tabular-nums; }
+.trading-account-tags [data-kind="archive"] { border-color: var(--line); background: var(--surface2); color: var(--muted); font-weight: 500; }
 .trading-account-list .trading-account-choice {
   display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 6px;
 }
@@ -209,3 +212,111 @@
 .equity-day-detail dt, .equity-day-detail p span, .equity-day-detail small { color: var(--muted); font-size: .72rem; }
 .equity-detail p { line-height: 1.6; margin: 0; }
 .equity-chart-empty { min-height: 72px; display: grid; place-content: center; }
+
+.archive-panel { display:grid; gap:.45rem; padding:.5rem 0; }
+.archive-list-row { display:grid; width:100%; gap:.25rem; padding:.65rem .3rem; background:transparent; color:inherit; border:0; border-bottom:1px solid var(--line); text-align:left; font:inherit; font-variant-numeric:tabular-nums; }
+.archive-list-row > span,.archive-list-row > small { display:flex; align-items:baseline; gap:.4rem; }
+.archive-order-identity { display:flex; align-items:baseline; flex-wrap:wrap; gap:.15rem .5rem; min-width:0; }
+.archive-order-identity strong { overflow-wrap:anywhere; }
+.archive-list-row b,.archive-list-row time { flex:none; }
+.archive-order-prices { min-width:0; overflow-wrap:anywhere; }
+.archive-list-row b,.archive-list-row time { margin-left:auto; }
+.archive-list-row b[data-pnl="gain"] { color:var(--up); }
+.archive-list-row b[data-pnl="loss"] { color:var(--down); }
+.archive-list-row small,.archive-asof { color:var(--muted); }
+.archive-filter-summary { margin:0; padding:4px 3px 8px; color:var(--muted); font-size:.86rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.archive-load-status { display:flex; align-items:center; justify-content:center; min-height:48px; color:var(--muted); }
+.archive-loading { width:20px; height:20px; animation:archive-spin .9s linear infinite; }
+@keyframes archive-spin { to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion:reduce) { .archive-loading { animation:none; } }
+.archive-filter-form { display:flex; flex-direction:column; gap:24px; }
+.archive-filter-actions { display:flex; gap:12px; padding-top:4px; }
+.archive-filter-actions button { flex:1; min-height:48px; }
+.archive-date-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr)); gap:16px; }
+.archive-filter-form [data-slot="field"],.archive-filter-form input { min-width:0; }
+.archive-filter-form input[type="date"] { max-width:100%; }
+
+/* P&L distribution: readable tiles before proportional area. */
+.order-pnl { min-width: 0; }
+.order-pnl-label, .order-pnl-heading { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.order-pnl-label, .order-pnl-note, .order-pnl-heading small { color: var(--muted); font-size: .86rem; }
+.order-pnl-total { padding: 8px 0 20px; font-variant-numeric: tabular-nums; }
+.order-pnl-total > strong { display: block; font-size: clamp(1.7rem, 9vw, 2.7rem); line-height: 1.4; letter-spacing: -.03em; overflow-wrap: anywhere; }
+.order-pnl-split { display: flex; flex-wrap: wrap; gap: 12px 28px; margin-top: 12px; }
+.order-pnl-split div > span { color: var(--muted); font-size: .86rem; }
+.order-pnl-split b { display: block; font-weight: 600; }
+.order-pnl-heading { border-top: 1px solid var(--line); padding: 16px 0 12px; flex-wrap: wrap; }
+.order-pnl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.6rem), 1fr)); gap: 8px; }
+.order-pnl-grid[data-layout="area"] { grid-auto-rows: 2rem; grid-auto-flow: row; align-items: stretch; }
+.order-pnl-tile { min-width: 0; min-height: 108px; border: 0; border-radius: 12px; padding: 12px; display: flex; flex-direction: column; justify-content: center; align-items: start; text-align: start; color: var(--text); background: var(--bg); font: inherit; gap: 3px; cursor: pointer; }
+.order-pnl-grid[data-layout="area"] .order-pnl-tile { grid-row: span var(--pnl-span); min-width: 0; min-height: 120px; }
+.order-pnl-tile[data-tone="gain"] { background: color-mix(in srgb, var(--up) 14%, var(--surface)); }
+.order-pnl-tile[data-tone="loss"] { background: color-mix(in srgb, var(--down) 14%, var(--surface)); }
+.order-pnl-tile strong, .order-pnl-tile b, .order-pnl-tile small { max-width: 100%; overflow-wrap: anywhere; }
+.order-pnl-tile strong { font-size: 1rem; font-weight: 600; }
+.order-pnl-tile b { font-size: 1.5rem; font-weight: 650; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.order-pnl-tile small { font-size: .86rem; color: var(--muted); }
+.order-pnl-tile[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
+.order-pnl-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.order-pnl-pending { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
+.order-pnl-pending > span { font-size: .86rem; color: var(--muted); }
+.order-pnl-info { margin: 0 0 12px; padding: 12px; border-radius: 10px; background: var(--bg); color: var(--muted); font-size: .93rem; line-height: 1.65; }
+.order-symbol-filter { margin: 12px 0; }
+.order-symbol-filter button { border-radius: 24px; }
+
+.order-pnl-tile b[data-wide="true"] { font-size: max(14px, 1rem); }
+
+/* Equal calendar cells keep month-to-month comparisons spatially stable. */
+.monthly-pnl header { align-items: center; }
+.monthly-year { display: inline-flex; align-items: center; gap: 5px; min-height: 44px; padding: 5px 10px; border: 0; border-radius: 9px; background: var(--bg); color: var(--text); font: inherit; cursor: pointer; }
+.monthly-pnl .monthly-modes { display: flex; width: 100%; background: var(--bg); border-radius: 10px; padding: 3px; margin: 10px 0 16px; }
+.monthly-modes > button { flex: 1; min-height: 40px; }
+.monthly-total { display: block; font-size: 2.1rem; line-height: 1.4; font-weight: 650; letter-spacing: -.03em; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.monthly-caption { color: var(--muted); font-size: .86rem; margin: 0 0 18px; }
+.monthly-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
+.monthly-cell { min-width: 0; min-height: 82px; padding: 10px 8px; display: flex; flex-direction: column; justify-content: space-between; gap: 10px; border: 0; border-radius: 10px; font: inherit; text-align: left; background: transparent; color: var(--text); cursor: pointer; }
+.monthly-cell > span { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 2px; font-size: .86rem; }
+.monthly-cell small { font-size: .8rem; }
+.monthly-cell b { font-size: 1.1rem; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -.04em; overflow-wrap: anywhere; }
+
+.monthly-cell:disabled { cursor: default; color: var(--muted); }
+.monthly-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.monthly-scale { display: flex; align-items: center; justify-content: center; gap: 4px; color: var(--muted); font-size: .8rem; margin-top: 15px; }
+.monthly-scale i { width: 13px; height: 6px; border-radius: 2px; background: color-mix(in srgb,var(--down) 26%,var(--surface)); }
+.monthly-scale i:nth-of-type(2) { background: color-mix(in srgb,var(--down) 10%,var(--surface)); }
+.monthly-scale i:nth-of-type(3) { background: var(--bg); }
+.monthly-scale i:nth-of-type(4) { background: color-mix(in srgb,var(--up) 10%,var(--surface)); }
+.monthly-scale i:nth-of-type(5) { background: color-mix(in srgb,var(--up) 26%,var(--surface)); }
+.monthly-related-note { color: var(--muted); font-size: .86rem; margin: 12px 0; }
+.monthly-total[data-pnl="gain"] { color: var(--up); }
+.monthly-total[data-pnl="loss"] { color: var(--down); }
+/* Match the app's semantic segmented controls; enlarge cells with system text. */
+.mobile-controls .monthly-modes button[data-slot="toggle-group-item"] { background: transparent; border-color: transparent; color: var(--muted); box-shadow: none; }
+.mobile-controls .monthly-modes button[data-slot="toggle-group-item"][aria-pressed="true"] { background: var(--surface); color: var(--accent); border-color: var(--line); box-shadow: 0 1px 3px color-mix(in srgb,var(--text) 8%,transparent); }
+.monthly-grid { grid-template-columns: repeat(auto-fit,minmax(min(100%,6.5rem),1fr)); }
+
+/* Pure two-color month calendar. Keep keyboard focus, no persistent frames. */
+.monthly-cell { border: 0; background: transparent; }
+.monthly-cell[data-pnl="gain"] { color: var(--up); background: color-mix(in srgb,var(--up) 12%,var(--surface)); }
+.monthly-cell[data-pnl="loss"] { color: var(--down); background: color-mix(in srgb,var(--down) 12%,var(--surface)); }
+.monthly-cell[data-pnl="gain"][data-level="2"] { background: color-mix(in srgb,var(--up) 23%,var(--surface)); }
+.monthly-cell[data-pnl="loss"][data-level="2"] { background: color-mix(in srgb,var(--down) 23%,var(--surface)); }
+.monthly-cell[data-pnl="gain"][data-level="3"] { background: color-mix(in srgb,var(--up) 35%,var(--surface)); }
+.monthly-cell[data-pnl="loss"][data-level="3"] { background: color-mix(in srgb,var(--down) 35%,var(--surface)); }
+.monthly-cell[data-state="missing"],.monthly-cell[data-state="future"],.monthly-cell[data-state="no-trades"] { background: transparent; color: var(--muted); }
+.monthly-cell[data-state="zero"] { background: transparent; color: var(--text); }
+.monthly-cell[data-state="missing"] b,.monthly-cell[data-state="future"] b,.monthly-cell[data-state="no-trades"] b { font-size: .95rem; font-weight: 500; }
+.monthly-cell-head { min-height: 20px; }
+.monthly-cell-head > span { display: inline-flex; align-items: center; gap: 6px; }
+.monthly-current-dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.monthly-scale { gap: 4px; }
+.monthly-scale i { width: 12px; height: 8px; border-radius: 2px; }
+.monthly-scale i[data-tone="loss"] { background: color-mix(in srgb,var(--down) 12%,var(--surface)); }
+.monthly-scale i[data-tone="loss"][data-level="2"] { background: color-mix(in srgb,var(--down) 23%,var(--surface)); }
+.monthly-scale i[data-tone="loss"][data-level="3"] { background: color-mix(in srgb,var(--down) 35%,var(--surface)); }
+.monthly-scale i[data-tone="gain"] { background: color-mix(in srgb,var(--up) 12%,var(--surface)); }
+.monthly-scale i[data-tone="gain"][data-level="2"] { background: color-mix(in srgb,var(--up) 23%,var(--surface)); }
+.monthly-scale i[data-tone="gain"][data-level="3"] { background: color-mix(in srgb,var(--up) 35%,var(--surface)); }
+.monthly-scale-gap { width: 5px; }
+.mobile-controls .monthly-pnl button.monthly-cell { border: 0; box-shadow: none; outline: none; }
+.mobile-controls .monthly-pnl button.monthly-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

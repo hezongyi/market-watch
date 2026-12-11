@@ -1,5 +1,5 @@
 import { ChevronRight } from "lucide-react";
-import { decimalUnits, fixedUnits } from "../positionCalculator";
+import { netProfit } from "./orderPnl";
 import { decimalPlaces, displayDecimal, money, price } from "./format";
 import { orderTypes, type Account, type Order } from "./trading";
 type Snapshot = Account["snapshot"];
@@ -9,19 +9,7 @@ const orderType = (order: Order) => orderTypes.find(t => t.value === order.order
 const protection = (value: string) => Number(value) === 0 ? "未设" : price(value);
 const timeLabel = (order: Order) => ({ position: "开仓", pending: "挂单", closed: "平仓", cancelled: "撤单" })[order.status];
 
-function netProfit(order: Order) {
-  let total = 0n;
-  for (const value of [order.profit, order.commission, order.swap]) {
-    if (value == null) return;
-    const negative = value.startsWith("-");
-    const units = decimalUnits(negative ? value.slice(1) : value, 10);
-    if (units == null) return;
-    total += negative ? -units : units;
-  }
-  return (total < 0n ? "-" : "") + fixedUnits(total < 0n ? -total : total, 10);
-}
-
-function Profit({ value }: { value?: string | null }) {
+export function Profit({ value }: { value?: string | null }) {
   if (value == null) return <>未知</>;
   const amount = money(value);
   const sign = amount === "0.00" ? 0 : Math.sign(Number(value));
@@ -55,7 +43,7 @@ export function TradingOrderList({ orders, snapshot, onSelect }: {
         <span className="order-identity"><strong>{order.symbol}</strong>
           <small>{side(order)} {displayDecimal(order.lots, decimalPlaces(rule?.lot_step))}</small></span>
         <b>{pending ? price(order.open_price) : order.status === "cancelled" ? "已撤单" :
-          <Profit value={position ? order.profit : netProfit(order)} />}</b>
+          <Profit value={netProfit(order)} />}</b>
       </span>
       {position ? <PositionPrices order={order} quote={snapshot.quotes?.[order.symbol]} tickSize={rule?.tick_size} /> :
         <span className="order-secondary">{pending ? orderType(order) : `${timeLabel(order)} ${order.broker_time || "时间未知"}`}
@@ -79,7 +67,7 @@ export function TradingOrderFacts({ order, currency, lotStep }: { order: Order; 
         <div><dt>{order.status === "position" ? "浮动盈亏" : "交易盈亏"}（{currency}）</dt><dd><Profit value={order.profit} /></dd></div>
         <div><dt>佣金 / 隔夜费（{currency}）</dt><dd>{money(order.commission ?? undefined)} / {money(order.swap ?? undefined)}</dd></div>
       </>}
-      {closed && <div><dt>已实现净盈亏（{currency}）</dt><dd><Profit value={netProfit(order)} /></dd></div>}
+      {!pending && <div><dt>{closed ? "已实现净盈亏" : "净浮盈亏"}（{currency}）</dt><dd><Profit value={netProfit(order)} /></dd></div>}
     </dl>
   </div>;
 }

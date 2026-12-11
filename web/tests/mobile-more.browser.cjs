@@ -13,6 +13,8 @@ let sessionStatus='expiring';
 const sessionFixture=()=>({checked_at:Date.now(),expiring_within_ms:86400000,unused_profiles:[],items:[{dataset_id:'fixture',identity:{source:'oanda',channel:'v20',environment:'practice',provider_symbol:'USD_CAD'},profile_revision:'fixture-week',reviewed_start:'2026-12-06T00:00:00Z',reviewed_end:'2026-12-13T00:00:00Z',status:sessionStatus,market_session:'closed'}]});
 const streams=new Set(),errors=[],requests=[];
 const record={id:'fixture-record',title:'行情数据连接恢复 · 长标题布局检查',message:'供应商已恢复连接，历史告警记录仍可查阅。',instrument:'EURUSD',severity:'info',occurred_at:Date.now(),handled_at:null};
+const tradingAccount={id:'demo-usd',display_login:'123456',identity:{broker:'Fixture Broker',server:'Demo',login:'123456',environment:'demo',currency:'USD'}};
+const tradingEvent={id:'event-1',kind:'command_unknown',observed_at:Date.now(),occurred_at:Date.now()-1000,plan_id:'plan-1',command_id:'command-1',payload:{reason:'平仓回执等待核对'}};
 const server=http.createServer(async(req,res)=>{
  const url=new URL(req.url,'http://localhost');let raw='';for await(const c of req)raw+=c;
  const json=(v,status=200)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(v));};
@@ -37,6 +39,8 @@ const server=http.createServer(async(req,res)=>{
  if(url.pathname==='/api/notification-center/events')return json({events:url.searchParams.has('audience')?[record]:[],before:null});
  if(url.pathname.endsWith('/timeline'))return json({observations:[]});
  if(url.pathname==='/api/notification-center/snapshot')return json({events:[],cursor:'test'});
+ if(url.pathname==='/api/trading/accounts')return json({items:[tradingAccount]});
+ if(url.pathname==='/api/trading/events')return json({items:[tradingEvent],next_cursor:null});
  if(url.pathname==='/api/market-data/series/page')return json({items:[],next_offset:null});
  if(url.pathname==='/api/charts/stream/events'){
   streams.add(res);res.writeHead(200,{'Content-Type':'text/event-stream'});res.write('event: heartbeat\ndata: {}\n\n');req.on('close',()=>streams.delete(res));return;
@@ -70,6 +74,11 @@ const server=http.createServer(async(req,res)=>{
   await expect(page.locator('#mobile-main > .mobile-title')).toHaveCount(0);
   await expect(page.locator('.mobile-more')).not.toContainText('最近通信');
   await expect(page.getByRole('button',{name:/后台通知/})).toContainText('已启用');
+  const groups=page.locator('.mobile-setting-group');
+  await expect(groups.nth(0).getByRole('heading',{name:'行情与工具'})).toBeVisible();
+  await expect(groups.nth(0).locator('.mobile-setting-row').nth(0)).toContainText('市场简报');
+  await expect(groups.nth(0).locator('.mobile-setting-row').nth(1)).toContainText('头寸计算');
+  await expect(groups.nth(1).getByRole('heading',{name:'服务与通知'})).toBeVisible();
   await expect(page.getByRole('alert')).toHaveCount(0);
   assert(await page.locator('.mobile-profile img').evaluate(el=>el.complete&&el.naturalWidth>0),'actual logo loaded');
   for(const theme of ['light','dark'])for(const width of [375,412])for(const font of [14,21]){
@@ -171,6 +180,14 @@ const server=http.createServer(async(req,res)=>{
     await row.locator('.mobile-log-summary').click();await row.getByRole('button',{name:'复制条目',exact:true}).click();await expect(row.getByRole('button',{name:'已复制',exact:true})).toBeVisible();assert((await page.evaluate(()=>window.copiedLog)).includes('健康状态'));
     const downloadPromise=page.waitForEvent('download');await dialog().getByRole('button',{name:'导出脱敏日志',exact:true}).click();const download=await downloadPromise;
     const data=JSON.parse(fs.readFileSync(await download.path(),'utf8'));assert.equal(data.versions.server.build.source_sha,'b'.repeat(40));assert(data.versions.server.roles.some(r=>r.build.source_sha==='a'.repeat(40)));assert(data.timezone);assert(data.entries.some(r=>r.message.includes('健康状态')));assert(!JSON.stringify(data).includes('test-csrf'));
+    await dialog().getByRole('button',{name:'交易',exact:true}).click();
+    await expect(dialog().getByRole('combobox',{name:'交易账户'})).toContainText('Fixture Broker');
+    await expect(dialog().getByText('交易结果未知',{exact:true})).toBeVisible();
+    const event=dialog().locator('.mobile-log-row').filter({hasText:'command-1'});
+    await event.locator('.mobile-log-summary').click();
+    await expect(event.getByText('平仓回执等待核对',{exact:true})).toBeVisible();
+    assert.equal(requests.filter(r=>r.path==='/api/trading/events').length,1,'交易日志读取服务端账户事件');
+    await dialog().getByRole('button',{name:'本机',exact:true}).click();
    }
    await close();
   }

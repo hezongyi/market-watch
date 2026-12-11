@@ -18,7 +18,7 @@ function points(history?: EquityHistory): Point[] {
   return history.items.filter(row => row.day >= history.start).map(row => ({
     ...row,
     real: row.real_equity == null ? null : Number(row.real_equity),
-    equity: row.equity == null ? null : Number(row.equity),
+    equity: row.realized_pl != null ? Number(row.realized_pl) : row.equity == null ? null : Number(row.equity),
   }));
 }
 
@@ -49,7 +49,7 @@ function linePaths(data: Point[], series: "equity" | "real", x: (day: number) =>
       start = at;
       area = "M" + coordinate;
       const next = data[index + 1];
-      if (next?.[series] == null || next.day - point.day !== DAY) paths[point.source] += "M" + coordinate + "l0.01 0 ";
+      if (next?.[series] == null || next.day - point.day !== DAY) paths[point.source === "workbook" ? "observed" : point.source] += "M" + coordinate + "l0.01 0 ";
     }
     previous = point;
   }
@@ -62,7 +62,7 @@ function Plot({ data, currency, active }: { data: Point[]; currency: string; act
   const [selected, setSelected] = useState<number>();
   const last = data.at(-1);
   const values = data.flatMap(point => [point.real, point.equity].filter((value): value is number => value !== null));
-  if (!last || !values.length) return <p className="equity-chart-empty">等待首条有效权益记录</p>;
+  if (!last || !values.length) return <p className="equity-chart-empty">{last?.source==="workbook" ? "该账户暂无可用的已实现盈亏" : "等待首条有效权益记录"}</p>;
   const low = Math.min(...values), high = Math.max(...values);
   const pad = Math.max((high - low) * .1, Math.abs(high) * .0001, .01);
   const first = data[0].day, span = last.day - first;
@@ -78,14 +78,14 @@ function Plot({ data, currency, active }: { data: Point[]; currency: string; act
   return <>
     <div className="equity-plot">
       <div className="equity-plot-surface">
-        <svg viewBox="0 0 300 114" preserveAspectRatio="none" aria-label={`逐日权益，${currency}，最高 ${money.format(high)}，最低 ${money.format(low)}`} role="img">
+        <svg viewBox="0 0 300 114" preserveAspectRatio="none" aria-label={`逐日账户记录，${currency}，最高 ${money.format(high)}，最低 ${money.format(low)}`} role="img">
           <defs><linearGradient id={gradient} x2="0" y2="1" gradientUnits="objectBoundingBox">
             <stop offset="0%" stopColor="var(--accent)" stopOpacity=".18" />
             <stop offset="100%" stopColor="var(--accent)" stopOpacity=".015" />
           </linearGradient></defs>
           {levels.map(value =>
             <line key={value} x1="4" x2="296" y1={y(value)} y2={y(value)} className="equity-grid" />)}
-          <path d={real.area} fill={`url(#${gradient})`} />
+          <path d={real.area || broker.area} fill={`url(#${gradient})`} />
           <path d={broker.estimated} className="equity-line broker estimated" />
           <path d={broker.observed} className="equity-line broker observed" />
           <path d={real.estimated} className="equity-line real estimated" />
@@ -121,18 +121,18 @@ function Plot({ data, currency, active }: { data: Point[]; currency: string; act
     </div>
     {detail && <div className="equity-day-detail" aria-live="polite">
       <p><strong>{shortDay.format(detail.day)}</strong>
-        <span>{detail.source === "estimated" ? "历史估算" : "券商实测"} · {displayTime(detail.as_of, true)}</span></p>
+        <span>{detail.source === "workbook" ? "原表 PL" : detail.source === "estimated" ? "历史估算" : "券商实测"} · {displayTime(detail.as_of, true)}</span></p>
       <dl>
-        <div><dt>真实权益</dt><dd>{amount(detail.real)}</dd></div>
-        <div><dt>账户权益</dt><dd>{amount(detail.equity)}</dd></div>
+        {detail.source!=="workbook"&&<div><dt>真实权益</dt><dd>{amount(detail.real)}</dd></div>}
+        <div><dt>{detail.source==="workbook"?"累计已实现盈亏":"账户权益"}</dt><dd>{amount(detail.equity)}</dd></div>
       </dl>
-      {detail.real == null && <small>{detail.reason || "当日真实权益缺失"}</small>}
+      {detail.source!=="workbook" && detail.real == null && <small>{detail.reason || "当日真实权益缺失"}</small>}
     </div>}
   </>;
 }
 
-export default function EquityChart({ session, accountId, currency, active, year, hour, complete, refresh }: {
-  session: TradingSession; accountId: string; currency: string; active: boolean; year: number; hour: number; complete: boolean; refresh: number;
+export default function EquityChart({ session, accountId, currency, active, year, hour, complete, refresh, archived=false }: {
+  archived?:boolean; session: TradingSession; accountId: string; currency: string; active: boolean; year: number; hour: number; complete: boolean; refresh: number;
 }) {
   const [period, setPeriod] = useState<EquityPeriod>("6m"), [chosenYear, setYear] = useState(year);
   const [legendOpen, setLegendOpen] = useState(false);
@@ -152,6 +152,7 @@ export default function EquityChart({ session, accountId, currency, active, year
       session.histories.set(cacheKey, data);
       updated(n => n + 1);
       setHistoryYears(data.years);
+      if (archived && period!=="year" && data.years.length && !data.years.includes(chosenYear)) setYear(data.years[0]);
     }).catch(e => { if (!controller.signal.aborted) setError(errorMessage(e)); });
     return () => controller.abort();
   }, [active, session, cacheKey, accountId, period, chosenYear, hour, complete, refresh, retry]);
@@ -160,7 +161,7 @@ export default function EquityChart({ session, accountId, currency, active, year
   return <section className="equity-history" aria-label="权益趋势">
     <header><h2><button type="button" className="equity-legend-trigger" aria-label="权益趋势图例说明"
       aria-haspopup="dialog" aria-expanded={legendOpen} onClick={() => setLegendOpen(true)}>
-      权益趋势 <Info size={15} aria-hidden="true" />
+      {archived?"累计已实现盈亏":"权益趋势"} <Info size={15} aria-hidden="true" />
     </button></h2><div className="equity-periods" aria-label="趋势时间范围">
       {(["30", "3m", "6m"] as const).map(p => <button type="button" key={p} disabled={!active} aria-pressed={period === p} onClick={() => setPeriod(p)}>
         {labels[p]}</button>)}
@@ -181,12 +182,13 @@ export default function EquityChart({ session, accountId, currency, active, year
     </MobileSheet>
     {period === "year" && chosenYear !== year && result?.annual && <p className="equity-note">实测年度权益高点 {Number(result.annual.peak).toLocaleString()} {currency} · {displayTime(result.annual.peak_at)}</p>}
     <MobileSheet title="权益趋势图例" open={legendOpen} close={() => setLegendOpen(false)}>
-      <dl className="equity-legend">
+      {archived ? <p>按券商日期累计原始订单簿 PL，费用和币种以来源为准。</p> : <dl className="equity-legend">
         <div><dt>真实权益</dt><dd>假设持仓和挂单都按设定止损退出，账户预计剩余的金额。</dd></div>
         <div><dt>账户权益</dt><dd>计入持仓浮动盈亏后的账户金额。</dd></div>
-      </dl>
+      </dl>}
     </MobileSheet>
     {error && <div role="alert" className="equity-chart-empty">{error} <Button variant="ghost" onClick={() => setRetry(v => v+1)}>重试</Button></div>}
+    {archived && result?.items.length ? <p className="archive-asof">截至 {new Date(result.end).toISOString().slice(0,10)} · 原表 PL</p> : null}
     {!result ? <div className="equity-chart-empty" aria-busy={active}>{active ? "" : "等待连接"}</div>
       : <Plot key={cacheKey} data={data} currency={currency} active={active} />}
   </section>;

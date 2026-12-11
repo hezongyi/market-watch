@@ -7,6 +7,7 @@ import MobileSheet from "../MobileSheet";
 import { Button } from "../components/ui/button";
 import { displayTime } from "../displayTime";
 import EquityChart from "./EquityChart";
+import MonthlyPnl, {type MonthlySelection} from "./MonthlyPnl";
 import { money } from "./format";
 import { equityReadingKeys, trading, type EquityReading, type TradingSession, type Account } from "./trading";
 
@@ -27,8 +28,8 @@ function useLastReading(session: TradingSession, key: string) {
   return session.readings.get(key);
 }
 
-export default function TradingOverview({ session, account, online, unavailable, active, refresh, changed }: {
-  session: TradingSession; account: Account; online: boolean; unavailable: boolean; active: boolean; refresh: number; changed(): void;
+export default function TradingOverview({ session, account, online, unavailable, active, refresh, changed, selectMonth }: {
+  session: TradingSession; account: Account; online: boolean; unavailable: boolean; active: boolean; refresh: number; changed(): void; selectMonth(value:MonthlySelection):void;
 }) {
   const [details, setDetails] = useState(false);
   const [confirm, setConfirm] = useState<{ at: number; key: string }>();
@@ -60,6 +61,9 @@ export default function TradingOverview({ session, account, online, unavailable,
     finally { setBusy(false); }
   }
 
+  const monthly = <MonthlyPnl accountId={account.id} currency={currency} active={active && online} refresh={refresh} hour={Math.floor((snapshot.captured_at || 0) / 3600000)} select={selectMonth}/>;
+  if (account.identity.environment==="archived") return <><EquityChart archived session={session} accountId={account.id} currency={currency}
+    active={active && online} year={new Date().getFullYear()} refresh={refresh} complete hour={0} />{monthly}</>;
   return <>
     <section className="trading-assets" aria-label="账户资金">
       <button type="button" className="equity-head" onClick={() => setDetails(true)} aria-haspopup="dialog">
@@ -73,6 +77,7 @@ export default function TradingOverview({ session, account, online, unavailable,
     </section>
     <EquityChart key={account.id} session={session} accountId={account.id} currency={currency} active={active && online} year={risk?.calendar_year ?? risk?.year ?? new Date().getFullYear()}
       refresh={refresh} complete={!!risk?.hour_complete} hour={Math.floor((snapshot.captured_at || 0) / 3600000)} />
+    {monthly}
     <MobileSheet title={confirm ? "恢复本账户开仓？" : "真实权益与年度回撤"} open={details} dismissible={!busy} close={close}>
       <div className="mobile-trading equity-detail">
         {confirm ? <p>恢复后，已批准计划可以继续新增风险。每次提交仍会试算年度回撤。</p> : <>

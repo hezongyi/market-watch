@@ -179,3 +179,22 @@ def test_live_switch_and_account_scoped_mcp(trading_client, database):
         assert db.get(m.Plan, plan["plan_id"]).state == "stopped"
         items = discover.handler(ctx, discover.input_model(), db)["items"]
         assert {r["id"] for r in items} == {live, demo}
+
+
+def test_monthly_performance_is_read_only_and_account_scoped(trading_client):
+    client, aid = trading_client
+    assert client.get("/api/trading/equity/monthly",params={"account_id":aid}).status_code==401
+    client.cookies.set("session","browser")
+    result=client.get("/api/trading/equity/monthly",params={"account_id":aid,"year":2025})
+    assert result.status_code==200
+    assert len(result.json()["months"])==12
+    assert client.get("/api/trading/equity/monthly",params={"account_id":"ungranted"}).status_code in (403,404)
+    assert client.get("/api/trading/equity/monthly/orders",params={"account_id":aid,"year":2025,"month":13}).status_code==422
+    ctx=CallContext("test-assistant",digest("assistant"),frozenset({"trading:read"}),"test",time.monotonic()+60)
+    registry=build_registry()
+    for name,args in [("trading_monthly_pnl",{"year":2025}),("trading_monthly_orders",{"year":2025,"month":1})]:
+        tool=registry.resolve(name,ctx.scopes)
+        assert tool.effect=="read"
+        assert tool.handler(ctx,tool.input_model(account_id=aid,**args))
+        with pytest.raises(CapabilityError):
+            tool.handler(ctx,tool.input_model(account_id="ungranted",**args))

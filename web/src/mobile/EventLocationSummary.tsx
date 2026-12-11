@@ -6,6 +6,7 @@ import { HeaderIconButton } from "./components/HeaderIconButton";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./components/ui/collapsible";
 
 const periods: Record<string, string> = {"1":"M1","5":"M5","15":"M15","30":"M30","60":"H1","240":"H4","1D":"D1","1W":"W1","1M":"MN"};
+const sources: Record<string, string> = {composite:"自建",dukascopy:"Dukas",oanda:"OANDA",fxcm:"FXCM"};
 
 export function EventLocationSummary({target, status, back, locate, latest, markersHidden, toggleMarkers}: {
   target: AlertChartTarget;
@@ -17,6 +18,17 @@ export function EventLocationSummary({target, status, back, locate, latest, mark
   toggleMarkers():void;
 }) {
   const busy = status.status === "waiting" || status.status === "locating";
+  if(target.trade) return <section className="chart-event-summary" aria-label="历史成交位置"><div className="chart-event-heading">
+    <HeaderIconButton icon={ArrowLeft} label="返回历史订单" onClick={back}/>
+    <div className="chart-event-copy"><strong>{target.summary}</strong>
+      <p><span className="trade-location-entry">入场 {target.price}</span> → <span className="trade-location-exit">出场 {target.trade.exit}</span></p>
+      <div className="chart-event-meta"><time>{displayTime(target.occurredAtMs, true)}</time><span>{periods[status.resolution || target.resolution] || target.resolution}</span>
+        {target.trade.source && <span>{sources[target.trade.source] || target.trade.source.toUpperCase()} 参考行情</span>}</div>
+    </div>
+    <HeaderIconButton icon={LocateFixed} label={busy ? "定位中" : "重新定位成交"} disabled={busy} aria-pressed={status.status === "located"} onClick={locate}/>
+    </div>
+    {status.reason && <p className="chart-event-feedback" role="status">{status.reason}</p>}
+    </section>;
   return <section className="chart-event-summary" aria-label="触发位置">
     <div className="chart-event-heading">
       <HeaderIconButton icon={ArrowLeft} label="返回触发记录" onClick={back} />

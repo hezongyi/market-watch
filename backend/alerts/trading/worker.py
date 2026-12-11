@@ -13,7 +13,7 @@ from .service import account
 
 def step(*, sample_offline=False):
     with transaction() as db:
-        ids = list(db.scalars(select(Account.id)))
+        ids = list(db.scalars(select(Account.id).where(Account.identity["environment"].as_string() != "archived")))
     for account_id in ids:
         with transaction() as db:
             runtime_health.assert_current(db)

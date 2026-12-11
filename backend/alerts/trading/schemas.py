@@ -76,6 +76,8 @@ class StopValuation(Input):
 
 
 class Order(Input):
+    open_time: str | None = None
+    close_time: str | None = None
     valuation: StopValuation | None = None
     ticket: Identifier
     symbol: str
@@ -362,3 +364,30 @@ class Receipt(Input):
     state: Literal["executing", "succeeded", "rejected", "unknown"]
     evidence: dict
     occurred_at: int | None = None
+
+
+class ArchiveQuery(Input):
+    account_id: Identifier
+    group: Literal["closed", "pending_history", "cash", "held"] = "closed"
+    symbol: str | None = Field(default=None, max_length=80)
+    start: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    end: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    cursor: str | None = Field(default=None, max_length=100)
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+class ArchiveDetail(Input):
+    account_id: Identifier
+    id: str = Field(min_length=64, max_length=64)
+
+
+class MonthlyQuery(AccountQuery):
+    year: int | None = Field(default=None, ge=1900, le=9998)
+
+
+class MonthlyOrdersQuery(AccountQuery):
+    year: int = Field(ge=1900, le=9998)
+    month: int = Field(ge=1, le=12)
+    mode: Literal["equity", "realized"] = "equity"
+    cursor: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1, le=200)

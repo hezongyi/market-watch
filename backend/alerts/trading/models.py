@@ -131,3 +131,24 @@ class EquityHour(Base):
     balance: Mapped[str | None] = mapped_column(String(80))
     free_margin: Mapped[str | None] = mapped_column(String(80))
     reason: Mapped[str | None] = mapped_column(String(120))
+
+
+class ArchiveOrder(Base):
+    __tablename__ = "trading_archive_orders"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_id: Mapped[str] = mapped_column(ForeignKey("trading_accounts.id"), index=True)
+    ticket: Mapped[str] = mapped_column(String(100), index=True)
+    kind: Mapped[str] = mapped_column(String(24), index=True)
+    symbol: Mapped[str] = mapped_column(String(80))
+    opened: Mapped[str | None] = mapped_column(String(24))
+    ended: Mapped[str | None] = mapped_column(String(24), index=True)
+    facts: Mapped[dict] = mapped_column(JSON)
+
+
+class ArchiveEvidence(Base):
+    __tablename__ = "trading_archive_evidence"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    order_id: Mapped[str] = mapped_column(ForeignKey("trading_archive_orders.id"), index=True)
+    source: Mapped[str] = mapped_column(String(24))
+    locator: Mapped[str] = mapped_column(String(150))
+    facts: Mapped[dict] = mapped_column(JSON)

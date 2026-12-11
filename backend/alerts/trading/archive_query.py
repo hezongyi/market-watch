@@ -1,0 +1,253 @@
+"""Read archive facts using native broker dates (end exclusive)."""
+
+import re
+from calendar import monthrange
+from collections import defaultdict
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+
+from sqlalchemy import and_, func, or_, select
+
+from . import models as m
+from .domain import fail
+
+
+def public(row, acct):
+    facts = dict(row.facts)
+    if facts.get("profit") is not None and "statement" in facts["sources"]:
+        if (
+            all(facts.get(k) is not None for k in ("commission", "swap", "tax"))
+            and row.kind == "closed"
+        ):
+            facts["net"] = str(
+                sum(Decimal(facts[k]) for k in ("profit", "commission", "swap", "tax"))
+            )
+    return {
+        **facts,
+        "id": row.id,
+        "account_id": acct.id,
+        "currency": acct.identity.get("currency") or None,
+        "time_basis": "broker_native",
+        "opened": row.opened,
+        "ended": row.ended,
+    }
+
+
+def symbols(db, acct, q):
+    """Symbols with matching records, before symbol filtering or pagination."""
+    base, _ = query_scope(acct, q, include_symbol=False)
+    r = m.ArchiveOrder
+    if q.group == "cash":
+        return {"items": []}
+    values = db.scalars(
+        base.with_only_columns(r.symbol)
+        .where(
+            r.symbol.is_not(None),
+            r.symbol != "",
+        )
+        .distinct()
+        .order_by(r.symbol)
+    )
+    return {"items": list(values)}
+
+
+def query_scope(acct, q, *, include_symbol=True):
+    r = m.ArchiveOrder
+    try:
+        start = date.fromisoformat(q.start).isoformat() if q.start else None
+        end = date.fromisoformat(q.end).isoformat() if q.end else None
+    except ValueError:
+        fail("INVALID_ARGUMENT", "Invalid calendar date")
+    if start and end and start >= end:
+        fail("INVALID_ARGUMENT", "End must follow start")
+    base = select(r).where(r.account_id == acct.id)
+    if include_symbol and q.symbol:
+        base = base.where(r.symbol == q.symbol.upper())
+    kinds = {
+        "pending_history": ("ended_pending", "cancelled"),
+        "cash": ("cash",),
+        "closed": ("closed",),
+        "held": ("position", "closed"),
+    }
+    base = base.where(r.kind.in_(kinds[q.group]))
+    if q.group == "held":
+        # A terminal observation is not a second position alongside its realized leg.
+        closed = m.ArchiveOrder.__table__.alias()
+        finalized = (
+            select(closed.c.id)
+            .where(
+                closed.c.account_id == r.account_id,
+                closed.c.ticket == r.ticket,
+                closed.c.kind == "closed",
+                closed.c.symbol == r.symbol,
+            )
+            .exists()
+        )
+        base = base.where(or_(r.kind == "closed", ~finalized))
+    unknown = None
+    if start or end:
+        missing = r.opened.is_(None) if q.group == "held" else r.ended.is_(None)
+        unknown = select(func.count()).select_from(base.where(missing).subquery())
+        base = base.where(~missing)
+    if start:
+        base = base.where(or_(r.ended >= start, and_(r.kind == "position", r.ended.is_(None))))
+    if end:
+        base = base.where((r.opened if q.group == "held" else r.ended) < end)
+    return base, unknown
+
+
+def orders(db, acct, q):
+    r = m.ArchiveOrder
+    base, unknown_query = query_scope(acct, q)
+    unknown = db.scalar(unknown_query) if unknown_query is not None else 0
+    order = func.coalesce(r.ended, r.opened, "")
+    if q.cursor:
+        point, sep, ident = q.cursor.partition("|")
+        if not sep or not re.fullmatch("[0-9a-f]{64}", ident):
+            fail("INVALID_ARGUMENT", "Invalid archive cursor")
+        base = base.where(or_(order < point, and_(order == point, r.id < ident)))
+    rows = list(db.scalars(base.order_by(order.desc(), r.id.desc()).limit(q.limit + 1)))
+    last = rows[q.limit - 1] if len(rows) > q.limit else None
+    return {
+        "items": [public(r, acct) for r in rows[: q.limit]],
+        "time_basis": "broker_native",
+        "unresolved_time_count": unknown,
+        "next_cursor": f"{last.ended or last.opened or ''}|{last.id}" if last else None,
+    }
+
+
+def detail(db, acct, q):
+    row = db.get(m.ArchiveOrder, q.id)
+    if not row or row.account_id != acct.id:
+        fail("NOT_FOUND", "Unknown order on this account")
+    evidence = db.scalars(
+        select(m.ArchiveEvidence)
+        .where(m.ArchiveEvidence.order_id == row.id)
+        .order_by(m.ArchiveEvidence.locator)
+    )
+    return {
+        **public(row, acct),
+        "chart": chart_facts(db, acct, row) if row.kind == "closed" else None,
+        "evidence": [
+            {"source": e.source, "locator": e.locator, "facts": e.facts} for e in evidence
+        ],
+    }
+
+
+def realized_history(db, acct, q):
+    days = defaultdict(Decimal)
+    for ended, facts in db.execute(
+        select(m.ArchiveOrder.ended, m.ArchiveOrder.facts).where(
+            m.ArchiveOrder.account_id == acct.id,
+            m.ArchiveOrder.kind == "closed",
+            m.ArchiveOrder.ended.is_not(None),
+        )
+    ):
+        if facts.get("profit") is not None:
+            days[date.fromisoformat(ended[:10])] += Decimal(facts["profit"])
+    years = sorted({d.year for d in days}, reverse=True)
+    if not days:
+        return dict(series="realized_pl", years=[], items=[], start=0, end=0)
+    last = max(days)
+    if q.period == "year":
+        year = q.year or last.year
+        start = date(year, 1, 1)
+        end = min(date(year, 12, 31), last)
+    elif q.period in ("3m", "6m"):
+        index = last.year * 12 + last.month - 1 - int(q.period[:-1])
+        year, month = divmod(index, 12)
+        start = date(year, month + 1, min(last.day, monthrange(year, month + 1)[1]))
+        end = last
+    else:
+        end = last
+        start = end - timedelta(days=int(q.period) - 1)
+    start = max(start, min(days))
+    total = sum((v for d, v in days.items() if d < start), Decimal(0))
+    points = []
+    day = start
+
+    def day_ms(d):
+        return int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp() * 1000)
+
+    while day <= end:
+        total += days.get(day, 0)
+        points.append(
+            dict(
+                day=day_ms(day),
+                as_of=day_ms(day),
+                source="workbook",
+                realized_pl=str(total),
+                equity=None,
+                real_equity=None,
+                reason=None,
+            )
+        )
+        day += timedelta(days=1)
+    return dict(
+        series="realized_pl",
+        time_basis="broker_date",
+        fees="source_pl",
+        currency=acct.identity.get("currency") or None,
+        start=day_ms(start),
+        end=day_ms(end),
+        years=years,
+        items=points,
+    )
+
+
+def chart_facts(db, acct, row):
+    from ..storage import Instrument, MarketComposite
+
+    # Managed IDs such as EURUSD can remain after their feed has been retired.
+    # The same display symbol's current composite uses its full MWC identity.
+    composites = list(
+        db.execute(
+            select(MarketComposite, Instrument)
+            .join(Instrument, Instrument.id == MarketComposite.instrument_id)
+            .where(
+                func.upper(Instrument.symbol) == row.symbol,
+                MarketComposite.permission_scope == "workspace:default",
+                MarketComposite.active_revision_id.is_not(None),
+            )
+        )
+    )
+    if len(composites) > 1:
+        return {"reason": "存在多个同名行情，需先明确用于复盘的行情"}
+    if composites:
+        composite, instrument = composites[0]
+        ticker = "MWC:" + composite.id
+    else:
+        instrument = db.get(Instrument, row.symbol)
+        ticker = instrument.id if instrument else None
+    if (
+        not instrument
+        or (not composites and not instrument.enabled)
+        or instrument.symbol.upper() != row.symbol
+    ):
+        return {"reason": "没有可核对的品种行情"}
+    if not row.opened or not row.ended:
+        return {"reason": "订单开平时间不完整"}
+    from zoneinfo import ZoneInfo
+
+    zone_name = acct.identity.get("archive_timezone")
+    if not zone_name:
+        return {"reason": "券商时区待核实，无法精确标注成交"}
+    zone = ZoneInfo(zone_name)
+
+    def ms(stamp):
+        native = datetime.fromisoformat(stamp)
+        dt = native.replace(tzinfo=zone)
+        if dt.utcoffset() != dt.replace(fold=1).utcoffset():
+            return None
+        return int(dt.timestamp() * 1000)
+
+    start, end = ms(row.opened), ms(row.ended)
+    if start is None or end is None or end < start:
+        return {"reason": "开平时间无法唯一定位"}
+    return {
+        "symbol": ticker,
+        "source": instrument.source,
+        "open_ms": start,
+        "close_ms": end,
+        "timezone": zone_name,
+    }

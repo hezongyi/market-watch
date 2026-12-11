@@ -92,6 +92,8 @@ string SelectedOrder(bool historical=false) {
       ",\"order_type\":"+Q(TypeName(OrderType()))+",\"lots\":"+N(OrderLots())+
       ",\"open_price\":"+N(OrderOpenPrice())+",\"sl\":"+N(OrderStopLoss())+",\"tp\":"+N(OrderTakeProfit())+
       ",\"status\":"+Q(status)+",\"broker_time\":"+Q(TimeToString(historical ? OrderCloseTime():OrderOpenTime(),TIME_DATE|TIME_SECONDS))+
+      ",\"open_time\":"+Q(TimeToString(OrderOpenTime(),TIME_DATE|TIME_SECONDS))+
+      (historical ? ",\"close_time\":"+Q(TimeToString(OrderCloseTime(),TIME_DATE|TIME_SECONDS)) : "")+
       (historical && OrderType()<2 ? ",\"close_price\":"+N(OrderClosePrice()) : "")+
       (!historical && (QuoteIndex(OrderSymbol())<0 || QuoteIndex(OrderSymbol())>=3) ? Valuation() : "")+
       ",\"commission\":"+N(OrderCommission())+",\"swap\":"+N(OrderSwap())+",\"profit\":"+N(OrderProfit())+"}";

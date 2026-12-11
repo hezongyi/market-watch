@@ -19,11 +19,11 @@ export type Plan = { id: string; version: number; approved_version: number | nul
 export type EquityRisk = { calendar_year?: number; fixed_year?: number | null; years?: number[]; difference?: string | null; paused_at: number | null; hour_complete?: boolean; basis_reason?: string | null; year: number | null; started_at: number | null; peak_at: number | null;
   peak: string | null; adjusted_peak: string | null; paused: boolean; real_equity: string | null;
   percent: string | null; band: "unknown" | "normal" | "watch" | "warning" | "limit"; reason: string | null };
-export type EquityDay = { day: number; as_of: number; source: "estimated" | "observed";
+export type EquityDay = { day: number; as_of: number; realized_pl?: string; source: "estimated" | "observed" | "workbook";
   equity: string | null; real_equity: string | null; reason: string | null };
 export type EquityPeriod = "30" | "3m" | "6m" | "year";
-export type EquityHistory = { annual?: { peak: string; peak_at: number } | null; start: number; end: number; years: number[]; items: EquityDay[] };
-export type Account = { equity_risk?: EquityRisk; id: string; display_login?: string; enabled?: boolean; identity: { broker: string; server: string; login: string; environment: string; currency: string };
+export type EquityHistory = { series?:string; annual?: { peak: string; peak_at: number } | null; start: number; end: number; years: number[]; items: EquityDay[] };
+export type Account = { generation?: number; equity_risk?: EquityRisk; id: string; display_login?: string; enabled?: boolean; archive_first_year?: number | null; identity: { broker: string; server: string; login: string; environment: string; currency: string };
   page?: { orders_total: number; history_total: number; plans_total: number; next_order_offset: number | null; next_history_offset: number | null; next_plan_offset: number | null };
   observed_at: number | null; blockers: string[]; plans: Plan[];
   snapshot: { complete?: boolean; equity?: string; balance?: string; free_margin?: string; captured_at?: number;
@@ -35,6 +35,7 @@ export type Account = { equity_risk?: EquityRisk; id: string; display_login?: st
 export type TradingEvent = { id: string; kind: string; observed_at: number; occurred_at?: number; plan_id?: string; command_id?: string; payload: Record<string, unknown> };
 
 export function accountMode(account: Account) {
+  if (account.identity.environment === "archived") return "已归档";
   return account.identity.environment === "live" ? "实盘" : "模拟";
 }
 

@@ -112,7 +112,7 @@ def test_predecessor_migration_preserves_market_and_is_repeatable(pg):
     command.upgrade(config, "head")
     command.upgrade(config, "head")
     with engine.connect() as connection:
-        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "bi62_equity_history"
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "bj63_order_archive"
         assert connection.scalar(text("SELECT value FROM preferences WHERE key='trading-fixture-kept'")) == {"kept": True}
         assert {t.name for t in TRADING_TABLES} <= set(inspect(connection).get_table_names())
     # Verify the new persisted model can actually be used after migration.

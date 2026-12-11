@@ -20,7 +20,7 @@ from starlette.websockets import WebSocketState
 
 from ..capabilities.context import CapabilityError
 from ..storage import transaction
-from . import bridge, equity, service
+from . import archive_query, bridge, equity, monthly, service
 from . import models as m
 from . import schemas as s
 
@@ -50,10 +50,30 @@ def router(authenticated):
             for a in service.visible_accounts(db, ctx)
         ]})
 
+    @routes.get("/archive/orders")
+    def archive_orders(q: s.ArchiveQuery = Depends(), ctx=Depends(mobile_context)):
+        return invoke(lambda db: archive_query.orders(db, service.account(db,q.account_id,ctx),q))
+
+    @routes.get("/archive/symbols")
+    def archive_symbols(q: s.ArchiveQuery = Depends(), ctx=Depends(mobile_context)):
+        return invoke(lambda db: archive_query.symbols(db, service.account(db,q.account_id,ctx),q))
+
+    @routes.get("/archive/detail")
+    def archive_detail(q: s.ArchiveDetail = Depends(), ctx=Depends(mobile_context)):
+        return invoke(lambda db: archive_query.detail(db, service.account(db,q.account_id,ctx),q))
+
     @routes.post("/execution")
     def execution(q: s.ExecutionSwitch, ctx=Depends(mobile_context)):
         return invoke(lambda db: service.idempotent(db, service.account(
             db, q.account_id, ctx, write=True, allow_unknown=not q.enabled), q, service.set_execution))
+
+    @routes.get("/equity/monthly")
+    def monthly_history(q: s.MonthlyQuery = Depends(), ctx=Depends(mobile_context)):
+        return invoke(lambda db: monthly.history(db, service.account(db, q.account_id, ctx), q))
+
+    @routes.get("/equity/monthly/orders")
+    def monthly_orders(q: s.MonthlyOrdersQuery = Depends(), ctx=Depends(mobile_context)):
+        return invoke(lambda db: monthly.orders(db, service.account(db, q.account_id, ctx), q))
 
     @routes.get("/equity/history")
     def equity_history(q: s.EquityHistoryQuery = Depends(), ctx=Depends(mobile_context)):
