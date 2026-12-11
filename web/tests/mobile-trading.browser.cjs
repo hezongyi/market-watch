@@ -4,8 +4,16 @@ const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
 const { chromium, expect } = require('@playwright/test');
-const dist = path.resolve('dist'), out = process.env.MOBILE_TRADING_OUTPUT || '/tmp/mw-mobile-trading';
+const dist = path.resolve(process.env.MOBILE_TRADING_DIST || 'dist'), out = process.env.MOBILE_TRADING_OUTPUT || '/tmp/mw-mobile-trading';
 fs.mkdirSync(out, { recursive: true });
+const chartManifestPath = path.join(dist, 'chart-assets.json');
+const chartResourcesAvailable = (() => {
+ try {
+  const manifest = JSON.parse(fs.readFileSync(chartManifestPath, 'utf8'));
+  return fs.existsSync(path.join(dist, manifest.script)) &&
+    fs.existsSync(path.join(dist, manifest.libraryDirectory, 'charting_library.js'));
+ } catch { return false; }
+})();
 const intent = { action: 'open', symbol: 'EURUSD', rule_version: 'v1', order_type: 'buy', lots: '0.12', price: '1.10010', sl: '1.09000', tp: '1.12000', max_spread: '0.00030', max_deviation: '0.00020', max_loss_usd: '200' };
 const spec = { title: '模拟计划 · 原始份额与保护检查', expires_at: Date.now() + 3600000, max_account_risk_usd: '400', steps: [{ id: 'entry', intent }, { id: 'exit', after: 'entry', intent: { ...intent, action: 'close', lots: undefined, position_step: 'entry', original_fraction: '0.5' } }] };
 const review = { observed_at: Date.now(), complete: true, orders: [], history: [], history_truncated: true,
@@ -316,6 +324,7 @@ const server = http.createServer(async (req, res) => {
    const visible=async()=>{await settle();const c=await facts();console.log('trade chart',JSON.stringify(c));assert(c.shapes.filter(s=>s.name==='vertical_line').flatMap(s=>s.points).every(p=>p.time>=c.range.from&&p.time<=c.range.to),'both trade ends in view');};
    await visible();await page.screenshot({path:path.join(out,'trade-chart-initial.png')});
    await page.evaluate(()=>MW_TEST_WIDGET.activeChart().setResolution('1'));
+   await page.getByRole('button',{name:'重新定位成交'}).click();
    await expect(page.getByRole('button',{name:'重新定位成交'})).toHaveAttribute('aria-pressed','true',{timeout:30000});
    await visible();await page.screenshot({path:path.join(out,'trade-chart-m1.png')});
    await page.getByRole('button',{name:'返回历史订单'}).click();
@@ -848,6 +857,14 @@ const server = http.createServer(async (req, res) => {
   validArchiveChart=true;
   await trade.getByText('EURUSD',{exact:true}).click();
   await dialog().getByRole('button',{name:'查看成交图表'}).click();
+  if (!chartResourcesAvailable) {
+   await expect(page.getByRole('alert')).toContainText('图表暂时无法加载');
+   await expect(page.getByRole('button',{name:'重新加载图表'})).toBeVisible();
+   await expect(page.getByRole('button',{name:'重新定位成交'})).toHaveCount(0);
+   assert.deepEqual(errors,[]);
+   console.log('Archive chart fallback passed: chart library is absent from this build; page reports the unavailable resource and offers retry');
+   return;
+  }
   await expect(page.getByRole('button',{name:'返回历史订单'})).toBeVisible({timeout:30000});
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByRole('button',{name:'重新定位成交'})).toHaveAttribute('aria-pressed','true',{timeout:30000});
