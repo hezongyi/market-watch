@@ -56,8 +56,8 @@ type Series = {
 const pages = [
   { path: "/", label: "自选", Icon: List },
   { path: "/chart", label: "图表", Icon: CandlestickChart },
-  { path: "/alerts", label: "告警", Icon: Bell },
   { path: "/trading", label: "交易", Icon: ArrowLeftRight },
+  { path: "/alerts", label: "告警", Icon: Bell },
   { path: "/more", label: "更多", Icon: Ellipsis },
 ];
 export default function MobileApp() {

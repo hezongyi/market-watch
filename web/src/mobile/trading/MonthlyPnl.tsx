@@ -1,5 +1,5 @@
 import {useEffect, useState} from "react";
-import {Check, ChevronDown, Info} from "lucide-react";
+import {Check, ChevronDown, ChevronLeft, ChevronRight, Info} from "lucide-react";
 import {api, errorMessage} from "../../api";
 import MobileSheet from "../MobileSheet";
 import {Button} from "../components/ui/button";
@@ -46,12 +46,22 @@ export default function MonthlyPnl({accountId, currency, active, refresh, hour, 
     return Math.min(3,Math.ceil(rank*3/magnitudes.length));
   };
   const current=new Date(result?.as_of??Date.now());
+  const displayYear=result?.year??year??current.getUTCFullYear();
+  const availableYears=[...new Set(result?.years??[])].sort((a,b)=>a-b);
+  const olderYear=availableYears.filter(value=>value<displayYear).at(-1);
+  const newerYear=availableYears.find(value=>value>displayYear);
   const latestAsOf=mode==="equity"?Math.max(...valid.map(m=>m.as_of??0),0):0;
   const sourcePL=mode==="realized"&&months.some(m=>m.source_pl);
   function chooseYear(value:number){setYear(value);setSheet(undefined);try{localStorage.setItem("mw-monthly-year:"+accountId,String(value));}catch{/* preference only */}}
   return <section className="monthly-pnl equity-history" aria-label="月度盈亏">
     <header><h2><button className="equity-legend-trigger" type="button" aria-label="月度盈亏计算说明" aria-haspopup="dialog" onClick={()=>setSheet("info")}>月度盈亏 <Info size={15} aria-hidden="true"/></button></h2>
-      <button className="monthly-year" type="button" aria-haspopup="dialog" aria-label="选择盈亏年度" onClick={()=>setSheet("year")}>{result?.year??year??current.getUTCFullYear()} 年 <ChevronDown size={14} aria-hidden="true"/></button></header>
+      <div className="monthly-year-control" aria-label="盈亏年度">
+        <button className="monthly-year-step" type="button" aria-label="上一年度" disabled={olderYear===undefined} onClick={()=>olderYear!==undefined&&chooseYear(olderYear)}><ChevronLeft size={18} aria-hidden="true"/></button>
+        <button className="monthly-year" type="button" aria-haspopup="dialog" aria-label={`选择盈亏年度，当前为 ${displayYear} 年`} onClick={()=>setSheet("year")}>
+          {displayYear} 年 <ChevronDown size={14} aria-hidden="true"/>
+        </button>
+        <button className="monthly-year-step" type="button" aria-label="下一年度" disabled={newerYear===undefined} onClick={()=>newerYear!==undefined&&chooseYear(newerYear)}><ChevronRight size={18} aria-hidden="true"/></button>
+      </div></header>
     <ToggleGroup className="monthly-modes" value={[mode]} onValueChange={values=>{if(values[0]==="equity"||values[0]==="realized")setMode(values[0]);}} aria-label="盈亏口径">
       <ToggleGroupItem value="equity">权益盈亏</ToggleGroupItem><ToggleGroupItem value="realized">已实现</ToggleGroupItem>
     </ToggleGroup>

@@ -189,6 +189,18 @@ const server = http.createServer(async (req, res) => {
    await expect(card.locator('.monthly-total')).toHaveText('+2,655.50');
    await expect(card.locator('.monthly-cell').nth(1)).toContainText('−600.00');
    {const levels=await card.locator('.monthly-cell[data-pnl="gain"]').evaluateAll(els=>els.map(el=>Number(el.dataset.level)));assert(levels.length>1&&Math.max(...levels)>Math.min(...levels),'annual gain magnitudes use visible heat levels');const losses=await card.locator('.monthly-cell[data-pnl="loss"]').evaluateAll(els=>els.map(el=>Number(el.dataset.level)));assert(losses.length>1&&Math.max(...losses)>Math.min(...losses),'annual loss magnitudes use visible heat levels');}
+   const yearLabel=()=>card.getByRole('button',{name:/选择盈亏年度，当前为/});
+   await expect(yearLabel()).toContainText('2026 年');
+   const older=card.getByRole('button',{name:'上一年度'}),newer=card.getByRole('button',{name:'下一年度'});
+   await expect(older).toBeEnabled();await expect(newer).toBeDisabled();
+   await older.click();await expect(yearLabel()).toContainText('2025 年');
+   await newer.click();await expect(yearLabel()).toContainText('2026 年');
+   await yearLabel().click();await expect(dialog().getByRole('button',{name:'2026 年',exact:true})).toHaveAttribute('aria-pressed','true');
+   await dialog().getByRole('button',{name:'2024 年',exact:true}).click();await expect(yearLabel()).toContainText('2024 年');
+   await expect(older).toBeDisabled();await expect(newer).toBeEnabled();
+   await newer.click();await expect(yearLabel()).toContainText('2025 年');
+   await older.click();await expect(yearLabel()).toContainText('2024 年');
+   await newer.click();await newer.click();await expect(yearLabel()).toContainText('2026 年');
    await card.getByRole('button',{name:'已实现',exact:true}).click();
    await expect(card.locator('.monthly-cell').nth(0)).toContainText('0.00');
    await expect(card.locator('.monthly-cell').nth(1)).toContainText('+400.00');
@@ -200,7 +212,7 @@ const server = http.createServer(async (req, res) => {
    await expect(trade.locator('.monthly-related-note')).toBeVisible();
    await trade.getByRole('button',{name:'清除月份筛选'}).click();await expect(trade.locator('.monthly-related-note')).toHaveCount(0);
    await trade.getByRole('tab',{name:'概览',exact:true}).click();
-   await card.getByRole('button',{name:'选择盈亏年度'}).click();await dialog().getByRole('button',{name:'2024 年',exact:true}).click();
+   await yearLabel().click();await dialog().getByRole('button',{name:'2024 年',exact:true}).click();
    await expect(card.locator('.monthly-caption')).toContainText('已知月份合计');
    await expect(card.locator('.monthly-cell').first()).toHaveAttribute('data-state','missing');
    await expect(card.locator('.monthly-cell').first().locator('b')).toHaveText('—');
@@ -212,7 +224,7 @@ const server = http.createServer(async (req, res) => {
    monthlyFail=true;await trade.getByRole('tab',{name:'历史',exact:true}).click();await trade.getByRole('tab',{name:'概览',exact:true}).click();
    await expect(card).toContainText('读取失败');await expect(card.locator('.monthly-cell').nth(2)).toContainText('+860.00');
    monthlyFail=false;await card.getByRole('button',{name:'重试',exact:true}).click();await expect(card.getByRole('alert')).toHaveCount(0);
-   await page.reload();await expect(card.getByRole('button',{name:'选择盈亏年度'})).toContainText('2024');
+   await page.reload();await expect(card.getByRole('button',{name:/选择盈亏年度，当前为 2024 年/})).toBeVisible();
    await trade.getByRole('button',{name:/选择交易账户/}).click();await dialog().getByRole('radio',{name:/实盘/}).click();
    await expect(card.locator('.monthly-total')).toHaveText('−120.00');
    await trade.getByRole('button',{name:/选择交易账户/}).click();await dialog().getByRole('radio',{name:/2012 年起，已归档/}).click();
@@ -338,7 +350,8 @@ const server = http.createServer(async (req, res) => {
   const healthRead = page.waitForRequest(req=>new URL(req.url()).pathname==='/api/health'); healthRead.catch(()=>{});
   await pull(more);
   await healthRead;
-  assert.deepEqual(await nav.getByRole('link').allTextContents(), ['自选','图表','告警','交易','更多']);
+  assert.deepEqual(await nav.getByRole('link').allTextContents(), ['自选','图表','交易','告警','更多']);
+  assert.deepEqual(await nav.getByRole('link').evaluateAll(links=>links.map(link=>new URL(link.href).pathname)),['/m','/m/chart','/m/trading','/m/alerts','/m/more'],'trading is centered in the five-item primary navigation');
   await page.getByRole('link', { name: '数据', exact: true }).click();
   await expect(page).toHaveURL(/\/m\/data$/);
   await expect(nav.getByRole('link', { name: '更多' })).toHaveAttribute('aria-current', 'location');

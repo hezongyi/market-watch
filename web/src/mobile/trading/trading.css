@@ -268,7 +268,11 @@
 
 /* Equal calendar cells keep month-to-month comparisons spatially stable. */
 .monthly-pnl header { align-items: center; }
-.monthly-year { display: inline-flex; align-items: center; gap: 5px; min-height: 44px; padding: 5px 10px; border: 0; border-radius: 9px; background: var(--bg); color: var(--text); font: inherit; cursor: pointer; }
+.monthly-year-control { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+.monthly-year { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 78px; min-height: 44px; padding: 5px 4px; border: 0; border-radius: 9px; background: transparent; color: var(--text); font: inherit; font-variant-numeric: tabular-nums; cursor: pointer; }
+.monthly-year-step { display: inline-grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 9px; background: transparent; color: var(--muted); cursor: pointer; }
+.monthly-year-step:disabled { cursor: default; opacity: .38; }
+.monthly-year-control button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .monthly-pnl .monthly-modes { display: flex; width: 100%; background: var(--bg); border-radius: 10px; padding: 3px; margin: 10px 0 16px; }
 .monthly-modes > button { flex: 1; min-height: 40px; }
 .monthly-total { display: block; font-size: 2.1rem; line-height: 1.4; font-weight: 650; letter-spacing: -.03em; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
