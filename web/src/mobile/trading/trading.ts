@@ -97,6 +97,8 @@ export const trading = {
     account_id: account.id, environment: account.identity.environment, enabled, idempotency_key: key,
   }),
   accounts: (signal?: AbortSignal) => api<{ items: Account[] }>("/trading/accounts", undefined, signal),
+  summary: (signal: AbortSignal) => api<{items: Account[]}>("/trading/accounts/summary", undefined, signal),
+  overview: (id: string, signal: AbortSignal) => api<Account>(`/trading/overview?account_id=${encodeURIComponent(id)}`, undefined, signal),
   plan: (account: string, plan: string, signal?: AbortSignal) => api<Plan>(`/trading/plans/${encodeURIComponent(plan)}?account_id=${encodeURIComponent(account)}`, undefined, signal),
   save: (body: unknown) => api<Plan>("/trading/plans", body),
   preview: (account_id: string, plan_id: string) => api<{ issues: string[]; steps?: {check?: {target?: Watch}; error?: {message?: string}}[] }>("/trading/preview", { account_id, plan_id }),

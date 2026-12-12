@@ -42,6 +42,16 @@ def router(authenticated):
 
     routes = APIRouter(prefix="/api/trading", dependencies=[Depends(authenticated)])
 
+    @routes.get("/accounts/summary")
+    def summary(response: Response, ctx=Depends(mobile_context)):
+        response.headers["Cache-Control"] = "private, no-store"
+        return invoke(lambda db: {"items": service.projections(db, ctx)})
+
+    @routes.get("/overview")
+    def overview(account_id: str, response: Response, ctx=Depends(mobile_context)):
+        response.headers["Cache-Control"] = "private, no-store"
+        return invoke(lambda db: service.projections(db, ctx, account_id)[0])
+
     @routes.get("/accounts")
     def accounts(response: Response, ctx=Depends(mobile_context)):
         response.headers["Cache-Control"] = "private, no-store"

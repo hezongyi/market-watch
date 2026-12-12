@@ -159,7 +159,12 @@ export default function TradingPage({ online, target, session, openChart }: { on
       if (stopped) return;
       try {
         if (!document.hidden) {
-          const result = await trading.accounts(controller.signal);
+          let legacy = false;
+          const result = await trading.summary(controller.signal).catch(e => {
+            if (e.status !== 404) throw e;
+            legacy = true;
+            return trading.accounts(controller.signal);
+          });
           const preference = !stopped && !activeAccount.current && result.items.length && session.profile
             ? await readSnapshot<string>(session.profile, accountPreference).catch(() => undefined)
             : undefined;
@@ -169,16 +174,31 @@ export default function TradingPage({ online, target, session, openChart }: { on
             const fallback = result.items.find(a => a.identity.environment === "demo") ?? result.items[0];
             selectAccount((preferred ?? fallback)?.id ?? "", true);
           }
+          const id = activeAccount.current;
+          if (!legacy && id) {
+            const detail = (tab === "overview" || tab === "events") && !sheetOpen
+              ? await trading.overview(id, controller.signal)
+              : await trading.state(id, "plan_offset", 0, controller.signal);
+            if (stopped || id !== activeAccount.current || detail.id !== id) return;
+            result.items = result.items.map(a => a.id === id ? { ...a, ...detail } : a);
+          }
           result.items.forEach(a => session.rememberEquity(a));
           session.accounts = result.items; session.readAt = Date.now();
           setAccounts(result.items); setReadAt(session.readAt); setVerifiedRead(true); setError("");
         }
-      } catch (e) { if (!stopped) setError(errorMessage(e)); }
+      } catch (e) {
+        if (stopped) return;
+        if ([401, 403].includes((e as {status?: number}).status ?? 0)) {
+          session.accounts = []; session.histories.clear(); session.events.clear();
+          setAccounts([]); setVerifiedRead(false); setSheetOpen(false);
+        }
+        setError(errorMessage(e));
+      }
       finally { if (!stopped) { setPulling(false); timer = setTimeout(() => void load(), 3000); } }
     }
     void load();
     return () => { stopped = true; clearTimeout(timer); controller.abort(); };
-  }, [online, refresh, expanded, session]);
+  }, [online, refresh, expanded, session, tab, accountId, accountsOpen, sheetOpen]);
   useEffect(() => {
     snapshotPageRequest.current?.abort(); setSnapshotPageBusy(false);
     return () => snapshotPageRequest.current?.abort();

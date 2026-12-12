@@ -82,6 +82,37 @@ def account_summary(acct):
             "identity": {**acct.identity, "login": "••••" + acct.identity["login"][-3:]}}
 
 
+def projections(db, ctx, account_id=None):
+    from .equity import view
+
+    fields = ("captured_at", "ea_online", "broker_online", "trading_allowed", "complete", "errors")
+    if account_id is not None:
+        fields += ("equity", "balance", "free_margin", "equity_risk", "orders", "quotes", "instruments")
+    first = select(func.min(m.ArchiveOrder.opened)).where(m.ArchiveOrder.account_id == m.Account.id).scalar_subquery()
+    unknown = select(m.Command.id).where(m.Command.account_id == m.Account.id, m.Command.state == "unknown").exists()
+    query = select(m.Account.id, m.Account.identity, m.Account.enabled, m.Account.observed_at, m.Account.generation,
+                   first, unknown, *(m.Account.snapshot[k] for k in fields)).join_from(m.Account, m.Grant).where(
+                       m.Grant.agent_id == ctx.agent_id).order_by(m.Account.id)
+    if account_id is not None:
+        query = query.where(m.Account.id == account_id)
+    items = []
+    at = now_ms()
+    for ident, identity, enabled, observed, generation, opened, uncertain, *values in db.execute(query):
+        snap = {k: v for k, v in zip(fields, values) if v is not None}
+        acct = m.Account(id=ident, identity=identity, enabled=enabled, observed_at=observed, snapshot=snap)
+        item = {**account_summary(acct), "display_login": identity["login"], "generation": generation,
+                "observed_at": observed, "blockers": blockers(acct, at) + (["RESULT_UNKNOWN"] if uncertain else []),
+                "archive_first_year": int(opened[:4]) if opened and identity["environment"] == "archived" else None,
+                "snapshot": {**{k: v for k, v in snap.items() if k not in
+                             {"errors", "orders", "quotes", "instruments", "equity_risk"}}, "orders": []}, "plans": []}
+        if account_id is not None:
+            item["equity_risk"] = view(acct, at)
+        items.append(item)
+    if account_id is not None and not items:
+        fail("FORBIDDEN", "Account unavailable")
+    return items
+
+
 def set_execution(db, acct, q, *, require_ready=True):
     if q.environment != acct.identity["environment"]:
         fail("IDENTITY_MISMATCH", "Account environment changed")
