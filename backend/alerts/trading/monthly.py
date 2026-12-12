@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from ..storage import now_ms
 from . import models as m
@@ -75,26 +75,45 @@ def facts(db, acct):
 def history(db, acct, q):
     now = now_ms()
     tz = zone(acct)
-    rows = facts(db, acct)
-    hours = list(
-        db.scalars(
-            select(m.EquityHour)
-            .where(m.EquityHour.account_id == acct.id, m.EquityHour.equity.is_not(None))
-            .order_by(m.EquityHour.hour)
-        )
-    )
-    # Backfills are closing valuations at the boundary, observations use their real capture time.
-    readings = sorted(
-        [(h.captured_at if h.captured_at is not None else h.hour, h) for h in hours],
-        key=lambda x: x[0],
-    )
-    years = {p[0] for r in rows for p in [month_number(r.ended or r.opened, tz)] if p}
-    years.update(datetime.fromtimestamp(at / 1000, UTC).year for at, _ in readings if at <= now)
+    order = m.ArchiveOrder
+    hour = m.EquityHour
+    dates = db.execute(select(order.kind, order.opened, order.ended).where(order.account_id == acct.id))
+    years, recorded, unknown_dates = set(), set(), 0
+    for kind, opened, ended in dates:
+        left, right = month_number(opened, tz), month_number(ended, tz)
+        if period := (right if ended else left):
+            years.add(period[0])
+        recorded.update(p for p in (left, right) if p)
+        unknown_dates += kind == "closed" and right is None
+
+    at = func.coalesce(hour.captured_at, hour.hour)
+    valid = (hour.account_id == acct.id, hour.equity.is_not(None))
+    if db.get_bind().dialect.name == "postgresql":
+        month_key = func.to_char(func.timezone("UTC", func.to_timestamp(at / 1000.0)), "YYYY-MM")
+    else:
+        month_key = func.strftime("%Y-%m", at / 1000.0, "unixepoch")
+    for key in db.scalars(select(month_key).where(*valid, at <= now).distinct()):
+        y, month = map(int, key.split("-"))
+        years.add(y)
+        recorded.add((y, month))
     current_year = datetime.fromtimestamp(now / 1000, UTC).year
     year = q.year or (
         max(years) if acct.identity.get("environment") == "archived" and years else current_year
     )
     years.add(year)
+    start, end = bounds(year, 1)[0], bounds(year, 12)[1]
+    readings = [(t, h) for t, h in db.execute(select(at, hour).where(
+        *valid, hour.hour.between(start - 2 * HOUR, end), at.between(start - HOUR, end)
+    ).order_by(at, hour.hour))]
+    # Broker-native timestamps may straddle either UTC year boundary.
+    rows = list(db.scalars(select(order).where(order.account_id == acct.id,
+        (order.kind == "cash") | ((order.kind == "closed") &
+        (order.ended >= f"{year - 1:04d}-12-30") & (order.ended < f"{year + 1:04d}-01-03")))))
+    closed_by_month = {}
+    for row in rows:
+        if row.kind == "closed":
+            closed_by_month.setdefault(month_number(row.ended, tz), []).append(row)
+    flows = [(instant(r.ended, tz), decimal(r.facts.get("amount"))) for r in rows if r.kind == "cash"]
 
     def boundary(at):
         candidates = [(t, h) for t, h in readings if t <= at and at - t <= HOUR]
@@ -105,25 +124,14 @@ def history(db, acct, q):
             return None
         return t, h
 
-    recorded = [
-        p for r in rows for p in (month_number(r.opened, tz), month_number(r.ended, tz)) if p
-    ]
-    recorded.extend(
-        (datetime.fromtimestamp(t / 1000, UTC).year, datetime.fromtimestamp(t / 1000, UTC).month)
-        for t, _ in readings
-        if t <= now
-    )
     first_record = min(recorded) if recorded else None
     last_record = max(recorded) if recorded else None
     archived = acct.identity.get("environment") == "archived"
     months = []
-    unknown_dates = sum(r.kind == "closed" and month_number(r.ended, tz) is None for r in rows)
     for month in range(1, 13):
         start, end = bounds(year, month)
         future = start > now
-        closed = [
-            r for r in rows if r.kind == "closed" and month_number(r.ended, tz) == (year, month)
-        ]
+        closed = closed_by_month.get((year, month), [])
         amounts = [net(r) for r in closed]
         unknown = sum(v is None for v, _ in amounts)
         original = any(source for _, source in amounts)
@@ -150,8 +158,6 @@ def history(db, acct, q):
         if not tz:
             reason = "券商时区未核实，暂不能对齐权益和资金流水"
         elif left and right and right[0] > left[0]:
-            cash = [r for r in rows if r.kind == "cash"]
-            flows = [(instant(r.ended, tz), decimal(r.facts.get("amount"))) for r in cash]
             # Missing/ambiguous cash dates or amounts invalidate the subtraction.
             if any(t is None or v is None for t, v in flows):
                 reason = "资金流水日期或金额不完整"

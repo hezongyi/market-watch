@@ -60,6 +60,54 @@ def seed(engine, factory):
         return acct.id, query
 
 
+def test_overview_refresh_budget_and_review_lock(pg):
+    import json
+    from statistics import median
+    from time import perf_counter
+    from types import SimpleNamespace
+
+    from alerts.trading import equity, monthly
+    from sqlalchemy import event
+
+    engine, factory = pg
+    Base.metadata.create_all(engine)
+    ctx = SimpleNamespace(agent_id="phone")
+    snap = snapshot().model_dump(mode="json")
+    with factory.begin() as db:
+        for i in range(10):
+            db.add(m.Account(id=str(i), identity=snap["identity"], snapshot=snap, token_hash=str(i)))
+        db.flush()
+        db.add_all(m.Grant(agent_id=ctx.agent_id, account_id=str(i)) for i in range(10))
+        db.add_all(m.EquityHour(account_id="0", hour=hour * 3600000, currency="USD", equity="10000")
+                   for hour in range(snap["captured_at"] // 3600000 - 720, snap["captured_at"] // 3600000))
+    with factory.begin() as reader:
+        selected = service.review_account(reader, "0", ctx)
+        monthly.history(reader, selected, SimpleNamespace(year=None))
+        with factory.begin() as writer:
+            writer.execute(text("SET LOCAL lock_timeout='500ms'"))
+            service.account(writer, "0")
+    durations, counts, sizes = [], [], []
+    reads = []
+    event.listen(engine, "before_cursor_execute", lambda c, cur, sql, *args:
+                 reads.append(1) if sql.startswith("SELECT") else None)
+    for n in range(101):
+        reads.clear()
+        start = perf_counter()
+        with factory.begin() as db:
+            summary = service.projections(db, ctx)
+            overview, = service.projections(db, ctx, "0")
+            account = service.review_account(db, "0", ctx)
+            curve = equity.history(db, account, SimpleNamespace(year=None, period="6m", granularity="day"))
+            pnl = monthly.history(db, account, SimpleNamespace(year=None))
+            size = len(json.dumps([summary, overview, curve, pnl], ensure_ascii=False).encode())
+        if n:
+            sizes.append(size)
+            counts.append(len(reads))
+            durations.append((perf_counter() - start) * 1000)
+    assert max(counts) <= 20
+    print("overview", max(counts), max(sizes), median(durations), sorted(durations)[94])
+
+
 def test_terminal_millisecond_checkpoint_and_quote_with_full_display_pool(pg, monkeypatch):
     from alerts import mt4_continuation as mt
     from alerts.market_datasets import register_dataset
