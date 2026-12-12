@@ -8,6 +8,18 @@ from sqlalchemy import event
 from test_trading_commands import snapshot
 
 
+def test_no_worker_no_new_risk_even_without_monitoring(database, monkeypatch):
+    from alerts import runtime_health as health
+    from alerts.storage import Preference
+    from alerts.trading.supervision import require_runtime
+
+    monkeypatch.setattr(health.settings, "trading_runtime_enabled", False)
+    with database.begin() as db:
+        db.query(Preference).filter_by(key=health.key("trading_management")).delete()
+        with pytest.raises(CapabilityError, match="trading_management"):
+            require_runtime(db, {"steps": []})
+
+
 @pytest.mark.parametrize("count", [2, 10, 30])
 def test_projection_cost_and_revocation(database, count):
     ctx = SimpleNamespace(agent_id="viewer")

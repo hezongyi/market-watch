@@ -45,7 +45,10 @@ def pg(monkeypatch):
 
 
 def seed(engine, factory):
+    from conftest import trading_heartbeats
+
     Base.metadata.create_all(engine)
+    trading_heartbeats(factory)
     snap = snapshot()
     with factory.begin() as db:
         acct = m.Account(identity=snap.identity.model_dump(), token_hash=bridge.digest_token("fixture"),

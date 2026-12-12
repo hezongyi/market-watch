@@ -32,7 +32,7 @@ def unavailable(db, spec):
 
 
 def require_runtime(db, spec):
-    if runtime_health.settings.trading_runtime_enabled and (role := unavailable(db, spec)):
+    if role := unavailable(db, spec):
         fail("NOT_READY", f"等待值守进程恢复 ({role})")
 
 
