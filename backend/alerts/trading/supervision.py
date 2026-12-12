@@ -21,18 +21,35 @@ def record(db, plan, *, reason=None, input_at=None):
                      last_evaluated_at=previous.get("last_evaluated_at") if reason else at)
 
 
-def unavailable(db, spec):
+def adds_risk(payload):
+    return payload["action"] == "open" or (payload["action"] == "modify" and payload.get("price") is not None)
+
+
+def unavailable(db, spec, account_id=None):
+    from ..storage import CompositeRevision, MarketDataset, RealtimeMapping
+    from .references import bindings
+
     roles = ["trading_management"]
-    if any(((s.get("condition") or {}).get("capture") or {}).get("composite_id", "").startswith("mt4-btc:")
-           for s in spec["steps"]):
-        roles.append("mt4_continuation")
+    for binding in bindings(spec):
+        if binding["composite_id"].startswith("mt4-btc:"):
+            continue
+        revision = db.get(CompositeRevision, binding["revision_id"])
+        if revision:
+            mapping = db.get(RealtimeMapping, revision.mapping_id)
+            if mapping and db.get(MarketDataset, mapping.target_dataset_id).identity["source"] == "mt4":
+                roles.append("mt4_continuation")
+                break
     for item in runtime_health.summary(db, roles):
+        errors = (item.get("watermark") or {}).get("errors") if isinstance(item.get("watermark"), dict) else None
+        if item["role"] == "mt4_continuation" and errors and account_id and account_id not in errors and (
+                item["state"] == "failed" and account_id in item["watermark"].get("confirmed_end", {})):
+            continue
         if item.get("error_type") or not item.get("last_success_at") or item["state"] in {"stale", "failed"}:
             return item["role"]
 
 
-def require_runtime(db, spec):
-    if role := unavailable(db, spec):
+def require_runtime(db, spec, account_id=None):
+    if role := unavailable(db, spec, account_id):
         fail("NOT_READY", f"等待值守进程恢复 ({role})")
 
 
@@ -48,7 +65,7 @@ def view(db, plan, spec, watch, commands):
         reason = pending.state
     elif plan.state not in {"active", "paused_entries", "expiring"}:
         status, reason = "inactive", plan.state
-    elif role := unavailable(db, spec):
+    elif role := unavailable(db, spec, plan.account_id):
         status, reason = "interrupted", role
     elif plan.state == "paused_entries":
         status, reason = "paused", "ENTRIES_PAUSED"

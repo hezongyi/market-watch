@@ -212,7 +212,7 @@ def tick(db, acct):
             sent = process(db, acct, plan, spec, capture)
             state = db.get(m.ConditionState, (plan.id, plan.approved_version, capture.id)).evidence
             record(db, plan, reason=state.get("waiting_for") or state.get("reason"),
-                   input_at=state.get("reference_end"))
+                   input_at=(state.get("source") or {}).get("reference_end"))
             if sent:
                 return
             if ended or not state.get("filled") or state["status"] in {"needs_review", "completed"}:
@@ -330,6 +330,7 @@ def tick(db, acct):
                                    "threshold_version": f"{plan.approved_version}:{step.condition.threshold}",
                                    "observed_at": quote["observed_at"], "source": step.condition.source}
                 except (CapabilityError, ValueError) as error:
+                    waiting = getattr(error, "code", "ANALYSIS_INPUT_PENDING")
                     # Discard crossing baseline across unavailable or unknown sessions.
                     unavailable = {"unavailable_at": now_ms(), "reason": str(error)}
                     if row and row.evidence.get("frozen_atr"):
@@ -398,7 +399,7 @@ def tick(db, acct):
                         db.add(m.ConditionState(plan_id=plan.id, version=plan.approved_version, step_id=step.id, evidence=evidence))
                     event(db, acct, "entry_skipped", {"step_id": step.id, "reason": error.code}, plan_id=plan.id)
                     continue
-                if error.code in {"DEPENDENCY_PENDING", "ENTRIES_PAUSED", "POSITION_CLOSED", "EQUITY_PAUSED",
+                if error.code in {"NOT_READY", "DEPENDENCY_PENDING", "ENTRIES_PAUSED", "POSITION_CLOSED", "EQUITY_PAUSED",
                                    "EQUITY_LIMIT", "EQUITY_BASIS_PENDING", "ACCOUNT_RISK_UNKNOWN"}:
                     continue
                 plan.state = "stopped"

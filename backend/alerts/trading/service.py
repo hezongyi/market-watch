@@ -597,7 +597,7 @@ def control_plan(db, acct, q):
         fail("PLAN_STOPPED", "Reactivate the stopped plan first")
     if q.control == "activate":
         from .supervision import require_runtime
-        require_runtime(db, spec.model_dump())
+        require_runtime(db, spec.model_dump(), acct.id)
     if q.control == "activate" and spec.attached and row.state != "active":
         from .position_watch import attachment
 

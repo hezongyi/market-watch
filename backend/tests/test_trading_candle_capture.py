@@ -235,6 +235,13 @@ def capture_setup(database, monkeypatch):
         yield db, acct, plan, command, current_sample, observed
 
 
+def test_new_reference_before_dispatch_rejects_stale_entry(capture_setup):
+    db, acct, plan, command, current_sample, observed = capture_setup
+    current_sample[0]["reference_start"] = observed
+    assert bridge.dispatch(db, acct, acct.generation) is None
+    assert command.state == "rejected"
+
+
 def test_approved_capture_enqueues_one_broker_stop_with_computed_risk_size(capture_setup, monkeypatch):
     from alerts.storage import now_ms
     from alerts.trading import inputs

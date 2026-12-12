@@ -5,7 +5,7 @@ from ..storage import uid
 from . import models as m
 from .domain import check_intent, fail
 from .exits import check_exit_sizes
-from .supervision import require_runtime
+from .supervision import adds_risk, require_runtime
 
 
 def register(db, acct, plan, spec, step, payload, *, at, request_id, command_step, intent_hash, deadline, evidence):
@@ -14,8 +14,11 @@ def register(db, acct, plan, spec, step, payload, *, at, request_id, command_ste
     if not plan.approved_version or plan.account_id != acct.id:
         fail("NOT_APPROVED", "Command requires an approved version on this account")
     check_intent(acct, payload, at, risk_limit=spec.max_account_risk_usd)
+    if adds_risk(payload):
+        if plan.state == "paused_entries":
+            fail("ENTRIES_PAUSED", "New entries are paused")
+        require_runtime(db, spec.model_dump(), acct.id)
     if payload["action"] == "open":
-        require_runtime(db, spec.model_dump())
         rule = next(r for r in acct.snapshot["instruments"] if r["symbol"] == step.intent.symbol)
         check_exit_sizes(spec, step.id, Decimal(payload["lots"]), rule)
     cmd = m.Command(id=uid(), account_id=acct.id, request_id=request_id,
