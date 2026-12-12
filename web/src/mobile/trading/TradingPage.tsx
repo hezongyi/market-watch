@@ -10,7 +10,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs"
 import { TabsPanels } from "../components/TabsPanels";
 import MobileSheet from "../MobileSheet";
 import { MobileOverlaysProvider } from "../WatchOverlays";
-import { ChevronDown, ChevronRight, CircleCheck, CircleAlert, CirclePause, Plus, ListFilter, LayoutGrid, X } from "lucide-react";
+import { ChevronDown, CircleCheck, CircleAlert, CirclePause, Plus, ListFilter, LayoutGrid, X } from "lucide-react";
 import PagePullRefresh from "../PagePullRefresh";
 import OrderPnlSheet from "./OrderPnlSheet";
 import ArchivePnlSheet from "./ArchivePnlSheet";
@@ -18,11 +18,12 @@ import { usePnlOrders } from "./usePnlOrders";
 import ArchivePanel, {type ArchivedTrade} from "./ArchivePanel";
 import ArchiveFilters, {historyDefaults, historyFiltered, type HistoryFilters} from "./ArchiveFilters";
 import TradingDisclosure from "./TradingDisclosure";
+import TradingPlanList from "./TradingPlanList";
 import { HeaderIconButton } from "../components/HeaderIconButton";
 import TradingOverview from "./TradingOverview";
 import TradingOrderSheet from "./TradingOrderSheet";
 import TradingPlanSheet from "./TradingPlanSheet";
-import { accountMode, actions, watchPhase, phases, trading, type Account, type Intent, type Order, type Plan, type TradingSession } from "./trading";
+import { accountMode, actions, phases, trading, type Account, type Intent, type Order, type Plan, type TradingSession } from "./trading";
 import { TradingOrderFacts, TradingOrderList } from "./TradingOrderList";
 
 const accountPreference = "trading-account-selection";
@@ -243,14 +244,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
   if (detailOrder) sheetTitle = historical ? "历史订单详情" : "订单详情";
   if (sheet?.kind === "order") sheetTitle = sheet.manage ? "持仓托管" : sheet.action === "open" ? "新建交易计划" : actions[sheet.action];
   const canDraft = !!account && !expanded && online && !stale && !error && account.blockers.every(b => ["ACCOUNT_DISABLED", "TRADING_ALLOWED"].includes(b));
-  const archivedPlans = account?.plans.filter(p => p.state === "archived") || [];
-  function planRow(p: Plan) {
-    const uncertain = p.commands.find(command => command.state === "unknown");
-    return <Button variant="ghost" className="trading-plan-row" key={p.id} onClick={() => open({ kind: "plan", plan: p })}>
-      <span><strong>{p.spec.title}</strong><small>{uncertain ? `${actions[uncertain.payload.action]}结果待核对` : watchPhase(p)} · v{p.version}{p.approved_version && p.approved_version !== p.version ? ` · 仍按 v${p.approved_version} 管理` : ""}</small>{p.watch?.next && <small>{p.watch.next}</small>}</span>
-      <ChevronRight aria-hidden="true" />
-    </Button>;
-  }
+
   return <section className="mobile-content mobile-controls mobile-trading trading-page" aria-label="交易">
     <MobileOverlaysProvider>
     <header className="mobile-title">
@@ -284,10 +278,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
         </TabsContent>
         <TabsContent value="plans">
           {!account.plans.length && <p className="trading-empty">暂无计划。助手草稿和手机交易意图会在这里出现。</p>}
-          {account.plans.filter(p => p.state !== "archived").map(planRow)}
-          {archivedPlans.length > 0 && <TradingDisclosure title="已归档计划" meta={`${archivedPlans.length} 份已读取`}>
-            {archivedPlans.map(planRow)}
-          </TradingDisclosure>}
+          {!!account.plans.length && <TradingPlanList plans={account.plans} open={plan => open({kind:"plan", plan})} />}
           {account.page?.next_plan_offset != null && <Button variant="outline" disabled={snapshotPageBusy || !online} onClick={() => void more("plan_offset", account.page?.next_plan_offset)}>更多计划</Button>}
         </TabsContent>
         <TabsContent value="orders" className="trading-orders-panel">

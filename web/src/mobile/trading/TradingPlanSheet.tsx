@@ -5,7 +5,8 @@ import { displayTime } from "../displayTime";
 import { Badge } from "../components/ui/badge";
 import { price } from "./format";
 import TradingDisclosure from "./TradingDisclosure";
-import { actions, eventLabels, orderTypes, watchPhase, phases, trading, type Plan, type Spec } from "./trading";
+import PlanWatchTimeline from "./PlanWatchTimeline";
+import { actions, orderTypes, watchPhase, phases, trading, type Plan, type Spec } from "./trading";
 
 const reasons: Record<string, string> = {
   SPREAD_LIMIT: "等待点差回落", RESULT_UNKNOWN: "等待券商核对回执", QUOTE_STALE: "等待最新报价",
@@ -92,22 +93,10 @@ export default function TradingPlanSheet({ accountLabel, accountId, plan, disabl
   }
   const w = plan.watch;
   const terminal = ["completed", "expired", "expiring"].includes(plan.state);
-  const check = plan.supervision;
-  const checkReason: Record<string, string> = {
-    trading_management: "交易管理进程未就绪", mt4_continuation: "MT4 行情接续未就绪",
-    CHECK_PENDING: "等待本计划下一次检查", QUOTE_STALE: "等待最新报价",
-    ANALYSIS_INPUT_PENDING: "等待已确认的行情数据",
-  };
   return <div className="mobile-trading">
     <div className="trading-context"><Badge variant="outline">{accountLabel} · {watchPhase(plan)} · v{plan.version}</Badge><h3>{plan.spec.title}</h3></div>
-    {check && check.status !== "inactive" && <dl className="mobile-facts">
-      {check.reason && checkReason[check.reason] && <div><dt>值守状态</dt><dd>{checkReason[check.reason]}</dd></div>}
-      {check.last_checked_at && <div><dt>最近检查</dt><dd>{displayTime(check.last_checked_at)}</dd></div>}
-      {check.last_evaluated_at && <div><dt>最近评估</dt><dd>{displayTime(check.last_evaluated_at)}</dd></div>}
-    </dl>}
+    <PlanWatchTimeline plan={plan} />
     {w && <dl className="mobile-facts">
-      {w.next && <div><dt>下一步</dt><dd>{w.next}</dd></div>}
-      {w.next_at && <div><dt>预计时间</dt><dd>{displayTime(w.next_at)}</dd></div>}
       {w.current_sl && <div><dt>当前止损</dt><dd>{price(w.current_sl)}</dd></div>}
       {w.reference_start && <div><dt>参考柱</dt><dd>{displayTime(w.reference_start)}</dd></div>}
       {w.entry && <div><dt>参考入场</dt><dd>{price(w.entry)} · {w.lots} 手</dd></div>}
@@ -116,7 +105,7 @@ export default function TradingPlanSheet({ accountLabel, accountId, plan, disabl
       {(w.waiting_for || w.status === "needs_review") && <div><dt>原因</dt><dd>{reasons[w.waiting_for || w.reason || ""] || "请在券商端核对订单"}</dd></div>}
     </dl>}
     {plan.broker_review && <section className="trading-review">
-      {!w && <p><strong>下一步</strong> · {plan.broker_review.next_steps.join("、") || "无待执行步骤"}</p>}
+      {!w && !plan.supervision?.next_action && <p><strong>下一步</strong> · {plan.broker_review.next_steps.join("、") || "无待执行步骤"}</p>}
       {Object.entries(plan.broker_review.quantity_difference).map(([ticket, lots]) => <p role="alert" key={ticket}>#{ticket} 数量待核对，差额 {lots} 手</p>)}
       {Object.keys(plan.broker_review.protection_conflicts).map(ticket => <p role="alert" key={ticket}>#{ticket} 保护与确认值不一致</p>)}
       {!!plan.broker_review.unresolved_commands.length && <p role="alert">待核对指令 {plan.broker_review.unresolved_commands.length} 条</p>}
@@ -129,17 +118,16 @@ export default function TradingPlanSheet({ accountLabel, accountId, plan, disabl
           {plan.broker_review.history.map((o, i) => <p key={i}>#{o.ticket} · {o.lots} 手 · {o.status === "cancelled" ? "已撤单" : `平仓价 ${price(o.close_price ?? undefined)}`} · {o.broker_time}</p>)}</details>}
       </TradingDisclosure>
     </section>}
-    {!!plan.timeline?.length && <TradingDisclosure title="执行时间线" meta={`${plan.timeline.length} 条`}>
-      <ol className="watch-timeline">{plan.timeline.map(e => <li key={e.id}>
-        <span>{eventLabels[e.kind] || e.kind}{e.command_id && " · " + (actions[plan.commands.find(c => c.id === e.command_id)?.payload.action || "open"])}</span>
-        <time>{displayTime(e.observed_at,true)}</time></li>)}</ol>
-    </TradingDisclosure>}
     <PlanSummary spec={plan.spec} showTitle={false} />
     {plan.approved_spec && plan.approved_version !== plan.version && <details><summary>仍在管理的批准版本 {plan.approved_version}</summary><PlanSummary spec={plan.approved_spec} /></details>}
     <details><summary>版本内容摘要</summary><p className="trading-hash">{plan.digest}</p></details>
     <p className="more-description">批准仅适用于这份账户、版本和列出的动作。手机关闭后后台仍可运行；Windows 离线时动态管理暂停，券商已有 SL/TP 与挂单继续有效。</p>
     {error && <p role="alert" className="mobile-inline-error">{error}</p>}
-    {plan.state !== "archived" && <div className="trading-actions">
+    {!w && plan.conditions?.map(c => <section className="trading-step" key={c.step_id}><strong>{c.step_id} · 条件观测</strong><p>{c.evidence.reason || `${c.evidence.source} · 阈值 ${c.evidence.threshold}`}</p><small>{displayTime(c.evidence.unavailable_at || c.evidence.observed_at)}</small></section>)}
+    {!!plan.commands.length && <TradingDisclosure title="执行记录" meta={`${plan.commands.length} 条`}>{plan.commands.map(cmd => <section className="trading-step" key={cmd.id}><strong>{cmd.step_id} · {phases[cmd.state] || cmd.state}</strong>
+      {cmd.state === "unknown" && <div className="trading-review"><p role="alert">{actions[cmd.payload.action]}结果待核对。请先在 MT4 核对此品种及订单的当前状态和历史，再到「更多 → 日志 → 交易」查看回执。确认前请勿重复提交。</p></div>}
+      <p className="trading-hash">{cmd.id}</p></section>)}</TradingDisclosure>}
+    {plan.state !== "archived" && <div className="trading-actions mobile-sheet-actions plan-actions">
       {plan.approved_version !== plan.version && <Button disabled={disabled || busy} onClick={() => void act("approve", async key => {
         const preview = await trading.preview(accountId, plan.id);
         if (preview.issues.length) throw new Error(preview.steps?.find(s => s.error?.message)?.error?.message || preview.issues.join("、"));
@@ -154,9 +142,5 @@ export default function TradingPlanSheet({ accountLabel, accountId, plan, disabl
         <Button variant="outline" disabled={disabled || busy} onClick={() => void act("archive", key => trading.control(accountId, plan, "archive", key))}>核对后归档</Button></div></TradingDisclosure>
       </>}
     </div>}
-    {!w && plan.conditions?.map(c => <section className="trading-step" key={c.step_id}><strong>{c.step_id} · 条件观测</strong><p>{c.evidence.reason || `${c.evidence.source} · 阈值 ${c.evidence.threshold}`}</p><small>{displayTime(c.evidence.unavailable_at || c.evidence.observed_at)}</small></section>)}
-    {!!plan.commands.length && <TradingDisclosure title="执行记录" meta={`${plan.commands.length} 条`}>{plan.commands.map(cmd => <section className="trading-step" key={cmd.id}><strong>{cmd.step_id} · {phases[cmd.state] || cmd.state}</strong>
-      {cmd.state === "unknown" && <div className="trading-review"><p role="alert">{actions[cmd.payload.action]}结果待核对。请先在 MT4 核对此品种及订单的当前状态和历史，再到「更多 → 日志 → 交易」查看回执。确认前请勿重复提交。</p></div>}
-      <p className="trading-hash">{cmd.id}</p></section>)}</TradingDisclosure>}
   </div>;
 }
