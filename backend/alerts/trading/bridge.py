@@ -75,7 +75,9 @@ def sync(db, acct, generation, snapshot):
 
         record_snapshot(db, acct, incoming)
     from .archive import capture
-    capture(db, acct, incoming, acct.snapshot if acct.snapshot.get("archive_started") else {})
+    same_coverage = acct.sequence and acct.snapshot.get("archive_started") and all(
+        acct.snapshot.get(k) == incoming.get(k) for k in ("complete", "broker_online", "history_truncated", "errors"))
+    capture(db, acct, incoming, acct.snapshot if same_coverage else {})
     incoming["archive_started"] = True if incoming["complete"] and incoming["broker_online"] else acct.snapshot.get("archive_started", False)
     incoming.setdefault("protection_conflicts", acct.snapshot.get("protection_conflicts", {}))
     from .equity import observe

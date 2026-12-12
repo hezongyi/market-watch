@@ -62,19 +62,19 @@ def router(authenticated):
 
     @routes.get("/archive/orders")
     def archive_orders(q: s.ArchiveQuery = Depends(), ctx=Depends(mobile_context)):
-        return invoke(lambda db: archive_query.orders(db, service.account(db,q.account_id,ctx),q))
+        return invoke(lambda db: archive_query.orders(db, service.review_account(db,q.account_id,ctx),q))
 
     @routes.get("/archive/pnl")
     def archive_pnl(q: s.ArchiveQuery = Depends(), ctx=Depends(mobile_context)):
-        return invoke(lambda db: archive_query.pnl(db, service.account(db,q.account_id,ctx),q))
+        return invoke(lambda db: archive_query.pnl(db, service.review_account(db,q.account_id,ctx),q))
 
     @routes.get("/archive/symbols")
     def archive_symbols(q: s.ArchiveQuery = Depends(), ctx=Depends(mobile_context)):
-        return invoke(lambda db: archive_query.symbols(db, service.account(db,q.account_id,ctx),q))
+        return invoke(lambda db: archive_query.symbols(db, service.review_account(db,q.account_id,ctx),q))
 
     @routes.get("/archive/detail")
     def archive_detail(q: s.ArchiveDetail = Depends(), ctx=Depends(mobile_context)):
-        return invoke(lambda db: archive_query.detail(db, service.account(db,q.account_id,ctx),q))
+        return invoke(lambda db: archive_query.detail(db, service.review_account(db,q.account_id,ctx),q))
 
     @routes.post("/execution")
     def execution(q: s.ExecutionSwitch, ctx=Depends(mobile_context)):
@@ -83,15 +83,15 @@ def router(authenticated):
 
     @routes.get("/equity/monthly")
     def monthly_history(q: s.MonthlyQuery = Depends(), ctx=Depends(mobile_context)):
-        return invoke(lambda db: monthly.history(db, service.account(db, q.account_id, ctx), q))
+        return invoke(lambda db: monthly.history(db, service.review_account(db, q.account_id, ctx), q))
 
     @routes.get("/equity/monthly/orders")
     def monthly_orders(q: s.MonthlyOrdersQuery = Depends(), ctx=Depends(mobile_context)):
-        return invoke(lambda db: monthly.orders(db, service.account(db, q.account_id, ctx), q))
+        return invoke(lambda db: monthly.orders(db, service.review_account(db, q.account_id, ctx), q))
 
     @routes.get("/equity/history")
     def equity_history(q: s.EquityHistoryQuery = Depends(), ctx=Depends(mobile_context)):
-        return invoke(lambda db: equity.history(db, service.account(db, q.account_id, ctx), q))
+        return invoke(lambda db: equity.history(db, service.review_account(db, q.account_id, ctx), q))
 
     @routes.post("/equity/reference")
     def equity_reference(q: s.EquityReference, ctx=Depends(mobile_context)):

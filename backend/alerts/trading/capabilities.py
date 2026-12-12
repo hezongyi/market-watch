@@ -34,6 +34,11 @@ def register(registry):
     ]
     for name, model, effect, operation in entries:
         def handler(ctx, q, db=None, *, op=operation, write=effect == "write"):
+            if op in (archive_query.orders, archive_query.detail, monthly.history, monthly.orders, equity.history):
+                if db is not None:
+                    return op(db, service.review_account(db, q.account_id, ctx), q)
+                with transaction() as session:
+                    return op(session, service.review_account(session, q.account_id, ctx), q)
             if db is not None:
                 return op(db, service.account(db, q.account_id, ctx, write=write), q)
             with transaction() as session:

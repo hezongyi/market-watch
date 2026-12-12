@@ -13,6 +13,14 @@ from .schemas import PlanSpec, StateQuery
 def account(db, account_id, ctx=None, *, write=False, allow_unknown=False):
     # Serializes browser/MCP/worker/bridge on the same account, not on credentials.
     row = db.scalar(select(m.Account).where(m.Account.id == account_id).with_for_update())
+    return authorized(db, row, account_id, ctx, write=write, allow_unknown=allow_unknown)
+
+
+def review_account(db, account_id, ctx):
+    return authorized(db, db.get(m.Account, account_id), account_id, ctx, write=False, allow_unknown=False)
+
+
+def authorized(db, row, account_id, ctx, *, write, allow_unknown):
     if row is None:
         fail("NOT_FOUND", "Unknown trading account")
     if ctx is not None:
