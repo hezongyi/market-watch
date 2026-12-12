@@ -1,6 +1,15 @@
 from sqlalchemy import func, select
 
 
+def test_trading_health_scope(monkeypatch):
+    from alerts import runtime_health as health
+
+    monkeypatch.setattr(health.settings, "trading_runtime_enabled", True)
+    assert "trading:mt4_continuation" in health.expected_roles()
+    monkeypatch.setattr(health.settings, "trading_runtime_enabled", False)
+    assert not any(role.startswith("trading:") for role in health.expected_roles())
+
+
 def test_runtime_health_notices_are_deduplicated_and_recover(database, monkeypatch):
     from alerts import notification_runtime, runtime_health
     from alerts.storage import Notification, Outbox, Preference, now_ms
