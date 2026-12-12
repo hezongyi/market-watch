@@ -108,6 +108,57 @@ def test_overview_refresh_budget_and_review_lock(pg):
     print("overview", max(counts), max(sizes), median(durations), sorted(durations)[94])
 
 
+def test_review_and_management_concurrency(pg):
+    from time import perf_counter
+    from types import SimpleNamespace
+
+    from alerts.trading import management, monthly
+
+    engine, factory = pg
+    ident, _ = seed(engine, factory)
+    ctx = SimpleNamespace(agent_id="phone")
+    with factory.begin() as db:
+        db.add(m.Grant(account_id=ident, agent_id=ctx.agent_id))
+    for run in range(3):
+        barrier = threading.Barrier(4)
+
+        def exercise(role):
+            elapsed, locks, intervals = [], [], []
+            previous = None
+            barrier.wait(timeout=10)
+            for i in range(30):
+                start = perf_counter()
+                with factory.begin() as db:
+                    if role == "overview":
+                        if hasattr(service, "projections"):
+                            service.projections(db, ctx, ident)
+                        else:
+                            service.state(db, db.get(m.Account, ident))
+                    elif role == "review":
+                        read = getattr(service, "review_account", service.account)
+                        monthly.history(db, read(db, ident, ctx), SimpleNamespace(year=None))
+                    else:
+                        acct = service.account(db, ident)
+                        locks.append(perf_counter() - start)
+                        if role == "sync":
+                            frame = snapshot()
+                            frame.sequence = 2 + 30 * run + i
+                            bridge.sync(db, acct, acct.generation, frame)
+                        else:
+                            management.tick(db, acct)
+                            if previous is not None:
+                                intervals.append(start - previous)
+                            previous = start
+                elapsed.append(perf_counter() - start)
+            return [round(sorted(xs)[int(len(xs) * .95)] * 1000, 2) for xs in (elapsed, locks, intervals) if xs]
+
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            names = ("overview", "review", "sync", "management")
+            print("P95 ms", dict(zip(names, workers.map(exercise, names))))
+        with factory.begin() as db:
+            assert db.get(m.Account, ident).sequence == 31 + run * 30
+
+
 def test_terminal_millisecond_checkpoint_and_quote_with_full_display_pool(pg, monkeypatch):
     from alerts import mt4_continuation as mt
     from alerts.market_datasets import register_dataset
