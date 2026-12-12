@@ -70,6 +70,10 @@ def capabilities(db, revision):
         declared = {}
     # A provider without a stream or a confirmed M1 path cannot serve a rule.
     confirmed = bool(declared.get("confirmation_m1"))
+    if live["source"] == "mt4":
+        from .mt4_continuation import current
+        confirmed = current(db, live)
+        declared = {"stream": confirmed}
     return SourceCapability(
         identity=target.id, source=live["source"],
         channel=live["channel"], environment=live["environment"],
@@ -127,7 +131,10 @@ def validate(previous, candidate, *, account=None):
 
 def check(db, previous, candidate):
     """Capability report used by activation; raises on an incompatible candidate."""
-    return validate(capabilities(db, previous), capabilities(db, candidate))
+    before, after = capabilities(db, previous), capabilities(db, candidate)
+    if before.source == after.source == "mt4" and before.identity == after.identity:
+        return validate(before, after, account=before.account_scope)
+    return validate(before, after)
 
 
 # --- Fixtures: two labelled different sources, no real provider attached ------

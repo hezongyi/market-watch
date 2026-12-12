@@ -80,6 +80,25 @@ def eligible(db, composite):
     dataset = db.get(MarketDataset, composite.dataset_id)
     if not dataset or dataset.identity.get("mode", "base_m1") != "base_m1":
         raise Deferred("此维护模式不支持实时基线轮换")
+    active = db.get(CompositeRevision, composite.active_revision_id) if composite.active_revision_id else None
+    mapping = db.get(RealtimeMapping, active.mapping_id) if active else None
+    target = db.get(MarketDataset, mapping.target_dataset_id) if mapping else None
+    if target and target.identity["source"] == "mt4":
+        from . import mt4_continuation
+        from .storage import LiveState
+        from .trading.models import Plan, Revision
+
+        live = db.get(LiveState, target.id)
+        if not mt4_continuation.current(db, target.identity) or not live or not live.ready:
+            raise Deferred("等待同账户 MT4 确认数据")
+        specs = db.scalars(select(Revision.spec).join(Plan, (Plan.id == Revision.plan_id) &
+            (Plan.approved_version == Revision.version)).where(Plan.state.not_in(("archived", "completed"))))
+        for spec in specs:
+            for step in spec["steps"]:
+                condition = step.get("condition") or {}
+                if any((condition.get(k) or {}).get("revision_id") == active.id for k in ("dynamic", "capture")):
+                    raise Deferred("批准计划仍依赖此 MT4 修订")
+        return active, active.mapping_id
     current = managed_continuation.report(db, dataset.id)
     if current.get("composite") and current["composite"].get("live_source") == "mt4":
         raise Deferred("MT4 接续固定历史版本，等待终端基线更新")

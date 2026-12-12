@@ -67,7 +67,8 @@ def claim(revision_id=None):
         revision = db.get(CompositeRevision, prep.revision_id)
         mapping = db.get(RealtimeMapping, revision.mapping_id)
         dataset = db.get(MarketDataset, mapping.target_dataset_id)
-        end = page_end(dataset.identity, prep.cursor, cutoff)
+        end = (min(cutoff, prep.cursor + 86400000) if dataset.identity["source"] == "mt4"
+               else page_end(dataset.identity, prep.cursor, cutoff))
         prep.lease_token, prep.lease_until, prep.status = uid(), stamp + 60000, "running"
         db.add(CompositeReadAttempt(id=read_id(prep.lease_token), revision_id=revision.id,
             start=prep.cursor, end=end, started_at=stamp))
@@ -156,12 +157,46 @@ def failed(ownership, error, *, batch=None, read_kind=None):
         _finish(attempt, status, batch=batch, read_kind=read_kind)
 
 
+def prepare_terminal(ownership):
+    from .mt4_continuation import current
+    from .source_registry import collection_identity
+    from .storage import LiveState, SourceMinute, SourceSeries
+
+    identity = ownership["identity"]
+    source = collection_identity(identity).key
+    with transaction() as db:
+        series = db.get(SourceSeries, source, with_for_update=True)
+        live = db.get(LiveState, DatasetIdentity.model_validate(identity).key)
+        if not series or not current(db, identity) or not live or not live.ready or live.confirmed_end < ownership["end"]:
+            raise ValueError("等待同账户 MT4 确认分钟")
+        prep = _lock(db, ownership)
+        minutes = [dict(start=t, revision_id=r) for t, r in db.execute(
+            select(SourceMinute.start, SourceMinute.revision_id).where(
+                SourceMinute.source_id == source, SourceMinute.start >= prep.cursor,
+                SourceMinute.start < ownership["end"]).order_by(SourceMinute.start))]
+        if minutes:
+            apply_minutes(db, {"source_id": source, "minutes": minutes},
+                          revision_id=prep.revision_id, reason="preparation")
+        prep.cursor = ownership["end"]
+        prep.error, prep.lease_token, prep.lease_until, prep.next_at = None, None, 0, 0
+        complete = prep.cursor >= query_cutoff(prep)
+        prep.status = "queried" if complete else "pending"
+        prep.state = {**prep.state, "stage": "tail_queried" if complete else "confirm_recent_m1",
+                      "query_complete": complete, "attempts": 0}
+        attempt = db.get(CompositeReadAttempt, read_id(ownership["token"]))
+        attempt.checkpoint, attempt.observations = prep.cursor, len(minutes)
+        _finish(attempt, "data" if minutes else "empty", read_kind="mt4_confirmed", accepted=True)
+
+
 def preparation_tick(adapter, revision_id=None):
     ownership = claim(revision_id)
     if not ownership:
         return False
     batch, evidence = None, {}
     try:
+        if ownership["identity"]["source"] == "mt4":
+            prepare_terminal(ownership)
+            return True
         with lane("history"):
             batch = shared_page(adapter, DatasetIdentity.model_validate(ownership["identity"]),
                 ownership["start"], ownership["end"], fresh_after=ownership["fresh_after"], evidence=evidence)
