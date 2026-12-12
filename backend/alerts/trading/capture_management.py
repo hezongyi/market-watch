@@ -140,9 +140,25 @@ def _advance(db, acct, plan, spec, step, state, at):
     if closed or (live and live["status"] == "position") or (order and order["status"] == "position"):
         state.update(filled=True, triggered=True, consumed=True)
     if state.get("filled"):
+        from .management import remaining_position
+
+        if not order:
+            fail("POSITION_UNVERIFIED", "Missing original entry")
+        try:
+            ticket, qty, commands = remaining_position(db, plan.id, plan.approved_version, order)
+        except CapabilityError as error:
+            if error.code != "POSITION_CLOSED":
+                raise
+            state.update(status="completed", completed_at=at, lots="0")
+            plan.state = "completed"
+            event(db, acct, "plan_completed", {"ticket": ticket}, plan_id=plan.id)
+            return False
+        state.update(ticket=ticket, lots=str(qty))
+        live = next((o for o in snap["orders"] if o["ticket"] == ticket), None)
+        closed = [o for o in snap.get("history", []) if o["ticket"] == ticket and o["status"] == "closed"]
         if not live:
             if (closed and order and
-                    sum(Decimal(o["lots"]) for o in closed) == Decimal(order["lots"]) and
+                    sum(Decimal(o["lots"]) for o in closed) == (Decimal(order["lots"]) if ticket == order["ticket"] else qty) and
                     all(o["symbol"] == step.intent.symbol and o["order_type"] == "sell" for o in closed)):
                 plan.state = "completed"
                 state.update(status="completed", completed_at=at)
@@ -150,10 +166,16 @@ def _advance(db, acct, plan, spec, step, state, at):
                 return False
             fail("POSITION_UNVERIFIED", "Waiting for a verified close or live position")
         if (live["status"] != "position" or not order or live["symbol"] != step.intent.symbol or
-                live["order_type"] != "sell" or Decimal(live["lots"]) != Decimal(order["lots"])):
+                live["order_type"] != "sell" or Decimal(live["lots"]) != qty or Decimal(live["sl"]) <= 0):
             fail("MANUAL_POSITION_CONFLICT", "Position identity or quantity changed")
         if state.get("status") == "needs_review" and state.get("reason") not in {"POSITION_UNVERIFIED", "pending_cancel_failed"}:
             return False
+        state["current_sl"] = live["sl"]
+        for confirmed in commands:
+            if confirmed.payload.get("ticket") == ticket and confirmed.payload["action"] == "modify":
+                state["confirmed_sl"] = confirmed.result["order"]["sl"]
+            if confirmed.result.get("remaining_ticket") == ticket:
+                state["confirmed_sl"] = confirmed.result["remaining_order"]["sl"]
         return _protect(db, acct, plan, spec, step, state, live, at)
     cancel = db.get(m.Command, state["cancel_command_id"]) if state.get("cancel_command_id") else None
     if cancel:
@@ -305,6 +327,7 @@ def _protect(db, acct, plan, spec, step, state, live, at):
         return False
     expected_sl = (state.get("protection_sl") if state.get("protection_status") == "done" else
                    state.get("initial_sl"))
+    expected_sl = state.get("confirmed_sl", expected_sl)
     if (expected_sl and (not protection_cmd or protection_cmd.state != "succeeded") and
             Decimal(live["sl"]) != Decimal(expected_sl)):
         if acct.snapshot.get("reconcile_next_snapshot"):
@@ -312,7 +335,8 @@ def _protect(db, acct, plan, spec, step, state, live, at):
         state.update(status="needs_review", reason="manual_position_protection_conflict")
         return False
     if protection_cmd and protection_cmd.state == "succeeded":
-        if Decimal(live["sl"]) == Decimal(state.get("protection_sl", "0")):
+        if (Decimal(live["sl"]) == Decimal(expected_sl) and
+                Decimal(live["sl"]) <= Decimal(state.get("protection_sl", "0"))):
             if state.get("protection_status") != "done":
                 event(db, acct, "capture_protected", {"ticket": ticket, "sl": live["sl"]}, plan_id=plan.id)
             state.update(protection_status="done", status="managing")

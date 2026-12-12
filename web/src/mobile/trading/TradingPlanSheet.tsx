@@ -5,7 +5,7 @@ import { displayTime } from "../displayTime";
 import { Badge } from "../components/ui/badge";
 import { price } from "./format";
 import TradingDisclosure from "./TradingDisclosure";
-import { actions, orderTypes, watchPhase, phases, trading, type Plan, type Spec } from "./trading";
+import { actions, eventLabels, orderTypes, watchPhase, phases, trading, type Plan, type Spec } from "./trading";
 
 const reasons: Record<string, string> = {
   SPREAD_LIMIT: "等待点差回落", RESULT_UNKNOWN: "等待券商核对回执", QUOTE_STALE: "等待最新报价",
@@ -17,6 +17,15 @@ const reasons: Record<string, string> = {
   capture_quote_mapping_deviation: "行情源与券商价格偏差过大", protection_modify_failed: "保护修改未确认",
   protection_receipt_snapshot_mismatch: "止损与回执不符", entry_command_failed: "入场失败，请核对券商回执",
 };
+function conditionText(step: Spec["steps"][number]) {
+  const c = step.condition;
+  if (c && ["at_or_above","at_or_below"].includes(c.kind)) {
+    const r = c.source === "mt4_r_v1";
+    return `${r ? "盈利" : "平仓侧价格"} ${c.kind === "at_or_above" ? "≥" : "≤"} ${c.threshold}${r ? "R" : ""}`;
+  }
+  return [triggers[c?.kind || "immediate"] || c?.kind, c?.threshold, c && c.kind !== "immediate" && c.source].filter(Boolean).join(" ");
+}
+
 const triggers: Record<string, string> = { immediate: "立即执行", cross_above: "上穿", cross_below: "下穿", expiry: "到期", drawing_cross: "穿越画线" };
 
 export function PlanSummary({ spec, showTitle = true }: { spec: Spec; showTitle?: boolean }) {
@@ -27,13 +36,13 @@ export function PlanSummary({ spec, showTitle = true }: { spec: Spec; showTitle?
     {spec.steps.filter(step => step.intent.action === "close").length > 1 && <p>退出同时触发时按下列顺序，以上一步券商确认后的余量为准。</p>}
     {spec.steps.map((step, index) => <section className="trading-step" key={step.id}>
       {step.intent.protection_policy === "explicit_clear_sl_demo_v1" && <p role="alert">此旧计划要求清除止损，已禁止执行。</p>}
-      {!step.condition?.capture && <h4><span>{index + 1}</span>{actions[step.intent.action]} · {step.intent.symbol}</h4>}
+      {!step.condition?.capture && <h4><span>{index + 1}</span>{step.intent.sl_policy === "entry_break_even_v1" ? "移至保本" : step.intent.original_fraction ? "部分平仓" : step.intent.close_remaining ? "平全部余仓" : actions[step.intent.action]} · {step.intent.symbol}</h4>}
       <dl className="mobile-facts">
         {!step.condition?.capture && step.intent.order_type && <div><dt>方向</dt><dd>{orderTypes.find(t => t.value === step.intent.order_type)?.label || step.intent.order_type}</dd></div>}
         <div><dt>{step.condition?.capture ? "手数上限" : "数量"}</dt><dd>{step.intent.close_remaining ? "全部已核实余仓" : step.intent.original_fraction ? `原始仓位的 ${Number(step.intent.original_fraction) * 100}%（按最小步长向下取整）` : step.intent.lots ? `${step.intent.lots} 手` : "保持原数量"}</dd></div>
         {step.intent.original_fraction && <div><dt>分批手数不足</dt><dd>{step.intent.small_share_policy === "close_remaining" ? "本步骤平全部余仓" : "跳过本次入场"}</dd></div>}
         {step.condition?.drawing && <div><dt>画线退出</dt><dd>{step.condition.drawing.alert_id} · v{step.condition.drawing.version} · {step.condition.drawing.mode === "close" ? "收盘" : "盘中"}</dd></div>}
-        {(step.intent.position_step || step.intent.ticket) && <div><dt>订单</dt><dd>{step.intent.position_step ? `跟踪入场步骤 ${step.intent.position_step}` : step.intent.ticket}</dd></div>}
+        {(step.intent.position_step || step.intent.ticket) && <div><dt>订单</dt><dd>{step.intent.position_step ? spec.attached ? `#${spec.attached.ticket}` : `跟踪入场步骤 ${step.intent.position_step}` : step.intent.ticket}</dd></div>}
         {step.intent.price != null && <div><dt>价格 / 市价参考</dt><dd>{step.intent.price}</dd></div>}
         {step.condition?.capture ? <>
           <div><dt>滚动挂空</dt><dd>{step.condition.capture.timeframe} 前低 − 0.3 ATR14</dd></div>
@@ -42,10 +51,10 @@ export function PlanSummary({ spec, showTitle = true }: { spec: Spec; showTitle?
           <div><dt>保护一次</dt><dd>突破柱高点 + 0.3 ATR14（只收紧）</dd></div>
           <div><dt>止盈</dt><dd>{step.intent.tp || "未设置"}</dd></div>
           <div><dt>日界线</dt><dd>{step.condition.capture.calendar === "ny17" ? "纽约 17:00" : "UTC 00:00"}</dd></div>
-        </> : <div><dt>止损 / 止盈</dt><dd>{step.intent.sl === "0" ? "清除" : step.intent.sl ?? "保持"} / {step.intent.tp === "0" ? "清除" : step.intent.tp ?? (step.intent.action === "open" ? "未设置" : "保持")}</dd></div>}
+        </> : !step.intent.position_step && <div><dt>止损 / 止盈</dt><dd>{step.intent.sl === "0" ? "清除" : step.intent.sl ?? "保持"} / {step.intent.tp === "0" ? "清除" : step.intent.tp ?? (step.intent.action === "open" ? "未设置" : "保持")}</dd></div>}
 
         <div><dt>单步风险上限</dt><dd>{step.intent.max_loss_usd} USD</dd></div>
-        {!step.condition?.capture && <div><dt>触发</dt><dd>{triggers[step.condition?.kind || "immediate"] || step.condition?.kind} {step.condition?.threshold}{step.condition?.kind && step.condition.kind !== "immediate" && ` · ${step.condition.source || "MT4 Bid"}`}</dd></div>}
+        {!step.condition?.capture && <div><dt>触发</dt><dd>{conditionText(step)}</dd></div>}
         {step.after && <div><dt>前置步骤</dt><dd>{step.after}</dd></div>}
         {step.condition?.dynamic && <>
           <div><dt>自建来源 / 修订</dt><dd>{step.condition.dynamic.composite_id} / {step.condition.dynamic.revision_id}</dd></div>
@@ -54,7 +63,7 @@ export function PlanSummary({ spec, showTitle = true }: { spec: Spec; showTitle?
           <div><dt>根部冻结</dt><dd>{step.condition.dynamic.root_policy === "submit_observed_h4_demo_v1" ? "提交时已观察 H4 高低点" : "批准的固定止损"}</dd></div>
         </>}
         {step.intent.sizing === "risk_budget_usd_v1" && <div><dt>手数规则</dt><dd>按风险向下取整</dd></div>}
-        {step.intent.sl_policy === "entry_break_even_v1" && <div><dt>止损规则</dt><dd>原始实际入场价保护（未扣费用）</dd></div>}
+        {step.intent.sl_policy === "entry_break_even_v1" && <div><dt>止损规则</dt><dd>实际入场价，仅收紧（未扣费用）</dd></div>}
       </dl>
       <TradingDisclosure title="执行细节"><dl className="mobile-facts">
         <div><dt>步骤标识</dt><dd>{step.id}</dd></div>
@@ -62,6 +71,7 @@ export function PlanSummary({ spec, showTitle = true }: { spec: Spec; showTitle?
         <div><dt>合约版本</dt><dd>{step.intent.rule_version}</dd></div>
       </dl></TradingDisclosure>
     </section>)}
+    {spec.attached && <p className="more-description">R 以接管时的入场价与止损距离计算。到期停止管理，保留券商已有止损。</p>}
     {spec.steps.some(s => s.condition?.capture) && <p className="more-description">只入场一次。无券商到期支持时，离线期间挂单可能继续有效。</p>}
     <p className="more-description">{spec.notify_ntfy ? "按交易告警设置推送。" : "仅记录事件。"}成交价与实际损失以券商回报为准。</p>
   </section>;
@@ -85,6 +95,9 @@ export default function TradingPlanSheet({ accountLabel, accountId, plan, disabl
   return <div className="mobile-trading">
     <div className="trading-context"><Badge variant="outline">{accountLabel} · {watchPhase(plan)} · v{plan.version}</Badge><h3>{plan.spec.title}</h3></div>
     {w && <dl className="mobile-facts">
+      {w.next && <div><dt>下一步</dt><dd>{w.next}</dd></div>}
+      {w.next_at && <div><dt>预计时间</dt><dd>{displayTime(w.next_at)}</dd></div>}
+      {w.current_sl && <div><dt>当前止损</dt><dd>{price(w.current_sl)}</dd></div>}
       {w.reference_start && <div><dt>参考柱</dt><dd>{displayTime(w.reference_start)}</dd></div>}
       {w.entry && <div><dt>参考入场</dt><dd>{price(w.entry)} · {w.lots} 手</dd></div>}
       {w.initial_sl && <div><dt>初始止损</dt><dd>{price(w.initial_sl)}</dd></div>}
@@ -105,6 +118,11 @@ export default function TradingPlanSheet({ accountLabel, accountId, plan, disabl
           {plan.broker_review.history.map((o, i) => <p key={i}>#{o.ticket} · {o.lots} 手 · {o.status === "cancelled" ? "已撤单" : `平仓价 ${price(o.close_price ?? undefined)}`} · {o.broker_time}</p>)}</details>}
       </TradingDisclosure>
     </section>}
+    {!!plan.timeline?.length && <TradingDisclosure title="执行时间线" meta={`${plan.timeline.length} 条`}>
+      <ol className="watch-timeline">{plan.timeline.map(e => <li key={e.id}>
+        <span>{eventLabels[e.kind] || e.kind}{e.command_id && " · " + (actions[plan.commands.find(c => c.id === e.command_id)?.payload.action || "open"])}</span>
+        <time>{displayTime(e.observed_at,true)}</time></li>)}</ol>
+    </TradingDisclosure>}
     <PlanSummary spec={plan.spec} showTitle={false} />
     {plan.approved_spec && plan.approved_version !== plan.version && <details><summary>仍在管理的批准版本 {plan.approved_version}</summary><PlanSummary spec={plan.approved_spec} /></details>}
     <details><summary>版本内容摘要</summary><p className="trading-hash">{plan.digest}</p></details>
@@ -120,7 +138,7 @@ export default function TradingPlanSheet({ accountLabel, accountId, plan, disabl
       {plan.approved_version && <>
         {!terminal && plan.state !== "active" && <Button disabled={disabled || busy} onClick={() => void act("activate", key => trading.control(accountId, plan, "activate", key))}>{w ? "启用值守" : "激活批准计划"}</Button>}
         <TradingDisclosure title="计划管理"><div className="trading-actions">
-        {!terminal && <><Button variant="outline" disabled={disabled || busy} onClick={() => void act("pause", key => trading.control(accountId, plan, "pause_entries", key))}>暂停新增入场</Button>
+        {!terminal && <>{!plan.spec.attached && <Button variant="outline" disabled={disabled || busy} onClick={() => void act("pause", key => trading.control(accountId, plan, "pause_entries", key))}>暂停新增入场</Button>}
         <Button variant="outline" disabled={disabled || busy} onClick={() => void act("stop", key => trading.control(accountId, plan, "stop_management", key))}>停止动态管理</Button></>}
         <Button variant="outline" disabled={disabled || busy} onClick={() => void act("archive", key => trading.control(accountId, plan, "archive", key))}>核对后归档</Button></div></TradingDisclosure>
       </>}

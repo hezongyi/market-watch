@@ -1,5 +1,15 @@
 # 动态 K 线捕捉开发实例验收
 
+## 2026-12-12 持仓托管版
+
+以本地 v2.1.5 为基线，先接入 0e5d5eb0（此前独立工作树的手机与历史盈亏改动），再将捕捉计划变基为 347df0d5。range-diff 补丁等价。远端 SSH 查询中断，未推送。
+
+Ubuntu Docker mw-dev 已更新 api、trading-worker 到 market-watch-api:oms-care-inc-20261212，web 到 market-watch-web:oms-care-20261212。增量镜像基于前一节所述的动态捕捉基线，覆盖整个 trading 包。无数据库迁移。回退可将三个镜像恢复为下一节所列值并按原 Compose 配置定向重建。启动入口仍使用 mw-dev。
+
+- 后端交易测试 153 项通过，含隔离 PostgreSQL 和持仓换票、附加管理、手工变更阻断。
+- Chromium 完整移动交易回归、MOBILE_CAPTURE_ONLY 和 MOBILE_MANAGE_ONLY 专项通过。使用测试快照，未创建券商订单。
+- 交易入口、ready、旧版手机脚本、Android 更新清单 HTTP 200。两账户快照持续更新，实盘禁用。周末无新报价，未验证开市成交、实际隔夜、Android 真机。
+
 ## 2026-12-12 值守版更新
 
 Ubuntu Docker `mw-dev` 已定向更新 API、交易 worker 和手机 Web。入口 [交易](https://quant.kookvv.com:8443/m/trading)。服务状态、启停分别使用 `mw-dev status`、`mw-dev up`、`mw-dev stop`。

@@ -202,6 +202,30 @@ const server = http.createServer(async (req, res) => {
   await page.screenshot({ path: path.join(out, name + '.png') });
  };
  try {
+  if (process.env.MOBILE_MANAGE_ONLY) {
+   page.setDefaultTimeout(7000);
+   await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+   await trade.getByRole('tab',{name:'订单',exact:true}).click();
+   await trade.locator('.order-prices').first().tap();
+   await dialog().getByRole('button',{name:'托管',exact:true}).click();
+   await dialog().getByRole('button',{name:'添加持仓规则'}).click();
+   await dialog().getByLabel('触发值').fill('1');
+   await shot('position-rules');
+   await dialog().getByRole('button',{name:/下一步/}).click();
+   for (const [id,value] of [['spread','0.00030'],['deviation','0.00020'],['loss','50'],['risk','100']])
+     await dialog().locator('#trade-'+id).fill(value);
+   await dialog().getByRole('button',{name:'保存并审阅'}).click();
+   await expect(dialog().getByText('盈利 ≥ 1R')).toBeVisible();
+   await shot('position-review');
+   await dialog().getByRole('button',{name:/批准并启用/}).click();
+   await expect(dialog().getByRole('status')).toContainText('计划已启用');
+   assert.equal(saved.spec.attached.ticket, '12345678');
+   assert.equal(saved.spec.steps[0].intent.sl_policy, 'entry_break_even_v1');
+   assert.equal(requests.filter(r=>r.path === '/api/trading/commands').length, 0);
+   assert.deepEqual(errors, []);
+   console.log('Position management passed');
+   return;
+  }
   if (process.env.MOBILE_CAPTURE_ONLY) {
    account.capture_sources = { EURUSD: { composite_id: 'series', revision_id: 'source', calendar: 'ny17' } };
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
@@ -815,7 +839,8 @@ const server = http.createServer(async (req, res) => {
   await page.getByRole('option',{name:'EURUSD',exact:true}).click();
   const filteredRequest=page.waitForRequest(r=>{const u=new URL(r.url());return u.pathname==='/api/trading/archive/orders'&&u.searchParams.get('start')==='2026-01-01'&&u.searchParams.get('end')==='2027-01-01'&&u.searchParams.get('symbol')==='EURUSD'});
   await dialog().getByRole('button',{name:'应用',exact:true}).click();await filteredRequest;
-  await expect(trade.locator('.archive-filter-summary')).toHaveText('已平仓 · 2026年 · EURUSD');
+  await expect(trade.locator('.archive-filter-summary')).toHaveText('已平仓 · 2026年');
+  await expect(trade.locator('.archive-symbol-chip')).toHaveText('EURUSD');
   await trade.getByRole('button',{name:'筛选历史记录'}).click();
   await dialog().getByRole('combobox',{name:'记录类型',exact:true}).click();
   await page.getByRole('option',{name:'历史挂单',exact:true}).click();
@@ -831,7 +856,8 @@ const server = http.createServer(async (req, res) => {
   await symbolSelect.click();await expect(page.getByRole('option')).toHaveCount(1);
   await page.getByRole('option',{name:'全部品种',exact:true}).click();
   await close(); // Cancel retains the previously applied EURUSD filter.
-  await expect(trade.locator('.archive-filter-summary')).toHaveText('已平仓 · 2026年 · EURUSD');
+  await expect(trade.locator('.archive-filter-summary')).toHaveText('已平仓 · 2026年');
+  await expect(trade.locator('.archive-symbol-chip')).toHaveText('EURUSD');
   for(const theme of ['light','dark'])for(const width of [375,412])for(const font of [14,21]){
    await page.setViewportSize({width,height:812});await page.locator('.mobile-app').evaluate((el,theme)=>el.dataset.theme=theme,theme);await page.evaluate(font=>document.documentElement.style.fontSize=font+'px',font);
    await trade.getByRole('button',{name:'筛选历史记录'}).click();await shot(`history-filters-${theme}-${width}-${font}`);await close();

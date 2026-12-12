@@ -9,13 +9,13 @@ export type Intent = { action: "open" | "modify" | "cancel" | "close"; symbol: s
   tp?: string; sizing?: string; protection_policy?: string; sl_policy?: string; position_step?: string; original_fraction?: string; close_remaining?: boolean; small_share_policy?: string; ticket?: string; expected_order_hash?: string; max_spread: string;
   max_deviation: string; max_loss_usd: string };
 type CaptureSource = { composite_id: string; revision_id: string; calendar: string };
-type Watch = { status?: string; entry?: string; initial_sl?: string; lots?: string; reference_start?: number;
+type Watch = { next?: string; next_at?: number; current_sl?: string; status?: string; entry?: string; initial_sl?: string; lots?: string; reference_start?: number;
   trigger_bar_start?: number; ticket?: string; filled?: boolean; reason?: string; waiting_for?: string;
   protection_sl?: string; protection_status?: string };
 export type Step = { id: string; after?: string; condition?: { capture?: CaptureSource & { timeframe: string; max_chase_atr: string }; kind: string; source?: string; threshold?: string; drawing?: {alert_id: string; version: number; mode: string}; dynamic?: {stop_buffer?: string; composite_id: string; revision_id: string; calendar: string; boundary: string; direction: string; root_policy: string } }; intent: Intent };
-export type Spec = { title: string; entry_deadline?: number | null; expires_at: number; max_account_risk_usd: string; notify_ntfy?: boolean; steps: Step[] };
+export type Spec = { attached?: {ticket:string; symbol:string}; title: string; entry_deadline?: number | null; expires_at: number; max_account_risk_usd: string; notify_ntfy?: boolean; steps: Step[] };
 export type Command = { id: string; step_id: string; state: string; result?: Record<string, unknown>; payload: Intent };
-export type Plan = { watch?: Watch; id: string; version: number; approved_version: number | null; state: string;
+export type Plan = { timeline?: TradingEvent[]; watch?: Watch; id: string; version: number; approved_version: number | null; state: string;
   broker_review?: { observed_at: number | null; orders: Order[]; history: Order[]; complete: boolean;
     history_truncated: boolean; quantity_difference: Record<string, string>; protection_conflicts: Record<string, unknown>;
     unresolved_commands: string[]; next_steps: string[] };
@@ -116,6 +116,7 @@ export function watchPhase(plan: Plan) {
   if (watch.protection_status === "sent") return "等待保护确认";
   if (watch.protection_status === "done") return "保护已确认";
   if (watch.protection_status === "no_improvement") return "持仓中 · 保留原止损";
+  if (watch.status === "managing") return "持仓托管中";
   if (watch.filled) return "等待突破柱收盘";
   if (plan.state === "paused_entries") return "已暂停入场";
   const phases: Record<string, string> = { pending: "已挂单", entry_sent: "等待券商确认", updating: "更新挂单中", market_catchup: "核对补入条件" };

@@ -230,9 +230,9 @@ class DrawingExit(Input):
 
 
 class Condition(Input):
-    kind: Literal["immediate", "cross_above", "cross_below", "expiry", "drawing_cross", "candle_capture"] = "immediate"
+    kind: Literal["at_or_above", "at_or_below", "immediate", "cross_above", "cross_below", "expiry", "drawing_cross", "candle_capture"] = "immediate"
     # Execution quotes are a distinct, explicitly approved rule version.
-    source: Literal["mt4_bid_v1", "mt4_r_v1", "composite_atr03_h4_v1", "chart_alert_v1", "candle_capture_v1"] = "mt4_bid_v1"
+    source: Literal["mt4_exit_v1", "mt4_bid_v1", "mt4_r_v1", "composite_atr03_h4_v1", "chart_alert_v1", "candle_capture_v1"] = "mt4_bid_v1"
     drawing: DrawingExit | None = None
     dynamic: CompositeATR | None = None
     capture: CandleCapture | None = None
@@ -240,6 +240,11 @@ class Condition(Input):
 
     @model_validator(mode="after")
     def threshold_required(self):
+        if self.kind in {"at_or_above", "at_or_below"}:
+            if self.source not in {"mt4_exit_v1", "mt4_r_v1"} or not self.threshold or Decimal(self.threshold) <= 0:
+                raise ValueError("A positive exit level or R multiple is required")
+        elif self.source == "mt4_exit_v1":
+            raise ValueError("Exit quotes require a level condition")
         if (self.kind == "drawing_cross") != (self.drawing is not None):
             raise ValueError("Drawing exit requires a versioned alert and crossing mode")
         if self.drawing and (self.threshold is not None or self.source != "chart_alert_v1"):
@@ -268,7 +273,14 @@ class Step(Input):
     intent: Action
 
 
+class PositionBinding(Input):
+    ticket: Identifier
+    expected_order_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    symbol: Identifier
+
+
 class PlanSpec(Input):
+    attached: PositionBinding | None = None
     title: str = Field(min_length=1, max_length=120)
     expires_at: int = Field(gt=0)
     entry_deadline: int | None = Field(default=None, gt=0)
@@ -281,12 +293,20 @@ class PlanSpec(Input):
         if self.entry_deadline and self.entry_deadline > self.expires_at:
             raise ValueError("Entry deadline must not exceed management expiry")
         seen = set()
-        entries = {}
+        entries = {"holding": self.attached.symbol} if self.attached else {}
         fractions = {}
         capture_steps = []
         for step in self.steps:
             if step.id in seen or (step.after is not None and step.after not in seen):
                 raise ValueError("Unique ordered step IDs and earlier dependencies required")
+            if self.attached and (step.id == "holding" or step.intent.position_step != "holding"
+                                  or step.condition.kind not in {"at_or_above", "at_or_below"}):
+                raise ValueError("An attached plan may only manage its confirmed holding")
+            if step.condition.kind in {"at_or_above", "at_or_below"} and (
+                    not step.intent.position_step or (step.intent.action != "close" and
+                    step.intent.sl_policy != "entry_break_even_v1") or step.intent.tp is not None
+                    or step.intent.price is not None):
+                raise ValueError("Level actions require managed exit or break-even")
             seen.add(step.id)
             if step.condition.source == "mt4_r_v1" and not step.intent.position_step:
                 raise ValueError("R conditions require a managed original-position reference")
@@ -306,7 +326,7 @@ class PlanSpec(Input):
                 raise ValueError("Native deadlines are derived from the approved plan")
             if step.condition.capture:
                 capture_steps.append(step)
-                if (step.intent.action != "open" or step.intent.entry_policy != "candle_capture_v1" or
+                if (step.after or step.intent.tp is not None or step.intent.action != "open" or step.intent.entry_policy != "candle_capture_v1" or
                         step.intent.order_type != "sell_stop" or step.intent.position_step):
                     raise ValueError("Candle capture requires one standalone dynamic short entry")
             elif step.intent.entry_policy == "candle_capture_v1":

@@ -336,3 +336,11 @@
 .monthly-scale-gap { width: 5px; }
 .mobile-controls .monthly-pnl button.monthly-cell { border: 0; box-shadow: none; outline: none; }
 .mobile-controls .monthly-pnl button.monthly-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.mobile-trading .watch-rule-head { display:flex; align-items:center; justify-content:space-between; }
+.mobile-trading .trading-watch-rules { display:grid; gap:10px; min-width:0; }
+.mobile-trading .trading-watch-rules .trading-field-pair { row-gap:10px; }
+.mobile-trading .watch-timeline { padding:0; margin:0; list-style:none; }
+.mobile-trading .watch-timeline li { display:flex; flex-wrap:wrap; gap:4px 12px; padding:8px 0; justify-content:space-between; }
+.mobile-trading .watch-timeline time { font-size:0.85em; opacity:.75; }
+.mobile-trading .trading-detail-actions:has(> :nth-child(3)) { grid-template-columns:repeat(3,minmax(0,1fr)); }

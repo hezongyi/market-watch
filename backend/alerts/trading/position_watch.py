@@ -1,0 +1,154 @@
+"""Approved position anchors and reusable executable-price conditions."""
+
+from decimal import Decimal
+
+from sqlalchemy import select
+
+from . import models as m
+from .domain import fail, order_hash
+from .order_target import contract
+
+
+def attachment(db, acct, plan, spec):
+    ref = spec.attached
+    order = next((o for o in acct.snapshot["orders"] if o["ticket"] == ref.ticket), None)
+    if (not order or order["status"] != "position" or order["symbol"] != ref.symbol
+            or order_hash(order) != ref.expected_order_hash or Decimal(order["sl"]) <= 0):
+        fail("TICKET_CONFLICT", "持仓已变化或缺少止损，请重新选择")
+    for other in db.scalars(select(m.Plan).where(m.Plan.account_id == acct.id, m.Plan.id != plan.id,
+                            m.Plan.state.in_(["approved", "active", "paused_entries", "expiring"]))):
+        revision = db.get(m.Revision, (other.id, other.approved_version))
+        if not revision:
+            continue
+        bound = revision.spec.get("attached") or {}
+        if bound.get("ticket") == ref.ticket or any(
+            row.evidence.get("ticket") == ref.ticket for row in db.scalars(select(m.ConditionState).where(
+                m.ConditionState.plan_id == other.id, m.ConditionState.version == other.approved_version))
+        ):
+            fail("MANAGEMENT_CONFLICT", "已有计划管理该持仓，请先停止原计划的动态管理")
+    for step in spec.steps:
+        rule = contract(acct, step.intent)
+        if step.condition.source == "mt4_r_v1":
+            sign = 1 if order["order_type"] == "buy" else -1
+            if sign * (Decimal(order["open_price"]) - Decimal(order["sl"])) <= 0:
+                fail("ORIGINAL_R_UNKNOWN", "当前止损已保本，无法确定接管时的风险距离，请使用价格条件")
+    from .exits import fractional_lots
+
+    total = remaining = Decimal(order["lots"])
+    for step in spec.steps:
+        intent = step.intent
+        if intent.action != "close":
+            continue
+        if intent.original_fraction:
+            remaining -= fractional_lots(total, remaining, intent, rule)
+        elif intent.close_remaining:
+            remaining = Decimal(0)
+        else:
+            lots = Decimal(intent.lots)
+            if lots < Decimal(rule["lot_min"]) or lots % Decimal(rule["lot_step"]):
+                fail("LOT_STEP", "平仓量不符合券商合约")
+            remaining -= lots
+        if remaining < 0 or (remaining and remaining < Decimal(rule["lot_min"])):
+            fail("SHARE_UNEXECUTABLE", "计划平仓数量超过余仓或余仓低于最小手数")
+    return order
+
+
+def level_observation(order, quote, condition):
+    sign = 1 if order["order_type"] == "buy" else -1
+    value = Decimal(quote["bid" if sign == 1 else "ask"])
+    if condition.source == "mt4_r_v1":
+        risk = sign * (Decimal(order["open_price"]) - Decimal(order["sl"]))
+        if risk <= 0:
+            fail("ORIGINAL_R_UNKNOWN", "无法确定初始风险距离")
+        value = sign * (value - Decimal(order["open_price"])) / risk
+    limit = Decimal(condition.threshold)
+    hit = value >= limit if condition.kind == "at_or_above" else value <= limit
+    if hit:
+        return {"price": str(value), "observed_at": quote["observed_at"],
+                "threshold": condition.threshold, "source": condition.source}
+    return None
+
+
+def reconcile_holding(db, acct, plan):
+    from ..capabilities.context import CapabilityError
+    from .management import remaining_position
+    from .service import event
+
+    row = db.get(m.ConditionState, (plan.id, plan.approved_version, "holding"))
+    if not row or not row.evidence.get("anchor"):
+        plan.state = "stopped"
+        event(db, acct, "management_blocked", {"reason": "missing_anchor"}, plan_id=plan.id)
+        return False
+    if acct.snapshot.get("reconcile_next_snapshot"):
+        return False
+    anchor = row.evidence["anchor"]
+    try:
+        ticket, qty, commands = remaining_position(db, plan.id, plan.approved_version, anchor)
+        live = next((o for o in acct.snapshot["orders"] if o["ticket"] == ticket), None)
+        if not live:
+            closed = [o for o in acct.snapshot["history"] if o["ticket"] == ticket and o["status"] == "closed"
+                      and o["symbol"] == anchor["symbol"] and o["order_type"] == anchor["order_type"]]
+            if sum(Decimal(o["lots"]) for o in closed) == qty:
+                fail("POSITION_CLOSED", "Closed in broker history")
+            fail("POSITION_UNVERIFIED", "Missing broker position")
+        expected = anchor
+        for cmd in commands:
+            if cmd.payload.get("ticket") == ticket and cmd.payload["action"] == "modify":
+                expected = cmd.result["order"]
+            if cmd.result.get("remaining_ticket") == ticket:
+                expected = cmd.result["remaining_order"]
+        if (live["status"] != "position" or live["symbol"] != anchor["symbol"] or
+                live["order_type"] != anchor["order_type"] or Decimal(live["lots"]) != qty
+                or Decimal(live["sl"]) <= 0 or any(Decimal(live[k]) != Decimal(expected[k])
+                                                    for k in ("sl", "tp", "open_price"))):
+            fail("MANUAL_POSITION_CONFLICT", "Position changed outside plan")
+        row.evidence = {**row.evidence, "ticket": ticket, "lots": str(qty), "status": "managing",
+                        "current_sl": live["sl"], "reason": None}
+        return True
+    except CapabilityError as exc:
+        done = exc.code == "POSITION_CLOSED"
+        plan.state = "completed" if done else "stopped"
+        row.evidence = {**row.evidence, "status": "completed" if done else "needs_review", "reason": exc.code}
+        event(db, acct, "plan_completed" if done else "management_blocked",
+              {"reason": exc.code}, plan_id=plan.id)
+        return False
+
+
+def next_action(plan, spec, state, commands, conditions):
+    from ..composite_series import period
+    from ..storage import now_ms
+    from .domain import ACTIVE
+
+    if plan.state not in {"active", "expiring", "paused_entries"}:
+        return {}
+    if any(c.state in ACTIVE for c in commands):
+        return {"next": "等待券商回执"}
+    if state.get("status") == "needs_review":
+        return {"next": "核对券商订单和保护"}
+    if state.get("waiting_for"):
+        return {"next": "等待恢复后重新核对"}
+    cutoff = spec.get("entry_deadline") or spec["expires_at"]
+    capture = next((s["condition"]["capture"] for s in spec["steps"]
+                    if (s.get("condition") or {}).get("capture")), None)
+    if capture:
+        if not state.get("filled") and (plan.state != "active" or now_ms() >= cutoff):
+            return {"next": "等待撤单确认" if state.get("ticket") else "已暂停入场"}
+        start = state.get("trigger_bar_start")
+        if start is not None and state.get("filled") and not state.get("protection_status"):
+            return {"next": "确认突破柱保护", "next_at": period(start, capture["timeframe"], capture["calendar"])[1]}
+        if not state.get("filled"):
+            if state.get("triggered"):
+                return {"next": "核对补入条件"}
+            end = period(now_ms(), capture["timeframe"], capture["calendar"])[1]
+            return {"next": "到期撤单" if end >= cutoff else "收盘更新挂单", "next_at": min(end, cutoff)}
+    done = {c.step_id for c in commands} | {c.step_id for c in conditions if c.evidence.get("consumed")}
+    for step in spec["steps"]:
+        condition = step.get("condition") or {}
+        if step["id"] in done or condition.get("kind") not in {"at_or_above", "at_or_below"}:
+            continue
+        target = condition["threshold"] + ("R" if condition["source"] == "mt4_r_v1" else "")
+        direction = "≥" if condition["kind"] == "at_or_above" else "≤"
+        intent = step["intent"]
+        label = "保本" if intent["action"] == "modify" else ("平余仓" if intent.get("close_remaining") else "减仓")
+        return {"next": f"{direction} {target} · {label}"}
+    return {"next": "等待平仓确认"}

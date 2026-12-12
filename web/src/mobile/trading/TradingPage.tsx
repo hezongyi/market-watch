@@ -75,7 +75,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const [expanded, setExpanded] = useState(false);
   const [error, setError] = useState(""), [refresh, setRefresh] = useState(0), [readAt, setReadAt] = useState(session.readAt);
   const [tab, setTab] = useState("overview");
-  const [sheet, setSheet] = useState<{ kind: "order"; order?: Order; action: Intent["action"] } | { kind: "plan"; plan: Plan } | { kind: "detail"; order: Order }>();
+  const [sheet, setSheet] = useState<{ kind: "order"; manage?: boolean; order?: Order; action: Intent["action"] } | { kind: "plan"; plan: Plan } | { kind: "detail"; order: Order }>();
   const [sheetOpen, setSheetOpen] = useState(false), [dirty, setDirty] = useState(false), [busy, setBusy] = useState(false);
   const account = accounts.find(a => a.id === accountId);
   const [pnlOpen, setPnlOpen] = useState(false), [orderSymbol, setOrderSymbol] = useState("");
@@ -221,13 +221,13 @@ export default function TradingPage({ online, target, session, openChart }: { on
     o.ticket === detailOrder.ticket && o.status === detailOrder.status) : undefined;
   let sheetTitle = "审阅交易计划";
   if (detailOrder) sheetTitle = historical ? "历史订单详情" : "订单详情";
-  if (sheet?.kind === "order") sheetTitle = sheet.action === "open" ? "新建交易计划" : actions[sheet.action];
+  if (sheet?.kind === "order") sheetTitle = sheet.manage ? "持仓托管" : sheet.action === "open" ? "新建交易计划" : actions[sheet.action];
   const canDraft = !!account && !expanded && online && !stale && !error && account.blockers.every(b => ["ACCOUNT_DISABLED", "TRADING_ALLOWED"].includes(b));
   const archivedPlans = account?.plans.filter(p => p.state === "archived") || [];
   function planRow(p: Plan) {
     const uncertain = p.commands.find(command => command.state === "unknown");
     return <Button variant="ghost" className="trading-plan-row" key={p.id} onClick={() => open({ kind: "plan", plan: p })}>
-      <span><strong>{p.spec.title}</strong><small>{uncertain ? `${actions[uncertain.payload.action]}结果待核对` : watchPhase(p)} · v{p.version}{p.approved_version && p.approved_version !== p.version ? ` · 仍按 v${p.approved_version} 管理` : ""}</small></span>
+      <span><strong>{p.spec.title}</strong><small>{uncertain ? `${actions[uncertain.payload.action]}结果待核对` : watchPhase(p)} · v{p.version}{p.approved_version && p.approved_version !== p.version ? ` · 仍按 v${p.approved_version} 管理` : ""}</small>{p.watch?.next && <small>{p.watch.next}</small>}</span>
       <ChevronRight aria-hidden="true" />
     </Button>;
   }
@@ -315,11 +315,12 @@ export default function TradingPage({ online, target, session, openChart }: { on
           <p className="trading-hash">指令编号 {c.id}</p>
         </div>)}
         {!historical && (currentOrder ? <div className="trading-detail-actions">
+          {currentOrder.status === "position" && <Button variant="outline" disabled={disabled} onClick={() => open({kind:"order", order:currentOrder, action:"modify", manage:true})}>托管</Button>}
           <Button variant="outline" disabled={disabled} onClick={() => open({kind:"order", order:currentOrder, action:"modify"})}>修改</Button>
           <Button variant="outline" disabled={disabled} onClick={() => open({kind:"order", order:currentOrder, action:currentOrder.status === "pending" ? "cancel" : "close"})}>{currentOrder.status === "pending" ? "撤单" : "平仓"}</Button>
         </div> : <p role="status">此订单已不在当前快照中。</p>)}
       </>}
-      {account && account.id === sheetAccountId.current && sheet?.kind === "order" && <TradingOrderSheet key={`${sheet.action}-${sheet.order?.ticket || "new"}`} account={account} online={canDraft} executable={!disabled} order={sheet.order} action={sheet.action} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
+      {account && account.id === sheetAccountId.current && sheet?.kind === "order" && <TradingOrderSheet key={`${sheet.action}-${sheet.order?.ticket || "new"}`} account={account} online={canDraft} executable={!disabled} manage={sheet.manage} order={sheet.order} action={sheet.action} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
       {account && account.id === sheetAccountId.current && sheet?.kind === "plan" && <TradingPlanSheet key={`${account.id}-${sheet.plan.id}`} accountLabel={`${accountMode(account)} · ${account.identity.login}`} accountId={account.id} plan={sheet.plan} disabled={disabled} changed={changed} busyChanged={setBusy} />}
     </MobileSheet>
     <MobileSheet title={switchAccount && switchRequest ? (switchRequest.enabled ? "启用账户交易" : "关闭账户交易") : "交易账户"}

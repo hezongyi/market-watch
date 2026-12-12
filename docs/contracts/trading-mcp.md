@@ -165,3 +165,12 @@ until the evidence agrees. Chart period selection has no effect on the execution
 账户状态的 `capture_sources` 只列出可唯一绑定的活跃自建行情。计划视图的 `watch` 给出已批准版本的入场参考、止损、手数、关联 ticket、成交标记、保护状态和需要核对的原因。具体字段随阶段出现。未启用的草稿可以为空对象。MCP 保存草稿后由用户在手机上批准。动态入场仅由后台执行，勿手动提交入场步骤。
 
 `paused_entries` 由执行器确认撤单，暂停本身不代表已经撤完。已成交机会不重入。`completed` 表示已核实全部平仓。新 EA 可接收券商原生到期请求，`native_deadline` 表示请求的截止时间，券商实际结果仍需核对。旧 EA 依赖在线撤单。
+
+
+### 持仓托管与到价规则
+
+使用 `trading_save_plan` 保存草稿。已有仓位在 spec 指定 `attached: {ticket, symbol, expected_order_hash}`，值必须来自同一账户最新的持仓快照。步骤使用 `position_step: "holding"`。回撤捕捉计划不传 attached，改用原入场步骤 ID。每个步骤均需合约版本、点差、偏离、单步 USD 风险上限，计划需累计风险上限和截止时间。手机批准并启用后才执行。
+
+- `at_or_above` / `at_or_below` 含等号。每次取新鲜报价判断，不要求前一次位于另一侧。用 `mt4_exit_v1` 比较多单 Bid、空单 Ask，或用 `mt4_r_v1` 比较盈利倍数。分母使用首次确认的入场至初始止损距离，已有仓位使用接管时的止损。已保本的接管仓位请用价格条件。
+- 保本用 `modify` 和 `sl_policy: "entry_break_even_v1"`。部分平仓用 `close` 和 `original_fraction: "0.5"`，清余仓用 `close_remaining: true`。每条至多执行一次，多个条件同时满足时按列表顺序对账执行。规则相互独立，明确依赖用 after。
+- 计划详情返回 timeline，watch.next 为下一待办提示，只有可确定时间的事项提供 next_at。规则到期后停止自动退出，券商已有止损保留。

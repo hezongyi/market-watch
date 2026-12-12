@@ -5,12 +5,13 @@ import { Input } from "../components/ui/input";
 import { Field, FieldGroup, FieldLabel } from "../components/ui/field";
 import { displayTime } from "../displayTime";
 import { price as formatPrice } from "./format";
+import PositionRules, { exitSteps, type Rule } from "./PositionRules";
 import MobileSelect from "../MobileSelect";
 import { PlanSummary } from "./TradingPlanSheet";
 import { accountMode, actions, orderTypes, phases, trading, type Account, type Intent, type Order, type Plan } from "./trading";
 
-export default function TradingOrderSheet({ account, order, action = "open", online, executable, changed, stateChanged }: {
-  account: Account; order?: Order; action?: Intent["action"]; online: boolean; executable: boolean; changed(): void;
+export default function TradingOrderSheet({ account, order, manage, action = "open", online, executable, changed, stateChanged }: {
+  account: Account; order?: Order; manage?: boolean; action?: Intent["action"]; online: boolean; executable: boolean; changed(): void;
   stateChanged(dirty: boolean, busy: boolean): void;
 }) {
   const instruments = (account.snapshot.instruments || []).filter(i => ["EURUSD", "XAUUSD", "USDCAD"].includes(i.symbol));
@@ -30,6 +31,8 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
   const [chase, setChase] = useState("");
   const [target, setTarget] = useState<Plan["watch"]>();
   const capture = action === "open" && type === "capture";
+  const [rules, setRules] = useState<Rule[]>([]);
+  const [days, setDays] = useState("7");
   const source = account.capture_sources?.[symbol];
   const [minutes, setMinutes] = useState("30");
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
@@ -57,12 +60,21 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
         ...(action === "modify" ? { ...(sl ? { sl } : {}), ...(tp ? { tp } : {}), ...(price ? { price } : {}) } : {}),
       };
       if (capture && (!source || !(Number(chase) > 0))) throw new Error("请选择有效行情源并填写最大追入距离");
-      request.current = capture ? { account_id: account.id, expected_version: 0, idempotency_key: keys.current.save,
-        spec: { title: `${symbol} · ${timeframe} 回撤做空`, expires_at: Date.now() + Number(hours) * 3600000,
+      const timed = capture || manage;
+      const exits = timed ? exitSteps(rules, { symbol, rule_version: instrument.version, max_loss_usd: loss,
+        max_spread: spread, max_deviation: deviation }, manage ? "holding" : "entry") : [];
+      const now = Date.now(), deadline = now + Number(hours) * 3600000, until = now + Number(days) * 86400000;
+      if (exits.length && (!Number.isInteger(Number(days)) || Number(days) < 1 || (capture && until < deadline)))
+        throw new Error("管理天数须为正整数，并覆盖入场期限");
+      request.current = manage && order ? { account_id: account.id, expected_version: 0, idempotency_key: keys.current.save,
+        spec: { title: `${symbol} · 持仓托管 #${order.ticket}`, expires_at: until, notify_ntfy: true,
+          attached: { ticket: order.ticket, symbol, expected_order_hash: order.expected_order_hash },
+          max_account_risk_usd: risk, steps: exits } } : capture ? { account_id: account.id, expected_version: 0, idempotency_key: keys.current.save,
+        spec: { title: `${symbol} · ${timeframe} 回撤做空`, expires_at: exits.length ? until : deadline, ...(exits.length ? {entry_deadline:deadline} : {}),
           max_account_risk_usd: risk, notify_ntfy: true, steps: [{ id: "entry",
             condition: { kind: "candle_capture", source: "candle_capture_v1", capture: { ...source, timeframe, max_chase_atr: chase } },
             intent: { action, symbol, rule_version: instrument.version, max_spread: spread, max_deviation: deviation,
-              max_loss_usd: loss, order_type: "sell_stop", lots, sizing: "risk_budget_usd_v1", entry_policy: "candle_capture_v1" } }] }
+              max_loss_usd: loss, order_type: "sell_stop", lots, sizing: "risk_budget_usd_v1", entry_policy: "candle_capture_v1" } }, ...exits] }
       } : { account_id: account.id, expected_version: 0, idempotency_key: keys.current.save,
         spec: { title: `${actions[action]} ${symbol}`, expires_at: Date.now() + Number(minutes) * 60_000,
           max_account_risk_usd: risk, steps: [{ id: "manual", intent }] } };
@@ -80,12 +92,12 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
       autoComplete="off" pattern="[0-9]{1,18}(\.[0-9]{1,10})?" title="请输入十进制数，最多 10 位小数" required={required} value={value} disabled={locked} onChange={e => edit(setter, e.target.value)} /></Field>;
   }
   return <div className="mobile-trading">
-    <div className="trading-context"><strong>{actions[action]}{order && ` · ${order.symbol}`}</strong>
+    <div className="trading-context"><strong>{manage ? "持仓托管" : actions[action]}{order && ` · ${order.symbol}`}</strong>
       <small>{account.identity.currency} {accountMode(account)}账户 {account.identity.login}{order && ` · #${order.ticket}`}</small></div>
     {!plan ? <form className="trading-form" onSubmit={e => {
       e.preventDefault();
       if (stage === "order") {
-        if (action === "modify" && !price && !sl && !tp) { setError("请填写至少一项修改。"); return; }
+        if (!manage && action === "modify" && !price && !sl && !tp) { setError("请填写至少一项修改。"); return; }
         if ((action === "modify" || action === "open") && sl && Number(sl) <= 0) {
           setError("止损必须大于 0。"); return;
         }
@@ -112,13 +124,18 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
           {field("trade-lots", capture ? "手数上限" : "手数", lots, setLots)}
           {action === "close" && <p className="more-description">当前 {order?.lots} 手。填入较小的手数可部分平仓。</p>}
         </>}
-        {!capture && (action === "open" || action === "modify") && <>
+        {!capture && !manage && (action === "open" || action === "modify") && <>
           {field("trade-price", action === "open" && ["buy", "sell"].includes(type) ? "市价参考" : "订单价格", price, setPrice, action === "open")}
           <div className="trading-field-pair">{field("trade-sl", "止损", sl, setSl, action === "open")}
             {field("trade-tp", action === "open" ? "止盈（选填）" : "止盈", tp, setTp, false)}</div>
           {action === "modify" && <p className="more-description">留空保留原值。须保留止损，止盈填 0 可清除。</p>}
         </>}
-        <Button type="submit" disabled={busy || !online || (capture && !source)}>下一步：风险限制</Button>
+        {(manage || capture) && <>
+          {manage && order && <p>{order.symbol} · {Number(order.lots)} 手 · 入场 {formatPrice(order.open_price)} · 止损 {formatPrice(order.sl)}</p>}
+          <PositionRules rules={rules} disabled={locked} change={v => { setRules(v); dirty.current = true; stateChanged(true, false); }} />
+          {!!rules.length && field("watch-days", "管理天数（从现在起）", days, setDays)}
+        </>}
+        <Button type="submit" disabled={busy || !online || (manage && !rules.length) || (capture && !source)}>下一步：风险限制</Button>
       </FieldGroup> : <FieldGroup>
         <p className="more-description">{symbol}{capture ? ` · ${timeframe} 回撤做空 · 上限` : action === "open" && ` · ${orderTypes.find(t => t.value === type)?.label}`}{(action === "open" || action === "close") && ` · ${lots} 手`}</p>
         {account.identity.currency === "CHF" && <p className="more-description">风险上限以 USD 填写，按券商 USDCHF Bid 换算。汇率过期时暂停新增风险。</p>}
@@ -127,7 +144,7 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
         <div className="trading-field-pair">{field("trade-spread", "最大点差", spread, setSpread)}
           {field("trade-deviation", "最大成交偏离", deviation, setDeviation)}</div>
         <p className="more-description">点差和成交偏离均按品种的价格单位填写。</p>
-        {!capture && field("trade-expiry", "有效分钟", minutes, setMinutes)}
+        {!capture && !manage && field("trade-expiry", "有效分钟", minutes, setMinutes)}
         <div className="trading-form-actions">
           {action !== "cancel" && <Button type="button" variant="outline" disabled={locked} onClick={() => { setError(""); setStage("order"); }}>上一步</Button>}
           <Button type="submit" disabled={busy || !online}>{busy ? "正在预检…" : "保存并审阅"}</Button>
@@ -145,7 +162,7 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
           await trading.approve(account.id, plan, keys.current.approve);
           approvalDone.current = true;
         }
-        if (capture) {
+        if (capture || manage) {
           await trading.control(account.id, { ...plan, approved_version: plan.version }, "activate", keys.current.submit);
           setResult("计划已启用 · 可在计划页查看值守进度");
           dirty.current = false; stateChanged(false, false); changed(); return;
@@ -154,7 +171,7 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
         const command = await trading.submit(account.id, plan, "manual", keys.current.submit);
         setResult(`${phases[command.state] || command.state} · ${command.id}`);
         dirty.current = false; stateChanged(false, false); changed();
-      })}>{busy ? "提交中…" : capture ? `批准并启用${accountMode(account)}值守` : submitAttempted.current ? "查询同一请求" : `确认提交到${accountMode(account)}账户`}</Button>}
+      })}>{busy ? "提交中…" : capture || manage ? `批准并启用${accountMode(account)}值守` : submitAttempted.current ? "查询同一请求" : `确认提交到${accountMode(account)}账户`}</Button>}
     </>}
     {result && <p role="status">{result}</p>}
     {error && <p role="alert" className="mobile-inline-error">{error}</p>}

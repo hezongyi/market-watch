@@ -168,6 +168,12 @@ def plan_view(db, row, *, with_broker_review=True):
                                   m.ConditionState.version == row.approved_version)))
     review = {"broker_review": broker_review(account_row, commands)} if with_broker_review else {}
     if with_broker_review:
+        review["timeline"] = [{"id": e.id, "kind": e.kind, "observed_at": e.observed_at,
+                               "command_id": e.command_id, "payload": {k: e.payload[k] for k in
+                               ("step_id", "ticket", "control", "reason") if k in e.payload}}
+                              for e in db.scalars(select(m.Event).where(m.Event.plan_id == row.id,
+                                  m.Event.account_id == row.account_id).order_by(m.Event.observed_at.desc(),
+                                  m.Event.id.desc()))]
         steps = approved.spec["steps"] if approved else []
         submitted = {c.step_id for c in commands if c.version == row.approved_version}
         submitted.update(c.step_id for c in conditions if c.evidence.get("entry_skipped") or c.evidence.get("consumed"))
@@ -182,13 +188,21 @@ def plan_view(db, row, *, with_broker_review=True):
             and (not s["intent"].get("position_step") or live)]
     capture_step = next((s for s in (approved or revision).spec["steps"]
                          if (s.get("condition") or {}).get("capture")), None)
-    if capture_step:
-        evidence = next((c.evidence for c in conditions if c.step_id == capture_step["id"]), {})
+    if capture_step or (approved or revision).spec.get("attached"):
+        step_id = capture_step["id"] if capture_step else "holding"
+        evidence = next((c.evidence for c in conditions if c.step_id == step_id), {})
         review["watch"] = {k: evidence[k] for k in ("status", "entry", "initial_sl", "lots", "reference_start",
-                           "trigger_bar_start", "filled", "ticket", "protection_sl", "protection_status", "native_deadline",
+                           "trigger_bar_start", "filled", "ticket", "protection_sl", "protection_status", "native_deadline", "current_sl",
                            "reason", "waiting_for") if k in evidence}
         if any(c.state == "unknown" for c in commands):
             review["watch"]["waiting_for"] = "RESULT_UNKNOWN"
+        from .position_watch import next_action
+        review["watch"].update(next_action(row, (approved or revision).spec, evidence, commands, conditions))
+        if row.state in {"active", "paused_entries"} and any(
+                c.state in {"rejected", "expired"} and c.step_id in {
+                    s["id"] for s in approved.spec["steps"] if s["intent"].get("position_step")}
+                for c in commands if c.version == row.approved_version):
+            review["watch"].update(status="needs_review", reason="management_failed", next="核对未完成的管理指令")
     return {**review, "id": row.id, "account_id": row.account_id, "version": row.version,
             "approved_version": row.approved_version, "state": row.state,
             "spec": revision.spec, "digest": revision.digest,
@@ -284,6 +298,15 @@ def preview(db, acct, row):
         issues.append("PLAN_EXPIRED")
     checks = []
     from ..capabilities.context import CapabilityError
+
+    if spec.attached:
+        from .position_watch import attachment
+
+        try:
+            attachment(db, acct, row, spec)
+        except CapabilityError as error:
+            issues.append(error.code)
+            checks.append({"step_id": "holding", "error": error.result()})
     from .exits import check_exit_sizes
     for step in spec.steps:
         if step.intent.protection_policy == "explicit_clear_sl_demo_v1" or (step.intent.action == "modify" and
@@ -301,6 +324,8 @@ def preview(db, acct, row):
 
                 sample = candle_capture_sample(db, step.condition.capture, at=now_ms())
                 target = short_target(acct, step.intent, sample, now_ms())
+                from .order_target import contract
+                check_exit_sizes(spec, step.id, Decimal(target["lots"]), contract(acct, step.intent))
             except CapabilityError as error:
                 issues.append(error.code)
                 checks.append({"step_id": step.id, "error": error.result()})
@@ -359,6 +384,15 @@ def approve_plan(db, acct, q):
     check = preview(db, acct, row)
     if check["issues"]:
         fail("PREVIEW_BLOCKED", ", ".join(check["issues"]))
+    spec = PlanSpec.model_validate(rev.spec)
+    if spec.attached:
+        from .position_watch import attachment
+
+        anchor = attachment(db, acct, row, spec)
+        db.add(m.ConditionState(plan_id=row.id, version=row.version, step_id="holding",
+               evidence={"status": "managing", "ticket": anchor["ticket"], "filled": True,
+                         "anchor": anchor, "lots": anchor["lots"], "entry": anchor["open_price"],
+                         "initial_sl": anchor["sl"]}))
     rev.approved_at = now_ms()
     row.approved_version = row.version
     row.state = "approved"
@@ -465,7 +499,7 @@ def control_plan(db, acct, q):
     ensure_mutable(db, acct)
     if not acct.enabled and q.control in {"activate", "pause_entries"}:
         fail("ACCOUNT_DISABLED", "Trading is disabled on this account")
-    row, _ = approved(db, acct, q, allow_expired=q.control in {"stop_management", "archive"})
+    row, spec = approved(db, acct, q, allow_expired=q.control in {"stop_management", "archive"})
     if q.control == "archive":
         if set(blockers(acct, now_ms())) - {"ACCOUNT_DISABLED", "TRADING_ALLOWED"}:
             fail("NOT_READY", "Fresh complete broker snapshot required for archival")
@@ -486,6 +520,11 @@ def control_plan(db, acct, q):
         fail("PLAN_STOPPED", "Terminal plans cannot resume")
     if q.control == "pause_entries" and row.state == "stopped":
         fail("PLAN_STOPPED", "Reactivate the stopped plan first")
+    if q.control == "activate" and spec.attached and row.state != "active":
+        from .position_watch import attachment
+
+        if row.state == "approved":
+            attachment(db, acct, row, spec)
     if q.control == "activate" and row.state == "stopped":
         for obs in db.scalars(select(m.ConditionState).where(m.ConditionState.plan_id == row.id,
                                                               m.ConditionState.version == q.version)):
