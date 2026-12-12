@@ -74,6 +74,7 @@ function Plot({ data, currency, active }: { data: Point[]; currency: string; act
   const levels = high === low ? [high] : [high, (high + low) / 2, low];
   const axisMoney = new Intl.NumberFormat(undefined, { maximumFractionDigits: high - low < 2 ? 2 : 0 });
   const detail = data.find(point => point.day === selected);
+  const focus = detail ?? last;
   const amount = (value: number | null) => value == null ? "—" : money.format(value) + " " + currency;
   return <>
     <div className="equity-plot">
@@ -93,6 +94,11 @@ function Plot({ data, currency, active }: { data: Point[]; currency: string; act
 
           {detail && <line x1={x(detail.day)} x2={x(detail.day)} y1="4" y2="110" className="equity-cursor" />}
         </svg>
+        {(["equity", "real"] as const).map(series => {
+          const value = focus[series];
+          return value == null ? null : <i key={series} className={`equity-marker ${series}`} aria-hidden="true"
+            style={{left: x(focus.day) / 300 * 100 + "%", top: y(value) / 114 * 100 + "%"}} />;
+        })}
         <button type="button" className="equity-point-picker" aria-label="查看每日权益，使用左右方向键切换日期"
           aria-expanded={Boolean(detail)} disabled={!active}
           onClick={event => {

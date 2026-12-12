@@ -104,7 +104,9 @@ const server = http.createServer(async (req, res) => {
   const values=[1000,-600,860,420,-310,740,180,-520,390,610,-240,125.5];
   return json({year,years:[2026,2025,2024],currency:a.identity.currency,time_basis:id===archived.id?'broker_native':'utc',as_of:Date.UTC(2026,11,11),months:values.map((v,i)=>({month:i+1,future:false,equity:id===archived.id?null:year===2024&&i<2?null:String(id===live.id?-10:v),realized:String(i===0?0:i===1?400:Math.round(v*.8)),estimated:year===2024,reason:'缺少月初或月末权益估值',source_pl:id===archived.id,count:1,unknown_count:0,as_of:Date.UTC(year,i+1,1)}))});
  }
- if (url.pathname === '/api/trading/equity/monthly/orders') return json({items:[{id:'d'.repeat(64),ticket:'cross-month',symbol:'EURUSD',kind:'closed',side:'buy',lots:'0.02',opened:'2026-01-08 10:00:00',ended:'2026-02-18 10:00:00',profit:'410',net:'400',commission:'-8',swap:'-2',sources:['bridge']}],next_cursor:null});
+ if (url.pathname === '/api/trading/equity/monthly/orders') return json({items:[
+  {id:'e'.repeat(64),ticket:'second-cross-month',symbol:'EURUSD',kind:'closed',side:'sell',lots:'0.01',opened:'2026-01-21 08:17:00',ended:'2026-03-01 23:57:00',profit:'862',net:'860',commission:'-2',swap:'0',sources:['bridge']},
+  {id:'d'.repeat(64),ticket:'cross-month',symbol:'EURUSD',kind:'closed',side:'buy',lots:'0.02',opened:'2026-01-08 10:00:00',ended:'2026-02-18 10:00:00',profit:'410',net:'400',commission:'-8',swap:'-2',sources:['bridge']}],next_cursor:null});
  if (url.pathname === '/api/trading/equity/history') {
   assert.equal(url.searchParams.get('granularity'), 'day');
   if (url.searchParams.get('account_id') === archived.id) {
@@ -458,6 +460,8 @@ const server = http.createServer(async (req, res) => {
    await card.getByRole('button',{name:'权益盈亏',exact:true}).click();
    await card.locator('.monthly-cell').first().click();
    await expect(trade.locator('.archive-list-row')).toContainText(['EURUSD','EURUSD']);
+   await expect(trade.locator('.archive-day')).toHaveText(['2026-03-01','2026-02-18']);
+   await expect(trade.locator('.archive-list-row time').first()).toContainText('23:57');
    await expect(trade.getByRole('button',{name:'清除月份筛选'})).toContainText('2026年1月');
    assert(requests.some(r=>r.path==='/api/trading/equity/monthly/orders'&&r.query.mode==='equity'&&r.query.month==='1'));
    await expect(trade.locator('.monthly-related-note')).toBeVisible();
@@ -486,6 +490,7 @@ const server = http.createServer(async (req, res) => {
     await page.evaluate(t=>{document.querySelector('.mobile-app').dataset.theme=t},theme);
     await page.setViewportSize({width,height:812});await page.evaluate(f=>document.documentElement.style.fontSize=f+'px',font);
     await card.scrollIntoViewIfNeeded();await shot(`monthly-${theme}-${width}-${font}`);
+    assert(await card.locator('[data-slot=select-value]').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'year label fits at enlarged font size');
     assert(await card.locator('.monthly-cell').evaluateAll(els=>els.every(el=>el.scrollWidth<=el.clientWidth+1&&el.clientHeight>=44)),'month cells readable, no overflow');
    }
    assert.deepEqual(errors,[]);assert.equal(requests.filter(r=>r.method!=='GET').length,0);
@@ -504,6 +509,10 @@ const server = http.createServer(async (req, res) => {
     {...base,ticket:'q2',status:'pending',symbol:'NZDCAD',order_type:'buy_stop'}];
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
    await trade.getByRole('tab',{name:'订单',exact:true}).click();
+   const aggregate=trade.locator('.position-total strong');
+   await expect(aggregate).toHaveText('+28.00');
+   await expect(trade.locator('.position-summary small')).toContainText('1 笔盈亏未知');
+   await expect(trade.locator('.position-ratio')).toHaveCount(0);
    const heat=trade.getByRole('button',{name:'查看盈亏分布',exact:true});
    await expect(trade.getByRole('button',{name:'新建交易计划'})).toHaveCount(0);
    await heat.click();
@@ -523,10 +532,13 @@ const server = http.createServer(async (req, res) => {
    await expect(dialog()).toHaveCount(0);
    await expect(trade.locator('.trading-order-row')).toHaveCount(3);
    await expect(trade.locator('.trading-order-row')).toContainText(['EURUSD','EURUSD','EURUSD']);
+   await expect(aggregate).toHaveText('+48.00');
+   await expect(trade.locator('.position-breakdown')).toContainText('−49.00');
    await heat.click();await expect(total()).toHaveText('+28.00');
    await dialog().getByRole('button',{name:'NZDCAD · 1 笔',exact:true}).click();
    await expect(dialog()).toHaveCount(0);await expect(trade.locator('.trading-order-row')).toHaveCount(1);
    await expect(trade.locator('.trading-order-row')).toContainText('NZDCAD');
+   await expect(aggregate).toHaveCount(0);
    await trade.getByRole('button',{name:'清除 NZDCAD 品种筛选',exact:true}).click();
    await expect(trade.locator('.trading-order-row')).toHaveCount(7);
    // Live refresh while drawer is open preserves the whole-account scope.
@@ -714,6 +726,7 @@ const server = http.createServer(async (req, res) => {
    assert(!before.equals(withoutLines), 'equity curves must be visible without holding the chart');
   };
   await assertPainted();
+  await expect(trend.locator('.equity-marker.real')).toBeVisible();
   await picker.tap({position:{x:6,y:45}});
   await expect(trend.getByText(/历史估算 ·/)).toBeVisible();
   await assertPainted();
@@ -986,6 +999,7 @@ const server = http.createServer(async (req, res) => {
   await expect(dialog()).toHaveAccessibleName('历史订单详情');
   await expect(dialog().getByText('EURUSD',{exact:true})).toBeVisible();
   await expect(dialog().getByText('closed-fixture',{exact:true})).toBeVisible();
+  await expect(dialog().locator('.archive-timeline time')).toHaveText(['2026-12-08 10:00:00','2026-12-08 10:30:00']);
   await expect(dialog().getByRole('button',{name:'平仓',exact:true})).toHaveCount(0);
   await close();
   await filterHistory('历史挂单');
@@ -1007,6 +1021,7 @@ const server = http.createServer(async (req, res) => {
   await expect(trade.locator('.archive-list-row')).toHaveCount(50);
   await trade.getByRole('button',{name:'加载失败，点此重试'}).click();
   await expect(trade.locator('.archive-list-row')).toHaveCount(84);
+  await expect(trade.locator('.archive-day')).toHaveText(['2026-12-08']);
   await expect(trade.getByText('已显示全部记录',{exact:true})).toBeVisible();
   await expect(trade.getByRole('button',{name:'更早记录'})).toHaveCount(0);
   await trade.getByRole('button',{name:'筛选历史记录'}).click();

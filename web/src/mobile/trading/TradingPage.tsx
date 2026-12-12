@@ -286,13 +286,14 @@ export default function TradingPage({ online, target, session, openChart }: { on
           {!archived && !account.snapshot.orders.length && <p className="trading-empty">{account.snapshot.complete ? "本次快照没有持仓或挂单" : "尚无完整的订单快照"}</p>}
           {orderSymbol && <div className="order-symbol-filter"><Button variant="outline" onClick={() => {setOrderSymbol(""); if (surface.current) surface.current.scrollTop = 0;}} aria-label={`清除 ${orderSymbol} 品种筛选`}>{orderSymbol}<X data-icon="inline-end" aria-hidden="true" /></Button></div>}
           {orderSymbol && !pnl.orders.some(o => o.symbol === orderSymbol && ["position", "pending"].includes(o.status)) && <p className="trading-empty">{pnl.complete ? "该品种暂无持仓或挂单" : "正在读取该品种订单"}</p>}
-          {[["position", "持仓"], ["pending", "挂单"]].map(([status, label]) => {
-            const orders = (orderSymbol ? pnl.orders : account.snapshot.orders).filter(o => o.status === status && (!orderSymbol || o.symbol === orderSymbol));
-            if (!orders.length) return null;
-            return <section key={status}><h3 className="trading-order-heading"><span>{label} <span className="order-count">{orders.length}{account.page?.next_order_offset != null && (!orderSymbol || !pnl.complete) && "+"}</span></span><small>{status === "position" ? "净浮盈亏" : "挂单价"}</small></h3>
-              <TradingOrderList orders={orders} snapshot={account.snapshot} onSelect={order => open({kind: "detail", order})} />
-            </section>;
-          })}
+          {!archived && <TradingOrderList
+            orders={orderSymbol ? pnl.orders.filter(o => o.symbol === orderSymbol) : account.snapshot.orders}
+            snapshot={account.snapshot}
+            complete={orderSymbol ? pnl.complete && !!pnl.snapshotComplete : !!account.snapshot.complete && account.page?.next_order_offset == null}
+            partial={account.page?.next_order_offset != null && (!orderSymbol || !pnl.complete)}
+            outdated={unavailable || (!!orderSymbol && pnl.outdated) || account.blockers.some(b => b === "SNAPSHOT_STALE" || b === "BRIDGE_OFFLINE")}
+            onSelect={order => open({kind: "detail", order})}
+          />}
           {!orderSymbol && account.page?.next_order_offset != null && <Button variant="outline" disabled={snapshotPageBusy || !online} onClick={() => void more("order_offset", account.page?.next_order_offset)}>更多订单</Button>}
           {account.plans.some(p => p.commands.length > 0) && <><h3>指令结果</h3>{account.plans.flatMap(p => p.commands).map(c =>
             <TradingDisclosure key={c.id} title={phases[c.state] || c.state} meta={`${actions[c.payload.action]} · ${c.payload.symbol}`}>

@@ -59,8 +59,10 @@ export default function MonthlyPnl({accountId, currency, active, refresh, hour, 
     <ToggleGroup className="monthly-modes" value={[mode]} onValueChange={values=>{if(values[0]==="equity"||values[0]==="realized")setMode(values[0]);}} aria-label="盈亏口径">
       <ToggleGroupItem value="equity">权益盈亏</ToggleGroupItem><ToggleGroupItem value="realized">已实现</ToggleGroupItem>
     </ToggleGroup>
-    <strong className="monthly-total" data-pnl={total<0n?"loss":total>0n?"gain":undefined}>{valid.length?signed(pnlDecimal(total)):"待统计"}</strong>
-    <p className="monthly-caption">{partial?"已知月份合计":result?.year===current.getUTCFullYear()?"年内累计":"全年累计"} · {currency}{sourcePL?" · 含原表 PL":""}{latestAsOf&&result?.year===current.getUTCFullYear()?" · 截至 "+new Date(latestAsOf).toISOString().slice(5,16).replace("T"," "):""}</p>
+    <div className="monthly-summary">
+      <strong className="monthly-total" data-pnl={total<0n?"loss":total>0n?"gain":undefined}>{valid.length?signed(pnlDecimal(total)):"待统计"}</strong>
+      <p className="monthly-caption">{partial?"已知月份合计":result?.year===current.getUTCFullYear()?"年内累计":"全年累计"} · {currency}{sourcePL?" · 含原表 PL":""}{latestAsOf&&result?.year===current.getUTCFullYear()?<span>截至 {new Date(latestAsOf).toISOString().slice(5,16).replace("T"," ")}</span>:null}</p>
+    </div>
     {error&&<p className="mobile-inline-error" role="alert">读取失败，保留上次数据。<Button variant="ghost" onClick={()=>setRetry(n=>n+1)}>重试</Button><span className="sr-only">{error}</span></p>}
     <div className="monthly-grid">{(months.length?months:Array.from({length:12},(_,i)=>({month:i+1,future:false,equity:null,realized:null,estimated:false,reason:null,source_pl:false,count:0,unknown_count:0,as_of:null}))).map(m=>{
       const value=m[mode], n=value==null?null:Number(value), isCurrent=result?.year===current.getUTCFullYear()&&m.month===current.getUTCMonth()+1;

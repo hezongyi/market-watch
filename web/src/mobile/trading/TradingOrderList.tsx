@@ -1,5 +1,5 @@
 import { ChevronRight } from "lucide-react";
-import { netProfit } from "./orderPnl";
+import { netProfit, pnlDecimal, summarizePnl } from "./orderPnl";
 import { decimalPlaces, displayDecimal, money, price } from "./format";
 import { orderTypes, type Account, type Order } from "./trading";
 type Snapshot = Account["snapshot"];
@@ -30,9 +30,58 @@ function PositionPrices({ order, quote, tickSize }: {
   </span>;
 }
 
-export function TradingOrderList({ orders, snapshot, onSelect }: {
-  orders: Order[]; snapshot: Snapshot; onSelect(order: Order): void;
+type OrderListProps = { orders: Order[]; snapshot: Snapshot; onSelect(order: Order): void };
+
+function PositionSummary({ positions, complete, outdated }: {
+  positions: Order[]; complete: boolean; outdated: boolean;
 }) {
+  const { total, gain, loss, missing } = summarizePnl(positions);
+  const known = positions.length > missing;
+  const gross = gain - loss;
+  const split = known && gross > 0n && !missing && complete;
+  return <section className="position-summary" aria-label="持仓盈亏汇总">
+    <div className="position-total">
+      <span>{!known || (complete && !missing) ? "持仓净浮盈亏" : "已知净浮盈亏"}</span>
+      <strong>{known ? <Profit value={pnlDecimal(total)} /> : "待补齐"}</strong>
+    </div>
+    {split && <>
+      <div className="position-ratio" aria-hidden="true">
+        <i style={{width: Number(gain * 10000n / gross) / 100 + "%"}} />
+      </div>
+      <div className="position-breakdown">
+        <span>盈利 <Profit value={pnlDecimal(gain)} /></span>
+        <span>亏损 <Profit value={pnlDecimal(loss)} /></span>
+      </div>
+    </>}
+    {(!complete || (known && missing > 0) || outdated) && <small>
+      {[!complete && "快照不完整", known && missing > 0 && `${missing} 笔盈亏未知，未计入合计`,
+        outdated && "数据待更新"].filter(Boolean).join(" · ")}
+    </small>}
+  </section>;
+}
+
+export function TradingOrderList({ orders, snapshot, complete, partial, outdated, onSelect }:
+  OrderListProps & { complete: boolean; partial: boolean; outdated: boolean }) {
+  const positions = orders.filter(order => order.status === "position");
+  const pending = orders.filter(order => order.status === "pending");
+  function group(title: string, metric: string, rows: Order[]) {
+    if (!rows.length) return null;
+    return <section>
+      <h3 className="trading-order-heading">
+        <span>{title} <span className="order-count">{rows.length}{partial && "+"}</span></span>
+        <small>{metric}</small>
+      </h3>
+      <OrderRows orders={rows} snapshot={snapshot} onSelect={onSelect} />
+    </section>;
+  }
+  return <>
+    {!!positions.length && <PositionSummary positions={positions} complete={complete} outdated={outdated} />}
+    {group("持仓", "净浮盈亏", positions)}
+    {group("挂单", "挂单价", pending)}
+  </>;
+}
+
+function OrderRows({ orders, snapshot, onSelect }: OrderListProps) {
   return <div className="trading-order-list">{orders.map(order => {
     const rule = snapshot.instruments?.find(item => item.symbol === order.symbol);
     const position = order.status === "position";
@@ -41,7 +90,7 @@ export function TradingOrderList({ orders, snapshot, onSelect }: {
       key={JSON.stringify([order.ticket, order.status, order.lots, order.broker_time])} onClick={() => onSelect(order)}>
       <span className="order-line">
         <span className="order-identity"><strong>{order.symbol}</strong>
-          <small>{side(order)} {displayDecimal(order.lots, decimalPlaces(rule?.lot_step))}</small></span>
+          <small data-side={side(order)}>{side(order)} {displayDecimal(order.lots, decimalPlaces(rule?.lot_step ?? "0.01"))}</small></span>
         <b>{pending ? price(order.open_price) : order.status === "cancelled" ? "已撤单" :
           <Profit value={netProfit(order)} />}</b>
       </span>
@@ -56,7 +105,7 @@ export function TradingOrderFacts({ order, currency, lotStep }: { order: Order; 
   const closed = order.status === "closed";
   const pending = order.status === "pending" || order.status === "cancelled";
   return <div className="mobile-trading trading-order-detail">
-    <strong>{order.symbol} · {orderType(order)} {displayDecimal(order.lots, decimalPlaces(lotStep))} 手</strong>
+    <strong className="order-detail-title">{order.symbol} · {orderType(order)} {displayDecimal(order.lots, decimalPlaces(lotStep ?? "0.01"))} 手</strong>
     <dl className="mobile-facts">
       <div><dt>订单号</dt><dd>#{order.ticket}</dd></div>
       <div><dt>{pending ? "挂单价" : "开仓价"}</dt><dd>{price(order.open_price)}</dd></div>
@@ -67,7 +116,7 @@ export function TradingOrderFacts({ order, currency, lotStep }: { order: Order; 
         <div><dt>{order.status === "position" ? "浮动盈亏" : "交易盈亏"}（{currency}）</dt><dd><Profit value={order.profit} /></dd></div>
         <div><dt>佣金 / 隔夜费（{currency}）</dt><dd>{money(order.commission ?? undefined)} / {money(order.swap ?? undefined)}</dd></div>
       </>}
-      {!pending && <div><dt>{closed ? "已实现净盈亏" : "净浮盈亏"}（{currency}）</dt><dd><Profit value={netProfit(order)} /></dd></div>}
+      {!pending && <div className="order-net"><dt>{closed ? "已实现净盈亏" : "净浮盈亏"}（{currency}）</dt><dd><Profit value={netProfit(order)} /></dd></div>}
     </dl>
   </div>;
 }

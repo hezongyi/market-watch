@@ -1,0 +1,47 @@
+/* Each broker date starts a group. Paging appends to the last group in place. */
+.trading-page .archive-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; margin-inline: -16px; padding: .5rem 16px; }
+.archive-panel .archive-filter-summary-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 36px; }
+.archive-filter-summary-row small, .archive-filter-summary { color: var(--muted); }
+.archive-filter-summary {
+  flex: 1 1 auto; font-size: .86rem; margin: 0; overflow-wrap: anywhere;
+}
+.trading-page .archive-day {
+  font-size: .94rem; margin: 14px 0 8px; font-variant-numeric: tabular-nums;
+}
+.trading-page .archive-list-row {
+  display: grid; grid-template-columns: minmax(0, 1fr); border: 0; border-radius: 0;
+  background: var(--surface); color: inherit; text-align: start; font: inherit; font-variant-numeric: tabular-nums;
+  margin-inline: -16px; padding: 13px 16px; width: auto; gap: 5px;
+}
+.archive-panel .archive-list-row + .archive-list-row { position: relative; }
+.archive-list-row + .archive-list-row::before {
+  content: ""; position: absolute; top: 0; inset-inline: 16px; height: 1px; background: var(--line);
+}
+.archive-list-row > span, .archive-list-row > small, .archive-order-identity {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 8px; min-width: 0;
+}
+.archive-order-prices { overflow-wrap: anywhere; }
+.archive-list-row b, .archive-list-row time { margin-inline-start: auto; }
+.archive-list-row b[data-pnl="gain"] { color: var(--up); }
+.archive-list-row b[data-pnl="loss"] { color: var(--down); }
+.archive-panel .archive-list-row > small { color: var(--muted); font-size: .84rem; }
+.archive-panel .archive-list-row b { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.archive-list-row time { white-space: nowrap; }
+.archive-detail { font-variant-numeric: tabular-nums; }
+.archive-detail-head, .archive-timeline li {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 5px 12px;
+  flex-wrap: wrap; overflow-wrap: anywhere;
+}
+.archive-detail-head strong { font-size: 1.2rem; }
+.archive-detail-head span, .archive-timeline li > span { color: var(--muted); font-size: .9rem; }
+.archive-timeline { list-style: none; padding: 0 0 0 5px; margin: 18px 0; }
+.archive-timeline li { position: relative; padding-left: 18px; }
+.archive-timeline li:not(:last-child) { padding-bottom: 18px; }
+.archive-timeline li:not(:last-child)::before {
+  content: ""; position: absolute; left: 0; top: .65rem; bottom: -.65rem; width: 1px; background: var(--line);
+}
+.archive-timeline li::after {
+  content: ""; position: absolute; top: .35rem; left: -4px; width: 9px; height: 9px;
+  border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--surface);
+}
+.archive-timeline time { display: block; color: var(--text); margin-top: 3px; }
