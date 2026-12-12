@@ -47,10 +47,15 @@ def sync(db, acct, generation, snapshot):
         fail("SNAPSHOT_STALE", "Snapshot capture time must be recent UTC")
     incoming = snapshot.model_dump(mode="json", exclude_none=False)
     minutes = incoming.pop("btc_minutes", [])
-    if minutes and "dukascopy" in acct.identity["broker"].lower() and incoming["broker_online"]:
+    batches = incoming.pop("mt4_minutes", {})
+    if minutes:
+        batches["BTCUSD"] = minutes
+    if batches and "dukascopy" in acct.identity["broker"].lower() and incoming["broker_online"]:
         from .btc_feed import save_minutes
 
-        save_minutes(db, acct.id, minutes, incoming["captured_at"])
+        for symbol, rows in batches.items():
+            if symbol in incoming["quotes"]:
+                save_minutes(db, acct.id, rows, incoming["captured_at"], symbol)
     # Floating profit changes every tick. Reconcile only structural/snapshot coverage changes.
     def inventory(snap):
         return [(o["ticket"], o["status"], o["lots"], o["sl"], o["tp"], o["open_price"]) for o in snap.get("orders", [])]

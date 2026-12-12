@@ -81,6 +81,8 @@ def eligible(db, composite):
     if not dataset or dataset.identity.get("mode", "base_m1") != "base_m1":
         raise Deferred("此维护模式不支持实时基线轮换")
     current = managed_continuation.report(db, dataset.id)
+    if current.get("composite") and current["composite"].get("live_source") == "mt4":
+        raise Deferred("MT4 接续固定历史版本，等待终端基线更新")
     if not current["enabled"]:
         raise Deferred("实时流已关闭")
     if not current["supported"] or not current["ready_to_enable"]:

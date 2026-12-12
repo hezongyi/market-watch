@@ -57,6 +57,34 @@ def seed(engine, factory):
         return acct.id, query
 
 
+def test_terminal_millisecond_checkpoint_and_quote_with_full_display_pool(pg, monkeypatch):
+    from alerts import mt4_continuation as mt
+    from alerts.market_datasets import register_dataset
+    from alerts.storage import LiveState, ObservedMinute, now_ms
+    from alerts.trading.btc_feed import save_minutes
+
+    engine, factory = pg
+    Base.metadata.create_all(engine)
+    at = now_ms()
+    start = at // 60000 * 60000 - 60000
+    monkeypatch.setattr("alerts.display_observations.MAX_GLOBAL_MINUTES", 0)
+    with factory.begin() as db:
+        binding = dict(environment="demo", broker="Dukascopy")
+        identity = mt.identity_for("test", binding, "BTCUSD")
+        register_dataset(db, identity, logical_symbol="BTCUSD", label="BTCUSD", calendar="utc0",
+                         precision=1, volume_kind="unavailable", volume_unit=None)
+        state = LiveState(dataset_id=identity.key)
+        db.add(state)
+        save_minutes(db, "test", [[start, "100", "105", "99", "102"]], at)
+        db.flush()
+        snap = dict(captured_at=at, broker_online=True, ea_online=True,
+                    quotes={"BTCUSD": dict(observed_at=at, bid="103", ask="104")})
+        mt.publish(db, "test", binding, snap, 1, 1, state, identity, at)
+        db.flush()
+        assert state.confirmed_end == start + 60000
+        assert db.scalar(select(ObservedMinute)).content["close"] == "103"
+
+
 def test_concurrent_http_mcp_submit_and_duplicate_workers(pg):
     engine, factory = pg
     aid, query = seed(engine, factory)

@@ -104,6 +104,8 @@ class CashOperation(Input):
 
 
 class Snapshot(Input):
+    mt4_minutes: dict[Literal["EURUSD", "XAUUSD", "USDCAD", "BTCUSD"],
+                      Annotated[list[tuple[int, Price, Price, Price, Price]], Field(max_length=2880)]] = Field(default_factory=dict)
     btc_minutes: list[tuple[int, Price, Price, Price, Price]] = Field(default_factory=list, max_length=2880)
     broker_credit: Price | None = None
     closed_net: Price | None = None

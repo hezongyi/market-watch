@@ -4,7 +4,7 @@
 // Project changes: exact demo binding, atomic snapshots, durable UUID journal,
 // generation/deadline fencing, ticket preconditions, omitted protection retention.
 #property strict
-#property version "1.106"
+#property version "1.107"
 #include "QuoteClock.mqh"
 
 input string TerminalId = "SET-ISOLATED-DEMO-ID";
@@ -107,30 +107,7 @@ string SelectedOrder(bool historical=false) {
       (!historical && (QuoteIndex(OrderSymbol())<0 || QuoteIndex(OrderSymbol())>=3) ? Valuation() : "")+
       ",\"commission\":"+N(OrderCommission())+",\"swap\":"+N(OrderSwap())+",\"profit\":"+N(OrderProfit())+"}";
 }
-string BtcHistory() {
-   static long refreshed=0;
-   static string extra="";
-   long now=(long)TimeGMT();
-   if(!QuoteFresh("BTCUSD")) return "";
-   if(now/60==refreshed/60 && extra!="") return now-refreshed<5 ? extra : "";
-   MqlRates candles[];
-   int count=CopyRates("BTCUSD",PERIOD_M1,1,2880,candles);
-   if(count<1) return "";
-   long delta=(long)TimeCurrent()-now;
-   long offset=(long)MathRound((double)delta/900)*900;
-   if(MathAbs((double)(delta-offset))>15 || MathAbs((double)offset)>50400) return "";
-   string data="";
-   for(int i=0;i<count;i++) {
-      long start=(long)candles[i].time-offset;
-      if(start+60>now || start<now-259200) continue;
-      data+=(data==""?"":",")+"["+IntegerToString(start*1000)+","+N(candles[i].open)+","+
-          N(candles[i].high)+","+N(candles[i].low)+","+N(candles[i].close)+"]";
-   }
-   if(data=="") return "";
-   refreshed=now;
-   extra=",\"btc_minutes\":["+data+"]";
-   return extra;
-}
+#include "MinuteHistory.mqh"
 void Publish() {
    if(!Bound()) return; // Never export a live identity as demo.
    string symbols[4]={"EURUSD","XAUUSD","USDCAD","BTCUSD"};
@@ -187,7 +164,7 @@ void Publish() {
       ",\"pending_expiry_v1\":true,\"broker_credit\":"+N(credit)+",\"closed_net\":"+N(closedNet)+",\"cash_operations\":"+cash+"],\"broker_clock\":"+IntegerToString((long)TimeCurrent())+",\"ea_online\":true,\"broker_online\":"+B(IsConnected())+",\"trading_allowed\":"+B(Permitted())+
       ",\"balance\":"+N(balance)+",\"equity\":"+N(AccountEquity())+",\"free_margin\":"+N(AccountFreeMargin())+
       ",\"instruments\":"+rules+"],\"quotes\":"+quotes+"},\"usd_chf_quote\":"+(AccountCurrency()=="CHF"?QuoteJson("USDCHF"):"null")+",\"orders\":"+orders+"],\"history\":"+history+
-      "],\"history_from\":null,\"history_truncated\":true,\"complete\":"+B(complete)+",\"errors\":[]"+BtcHistory()+"}");
+      "],\"history_from\":null,\"history_truncated\":true,\"complete\":"+B(complete)+",\"errors\":[]"+MinuteHistory(symbols)+"}");
 }
 void Result(string id,string hash,string state,string reason,bool verified,string order="null",string extra="") {
    Atomic(id+".result.json","{\"command_id\":"+Q(id)+",\"state\":"+Q(state)+",\"evidence\":{\"intent_hash\":"+Q(hash)+

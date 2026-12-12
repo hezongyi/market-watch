@@ -13,6 +13,8 @@ def source_name(source, *, family=None, environment=None):
         upstream = ('新浪' if (family or '').startswith('sina-') else
                     '腾讯' if family in ('tencent-a', 'tencent-hk') else '东方财富' if family == 'eastmoney-a' else '')
         return upstream + '（AKShare）' if upstream else 'AKShare'
+    if source == 'mt4':
+        return {'demo': 'MT4 模拟', 'live': 'MT4 实盘'}.get(environment, 'MT4')
     if source == 'oanda':
         return {'practice': 'OANDA Practice', 'live': 'OANDA Live'}.get(environment, 'OANDA')
     if source == 'fxcm':

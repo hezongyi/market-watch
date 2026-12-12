@@ -43,10 +43,11 @@ def source(db, acct):
         return {"composite_id": PREFIX + acct.id, "revision_id": version.id, "calendar": "utc"}
 
 
-def save_minutes(db, account_id, minutes, stamp):
+def save_minutes(db, account_id, minutes, stamp, symbol="BTCUSD"):
+    from ..mt4_continuation import minute_key
     if not minutes:
         return
-    key = PREFIX + account_id
+    key = minute_key(account_id, symbol)
     tail = db.get(Preference, key)
     data = {r[0]: r for r in tail.value["rows"] if r[0] >= stamp - 7 * 86400000} if tail else {}
     for row in minutes:
@@ -58,8 +59,8 @@ def save_minutes(db, account_id, minutes, stamp):
         data[t] = row
     value = {"last": max(data), "rows": [data[t] for t in sorted(data)]}
     if tail:
-        if tail.value != value:
-            tail.value = value
+        if tail.value['rows'] != value['rows']:
+            tail.value = {**value, 'revision': stamp}
     else:
         db.add(Preference(key=key, value=value))
 

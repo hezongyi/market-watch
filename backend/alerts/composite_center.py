@@ -32,6 +32,28 @@ def mapping_report(db, row):
     from .composite_matching import saved_mapping_valid
 
     valid = False
+    extra = {}
+    if identity["source"] == "mt4":
+        from .mt4_continuation import current
+        valid = current(db, identity)
+        from .mt4_continuation import snapshot
+        live = snapshot(identity, db.get(LiveState, target.id), now_ms(), True, valid=valid)
+        extra["terminal_status"] = ("终端离线" if not live["owned"] else
+            "休市" if live["market_session"] == "closed" else "等待新报价" if not live["quote_ready"] else
+            "报价与分钟线正常" if live["confirmed_tail_ready"] else "报价正常，等待分钟线")
+    else:
+        valid = _catalog_valid(db, row, target, identity, saved_mapping_valid)
+    return {**extra, "id": row.id, "dataset_id": row.dataset_id, "created_at": row.created_at,
+        "target_dataset_id": target.id, "target_identity": identity, "match": row.match,
+        "target_source_display": source_name(identity["source"], family=identity.get("source_family"), environment=identity.get("environment")),
+        "note": {"version": note.version, **note.content} if note else None,
+        "valid_for_selection": valid,
+        "target_display_symbol": display_code(identity["provider_symbol"], identity["source"], target.asset_class),
+        "current_account": valid if identity["source"] == "mt4" else identity["account_scope"] == account_scope()}
+
+
+def _catalog_valid(db, row, target, identity, saved_mapping_valid):
+    valid = False
     try:
         from .history_catalog import catalog
         entries = catalog(db, source="oanda", query=identity["provider_symbol"], page_size=100)["items"]
@@ -42,13 +64,7 @@ def mapping_report(db, row):
             valid = saved_mapping_valid(db, row, target, db.get(MarketCatalog, entry["catalog_id"]))
     except ValueError:
         pass
-    return {"id": row.id, "dataset_id": row.dataset_id, "created_at": row.created_at,
-        "target_dataset_id": target.id, "target_identity": identity, "match": row.match,
-        "target_source_display": source_name(identity["source"], family=identity.get("source_family"), environment=identity.get("environment")),
-        "note": {"version": note.version, **note.content} if note else None,
-        "valid_for_selection": valid,
-        "target_display_symbol": display_code(identity["provider_symbol"], identity["source"], target.asset_class),
-        "current_account": identity["account_scope"] == account_scope()}
+    return valid
 
 
 def mappings(db, dataset_id, *, permission_scope=SCOPE):
@@ -98,7 +114,7 @@ def detail(db, composite_id, *, permission_scope=SCOPE):
         "dataset_id": dataset.id, "logical_symbol": dataset.logical_symbol,
         "display_symbol": display_code(dataset.logical_symbol, asset_type=dataset.asset_class),
         "precision": inst.precision, "calendar": revision.rules["aggregation_calendar"],
-        "historical_source": dataset.identity["source"], "live_source": "oanda",
+        "historical_source": dataset.identity["source"], "live_source": db.get(MarketDataset, mapping.target_dataset_id).identity["source"],
         **present(
             {"symbol": dataset.logical_symbol, "name": inst.label, "series_kind": "composite", "basis": inst.basis},
             identity=dataset.identity, realtime_identity=db.get(MarketDataset, mapping.target_dataset_id).identity),

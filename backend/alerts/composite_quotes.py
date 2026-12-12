@@ -38,6 +38,10 @@ def live_snapshot(db, revision, *, now=None):
     mapping = db.get(RealtimeMapping, revision.mapping_id)
     target = db.get(MarketDataset, mapping.target_dataset_id)
     state = db.get(LiveState, target.id)
+    if target.identity["source"] == "mt4":
+        from .mt4_continuation import current, snapshot as terminal_snapshot
+        return terminal_snapshot(target.identity, state, now_ms() if now is None else now,
+            revision_enabled(db, revision), valid=current(db, target.identity))
     owner = db.get(PricingOwner, account_key(settings.oanda_account_id))
     stamp = now_ms() if now is None else now
     from .live_confirmation import health, sampling_evidence
@@ -52,6 +56,9 @@ def live_snapshot(db, revision, *, now=None):
 
 def snapshot_values(target, instrument, state, owner, *, stamp, realtime_enabled, confirmation, sampling, probe):
     """Pure readiness projection shared by single reads and batched list rows."""
+    if target.identity["source"] == "mt4":
+        from .mt4_continuation import snapshot as terminal_snapshot
+        return terminal_snapshot(target.identity, state, stamp, realtime_enabled)
     current = target.identity["account_scope"] == account_scope()
     session = session_status(target.identity, instrument.calendar_profile, stamp)
     held = bool(current and owner and owner.error == 'unauthorized' or state and state.error == 'unauthorized')

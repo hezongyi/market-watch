@@ -29,6 +29,8 @@ def report(db, dataset_id):
     saved = db.get(Preference, default_key(dataset_id))
     selected = saved.value.get("mapping_id") if saved else valid[0]["id"] if len(valid) == 1 else None
     chosen = next((item for item in valid if item["id"] == selected), None)
+    if any(item["target_identity"]["source"] == "mt4" for item in valid):
+        supported, reason = True, None
     composite = None
     ready = False
     if supported and chosen:

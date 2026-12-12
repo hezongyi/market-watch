@@ -7,13 +7,32 @@ from .conditions import atr_threshold
 from .domain import fail
 
 
+def observation(db, revision, at):
+    from ..composite_quotes import live_snapshot
+    from ..price_alert_evaluator import eligibility
+    from ..storage import MarketDataset, RealtimeMapping
+
+    mapping = db.get(RealtimeMapping, revision.mapping_id)
+    target = db.get(MarketDataset, mapping.target_dataset_id)
+    if target.identity["source"] != "mt4":
+        eligibility(db, revision, mode="intrabar", now=at, lock=False)
+        return live_snapshot(db, revision, now=at), False
+    from ..mt4_continuation import current, snapshot
+    from ..storage import CompositePreparation, LiveState
+
+    if db.get(CompositePreparation, revision.id).state.get("revision_frozen"):
+        fail("SOURCE_BINDING_CHANGED", "MT4 行情修订已冻结")
+    # A chart switch never changes the approved account's subscription.
+    live = snapshot(target.identity, db.get(LiveState, target.id), at, True, valid=current(db, target.identity))
+    return live, True
+
+
 def composite_sample(db, binding, previous, *, at):
     from ..composite_chart import chart_page
-    from ..composite_quotes import live_snapshot, sampled_observation
+    from ..composite_quotes import sampled_observation
     from ..composite_series import period
     from ..fixed_indicators import outputs, request
     from ..observed_indicators import OBSERVED
-    from ..price_alert_evaluator import eligibility
 
     revision = db.get(CompositeRevision, binding.revision_id)
     composite = db.get(MarketComposite, binding.composite_id)
@@ -22,11 +41,10 @@ def composite_sample(db, binding, previous, *, at):
             revision.rules["aggregation_calendar"] != binding.calendar):
         fail("SOURCE_BINDING_CHANGED", "Approved self-built revision/calendar unavailable")
     # Same ownership, session, authentication and realtime gates as price rules.
-    eligibility(db, revision, mode="intrabar", now=at, lock=False)
-    live = live_snapshot(db, revision, now=at)
+    live, terminal = observation(db, revision, at)
     sample = sampled_observation(live)
     if (not sample or not live.get("confirmed_tail_ready") or
-            live.get("market_session") != "scheduled_open" or live.get("calendar_verified") is not True or
+            (not terminal and (live.get("market_session") != "scheduled_open" or live.get("calendar_verified") is not True)) or
             not 0 <= at - sample["observed_at"] <= 15_000):
         fail("ANALYSIS_INPUT_PENDING", "Self-built price/confirmation/session is not ready")
     h4_start, h4_end = period(at, "H4", binding.calendar)
@@ -114,9 +132,8 @@ def candle_capture_sample(db, binding, *, at):
     from . import btc_feed
     if binding.composite_id.startswith(btc_feed.PREFIX):
         return btc_feed.sample(db, binding, at)
-    from ..composite_quotes import live_snapshot, sampled_observation
+    from ..composite_quotes import sampled_observation
     from ..composite_series import period
-    from ..price_alert_evaluator import eligibility
 
     revision = db.get(CompositeRevision, binding.revision_id)
     if not revision or revision.rules["aggregation_calendar"] != binding.calendar:
@@ -124,11 +141,10 @@ def candle_capture_sample(db, binding, *, at):
     if (binding.history_version_id and binding.history_version_id != revision.history_version_id) or (
             binding.mapping_id and binding.mapping_id != revision.mapping_id):
         fail("SOURCE_BINDING_CHANGED", "Pinned capture history/mapping changed")
-    eligibility(db, revision, mode="intrabar", now=at, lock=False)
-    live = live_snapshot(db, revision, now=at)
+    live, terminal = observation(db, revision, at)
     sample = sampled_observation(live)
     if (not sample or not live.get("confirmed_tail_ready") or
-            live.get("market_session") != "scheduled_open" or live.get("calendar_verified") is not True or
+            (not terminal and (live.get("market_session") != "scheduled_open" or live.get("calendar_verified") is not True)) or
             not 0 <= at - sample["observed_at"] <= 15_000):
         fail("ANALYSIS_INPUT_PENDING", "Capture source quote/confirmation is not ready")
     current_start, current_end = period(at, binding.timeframe, binding.calendar)

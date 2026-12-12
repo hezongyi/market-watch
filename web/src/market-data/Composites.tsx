@@ -221,7 +221,7 @@ export function CompositeList() {
         </div>
       </div>
       <p className="dc-market-note">
-        固定自建历史接续 OANDA Practice 确认M1及实时观察。浏览列表不会启动采集。
+        固定历史接续 MT4 或 OANDA 的已确认分钟线和实时报价。
       </p>
     </section>
   );

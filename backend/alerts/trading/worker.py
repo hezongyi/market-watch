@@ -23,6 +23,22 @@ def step(*, sample_offline=False):
                 record_hour(db, acct, now_ms())
 
 
+def quote_loop(stop):
+    import logging
+
+    from ..mt4_continuation import publish_all
+
+    while not stop.is_set():
+        try:
+            with transaction() as db:
+                runtime_health.assert_current(db)
+                publish_all(db)
+        except Exception as error:
+            logging.getLogger(__name__).warning("mt4_continuation_failed type=%s", type(error).__name__)
+            stop.wait(4)
+        stop.wait(1)
+
+
 def loop(stop):
     sampled = None
     while not stop.is_set():
@@ -43,5 +59,9 @@ def run(*, stop=None, handle_signals=True):
         with runtime_health.reporting(reporter):
             loop(shared_stop)
 
-    run_group((Loop("trading_management", execute),), stop=stop, handle_signals=handle_signals,
+    def quotes(shared_stop):
+        with runtime_health.reporting(reporter):
+            quote_loop(shared_stop)
+
+    run_group((Loop("trading_management", execute), Loop("mt4_continuation", quotes)), stop=stop, handle_signals=handle_signals,
               on_state=lambda role, state, error: reporter.record(state=state, error=error, completed=False))

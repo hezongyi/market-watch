@@ -389,7 +389,8 @@ def search_page(db, query="", *, kind="history", page_size=25, offset=0, source=
         query_ids = query_ids.add_columns(RealtimeMapping.id.label("mapping_id")).join(RealtimeMapping,
             RealtimeMapping.dataset_id == MarketDataset.id).join(target, target.id == RealtimeMapping.target_dataset_id).where(
                 RealtimeMapping.permission_scope == "workspace:default",
-                target.identity["account_scope"].as_string() == account_scope())
+                or_(target.identity["account_scope"].as_string() == account_scope(),
+                    target.identity["source"].as_string() == "mt4"))
     else:
         from sqlalchemy import literal
         query_ids = query_ids.add_columns(literal("").label("mapping_id"))

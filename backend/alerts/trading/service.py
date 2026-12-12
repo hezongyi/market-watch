@@ -107,6 +107,18 @@ def set_execution(db, acct, q, *, require_ready=True):
     return account_summary(acct)
 
 
+def check_terminal(db, acct, revision, symbol):
+    from ..mt4_continuation import identity_for, sources
+    from ..storage import MarketDataset, RealtimeMapping
+
+    target = db.get(MarketDataset, db.get(RealtimeMapping, revision.mapping_id).target_dataset_id)
+    if target.identity["source"] == "mt4":
+        if identity_for(acct.id, acct.identity, symbol).key != target.id:
+            fail("SOURCE_BINDING_CHANGED", "MT4 行情来源与执行账户不一致")
+    elif symbol in sources(db, acct):
+        fail("SOURCE_BINDING_CHANGED", "请刷新并使用执行账户的 MT4 行情")
+
+
 def capture_sources(db, symbols):
     from ..storage import CompositeRevision, Instrument, MarketComposite
 
@@ -116,6 +128,10 @@ def capture_sources(db, symbols):
     result = {}
     for symbol, rev in rows:
         key = symbol.replace("_", "").replace("/", "")
+        from ..storage import MarketDataset, RealtimeMapping
+        target = db.get(MarketDataset, db.get(RealtimeMapping, rev.mapping_id).target_dataset_id)
+        if target.identity["source"] == "mt4":
+            continue
         if key in symbols and rev.rules.get("aggregation_calendar") in {"ny17", "utc"}:
             result.setdefault(key, []).append({"composite_id": rev.composite_id, "revision_id": rev.id,
                                                "calendar": rev.rules["aggregation_calendar"]})
@@ -144,6 +160,9 @@ def state(db, acct, query=None):
     first_order = db.scalar(select(func.min(m.ArchiveOrder.opened)).where(
         m.ArchiveOrder.account_id == acct.id)) if acct.identity["environment"] == "archived" else None
     sources = capture_sources(db, {i["symbol"] for i in snap.get("instruments", [])}) if snap.get("instruments") else {}
+    if snap.get("instruments"):
+        from ..mt4_continuation import sources as mt4_sources
+        sources.update(mt4_sources(db, acct))
     if any(i["symbol"] == "BTCUSD" and i.get("usd_contract_size") for i in snap.get("instruments", [])):
         from . import btc_feed
 
@@ -259,6 +278,7 @@ def save_plan(db, acct, q):
             if not revision or revision.composite_id != binding.composite_id:
                 fail("SOURCE_BINDING_CHANGED", "Self-built source revision unavailable")
             composite = db.get(MarketComposite, revision.composite_id)
+            check_terminal(db, acct, revision, step.intent.symbol)
             symbol = db.get(Instrument, composite.instrument_id).symbol
             if symbol.replace("_", "").replace("/", "") != step.intent.symbol:
                 fail("SOURCE_BINDING_CHANGED", "Self-built series must match the traded symbol")
@@ -287,6 +307,7 @@ def save_plan(db, acct, q):
             if not revision or revision.composite_id != binding.composite_id:
                 fail("SOURCE_BINDING_CHANGED", "Capture source revision unavailable")
             composite = db.get(MarketComposite, binding.composite_id)
+            check_terminal(db, acct, revision, step.intent.symbol)
             instrument = db.get(Instrument, composite.instrument_id) if composite else None
             if not instrument or instrument.symbol.replace("_", "").replace("/", "") != step.intent.symbol:
                 fail("SOURCE_BINDING_CHANGED", "Capture source must match the traded symbol")

@@ -90,7 +90,12 @@ def summaries(db, datasets, switches):
             continue
         result[mapping.dataset_id]["configured"] = True
         entry = catalogs.get(target.identity["provider_symbol"])
-        if saved_mapping_valid(db, mapping, target, entry):
+        if target.identity["source"] == "mt4":
+            from .mt4_continuation import current as mt4_current
+            if mt4_current(db, target.identity):
+                valid[mapping.dataset_id].append(mapping)
+                blockers[mapping.dataset_id] = None
+        elif saved_mapping_valid(db, mapping, target, entry):
             valid[mapping.dataset_id].append(mapping)
     stamp = now_ms()
     # One bounded metadata query for the page, never a full continuation report
