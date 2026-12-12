@@ -3,7 +3,7 @@
 import logging
 import threading
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 
 from sqlalchemy import select
@@ -45,6 +45,13 @@ def data_roles():
                         "market_stream", "switch_shadow", "retention", "data_ownership")
 
 
+TRADING_ROLES = ("trading_management", "mt4_continuation")
+
+
+def trading_roles():
+    return TRADING_ROLES if settings.trading_runtime_enabled else ()
+
+
 def expected_roles():
     """Roles the deployment configuration starts; a live heartbeat never adds one.
 
@@ -60,7 +67,7 @@ def expected_roles():
     return (tuple(f"market:{role}" for role in market)
             + tuple(f"data:{role}" for role in data_roles() if role != "data_ownership")
             + tuple(f"notifications:{role}" for role in NOTIFICATION_ROLES)
-            + (("trading:trading_management",) if settings.trading_runtime_enabled else ()))
+            + tuple(f"trading:{role}" for role in trading_roles()))
 
 
 def key(role):
@@ -139,9 +146,9 @@ class Progress:
         self.saved_at, self.saved_signature = None, None
         self.lock = threading.Lock()
 
-    def claim(self):
+    def claim(self, session=None):
         stamp = now_ms()
-        with transaction() as db:
+        with transaction() if session is None else nullcontext(session) as db:
             insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
             db.execute(insert(Preference).values(key=key(self.role), value={})
                        .on_conflict_do_nothing(index_elements=["key"]))

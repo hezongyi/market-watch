@@ -29,13 +29,26 @@ def quote_loop(stop):
     from ..mt4_continuation import publish_all
 
     while not stop.is_set():
-        try:
-            with transaction() as db:
-                runtime_health.assert_current(db)
-                publish_all(db)
-        except Exception as error:
-            logging.getLogger(__name__).warning("mt4_continuation_failed type=%s", type(error).__name__)
-            stop.wait(4)
+        with transaction() as db:
+            runtime_health.assert_current(db)
+            ids = list(db.scalars(select(Account.id).where(
+                Account.identity["environment"].as_string().in_(["demo", "live"]))))
+        errors, ends = {}, {}
+        for ident in ids or [None]:
+            try:
+                with transaction() as db:
+                    runtime_health.assert_current(db)
+                    result = publish_all(db, ident)
+                if ident is not None:
+                    ends[ident] = result
+            except runtime_health.RuntimeOwnershipLost:
+                raise
+            except Exception as error:
+                errors[ident or "discovery"] = type(error).__name__
+                logging.getLogger(__name__).warning("mt4_continuation_failed type=%s", type(error).__name__)
+        runtime_health.progress(state="failed" if errors else "idle",
+                                error=next(iter(errors.values()), None),
+                                watermark={"confirmed_end": ends, "errors": errors})
         stop.wait(1)
 
 
@@ -52,16 +65,19 @@ def loop(stop):
 def run(*, stop=None, handle_signals=True):
     bootstrap()
     # Account row locks and unique step keys serialize duplicate workers safely.
-    reporter = runtime_health.Progress("trading", "trading_management", runtime_health.boot())
-    reporter.claim()
+    boot = runtime_health.boot()
+    reporters = {r: runtime_health.Progress("trading", r, boot) for r in runtime_health.TRADING_ROLES}
+    with transaction() as db:
+        for reporter in reporters.values():
+            reporter.claim(db)
 
     def execute(shared_stop):
-        with runtime_health.reporting(reporter):
+        with runtime_health.reporting(reporters["trading_management"]):
             loop(shared_stop)
 
     def quotes(shared_stop):
-        with runtime_health.reporting(reporter):
+        with runtime_health.reporting(reporters["mt4_continuation"]):
             quote_loop(shared_stop)
 
     run_group((Loop("trading_management", execute), Loop("mt4_continuation", quotes)), stop=stop, handle_signals=handle_signals,
-              on_state=lambda role, state, error: reporter.record(state=state, error=error, completed=False))
+              on_state=lambda role, state, error: reporters[role].record(state=state, error=error, completed=False))
