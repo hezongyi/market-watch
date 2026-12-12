@@ -2,7 +2,7 @@
 
 个人使用、个人维护的行情与告警工具。支持外汇、黄金、加密资产和股票的原生行情、自建历史与实时接续，提供专业图表、Python 指标、后台告警、通知、手机端及 MCP。
 
-**当前源码基线：v2.0.18，main `47967ff7`（2026-12-04）。** PR #149 已合并，PR CI 与合并后的 main CI 均通过。源码标签、运行镜像和生产部署分别记录，不能从 Git tag 推断实例已升级。
+个人 OMS 支持 MT4 账户、计划值守、订单与历史复盘。交易机会由用户判断，批准的计划交给 OMS 执行和保护。账户行情接入与交易许可分别管理。
 
 [当前状态与后续事项](docs/current-status.md) · [操作指南](docs/operating-guide.md) · [版本身份与历史](docs/versioning.md) · [开发约束](AGENTS.md)
 
@@ -11,6 +11,7 @@
 - Web 以 Advanced Charts 为业务图表入口；手机 `/m/` 与 Android WebView 壳复用网页业务能力。
 - 原生行情按供应商能力提供；自建行情维护不可变历史版本，可选择实时接续。不同来源、账户和价格口径保持独立身份。
 - HTTP 与 MCP 共用查询和 ChartAlert 用例；告警使用版本、生命周期及幂等事务管理，事件与 Outbox 保持一致。
+- [交易 MCP](docs/contracts/trading-mcp.md) 支持按账户查询和保存计划草稿。开发验收使用模拟账户，实盘保持只读。
 - ChartAlert 支持价格、区间、画线及已支持指标条件，提供有限触发次数、事件定位、参考价格和时区显示。
 - Android 壳当前为 `0.1.6 / versionCode 7`；通知通过 ntfy 投递，点击与确认分别处理，不由网页连接承担锁屏投递。
 - 旧 Watch、兼容图表及历史演练的活动入口已退役，历史记录和必要兼容数据保留。旧 Android 精确响停工程也属于历史实现。
@@ -23,17 +24,18 @@
 | market-runtime | 自建报价与确认、组合聚合、告警指标、ChartAlert 判定及基线激活 |
 | data-worker | 原生行情浏览需求、历史网络与计算、图表准备、候选准备和有界保留处理 |
 | notification-worker | 简报生成、通知投影、到期投递、通知保留及运行健康提醒 |
+| trading-worker（按环境启用） | 运行交易计划管理和 MT4 行情接续，分别核对执行结果和行情进度 |
 | web | 同源静态页面与 API/MCP/SSE 转发 |
 
-API 停机不会暂停 market-runtime 的判定，但会影响网页操作和经 API 到达的确认。历史初始化与修复仍需要 data-worker。行情、确认 K 线、具体规则和手机实收应分别验证。
+API 停机时 market-runtime 的判定循环可继续运行，但经 API 传输的 MT4 报价、回执和网页请求会受影响。历史初始化与修复仍需要 data-worker。行情、确认 K 线、规则执行和手机实收应分别验证。
 
 职责入口见 [告警与指标维护](docs/strategy-maintenance.md)。部署模板为 [compose.production.yaml](compose.production.yaml)，实际实例须按有效配置核实。
 
 ## 当前开发实例
 
-应用运行于 **Ubuntu 本机 Docker `mw-dev`**，入口为 <https://quant.kookvv.com:8443/m/>，本机 HTTPS 18443；业务数据库沿用既有远端开发数据库，已只读核对为 PostgreSQL 14.24。
+常规验收复用 **Ubuntu 本机 Docker `mw-dev`**。手机入口为 <https://quant.kookvv.com:8443/m/>。部署前核对实际端口、挂载和数据库连接。PostgreSQL 固定 14.24。
 
-持久入口：
+先查状态。整组启停仅在任务需要时使用。
 
 ```bash
 mw-dev status
@@ -41,13 +43,13 @@ mw-dev up
 mw-dev stop
 ```
 
-`up` / `stop` 会改变服务状态；先检查当前任务和实际 launcher。当前 launcher 使用私有展开配置，不能用源码 Compose 覆盖现有镜像、下载挂载或数据库设置。启动停止说明与实际镜像见[当前状态](docs/current-status.md)。
+按[开发实例操作说明](deploy/ubuntu/README.md)核对启动器与实际容器，仅更新受影响的服务。不要用仓库默认 Compose 覆盖私有配置。
 
-生产是独立的 Unraid 正式实例；当前版本须在具体发布任务中核实。本轮未发布生产。
+生产在独立的 Unraid 实例，操作前按[生产发布手册](deploy/remote-docker.md)核实授权和实际版本。
 
 ## 本地开发与验证
 
-需要 Python 3.11+、Node 22+。从已核实的最新 `origin/main` 创建独立 worktree/branch。开发、验证与验收只在 Ubuntu Docker 进行；常规验收复用持久 `mw-dev`，破坏性数据库测试使用隔离数据库。
+需要 Python 3.11+、Node 22+。按 [AGENTS.md](AGENTS.md) 核对基线并使用独立分支，连续开发复用现有工作树。应用开发与验证在 Ubuntu Docker 进行，破坏性测试使用隔离环境。
 
 构建按 [Ubuntu Docker 生命周期](deploy/ubuntu/README.md) 使用 `mw-docker`，明确 task、project 和用途。不要在 Unraid 创建开发或测试实例。
 
@@ -66,7 +68,7 @@ Android 当前工程与验收入口见 [mobile/client/README.md](mobile/client/R
 
 ## 版本与发布
 
-- Git tag 标识源码集合；Python/web 包元数据目前仍为 `1.27.0`，不用于判定运行版本。
+- 用 `git rev-parse HEAD` 和 `git tag --points-at HEAD` 核对提交与对应标签，用 `git status --short` 检查本地差异。运行版本以各服务实际镜像及构建信息为准。
 - 发布与回退以源码 SHA、固定镜像引用、数据库 revision 和该次清单为依据。
 - [版本说明](docs/versioning.md)保留历史版本决策，[更新日志](CHANGELOG.md)记录源码变更；[源码收口证据](docs/verification/dev-closeout-20261203/README.md)说明 v2.0.18 的验收范围。
 - 合并、正式 tag 与生产部署按 [AGENTS.md](AGENTS.md) 的授权边界分别执行。
