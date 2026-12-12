@@ -85,12 +85,22 @@ def composite_sample(db, binding, previous, *, at):
     return evidence
 
 
+def confirmed_page(db, revision, binding, before, at):
+    from ..composite_chart import chart_page
+    from ..live_window import lower_bound
+
+    try:
+        return chart_page(db, binding.composite_id, binding.timeframe, before=before,
+                          count=16, revision_id=revision.id, now=at, retained=revision.seam < lower_bound(at))
+    except ValueError as error:
+        fail("ANALYSIS_INPUT_PENDING", str(error))
+
+
 def candle_capture_bar(db, binding, start, *, at):
     """Read one confirmed source candle and its shared ATR14 output."""
     from . import btc_feed
     if binding.composite_id.startswith(btc_feed.PREFIX):
         return btc_feed.closed(db, binding, start, at)
-    from ..composite_chart import chart_page
     from ..composite_series import period
     revision = db.get(CompositeRevision, binding.revision_id)
     composite = db.get(MarketComposite, binding.composite_id)
@@ -103,8 +113,7 @@ def candle_capture_bar(db, binding, start, *, at):
     left, right = period(start, binding.timeframe, binding.calendar)
     # ATR14 needs a full confirmed lookback; requesting only the target candle
     # plus one neighbor leaves the shared indicator permanently uninitialized.
-    page = chart_page(db, composite.id, binding.timeframe, before=right, count=16,
-                      revision_id=revision.id, now=at)
+    page = confirmed_page(db, revision, binding, right, at)
     bar = next((item for item in page["bars"] if item["start"] == left and
                 item["end"] == right and item.get("source_confirmed") is True), None)
     if left != start or not bar or right > at:
@@ -154,10 +163,7 @@ def candle_capture_sample(db, binding, *, at):
             not 0 <= at - sample["observed_at"] <= 15_000):
         fail("ANALYSIS_INPUT_PENDING", "Capture source quote/confirmation is not ready")
     current_start, current_end = period(at, binding.timeframe, binding.calendar)
-    from ..composite_chart import chart_page
-    # Include enough source candles for the shared ATR14 calculation to warm up.
-    page = chart_page(db, binding.composite_id, binding.timeframe, before=current_start,
-                      count=16, revision_id=binding.revision_id, now=at)
+    page = confirmed_page(db, revision, binding, current_start, at)
     candidates = [bar for bar in page["bars"] if bar["end"] <= current_start and bar.get("source_confirmed")]
     if not candidates:
         fail("ANALYSIS_INPUT_PENDING", "No latest confirmed reference candle is available")

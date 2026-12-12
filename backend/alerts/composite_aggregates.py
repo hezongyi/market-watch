@@ -203,7 +203,7 @@ def aggregate_tick(revision_id=None, timeframe=None, *, on_error=None, runtime_o
     return True
 
 
-def read(db, revision_id, frame, input_revision, *, before, count, now, after=None, newest_first=True):
+def read(db, revision_id, frame, input_revision, *, before, count, now, after=None, newest_first=True, retained=False):
     """None means still preparing; [] means a fully processed empty tail."""
     task = db.get(CompositeAggregateTask, (revision_id, frame))
     if not task or task.applied_input_revision < input_revision:
@@ -218,7 +218,7 @@ def read(db, revision_id, frame, input_revision, *, before, count, now, after=No
     # bucket whose live portion crossed the boundary and rebuild from inputs.
     revision = db.get(CompositeRevision, revision_id)
     floor = lower_bound(now)
-    if revision.seam < floor:
+    if revision.seam < floor and not retained:
         return None
     if after is not None:
         latest_query = latest_query.where(CompositeAggregateBar.start >= after)

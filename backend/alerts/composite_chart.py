@@ -26,7 +26,8 @@ SPAN = {"M1": 60000, "M5": 300000, "M15": 900000, "M30": 1800000,
 
 
 def chart_page(db, composite_id, frame, *, before=None, count=300, revision_id=None,
-               input_revision=None, provisional=False, now=None, permission_scope="workspace:default", realtime=None, display_snapshot=None):
+               input_revision=None, provisional=False, now=None, permission_scope="workspace:default", realtime=None, display_snapshot=None,
+               retained=False):
     stamp = now_ms() if now is None else now
     if frame not in SPAN or not 1 <= count <= 2000 or before is not None and before < 0:
         raise ValueError("无效组合图表分页")
@@ -61,7 +62,13 @@ def chart_page(db, composite_id, frame, *, before=None, count=300, revision_id=N
     cursor = cutoff
     from .composite_aggregates import read
 
-    persisted = read(db, revision.id, frame, value, before=cutoff, count=count + 1, now=stamp)
+    if retained:
+        from .trading.references import pinned
+        if provisional or frame not in ("H4", "D1") or revision.id not in pinned(db):
+            raise ValueError("No retained plan for this revision")
+    persisted = read(db, revision.id, frame, value, before=cutoff, count=count + 1, now=stamp, retained=retained)
+    if retained and persisted is None:
+        raise ValueError("Waiting for retained confirmed aggregates")
     if persisted is not None:
         output, cursor = persisted, seam_bucket
     # Jump across missing intervals by indexed observed timestamps. Fixed input
