@@ -92,8 +92,19 @@ export default function TradingPlanSheet({ accountLabel, accountId, plan, disabl
   }
   const w = plan.watch;
   const terminal = ["completed", "expired", "expiring"].includes(plan.state);
+  const check = plan.supervision;
+  const checkReason: Record<string, string> = {
+    trading_management: "交易管理进程未就绪", mt4_continuation: "MT4 行情接续未就绪",
+    CHECK_PENDING: "等待本计划下一次检查", QUOTE_STALE: "等待最新报价",
+    ANALYSIS_INPUT_PENDING: "等待已确认的行情数据",
+  };
   return <div className="mobile-trading">
     <div className="trading-context"><Badge variant="outline">{accountLabel} · {watchPhase(plan)} · v{plan.version}</Badge><h3>{plan.spec.title}</h3></div>
+    {check && check.status !== "inactive" && <dl className="mobile-facts">
+      {check.reason && checkReason[check.reason] && <div><dt>值守状态</dt><dd>{checkReason[check.reason]}</dd></div>}
+      {check.last_checked_at && <div><dt>最近检查</dt><dd>{displayTime(check.last_checked_at)}</dd></div>}
+      {check.last_evaluated_at && <div><dt>最近评估</dt><dd>{displayTime(check.last_evaluated_at)}</dd></div>}
+    </dl>}
     {w && <dl className="mobile-facts">
       {w.next && <div><dt>下一步</dt><dd>{w.next}</dd></div>}
       {w.next_at && <div><dt>预计时间</dt><dd>{displayTime(w.next_at)}</dd></div>}

@@ -106,6 +106,9 @@ def dispatch(db, acct, generation):
     rev = db.get(m.Revision, (cmd.plan_id, cmd.version))
     from ..capabilities.context import CapabilityError
     try:
+        if cmd.payload["action"] == "open":
+            from .supervision import require_runtime
+            require_runtime(db, rev.spec)
         check_intent(acct, cmd.payload, now_ms(), risk_limit=rev.spec["max_account_risk_usd"])
     except CapabilityError as error:
         cmd.state = "rejected"

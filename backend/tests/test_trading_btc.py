@@ -111,3 +111,13 @@ def test_weekend_capture_to_one_executable_command(database, monkeypatch):
         assert cmd.state == "accepted" and cmd.payload["order_type"] == "sell_stop"
         assert Decimal(cmd.payload["price"]) == 46840 and Decimal(cmd.payload["sl"]) == 47160
         assert cmd.payload["lots"] == "0.01"
+        result = service.plan_view(db, db.get(m.Plan, plan["id"]))
+        assert result["supervision"]["last_evaluated_at"] >= at
+        assert result["supervision"]["command_id"] == cmd.id
+        assert result["supervision"]["status"] == "pending"
+        minute = [end, "47000", "47010", "46900", "47000"]
+        btc_feed.save_minutes(db, acct.id, [minute], end + 60000)
+        db.flush()
+        later = end + 8 * 86400000
+        btc_feed.save_minutes(db, acct.id, [[later - 60000, *minute[1:]]], later)
+        assert db.get(btc_feed.Preference, "mt4-btc:" + acct.id).value["rows"][0] == minute

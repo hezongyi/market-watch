@@ -46,7 +46,9 @@ def _enqueue(db, acct, plan, spec, step, payload, key, *, expires_at, first=Fals
     check_intent(acct, normalized, now_ms(), risk_limit=spec.max_account_risk_usd)
     if payload["action"] == "open":
         from .exits import check_exit_sizes
+        from .supervision import require_runtime
 
+        require_runtime(db, spec.model_dump())
         check_exit_sizes(spec, step.id, Decimal(payload["lots"]), contract(acct, step.intent))
     cmd = m.Command(id=uid(), account_id=acct.id, request_id=request_id,
         plan_id=plan.id, version=plan.approved_version, step_id=command_step,

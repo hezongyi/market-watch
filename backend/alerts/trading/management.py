@@ -14,6 +14,7 @@ from .exits import fractional_lots
 from .order_target import entry_command
 from .schemas import PlanSpec, SubmitCommand
 from .service import event
+from .supervision import record
 
 
 def position_origin(db, acct, plan_id, version, step_id, *, filled=True):
@@ -153,9 +154,12 @@ def tick(db, acct):
         if capture:
             from .capture_management import process
 
-            if process(db, acct, plan, spec, capture):
-                return
+            sent = process(db, acct, plan, spec, capture)
             state = db.get(m.ConditionState, (plan.id, plan.approved_version, capture.id)).evidence
+            record(db, plan, reason=state.get("waiting_for") or state.get("reason"),
+                   input_at=state.get("reference_end"))
+            if sent:
+                return
             if ended or not state.get("filled") or state["status"] in {"needs_review", "completed"}:
                 continue
         elif plan.state == "expired":
@@ -211,6 +215,7 @@ def tick(db, acct):
             if ended and pending_expiry:
                 plan.state = "expiring"
         ready = []
+        waiting, observed = None, None
         for step in spec.steps:
             if step.condition.capture:
                 continue
@@ -241,6 +246,7 @@ def tick(db, acct):
 
                 quote = acct.snapshot.get("quotes", {}).get(step.intent.symbol)
                 if not quote or not 0 <= now_ms() - quote["observed_at"] <= 15000:
+                    waiting = "QUOTE_STALE"
                     continue
                 try:
                     original = position_origin(db, acct, plan.id, plan.approved_version, step.intent.position_step)
@@ -298,6 +304,7 @@ def tick(db, acct):
                     else:
                         quote = acct.snapshot.get("quotes", {}).get(step.intent.symbol)
                         if not quote or not 0 <= now_ms() - quote["observed_at"] <= 15_000:
+                            waiting = "QUOTE_STALE"
                             continue
                         price = quote["bid"]
                         if step.condition.source == "mt4_r_v1":
@@ -325,6 +332,7 @@ def tick(db, acct):
                         db.add(m.ConditionState(plan_id=plan.id, version=plan.approved_version,
                                                 step_id=step.id, evidence=unavailable))
                     continue
+                observed = current.get("observed_at")
                 previous = row.evidence if row and "price" in row.evidence else None
                 fired = crossing(previous, current, step.condition.kind)
                 if row:
@@ -360,6 +368,8 @@ def tick(db, acct):
             ready.append((step, current))
         if plan.state == "stopped":
             continue
+        if not capture:
+            record(db, plan, reason=waiting, input_at=observed)
         for step, current in ready:
             try:
                 command = submit_command(db, acct, SubmitCommand(account_id=acct.id, plan_id=plan.id,

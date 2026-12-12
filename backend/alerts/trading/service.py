@@ -228,6 +228,9 @@ def plan_view(db, row, *, with_broker_review=True):
                     s["id"] for s in approved.spec["steps"] if s["intent"].get("position_step")}
                 for c in commands if c.version == row.approved_version):
             review["watch"].update(status="needs_review", reason="management_failed", next="核对未完成的管理指令")
+    if approved:
+        from .supervision import view
+        review["supervision"] = view(db, row, approved.spec, review.get("watch", {}), commands)
     return {**review, "id": row.id, "account_id": row.account_id, "version": row.version,
             "approved_version": row.approved_version, "state": row.state,
             "spec": revision.spec, "digest": revision.digest,
@@ -520,7 +523,9 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
     check_intent(acct, payload, now_ms(), risk_limit=spec.max_account_risk_usd)
     if payload["action"] == "open":
         from .exits import check_exit_sizes
+        from .supervision import require_runtime
 
+        require_runtime(db, spec.model_dump())
         rule = next(r for r in acct.snapshot["instruments"] if r["symbol"] == step.intent.symbol)
         check_exit_sizes(spec, step.id, Decimal(payload["lots"]), rule)
     deadline = cutoff if payload["action"] == "open" else spec.expires_at
@@ -558,6 +563,9 @@ def control_plan(db, acct, q):
         fail("PLAN_STOPPED", "Terminal plans cannot resume")
     if q.control == "pause_entries" and row.state == "stopped":
         fail("PLAN_STOPPED", "Reactivate the stopped plan first")
+    if q.control == "activate":
+        from .supervision import require_runtime
+        require_runtime(db, spec.model_dump())
     if q.control == "activate" and spec.attached and row.state != "active":
         from .position_watch import attachment
 

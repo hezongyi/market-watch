@@ -43,13 +43,32 @@ def source(db, acct):
         return {"composite_id": PREFIX + acct.id, "revision_id": version.id, "calendar": "utc"}
 
 
+def retention_start(db, account_id, cutoff):
+    from .domain import ACTIVE
+
+    pending = select(m.Command.plan_id).where(m.Command.account_id == account_id, m.Command.state.in_(ACTIVE))
+    for spec in db.scalars(select(m.Revision.spec).join(m.Plan, (m.Plan.id == m.Revision.plan_id) &
+            (m.Plan.approved_version == m.Revision.version)).where(m.Plan.account_id == account_id,
+            (m.Plan.state.not_in(("archived", "completed")) | m.Plan.id.in_(pending)))):
+        for step in spec["steps"]:
+            binding = (step.get("condition") or {}).get("capture")
+            if binding and binding["composite_id"] == PREFIX + account_id:
+                version = history(db, binding["revision_id"])
+                if version:
+                    cutoff = min(cutoff, version.end)
+    return cutoff
+
+
 def save_minutes(db, account_id, minutes, stamp, symbol="BTCUSD"):
     from ..mt4_continuation import minute_key
     if not minutes:
         return
     key = minute_key(account_id, symbol)
     tail = db.get(Preference, key)
-    data = {r[0]: r for r in tail.value["rows"] if r[0] >= stamp - 7 * 86400000} if tail else {}
+    cutoff = stamp - 7 * 86400000
+    if symbol == "BTCUSD" and tail and tail.value["rows"][0][0] < cutoff:
+        cutoff = retention_start(db, account_id, cutoff)
+    data = {r[0]: r for r in tail.value["rows"] if r[0] >= cutoff} if tail else {}
     for row in minutes:
         t = row[0]
         o, h, low, c = map(Decimal, row[1:])
