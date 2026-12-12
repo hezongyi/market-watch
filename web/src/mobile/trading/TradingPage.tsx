@@ -13,6 +13,7 @@ import { MobileOverlaysProvider } from "../WatchOverlays";
 import { ChevronDown, ChevronRight, CircleCheck, CircleAlert, CirclePause, Plus, ListFilter, LayoutGrid, X } from "lucide-react";
 import PagePullRefresh from "../PagePullRefresh";
 import OrderPnlSheet from "./OrderPnlSheet";
+import ArchivePnlSheet from "./ArchivePnlSheet";
 import { usePnlOrders } from "./usePnlOrders";
 import ArchivePanel, {type ArchivedTrade} from "./ArchivePanel";
 import ArchiveFilters, {historyDefaults, historyFiltered, type HistoryFilters} from "./ArchiveFilters";
@@ -69,6 +70,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const [accounts, setAccounts] = useState<Account[]>(session.accounts), [accountId, setAccountId] = useState(session.selected);
   const [monthlySelection, setMonthlySelection] = useState<MonthlySelection>();
   const [historyFilters, setHistoryFilters] = useState<HistoryFilters>(historyDefaults);
+  const [archivePnlOpen, setArchivePnlOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false), [filterOpening, setFilterOpening] = useState(0);
   const [expanded, setExpanded] = useState(false);
   const [error, setError] = useState(""), [refresh, setRefresh] = useState(0), [readAt, setReadAt] = useState(session.readAt);
@@ -106,7 +108,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
     }
     targetRequest.current?.abort();
     activeAccount.current = id; session.selected = id;
-    setAccountId(id); setPnlOpen(false); setOrderSymbol(""); setSheetOpen(false); setSheet(undefined); closeAccounts();
+    setAccountId(id); setPnlOpen(false); setArchivePnlOpen(false); setOrderSymbol(""); setSheetOpen(false); setSheet(undefined); closeAccounts();
     setMonthlySelection(undefined); setHistoryFilters(historyDefaults()); setFiltersOpen(false); setTab("overview"); setExpanded(false); setError("");
   }
   useEffect(() => { if (surface.current) surface.current.scrollTop = 0; }, [accountId, tab]);
@@ -237,8 +239,12 @@ export default function TradingPage({ online, target, session, openChart }: { on
         {account ? <AccountIdentity account={account} channel={channel} trigger /> : "交易账户"}
       </Button>
       <div className="mobile-header-actions">
-        {tab === "events" ? <HeaderIconButton icon={ListFilter} label="筛选历史记录" aria-haspopup="dialog" aria-expanded={filtersOpen}
-          active={!!monthlySelection || historyFiltered(historyFilters)} onClick={openFilters} /> : tab === "orders" && !archived ? <HeaderIconButton icon={LayoutGrid} label="查看盈亏分布" aria-haspopup="dialog" aria-expanded={pnlOpen} active={!!orderSymbol} onClick={() => setPnlOpen(true)} /> : !archived && <HeaderIconButton icon={Plus} label="新建交易计划" aria-haspopup="dialog" aria-expanded={sheetOpen && sheet?.kind === "order" && sheet.action === "open"}
+        {tab === "events" ? <>
+          <HeaderIconButton icon={ListFilter} label="筛选历史记录" aria-haspopup="dialog" aria-expanded={filtersOpen}
+            active={!!monthlySelection || historyFiltered(historyFilters)} onClick={openFilters} />
+          {!monthlySelection&&<HeaderIconButton icon={LayoutGrid} label="查看历史盈亏分布" aria-haspopup="dialog" aria-expanded={archivePnlOpen}
+            active={!!historyFilters.symbol} onClick={()=>setArchivePnlOpen(true)} />}
+        </> : tab === "orders" && !archived ? <HeaderIconButton icon={LayoutGrid} label="查看盈亏分布" aria-haspopup="dialog" aria-expanded={pnlOpen} active={!!orderSymbol} onClick={() => setPnlOpen(true)} /> : !archived && <HeaderIconButton icon={Plus} label="新建交易计划" aria-haspopup="dialog" aria-expanded={sheetOpen && sheet?.kind === "order" && sheet.action === "open"}
           disabled={!canDraft} onClick={() => open({ kind: "order", action: "open" })} />}
       </div>
     </header>
@@ -287,7 +293,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
             </TradingDisclosure>)}</>}
         </TabsContent>
         <TabsContent value="events">
-          <ArchivePanel key={account.id} account={account} filters={historyFilters} monthly={monthlySelection} clearMonth={() => setMonthlySelection(undefined)} active={tab === "events" && !filtersOpen && !accountsOpen} surface={surface} refresh={refresh} online={online} openChart={trade => {
+          <ArchivePanel key={account.id} account={account} filters={historyFilters} monthly={monthlySelection} clearMonth={() => setMonthlySelection(undefined)} clearSymbol={()=>setHistoryFilters(old=>({...old,symbol:""}))} active={tab === "events" && !filtersOpen && !accountsOpen && !archivePnlOpen} surface={surface} refresh={refresh} online={online} openChart={trade => {
             historyReturnScroll.current = surface.current?.scrollTop ?? 0;
             openChart(trade);
           }}/>
@@ -297,6 +303,9 @@ export default function TradingPage({ online, target, session, openChart }: { on
         </div>
       </Tabs>
     {account && !archived && <OrderPnlSheet key={account.id} open={pnlOpen} close={() => setPnlOpen(false)} orders={pnl.orders} complete={pnl.complete} snapshotComplete={pnl.snapshotComplete && !expanded} outdated={pnl.outdated || !online || stale || account.blockers.some(blocker => ["SNAPSHOT_STALE", "BRIDGE_OFFLINE"].includes(blocker))} observedAt={pnl.observedAt} error={pnl.error} retry={pnl.retry} currency={account.identity.currency} selected={orderSymbol} select={symbol => {setOrderSymbol(symbol); setPnlOpen(false); if (surface.current) surface.current.scrollTop = 0;}} />}
+    {account&&<ArchivePnlSheet key={account.id} open={archivePnlOpen} close={()=>setArchivePnlOpen(false)} account={account} filters={historyFilters}
+      select={symbol=>{setHistoryFilters(old=>({...old,symbol}));setArchivePnlOpen(false);if(surface.current)surface.current.scrollTop=0;}}
+      changeGroup={()=>setHistoryFilters(old=>({...old,group:"closed"}))}/>}
     <ArchiveFilters accountId={account?.id} key={filterOpening} open={filtersOpen} value={historyFilters} close={() => setFiltersOpen(false)} apply={value => {setMonthlySelection(undefined); setHistoryFilters(value); setFiltersOpen(false); if (surface.current) surface.current.scrollTop = 0;}} />
     <MobileSheet title={sheetTitle} open={sheetOpen && !!account && sheetAccountId.current === account.id} dirty={dirty} dismissible={!busy} close={() => setSheetOpen(false)} onClosed={() => setSheet(undefined)}>
       {account && account.id === sheetAccountId.current && detailOrder && <>

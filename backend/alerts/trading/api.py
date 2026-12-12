@@ -54,6 +54,10 @@ def router(authenticated):
     def archive_orders(q: s.ArchiveQuery = Depends(), ctx=Depends(mobile_context)):
         return invoke(lambda db: archive_query.orders(db, service.account(db,q.account_id,ctx),q))
 
+    @routes.get("/archive/pnl")
+    def archive_pnl(q: s.ArchiveQuery = Depends(), ctx=Depends(mobile_context)):
+        return invoke(lambda db: archive_query.pnl(db, service.account(db,q.account_id,ctx),q))
+
     @routes.get("/archive/symbols")
     def archive_symbols(q: s.ArchiveQuery = Depends(), ctx=Depends(mobile_context)):
         return invoke(lambda db: archive_query.symbols(db, service.account(db,q.account_id,ctx),q))

@@ -224,7 +224,10 @@
 .archive-list-row b[data-pnl="gain"] { color:var(--up); }
 .archive-list-row b[data-pnl="loss"] { color:var(--down); }
 .archive-list-row small,.archive-asof { color:var(--muted); }
+.archive-filter-summary-row { display:flex; align-items:center; gap:8px; min-width:0; }
 .archive-filter-summary { margin:0; padding:4px 3px 8px; color:var(--muted); font-size:.86rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.archive-filter-summary-row .archive-filter-summary { flex:1; }
+.archive-symbol-chip { flex:none; min-height:44px; border-radius:22px; }
 .archive-load-status { display:flex; align-items:center; justify-content:center; min-height:48px; color:var(--muted); }
 .archive-loading { width:20px; height:20px; animation:archive-spin .9s linear infinite; }
 @keyframes archive-spin { to { transform:rotate(360deg); } }
@@ -261,6 +264,9 @@
 .order-pnl-pending { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
 .order-pnl-pending > span { font-size: .86rem; color: var(--muted); }
 .order-pnl-info { margin: 0 0 12px; padding: 12px; border-radius: 10px; background: var(--bg); color: var(--muted); font-size: .93rem; line-height: 1.65; }
+.archive-pnl-scope { margin:0; padding:0 0 8px; color:var(--muted); font-size:.86rem; }
+.archive-pnl-ineligible { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; padding:12px 0; }
+.archive-pnl-ineligible p { margin:0; color:var(--muted); }
 .order-symbol-filter { margin: 12px 0; }
 .order-symbol-filter button { border-radius: 24px; }
 
@@ -268,11 +274,17 @@
 
 /* Equal calendar cells keep month-to-month comparisons spatially stable. */
 .monthly-pnl header { align-items: center; }
-.monthly-year-control { display: inline-flex; align-items: center; gap: 2px; flex: none; }
-.monthly-year { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 78px; min-height: 44px; padding: 5px 4px; border: 0; border-radius: 9px; background: transparent; color: var(--text); font: inherit; font-variant-numeric: tabular-nums; cursor: pointer; }
-.monthly-year-step { display: inline-grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 9px; background: transparent; color: var(--muted); cursor: pointer; }
-.monthly-year-step:disabled { cursor: default; opacity: .38; }
-.monthly-year-control button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.monthly-year-control { flex: none; }
+.mobile-controls .monthly-pnl .monthly-year-control [data-slot="select-trigger"] {
+  display: flex; flex: none; width: 116px; min-width: 116px; min-height: 44px; height: 44px; padding: 0 12px;
+  justify-content: space-between; gap: 8px; border: 1px solid var(--line); border-radius: 11px;
+  background: var(--surface); color: var(--text); font-size: .95rem; font-weight: 600; line-height: 1;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.mobile-controls .monthly-pnl .monthly-year-control [data-slot="select-trigger"]:focus-visible {
+  border-color: var(--accent); outline: 2px solid color-mix(in srgb, var(--accent) 34%, transparent); outline-offset: 1px;
+}
+.monthly-year-control [data-slot="select-value"] { flex: 1; justify-content: center; }
 .monthly-pnl .monthly-modes { display: flex; width: 100%; background: var(--bg); border-radius: 10px; padding: 3px; margin: 10px 0 16px; }
 .monthly-modes > button { flex: 1; min-height: 40px; }
 .monthly-total { display: block; font-size: 2.1rem; line-height: 1.4; font-weight: 650; letter-spacing: -.03em; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }

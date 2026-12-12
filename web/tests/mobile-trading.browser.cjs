@@ -26,6 +26,7 @@ const live = { ...account, id: 'live-fixture', display_login: '90317456', identi
  enabled: false, blockers: ['ACCOUNT_DISABLED'], plans: [], snapshot: { ...account.snapshot, orders: [] } };
 let monthlyFail=false;
 let pnlPaged=false, pnlMismatch=false;
+let archivePnlFixture=false;
 let dual = false, archivedVisible = false, validArchiveChart = false;
 const chartId='a'.repeat(64),chartTicker='MWC:'+chartId;
 let archiveRows = [], failArchivePage = 0;
@@ -74,6 +75,27 @@ const server = http.createServer(async (req, res) => {
   const group=url.searchParams.get('group');
   if(url.searchParams.get('start')==='2025-01-01') return json({items:[]});
   return json({items: group==='pending_history'?['USDCAD']:group==='cash'?[]:['EURUSD']});
+ }
+ if (url.pathname === '/api/trading/archive/pnl') {
+  if (!archivePnlFixture) return json({eligible:true,group:'closed',time_basis:'broker_native',total:'0',gain:'0',loss:'0',closed_count:0,unknown_count:0,source_pl_count:0,unresolved_time_count:0,items:[]});
+  const accountId=url.searchParams.get('account_id'), group=url.searchParams.get('group');
+  const rows=accountId===archived.id?[
+   {symbol:'EURUSD',net:'4',closed_count:1,gain_count:1,loss_count:0,unknown_count:0,source_pl_count:1},
+  ]:archiveRows.filter(o=>o.kind==='closed'
+   &&(!url.searchParams.get('symbol')||o.symbol===url.searchParams.get('symbol'))
+   &&(!url.searchParams.get('start')||o.ended>=url.searchParams.get('start'))
+   &&(!url.searchParams.get('end')||o.ended<url.searchParams.get('end')));
+  const total=rows.reduce((sum,row)=>sum+Number(row.net??row.profit??0),0);
+  const items=accountId===archived.id?rows:[...new Set(rows.map(row=>row.symbol))].map(symbol=>{
+   const matching=rows.filter(row=>row.symbol===symbol),values=matching.map(row=>row.net==null&&row.profit==null?null:Number(row.net??row.profit));
+   return {symbol,net:String(values.reduce((sum,value)=>sum+(value??0),0)),closed_count:matching.length,
+    gain_count:values.filter(value=>value>0).length,loss_count:values.filter(value=>value<0).length,
+    unknown_count:values.filter(value=>value==null).length,source_pl_count:0};
+  });
+  const known=rows.filter(row=>row.net!=null||row.profit!=null).map(row=>Number(row.net??row.profit));
+  return json({eligible:group==='closed',group,time_basis:'broker_native',total:String(known.reduce((a,b)=>a+b,0)),
+   gain:String(known.filter(value=>value>0).reduce((a,b)=>a+b,0)),loss:String(known.filter(value=>value<0).reduce((a,b)=>a+b,0)),
+   closed_count:rows.length,unknown_count:rows.length-known.length,source_pl_count:0,unresolved_time_count:0,items});
  }
  if (url.pathname === '/api/trading/archive/orders') {
   const accountId=url.searchParams.get('account_id'), group=url.searchParams.get('group');
@@ -189,30 +211,27 @@ const server = http.createServer(async (req, res) => {
    await expect(card.locator('.monthly-total')).toHaveText('+2,655.50');
    await expect(card.locator('.monthly-cell').nth(1)).toContainText('−600.00');
    {const levels=await card.locator('.monthly-cell[data-pnl="gain"]').evaluateAll(els=>els.map(el=>Number(el.dataset.level)));assert(levels.length>1&&Math.max(...levels)>Math.min(...levels),'annual gain magnitudes use visible heat levels');const losses=await card.locator('.monthly-cell[data-pnl="loss"]').evaluateAll(els=>els.map(el=>Number(el.dataset.level)));assert(losses.length>1&&Math.max(...losses)>Math.min(...losses),'annual loss magnitudes use visible heat levels');}
-   const yearLabel=()=>card.getByRole('button',{name:/选择盈亏年度，当前为/});
+   const yearLabel=()=>card.getByRole('combobox',{name:'盈亏年度'});
+   const selectYear=async year=>{await yearLabel().click();await page.getByRole('option',{name:`${year} 年`,exact:true}).click();};
    await expect(yearLabel()).toContainText('2026 年');
-   const older=card.getByRole('button',{name:'上一年度'}),newer=card.getByRole('button',{name:'下一年度'});
-   await expect(older).toBeEnabled();await expect(newer).toBeDisabled();
-   await older.click();await expect(yearLabel()).toContainText('2025 年');
-   await newer.click();await expect(yearLabel()).toContainText('2026 年');
-   await yearLabel().click();await expect(dialog().getByRole('button',{name:'2026 年',exact:true})).toHaveAttribute('aria-pressed','true');
-   await dialog().getByRole('button',{name:'2024 年',exact:true}).click();await expect(yearLabel()).toContainText('2024 年');
-   await expect(older).toBeDisabled();await expect(newer).toBeEnabled();
-   await newer.click();await expect(yearLabel()).toContainText('2025 年');
-   await older.click();await expect(yearLabel()).toContainText('2024 年');
-   await newer.click();await newer.click();await expect(yearLabel()).toContainText('2026 年');
+   await expect(card.getByRole('button',{name:'上一年度'})).toHaveCount(0);
+   await expect(card.getByRole('button',{name:'下一年度'})).toHaveCount(0);
+   await selectYear(2024);await expect(yearLabel()).toContainText('2024 年');
+   await selectYear(2025);await expect(yearLabel()).toContainText('2025 年');
+   await selectYear(2024);await expect(yearLabel()).toContainText('2024 年');
+   await selectYear(2026);await expect(yearLabel()).toContainText('2026 年');
    await card.getByRole('button',{name:'已实现',exact:true}).click();
    await expect(card.locator('.monthly-cell').nth(0)).toContainText('0.00');
    await expect(card.locator('.monthly-cell').nth(1)).toContainText('+400.00');
    await card.getByRole('button',{name:'权益盈亏',exact:true}).click();
    await card.locator('.monthly-cell').first().click();
-   await expect(trade.locator('.archive-list-row')).toContainText('EURUSD');
+   await expect(trade.locator('.archive-list-row')).toContainText(['EURUSD','EURUSD']);
    await expect(trade.getByRole('button',{name:'清除月份筛选'})).toContainText('2026年1月');
    assert(requests.some(r=>r.path==='/api/trading/equity/monthly/orders'&&r.query.mode==='equity'&&r.query.month==='1'));
    await expect(trade.locator('.monthly-related-note')).toBeVisible();
    await trade.getByRole('button',{name:'清除月份筛选'}).click();await expect(trade.locator('.monthly-related-note')).toHaveCount(0);
    await trade.getByRole('tab',{name:'概览',exact:true}).click();
-   await yearLabel().click();await dialog().getByRole('button',{name:'2024 年',exact:true}).click();
+   await selectYear(2024);await expect(yearLabel()).toContainText('2024 年');
    await expect(card.locator('.monthly-caption')).toContainText('已知月份合计');
    await expect(card.locator('.monthly-cell').first()).toHaveAttribute('data-state','missing');
    await expect(card.locator('.monthly-cell').first().locator('b')).toHaveText('—');
@@ -224,7 +243,7 @@ const server = http.createServer(async (req, res) => {
    monthlyFail=true;await trade.getByRole('tab',{name:'历史',exact:true}).click();await trade.getByRole('tab',{name:'概览',exact:true}).click();
    await expect(card).toContainText('读取失败');await expect(card.locator('.monthly-cell').nth(2)).toContainText('+860.00');
    monthlyFail=false;await card.getByRole('button',{name:'重试',exact:true}).click();await expect(card.getByRole('alert')).toHaveCount(0);
-   await page.reload();await expect(card.getByRole('button',{name:/选择盈亏年度，当前为 2024 年/})).toBeVisible();
+   await page.reload();await expect(card.getByRole('combobox',{name:'盈亏年度'})).toContainText('2024 年');
    await trade.getByRole('button',{name:/选择交易账户/}).click();await dialog().getByRole('radio',{name:/实盘/}).click();
    await expect(card.locator('.monthly-total')).toHaveText('−120.00');
    await trade.getByRole('button',{name:/选择交易账户/}).click();await dialog().getByRole('radio',{name:/2012 年起，已归档/}).click();
@@ -323,6 +342,85 @@ const server = http.createServer(async (req, res) => {
    assert.deepEqual(errors,[]);assert.equal(requests.filter(r=>r.method!=='GET').length,0);
    console.log('P&L acceptance passed: decimal net totals, mixed same-symbol P&L, unknown/zero, A/B persistence, positions+pending filter, clear, account isolation, live updates, pagination generation consistency, 375/412 light/dark 100/150%');return;
    async function closeIfOpen(){if(await dialog().count())await close();}
+  }
+  if(process.env.MOBILE_ARCHIVE_PNL_ONLY){
+   archivePnlFixture=true;archivedVisible=true;
+   const today=new Date().toISOString().slice(0,10),start=new Date(Date.now()-10*86400000).toISOString().slice(0,10);
+   archiveRows=[
+    {id:'b'.repeat(64),account_id:account.id,ticket:'recent-win',kind:'closed',side:'buy',symbol:'EURUSD',lots:'0.02',opened:`${start} 10:00:00`,ended:`${start} 11:00:00`,profit:'120',net:'115',commission:'-3',swap:'-2',sources:['bridge']},
+    {id:'c'.repeat(64),account_id:account.id,ticket:'recent-loss',kind:'closed',side:'sell',symbol:'GBPUSD',lots:'0.01',opened:`${start} 12:00:00`,ended:`${start} 13:00:00`,profit:'-40',net:'-42',sources:['bridge']},
+    {id:'d'.repeat(64),account_id:account.id,ticket:'old',kind:'closed',side:'buy',symbol:'EURUSD',lots:'0.01',opened:'2025-01-01 10:00:00',ended:'2025-01-02 10:00:00',profit:'500',net:'500',sources:['bridge']},
+    {id:'e'.repeat(64),account_id:account.id,ticket:'recent-unknown',kind:'closed',side:'buy',symbol:'EURUSD',lots:'0.01',opened:`${start} 14:00:00`,ended:`${start} 15:00:00`,profit:null,net:null,sources:['bridge']},
+    {id:'f'.repeat(64),account_id:account.id,ticket:'pending',kind:'ended_pending',side:'buy',symbol:'USDCHF',lots:'0.01',opened:`${start} 16:00:00`,ended:`${start} 17:00:00`,sources:['bridge']},
+    {id:'g'.repeat(64),account_id:account.id,ticket:'cash',kind:'cash',symbol:'',amount:'50',ended:`${start} 18:00:00`,sources:['bridge']},
+   ];
+   await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+   await trade.getByRole('tab',{name:'历史',exact:true}).click();
+   await trade.getByRole('button',{name:'查看历史盈亏分布',exact:true}).click();
+   await expect(dialog().locator('.archive-pnl-scope')).toContainText('全部时间');
+   await expect(dialog().locator('.order-pnl-total > strong')).toHaveText('+573.00');
+   await expect(dialog().locator('.order-pnl-heading')).toContainText('4 笔已平仓');
+   await expect(dialog()).toContainText('1 笔盈亏或费用不完整');
+   await expect(dialog().locator('[data-symbol="EURUSD"]')).toContainText('3 笔');
+   await close();
+   await filterHistory('已平仓');
+   await trade.getByRole('button',{name:'筛选历史记录',exact:true}).click();
+   await dialog().getByRole('combobox',{name:'时间范围',exact:true}).click();
+   await page.getByRole('option',{name:'近30天',exact:true}).click();
+   await dialog().getByRole('button',{name:'应用',exact:true}).click();
+   await expect(dialog()).toHaveCount(0);
+   const summaryRequest=()=>requests.filter(request=>request.path==='/api/trading/archive/pnl').at(-1);
+   await trade.getByRole('button',{name:'查看历史盈亏分布',exact:true}).click();
+   await expect(dialog().locator('.archive-pnl-scope')).toContainText('近30天');
+   const before=summaryRequest();assert(before.query.start&&before.query.end,'30-day range sent to summary endpoint');
+   await expect(dialog().locator('.order-pnl-heading')).toContainText('2 个品种');
+   await dialog().getByRole('button',{name:'筛选 EURUSD 历史订单',exact:true}).click();
+   await expect(dialog()).toHaveCount(0);
+   await expect(trade.locator('.archive-symbol-chip')).toContainText('EURUSD');
+   await expect.poll(()=>requests.some(request=>request.path==='/api/trading/archive/orders'&&request.query.symbol==='EURUSD'&&request.query.start===before.query.start&&request.query.end===before.query.end)).toBe(true);
+   await expect(trade.locator('.archive-list-row')).toHaveCount(2);
+   await expect(trade.locator('.archive-list-row')).toContainText(['EURUSD','EURUSD']);
+   await trade.getByRole('button',{name:'清除 EURUSD 品种筛选'}).click();
+   await trade.getByRole('button',{name:'筛选历史记录',exact:true}).click();
+   await dialog().getByRole('combobox',{name:'时间范围',exact:true}).click();
+   await page.getByRole('option',{name:'自定义日期',exact:true}).click();
+   await dialog().getByLabel('开始日期').fill('2026-01-01');await dialog().getByLabel('结束日期').fill('2026-01-31');
+   await dialog().getByRole('button',{name:'应用',exact:true}).click();
+   await trade.getByRole('button',{name:'查看历史盈亏分布',exact:true}).click();
+   const custom=summaryRequest();assert.equal(custom.query.start,'2026-01-01');assert.equal(custom.query.end,'2026-02-01');
+   await close();
+   await trade.getByRole('button',{name:'筛选历史记录',exact:true}).click();
+   await dialog().getByRole('combobox',{name:'记录类型',exact:true}).click();await page.getByRole('option',{name:'资金流水',exact:true}).click();
+   await dialog().getByRole('button',{name:'应用',exact:true}).click();
+   await trade.getByRole('button',{name:'查看历史盈亏分布',exact:true}).click();
+   await expect(dialog()).toContainText('资金流水没有交易盈亏');await expect(dialog().getByRole('button',{name:'查看已平仓盈亏'})).toBeVisible();await close();
+   await trade.getByRole('button',{name:'筛选历史记录',exact:true}).click();
+   await dialog().getByRole('combobox',{name:'记录类型',exact:true}).click();await page.getByRole('option',{name:'历史挂单',exact:true}).click();
+   await dialog().getByRole('button',{name:'应用',exact:true}).click();
+   await trade.getByRole('button',{name:'查看历史盈亏分布',exact:true}).click();
+   await expect(dialog()).toContainText('历史挂单没有已实现盈亏');await close();
+   await trade.getByRole('button',{name:'筛选历史记录',exact:true}).click();
+   await dialog().getByRole('combobox',{name:'记录类型',exact:true}).click();await page.getByRole('option',{name:'已平仓',exact:true}).click();
+   await dialog().getByRole('combobox',{name:'时间范围',exact:true}).click();await page.getByRole('option',{name:'全部时间',exact:true}).click();
+   await dialog().getByRole('button',{name:'应用',exact:true}).click();
+   await trade.getByRole('button',{name:'查看历史盈亏分布',exact:true}).click();
+   for(const theme of ['light','dark'])for(const width of [375,412])for(const font of [14,21])for(const layout of ['grid','area']){
+    await page.evaluate(t=>{document.querySelector('.mobile-app').dataset.theme=t},theme);
+    await page.setViewportSize({width,height:812});await page.evaluate(f=>document.documentElement.style.fontSize=f+'px',font);
+    if(await dialog().locator('.order-pnl-grid').getAttribute('data-layout')!==layout)await dialog().getByRole('button',{name:/切换为/}).click();
+    await expect(dialog().locator('.order-pnl-grid')).toHaveAttribute('data-layout',layout);
+    await shot(`archive-pnl-${theme}-${width}-${font}-${layout}`);
+    const sizes=await dialog().locator('.order-pnl-tile').evaluateAll(els=>els.map(el=>({height:el.clientHeight,width:el.clientWidth,scroll:el.scrollWidth})));
+    assert(sizes.every(size=>size.height>=100&&size.scroll<=size.width+1),'archive heatmap tiles remain readable without overflow');
+   }
+   assert.equal(await page.evaluate(()=>localStorage.getItem('mw-archive-pnl-layout')),'area','layout preference persists');
+   await close();await page.evaluate(()=>document.documentElement.style.fontSize='14px');
+   await trade.getByRole('button',{name:/选择交易账户/}).click();await dialog().getByRole('radio',{name:/2012 年起，已归档/}).click();
+   await trade.getByRole('tab',{name:'历史',exact:true}).click();await trade.getByRole('button',{name:'查看历史盈亏分布',exact:true}).click();
+   await expect(dialog().locator('.order-pnl-total > strong')).toHaveText('+4.00');
+   await expect(dialog().locator('.order-pnl-tile')).toContainText('含原表 PL');
+   assert.deepEqual(errors,[]);assert.equal(requests.filter(r=>r.method!=='GET').length,0);
+   console.log(`Archive P&L acceptance passed: filtered full-history API scope, unknown values, 30-day/custom range retention after symbol selection, cash/pending explanation, archived account, 375/412 light/dark 100/150%; no writes (${today})`);return;
   }
   if(process.env.MOBILE_ARCHIVE_CHART_ONLY){
    archivedVisible=true;validArchiveChart=true;

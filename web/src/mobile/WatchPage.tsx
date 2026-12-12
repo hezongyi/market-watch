@@ -1,4 +1,3 @@
-import { displayClock } from "./displayTime";
 import { logEvent } from "./logs";
 import {
   memo,
@@ -76,8 +75,6 @@ type Quote = {
   snapshot?: { revision_id?: string };
   [key: string]: any;
 };
-const stamp = (value?: number | null) =>
-  value ? displayClock(value) : "等待首次通信";
 const code = (ticker: string, quote?: Quote) => {
   if (quote?.v?.short_name) return quote.v.short_name;
   const fallback = ticker.replace(/^MW[PHC]:/, "");
@@ -897,18 +894,6 @@ export default function WatchPage({
       setBusy(false);
     }
   }
-  const status = !foreground
-    ? "后台暂停"
-    : !online
-      ? "等待连接"
-      : !transport || transport.state === "idle"
-        ? "等待行情"
-        : transport.state === "open"
-          ? "已连接"
-          : transport.state === "error"
-            ? "正在重连"
-            : "连接中";
-  const last = Math.max(transport?.messageAt || 0, transport?.heartbeatAt || 0);
   const editing = draft || content.lists;
   const cacheStatus =
     loaded &&
@@ -938,14 +923,6 @@ export default function WatchPage({
           </span>
           <ChevronDown aria-hidden="true" />
         </Button>
-        <div
-          className="mobile-sse"
-          data-connected={online && transport?.state === "open"}
-          role="status"
-        >
-          <span>{status}</span>
-          <small>{last ? "最近通信 " + stamp(last) : "等待首次通信"}</small>
-        </div>
         <div className="mobile-header-actions">
           <SymbolAddButton label="添加自选" expanded={searching} onClick={() => setSearching(true)} />
         </div>
