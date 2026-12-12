@@ -1,0 +1,482 @@
+from copy import deepcopy
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
+from alerts.trading import bridge, management, service
+from alerts.trading import models as m
+from alerts.trading.candle_capture import levels, protection_level, tighter_short_stop
+from alerts.trading.schemas import (
+    ApprovePlan,
+    CandleCapture,
+    Condition,
+    ControlPlan,
+    PlanSpec,
+    SavePlan,
+)
+from test_composite_chart import populated
+from test_composite_quotes import quote_state
+from test_trading_commands import snapshot
+
+
+def test_short_levels_use_closed_reference_and_the_same_atr_buffer():
+    reference = {"start": 100, "end": 200, "high": "1.08600", "low": "1.08000",
+                 "source_confirmed": True}
+    assert levels(reference, "0.00400") == {"entry": "1.078800", "initial_sl": "1.087200"}
+
+
+def test_unconfirmed_reference_candle_cannot_create_trade_levels():
+    with pytest.raises(ValueError, match="confirmed"):
+        levels({"high": "1.2", "low": "1.1", "end": 200, "source_confirmed": False}, "0.01")
+
+
+def test_one_time_protection_uses_breakout_high_and_only_tightens_short_risk():
+    breakout = {"end": 300, "high": "1.08200", "low": "1.07800", "source_confirmed": True}
+    proposed = protection_level(breakout, "0.00400")
+    assert proposed == "1.083200"
+    assert tighter_short_stop("1.087200", proposed)
+    assert not tighter_short_stop("1.082000", proposed)
+    assert not tighter_short_stop("0", "0")
+
+
+def test_atr_and_candle_prices_must_be_finite_and_positive():
+    with pytest.raises(ValueError):
+        levels({"high": "1.2", "low": "1.1", "end": 2, "source_confirmed": True}, "0")
+
+
+def test_capture_condition_is_distinct_from_the_existing_one_shot_crossing():
+    condition = Condition.model_validate({
+        "kind": "candle_capture",
+        "source": "candle_capture_v1",
+        "capture": {"composite_id": "series", "revision_id": "revision", "calendar": "ny17",
+                    "timeframe": "H4", "max_chase_atr": "0.1"},
+    })
+    assert condition.capture.timeframe == "H4"
+    assert condition.capture.multiplier == "0.3"
+    assert condition.capture.period == 14
+
+
+def test_capture_condition_requires_a_bounded_market_chase():
+    with pytest.raises(ValueError):
+        Condition.model_validate({
+            "kind": "candle_capture",
+            "source": "candle_capture_v1",
+            "capture": {"composite_id": "series", "revision_id": "revision", "calendar": "ny17",
+                        "timeframe": "D1"},
+        })
+
+
+def test_capture_plan_uses_risk_sizing_without_fake_fixed_prices():
+    plan = PlanSpec.model_validate({
+        "title": "H4 short capture",
+        "expires_at": 1_900_000_000_000,
+        "entry_deadline": 1_900_000_000_000,
+        "max_account_risk_usd": "50",
+        "steps": [{
+            "id": "entry",
+            "condition": {"kind": "candle_capture", "source": "candle_capture_v1",
+                          "capture": {"composite_id": "series", "revision_id": "revision",
+                                      "calendar": "ny17", "timeframe": "H4", "max_chase_atr": "0.1"}},
+            "intent": {"action": "open", "symbol": "EURUSD", "rule_version": "broker-v1",
+                       "order_type": "sell_stop", "lots": "0.1", "price": None, "sl": None,
+                       "sizing": "risk_budget_usd_v1", "entry_policy": "candle_capture_v1",
+                       "max_spread": "0.0003", "max_deviation": "0.001", "max_loss_usd": "50"},
+        }],
+    })
+    assert plan.steps[0].intent.entry_policy == "candle_capture_v1"
+
+
+def test_capture_plan_cannot_use_fixed_sizing_or_a_market_order_template():
+    base = {
+        "title": "invalid capture", "expires_at": 1_900_000_000_000, "max_account_risk_usd": "50",
+        "steps": [{"id": "entry", "condition": {"kind": "candle_capture", "source": "candle_capture_v1",
+                     "capture": {"composite_id": "series", "revision_id": "revision", "calendar": "ny17",
+                                 "timeframe": "H4", "max_chase_atr": "0.1"}},
+            "intent": {"action": "open", "symbol": "EURUSD", "rule_version": "broker-v1",
+                       "order_type": "sell", "lots": "0.1", "sizing": "fixed_lots_v1",
+                       "entry_policy": "candle_capture_v1", "max_spread": "0.0003",
+                       "max_deviation": "0.001", "max_loss_usd": "50"}}],
+    }
+    with pytest.raises(ValueError):
+        PlanSpec.model_validate(base)
+
+
+@pytest.mark.parametrize("timeframe", ["H4", "D1"])
+def test_capture_sample_waits_for_confirmed_atr14_warmup(database, monkeypatch, timeframe):
+    from alerts.capabilities.context import CapabilityError
+    from alerts.composite_series import period
+    from alerts.trading.inputs import candle_capture_sample
+
+    composite_id, revision_id, _ = populated(database, monkeypatch)
+    at = 200010000
+    quote_state(database, revision_id, at, ready=True)
+    monkeypatch.setattr("alerts.composite_quotes.session_status",
+                        lambda *args: {"market_session": "scheduled_open", "calendar_verified": True})
+    monkeypatch.setattr("alerts.live_confirmation.health", lambda *args: {})
+    from alerts import composite_chart
+
+    requested_counts = []
+    chart_page = composite_chart.chart_page
+
+    def capture_page(*args, **kwargs):
+        requested_counts.append(kwargs["count"])
+        return chart_page(*args, **kwargs)
+
+    monkeypatch.setattr(composite_chart, "chart_page", capture_page)
+    with database.begin() as db:
+        from alerts.storage import CompositeRevision
+
+        revision = db.get(CompositeRevision, revision_id)
+        binding = CandleCapture(composite_id=composite_id, revision_id=revision_id,
+            calendar=revision.rules["aggregation_calendar"], timeframe=timeframe, max_chase_atr="0.1")
+        with pytest.raises(CapabilityError, match="warming up") as error:
+            candle_capture_sample(db, binding, at=at)
+        assert error.value.code == "ANALYSIS_INPUT_PENDING"
+        assert requested_counts == [16]
+        current_start, current_end = period(at, timeframe, binding.calendar)
+        assert current_end > current_start
+
+
+def test_capture_sample_uses_latest_confirmed_candle_and_shared_atr14(database, monkeypatch):
+    from alerts.composite_series import period
+    from alerts.trading.inputs import candle_capture_sample
+
+    composite_id, revision_id, _ = populated(database, monkeypatch)
+    at = 200010000
+    quote_state(database, revision_id, at, ready=True)
+    monkeypatch.setattr("alerts.composite_quotes.session_status",
+                        lambda *args: {"market_session": "scheduled_open", "calendar_verified": True})
+    monkeypatch.setattr("alerts.live_confirmation.health", lambda *args: {})
+    from alerts import composite_chart, fixed_indicators
+
+    page_reader = composite_chart.chart_page
+    requested_counts = []
+
+    def capture_page(*args, **kwargs):
+        requested_counts.append(kwargs["count"])
+        page = page_reader(*args, **kwargs)
+        timeframe = args[2] if len(args) > 2 else "H4"
+        calendar = "ny17"
+        current_start, _ = period(at, timeframe, calendar)
+        duration = 14_400_000
+        page["bars"] = [{"start": current_start - duration, "end": current_start,
+                         "high": "1.08600", "low": "1.08000", "source_confirmed": True}]
+        return page
+
+    monkeypatch.setattr(composite_chart, "chart_page", capture_page)
+    atr_run = SimpleNamespace(status="complete", id="shared-atr14", algorithm="talib")
+    monkeypatch.setattr(fixed_indicators, "request", lambda *args, **kwargs: atr_run)
+    monkeypatch.setattr(fixed_indicators, "outputs", lambda db, run, start, end: [{
+        "start": start, "initialized": True, "values": {"value": "0.00400"}}])
+    with database.begin() as db:
+        from alerts.storage import CompositeRevision
+
+        revision = db.get(CompositeRevision, revision_id)
+        binding = CandleCapture(composite_id=composite_id, revision_id=revision_id,
+            calendar=revision.rules["aggregation_calendar"], timeframe="H4", max_chase_atr="0.1")
+        sample = candle_capture_sample(db, binding, at=at)
+    assert requested_counts == [16]
+    assert sample["reference_end"] <= sample["current_bar_start"]
+    assert sample["entry"] == "1.078800"
+    assert sample["initial_sl"] == "1.087200"
+    assert sample["atr14"] == "0.00400"
+
+
+@pytest.fixture
+def capture_setup(database, monkeypatch):
+    from alerts.trading import inputs
+    from alerts.trading import models as models
+
+    composite_id, revision_id, _ = populated(database, monkeypatch)
+    snap = snapshot()
+    observed = snap.captured_at
+    sample = {"source": "candle_capture_v1", "observed_at": observed, "quote": "1.10000",
+              "epoch": 1, "mode": "stream_quote", "timeframe": "H4", "calendar": "ny17",
+              "reference_start": observed - 14_400_000, "reference_end": observed,
+              "reference_bar": {"start": observed - 14_400_000, "end": observed,
+                                "high": "1.10100", "low": "1.09000", "source_confirmed": True},
+              "atr14": "0.00100", "entry": "1.089700", "initial_sl": "1.101300",
+              "current_bar_start": observed, "current_bar_end": observed + 14_400_000,
+              "revision_id": revision_id, "input_revision": 1, "history_version_id": "history-v1",
+              "history_revision": "source-v1", "indicator_run_id": "atr-v1", "indicator_algorithm": "talib"}
+    current_sample = [dict(sample)]
+    monkeypatch.setattr(inputs, "candle_capture_sample", lambda *args, **kwargs: deepcopy(current_sample[0]))
+    with database.begin() as db:
+        acct = models.Account(identity=snap.identity.model_dump(), token_hash=bridge.digest_token("capture"),
+                              enabled=True, snapshot=snap.model_dump(), observed_at=observed,
+                              generation=1, sequence=1)
+        db.add(acct)
+        db.flush()
+        plan = service.save_plan(db, acct, SavePlan(account_id=acct.id, expected_version=0,
+            idempotency_key="save-capture", spec={
+                "title": "H4 capture", "expires_at": observed + 86_400_000,
+                "entry_deadline": observed + 86_400_000, "max_account_risk_usd": "100",
+                "steps": [{"id": "entry", "condition": {"kind": "candle_capture",
+                    "source": "candle_capture_v1", "capture": {"composite_id": composite_id,
+                        "revision_id": revision_id, "calendar": "ny17", "timeframe": "H4",
+                        "max_chase_atr": "0.1"}}, "intent": {"action": "open", "symbol": "EURUSD",
+                        "rule_version": "v1", "order_type": "sell_stop", "lots": "0.10",
+                        "price": None, "sl": None, "sizing": "risk_budget_usd_v1",
+                        "entry_policy": "candle_capture_v1", "max_spread": "0.00030",
+                        "max_deviation": "0.00020", "max_loss_usd": "50"}}],
+            }))
+        service.approve_plan(db, acct, ApprovePlan(account_id=acct.id, plan_id=plan["id"], version=1,
+            digest=plan["digest"], idempotency_key="approve-capture"))
+        service.control_plan(db, acct, ControlPlan(account_id=acct.id, plan_id=plan["id"], version=1,
+            control="activate", idempotency_key="activate-capture"))
+        management.tick(db, acct)
+        command = db.query(m.Command).filter_by(plan_id=plan["id"]).one()
+        assert command.state == "accepted"
+        assert command.payload["order_type"] == "sell_stop"
+        assert command.payload["price"] == "1.089700"
+        assert command.payload["sl"] == "1.101300"
+        assert command.payload["lots"] == "0.04"
+
+        yield db, acct, plan, command, current_sample, observed
+
+
+def test_approved_capture_enqueues_one_broker_stop_with_computed_risk_size(capture_setup, monkeypatch):
+    from alerts.storage import now_ms
+    from alerts.trading import inputs
+
+    db, acct, plan, command, current_sample, observed = capture_setup
+    with db.begin_nested():
+        # A new closed reference bar safely replaces the still-pending order.
+        command.state = "succeeded"
+        pending = {"ticket": "100", "symbol": "EURUSD", "order_type": "sell_stop", "lots": "0.04",
+                   "open_price": "1.089700", "sl": "1.101300", "tp": "0", "status": "pending",
+                   "broker_time": "native"}
+        command.result = {"order": pending}
+        acct.snapshot = {**acct.snapshot, "orders": [pending]}
+        current_sample[0].update(reference_start=observed, reference_end=observed + 14_400_000,
+            reference_bar={"start": observed, "end": observed + 14_400_000,
+                           "high": "1.10000", "low": "1.08830", "source_confirmed": True},
+            entry="1.088000", initial_sl="1.100300", current_bar_start=observed + 14_400_000,
+            current_bar_end=observed + 28_800_000)
+        management.tick(db, acct)
+        modify = next((item for item in db.query(m.Command).all() if item.payload["action"] == "modify"), None)
+        assert modify is not None, {"plan_state": db.get(m.Plan, plan["id"]).state,
+                                   "conditions": service.plan_view(db, db.get(m.Plan, plan["id"]))["conditions"],
+                                   "commands": [(c.step_id, c.state, c.payload) for c in db.query(m.Command).all()]}
+        assert modify.payload["price"] == "1.088000"
+        assert modify.payload["sl"] == "1.100300"
+
+        # Once Bid reaches the buffered entry, the signal freezes and the old
+        # pending order must be positively canceled before the market catch-up.
+        modify.state = "succeeded"
+        moved = {**pending, "open_price": "1.088000", "sl": "1.100300"}
+        modify.result = {"order": moved}
+        acct.snapshot = {**acct.snapshot, "orders": [moved]}
+        acct.snapshot["quotes"]["EURUSD"].update(bid="1.08790", ask="1.08800", observed_at=now_ms())
+        current_sample[0]["quote"] = "1.08790"
+        management.tick(db, acct)
+        cancel = db.query(m.Command).filter(m.Command.payload["action"].as_string() == "cancel").one()
+        assert cancel.payload["ticket"] == "100"
+        cancel.state = "succeeded"
+        cancel.result = {"order": {**moved, "status": "cancelled"}}
+        acct.snapshot = {**acct.snapshot, "orders": [], "history": [{**moved, "status": "cancelled"}]}
+        management.tick(db, acct)
+        catchup = db.query(m.Command).filter(
+            m.Command.payload["action"].as_string() == "open",
+            m.Command.step_id != "entry").one()
+        assert catchup.payload["order_type"] == "sell"
+        assert catchup.payload["price"] == "1.08790"
+        assert catchup.payload["sl"] == "1.100300"
+
+        # The breakout candle is consumed once, after it closes. Its high plus
+        # 0.3 ATR tightens the stop; repeated worker ticks cannot create a new target.
+        catchup.state = "succeeded"
+        position = {"ticket": "101", "symbol": "EURUSD", "order_type": "sell",
+                    "lots": catchup.payload["lots"], "open_price": "1.08790", "sl": "1.100300",
+                    "tp": "0", "status": "position", "broker_time": "native"}
+        catchup.result = {"order": position}
+        acct.snapshot = {**acct.snapshot, "orders": [position]}
+        # Reconcile the successful entry receipt to the live position before
+        # expiring the entry window, as the background worker normally does.
+        management.tick(db, acct)
+        expired_at = now_ms() - 1
+        plan_row = db.get(m.Plan, plan["id"])
+        plan_row.state = "expired"
+        approved_revision = db.get(m.Revision, (plan["id"], 1))
+        approved_revision.spec = {**approved_revision.spec, "expires_at": expired_at,
+                                  "entry_deadline": expired_at}
+        monkeypatch.setattr("alerts.composite_series.period",
+            lambda at, timeframe, calendar: (current_sample[0]["current_bar_start"] + 14_400_000,
+                                              current_sample[0]["current_bar_start"] + 28_800_000))
+        monkeypatch.setattr(inputs, "candle_capture_bar", lambda *args, **kwargs: {
+            "bar": {"start": current_sample[0]["current_bar_start"],
+                    "end": current_sample[0]["current_bar_end"], "high": "1.092000",
+                    "low": "1.087000", "source_confirmed": True},
+            "atr": "0.001000", "history_revision": "breakout-v1"})
+        management.tick(db, acct)
+        management.tick(db, acct)
+        protect = next((item for item in db.query(m.Command).all() if item.payload["action"] == "modify"
+                        and item.payload.get("ticket") == "101"), None)
+        state = service.plan_view(db, db.get(m.Plan, plan["id"]))["conditions"][0]["evidence"]
+        assert db.get(m.Plan, plan["id"]).state == "expired"
+        assert protect is not None, {"state": {key: state.get(key) for key in ("status", "triggered", "trigger_bar_start",
+                                     "current_bar_start", "protection_status", "protection_error", "reason")},
+                                     "blockers": service.state(db, acct)["blockers"],
+                                     "plan": db.get(m.Plan, plan["id"]).state,
+                                     "commands": [(c.state, c.payload["action"], c.payload.get("ticket"))
+                                                  for c in db.query(m.Command).all()]}
+        assert protect.payload["ticket"] == "101"
+        assert Decimal(protect.payload["sl"]) == Decimal("1.092300")
+        protect.state = "succeeded"
+        protected = {**position, "sl": "1.092300"}
+        protect.result = {"order": protected}
+        acct.snapshot = {**acct.snapshot, "orders": [protected]}
+        management.tick(db, acct)
+        assert db.query(m.Command).count() == 5
+        acct.snapshot = {**acct.snapshot, "orders": [{**protected, "sl": "1.091000"}]}
+        management.tick(db, acct)
+        final_state = service.plan_view(db, db.get(m.Plan, plan["id"]))["conditions"][0]["evidence"]
+        assert final_state["reason"] == "protection_receipt_snapshot_mismatch"
+        assert db.query(m.Command).count() == 5
+
+
+@pytest.fixture
+def pending_capture(capture_setup):
+    db, acct, plan, cmd, samples, at = capture_setup
+    order = {"ticket": "51", "symbol": "EURUSD", "order_type": "sell_stop", "lots": "0.04",
+             "open_price": cmd.payload["price"], "sl": cmd.payload["sl"], "tp": "0",
+             "status": "pending", "broker_time": "native"}
+    cmd.state, cmd.result = "succeeded", {"order": order}
+    acct.snapshot = {**acct.snapshot, "orders": [order]}
+    management.tick(db, acct)
+    return db, acct, db.get(m.Plan, plan["id"]), order, samples[0], at
+
+
+@pytest.mark.parametrize("mode", ["expire", "pause", "resize"])
+def test_cancel_before_replace_or_finish(pending_capture, mode):
+    db, acct, plan, order, sample, at = pending_capture
+    if mode == "expire":
+        rev = db.get(m.Revision, (plan.id, 1))
+        rev.spec = {**rev.spec, "entry_deadline": at - 1, "expires_at": at - 1}
+    elif mode == "pause":
+        plan.state = "paused_entries"
+    else:
+        sample.update(reference_start=at, entry="1.0799987", initial_sl="1.1013018")
+    management.tick(db, acct)
+    management.tick(db, acct)
+    cancel = db.query(m.Command).filter_by(state="accepted").one()
+    assert cancel.payload["action"] == "cancel"
+    assert plan.state != "expired"
+    cancel.state, cancel.result = "succeeded", {"order": {**order, "status": "cancelled"}}
+    acct.snapshot = {**acct.snapshot, "orders": [], "history": [cancel.result["order"]]}
+    management.tick(db, acct)
+    if mode == "expire":
+        assert plan.state == "expired"
+        assert db.query(m.Command).count() == 2
+        return
+    if mode == "pause":
+        assert db.query(m.Command).count() == 2
+        plan.state = "active"
+        management.tick(db, acct)
+    replacement = db.query(m.Command).filter_by(state="accepted").one().payload
+    assert replacement["action"] == "open"
+    if mode == "resize":
+        assert replacement["lots"] == "0.02"
+        assert Decimal(replacement["price"]) == Decimal("1.07999")
+        assert Decimal(replacement["sl"]) == Decimal("1.10131")
+
+
+def test_offline_fill_then_stop_is_terminal(pending_capture):
+    db, acct, plan, order, sample, at = pending_capture
+    acct.snapshot = {**acct.snapshot, "orders": [], "history": [{**order, "status": "closed", "order_type": "sell"}]}
+    for _ in range(3):
+        management.tick(db, acct)
+    assert plan.state == "completed"
+    assert db.query(m.Command).count() == 1
+
+
+def test_cancel_race_never_chases_after_fill(pending_capture):
+    db, acct, plan, order, sample, at = pending_capture
+    acct.snapshot["quotes"]["EURUSD"].update(bid="1.08969", ask="1.08979")
+    sample["quote"] = "1.08969"
+    management.tick(db, acct)
+    cancel = db.query(m.Command).filter_by(state="accepted").one()
+    cancel.state = "rejected"
+    acct.snapshot = {**acct.snapshot, "orders": [{**order, "status": "position", "order_type": "sell"}]}
+    management.tick(db, acct)
+    assert db.query(m.ConditionState).one().evidence["filled"]
+    assert db.query(m.Command).count() == 2
+
+
+def test_full_day_with_restart_and_offline_deadline(pending_capture, monkeypatch):
+    db, acct, plan, order, sample, at = pending_capture
+    for index in range(1, 7):
+        clock = at + index * 14_400_000
+        for module in ("management", "capture_management", "bridge"):
+            monkeypatch.setattr("alerts.trading." + module + ".now_ms", lambda: clock)
+        sample.update(reference_start=clock-14_400_000, current_bar_start=clock,
+                      entry=str(Decimal("1.08970") + index * Decimal("0.00001")), observed_at=clock)
+        acct.observed_at = clock
+        quote = {**acct.snapshot["quotes"]["EURUSD"], "observed_at": clock}
+        acct.snapshot = {**acct.snapshot, "captured_at": clock, "quotes": {"EURUSD": quote},
+                         "broker_online": index != 6}
+        db.flush()
+        db.expire_all()
+        management.tick(db, acct)
+        if index == 6:
+            assert plan.state == "active"
+            assert not db.query(m.Command).filter_by(state="accepted").count()
+            acct.snapshot = {**acct.snapshot, "broker_online": True}
+            management.tick(db, acct)
+        pending = db.query(m.Command).filter_by(state="accepted").one()
+        pending.state = "succeeded"
+        if index < 6:
+            assert pending.payload["action"] == "modify"
+            order = {**order, "open_price": pending.payload["price"]}
+            pending.result = {"order": order}
+            acct.snapshot = {**acct.snapshot, "orders": [order]}
+        else:
+            assert pending.payload["action"] == "cancel"
+            pending.result = {"order": {**order, "status": "cancelled"}}
+            acct.snapshot = {**acct.snapshot, "orders": [], "history": [pending.result["order"]]}
+        management.tick(db, acct)
+        management.tick(db, acct)
+    assert plan.state == "expired"
+    assert db.query(m.Command).count() == 7
+
+
+def test_fill_bar_tracks_open_time_not_reconnection():
+    from alerts.composite_series import period
+    from alerts.trading.order_target import fill_bar
+
+    binding = SimpleNamespace(timeframe="H4", calendar="ny17")
+    snapshot = {"captured_at": 1_800_000_000_000, "broker_clock": 1_800_007_200}
+    state = {"submitted_at": 1_799_910_000_000, "broker_offset": 7200}
+    order = {"open_time": "2027.01.15 00:00:00"}
+    from datetime import datetime, timezone
+    actual = int(datetime(2027, 1, 14, 22, tzinfo=timezone.utc).timestamp() * 1000)
+    assert fill_bar(snapshot, order, binding, state) == period(actual, "H4", "ny17")[0]
+    state["broker_offset"] = 3600
+    assert fill_bar(snapshot, order, binding, state) is None
+
+
+def test_native_expiry_survives_replacement(pending_capture):
+    db, acct, plan, order, sample, at = pending_capture
+    acct.snapshot = {**acct.snapshot, "pending_expiry_v1": True}
+    sample.update(reference_start=at, entry="1.0799987", initial_sl="1.1013018")
+    management.tick(db, acct)
+    cancel = db.query(m.Command).filter_by(state="accepted").one()
+    cancel.state, cancel.result = "succeeded", {"order": {**order, "status": "cancelled"}}
+    acct.snapshot = {**acct.snapshot, "orders": [], "history": [cancel.result["order"]]}
+    management.tick(db, acct)
+    new = db.query(m.Command).filter_by(state="accepted").one()
+    assert new.payload["pending_until"] == at + 86_400_000
+    assert new.expires_at < new.payload["pending_until"]
+
+
+def test_market_catchup_over_limit_is_frozen(pending_capture):
+    db, acct, plan, order, sample, at = pending_capture
+    acct.snapshot["quotes"]["EURUSD"].update(bid="1.08800", ask="1.08810")
+    sample["quote"] = "1.08800"
+    management.tick(db, acct)
+    cancel = db.query(m.Command).filter_by(state="accepted").one()
+    cancel.state, cancel.result = "succeeded", {"order": {**order, "status": "cancelled"}}
+    acct.snapshot = {**acct.snapshot, "orders": []}
+    management.tick(db, acct)
+    assert db.query(m.ConditionState).one().evidence["reason"] == "market_chase_limit"
+    assert db.query(m.Command).count() == 2

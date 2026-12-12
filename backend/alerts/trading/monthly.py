@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from ..storage import now_ms
 from . import models as m
-from .archive_query import public
+from .archive_query import net, public
 
 UTC = timezone.utc
 HOUR = 3_600_000
@@ -20,20 +20,6 @@ def decimal(value):
         return result if result.is_finite() else None
     except (InvalidOperation, ValueError, TypeError):
         return None
-
-
-def net(row):
-    facts = row.facts
-    if facts.get("net") is not None:
-        return decimal(facts["net"]), False
-    if "workbook" in facts.get("sources", []) and not any(
-        s in facts.get("sources", []) for s in ("bridge", "statement")
-    ):
-        return decimal(facts.get("profit")), True  # Original PL, not invented missing fees.
-    fields = [decimal(facts.get(k)) for k in ("profit", "commission", "swap")]
-    if "statement" in facts.get("sources", []):
-        fields.append(decimal(facts.get("tax")))
-    return (sum(fields, Decimal(0)), False) if all(v is not None for v in fields) else (None, False)
 
 
 def zone(acct):

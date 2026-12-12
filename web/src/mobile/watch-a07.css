@@ -36,7 +36,7 @@
 .mobile-watch-title {
   min-height: 64px;
   padding: 4px 16px 6px;
-  grid-template-columns: minmax(0, 1fr) auto minmax(44px, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 6px;
 }
 .mobile-watch .mobile-group-button {
@@ -58,33 +58,6 @@
 .mobile-watch .mobile-group-button svg {
   width: 16px;
   height: 16px;
-}
-.mobile-watch .mobile-sse small { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.mobile-watch .mobile-sse {
-  font-size: 0.857143rem;
-  gap: 3px;
-  line-height: 1.4;
-}
-.mobile-watch .mobile-sse small {
-  font-size: 0.785714rem;
-  line-height: 1.4;
-  margin-top: 3px;
-}
-.mobile-watch .mobile-sse > span {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-.mobile-watch .mobile-sse > span:before {
-  content: "";
-  width: 5px;
-  height: 5px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--warning);
-}
-.mobile-watch .mobile-sse[data-connected="true"] > span:before {
-  background: var(--up);
 }
 .mobile-watch-list {
   padding: 0 16px 20px;
@@ -623,12 +596,6 @@
 @container (max-width:22em) {
   .mobile-watch-title {
     grid-template-columns: minmax(0, 1fr) auto;
-  }
-  .mobile-watch .mobile-sse {
-    grid-column: 1/-1;
-    grid-row: 2;
-    margin-top: 2px;
-    justify-self: center;
   }
     .mobile-app .mobile-watch-row {
     grid-template-columns: minmax(0, 1fr) auto;

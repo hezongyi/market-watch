@@ -24,6 +24,8 @@ def record(db, batch):
             any(not row.complete or row.timestamp + 60000 > batch.checkpoint for row in batch.rows)):
         raise ValueError("Confirmed M1 needs a successful bounded source checkpoint")
     expected_volume = ("price_count", "quotes") if source.source == "oanda" else ("quantity", "source_quantity")
+    if source.source == "mt4":
+        expected_volume = ("unavailable", None)
     if (batch.volume_kind, batch.volume_unit) != expected_volume:
         raise ValueError("Source M1 volume identity mismatch")
     db.execute(_insert(db)(SourceSeries).values(id=source.key, identity=source.model_dump())

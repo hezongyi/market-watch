@@ -19,3 +19,13 @@ def usd_rate(account, at):
     if not 0 < bid <= ask:
         raise CapabilityError("FX_QUOTE_INVALID", "Invalid broker USDCHF Bid/Ask")
     return Decimal(1) / bid
+
+
+def usd_tick_value(account, rule, at):
+    """The MT4 monetary tick value stays in deposit currency for equity."""
+    if rule.get("symbol") == "BTCUSD":
+        size = Decimal(rule.get("usd_contract_size") or "0")
+        if size <= 0:
+            raise CapabilityError("INSTRUMENT_CHANGED", "Linear USD BTC contract is unavailable")
+        return Decimal(rule["tick_size"]) * size
+    return Decimal(rule["tick_value"]) * usd_rate(account, at)

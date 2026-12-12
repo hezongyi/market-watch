@@ -100,6 +100,7 @@ export default function DataContinuationSheet({
   const signature = catalogId + ":" + (match ? matchKey(match) : "hydrate");
   const checked = check?.key === signature ? check.result : undefined;
   const creating = !valid.length || newMapping;
+  const chosen = valid.find((item) => item.id === mappingId);
   useEffect(() => {
     if (!row || mappingId || savedId) return;
     if (
@@ -243,7 +244,7 @@ export default function DataContinuationSheet({
       <div className="data-workflow-form">
         <div className="data-selection">
           <strong>{managedCode(dataset)}</strong>
-          <span>{sourceLabel(dataset.source_display) || sourceName(dataset.identity.source)} → OANDA Practice</span>
+          <span>{sourceLabel(dataset.source_display) || sourceName(dataset.identity.source)} → {chosen?.target_source_display || (creating ? "OANDA Practice" : "待选择")}</span>
         </div>
         <DataFeedback
           error={current.error || command.error || checkError}
@@ -259,10 +260,10 @@ export default function DataContinuationSheet({
             disabled={command.busy || unknown}
             items={[
               { value: "", label: "请选择实时配置" },
-              { value: "new", label: "核对其他实时品种" },
+              { value: "new", label: "核对 OANDA 品种" },
               ...valid.map((item) => ({
                 value: item.id,
-                label: `${item.target_display_symbol || item.target_identity.provider_symbol} · ${item.id.slice(0, 8)}`,
+                label: `${item.target_source_display || "OANDA"} · ${item.target_display_symbol || item.target_identity.provider_symbol} · ${item.id.slice(0, 6)}`,
               })),
             ]}
             onChange={(id) => {
@@ -273,6 +274,7 @@ export default function DataContinuationSheet({
             }}
           />
         )}
+        {chosen?.terminal_status && <p className="data-caption" role="status">{chosen.terminal_status}</p>}
         {!mappingId && creating && (
           <FieldGroup>
             <DataInput
@@ -352,7 +354,7 @@ export default function DataContinuationSheet({
             </DataMore>
           </FieldGroup>
         )}
-        {(!catalog.data?.items.length || unsupported) && (
+        {creating && (!catalog.data?.items.length || unsupported) && (
           <Button
             variant="outline"
             disabled={!online || command.busy}
