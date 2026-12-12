@@ -202,6 +202,32 @@ const server = http.createServer(async (req, res) => {
   await page.screenshot({ path: path.join(out, name + '.png') });
  };
  try {
+  if (process.env.MOBILE_CAPTURE_ONLY) {
+   account.capture_sources = { EURUSD: { composite_id: 'series', revision_id: 'source', calendar: 'ny17' } };
+   await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+   await trade.getByRole('tab',{name:'计划',exact:true}).click();
+   await trade.getByRole('button',{name:'新建交易计划'}).click();
+   await dialog().getByRole('combobox',{name:'订单类型'}).click();
+   await page.getByRole('option',{name:'回撤做空'}).click();
+   await dialog().locator('#trade-lots').fill('0.10');
+   await dialog().locator('#trade-chase').fill('0.1');
+   await shot('capture-entry');
+   await dialog().getByRole('button',{name:/下一步/}).click();
+   for (const [id,value] of [['spread','0.00030'],['deviation','0.00020'],['loss','50'],['risk','100']])
+     await dialog().locator('#trade-'+id).fill(value);
+   await dialog().getByRole('button',{name:'保存并审阅'}).click();
+   await expect(dialog().getByText('保护一次')).toBeVisible();
+   await shot('capture-review');
+   await dialog().getByRole('button',{name:/批准并启用/}).click();
+   await expect(dialog().getByRole('status')).toContainText('计划已启用');
+   assert.equal(saved.spec.steps[0].condition.capture.timeframe, 'H4');
+   assert.equal(saved.spec.steps[0].intent.order_type, 'sell_stop');
+   assert.equal(requests.filter(r=>r.path === '/api/trading/commands').length, 0);
+   assert.equal(requests.filter(r=>r.path === '/api/trading/control')[0].body.control, 'activate');
+   assert.deepEqual(errors, []);
+   console.log('Mobile capture passed');
+   return;
+  }
   if(process.env.MOBILE_MONTHLY_ONLY){
    dual=true;archivedVisible=true;
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');

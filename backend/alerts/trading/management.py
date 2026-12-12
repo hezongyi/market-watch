@@ -11,6 +11,7 @@ from . import models as m
 from .conditions import crossing
 from .domain import ACTIVE, blockers, fail, order_hash
 from .exits import fractional_lots
+from .order_target import entry_command
 from .schemas import PlanSpec, SubmitCommand
 from .service import event
 
@@ -19,8 +20,7 @@ def resolve_position(db, acct, plan_id, version, intent):
     payload = intent.model_dump(mode="json", exclude_unset=True)
     if not intent.position_step:
         return payload
-    entry = db.scalar(select(m.Command).where(m.Command.plan_id == plan_id, m.Command.version == version,
-                         m.Command.step_id == intent.position_step))
+    entry = entry_command(db, plan_id, version, intent.position_step)
     if not entry or entry.state != "succeeded" or not (entry.result or {}).get("order"):
         fail("DEPENDENCY_PENDING", "Original entry has no confirmed broker quantity")
     original = entry.result["order"]
@@ -112,7 +112,7 @@ def tick(db, acct):
                                                                  m.Command.state.in_(ACTIVE))):
         return
     for plan in db.scalars(select(m.Plan).where(m.Plan.account_id == acct.id,
-                         m.Plan.state.in_({"active", "paused_entries", "expiring"}))):
+                         m.Plan.state.in_({"active", "paused_entries", "expiring", "expired"}))):
         try:
             spec = PlanSpec.model_validate(db.get(m.Revision, (plan.id, plan.approved_version)).spec)
         except ValidationError:
@@ -121,8 +121,19 @@ def tick(db, acct):
             continue
         entry_closed = now_ms() >= (spec.entry_deadline or spec.expires_at)
         ended = now_ms() >= spec.expires_at
+        capture = next((s for s in spec.steps if s.condition.capture), None)
+        if capture:
+            from .capture_management import process
+
+            if process(db, acct, plan, spec, capture):
+                return
+            state = db.get(m.ConditionState, (plan.id, plan.approved_version, capture.id)).evidence
+            if ended or not state.get("filled") or state["status"] in {"needs_review", "completed"}:
+                continue
+        elif plan.state == "expired":
+            continue
         pending_expiry = []
-        if entry_closed:
+        if entry_closed and not capture:
             failed_expiry = False
             for expiry in (s for s in spec.steps if s.condition.kind == "expiry"):
                 command = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
@@ -157,20 +168,24 @@ def tick(db, acct):
             if failed_expiry:
                 continue
             if ended and not pending_expiry:
+                newly_expired = plan.state != "expired"
                 plan.state = "expired"
                 from .reconciliation import broker_review
 
-                commands = db.scalars(select(m.Command).where(m.Command.plan_id == plan.id,
-                                                               m.Command.version == plan.approved_version)).all()
-                facts = broker_review(acct, commands)
-                event(db, acct, "plan_expired", {"existing_positions_unchanged": True,
-                      "broker_orders_at_deadline": facts["orders"], "unmatched_tickets": facts["unmatched_tickets"],
-                      "history_truncated": facts["history_truncated"]}, plan_id=plan.id)
+                if newly_expired:
+                    commands = db.scalars(select(m.Command).where(m.Command.plan_id == plan.id,
+                                                                   m.Command.version == plan.approved_version)).all()
+                    facts = broker_review(acct, commands)
+                    event(db, acct, "plan_expired", {"existing_positions_unchanged": True,
+                          "broker_orders_at_deadline": facts["orders"], "unmatched_tickets": facts["unmatched_tickets"],
+                          "history_truncated": facts["history_truncated"]}, plan_id=plan.id)
                 continue
-            if ended:
+            if ended and pending_expiry:
                 plan.state = "expiring"
         ready = []
         for step in spec.steps:
+            if step.condition.capture:
+                continue
             if step.condition.kind == "expiry" and step not in pending_expiry:
                 continue
             if ended and step.condition.kind != "expiry":
@@ -214,8 +229,7 @@ def tick(db, acct):
             elif step.condition.drawing:
                 from .drawing_exit import observed_cross
 
-                entry = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id, m.Command.version == plan.approved_version,
-                    m.Command.step_id == step.intent.position_step, m.Command.state == "succeeded"))
+                entry = entry_command(db, plan.id, plan.approved_version, step.intent.position_step)
                 if not entry:
                     continue
                 order = (entry.result or {}).get("order", {})
@@ -242,9 +256,7 @@ def tick(db, acct):
                             continue
                         price = quote["bid"]
                         if step.condition.source == "mt4_r_v1":
-                            entry = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
-                                m.Command.version == plan.approved_version, m.Command.step_id == step.intent.position_step,
-                                m.Command.state == "succeeded"))
+                            entry = entry_command(db, plan.id, plan.approved_version, step.intent.position_step)
                             if not entry or not (entry.result or {}).get("order"):
                                 continue
                             original = filled_order(db, acct, entry)

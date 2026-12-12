@@ -4,7 +4,7 @@
 // Project changes: exact demo binding, atomic snapshots, durable UUID journal,
 // generation/deadline fencing, ticket preconditions, omitted protection retention.
 #property strict
-#property version "1.104"
+#property version "1.105"
 #include "QuoteClock.mqh"
 
 input string TerminalId = "SET-ISOLATED-DEMO-ID";
@@ -147,7 +147,7 @@ void Publish() {
    }
    if(balance!=AccountBalance() || credit!=AccountCredit() || OrdersHistoryTotal()!=historyTotal) complete=false;
    Atomic("snapshot.json","{\"identity\":"+Identity()+",\"sequence\":1,\"captured_at\":"+IntegerToString(utc)+
-      ",\"broker_credit\":"+N(credit)+",\"closed_net\":"+N(closedNet)+",\"cash_operations\":"+cash+"],\"broker_clock\":"+IntegerToString((long)TimeCurrent())+",\"ea_online\":true,\"broker_online\":"+B(IsConnected())+",\"trading_allowed\":"+B(Permitted())+
+      ",\"pending_expiry_v1\":true,\"broker_credit\":"+N(credit)+",\"closed_net\":"+N(closedNet)+",\"cash_operations\":"+cash+"],\"broker_clock\":"+IntegerToString((long)TimeCurrent())+",\"ea_online\":true,\"broker_online\":"+B(IsConnected())+",\"trading_allowed\":"+B(Permitted())+
       ",\"balance\":"+N(balance)+",\"equity\":"+N(AccountEquity())+",\"free_margin\":"+N(AccountFreeMargin())+
       ",\"instruments\":"+rules+"],\"quotes\":"+quotes+"},\"usd_chf_quote\":"+(AccountCurrency()=="CHF"?QuoteJson("USDCHF"):"null")+",\"orders\":"+orders+"],\"history\":"+history+
       "],\"history_from\":null,\"history_truncated\":true,\"complete\":"+B(complete)+",\"errors\":[]}");
@@ -182,7 +182,8 @@ bool RecoverCancellation(string &p[]) {
 }
 void Execute() {
    string text=Read("command.tsv"); if(text=="") return;
-   string p[]; if(StringSplit(text,'\t',p)!=27) return;
+   string p[]; int fields=StringSplit(text,'\t',p);
+   if(fields!=27 && fields!=28) return;
    string id=p[1],hash=p[2];
    if(StringLen(id)!=36 || StringFind(id,"\\")>=0 || StringFind(id,"/")>=0) return;
    if(FileIsExist(root+id+".result.json")) {
@@ -219,6 +220,13 @@ void Execute() {
    int ticket=(int)StringToInteger(p[16]); double lots=StringToDouble(p[12]);
    double price=StringToDouble(p[13]),sl=StringToDouble(p[14]),tp=StringToDouble(p[15]);
    double originalLots=0; datetime expiry=0;
+   if(fields==28) {
+      long remaining=StringToInteger(p[27])-(long)TimeGMT();
+      if(remaining<=0 || action!="open" || type!=OP_SELLSTOP) {
+         Result(id,hash,"rejected","invalid pending deadline",false);return;
+      }
+      expiry=(datetime)((long)TimeCurrent()+remaining);
+   }
    if(action!="open") {
       if(!OrderSelect(ticket,SELECT_BY_TICKET) || OrderCloseTime()!=0 || OrderSymbol()!=s ||
          MathAbs(OrderLots()-StringToDouble(p[17]))>0.00000001 || MathAbs(OrderOpenPrice()-StringToDouble(p[18]))>tick/2 ||
@@ -276,7 +284,7 @@ void Execute() {
    if(!Atomic(id+".executing",hash)) return;
    int slip=(int)MathFloor(deviation/point),error=0; bool ok=false;
    ResetLastError();
-   if(action=="open") {ticket=OrderSend(s,type,lots,price,slip,sl,tp,"MW:"+StringSubstr(id,0,20),0,0);ok=ticket>=0;}
+   if(action=="open") {ticket=OrderSend(s,type,lots,price,slip,sl,tp,"MW:"+StringSubstr(id,0,20),0,expiry);ok=ticket>=0;}
    else if(action=="modify") ok=OrderModify(ticket,price,sl,tp,expiry);
    else if(action=="cancel") ok=OrderDelete(ticket);
    else if(action=="close") ok=OrderClose(ticket,lots,type==OP_BUY?bid:ask,slip);

@@ -62,6 +62,39 @@ H4, including an input outage. Recovery and threshold/version/epoch changes rese
 baseline; they cannot create a synthetic crossing. Plan condition evidence exposes availability.
 The actual live full-origin warmup path still needs acceptance evidence.
 
+Candidate `candle_capture_v1` is a separately approved, single-entry short plan. Its condition
+uses `kind="candle_capture"`, `source="candle_capture_v1"`, and a pinned `capture` binding:
+
+```json
+{"kind":"candle_capture","source":"candle_capture_v1","capture":{
+  "composite_id":"<composite>","revision_id":"<revision>",
+  "calendar":"ny17","timeframe":"H4","period":14,
+  "multiplier":"0.3","max_chase_atr":"0.1"}}
+```
+
+The associated opening intent must use `entry_policy="candle_capture_v1"`,
+`order_type="sell_stop"`, and `sizing="risk_budget_usd_v1"`; fixed price and SL are omitted
+from the draft because the approved reference candle supplies them. Supported periods are H4
+and D1. The worker selects the latest confirmed closed candle, computes its shared ATR14, then
+sets entry to low minus 0.3 ATR and initial SL to high plus 0.3 ATR. It requests enough bars to
+warm the indicator; missing history/confirmation leaves the condition pending and creates no
+order. Every new closed candle rolls an untriggered pending stop only after authoritative
+order reconciliation. A quote crossing freezes one opportunity. If the old stop is still
+pending, the worker confirms its cancellation before considering one market catch-up, bounded
+by `max_chase_atr` and freshly sized against the approved risk budget. Before each pending
+order action, the self-built source quote must remain within the approved `max_deviation` of
+the MT4 Bid; a larger gap pauses the plan for source/broker mapping review.
+
+After a confirmed fill, the next confirmed breakout candle can produce one protective SL at
+its high plus 0.3 ATR. The target is frozen and can only tighten the short stop; a non-improving
+target ends the protection step. Unknown/failed receipt or a conflicting broker snapshot moves
+the plan to review. `ConditionState.evidence` exposes lifecycle states such as `waiting`,
+`updating`, `cancel_before_market`, `market_catchup`, `entry_filled`, `managing`,
+`protection_pending`, `needs_review`, and `expired`, plus the selected candle, prices, command
+IDs and one-time protection result. Entry expiry/pause cancels pending entry work while an
+already filled position continues its broker SL/protection reconciliation. This is a code
+candidate; it has not been verified against a live MT4 terminal or authorized for live orders.
+
 `root_policy=fixed_sl_v1` preserves the explicit approved SL. The optional
 `submit_observed_h4_demo_v1` freezes the observed current H4 root at submission; this is an
 explicit Demo candidate, not confirmation of the original strategy's root-freeze policy.
@@ -125,3 +158,10 @@ original observed amount and timestamp plus the comparison value adjusted for la
 transfers. If a balance/credit movement arrives before the matching cash or realized-trade
 history, the reference and automatic latch wait for settlement. New risk remains blocked
 until the evidence agrees. Chart period selection has no effect on the execution reference.
+
+
+### 动态值守查询
+
+账户状态的 `capture_sources` 只列出可唯一绑定的活跃自建行情。计划视图的 `watch` 给出已批准版本的入场参考、止损、手数、关联 ticket、成交标记、保护状态和需要核对的原因。具体字段随阶段出现。未启用的草稿可以为空对象。MCP 保存草稿后由用户在手机上批准。动态入场仅由后台执行，勿手动提交入场步骤。
+
+`paused_entries` 由执行器确认撤单，暂停本身不代表已经撤完。已成交机会不重入。`completed` 表示已核实全部平仓。新 EA 可接收券商原生到期请求，`native_deadline` 表示请求的截止时间，券商实际结果仍需核对。旧 EA 依赖在线撤单。

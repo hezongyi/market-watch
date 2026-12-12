@@ -22,7 +22,7 @@ import { HeaderIconButton } from "../components/HeaderIconButton";
 import TradingOverview from "./TradingOverview";
 import TradingOrderSheet from "./TradingOrderSheet";
 import TradingPlanSheet from "./TradingPlanSheet";
-import { accountMode, actions, planPhases, phases, trading, type Account, type Intent, type Order, type Plan, type TradingSession } from "./trading";
+import { accountMode, actions, watchPhase, phases, trading, type Account, type Intent, type Order, type Plan, type TradingSession } from "./trading";
 import { TradingOrderFacts, TradingOrderList } from "./TradingOrderList";
 
 const accountPreference = "trading-account-selection";
@@ -227,7 +227,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
   function planRow(p: Plan) {
     const uncertain = p.commands.find(command => command.state === "unknown");
     return <Button variant="ghost" className="trading-plan-row" key={p.id} onClick={() => open({ kind: "plan", plan: p })}>
-      <span><strong>{p.spec.title}</strong><small>{uncertain ? `${actions[uncertain.payload.action]}结果待核对` : planPhases[p.state] || p.state} · v{p.version}{p.approved_version && p.approved_version !== p.version ? ` · 仍按 v${p.approved_version} 管理` : ""}</small></span>
+      <span><strong>{p.spec.title}</strong><small>{uncertain ? `${actions[uncertain.payload.action]}结果待核对` : watchPhase(p)} · v{p.version}{p.approved_version && p.approved_version !== p.version ? ` · 仍按 v${p.approved_version} 管理` : ""}</small></span>
       <ChevronRight aria-hidden="true" />
     </Button>;
   }

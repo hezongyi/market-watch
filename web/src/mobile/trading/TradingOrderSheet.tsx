@@ -26,6 +26,11 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
   const [price, setPrice] = useState(""), [sl, setSl] = useState(""), [tp, setTp] = useState("");
   const [spread, setSpread] = useState(""), [deviation, setDeviation] = useState("");
   const [loss, setLoss] = useState(""), [risk, setRisk] = useState("");
+  const [timeframe, setTimeframe] = useState("H4"), [hours, setHours] = useState("24");
+  const [chase, setChase] = useState("");
+  const [target, setTarget] = useState<Plan["watch"]>();
+  const capture = action === "open" && type === "capture";
+  const source = account.capture_sources?.[symbol];
   const [minutes, setMinutes] = useState("30");
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [plan, setPlan] = useState<Plan>(), [result, setResult] = useState("");
@@ -51,12 +56,20 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
         ...(action === "close" ? { lots } : {}),
         ...(action === "modify" ? { ...(sl ? { sl } : {}), ...(tp ? { tp } : {}), ...(price ? { price } : {}) } : {}),
       };
-      request.current = { account_id: account.id, expected_version: 0, idempotency_key: keys.current.save,
+      if (capture && (!source || !(Number(chase) > 0))) throw new Error("请选择有效行情源并填写最大追入距离");
+      request.current = capture ? { account_id: account.id, expected_version: 0, idempotency_key: keys.current.save,
+        spec: { title: `${symbol} · ${timeframe} 回撤做空`, expires_at: Date.now() + Number(hours) * 3600000,
+          max_account_risk_usd: risk, notify_ntfy: true, steps: [{ id: "entry",
+            condition: { kind: "candle_capture", source: "candle_capture_v1", capture: { ...source, timeframe, max_chase_atr: chase } },
+            intent: { action, symbol, rule_version: instrument.version, max_spread: spread, max_deviation: deviation,
+              max_loss_usd: loss, order_type: "sell_stop", lots, sizing: "risk_budget_usd_v1", entry_policy: "candle_capture_v1" } }] }
+      } : { account_id: account.id, expected_version: 0, idempotency_key: keys.current.save,
         spec: { title: `${actions[action]} ${symbol}`, expires_at: Date.now() + Number(minutes) * 60_000,
           max_account_risk_usd: risk, steps: [{ id: "manual", intent }] } };
     }
     const saved = await trading.save(request.current); setPlan(saved); changed();
     const preview = await trading.preview(account.id, saved.id);
+    setTarget(preview.steps?.[0]?.check?.target);
     if (preview.issues.length) throw new Error(preview.steps?.find(s => s.error?.message)?.error?.message || preview.issues.join("、"));
   }
   const locked = busy || request.current !== undefined;
@@ -84,29 +97,37 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
       {stage === "order" ? <FieldGroup>
         {action === "open" && <>
           <div className="trading-field-pair"><Field><FieldLabel htmlFor="trade-symbol">品种</FieldLabel><MobileSelect id="trade-symbol" disabled={locked} label="交易品种" value={symbol} onChange={v => edit(setSymbol, v)} items={instruments.map(i => ({ value: i.symbol, label: i.symbol }))} /></Field>
-          <Field><FieldLabel htmlFor="trade-type">订单类型</FieldLabel><MobileSelect id="trade-type" disabled={locked} label="订单类型" value={type} onChange={v => edit(setType, v)} items={orderTypes} /></Field></div>
+          <Field><FieldLabel htmlFor="trade-type">订单类型</FieldLabel><MobileSelect id="trade-type" disabled={locked} label="订单类型" value={type} onChange={v => edit(setType, v)} items={[...orderTypes, { value: "capture", label: "回撤做空" }]} /></Field></div>
+          {capture && <>
+            <div className="trading-field-pair">{[["周期", timeframe, setTimeframe, ["H4", "D1"]], ["入场期限", hours, setHours, ["12", "24"]]].map(([label, value, setter, values]) =>
+              <Field key={String(label)}><FieldLabel>{String(label)}</FieldLabel><MobileSelect label={String(label)} disabled={locked} value={String(value)}
+                onChange={v => edit(setter as typeof setHours, v)} items={(values as string[]).map(v => ({ value: v, label: label === "周期" ? v : v + " 小时" }))} /></Field>)}</div>
+            <p className="more-description">前一根收盘低点下方挂空，高点上方止损。两侧各留 0.3 × ATR14。</p>
+            {!source && <p role="alert">此品种没有唯一可用的自建行情源</p>}
+            {field("trade-chase", "最大追入距离（ATR 倍数）", chase, setChase)}
+          </>}
           {quote && <p className="more-description">Bid {formatPrice(quote.bid)} · Ask {formatPrice(quote.ask)} · {quote.observed_at ? displayTime(quote.observed_at, true) : "时间未知"}</p>}
         </>}
         {(action === "open" || action === "close") && <>
-          {field("trade-lots", "手数", lots, setLots)}
+          {field("trade-lots", capture ? "手数上限" : "手数", lots, setLots)}
           {action === "close" && <p className="more-description">当前 {order?.lots} 手。填入较小的手数可部分平仓。</p>}
         </>}
-        {(action === "open" || action === "modify") && <>
+        {!capture && (action === "open" || action === "modify") && <>
           {field("trade-price", action === "open" && ["buy", "sell"].includes(type) ? "市价参考" : "订单价格", price, setPrice, action === "open")}
           <div className="trading-field-pair">{field("trade-sl", "止损", sl, setSl, action === "open")}
             {field("trade-tp", action === "open" ? "止盈（选填）" : "止盈", tp, setTp, false)}</div>
           {action === "modify" && <p className="more-description">留空保留原值。须保留止损，止盈填 0 可清除。</p>}
         </>}
-        <Button type="submit" disabled={busy || !online}>下一步：风险限制</Button>
+        <Button type="submit" disabled={busy || !online || (capture && !source)}>下一步：风险限制</Button>
       </FieldGroup> : <FieldGroup>
-        <p className="more-description">{symbol}{action === "open" && ` · ${orderTypes.find(t => t.value === type)?.label}`}{(action === "open" || action === "close") && ` · ${lots} 手`}</p>
+        <p className="more-description">{symbol}{capture ? ` · ${timeframe} 回撤做空 · 上限` : action === "open" && ` · ${orderTypes.find(t => t.value === type)?.label}`}{(action === "open" || action === "close") && ` · ${lots} 手`}</p>
         {account.identity.currency === "CHF" && <p className="more-description">风险上限以 USD 填写，按券商 USDCHF Bid 换算。汇率过期时暂停新增风险。</p>}
         <div className="trading-field-pair">{field("trade-loss", "单步风险上限 USD", loss, setLoss)}
           {field("trade-risk", "账户累计风险上限 USD", risk, setRisk)}</div>
         <div className="trading-field-pair">{field("trade-spread", "最大点差", spread, setSpread)}
           {field("trade-deviation", "最大成交偏离", deviation, setDeviation)}</div>
         <p className="more-description">点差和成交偏离均按品种的价格单位填写。</p>
-        {field("trade-expiry", "有效分钟", minutes, setMinutes)}
+        {!capture && field("trade-expiry", "有效分钟", minutes, setMinutes)}
         <div className="trading-form-actions">
           {action !== "cancel" && <Button type="button" variant="outline" disabled={locked} onClick={() => { setError(""); setStage("order"); }}>上一步</Button>}
           <Button type="submit" disabled={busy || !online}>{busy ? "正在预检…" : "保存并审阅"}</Button>
@@ -114,6 +135,7 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
         {request.current !== undefined && <Button type="button" variant="outline" disabled={busy} onClick={() => { request.current = undefined; keys.current.save = crypto.randomUUID(); redraw(n => n + 1); }}>重新填写意图</Button>}
       </FieldGroup>}
     </form> : <>
+      {target && <p className="trading-review">参考入场 {target.entry} · 止损 {target.initial_sl} · {target.lots} 手</p>}
       <PlanSummary spec={plan.spec} />
       <p className="more-description">{executable ? `确认后提交版本 ${plan.version}。受理后请查看券商结果。` : "草稿已保存，当前账户尚不能执行。可稍后从计划页审阅。"}</p>
       {!result && executable && <Button disabled={busy || !online} onClick={() => void perform(async () => {
@@ -123,11 +145,16 @@ export default function TradingOrderSheet({ account, order, action = "open", onl
           await trading.approve(account.id, plan, keys.current.approve);
           approvalDone.current = true;
         }
+        if (capture) {
+          await trading.control(account.id, { ...plan, approved_version: plan.version }, "activate", keys.current.submit);
+          setResult("计划已启用 · 可在计划页查看值守进度");
+          dirty.current = false; stateChanged(false, false); changed(); return;
+        }
         submitAttempted.current = true;
         const command = await trading.submit(account.id, plan, "manual", keys.current.submit);
         setResult(`${phases[command.state] || command.state} · ${command.id}`);
         dirty.current = false; stateChanged(false, false); changed();
-      })}>{busy ? "提交中…" : submitAttempted.current ? "查询同一请求" : `确认提交到${accountMode(account)}账户`}</Button>}
+      })}>{busy ? "提交中…" : capture ? `批准并启用${accountMode(account)}值守` : submitAttempted.current ? "查询同一请求" : `确认提交到${accountMode(account)}账户`}</Button>}
     </>}
     {result && <p role="status">{result}</p>}
     {error && <p role="alert" className="mobile-inline-error">{error}</p>}
