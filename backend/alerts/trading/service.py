@@ -559,21 +559,12 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
         from .order_target import risk_size
 
         payload["lots"] = risk_size(acct, step.intent, payload["price"], payload["sl"], now_ms())
-    check_intent(acct, payload, now_ms(), risk_limit=spec.max_account_risk_usd)
-    if payload["action"] == "open":
-        from .exits import check_exit_sizes
-        from .supervision import require_runtime
+    from .commands import register
 
-        require_runtime(db, spec.model_dump())
-        rule = next(r for r in acct.snapshot["instruments"] if r["symbol"] == step.intent.symbol)
-        check_exit_sizes(spec, step.id, Decimal(payload["lots"]), rule)
     deadline = cutoff if payload["action"] == "open" else spec.expires_at
-    cmd = m.Command(id=uid(), account_id=acct.id, request_id=q.idempotency_key,
-                    plan_id=row.id, version=q.version, step_id=step.id, intent_hash=expected,
-                    payload=payload, state="accepted", expires_at=now_ms() + 30_000 if expiry_step else min(deadline, now_ms() + 30_000))
-    db.add(cmd)
-    db.flush()
-    event(db, acct, "command_accepted", {"state": "accepted", "trigger_evidence": trigger_evidence}, plan_id=row.id, command_id=cmd.id)
+    cmd = register(db, acct, row, spec, step, payload, at=now_ms(), request_id=q.idempotency_key,
+                   command_step=step.id, intent_hash=expected, deadline=now_ms() + 30000 if expiry_step else deadline,
+                   evidence={"trigger_evidence": trigger_evidence})
     return command_view(cmd)
 
 

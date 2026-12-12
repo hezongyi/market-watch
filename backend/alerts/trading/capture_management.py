@@ -6,10 +6,10 @@ from decimal import Decimal
 from sqlalchemy import select
 
 from ..capabilities.context import CapabilityError
-from ..storage import now_ms, uid
+from ..storage import now_ms
 from . import models as m
 from .candle_capture import protection_level, tighter_short_stop
-from .domain import check_intent, digest, fail, order_hash
+from .domain import digest, fail, order_hash
 from .order_target import (
     broker_offset,
     contract,
@@ -40,25 +40,17 @@ def _enqueue(db, acct, plan, spec, step, payload, key, *, expires_at, first=Fals
     request_id = f"capture:{plan.id}:{plan.approved_version}:{suffix}"
     existing = db.scalar(select(m.Command).where(m.Command.account_id == acct.id,
                                                   m.Command.request_id == request_id))
-    if existing:
-        return existing
-    normalized = Action.model_validate(payload).model_dump(mode="json", exclude_unset=True)
-    check_intent(acct, normalized, now_ms(), risk_limit=spec.max_account_risk_usd)
-    if payload["action"] == "open":
-        from .exits import check_exit_sizes
-        from .supervision import require_runtime
+    from .commands import register
 
-        require_runtime(db, spec.model_dump())
-        check_exit_sizes(spec, step.id, Decimal(payload["lots"]), contract(acct, step.intent))
-    cmd = m.Command(id=uid(), account_id=acct.id, request_id=request_id,
-        plan_id=plan.id, version=plan.approved_version, step_id=command_step,
-        intent_hash=digest(normalized), payload=normalized, state="accepted",
-        expires_at=min(expires_at, now_ms() + 30000), updated_at=now_ms())
-    db.add(cmd)
-    db.flush()
-    event(db, acct, "command_accepted", {"state": "accepted", "capture_key": key},
-          plan_id=plan.id, command_id=cmd.id)
-    return cmd
+    normalized = Action.model_validate(payload).model_dump(mode="json", exclude_unset=True)
+    expected = digest(normalized)
+    if existing:
+        if existing.intent_hash != expected:
+            fail("IDEMPOTENCY_CONFLICT", "Request ID already has another intent")
+        return existing
+    return register(db, acct, plan, spec, step, normalized, at=now_ms(), request_id=request_id,
+                    command_step=command_step, intent_hash=expected, deadline=expires_at,
+                    evidence={"capture_key": key})
 
 
 def _intent_base(step):
