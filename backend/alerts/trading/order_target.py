@@ -1,0 +1,83 @@
+"""Translate approved reference levels to broker-executable targets."""
+from datetime import datetime, timezone
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+
+from sqlalchemy import select
+
+from . import models as m
+from .domain import fail
+from .money import usd_tick_value
+
+
+def contract(acct, intent):
+    for rule in acct.snapshot["instruments"]:
+        if rule["symbol"] == intent.symbol and rule["version"] == intent.rule_version:
+            return rule
+    fail("INSTRUMENT_CHANGED", "Approved broker contract unavailable")
+
+
+def price(value, rule, *, up):
+    step = Decimal(rule["tick_size"])
+    amount = Decimal(value)
+    if amount % step == 0 and amount.as_tuple().exponent >= -10:
+        return format(amount, "f")
+    units = (amount / step).to_integral_value(rounding=ROUND_CEILING if up else ROUND_FLOOR)
+    return format(units * step, "f")
+
+
+def risk_size(acct, intent, entry, stop, at):
+    rule = contract(acct, intent)
+    loss = (abs(Decimal(entry) - Decimal(stop)) / Decimal(rule["tick_size"])
+            * usd_tick_value(acct, rule, at))
+    if loss <= 0:
+        fail("RISK_LIMIT", "Protected entry distance must be positive")
+    amount = min(Decimal(intent.lots), Decimal(intent.max_loss_usd) / loss)
+    step = Decimal(rule["lot_step"])
+    lots = (amount / step).to_integral_value(rounding=ROUND_FLOOR) * step
+    if lots < Decimal(rule["lot_min"]):
+        fail("SHARE_UNEXECUTABLE", "Risk budget is below the minimum lot")
+    return format(lots, "f")
+
+
+def short_target(acct, intent, sample, at):
+    rule = contract(acct, intent)
+    entry = price(sample["entry"], rule, up=False)
+    stop = price(sample["initial_sl"], rule, up=True)
+    return {**sample, "entry": entry, "initial_sl": stop,
+            "lots": risk_size(acct, intent, entry, stop, at)}
+
+
+def entry_command(db, plan_id, version, step_id):
+    """Follow a confirmed cancel/replace without changing the logical step."""
+    state = db.get(m.ConditionState, (plan_id, version, step_id))
+    if state and state.evidence.get("entry_command_id"):
+        return db.get(m.Command, state.evidence["entry_command_id"])
+    return db.scalar(select(m.Command).where(m.Command.plan_id == plan_id,
+                     m.Command.version == version, m.Command.step_id == step_id))
+
+
+def broker_offset(snapshot):
+    clock = snapshot.get("broker_clock")
+    if not clock:
+        return None
+    offset = clock - snapshot["captured_at"] // 1000
+    rounded = round(offset / 900) * 900
+    if abs(rounded) <= 14 * 3600 and abs(offset - rounded) <= 15:
+        return rounded
+    return None
+
+
+def fill_bar(snapshot, order, binding, state):
+    from .candle_capture import capture_period as period
+
+    offset = broker_offset(snapshot)
+    if not state.get("submitted_at") or offset is None or state.get("broker_offset") != offset:
+        return None
+    try:
+        opened = datetime.strptime(order.get("open_time") or order["broker_time"], "%Y.%m.%d %H:%M:%S")
+    except ValueError:
+        return None
+    utc = int(opened.replace(tzinfo=timezone.utc).timestamp() - offset) * 1000
+    if not state["submitted_at"] - 15000 <= utc <= snapshot["captured_at"] + 15000:
+        return None
+    return period(utc, binding.timeframe, binding.calendar)[0]

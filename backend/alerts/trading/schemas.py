@@ -29,6 +29,7 @@ class Identity(Input):
 
 
 class Instrument(Input):
+    usd_contract_size: Price | None = None
     symbol: str = Field(min_length=1, max_length=32)
     version: Identifier
     tick_size: Price
@@ -43,6 +44,8 @@ class Instrument(Input):
 
     @model_validator(mode="after")
     def positive(self):
+        if self.usd_contract_size is not None and (self.symbol != "BTCUSD" or Decimal(self.usd_contract_size) <= 0):
+            raise ValueError("Expected a positive linear BTCUSD contract")
         for key in ("tick_size", "tick_value", "lot_min", "lot_step", "lot_max", "margin_per_lot"):
             if Decimal(getattr(self, key)) <= 0:
                 raise ValueError(f"{key} must be positive")
@@ -101,8 +104,12 @@ class CashOperation(Input):
 
 
 class Snapshot(Input):
+    mt4_minutes: dict[Literal["EURUSD", "XAUUSD", "USDCAD", "BTCUSD"],
+                      Annotated[list[tuple[int, Price, Price, Price, Price]], Field(max_length=2880)]] = Field(default_factory=dict)
+    btc_minutes: list[tuple[int, Price, Price, Price, Price]] = Field(default_factory=list, max_length=2880)
     broker_credit: Price | None = None
     closed_net: Price | None = None
+    pending_expiry_v1: bool = False
     broker_clock: int | None = Field(default=None, ge=0)
     cash_operations: list[CashOperation] | None = None
     identity: Identity
@@ -127,7 +134,7 @@ class Snapshot(Input):
 
 class Action(Input):
     action: Literal["open", "modify", "cancel", "close"]
-    symbol: Literal["EURUSD", "XAUUSD", "USDCAD"]
+    symbol: Literal["EURUSD", "XAUUSD", "USDCAD", "BTCUSD"]
     rule_version: Identifier
     order_type: OrderType | None = None
     ticket: Identifier | None = None
@@ -141,6 +148,8 @@ class Action(Input):
     sl: Price | None = None
     tp: Price | None = None
     sizing: Literal["fixed_lots_v1", "risk_budget_usd_v1"] = "fixed_lots_v1"
+    pending_until: int | None = Field(default=None, gt=0)
+    entry_policy: Literal["fixed_v1", "candle_capture_v1"] = "fixed_v1"
     protection_policy: Literal["bounded_risk_v1", "explicit_clear_sl_demo_v1"] = "bounded_risk_v1"
     sl_policy: Literal["fixed_v1", "entry_break_even_v1"] = "fixed_v1"
     max_spread: Price
@@ -151,11 +160,17 @@ class Action(Input):
     def shape(self):
         if any(Decimal(getattr(self, f)) <= 0 for f in ("max_spread", "max_deviation", "max_loss_usd")):
             raise ValueError("Explicit positive spread, deviation and risk limits required")
+        if self.pending_until is not None and (self.action != "open" or self.order_type != "sell_stop"):
+            raise ValueError("Native deadline requires a pending short entry")
         if self.action == "open":
-            if not self.order_type or self.ticket or self.lots is None or self.price is None or self.sl is None:
-                raise ValueError("Opening needs type, lots, reference price and initial SL")
-            if Decimal(self.sl) <= 0:
-                raise ValueError("Initial protective SL required")
+            if not self.order_type or self.ticket or self.lots is None:
+                raise ValueError("Opening needs an order type and quantity limit")
+            if self.entry_policy == "candle_capture_v1":
+                if (self.order_type != "sell_stop" or self.price is not None or self.sl is not None or
+                        self.sizing != "risk_budget_usd_v1"):
+                    raise ValueError("Candle capture requires a risk-sized sell stop with computed prices")
+            elif self.price is None or self.sl is None or Decimal(self.sl) <= 0:
+                raise ValueError("Opening needs a reference price and initial protective SL")
         elif not self.position_step and (not self.ticket or not self.expected_order_hash):
             raise ValueError("Ticket and expected_order_hash required")
         if self.position_step and (self.ticket or self.expected_order_hash or self.action not in {"close", "modify", "cancel"}):
@@ -196,6 +211,24 @@ class CompositeATR(Input):
     input_policy: Literal["observed_valid_bars_v1"] = "observed_valid_bars_v1"
 
 
+class CandleCapture(Input):
+    composite_id: Identifier
+    revision_id: Identifier
+    history_version_id: Identifier | None = None
+    mapping_id: Identifier | None = None
+    calendar: Literal["utc", "ny17"]
+    timeframe: Literal["H4", "D1"]
+    period: Literal[14] = 14
+    multiplier: Literal["0.3"] = "0.3"
+    max_chase_atr: Price
+
+    @model_validator(mode="after")
+    def bounded_chase(self):
+        if Decimal(self.max_chase_atr) <= 0:
+            raise ValueError("A positive maximum chase distance in ATR units is required")
+        return self
+
+
 class DrawingExit(Input):
     alert_id: Identifier
     version: int = Field(gt=0)
@@ -203,15 +236,21 @@ class DrawingExit(Input):
 
 
 class Condition(Input):
-    kind: Literal["immediate", "cross_above", "cross_below", "expiry", "drawing_cross"] = "immediate"
+    kind: Literal["at_or_above", "at_or_below", "immediate", "cross_above", "cross_below", "expiry", "drawing_cross", "candle_capture"] = "immediate"
     # Execution quotes are a distinct, explicitly approved rule version.
-    source: Literal["mt4_bid_v1", "mt4_r_v1", "composite_atr03_h4_v1", "chart_alert_v1"] = "mt4_bid_v1"
+    source: Literal["mt4_exit_v1", "mt4_bid_v1", "mt4_r_v1", "composite_atr03_h4_v1", "chart_alert_v1", "candle_capture_v1"] = "mt4_bid_v1"
     drawing: DrawingExit | None = None
     dynamic: CompositeATR | None = None
+    capture: CandleCapture | None = None
     threshold: Price | None = None
 
     @model_validator(mode="after")
     def threshold_required(self):
+        if self.kind in {"at_or_above", "at_or_below"}:
+            if self.source not in {"mt4_exit_v1", "mt4_r_v1"} or not self.threshold or Decimal(self.threshold) <= 0:
+                raise ValueError("A positive exit level or R multiple is required")
+        elif self.source == "mt4_exit_v1":
+            raise ValueError("Exit quotes require a level condition")
         if (self.kind == "drawing_cross") != (self.drawing is not None):
             raise ValueError("Drawing exit requires a versioned alert and crossing mode")
         if self.drawing and (self.threshold is not None or self.source != "chart_alert_v1"):
@@ -220,6 +259,12 @@ class Condition(Input):
             raise ValueError("Chart alert source requires a drawing")
         if (self.source == "composite_atr03_h4_v1") != (self.dynamic is not None):
             raise ValueError("Dynamic source requires its explicit self-built binding")
+        if (self.source == "candle_capture_v1") != (self.capture is not None):
+            raise ValueError("Candle capture source requires its explicit self-built binding")
+        if self.capture and self.kind != "candle_capture":
+            raise ValueError("Candle capture source requires the capture condition")
+        if self.kind == "candle_capture" and self.source != "candle_capture_v1":
+            raise ValueError("Candle capture condition requires its versioned source")
         if self.dynamic and self.kind not in {"cross_above", "cross_below"}:
             raise ValueError("Dynamic conditions require a crossing")
         if self.kind in {"cross_above", "cross_below"} and not self.dynamic and (self.threshold is None or Decimal(self.threshold) <= 0):
@@ -234,7 +279,14 @@ class Step(Input):
     intent: Action
 
 
+class PositionBinding(Input):
+    ticket: Identifier
+    expected_order_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    symbol: Identifier
+
+
 class PlanSpec(Input):
+    attached: PositionBinding | None = None
     title: str = Field(min_length=1, max_length=120)
     expires_at: int = Field(gt=0)
     entry_deadline: int | None = Field(default=None, gt=0)
@@ -247,11 +299,20 @@ class PlanSpec(Input):
         if self.entry_deadline and self.entry_deadline > self.expires_at:
             raise ValueError("Entry deadline must not exceed management expiry")
         seen = set()
-        entries = {}
+        entries = {"holding": self.attached.symbol} if self.attached else {}
         fractions = {}
+        capture_steps = []
         for step in self.steps:
             if step.id in seen or (step.after is not None and step.after not in seen):
                 raise ValueError("Unique ordered step IDs and earlier dependencies required")
+            if self.attached and (step.id == "holding" or step.intent.position_step != "holding"
+                                  or step.condition.kind not in {"at_or_above", "at_or_below"}):
+                raise ValueError("An attached plan may only manage its confirmed holding")
+            if step.condition.kind in {"at_or_above", "at_or_below"} and (
+                    not step.intent.position_step or (step.intent.action != "close" and
+                    step.intent.sl_policy != "entry_break_even_v1") or step.intent.tp is not None
+                    or step.intent.price is not None):
+                raise ValueError("Level actions require managed exit or break-even")
             seen.add(step.id)
             if step.condition.source == "mt4_r_v1" and not step.intent.position_step:
                 raise ValueError("R conditions require a managed original-position reference")
@@ -267,6 +328,15 @@ class PlanSpec(Input):
                     raise ValueError("ATR threshold direction must match the crossing")
                 if binding.root_policy != "fixed_sl_v1" and (step.intent.action != "open" or step.intent.order_type not in {"buy", "sell"}):
                     raise ValueError("Observed root demo policy only supports protected market entry")
+            if step.intent.pending_until is not None:
+                raise ValueError("Native deadlines are derived from the approved plan")
+            if step.condition.capture:
+                capture_steps.append(step)
+                if (step.after or step.intent.tp is not None or step.intent.action != "open" or step.intent.entry_policy != "candle_capture_v1" or
+                        step.intent.order_type != "sell_stop" or step.intent.position_step):
+                    raise ValueError("Candle capture requires one standalone dynamic short entry")
+            elif step.intent.entry_policy == "candle_capture_v1":
+                raise ValueError("Candle capture entry policy requires a versioned candle capture condition")
             if step.condition.kind == "expiry" and step.intent.action != "cancel":
                 raise ValueError("Expiry steps may only cancel an unfilled pending order")
             if step.intent.action == "open":
@@ -281,6 +351,8 @@ class PlanSpec(Input):
                     fractions[ref] = fractions.get(ref, Decimal(0)) + Decimal(step.intent.original_fraction)
                     if fractions[ref] > 1:
                         raise ValueError("Original-position exit responsibilities cannot exceed one")
+        if capture_steps and (len(capture_steps) != 1 or len(entries) != 1):
+            raise ValueError("A candle capture plan contains exactly one entry opportunity")
         if Decimal(self.max_account_risk_usd) <= 0:
             raise ValueError("Positive cumulative account risk limit required")
         return self

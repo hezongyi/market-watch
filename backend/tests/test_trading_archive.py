@@ -2,7 +2,7 @@ from alerts.storage import Base
 from alerts.trading import models as m
 from alerts.trading import service
 from alerts.trading.archive import Writer, number
-from alerts.trading.archive_query import orders, realized_history
+from alerts.trading.archive_query import orders, pnl, realized_history
 from alerts.trading.schemas import ArchiveQuery, EquityHistoryQuery
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
@@ -197,6 +197,91 @@ def test_date_queries_include_positions_held_across_period_and_count_unknown():
         ArchiveQuery(account_id="archive", group="closed", start="2020-02-01", end="2020-02-29"),
     )
     assert result["items"] == []
+    db.close()
+    engine.dispose()
+
+
+def test_archive_pnl_uses_full_filtered_closed_history_and_preserves_source_pl():
+    engine, db, account = setup_db()
+    other = m.Account(
+        id="other",
+        identity={**account.identity, "login": "34"},
+        token_hash="other",
+        enabled=False,
+        snapshot={"orders": []},
+    )
+    db.add(other)
+    db.flush()
+    rows = [
+        (account, "bridge", dict(ticket="1", kind="closed", symbol="EURUSD", opened="2026-01-09 10:00:00", ended="2026-01-10 10:00:00", profit="10", commission="-1", swap="-1"), "pnl:1"),
+        (account, "bridge", dict(ticket="2", kind="closed", symbol="EURUSD", opened="2026-01-10 10:00:00", ended="2026-01-11 10:00:00", profit="5", commission=None, swap="0"), "pnl:2"),
+        (account, "bridge", dict(ticket="3", kind="closed", symbol="GBPUSD", opened="2026-01-11 10:00:00", ended="2026-01-12 10:00:00", profit="-3", commission="0", swap="0"), "pnl:3"),
+        (account, "workbook", dict(ticket="4", kind="closed", symbol="AUDUSD", opened="2026-01-11 10:00:00", ended="2026-01-12 11:00:00", profit="4"), "pnl:4"),
+        (account, "bridge", dict(ticket="5", kind="closed", symbol="EURUSD", opened="2025-12-01 10:00:00", ended="2025-12-02 10:00:00", profit="100", commission="0", swap="0"), "pnl:5"),
+        (account, "bridge", dict(ticket="6", kind="closed", symbol="EURUSD", opened="2026-01-01 10:00:00", ended=None, profit="99", commission="0", swap="0"), "pnl:6"),
+        (account, "bridge", dict(ticket="7", kind="cash", symbol="", ended="2026-01-12 12:00:00", amount="200"), "pnl:7"),
+        (other, "bridge", dict(ticket="8", kind="closed", symbol="EURUSD", opened="2026-01-10 10:00:00", ended="2026-01-11 10:00:00", profit="900", commission="0", swap="0"), "pnl:8"),
+        (account, "workbook", dict(ticket="9", kind="closed", symbol="CADJPY", opened="2026-01-12 10:00:00", ended="2026-01-13 10:00:00", profit=None), "pnl:9"),
+    ]
+    for owner, source, facts, locator in rows:
+        add(db, owner, source, facts, locator)
+    db.flush()
+
+    result = pnl(
+        db,
+        account,
+        ArchiveQuery(account_id=account.id, start="2026-01-01", end="2026-02-01"),
+    )
+    assert result == {
+        "eligible": True,
+        "group": "closed",
+        "time_basis": "broker_native",
+        "total": "9.0000000000",
+        "gain": "12.0000000000",
+        "loss": "-3.0000000000",
+        "closed_count": 5,
+        "unknown_count": 2,
+        "source_pl_count": 1,
+        "unresolved_time_count": 1,
+        "items": [
+            {"symbol": "EURUSD", "net": "8.0000000000", "closed_count": 2, "gain_count": 1, "loss_count": 0, "unknown_count": 1, "source_pl_count": 0},
+            {"symbol": "AUDUSD", "net": "4.0000000000", "closed_count": 1, "gain_count": 1, "loss_count": 0, "unknown_count": 0, "source_pl_count": 1},
+            {"symbol": "GBPUSD", "net": "-3.0000000000", "closed_count": 1, "gain_count": 0, "loss_count": 1, "unknown_count": 0, "source_pl_count": 0},
+            {"symbol": "CADJPY", "net": "0.0000000000", "closed_count": 1, "gain_count": 0, "loss_count": 0, "unknown_count": 1, "source_pl_count": 0},
+        ],
+    }
+    scoped = pnl(
+        db,
+        account,
+        ArchiveQuery(account_id=account.id, symbol="eurusd", start="2026-01-01", end="2026-02-01"),
+    )
+    assert scoped["total"] == "8.0000000000"
+    assert scoped["closed_count"] == 2 and scoped["unknown_count"] == 1
+    assert scoped["unresolved_time_count"] == 1
+    assert [item["symbol"] for item in scoped["items"]] == ["EURUSD"]
+    for index in range(205):
+        add(
+            db,
+            account,
+            "bridge",
+            dict(
+                ticket=f"page-{index}",
+                kind="closed",
+                symbol="EURUSD",
+                opened="2026-02-01 10:00:00",
+                ended="2026-02-01 11:00:00",
+                profit="1",
+                commission="0",
+                swap="0",
+            ),
+            f"pnl:page-{index}",
+        )
+    complete = pnl(db, account, ArchiveQuery(account_id=account.id, symbol="EURUSD"))
+    assert complete["closed_count"] == 208  # Includes more than one 200-row API page.
+    assert complete["total"] == "313.0000000000"
+    assert pnl(db, account, ArchiveQuery(account_id=account.id, group="cash")) == {
+        "eligible": False, "group": "cash", "time_basis": "broker_native"
+    }
     db.close()
     engine.dispose()
 

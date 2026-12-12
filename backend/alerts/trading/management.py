@@ -11,19 +11,22 @@ from . import models as m
 from .conditions import crossing
 from .domain import ACTIVE, blockers, fail, order_hash
 from .exits import fractional_lots
+from .order_target import entry_command
 from .schemas import PlanSpec, SubmitCommand
 from .service import event
 
 
-def resolve_position(db, acct, plan_id, version, intent):
-    payload = intent.model_dump(mode="json", exclude_unset=True)
-    if not intent.position_step:
-        return payload
-    entry = db.scalar(select(m.Command).where(m.Command.plan_id == plan_id, m.Command.version == version,
-                         m.Command.step_id == intent.position_step))
+def position_origin(db, acct, plan_id, version, step_id, *, filled=True):
+    state = db.get(m.ConditionState, (plan_id, version, step_id))
+    if state and state.evidence.get("anchor"):
+        return state.evidence["anchor"]
+    entry = entry_command(db, plan_id, version, step_id)
     if not entry or entry.state != "succeeded" or not (entry.result or {}).get("order"):
         fail("DEPENDENCY_PENDING", "Original entry has no confirmed broker quantity")
-    original = entry.result["order"]
+    return filled_order(db, acct, entry) if filled else entry.result["order"]
+
+
+def remaining_position(db, plan_id, version, original):
     ticket, expected_lots = original["ticket"], Decimal(original["lots"])
     # Walk only explicit broker-confirmed relationships. Never infer from comments.
     related = list(db.scalars(select(m.Command).where(m.Command.plan_id == plan_id,
@@ -52,6 +55,20 @@ def resolve_position(db, acct, plan_id, version, intent):
         if not result.get("remaining_ticket") or not result.get("remaining_order"):
             fail("TICKET_RELATION_UNKNOWN", "Partial-close remainder requires broker-confirmed linkage")
         ticket = result["remaining_ticket"]
+        remainder = result["remaining_order"]
+        if (ticket != remainder["ticket"] or remainder["symbol"] != original["symbol"]
+                or remainder["order_type"] != original["order_type"].split("_")[0]
+                or Decimal(remainder["lots"]) != expected_lots):
+            fail("TICKET_RELATION_UNKNOWN", "Inconsistent broker-confirmed remainder")
+    return ticket, expected_lots, related
+
+
+def resolve_position(db, acct, plan_id, version, intent):
+    payload = intent.model_dump(mode="json", exclude_unset=True)
+    if not intent.position_step:
+        return payload
+    original = position_origin(db, acct, plan_id, version, intent.position_step, filled=False)
+    ticket, expected_lots, related = remaining_position(db, plan_id, version, original)
     order = next((o for o in acct.snapshot.get("orders", []) if o["ticket"] == ticket), None)
     statuses = {"pending"} if intent.action == "cancel" else (
         {"pending", "position"} if intent.action == "modify" else {"position"})
@@ -73,12 +90,18 @@ def resolve_position(db, acct, plan_id, version, intent):
             expected = cmd.result["order"]
         if (cmd.result or {}).get("remaining_ticket") == ticket:
             expected = cmd.result["remaining_order"]
+    if (order["symbol"] != original["symbol"] or order["order_type"] not in
+            {original["order_type"], original["order_type"].split("_")[0]}):
+        fail("MANUAL_POSITION_CONFLICT", "Position identity changed")
     if any(Decimal(order[k]) != Decimal(expected[k]) for k in ("sl", "tp")):
         if acct.snapshot.get("reconcile_next_snapshot"):
             fail("DEPENDENCY_PENDING", "Waiting for broker snapshot after receipt")
         fail("MANUAL_POSITION_CONFLICT", "Protection changed outside this approved management chain")
     if intent.sl_policy == "entry_break_even_v1":
-        payload["sl"] = filled_order(db, acct, entry)["open_price"]
+        payload["sl"] = position_origin(db, acct, plan_id, version, intent.position_step)["open_price"]
+        direction = 1 if order["order_type"] == "buy" else -1
+        if Decimal(order["sl"]) > 0 and direction * (Decimal(payload["sl"]) - Decimal(order["sl"])) <= 0:
+            fail("ALREADY_PROTECTED", "已有止损优于或等于保本价")
     payload.pop("sl_policy", None)
     payload.pop("position_step", None)
     fraction = payload.pop("original_fraction", None)
@@ -112,7 +135,7 @@ def tick(db, acct):
                                                                  m.Command.state.in_(ACTIVE))):
         return
     for plan in db.scalars(select(m.Plan).where(m.Plan.account_id == acct.id,
-                         m.Plan.state.in_({"active", "paused_entries", "expiring"}))):
+                         m.Plan.state.in_({"active", "paused_entries", "expiring", "expired"}))):
         try:
             spec = PlanSpec.model_validate(db.get(m.Revision, (plan.id, plan.approved_version)).spec)
         except ValidationError:
@@ -121,8 +144,24 @@ def tick(db, acct):
             continue
         entry_closed = now_ms() >= (spec.entry_deadline or spec.expires_at)
         ended = now_ms() >= spec.expires_at
+        if spec.attached and not ended:
+            from .position_watch import reconcile_holding
+
+            if not reconcile_holding(db, acct, plan):
+                continue
+        capture = next((s for s in spec.steps if s.condition.capture), None)
+        if capture:
+            from .capture_management import process
+
+            if process(db, acct, plan, spec, capture):
+                return
+            state = db.get(m.ConditionState, (plan.id, plan.approved_version, capture.id)).evidence
+            if ended or not state.get("filled") or state["status"] in {"needs_review", "completed"}:
+                continue
+        elif plan.state == "expired":
+            continue
         pending_expiry = []
-        if entry_closed:
+        if entry_closed and not capture:
             failed_expiry = False
             for expiry in (s for s in spec.steps if s.condition.kind == "expiry"):
                 command = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
@@ -157,20 +196,24 @@ def tick(db, acct):
             if failed_expiry:
                 continue
             if ended and not pending_expiry:
+                newly_expired = plan.state != "expired"
                 plan.state = "expired"
                 from .reconciliation import broker_review
 
-                commands = db.scalars(select(m.Command).where(m.Command.plan_id == plan.id,
-                                                               m.Command.version == plan.approved_version)).all()
-                facts = broker_review(acct, commands)
-                event(db, acct, "plan_expired", {"existing_positions_unchanged": True,
-                      "broker_orders_at_deadline": facts["orders"], "unmatched_tickets": facts["unmatched_tickets"],
-                      "history_truncated": facts["history_truncated"]}, plan_id=plan.id)
+                if newly_expired:
+                    commands = db.scalars(select(m.Command).where(m.Command.plan_id == plan.id,
+                                                                   m.Command.version == plan.approved_version)).all()
+                    facts = broker_review(acct, commands)
+                    event(db, acct, "plan_expired", {"existing_positions_unchanged": True,
+                          "broker_orders_at_deadline": facts["orders"], "unmatched_tickets": facts["unmatched_tickets"],
+                          "history_truncated": facts["history_truncated"]}, plan_id=plan.id)
                 continue
-            if ended:
+            if ended and pending_expiry:
                 plan.state = "expiring"
         ready = []
         for step in spec.steps:
+            if step.condition.capture:
+                continue
             if step.condition.kind == "expiry" and step not in pending_expiry:
                 continue
             if ended and step.condition.kind != "expiry":
@@ -193,7 +236,24 @@ def tick(db, acct):
             current = None
             if row and (row.evidence.get("consumed") or row.evidence.get("entry_skipped")):
                 continue
-            if row and row.evidence.get("exit_triggered"):
+            if step.condition.kind in {"at_or_above", "at_or_below"}:
+                from .position_watch import level_observation
+
+                quote = acct.snapshot.get("quotes", {}).get(step.intent.symbol)
+                if not quote or not 0 <= now_ms() - quote["observed_at"] <= 15000:
+                    continue
+                try:
+                    original = position_origin(db, acct, plan.id, plan.approved_version, step.intent.position_step)
+                    current = level_observation(original, quote, step.condition)
+                except CapabilityError as error:
+                    if error.code != "DEPENDENCY_PENDING":
+                        plan.state = "stopped"
+                        event(db, acct, "management_blocked", error.result(), plan_id=plan.id)
+                        break
+                    continue
+                if not current:
+                    continue
+            elif row and row.evidence.get("exit_triggered"):
                 try:
                     resolve_position(db, acct, plan.id, plan.approved_version, step.intent)
                 except CapabilityError as error:
@@ -214,8 +274,7 @@ def tick(db, acct):
             elif step.condition.drawing:
                 from .drawing_exit import observed_cross
 
-                entry = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id, m.Command.version == plan.approved_version,
-                    m.Command.step_id == step.intent.position_step, m.Command.state == "succeeded"))
+                entry = entry_command(db, plan.id, plan.approved_version, step.intent.position_step)
                 if not entry:
                     continue
                 order = (entry.result or {}).get("order", {})
@@ -242,9 +301,7 @@ def tick(db, acct):
                             continue
                         price = quote["bid"]
                         if step.condition.source == "mt4_r_v1":
-                            entry = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
-                                m.Command.version == plan.approved_version, m.Command.step_id == step.intent.position_step,
-                                m.Command.state == "succeeded"))
+                            entry = entry_command(db, plan.id, plan.approved_version, step.intent.position_step)
                             if not entry or not (entry.result or {}).get("order"):
                                 continue
                             original = filled_order(db, acct, entry)
@@ -283,6 +340,13 @@ def tick(db, acct):
                 try:
                     resolve_position(db, acct, plan.id, plan.approved_version, step.intent)
                 except CapabilityError as error:
+                    if error.code == "ALREADY_PROTECTED":
+                        if not row:
+                            row = m.ConditionState(plan_id=plan.id, version=plan.approved_version, step_id=step.id)
+                            db.add(row)
+                        row.evidence = {"consumed": True, "reason": error.code, "observed_at": now_ms()}
+                        event(db, acct, "protection_preserved", {"step_id": step.id}, plan_id=plan.id)
+                        continue
                     if error.code in {"DEPENDENCY_PENDING", "POSITION_CLOSED"}:
                         continue
                     plan.state = "stopped"
@@ -304,6 +368,9 @@ def tick(db, acct):
                 event(db, acct, "management_triggered", {"step_id": step.id}, plan_id=plan.id, command_id=command["id"])
                 return
             except CapabilityError as error:
+                if step.condition.kind in {"at_or_above", "at_or_below"} and error.code in {
+                        "QUOTE_STALE", "SPREAD_LIMIT", "PROTECTION_DISTANCE", "ALREADY_PROTECTED"}:
+                    continue
                 if error.code == "SHARE_UNEXECUTABLE" and step.intent.action == "open":
                     state = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
                     evidence = {**(current or {}), "entry_skipped": True, "reason": error.code}

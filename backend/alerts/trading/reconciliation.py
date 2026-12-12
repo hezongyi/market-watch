@@ -87,6 +87,13 @@ def pending_fill_risk(original, live, cmd, snapshot):
     if not rule:
         return "contract_unavailable"
     fx = Decimal(1)
+    if rule["symbol"] == "BTCUSD":
+        size = Decimal(rule.get("usd_contract_size") or "0")
+        if size <= 0:
+            return "contract_unavailable"
+        exposure = sign * (Decimal(live["open_price"]) - Decimal(live["sl"]))
+        risk = max(Decimal(0), exposure) * size * Decimal(live["lots"])
+        return "fill_exceeds_step_budget" if risk > Decimal(cmd.payload["max_loss_usd"]) else None
     if snapshot["identity"]["currency"] == "CHF":
         quote = snapshot.get("usd_chf_quote")
         if not quote or not 0 <= snapshot["captured_at"] - quote["observed_at"] <= 15000:

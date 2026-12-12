@@ -240,7 +240,8 @@ def definition(db, dataset_id, mapping_id, *, permission_scope="workspace:defaul
                  "mapping_id": mapping_id, "rules": rules})
     target = db.get(MarketDataset, mapping.target_dataset_id)
     identity = DatasetIdentity.model_validate(target.identity)
-    if identity.account_scope != account_scope():
+    from .mt4_continuation import current
+    if not (current(db, target.identity) if identity.source == "mt4" else identity.account_scope == account_scope()):
         raise ValueError("实时映射属于其他账户，请明确保存新映射")
     return dataset, mapping, source, target, identity, rules, ident
 
@@ -279,6 +280,12 @@ def first_use(db, dataset_id, mapping_id, *, permission_scope="workspace:default
             "historical_input": {"version_id": version.id, "checksum": version.manifest["checksum"],
                 "start": version.start, "end": seam}, "target_identity": identity.model_dump()}))
     db.flush()
+    if identity.source == "mt4":
+        # MT4 pushes its own closed minutes. Never enqueue an OANDA REST request.
+        prep = db.get(CompositePreparation, revision.id)
+        prep.status = "queried"
+        prep.state = {**prep.state, "stage": "terminal_push", "coverage": "observations_only"}
+        db.flush()
     from .composite_aggregates import request
     request(db, revision.id)
     return composite

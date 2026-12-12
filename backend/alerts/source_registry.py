@@ -39,6 +39,8 @@ def collection_identity(identity):
         parameters = {"granularity": "M1", "offer_side": "BID"}
     elif signature == ("oanda", "v20", "practice", "bid"):
         parameters = {"granularity": "M1", "price": "B", "smooth": False}
+    elif old.source == "mt4" and old.channel == "dukascopy" and old.environment in ("live", "demo") and old.basis == "bid":
+        parameters = {"granularity": "M1", "price": "BID", "method": "CopyRates"}
     elif signature == ("fxcm", "forexconnect", "demo", "bid"):
         parameters = {"granularity": "m1", "price": "BID", "candle_open": "PreviousClose"}
     elif signature == ("binance", "rest", "public", "last"):
@@ -73,6 +75,9 @@ def capabilities(source: str):
     from .chart_data import FRAMES
     from .provider_capabilities import YAHOO_INTERVALS
 
+    if source == "mt4":
+        return {"source": source, "native_periods": ["M1"], "native_status": "unsupported",
+                "volume_kind": "unavailable", "volume_unit": None}
     if source == "dukascopy":
         return {"source": source, "native_periods": list(FRAMES), "native_status": "supported",
                 "history_m1": True, "confirmation_m1": True, "stream": False,

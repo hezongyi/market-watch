@@ -17,8 +17,8 @@ type State = Page & {query:string;loaded:boolean;loading:boolean;error:string};
 const labels:Record<string,string>={cash:"资金流水",cancelled:"已撤销",ended_pending:"历史挂单",position:"持仓",closed:"已平仓"};
 const sourceLabel:Record<string,string>={workbook:"手工订单簿",statement:"券商结单",bridge:"MT4 桥接"};
 
-export default function ArchivePanel({account, filters, refresh, online, active, surface, openChart, monthly, clearMonth}:{
-  monthly?:MonthlySelection; clearMonth():void; account:Account; filters:HistoryFilters; refresh:number; online:boolean; active:boolean;
+export default function ArchivePanel({account, filters, refresh, online, active, surface, openChart, monthly, clearMonth, clearSymbol}:{
+  monthly?:MonthlySelection; clearMonth():void; clearSymbol():void; account:Account; filters:HistoryFilters; refresh:number; online:boolean; active:boolean;
   surface:RefObject<HTMLDivElement|null>; openChart(t:ArchivedTrade):void;
 }) {
   const query = monthly ? new URLSearchParams({year:String(monthly.year),month:String(monthly.month),mode:monthly.mode}) : historyQuery(filters); query.set("account_id", account.id);
@@ -78,7 +78,10 @@ export default function ArchivePanel({account, filters, refresh, online, active,
   }, [account.id, selected?.id, online, active]);
   return <section className="archive-panel" aria-label="历史记录">
     {monthly && <><Button variant="outline" onClick={clearMonth} aria-label="清除月份筛选">{monthly.year}年{monthly.month}月 · {monthly.mode==="equity"?"当月相关订单":"当月已平仓"}<X data-icon="inline-end"/></Button>{monthly.mode==="equity"&&<p className="monthly-related-note">列表金额为整笔已实现盈亏，并非当月贡献。</p>}</>}
-    {!monthly && historyFiltered(filters) && <p className="archive-filter-summary" title={historySummary(filters)}>{historySummary(filters)}</p>}
+    {!monthly && historyFiltered(filters) && <div className="archive-filter-summary-row">
+      <p className="archive-filter-summary" title={historySummary({...filters,symbol:""})}>{historySummary({...filters,symbol:""})}</p>
+      {filters.symbol&&<Button variant="outline" className="archive-symbol-chip" onClick={clearSymbol} aria-label={`清除 ${filters.symbol} 品种筛选`}>{filters.symbol}<X data-icon="inline-end" aria-hidden="true"/></Button>}
+    </div>}
     {!page.items.length && page.loaded && !page.loading && !page.error && <p className="trading-empty">暂无对应记录</p>}
     {page.items.map(order => {
       const amount = order.kind === "cash" ? money(order.amount) : money(order.net ?? order.profit);

@@ -33,6 +33,29 @@ def public(row, acct):
     }
 
 
+def net(row):
+    """Known realized amount and whether it preserves a source-only workbook PL."""
+    facts = row.facts
+    if facts.get("net") is not None:
+        return _decimal(facts["net"]), False
+    if "workbook" in facts.get("sources", []) and not any(
+        source in facts.get("sources", []) for source in ("bridge", "statement")
+    ):
+        return _decimal(facts.get("profit")), True
+    fields = [_decimal(facts.get(key)) for key in ("profit", "commission", "swap")]
+    if "statement" in facts.get("sources", []):
+        fields.append(_decimal(facts.get("tax")))
+    return (sum(fields, Decimal(0)), False) if all(value is not None for value in fields) else (None, False)
+
+
+def _decimal(value):
+    try:
+        result = Decimal(str(value))
+        return result if result.is_finite() else None
+    except (ArithmeticError, ValueError, TypeError):
+        return None
+
+
 def symbols(db, acct, q):
     """Symbols with matching records, before symbol filtering or pagination."""
     base, _ = query_scope(acct, q, include_symbol=False)
@@ -113,6 +136,69 @@ def orders(db, acct, q):
         "time_basis": "broker_native",
         "unresolved_time_count": unknown,
         "next_cursor": f"{last.ended or last.opened or ''}|{last.id}" if last else None,
+    }
+
+
+def pnl(db, acct, q):
+    """Full-history realized P&L under the same account, date and symbol scope."""
+    if q.group != "closed":
+        return {"eligible": False, "group": q.group, "time_basis": "broker_native"}
+
+    r = m.ArchiveOrder
+    base, unknown_query = query_scope(acct, q)
+    unresolved = (
+        db.scalar(unknown_query)
+        if unknown_query is not None
+        else db.scalar(select(func.count()).select_from(base.where(r.ended.is_(None)).subquery()))
+    ) or 0
+    rows = db.scalars(base.where(r.ended.is_not(None)))
+    groups = {}
+    total = gain = loss = Decimal(0)
+    closed_count = unknown_count = source_pl_count = 0
+    for row in rows:
+        symbol = row.symbol or "未知品种"
+        group = groups.setdefault(symbol, {
+            "symbol": symbol, "net": Decimal(0), "closed_count": 0,
+            "gain_count": 0, "loss_count": 0, "unknown_count": 0,
+            "source_pl_count": 0,
+        })
+        group["closed_count"] += 1
+        closed_count += 1
+        value, source_pl = net(row)
+        if source_pl and value is not None:
+            group["source_pl_count"] += 1
+            source_pl_count += 1
+        if value is None:
+            group["unknown_count"] += 1
+            unknown_count += 1
+            continue
+        group["net"] += value
+        total += value
+        if value > 0:
+            group["gain_count"] += 1
+            gain += value
+        elif value < 0:
+            group["loss_count"] += 1
+            loss += value
+
+    items = sorted(
+        groups.values(),
+        key=lambda item: (-abs(item["net"]), item["symbol"]),
+    )
+    for item in items:
+        item["net"] = format(item["net"], ".10f")
+    return {
+        "eligible": True,
+        "group": q.group,
+        "time_basis": "broker_native",
+        "total": format(total, ".10f"),
+        "gain": format(gain, ".10f"),
+        "loss": format(loss, ".10f"),
+        "closed_count": closed_count,
+        "unknown_count": unknown_count,
+        "source_pl_count": source_pl_count,
+        "unresolved_time_count": unresolved,
+        "items": items,
     }
 
 

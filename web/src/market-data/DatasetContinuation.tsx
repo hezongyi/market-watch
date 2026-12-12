@@ -35,6 +35,8 @@ export type Continuation = {
     valid_for_selection: boolean;
     current_account: boolean;
     target_display_symbol?: string;
+    target_source_display?: string;
+    terminal_status?: string;
     target_identity: { provider_symbol: string; source?: string };
     match: { difference?: string };
   }[];
@@ -167,10 +169,10 @@ export function DatasetContinuation({ id }: { id: string }) {
                   <option value="">请选择配置</option>
                   {valid.map((item) => (
                     <option key={item.id} value={item.id}>
-                      OANDA ·{" "}
+                      {item.target_source_display || "OANDA"} ·{" "}
                       {item.target_display_symbol ||
                         item.target_identity.provider_symbol}{" "}
-                      · {item.id.slice(0, 8)}
+                      · {item.terminal_status || item.id.slice(0, 8)}
                     </option>
                   ))}
                 </NativeSelect>

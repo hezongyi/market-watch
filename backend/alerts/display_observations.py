@@ -21,17 +21,19 @@ def admission_lock(db):
         db.execute(text('SELECT pg_advisory_xact_lock(8675311)'))
 
 
-def _has_capacity(db, dataset_id, stamp):
+def _has_capacity(db, dataset_id, stamp, *, terminal=False):
     admission_lock(db)
     size = db.scalar(select(func.count()).select_from(ObservedMinute).where(
         ObservedMinute.dataset_id == dataset_id))
     total = db.scalar(select(func.count()).select_from(ObservedMinute))
     status_key = 'display_capacity:' + dataset_id
     exhausted = db.get(Preference, status_key)
-    if size >= MAX_MINUTES or total >= MAX_GLOBAL_MINUTES:
+    # Reserve a bounded overlap for terminal pushes when the ordinary pool is full.
+    limit = MAX_GLOBAL_MINUTES + (256 if terminal else 0)
+    if size >= (32 if terminal else MAX_MINUTES) or total >= limit:
         if not exhausted:
             db.add(Audit(kind='display_capacity_exhausted', details={
-                'dataset': dataset_id, 'limit': MAX_MINUTES, 'effective_at': stamp}))
+                'dataset': dataset_id, 'limit': 32 if terminal else MAX_MINUTES, 'effective_at': stamp}))
             db.add(Preference(key=status_key, value={'at': stamp, 'reason': 'capacity_exhausted'}))
         return False
     if exhausted:
@@ -53,13 +55,13 @@ def accept(db, state, event, *, stamp, profile, market_session=None, observation
     key = (state.dataset_id, start, state.epoch)
     observation = observations[key] if observations is not None else db.get(ObservedMinute, key)
     if not observation:
-        if not _has_capacity(db, state.dataset_id, stamp):
+        if not _has_capacity(db, state.dataset_id, stamp, terminal=event.identity.source == 'mt4'):
             return
         observation = ObservedMinute(dataset_id=state.dataset_id, start=start, epoch=state.epoch,
             content={'start': start, 'end': start + 60000, 'open': event.bid,
                 'high': event.bid, 'low': event.bid, 'close': event.bid,
                 'complete': False, 'volume': None, 'volume_kind': 'unavailable',
-                'observation_complete': False, 'connection_epoch': state.epoch, 'source': 'oanda'})
+                'observation_complete': False, 'connection_epoch': state.epoch, 'source': event.identity.source})
         db.add(observation)
     else:
         old = observation.content

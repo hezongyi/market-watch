@@ -87,8 +87,7 @@ const server=http.createServer(async(req,res)=>{
   await page.getByLabel('密码',{exact:true}).fill('test');await page.getByRole('button',{name:'登录',exact:true}).click();
   await expect(page.locator('.mobile-watch-row')).toHaveCount(2);
   await expect(page.locator('.mobile-watch-price').first()).toContainText('123.45');
-  await expect(page.locator('.mobile-sse')).toContainText('已连接');
-  await expect(page.locator('.mobile-sse')).toContainText('最近通信');
+  await expect(page.locator('.mobile-sse')).toHaveCount(0);
   await expect.poll(()=>page.locator('.mobile-spark path[stroke]').count()).toBe(4);
   await expect(page.locator('.mobile-watch-row.stale')).toHaveCount(0);
   const navigationStream=[...streams][0],navigationUnsubscribes=unsubscribes,navigationSparks=sparkReads;
@@ -126,13 +125,13 @@ const server=http.createServer(async(req,res)=>{
   await expect(page.locator('.mobile-watch-price').first()).toContainText('125.67');
   assert(!streams.has(navigationStream),'foreground resumes with a new transport');
   await page.getByRole('link',{name:'自选',exact:true}).click();
-  await expect(page.locator('.mobile-sse')).toContainText('已连接');
+  await expect(page.locator('.mobile-sse')).toHaveCount(0);
   await expect(page.locator('.mobile-watch-row.stale')).toHaveCount(0);
   await expect.poll(()=>sparkReads).toBeGreaterThan(backgroundSparks);
   quotePrice=123.45;
   holdQuotes=true;for(const response of streams)response.end();
   await expect(page.locator('.mobile-watch-row.stale')).toHaveCount(2);
-  await expect(page.locator('.mobile-sse')).toContainText('已连接',{timeout:10000});
+  await expect(page.locator('.mobile-sse')).toHaveCount(0);
   await expect.poll(()=>pendingQuotes.length).toBeGreaterThan(0);
   await expect(page.locator('.mobile-watch-row.stale')).toHaveCount(2);
   holdQuotes=false;for(const reply of pendingQuotes.splice(0))reply();

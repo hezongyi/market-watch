@@ -76,6 +76,10 @@ class FileTerminal:
                   order.get("lots", ""), order.get("open_price", ""), order.get("sl", ""), order.get("tp", ""),
                   action["max_spread"], action["max_deviation"], action["rule_version"], action["max_loss_usd"],
                   frame["max_account_risk_usd"], action.get("protection_policy", "bounded_risk_v1")]
+        if action.get("pending_until"):
+            if not snap.get("pending_expiry_v1"):
+                raise ValueError("Terminal does not support native deadlines")
+            fields.append(action["pending_until"] // 1000)
         values = [str(v) for v in fields]
         if any(any(c in v for c in "\t\r\n") for v in values):
             raise ValueError("Invalid terminal protocol delimiter")

@@ -10,6 +10,7 @@ export type QualifiedSeries = {
   series_kind: "history" | "composite";
   dataset_id: string;
   historical_source: string;
+  live_source_display?: string;
   basis: string;
   calendar: string;
   description: string;
@@ -19,7 +20,7 @@ export type QualifiedSeries = {
 export function seriesLabel(row: QualifiedSeries) {
   const source = row.historical_source === "dukascopy" ? "Dukascopy" : row.historical_source === "oanda" ? "OANDA" : row.historical_source;
   const phase = row.calendar === "ny17" ? "NY17" : row.calendar === "utc0" ? "UTC 00:00" : row.calendar;
-  return `${row.display_symbol || row.symbol} · ${source}${row.series_kind === "composite" ? " → OANDA Practice" : ""} · ${row.basis === "bid" ? "Bid" : row.basis} · ${phase}`;
+  return `${row.display_symbol || row.symbol} · ${source}${row.series_kind === "composite" ? ` → ${row.live_source_display || "待核实"}` : ""} · ${row.basis === "bid" ? "Bid" : row.basis} · ${phase}`;
 }
 
 /** Pure search; only its caller's explicit submit/open may create live demand. */

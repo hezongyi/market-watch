@@ -66,6 +66,8 @@ def recheck(composite_id, revision_id, body, adapter):
         mapping = db.get(RealtimeMapping, revision.mapping_id)
         target = db.get(MarketDataset, mapping.target_dataset_id)
         identity = DatasetIdentity.model_validate(target.identity)
+        if identity.source == "mt4":
+            raise ValueError("MT4 分钟线由绑定终端推送，不能用其他来源补查")
         # Use this revision's accepted inputs and its target-source calendar.
         # Query completion and historical-source closures cannot prove a tail
         # minute complete. Check before reserving a scarce source-read attempt;
