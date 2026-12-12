@@ -69,6 +69,9 @@ def composite_sample(db, binding, previous, *, at):
 
 def candle_capture_bar(db, binding, start, *, at):
     """Read one confirmed source candle and its shared ATR14 output."""
+    from . import btc_feed
+    if binding.composite_id.startswith(btc_feed.PREFIX):
+        return btc_feed.closed(db, binding, start, at)
     from ..composite_chart import chart_page
     from ..composite_series import period
     from ..fixed_indicators import outputs, request
@@ -108,6 +111,9 @@ def candle_capture_bar(db, binding, start, *, at):
 
 def candle_capture_sample(db, binding, *, at):
     """Return current closed reference candle and the currently forming candle identity."""
+    from . import btc_feed
+    if binding.composite_id.startswith(btc_feed.PREFIX):
+        return btc_feed.sample(db, binding, at)
     from ..composite_quotes import live_snapshot, sampled_observation
     from ..composite_series import period
     from ..price_alert_evaluator import eligibility

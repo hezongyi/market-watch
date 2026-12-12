@@ -46,6 +46,11 @@ def sync(db, acct, generation, snapshot):
     if not 0 <= now_ms() - snapshot.captured_at <= 15_000:
         fail("SNAPSHOT_STALE", "Snapshot capture time must be recent UTC")
     incoming = snapshot.model_dump(mode="json", exclude_none=False)
+    minutes = incoming.pop("btc_minutes", [])
+    if minutes and "dukascopy" in acct.identity["broker"].lower() and incoming["broker_online"]:
+        from .btc_feed import save_minutes
+
+        save_minutes(db, acct.id, minutes, incoming["captured_at"])
     # Floating profit changes every tick. Reconcile only structural/snapshot coverage changes.
     def inventory(snap):
         return [(o["ticket"], o["status"], o["lots"], o["sl"], o["tp"], o["open_price"]) for o in snap.get("orders", [])]
@@ -164,15 +169,15 @@ def receipt(db, acct, generation, body):
                 violations.append("filled_risk_unknown")
             if rule and D(fact.sl) > 0:
                 from ..capabilities.context import CapabilityError
-                from .money import usd_rate
+                from .money import usd_tick_value
                 try:
-                    rate = usd_rate(acct, now_ms())
+                    rate = usd_tick_value(acct, rule, now_ms())
                 except CapabilityError:
                     rate = None
                     violations.append("filled_currency_conversion_unknown")
                 if rate is not None:
                     risk = max(D(0), (D(fact.open_price) - D(fact.sl)) * (1 if fact.order_type.startswith("buy") else -1))
-                    risk = risk / D(rule["tick_size"]) * D(rule["tick_value"]) * D(fact.lots) * rate
+                    risk = risk / D(rule["tick_size"]) * D(fact.lots) * rate
                     if risk > D(cmd.payload["max_loss_usd"]):
                         violations.append("filled_risk_outside_approved_limit")
                     total = risk
@@ -184,8 +189,13 @@ def receipt(db, acct, generation, body):
                         if not contract or D(contract["tick_size"]) <= 0 or D(contract["tick_value"]) <= 0 or D(other["sl"]) <= 0:
                             violations.append("filled_account_risk_unknown")
                             break
+                        try:
+                            other_tick = usd_tick_value(acct, contract, now_ms())
+                        except CapabilityError:
+                            violations.append("filled_account_risk_unknown")
+                            break
                         total += (max(D(0), (D(other["open_price"]) - D(other["sl"])) * (1 if other["order_type"].startswith("buy") else -1)) /
-                                  D(contract["tick_size"]) * D(contract["tick_value"]) * D(other["lots"]) * rate)
+                                  D(contract["tick_size"]) * other_tick * D(other["lots"]))
                     revision = db.get(m.Revision, (cmd.plan_id, cmd.version))
                     if total > D(revision.spec["max_account_risk_usd"]):
                         violations.append("filled_account_risk_outside_approved_limit")

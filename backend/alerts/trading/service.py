@@ -144,6 +144,12 @@ def state(db, acct, query=None):
     first_order = db.scalar(select(func.min(m.ArchiveOrder.opened)).where(
         m.ArchiveOrder.account_id == acct.id)) if acct.identity["environment"] == "archived" else None
     sources = capture_sources(db, {i["symbol"] for i in snap.get("instruments", [])}) if snap.get("instruments") else {}
+    if any(i["symbol"] == "BTCUSD" and i.get("usd_contract_size") for i in snap.get("instruments", [])):
+        from . import btc_feed
+
+        btc = btc_feed.source(db, acct)
+        if btc:
+            sources["BTCUSD"] = btc
     return {**account_summary(acct), "capture_sources": sources, "archive_first_year": int(first_order[:4]) if first_order else None,
             "observed_at": acct.observed_at,
             "blockers": blocked, "snapshot": snap, "generation": acct.generation,
@@ -266,6 +272,17 @@ def save_plan(db, acct, q):
             from ..history_retention import lock_reference_values
             from ..storage import CompositeRevision, Instrument, MarketComposite
             binding = step.condition.capture
+            from . import btc_feed
+
+            if binding.composite_id.startswith(btc_feed.PREFIX):
+                selected = btc_feed.source(db, acct)
+                if (not selected or step.intent.symbol != "BTCUSD" or binding.composite_id != selected["composite_id"]
+                        or binding.calendar != "utc" or binding.revision_id != selected["revision_id"]
+                        or binding.mapping_id or binding.history_version_id not in {None, binding.revision_id}):
+                    fail("SOURCE_BINDING_CHANGED", "请刷新 Dukascopy BTCUSD 行情绑定")
+                spec["steps"][index]["condition"]["capture"]["history_version_id"] = binding.revision_id
+                lock_reference_values(db, {"history_version_id": binding.revision_id})
+                continue
             revision = db.get(CompositeRevision, binding.revision_id)
             if not revision or revision.composite_id != binding.composite_id:
                 fail("SOURCE_BINDING_CHANGED", "Capture source revision unavailable")

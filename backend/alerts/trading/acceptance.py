@@ -4,6 +4,7 @@ import argparse
 import json
 import ssl
 import time
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlencode, urlparse
 from urllib.request import Request
@@ -21,7 +22,8 @@ def fresh(value, at):
     return isinstance(value, int) and value > 0 and 0 <= at - value <= 15000
 
 
-def assess(state, expected, *, at=None, local=None):
+def assess(state, expected, *, at=None, local=None, btc_only=False):
+    symbols = ('BTCUSD',) if btc_only else SYMBOLS
     at = int(time.time() * 1000) if at is None else at
     identity, snap = state.get("identity", {}), state.get("snapshot", {})
     # HTTP intentionally masks the login. Full-login equality belongs to local
@@ -42,7 +44,7 @@ def assess(state, expected, *, at=None, local=None):
                                             local.get("journal", {}).get("awaiting_result") == 0 and
                                             not local.get("journal", {}).get("error")),
                   supported_currency=identity.get("currency") in {"USD", "CHF"},
-                  contracts=all(contracts.get(s, {}).get("version") for s in SYMBOLS),
+                  contracts=all(contracts.get(s, {}).get("version") for s in symbols),
                   bridge_fresh=fresh(state.get("observed_at"), at),
                   snapshot_fresh=fresh(snap.get("captured_at"), at),
                   ea_online=bool(snap.get("ea_online")), broker_online=bool(snap.get("broker_online")),
@@ -52,13 +54,19 @@ def assess(state, expected, *, at=None, local=None):
                   all_plans_read=state.get("page", {}).get("next_plan_offset") is None,
                   no_active_commands=active_commands == 0, no_active_plans=active_plans == 0)
     quotes = {symbol: fresh(snap.get("quotes", {}).get(symbol, {}).get("observed_at"), at)
-              for symbol in SYMBOLS}
+              for symbol in symbols}
     fx = identity.get("currency") == "USD" or fresh((snap.get("usd_chf_quote") or {}).get("observed_at"), at)
+    if btc_only:
+        contract = contracts.get("BTCUSD", {})
+        checks["linear_usd"] = Decimal(contract.get("usd_contract_size") or "0") > 0
+        checks["btc_tradable"] = contract.get("trade_allowed") is True
+        checks["duka_binding"] = state.get("capture_sources", {}).get("BTCUSD", {}).get(
+            "composite_id") == "mt4-btc:" + state.get("id", "")
     prepared = all(checks.values())
-    ready = prepared and all(quotes.values()) and fx and not blockers and bool(snap.get("trading_allowed"))
+    ready = prepared and all(quotes.values()) and (btc_only or fx) and not blockers and bool(snap.get("trading_allowed"))
     # Never include server strings, full login, cookie, config, payload or raw exceptions.
     return dict(schema="mt4-demo-acceptance-v1", sampled_at=at, currency=identity.get("currency"),
-                read_only=True, checks=checks, quote_fresh=quotes, fx_fresh=fx,
+                read_only=True, checks=checks, quote_fresh=quotes, fx_fresh=fx, fx_required=not btc_only,
                 trading_enabled=bool(snap.get("trading_allowed")),
                 blocker_codes=[b for b in blockers if b in {
                     "RESULT_UNKNOWN", "ACCOUNT_DISABLED", "BRIDGE_OFFLINE", "SNAPSHOT_STALE",
@@ -120,6 +128,7 @@ def main():
     parser.add_argument("--session-file", required=True, type=Path)
     parser.add_argument("--local-report", required=True, type=Path)
     parser.add_argument("--ca-file")
+    parser.add_argument("--btc-only", action="store_true", help="Check only the Dukascopy BTCUSD demo contract")
     parser.add_argument("--mode", choices=("preparation", "market-open"), default="preparation")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
@@ -129,7 +138,7 @@ def main():
         local = json.loads(args.local_report.read_text(encoding="utf-8-sig"))
         local = local.get("local", local)
         state = read_state(args.origin, args.account_id, session["cookie"], cafile=args.ca_file)
-        report = assess(state, binding["identity"], local=local)
+        report = assess(state, binding["identity"], local=local, btc_only=args.btc_only)
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(json.dumps({"error": type(error).__name__, "message": "Preflight failed; no trading write attempted"}))
         return 2

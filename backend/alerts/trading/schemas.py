@@ -29,6 +29,7 @@ class Identity(Input):
 
 
 class Instrument(Input):
+    usd_contract_size: Price | None = None
     symbol: str = Field(min_length=1, max_length=32)
     version: Identifier
     tick_size: Price
@@ -43,6 +44,8 @@ class Instrument(Input):
 
     @model_validator(mode="after")
     def positive(self):
+        if self.usd_contract_size is not None and (self.symbol != "BTCUSD" or Decimal(self.usd_contract_size) <= 0):
+            raise ValueError("Expected a positive linear BTCUSD contract")
         for key in ("tick_size", "tick_value", "lot_min", "lot_step", "lot_max", "margin_per_lot"):
             if Decimal(getattr(self, key)) <= 0:
                 raise ValueError(f"{key} must be positive")
@@ -101,6 +104,7 @@ class CashOperation(Input):
 
 
 class Snapshot(Input):
+    btc_minutes: list[tuple[int, Price, Price, Price, Price]] = Field(default_factory=list, max_length=2880)
     broker_credit: Price | None = None
     closed_net: Price | None = None
     pending_expiry_v1: bool = False
@@ -128,7 +132,7 @@ class Snapshot(Input):
 
 class Action(Input):
     action: Literal["open", "modify", "cancel", "close"]
-    symbol: Literal["EURUSD", "XAUUSD", "USDCAD"]
+    symbol: Literal["EURUSD", "XAUUSD", "USDCAD", "BTCUSD"]
     rule_version: Identifier
     order_type: OrderType | None = None
     ticket: Identifier | None = None

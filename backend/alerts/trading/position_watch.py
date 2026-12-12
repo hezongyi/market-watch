@@ -115,8 +115,8 @@ def reconcile_holding(db, acct, plan):
 
 
 def next_action(plan, spec, state, commands, conditions):
-    from ..composite_series import period
     from ..storage import now_ms
+    from .candle_capture import capture_period as period
     from .domain import ACTIVE
 
     if plan.state not in {"active", "expiring", "paused_entries"}:

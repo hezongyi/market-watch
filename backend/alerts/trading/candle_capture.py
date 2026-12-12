@@ -3,6 +3,12 @@
 from decimal import Decimal
 
 
+def capture_period(at, timeframe, calendar):
+    from ..composite_series import period
+
+    return period(at, timeframe, "utc0" if calendar == "utc" else calendar)
+
+
 def levels(bar, atr):
     """Return frozen short entry and initial stop levels for one closed bar."""
     if bar.get("source_confirmed") is not True or bar.get("end") is None:

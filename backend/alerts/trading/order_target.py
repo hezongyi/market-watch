@@ -6,7 +6,7 @@ from sqlalchemy import select
 
 from . import models as m
 from .domain import fail
-from .money import usd_rate
+from .money import usd_tick_value
 
 
 def contract(acct, intent):
@@ -19,8 +19,8 @@ def contract(acct, intent):
 def price(value, rule, *, up):
     step = Decimal(rule["tick_size"])
     amount = Decimal(value)
-    if amount % step == 0:
-        return str(value)
+    if amount % step == 0 and amount.as_tuple().exponent >= -10:
+        return format(amount, "f")
     units = (amount / step).to_integral_value(rounding=ROUND_CEILING if up else ROUND_FLOOR)
     return format(units * step, "f")
 
@@ -28,7 +28,7 @@ def price(value, rule, *, up):
 def risk_size(acct, intent, entry, stop, at):
     rule = contract(acct, intent)
     loss = (abs(Decimal(entry) - Decimal(stop)) / Decimal(rule["tick_size"])
-            * Decimal(rule["tick_value"]) * usd_rate(acct, at))
+            * usd_tick_value(acct, rule, at))
     if loss <= 0:
         fail("RISK_LIMIT", "Protected entry distance must be positive")
     amount = min(Decimal(intent.lots), Decimal(intent.max_loss_usd) / loss)
@@ -68,7 +68,7 @@ def broker_offset(snapshot):
 
 
 def fill_bar(snapshot, order, binding, state):
-    from ..composite_series import period
+    from .candle_capture import capture_period as period
 
     offset = broker_offset(snapshot)
     if not state.get("submitted_at") or offset is None or state.get("broker_offset") != offset:

@@ -14,7 +14,7 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
   account: Account; order?: Order; manage?: boolean; action?: Intent["action"]; online: boolean; executable: boolean; changed(): void;
   stateChanged(dirty: boolean, busy: boolean): void;
 }) {
-  const instruments = (account.snapshot.instruments || []).filter(i => ["EURUSD", "XAUUSD", "USDCAD"].includes(i.symbol));
+  const instruments = (account.snapshot.instruments || []).filter(i => ["EURUSD", "XAUUSD", "USDCAD", "BTCUSD"].includes(i.symbol));
   const [symbol, setSymbol] = useState(order?.symbol || instruments[0]?.symbol || "");
   const [stage, setStage] = useState<"order" | "risk">(action === "cancel" ? "risk" : "order");
   const stageTitle = useRef<HTMLHeadingElement>(null);
@@ -108,7 +108,12 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
       <h3 ref={stageTitle} tabIndex={-1}>{stage === "order" ? "交易内容" : "风险限制"}</h3>
       {stage === "order" ? <FieldGroup>
         {action === "open" && <>
-          <div className="trading-field-pair"><Field><FieldLabel htmlFor="trade-symbol">品种</FieldLabel><MobileSelect id="trade-symbol" disabled={locked} label="交易品种" value={symbol} onChange={v => edit(setSymbol, v)} items={instruments.map(i => ({ value: i.symbol, label: i.symbol }))} /></Field>
+          <div className="trading-field-pair"><Field><FieldLabel htmlFor="trade-symbol">品种</FieldLabel><MobileSelect id="trade-symbol" disabled={locked} label="交易品种" value={symbol} onChange={v => {
+            if (v !== symbol) {
+              edit(setSymbol, v); setPrice(""); setSl(""); setTp(""); setSpread(""); setDeviation(""); setLots("");
+              setRules([]); setChase("");
+            }
+          }} items={instruments.map(i => ({ value: i.symbol, label: i.symbol }))} /></Field>
           <Field><FieldLabel htmlFor="trade-type">订单类型</FieldLabel><MobileSelect id="trade-type" disabled={locked} label="订单类型" value={type} onChange={v => edit(setType, v)} items={[...orderTypes, { value: "capture", label: "回撤做空" }]} /></Field></div>
           {capture && <>
             <div className="trading-field-pair">{[["周期", timeframe, setTimeframe, ["H4", "D1"]], ["入场期限", hours, setHours, ["12", "24"]]].map(([label, value, setter, values]) =>
@@ -118,6 +123,8 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
             {!source && <p role="alert">此品种没有唯一可用的自建行情源</p>}
             {field("trade-chase", "最大追入距离（ATR 倍数）", chase, setChase)}
           </>}
+          {symbol === "BTCUSD" && quote && <p className="more-description">MT4 · 最小 {Number(instrument?.lot_min)} 手 · 点差 {Number((Number(quote.ask) - Number(quote.bid)).toFixed(8))} USD</p>}
+          {capture && source?.composite_id.startsWith("mt4-btc:") && <p className="more-description">Dukascopy Bid · UTC 00:00 日界线</p>}
           {quote && <p className="more-description">Bid {formatPrice(quote.bid)} · Ask {formatPrice(quote.ask)} · {quote.observed_at ? displayTime(quote.observed_at, true) : "时间未知"}</p>}
         </>}
         {(action === "open" || action === "close") && <>
@@ -138,7 +145,7 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
         <Button type="submit" disabled={busy || !online || (manage && !rules.length) || (capture && !source)}>下一步：风险限制</Button>
       </FieldGroup> : <FieldGroup>
         <p className="more-description">{symbol}{capture ? ` · ${timeframe} 回撤做空 · 上限` : action === "open" && ` · ${orderTypes.find(t => t.value === type)?.label}`}{(action === "open" || action === "close") && ` · ${lots} 手`}</p>
-        {account.identity.currency === "CHF" && <p className="more-description">风险上限以 USD 填写，按券商 USDCHF Bid 换算。汇率过期时暂停新增风险。</p>}
+        {account.identity.currency === "CHF" && symbol !== "BTCUSD" && <p className="more-description">风险上限以 USD 填写，按券商 USDCHF Bid 换算。汇率过期时暂停新增风险。</p>}
         <div className="trading-field-pair">{field("trade-loss", "单步风险上限 USD", loss, setLoss)}
           {field("trade-risk", "账户累计风险上限 USD", risk, setRisk)}</div>
         <div className="trading-field-pair">{field("trade-spread", "最大点差", spread, setSpread)}

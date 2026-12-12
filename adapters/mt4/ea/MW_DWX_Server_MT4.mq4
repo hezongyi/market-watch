@@ -4,7 +4,7 @@
 // Project changes: exact demo binding, atomic snapshots, durable UUID journal,
 // generation/deadline fencing, ticket preconditions, omitted protection retention.
 #property strict
-#property version "1.105"
+#property version "1.106"
 #include "QuoteClock.mqh"
 
 input string TerminalId = "SET-ISOLATED-DEMO-ID";
@@ -74,11 +74,20 @@ double UsdRate() {
    if(AccountCurrency()!="CHF" || !QuoteFresh("USDCHF") || bid<=0 || ask<bid) return 0;
    return 1/bid; // USD sold at Bid funds a CHF loss: conservative USD cost.
 }
+double LinearSize(string s) {
+   if(s!="BTCUSD" || SymbolInfoString(s,SYMBOL_CURRENCY_PROFIT)!="USD" ||
+      (MarketInfo(s,MODE_PROFITCALCMODE)!=1 && MarketInfo(s,MODE_PROFITCALCMODE)!=0)) return 0;
+   return MarketInfo(s,MODE_LOTSIZE);
+}
+double DollarTick(string s) {
+   if(s=="BTCUSD") return LinearSize(s)*SymbolInfoDouble(s,SYMBOL_TRADE_TICK_SIZE);
+   return MarketInfo(s,MODE_TICKVALUE)*UsdRate();
+}
 string RuleVersion(string s) {
    return s+":"+DoubleToString(SymbolInfoDouble(s,SYMBOL_TRADE_TICK_SIZE),8)+":"+
       DoubleToString(MarketInfo(s,MODE_LOTSTEP),4)+":"+
       IntegerToString((int)MarketInfo(s,MODE_STOPLEVEL))+":"+
-      IntegerToString((int)MarketInfo(s,MODE_FREEZELEVEL));
+      IntegerToString((int)MarketInfo(s,MODE_FREEZELEVEL))+(s=="BTCUSD"?":"+DoubleToString(LinearSize(s),8):"");
 }
 string Valuation() {
    string s=OrderSymbol(); TrackExposure(s);
@@ -98,16 +107,44 @@ string SelectedOrder(bool historical=false) {
       (!historical && (QuoteIndex(OrderSymbol())<0 || QuoteIndex(OrderSymbol())>=3) ? Valuation() : "")+
       ",\"commission\":"+N(OrderCommission())+",\"swap\":"+N(OrderSwap())+",\"profit\":"+N(OrderProfit())+"}";
 }
+string BtcHistory() {
+   static long refreshed=0;
+   static string extra="";
+   long now=(long)TimeGMT();
+   if(!QuoteFresh("BTCUSD")) return "";
+   if(now/60==refreshed/60 && extra!="") return now-refreshed<5 ? extra : "";
+   MqlRates candles[];
+   int count=CopyRates("BTCUSD",PERIOD_M1,1,2880,candles);
+   if(count<1) return "";
+   long delta=(long)TimeCurrent()-now;
+   long offset=(long)MathRound((double)delta/900)*900;
+   if(MathAbs((double)(delta-offset))>15 || MathAbs((double)offset)>50400) return "";
+   string data="";
+   for(int i=0;i<count;i++) {
+      long start=(long)candles[i].time-offset;
+      if(start+60>now || start<now-259200) continue;
+      data+=(data==""?"":",")+"["+IntegerToString(start*1000)+","+N(candles[i].open)+","+
+          N(candles[i].high)+","+N(candles[i].low)+","+N(candles[i].close)+"]";
+   }
+   if(data=="") return "";
+   refreshed=now;
+   extra=",\"btc_minutes\":["+data+"]";
+   return extra;
+}
 void Publish() {
    if(!Bound()) return; // Never export a live identity as demo.
-   string symbols[3]={"EURUSD","XAUUSD","USDCAD"};
+   string symbols[4]={"EURUSD","XAUUSD","USDCAD","BTCUSD"};
+   TrackExposure("BTCUSD");
    string rules="[",quotes="{"; bool complete=true;
    long utc=(long)TimeGMT()*1000;
-   for(int i=0;i<3;i++) {
+   for(int i=0;i<4;i++) {
       string s=symbols[i]; SymbolSelect(s,true);
       double point=MarketInfo(s,MODE_POINT), tick=SymbolInfoDouble(s,SYMBOL_TRADE_TICK_SIZE);
+      if(s=="BTCUSD" && (LinearSize(s)<=0 || tick<=0 || MarketInfo(s,MODE_MARGINREQUIRED)<=0 ||
+         MarketInfo(s,MODE_MINLOT)<=0 || MarketInfo(s,MODE_LOTSTEP)<=0 || MarketInfo(s,MODE_MAXLOT)<=0 ||
+         MarketInfo(s,MODE_TICKVALUE)<=0 || MarketInfo(s,MODE_BID)<=0 || MarketInfo(s,MODE_ASK)<MarketInfo(s,MODE_BID))) continue;
       if(i>0) {rules+=",";quotes+=",";}
-      rules+="{\"symbol\":"+Q(s)+",\"version\":"+Q(RuleVersion(s))+",\"tick_size\":"+N(tick)+
+      rules+="{\"symbol\":"+Q(s)+(s=="BTCUSD"?",\"usd_contract_size\":"+N(LinearSize(s)):"")+",\"version\":"+Q(RuleVersion(s))+",\"tick_size\":"+N(tick)+
          ",\"tick_value\":"+N(MarketInfo(s,MODE_TICKVALUE))+",\"lot_min\":"+N(MarketInfo(s,MODE_MINLOT))+
          ",\"lot_step\":"+N(MarketInfo(s,MODE_LOTSTEP))+",\"lot_max\":"+N(MarketInfo(s,MODE_MAXLOT))+
          ",\"stop_distance\":"+N(MarketInfo(s,MODE_STOPLEVEL)*point)+",\"freeze_distance\":"+N(MarketInfo(s,MODE_FREEZELEVEL)*point)+
@@ -150,7 +187,7 @@ void Publish() {
       ",\"pending_expiry_v1\":true,\"broker_credit\":"+N(credit)+",\"closed_net\":"+N(closedNet)+",\"cash_operations\":"+cash+"],\"broker_clock\":"+IntegerToString((long)TimeCurrent())+",\"ea_online\":true,\"broker_online\":"+B(IsConnected())+",\"trading_allowed\":"+B(Permitted())+
       ",\"balance\":"+N(balance)+",\"equity\":"+N(AccountEquity())+",\"free_margin\":"+N(AccountFreeMargin())+
       ",\"instruments\":"+rules+"],\"quotes\":"+quotes+"},\"usd_chf_quote\":"+(AccountCurrency()=="CHF"?QuoteJson("USDCHF"):"null")+",\"orders\":"+orders+"],\"history\":"+history+
-      "],\"history_from\":null,\"history_truncated\":true,\"complete\":"+B(complete)+",\"errors\":[]}");
+      "],\"history_from\":null,\"history_truncated\":true,\"complete\":"+B(complete)+",\"errors\":[]"+BtcHistory()+"}");
 }
 void Result(string id,string hash,string state,string reason,bool verified,string order="null",string extra="") {
    Atomic(id+".result.json","{\"command_id\":"+Q(id)+",\"state\":"+Q(state)+",\"evidence\":{\"intent_hash\":"+Q(hash)+
@@ -210,7 +247,7 @@ void Execute() {
    if(!Permitted() || !IsConnected()) {Result(id,hash,"rejected","terminal trade permission disabled",false);return;}
    string action=p[9],s=p[10]; int type=TypeCode(p[11]);
    if(p[26]=="explicit_clear_sl_demo_v1") {Result(id,hash,"rejected","stop loss required",false);return;}
-   if(s!="EURUSD" && s!="XAUUSD" && s!="USDCAD") {Result(id,hash,"rejected","symbol not allowed",false);return;}
+   if(s!="EURUSD" && s!="XAUUSD" && s!="USDCAD" && s!="BTCUSD") {Result(id,hash,"rejected","symbol not allowed",false);return;}
    if(p[23]!=RuleVersion(s)) {Result(id,hash,"rejected","contract changed",false);return;}
    double bid=MarketInfo(s,MODE_BID),ask=MarketInfo(s,MODE_ASK),point=MarketInfo(s,MODE_POINT);
    double tick=SymbolInfoDouble(s,SYMBOL_TRADE_TICK_SIZE),step=MarketInfo(s,MODE_LOTSTEP),minimum=MarketInfo(s,MODE_MINLOT);
@@ -247,7 +284,7 @@ void Execute() {
       if(remainder<0 || (remainder>0.00000001 && (remainder<minimum || !StepValid(remainder,step)))) {Result(id,hash,"rejected","invalid remainder",false);return;}
    }
    if(action=="open" || action=="modify") {
-      double rate=UsdRate();
+      double rate=DollarTick(s);
       if(rate<=0) {Result(id,hash,"rejected","fresh USDCHF required for CHF risk",false);return;}
       if(type<0 || (price>0 && !StepValid(price,tick)) || !StepValid(sl,tick) || !StepValid(tp,tick)) {Result(id,hash,"rejected","price step",false);return;}
       bool buy=type==OP_BUY || type==OP_BUYLIMIT || type==OP_BUYSTOP;
@@ -257,7 +294,7 @@ void Execute() {
       if(action=="open" && sl<=0) {Result(id,hash,"rejected","initial SL required",false);return;}
       if((sl>0 && (buy?reference-sl:sl-reference)<distance) || (tp>0 && (buy?tp-reference:reference-tp)<distance)) {Result(id,hash,"rejected","protection distance",false);return;}
       double riskDistance=action=="open"?MathAbs(reference-sl):MathMax(0,((type>=2?price:OrderOpenPrice())-sl)*(buy?1:-1));
-      double risk=riskDistance/tick*MarketInfo(s,MODE_TICKVALUE)*(action=="open"?lots:originalLots)*rate;
+      double risk=riskDistance/tick*(action=="open"?lots:originalLots)*rate;
       if(sl>0 && risk>maxLoss) {Result(id,hash,"rejected","risk limit",false);return;}
       double accountLimit=StringToDouble(p[25]),totalRisk=risk;
       if(accountLimit<=0 || sl<=0) {Result(id,hash,"rejected","account risk unknown",false);return;}
@@ -268,11 +305,11 @@ void Execute() {
          if(action=="modify" && OrderTicket()==ticket) continue;
          string otherSymbol=OrderSymbol();
          double otherTick=SymbolInfoDouble(otherSymbol,SYMBOL_TRADE_TICK_SIZE);
-         double otherValue=MarketInfo(otherSymbol,MODE_TICKVALUE);
+         double otherValue=DollarTick(otherSymbol);
          if(repair && (otherTick<=0 || otherValue<=0 || OrderStopLoss()<=0)) continue;
          if(OrderType()>5 || otherTick<=0 || otherValue<=0 || OrderStopLoss()<=0) {Result(id,hash,"rejected","account risk unknown",false);return;}
          bool otherBuy=OrderType()==OP_BUY || OrderType()==OP_BUYLIMIT || OrderType()==OP_BUYSTOP;
-         totalRisk+=MathMax(0,(OrderOpenPrice()-OrderStopLoss())*(otherBuy?1:-1))/otherTick*otherValue*OrderLots()*rate;
+         totalRisk+=MathMax(0,(OrderOpenPrice()-OrderStopLoss())*(otherBuy?1:-1))/otherTick*otherValue*OrderLots();
       }
       if(totalRisk>accountLimit) {Result(id,hash,"rejected","account risk limit",false);return;}
       // Account traversal changes MT4's selected order; restore the target.

@@ -1,6 +1,6 @@
 # Agent 接入 MT4 双账户交易
 
-开发实例 `mw-dev` 提供 HTTPS MCP 入口 `https://192.168.7.232:18443/mcp`。
+开发实例 `mw-dev` 提供 HTTPS MCP 入口 `https://quant.kookvv.com:8443/mcp`。
 私有配置 `~/.config/market-watch/mcp/mw-dev-trading.json` 指向独立交易凭据和开发 CA。
 凭据期限见配置中的 `credential_expires_at`。续签使用同一 Agent 和既有交易 scopes。
 
@@ -9,6 +9,19 @@
 币种和交易开关。选择账户后，每次读取、保存草稿、查询计划和提交步骤都显式传该 ID。
 手机左上角可切换账户，实盘初始关闭，仍可查资金、持仓、历史及准备草稿。开启交易和批准计划均在手机完成。
 交易连接使用 `trading:read` 和 `trading:write`，行情研究继续使用原有行情连接。
+
+## BTCUSD 周末验证
+
+使用 Dukascopy Demo 的 `trading_get_state` 核对 BTCUSD 合约、报价与 `capture_sources.BTCUSD`。
+动态捕捉原样传入该绑定，并指定 H4 或 D1 和最大追入距离。历史版本在保存时锁定，日界线为 UTC 00:00。
+历史使用自建 Dukascopy BTC/USD Bid，最新分钟线来自同一账户 MT4 的已收盘 M1。
+每次最多取 2880 根，后台保留七天。长时间断线造成数据缺口时等待回补。
+自建历史版本不被覆盖，交易绑定仅供 OMS 使用，不能当作通用组合 ID 传给行情工具。
+
+验收预检命令 `python -m alerts.trading.acceptance` 增加可选的 `--btc-only`。
+它检查空仓模拟账户、合约与该账户的行情绑定，保留执行权限和报价时效检查。
+美元线性合约按每手 BTC 数量、手数和价格距离计算止损风险。CHF 账户同时存在其他品种敞口时，
+仍需有效换汇报价。账户权益继续按券商的账户币种展示。预检通过后仍须按以下批准流程核对券商回执。
 
 ## 新 Agent 会话
 

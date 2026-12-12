@@ -352,7 +352,7 @@ def _protect(db, acct, plan, spec, step, state, live, at):
     frozen = step.condition.capture
     target = state.get("protection_sl")
     if target is None:
-        from ..composite_series import period
+        from .candle_capture import capture_period as period
         from .inputs import candle_capture_bar
 
         active_start = period(at, frozen.timeframe, frozen.calendar)[0]

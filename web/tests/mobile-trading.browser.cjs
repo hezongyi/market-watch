@@ -227,10 +227,20 @@ const server = http.createServer(async (req, res) => {
    return;
   }
   if (process.env.MOBILE_CAPTURE_ONLY) {
-   account.capture_sources = { EURUSD: { composite_id: 'series', revision_id: 'source', calendar: 'ny17' } };
+   const btc = process.env.MOBILE_BTC_ONLY;
+   if (btc) {
+     account.snapshot.instruments.push({...account.snapshot.instruments[0],symbol:'BTCUSD',tick_size:'0.1'});
+     account.snapshot.quotes.BTCUSD={bid:'47300',ask:'47350',observed_at:Date.now()};
+   }
+   account.capture_sources = { BTCUSD:{composite_id:'mt4-btc:demo-fixture',revision_id:'btc-history',calendar:'utc'}, EURUSD: { composite_id: 'series', revision_id: 'source', calendar: 'ny17' } };
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
    await trade.getByRole('tab',{name:'计划',exact:true}).click();
    await trade.getByRole('button',{name:'新建交易计划'}).click();
+   if (btc) {
+     await dialog().getByRole('combobox',{name:'交易品种'}).click();
+     await page.getByRole('option',{name:'BTCUSD',exact:true}).click();
+     await expect(dialog().getByText(/点差 50 USD/)).toBeVisible();
+   }
    await dialog().getByRole('combobox',{name:'订单类型'}).click();
    await page.getByRole('option',{name:'回撤做空'}).click();
    await dialog().locator('#trade-lots').fill('0.10');
@@ -244,6 +254,10 @@ const server = http.createServer(async (req, res) => {
    await shot('capture-review');
    await dialog().getByRole('button',{name:/批准并启用/}).click();
    await expect(dialog().getByRole('status')).toContainText('计划已启用');
+   if (btc) {
+     assert.equal(saved.spec.steps[0].condition.capture.calendar, 'utc');
+     assert.equal(saved.spec.steps[0].intent.symbol, 'BTCUSD');
+   }
    assert.equal(saved.spec.steps[0].condition.capture.timeframe, 'H4');
    assert.equal(saved.spec.steps[0].intent.order_type, 'sell_stop');
    assert.equal(requests.filter(r=>r.path === '/api/trading/commands').length, 0);
