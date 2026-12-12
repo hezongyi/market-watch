@@ -127,6 +127,61 @@ def filled_order(db, acct, entry):
     return fact.payload["order"]
 
 
+def expiry_actions(db, acct, plan, spec, *, entry_closed, ended, capture):
+    """None stops this plan's tick. Otherwise only listed expiry steps are eligible."""
+    pending_expiry = []
+    if entry_closed and not capture:
+        failed_expiry = False
+        for expiry in (s for s in spec.steps if s.condition.kind == "expiry"):
+            command = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
+                m.Command.version == plan.approved_version, m.Command.step_id == expiry.id))
+            skip_key = f"expiry:{plan.id}:{plan.approved_version}:{expiry.id}"
+            if command and command.state in {"rejected", "expired"}:
+                plan.state = "stopped"
+                failed_expiry = True
+                event(db, acct, "management_blocked", {"reason": "expiry_cancellation_failed",
+                      "command_id": command.id, "unresolved_pending_order": True}, plan_id=plan.id)
+                break
+            if command or db.scalar(select(m.Event.id).where(m.Event.account_id == acct.id, m.Event.source_key == skip_key)):
+                continue
+            ref = expiry.intent.position_step
+            entry = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
+                m.Command.version == plan.approved_version, m.Command.step_id == ref)) if ref else None
+            target = expiry.intent.ticket or ((entry.result or {}).get("order") or {}).get("ticket") if entry else expiry.intent.ticket
+            live = next((o for o in acct.snapshot["orders"] if o["ticket"] == target), None)
+            terminal_history = any(o["ticket"] == target and o["status"] in {"cancelled", "closed"}
+                                   for o in acct.snapshot.get("history", []))
+            if (not live and terminal_history) or (entry is None and ref) or (entry and entry.state in {"rejected", "expired"}) or (live and live["status"] != "pending"):
+                event(db, acct, "expiry_cancel_skipped", {"step_id": expiry.id,
+                      "reason": "entry_not_pending", "existing_position_unchanged": True}, plan_id=plan.id, key=skip_key)
+                continue
+            if not live and ended:
+                plan.state = "stopped"
+                event(db, acct, "management_blocked", {"reason": "expiry_ticket_unverified",
+                      "step_id": expiry.id, "ticket": target}, plan_id=plan.id)
+                failed_expiry = True
+                break
+            pending_expiry.append(expiry)
+        if failed_expiry:
+            return None
+        if ended and not pending_expiry:
+            newly_expired = plan.state != "expired"
+            plan.state = "expired"
+            from .reconciliation import broker_review
+
+            if newly_expired:
+                commands = db.scalars(select(m.Command).where(m.Command.plan_id == plan.id,
+                                                               m.Command.version == plan.approved_version)).all()
+                facts = broker_review(acct, commands)
+                event(db, acct, "plan_expired", {"existing_positions_unchanged": True,
+                      "broker_orders_at_deadline": facts["orders"], "unmatched_tickets": facts["unmatched_tickets"],
+                      "history_truncated": facts["history_truncated"]}, plan_id=plan.id)
+            return None
+        if ended and pending_expiry:
+            plan.state = "expiring"
+    return pending_expiry
+
+
 def tick(db, acct):
     from .bridge import expire_commands
     from .service import submit_command
@@ -164,56 +219,9 @@ def tick(db, acct):
                 continue
         elif plan.state == "expired":
             continue
-        pending_expiry = []
-        if entry_closed and not capture:
-            failed_expiry = False
-            for expiry in (s for s in spec.steps if s.condition.kind == "expiry"):
-                command = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
-                    m.Command.version == plan.approved_version, m.Command.step_id == expiry.id))
-                skip_key = f"expiry:{plan.id}:{plan.approved_version}:{expiry.id}"
-                if command and command.state in {"rejected", "expired"}:
-                    plan.state = "stopped"
-                    failed_expiry = True
-                    event(db, acct, "management_blocked", {"reason": "expiry_cancellation_failed",
-                          "command_id": command.id, "unresolved_pending_order": True}, plan_id=plan.id)
-                    break
-                if command or db.scalar(select(m.Event.id).where(m.Event.account_id == acct.id, m.Event.source_key == skip_key)):
-                    continue
-                ref = expiry.intent.position_step
-                entry = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
-                    m.Command.version == plan.approved_version, m.Command.step_id == ref)) if ref else None
-                target = expiry.intent.ticket or ((entry.result or {}).get("order") or {}).get("ticket") if entry else expiry.intent.ticket
-                live = next((o for o in acct.snapshot["orders"] if o["ticket"] == target), None)
-                terminal_history = any(o["ticket"] == target and o["status"] in {"cancelled", "closed"}
-                                       for o in acct.snapshot.get("history", []))
-                if (not live and terminal_history) or (entry is None and ref) or (entry and entry.state in {"rejected", "expired"}) or (live and live["status"] != "pending"):
-                    event(db, acct, "expiry_cancel_skipped", {"step_id": expiry.id,
-                          "reason": "entry_not_pending", "existing_position_unchanged": True}, plan_id=plan.id, key=skip_key)
-                    continue
-                if not live and ended:
-                    plan.state = "stopped"
-                    event(db, acct, "management_blocked", {"reason": "expiry_ticket_unverified",
-                          "step_id": expiry.id, "ticket": target}, plan_id=plan.id)
-                    failed_expiry = True
-                    break
-                pending_expiry.append(expiry)
-            if failed_expiry:
-                continue
-            if ended and not pending_expiry:
-                newly_expired = plan.state != "expired"
-                plan.state = "expired"
-                from .reconciliation import broker_review
-
-                if newly_expired:
-                    commands = db.scalars(select(m.Command).where(m.Command.plan_id == plan.id,
-                                                                   m.Command.version == plan.approved_version)).all()
-                    facts = broker_review(acct, commands)
-                    event(db, acct, "plan_expired", {"existing_positions_unchanged": True,
-                          "broker_orders_at_deadline": facts["orders"], "unmatched_tickets": facts["unmatched_tickets"],
-                          "history_truncated": facts["history_truncated"]}, plan_id=plan.id)
-                continue
-            if ended and pending_expiry:
-                plan.state = "expiring"
+        pending_expiry = expiry_actions(db, acct, plan, spec, entry_closed=entry_closed, ended=ended, capture=capture)
+        if pending_expiry is None:
+            continue
         ready = []
         waiting, observed = None, None
         for step in spec.steps:

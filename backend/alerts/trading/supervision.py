@@ -58,6 +58,8 @@ def view(db, plan, spec, watch, commands):
         status = "waiting"
     else:
         status = "watching"
+    next_action = {"unknown": "核对原指令结果", "pending": "等待券商回执",
+                   "interrupted": "等待值守进程恢复"}.get(status, watch.get("next"))
     return dict(status=status, reason=reason, last_checked_at=checked,
                 last_evaluated_at=data.get("last_evaluated_at"), input_at=data.get("input_at"),
-                next_action=watch.get("next"), command_id=pending.id if pending else None)
+                next_action=next_action, command_id=pending.id if pending else None)
