@@ -6,6 +6,8 @@
 
 **v2.1.6 交易与行情**（2026-12-12）。配置了 `trading-worker` 的实例由交易进程管理计划和 MT4 行情接续。按账户核对来源、确认 K 线和回执。终端接入不授予交易权限。API 停机时经 API 传输的 MT4 行情和回执会中断。见[交易 MCP](docs/contracts/trading-mcp.md)和[MT4 接续记录](docs/verification/mt4-continuation-20261212.md)。
 
+**计划值守**由批准版本、最近评估和所需行情共同决定。交易管理与 MT4 接续分别报告进度。API 停机时 MT4 桥接无法持续提交报价和回执，管理进程心跳仍可能正常。独立行情告警由其运行角色判断。
+
 当前源码架构（2026-12-04，v2.0.18）：`web/src/advanced/ChartApplicationPage.tsx` 通过 `web/src/runtime/` 直接挂载 `advanced-host/chart-runtime.js`；只有图表库内部 iframe，无外层业务宿主和消息桥。`web` 构建业务静态产物及 `/m/` 手机入口，同源转发 API/MCP/SSE。HTTP 与 MCP 共用 `chart_alert_application`；当前默认告警执行链由 `market-runtime` 的 `chart_alert` 角色持有：`alert_monitor` → `chart_alert_worker`，组合行情适配器仍保留。API 生命周期不持有持续判定，API 停机不会暂停后台判定。`data-worker` 负责浏览需求、历史初始化与修复；`notification-worker` 负责简报、通知投影、投递及健康提醒。`chart_query` 提供协议无关查询和取消；HTTP 层转换 `QueryError`。旧 Watch/演练只保留历史 ORM、迁移、引用与确认，不再创建、执行或投递。源码、运行镜像和待验事项见[当前状态](docs/current-status.md)。
 
 以下 2026-10-07 内容为当时交付背景，不代表当前候选或生产状态。
