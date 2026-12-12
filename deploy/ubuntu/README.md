@@ -1,12 +1,31 @@
 # Ubuntu Docker 构建与资源生命周期
 
+## 选择验收环境
+
+按 [AGENTS.md](../../AGENTS.md) 选择检查。轻量文档改动通常无需启动服务。常规业务验收复用 **持久开发实例 `mw-dev`**。只有需要隔离的测试才新建项目。
+
+### 持久开发实例
+
+1. 先用 `mw-dev status` 核对运行主机、Compose project、端口与资源余量。对照容器标签、实际镜像 ID、挂载和启动器读取的配置，核实候选包含同一服务上其他尚未合入的改动。有冲突先协调，不停止其他任务。
+2. 用 `mw-docker` 标记本次 task、实际 project 和 `development` 用途。保留数据、凭据、供源、通知、下载挂载和未涉及服务。兼容更新记录旧镜像与配置回退方法，无需重复全库备份。迁移先在隔离库验证兼容性和回退。
+3. 同步持久启动配置，使用核实过的 Compose 参数和 `up -d --no-build --no-deps <服务>` 定向更新。涉及交易时核对更新前后的账户权限、已有计划、订单及未决命令。禁止清表重放。
+4. 核对新镜像和实际业务结果，记录主机、入口和未验项。先检查脚本副作用，[development_smoke.py](development_smoke.py) 会刷新目录并请求发送测试通知。只读验收时跳过这些写入。
+
+整组启停入口为 `mw-dev up` 和 `mw-dev stop`。验收后保持运行，**不得对持久项目或其数据库执行 preview reset、retire、删卷或重新灌入种子数据**。
+
+### 隔离测试
+
+破坏性测试、故障注入和恢复演练使用独立 project、网络、卷、数据库、凭据与端口，隔断真实交易和通知出口。按需复用同一任务的隔离卷。破坏性迁移或灾备验证必须实际恢复、核对数据并演练回退。迁移来源在备份、镜像和恢复结果核实前保留。
+
+运行前核对端口、内存、磁盘及并发负载，按余量安排错峰。下文的 R1、R2 和 D1 等是隔离工具与[历史方案](../../docs/development-acceptance-release-efficiency-plan-20261015.md)中的环境和数据集名称。
+
 ## Runtime 切换前检查
 
 切换到监督式 market/data/notifications 运行组前，在 Docker 宿主机执行只读检查。新 project 和本次迁移清单中核实过的旧 project 都必须显式列出；不要将用户名单外的项目当作旧部署。
 
 ```bash
-python deploy/ubuntu/runtime_preflight.py \\
-  --project market-watch-v2 \\
+python deploy/ubuntu/runtime_preflight.py \
+  --project market-watch-v2 \
   --legacy-project market-watch-v1
 ```
 
@@ -14,9 +33,7 @@ python deploy/ubuntu/runtime_preflight.py \\
 
 本工具只连接 Ubuntu 本机 `/var/run/docker.sock`。Unraid仍为生产环境，不使用本工具创建开发/验收实例。所有构建明确指定专用 `market-watch-ubuntu` builder。
 
-并行开发、数据基线、镜像复用及发布提效的盘点与分阶段方案，见 [2026-10-15 提效方案](../../docs/development-acceptance-release-efficiency-plan-20261015.md)。本分支已实现下文的轻量 `preview`；镜像提升和新生产发布通道仍待实施。
-
-验收并发由用户手动控制，不实现槽位或自动排队命令。agent 启动前检查 project、端口及资源余量；需要错峰时报告用户，不自动停止其他任务。沿用的 `ops.lock` 串行执行工具的资源变更命令（包括 preview 启停）；命令结束即释放，两个已启动实例可同时验收，不占用任何长期槽位。
+`ops.lock` 串行执行工具的资源变更命令（包括 preview 启停），命令结束即释放。多个运行中的实例仍共享宿主机资源。
 
 ## PostgreSQL 验收基线
 
@@ -24,7 +41,7 @@ python deploy/ubuntu/runtime_preflight.py \\
 
 `pg_jit_available()` 在当前连接 `jit=off` 时也返回 false。验收检查会临时允许 JIT 探测 provider，再恢复连接的继承或显式策略；这一探测会加载 LLVM，仅用于验收。生产和旧版本回滚不配置 `ALERTS_DATABASE_EXPECTED_VERSION`。
 
-根 `compose.yaml` 的新默认数据库使用 **postgres14-data**，不复用此前 PG17 的 **postgres-data**。已有 PG17 容器和 volume 保留，不执行原地降级；PG17 兼容性测试使用明确的单独配置与新任务，不作为当前验收默认值。请按既有规则给每次验收指定新的 project。
+根 `compose.yaml` 使用 **postgres14-data**。保留旧 PG17 容器及 **postgres-data** 卷，不复用旧卷或原地降级。未经明确批准不得升级 PostgreSQL。
 
 JIT 应用默认 `inherit`，可选 `on` / `off`，兼容旧 `true` / `false`。继承会保留数据库、角色、URL 和 `PGOPTIONS` 的设置；显式模式仅改变该应用连接的 JIT，不覆盖已有 `search_path`、`statement_timeout` 等参数。配置及连接回归入口见 [JIT 策略交付](../../docs/pg-jit-policy-implementation-20261015.md)。
 
@@ -39,7 +56,7 @@ builder默认选中可以防止普通构建继续使用legacy builder，但不�
 
 ## 构建
 
-在任意Market Watch worktree内：
+以下示例用于独立验收项目，在对应的 Market Watch 工作树内执行。
 
 ```bash
 mw-docker build --repo . --component api --tag market-watch-api:issue-42 \
@@ -69,7 +86,7 @@ docker compose --env-file /private/issue42.env -p mw-issue42 \
 
 ## 轻量验收与任务 PG 复用
 
-以下命令使用本分支代码。**目前没有覆盖主机安装版**，该版本含尚未合入 main 的 OCI 构建缓存优化；不要直接运行安装脚本覆盖它。构建继续使用现有 `mw-docker build`，preview 先显式运行工作树脚本。脚本解释器需要 `argon2-cffi`（见锁定依赖），UI 另需 `openssl`；不需要在主机安装应用数据库依赖。
+以下命令仅用于隔离项目。构建使用现有 `mw-docker build`，preview 显式运行工作树脚本。先核对安装版差异，避免覆盖主机工具。脚本解释器需要 `argon2-cffi`（见锁定依赖），UI 另需 `openssl`。将 `PREVIEW_PORT` 设为已核实空闲的本机端口。
 
 ```bash
 # 从本任务 worktree 执行；先只读检查现有 project/端口、磁盘和内存。
@@ -77,14 +94,14 @@ mw-docker build --repo . --component api --tag market-watch-api:issue-42 \
   --task mw-issue42 --project mw-issue42 --purpose acceptance
 python3 deploy/ubuntu/mw_docker.py preview prepare \
   --task mw-issue42 --project mw-issue42 --repo . \
-  --api-image market-watch-api:issue-42 --port 18443
+  --api-image market-watch-api:issue-42 --port "${PREVIEW_PORT:?请选择空闲端口}"
 python3 deploy/ubuntu/mw_docker.py preview up --task mw-issue42 --project mw-issue42
 python3 deploy/ubuntu/mw_docker.py preview status --task mw-issue42 --project mw-issue42
 python3 deploy/ubuntu/mw_docker.py preview stop --task mw-issue42 --project mw-issue42
 # 再次 up 复用同一 PG volume、凭据和用户写入，不重复覆盖种子。
 ```
 
-首次使用前需已有本地固定 PG14.24 和 Nginx 镜像（digest 见脚本）；`up` 不自动 pull 或 build。默认 R1 是 PG + API + 64 MiB Nginx 网关：仅网关发布 `127.0.0.1:18443`，PG/API 仅连接 internal 网络，后端无默认出网路由。默认禁用通知、Yahoo 和 OANDA stream，连接 JIT 为 `inherit`。这个 API-only 地址是 **HTTP**；UI 才使用 HTTPS。
+首次使用前需已有本地固定 PG14.24 和 Nginx 镜像（digest 见脚本）。`up` 不自动 pull 或 build。默认 R1 包括 PG、API 和 64 MiB Nginx 网关。仅网关发布 `127.0.0.1:${PREVIEW_PORT}`，PG/API 仅连接 internal 网络，后端无默认出网路由。默认禁用通知、Yahoo 和 OANDA stream，连接 JIT 为 `inherit`。API-only 使用 HTTP，UI 使用 HTTPS。
 
 私有状态保存在 `~/.local/share/market-watch-docker/previews/<TASK>/`，包括 `preview.json`、`credentials.json`、`compose.json`、固定 seed、启动时固定实际 image ID 的 `run.json` 和脱敏的 `last-run.json`。目录 0700、凭据 0600；登录密码从私有文件本地读取，不提交或粘贴到 PR。相同参数再次 `prepare` 不改文件；参数变化拒绝覆盖，使用新 task，或在原 tag 下重构建同任务镜像后 `up`。种子文件变化应新建 task，不静默改已有 dataset。
 
@@ -102,9 +119,9 @@ python3 deploy/ubuntu/mw_docker.py preview reset --task mw-issue42 --project mw-
 
 资源上限：API-only R1 常驻合计 1088 MiB / 0.65 CPU，UI 另加 128 MiB / 0.1 CPU；PG/API/worker/网关均有内存、CPU 和 10 MiB × 3 日志轮转。启动保守门槛为可用磁盘 ≥23 GiB、内存 ≥3.25 GiB；worker 配置为 ≥26 GiB / ≥5 GiB；5 分钟负载 >4 拒绝新启动。检查不预留资源、不代替用户协调并发；root/Docker 状态目录在不同分区时还需人工检查 Docker 分区。`stop` 保留所有数据；任务退役仍走下文归档和实际恢复入口。
 
-## 验收结束
+## 隔离项目退役
 
-先查看精确清单，确认这是已结束的验收project，再执行：
+仅适用于已结束、登记为 `acceptance` 的独立项目。先预览清单，再核对 task、project、标签及删除授权。`--apply` 会在归档和实际恢复验证通过后删除项目的数据库卷。任何一项不符便保留现场。
 
 ```bash
 mw-docker retire --task mw-issue42 --project mw-issue42

@@ -1,18 +1,34 @@
 # Unraid 生产部署与升级
 
-## 当前正式生产：v1.25.0（2026-10-13）
+## 发布前核对
 
-PR #55 已合并，附注 tag `v1.25.0` 指向 `027aa7095a34972d8a644a89a16ad79d4b6297df`。Unraid `192.168.7.33`、project `market-watch`、根目录 `/mnt/user/appdata/market-watch`，active-release `releases/v1.25.0-027aa70`。12 个常驻服务运行、API healthy、零重启；Yahoo 配置与真实读取通过。Ubuntu PG14 已完整恢复最终备份并验证 as46 迁移，生产 schema 为 `as46_provider_price_confirmation`。旧 v1.23.0 镜像与回滚配置保留。启动与回滚、备份及浏览器限制见 [生产交付](../docs/pending-v1.25.0-production-delivery.md) 和 [固定镜像清单](releases/v1.25.0-production.json)。以下保留历史记录，以此处最新交付为准。
+按 [AGENTS.md](../AGENTS.md) 核实本次授权。合并代码、创建正式标签和部署生产分别授权。传输或拉取生产镜像、生成生产备份、停止写入、迁移、切换、回滚和删除资源均须在授权范围内。只用 `ssh unraid`，不要按历史 IP、用户名或身份文件直连。核对 `/mnt/user/appdata/market-watch` 下实际生效的 Compose 文件、project、镜像和数据库版本。不得在生产主机创建调试或验收实例。
+
+### 发布包与 Yahoo
+
+1. 从仓库根目录 [compose.production.yaml](../compose.production.yaml) 生成或核对独立的 `compose.release.yaml`，固定镜像引用，保留私有代理、数据库和其他配置。禁止输出完整展开配置或凭据。
+2. 除非用户明确要求关闭，生产每次发布均保持 Yahoo 启用。代理使用 `ALERTS_YAHOO_PROXY` 或既有 `ALERTS_MARKET_PROXY`。制包和切换前分别核对本次清单中全部后端服务的有效配置为 `ALERTS_YAHOO_ENABLED=true`，不能依赖可选 overlay。开发与验收按任务单独决定。
+3. 部署后核对实际 Settings 和 Yahoo 读取结果。保留[配置依据](../docs/yahoo-enable-delivery-20261010.md)和历史发布清单，禁止回写历史文件。
+
+### 备份与轻量补丁
+
+常规发布按本次清单和[备份与隔离恢复手册](backup-and-restore.md)准备回退。数据库恢复验证在 Ubuntu 隔离环境进行。遇到异常先保留证据并报告，确认稳定后只清理已授权且归属明确的切换资源。
+
+用户指定“走轻量补丁流程”或“走轻量流程”时，兼容补丁可复用近期已实际验证可恢复且适用的全库备份，免去重复全库备份、恢复验证和完整回退演练。仍须留存配置、保留旧镜像与配置回退方法，完成相关回归和上线检查。涉及 schema 或持久格式迁移、破坏性变更、备份不适用或生产异常时，停止轻量流程并报告需要调整的步骤。“清理流程”仅指资源清理。
+
+## 历史交付记录
+
+以下地址、项目名、版本与命令均是当时的快照。实际生产状态须在本次操作前重新核实。
+
+## 历史正式生产：v1.25.0（2026-10-13）
+
+PR #55 已合并，附注 tag `v1.25.0` 指向 `027aa7095a34972d8a644a89a16ad79d4b6297df`。当时 Unraid project 为 `market-watch`，根目录为 `/mnt/user/appdata/market-watch`，active-release 为 `releases/v1.25.0-027aa70`。12 个常驻服务运行，API healthy，零重启。Yahoo 配置与真实读取通过。Ubuntu PG14 已完整恢复最终备份并验证 as46 迁移，生产 schema 为 `as46_provider_price_confirmation`。旧 v1.23.0 镜像与回滚配置保留。启动与回滚、备份及浏览器限制见 [生产交付](../docs/pending-v1.25.0-production-delivery.md) 和 [固定镜像清单](releases/v1.25.0-production.json)。
 
 ## 历史正式生产：v1.20.0（2026-10-11）
 
 PR #38 已合并，附注标签 v1.20.0 指向 `73356b7`。当前生产为 unraid `192.168.7.33` 的独立 project `market-watch`，根目录 `/mnt/user/appdata/market-watch`，active-release `releases/v1.20.0-73356b7`。四类镜像在 Ubuntu 按 purpose=release 独立构建，生产固定实际 Image ID，Yahoo 默认启用；schema 保持 `ar45_market_stream`，12 个常驻服务运行、API healthy、备份实际恢复通过。
 
 网站 `https://trade.kookvv.com:8443/`，图表来源 `https://charts.kookvv.com:8443/`。在生产根目录执行 `./tools/docker-compose -p market-watch -f compose.release.yaml up -d --no-build` 启动，`stop` 停止。完整来源、验证、回滚与登录态验收边界见 [v1.20.0 交付](../docs/native-alert-v1.20.0-production-delivery.md) 及 [生产清单](releases/v1.20.0-production.json)。下面旧版本的路径、状态及命令保留为历史记录。
-
-## 后续正式发布：Yahoo 默认开启
-
-用户要求后续每次生产部署保持 Yahoo 启用。新发布使用根目录 `compose.production.yaml` 作为 standalone 模板，固定四类发布镜像，保留私有代理和数据库配置，生成生产 `compose.release.yaml`。全部 11 个后端服务展开后必须为 `ALERTS_YAHOO_ENABLED=true`，部署后再次核对实际 Settings 与 Yahoo 读取；无需附加 Yahoo overlay。详见 [Yahoo 部署规则](../docs/yahoo-enable-delivery-20261010.md)。历史 release 文件是当时证据，不能直接拿其 Yahoo 关闭状态作为新版本默认值。
 
 ## 历史 v1.8.0（2026-10-06）
 
