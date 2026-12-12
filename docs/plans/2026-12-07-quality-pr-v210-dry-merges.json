@@ -1,0 +1,45 @@
+[
+  {
+    "candidate": "A",
+    "sha": "aaf8305e",
+    "returncode": 0,
+    "conflicts": [],
+    "output": "Auto-merging .github/workflows/ci.yml\nAuto-merging docs/plans/pending/README.md\nAutomatic merge went well; stopped before committing as requested\n"
+  },
+  {
+    "candidate": "B cumulative",
+    "sha": "b0f2d5a5",
+    "returncode": 0,
+    "conflicts": [],
+    "output": "Auto-merging .github/workflows/ci.yml\nAuto-merging backend/alerts/api.py\nAuto-merging backend/alerts/runtime_health.py\nAuto-merging docs/plans/pending/README.md\nAuto-merging web/src/mobile/MorePage.tsx\nAutomatic merge went well; stopped before committing as requested\n"
+  },
+  {
+    "candidate": "C cumulative",
+    "sha": "e808dc5d",
+    "returncode": 1,
+    "conflicts": [
+      "scripts/oanda_live_sessions.py",
+      "web/src/mobile/MorePage.tsx"
+    ],
+    "output": "Auto-merging .github/workflows/ci.yml\nAuto-merging backend/alerts/api.py\nAuto-merging backend/alerts/runtime_health.py\nAuto-merging docs/plans/pending/README.md\nAuto-merging scripts/oanda_live_sessions.py\nCONFLICT (content): Merge conflict in scripts/oanda_live_sessions.py\nAuto-merging web/src/mobile/MorePage.tsx\nCONFLICT (content): Merge conflict in web/src/mobile/MorePage.tsx\nAutomatic merge failed; fix conflicts and then commit the result.\n"
+  },
+  {
+    "candidate": "Evidence cumulative",
+    "sha": "c83062af",
+    "returncode": 1,
+    "conflicts": [
+      "scripts/oanda_live_sessions.py",
+      "web/src/mobile/MorePage.tsx"
+    ],
+    "output": "Auto-merging .github/workflows/ci.yml\nAuto-merging backend/alerts/api.py\nAuto-merging backend/alerts/runtime_health.py\nAuto-merging docs/plans/pending/README.md\nAuto-merging scripts/oanda_live_sessions.py\nCONFLICT (content): Merge conflict in scripts/oanda_live_sessions.py\nAuto-merging web/src/mobile/MorePage.tsx\nCONFLICT (content): Merge conflict in web/src/mobile/MorePage.tsx\nAutomatic merge failed; fix conflicts and then commit the result.\n"
+  },
+  {
+    "candidate": "Old integration",
+    "sha": "a570dcbd",
+    "returncode": 1,
+    "conflicts": [
+      "scripts/oanda_live_sessions.py"
+    ],
+    "output": "Auto-merging .github/workflows/ci.yml\nAuto-merging scripts/oanda_live_sessions.py\nCONFLICT (content): Merge conflict in scripts/oanda_live_sessions.py\nAutomatic merge failed; fix conflicts and then commit the result.\n"
+  }
+]
