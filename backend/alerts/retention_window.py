@@ -127,6 +127,9 @@ def _protected_revisions(db, now):
         select(MarketComposite.active_revision_id)) if revision}
     for revision in active:
         mark(revision, "active_composite_revision")
+    from .trading.references import pinned
+    for revision in pinned(db):
+        mark(revision, "approved_trading_plan")
     prepared = set()
     frozen_revisions = set(db.scalars(select(CompositePreparation.revision_id).where(
         CompositePreparation.state["revision_frozen"].as_boolean().is_(True))))

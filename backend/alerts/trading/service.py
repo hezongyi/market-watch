@@ -473,6 +473,8 @@ def approve_plan(db, acct, q):
                evidence={"status": "managing", "ticket": anchor["ticket"], "filled": True,
                          "anchor": anchor, "lots": anchor["lots"], "entry": anchor["open_price"],
                          "initial_sl": anchor["sl"]}))
+    from .references import check_approval
+    check_approval(db, rev.spec)
     rev.approved_at = now_ms()
     row.approved_version = row.version
     row.state = "approved"

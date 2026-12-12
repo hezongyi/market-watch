@@ -124,6 +124,12 @@ def freeze_previous(db, previous, *, run_id, boundary, now):
     if prep is None:
         raise ValueError("旧修订缺少准备记录，不能安全冻结")
     waterline = prep.input_revision
+    from .trading.references import pinned
+    if previous.id in pinned(db):
+        link = {"run_id": run_id, "boundary": boundary, "at": now}
+        prep.state = {**prep.state, "pending_freeze": link}
+        return {"revision_id": previous.id, "waterline": waterline, **link, "retained": True}
+    prep.state = {k: v for k, v in prep.state.items() if k != "pending_freeze"}
     prep.lease_token, prep.lease_until = None, 0
     prep.state = {**prep.state, "revision_frozen": True, "fence": {
         "run_id": run_id, "at": now, "waterline": waterline, "boundary": boundary,
