@@ -33,12 +33,29 @@ let archiveRows = [], failArchivePage = 0;
 const archived={...account,id:'archive-fixture',archive_first_year:2012,display_login:'71028444',identity:{broker:'NORD',server:'',login:'71028444',environment:'archived',currency:'USD'},enabled:false,blockers:['DEMO_ONLY'],plans:[],page:{orders_total:0,history_total:0,plans_total:0,next_order_offset:null,next_history_offset:null,next_plan_offset:null},snapshot:{complete:true,orders:[],history:[]}};
 const archivedRecent={...archived,id:'archive-recent-fixture',archive_first_year:2020,display_login:'71028455',identity:{...archived.identity,broker:'OANDA',login:'71028455'}};
 let failSave = false, failSubmit = false, hideLinkedPlan = false, submitKey, saved;
+const projected = process.env.MW_TEST_PROJECTIONS === '1';
+const accountsPath = projected ? '/api/trading/accounts/summary' : '/api/trading/accounts';
 const server = http.createServer(async (req, res) => {
  const url = new URL(req.url, 'http://localhost'); let raw = ''; for await (const c of req) raw += c;
  const json = (v, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)); };
  if (url.pathname.startsWith('/api/')) requests.push({ path: url.pathname, query: Object.fromEntries(url.searchParams), method: req.method, body: raw ? JSON.parse(raw) : undefined });
  if (url.pathname === '/api/session') return json({ csrf: 'test', subject: 'admin' });
  if (url.pathname === '/api/health') return json({ version: 'fixture', ntfy_configured: false, delivery_enabled: false });
+ if (projected && [accountsPath, '/api/trading/overview', '/api/trading/state'].includes(url.pathname) && !(pnlPaged && url.pathname.endsWith('/state'))) {
+  const items = [{...account, plans:account.plans.filter(p=>!hideLinkedPlan || p.id!==plan.id)}, ...(dual?[live]:[]), ...(archivedVisible?[archived, archivedRecent]:[])];
+  const summary = ({id, identity, enabled, display_login, archive_first_year, observed_at, blockers, snapshot}) => ({
+   id, identity, enabled, display_login, archive_first_year, observed_at, blockers, plans:[],
+   snapshot:{orders:[], captured_at:snapshot.captured_at, complete:snapshot.complete, ea_online:snapshot.ea_online,
+    broker_online:snapshot.broker_online, trading_allowed:snapshot.trading_allowed}
+  });
+  if (url.pathname === accountsPath) return json({items:items.map(summary)});
+  const item = items.find(a=>a.id===url.searchParams.get('account_id'));
+  if (!item) return json({},403);
+  if (url.pathname === '/api/trading/state') return json(item);
+  const base = summary(item);
+  const {equity,balance,free_margin} = item.snapshot;
+  return json({...base, equity_risk:item.equity_risk, snapshot:{...base.snapshot,equity,balance,free_margin}});
+ }
  if(url.pathname==='/api/trading/state' && pnlPaged){const offset=Number(url.searchParams.get('order_offset')||0);return json({...account,generation:pnlMismatch&&offset?2:1,snapshot:{...account.snapshot,orders:account.snapshot.orders.slice(offset,offset+200)},page:{orders_total:201,next_order_offset:offset?null:200}});}
  if (url.pathname === '/api/trading/accounts' && pnlPaged) return json({items:[{...account,generation:1,snapshot:{...account.snapshot,orders:account.snapshot.orders.slice(0,200)},page:{orders_total:201,next_order_offset:200}},live]});
  if (url.pathname === '/api/trading/accounts') return json({ items: [{ ...account, plans: account.plans.filter(p => !hideLinkedPlan || p.id !== plan.id).map(({broker_review, ...row}) => row) }, ...(dual ? [live] : []), ...(archivedVisible ? [archived, archivedRecent] : [])] });
@@ -640,7 +657,7 @@ const server = http.createServer(async (req, res) => {
   await expect(indicator).toBeVisible();
   assert(Math.abs((await header.boundingBox()).y-bar.y)<1);
   assert((await indicator.boundingBox()).y>=bar.y+bar.height-1);
-  const refreshed=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/trading/accounts'&&r.ok());
+  const refreshed=page.waitForResponse(r=>new URL(r.url()).pathname===accountsPath&&r.ok());
   await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await refreshed;
   await expect(primary).toHaveText('9,880.00');await expect(drawdown).toHaveText('−1.20%');
   await expect(trade.locator('.trading-assets')).not.toContainText(/EURUSD|已暂停开仓/);
@@ -890,9 +907,9 @@ const server = http.createServer(async (req, res) => {
   await expect(page).toHaveURL(/\/m\/trading\?account=demo-fixture&plan=plan-fixture&command=command-fixture$/);
   await close();
   await nav.getByRole('link', { name: '更多' }).click();
-  const reads = requests.filter(r => r.path === '/api/trading/accounts').length;
+  const reads = requests.filter(r => r.path === accountsPath).length;
   await page.waitForTimeout(3300);
-  assert.equal(requests.filter(r => r.path === '/api/trading/accounts').length, reads, 'leaving stops account polling');
+  assert.equal(requests.filter(r => r.path === accountsPath).length, reads, 'leaving stops account polling');
   dual = true; account.enabled = true;
   await page.goto('http://127.0.0.1:' + server.address().port + '/m/trading');
   const choose = trade.getByRole('button', {name:/选择交易账户，当前为/});
@@ -963,7 +980,7 @@ const server = http.createServer(async (req, res) => {
   let releaseReturn;
   const waitReturn = new Promise(resolve => {releaseReturn=resolve;});
   const heldReturn = async route => {await waitReturn; await route.continue();};
-  await page.route('**/api/trading/accounts', heldReturn);
+  await page.route('**'+accountsPath, heldReturn);
   try {
    await open();
    await expect(choose.locator('.trading-account-login')).toHaveText(live.display_login);
@@ -972,7 +989,7 @@ const server = http.createServer(async (req, res) => {
    live.snapshot.equity='10050';
   } finally {releaseReturn();}
   await expect(trade.locator('.equity-facts dd').first()).toHaveText('10,050.00');
-  await page.unroute('**/api/trading/accounts',heldReturn);
+  await page.unroute('**'+accountsPath,heldReturn);
   // Reload starts a new trading session and restores the local account preference.
   await page.reload();
   await expect(choose.locator('.trading-account-login')).toHaveText(live.display_login);
@@ -988,7 +1005,7 @@ const server = http.createServer(async (req, res) => {
   // A request can hang after the last successful poll while navigator is still online.
   let release;
   const held = new Promise(resolve => { release = resolve; });
-  await page.route('**/api/trading/accounts', async route => { await held; await route.continue(); });
+  await page.route('**'+accountsPath, async route => { await held; await route.continue(); });
   await pull();
   try {
    await expect(channelIcon).toHaveAttribute('data-state','blocked',{timeout:18000});
