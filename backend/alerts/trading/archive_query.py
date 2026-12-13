@@ -211,9 +211,24 @@ def detail(db, acct, q):
         .where(m.ArchiveEvidence.order_id == row.id)
         .order_by(m.ArchiveEvidence.locator)
     )
+    references = list(db.scalars(select(m.PlanOrderReference).where(
+        m.PlanOrderReference.account_id == acct.id,
+        m.PlanOrderReference.ticket == row.ticket,
+        m.PlanOrderReference.symbol == row.symbol,
+        m.PlanOrderReference.opened == row.opened,
+    ))) if row.opened else []
+    plans = {plan.id: plan for plan in db.scalars(select(m.Plan).where(
+        m.Plan.account_id == acct.id,
+        m.Plan.id.in_({ref.plan_id for ref in references} or {""}))) }
     return {
         **public(row, acct),
         "chart": chart_facts(db, acct, row) if row.kind == "closed" else None,
+        "plan_references": [{"plan_id": ref.plan_id, "step_id": ref.step_id,
+                             "relation": ref.relation, "evidence_kind": ref.evidence_kind,
+                             "evidence_id": ref.evidence_id,
+                             "title": (db.get(m.Revision, (ref.plan_id,
+                                 plans[ref.plan_id].approved_version or plans[ref.plan_id].version)).spec or {}).get("title")}
+                            for ref in references if ref.plan_id in plans],
         "evidence": [
             {"source": e.source, "locator": e.locator, "facts": e.facts} for e in evidence
         ],

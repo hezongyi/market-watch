@@ -49,6 +49,10 @@ def event(db, acct, kind, payload, *, plan_id=None, command_id=None, key=None, o
     ident = uid()
     db.add(m.Event(id=ident, account_id=acct.id, source_key=key, plan_id=plan_id, command_id=command_id,
                    kind=kind, payload=payload, occurred_at=occurred_at))
+    from .order_links import record_event
+
+    record_event(db, acct, event_id=ident, kind=kind, payload=payload,
+                 plan_id=plan_id, command_id=command_id)
     results = {"plan_completed": "模拟计划已平仓", "broker_entry_filled": "模拟挂单已成交",
                "plan_expired": "模拟计划已到期", "capture_protected": "模拟持仓保护已确认"}
     if kind in results or kind in {"command_succeeded", "command_rejected", "command_unknown", "management_blocked", "protection_changed"}:
@@ -480,6 +484,10 @@ def approve_plan(db, acct, q):
     row.state = "approved"
     event(db, acct, "plan_approved", {"version": row.version, "digest": rev.digest,
           "approved_by": "mobile-session", "approval_channel": "session_csrf"}, plan_id=row.id)
+    if spec.attached:
+        from .order_links import record_attachment
+
+        record_attachment(db, acct, row, rev.spec, evidence_id=f"approval:{row.id}:{row.version}")
     return plan_view(db, row)
 
 

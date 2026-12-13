@@ -1,0 +1,33 @@
+.mobile-trading .trading-history-view { display: grid; gap: 12px; }
+.mobile-trading .trading-history-switch { display: flex; gap: 8px; padding: 2px; }
+.mobile-trading .trading-history-switch button { flex: 1; min-height: 42px; }
+.mobile-trading .trading-history-hint { margin: 0; color: var(--muted); font-size: .9rem; }
+.mobile-trading .plan-history-panel { display: grid; gap: 10px; padding-bottom: 24px; }
+.mobile-trading .plan-history-coverage,
+.mobile-trading .plan-history-card { border: 1px solid var(--border); border-radius: 14px; background: var(--card); padding: 13px; }
+.mobile-trading .plan-history-coverage { display: grid; gap: 5px; color: var(--muted); font-size: .88rem; }
+.mobile-trading .plan-history-coverage strong { color: var(--foreground); font-size: .98rem; }
+.mobile-trading .plan-history-coverage small { line-height: 1.45; }
+.mobile-trading .plan-history-card { display: grid; gap: 10px; }
+.mobile-trading .plan-history-card header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 6px 10px; }
+.mobile-trading .plan-history-card header > div,
+.mobile-trading .plan-history-card li > span { display: grid; gap: 4px; min-width: 0; }
+.mobile-trading .plan-history-card header > div { flex: 1 1 150px; overflow-wrap: anywhere; }
+.mobile-trading .plan-history-card header > span { flex: 0 1 auto; max-width: 100%; overflow-wrap: anywhere; text-align: right; }
+.mobile-trading .plan-history-card header strong { line-height: 1.35; }
+.mobile-trading .plan-history-card header small,
+.mobile-trading .plan-history-card li small { color: var(--muted); font-size: .82rem; line-height: 1.35; }
+.mobile-trading .plan-history-card header > span { flex: none; font-weight: 650; }
+.mobile-trading .plan-history-card-meta { display: flex; justify-content: space-between; color: var(--muted); font-size: .84rem; }
+.mobile-trading .plan-history-card ul { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
+.mobile-trading .plan-history-card li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 9px 0; border-top: 1px solid var(--border); }
+.mobile-trading .plan-history-order { display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; border: 0; background: transparent; color: inherit; text-align: left; }
+.mobile-trading .plan-history-order > span { display: grid; gap: 4px; min-width: 0; }
+.mobile-trading .plan-history-order strong { flex: none; font-size: .9rem; }
+.mobile-trading .plan-history-loading { display: grid; min-height: 54px; place-items: center; color: var(--muted); }
+.mobile-trading .plan-history-loading svg { animation: plan-history-spin .8s linear infinite; }
+.mobile-trading .plan-history-error { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--destructive); }
+.mobile-trading .archive-plan-links { display: grid; gap: 8px; margin-top: 12px; }
+.mobile-trading .archive-plan-links > strong { font-size: .92rem; }
+@keyframes plan-history-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .mobile-trading .plan-history-loading svg { animation: none; } }

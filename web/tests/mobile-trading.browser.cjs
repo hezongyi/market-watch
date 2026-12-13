@@ -166,6 +166,15 @@ const server = http.createServer(async (req, res) => {
   if(offset&&failArchivePage){failArchivePage--;return json({detail:'模拟分页失败'},503);}
   return json({items:filtered.slice(offset,offset+50),next_cursor:filtered.length>offset+50?String(offset+50):null});
  }
+ if (url.pathname === '/api/trading/history/plans') {
+  if (url.searchParams.get('account_id') !== account.id) return json({detail:'account mismatch'},403);
+   const linkedPlan={plan_id:plan.id,state:'active',title:'EURUSD 审批计划 · 长标题换行检查',started:'2026-02-01 10:00:00',ended:'2026-02-03 10:00:00',symbol:'EURUSD',order_count:2,net:'88888888888888888888.8888888888',net_complete:true,orders:[
+    {id:'c'.repeat(64),account_id:account.id,kind:'closed',sources:['bridge'],ticket:'41',symbol:'EURUSD',side:'buy',lots:'0.01',opened:'2026-02-01 10:00:00',ended:'2026-02-02 10:00:00',profit:'6',net:'5.0000000000',net_complete:true,commission:'-1',swap:'0'},
+    {id:'d'.repeat(64),account_id:account.id,kind:'closed',sources:['bridge'],ticket:'41',symbol:'EURUSD',side:'buy',lots:'0.01',opened:'2026-02-01 10:00:00',ended:'2026-02-03 10:00:00',profit:'4',net:'3.0000000000',net_complete:true,commission:'-1',swap:'0'}]};
+   const cursor=Number(url.searchParams.get('cursor')||0);
+   const second={...linkedPlan,plan_id:'plan-second',title:'第二项计划',orders:[]};
+   return json({items:cursor?[second]:[linkedPlan],next_cursor:cursor?null:20,coverage:{closed_orders:3,linked_orders:2,unlinked_orders:1,ambiguous_orders:0,plans_with_linked_orders:1},time_basis:'broker_native',summary_scope:'linked_orders_only'});
+ }
  if (url.pathname === '/api/trading/archive/detail') {
   const id=url.searchParams.get('id'), row=[...archiveRows,{id:'a'.repeat(64),account_id:archived.id,ticket:'23',kind:'closed',side:'buy',symbol:'EURUSD',lots:'0.01',opened:'2020-01-01 00:00:00',ended:'2020-01-02 00:00:00',open_price:'1.1',close_price:'1.2',profit:'4',sources:['workbook'],chart:{reason:'券商时区待核实，无法精确标注成交'}}].find(o=>o.id===id);
   return json({...row,...(validArchiveChart?{chart:{symbol:chartTicker,source:'composite',open_ms:Math.floor(Date.now()/3600000)*3600000-5*3600000,close_ms:Math.floor(Date.now()/3600000)*3600000-3*3600000},open_price:'1.10010',close_price:'1.10090',sl:'1.09950'}:{}),evidence:[]});
@@ -177,7 +186,7 @@ const server = http.createServer(async (req, res) => {
   return json(live);
  }
  if (process.env.MOBILE_PLAN_UI_ONLY && url.pathname.startsWith('/api/trading/plans/'))
-  return json(account.plans.find(item=>item.id===url.pathname.split('/').at(-1)));
+  return json([...account.plans, ...archived.plans].find(item=>item.id===url.pathname.split('/').at(-1)));
  if (url.pathname.startsWith('/api/trading/plans/')) return json(account.plans.find(item=>item.id===url.pathname.split('/').at(-1)) || plan);
  if (url.pathname === '/api/trading/preview') return json({ issues: [] });
  if (url.pathname === '/api/trading/plans') {
@@ -376,8 +385,46 @@ const server = http.createServer(async (req, res) => {
    await close();
    account.plans=[]; await page.reload(); await trade.getByRole('tab',{name:'计划',exact:true}).click();
    await expect(trade.getByText(/暂无计划/)).toBeVisible();
+   plan.spec={...spec,title:'EURUSD 审批计划'};
+   account.plans=[plan];
+   archiveRows=[{id:'c'.repeat(64),account_id:account.id,ticket:'41',kind:'closed',side:'buy',symbol:'EURUSD',lots:'0.01',opened:'2026-02-01 10:00:00',ended:'2026-02-02 10:00:00',profit:'6',commission:'-1',swap:'0',sources:['bridge']}];
+   await page.reload(); await trade.getByRole('tab',{name:'历史',exact:true}).click();
+   const writesBeforeHistory=requests.filter(r=>r.method==='POST'&&r.path.startsWith('/api/trading/')).length;
+   await trade.getByRole('button',{name:'按计划',exact:true}).click();
+   await expect(trade.getByText('2/3 笔历史订单已关联')).toBeVisible();
+   await expect(trade.getByText('1 笔未关联')).toBeVisible();
+   await expect(trade.locator('.plan-history-card').first()).toContainText('EURUSD 审批计划');
+   for(const theme of ['light','dark']) for(const width of [320,375,412]) for(const font of [14,21]) {
+    await page.setViewportSize({width,height:812});
+    await page.evaluate(({theme,font})=>{document.querySelector('.mobile-app').dataset.theme=theme;document.documentElement.style.fontSize=font+'px';},{theme,font});
+    await shot('plan-history-'+theme+'-'+width+'-'+font);
+   }
+   await page.setViewportSize({width:375,height:812});
+   const historyRequestCount=()=>requests.filter(r=>r.path==='/api/trading/history/plans').length;
+   await trade.getByRole('button',{name:'更多计划历史',exact:true}).click();
+   await expect(trade.locator('.plan-history-card')).toHaveCount(2);
+   const beforeRefresh=historyRequestCount();
+   const refreshResponse=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/trading/history/plans'&&r.ok());
+   await pull(); await refreshResponse;
+   assert(historyRequestCount()>beforeRefresh,'pull refresh reloads plan history');
+   assert.equal(requests.filter(r=>r.path==='/api/trading/history/plans').at(-1).query.cursor,'0','refresh returns to first plan-history page');
+   await expect(trade.locator('.plan-history-card')).toHaveCount(1);
+   await context.setOffline(true); await page.evaluate(()=>dispatchEvent(new Event('offline')));
+   const offlineRequestCount=historyRequestCount(); await settle();
+   assert.equal(historyRequestCount(),offlineRequestCount,'offline transition does not request plan history');
+   await context.setOffline(false); await page.evaluate(()=>dispatchEvent(new Event('online')));
+   await trade.getByRole('button',{name:/EURUSD · #41/}).first().click();
+   await expect(dialog()).toHaveAccessibleName('计划关联订单详情');
+   await expect(dialog()).toContainText('EURUSD');
+   await close();
+   await trade.getByRole('button',{name:'查看计划与时间线'}).click();
+   await expect(dialog()).toContainText('EURUSD 审批计划');
+   await close();
+   await expect(trade.getByRole('tab',{name:'历史',exact:true})).toHaveAttribute('aria-selected','true');
+   assert(requests.some(r=>r.path==='/api/trading/history/plans'&&r.query.account_id===account.id));
+   assert.equal(requests.filter(r=>r.method==='POST'&&r.path.startsWith('/api/trading/')).length,writesBeforeHistory);
    assert.deepEqual(errors,[]);
-   console.log('Mobile trading plan UI acceptance passed');
+   console.log('Mobile trading plan UI and linked history acceptance passed');
    return;
   }
   if (process.env.MOBILE_MANAGE_ONLY) {

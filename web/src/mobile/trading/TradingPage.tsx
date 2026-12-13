@@ -16,7 +16,8 @@ import PagePullRefresh from "../PagePullRefresh";
 import OrderPnlSheet from "./OrderPnlSheet";
 import ArchivePnlSheet from "./ArchivePnlSheet";
 import { usePnlOrders } from "./usePnlOrders";
-import ArchivePanel, {type ArchivedTrade} from "./ArchivePanel";
+import {type ArchivedTrade} from "./ArchivePanel";
+import TradingHistoryPanel from "./TradingHistoryPanel";
 import ArchiveFilters, {historyDefaults, historyFiltered, type HistoryFilters} from "./ArchiveFilters";
 import TradingPlanList from "./TradingPlanList";
 import { HeaderIconButton } from "../components/HeaderIconButton";
@@ -262,6 +263,14 @@ export default function TradingPage({ online, target, session, openChart }: { on
   }
   function openFilters() {setFilterOpening(value => value + 1); setFiltersOpen(true);}
   function open(value: NonNullable<typeof sheet>) { sheetAccountId.current = account?.id || ""; setSheet(value); setSheetOpen(true); }
+  function openPlanHistory(id:string) {
+    if (!account) return;
+    const accountId=account.id, controller=new AbortController();
+    void trading.plan(accountId,id,controller.signal).then(plan=>{
+      if (activeAccount.current!==accountId) return;
+      sheetAccountId.current=accountId;setSheet({kind:"plan",plan});setSheetOpen(true);
+    }).catch(error=>setError(errorMessage(error)));
+  }
   const detailOrder = sheet?.kind === "detail" ? sheet.order : undefined;
   const historical = detailOrder?.status === "closed" || detailOrder?.status === "cancelled";
   const currentOrder = !historical && detailOrder ? (pnl.complete && !pnl.outdated ? pnl.orders : account?.snapshot.orders)?.find(o =>
@@ -324,7 +333,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
           {!orderSymbol && account.page?.next_order_offset != null && <Button variant="outline" disabled={snapshotPageBusy || !online} onClick={() => void more("order_offset", account.page?.next_order_offset)}>更多订单</Button>}
         </TabsContent>
         <TabsContent value="events">
-          <ArchivePanel key={account.id} account={account} filters={historyFilters} monthly={monthlySelection} clearMonth={() => setMonthlySelection(undefined)} clearSymbol={()=>setHistoryFilters(old=>({...old,symbol:""}))} active={tab === "events" && !filtersOpen && !accountsOpen && !archivePnlOpen} surface={surface} refresh={refresh} online={online} openChart={trade => {
+          <TradingHistoryPanel key={account.id} account={account} filters={historyFilters} monthly={monthlySelection} clearMonth={() => setMonthlySelection(undefined)} clearSymbol={()=>setHistoryFilters(old=>({...old,symbol:""}))} active={tab === "events" && !filtersOpen && !accountsOpen && !archivePnlOpen} surface={surface} refresh={refresh} online={online} openPlan={openPlanHistory} openChart={trade => {
             historyReturnScroll.current = surface.current?.scrollTop ?? 0;
             openChart(trade);
           }}/>

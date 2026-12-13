@@ -453,6 +453,15 @@ class ArchiveDetail(Input):
     id: str = Field(min_length=64, max_length=64)
 
 
+class PlanHistoryQuery(Input):
+    account_id: Identifier
+    symbol: str | None = Field(default=None, max_length=80)
+    start: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    end: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    cursor: int = Field(default=0, ge=0)
+    limit: int = Field(default=20, ge=1, le=100)
+
+
 class MonthlyQuery(AccountQuery):
     year: int | None = Field(default=None, ge=1900, le=9998)
 
