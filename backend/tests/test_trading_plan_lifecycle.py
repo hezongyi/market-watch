@@ -40,6 +40,8 @@ def test_approved_plan_lifecycle_with_lost_receipt_and_restart(tmp_path, monkeyp
     engine = create_engine("sqlite:///" + str(tmp_path / "backend.sqlite"))
     storage.bootstrap(engine)
     factory = sessionmaker(engine, expire_on_commit=False)
+    from conftest import trading_heartbeats
+    trading_heartbeats(factory)
     terminal = MockTerminal(tmp_path / "broker.sqlite", snap, preserve_ticket=preserve_ticket)
     journal = Journal(tmp_path / "agent.sqlite")
     trace = []

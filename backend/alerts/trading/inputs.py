@@ -85,16 +85,23 @@ def composite_sample(db, binding, previous, *, at):
     return evidence
 
 
+def confirmed_page(db, revision, binding, before, at):
+    from ..composite_chart import chart_page
+    from ..live_window import lower_bound
+
+    try:
+        return chart_page(db, binding.composite_id, binding.timeframe, before=before,
+                          count=16, revision_id=revision.id, now=at, retained=revision.seam < lower_bound(at))
+    except ValueError as error:
+        fail("ANALYSIS_INPUT_PENDING", str(error))
+
+
 def candle_capture_bar(db, binding, start, *, at):
     """Read one confirmed source candle and its shared ATR14 output."""
     from . import btc_feed
     if binding.composite_id.startswith(btc_feed.PREFIX):
         return btc_feed.closed(db, binding, start, at)
-    from ..composite_chart import chart_page
     from ..composite_series import period
-    from ..fixed_indicators import outputs, request
-    from ..observed_indicators import OBSERVED
-
     revision = db.get(CompositeRevision, binding.revision_id)
     composite = db.get(MarketComposite, binding.composite_id)
     if (not revision or not composite or revision.composite_id != composite.id or
@@ -106,13 +113,21 @@ def candle_capture_bar(db, binding, start, *, at):
     left, right = period(start, binding.timeframe, binding.calendar)
     # ATR14 needs a full confirmed lookback; requesting only the target candle
     # plus one neighbor leaves the shared indicator permanently uninitialized.
-    page = chart_page(db, composite.id, binding.timeframe, before=right, count=16,
-                      revision_id=revision.id, now=at)
+    page = confirmed_page(db, revision, binding, right, at)
     bar = next((item for item in page["bars"] if item["start"] == left and
                 item["end"] == right and item.get("source_confirmed") is True), None)
-    if not bar or right > at:
+    if left != start or not bar or right > at:
         fail("ANALYSIS_INPUT_PENDING", "Requested capture candle is not confirmed and closed")
-    run = request(db, page, {"name": "ATR", "params": {"period": 14}}, stamp=right,
+    return confirmed_atr(db, page, bar, right)
+
+
+def confirmed_atr(db, page, bar, stamp):
+    """Both reference and protection use the same confirmed inputs."""
+    from ..fixed_indicators import outputs, request
+    from ..observed_indicators import OBSERVED
+
+    left, right = bar["start"], bar["end"]
+    run = request(db, page, {"name": "ATR", "params": {"period": 14}}, stamp=stamp,
                   input_policy=OBSERVED)
     rows = outputs(db, run, left, right) if run.status == "complete" else []
     value = next((item for item in rows if item["start"] == left and item.get("initialized")), None)
@@ -121,8 +136,8 @@ def candle_capture_bar(db, binding, start, *, at):
     atr = Decimal(str(value["values"]["value"]))
     if not atr.is_finite() or atr <= 0:
         fail("ANALYSIS_INPUT_PENDING", "Source ATR14 is unavailable")
-    return {"bar": bar, "atr": str(atr), "run_id": run.id,
-            "revision_id": revision.id, "input_revision": page["input_revision"],
+    return {"confirmed_at": right, "bar": bar, "atr": str(atr), "run_id": run.id,
+            "revision_id": page["revision_id"], "input_revision": page["input_revision"],
             "history_version_id": page["history_version_id"], "history_revision": page["history_revision"],
             "algorithm": run.algorithm}
 
@@ -148,27 +163,12 @@ def candle_capture_sample(db, binding, *, at):
             not 0 <= at - sample["observed_at"] <= 15_000):
         fail("ANALYSIS_INPUT_PENDING", "Capture source quote/confirmation is not ready")
     current_start, current_end = period(at, binding.timeframe, binding.calendar)
-    from ..composite_chart import chart_page
-    from ..fixed_indicators import outputs, request
-    from ..observed_indicators import OBSERVED
-
-    # Include enough source candles for the shared ATR14 calculation to warm up.
-    page = chart_page(db, binding.composite_id, binding.timeframe, before=current_start,
-                      count=16, revision_id=binding.revision_id, now=at)
+    page = confirmed_page(db, revision, binding, current_start, at)
     candidates = [bar for bar in page["bars"] if bar["end"] <= current_start and bar.get("source_confirmed")]
     if not candidates:
         fail("ANALYSIS_INPUT_PENDING", "No latest confirmed reference candle is available")
     bar = candidates[-1]
-    run = request(db, page, {"name": "ATR", "params": {"period": 14}}, stamp=current_start,
-                  input_policy=OBSERVED)
-    rows = outputs(db, run, bar["start"], bar["end"]) if run.status == "complete" else []
-    value = next((item for item in rows if item["start"] == bar["start"] and item.get("initialized")), None)
-    if not value:
-        fail("ANALYSIS_INPUT_PENDING", "Source ATR14 is warming up")
-    latest = {"bar": bar, "atr": str(value["values"]["value"]), "run_id": run.id,
-              "revision_id": binding.revision_id, "input_revision": page["input_revision"],
-              "history_version_id": page["history_version_id"], "history_revision": page["history_revision"],
-              "algorithm": run.algorithm}
+    latest = confirmed_atr(db, page, bar, current_start)
     reference = latest["bar"]
     from .candle_capture import levels
 

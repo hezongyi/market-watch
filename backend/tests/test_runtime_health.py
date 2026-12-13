@@ -5,6 +5,38 @@ from alerts import runtime_health as health
 from alerts.storage import Preference, transaction
 
 
+def test_management_success_does_not_mask_mt4_failure(database, monkeypatch):
+    from alerts import mt4_continuation
+    from alerts.trading import worker
+
+    class Once:
+        done = False
+
+        def is_set(self):
+            return self.done
+
+        def wait(self, seconds):
+            self.done = True
+
+    def fail(*args, **kwargs):
+        raise TimeoutError()
+
+    def run(loops, **kwargs):
+        by_role = {loop.role: loop.run for loop in loops}
+        by_role["mt4_continuation"](Once())
+        by_role["trading_management"](Once())
+
+    monkeypatch.setattr(worker, "bootstrap", lambda: None)
+    monkeypatch.setattr(worker, "run_group", run)
+    monkeypatch.setattr(mt4_continuation, "publish_all", fail)
+    worker.run()
+    with transaction() as db:
+        management, feed = health.summary(db, ("trading_management", "mt4_continuation"))
+        assert management["last_success_at"]
+        assert feed.get("error_type") == "TimeoutError"
+        assert feed["boot_id"] == management["boot_id"]
+
+
 def test_progress_is_bounded_idle_is_healthy_and_stuck_roles_expire(database, monkeypatch):
     clock = [100000]
     monkeypatch.setattr(health, "now_ms", lambda: clock[0])

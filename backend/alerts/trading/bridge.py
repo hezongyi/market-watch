@@ -75,7 +75,9 @@ def sync(db, acct, generation, snapshot):
 
         record_snapshot(db, acct, incoming)
     from .archive import capture
-    capture(db, acct, incoming, acct.snapshot if acct.snapshot.get("archive_started") else {})
+    same_coverage = acct.sequence and acct.snapshot.get("archive_started") and all(
+        acct.snapshot.get(k) == incoming.get(k) for k in ("complete", "broker_online", "history_truncated", "errors"))
+    capture(db, acct, incoming, acct.snapshot if same_coverage else {})
     incoming["archive_started"] = True if incoming["complete"] and incoming["broker_online"] else acct.snapshot.get("archive_started", False)
     incoming.setdefault("protection_conflicts", acct.snapshot.get("protection_conflicts", {}))
     from .equity import observe
@@ -83,6 +85,25 @@ def sync(db, acct, generation, snapshot):
     acct.snapshot = incoming
     acct.sequence = snapshot.sequence
     acct.observed_at = now_ms()
+
+
+def recheck_entry(db, acct, cmd, rev):
+    from .inputs import candle_capture_sample
+    from .schemas import PlanSpec
+
+    spec = PlanSpec.model_validate(rev.spec)
+    at = now_ms()
+    if at >= (spec.entry_deadline or spec.expires_at):
+        fail("PLAN_EXPIRED", "Entry deadline passed before dispatch")
+    for step in spec.steps:
+        if not step.condition.capture:
+            continue
+        row = db.get(m.ConditionState, (cmd.plan_id, cmd.version, step.id))
+        prior = (row.evidence.get("source") if row else None) or {}
+        sample = candle_capture_sample(db, step.condition.capture, at=at)
+        if any(prior.get(k) != sample.get(k) for k in
+               ("reference_start", "reference_end", "entry", "initial_sl", "atr14", "revision_id")):
+            fail("SOURCE_BINDING_CHANGED", "Capture reference changed before dispatch")
 
 
 def dispatch(db, acct, generation):
@@ -99,13 +120,19 @@ def dispatch(db, acct, generation):
         cmd.updated_at = now_ms()
         return None
     plan = db.get(m.Plan, cmd.plan_id)
-    if plan.state == "stopped" or (plan.state == "paused_entries" and cmd.payload["action"] == "open"):
+    from .supervision import adds_risk, require_runtime
+    if plan.state == "stopped" or (plan.state == "paused_entries" and adds_risk(cmd.payload)):
         cmd.state = "rejected"
         cmd.result = {"reason": "plan_stopped_before_dispatch"}
         return None
     rev = db.get(m.Revision, (cmd.plan_id, cmd.version))
     from ..capabilities.context import CapabilityError
     try:
+        if adds_risk(cmd.payload):
+            if plan.approved_version != cmd.version:
+                fail("NOT_APPROVED", "Approved version changed")
+            require_runtime(db, rev.spec, acct.id)
+            recheck_entry(db, acct, cmd, rev)
         check_intent(acct, cmd.payload, now_ms(), risk_limit=rev.spec["max_account_risk_usd"])
     except CapabilityError as error:
         cmd.state = "rejected"

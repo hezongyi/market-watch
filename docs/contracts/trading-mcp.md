@@ -1,5 +1,7 @@
 # Trading MCP v1
 
+v2.2 候选的 `trading_get_plan` 可返回批准版本的 `supervision`。生命周期仍看 `state`。最近检查、成功判断和输入分别使用 `last_checked_at`、`last_evaluated_at`、`input_at`，均为 UTC 毫秒，缺失返回 null。`status` 为 unknown、pending、interrupted、paused、waiting、watching 或 inactive。`reason` 和 `next_action` 用于解释。结果未知时只查询原 `command_id` 并核对券商事实，禁止重发。
+
 All nine tools are registered in `alerts.trading.capabilities`. Input schemas are generated
 from `alerts.trading.schemas`; HTTP and MCP call the same transaction-only Interface.
 

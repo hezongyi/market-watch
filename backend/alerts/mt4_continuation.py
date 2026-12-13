@@ -164,17 +164,21 @@ def publish(db, account_id, binding, snap, generation, sequence, state, identity
         state.recovery_started = stamp // 60000
 
 
-def publish_all(db):
+def publish_all(db, account_id=None):
+    ends = {}
     states = {s.dataset_id: (s, DatasetIdentity.model_validate(i)) for s, i in db.execute(
         select(LiveState, MarketDataset.identity).join(MarketDataset).where(
             MarketDataset.identity["source"].as_string() == "mt4").order_by(LiveState.dataset_id))}
     if not states:
-        return
-    for a in db.scalars(select(Account).where(Account.identity["environment"].as_string().in_(["demo", "live"]))):
+        return ends
+    stmt = select(Account).where(Account.identity["environment"].as_string().in_(["demo", "live"]))
+    for a in db.scalars(stmt if account_id is None else stmt.where(Account.id == account_id)):
         for symbol in SYMBOLS.values():
             pair = states.get(identity_for(a.id, a.identity, symbol).key)
             if pair:
                 publish(db, a.id, a.identity, a.snapshot, a.generation, a.sequence, *pair, now_ms())
+                ends[symbol] = pair[0].confirmed_end
+    return ends
 
 
 def sources(db, acct):

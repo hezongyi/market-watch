@@ -13,6 +13,14 @@ from .schemas import PlanSpec, StateQuery
 def account(db, account_id, ctx=None, *, write=False, allow_unknown=False):
     # Serializes browser/MCP/worker/bridge on the same account, not on credentials.
     row = db.scalar(select(m.Account).where(m.Account.id == account_id).with_for_update())
+    return authorized(db, row, account_id, ctx, write=write, allow_unknown=allow_unknown)
+
+
+def review_account(db, account_id, ctx):
+    return authorized(db, db.get(m.Account, account_id), account_id, ctx, write=False, allow_unknown=False)
+
+
+def authorized(db, row, account_id, ctx, *, write, allow_unknown):
     if row is None:
         fail("NOT_FOUND", "Unknown trading account")
     if ctx is not None:
@@ -80,6 +88,37 @@ def visible_accounts(db, ctx):
 def account_summary(acct):
     return {"id": acct.id, "enabled": acct.enabled,
             "identity": {**acct.identity, "login": "••••" + acct.identity["login"][-3:]}}
+
+
+def projections(db, ctx, account_id=None):
+    from .equity import view
+
+    fields = ("captured_at", "ea_online", "broker_online", "trading_allowed", "complete", "errors")
+    if account_id is not None:
+        fields += ("equity", "balance", "free_margin", "equity_risk", "orders", "quotes", "instruments")
+    first = select(func.min(m.ArchiveOrder.opened)).where(m.ArchiveOrder.account_id == m.Account.id).scalar_subquery()
+    unknown = select(m.Command.id).where(m.Command.account_id == m.Account.id, m.Command.state == "unknown").exists()
+    query = select(m.Account.id, m.Account.identity, m.Account.enabled, m.Account.observed_at, m.Account.generation,
+                   first, unknown, *(m.Account.snapshot[k] for k in fields)).join_from(m.Account, m.Grant).where(
+                       m.Grant.agent_id == ctx.agent_id).order_by(m.Account.id)
+    if account_id is not None:
+        query = query.where(m.Account.id == account_id)
+    items = []
+    at = now_ms()
+    for ident, identity, enabled, observed, generation, opened, uncertain, *values in db.execute(query):
+        snap = {k: v for k, v in zip(fields, values) if v is not None}
+        acct = m.Account(id=ident, identity=identity, enabled=enabled, observed_at=observed, snapshot=snap)
+        item = {**account_summary(acct), "display_login": identity["login"], "generation": generation,
+                "observed_at": observed, "blockers": blockers(acct, at) + (["RESULT_UNKNOWN"] if uncertain else []),
+                "archive_first_year": int(opened[:4]) if opened and identity["environment"] == "archived" else None,
+                "snapshot": {**{k: v for k, v in snap.items() if k not in
+                             {"errors", "orders", "quotes", "instruments", "equity_risk"}}, "orders": []}, "plans": []}
+        if account_id is not None:
+            item["equity_risk"] = view(acct, at)
+        items.append(item)
+    if account_id is not None and not items:
+        fail("FORBIDDEN", "Account unavailable")
+    return items
 
 
 def set_execution(db, acct, q, *, require_ready=True):
@@ -228,6 +267,9 @@ def plan_view(db, row, *, with_broker_review=True):
                     s["id"] for s in approved.spec["steps"] if s["intent"].get("position_step")}
                 for c in commands if c.version == row.approved_version):
             review["watch"].update(status="needs_review", reason="management_failed", next="核对未完成的管理指令")
+    if approved:
+        from .supervision import view
+        review["supervision"] = view(db, row, approved.spec, review.get("watch", {}), commands)
     return {**review, "id": row.id, "account_id": row.account_id, "version": row.version,
             "approved_version": row.approved_version, "state": row.state,
             "spec": revision.spec, "digest": revision.digest,
@@ -431,6 +473,8 @@ def approve_plan(db, acct, q):
                evidence={"status": "managing", "ticket": anchor["ticket"], "filled": True,
                          "anchor": anchor, "lots": anchor["lots"], "entry": anchor["open_price"],
                          "initial_sl": anchor["sl"]}))
+    from .references import check_approval
+    check_approval(db, rev.spec)
     rev.approved_at = now_ms()
     row.approved_version = row.version
     row.state = "approved"
@@ -517,19 +561,12 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
         from .order_target import risk_size
 
         payload["lots"] = risk_size(acct, step.intent, payload["price"], payload["sl"], now_ms())
-    check_intent(acct, payload, now_ms(), risk_limit=spec.max_account_risk_usd)
-    if payload["action"] == "open":
-        from .exits import check_exit_sizes
+    from .commands import register
 
-        rule = next(r for r in acct.snapshot["instruments"] if r["symbol"] == step.intent.symbol)
-        check_exit_sizes(spec, step.id, Decimal(payload["lots"]), rule)
     deadline = cutoff if payload["action"] == "open" else spec.expires_at
-    cmd = m.Command(id=uid(), account_id=acct.id, request_id=q.idempotency_key,
-                    plan_id=row.id, version=q.version, step_id=step.id, intent_hash=expected,
-                    payload=payload, state="accepted", expires_at=now_ms() + 30_000 if expiry_step else min(deadline, now_ms() + 30_000))
-    db.add(cmd)
-    db.flush()
-    event(db, acct, "command_accepted", {"state": "accepted", "trigger_evidence": trigger_evidence}, plan_id=row.id, command_id=cmd.id)
+    cmd = register(db, acct, row, spec, step, payload, at=now_ms(), request_id=q.idempotency_key,
+                   command_step=step.id, intent_hash=expected, deadline=now_ms() + 30000 if expiry_step else deadline,
+                   evidence={"trigger_evidence": trigger_evidence})
     return command_view(cmd)
 
 
@@ -558,6 +595,9 @@ def control_plan(db, acct, q):
         fail("PLAN_STOPPED", "Terminal plans cannot resume")
     if q.control == "pause_entries" and row.state == "stopped":
         fail("PLAN_STOPPED", "Reactivate the stopped plan first")
+    if q.control == "activate":
+        from .supervision import require_runtime
+        require_runtime(db, spec.model_dump(), acct.id)
     if q.control == "activate" and spec.attached and row.state != "active":
         from .position_watch import attachment
 

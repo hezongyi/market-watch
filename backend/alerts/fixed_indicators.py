@@ -239,10 +239,14 @@ def input_rows(db, run, *, limit=None, freeze_dependencies=True):
 
     limit = PAGE_SIZE if limit is None else limit
     version, revision, phase, profiles = _context(db, run)
+    retained = False
     if revision:
-        from .live_window import require_window
-
-        require_window(revision.seam)
+        from .live_window import lower_bound, require_window
+        if revision.seam < lower_bound():
+            from .trading.references import pinned
+            retained = run.timeframe in ("H4", "D1") and run.spec["name"] == "ATR" and revision.id in pinned(db)
+            if not retained:
+                require_window(revision.seam)
     seam_bucket = period(revision.seam, run.timeframe, phase)[0] if revision else run.target_end
     rows = []
     if run.cursor < min(seam_bucket, run.target_end):
@@ -250,7 +254,7 @@ def input_rows(db, run, *, limit=None, freeze_dependencies=True):
             end=min(seam_bucket, run.target_end), limit=limit)
     if revision and len(rows) < limit and run.target_end > seam_bucket:
         tail = read(db, revision.id, run.timeframe, run.input_revision, after=max(run.cursor, seam_bucket),
-            before=run.target_end, count=limit - len(rows), now=run.target_end, newest_first=False)
+            before=run.target_end, count=limit - len(rows), now=run.target_end, newest_first=False, retained=retained)
         if tail is None:
             return None
         rows += tail

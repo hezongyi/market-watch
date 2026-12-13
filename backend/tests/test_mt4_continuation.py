@@ -51,3 +51,25 @@ def test_terminal_push_account_selection_and_freshness(database, monkeypatch):
         managed_continuation.configure(db, dataset.id, value=True,
             mapping_id=db.get(CompositeRevision, other).mapping_id)
         assert mt4_continuation.sources(db, accounts[0])["EURUSD"]["revision_id"] == revisions[0].id
+
+    from alerts import composite_preparation, composite_revisions
+    from alerts.storage import CompositePreparation, MarketComposite
+    from test_composite_revisions import prepared
+
+    old = revisions[0]
+    monkeypatch.setattr(composite_revisions, "now_ms", lambda: start + 66000)
+    with database.begin() as db:
+        candidate = composite_revisions.create(db, old.composite_id, {
+            "request_id": "terminal-rollover", "expected_revision_id": old.id,
+            "history_version_id": old.history_version_id, "mapping_id": old.mapping_id,
+            "seam": start, "allow_non_day_boundary": True, "reason": "验证终端确认分钟轮换"})
+    assert composite_preparation.preparation_tick(None, candidate.id)
+    with database.begin() as db:
+        prep = db.get(CompositePreparation, candidate.id)
+        assert prep.status == "queried" and prep.confirmed_end == start + 60000, prep.error
+    prepared(database, candidate.id)
+    with database.begin() as db:
+        body = {"request_id": "activate-terminal", "expected_revision_id": old.id}
+        first = composite_revisions.activate(db, old.composite_id, candidate.id, body)
+        assert composite_revisions.activate(db, old.composite_id, candidate.id, body) is first
+        assert db.get(MarketComposite, old.composite_id).active_revision_id == candidate.id

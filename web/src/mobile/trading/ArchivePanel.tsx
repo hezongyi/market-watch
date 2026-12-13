@@ -1,11 +1,13 @@
 import type {MonthlySelection} from "./MonthlyPnl";
-import {useCallback, useEffect, useRef, useState, type RefObject} from "react";
+import {Fragment, useCallback, useEffect, useRef, useState, type RefObject} from "react";
 import {LoaderCircle, X} from "lucide-react";
 import {Button} from "../components/ui/button";
 import MobileSheet from "../MobileSheet";
 import {api, errorMessage} from "../../api";
-import {money, price} from "./format";
-import {historyFiltered, historyQuery, historySummary, type HistoryFilters} from "./ArchiveFilters";
+import {decimalPlaces, displayDecimal, money} from "./format";
+import {historyQuery, historySummary, type HistoryFilters} from "./ArchiveFilters";
+import { Profit } from "./TradingOrderList";
+import "./archive.css";
 import type {Account} from "./trading";
 
 export type ArchivedTrade = {id:string; account_id:string; ticket:string; kind:string; side?:string; symbol:string; lots?:string;
@@ -16,6 +18,75 @@ type Page = {items:ArchivedTrade[];next_cursor:string|null};
 type State = Page & {query:string;loaded:boolean;loading:boolean;error:string};
 const labels:Record<string,string>={cash:"资金流水",cancelled:"已撤销",ended_pending:"历史挂单",position:"持仓",closed:"已平仓"};
 const sourceLabel:Record<string,string>={workbook:"手工订单簿",statement:"券商结单",bridge:"MT4 桥接"};
+
+// Archive timestamps can lack an offset. Preserve the broker's date instead
+// of parsing in the phone's timezone and shifting the trade across midnight.
+function brokerStamp(order: ArchivedTrade) {
+  const raw = order.ended || order.opened || "";
+  const match = /^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}))?/.exec(raw);
+  return { day: match?.[1] || "日期待核对", time: match?.[2] };
+}
+
+function ArchiveRow({ order, open }: { order: ArchivedTrade; open(): void }) {
+  const { day, time } = brokerStamp(order);
+  const cash = order.kind === "cash";
+  const digits = Math.max(decimalPlaces(order.open_price), decimalPlaces(order.close_price));
+  const amount = money(cash ? order.amount : order.net ?? order.profit);
+  const signed = cash || order.kind === "closed";
+  const tone = !signed || amount === "0.00" ? undefined
+    : amount.startsWith("−") ? "loss" : /^\d/.test(amount) ? "gain" : undefined;
+  return <button type="button" className="archive-list-row" aria-haspopup="dialog" onClick={open}>
+    <span>
+      <span className="archive-order-identity">
+        <strong>{cash ? "资金流水" : order.symbol || labels[order.kind] || order.kind}</strong>
+        {order.side && <small data-side={order.side.split("_")[0]}>
+          {order.side.replaceAll("_", " ")}{order.lots != null && ` ${displayDecimal(order.lots, 2)}`}
+        </small>}
+      </span>
+      <b data-pnl={tone}>{signed ? (tone === "gain" ? "+" : "") + amount : labels[order.kind] || order.kind}</b>
+    </span>
+    <small>
+      <span className="archive-order-prices">
+        {cash ? "#" + order.ticket : order.open_price != null ? displayDecimal(order.open_price, digits) : null}
+        {order.close_price != null && (order.open_price != null ? " → " : "") + displayDecimal(order.close_price, digits)}
+      </span>
+      <time><span className="sr-only">{day} </span>{time}</time>
+    </small>
+  </button>;
+}
+
+function ArchiveFacts({ order }: { order: ArchivedTrade }) {
+  const cash = order.kind === "cash";
+  const digits = Math.max(decimalPlaces(order.open_price), decimalPlaces(order.close_price));
+  const events = [
+    ["入场时间", cash ? null : order.opened, order.open_price],
+    [cash ? "发生时间" : order.kind === "closed" ? "平仓时间" : "结束时间", cash ? order.ended ?? order.opened : order.ended, order.close_price],
+  ].filter(([, at, value]) => at != null || value != null);
+  const facts = [
+    ["订单编号", order.ticket], ["所载止损", order.sl], ["所载止盈", order.tp],
+    ["交易盈亏", order.profit != null ? money(order.profit) : null], ["佣金", order.commission != null ? money(order.commission) : null],
+    ["税费", order.tax != null ? money(order.tax) : null],
+    ["隔夜利息", order.swap != null ? money(order.swap) : null], ["来源", order.sources.map(source => sourceLabel[source] || source).join("、")],
+  ];
+  return <div className="archive-detail">
+    <div className="archive-detail-head">
+      <strong>{order.symbol || labels[order.kind]}</strong>
+      {!cash && <span>{order.side?.replaceAll("_", " ")} {order.lots != null && displayDecimal(order.lots, 2)} · {labels[order.kind]}</span>}
+    </div>
+    {events.length > 0 && <ol className="archive-timeline">
+      {events.map(([label, at, value]) => <li key={label}>
+        <span>{label}{at && <time>{at}</time>}</span>
+        {value != null && <strong>{displayDecimal(value, digits)}</strong>}
+      </li>)}
+    </ol>}
+    <dl className="mobile-facts">
+      {order.net != null && <div className="order-net"><dt>已实现净盈亏</dt><dd><Profit value={order.net} /></dd></div>}
+      {order.amount != null && <div className="order-net"><dt>资金金额</dt><dd>{money(order.amount)}</dd></div>}
+      {facts.filter(([,value]) => value != null).map(([label,value]) =>
+        <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+    </dl>
+  </div>;
+}
 
 export default function ArchivePanel({account, filters, refresh, online, active, surface, openChart, monthly, clearMonth, clearSymbol}:{
   monthly?:MonthlySelection; clearMonth():void; clearSymbol():void; account:Account; filters:HistoryFilters; refresh:number; online:boolean; active:boolean;
@@ -78,21 +149,19 @@ export default function ArchivePanel({account, filters, refresh, online, active,
   }, [account.id, selected?.id, online, active]);
   return <section className="archive-panel" aria-label="历史记录">
     {monthly && <><Button variant="outline" onClick={clearMonth} aria-label="清除月份筛选">{monthly.year}年{monthly.month}月 · {monthly.mode==="equity"?"当月相关订单":"当月已平仓"}<X data-icon="inline-end"/></Button>{monthly.mode==="equity"&&<p className="monthly-related-note">列表金额为整笔已实现盈亏，并非当月贡献。</p>}</>}
-    {!monthly && historyFiltered(filters) && <div className="archive-filter-summary-row">
+    {!monthly && <div className="archive-filter-summary-row">
       <p className="archive-filter-summary" title={historySummary({...filters,symbol:""})}>{historySummary({...filters,symbol:""})}</p>
+      {!filters.symbol && <small>券商时间</small>}
       {filters.symbol&&<Button variant="outline" className="archive-symbol-chip" onClick={clearSymbol} aria-label={`清除 ${filters.symbol} 品种筛选`}>{filters.symbol}<X data-icon="inline-end" aria-hidden="true"/></Button>}
     </div>}
     {!page.items.length && page.loaded && !page.loading && !page.error && <p className="trading-empty">暂无对应记录</p>}
-    {page.items.map(order => {
-      const amount = order.kind === "cash" ? money(order.amount) : money(order.net ?? order.profit);
-      const pnl = order.kind === "closed" && /^[−\d]/.test(amount);
-      const direction = pnl ? (amount.startsWith("−") ? "loss" : Number(order.net ?? order.profit) > 0 ? "gain" : undefined) : undefined;
-      return <button type="button" className="archive-list-row" key={order.id} aria-haspopup="dialog" onClick={() => select(order)}>
-        <span><span className="archive-order-identity"><strong>{order.symbol || "资金流水"}</strong><small>{order.side?.replaceAll("_", " ")}{order.lots != null && ` ${price(order.lots)}`}</small></span>
-          <b data-pnl={direction}>{direction === "gain" ? "+" + amount : order.kind === "cash" || order.kind === "closed" ? amount : labels[order.kind]}</b></span>
-        <small><span className="archive-order-prices">{order.open_price != null && price(order.open_price)}{order.close_price != null && " → " + price(order.close_price)}</span>
-          <time>{(order.ended ?? order.opened)?.slice(0,10)}</time></small>
-      </button>;
+    {page.items.map((order, index) => {
+      const { day } = brokerStamp(order);
+      const newDay = index === 0 || brokerStamp(page.items[index - 1]).day !== day;
+      return <Fragment key={order.id}>
+        {newDay && <h3 className="archive-day">{day}</h3>}
+        <ArchiveRow order={order} open={() => {setDetailError(""); select(order);}} />
+      </Fragment>;
     })}
     <div className="archive-load-status" ref={sentinel} aria-live="polite" aria-busy={page.loading}>
       {page.loading ? <LoaderCircle className="archive-loading" aria-label="正在加载历史记录" /> : page.error
@@ -101,10 +170,7 @@ export default function ArchivePanel({account, filters, refresh, online, active,
       {page.error && <span className="sr-only" role="alert">{page.error}</span>}
     </div>
     <MobileSheet title={selected?.kind === "cash" ? "资金流水详情" : "历史订单详情"} open={!!selected} close={() => select(undefined)}>
-      {selected && <><dl className="mobile-facts">{[["品种",selected.symbol],["订单编号",selected.ticket],["状态",labels[selected.kind]],["入场时间",selected.opened],
-        ["结束时间",selected.ended],["入场价",selected.open_price],["出场价",selected.close_price],["所载止损",selected.sl],["所载止盈",selected.tp],
-        ["交易盈亏",selected.profit],["佣金",selected.commission],["税费",selected.tax],["隔夜利息",selected.swap],["已实现净盈亏",selected.net],["资金金额",selected.amount],
-        ["来源",selected.sources.map(source => sourceLabel[source] || source).join("、")]].filter(([,value]) => value != null).map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+      {selected && <><ArchiveFacts order={selected} />
         {detailError && <p className="mobile-inline-error" role="alert">{detailError}</p>}
         {selected.kind === "closed" && (selected.chart?.reason ? <p className="trading-empty">{selected.chart.reason}</p> :
           <Button variant="outline" disabled={!online || !selected.chart?.symbol || !selected.open_price || !selected.close_price} onClick={() => {const trade = selected; select(undefined); openChart(trade);}}>查看成交图表</Button>)}</>}

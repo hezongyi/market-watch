@@ -119,6 +119,8 @@ def next_action(plan, spec, state, commands, conditions):
     from .candle_capture import capture_period as period
     from .domain import ACTIVE
 
+    if any(c.state == "unknown" for c in commands):
+        return {"next": "核对原指令结果"}
     if plan.state not in {"active", "expiring", "paused_entries"}:
         return {}
     if any(c.state in ACTIVE for c in commands):

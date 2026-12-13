@@ -76,6 +76,13 @@ def affected_rules(db, composite_id):
     ).where(ChartAlert.status == "active")) if version.market_identity.get("composite_id") == composite_id]
 
 
+def valid_mapping(db, parent, mapping, target):
+    if target.identity["source"] == "mt4":
+        from .mt4_continuation import current
+        return parent.mapping_id == mapping.id and current(db, target.identity)
+    return target.identity["source"] == "oanda" and target.identity["account_scope"] == account_scope()
+
+
 def create(db, composite_id, body, *, managed=False):
     from .composite_series import period
 
@@ -108,8 +115,8 @@ def create(db, composite_id, body, *, managed=False):
     if not mapping or mapping.dataset_id != dataset.id or mapping.permission_scope != composite.permission_scope:
         raise ValueError("请选择新历史数据集已审核的明确实时映射")
     target = db.get(MarketDataset, mapping.target_dataset_id)
-    if target.identity["source"] != "oanda" or target.identity["account_scope"] != account_scope():
-        raise ValueError("实时映射须属于当前OANDA账户")
+    if not valid_mapping(db, parent, mapping, target):
+        raise ValueError("实时映射须属于当前账户")
     m1 = db.scalar(select(HistoryArtifact).where(HistoryArtifact.version_id == version.id,
         HistoryArtifact.timeframe == "M1", HistoryArtifact.status == "published", HistoryArtifact.count > 0))
     if version.status != "published" or not m1 or db.get(HistoryReclamation, version.id):
@@ -310,7 +317,8 @@ def activate(db, composite_id, revision_id, body):
             raise Deferred("候选正在追赶最新确认分钟或周期")
         raise ValueError("新修订尚未完成固定M1、周期和指标准备")
     mapping = db.get(RealtimeMapping, revision.mapping_id)
-    if db.get(MarketDataset, mapping.target_dataset_id).identity["account_scope"] != account_scope():
+    if not valid_mapping(db, db.get(CompositeRevision, revision.parent_revision_id),
+                         mapping, db.get(MarketDataset, mapping.target_dataset_id)):
         raise ValueError("实时账户已改变，不能启用旧映射")
     if managed:
         from .managed_rollover import activation_gate

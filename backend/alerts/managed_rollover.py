@@ -80,6 +80,17 @@ def eligible(db, composite):
     dataset = db.get(MarketDataset, composite.dataset_id)
     if not dataset or dataset.identity.get("mode", "base_m1") != "base_m1":
         raise Deferred("此维护模式不支持实时基线轮换")
+    active = db.get(CompositeRevision, composite.active_revision_id) if composite.active_revision_id else None
+    mapping = db.get(RealtimeMapping, active.mapping_id) if active else None
+    target = db.get(MarketDataset, mapping.target_dataset_id) if mapping else None
+    if target and target.identity["source"] == "mt4":
+        from . import mt4_continuation
+        from .storage import LiveState
+
+        live = db.get(LiveState, target.id)
+        if not mt4_continuation.current(db, target.identity) or not live or not live.ready:
+            raise Deferred("等待同账户 MT4 确认数据")
+        return active, active.mapping_id
     current = managed_continuation.report(db, dataset.id)
     if current.get("composite") and current["composite"].get("live_source") == "mt4":
         raise Deferred("MT4 接续固定历史版本，等待终端基线更新")
@@ -326,6 +337,18 @@ def cycle(*, adapter=None, budget=None):
         return {"worked": False, "composites": []}
     # Fair bounded scan; completed/disabled instruments cannot starve old ones.
     with transaction() as db:
+        from .switch_activation import freeze_previous
+        from .trading.references import pinned
+
+        retained = pinned(db)
+        for prep in db.scalars(select(CompositePreparation).where(
+                CompositePreparation.state["pending_freeze"]["run_id"].as_string().is_not(None))
+                .order_by(CompositePreparation.revision_id).with_for_update(skip_locked=True)):
+            if prep.revision_id not in retained:
+                link = prep.state["pending_freeze"]
+                previous = db.get(CompositeRevision, prep.revision_id)
+                if db.get(MarketComposite, previous.composite_id).active_revision_id != previous.id:
+                    freeze_previous(db, previous, run_id=link["run_id"], boundary=link["boundary"], now=now_ms())
         cursor = db.get(Preference, STATUS_PREFIX + "cursor")
         after = cursor.value.get("after", "") if cursor else ""
         ids = list(db.scalars(select(MarketComposite.id).where(

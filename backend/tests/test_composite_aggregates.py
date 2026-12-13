@@ -100,6 +100,54 @@ def test_partial_event_checkpoint_does_not_publish_stale_page(database, monkeypa
         assert db.get(CompositeAggregateTask, (revision, "M1")).offset == 0
 
 
+@pytest.mark.parametrize("frame", ["H4", "D1"])
+def test_retained_plan_only_can_read_confirmed_tail_after_31_days(database, monkeypatch, frame):
+    from alerts import fixed_indicators, live_window
+    from alerts.observed_indicators import OBSERVED
+    from alerts.storage import FixedIndicatorRun
+    from alerts.trading import models as m
+    from test_fixed_indicators import add_tail
+    from test_fixed_indicators import drain as calculate
+    from test_market_contracts import minute
+
+    composite, revision, seam = populated(database, monkeypatch)
+    for day in range(1, 31):
+        stamp = seam + day * 86400000
+        add_tail(database, revision, [minute(stamp, volume="3", close="1.115")], observed_at=stamp + 60000)
+    drain(revision, frame)
+    at = seam + 31 * 86400000
+    monkeypatch.setattr(live_window, "now_ms", lambda: at)
+    with database.begin() as db:
+        db.add(m.Account(id="fixture", identity={}, token_hash="fixture"))
+        db.flush()
+        plan = m.Plan(id="retained", account_id="fixture", version=1, approved_version=1, state="active")
+        db.add(plan)
+        db.flush()
+        binding = dict(revision_id=revision, composite_id=composite, timeframe=frame)
+        db.add(m.Revision(plan_id=plan.id, account_id=plan.account_id, version=1, digest="unchanged",
+                          spec={"steps": [{"condition": {"capture": binding}}]}))
+        db.flush()
+        assert not chart_page(db, composite, frame, now=at)["materialized"]
+        page = chart_page(db, composite, frame, now=at, revision_id=revision, retained=True)
+        assert page["materialized"] and any(b["end"] > seam for b in page["bars"])
+        run = fixed_indicators.request(db, page, {"name": "ATR", "params": {"period": 14}},
+                                       stamp=at, input_policy=OBSERVED)
+        run_id = run.id
+    calculate(run_id)
+    with database.begin() as db:
+        run = db.get(FixedIndicatorRun, run_id)
+        assert run.status == "complete", run.error
+        values = fixed_indicators.outputs(db, run, seam, at)
+        assert values[-1]["start"] == period(stamp, frame, "ny17")[0]
+        assert db.get(m.Revision, ("retained", 1)).digest == "unchanged"
+        assert values[-1]["initialized"] and float(values[-1]["values"]["value"]) > 0
+        plan = db.get(m.Plan, "retained")
+        plan.state = "archived"
+        db.flush()
+        with pytest.raises(ValueError, match="retained"):
+            chart_page(db, composite, frame, now=at, revision_id=revision, retained=True)
+
+
 def test_expired_persisted_buckets_are_not_served_and_pages_stay_exclusive(database, monkeypatch):
     composite, revision, seam = populated(database, monkeypatch)
     times = [seam + day * 86400000 for day in (50, 100, 150)]

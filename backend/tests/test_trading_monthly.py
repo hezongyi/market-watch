@@ -27,6 +27,25 @@ def reading(db, account, stamp, equity, observed=False):
     db.flush()
 
 
+def test_year_selector_does_not_load_other_year_valuations(monkeypatch):
+    from sqlalchemy import event
+
+    engine, db, account = setup_db()
+    for stamp in ("2018-01-01", "2024-12-31T23:30", "2025-02-01", "2026-01-01", "2026-07-01"):
+        reading(db, account, stamp, 10000)
+    db.expire_all()
+    loaded = []
+    event.listen(db, "loaded_as_persistent", lambda _, obj: loaded.append(obj.hour)
+                 if isinstance(obj, m.EquityHour) else None)
+    monkeypatch.setattr(monthly, "now_ms", lambda: ms("2026-12-12"))
+    result = monthly.history(db, account, SimpleNamespace(year=2025))
+    assert result["years"] == [2026, 2025, 2024, 2018]
+    assert ms("2018-01-01") not in loaded and ms("2026-07-01") not in loaded
+    assert ms("2024-12-31T23:30") in loaded
+    db.close()
+    engine.dispose()
+
+
 def test_cross_month_equity_cash_fees_and_related_orders(monkeypatch):
     engine, db, account = setup_db()
     account.identity = {**account.identity, "currency": "USD", "archive_timezone": "UTC"}

@@ -7,7 +7,7 @@ from sqlalchemy.pool import StaticPool
 
 
 @pytest.fixture
-def database(monkeypatch):
+def database(monkeypatch, request):
     monkeypatch.setattr(storage.settings, "fx_source", "dukascopy")
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
@@ -21,6 +21,8 @@ def database(monkeypatch):
         for key in ("EURUSD", "XAUUSD", "BTCUSDT"):
             db.get(storage.Instrument, key).enabled = True
     monkeypatch.setattr(storage, "Session", factory)
+    if request.module.__name__.split(".")[-1].startswith(("test_trading", "test_equity_risk")):
+        trading_heartbeats(factory)
     monkeypatch.setattr(api_module, "bootstrap", lambda: None)
     from alerts import provider_chart
 
@@ -32,3 +34,13 @@ def database(monkeypatch):
     monkeypatch.setattr(provider_service, "stop", lambda: None)
     yield factory
     engine.dispose()
+
+
+def trading_heartbeats(factory):
+    from alerts import runtime_health as health
+
+    with factory.begin() as db:
+        at = storage.now_ms()
+        for role in getattr(health, "TRADING_ROLES", ("trading_management",)):
+            db.add(storage.Preference(key=health.key(role), value=dict(
+                role=role, state="idle", checked_at=at, last_success_at=at, stale_after_ms=15000)))

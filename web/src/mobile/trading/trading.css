@@ -12,6 +12,57 @@
 .mobile-trading .mobile-facts > div { align-items: start; gap: 12px; }
 .mobile-trading .mobile-facts dd { min-width: 0; font-variant-numeric: tabular-nums; }
 
+
+
+.trading-page .plan-list { display: grid; gap: 16px; grid-template-columns: minmax(0,1fr); }
+.trading-page .plan-list > section > h3 { margin: 2px 0 6px; font-size: .94rem; }
+.trading-page .plan-list > section > h3 small { margin-inline-start: 5px; color: var(--muted); font-weight: 450; }
+.trading-page .plan-collapsible { border: 0; }
+.trading-page .plan-collapsible > summary { display:flex; align-items:center; gap:10px; min-height:48px; padding:0 2px; border-bottom:1px solid var(--line); cursor:pointer; list-style:none; }
+.trading-page .plan-collapsible > summary::-webkit-details-marker { display:none; }
+.trading-page .plan-collapsible > summary span:first-child { font-size:.94rem; font-weight:550; }
+.trading-page .plan-collapsible > summary small { margin-inline-start:auto; color:var(--muted); font-size:.86rem; }
+.trading-page .plan-collapsible > summary span:last-child { color:var(--muted); font-size:1.25rem; transform:rotate(0); }
+.trading-page .plan-collapsible[open] > summary span:last-child { transform:rotate(90deg); }
+.trading-page button.trading-plan-row {
+  grid-template-columns: minmax(0,1fr); display: grid; width: 100%; gap: 7px; padding: 13px 2px;
+  border-radius: 0; border: 0; border-bottom: 1px solid var(--line);
+  background: transparent; color: var(--text); white-space: normal; text-align: start;
+}
+.trading-page .plan-line { display: flex; width: 100%; min-width: 0; justify-content: space-between; align-items: center; gap: 8px; }
+.trading-page .plan-line > :first-child { min-width: 0; }
+.plan-instrument { display: flex; align-items: baseline; gap: 7px; font-variant-numeric: tabular-nums; }
+.plan-instrument strong { font-size: 1.16rem; font-weight: 650; }
+.plan-instrument b { font-size: .84rem; }
+.plan-status { display: inline-flex; flex: none; align-items: center; gap: 4px; font-size: .86rem; font-weight: 600; }
+.plan-status svg, .plan-watch-current svg { width: 15px; height: 15px; }
+.plan-status[data-tone="unknown"], .plan-status[data-tone="review"], .plan-watch-current[data-state="review"] { color: var(--down); }
+.plan-status[data-tone="blocked"] { color: var(--warning); }
+.plan-status[data-tone="draft"] { color: var(--warning); }
+.plan-status[data-tone="waiting"] { color: var(--accent); }
+.plan-status[data-tone="protect"] { color: var(--up); }
+.plan-status[data-tone="paused"] { color: var(--muted); }
+.plan-status[data-tone="ended"] { color: var(--muted); }
+.trading-page .plan-detail { flex-wrap: wrap; font-weight: 400; color: var(--muted); font-size: .84rem; font-variant-numeric: tabular-nums; }
+.plan-watch-progress { padding-inline-start: 8px; }
+.plan-watch-progress [role="alert"] { color: var(--down); margin: 4px 0; }
+.plan-watch-current { color: var(--accent); font-weight: 600; }
+.plan-watch-progress time { margin-inline-start: auto; }
+.plan-actions:has(details[open]) { position: static; }
+.mobile-trading .plan-actions > details { margin-top: 0; border: 0; }
+.trading-page .plan-instrument { flex-wrap: wrap; }
+.trading-page .plan-status { max-width: 52%; text-align: end; }
+.trading-page .plan-detail > :nth-child(2) { margin-inline-start: auto; }
+.trading-page .plan-detail { overflow-wrap: anywhere; }
+.plan-watch-progress > h3 { margin: 0 0 8px; font-size: 1rem; }
+.plan-watch-timeline { display: grid; gap: 0; padding: 0; margin: 0; list-style: none; }
+.plan-watch-timeline li, .plan-watch-current { display: flex; gap: 10px; align-items: flex-start; padding: 8px 2px; border-inline-start: 1px solid var(--line); }
+.plan-watch-timeline li > svg, .plan-watch-current > svg { flex: none; width: 16px; height: 16px; margin-inline-start: -8.5px; padding: 1px; color: var(--accent); background: var(--surface); }
+.plan-watch-timeline li[data-state="review"] > svg, .plan-watch-current[data-state="review"] > svg { color: var(--down); }
+.plan-watch-timeline li[data-state="done"] > svg { color: var(--up); }
+.plan-watch-timeline li > span, .plan-watch-current > span { display: flex; flex: 1; min-width: 0; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }
+.plan-watch-timeline time, .plan-watch-current time { flex: none; color: var(--muted); font-size: .82em; font-variant-numeric: tabular-nums; }
+.mobile-trading .plan-watch-progress .trading-history { margin-top: 2px; }
 .mobile-content.trading-page {
   width: 100%; max-width: 600px; margin: 0 auto;
   height: calc(100dvh - var(--mobile-nav-height, 64px) - env(safe-area-inset-top));
@@ -31,7 +82,12 @@
 .trading-page .mobile-page-tabs-nav [role="tablist"] { width: 100%; gap: 0; }
 .trading-page .mobile-page-tabs-nav [role="tab"] { flex: 1; }
 .trading-page h2, .trading-page h3 { font-size: 1.07rem; font-weight: 650; margin: 18px 0 9px; }
-.trading-page .trading-assets { border: 1px solid var(--line); background: var(--surface); border-radius: 16px; padding: 16px; }
+.trading-page .trading-assets, .trading-page .equity-history {
+  margin-inline: -16px; padding: 10px 16px 16px; background: var(--surface);
+}
+.trading-page .trading-assets { position: relative; padding-block: 16px 18px; }
+.trading-page .equity-history { margin-top: 10px; }
+.trading-page .equity-history:first-child { margin-top: 0; }
 .trading-assets dl { display: grid; margin: 0; gap: 14px 12px; grid-template-columns: repeat(2,minmax(0,1fr)); }
 .trading-assets dt { color: var(--muted); font-size: .86rem; }
 .trading-assets dd { margin: 4px 0 0; font-weight: 600; line-height: 1.3; font-variant-numeric: tabular-nums; }
@@ -41,7 +97,7 @@
 .trading-section-title { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 8px; }
 .trading-page .trading-empty { color: var(--muted); margin: 0; padding-block: 12px; }
 .trading-page .trading-plan-row { border-bottom: 1px solid var(--line); border-radius: 0; justify-content: space-between; padding: 12px 2px; }
-.trading-plan-row svg { flex: none; color: var(--muted); }
+.trading-plan-row svg { flex: none; color: inherit; }
 .trading-page .trading-step p { margin: 4px 0; }
 .trading-page .trading-step small { color: var(--muted); }
 
@@ -54,7 +110,6 @@
 .trading-summary .trading-step { padding: 6px 0; border: 0; }
 .trading-summary h4 { font-size: 1rem; margin: 12px 0; }
 
-.trading-page .trading-assets { position: relative; padding: 18px 20px; background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 6%, var(--surface)), var(--surface) 75%); }
 .trading-equity dd { font-size: 2.4rem; }
 .trading-page h2 { margin: 24px 0 8px; }
 .trading-activity { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 0 14px; }
@@ -69,15 +124,42 @@
 .trading-history > summary svg { flex: none; }
 .trading-page .trading-order-heading, .trading-order-row .order-line { display: flex; justify-content: space-between; gap: 6px; align-items: baseline; }
 .order-count, .trading-order-heading small, .order-identity small, .order-secondary, .order-prices, .trading-context small { color: var(--muted); font-size: .84rem; font-weight: 400; }
-.trading-order-list { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
-.trading-order-list .trading-order-row { display: grid; gap: 4px; width: 100%; min-height: 54px; padding: 10px 12px; border: 0; border-radius: 0; background: transparent; color: var(--text); font: inherit; font-variant-numeric: tabular-nums; text-align: start; }
+.trading-page .trading-order-heading { margin: 18px 0 8px; font-size: .95rem; }
+.trading-orders-panel > section:first-child .trading-order-heading { margin-top: 4px; }
+.trading-order-list, .position-summary { background: var(--surface); margin-inline: -16px; padding-inline: 16px; }
+.position-summary { padding-block: 15px; font-variant-numeric: tabular-nums; }
+.position-total, .position-breakdown {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 4px 10px; color: var(--muted); font-size: .88rem;
+}
+.position-total strong { color: var(--text); font-size: 1.72rem; letter-spacing: -.03em; }
+.position-breakdown { font-size: .84rem; }
+.position-summary small { display: block; margin-top: 6px; color: var(--muted); }
+.position-ratio { height: 5px; margin: 10px 0; border-radius: 6px; overflow: hidden; background: var(--down); }
+.position-ratio i { display: block; height: 100%; background: var(--up); }
+.trading-order-detail .mobile-facts { margin: 0; }
+.trading-order-detail .order-detail-title { font-size: 1.1rem; }
+:is(.trading-order-detail, .archive-detail) .mobile-facts > div {
+  display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between;
+  padding: 10px 0; gap: 4px 12px; line-height: 1.45;
+}
+:is(.trading-order-detail, .archive-detail) .mobile-facts dd { margin-left: auto; text-align: end; }
+.mobile-facts .order-net { font-weight: 650; }
+.trading-page :is(.archive-order-identity, .order-identity) [data-side="buy"] { color: var(--up); }
+.trading-page :is(.archive-order-identity, .order-identity) [data-side="sell"] { color: var(--down); }
+.trading-page :is(.archive-order-identity, .order-identity) strong { font-size: 1.08rem; overflow-wrap: anywhere; }
+.trading-page :is(.archive-order-identity, .order-identity) small { font-size: .87rem; font-weight: 550; }
+.trading-page :is(.archive-list-row, .trading-order-row) { cursor: pointer; }
+.trading-page :is(.archive-list-row, .trading-order-row):active { background: var(--selected); }
+.trading-page :is(.archive-list-row, .trading-order-row):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.trading-order-list .trading-order-row { display: grid; grid-template-columns: minmax(0,1fr); gap: 5px; width: 100%; min-height: 54px; padding: 13px 0; border: 0; border-radius: 0; background: transparent; color: var(--text); font: inherit; font-variant-numeric: tabular-nums; text-align: start; }
 .trading-order-list .trading-order-row + .trading-order-row { border-top: 1px solid var(--line); }
 .trading-order-row:focus-visible { outline-offset: -3px; }
 .trading-order-row .order-line { flex-wrap: wrap; }
 .trading-order-row b { margin-inline-start: auto; overflow-wrap: anywhere; }
 .order-identity { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
 .order-prices, .order-secondary { display: flex; gap: 6px; align-items: baseline; }
-.order-prices { flex-wrap: wrap; }
+.order-prices { flex-wrap: wrap; overflow-wrap: anywhere; }
 .order-secondary svg { flex: none; align-self: center; margin-inline-start: auto; }
 .trading-page .trading-orders-panel { display: flow-root; }
 .trade-gain { color: var(--up); } .trade-loss { color: var(--down); }
@@ -153,8 +235,8 @@
 .trading-account-tags .trading-channel[data-state="blocked"] { color: var(--warning); }
 .trading-account-tags .trading-channel svg { width: 1.08rem; height: 1.08rem; }
 
-.trading-assets .equity-head { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; width: 100%; background: none; border: 0; color: var(--text); text-align: start; padding: 6px 0 8px; cursor: pointer; font: inherit; }
-.trading-assets .equity-head::after { content: ""; position: absolute; inset: 0; border-radius: 16px; }
+.trading-assets .equity-head { display: flex; align-items: start; justify-content: space-between; flex-wrap: wrap; gap: 10px 12px; width: 100%; background: none; border: 0; color: var(--text); text-align: start; padding: 6px 0 8px; cursor: pointer; font: inherit; }
+.trading-assets .equity-head::after { content: ""; position: absolute; inset: 0; }
 .equity-primary, .equity-comparison { display: grid; gap: 4px; min-width: 0; }
 .equity-comparison { text-align: end; margin-inline-start: auto; }
 .equity-head .equity-label { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: .8rem; }
@@ -162,19 +244,30 @@
 .equity-comparison .equity-label { justify-content: end; }
 .equity-head strong, .equity-head b, .equity-facts dd { font-variant-numeric: tabular-nums; }
 .equity-head strong { font-size: clamp(1.7rem,8vw,2.4rem); line-height: 1.15; letter-spacing: -.035em; }
-.equity-head b { font-size: 1.16rem; line-height: 1.45; }
+.equity-head b { font-size: 1.3rem; line-height: 1.8; }
 .equity-head [data-band="watch"] { color: var(--accent); }
 .equity-head [data-band="warning"] { color: var(--warning); }
 .equity-head [data-band="limit"] { color: var(--danger, #c64242); }
 .trading-assets .equity-facts { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 13px; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
-.equity-facts dd { font-size: .94rem; overflow-wrap: anywhere; }
+.equity-facts dd { font-size: 1rem; overflow-wrap: anywhere; }
+.equity-facts > div:nth-child(2) { text-align: center; }
+.equity-facts > div:last-child { text-align: end; }
+.trading-page .trading-assets { container-type: inline-size; }
+@container (max-width: 15rem) {
+  .trading-assets .equity-comparison { width: 100%; display: flex; align-items: center; justify-content: space-between; }
+  .equity-head b { font-size: 1.08rem; line-height: 1.4; }
+}
+@container (max-width: 20rem) {
+  .trading-assets .equity-facts { grid-template-columns: minmax(0,1fr); }
+  .equity-facts > div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 8px; }
+  .equity-facts dd { margin: 0; }
+}
 .equity-note, .equity-chart-empty { font-size: .82rem; color: var(--muted); }
 .equity-note { margin: 8px 0 0; }
-.equity-history { margin-top: 18px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); padding: 12px 16px; }
 .equity-history header { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; justify-content: space-between; }
 .equity-history header h2 { margin: 0; }
 .equity-periods { display: inline-flex; align-items: center; gap: 2px; }
-.equity-history .equity-periods button { background: transparent; color: var(--muted); border: 0; border-radius: 8px; font: inherit; font-size: .82rem; min-width: 42px; min-height: 44px; padding: 0 6px; cursor: pointer; }
+.equity-history .equity-periods button { background: transparent; color: var(--muted); border: 0; border-radius: 8px; font: inherit; font-size: .82rem; min-width: 44px; min-height: 44px; padding: 0 6px; cursor: pointer; }
 .equity-history .equity-periods button[aria-pressed="true"] { font-weight: 650; color: var(--accent); background: color-mix(in srgb,var(--accent) 10%,transparent); }
 .equity-history .equity-year-trigger { display: inline-flex; align-items: center; justify-content: center; gap: 3px; min-width: 54px; padding: 0 5px; }
 .equity-year-list { display: grid; gap: 4px; }
@@ -189,14 +282,19 @@
 .equity-legend dt::before { content: ""; width: 20px; border-top: 2px solid var(--accent); }
 .equity-legend div:nth-child(2) dt::before { border-color: var(--muted); }
 .equity-legend dd { margin: 4px 0 0 28px; color: var(--muted); line-height: 1.5; }
-.equity-plot { display: grid; grid-template-columns: minmax(0, 1fr) max-content; grid-template-rows: 152px auto; gap: 4px 8px; margin-top: 6px; }
+.equity-plot { display: grid; grid-template-columns: minmax(0, 1fr) max-content; grid-template-rows: 152px auto; gap: 6px 12px; margin-top: 6px; }
 .equity-plot-surface { position: relative; min-width: 0; }
 .equity-plot svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .equity-plot-surface > .equity-point-picker { position: absolute; inset: 0; border: 0; background: transparent; padding: 0; cursor: crosshair; touch-action: manipulation; }
 .equity-point-picker:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .equity-cursor { stroke: var(--muted); stroke-width: 1; vector-effect: non-scaling-stroke; pointer-events: none; }
-.equity-axis { display: grid; position: relative; font-variant-numeric: tabular-nums; color: var(--muted); font-size: .68rem; text-align: end; }
+.equity-axis { display: grid; position: relative; font-variant-numeric: tabular-nums; color: var(--muted); font-size: .76rem; text-align: end; }
 .equity-axis span { position: relative; grid-area: 1 / 1; align-self: start; transform: translateY(-50%); }
+.equity-marker {
+  position: absolute; width: 7px; height: 7px; border-radius: 50%; transform: translate(-50%,-50%);
+  background: var(--muted); box-shadow: 0 0 0 2px var(--surface); pointer-events: none;
+}
+.equity-marker.real { background: var(--accent); }
 .equity-grid { stroke: var(--line); stroke-width: .7; vector-effect: non-scaling-stroke; }
 .equity-line { stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; fill: none; vector-effect: non-scaling-stroke; }
 .equity-line.real { stroke: var(--accent); }
@@ -213,20 +311,7 @@
 .equity-detail p { line-height: 1.6; margin: 0; }
 .equity-chart-empty { min-height: 72px; display: grid; place-content: center; }
 
-.archive-panel { display:grid; gap:.45rem; padding:.5rem 0; }
-.archive-list-row { display:grid; width:100%; gap:.25rem; padding:.65rem .3rem; background:transparent; color:inherit; border:0; border-bottom:1px solid var(--line); text-align:left; font:inherit; font-variant-numeric:tabular-nums; }
-.archive-list-row > span,.archive-list-row > small { display:flex; align-items:baseline; gap:.4rem; }
-.archive-order-identity { display:flex; align-items:baseline; flex-wrap:wrap; gap:.15rem .5rem; min-width:0; }
-.archive-order-identity strong { overflow-wrap:anywhere; }
-.archive-list-row b,.archive-list-row time { flex:none; }
-.archive-order-prices { min-width:0; overflow-wrap:anywhere; }
-.archive-list-row b,.archive-list-row time { margin-left:auto; }
-.archive-list-row b[data-pnl="gain"] { color:var(--up); }
-.archive-list-row b[data-pnl="loss"] { color:var(--down); }
-.archive-list-row small,.archive-asof { color:var(--muted); }
-.archive-filter-summary-row { display:flex; align-items:center; gap:8px; min-width:0; }
-.archive-filter-summary { margin:0; padding:4px 3px 8px; color:var(--muted); font-size:.86rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.archive-filter-summary-row .archive-filter-summary { flex:1; }
+.archive-asof { color: var(--muted); }
 .archive-symbol-chip { flex:none; min-height:44px; border-radius:22px; }
 .archive-load-status { display:flex; align-items:center; justify-content:center; min-height:48px; color:var(--muted); }
 .archive-loading { width:20px; height:20px; animation:archive-spin .9s linear infinite; }
@@ -276,7 +361,7 @@
 .monthly-pnl header { align-items: center; }
 .monthly-year-control { flex: none; }
 .mobile-controls .monthly-pnl .monthly-year-control [data-slot="select-trigger"] {
-  display: flex; flex: none; width: 116px; min-width: 116px; min-height: 44px; height: 44px; padding: 0 12px;
+  display: flex; flex: none; width: max(116px, 7.25rem); min-width: 116px; min-height: 44px; height: 44px; padding: 0 12px;
   justify-content: space-between; gap: 8px; border: 1px solid var(--line); border-radius: 11px;
   background: var(--surface); color: var(--text); font-size: .95rem; font-weight: 600; line-height: 1;
   font-variant-numeric: tabular-nums; white-space: nowrap;
@@ -285,15 +370,17 @@
   border-color: var(--accent); outline: 2px solid color-mix(in srgb, var(--accent) 34%, transparent); outline-offset: 1px;
 }
 .monthly-year-control [data-slot="select-value"] { flex: 1; justify-content: center; }
-.monthly-pnl .monthly-modes { display: flex; width: 100%; background: var(--bg); border-radius: 10px; padding: 3px; margin: 10px 0 16px; }
-.monthly-modes > button { flex: 1; min-height: 40px; }
-.monthly-total { display: block; font-size: 2.1rem; line-height: 1.4; font-weight: 650; letter-spacing: -.03em; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.monthly-caption { color: var(--muted); font-size: .86rem; margin: 0 0 18px; }
-.monthly-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
-.monthly-cell { min-width: 0; min-height: 82px; padding: 10px 8px; display: flex; flex-direction: column; justify-content: space-between; gap: 10px; border: 0; border-radius: 10px; font: inherit; text-align: left; background: transparent; color: var(--text); cursor: pointer; }
+.monthly-pnl .monthly-modes { display: flex; width: 100%; background: var(--bg); border-radius: 10px; padding: 3px; margin: 8px 0 12px; }
+.monthly-modes > button { flex: 1; min-height: 44px; }
+.monthly-summary { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.monthly-caption span { display: block; }
+.monthly-total { display: block; font-size: 1.6rem; line-height: 1.4; font-weight: 650; letter-spacing: -.03em; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.monthly-caption { color: var(--muted); font-size: .82rem; margin: 0; text-align: end; }
+.monthly-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,7rem),1fr)); gap: 8px; }
+.monthly-cell { min-width: 0; min-height: 68px; padding: 9px 8px; display: flex; flex-direction: column; justify-content: space-between; gap: 4px; border: 0; border-radius: 9px; font: inherit; text-align: left; background: transparent; color: var(--text); cursor: pointer; }
 .monthly-cell > span { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 2px; font-size: .86rem; }
 .monthly-cell small { font-size: .8rem; }
-.monthly-cell b { font-size: 1.1rem; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -.04em; overflow-wrap: anywhere; }
+.monthly-cell b { font-size: 1rem; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -.04em; overflow-wrap: anywhere; }
 
 .monthly-cell:disabled { cursor: default; color: var(--muted); }
 .monthly-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -309,7 +396,6 @@
 /* Match the app's semantic segmented controls; enlarge cells with system text. */
 .mobile-controls .monthly-modes button[data-slot="toggle-group-item"] { background: transparent; border-color: transparent; color: var(--muted); box-shadow: none; }
 .mobile-controls .monthly-modes button[data-slot="toggle-group-item"][aria-pressed="true"] { background: var(--surface); color: var(--accent); border-color: var(--line); box-shadow: 0 1px 3px color-mix(in srgb,var(--text) 8%,transparent); }
-.monthly-grid { grid-template-columns: repeat(auto-fit,minmax(min(100%,6.5rem),1fr)); }
 
 /* Pure two-color month calendar. Keep keyboard focus, no persistent frames. */
 .monthly-cell { border: 0; background: transparent; }

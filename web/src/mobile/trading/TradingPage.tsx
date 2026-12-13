@@ -10,7 +10,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs"
 import { TabsPanels } from "../components/TabsPanels";
 import MobileSheet from "../MobileSheet";
 import { MobileOverlaysProvider } from "../WatchOverlays";
-import { ChevronDown, ChevronRight, CircleCheck, CircleAlert, CirclePause, Plus, ListFilter, LayoutGrid, X } from "lucide-react";
+import { ChevronDown, CircleCheck, CircleAlert, CirclePause, Plus, ListFilter, LayoutGrid, X } from "lucide-react";
 import PagePullRefresh from "../PagePullRefresh";
 import OrderPnlSheet from "./OrderPnlSheet";
 import ArchivePnlSheet from "./ArchivePnlSheet";
@@ -18,11 +18,12 @@ import { usePnlOrders } from "./usePnlOrders";
 import ArchivePanel, {type ArchivedTrade} from "./ArchivePanel";
 import ArchiveFilters, {historyDefaults, historyFiltered, type HistoryFilters} from "./ArchiveFilters";
 import TradingDisclosure from "./TradingDisclosure";
+import TradingPlanList from "./TradingPlanList";
 import { HeaderIconButton } from "../components/HeaderIconButton";
 import TradingOverview from "./TradingOverview";
 import TradingOrderSheet from "./TradingOrderSheet";
 import TradingPlanSheet from "./TradingPlanSheet";
-import { accountMode, actions, watchPhase, phases, trading, type Account, type Intent, type Order, type Plan, type TradingSession } from "./trading";
+import { accountMode, actions, phases, trading, type Account, type Intent, type Order, type Plan, type TradingSession } from "./trading";
 import { TradingOrderFacts, TradingOrderList } from "./TradingOrderList";
 
 const accountPreference = "trading-account-selection";
@@ -159,7 +160,12 @@ export default function TradingPage({ online, target, session, openChart }: { on
       if (stopped) return;
       try {
         if (!document.hidden) {
-          const result = await trading.accounts(controller.signal);
+          let legacy = false;
+          const result = await trading.summary(controller.signal).catch(e => {
+            if (e.status !== 404) throw e;
+            legacy = true;
+            return trading.accounts(controller.signal);
+          });
           const preference = !stopped && !activeAccount.current && result.items.length && session.profile
             ? await readSnapshot<string>(session.profile, accountPreference).catch(() => undefined)
             : undefined;
@@ -169,16 +175,31 @@ export default function TradingPage({ online, target, session, openChart }: { on
             const fallback = result.items.find(a => a.identity.environment === "demo") ?? result.items[0];
             selectAccount((preferred ?? fallback)?.id ?? "", true);
           }
+          const id = activeAccount.current;
+          if (!legacy && id) {
+            const detail = (tab === "overview" || tab === "events") && !sheetOpen
+              ? await trading.overview(id, controller.signal)
+              : await trading.state(id, "plan_offset", 0, controller.signal);
+            if (stopped || id !== activeAccount.current || detail.id !== id) return;
+            result.items = result.items.map(a => a.id === id ? { ...a, ...detail } : a);
+          }
           result.items.forEach(a => session.rememberEquity(a));
           session.accounts = result.items; session.readAt = Date.now();
           setAccounts(result.items); setReadAt(session.readAt); setVerifiedRead(true); setError("");
         }
-      } catch (e) { if (!stopped) setError(errorMessage(e)); }
+      } catch (e) {
+        if (stopped) return;
+        if ([401, 403].includes((e as {status?: number}).status ?? 0)) {
+          session.accounts = []; session.histories.clear(); session.events.clear();
+          setAccounts([]); setVerifiedRead(false); setSheetOpen(false);
+        }
+        setError(errorMessage(e));
+      }
       finally { if (!stopped) { setPulling(false); timer = setTimeout(() => void load(), 3000); } }
     }
     void load();
     return () => { stopped = true; clearTimeout(timer); controller.abort(); };
-  }, [online, refresh, expanded, session]);
+  }, [online, refresh, expanded, session, tab, accountId, accountsOpen, sheetOpen]);
   useEffect(() => {
     snapshotPageRequest.current?.abort(); setSnapshotPageBusy(false);
     return () => snapshotPageRequest.current?.abort();
@@ -223,14 +244,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
   if (detailOrder) sheetTitle = historical ? "历史订单详情" : "订单详情";
   if (sheet?.kind === "order") sheetTitle = sheet.manage ? "持仓托管" : sheet.action === "open" ? "新建交易计划" : actions[sheet.action];
   const canDraft = !!account && !expanded && online && !stale && !error && account.blockers.every(b => ["ACCOUNT_DISABLED", "TRADING_ALLOWED"].includes(b));
-  const archivedPlans = account?.plans.filter(p => p.state === "archived") || [];
-  function planRow(p: Plan) {
-    const uncertain = p.commands.find(command => command.state === "unknown");
-    return <Button variant="ghost" className="trading-plan-row" key={p.id} onClick={() => open({ kind: "plan", plan: p })}>
-      <span><strong>{p.spec.title}</strong><small>{uncertain ? `${actions[uncertain.payload.action]}结果待核对` : watchPhase(p)} · v{p.version}{p.approved_version && p.approved_version !== p.version ? ` · 仍按 v${p.approved_version} 管理` : ""}</small>{p.watch?.next && <small>{p.watch.next}</small>}</span>
-      <ChevronRight aria-hidden="true" />
-    </Button>;
-  }
+
   return <section className="mobile-content mobile-controls mobile-trading trading-page" aria-label="交易">
     <MobileOverlaysProvider>
     <header className="mobile-title">
@@ -264,10 +278,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
         </TabsContent>
         <TabsContent value="plans">
           {!account.plans.length && <p className="trading-empty">暂无计划。助手草稿和手机交易意图会在这里出现。</p>}
-          {account.plans.filter(p => p.state !== "archived").map(planRow)}
-          {archivedPlans.length > 0 && <TradingDisclosure title="已归档计划" meta={`${archivedPlans.length} 份已读取`}>
-            {archivedPlans.map(planRow)}
-          </TradingDisclosure>}
+          {!!account.plans.length && <TradingPlanList plans={account.plans} open={plan => open({kind:"plan", plan})} />}
           {account.page?.next_plan_offset != null && <Button variant="outline" disabled={snapshotPageBusy || !online} onClick={() => void more("plan_offset", account.page?.next_plan_offset)}>更多计划</Button>}
         </TabsContent>
         <TabsContent value="orders" className="trading-orders-panel">
@@ -275,13 +286,14 @@ export default function TradingPage({ online, target, session, openChart }: { on
           {!archived && !account.snapshot.orders.length && <p className="trading-empty">{account.snapshot.complete ? "本次快照没有持仓或挂单" : "尚无完整的订单快照"}</p>}
           {orderSymbol && <div className="order-symbol-filter"><Button variant="outline" onClick={() => {setOrderSymbol(""); if (surface.current) surface.current.scrollTop = 0;}} aria-label={`清除 ${orderSymbol} 品种筛选`}>{orderSymbol}<X data-icon="inline-end" aria-hidden="true" /></Button></div>}
           {orderSymbol && !pnl.orders.some(o => o.symbol === orderSymbol && ["position", "pending"].includes(o.status)) && <p className="trading-empty">{pnl.complete ? "该品种暂无持仓或挂单" : "正在读取该品种订单"}</p>}
-          {[["position", "持仓"], ["pending", "挂单"]].map(([status, label]) => {
-            const orders = (orderSymbol ? pnl.orders : account.snapshot.orders).filter(o => o.status === status && (!orderSymbol || o.symbol === orderSymbol));
-            if (!orders.length) return null;
-            return <section key={status}><h3 className="trading-order-heading"><span>{label} <span className="order-count">{orders.length}{account.page?.next_order_offset != null && (!orderSymbol || !pnl.complete) && "+"}</span></span><small>{status === "position" ? "净浮盈亏" : "挂单价"}</small></h3>
-              <TradingOrderList orders={orders} snapshot={account.snapshot} onSelect={order => open({kind: "detail", order})} />
-            </section>;
-          })}
+          {!archived && <TradingOrderList
+            orders={orderSymbol ? pnl.orders.filter(o => o.symbol === orderSymbol) : account.snapshot.orders}
+            snapshot={account.snapshot}
+            complete={orderSymbol ? pnl.complete && !!pnl.snapshotComplete : !!account.snapshot.complete && account.page?.next_order_offset == null}
+            partial={account.page?.next_order_offset != null && (!orderSymbol || !pnl.complete)}
+            outdated={unavailable || (!!orderSymbol && pnl.outdated) || account.blockers.some(b => b === "SNAPSHOT_STALE" || b === "BRIDGE_OFFLINE")}
+            onSelect={order => open({kind: "detail", order})}
+          />}
           {!orderSymbol && account.page?.next_order_offset != null && <Button variant="outline" disabled={snapshotPageBusy || !online} onClick={() => void more("order_offset", account.page?.next_order_offset)}>更多订单</Button>}
           {account.plans.some(p => p.commands.length > 0) && <><h3>指令结果</h3>{account.plans.flatMap(p => p.commands).map(c =>
             <TradingDisclosure key={c.id} title={phases[c.state] || c.state} meta={`${actions[c.payload.action]} · ${c.payload.symbol}`}>

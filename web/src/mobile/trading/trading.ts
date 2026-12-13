@@ -16,6 +16,7 @@ export type Step = { id: string; after?: string; condition?: { capture?: Capture
 export type Spec = { attached?: {ticket:string; symbol:string}; title: string; entry_deadline?: number | null; expires_at: number; max_account_risk_usd: string; notify_ntfy?: boolean; steps: Step[] };
 export type Command = { id: string; step_id: string; state: string; result?: Record<string, unknown>; payload: Intent };
 export type Plan = { timeline?: TradingEvent[]; watch?: Watch; id: string; version: number; approved_version: number | null; state: string;
+  supervision?: { status: string; reason: string | null; last_checked_at: number | null; last_evaluated_at: number | null; input_at: number | null; command_id: string | null; next_action: string | null };
   broker_review?: { observed_at: number | null; orders: Order[]; history: Order[]; complete: boolean;
     history_truncated: boolean; quantity_difference: Record<string, string>; protection_conflicts: Record<string, unknown>;
     unresolved_commands: string[]; next_steps: string[] };
@@ -96,6 +97,8 @@ export const trading = {
     account_id: account.id, environment: account.identity.environment, enabled, idempotency_key: key,
   }),
   accounts: (signal?: AbortSignal) => api<{ items: Account[] }>("/trading/accounts", undefined, signal),
+  summary: (signal: AbortSignal) => api<{items: Account[]}>("/trading/accounts/summary", undefined, signal),
+  overview: (id: string, signal: AbortSignal) => api<Account>(`/trading/overview?account_id=${encodeURIComponent(id)}`, undefined, signal),
   plan: (account: string, plan: string, signal?: AbortSignal) => api<Plan>(`/trading/plans/${encodeURIComponent(plan)}?account_id=${encodeURIComponent(account)}`, undefined, signal),
   save: (body: unknown) => api<Plan>("/trading/plans", body),
   preview: (account_id: string, plan_id: string) => api<{ issues: string[]; steps?: {check?: {target?: Watch}; error?: {message?: string}}[] }>("/trading/preview", { account_id, plan_id }),
@@ -107,6 +110,12 @@ export const trading = {
 };
 
 export function watchPhase(plan: Plan) {
+  const status = plan.supervision?.status;
+  if (status === "interrupted") return "值守中断";
+  if (status === "waiting") return "等待数据";
+  if (status === "unknown") return "回执待核对";
+  if (status === "pending") return "等待回执";
+  if (status === "watching" && !plan.watch) return "值守中";
   const watch = plan.watch;
   if (!watch || !["active", "paused_entries", "expiring"].includes(plan.state)) return planPhases[plan.state] || plan.state;
   if (watch.waiting_for === "RESULT_UNKNOWN") return "回执待核对";
