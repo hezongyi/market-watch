@@ -10,19 +10,21 @@
 - 已实现按计划查看已平仓历史，并保留按订单视图和原历史筛选。计划历史只纳入账户、ticket、品种和开仓时刻均由显式计划证据匹配的记录；未关联和多计划歧义分别计数，字段不完整时隐藏净额。
 - 成功命令和明确券商核对事件可建立关联。未知或晚到的桥接回执不建立关联。开仓时间遵循归档规则，持仓/挂单缺少 `open_time` 时使用 `broker_time`。
 - 计划历史响应下拉刷新及离线状态；刷新回第一页，分页按计划 ID 去重。计划详情及历史订单之间可在有证据时互相定位。
-- 集成最新 `feat/v22` 后发现并修复双迁移 head。`bk66_merge_oms_history_briefing_retirement` 合并简报退役迁移和 OMS 订单关联迁移，当前只有一个 Alembic head。
+- 集成最新 `feat/v22` 后发现并修复双迁移 head。`bk66_oms_plan_history_merge` 合并简报退役迁移和 OMS 订单关联迁移，当前只有一个 Alembic head。
 
 ## 验收证据
 
 - `npm run build`：完整集成构建通过，使用本机只读链接提供许可图表库。Vite 提示现有 mobile 包超过 500 kB。
 - `PYTHONPATH=.:backend python -m pytest -q backend/tests/test_trading*.py`：169 passed，6 skipped。
 - `MOBILE_PLAN_UI_ONLY=1 node tests/mobile-trading.browser.cjs`：集成版本通过，合成账户和 API 夹具，无交易写入。覆盖 320/375/412px、浅深主题、14/21px 根字号、分页、刷新、离线、详情联动和无横向溢出。
-- Ruff、浏览器脚本语法及 `git diff --check` 通过。迁移链读取确认唯一 head 为 `bk66_merge_oms_history_briefing_retirement`。
-- 迁移 backfill 在 SQLite 隔离测试中成功。尝试生成全库 Alembic 离线 SQL 时，被既有 `s20_chart_alerts.py` 对 offline mock connection 调用 inspector 的逻辑阻断；尚未在 PostgreSQL 实例实际运行本次迁移。
+- Ruff、浏览器脚本语法及 `git diff --check` 通过。迁移链读取确认唯一 head 为 `bk66_oms_plan_history_merge`。
+- 迁移 backfill 在 SQLite 隔离测试中成功。全库 Alembic 离线 SQL 仍受既有 `s20_chart_alerts.py` 对 offline mock connection 调用 inspector 的逻辑阻断；开发 PostgreSQL 实例上的真实迁移已成功执行并核对版本。
 
-## 开发实例状态与待完成
+## 开发实例部署与验收
 
-- `mw-dev` API 当前由 `mw-more-retirement-20261213` 使用；Web 当前由 `mw-more-record-dedupe-20261213` 使用。两项服务仍在运行，属于独立任务的版本，保留其容器和持久配置。
-- 当前主机可用空间 16 GiB，低于仓库开发部署要求的 23 GiB。尚未重建容器或执行开发实例迁移。
-- 待活动服务任务完成、构建余量达标后，使用本集成分支构建 API/Web，按现行持久配置定向更新，先执行并核验 `bk65` 与 `bk66`，再检查真实认证接口和手机页面。更新前后核对模拟/实盘权限、已有计划与未决命令。
-- 尚未做 MT4 真终端或 Android 真机联验。
+- 按用户指示未进行数据库备份。先停止写入服务，再手动执行迁移并启动服务，没有调用 `mw-dev migrate` 默认备份路径。
+- `mw-dev` 已部署 Web `market-watch-web:oms-plan-history-dev-20261213`、API 和 worker `market-watch-api:oms-plan-history-dev-r2-20261213`。API healthy，market-runtime、data-worker、notification-worker、trading-worker 均运行；迁移容器退出码为 0。容器镜像标签及运行配置已核对。
+- 开发数据库当前 Alembic 版本为唯一 head `bk66_oms_plan_history_merge`。部署前后只读检查账户、计划和未决命令；账户执行权限未修改，未创建或提交任何交易订单。
+- 使用真实登录会话读取计划历史 API：模拟账户返回 9 个计划，覆盖 14 笔平仓订单，其中 13 笔有明确关联、1 笔未关联、0 笔歧义；8 个归档账户均返回成功，未关联记录如实计入覆盖数，没有伪造计划归属。
+- 在 375×812 Chromium 手机视口登录并打开 `/m/trading`，切换「历史 → 按计划」。真实页面加载计划历史列表和覆盖说明，发出成功的 `/api/trading/history/plans` 请求；浏览器无页面异常，页面宽度无横向溢出。截图保存在 `/tmp/oms-plan-history-dev-live-375.png`。证据来自开发域名 `https://quant.kookvv.com:8443/m/trading`。
+- 内网直连 `18443` 的手机专用 TLS 证书已于 2026-12-11 过期，因此不把该入口作为有效 HTTPS 验收证据；使用证书有效的开发域名完成本次浏览器和 API 验收。手机真机及 MT4 真终端联验仍未完成。
