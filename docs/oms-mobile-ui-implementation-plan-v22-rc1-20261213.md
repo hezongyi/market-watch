@@ -193,6 +193,7 @@ MCP 生成的草稿仍由用户在手机计划页审阅和批准。草稿和已�
 - 迁移链合并后的唯一 Alembic head 为 `bk66_oms_plan_history_merge`；该迁移只合并迁移图，关联表迁移仅从已有计划事件、成功命令和已批准托管关系回填，不自动归因未匹配历史。
 - 用户后续授权部署开发实例。计划历史迁移、Web/API/worker 部署及登录后的 API、375px 浏览器验收记录见[计划历史验收](verification/oms-plan-history-dev-acceptance-20261213.md)。后续订单入口打磨只重建 Web，镜像记录和无认证登录交互的验收边界见[打磨验收](verification/oms-plan-history-polish-dev-acceptance-20261213.md)。当前 HEAD `58ed1351` 包含已部署的订单打磨改动，已做资源与路由检查及源码合成回归，尚未取得登录会话完成部署后的交互复核。
 - 未做 MT4 真终端或 Android 真机联验。计划历史只汇总有显式证据的订单关联，不提供完整计划绩效或 R 倍数；稳定的 ticket 变化、部分平仓及原始批准风险记录仍是独立数据任务。
+- 2026-12-13 概览 UI 按预览顺序打磨完成，资金与风险置顶，状态提示前置，运行摘要随后，异常摘要移至月度盈亏之后。归档账户增加历史入口且不补造实时资金数据。构建、交易页完整浏览器套件和定向 320/375/412px 浅深主题/14/21px 回归通过；开发 Web 镜像 `market-watch-web:oms-overview-polish-20261213` 已部署。详情见[概览打磨验收](verification/oms-overview-polish-dev-acceptance-20261213.md)。尚无部署后认证浏览器会话，Android 真机联验仍待完成。
 
 ## 下一 Agent 接续提示
 

@@ -305,14 +305,14 @@ export default function TradingPage({ online, target, session, openChart }: { on
         <div className="trading-panel-scroll" ref={surface}>
     <PagePullRefresh surface={surface} enabled={online && !sheetOpen && !accountsOpen && !filtersOpen && !pnlOpen && !busy && !snapshotPageBusy}
       scope={accountId + tab} refreshing={pulling} refresh={() => {setPulling(true); changed();}} />
-    {!online && <p className="trading-notice" role="status">当前离线，仅显示本次页面已读取的状态。交易操作已停用。</p>}
+    {!online && tab !== "overview" && <p className="trading-notice" role="status">当前离线，仅显示本次页面已读取的状态。交易操作已停用。</p>}
     {expanded && <p className="trading-notice" role="status">正在浏览分页快照，自动刷新已暂停。下拉刷新后可继续交易。</p>}
     {error && <p className="mobile-inline-error" role="alert">{error}</p>}
     {targetCommand && targetAccount === account?.id && <p className="trading-hash">关联指令：{targetCommand}</p>}
     {!account ? <p className="trading-empty" role="status">{readAt ? "当前账户不可用。请核对账户授权。" : !online ? "尚无可显示的账户快照" : error ? "未能读取账户，请刷新重试" : ""}</p> : <>
         <TabsPanels>
         <TabsContent value="overview">
-          <TradingOverview session={session} key={account.id} account={account} online={online} unavailable={unavailable} active={tab === "overview"} refresh={refresh} changed={changed} openPlans={() => locate("plans", "watch")} openOrders={group => locate("orders", group)} openAttention={() => locate("plans", "attention")} verifiedRead={verifiedRead} selectMonth={value => {setMonthlySelection(value); setTab("events");}} />
+          <TradingOverview session={session} key={account.id} account={account} online={online} unavailable={unavailable} active={tab === "overview"} refresh={refresh} changed={changed} openPlans={() => locate("plans", "watch")} openOrders={group => locate("orders", group)} openAttention={() => locate("plans", "attention")} openHistory={() => setTab("events")} verifiedRead={verifiedRead} selectMonth={value => {setMonthlySelection(value); setTab("events");}} />
         </TabsContent>
         <TabsContent value="plans">
           {!account.plans.length && <p className="trading-empty">暂无计划。助手草稿和手机交易意图会在这里出现。</p>}

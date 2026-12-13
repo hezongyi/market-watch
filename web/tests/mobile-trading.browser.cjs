@@ -277,6 +277,19 @@ const server = http.createServer(async (req, res) => {
  try {
   if (process.env.MOBILE_PLAN_UI_ONLY) {
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+   await expect(trade.locator('.trading-assets')).toBeVisible();
+   await expect(trade.locator('.trading-overview-status')).toContainText('数据未完整');
+   await expect(trade.locator('.trading-runtime-summary button').first()).toContainText(/≥\d+/);
+   await expect(trade.locator('.trading-runtime-summary button').nth(1)).toContainText('1');
+   const overviewOrder=await trade.locator('.trading-panel-scroll').evaluate(el=>Array.from(el.querySelectorAll('.trading-assets,.trading-runtime-summary,.equity-history[aria-label="权益趋势"],.monthly-pnl,.trading-attention-summary')).map(node=>node.className));
+   assert.deepEqual(overviewOrder,['trading-assets','trading-runtime-summary','equity-history','monthly-pnl equity-history','trading-attention-summary']);
+   for(const theme of ['light','dark']) for(const width of [320,375,412]) for(const font of [14,21]) {
+    await page.setViewportSize({width,height:812});
+    await page.evaluate(({theme,font})=>{document.querySelector('.mobile-app').dataset.theme=theme;document.documentElement.style.fontSize=font+'px';},{theme,font});
+    await shot('overview-'+theme+'-'+width+'-'+font);
+   }
+   await page.setViewportSize({width:375,height:812});
+   await page.evaluate(()=>{document.querySelector('.mobile-app').dataset.theme='light';document.documentElement.style.fontSize='14px'});
    await trade.getByRole('tab',{name:'计划',exact:true}).click();
    await expect(trade.getByRole('heading',{name:/需要处理/})).toBeVisible();
    await expect(trade.getByRole('heading',{name:/正在值守/})).toBeVisible();
@@ -423,6 +436,27 @@ const server = http.createServer(async (req, res) => {
    await expect(trade.getByRole('tab',{name:'历史',exact:true})).toHaveAttribute('aria-selected','true');
    assert(requests.some(r=>r.path==='/api/trading/history/plans'&&r.query.account_id===account.id));
    assert.equal(requests.filter(r=>r.method==='POST'&&r.path.startsWith('/api/trading/')).length,writesBeforeHistory);
+   await trade.getByRole('tab',{name:'概览',exact:true}).click();
+   await context.setOffline(true);await page.evaluate(()=>dispatchEvent(new Event('offline')));
+   await expect(trade.locator('.trading-overview-status')).toContainText('当前离线');
+   await expect(trade.locator('.trading-runtime-summary button').first()).toContainText('—');
+   await context.setOffline(false);await page.evaluate(()=>dispatchEvent(new Event('online')));
+   await expect(trade.locator('.trading-overview-status')).toHaveCount(0);
+   archivedVisible=true;
+   await page.reload();
+   await trade.getByRole('button',{name:/选择交易账户/}).click();
+   await dialog().getByRole('radio',{name:/2012 年起，已归档/}).click();
+   await expect(trade.locator('.trading-archive-overview')).toContainText('账户已归档');
+   await expect(trade.locator('.trading-archive-overview')).toContainText('实时值守、持仓和挂单不可用');
+   for(const theme of ['light','dark']) for(const width of [320,375,412]) {
+    await page.setViewportSize({width,height:812});
+    await page.evaluate(t=>{document.querySelector('.mobile-app').dataset.theme=t;document.documentElement.style.fontSize='21px'},theme);
+    await shot('overview-archive-'+theme+'-'+width);
+   }
+   await page.setViewportSize({width:375,height:812});
+   await page.evaluate(()=>{document.querySelector('.mobile-app').dataset.theme='light';document.documentElement.style.fontSize='14px'});
+   await trade.locator('.trading-archive-overview').getByRole('button',{name:'查看历史订单与资金流水'}).click();
+   await expect(trade.getByRole('tab',{name:'历史',exact:true})).toHaveAttribute('aria-selected','true');
    assert.deepEqual(errors,[]);
    console.log('Mobile trading plan UI and linked history acceptance passed');
    return;

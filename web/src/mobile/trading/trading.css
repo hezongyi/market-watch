@@ -123,6 +123,10 @@
 .trading-history > summary { gap: 8px; font-size: .96rem; }
 .trading-history > summary svg { flex: none; }
 .trading-page .trading-order-heading, .trading-order-row .order-line { display: flex; justify-content: space-between; gap: 6px; align-items: baseline; }
+.trading-overview-status { margin: 10px 0; padding: 9px 12px; border-inline-start: 3px solid var(--warning); border-radius: 6px; background: color-mix(in srgb, var(--warning) 9%, var(--bg)); color: var(--text); font-size: .9rem; line-height: 1.45; }
+.trading-archive-overview { display: grid; gap: 5px; margin: 12px 0; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+.trading-archive-overview > span { color: var(--muted); font-size: .9rem; }
+.trading-archive-overview [data-slot="button"] { width: 100%; min-height: 44px; margin-top: 6px; white-space: normal; }
 .trading-runtime-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 12px 0 16px; }
 .trading-runtime-summary > button:not([data-slot="button"]) { display: grid; gap: 3px; min-width: 0; padding: 10px 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text); text-align: center; }
 .trading-runtime-summary > button strong { font-size: 1.2rem; font-variant-numeric: tabular-nums; }
