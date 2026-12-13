@@ -60,12 +60,14 @@ function Setting({
   icon,
   label,
   value,
+  state,
   toggle,
   onClick,
 }: {
   icon: ReactNode;
   label: string;
   value?: string;
+  state?: "positive" | "warning" | "neutral";
   toggle?: boolean;
   onClick(): void;
 }) {
@@ -81,7 +83,9 @@ function Setting({
         {icon}
       </span>
       <span className="more-setting-label">{label}</span>
-      {value && <small>{value}</small>}
+      {value && (state
+        ? <small className="more-value-state" data-state={state}>{value}</small>
+        : <small>{value}</small>)}
       {toggle === undefined ? (
         <ChevronRight data-icon="inline-end" aria-hidden="true" />
       ) : (
@@ -218,6 +222,18 @@ export default function MorePage({
       : health.delivery_enabled
         ? "已启用"
         : "未启用";
+  const connectionTone = !online || transport?.state === "idle"
+    ? "neutral"
+    : transport?.state === "error"
+      ? "warning"
+      : transport?.state === "open"
+        ? "positive"
+        : "neutral";
+  const notificationTone = !health
+    ? "neutral"
+    : !health.ntfy_configured || !health.delivery_enabled
+      ? "warning"
+      : "positive";
   return (
     <section
       ref={surface}
@@ -226,35 +242,45 @@ export default function MorePage({
       aria-label="更多设置"
     >
       <MobileOverlaysProvider>
-        <header className="mobile-profile more-title">
-          <span className="mobile-profile-mark" aria-hidden="true">
-            <img src="/favicon.svg" alt="" />
-          </span>
-          <h1>更多</h1>
+        <header className="more-title">
+          <div className="more-title-copy">
+            <h1>更多</h1>
+            <p>连接、通知与应用设置</p>
+          </div>
         </header>
         <PagePullRefresh surface={surface} enabled={visible && online && !panel && !logsOpen && !switchServer}
           refreshing={pulling} refresh={() => { if (!refreshing) {setPulling(true); void refresh().finally(() => setPulling(false));} }} />
-        <section className="mobile-setting-group" aria-labelledby="more-tools">
-          <h2 id="more-tools">行情与数据</h2>
-          <div>
-            <Link to="/data" state={{ fromMore: true }} className="mobile-setting-row" aria-label="数据管理">
-              <span className="more-setting-icon" aria-hidden="true"><Database /></span>
-              <span className="more-setting-label">数据管理</span><small>自建行情与来源</small>
-              <ChevronRight aria-hidden="true" />
+        <section className="more-shortcut-section" aria-labelledby="more-shortcuts-title">
+          <h2 id="more-shortcuts-title">快捷入口</h2>
+          <div className="more-shortcuts">
+            <Link to="/data" state={{ fromMore: true }} className="more-shortcut" aria-label="数据管理，自建行情与来源">
+              <span className="more-shortcut-top">
+                <span className="more-shortcut-icon more-shortcut-data" aria-hidden="true"><Database /></span>
+                <ChevronRight aria-hidden="true" />
+              </span>
+              <span className="more-shortcut-title">数据管理</span>
+              <span className="more-shortcut-description">自建行情与来源</span>
             </Link>
-            <Setting icon={<Wifi />} label="行情连接" value={sse} onClick={() => setPanel("connection")} />
+            <Button type="button" variant="ghost" className="more-shortcut" onClick={records} aria-label="告警记录，触发与异常">
+              <span className="more-shortcut-top">
+                <span className="more-shortcut-icon more-shortcut-alerts" aria-hidden="true"><History /></span>
+                <ChevronRight aria-hidden="true" />
+              </span>
+              <span className="more-shortcut-title">告警记录</span>
+              <span className="more-shortcut-description">触发与异常</span>
+            </Button>
           </div>
         </section>
-        <section className="mobile-setting-group" aria-labelledby="more-market">
-          <h2 id="more-market">通知与记录</h2>
+        <section className="mobile-setting-group more-service-group" aria-labelledby="more-services">
+          <h2 id="more-services">运行服务</h2>
           <div>
-            <Setting icon={<Bell />} label="后台通知" value={notificationState} onClick={() => setPanel("notifications")} />
-            <Setting icon={<History />} label="告警记录" value="触发与异常" onClick={records} />
+            <Setting icon={<Wifi />} label="行情连接" value={sse} state={connectionTone} onClick={() => setPanel("connection")} />
+            <Setting icon={<Bell />} label="后台通知" value={notificationState} state={notificationTone} onClick={() => setPanel("notifications")} />
             <Setting icon={<ScrollText />} label="运行日志" value="本机与交易事件" onClick={() => {setLogsScope("local"); setLogsOpen(true);}} />
           </div>
         </section>
         <section className="mobile-setting-group" aria-labelledby="more-preferences">
-          <h2 id="more-preferences">偏好</h2>
+          <h2 id="more-preferences">偏好设置</h2>
           <div>
             <Setting
               icon={theme === "dark" ? <Moon /> : <Sun />}

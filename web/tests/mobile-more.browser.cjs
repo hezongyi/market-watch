@@ -73,21 +73,28 @@ const server=http.createServer(async(req,res)=>{
   await expect(page.locator('#mobile-main > .mobile-title')).toHaveCount(0);
   await expect(page.locator('.mobile-more')).not.toContainText('最近通信');
   await expect(page.getByRole('button',{name:/后台通知/})).toContainText('已启用');
+  const shortcuts=page.locator('.more-shortcut');
+  await expect(shortcuts).toHaveCount(2);
+  await expect(shortcuts.nth(0)).toContainText('数据管理');
+  await expect(shortcuts.nth(1)).toContainText('告警记录');
   const groups=page.locator('.mobile-setting-group');
-  await expect(groups.nth(0).getByRole('heading',{name:'行情与数据'})).toBeVisible();
-  await expect(groups.nth(0).locator('.mobile-setting-row').nth(0)).toContainText('数据管理');
-  await expect(groups.nth(0).locator('.mobile-setting-row').nth(1)).toContainText('行情连接');
-  await expect(groups.nth(1).getByRole('heading',{name:'通知与记录'})).toBeVisible();
-  await expect(groups.nth(1)).toContainText('运行日志');
+  await expect(groups.nth(0).getByRole('heading',{name:'运行服务'})).toBeVisible();
+  await expect(groups.nth(0).locator('.mobile-setting-row').nth(0)).toContainText('行情连接');
+  await expect(groups.nth(0).locator('.mobile-setting-row').nth(1)).toContainText('后台通知');
+  await expect(groups.nth(0)).toContainText('运行日志');
+  await expect(groups.nth(1).getByRole('heading',{name:'偏好设置'})).toBeVisible();
+  await expect(page.locator('.more-title')).toContainText('连接、通知与应用设置');
   await expect(page.locator('.mobile-more')).not.toContainText('市场简报');
   await expect(page.locator('.mobile-more')).not.toContainText('头寸计算');
   await expect(page.getByRole('alert')).toHaveCount(0);
-  assert(await page.locator('.mobile-profile img').evaluate(el=>el.complete&&el.naturalWidth>0),'actual logo loaded');
+  await expect(page.getByRole('heading',{name:'更多',exact:true})).toBeVisible();
   for(const theme of ['light','dark'])for(const width of [375,412])for(const font of [14,21]){
    await page.setViewportSize({width,height:812});if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('button',{name:/显示主题/}).click();await expect(page.locator('.mobile-app')).toHaveAttribute('data-theme',theme);await expect(page.getByRole('button',{name:/显示主题/})).toHaveAttribute('aria-pressed',theme==='dark'?'true':'false');await page.evaluate(font=>{document.documentElement.style.fontSize=font+'px'},font);
    await shot(`more-${theme}-${width}-${font}`);await audit();
    const rows=await page.locator('.mobile-setting-row').evaluateAll(els=>els.map(el=>({height:el.getBoundingClientRect().height,width:el.getBoundingClientRect().width,separator:getComputedStyle(el).borderBottomWidth,overflow:el.scrollWidth>el.clientWidth+1})));
    assert(rows.every(r=>r.height>=48&&!r.overflow));const groups=await page.locator('.mobile-setting-group').evaluateAll(els=>els.map(el=>[...el.querySelectorAll('.mobile-setting-row')].map(row=>getComputedStyle(row).borderBottomWidth)).filter(rows=>rows.length));assert(groups.every(rows=>rows.at(-1)==='0px'&&rows.slice(0,-1).every(border=>border==='1px')),'each settings group has separators only between its rows');proof.layouts.push({theme,width,font,rows});
+   const shortcutMetrics=await page.locator('.more-shortcut').evaluateAll(els=>els.map(el=>({height:el.getBoundingClientRect().height,overflow:el.scrollWidth>el.clientWidth+1,visible:el.getClientRects().length>0})));
+   assert(shortcutMetrics.every(card=>card.height>=112&&!card.overflow&&card.visible),'shortcut cards stay legible without horizontal overflow');
    if(width===375){for(const [label,name] of [['行情连接','connection'],['后台通知','notifications'],['检查更新','update'],['关于守望','about']]){
     await page.getByRole('button',{name:new RegExp(label)}).click();await shot(`${name}-${theme}-${font}`);await audit();
     if(name==='about'){
@@ -253,7 +260,7 @@ const server=http.createServer(async(req,res)=>{
   await page.getByRole('button',{name:'退出登录',exact:true}).click();await expect(page.getByLabel('密码',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'登录',exact:true})).toBeEnabled();assert.equal(requests.filter(r=>r.path==='/api/logout').length,1);
   assert.deepEqual(errors,[]);
-  proof.checks=['compact brand header, four compact grouped sections, no duplicate page header','all More controls use shadcn','technical environment disclosed on demand','connection failures do not leak into update panel','375/412, two themes, 150% text','all four drawers and exit lifecycle','theme toggle','service refresh busy/inline error','server switch cancel and top-layer back','records handoff after exit','record drawers match settings geometry; all record controls migrated; nested back','native update checking/downloading/result','reduced motion','offline connection status and disabled refresh','notification state labels and translated last test','short viewport and large text actions accessible','unfragmented 24h timestamps','logout','logs persist, filter/search/empty, expand/copy/export, eight layouts, records handoff, native bridge inline/no dialog'];
+  proof.checks=['purpose header, quick-access cards, status badges, settings groups, no duplicate page header','all More controls use shadcn','technical environment disclosed on demand','connection failures do not leak into update panel','375/412, two themes, 150% text','all four drawers and exit lifecycle','theme toggle','service refresh busy/inline error','server switch cancel and top-layer back','records handoff after exit','record drawers match settings geometry; all record controls migrated; nested back','native update checking/downloading/result','reduced motion','offline connection status and disabled refresh','notification state labels and translated last test','short viewport and large text actions accessible','unfragmented 24h timestamps','logout','logs persist, filter/search/empty, expand/copy/export, eight layouts, records handoff, native bridge inline/no dialog'];
   fs.writeFileSync(path.join(out,'proof.json'),JSON.stringify(proof,null,2));console.log(JSON.stringify({checks:proof.checks,errors,out}));
  }finally{for(const s of streams)s.end();await context.close();await browser.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 })().catch(e=>{console.error(e);process.exitCode=1});
