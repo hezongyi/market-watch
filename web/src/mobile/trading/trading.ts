@@ -32,12 +32,32 @@ export type Account = { capture_sources?: Record<string, CaptureSource>; generat
   page?: { orders_total: number; history_total: number; plans_total: number; next_order_offset: number | null; next_history_offset: number | null; next_plan_offset: number | null };
   observed_at: number | null; blockers: string[]; plans: Plan[];
   snapshot: { complete?: boolean; equity?: string; balance?: string; free_margin?: string; captured_at?: number;
-    ea_online?: boolean; broker_online?: boolean; trading_allowed?: boolean; history_truncated?: boolean;
+    ea_online?: boolean; broker_online?: boolean; trading_allowed?: boolean; history_truncated?: boolean; protection_conflicts?: Record<string, unknown>;
     instruments?: { symbol: string; version: string; lot_min: string; lot_step: string; tick_size?: string }[];
     quotes?: Record<string, { bid: string; ask: string; observed_at: number }>;
     usd_chf_quote?: { bid: string; ask: string; observed_at: number } | null;
     orders: Order[]; history?: Order[] } };
 export type TradingEvent = { id: string; kind: string; observed_at: number; occurred_at?: number; plan_id?: string; command_id?: string; payload: Record<string, unknown> };
+
+export function plansForTicket(plans: Plan[], ticket: string): Plan[] {
+  return plans.filter(plan => {
+    const tickets = new Set<string>();
+    if (plan.spec.attached?.ticket) tickets.add(plan.spec.attached.ticket);
+    if (plan.watch?.ticket) tickets.add(plan.watch.ticket);
+    for (const step of plan.spec.steps) if (step.intent.ticket) tickets.add(step.intent.ticket);
+    for (const event of plan.timeline || []) if (typeof event.payload.ticket === "string") tickets.add(event.payload.ticket);
+    for (const command of plan.commands) {
+      if (command.payload.ticket) tickets.add(command.payload.ticket);
+      for (const key of ["order", "remaining_order"]) {
+        const value = command.result?.[key];
+        if (value && typeof value === "object" && "ticket" in value && typeof value.ticket === "string") tickets.add(value.ticket);
+      }
+    }
+    for (const order of plan.broker_review?.orders || []) tickets.add(order.ticket);
+    for (const order of plan.broker_review?.history || []) tickets.add(order.ticket);
+    return tickets.has(ticket);
+  });
+}
 
 export function accountMode(account: Account) {
   if (account.identity.environment === "archived") return "已归档";

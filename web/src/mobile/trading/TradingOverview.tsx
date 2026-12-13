@@ -4,12 +4,14 @@ import { Info } from "lucide-react";
 import { errorMessage } from "../../api";
 import MobileSelect from "../MobileSelect";
 import MobileSheet from "../MobileSheet";
-import { Button } from "../components/ui/button";
 import { displayTime } from "../displayTime";
 import EquityChart from "./EquityChart";
 import MonthlyPnl, {type MonthlySelection} from "./MonthlyPnl";
 import { money } from "./format";
 import { equityReadingKeys, trading, type EquityReading, type TradingSession, type Account } from "./trading";
+import { planPresentation } from "./planPresentation";
+import { plansForTicket } from "./trading";
+import { Button } from "../components/ui/button";
 
 // Disk restoration only supplies display values. A newer broker read always wins.
 function useLastReading(session: TradingSession, key: string) {
@@ -28,8 +30,9 @@ function useLastReading(session: TradingSession, key: string) {
   return session.readings.get(key);
 }
 
-export default function TradingOverview({ session, account, online, unavailable, active, refresh, changed, selectMonth }: {
+export default function TradingOverview({ session, account, online, unavailable, active, refresh, changed, selectMonth, openPlans, openOrders, openAttention, verifiedRead }: {
   session: TradingSession; account: Account; online: boolean; unavailable: boolean; active: boolean; refresh: number; changed(): void; selectMonth(value:MonthlySelection):void;
+  openPlans(): void; openOrders(group: "position" | "pending"): void; openAttention(): void; verifiedRead: boolean;
 }) {
   const [details, setDetails] = useState(false);
   const [confirm, setConfirm] = useState<{ at: number; key: string }>();
@@ -62,9 +65,23 @@ export default function TradingOverview({ session, account, online, unavailable,
   }
 
   const monthly = <MonthlyPnl accountId={account.id} currency={currency} active={active && online} refresh={refresh} hour={Math.floor((snapshot.captured_at || 0) / 3600000)} select={selectMonth}/>;
+  const loaded = verifiedRead;
+  const count = (value: number, partial: boolean) => !loaded ? "—" : `${value}${partial ? "+" : ""}`;
+  const conflictedPlans = new Set(Object.keys(snapshot.protection_conflicts || {}).flatMap(ticket => plansForTicket(account.plans, ticket).map(p => p.id)));
+  const attentionPlans = account.plans.filter(p => conflictedPlans.has(p.id) || ["unknown", "review", "blocked"].includes(planPresentation(p).tone));
+  const watchingCount = account.plans.filter(p => ["active", "expiring"].includes(p.state) && ["watching", "waiting"].includes(p.supervision?.status || "")).length;
   if (account.identity.environment==="archived") return <><EquityChart archived session={session} accountId={account.id} currency={currency}
     active={active && online} year={new Date().getFullYear()} refresh={refresh} complete hour={0} />{monthly}</>;
   return <>
+    <section className="trading-runtime-summary" aria-label="OMS运行摘要">
+      <button type="button" disabled={!online} onClick={openPlans}><strong>{count(watchingCount, account.page?.next_plan_offset != null)}</strong><span>值守计划</span></button>
+      <button type="button" disabled={!online} onClick={() => openOrders("position")}><strong>{count(snapshot.orders.filter(o => o.status === "position").length, account.page?.next_order_offset != null || !snapshot.complete)}</strong><span>持仓</span></button>
+      <button type="button" disabled={!online} onClick={() => openOrders("pending")}><strong>{count(snapshot.orders.filter(o => o.status === "pending").length, account.page?.next_order_offset != null || !snapshot.complete)}</strong><span>挂单</span></button>
+      {unavailable && <small role="status">{online ? "数据可能已过期" : "离线，显示上次读取"}</small>}
+    </section>
+    {attentionPlans.length > 0 && <button className="trading-attention-summary" type="button" disabled={!online} onClick={openAttention}>
+      <strong>需要处理 {attentionPlans.length}{account.page?.next_plan_offset != null ? "+" : ""} 项</strong><span>{attentionPlans.slice(0, 2).map(p => conflictedPlans.has(p.id) ? "券商保护待核对" : planPresentation(p).detail).join(" · ")}</span>
+    </button>}
     <section className="trading-assets" aria-label="账户资金">
       <button type="button" className="equity-head" onClick={() => setDetails(true)} aria-haspopup="dialog">
         <span className="equity-primary"><span className="equity-label">真实权益 <small>{currency}</small> <Info size={13} /></span>

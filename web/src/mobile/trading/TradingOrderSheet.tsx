@@ -10,8 +10,8 @@ import MobileSelect from "../MobileSelect";
 import { PlanSummary } from "./TradingPlanSheet";
 import { accountMode, actions, orderTypes, phases, trading, type Account, type Intent, type Order, type Plan } from "./trading";
 
-export default function TradingOrderSheet({ account, order, manage, action = "open", online, executable, changed, stateChanged }: {
-  account: Account; order?: Order; manage?: boolean; action?: Intent["action"]; online: boolean; executable: boolean; changed(): void;
+export default function TradingOrderSheet({ account, order, manage, action = "open", initialType, online, executable, changed, stateChanged }: {
+  account: Account; order?: Order; manage?: boolean; action?: Intent["action"]; initialType?: string; online: boolean; executable: boolean; changed(): void;
   stateChanged(dirty: boolean, busy: boolean): void;
 }) {
   const instruments = (account.snapshot.instruments || []).filter(i => ["EURUSD", "XAUUSD", "USDCAD", "BTCUSD"].includes(i.symbol));
@@ -23,7 +23,7 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
     if (stage !== previousStage.current) stageTitle.current?.focus();
     previousStage.current = stage;
   }, [stage]);
-  const [type, setType] = useState("buy"), [lots, setLots] = useState(order?.lots || "");
+  const [type, setType] = useState(initialType || "buy"), [lots, setLots] = useState(order?.lots || "");
   const [price, setPrice] = useState(""), [sl, setSl] = useState(""), [tp, setTp] = useState("");
   const [spread, setSpread] = useState(""), [deviation, setDeviation] = useState("");
   const [loss, setLoss] = useState(""), [risk, setRisk] = useState("");

@@ -123,17 +123,22 @@ function LogRow({ row }: { row: LogEntry }) {
 }
 export default function LogsSheet({
   open,
+  initialScope = "local",
   close,
   records,
   onClosed,
   tradingSession,
 }: {
   open: boolean;
+  initialScope?: "local" | "trading";
   close(): void;
   records(): void;
   onClosed(): void;
   tradingSession: TradingSession;
 }) {
+  useEffect(() => {
+    if (open) setScope(initialScope);
+  }, [open, initialScope]);
   useEffect(() => {
     if (open) refreshLogs();
   }, [open]);

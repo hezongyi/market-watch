@@ -178,7 +178,7 @@ const server = http.createServer(async (req, res) => {
  }
  if (process.env.MOBILE_PLAN_UI_ONLY && url.pathname.startsWith('/api/trading/plans/'))
   return json(account.plans.find(item=>item.id===url.pathname.split('/').at(-1)));
- if (url.pathname === '/api/trading/plans/plan-fixture') return json(plan);
+ if (url.pathname.startsWith('/api/trading/plans/')) return json(account.plans.find(item=>item.id===url.pathname.split('/').at(-1)) || plan);
  if (url.pathname === '/api/trading/preview') return json({ issues: [] });
  if (url.pathname === '/api/trading/plans') {
   if (failSave) { failSave = false; return json({ detail: '模拟保存超时，请查询同一请求' }, 504); }
@@ -276,7 +276,7 @@ const server = http.createServer(async (req, res) => {
    await expect(trade.locator('.plan-list > section').first().locator('.plan-status')).toHaveText(['回执待核对','值守中断','待批准']);
    await expect(trade.getByRole('button',{name:/XAUUSD/})).toContainText('H4');
    await expect(trade.getByRole('button',{name:/更多计划/})).toBeVisible();
-   for(const theme of ['light','dark']) for(const width of [375,412]) for(const font of [14,21]) {
+   for(const theme of ['light','dark']) for(const width of [320,375,412]) for(const font of [14,21]) {
     await page.setViewportSize({width,height:812});
     await page.evaluate(({theme,font})=>{document.querySelector('.mobile-app').dataset.theme=theme;document.documentElement.style.fontSize=font+'px';},{theme,font});
     await shot('plan-list-'+theme+'-'+width+'-'+font);
@@ -285,6 +285,14 @@ const server = http.createServer(async (req, res) => {
    await expect(dialog().locator('.plan-watch-progress')).toContainText(/待人工核对/);
    await dialog().locator('.trading-history').filter({hasText:'执行记录'}).locator('summary').click();
    await expect(dialog().getByText(/请先在 MT4 核对此品种及订单的当前状态和历史/)).toBeVisible();
+   await expect(dialog().getByRole('button',{name:'打开交易日志'})).toBeVisible();
+   await dialog().getByRole('button',{name:'打开交易日志'}).click();
+   await expect(dialog()).toHaveAccessibleName('日志');
+   await expect(dialog().getByRole('button',{name:'交易',exact:true})).toHaveAttribute('aria-pressed','true');
+   await close();
+   await nav.getByRole('link',{name:'交易'}).click();
+   await trade.getByRole('tab',{name:'计划'}).click();
+   await trade.getByRole('button',{name:/USDJPY/}).click();
    await expect(dialog().getByRole('button',{name:/重发|重新发送/})).toHaveCount(0);
    await expect(dialog().getByRole('heading',{name:'值守进度'})).toBeVisible();
    const timeline=dialog().locator('.plan-watch-progress');
@@ -295,7 +303,7 @@ const server = http.createServer(async (req, res) => {
    await expect(timeline).toContainText('计划已批准');
    await expect(timeline).toContainText(/最近检查/);
    await expect(timeline).toContainText(/最近评估/);
-   for(const theme of ['light','dark']) for(const width of [375,412]) for(const font of [14,21]) {
+   for(const theme of ['light','dark']) for(const width of [320,375,412]) for(const font of [14,21]) {
     await page.setViewportSize({width,height:812});
     await page.evaluate(({theme,font})=>{document.querySelector('.mobile-app').dataset.theme=theme;document.documentElement.style.fontSize=font+'px';},{theme,font});
     await dialog().locator('.mobile-drawer-scroll').evaluate(el=>{el.scrollTop=0});
@@ -405,7 +413,8 @@ const server = http.createServer(async (req, res) => {
    account.capture_sources = { BTCUSD:{composite_id:'mt4-btc:demo-fixture',revision_id:'btc-history',calendar:'utc'}, EURUSD: { composite_id: 'series', revision_id: 'source', calendar: 'ny17' } };
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
    await trade.getByRole('tab',{name:'计划',exact:true}).click();
-   await trade.getByRole('button',{name:'新建交易计划'}).click();
+   await trade.getByRole('button',{name:'新建交易意图'}).click();
+   await dialog().getByRole('button',{name:/条件值守/}).click();
    if (btc) {
      await dialog().getByRole('combobox',{name:'交易品种'}).click();
      await page.getByRole('option',{name:'BTCUSD',exact:true}).click();
@@ -514,7 +523,7 @@ const server = http.createServer(async (req, res) => {
    await expect(trade.locator('.position-summary small')).toContainText('1 笔盈亏未知');
    await expect(trade.locator('.position-ratio')).toHaveCount(0);
    const heat=trade.getByRole('button',{name:'查看盈亏分布',exact:true});
-   await expect(trade.getByRole('button',{name:'新建交易计划'})).toHaveCount(0);
+   await expect(trade.getByRole('button',{name:'新建交易意图'})).toHaveCount(0);
    await heat.click();
    const total=()=>dialog().locator('.order-pnl-total > strong');
    await expect(total()).toHaveText('+28.00');
@@ -758,7 +767,7 @@ const server = http.createServer(async (req, res) => {
   await expect(trend.getByText('缺少止损', {exact:true})).toBeVisible();
   await trend.getByRole('button', {name:'30天',exact:true}).click();
   await nav.getByRole('link', { name: '更多' }).click();
-  for (const theme of ['light', 'dark']) for (const width of [375, 412]) for (const font of [14, 21]) {
+  for (const theme of ['light', 'dark']) for (const width of [320, 375, 412]) for (const font of [14, 21]) {
    if (await page.locator('.mobile-app').getAttribute('data-theme') !== theme) await page.getByRole('button', { name: /显示主题/ }).click();
    await page.setViewportSize({ width, height: 812 }); await page.evaluate(f => document.documentElement.style.fontSize = f + 'px', font);
    await open(); await expect(trade.getByRole('button', { name: /选择交易账户，当前为模拟/ })).toBeVisible();
@@ -776,6 +785,26 @@ const server = http.createServer(async (req, res) => {
    await expect(trade.locator('.equity-primary strong')).toHaveText('9,880.00');
    await expect(trade.getByText('−1.20%', {exact:true})).toBeVisible();
    await expect(trade.getByRole('region', {name:'权益趋势'})).toBeVisible();
+   const runtime=trade.getByRole('region',{name:'OMS运行摘要'});
+   await expect(runtime.getByRole('button',{name:/1 持仓/})).toBeVisible();
+   await expect(runtime.getByRole('button',{name:/0 挂单/})).toBeVisible();
+   if(theme==='light'&&width===375&&font===14){
+    await runtime.getByRole('button',{name:/1 持仓/}).click();
+    await expect(trade.getByRole('tab',{name:'订单'})).toHaveAttribute('aria-selected','true');
+    await expect(trade.locator('[data-trading-group="position"]')).toBeVisible();
+    await trade.getByRole('tab',{name:'概览'}).click();
+    await settle();
+    const attentionSpec={...spec,title:'保护核对夹具',attached:{ticket:'12345678'}};
+    const attentionFixture={...plan,id:'attention-fixture',state:'active',approved_version:1,spec:attentionSpec,supervision:{status:'interrupted',reason:'trading_management',last_checked_at:Date.now(),last_evaluated_at:null,next_action:'等待值守进程恢复'}};
+    account.plans.push(attentionFixture); account.snapshot.protection_conflicts={'12345678':{sl:'1.09000'}}; await pull();
+    await expect(trade.getByRole('button',{name:/需要处理 1 项/})).toBeVisible();
+    await expect(trade.getByRole('button',{name:/券商保护待核对/})).toBeVisible();
+    await trade.getByRole('button',{name:/需要处理 1 项/}).click();
+    await expect(trade.getByRole('tab',{name:'计划'})).toHaveAttribute('aria-selected','true');
+    await expect(trade.locator('[data-trading-group="attention"]')).toBeVisible();
+    account.plans.pop(); delete account.snapshot.protection_conflicts; await pull();
+    await trade.getByRole('tab',{name:'概览'}).click(); await settle();
+   }
    const surface = await trend.locator('.equity-plot-surface').boundingBox();
    const lastDate = await trend.locator('.equity-dates span').last().boundingBox();
    const priceAxis = await trend.locator('.equity-axis').boundingBox();
@@ -836,7 +865,7 @@ const server = http.createServer(async (req, res) => {
   account.blockers = ['BROKER_OFFLINE']; await pull();
   await expect(trade.getByText('交易暂不可用',{exact:true})).toHaveCount(0);
   await expect(trade.locator('.trading-notice')).toHaveCount(0);
-  await expect(trade.getByRole('button',{name:'新建交易计划'})).toBeDisabled();
+  await expect(trade.getByRole('button',{name:'新建交易意图'})).toBeDisabled();
   account.blockers = [];
   // Returning to a fresh Web document can still recover each last valid reading.
   await page.reload();await expect(primary).toHaveText('9,880.00');await expect(drawdown).toHaveText('−1.20%');
@@ -872,15 +901,20 @@ const server = http.createServer(async (req, res) => {
   await cdp.detach();
   await trade.getByRole('tab', { name: '订单', exact: true }).click();
   await expect(trade.getByText('账户币种')).toHaveCount(0);
-  const createPlan = trade.getByRole('button', {name:'新建交易计划',exact:true});
+  const createPlan = trade.getByRole('button', {name:'新建交易意图',exact:true});
   await expect(trade.getByRole('button',{name:'查看盈亏分布'})).toHaveClass(/mobile-header-icon/);
   await expect(trade.getByRole('button', {name:'查看历史订单'})).toHaveCount(0);
   const positionRow = trade.locator('.trading-order-row').filter({hasText:'EURUSD'}).first();
   const position = positionRow;
+  const linkedSpec={...spec,title:'关联持仓计划',attached:{ticket:'12345678'}};
+  const linkedPlan={...plan,id:'linked-plan-fixture',state:'active',approved_version:1,approved_spec:linkedSpec,spec:linkedSpec,
+   broker_review:{...review,quantity_difference:{},orders:[account.snapshot.orders[0]],next_steps:[]},commands:[]};
+  account.plans.push(linkedPlan); await pull();
+  await expect(positionRow).toContainText('关联持仓计划');
   const pending = trade.getByRole('button', {name:/EURUSD.*buy 0\.05/});
   await expect(position).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
   await expect(position).toHaveCSS('border-top-width','0px');
-  for (const width of [375,412]) for (const theme of ['light','dark']) for (const font of [14,21]) {
+  for (const width of [320,375,412]) for (const theme of ['light','dark']) for (const font of [14,21]) {
     await page.setViewportSize({width,height:812});
     await page.evaluate(({theme,font})=>{
       document.querySelector('.mobile-app').dataset.theme=theme;
@@ -908,6 +942,12 @@ const server = http.createServer(async (req, res) => {
   await expect(position.locator('button,svg')).toHaveCount(0);
   await position.locator('.order-prices').tap();
   await expect(dialog()).toHaveAccessibleName('订单详情');
+  await dialog().getByRole('button',{name:'关联持仓计划'}).click();
+  await dialog().locator('.trading-history').filter({hasText:'券商对账'}).locator('summary').click();
+  await dialog().getByRole('button',{name:/#12345678/}).click();
+  await expect(dialog()).toHaveAccessibleName('订单详情');
+  await close();
+  await position.locator('.order-prices').tap();
   await expect(dialog().getByText('#12345678')).toBeVisible();
   await expect(dialog().getByText(/市价买入 0[.]20 手/)).toBeVisible();
   await expect(dialog().getByText('1.09 / 1.12')).toBeVisible();
@@ -947,6 +987,7 @@ const server = http.createServer(async (req, res) => {
   await close();
   await trade.getByRole('tab',{name:'计划',exact:true}).click();
   await createPlan.click();
+  await dialog().getByRole('button',{name:/即时交易/}).click();
   await expect(dialog()).toHaveAccessibleName('新建交易计划');
   await expect(dialog().getByLabel('最大点差')).toHaveCount(0);
   await shot('order-entry');
@@ -979,7 +1020,7 @@ const server = http.createServer(async (req, res) => {
   account.blockers = ['RESULT_UNKNOWN']; await pull();
   await expect(trade.getByText(/存在未知结果|交易暂不可用/)).toHaveCount(0);
   await expect(trade.locator('.trading-notice')).toHaveCount(0);
-  await expect(trade.getByRole('button', { name: '新建交易计划' })).toBeDisabled();
+  await expect(trade.getByRole('button', { name: '新建交易意图' })).toBeDisabled();
   await trade.getByRole('tab',{name:'历史',exact:true}).tap();
   await expect(trade.getByText('暂无对应记录',{exact:true})).toBeVisible();
   await expect(trade.getByText('交易事件', { exact: true })).toHaveCount(0);
@@ -1009,7 +1050,7 @@ const server = http.createServer(async (req, res) => {
   await expect(trade.getByText(/当前离线/)).toBeVisible(); await shot('unknown-offline');
   await expect(trade.locator('.archive-list-row').filter({hasText:'已撤销'})).toBeVisible();
   await context.setOffline(false); await page.evaluate(() => dispatchEvent(new Event('online')));
-  await expect(trade.getByRole('button',{name:'新建交易计划'})).toHaveCount(0);
+  await expect(trade.getByRole('button',{name:'新建交易意图'})).toHaveCount(0);
   await expect(trade.getByRole('button',{name:'筛选历史记录'})).toHaveAttribute('data-active','true');
   archiveRows.push(...Array.from({length:83},(_,i)=>({...archiveRows[0],id:i.toString(16).padStart(64,'0'),ticket:'page-'+i})));
   failArchivePage=3;

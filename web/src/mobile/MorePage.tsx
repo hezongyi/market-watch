@@ -132,6 +132,7 @@ export default function MorePage({
   const [notificationDirty, setNotificationDirty] = useState(false);
   const [notificationBusy, setNotificationBusy] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
+  const [logsScope, setLogsScope] = useState<"local" | "trading">("local");
   const [connectionError, setConnectionError] = useState("");
   const [updateError, setUpdateError] = useState("");
   const pendingLogRecords = useRef(false);
@@ -148,6 +149,7 @@ export default function MorePage({
   useEffect(() => {
     const requested = new URLSearchParams(location.search).get("panel");
     if (requested === "notifications") setPanel(requested);
+    if (new URLSearchParams(location.search).get("logs") === "trading") {setLogsScope("trading"); setLogsOpen(true);}
   }, [location.key]);
   useEffect(()=>{const value=new URLSearchParams(location.search).get("briefing");if(location.pathname==="/more" && value && /^[a-f0-9-]{36}$/.test(value)){setBriefingTarget(value);setPanel("briefings");}},[location.key]);
   const sessions = useSessionHealth(visible && panel === "connection", online, profile);
@@ -274,7 +276,7 @@ export default function MorePage({
               icon={<ScrollText />}
               label="日志"
               value="操作与异常"
-              onClick={() => setLogsOpen(true)}
+              onClick={() => {setLogsScope("local"); setLogsOpen(true);}}
             />
             <Setting
               icon={<Download />}
@@ -318,6 +320,7 @@ export default function MorePage({
         </Button>
         <LogsSheet
           open={logsOpen}
+          initialScope={logsScope}
           tradingSession={tradingSession}
           close={() => setLogsOpen(false)}
           records={() => {
