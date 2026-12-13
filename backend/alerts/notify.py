@@ -9,7 +9,7 @@ from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 import httpx
-from sqlalchemy import case, or_, select
+from sqlalchemy import or_, select
 
 from .chart_alert_message import signal_message, signal_title
 from .config import settings
@@ -93,12 +93,11 @@ def claim():
             .outerjoin(SignalRow, SignalRow.id == Notification.signal_id)
             .where(eligible, or_(
                 Notification.kind == "test",
-                Notification.kind == "briefing",
                 (Notification.kind.in_(("system", "trading"))) & transport["enabled"],
                 (Notification.kind == "signal") & transport["enabled"]
                 & SignalRow.chart_alert_id.is_not(None) & SignalRow.watch_id.is_(None),
             ))
-            .order_by(case((Notification.kind == "briefing", 1), else_=0), Outbox.next_at)
+            .order_by(Outbox.next_at)
             .limit(1)
         ).first()
         if not candidate:
@@ -118,8 +117,6 @@ def claim():
         )
         if not row:
             return None
-        if note.kind == "briefing":
-            return claim_briefing(db, note, row, transport, now)
         from .notification_policy import obsolete_system_notice
         if note.kind == "system" and obsolete_system_notice(db, note, at=now):
             row.status = "cancelled"
@@ -221,40 +218,6 @@ def claim():
         }
         return row.id, note.id, body, row.attempts, transport
 
-
-
-def claim_briefing(db, note, row, transport, now):
-    from .briefing_service import PLAN_ID
-    from .storage import BriefingPlan
-    plan = db.get(BriefingPlan, PLAN_ID)
-    reason = ("计划已暂停" if not plan or not plan.enabled else
-              "通知未启用" if not transport["enabled"] else
-              "已超过本期投递时限" if now >= note.payload["expires_at"] else
-              "已达到最大重试次数" if row.attempts >= 3 else None)
-    if reason:
-        row.status, row.error, note.status = "cancelled", reason, "recorded"
-        return
-    pref = db.get(Preference, "notifications")
-    config = {**DEFAULTS, **(pref.value if pref else {})}
-    quiet = quiet_until(instant(now), {**config, "quiet_enabled": config["quiet_enabled"] or config["system_quiet_enabled"]})
-    if quiet:
-        until = int(quiet.timestamp()*1000)
-        if until >= note.payload["expires_at"]:
-            row.status, row.error, note.status = "cancelled", "静默期结束已超过投递时限", "recorded"
-        else:
-            row.next_at, note.status = until, "quiet"
-        return
-    public = urlsplit(settings.public_url)
-    origin = f"{public.scheme}://{public.netloc}"
-    report = note.payload["report_id"]
-    click = "marketwatch://briefing/open?" + urlencode({"origin": origin, "report": report})
-    fallback = origin + "/m/more?" + urlencode({"briefing": report})
-    row.status, row.lease_until, row.attempts = "sending", now + 60000, row.attempts + 1
-    body = {"topic": transport["topic"], "title": note.payload["title"],
-        "message": note.payload["message"] + "\n查看全文：" + fallback,
-        "priority": 1 if config["mode"] == "companion" else 3, "click": click}
-    # No actions, AckGrant or unread-alert semantics for a market report.
-    return row.id, note.id, body, row.attempts, transport
 
 
 def deliver_once(client=None):

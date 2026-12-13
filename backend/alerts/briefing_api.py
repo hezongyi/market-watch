@@ -41,11 +41,11 @@ def router(authenticated):
 
     @api.post("/plan")
     def save(body: SavePlan):
-        return operation(service.save_plan, **body.model_dump())
+        raise HTTPException(410, "市场简报已退役")
 
     @api.post("/preview")
     def preview(body: Preview):
-        return operation(service.preview, str(body.request_id))
+        raise HTTPException(410, "市场简报已退役")
 
     @api.get("/reports")
     def history(before: str | None = None, limit: int = 20):

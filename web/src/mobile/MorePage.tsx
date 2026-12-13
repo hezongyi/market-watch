@@ -3,7 +3,6 @@ import { DisplayPreferences } from "./displayPreferences";
 import DisplayTimezoneSheet from "./DisplayTimezoneSheet";
 import { displayTime, displayOffset } from "./displayTime";
 import BriefingsSheet from "./BriefingsSheet";
-import PositionCalculatorSheet from "./PositionCalculatorSheet";
 import SessionHealthPanel, { useSessionHealth } from "./SessionHealthPanel";
 import type { Profile } from "./cache";
 import NotificationSettings from "./NotificationSettings";
@@ -14,9 +13,7 @@ import { WEB_BUILD, buildLabel, parseBuild, parseHealth, type BuildInfo, type He
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Bell,
-  Calculator,
   Database,
-  Newspaper,
   ChevronDown,
   ChevronRight,
   History,
@@ -44,11 +41,10 @@ import {
 import type { useMobileShell } from "./shell";
 import type { TradingSession } from "./trading/trading";
 
-type Panel = "timezone" | "briefings" | "position" | "connection" | "notifications" | "about" | "update";
+type Panel = "timezone" | "legacyBriefing" | "connection" | "notifications" | "about" | "update";
 const titles: Record<Panel, string> = {
   timezone: "显示时区",
-  briefings: "市场简报",
-  position: "头寸计算",
+  legacyBriefing: "历史简报",
   connection: "连接状态",
   notifications: "后台通知",
   about: "关于守望",
@@ -125,9 +121,6 @@ export default function MorePage({
   const surface = useRef<HTMLElement>(null);
   const [pulling, setPulling] = useState(false);
   const display = useContext(DisplayPreferences);
-  const briefingBack=useRef<(()=>boolean)|undefined>(undefined);
-  const [briefingDirty,setBriefingDirty]=useState(false);
-  const [briefingBusy,setBriefingBusy]=useState(false);
   const [briefingTarget,setBriefingTarget]=useState<string>();
   const [notificationDirty, setNotificationDirty] = useState(false);
   const [notificationBusy, setNotificationBusy] = useState(false);
@@ -151,7 +144,7 @@ export default function MorePage({
     if (requested === "notifications") setPanel(requested);
     if (new URLSearchParams(location.search).get("logs") === "trading") {setLogsScope("trading"); setLogsOpen(true);}
   }, [location.key]);
-  useEffect(()=>{const value=new URLSearchParams(location.search).get("briefing");if(location.pathname==="/more" && value && /^[a-f0-9-]{36}$/.test(value)){setBriefingTarget(value);setPanel("briefings");}},[location.key]);
+  useEffect(()=>{const value=new URLSearchParams(location.search).get("briefing");if(location.pathname==="/more" && value && /^[a-f0-9-]{36}$/.test(value)){setBriefingTarget(value);setPanel("legacyBriefing");}},[location.key]);
   const sessions = useSessionHealth(visible && panel === "connection", online, profile);
   const [switchServer, setSwitchServer] = useState(false);
   const [leaving, setLeaving] = useState(false);
@@ -237,47 +230,45 @@ export default function MorePage({
           <span className="mobile-profile-mark" aria-hidden="true">
             <img src="/favicon.svg" alt="" />
           </span>
-          <h1>我的守望</h1>
+          <h1>更多</h1>
         </header>
         <PagePullRefresh surface={surface} enabled={visible && online && !panel && !logsOpen && !switchServer}
           refreshing={pulling} refresh={() => { if (!refreshing) {setPulling(true); void refresh().finally(() => setPulling(false));} }} />
         <section className="mobile-setting-group" aria-labelledby="more-tools">
-          <h2 id="more-tools">行情与工具</h2>
+          <h2 id="more-tools">行情与数据</h2>
           <div>
-            <Setting icon={<Newspaper />} label="市场简报" value="每日晨报" onClick={() => {setBriefingTarget(undefined);setPanel("briefings");}} />
-            <Setting icon={<Calculator />} label="头寸计算" value="MT4 · USD" onClick={() => setPanel("position")} />
-            <Link to="/data" state={{ fromMore: true }} className="mobile-setting-row" aria-label="数据">
+            <Link to="/data" state={{ fromMore: true }} className="mobile-setting-row" aria-label="数据管理">
               <span className="more-setting-icon" aria-hidden="true"><Database /></span>
-              <span className="more-setting-label">数据</span><small>自建行情与来源</small>
+              <span className="more-setting-label">数据管理</span><small>自建行情与来源</small>
               <ChevronRight aria-hidden="true" />
             </Link>
+            <Setting icon={<Wifi />} label="行情连接" value={sse} onClick={() => setPanel("connection")} />
           </div>
         </section>
         <section className="mobile-setting-group" aria-labelledby="more-market">
-          <h2 id="more-market">服务与通知</h2>
+          <h2 id="more-market">通知与记录</h2>
           <div>
-            <Setting icon={<Wifi />} label="连接状态" value={sse} onClick={() => setPanel("connection")} />
             <Setting icon={<Bell />} label="后台通知" value={notificationState} onClick={() => setPanel("notifications")} />
             <Setting icon={<History />} label="告警记录" value="触发与异常" onClick={records} />
+            <Setting icon={<ScrollText />} label="运行日志" value="本机与交易事件" onClick={() => {setLogsScope("local"); setLogsOpen(true);}} />
+          </div>
+        </section>
+        <section className="mobile-setting-group" aria-labelledby="more-preferences">
+          <h2 id="more-preferences">偏好</h2>
+          <div>
+            <Setting
+              icon={theme === "dark" ? <Moon /> : <Sun />}
+              label="显示主题"
+              value={undefined}
+              toggle={theme === "dark"}
+              onClick={setTheme}
+            />
+            <Setting icon={<Globe />} label="显示时区" value={display.zone === "Asia/Shanghai" ? "UTC+8" : displayOffset()} onClick={() => setPanel("timezone")} />
           </div>
         </section>
         <section className="mobile-setting-group" aria-labelledby="more-app">
           <h2 id="more-app">应用</h2>
           <div>
-            <Setting
-              icon={theme === "dark" ? <Moon /> : <Sun />}
-              label="显示主题"
-              value={theme === "dark" ? "深色" : "浅色"}
-              toggle={theme === "dark"}
-              onClick={setTheme}
-            />
-            <Setting icon={<Globe />} label="显示时区" value={display.zone === "Asia/Shanghai" ? "UTC+8" : displayOffset()} onClick={() => setPanel("timezone")} />
-            <Setting
-              icon={<ScrollText />}
-              label="日志"
-              value="操作与异常"
-              onClick={() => {setLogsScope("local"); setLogsOpen(true);}}
-            />
             <Setting
               icon={<Download />}
               label="检查更新"
@@ -336,11 +327,10 @@ export default function MorePage({
         />
         <MobileSheet
           open={Boolean(panel) && visible}
-          retain={panel === "briefings"}
-          dirty={(panel === "notifications" && notificationDirty) || (panel === "briefings" && briefingDirty)}
-          dismissible={!notificationBusy && !briefingBusy && !display.saving}
+          dirty={panel === "notifications" && notificationDirty}
+          dismissible={!notificationBusy && !display.saving}
           title={panel ? titles[panel] : "设置"}
-          close={() => {if(panel === "briefings" && briefingBack.current?.())return;setPanel(undefined);}}
+          close={() => setPanel(undefined)}
           onClosed={() => {
             if (pendingRecords.current) {
               pendingRecords.current = false;
@@ -348,8 +338,7 @@ export default function MorePage({
             }
           }}
         >
-          {panel === "briefings" && profile && <BriefingsSheet backRef={briefingBack} profile={profile} online={online && visible} target={briefingTarget} state={(dirty,busy)=>{setBriefingDirty(dirty);setBriefingBusy(busy);}} openChart={ticker=>openChart?.(ticker)} />}
-          {panel === "position" && profile && <PositionCalculatorSheet profile={profile} online={online} />}
+          {panel === "legacyBriefing" && profile && <BriefingsSheet profile={profile} online={online && visible} target={briefingTarget} legacyOnly closeLegacy={() => setPanel(undefined)} openChart={ticker=>openChart?.(ticker)} />}
           {panel === "update" && (
             <div className="more-panel">
               <dl className="mobile-facts more-facts">

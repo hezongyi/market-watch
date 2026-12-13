@@ -1,4 +1,4 @@
-import { decimalUnits, fixedUnits } from "../positionCalculator";
+import { decimalUnits, fixedUnits } from "../decimalMath";
 import type { Order } from "./trading";
 
 export function pnlUnits(value?: string) {

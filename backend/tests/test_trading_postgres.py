@@ -239,11 +239,37 @@ def test_predecessor_migration_preserves_market_and_is_repeatable(pg):
         assert not any(t.startswith("trading_") for t in inspect(connection).get_table_names())
         connection.execute(text("INSERT INTO preferences (key,value) VALUES (:key,CAST(:value AS JSON))"),
                            {"key": "trading-fixture-kept", "value": '{"kept":true}'})
+        connection.execute(text("""
+            INSERT INTO briefing_plans (id, enabled, group_ids, revision, next_run_at, created_at, updated_at)
+            VALUES ('daily-morning', true, '[]'::json, 4, 123, 1, 1)
+        """))
+        connection.execute(text("""
+            INSERT INTO briefing_reports (id, plan_id, mode, scheduled_for, cutoff_at, status,
+                                          attempt, snapshot, body, created_at, finished_at)
+            VALUES ('historical-report', 'daily-morning', 'scheduled', 1, 1, 'ready', 1,
+                    '{}'::json, CAST(:body AS JSON), 1, 1)
+        """), {"body": '{"archived":true}'})
+        connection.execute(text("""
+            INSERT INTO notifications (id, kind, payload, status, created_at)
+            VALUES ('pending-briefing', 'briefing', '{}'::json, 'pending', 1),
+                   ('quiet-briefing', 'briefing', '{}'::json, 'quiet', 1)
+        """))
+        connection.execute(text("""
+            INSERT INTO outbox (id, notification_id, status, attempts, next_at)
+            VALUES ('pending-outbox', 'pending-briefing', 'pending', 0, 1)
+        """))
     command.upgrade(config, "head")
     command.upgrade(config, "head")
     with engine.connect() as connection:
-        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "bj63_order_archive"
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "bk64_retire_market_briefings"
         assert connection.scalar(text("SELECT value FROM preferences WHERE key='trading-fixture-kept'")) == {"kept": True}
+        plan = connection.execute(text("SELECT enabled, next_run_at, revision FROM briefing_plans WHERE id='daily-morning'")).one()
+        assert tuple(plan) == (False, None, 5)
+        assert connection.scalar(text("SELECT body FROM briefing_reports WHERE id='historical-report'")) == {"archived": True}
+        assert connection.scalar(text("SELECT status FROM outbox WHERE id='pending-outbox'")) == "cancelled"
+        assert connection.scalar(text("SELECT error FROM outbox WHERE id='pending-outbox'")) == "市场简报功能已退役"
+        assert connection.scalar(text("SELECT status FROM notifications WHERE id='pending-briefing'")) == "recorded"
+        assert connection.scalar(text("SELECT status FROM notifications WHERE id='quiet-briefing'")) == "recorded"
         assert {t.name for t in TRADING_TABLES} <= set(inspect(connection).get_table_names())
     # Verify the new persisted model can actually be used after migration.
     aid, _ = seed(engine, factory)
