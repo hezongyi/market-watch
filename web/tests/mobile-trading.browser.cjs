@@ -754,7 +754,7 @@ const server = http.createServer(async (req, res) => {
   await healthRead;
   assert.deepEqual(await nav.getByRole('link').allTextContents(), ['自选','图表','交易','告警','更多']);
   assert.deepEqual(await nav.getByRole('link').evaluateAll(links=>links.map(link=>new URL(link.href).pathname)),['/m','/m/chart','/m/trading','/m/alerts','/m/more'],'trading is centered in the five-item primary navigation');
-  await page.getByRole('link', { name: '数据管理', exact: true }).click();
+  await page.getByRole('link', { name: /^数据管理/ }).click();
   await expect(page).toHaveURL(/\/m\/data$/);
   await expect(nav.getByRole('link', { name: '更多' })).toHaveAttribute('aria-current', 'location');
   await page.getByRole('button', { name: '返回更多' }).click();
