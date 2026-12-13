@@ -161,10 +161,18 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--muted);
-  font-size: 0.785714rem;
+  gap: 5px;
+  color: color-mix(in srgb, var(--muted) 82%, var(--accent));
+  font-size: 0.75rem;
   line-height: 1.4;
   text-align: center;
+}
+.mobile-watch .mobile-spark-empty svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  opacity: 0.78;
+  stroke-width: 1.8;
 }
 .mobile-spark[data-cached] > svg {
   height: calc(100% - 14px);
@@ -484,7 +492,15 @@
 .mobile-watch .mobile-form-detail > summary small { display: block; margin: 3px 0 0 16px; }
 .mobile-watch .mobile-sheet button:focus-visible, .mobile-watch .mobile-watch-row:focus-visible { outline-offset: -3px; }
 @media (prefers-reduced-motion: no-preference) {
-  .mobile-watch button { transition: background-color 120ms ease, border-color 120ms ease; }
+  .mobile-watch button { transition: background-color 140ms cubic-bezier(.2,.8,.2,1), border-color 140ms cubic-bezier(.2,.8,.2,1), transform 140ms cubic-bezier(.2,.8,.2,1); }
+  .mobile-app[data-page="watch"] .mobile-control-drawer {
+    transition-duration: 320ms;
+    transition-timing-function: cubic-bezier(.2,.8,.2,1);
+  }
+  .mobile-app[data-page="watch"] .mobile-control-drawer [data-slot="drawer-content"] {
+    transition-duration: 200ms;
+    transition-timing-function: cubic-bezier(.2,.8,.2,1);
+  }
 }
 .mobile-watch .mobile-search-field {
   position: relative;
@@ -685,7 +701,8 @@
 .mobile-pull-refresh { display: flex; flex: none; align-items: center; justify-content: center; gap: 8px; overflow: hidden; color: var(--muted); font-size: 0.857143rem; }
 .mobile-pull-refresh svg { width: 16px; height: 16px; flex: none; }
 @media (prefers-reduced-motion: no-preference) {
-  .mobile-pull-refresh { transition: height 160ms ease-out; }
+  .mobile-pull-refresh { transition: height 180ms cubic-bezier(.2,.8,.2,1); }
+  .mobile-pull-refresh[data-pulling] { transition: none; }
   .mobile-pull-refresh[data-refreshing] svg { animation: mobile-refresh-turn 900ms linear infinite; }
   @keyframes mobile-refresh-turn { to { transform: rotate(360deg); } }
 }

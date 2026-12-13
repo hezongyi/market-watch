@@ -10,8 +10,21 @@ export function usePullRefresh(target: RefObject<HTMLElement | null> | (() => HT
     const node = typeof source === "function" ? source() : source.current;
     setDistance(0);
     if (!node || !enabled) return;
-    let start: {x:number;y:number} | undefined, amount = 0;
-    const reset = () => { start = undefined; amount = 0; setDistance(0); };
+    let start: {x:number;y:number} | undefined, amount = 0, frame: number | undefined, nextDistance = 0;
+    const clearFrame = () => {
+      if (frame === undefined) return;
+      cancelAnimationFrame(frame);
+      frame = undefined;
+    };
+    const queueDistance = (value: number) => {
+      nextDistance = value;
+      if (frame !== undefined) return;
+      frame = requestAnimationFrame(() => {
+        frame = undefined;
+        setDistance(nextDistance);
+      });
+    };
+    const reset = () => { start = undefined; amount = 0; clearFrame(); setDistance(0); };
     const begin = (event: TouchEvent) => {
       if (event.touches.length !== 1 || node.scrollTop > 0 || current.current.refreshing || current.current.canStart?.(event) === false) return reset();
       const point = event.touches[0]; start = {x:point.clientX,y:point.clientY};
@@ -23,7 +36,7 @@ export function usePullRefresh(target: RefObject<HTMLElement | null> | (() => HT
       if (Math.max(Math.abs(dy), dx) < 8) return;
       if (dy <= 0 || dx > dy) return reset();
       if (event.cancelable) event.preventDefault();
-      amount = Math.min(84, dy * 0.45); setDistance(amount);
+      amount = Math.min(84, dy * 0.45); queueDistance(amount);
     };
     const end = () => {
       const ready = amount >= PULL_THRESHOLD; reset();
@@ -34,6 +47,7 @@ export function usePullRefresh(target: RefObject<HTMLElement | null> | (() => HT
     node.addEventListener("touchend", end);
     node.addEventListener("touchcancel", reset);
     return () => {
+      clearFrame();
       node.removeEventListener("touchstart", begin); node.removeEventListener("touchmove", move);
       node.removeEventListener("touchend", end); node.removeEventListener("touchcancel", reset);
     };
