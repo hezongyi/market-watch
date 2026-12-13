@@ -54,4 +54,6 @@ Ubuntu 本机直连端口 `192.168.7.232:18443` 当前 TLS 证书于 2026-12-11 
 
 重新构建通过。“更多”页浏览器回归在 375/412px、浅色/深色、14/21px 字号下通过，并覆盖快捷卡片无溢出、触控尺寸、设置抽屉、返回及日志流程。截图保存在 `/tmp/mw-mobile-more/more-light-375-14.png` 与 `/tmp/mw-mobile-more/more-dark-412-21.png`。
 
+窄屏再打磨增加了 320px 视口：状态行在极窄宽度下将当前值放到主标签下方，避免状态胶囊挤压功能名称。完整浏览器回归通过 320/375/412px、浅色/深色、14/21px 字号矩阵；320px 大字截图保存在 `/tmp/mw-mobile-more/more-dark-320-21.png`。
+
 2026-12-13 06:33 UTC 将快捷入口改版部署到 `mw-dev`。Web 镜像 `market-watch-web:dev-more-redesign-20261213` 使用源码提交 `9b9eb0159dad39fefb456368bf0aa2e8aba17b77`，镜像 ID 为 `sha256:2e19a131f13d0eec55499760e8bd1010f9a1490ddc43b84352c4716f30d9169f`。新 `/m/` 页面壳及 JavaScript 均从运行中的 Web 容器成功读取，资源包含“快捷入口”“运行服务”“偏好设置”等新文案。API、交易 worker、通知 worker、行情 worker、数据 worker、TLS、ntfy、数据库及 Web 的 68 个持久资源挂载均保留。手机直连 TLS 证书到期问题仍存在。
