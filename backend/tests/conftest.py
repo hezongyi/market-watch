@@ -21,7 +21,7 @@ def database(monkeypatch, request):
         for key in ("EURUSD", "XAUUSD", "BTCUSDT"):
             db.get(storage.Instrument, key).enabled = True
     monkeypatch.setattr(storage, "Session", factory)
-    if request.module.__name__.split(".")[-1].startswith("test_trading"):
+    if request.module.__name__.split(".")[-1].startswith(("test_trading", "test_equity_risk")):
         trading_heartbeats(factory)
     monkeypatch.setattr(api_module, "bootstrap", lambda: None)
     from alerts import provider_chart
