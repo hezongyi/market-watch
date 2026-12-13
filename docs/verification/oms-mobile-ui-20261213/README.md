@@ -61,3 +61,5 @@ Ubuntu 本机直连端口 `192.168.7.232:18443` 当前 TLS 证书于 2026-12-11 
 2026-12-13 07:30 UTC 部署 320px 窄屏打磨，Web 镜像 `market-watch-web:dev-more-polish-20261213` 使用提交 `8eafdee65256366717512fd613f59564c1486b70`，镜像 ID 为 `sha256:553a5dd3404b425c3f7b788161450d4e2589fd078805dbce81944f3d95b0136b`。更多页自动回归覆盖 320/375/412px、浅色/深色及 14/21px 字号，全部通过。部署后 Web 容器提供新 JS/CSS，API readiness 返回 200；API、交易 worker 和通知 worker容器未被重建。旧 68 个静态资源挂载继续保留，三个与当前构建重合的挂载文件哈希一致。
 
 随后按使用路径去掉“更多”页单独的“告警记录”快捷入口，因为告警页已有“记录”标签。保留行情数据下方的数据管理横向入口，以及后台通知里的完整“通知与事件记录”（包含异常/恢复与系统事件）。浏览器回归检查更多页不再出现“告警记录”入口，并从后台通知进入事件记录；320/375/412px、浅色/深色和 14/21px 字号全部通过。构建截图位于本机 `/tmp/mw-mobile-more/`。
+
+2026-12-13 07:54 UTC 已将这项调整部署到 `mw-dev`。Web 镜像 `market-watch-web:dev-more-record-dedupe-20261213`，镜像 ID `sha256:9ffc6ff6fe3c7cebdd8dcd549565beb7b7a3b812f31e24bd9b9309116a58578d`，源码提交 `396a2feabccff46c38ebe12123026ef1f37ce57c`。部署只重建 Web，68 个挂载保留；API、所有 worker、数据库、TLS 与通知容器未重建。`/m/`、入口 JS/CSS、shell manifest 和 `/readyz` 均返回 200，Nginx 配置检查通过。回退 Web 镜像为 `market-watch-web:dev-more-polish-20261213`；持久 Compose 配置只需将 `services.web.image` 恢复到该镜像并定向重建 `web`。
