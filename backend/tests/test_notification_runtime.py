@@ -4,7 +4,8 @@ from sqlalchemy import func, select
 
 @pytest.mark.parametrize("stalled", ["trading_management", "mt4_continuation"])
 def test_stalled_trading_role_isolated_through_maintenance(database, monkeypatch, stalled):
-    from alerts import notification_runtime, runtime_health as health, storage
+    from alerts import notification_runtime, storage
+    from alerts import runtime_health as health
 
     stamp = storage.now_ms()
     monkeypatch.setattr(storage, "now_ms", lambda: stamp)
