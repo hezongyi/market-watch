@@ -137,6 +137,13 @@
 .trading-intent-menu small { color: var(--muted); font-weight: 400; }
 .trading-linked-plans { display: grid; gap: 6px; margin: 12px 0; }
 .trading-linked-plans [data-slot="button"] { height: auto; min-height: 44px; white-space: normal; }
+.trading-linked-plan { display: grid; gap: 2px; }
+.trading-linked-plan p { margin: 0; padding-inline: 8px; color: var(--muted); font-size: .88em; }
+.trading-linked-plan p strong { color: var(--foreground); }
+.trading-manage-selection { display: grid; gap: 8px; padding-bottom: 8px; }
+.trading-manage-selection [data-slot="button"] { justify-content: flex-start; height: auto; min-height: 56px; white-space: normal; text-align: left; }
+.trading-manage-selection [data-slot="button"] > span { display: grid; gap: 3px; }
+.trading-manage-selection small { color: var(--muted); font-weight: 400; }
 .order-plan-link { color: var(--accent); }
 .order-count, .trading-order-heading small, .order-identity small, .order-secondary, .order-prices, .trading-context small { color: var(--muted); font-size: .84rem; font-weight: 400; }
 .trading-page .trading-order-heading { margin: 18px 0 8px; font-size: .95rem; }

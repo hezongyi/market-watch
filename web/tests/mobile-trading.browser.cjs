@@ -430,9 +430,13 @@ const server = http.createServer(async (req, res) => {
   if (process.env.MOBILE_MANAGE_ONLY) {
    page.setDefaultTimeout(7000);
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
-   await trade.getByRole('tab',{name:'订单',exact:true}).click();
-   await trade.locator('.order-prices').first().tap();
-   await dialog().getByRole('button',{name:'托管',exact:true}).click();
+   await trade.getByRole('tab',{name:'计划',exact:true}).click();
+   await trade.getByRole('button',{name:/新建交易意图/}).click();
+   await dialog().getByRole('button',{name:/持仓托管/}).click();
+   await expect(dialog()).toHaveAccessibleName('选择要托管的持仓');
+   await dialog().getByRole('button',{name:/EURUSD.*订单 #12345678/}).click();
+   await expect(dialog()).toHaveAccessibleName('持仓托管');
+   await expect(dialog()).toContainText('#12345678');
    await dialog().getByRole('button',{name:'添加持仓规则'}).click();
    await dialog().getByLabel('触发值').fill('1');
    await shot('position-rules');
@@ -955,6 +959,8 @@ const server = http.createServer(async (req, res) => {
   const position = positionRow;
   const linkedSpec={...spec,title:'关联持仓计划',attached:{ticket:'12345678'}};
   const linkedPlan={...plan,id:'linked-plan-fixture',state:'active',approved_version:1,approved_spec:linkedSpec,spec:linkedSpec,
+   supervision:{status:'watching',reason:null,last_checked_at:Date.now(),last_evaluated_at:Date.now(),input_at:Date.now(),command_id:null,next_action:'收紧至保本'},
+   watch:{status:'managing',filled:true,next:'收紧至保本',protection_status:'done',current_sl:'1.09500'},
    broker_review:{...review,quantity_difference:{},orders:[account.snapshot.orders[0]],next_steps:[]},commands:[]};
   account.plans.push(linkedPlan); await pull();
   await expect(positionRow).toContainText('关联持仓计划');
@@ -998,6 +1004,8 @@ const server = http.createServer(async (req, res) => {
   await expect(dialog().getByText('#12345678')).toBeVisible();
   await expect(dialog().getByText(/市价买入 0[.]20 手/)).toBeVisible();
   await expect(dialog().getByText('1.09 / 1.12')).toBeVisible();
+  await expect(dialog()).toContainText('OMS 下一步 · 收紧至保本');
+  await expect(dialog()).toContainText('计划保护 · 计划保护已确认');
   await dialog().getByRole('button', { name: '平仓', exact: true }).click();
   await expect(dialog().getByLabel('手数')).toHaveValue('0.200000000');
   await expect(dialog().getByText(/部分平仓/)).toBeVisible();

@@ -26,6 +26,7 @@ import TradingOrderSheet from "./TradingOrderSheet";
 import TradingPlanSheet from "./TradingPlanSheet";
 import { accountMode, actions, plansForTicket, trading, type Account, type Intent, type Order, type Plan, type TradingSession } from "./trading";
 import { TradingOrderFacts, TradingOrderList } from "./TradingOrderList";
+import { planPresentation } from "./planPresentation";
 
 const accountPreference = "trading-account-selection";
 
@@ -79,6 +80,8 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const [error, setError] = useState(""), [refresh, setRefresh] = useState(0), [readAt, setReadAt] = useState(session.readAt);
   const [tab, setTab] = useState("overview");
   const [createMenu, setCreateMenu] = useState(false);
+  const [manageSelection, setManageSelection] = useState(false);
+  const pendingManageOrder = useRef<Order | undefined>(undefined);
   const [initialType, setInitialType] = useState<string | undefined>();
   const pendingCreate = useRef<"instant" | "capture" | "manage" | undefined>(undefined);
   const pendingLocation = useRef<{ tab: string; group: string } | undefined>(undefined);
@@ -353,7 +356,17 @@ export default function TradingPage({ online, target, session, openChart }: { on
     }}>
       {account && account.id === sheetAccountId.current && detailOrder && <>
         <TradingOrderFacts order={currentOrder ?? detailOrder} currency={account.identity.currency} lotStep={account.snapshot.instruments?.find(i => i.symbol === detailOrder.symbol)?.lot_step} />
-        {plansForTicket(account.plans, detailOrder.ticket).length > 0 ? <div className="trading-linked-plans"><strong>关联计划</strong>{plansForTicket(account.plans, detailOrder.ticket).map(plan => <Button key={plan.id} variant="outline" onClick={() => open({kind:"plan", plan})}>{plan.spec.title}</Button>)}</div>
+        {plansForTicket(account.plans, detailOrder.ticket).length > 0 ? <div className="trading-linked-plans"><strong>关联计划</strong>{plansForTicket(account.plans, detailOrder.ticket).map(plan => {
+          const presentation = planPresentation(plan);
+          const conflict = Object.hasOwn(plan.broker_review?.protection_conflicts || {}, detailOrder.ticket);
+          const protection = conflict ? "券商保护待核对" : plan.watch?.protection_status === "done" ? "计划保护已确认" :
+            plan.watch?.protection_status === "sent" ? "计划保护等待券商确认" : plan.watch?.protection_status === "no_improvement" ? "保留现有止损" : "保护状态见计划详情";
+          return <div className="trading-linked-plan" key={plan.id}>
+            <Button variant="outline" onClick={() => open({kind:"plan", plan})}>{plan.spec.title}</Button>
+            <p><strong>OMS 下一步</strong> · {plan.supervision?.next_action || plan.watch?.next || presentation.detail}</p>
+            <p><strong>计划保护</strong> · {protection}</p>
+          </div>;
+        })}</div>
           : <p className="more-description">没有足够的指令或券商核对证据关联到计划。</p>}
         {account.plans.flatMap(p => p.commands).filter(c => c.state === "unknown" && c.payload.ticket === detailOrder.ticket).map(c => <div key={c.id} className="trading-review">
           <p role="alert">{actions[c.payload.action]}结果待核对。先在 MT4 查看此订单的当前状态和历史。确认前请勿重复提交。</p>
@@ -373,12 +386,26 @@ export default function TradingPage({ online, target, session, openChart }: { on
       const selected = pendingCreate.current; pendingCreate.current = undefined;
       if (selected === "instant") {setInitialType(undefined); open({kind:"order", action:"open"});}
       if (selected === "capture") {setInitialType("capture"); open({kind:"order", action:"open"});}
-      if (selected === "manage") locate("orders", "position");
+      if (selected === "manage") setManageSelection(true);
     }}>
       <div className="trading-intent-menu">
         <Button variant="outline" onClick={() => {pendingCreate.current="instant"; setCreateMenu(false);}}><Plus aria-hidden="true" />即时交易 <small>市价或挂单</small></Button>
         <Button variant="outline" disabled={!Object.keys(account?.capture_sources || {}).length} onClick={() => {pendingCreate.current="capture"; setCreateMenu(false);}}><CirclePause aria-hidden="true" />条件值守 <small>回撤捕捉 · H4 / D1</small></Button>
         <Button variant="outline" onClick={() => {pendingCreate.current="manage"; setCreateMenu(false);}}><CircleCheck aria-hidden="true" />持仓托管 <small>先选择实际持仓</small></Button>
+      </div>
+    </MobileSheet>
+    <MobileSheet title="选择要托管的持仓" open={manageSelection} close={() => setManageSelection(false)} onClosed={() => {
+      const order = pendingManageOrder.current; pendingManageOrder.current = undefined;
+      if (order) open({kind:"order", order, action:"modify", manage:true});
+    }}>
+      <div className="trading-manage-selection">
+        {!account?.snapshot.orders.some(order => order.status === "position") && <p className="trading-empty">当前快照没有可托管的持仓。</p>}
+        {account?.snapshot.orders.filter(order => order.status === "position").map(order => <Button key={order.ticket} variant="outline" onClick={() => {
+          pendingManageOrder.current = order;
+          setManageSelection(false);
+        }}>
+          <span><strong>{order.symbol} · {order.order_type.startsWith("buy") ? "多" : "空"} {order.lots} 手</strong><small>订单 #{order.ticket} · 止损 {order.sl === "0" ? "未设" : order.sl}</small></span>
+        </Button>)}
       </div>
     </MobileSheet>
     <MobileSheet title={switchAccount && switchRequest ? (switchRequest.enabled ? "启用账户交易" : "关闭账户交易") : "交易账户"}
