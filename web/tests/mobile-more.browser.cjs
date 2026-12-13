@@ -73,10 +73,10 @@ const server=http.createServer(async(req,res)=>{
   await expect(page.locator('#mobile-main > .mobile-title')).toHaveCount(0);
   await expect(page.locator('.mobile-more')).not.toContainText('最近通信');
   await expect(page.getByRole('button',{name:/后台通知/})).toContainText('已启用');
-  const shortcuts=page.locator('.more-shortcut');
-  await expect(shortcuts).toHaveCount(2);
-  await expect(shortcuts.nth(0)).toContainText('数据管理');
-  await expect(shortcuts.nth(1)).toContainText('告警记录');
+  await expect(page.locator('.more-data-link')).toHaveCount(1);
+  await expect(page.locator('.more-data-link')).toContainText('数据管理');
+  await expect(page.locator('.more-data-link')).toContainText('自建行情与来源');
+  await expect(page.locator('.mobile-more')).not.toContainText('告警记录');
   const groups=page.locator('.mobile-setting-group');
   await expect(groups.nth(0).getByRole('heading',{name:'运行服务'})).toBeVisible();
   await expect(groups.nth(0).locator('.mobile-setting-row').nth(0)).toContainText('行情连接');
@@ -93,8 +93,8 @@ const server=http.createServer(async(req,res)=>{
    await shot(`more-${theme}-${width}-${font}`);await audit();
    const rows=await page.locator('.mobile-setting-row').evaluateAll(els=>els.map(el=>({height:el.getBoundingClientRect().height,width:el.getBoundingClientRect().width,separator:getComputedStyle(el).borderBottomWidth,overflow:el.scrollWidth>el.clientWidth+1})));
    assert(rows.every(r=>r.height>=48&&!r.overflow));const groups=await page.locator('.mobile-setting-group').evaluateAll(els=>els.map(el=>[...el.querySelectorAll('.mobile-setting-row')].map(row=>getComputedStyle(row).borderBottomWidth)).filter(rows=>rows.length));assert(groups.every(rows=>rows.at(-1)==='0px'&&rows.slice(0,-1).every(border=>border==='1px')),'each settings group has separators only between its rows');proof.layouts.push({theme,width,font,rows});
-   const shortcutMetrics=await page.locator('.more-shortcut').evaluateAll(els=>els.map(el=>({height:el.getBoundingClientRect().height,overflow:el.scrollWidth>el.clientWidth+1,visible:el.getClientRects().length>0})));
-   assert(shortcutMetrics.every(card=>card.height>=112&&!card.overflow&&card.visible),'shortcut cards stay legible without horizontal overflow');
+   const dataLink=page.locator('.more-data-link');
+   assert(await dataLink.evaluate(el=>el.getBoundingClientRect().height>=64&&el.scrollWidth<=el.clientWidth+1&&el.getClientRects().length>0),'data management link stays legible without horizontal overflow');
    if(width===375){for(const [label,name] of [['行情连接','connection'],['后台通知','notifications'],['检查更新','update'],['关于守望','about']]){
     await page.getByRole('button',{name:new RegExp(label)}).click();await shot(`${name}-${theme}-${font}`);await audit();
     if(name==='about'){
@@ -150,7 +150,7 @@ const server=http.createServer(async(req,res)=>{
    await close();if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('button',{name:/显示主题/}).click();
    await page.setViewportSize({width,height:812});await page.evaluate(f=>document.documentElement.style.fontSize=f+'px',font);
    await page.getByRole('button',{name:/后台通知/}).click();await settle();const baseline=await metrics();await close();
-   await page.getByRole('button',{name:/告警记录/}).click();await shot(`records-${theme}-${width}-${font}`);await audit();const actual=await metrics();
+   await page.getByRole('button',{name:/后台通知/}).click();await page.getByRole('button',{name:'通知与事件记录',exact:true}).click();await expect(dialog()).toHaveAccessibleName('事件记录');await shot(`records-${theme}-${width}-${font}`);await audit();const actual=await metrics();
    assert.equal(actual.width,baseline.width);assert.equal(actual.title,baseline.title);assert.equal(actual.radius,baseline.radius);assert.equal(actual.padding,baseline.padding);
    assert(await dialog().evaluate(el=>el.classList.contains('mobile-control-drawer')));assert.equal(await dialog().locator('[data-slot=drawer-swipe-handle]').count(),1);
    proof.recordLayouts.push({theme,width,font,baseline,actual});
@@ -162,7 +162,7 @@ const server=http.createServer(async(req,res)=>{
    }
   }
   await close();await page.evaluate(()=>document.documentElement.style.fontSize='14px');await page.setViewportSize({width:375,height:812});
-  await page.getByRole('button',{name:/告警记录/}).click();await expect(dialog()).toHaveAccessibleName('事件记录');await close();
+  await page.getByRole('button',{name:/后台通知/}).click();await page.getByRole('button',{name:'通知与事件记录',exact:true}).click();await expect(dialog()).toHaveAccessibleName('事件记录');await close();
   await page.getByRole('button',{name:/检查更新/}).click();await dialog().getByRole('button',{name:'检查更新',exact:true}).click();
   await expect(dialog().getByRole('button',{name:'正在检查…',exact:true})).toBeDisabled();
   await expect.poll(()=>page.evaluate(()=>window.nativeActions.filter(x=>x==='check-app-update').length)).toBe(1);

@@ -16,7 +16,6 @@ import {
   Database,
   ChevronDown,
   ChevronRight,
-  History,
   Info,
   LogOut,
   Moon,
@@ -250,26 +249,16 @@ export default function MorePage({
         </header>
         <PagePullRefresh surface={surface} enabled={visible && online && !panel && !logsOpen && !switchServer}
           refreshing={pulling} refresh={() => { if (!refreshing) {setPulling(true); void refresh().finally(() => setPulling(false));} }} />
-        <section className="more-shortcut-section" aria-labelledby="more-shortcuts-title">
-          <h2 id="more-shortcuts-title">快捷入口</h2>
-          <div className="more-shortcuts">
-            <Link to="/data" state={{ fromMore: true }} className="more-shortcut" aria-label="数据管理，自建行情与来源">
-              <span className="more-shortcut-top">
-                <span className="more-shortcut-icon more-shortcut-data" aria-hidden="true"><Database /></span>
-                <ChevronRight aria-hidden="true" />
-              </span>
-              <span className="more-shortcut-title">数据管理</span>
-              <span className="more-shortcut-description">自建行情与来源</span>
-            </Link>
-            <Button type="button" variant="ghost" className="more-shortcut" onClick={records} aria-label="告警记录，触发与异常">
-              <span className="more-shortcut-top">
-                <span className="more-shortcut-icon more-shortcut-alerts" aria-hidden="true"><History /></span>
-                <ChevronRight aria-hidden="true" />
-              </span>
-              <span className="more-shortcut-title">告警记录</span>
-              <span className="more-shortcut-description">触发与异常</span>
-            </Button>
-          </div>
+        <section className="more-data-section" aria-labelledby="more-data-title">
+          <h2 id="more-data-title">行情数据</h2>
+          <Link to="/data" state={{ fromMore: true }} className="more-data-link" aria-label="数据管理，自建行情与来源">
+            <span className="more-data-icon" aria-hidden="true"><Database /></span>
+            <span className="more-data-copy">
+              <span className="more-data-title">数据管理</span>
+              <span className="more-data-description">自建行情与来源</span>
+            </span>
+            <ChevronRight aria-hidden="true" />
+          </Link>
         </section>
         <section className="mobile-setting-group more-service-group" aria-labelledby="more-services">
           <h2 id="more-services">运行服务</h2>

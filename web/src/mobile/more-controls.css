@@ -29,14 +29,14 @@
   font-size: .928571rem;
   line-height: 1.5;
 }
-.mobile-more .more-shortcut-section {
+.mobile-more .more-data-section {
   margin: 0 0 26px;
 }
-.mobile-more .more-shortcut-section > h2,
+.mobile-more .more-data-section > h2,
 .mobile-more .mobile-setting-group {
   margin: 0 0 22px;
 }
-.mobile-more .more-shortcut-section > h2,
+.mobile-more .more-data-section > h2,
 .mobile-more .mobile-setting-group h2 {
   margin: 0 0 7px 2px;
   font-size: 0.857143rem;
@@ -44,39 +44,23 @@
   font-weight: 600;
   color: var(--muted);
 }
-.mobile-more .more-shortcuts {
+.mobile-more a.more-data-link {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-.mobile-more :is(a, button).more-shortcut {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: flex-start;
-  gap: 0;
-  min-width: 0;
-  min-height: 126px;
-  height: auto;
-  padding: 13px 14px 14px;
+  grid-template-columns: 42px minmax(0, 1fr) 16px;
+  align-items: center;
+  gap: 12px;
+  min-height: 76px;
+  padding: 12px 14px;
   border: 1px solid var(--quiet-line);
-  border-radius: 16px;
+  border-radius: 15px;
   background: var(--surface);
   color: var(--text);
   box-shadow: 0 2px 6px rgb(12 22 40 / 4%);
-  text-align: left;
   text-decoration: none;
   white-space: normal;
-  transition: background-color 140ms cubic-bezier(.2,.8,.2,1), border-color 140ms cubic-bezier(.2,.8,.2,1), transform 140ms cubic-bezier(.2,.8,.2,1);
+  transition: background-color 140ms cubic-bezier(.2,.8,.2,1), border-color 140ms cubic-bezier(.2,.8,.2,1);
 }
-.mobile-more .more-shortcut-top {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  width: 100%;
-  margin-bottom: 10px;
-}
-.mobile-more .more-shortcut-icon {
+.mobile-more .more-data-icon {
   display: grid;
   place-items: center;
   width: 36px;
@@ -85,40 +69,37 @@
   background: var(--selected);
   color: var(--accent);
 }
-.mobile-more .more-shortcut-alerts {
-  background: color-mix(in srgb, var(--up) 13%, var(--surface));
-  color: var(--up);
-}
-.mobile-more .more-shortcut-icon svg {
+.mobile-more .more-data-icon svg {
   width: 19px;
   height: 19px;
 }
-.mobile-more .more-shortcut-top > svg {
-  width: 16px;
-  height: 16px;
-  margin: 2px -3px 0 0;
-  color: var(--muted);
-  opacity: .72;
+.mobile-more .more-data-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
-.mobile-more .more-shortcut-title {
-  display: block;
+.mobile-more .more-data-title {
   font-size: 1rem;
   line-height: 1.4;
   font-weight: 600;
 }
-.mobile-more .more-shortcut-description {
-  display: block;
-  margin-top: 2px;
+.mobile-more .more-data-description {
   color: var(--muted);
-  font-size: .785714rem;
+  font-size: .857143rem;
   line-height: 1.45;
   font-weight: 400;
 }
-.mobile-more .more-shortcut:active {
-  background: var(--selected);
-  transform: scale(.985);
+.mobile-more .more-data-link > svg {
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+  opacity: .72;
 }
-.mobile-more .more-shortcut:focus-visible {
+.mobile-more .more-data-link:active {
+  background: var(--selected);
+}
+.mobile-more .more-data-link:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
