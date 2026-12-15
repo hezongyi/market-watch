@@ -310,3 +310,100 @@ def test_concurrent_amendment_does_not_duplicate_authority(pg, tmp_path):
         assert db.scalar(select(m.Plan.approved_version)) == 2
         assert list(db.scalars(select(m.Assignment.generation).where(m.Assignment.ended_at.is_(None)))) == [2]
         assert len(list(db.scalars(select(m.Command)))) == 1
+
+
+def test_v23_upgrade_and_application_rollback_preserve_legacy_evidence(pg):
+    from alerts.trading.domain import digest, order_hash
+    from alerts.trading.schemas import PlanSpec
+    from test_trading_revisions import spec, steps
+
+    engine, factory = pg
+    config = Config("alembic.ini")
+    command.upgrade(config, "bk66_oms_plan_history_merge")
+    cases = ["instant", "rolling", "protect_pending", "break_even", "partial", "attached", "unknown", "archived"]
+    snap = snapshot()
+    with factory.begin() as db:
+        acct = m.Account(identity=snap.identity.model_dump(), token_hash=bridge.digest_token("compat"),
+            enabled=True, snapshot=snap.model_dump(), generation=1, observed_at=snap.captured_at, sequence=1)
+        db.add(acct)
+        db.flush()
+        aid = acct.id
+        for pid in cases:
+            entry, protect, _, half = steps()
+            for step in (entry, protect, half):
+                step.pop("module")
+            order = dict(ticket=pid, symbol="EURUSD", lots="0.10", order_type="sell", open_price="1.10000",
+                         sl="1.10300", tp="1.08000", broker_time="mock-native", status="position")
+            body = dict(spec(), title=pid, steps=[entry])
+            evidence = {}
+            if pid in {"rolling", "protect_pending"}:
+                entry["condition"] = dict(kind="candle_capture", source="candle_capture_v1",
+                    capture=dict(composite_id="fixture", revision_id="fixture", calendar="utc",
+                                 timeframe="H4", max_chase_atr="0.1"))
+                entry["intent"].update(entry_policy="candle_capture_v1", sizing="risk_budget_usd_v1",
+                    price=None, tp=None, sl=None, order_type="sell_stop")
+                if pid == "rolling":
+                    order.update(status="pending", order_type="sell_stop")
+                evidence.update(ticket=pid, status="pending" if pid == "rolling" else "filled",
+                                filled=pid == "protect_pending", trigger_bar_start=1_800_000_000_000)
+            elif pid in {"partial", "break_even"}:
+                body["steps"].append(half if pid == "partial" else protect)
+            elif pid == "attached":
+                body["attached"] = dict(ticket=pid, symbol="EURUSD", expected_order_hash=order_hash(order))
+                protect.pop("after")
+                protect["intent"]["position_step"] = "holding"
+                body["steps"] = [protect]
+                evidence.update(anchor=order, filled=True, ticket=pid, status="managing")
+            PlanSpec.model_validate(body)
+            db.add(m.Plan(id=pid, account_id=aid, version=1, approved_version=1,
+                          state="archived" if pid == "archived" else "active"))
+            db.flush()
+            db.add(m.Revision(plan_id=pid, version=1, account_id=aid, spec=body, digest=digest(body),
+                              approved_at=snap.captured_at))
+            db.flush()
+            if evidence:
+                db.add(m.ConditionState(plan_id=pid, version=1, step_id="holding" if pid == "attached" else "entry",
+                                        evidence=evidence))
+            if pid != "attached":
+                db.add(m.Command(account_id=aid, plan_id=pid, version=1, step_id="entry", request_id=pid,
+                    state="unknown" if pid == "unknown" else "succeeded", payload=entry["intent"],
+                    intent_hash=digest(entry), expires_at=body["expires_at"],
+                    result=None if pid == "unknown" else {"order": order}))
+            if pid in {"partial", "break_even"}:
+                action = body["steps"][1]
+                result = {"order": {**order, "sl": "1.10000"}}
+                if pid == "partial":
+                    result = dict(order={**order, "lots":"0.05", "status":"closed"}, closed_lots="0.05",
+                                  remaining_order={**order, "lots":"0.05"}, remaining_ticket=pid)
+                db.add(m.Command(account_id=aid, plan_id=pid, version=1, step_id=action["id"], request_id=pid+"-2",
+                    state="succeeded", payload={**action["intent"], "ticket":pid, "lots":"0.05"},
+                    intent_hash=digest(action), expires_at=body["expires_at"], result=result))
+
+    def evidence_hash():
+        with engine.begin() as conn:
+            return {table: conn.scalar(text(f"SELECT md5(string_agg(t::text,',' ORDER BY t::text)) FROM {table} t"))
+                    for table in ("trading_accounts", "trading_plans", "trading_revisions", "trading_commands",
+                                  "trading_events", "trading_condition_states")}
+
+    original = evidence_hash()
+    command.upgrade(config, "head")
+    with factory.begin() as db:
+        acct = service.account(db, aid)
+        for pid in cases:
+            plan = service.plan(db, acct, pid)
+            view = service.plan_view(db, plan)
+            assert view["digest"] == digest(view["spec"])
+            assert view["approved_spec"] == view["spec"]
+            service.preview(db, acct, plan)
+        assert not db.scalar(select(m.RuleRun.id))
+        assert not db.scalar(select(m.Assignment.plan_id))
+    assert evidence_hash() == original
+    # Simulate failure before committing a new manager. Old readers retain all facts.
+    with factory() as db:
+        db.add(m.TradingGroup(account_id=aid, symbol="EURUSD", direction="sell"))
+        db.flush()
+        db.rollback()
+    with factory.begin() as db:
+        assert not db.scalar(select(m.TradingGroup.id))
+        assert len(list(db.scalars(select(m.Plan)))) == len(cases)
+    assert evidence_hash() == original
