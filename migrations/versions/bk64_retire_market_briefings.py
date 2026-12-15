@@ -12,20 +12,29 @@ depends_on = None
 
 
 def upgrade():
-    op.execute(sa.text("""
+    # Keep the retirement migration runnable against SQLite, which is used for
+    # the upgrade-path tests, while preserving millisecond timestamps in
+    # PostgreSQL deployments.
+    dialect = op.get_bind().dialect.name
+    updated_at = (
+        "CAST(strftime('%s', 'now') AS INTEGER) * 1000"
+        if dialect == "sqlite"
+        else "CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000 AS BIGINT)"
+    )
+    op.execute(sa.text(f"""
         UPDATE briefing_plans
         SET enabled = false, next_run_at = NULL,
             revision = revision + 1,
-            updated_at = CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000 AS BIGINT)
+            updated_at = {updated_at}
         WHERE id = 'daily-morning' AND enabled = true
     """))
     op.execute(sa.text("""
         UPDATE outbox
         SET status = 'cancelled', error = '市场简报功能已退役', lease_until = NULL
-        FROM notifications
-        WHERE outbox.notification_id = notifications.id
-          AND notifications.kind = 'briefing'
-          AND outbox.status IN ('pending', 'sending')
+        WHERE notification_id IN (
+            SELECT id FROM notifications WHERE kind = 'briefing'
+        )
+          AND status IN ('pending', 'sending')
     """))
     op.execute(sa.text("""
         UPDATE notifications

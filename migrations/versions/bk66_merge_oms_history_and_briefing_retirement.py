@@ -11,4 +11,4 @@ def upgrade():
 
 
 def downgrade():
-    raise RuntimeError("Retain both independent migration branches during rollback.")
+    raise RuntimeError("Retain imported broker records and both independent migration branches during rollback.")
