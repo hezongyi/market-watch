@@ -480,3 +480,19 @@
 .mobile-trading .watch-timeline li { display:flex; flex-wrap:wrap; gap:4px 12px; padding:8px 0; justify-content:space-between; }
 .mobile-trading .watch-timeline time { font-size:0.85em; opacity:.75; }
 .mobile-trading .trading-detail-actions:has(> :nth-child(3)) { grid-template-columns:repeat(3,minmax(0,1fr)); }
+
+.plan-amend p { color: var(--muted); margin: 4px 0; font-size: .92em; }
+.amend-modules { display: grid; gap: 10px; }
+.amend-modules > :is(details,div), .amend-banner { border-radius: 14px; border: 1px solid var(--line); background: var(--surface); padding: 0 14px; }
+.amend-modules details[open] { border-color: color-mix(in srgb, var(--accent) 60%, var(--surface)); }
+.amend-modules > div, .amend-modules summary, .plan-amend .amend-banner { display: flex; align-items: center; gap: 10px; min-height: 62px; }
+.amend-modules span { flex: 1; color: var(--muted); text-align: end; font-size: .9em; overflow-wrap: anywhere; }
+.amend-modules label { display: block; color: var(--muted); font-size: .92em; margin: 12px 0; }
+.amend-modules input { margin-top: 6px; font-size: max(16px,1em); }
+.plan-amend .amend-banner { padding: 14px; color: var(--accent); align-items: flex-start; }
+.amend-banner svg { flex-shrink: 0; }
+.amend-banner[data-warn=true] { color: var(--down); }
+.plan-amend footer button:last-child { flex: 1; }
+.plan-amend header button { float: right; color: var(--accent); }
+.mobile-trading.plan-amend footer { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); bottom: 0; gap: 10px; padding-block: 10px; }
+.plan-amend footer button { white-space: normal; height: auto; }

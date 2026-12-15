@@ -352,7 +352,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
       changeGroup={()=>setHistoryFilters(old=>({...old,group:"closed"}))}/>}
     <ArchiveFilters accountId={account?.id} key={filterOpening} open={filtersOpen} value={historyFilters} close={() => setFiltersOpen(false)} apply={value => {setMonthlySelection(undefined); setHistoryFilters(value); setFiltersOpen(false); if (surface.current) surface.current.scrollTop = 0;}} />
     <MobileSheet title={sheetTitle} open={sheetOpen && !!account && sheetAccountId.current === account.id} dirty={dirty} dismissible={!busy} close={() => setSheetOpen(false)} onClosed={() => {
-      setSheet(undefined);
+      setDirty(false); setSheet(undefined);
       if (pendingLogs.current) {pendingLogs.current = false; navigate("/more?logs=trading");}
     }}>
       {account && account.id === sheetAccountId.current && detailOrder && <>
@@ -381,7 +381,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
         </div> : <p role="status">此订单已不在当前快照中。</p>)}
       </>}
       {account && account.id === sheetAccountId.current && sheet?.kind === "order" && <TradingOrderSheet key={`${sheet.action}-${sheet.order?.ticket || "new"}-${initialType || ""}`} account={account} online={canDraft} executable={!disabled} manage={sheet.manage} order={sheet.order} action={sheet.action} initialType={initialType} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
-      {account && account.id === sheetAccountId.current && sheet?.kind === "plan" && <TradingPlanSheet key={`${account.id}-${sheet.plan.id}`} accountLabel={`${accountMode(account)} · ${account.display_login ?? account.identity.login}`} accountId={account.id} plan={sheet.plan} disabled={disabled} changed={changed} openOrder={order => open({kind:"detail", order})} openLogs={openTradingLogs} busyChanged={setBusy} />}
+      {account && account.id === sheetAccountId.current && sheet?.kind === "plan" && <TradingPlanSheet key={`${account.id}-${sheet.plan.id}`} accountLabel={`${accountMode(account)} · ${account.display_login ?? account.identity.login}`} accountId={account.id} plan={sheet.plan} disabled={disabled} changed={changed} openOrder={order => open({kind:"detail", order})} openLogs={openTradingLogs} busyChanged={setBusy} dirtyChanged={setDirty} />}
     </MobileSheet>
     <MobileSheet title="新建交易意图" open={createMenu} close={() => setCreateMenu(false)} onClosed={() => {
       const selected = pendingCreate.current; pendingCreate.current = undefined;

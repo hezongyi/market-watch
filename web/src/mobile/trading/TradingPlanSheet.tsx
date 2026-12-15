@@ -4,6 +4,7 @@ import { errorMessage } from "../../api";
 import { Button } from "../components/ui/button";
 import { displayTime } from "../displayTime";
 import { decimalPlaces, displayDecimal, price } from "./format";
+import PlanAdjustment from "./PlanAdjustment";
 import TradingDisclosure from "./TradingDisclosure";
 import PlanWatchTimeline from "./PlanWatchTimeline";
 import { planPresentation } from "./planPresentation";
@@ -117,9 +118,10 @@ function PlanBrokerOrders({ review, openOrder }: { review: NonNullable<Plan["bro
   </section>;
 }
 
-export default function TradingPlanSheet({ accountLabel, accountId, plan, disabled, changed, busyChanged, openOrder, openLogs }: {
-  accountLabel: string; accountId: string; plan: Plan; disabled: boolean; changed(): void; busyChanged?(busy: boolean): void; openOrder(order: Order): void; openLogs(): void;
+export default function TradingPlanSheet({ accountLabel, accountId, plan, disabled, changed, busyChanged, dirtyChanged, openOrder, openLogs }: {
+  accountLabel: string; accountId: string; plan: Plan; disabled: boolean; changed(): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
 }) {
+  const [adjusting, setAdjusting] = useState<Plan>();
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const keys = useRef<Record<string, string>>({});
   async function act(name: string, fn: (key: string) => Promise<unknown>) {
@@ -149,6 +151,13 @@ export default function TradingPlanSheet({ accountLabel, accountId, plan, disabl
     w?.protection_status === "no_improvement" ? "保留原止损" : w?.protection_status === "failed" ? "待核对" : undefined;
   const showWatchPrices = !!w && group !== "ended" && !!plan.approved_version &&
     ((!w.filled && (w.entry || w.initial_sl)) || (w.current_sl && !review?.orders.length) || w.protection_sl || protectionNote);
+  const reviewing = hasApprovedRevision && plan.spec.schema_version === 2;
+  const editable = !waitingForApproval && !step?.condition?.capture && !!step && !!plan.approved_version &&
+    ["active", "paused_entries", "approved", "expired"].includes(plan.state) &&
+    review?.orders.filter(o => o.status === "position").length === 1;
+  if (adjusting) return <PlanAdjustment summary={spec => <PlanSummary spec={spec} showTitle={false}/>} plan={adjusting} accountId={accountId} accountLabel={accountLabel}
+    disabled={disabled} busyChanged={busyChanged} dirtyChanged={dirtyChanged}
+    done={() => { dirtyChanged?.(false); setAdjusting(undefined); changed(); }} />;
   return <div className="mobile-trading plan-sheet">
     <section className="plan-sheet-status" data-tone={tone} aria-label="计划状态">
       <div className="plan-sheet-meta"><span>{context}</span><span>v{plan.version}</span></div>
@@ -201,7 +210,7 @@ export default function TradingPlanSheet({ accountLabel, accountId, plan, disabl
         {w?.reference_start && <p>参考柱 · {displayTime(w.reference_start)}</p>}
         {w?.filled && w.initial_sl && <p>计划初始止损 · {price(w.initial_sl)}</p>}
         {review && !w && !!review.next_steps.length && <p>待执行步骤 · {review.next_steps.join("、")}</p>}
-        {!w && plan.conditions?.map(c => <section className="trading-step" key={c.step_id}><strong>{c.step_id} · 条件观测</strong><p>{c.evidence.reason || `${c.evidence.source} · 阈值 ${c.evidence.threshold}`}</p><small>{displayTime(c.evidence.unavailable_at || c.evidence.observed_at)}</small></section>)}
+        {!w && plan.conditions?.filter(c => c.evidence.reason || c.evidence.source).map(c => <section className="trading-step" key={c.step_id}><strong>{c.step_id} · 条件观测</strong><p>{c.evidence.reason || `${c.evidence.source} · 阈值 ${c.evidence.threshold}`}</p><small>{displayTime(c.evidence.unavailable_at || c.evidence.observed_at)}</small></section>)}
         {plan.commands.map(cmd => <section className="trading-step" key={cmd.id}><strong>{cmd.step_id} · {phases[cmd.state] || cmd.state}</strong>
           <p className="trading-hash">{cmd.id}</p></section>)}
         <details><summary>版本内容摘要</summary><p className="trading-hash">{plan.digest}</p></details>
@@ -212,10 +221,13 @@ export default function TradingPlanSheet({ accountLabel, accountId, plan, disabl
         <Button variant="outline" disabled={disabled || busy} onClick={() => void act("archive", key => trading.control(accountId, plan, "archive", key))}>核对后归档</Button>
       </div></TradingDisclosure>}
     </div>
-    {plan.state !== "archived" && (waitingForApproval || (plan.approved_version && !terminal && plan.state !== "active") || error) &&
+    {plan.state !== "archived" && (editable || waitingForApproval || (plan.approved_version && !terminal && plan.state !== "active") || error) &&
     <div className="trading-actions mobile-sheet-actions plan-actions">
       {error && <p role="alert" className="mobile-inline-error">{error}</p>}
-      {waitingForApproval && <Button disabled={disabled || busy} onClick={() => void act("approve", async key => {
+      {(editable || reviewing) && <Button disabled={disabled || busy} onClick={() => setAdjusting(plan)}>
+        {reviewing ? "审阅修改" : "调整计划"}
+      </Button>}
+      {waitingForApproval && !reviewing && <Button disabled={disabled || busy} onClick={() => void act("approve", async key => {
         const preview = await trading.preview(accountId, plan.id);
         if (preview.issues.length) throw new Error(preview.steps?.find(s => s.error?.message)?.error?.message || preview.issues.join("、"));
         const approved = await trading.approve(accountId, plan, key);

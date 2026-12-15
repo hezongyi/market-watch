@@ -20,6 +20,12 @@ const review = { observed_at: Date.now(), complete: true, orders: [], history: [
   quantity_difference: { '12345678': '0.01' }, protection_conflicts: {}, unresolved_commands: [], next_steps: ['exit'] };
 const plan = { broker_review: review, id: 'plan-fixture', version: 1, approved_version: null, state: 'draft', spec, approved_spec: null, digest: 'a'.repeat(64), commands: [] };
 const account = { id: 'demo-fixture', display_login: '71028456', identity: { broker: 'Synthetic Demo', server: 'isolated-demo', login: '••••456', environment: 'demo', currency: 'USD' }, blockers: [], plans: [plan], snapshot: { complete: true, balance: '10000', equity: '10000', free_margin: '9800', ea_online: true, broker_online: true, trading_allowed: true, instruments: [{ symbol: 'EURUSD', version: 'v1', lot_min: '0.01', lot_step: '0.010000000', tick_size:'0.000010000' }], quotes: { EURUSD: { bid: '1.09990', ask: '1.10010', observed_at: Date.now() } }, orders: [{ ticket: '12345678', symbol: 'EURUSD', order_type: 'buy', lots: '0.200000000', open_price: '1.10010', sl: '1.09000', tp: '1.12000', status: 'position', expected_order_hash: 'b'.repeat(64) }], history: [], history_truncated: true } };
+if (process.env.MOBILE_AMENDMENT_ONLY) {
+ account.snapshot.orders[0].lots='0.120000000';
+ const original={...spec,steps:[spec.steps[0]]};
+ Object.assign(plan,{approved_version:1,state:'active',spec:original,approved_spec:original,
+  broker_review:{...review,quantity_difference:{},next_steps:[],orders:account.snapshot.orders}});
+}
 account.capture_sources={EURUSD:{composite_id:'composite-fixture',revision_id:'revision-fixture',calendar:'ny17'}};
 account.equity_risk = {year:2026, calendar_year:2026, years:[2026], real_equity:'9880', percent:'-1.2', band:'normal', paused:false};
 if (process.env.MOBILE_PLAN_UI_ONLY) {
@@ -187,6 +193,26 @@ const server = http.createServer(async (req, res) => {
   live.enabled = q.enabled; live.blockers = q.enabled ? [] : ['ACCOUNT_DISABLED'];
   return json(live);
  }
+ if (process.env.MOBILE_AMENDMENT_ONLY) {
+  if(url.pathname==='/api/trading/plans') {
+   const body=JSON.parse(raw);
+   assert.equal(body.expected_version,1);
+   assert.deepEqual(body.spec.steps.map(s=>s.module),['entry','protection','exit']);
+   assert.equal(body.spec.steps[2].intent.original_fraction,'0.5');
+   Object.assign(plan,{version:2,digest:'b'.repeat(64),spec:body.spec});
+   return json(plan);
+  }
+  if(url.pathname==='/api/trading/preview') return json({issues:[],version:2,approved_version:1,digest:plan.digest,
+    review_digest:'c'.repeat(64),immediate:[plan.spec.steps[1].id],ticket:'12345678',lots:'0.12',entry:'1.10010',
+    steps:plan.spec.steps.map((s,i)=>({module:s.module,step_id:s.id,side:'Bid',comparison:'≥',level:['','1.1102','1.1203'][i],lots:'0.06',state:['filled','immediate','waiting'][i]}))});
+  if(url.pathname==='/api/trading/plans/plan-fixture/apply') {
+   const body=JSON.parse(raw);
+   assert.equal(body.review_digest,'c'.repeat(64));
+   assert.equal(body.approved_version,1);
+   Object.assign(plan,{approved_version:2,approved_spec:plan.spec});
+   return json(plan);
+  }
+ }
  if (process.env.MOBILE_PLAN_UI_ONLY && url.pathname.startsWith('/api/trading/plans/'))
   return json([...account.plans, ...archived.plans].find(item=>item.id===url.pathname.split('/').at(-1)));
  if (url.pathname.startsWith('/api/trading/plans/')) return json(account.plans.find(item=>item.id===url.pathname.split('/').at(-1)) || plan);
@@ -277,6 +303,27 @@ const server = http.createServer(async (req, res) => {
   await page.screenshot({ path: path.join(out, name + '.png') });
  };
  try {
+  if (process.env.MOBILE_AMENDMENT_ONLY) {
+   page.setDefaultTimeout(6000);
+   await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+   await trade.getByRole('tab',{name:'计划',exact:true}).click();
+   await trade.locator('.plan-list button').first().click();
+   const button = name => dialog().getByRole('button',{name,exact:true});
+   await button('调整计划').click();
+   await dialog().locator('summary').filter({hasText:'保护'}).click();
+   await dialog().getByPlaceholder('例如 1').fill('1');
+   await dialog().locator('summary').filter({hasText:'平仓'}).click();
+   await dialog().getByPlaceholder('例如 2').fill('2');
+   await shot('amend');
+   await button('审阅修改').click();
+   await expect(dialog()).toContainText('生效后即可执行');
+   await shot('review');
+   await button('批准并应用').click();
+   await expect.poll(()=>plan.approved_version).toBe(2);
+   assert.deepEqual(errors,[]);
+   console.log('Mobile amendment passed');
+   return;
+  }
   if (process.env.MOBILE_PLAN_UI_ONLY) {
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
    await expect(trade.locator('.trading-assets')).toBeVisible();
