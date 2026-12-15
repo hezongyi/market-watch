@@ -35,8 +35,8 @@
 .plan-instrument strong { font-size: 1.16rem; font-weight: 650; }
 .plan-instrument b { font-size: .84rem; }
 .plan-status { display: inline-flex; flex: none; align-items: center; gap: 4px; font-size: .86rem; font-weight: 600; }
-.plan-status svg, .plan-watch-current svg { width: 15px; height: 15px; }
-.plan-status[data-tone="unknown"], .plan-status[data-tone="review"], .plan-watch-current[data-state="review"] { color: var(--down); }
+.plan-status svg { width: 15px; height: 15px; }
+.plan-status[data-tone="unknown"], .plan-status[data-tone="review"] { color: var(--down); }
 .plan-status[data-tone="blocked"] { color: var(--warning); }
 .plan-status[data-tone="draft"] { color: var(--warning); }
 .plan-status[data-tone="waiting"] { color: var(--accent); }
@@ -44,25 +44,49 @@
 .plan-status[data-tone="paused"] { color: var(--muted); }
 .plan-status[data-tone="ended"] { color: var(--muted); }
 .trading-page .plan-detail { flex-wrap: wrap; font-weight: 400; color: var(--muted); font-size: .84rem; font-variant-numeric: tabular-nums; }
-.plan-watch-progress { padding-inline-start: 8px; }
-.plan-watch-progress [role="alert"] { color: var(--down); margin: 4px 0; }
-.plan-watch-current { color: var(--accent); font-weight: 600; }
 .plan-watch-progress time { margin-inline-start: auto; }
-.plan-actions:has(details[open]) { position: static; }
-.mobile-trading .plan-actions > details { margin-top: 0; border: 0; }
 .trading-page .plan-instrument { flex-wrap: wrap; }
 .trading-page .plan-status { max-width: 52%; text-align: end; }
 .trading-page .plan-detail > :nth-child(2) { margin-inline-start: auto; }
 .trading-page .plan-detail { overflow-wrap: anywhere; }
 .plan-watch-progress > h3 { margin: 0 0 8px; font-size: 1rem; }
-.plan-watch-timeline { display: grid; gap: 0; padding: 0; margin: 0; list-style: none; }
-.plan-watch-timeline li, .plan-watch-current { display: flex; gap: 10px; align-items: flex-start; padding: 8px 2px; border-inline-start: 1px solid var(--line); }
-.plan-watch-timeline li > svg, .plan-watch-current > svg { flex: none; width: 16px; height: 16px; margin-inline-start: -8.5px; padding: 1px; color: var(--accent); background: var(--surface); }
-.plan-watch-timeline li[data-state="review"] > svg, .plan-watch-current[data-state="review"] > svg { color: var(--down); }
+.plan-watch-timeline { padding: 0 0 0 8px; margin: 0; list-style: none; }
+.plan-watch-timeline li { display: flex; gap: 10px; align-items: flex-start; padding: 8px 2px; border-inline-start: 1px solid var(--line); }
+.plan-watch-timeline li > svg { flex: none; width: 16px; height: 16px; margin-inline-start: -8.5px; padding: 1px; color: var(--accent); background: var(--surface); }
+.plan-watch-timeline li[data-state="review"] > svg { color: var(--down); }
 .plan-watch-timeline li[data-state="done"] > svg { color: var(--up); }
-.plan-watch-timeline li > span, .plan-watch-current > span { display: flex; flex: 1; min-width: 0; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }
-.plan-watch-timeline time, .plan-watch-current time { flex: none; color: var(--muted); font-size: .82em; font-variant-numeric: tabular-nums; }
+.plan-watch-timeline li > span { display: flex; flex: 1; min-width: 0; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }
+.plan-watch-timeline time { color: var(--muted); font-size: .82em; font-variant-numeric: tabular-nums; }
 .mobile-trading .plan-watch-progress .trading-history { margin-top: 2px; }
+.plan-sheet-status {
+  display: grid; justify-items: start; gap: 6px; padding: 12px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--surface2);
+}
+.plan-sheet-status[data-tone="unknown"], .plan-sheet-status[data-tone="review"] {
+  border-color: color-mix(in srgb, var(--down) 35%, var(--line));
+}
+.plan-sheet-status p { margin: 0; line-height: 1.45; }
+.plan-sheet-status time { display: block; margin-top: 4px; color: var(--muted); font-size: .86em; font-variant-numeric: tabular-nums; }
+.plan-sheet-status .plan-status { font-size: 1.05rem; }
+.plan-sheet-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; width: 100%; }
+.plan-sheet-meta, .plan-sheet-muted { color: var(--muted); font-size: .88rem; }
+.plan-sheet-review:empty { display: none; }
+.plan-sheet-review > p:last-child, .plan-sheet-empty { margin: 0; }
+.plan-sheet-facts { display: grid; gap: 0; margin: 0; }
+.plan-sheet-facts > div { display: grid; grid-template-columns: minmax(0, 40%) minmax(0, 1fr); gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.plan-sheet-facts dt { color: var(--muted); }
+.plan-sheet-facts dd { margin: 0; text-align: end; font-weight: 550; font-variant-numeric: tabular-nums; }
+.plan-sheet-facts dd small { display: block; color: var(--muted); font-weight: 400; }
+.plan-broker-orders { display: grid; gap: 6px; }
+.plan-broker-orders h3 { margin: 0 0 2px; font-size: 1rem; }
+.plan-broker-orders h3 small { color: var(--muted); margin-inline-start: 5px; font-weight: 400; }
+.plan-broker-orders button[data-variant] { height: auto; justify-content: space-between; text-align: start; white-space: normal; }
+.plan-broker-orders button > span { display: grid; gap: 2px; min-width: 0; }
+.plan-broker-orders button small { color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.plan-broker-orders button > svg { color: var(--muted); }
+.plan-sheet-disclosures > .trading-history { margin-top: 0; border-width: 0 0 1px; border-radius: 0; }
+.plan-sheet .plan-actions { gap: 8px; }
+.plan-sheet .plan-actions .mobile-inline-error { margin: 0; }
 .mobile-content.trading-page {
   width: 100%; max-width: 600px; margin: 0 auto;
   height: calc(100dvh - var(--mobile-nav-height, 64px) - env(safe-area-inset-top));

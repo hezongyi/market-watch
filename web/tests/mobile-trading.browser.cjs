@@ -40,20 +40,21 @@ if (process.env.MOBILE_PLAN_UI_ONLY) {
  const ended = clean({...plan,id:'ended-fixture',state:'completed',approved_version:1,approved_spec:spec,spec:{...spec,title:'USDCAD 已完成'},
   timeline:[{id:'event-done',kind:'plan_completed',observed_at:at-3600000,payload:{}}]});
  const protectedPlan = clean({...watching, id:'protect-fixture',
-  watch:{filled:true,next:'确认突破柱保护',next_at:at+7200000},
+  watch:{filled:true,next:'确认突破柱保护',next_at:at+7200000,protection_status:'sent',protection_sl:'1.09400'},
   supervision:{...watching.supervision,next_action:'确认突破柱保护'},
   timeline:[{id:'fill',kind:'broker_entry_filled',observed_at:at-180000,payload:{}}]});
  account.plans=[draft,unknown,watching,blocked,protectedPlan,paused,ended];
- for (const [i,symbol] of ['EURUSD','USDJPY','XAUUSD','GBPUSD','NZDUSD','AUDUSD','USDCAD'].entries()) {
+ for (const [i,symbol] of ['EURUSD','USDJPY','XAUUSD','GBPUSD','EURUSD','AUDUSD','USDCAD'].entries()) {
   const item=account.plans[i];
   item.spec={...item.spec,steps:item.spec.steps.map(step=>({...step,intent:{...step.intent,symbol}}))};
-  if(item === protectedPlan) item.spec.title='NZDUSD 保护计划';
+  if(item === protectedPlan) item.spec.title='EURUSD 保护计划';
   if(item === watching) {
    item.spec.steps[0].condition={kind:'capture',capture:{timeframe:'H4',calendar:'utc',max_chase_atr:'0.15'}};
    item.spec.steps[0].intent.order_type='sell_stop';
   }
   if(item.approved_version) item.approved_spec=item.spec;
  }
+ protectedPlan.broker_review.orders=[account.snapshot.orders[0]];
  account.page={next_plan_offset:20,orders_total:0,history_total:0,plans_total:26,next_order_offset:null,next_history_offset:null};
 }
 const errors = [], requests = [], streams = new Set();
@@ -317,9 +318,9 @@ const server = http.createServer(async (req, res) => {
     await shot('plan-list-'+theme+'-'+width+'-'+font);
    }
    await trade.getByRole('button',{name:/USDJPY/}).click();
-   await expect(dialog().locator('.plan-watch-progress')).toContainText(/待人工核对/);
-   await dialog().locator('.trading-history').filter({hasText:'执行记录'}).locator('summary').click();
-   await expect(dialog().getByText(/请先在 MT4 核对此品种及订单的当前状态和历史/)).toBeVisible();
+   await expect(dialog().getByRole('region',{name:'计划状态'})).toContainText('回执待核对');
+   await expect(dialog().getByRole('button',{name:'打开交易日志'})).toBeInViewport();
+   await expect(dialog().getByText(/先在 MT4 核对当前订单和历史/)).toBeVisible();
    await expect(dialog().getByRole('button',{name:'打开交易日志'})).toBeVisible();
    await dialog().getByRole('button',{name:'打开交易日志'}).click();
    await expect(dialog()).toHaveAccessibleName('日志');
@@ -329,11 +330,11 @@ const server = http.createServer(async (req, res) => {
    await trade.getByRole('tab',{name:'计划'}).click();
    await trade.getByRole('button',{name:/USDJPY/}).click();
    await expect(dialog().getByRole('button',{name:/重发|重新发送/})).toHaveCount(0);
-   await expect(dialog().getByRole('heading',{name:'值守进度'})).toBeVisible();
+   await expect(dialog().getByRole('heading',{name:'值守记录'})).toBeVisible();
    const timeline=dialog().locator('.plan-watch-progress');
-   await expect(timeline.locator('li')).toHaveCount(4);
-   const eventTexts=await timeline.locator('li span').allTextContents();
-   assert.match(eventTexts[0],/最近检查/); assert(eventTexts.some(x=>x.includes('交易结果未知')));
+   await expect(timeline.locator('li')).toHaveCount(2);
+   await expect(timeline.locator('li').first()).toContainText('交易结果未知');
+   await expect(timeline.getByText('最近检查',{exact:true})).toBeHidden();
    await timeline.locator('details > summary').click();
    await expect(timeline).toContainText('计划已批准');
    await expect(timeline).toContainText(/最近检查/);
@@ -345,20 +346,28 @@ const server = http.createServer(async (req, res) => {
     await shot('plan-detail-'+theme+'-'+width+'-'+font);
    }
    await close();
-   await trade.getByRole('button',{name:/NZDUSD/}).click();
-   await expect(timeline).toContainText('确认突破柱保护');
+   await trade.getByRole('button',{name:/EURUSD 保护计划/}).click();
+   const status=dialog().getByRole('region',{name:'计划状态'});
+   await expect(status).toContainText('确认突破柱保护');
    await expect(timeline).toContainText('挂单已成交');
-   await expect(timeline).toContainText('18:00');
+   await expect(status).toContainText('18:00');
+   const brokerOrders=dialog().getByRole('region',{name:'关联券商订单'});
+   await expect(brokerOrders).toContainText('券商止损 1.09');
+   await expect(dialog().locator('.plan-sheet-facts dd').filter({hasText:'1.094'}).locator('small')).toHaveText('等待券商确认');
    await shot('protection');
+   await brokerOrders.getByRole('button',{name:/#12345678/}).click();
+   await expect(dialog()).toHaveAccessibleName('订单详情');
    await page.evaluate(()=>dispatchEvent(new Event('mw-mobile-back',{cancelable:true})));
    await expect(dialog()).toHaveCount(0);
    await trade.locator('summary',{hasText:'已暂停'}).click();
    await trade.getByRole('button',{name:/AUDUSD/}).click();
    await expect(timeline).toHaveCount(0);
-   await expect(dialog().getByRole('button',{name:'激活批准计划'})).toBeInViewport();
+   await expect(status).toContainText('已有持仓的管理规则继续有效');
+   await expect(dialog().getByRole('button',{name:'恢复新增入场'})).toBeInViewport();
    await close();
    await trade.locator('summary',{hasText:'已结束计划'}).click();
    await trade.getByRole('button',{name:/USDCAD/}).click();
+   await expect(status).toContainText('已完成');
    await expect(timeline).toContainText('计划已完成');
    await page.mouse.click(10,5);
    await expect(dialog()).toHaveCount(0);
@@ -386,18 +395,26 @@ const server = http.createServer(async (req, res) => {
    await expect(sections.last().locator('.plan-status')).toHaveText(['等待数据','等待回执']);
    await expect(sections.last()).toContainText('等待最新报价');
    await expect(trade.locator('.plan-collapsible summary')).toContainText('已结束计划2');
+   await sections.first().getByRole('button',{name:/v2 待批准/}).click();
+   await expect(status).toContainText('v2 待批准 · 当前批准版本 v1');
+   await expect(dialog().locator('summary').filter({hasText:'当前批准的规则'})).toContainText('v1');
+   await close();
    account.plans=[draft];
    await page.reload(); await trade.getByRole('tab',{name:'计划',exact:true}).click();
    await expect(trade.getByRole('heading',{name:/正在值守/})).toHaveCount(0);
    await expect(trade.locator('.plan-collapsible')).toHaveCount(0);
    await trade.getByRole('button',{name:/EURUSD 审批计划/}).click();
    await expect(dialog().locator('.plan-watch-progress')).toHaveCount(0);
+   await expect(dialog().locator('.plan-sheet-facts')).toContainText('400 USD');
+   await expect(dialog().locator('.plan-sheet-facts')).toContainText('初始止损');
+   await expect(dialog().locator('.plan-sheet-facts')).toContainText('部分平仓');
+   await expect(dialog().getByRole('button',{name:'批准当前版本'})).toBeInViewport();
    await dialog().getByRole('button',{name:'批准当前版本'}).click();
    const activate=dialog().getByRole('button',{name:'激活批准计划'});
    await expect(activate).toBeVisible();
    assert.deepEqual(requests.filter(r=>r.method==='POST' && r.path.startsWith('/api/trading/')).map(r=>r.path),
     ['/api/trading/preview','/api/trading/approve']);
-   for (const [label,control] of [['激活批准计划','activate'],['暂停新增入场','pause_entries'],['激活批准计划','activate'],['停止动态管理','stop_management'],['核对后归档','archive']]) {
+   for (const [label,control] of [['激活批准计划','activate'],['暂停新增入场','pause_entries'],['恢复新增入场','activate'],['停止动态管理','stop_management'],['核对后归档','archive']]) {
     const management=dialog().locator('details').filter({has:page.locator('summary',{hasText:'计划管理'})});
     if(control!=='activate' && !await management.evaluate(el=>el.open)) await management.locator('summary').click();
     const request=page.waitForRequest(r=>r.url().endsWith('/api/trading/control'));
@@ -406,6 +423,7 @@ const server = http.createServer(async (req, res) => {
     assert.equal(body.control,control); assert.equal(body.account_id,account.id);
     assert.equal(body.plan_id,plan.id); assert.equal(body.version,1); assert(body.idempotency_key);
     await settle();
+    if(control==='stop_management') await expect(status).toContainText('OMS 已停止动态管理');
    }
    assert(!requests.some(r=>r.path==='/api/trading/commands'));
    await close();
@@ -429,6 +447,8 @@ const server = http.createServer(async (req, res) => {
    const historyRequestCount=()=>requests.filter(r=>r.path==='/api/trading/history/plans').length;
    await trade.getByRole('button',{name:'更多计划历史',exact:true}).click();
    await expect(trade.locator('.plan-history-card')).toHaveCount(2);
+   // Playwright may scroll the clipped carousel viewport as it brings the pagination button into view.
+   await trade.locator('.mobile-tabs-carousel > .overflow-hidden').evaluate(el=>{el.scrollTop=0;});
    const beforeRefresh=historyRequestCount();
    const refreshResponse=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/trading/history/plans'&&r.ok());
    await pull(); await refreshResponse;
@@ -918,10 +938,10 @@ const server = http.createServer(async (req, res) => {
    await expect(dialog()).toHaveCount(0);
    await trade.getByRole('tab', { name: '计划', exact:true }).click();
    await trade.getByRole('button', { name: /模拟计划/ }).click();
-   await expect(dialog()).toHaveAccessibleName('审阅交易计划');
-   await expect(dialog().getByText(/原始仓位的 50%/)).toBeVisible();
+   await expect(dialog()).toHaveAccessibleName(spec.title);
    await expect(dialog().getByText(/数量待核对，差额 0.01 手/)).toBeVisible();
-   await expect(dialog().getByText(/下一步 · exit/)).toBeVisible();
+   await dialog().locator('summary').filter({hasText:'本版计划规则'}).click();
+   await expect(dialog().getByText(/原始仓位的 50%/)).toBeVisible();
    await expect(dialog().getByText('完整快照', {exact: true})).toBeHidden();
    await shot(`plan-${theme}-${width}-${font}`);
    await page.evaluate(() => dispatchEvent(new Event('mw-mobile-back', { cancelable: true })));
@@ -1043,8 +1063,7 @@ const server = http.createServer(async (req, res) => {
   await position.locator('.order-prices').tap();
   await expect(dialog()).toHaveAccessibleName('订单详情');
   await dialog().getByRole('button',{name:'关联持仓计划'}).click();
-  await dialog().locator('.trading-history').filter({hasText:'券商对账'}).locator('summary').click();
-  await dialog().getByRole('button',{name:/#12345678/}).click();
+  await dialog().getByRole('region',{name:'关联券商订单'}).getByRole('button',{name:/#12345678/}).click();
   await expect(dialog()).toHaveAccessibleName('订单详情');
   await close();
   await position.locator('.order-prices').tap();
@@ -1207,8 +1226,7 @@ const server = http.createServer(async (req, res) => {
   hideLinkedPlan = true; account.blockers = [];
   const writesBefore = requests.filter(r => r.path.startsWith('/api/trading/') && r.method === 'POST').length;
   await page.goto('http://127.0.0.1:' + server.address().port + '/m/more?panel=trading&account=demo-fixture&plan=plan-fixture&command=command-fixture');
-  await expect(dialog()).toHaveAccessibleName('审阅交易计划');
-  await expect(dialog().getByText(spec.title, { exact: true })).toBeVisible();
+  await expect(dialog()).toHaveAccessibleName(spec.title);
   assert.equal(requests.filter(r => r.path.startsWith('/api/trading/') && r.method === 'POST').length, writesBefore, 'notification plan link is read only');
   await dialog().getByRole('button', { name: '批准当前版本', exact: true }).click();
   await expect(dialog().getByRole('button', { name: '批准当前版本', exact: true })).toHaveCount(0);
