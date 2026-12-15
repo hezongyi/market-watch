@@ -1345,7 +1345,9 @@ const server = http.createServer(async (req, res) => {
       )
         await page.getByRole("button", { name: /显示主题/ }).click();
       await page.getByRole('link', { name: '更多', exact: true }).click();
-      await page.getByRole("link", { name: "数据", exact: true }).click();
+      await page
+        .getByRole("link", { name: "数据管理，自建行情与来源", exact: true })
+        .click();
     }
     for (const color of ["light", "dark"])
       for (const width of [375, 412])
@@ -1510,7 +1512,9 @@ const server = http.createServer(async (req, res) => {
       )
       .toBe(true);
     await page.getByRole('link', { name: '更多', exact: true }).click();
-    await page.getByRole("link", { name: "数据", exact: true }).click();
+    await page
+      .getByRole("link", { name: "数据管理，自建行情与来源", exact: true })
+      .click();
     await details("XAUUSD");
     await expect(
       dialog("自建行情").getByRole("button", { name: "已加入自选", exact: true }),

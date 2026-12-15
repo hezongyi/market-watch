@@ -20,6 +20,7 @@ const review = { observed_at: Date.now(), complete: true, orders: [], history: [
   quantity_difference: { '12345678': '0.01' }, protection_conflicts: {}, unresolved_commands: [], next_steps: ['exit'] };
 const plan = { broker_review: review, id: 'plan-fixture', version: 1, approved_version: null, state: 'draft', spec, approved_spec: null, digest: 'a'.repeat(64), commands: [] };
 const account = { id: 'demo-fixture', display_login: '71028456', identity: { broker: 'Synthetic Demo', server: 'isolated-demo', login: '••••456', environment: 'demo', currency: 'USD' }, blockers: [], plans: [plan], snapshot: { complete: true, balance: '10000', equity: '10000', free_margin: '9800', ea_online: true, broker_online: true, trading_allowed: true, instruments: [{ symbol: 'EURUSD', version: 'v1', lot_min: '0.01', lot_step: '0.010000000', tick_size:'0.000010000' }], quotes: { EURUSD: { bid: '1.09990', ask: '1.10010', observed_at: Date.now() } }, orders: [{ ticket: '12345678', symbol: 'EURUSD', order_type: 'buy', lots: '0.200000000', open_price: '1.10010', sl: '1.09000', tp: '1.12000', status: 'position', expected_order_hash: 'b'.repeat(64) }], history: [], history_truncated: true } };
+account.capture_sources={EURUSD:{composite_id:'composite-fixture',revision_id:'revision-fixture',calendar:'ny17'}};
 account.equity_risk = {year:2026, calendar_year:2026, years:[2026], real_equity:'9880', percent:'-1.2', band:'normal', paused:false};
 if (process.env.MOBILE_PLAN_UI_ONLY) {
  const clean = row => ({...row, broker_review:{...review, quantity_difference:{}, protection_conflicts:{}, unresolved_commands:[], next_steps:[]}, commands:row.commands || []});
@@ -79,8 +80,8 @@ const server = http.createServer(async (req, res) => {
   return json({...account,plans:[account.plans[0],{...account.plans[0],id:'later',spec:{...spec,title:'第二页'}}],page:{...account.page,next_plan_offset:null}});
  if (projected && [accountsPath, '/api/trading/overview', '/api/trading/state'].includes(url.pathname) && !(pnlPaged && url.pathname.endsWith('/state'))) {
   const items = [{...account, plans:account.plans.filter(p=>!hideLinkedPlan || p.id!==plan.id)}, ...(dual?[live]:[]), ...(archivedVisible?[archived, archivedRecent]:[])];
-  const summary = ({id, identity, enabled, display_login, archive_first_year, observed_at, blockers, snapshot}) => ({
-   id, identity, enabled, display_login, archive_first_year, observed_at, blockers, plans:[],
+  const summary = ({id, identity, enabled, display_login, archive_first_year, observed_at, blockers, snapshot, capture_sources}) => ({
+   id, identity, enabled, display_login, archive_first_year, observed_at, blockers, plans:[], capture_sources,
    snapshot:{orders:[], captured_at:snapshot.captured_at, complete:snapshot.complete, ea_online:snapshot.ea_online,
     broker_online:snapshot.broker_online, trading_allowed:snapshot.trading_allowed}
   });
@@ -291,6 +292,18 @@ const server = http.createServer(async (req, res) => {
    await page.setViewportSize({width:375,height:812});
    await page.evaluate(()=>{document.querySelector('.mobile-app').dataset.theme='light';document.documentElement.style.fontSize='14px'});
    await trade.getByRole('tab',{name:'计划',exact:true}).click();
+   await trade.getByRole('button',{name:'新建交易意图',exact:true}).click();
+   await expect(dialog()).toHaveAccessibleName('新建交易意图');
+   await dialog().getByRole('button',{name:/条件值守/}).click();
+   await expect(dialog()).toHaveAccessibleName('新建交易计划');
+   await dialog().getByRole('combobox',{name:'周期'}).click();
+   await page.getByRole('option',{name:'M1',exact:true}).click();
+   await expect(dialog()).toContainText('M1 仅用于模拟账户的快速验收');
+   // Selecting M1 dirties the draft, so closing should exercise the discard
+   // confirmation rather than leaving the browser test blocked on the sheet.
+   await dialog().getByRole('button', { name: '关闭', exact: true }).click();
+   await page.getByRole('alertdialog').getByRole('button', { name: '放弃修改', exact: true }).click();
+   await expect(dialog()).toHaveCount(0);
    await expect(trade.getByRole('heading',{name:/需要处理/})).toBeVisible();
    await expect(trade.getByRole('heading',{name:/正在值守/})).toBeVisible();
    await expect(trade.locator('.plan-list > details').filter({has:page.locator('summary',{hasText:'已暂停'})}).locator('summary')).toContainText('1');

@@ -3,7 +3,7 @@ from alerts import managed_continuation, mt4_continuation
 from alerts.capabilities.context import CapabilityError
 from alerts.composite_chart import chart_page
 from alerts.composite_quotes import live_snapshot
-from alerts.storage import CompositeRevision, MarketDataset
+from alerts.storage import CompositeMinute, CompositeRevision, MarketDataset
 from alerts.trading.btc_feed import save_minutes
 from alerts.trading.models import Account
 from alerts.trading.service import check_terminal
@@ -73,3 +73,47 @@ def test_terminal_push_account_selection_and_freshness(database, monkeypatch):
         first = composite_revisions.activate(db, old.composite_id, candidate.id, body)
         assert composite_revisions.activate(db, old.composite_id, candidate.id, body) is first
         assert db.get(MarketComposite, old.composite_id).active_revision_id == candidate.id
+
+
+def test_late_terminal_m1_backfill_fills_minutes_before_confirmed_tail(database, monkeypatch):
+    other = ready(database, monkeypatch)
+    with database.begin() as db:
+        dataset = db.get(MarketDataset, identity().key)
+        revision = db.get(CompositeRevision, other)
+        start = revision.seam
+        at = start + 21 * 60000
+        monkeypatch.setattr(mt4_continuation, "now_ms", lambda: at)
+        acct = Account(identity=dict(environment="demo", broker="Dukascopy", server="demo",
+            login="1", currency="USD", terminal_id="mt4-demo"), token_hash="demo", generation=1,
+            sequence=1, snapshot=dict(captured_at=at, broker_online=True, ea_online=True,
+                instruments=[dict(symbol="EURUSD", tick_size="0.00001")],
+                quotes={"EURUSD": dict(bid="1.10000", ask="1.10010", observed_at=at)}))
+        db.add(acct)
+        db.flush()
+        composite = mt4_continuation.register(db, dataset, acct)
+        live_revision = db.get(CompositeRevision, composite.active_revision_id)
+
+        late = [start + 20 * 60000, "1.10000", "1.10020", "1.09990", "1.10010"]
+        save_minutes(db, acct.id, [late], at, "EURUSD")
+        mt4_continuation.publish_all(db)
+        db.flush()
+        assert db.get(CompositeMinute, (live_revision.id, late[0])) is not None
+        assert db.get(CompositeMinute, (live_revision.id, start)) is None
+
+        # The terminal backfill later returns older M1 bars while keeping the
+        # already confirmed newest bar. Those older rows must reach composites.
+        earlier = [
+            [start, "1.09980", "1.10000", "1.09970", "1.09990"],
+            [start + 60000, "1.09990", "1.10010", "1.09980", "1.10000"],
+        ]
+        next_at = at + 60000
+        monkeypatch.setattr(mt4_continuation, "now_ms", lambda: next_at)
+        acct.snapshot["captured_at"] = next_at
+        acct.snapshot["quotes"]["EURUSD"]["observed_at"] = next_at
+        save_minutes(db, acct.id, earlier, next_at, "EURUSD")
+        mt4_continuation.publish_all(db)
+        db.flush()
+
+        assert db.get(CompositeMinute, (live_revision.id, start)) is not None
+        assert db.get(CompositeMinute, (live_revision.id, start + 60000)) is not None
+        assert db.get(CompositeMinute, (live_revision.id, late[0])) is not None

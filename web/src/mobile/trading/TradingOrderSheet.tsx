@@ -116,10 +116,11 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
           }} items={instruments.map(i => ({ value: i.symbol, label: i.symbol }))} /></Field>
           <Field><FieldLabel htmlFor="trade-type">订单类型</FieldLabel><MobileSelect id="trade-type" disabled={locked} label="订单类型" value={type} onChange={v => edit(setType, v)} items={[...orderTypes, { value: "capture", label: "回撤做空" }]} /></Field></div>
           {capture && <>
-            <div className="trading-field-pair">{[["周期", timeframe, setTimeframe, ["H4", "D1"]], ["入场期限", hours, setHours, ["12", "24"]]].map(([label, value, setter, values]) =>
+            <div className="trading-field-pair">{[["周期", timeframe, setTimeframe, [...(account.identity.environment === "demo" ? ["M1"] : []), "H4", "D1"]], ["入场期限", hours, setHours, ["12", "24"]]].map(([label, value, setter, values]) =>
               <Field key={String(label)}><FieldLabel>{String(label)}</FieldLabel><MobileSelect label={String(label)} disabled={locked} value={String(value)}
                 onChange={v => edit(setter as typeof setHours, v)} items={(values as string[]).map(v => ({ value: v, label: label === "周期" ? v : v + " 小时" }))} /></Field>)}</div>
             <p className="more-description">前一根收盘低点下方挂空，高点上方止损。两侧各留 0.3 × ATR14。</p>
+            {timeframe === "M1" && <p className="more-description">M1 仅用于模拟账户的快速验收；成交柱收盘后最多检查一次保护止损。</p>}
             {!source && <p role="alert">此品种没有唯一可用的自建行情源</p>}
             {field("trade-chase", "最大追入距离（ATR 倍数）", chase, setChase)}
           </>}

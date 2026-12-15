@@ -390,7 +390,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
     }}>
       <div className="trading-intent-menu">
         <Button variant="outline" onClick={() => {pendingCreate.current="instant"; setCreateMenu(false);}}><Plus aria-hidden="true" />即时交易 <small>市价或挂单</small></Button>
-        <Button variant="outline" disabled={!Object.keys(account?.capture_sources || {}).length} onClick={() => {pendingCreate.current="capture"; setCreateMenu(false);}}><CirclePause aria-hidden="true" />条件值守 <small>回撤捕捉 · H4 / D1</small></Button>
+        <Button variant="outline" disabled={!Object.keys(account?.capture_sources || {}).length} onClick={() => {pendingCreate.current="capture"; setCreateMenu(false);}}><CirclePause aria-hidden="true" />条件值守 <small>回撤捕捉 · {account?.identity.environment === "demo" ? "M1 / H4 / D1" : "H4 / D1"}</small></Button>
         <Button variant="outline" onClick={() => {pendingCreate.current="manage"; setCreateMenu(false);}}><CircleCheck aria-hidden="true" />持仓托管 <small>先选择实际持仓</small></Button>
       </div>
     </MobileSheet>

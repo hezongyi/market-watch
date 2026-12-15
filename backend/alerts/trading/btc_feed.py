@@ -88,7 +88,7 @@ def bars(db, binding, end):
     version = history(db, binding.revision_id)
     if not version or version.id != binding.history_version_id or binding.calendar != "utc":
         fail("SOURCE_BINDING_CHANGED", "BTCUSD 历史版本已变化")
-    width = {"H4": 14400000, "D1": 86400000}[binding.timeframe]
+    width = {"M1": MINUTE, "H4": 14400000, "D1": 86400000}[binding.timeframe]
     fixed = read_artifact(db, version.id, binding.timeframe, end=end, limit=600, newest_first=True)
     result = {b["start"]: dict(b) for b in fixed if b["start"] < end and b["end"] <= end}
     if end > version.end:
@@ -119,7 +119,7 @@ def bars(db, binding, end):
 
 
 def closed(db, binding, start, at):
-    width = {"H4": 14400000, "D1": 86400000}[binding.timeframe]
+    width = {"M1": MINUTE, "H4": 14400000, "D1": 86400000}[binding.timeframe]
     if start % width or start + width > at:
         fail("ANALYSIS_INPUT_PENDING", "BTCUSD 参考柱未收盘")
     series = bars(db, binding, start + width)
@@ -140,7 +140,7 @@ def sample(db, binding, at):
     quote = acct.snapshot.get("quotes", {}).get("BTCUSD") if acct else None
     if not quote or not 0 <= at - quote["observed_at"] <= 15000:
         fail("QUOTE_STALE", "等待最新 BTCUSD Bid")
-    width = {"H4": 14400000, "D1": 86400000}[binding.timeframe]
+    width = {"M1": MINUTE, "H4": 14400000, "D1": 86400000}[binding.timeframe]
     end = at // width * width
     item = closed(db, binding, end - width, at)
     return {"source": "candle_capture_v1", "observed_at": quote["observed_at"],

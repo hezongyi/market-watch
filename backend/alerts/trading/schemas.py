@@ -217,7 +217,7 @@ class CandleCapture(Input):
     history_version_id: Identifier | None = None
     mapping_id: Identifier | None = None
     calendar: Literal["utc", "ny17"]
-    timeframe: Literal["H4", "D1"]
+    timeframe: Literal["M1", "H4", "D1"]
     period: Literal[14] = 14
     multiplier: Literal["0.3"] = "0.3"
     max_chase_atr: Price

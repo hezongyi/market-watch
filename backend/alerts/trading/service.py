@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 
 from ..storage import now_ms, uid
 from . import models as m
@@ -195,7 +195,14 @@ def state(db, acct, query=None):
             "next_order_offset": query.order_offset + 200 if len(all_orders) > query.order_offset + 200 else None,
             "next_history_offset": query.history_offset + 50 if len(all_history) > query.history_offset + 50 else None,
             "plans_total": db.scalar(select(func.count()).select_from(m.Plan).where(m.Plan.account_id == acct.id))}
-    plans = list(db.scalars(select(m.Plan).where(m.Plan.account_id == acct.id).order_by(m.Plan.id).offset(query.plan_offset).limit(21)))
+    plan_priority = case(
+        (m.Plan.state.in_(("active", "expiring")), 0),
+        (m.Plan.state == "paused_entries", 1),
+        (m.Plan.state.in_(("approved", "draft")), 2),
+        else_=3,
+    )
+    plans = list(db.scalars(select(m.Plan).where(m.Plan.account_id == acct.id)
+        .order_by(plan_priority, m.Plan.id).offset(query.plan_offset).limit(21)))
     page["next_plan_offset"] = query.plan_offset + 20 if len(plans) > 20 else None
     blocked = blockers(acct, now_ms())
     if db.scalar(select(m.Command.id).where(m.Command.account_id == acct.id, m.Command.state == "unknown")):
@@ -299,6 +306,8 @@ def idempotent(db, acct, query, operation):
 
 def save_plan(db, acct, q):
     ensure_mutable(db, acct)
+    if demo_only_capture(acct, q.spec):
+        fail("DEMO_POLICY", "M1 回撤捕捉目前仅可用于模拟账户")
     if q.spec.expires_at <= now_ms():
         fail("PLAN_EXPIRED", "Plan expiry must be in the future")
     if q.plan_id:
@@ -376,6 +385,8 @@ def save_plan(db, acct, q):
 def preview(db, acct, row):
     spec = PlanSpec.model_validate(db.get(m.Revision, (row.id, row.version)).spec)
     issues = [b for b in blockers(acct, now_ms()) if b not in {"ACCOUNT_DISABLED", "TRADING_ALLOWED"}]
+    if demo_only_capture(acct, spec):
+        issues.append("DEMO_POLICY")
     if acct.snapshot.get("protection_conflicts") and any(s.intent.action == "open" for s in spec.steps):
         issues.append("PROTECTION_CHANGED")
     if spec.expires_at <= now_ms():
@@ -450,6 +461,12 @@ def preview(db, acct, row):
             issues.append(error.code)
     return {"plan_id": row.id, "version": row.version, "issues": sorted(set(issues)), "steps": checks,
             "summary": spec.model_dump(mode="json", exclude_unset=True)}
+
+
+def demo_only_capture(acct, spec):
+    """M1 capture is an accelerated demo acceptance mode, never a live plan."""
+    return acct.identity.get("environment") == "live" and any(
+        step.condition.capture and step.condition.capture.timeframe == "M1" for step in spec.steps)
 
 
 def approve_plan(db, acct, q):
