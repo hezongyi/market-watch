@@ -144,6 +144,9 @@ def record_snapshot(db, acct, snapshot, *, check_protection=True):
             rows = sorted(history[ticket].values(), key=lambda o: o["broker_time"])
             fill = live.get(ticket) or next((o for o in rows if o["status"] == "closed"), None)
             if original["status"] == "pending" and fill and fill["order_type"] in {"buy", "sell"} and matches(original, fill):
+                from .positions import fill as record_fill
+                if cmd.payload["action"] == "open" and fill["status"] == "position":
+                    record_fill(db, cmd, fill)
                 event(db, acct, "broker_entry_filled", {"order": fill}, key="fill:" + cmd.id,
                       plan_id=plan_id, command_id=cmd.id)
             for index, order in enumerate(rows):

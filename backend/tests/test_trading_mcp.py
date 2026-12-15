@@ -198,3 +198,30 @@ def test_monthly_performance_is_read_only_and_account_scoped(trading_client):
         assert tool.handler(ctx,tool.input_model(account_id=aid,**args))
         with pytest.raises(CapabilityError):
             tool.handler(ctx,tool.input_model(account_id="ungranted",**args))
+
+
+def test_apply_revision_requires_session_csrf_and_write_grant(trading_client, database, tmp_path):
+    from test_trading_revisions import open_once
+
+    from adapters.mt4.agent.mock import MockTerminal
+
+    client, aid = trading_client
+    terminal = MockTerminal(tmp_path / "revisions.db", snapshot().model_dump())
+    request = open_once(database, aid, terminal)
+    terminal.close()
+    body = request.model_dump()
+    url = f"/api/trading/plans/{request.plan_id}/apply"
+    assert client.post(url, json=body).status_code == 401
+    client.cookies.set("session", "browser")
+    assert client.post(url, json=body).status_code == 403
+    headers = {"X-CSRF-Token": "csrf"}
+    assert client.post(url, json={**body, "plan_id": "other"}, headers=headers).status_code == 422
+    response = client.post(url, json=body, headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.json()["approved_version"] == 2
+    assert client.post(url, json=body, headers=headers).json() == response.json()
+    with database.begin() as db:
+        db.delete(db.get(m.Grant, ("mobile-session", aid)))
+    assert client.post(url, json=body, headers=headers).status_code == 403
+    with pytest.raises(CapabilityError):
+        build_registry().resolve("trading_apply_plan", frozenset({"trading:read", "trading:write"}))

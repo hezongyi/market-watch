@@ -30,8 +30,12 @@ def position_origin(db, acct, plan_id, version, step_id, *, filled=True):
 def remaining_position(db, plan_id, version, original):
     ticket, expected_lots = original["ticket"], Decimal(original["lots"])
     # Walk only explicit broker-confirmed relationships. Never infer from comments.
+    revision = db.get(m.Revision, (plan_id, version))
+    version_filter = m.Command.version == version
+    if revision and revision.spec.get("schema_version") == 2:
+        version_filter = m.Command.version <= version
     related = list(db.scalars(select(m.Command).where(m.Command.plan_id == plan_id,
-                          m.Command.version == version, m.Command.state == "succeeded").order_by(m.Command.updated_at, m.Command.id)))
+                          version_filter, m.Command.state == "succeeded").order_by(m.Command.updated_at, m.Command.id)))
     consumed = set()
     while True:
         # MT4 may retain the ticket after several partial closes. Follow each
@@ -239,7 +243,8 @@ def tick(db, acct):
             if step.after:
                 dependency = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
                     m.Command.version == plan.approved_version, m.Command.step_id == step.after, m.Command.state == "succeeded"))
-                if not dependency:
+                inherited = db.get(m.ConditionState, (plan.id, plan.approved_version, step.after))
+                if not dependency and not (inherited and inherited.evidence.get("confirmed")):
                     continue
             if db.scalar(select(m.Command.id).where(m.Command.plan_id == plan.id,
                                  m.Command.version == plan.approved_version, m.Command.step_id == step.id)):

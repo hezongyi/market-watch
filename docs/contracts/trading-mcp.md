@@ -176,3 +176,11 @@ until the evidence agrees. Chart period selection has no effect on the execution
 - `at_or_above` / `at_or_below` 含等号。每次取新鲜报价判断，不要求前一次位于另一侧。用 `mt4_exit_v1` 比较多单 Bid、空单 Ask，或用 `mt4_r_v1` 比较盈利倍数。分母使用首次确认的入场至初始止损距离，已有仓位使用接管时的止损。已保本的接管仓位请用价格条件。
 - 保本用 `modify` 和 `sl_policy: "entry_break_even_v1"`。部分平仓用 `close` 和 `original_fraction: "0.5"`，清余仓用 `close_remaining: true`。每条至多执行一次，多个条件同时满足时按列表顺序对账执行。规则相互独立，明确依赖用 after。
 - 计划详情返回 timeline，watch.next 为下一待办提示，只有可确定时间的事项提供 next_at。规则到期后停止自动退出，券商已有止损保留。
+
+## v2.3 单持仓换版
+
+同一账户上，`trading_save_plan` 使用 `plan_id` 和最新 `expected_version` 保存候选修订。显式指定 `spec.schema_version=2` 及每步 `module`。原始成交步骤保持不变，`rule_id` 由服务分配。已存在的规则只有本计划可以引用。旧草稿仍使用原摘要和批准入口。
+
+`trading_preview_plan` 返回候选 `digest`、生效版 `approved_version`、持仓结构与管理代次、`steps`、`removed`、`immediate`、`issues`。可复验时返回 `review_digest`。只允许在登录手机会话通过 CSRF 校验后调用 `POST /api/trading/plans/{plan_id}/apply`。请求携带相同的 `plan_id`、`account_id`、`version`、`approved_version`、`digest`、`review_digest` 和 `idempotency_key`。同一请求重试取回原结果。版本过期或持仓、管理关系、即时动作变更时重新预览并交由用户确认。
+
+首批开放单笔已成交入场后的价位或 R 保本、减仓及余仓退出。无唯一成交、原始保护不明、管理权冲突、未核实旧执行或已有未决指令时阻止应用。加仓、多目标和捕捉换版仍受服务端限制。MCP 无批准工具。

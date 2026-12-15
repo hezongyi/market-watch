@@ -164,3 +164,7 @@ docker compose -p mw-dev -f "$launcher" stop trading-worker api web
 ```
 
 部署前后清单保存在开发主机 `~/.local/share/market-watch-dev/updates/oms-lifecycle*-20261207/`。回退时先暂停新增入场、核对余仓和未决指令；只从对应前置清单恢复本轮变更的这三个服务镜像。Windows Demo 的前版 EA 源码和编译文件存放于安装目录 `Private\oms-lifecycle-candidate\previous`。
+
+## 已成交计划追加管理
+
+先在指定账户用 `trading_get_plan` 核对生效版、最新草稿和余仓。保留成交入场及其 ID，把版本化保护、平仓条件和期限写到同一计划的草稿。调用 `trading_preview_plan`，说明持仓、报价侧、阈值、预计数量、立即动作和阻断项。用户在手机审阅并批准应用后，重新取得生效版、`watch.next`、`rules` 和原指令，核对执行状态。切勿通过再次提交入场来启动管理。已有草稿期间旧批准版继续按原有状态运行。

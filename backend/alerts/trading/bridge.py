@@ -128,9 +128,12 @@ def dispatch(db, acct, generation):
     rev = db.get(m.Revision, (cmd.plan_id, cmd.version))
     from ..capabilities.context import CapabilityError
     try:
+        if plan.approved_version != cmd.version:
+            fail("NOT_APPROVED", "Approved version changed")
+        if rev.spec.get("schema_version") == 2:
+            from .revisions import verify_run
+            verify_run(db, acct, cmd)
         if adds_risk(cmd.payload):
-            if plan.approved_version != cmd.version:
-                fail("NOT_APPROVED", "Approved version changed")
             require_runtime(db, rev.spec, acct.id)
             recheck_entry(db, acct, cmd, rev)
         check_intent(acct, cmd.payload, now_ms(), risk_limit=rev.spec["max_account_risk_usd"])
@@ -240,9 +243,11 @@ def receipt(db, acct, generation, body):
     changed = cmd.state != body.state
     cmd.state, cmd.result, cmd.updated_at = body.state, body.evidence, now_ms()
     if changed and body.state == "succeeded" and acct.snapshot:
+        from .positions import confirmed
         from .reconciliation import record_snapshot
 
         db.flush()
+        confirmed(db, cmd)
         record_snapshot(db, acct, acct.snapshot, check_protection=False)
         observed_order = body.evidence.get("remaining_order") or body.evidence["order"]
         acct.snapshot = {**acct.snapshot, "reconcile_next_snapshot": {"at": cmd.updated_at, "order": observed_order}}

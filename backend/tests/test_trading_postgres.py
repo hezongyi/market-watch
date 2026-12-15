@@ -261,7 +261,7 @@ def test_predecessor_migration_preserves_market_and_is_repeatable(pg):
     command.upgrade(config, "head")
     command.upgrade(config, "head")
     with engine.connect() as connection:
-        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "bk66_oms_plan_history_merge"
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "bk67_oms_positions"
         assert connection.scalar(text("SELECT value FROM preferences WHERE key='trading-fixture-kept'")) == {"kept": True}
         plan = connection.execute(text("SELECT enabled, next_run_at, revision FROM briefing_plans WHERE id='daily-morning'")).one()
         assert tuple(plan) == (False, None, 5)
@@ -275,3 +275,38 @@ def test_predecessor_migration_preserves_market_and_is_repeatable(pg):
     aid, _ = seed(engine, factory)
     with factory() as db:
         assert service.state(db, service.account(db, aid))["identity"]["environment"] == "demo"
+
+
+def test_concurrent_amendment_does_not_duplicate_authority(pg, tmp_path):
+    from conftest import trading_heartbeats
+    from test_trading_revisions import open_once
+
+    from adapters.mt4.agent.mock import MockTerminal
+
+    engine, factory = pg
+    Base.metadata.create_all(engine)
+    trading_heartbeats(factory)
+    snap = snapshot()
+    with factory.begin() as db:
+        acct = m.Account(identity=snap.identity.model_dump(), token_hash=bridge.digest_token("test"),
+            enabled=True, snapshot=snap.model_dump(), generation=1, observed_at=snap.captured_at, sequence=1)
+        db.add(acct)
+        db.flush()
+        aid = acct.id
+    terminal = MockTerminal(tmp_path / "demo.db", snap.model_dump())
+    q = open_once(factory, aid, terminal)
+    terminal.close()
+    barrier = threading.Barrier(4)
+
+    def apply(_):
+        barrier.wait(timeout=10)
+        with factory.begin() as db:
+            return service.idempotent(db, service.account(db, aid), q, service.apply_plan)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(apply, range(4)))
+    assert all(result == results[0] for result in results)
+    with factory.begin() as db:
+        assert db.scalar(select(m.Plan.approved_version)) == 2
+        assert list(db.scalars(select(m.Assignment.generation).where(m.Assignment.ended_at.is_(None)))) == [2]
+        assert len(list(db.scalars(select(m.Command)))) == 1

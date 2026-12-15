@@ -253,6 +253,7 @@ def plan_view(db, row, *, with_broker_review=True):
         submitted = {c.step_id for c in commands if c.version == row.approved_version}
         submitted.update(c.step_id for c in conditions if c.evidence.get("entry_skipped") or c.evidence.get("consumed"))
         filled = {c.step_id for c in commands if c.version == row.approved_version and c.state == "succeeded"}
+        filled.update(c.step_id for c in conditions if c.evidence.get("confirmed"))
         live = bool(review["broker_review"]["orders"])
         cutoff = approved and (approved.spec.get("entry_deadline") or approved.spec["expires_at"])
         review["broker_review"]["next_steps"] = [
@@ -263,9 +264,17 @@ def plan_view(db, row, *, with_broker_review=True):
             and (not s["intent"].get("position_step") or live)]
     capture_step = next((s for s in (approved or revision).spec["steps"]
                          if (s.get("condition") or {}).get("capture")), None)
-    if capture_step or (approved or revision).spec.get("attached"):
-        step_id = capture_step["id"] if capture_step else "holding"
+    managed = next((c for c in conditions if c.evidence.get("position_id") and c.evidence.get("anchor")), None)
+    if capture_step or (approved or revision).spec.get("attached") or managed:
+        step_id = managed.step_id if managed else capture_step["id"] if capture_step else "holding"
         evidence = next((c.evidence for c in conditions if c.step_id == step_id), {})
+        if managed:
+            anchor = evidence["anchor"]
+            evidence = {**evidence, "status": "managing", "entry": anchor["open_price"],
+                        "initial_sl": anchor["sl"], "lots": anchor["lots"]}
+            if with_broker_review:
+                from .revisions import rule_details
+                review["rules"] = rule_details(row, approved.spec, anchor, commands, conditions)
         review["watch"] = {k: evidence[k] for k in ("status", "entry", "initial_sl", "lots", "reference_start",
                            "trigger_bar_start", "filled", "ticket", "protection_sl", "protection_status", "native_deadline", "current_sl",
                            "reason", "waiting_for") if k in evidence}
@@ -273,6 +282,10 @@ def plan_view(db, row, *, with_broker_review=True):
             review["watch"]["waiting_for"] = "RESULT_UNKNOWN"
         from .position_watch import next_action
         review["watch"].update(next_action(row, (approved or revision).spec, evidence, commands, conditions))
+        if managed and review.get("rules"):
+            waiting = next((rule for rule in review["rules"] if rule["state"] == "waiting"), None)
+            if waiting and row.state in {"active", "paused_entries"} and not any(c.state in ACTIVE for c in commands):
+                review["watch"]["next"] = f"{waiting['side']} {waiting['comparison']} {waiting['level']} · {waiting['label']}"
         if row.state in {"active", "paused_entries"} and any(
                 c.state in {"rejected", "expired"} and c.step_id in {
                     s["id"] for s in approved.spec["steps"] if s["intent"].get("position_step")}
@@ -319,6 +332,9 @@ def save_plan(db, acct, q):
         fail("VERSION_CONFLICT", "Reload current plan before editing")
     row.version += 1
     spec = q.spec.model_dump(mode="json", exclude_unset=True)
+    if q.spec.schema_version == 2:
+        from .revisions import identify
+        identify(db, row, spec)
     # Explicit source references also participate in normal history reclamation fences.
     for index, step in enumerate(q.spec.steps):
         if step.condition.drawing:
@@ -382,7 +398,16 @@ def save_plan(db, acct, q):
     return plan_view(db, row)
 
 
+def apply_plan(db, acct, q):
+    from .revisions import apply
+    ensure_mutable(db, acct)
+    return apply(db, acct, plan(db, acct, q.plan_id), q)
+
+
 def preview(db, acct, row):
+    if db.get(m.Revision, (row.id, row.version)).spec.get("schema_version") == 2:
+        from .revisions import review
+        return review(db, acct, row)
     spec = PlanSpec.model_validate(db.get(m.Revision, (row.id, row.version)).spec)
     issues = [b for b in blockers(acct, now_ms()) if b not in {"ACCOUNT_DISABLED", "TRADING_ALLOWED"}]
     if demo_only_capture(acct, spec):
@@ -479,6 +504,8 @@ def approve_plan(db, acct, q):
         return plan_view(db, row)
     if row.approved_version and row.approved_version != q.version:
         fail("APPROVAL_IN_USE", "Create a separate plan while an approved revision has exposure")
+    if rev.spec.get("schema_version") == 2:
+        fail("REVIEW_REQUIRED", "新版规则需通过差异审阅批准")
     blocked = blockers(acct, now_ms())
     if blocked:
         fail("PREVIEW_BLOCKED", ", ".join(blocked))
@@ -542,6 +569,8 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
     cutoff = spec.entry_deadline or spec.expires_at
     if step.intent.action == "open":
         condition_state = db.get(m.ConditionState, (row.id, q.version, step.id))
+        if condition_state and condition_state.evidence.get("consumed"):
+            fail("ENTRY_LOCKED", "原始入场已成交")
         if condition_state and condition_state.evidence.get("entry_skipped"):
             fail("ENTRY_SKIPPED", "Approved quantity could not support the planned exits")
     if step.intent.action == "open" and now_ms() >= cutoff:
@@ -561,7 +590,8 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
     if step.after:
         dependency = db.scalar(select(m.Command).where(m.Command.plan_id == row.id,
                            m.Command.version == q.version, m.Command.step_id == step.after))
-        if not dependency or dependency.state != "succeeded":
+        inherited = db.get(m.ConditionState, (row.id, q.version, step.after))
+        if not (inherited and inherited.evidence.get("confirmed")) and (not dependency or dependency.state != "succeeded"):
             fail("DEPENDENCY_PENDING", "Previous step has not been confirmed")
     if db.scalar(select(m.Command.id).where(m.Command.account_id == acct.id, m.Command.state.in_(ACTIVE))):
         fail("RECONCILIATION_REQUIRED", "An account command is pending or unknown; do not resubmit")

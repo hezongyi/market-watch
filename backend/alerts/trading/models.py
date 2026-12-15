@@ -182,3 +182,96 @@ class ArchiveEvidence(Base):
     source: Mapped[str] = mapped_column(String(24))
     locator: Mapped[str] = mapped_column(String(150))
     facts: Mapped[dict] = mapped_column(JSON)
+
+
+class TradingGroup(Base):
+    __tablename__ = "trading_groups"
+    __table_args__ = (UniqueConstraint("account_id", "id"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    account_id: Mapped[str] = mapped_column(ForeignKey("trading_accounts.id"))
+    symbol: Mapped[str] = mapped_column(String(32))
+    direction: Mapped[str] = mapped_column(String(8))
+    budget: Mapped[dict] = mapped_column(JSON, default=dict)
+    adds: Mapped[int] = mapped_column(default=0)
+
+
+class Position(Base):
+    __tablename__ = "trading_positions"
+    __table_args__ = (
+        UniqueConstraint("account_id", "id"),
+        UniqueConstraint("account_id", "origin_key"),
+        ForeignKeyConstraint(["account_id", "group_id"], ["trading_groups.account_id", "trading_groups.id"]),
+        ForeignKeyConstraint(["account_id", "source_plan_id"], ["trading_plans.account_id", "trading_plans.id"]),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    account_id: Mapped[str] = mapped_column(String(36))
+    group_id: Mapped[str] = mapped_column(String(36))
+    source_plan_id: Mapped[str | None] = mapped_column(String(36))
+    origin_key: Mapped[str] = mapped_column(String(100))
+    anchor: Mapped[dict] = mapped_column(JSON)
+    remaining_lots: Mapped[str] = mapped_column(String(32))
+    ticket: Mapped[str] = mapped_column(String(100))
+    status: Mapped[str] = mapped_column(String(24), default="open")
+
+
+class Assignment(Base):
+    __tablename__ = "trading_assignments"
+    account_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    position_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    generation: Mapped[int] = mapped_column(primary_key=True)
+    plan_id: Mapped[str] = mapped_column(String(36))
+    version: Mapped[int]
+    started_at: Mapped[int] = mapped_column(BigInteger, default=now_ms)
+    ended_at: Mapped[int | None] = mapped_column(BigInteger)
+    handoff_id: Mapped[str | None] = mapped_column(String(36))
+    __table_args__ = (
+        ForeignKeyConstraint(["account_id", "position_id"], ["trading_positions.account_id", "trading_positions.id"]),
+        ForeignKeyConstraint(["account_id", "plan_id"], ["trading_plans.account_id", "trading_plans.id"]),
+        ForeignKeyConstraint(["plan_id", "version"], ["trading_revisions.plan_id", "trading_revisions.version"]),
+        Index("uq_current_position_manager", "account_id", "position_id", unique=True,
+              postgresql_where=ended_at.is_(None), sqlite_where=ended_at.is_(None)),
+    )
+
+
+class RuleRun(Base):
+    __tablename__ = "trading_rule_runs"
+    __table_args__ = (
+        UniqueConstraint("account_id", "rule_id", "target_id", "ordinal"),
+        ForeignKeyConstraint(["account_id", "plan_id"], ["trading_plans.account_id", "trading_plans.id"]),
+        ForeignKeyConstraint(["plan_id", "version"], ["trading_revisions.plan_id", "trading_revisions.version"]),
+        ForeignKeyConstraint(["account_id", "position_id", "generation"],
+                             ["trading_assignments.account_id", "trading_assignments.position_id",
+                              "trading_assignments.generation"]),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    account_id: Mapped[str] = mapped_column(String(36))
+    rule_id: Mapped[str] = mapped_column(String(36))
+    target_id: Mapped[str] = mapped_column(String(36))
+    ordinal: Mapped[int] = mapped_column(default=1)
+    plan_id: Mapped[str] = mapped_column(String(36))
+    version: Mapped[int]
+    original_version: Mapped[int]
+    position_id: Mapped[str | None] = mapped_column(String(36))
+    generation: Mapped[int | None]
+    command_id: Mapped[str | None] = mapped_column(ForeignKey("trading_commands.id"), unique=True)
+    evidence: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class PositionOrder(Base):
+    __tablename__ = "trading_position_orders"
+    __table_args__ = (
+        ForeignKeyConstraint(["account_id", "position_id"], ["trading_positions.account_id", "trading_positions.id"]),
+        UniqueConstraint("account_id", "command_id"),
+        UniqueConstraint("account_id", "archive_id"),
+        Index("ix_position_ticket_identity", "account_id", "ticket", "symbol", "opened"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    account_id: Mapped[str] = mapped_column(String(36))
+    position_id: Mapped[str] = mapped_column(String(36))
+    command_id: Mapped[str | None] = mapped_column(ForeignKey("trading_commands.id"))
+    archive_id: Mapped[str | None] = mapped_column(ForeignKey("trading_archive_orders.id"))
+    ticket: Mapped[str] = mapped_column(String(100))
+    previous_ticket: Mapped[str | None] = mapped_column(String(100))
+    symbol: Mapped[str] = mapped_column(String(32))
+    opened: Mapped[str | None] = mapped_column(String(32))
+    facts: Mapped[dict] = mapped_column(JSON)

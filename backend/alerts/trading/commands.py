@@ -25,8 +25,15 @@ def register(db, acct, plan, spec, step, payload, *, at, request_id, command_ste
                     plan_id=plan.id, version=plan.approved_version, step_id=command_step,
                     intent_hash=intent_hash, payload=payload, state="accepted",
                     expires_at=min(deadline, at + 30000), updated_at=at)
+    run = None
+    if spec.schema_version == 2:
+        from .revisions import bind_run
+        run = bind_run(db, acct, plan, step, cmd, evidence)
     db.add(cmd)
     db.flush()
+    if run:
+        db.add(run)
+        db.flush()
     event(db, acct, "command_accepted", {"state": "accepted", **evidence},
           plan_id=plan.id, command_id=cmd.id)
     return cmd

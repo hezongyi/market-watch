@@ -273,6 +273,12 @@ class Condition(Input):
 
 
 class Step(Input):
+    module: Literal["entry", "protection", "add", "exit"] | None = None
+    rule_id: Identifier | None = None
+    trigger: Identifier | None = None
+    targets: list[Identifier] = Field(default_factory=list, max_length=30)
+    priority: int = Field(default=0, ge=0, le=100)
+    occurrences: Literal[1] = 1
     id: str = Field(min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_-]+$")
     after: str | None = None
     condition: Condition = Field(default_factory=Condition)
@@ -286,6 +292,12 @@ class PositionBinding(Input):
 
 
 class PlanSpec(Input):
+    schema_version: Literal[1, 2] = 1
+    idea: str = Field(default="", max_length=2000)
+    positions: dict[Identifier, Identifier] = Field(default_factory=dict, max_length=30)
+    group_budget_usd: Price | None = None
+    add_deadline: int | None = Field(default=None, gt=0)
+    max_adds: int = Field(default=0, ge=0, le=29)
     attached: PositionBinding | None = None
     title: str = Field(min_length=1, max_length=120)
     expires_at: int = Field(gt=0)
@@ -298,6 +310,23 @@ class PlanSpec(Input):
     def ordered_steps(self):
         if self.entry_deadline and self.entry_deadline > self.expires_at:
             raise ValueError("Entry deadline must not exceed management expiry")
+        if self.schema_version == 1:
+            if self.model_fields_set & {"idea", "positions", "group_budget_usd", "add_deadline", "max_adds"} or any(
+                st.model_fields_set & {"module", "rule_id", "trigger", "targets", "priority", "occurrences"}
+                for st in self.steps
+            ):
+                raise ValueError("Module fields require schema_version=2")
+        else:
+            actions = {"entry": {"open", "cancel"}, "protection": {"modify"}, "add": {"open"}, "exit": {"close"}}
+            if self.add_deadline and self.add_deadline > self.expires_at:
+                raise ValueError("Invalid add deadline")
+            if self.group_budget_usd is not None and Decimal(self.group_budget_usd) <= 0:
+                raise ValueError("Invalid budget")
+            for step in self.steps:
+                if step.intent.action not in actions.get(step.module, set()) or step.id in self.positions:
+                    raise ValueError("Rule module must match its action and have a distinct ID")
+                if step.module == "add" and step.intent.order_type not in {"buy", "sell"}:
+                    raise ValueError("Adds require a protected market order")
         seen = set()
         entries = {"holding": self.attached.symbol} if self.attached else {}
         fractions = {}
@@ -308,13 +337,13 @@ class PlanSpec(Input):
             if self.attached and (step.id == "holding" or step.intent.position_step != "holding"
                                   or step.condition.kind not in {"at_or_above", "at_or_below"}):
                 raise ValueError("An attached plan may only manage its confirmed holding")
-            if step.condition.kind in {"at_or_above", "at_or_below"} and (
+            if step.module != "add" and step.condition.kind in {"at_or_above", "at_or_below"} and (
                     not step.intent.position_step or (step.intent.action != "close" and
                     step.intent.sl_policy != "entry_break_even_v1") or step.intent.tp is not None
                     or step.intent.price is not None):
                 raise ValueError("Level actions require managed exit or break-even")
             seen.add(step.id)
-            if step.condition.source == "mt4_r_v1" and not step.intent.position_step:
+            if step.module != "add" and step.condition.source == "mt4_r_v1" and not step.intent.position_step:
                 raise ValueError("R conditions require a managed original-position reference")
             if step.condition.drawing and (step.intent.action != "close" or not step.intent.position_step):
                 raise ValueError("Drawing alerts may only trigger exits of an approved position")
@@ -343,6 +372,8 @@ class PlanSpec(Input):
                 entries[step.id] = step.intent.symbol
             if step.intent.position_step:
                 ref = step.intent.position_step
+                if ref in self.positions:
+                    entries.setdefault(ref, step.intent.symbol)
                 if ref not in entries or ref == step.id:
                     raise ValueError("Position reference must name an earlier approved opening step")
                 if entries[ref] != step.intent.symbol:
@@ -406,6 +437,11 @@ class ApprovePlan(PlanQuery):
     version: int = Field(gt=0)
     digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     idempotency_key: Identifier
+
+
+class ApplyPlan(ApprovePlan):
+    approved_version: int = Field(gt=0)
+    review_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 class SubmitCommand(PlanQuery):
