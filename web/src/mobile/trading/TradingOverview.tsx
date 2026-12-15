@@ -4,12 +4,14 @@ import { Info } from "lucide-react";
 import { errorMessage } from "../../api";
 import MobileSelect from "../MobileSelect";
 import MobileSheet from "../MobileSheet";
-import { Button } from "../components/ui/button";
 import { displayTime } from "../displayTime";
 import EquityChart from "./EquityChart";
 import MonthlyPnl, {type MonthlySelection} from "./MonthlyPnl";
 import { money } from "./format";
 import { equityReadingKeys, trading, type EquityReading, type TradingSession, type Account } from "./trading";
+import { planPresentation } from "./planPresentation";
+import { plansForTicket } from "./trading";
+import { Button } from "../components/ui/button";
 
 // Disk restoration only supplies display values. A newer broker read always wins.
 function useLastReading(session: TradingSession, key: string) {
@@ -28,8 +30,9 @@ function useLastReading(session: TradingSession, key: string) {
   return session.readings.get(key);
 }
 
-export default function TradingOverview({ session, account, online, unavailable, active, refresh, changed, selectMonth }: {
+export default function TradingOverview({ session, account, online, unavailable, active, refresh, changed, selectMonth, openPlans, openOrders, openAttention, openHistory, verifiedRead }: {
   session: TradingSession; account: Account; online: boolean; unavailable: boolean; active: boolean; refresh: number; changed(): void; selectMonth(value:MonthlySelection):void;
+  openPlans(): void; openOrders(group: "position" | "pending"): void; openAttention(): void; openHistory(): void; verifiedRead: boolean;
 }) {
   const [details, setDetails] = useState(false);
   const [confirm, setConfirm] = useState<{ at: number; key: string }>();
@@ -62,9 +65,27 @@ export default function TradingOverview({ session, account, online, unavailable,
   }
 
   const monthly = <MonthlyPnl accountId={account.id} currency={currency} active={active && online} refresh={refresh} hour={Math.floor((snapshot.captured_at || 0) / 3600000)} select={selectMonth}/>;
-  if (account.identity.environment==="archived") return <><EquityChart archived session={session} accountId={account.id} currency={currency}
-    active={active && online} year={new Date().getFullYear()} refresh={refresh} complete hour={0} />{monthly}</>;
+  const loaded = verifiedRead;
+  const count = (value: number, partial: boolean) => !loaded || !online ? "—" : `${partial ? "≥" : ""}${value}`;
+  const ordersPartial = account.page?.next_order_offset != null || !snapshot.complete;
+  const plansPartial = account.page?.next_plan_offset != null;
+  const partial = ordersPartial || plansPartial;
+  const status = !online ? "当前离线 · 显示上次读取的数据" : unavailable ? "数据可能已过期 · 保留上次读取的状态" : !loaded ? "正在读取账户数据" : partial ? "数据未完整 · 数量按已加载内容显示" : "";
+  const conflictedPlans = new Set(Object.keys(snapshot.protection_conflicts || {}).flatMap(ticket => plansForTicket(account.plans, ticket).map(p => p.id)));
+  const attentionPlans = account.plans.filter(p => conflictedPlans.has(p.id) || ["unknown", "review", "blocked"].includes(planPresentation(p).tone));
+  const watchingCount = account.plans.filter(p => ["active", "expiring"].includes(p.state) && ["watching", "waiting"].includes(p.supervision?.status || "")).length;
+  if (account.identity.environment==="archived") return <>
+    {active && status && <div className="trading-overview-status" role="status">{status}</div>}
+    <section className="trading-archive-overview" aria-label="归档账户">
+      <strong>账户已归档</strong>
+      <span>实时值守、持仓和挂单不可用</span>
+      <Button variant="outline" onClick={openHistory}>查看历史订单与资金流水</Button>
+    </section>
+    <EquityChart archived session={session} accountId={account.id} currency={currency}
+      active={active && online} year={new Date().getFullYear()} refresh={refresh} complete hour={0} />{monthly}
+  </>;
   return <>
+    {active && status && <div className="trading-overview-status" role="status">{status}</div>}
     <section className="trading-assets" aria-label="账户资金">
       <button type="button" className="equity-head" onClick={() => setDetails(true)} aria-haspopup="dialog">
         <span className="equity-primary"><span className="equity-label">真实权益 <small>{currency}</small> <Info size={13} /></span>
@@ -75,9 +96,17 @@ export default function TradingOverview({ session, account, online, unavailable,
       <dl className="equity-facts">{[["账户权益", snapshot.equity], ["余额", snapshot.balance], ["可用保证金", snapshot.free_margin]].map(([label, amount]) =>
         <div key={label}><dt>{label}</dt><dd>{amount == null ? "—" : money(amount)}</dd></div>)}</dl>
     </section>
+    <section className="trading-runtime-summary" aria-label="OMS运行摘要">
+      <button type="button" disabled={!online} onClick={openPlans}><strong>{count(watchingCount, plansPartial)}</strong><span>值守计划</span></button>
+      <button type="button" disabled={!online} onClick={() => openOrders("position")}><strong>{count(snapshot.orders.filter(o => o.status === "position").length, ordersPartial)}</strong><span>持仓</span></button>
+      <button type="button" disabled={!online} onClick={() => openOrders("pending")}><strong>{count(snapshot.orders.filter(o => o.status === "pending").length, ordersPartial)}</strong><span>挂单</span></button>
+    </section>
     <EquityChart key={account.id} session={session} accountId={account.id} currency={currency} active={active && online} year={risk?.calendar_year ?? risk?.year ?? new Date().getFullYear()}
       refresh={refresh} complete={!!risk?.hour_complete} hour={Math.floor((snapshot.captured_at || 0) / 3600000)} />
     {monthly}
+    {attentionPlans.length > 0 && <button className="trading-attention-summary" type="button" disabled={!online} onClick={openAttention}>
+      <strong>需要处理 {attentionPlans.length}{plansPartial ? "+" : ""} 项</strong><span>{attentionPlans.slice(0, 2).map(p => conflictedPlans.has(p.id) ? "券商保护待核对" : planPresentation(p).detail).join(" · ")}</span>
+    </button>}
     <MobileSheet title={confirm ? "恢复本账户开仓？" : "真实权益与年度回撤"} open={details} dismissible={!busy} close={close}>
       <div className="mobile-trading equity-detail">
         {confirm ? <p>恢复后，已批准计划可以继续新增风险。每次提交仍会试算年度回撤。</p> : <>

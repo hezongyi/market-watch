@@ -689,11 +689,15 @@ export default function MobileApp() {
               className={(location.pathname === "/data" ? "/more" : location.pathname) === path ? "active" : undefined}
               aria-current={location.pathname === path ? "page" : location.pathname === "/data" && path === "/more" ? "location" : undefined}
               onClick={(event) => {
-                if (location.pathname !== "/chart" || path === "/chart") return;
+                if (location.pathname !== "/chart" || path === "/chart") {
+                  if (path !== location.pathname) setRecords(false);
+                  return;
+                }
                 event.preventDefault();
                 void (async () => {
                   if (!chart.current || (await chart.current.canLeave())) {
                     await flush();
+                    setRecords(false);
                     navigate(path);
                   }
                 })().catch((error) => report(String(error)));

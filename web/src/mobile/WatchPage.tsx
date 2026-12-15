@@ -12,6 +12,7 @@ import {
 import {
   ChevronDown,
   ChevronRight,
+  Activity,
   RefreshCw,
   Folder,
   Layers3,
@@ -182,7 +183,8 @@ function Spark({
         title={current?.preparation_error || current?.reason || label}
         aria-label={label}
       >
-        {label}
+        <Activity aria-hidden="true" />
+        <span>{label}</span>
       </span>
     );
   }
@@ -933,7 +935,7 @@ export default function WatchPage({
           <span>{cacheStatus}</span>
         </div>
       )}
-      <div className="mobile-pull-refresh" style={{height: refreshing ? PULL_THRESHOLD : pullDistance}} aria-live="polite" data-refreshing={refreshing || undefined}>
+      <div className="mobile-pull-refresh" style={{height: refreshing ? PULL_THRESHOLD : pullDistance}} aria-live="polite" data-refreshing={refreshing || undefined} data-pulling={pullDistance > 0 && !refreshing || undefined}>
         {(refreshing || pullDistance > 8) && <><RefreshCw aria-hidden="true" style={refreshing ? undefined : {transform:`rotate(${pullDistance * 3}deg)`}} /><span>{refreshing ? "正在刷新…" : pullDistance >= PULL_THRESHOLD ? "松开刷新" : "下拉刷新"}</span></>}
       </div>
       <div

@@ -1,0 +1,203 @@
+import importlib.util
+from pathlib import Path
+
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from alerts.trading import models as m
+from alerts.trading.order_links import record_event
+from alerts.trading.plan_history import history
+from alerts.trading.schemas import PlanHistoryQuery
+from sqlalchemy import select
+from test_trading_archive import setup_db
+
+
+def plan(db, account, ident):
+    row = m.Plan(id=ident, account_id=account.id, version=1, approved_version=1, state="active")
+    db.add(row)
+    db.add(m.Revision(plan_id=ident, version=1, account_id=account.id,
+                      spec={"title": ident, "steps": []}, digest="a" * 64))
+    db.flush()
+    return row
+
+
+def command(db, account, plan_id, ident, payload, result=None):
+    row = m.Command(id=ident, account_id=account.id, request_id=ident, plan_id=plan_id,
+                    version=1, step_id="entry", intent_hash="b" * 64,
+                    payload=payload, state="succeeded", generation=1, expires_at=1,
+                    result=result)
+    db.add(row)
+    db.flush()
+    return row
+
+
+def test_open_receipt_creates_explicit_trade_reference_and_keeps_partial_legs_same_lifecycle():
+    engine, db, account = setup_db()
+    account.identity = {**account.identity, "environment": "demo"}
+    row = plan(db, account, "plan-1")
+    cmd = command(db, account, row.id, "cmd-1", {"action": "open", "symbol": "EURUSD"})
+    order = {"ticket": "7", "symbol": "EURUSD", "order_type": "buy", "open_time": "2026-01-02 10:00:00"}
+    record_event(db, account, event_id="event-1", kind="command_succeeded",
+                 payload={"result": {"order": order}}, plan_id=row.id, command_id=cmd.id)
+    links = list(db.scalars(select(m.PlanOrderReference)))
+    assert len(links) == 1
+    assert (links[0].ticket, links[0].symbol, links[0].opened) == ("7", "EURUSD", "2026-01-02 10:00:00")
+    assert links[0].relation == "opened_by_plan"
+    engine.dispose()
+
+
+def test_unknown_open_receipt_does_not_establish_order_origin():
+    engine, db, account = setup_db()
+    row = plan(db, account, "plan-unknown")
+    cmd = command(db, account, row.id, "cmd-unknown", {"action": "open", "symbol": "EURUSD"})
+    order = {"ticket": "7", "symbol": "EURUSD", "order_type": "buy", "open_time": "2026-01-02 10:00:00"}
+    record_event(db, account, event_id="event-unknown", kind="command_unknown",
+                 payload={"result": {"order": order}}, plan_id=row.id, command_id=cmd.id)
+    assert list(db.scalars(select(m.PlanOrderReference))) == []
+    engine.dispose()
+
+
+def test_append_only_unknown_bridge_receipt_does_not_establish_order_relation():
+    engine, db, account = setup_db()
+    row = plan(db, account, "plan-late-receipt")
+    command(db, account, row.id, "cmd-late-receipt", {"action": "open", "symbol": "EURUSD"})
+    order = {"ticket": "7", "symbol": "EURUSD", "order_type": "buy", "open_time": "2026-01-02 10:00:00"}
+    record_event(db, account, event_id="receipt-unknown", kind="bridge_receipt",
+                 payload={"state": "unknown", "evidence": {"order": order}},
+                 plan_id=row.id, command_id="cmd-late-receipt")
+    assert list(db.scalars(select(m.PlanOrderReference))) == []
+    engine.dispose()
+
+
+def test_open_position_uses_broker_time_when_open_time_is_omitted():
+    engine, db, account = setup_db()
+    account.identity = {**account.identity, "environment": "demo"}
+    row = plan(db, account, "plan-broker-time")
+    cmd = command(db, account, row.id, "cmd-broker-time", {"action": "open", "symbol": "EURUSD"})
+    order = {"ticket": "12", "symbol": "EURUSD", "order_type": "buy",
+             "status": "position", "broker_time": "2026.01.02 10:00:00"}
+    record_event(db, account, event_id="event-broker-time", kind="command_succeeded",
+                 payload={"result": {"order": order}}, plan_id=row.id, command_id=cmd.id)
+    ref = db.scalar(select(m.PlanOrderReference))
+    assert ref.opened == "2026-01-02 10:00:00"
+    engine.dispose()
+
+
+def test_ticket_target_requires_one_known_opening_lifecycle():
+    engine, db, account = setup_db()
+    account.identity = {**account.identity, "environment": "demo"}
+    account.snapshot = {"orders": [], "history": []}
+    row = plan(db, account, "plan-target")
+    for ident, opened in (("archive-1", "2026-01-02 10:00:00"), ("archive-2", "2026-01-03 10:00:00")):
+        db.add(m.ArchiveOrder(id=ident, account_id=account.id, ticket="7", kind="closed",
+                              symbol="EURUSD", opened=opened, ended="2026-01-04 10:00:00", facts={}))
+    db.flush()
+    cmd = command(db, account, row.id, "cmd-target", {"action": "close", "ticket": "7", "symbol": "EURUSD"})
+    record_event(db, account, event_id="event-target", kind="command_accepted",
+                 payload={}, plan_id=row.id, command_id=cmd.id)
+    refs = list(db.scalars(select(m.PlanOrderReference)))
+    assert len(refs) == 1
+    assert refs[0].opened is None
+    assert refs[0].relation == "referenced_by_plan"
+    engine.dispose()
+
+
+def test_ticket_target_resolves_when_archive_proves_single_opening():
+    engine, db, account = setup_db()
+    row = plan(db, account, "plan-target-exact")
+    db.add(m.ArchiveOrder(id="archive-one", account_id=account.id, ticket="8", kind="closed",
+                          symbol="XAUUSD", opened="2026-01-02 10:00:00", ended="2026-01-04 10:00:00", facts={}))
+    db.flush()
+    cmd = command(db, account, row.id, "cmd-target-exact", {"action": "close", "ticket": "8", "symbol": "XAUUSD"})
+    record_event(db, account, event_id="event-target-exact", kind="command_accepted",
+                 payload={}, plan_id=row.id, command_id=cmd.id)
+    ref = db.scalar(select(m.PlanOrderReference))
+    assert ref.opened == "2026-01-02 10:00:00"
+    engine.dispose()
+
+
+def test_plan_history_links_only_exact_lifecycle_and_sums_partial_closes():
+    engine, db, account = setup_db()
+    row = plan(db, account, "plan-history")
+    db.get(m.Revision, (row.id, 1)).spec = {"title": "EURUSD 计划", "steps": []}
+    db.add(m.PlanOrderReference(id="ref-exact", account_id=account.id, plan_id=row.id,
+        step_id="entry", ticket="9", symbol="EURUSD", order_type="buy",
+        opened="2026-02-01 10:00:00", relation="opened_by_plan", evidence_kind="command_succeeded",
+        evidence_id="event-9"))
+    for ident, ended, profit in (("close-a", "2026-02-02 10:00:00", "6"),
+                                 ("close-b", "2026-02-03 10:00:00", "4")):
+        db.add(m.ArchiveOrder(id=ident, account_id=account.id, ticket="9", kind="closed",
+            symbol="EURUSD", opened="2026-02-01 10:00:00", ended=ended,
+            facts={"profit": profit, "commission": "-1", "swap": "0", "sources": ["bridge"]}))
+    # A reused ticket on another opening lifecycle must stay outside the plan.
+    db.add(m.ArchiveOrder(id="reused", account_id=account.id, ticket="9", kind="closed",
+        symbol="EURUSD", opened="2026-01-01 10:00:00", ended="2026-02-04 10:00:00",
+        facts={"profit": "100", "commission": "0", "swap": "0", "sources": ["bridge"]}))
+    db.flush()
+    result = history(db, account, PlanHistoryQuery(account_id=account.id))
+    assert result["coverage"] == {"closed_orders": 3, "linked_orders": 2,
+        "unlinked_orders": 1, "ambiguous_orders": 0, "plans_with_linked_orders": 1}
+    assert result["items"][0]["order_count"] == 2
+    assert result["items"][0]["net"] == "8.0000000000"
+    assert result["items"][0]["net_complete"] is True
+    engine.dispose()
+
+
+def test_plan_history_with_ambiguous_plan_evidence_excludes_order_from_both():
+    engine, db, account = setup_db()
+    first, second = plan(db, account, "plan-a"), plan(db, account, "plan-b")
+    for idx, row in enumerate((first, second)):
+        db.add(m.PlanOrderReference(id=f"ref-{idx}", account_id=account.id, plan_id=row.id,
+            step_id="holding", ticket="10", symbol="XAUUSD", order_type="sell",
+            opened="2026-02-01 10:00:00", relation="managed_by_plan", evidence_kind="attachment",
+            evidence_id=f"event-{idx}"))
+    db.add(m.ArchiveOrder(id="close-amb", account_id=account.id, ticket="10", kind="closed",
+        symbol="XAUUSD", opened="2026-02-01 10:00:00", ended="2026-02-02 10:00:00",
+        facts={"profit": "15", "commission": "0", "swap": "0", "sources": ["bridge"]}))
+    db.flush()
+    result = history(db, account, PlanHistoryQuery(account_id=account.id))
+    assert result["items"] == []
+    assert result["coverage"]["ambiguous_orders"] == 1
+    assert result["coverage"]["linked_orders"] == 0
+    engine.dispose()
+
+
+def test_plan_history_does_not_label_workbook_profit_as_complete_net():
+    engine, db, account = setup_db()
+    row = plan(db, account, "plan-workbook")
+    db.add(m.PlanOrderReference(id="ref-workbook", account_id=account.id, plan_id=row.id,
+        step_id="entry", ticket="11", symbol="EURUSD", order_type="buy",
+        opened="2026-02-01 10:00:00", relation="opened_by_plan", evidence_kind="command_succeeded",
+        evidence_id="event-workbook"))
+    db.add(m.ArchiveOrder(id="workbook-close", account_id=account.id, ticket="11", kind="closed",
+        symbol="EURUSD", opened="2026-02-01 10:00:00", ended="2026-02-02 10:00:00",
+        facts={"profit": "15", "sources": ["workbook"]}))
+    db.flush()
+    result = history(db, account, PlanHistoryQuery(account_id=account.id))
+    assert result["items"][0]["net"] is None
+    assert result["items"][0]["net_complete"] is False
+    engine.dispose()
+
+
+def test_migration_backfills_verified_successful_open_command():
+    engine, db, account = setup_db()
+    row = plan(db, account, "plan-migration")
+    order = {"ticket": "18", "symbol": "EURUSD", "order_type": "buy",
+             "status": "position", "broker_time": "2026.01.02 10:00:00"}
+    command(db, account, row.id, "cmd-migration", {"action": "open", "symbol": "EURUSD"},
+            result={"order": order})
+    db.commit()
+
+    migration_path = Path(__file__).parents[2] / "migrations/versions/bk65_trading_order_links.py"
+    spec = importlib.util.spec_from_file_location("bk65_trading_order_links_test", migration_path)
+    migration = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(migration)
+    with engine.begin() as connection:
+        migration.op = Operations(MigrationContext.configure(connection))
+        migration.upgrade()
+
+    ref = db.scalar(select(m.PlanOrderReference))
+    assert ref is not None
+    assert (ref.plan_id, ref.ticket, ref.opened, ref.evidence_kind) == (
+        row.id, "18", "2026-01-02 10:00:00", "command_succeeded")
+    engine.dispose()

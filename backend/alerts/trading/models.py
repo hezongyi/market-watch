@@ -1,6 +1,14 @@
 """Additive trading tables; JSON facts contain decimal strings, never floats."""
 
-from sqlalchemy import JSON, BigInteger, ForeignKey, ForeignKeyConstraint, String, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..storage import Base, now_ms, uid
@@ -84,6 +92,28 @@ class Event(Base):
     occurred_at: Mapped[int | None] = mapped_column(BigInteger)
     observed_at: Mapped[int] = mapped_column(BigInteger, default=now_ms)
     payload: Mapped[dict] = mapped_column(JSON)
+
+
+class PlanOrderReference(Base):
+    """Evidence that a plan refers to one broker trade lifecycle."""
+    __tablename__ = "trading_plan_order_references"
+    __table_args__ = (
+        ForeignKeyConstraint(["account_id", "plan_id"], ["trading_plans.account_id", "trading_plans.id"]),
+        Index("ix_trading_plan_order_ref_identity", "account_id", "ticket", "symbol", "opened"),
+        Index("ix_trading_plan_order_ref_plan", "account_id", "plan_id", "opened"),
+    )
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_id: Mapped[str] = mapped_column(ForeignKey("trading_accounts.id"), index=True)
+    plan_id: Mapped[str] = mapped_column(String(36))
+    step_id: Mapped[str | None] = mapped_column(String(40))
+    ticket: Mapped[str] = mapped_column(String(100))
+    symbol: Mapped[str] = mapped_column(String(80))
+    order_type: Mapped[str | None] = mapped_column(String(24))
+    opened: Mapped[str | None] = mapped_column(String(24))
+    relation: Mapped[str] = mapped_column(String(24))
+    evidence_kind: Mapped[str] = mapped_column(String(40))
+    evidence_id: Mapped[str] = mapped_column(String(100))
+    linked_at: Mapped[int] = mapped_column(BigInteger, default=now_ms)
 
 
 class Request(Base):

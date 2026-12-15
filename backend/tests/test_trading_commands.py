@@ -71,6 +71,26 @@ def test_unapproved_and_assistant_cannot_approve(database, account_id):
     assert not any("approv" in name for name in names)
 
 
+def test_active_plans_are_returned_before_ended_uuid_pages(database, account_id):
+    spec = {"title": "fixture", "expires_at": now_ms() + 60_000,
+            "max_account_risk_usd": "5", "steps": []}
+    with database.begin() as db:
+        for index in range(21):
+            plan_id = f"00000000-0000-0000-0000-{index:012d}"
+            db.add(m.Plan(id=plan_id, account_id=account_id, version=1, approved_version=None, state="archived"))
+            db.add(m.Revision(plan_id=plan_id, version=1, account_id=account_id,
+                spec=spec, digest=digest([plan_id])))
+        active_id = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+        db.add(m.Plan(id=active_id, account_id=account_id, version=1, approved_version=1, state="active"))
+        db.add(m.Revision(plan_id=active_id, version=1, account_id=account_id,
+            spec=spec, digest=digest([active_id]), approved_at=now_ms()))
+    with database.begin() as db:
+        result = service.state(db, service.account(db, account_id))
+        assert result["page"]["plans_total"] == 22
+        assert result["page"]["next_plan_offset"] == 20
+        assert result["plans"][0]["id"] == active_id
+
+
 def test_http_mcp_retry_has_one_durable_command(database, account_id):
     with database.begin() as db:
         a = service.account(db, account_id)

@@ -217,7 +217,7 @@ class CandleCapture(Input):
     history_version_id: Identifier | None = None
     mapping_id: Identifier | None = None
     calendar: Literal["utc", "ny17"]
-    timeframe: Literal["H4", "D1"]
+    timeframe: Literal["M1", "H4", "D1"]
     period: Literal[14] = 14
     multiplier: Literal["0.3"] = "0.3"
     max_chase_atr: Price
@@ -451,6 +451,15 @@ class ArchiveQuery(Input):
 class ArchiveDetail(Input):
     account_id: Identifier
     id: str = Field(min_length=64, max_length=64)
+
+
+class PlanHistoryQuery(Input):
+    account_id: Identifier
+    symbol: str | None = Field(default=None, max_length=80)
+    start: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    end: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    cursor: int = Field(default=0, ge=0)
+    limit: int = Field(default=20, ge=1, le=100)
 
 
 class MonthlyQuery(AccountQuery):

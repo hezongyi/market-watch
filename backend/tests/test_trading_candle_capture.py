@@ -56,6 +56,77 @@ def test_capture_condition_is_distinct_from_the_existing_one_shot_crossing():
     assert condition.capture.period == 14
 
 
+def test_m1_capture_is_demo_only_and_protects_on_second_closed_minute(capture_setup, monkeypatch):
+    from alerts.trading.capture_management import _protect
+    from alerts.trading.service import demo_only_capture
+
+    db, acct, plan_view, _entry, _sample, observed = capture_setup
+    plan = db.get(m.Plan, plan_view["id"])
+    revision = db.get(m.Revision, (plan.id, plan.approved_version))
+    spec_data = deepcopy(revision.spec)
+    spec_data["steps"][0]["condition"]["capture"]["timeframe"] = "M1"
+    spec = PlanSpec.model_validate(spec_data)
+    step = spec.steps[0]
+    assert step.condition.capture.timeframe == "M1"
+    assert demo_only_capture(acct, spec) is False
+    live_identity = SimpleNamespace(identity={**acct.identity, "environment": "live"})
+    assert demo_only_capture(live_identity, spec) is True
+
+    minute = observed // 60_000 * 60_000
+    second = minute + 60_000
+    at = second + 60_000
+    ticket = "m1-protection-101"
+    live = {"ticket": ticket, "symbol": "EURUSD", "order_type": "sell", "lots": "0.04",
+            "open_price": "1.08790", "sl": "1.101300", "tp": "0", "status": "position",
+            "broker_time": "native"}
+    acct.snapshot = {**acct.snapshot, "orders": [live],
+                     "quotes": {**acct.snapshot["quotes"], "EURUSD": {
+                         **acct.snapshot["quotes"]["EURUSD"], "bid": "1.09000", "ask": "1.09010"}}}
+    state = {"status": "managing", "ticket": ticket, "filled": True, "fill_checked": True,
+             "entry": "1.08790", "initial_sl": "1.101300", "trigger_bar_start": second}
+
+    from alerts.trading import inputs
+    monkeypatch.setattr(inputs, "candle_capture_bar", lambda *args, **kwargs: {
+        "bar": {"start": second, "end": at, "high": "1.092000", "low": "1.087000",
+                "source_confirmed": True},
+        "atr": "0.001000", "history_revision": "m1-test",
+    })
+
+    with db.begin_nested():
+        assert _protect(db, acct, plan, spec, step, state, live, at)
+        command = db.query(m.Command).filter(m.Command.plan_id == plan.id,
+            m.Command.payload["action"].as_string() == "modify").one()
+        assert command.payload["ticket"] == ticket
+        assert Decimal(command.payload["sl"]) == Decimal("1.092300")
+        assert state["protection_status"] == "sent"
+        assert state["protection_command_id"] == command.id
+
+
+def test_m1_atr_uses_confirmed_window_without_creating_full_history_run(monkeypatch):
+    from alerts.trading.inputs import confirmed_atr
+
+    bars = [{"start": i * 60_000, "end": (i + 1) * 60_000,
+             "source_confirmed": True, "complete": True,
+             "open": "1.40000", "high": "1.40100", "low": "1.39900", "close": "1.40050"}
+            for i in range(16)]
+    page = {"timeframe": "M1", "bars": bars, "revision_id": "r1", "input_revision": 3,
+            "history_version_id": "h1", "history_revision": "rev1"}
+    seen = {}
+
+    def calculate(rows, spec):
+        seen["rows"] = len(rows)
+        return {"series": [{"key": "value", "values": [
+            {"time": row["start"], "value": 0.001 if i >= 14 else None}
+            for i, row in enumerate(rows)]}]}
+
+    monkeypatch.setattr("alerts.chart_indicators.calculate", calculate)
+    result = confirmed_atr(None, page, bars[-1], bars[-1]["end"])
+    assert seen["rows"] == 16
+    assert result["atr"] == "0.001"
+    assert result["algorithm"] == "atr14-m1-window-v1"
+    assert result["run_id"] == "m1-window:r1:960000"
+
+
 def test_capture_condition_requires_a_bounded_market_chase():
     with pytest.raises(ValueError):
         Condition.model_validate({
@@ -180,6 +251,44 @@ def test_capture_sample_uses_latest_confirmed_candle_and_shared_atr14(database, 
     assert sample["entry"] == "1.078800"
     assert sample["initial_sl"] == "1.087200"
     assert sample["atr14"] == "0.00400"
+
+
+@pytest.mark.parametrize("changed_before_close, succeeds", [(None, True), (123, False)])
+def test_confirmed_atr_reuses_completed_run_only_when_new_inputs_follow_close(
+        monkeypatch, changed_before_close, succeeds):
+    from alerts import fixed_indicators
+    from alerts.capabilities.context import CapabilityError
+    from alerts.trading.inputs import confirmed_atr
+
+    close = 14_400_000
+    pending = SimpleNamespace(status="pending", group_key="observed-atr", id="pending",
+                              algorithm="observed-v1:talib")
+    completed = SimpleNamespace(status="complete", group_key="observed-atr", id="complete",
+                                algorithm="observed-v1:talib", target_end=close,
+                                cursor=close, input_revision=8)
+
+    class ReadOnlyDB:
+        def scalars(self, _query):
+            return iter([completed])
+
+        def scalar(self, _query):
+            return changed_before_close
+
+    monkeypatch.setattr(fixed_indicators, "request", lambda *args, **kwargs: pending)
+    monkeypatch.setattr(fixed_indicators, "outputs", lambda db, run, start, end: [{
+        "start": start, "initialized": True, "values": {"value": "0.00400"},
+    }] if run is completed else [])
+    page = {"revision_id": "revision", "input_revision": 10, "history_version_id": "history",
+            "history_revision": "history-revision"}
+    bar = {"start": close - 14_400_000, "end": close, "source_confirmed": True}
+
+    if succeeds:
+        result = confirmed_atr(ReadOnlyDB(), page, bar, close)
+        assert result["run_id"] == "complete"
+        assert result["input_revision"] == 10
+    else:
+        with pytest.raises(CapabilityError, match="warming up"):
+            confirmed_atr(ReadOnlyDB(), page, bar, close)
 
 
 @pytest.fixture

@@ -7,8 +7,10 @@ import type { Plan } from "./trading";
 const icons = { unknown: SearchCheck, review: SearchCheck, blocked: CircleAlert, draft: FilePenLine, waiting: Clock3,
   protect: ShieldCheck, paused: CirclePause, ended: CircleCheck };
 
-export default function TradingPlanList({ plans, open }: { plans: Plan[]; open(plan: Plan): void }) {
-  const rows = plans.map(plan => ({ plan, ...planPresentation(plan) }));
+export default function TradingPlanList({ plans, attentionPlanIds = new Set<string>(), open }: { plans: Plan[]; attentionPlanIds?: Set<string>; open(plan: Plan): void }) {
+  const rows = plans.map(plan => ({ plan, ...(attentionPlanIds.has(plan.id)
+    ? {group:"attention" as const,tone:"review" as const,label:"待核对",detail:"核对券商订单和保护"}
+    : planPresentation(plan)) }));
   function section(group: string, title: string) {
     const items = rows.filter(row => row.group === group);
     if (!items.length) return null;
@@ -35,10 +37,10 @@ export default function TradingPlanList({ plans, open }: { plans: Plan[]; open(p
       </Button>;
     });
     return group === "ended" || group === "paused"
-      ? <details className="plan-collapsible">
+      ? <details className="plan-collapsible" data-trading-group={group}>
           <summary><span>{title}</span><small>{items.length}</small><span aria-hidden="true">›</span></summary>{content}
         </details>
-      : <section><h3>{title} <small>{items.length}</small></h3>{content}</section>;
+      : <section data-trading-group={group} className="plan-group"><h3>{title} <small>{items.length}</small></h3>{content}</section>;
   }
   return <div className="plan-list">
     {section("attention", "需要处理")}

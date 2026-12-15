@@ -126,7 +126,7 @@ const server = http.createServer(async (req, res) => {
   await nativeTwo().getByRole('button',{name:'添加 ITEM2',exact:true}).click();
   await expect(nativeTwo().getByRole('button',{name:'已添加 ITEM2',exact:true})).toBeDisabled();assert(pref.content.value.lists[1].symbols.includes('MWP:N2'));assert(!pref.content.value.lists[0].symbols.includes('MWP:N2'));await expect(page.locator('.mobile-toast')).toHaveCount(0);await close();
   await page.getByRole('link', { name: '更多', exact: true }).click();
-  await page.getByRole('link' ,{name:'数据',exact:true}).click();await page.getByRole('button',{name:'添加自建',exact:true}).click();await expect(page.locator('.data-catalog-row')).toHaveCount(25);await bottom();await expect(page.locator('.data-catalog-row')).toHaveCount(50);
+  await page.getByRole('link' ,{name:'数据管理，自建行情与来源',exact:true}).click();await page.getByRole('button',{name:'添加自建',exact:true}).click();await expect(page.locator('.data-catalog-row')).toHaveCount(25);await bottom();await expect(page.locator('.data-catalog-row')).toHaveCount(50);
   const catalogScroll=page.locator('.mobile-drawer-scroll').last();await catalogScroll.evaluate(el=>el.scrollTop=600);
   await page.locator('.data-catalog-row').nth(9).click();await expect(dialog().getByRole('button',{name:'更换品种',exact:true})).toBeVisible();await dialog().getByRole('button',{name:'更换品种',exact:true}).click();await expect(page.locator('.data-catalog-row')).toHaveCount(50);assert(await catalogScroll.evaluate(el=>el.scrollTop)>400,'creation return keeps position');await bottom();await expect(page.locator('.data-catalog-row')).toHaveCount(55);
   await close();
@@ -138,17 +138,19 @@ const server = http.createServer(async (req, res) => {
      if(/上次读取|离线显示上次目录|联网后核验/.test(panel.textContent))window.__searchHints.push(panel.textContent);
    });observer.observe(document.body,{subtree:true,childList:true,characterData:true});
   });
-  searchDelay=1000;
+  searchDelay=2200;
   await page.getByRole('link',{name:'自选',exact:true}).click();
   await page.getByRole('button',{name:'添加自选',exact:true}).click();
   await expect(rows().first()).toBeVisible();
   await expect(dialog().locator('.symbol-search-footer')).toContainText('正在加载');
+  await page.waitForTimeout(350); // Let the drawer entrance animation finish before measuring.
   const watchY=(await dialog().getByRole('searchbox').boundingBox()).y;
-  await page.waitForTimeout(1400);
+  await page.waitForTimeout(1000);
+  await expect(dialog().locator('.symbol-search-footer')).toContainText('正在加载');
   assert(Math.abs((await dialog().getByRole('searchbox').boundingBox()).y-watchY)<1,'cached watch refresh keeps input position');
   await expect(dialog()).not.toContainText(/上次读取|联网后核验/);await close();
   await page.getByRole('link', { name: '更多', exact: true }).click();
-  await page.getByRole('link',{name:'数据',exact:true}).click();
+  await page.getByRole('link',{name:'数据管理，自建行情与来源',exact:true}).click();
   await page.getByRole('button',{name:'添加自建',exact:true}).click();
   await expect(page.locator('.data-catalog-row').first()).toBeVisible();
   await expect(dialog().locator('.symbol-search-footer')).toContainText('正在加载');
@@ -168,7 +170,7 @@ const server = http.createServer(async (req, res) => {
   const enhance=()=>dialog().getByRole('button',{name:'增强搜索',exact:true});
   for(const flow of ['watch','catalog']){
    if (flow === 'catalog') await page.getByRole('link', { name: '更多', exact: true }).click();
-   await page.getByRole('link',{name:flow==='watch'?'自选':'数据',exact:true}).click();
+   await page.getByRole('link',{name:flow==='watch'?'自选':'数据管理，自建行情与来源',exact:true}).click();
    const entry=()=>page.getByRole('button',{name:flow==='watch'?'添加自选':'添加自建',exact:true});
    await entry().click();await expect(rows().first()).toBeVisible();
    await expect(enhance()).toHaveAttribute('aria-expanded','false');await expect(dialog().getByRole('combobox')).toHaveCount(0);

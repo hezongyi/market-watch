@@ -13,6 +13,7 @@ import type {Account} from "./trading";
 export type ArchivedTrade = {id:string; account_id:string; ticket:string; kind:string; side?:string; symbol:string; lots?:string;
   opened?:string; ended?:string; open_price?:string;close_price?:string;sl?:string;tp?:string;profit?:string;net?:string;
   amount?:string;commission?:string;swap?:string;tax?:string;currency?:string;sources:string[];
+  plan_references?:{plan_id:string;step_id?:string;relation:string;evidence_kind:string;title?:string}[];
   chart?:{symbol?:string;reason?:string;source?:string;open_ms?:number;close_ms?:number}};
 type Page = {items:ArchivedTrade[];next_cursor:string|null};
 type State = Page & {query:string;loaded:boolean;loading:boolean;error:string};
@@ -55,7 +56,7 @@ function ArchiveRow({ order, open }: { order: ArchivedTrade; open(): void }) {
   </button>;
 }
 
-function ArchiveFacts({ order }: { order: ArchivedTrade }) {
+export function ArchiveFacts({ order }: { order: ArchivedTrade }) {
   const cash = order.kind === "cash";
   const digits = Math.max(decimalPlaces(order.open_price), decimalPlaces(order.close_price));
   const events = [
@@ -88,9 +89,9 @@ function ArchiveFacts({ order }: { order: ArchivedTrade }) {
   </div>;
 }
 
-export default function ArchivePanel({account, filters, refresh, online, active, surface, openChart, monthly, clearMonth, clearSymbol}:{
+export default function ArchivePanel({account, filters, refresh, online, active, surface, openChart, openPlan, monthly, clearMonth, clearSymbol}:{
   monthly?:MonthlySelection; clearMonth():void; clearSymbol():void; account:Account; filters:HistoryFilters; refresh:number; online:boolean; active:boolean;
-  surface:RefObject<HTMLDivElement|null>; openChart(t:ArchivedTrade):void;
+  surface:RefObject<HTMLDivElement|null>; openChart(t:ArchivedTrade):void; openPlan(id:string):void;
 }) {
   const query = monthly ? new URLSearchParams({year:String(monthly.year),month:String(monthly.month),mode:monthly.mode}) : historyQuery(filters); query.set("account_id", account.id);
   const endpoint = monthly ? "/trading/equity/monthly/orders?" : "/trading/archive/orders?";
@@ -171,6 +172,7 @@ export default function ArchivePanel({account, filters, refresh, online, active,
     </div>
     <MobileSheet title={selected?.kind === "cash" ? "资金流水详情" : "历史订单详情"} open={!!selected} close={() => select(undefined)}>
       {selected && <><ArchiveFacts order={selected} />
+        {!!selected.plan_references?.length&&<div className="archive-plan-links"><strong>可核实的计划关联</strong>{selected.plan_references.map(ref=><Button key={ref.plan_id} variant="outline" onClick={()=>{select(undefined);openPlan(ref.plan_id);}}>{ref.title||"查看关联计划"}</Button>)}</div>}
         {detailError && <p className="mobile-inline-error" role="alert">{detailError}</p>}
         {selected.kind === "closed" && (selected.chart?.reason ? <p className="trading-empty">{selected.chart.reason}</p> :
           <Button variant="outline" disabled={!online || !selected.chart?.symbol || !selected.open_price || !selected.close_price} onClick={() => {const trade = selected; select(undefined); openChart(trade);}}>查看成交图表</Button>)}</>}

@@ -1,7 +1,7 @@
 import { ChevronRight } from "lucide-react";
 import { netProfit, pnlDecimal, summarizePnl } from "./orderPnl";
 import { decimalPlaces, displayDecimal, money, price } from "./format";
-import { orderTypes, type Account, type Order } from "./trading";
+import { orderTypes, plansForTicket, type Account, type Order, type Plan } from "./trading";
 type Snapshot = Account["snapshot"];
 
 const side = (order: Order) => order.order_type.startsWith("buy") ? "buy" : "sell";
@@ -30,7 +30,7 @@ function PositionPrices({ order, quote, tickSize }: {
   </span>;
 }
 
-type OrderListProps = { orders: Order[]; snapshot: Snapshot; onSelect(order: Order): void };
+type OrderListProps = { orders: Order[]; snapshot: Snapshot; plans?: Plan[]; onSelect(order: Order): void };
 
 function PositionSummary({ positions, complete, outdated }: {
   positions: Order[]; complete: boolean; outdated: boolean;
@@ -60,18 +60,18 @@ function PositionSummary({ positions, complete, outdated }: {
   </section>;
 }
 
-export function TradingOrderList({ orders, snapshot, complete, partial, outdated, onSelect }:
+export function TradingOrderList({ orders, snapshot, plans, complete, partial, outdated, onSelect }:
   OrderListProps & { complete: boolean; partial: boolean; outdated: boolean }) {
   const positions = orders.filter(order => order.status === "position");
   const pending = orders.filter(order => order.status === "pending");
   function group(title: string, metric: string, rows: Order[]) {
     if (!rows.length) return null;
-    return <section>
+    return <section data-trading-group={rows === positions ? "position" : "pending"}>
       <h3 className="trading-order-heading">
         <span>{title} <span className="order-count">{rows.length}{partial && "+"}</span></span>
         <small>{metric}</small>
       </h3>
-      <OrderRows orders={rows} snapshot={snapshot} onSelect={onSelect} />
+      <OrderRows orders={rows} snapshot={snapshot} plans={plans} onSelect={onSelect} />
     </section>;
   }
   return <>
@@ -81,7 +81,7 @@ export function TradingOrderList({ orders, snapshot, complete, partial, outdated
   </>;
 }
 
-function OrderRows({ orders, snapshot, onSelect }: OrderListProps) {
+function OrderRows({ orders, snapshot, plans = [], onSelect }: OrderListProps) {
   return <div className="trading-order-list">{orders.map(order => {
     const rule = snapshot.instruments?.find(item => item.symbol === order.symbol);
     const position = order.status === "position";
@@ -90,7 +90,8 @@ function OrderRows({ orders, snapshot, onSelect }: OrderListProps) {
       key={JSON.stringify([order.ticket, order.status, order.lots, order.broker_time])} onClick={() => onSelect(order)}>
       <span className="order-line">
         <span className="order-identity"><strong>{order.symbol}</strong>
-          <small data-side={side(order)}>{side(order)} {displayDecimal(order.lots, decimalPlaces(rule?.lot_step ?? "0.01"))}</small></span>
+          <small data-side={side(order)}>{side(order)} {displayDecimal(order.lots, decimalPlaces(rule?.lot_step ?? "0.01"))}</small>
+          {plansForTicket(plans, order.ticket).map(plan => <small className="order-plan-link" key={plan.id}>计划 · {plan.spec.title}</small>)}</span>
         <b>{pending ? price(order.open_price) : order.status === "cancelled" ? "已撤单" :
           <Profit value={netProfit(order)} />}</b>
       </span>

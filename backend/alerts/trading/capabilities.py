@@ -3,7 +3,7 @@
 from ..capabilities.models import Empty, Record
 from ..capabilities.registry import Capability
 from ..storage import transaction
-from . import archive_query, equity, monthly, service
+from . import archive_query, equity, monthly, plan_history, service
 from . import schemas as s
 
 
@@ -19,6 +19,7 @@ def register(registry):
                                  Empty, Record, frozenset({"trading:read"}), "read", list_accounts))
     entries = [
         ("trading_archive_orders", s.ArchiveQuery, "read", archive_query.orders),
+        ("trading_plan_history", s.PlanHistoryQuery, "read", plan_history.history),
         ("trading_archive_detail", s.ArchiveDetail, "read", archive_query.detail),
         ("trading_get_state", s.StateQuery, "read", lambda db, a, q: service.state(db, a, q)),
         ("trading_monthly_pnl", s.MonthlyQuery, "read", monthly.history),
@@ -34,7 +35,7 @@ def register(registry):
     ]
     for name, model, effect, operation in entries:
         def handler(ctx, q, db=None, *, op=operation, write=effect == "write"):
-            if op in (archive_query.orders, archive_query.detail, monthly.history, monthly.orders, equity.history):
+            if op in (archive_query.orders, archive_query.detail, monthly.history, monthly.orders, equity.history, plan_history.history):
                 if db is not None:
                     return op(db, service.review_account(db, q.account_id, ctx), q)
                 with transaction() as session:

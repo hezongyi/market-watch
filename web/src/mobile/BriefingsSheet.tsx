@@ -47,13 +47,17 @@ export default function BriefingsSheet({
   state,
   openChart,
   backRef,
+  legacyOnly = false,
+  closeLegacy,
 }: {
   profile: Profile;
   online: boolean;
   target?: string;
-  state(dirty: boolean, busy: boolean): void;
+  state?(dirty: boolean, busy: boolean): void;
   openChart(ticker: string): void;
-  backRef: MutableRefObject<(() => boolean) | undefined>;
+  backRef?: MutableRefObject<(() => boolean) | undefined>;
+  legacyOnly?: boolean;
+  closeLegacy?(): void;
 }) {
   const active = useOverlayActive();
   const [plan, setPlan] = useState<BriefingPlan>();
@@ -80,8 +84,9 @@ export default function BriefingsSheet({
   const reloadDraft = useRef(false);
   const draftDirty = useRef(dirty);
   draftDirty.current = dirty;
-  backRef.current = () => {
+  if (backRef) backRef.current = () => {
     if (!reportId) return false;
+    if (legacyOnly) return false;
     setReportId(undefined);
     setSelected(undefined);
     setError("");
@@ -90,19 +95,20 @@ export default function BriefingsSheet({
   };
   useEffect(
     () => () => {
-      backRef.current = undefined;
+      if (backRef) backRef.current = undefined;
     },
     [],
   );
   useEffect(() => {
-    state(dirty, busy);
+    state?.(dirty, busy);
   }, [dirty, busy]);
-  useEffect(() => () => state(false, false), []);
+  useEffect(() => () => state?.(false, false), []);
   useEffect(() => {
     if (target) setReportId(target);
   }, [target]);
   useEffect(() => {
     if (!active) return;
+    if (legacyOnly) return;
     const abort = new AbortController();
     const load = async () => {
       try {
@@ -154,7 +160,7 @@ export default function BriefingsSheet({
     };
     void load();
     return () => abort.abort();
-  }, [active, online, retry, profile]);
+  }, [active, online, retry, profile, legacyOnly]);
   useEffect(() => {
     if (!active || !reportId) return;
     setSelected((old) => (old?.id === reportId ? old : undefined));
@@ -222,12 +228,18 @@ export default function BriefingsSheet({
       setBusy(false);
     }
   }
+  if (legacyOnly && !reportId)
+    return <p className="more-description">这条历史简报链接无效。</p>;
   if (reportId)
     return (
       <div className="briefings-panel more-panel">
         <Button
           variant="ghost"
           onClick={() => {
+            if (legacyOnly) {
+              closeLegacy?.();
+              return;
+            }
             setReportId(undefined);
             setSelected(undefined);
             setError("");
@@ -235,7 +247,7 @@ export default function BriefingsSheet({
           }}
         >
           <ChevronLeft data-icon="inline-start" />
-          简报历史
+          {legacyOnly ? "返回更多" : "简报历史"}
         </Button>
         {selected?.id === reportId ? (
           <>

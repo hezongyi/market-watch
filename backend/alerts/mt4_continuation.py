@@ -114,24 +114,61 @@ def minute_key(account_id, symbol):
 
 
 def publish_minutes(db, state, identity, tail):
-    from .composite_inputs import apply_minutes
-    from .confirmed_minutes import record
+    from sqlalchemy import select
 
-    if not tail or tail.value.get("revision", tail.value["last"]) == state.recovery_cursor:
+    from .composite_inputs import apply_minutes, unfrozen
+    from .confirmed_minutes import record
+    from .storage import (
+        CompositeMinute,
+        CompositePreparation,
+        CompositeRevision,
+        MarketDataset,
+        RealtimeMapping,
+    )
+
+    if not tail:
         return
-    # Retry the overlap, including corrections with the same newest minute.
+    # Terminal startup snapshots can contain older M1 rows that arrived after
+    # the composite already advanced its confirmed watermark. Replay only the
+    # rows missing from an unfrozen MT4-backed composite; applying the full
+    # three-day terminal tail on every tick would create needless writes.
     data = tail.value["rows"]
+    missing = set()
+    if data:
+        revisions = db.execute(select(CompositeRevision.id, CompositeRevision.seam)
+            .join(RealtimeMapping, CompositeRevision.mapping_id == RealtimeMapping.id)
+            .join(MarketDataset, RealtimeMapping.target_dataset_id == MarketDataset.id)
+            .join(CompositePreparation, CompositePreparation.revision_id == CompositeRevision.id)
+            .where(MarketDataset.id == identity.key, unfrozen()))
+        timestamps = [row[0] for row in data]
+        for revision_id, seam in revisions:
+            selected = [t for t in timestamps if t >= seam]
+            if not selected:
+                continue
+            existing = set(db.scalars(select(CompositeMinute.start).where(
+                CompositeMinute.revision_id == revision_id,
+                CompositeMinute.start >= selected[0], CompositeMinute.start <= selected[-1])))
+            missing.update(t for t in selected if t not in existing)
+
+    revision = tail.value.get("revision", tail.value["last"])
+    revision_changed = revision != state.recovery_cursor
+    latest_end = data[-1][0] + MINUTE if data else 0
+    selected_times = set(missing)
+    # Retry a short overlap for new heads and corrections. Older rows are
+    # admitted only when an active composite has not recorded that minute yet.
+    if revision_changed or state.confirmed_end != latest_end:
+        selected_times.update(t for t, *_ in data if t >= state.confirmed_end - 5 * MINUTE)
     rows = tuple(MinuteRow(timestamp=t, open=o, high=h, low=low, close=c, complete=True)
-                 for t, o, h, low, c in data if t >= state.confirmed_end - 5 * MINUTE)
+        for t, o, h, low, c in data if t in selected_times)
     if rows:
         end = rows[-1].timestamp + MINUTE
         batch = CandleBatch(identity=identity, window_start=rows[0].timestamp, window_end=end,
             observed_at=now_ms(), result=RequestResult(status="data"), rows=rows, checkpoint=end,
             volume_kind="unavailable", volume_unit=None)
         apply_minutes(db, record(db, batch), reason="terminal_push")
-        state.confirmed_end = end
+        state.confirmed_end = max(state.confirmed_end, end)
         state.ready = True
-    state.recovery_cursor = tail.value.get("revision", tail.value["last"])
+    state.recovery_cursor = revision
 
 
 def publish(db, account_id, binding, snap, generation, sequence, state, identity, stamp):

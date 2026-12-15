@@ -20,7 +20,7 @@ from starlette.websockets import WebSocketState
 
 from ..capabilities.context import CapabilityError
 from ..storage import transaction
-from . import archive_query, bridge, equity, monthly, service
+from . import archive_query, bridge, equity, monthly, plan_history, service
 from . import models as m
 from . import schemas as s
 
@@ -75,6 +75,11 @@ def router(authenticated):
     @routes.get("/archive/detail")
     def archive_detail(q: s.ArchiveDetail = Depends(), ctx=Depends(mobile_context)):
         return invoke(lambda db: archive_query.detail(db, service.review_account(db,q.account_id,ctx),q))
+
+    @routes.get("/history/plans")
+    def plan_history_view(response: Response, q: s.PlanHistoryQuery = Depends(), ctx=Depends(mobile_context)):
+        response.headers["Cache-Control"] = "private, no-store"
+        return invoke(lambda db: plan_history.history(db, service.review_account(db, q.account_id, ctx), q))
 
     @routes.post("/execution")
     def execution(q: s.ExecutionSwitch, ctx=Depends(mobile_context)):

@@ -6,7 +6,7 @@ import { Badge } from "../components/ui/badge";
 import { price } from "./format";
 import TradingDisclosure from "./TradingDisclosure";
 import PlanWatchTimeline from "./PlanWatchTimeline";
-import { actions, orderTypes, watchPhase, phases, trading, type Plan, type Spec } from "./trading";
+import { actions, orderTypes, watchPhase, phases, trading, type Order, type Plan, type Spec } from "./trading";
 
 const reasons: Record<string, string> = {
   SPREAD_LIMIT: "等待点差回落", RESULT_UNKNOWN: "等待券商核对回执", QUOTE_STALE: "等待最新报价",
@@ -78,8 +78,8 @@ export function PlanSummary({ spec, showTitle = true }: { spec: Spec; showTitle?
   </section>;
 }
 
-export default function TradingPlanSheet({ accountLabel, accountId, plan, disabled, changed, busyChanged }: {
-  accountLabel: string; accountId: string; plan: Plan; disabled: boolean; changed(): void; busyChanged?(busy: boolean): void;
+export default function TradingPlanSheet({ accountLabel, accountId, plan, disabled, changed, busyChanged, openOrder, openLogs }: {
+  accountLabel: string; accountId: string; plan: Plan; disabled: boolean; changed(): void; busyChanged?(busy: boolean): void; openOrder?(order: Order): void; openLogs?(): void;
 }) {
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const keys = useRef<Record<string, string>>({});
@@ -112,7 +112,7 @@ export default function TradingPlanSheet({ accountLabel, accountId, plan, disabl
       {!plan.broker_review.complete && <p role="alert">券商快照不完整</p>}
       <TradingDisclosure title="券商对账" meta={`${plan.broker_review.orders.length} 笔关联活动订单`}>
         <p>{displayTime(plan.broker_review.observed_at ?? undefined)} · {plan.broker_review.complete ? "完整快照" : "快照不完整"}</p>
-        {plan.broker_review.orders.map(o => <p key={o.ticket}>#{o.ticket} · {o.symbol} · {o.lots} 手 · {o.status === "pending" ? "挂单" : "持仓"} · SL {price(o.sl)} / TP {price(o.tp)}</p>)}
+        {plan.broker_review.orders.map(o => <Button key={o.ticket} variant="ghost" onClick={() => openOrder?.(o)}>#{o.ticket} · {o.symbol} · {o.lots} 手 · {o.status === "pending" ? "挂单" : "持仓"} · SL {price(o.sl)} / TP {price(o.tp)}</Button>)}
         {plan.broker_review.history_truncated && <p>券商仅返回部分历史</p>}
         {!!plan.broker_review.history.length && <details><summary>关联券商历史（{plan.broker_review.history.length}）</summary>
           {plan.broker_review.history.map((o, i) => <p key={i}>#{o.ticket} · {o.lots} 手 · {o.status === "cancelled" ? "已撤单" : `平仓价 ${price(o.close_price ?? undefined)}`} · {o.broker_time}</p>)}</details>}
@@ -125,7 +125,7 @@ export default function TradingPlanSheet({ accountLabel, accountId, plan, disabl
     {error && <p role="alert" className="mobile-inline-error">{error}</p>}
     {!w && plan.conditions?.map(c => <section className="trading-step" key={c.step_id}><strong>{c.step_id} · 条件观测</strong><p>{c.evidence.reason || `${c.evidence.source} · 阈值 ${c.evidence.threshold}`}</p><small>{displayTime(c.evidence.unavailable_at || c.evidence.observed_at)}</small></section>)}
     {!!plan.commands.length && <TradingDisclosure title="执行记录" meta={`${plan.commands.length} 条`}>{plan.commands.map(cmd => <section className="trading-step" key={cmd.id}><strong>{cmd.step_id} · {phases[cmd.state] || cmd.state}</strong>
-      {cmd.state === "unknown" && <div className="trading-review"><p role="alert">{actions[cmd.payload.action]}结果待核对。请先在 MT4 核对此品种及订单的当前状态和历史，再到「更多 → 日志 → 交易」查看回执。确认前请勿重复提交。</p></div>}
+      {cmd.state === "unknown" && <div className="trading-review"><p role="alert">{actions[cmd.payload.action]}结果待核对。请先在 MT4 核对此品种及订单的当前状态和历史。确认前请勿重复提交。</p><Button variant="outline" onClick={openLogs}>打开交易日志</Button></div>}
       <p className="trading-hash">{cmd.id}</p></section>)}</TradingDisclosure>}
     {plan.state !== "archived" && <div className="trading-actions mobile-sheet-actions plan-actions">
       {plan.approved_version !== plan.version && <Button disabled={disabled || busy} onClick={() => void act("approve", async key => {

@@ -123,23 +123,76 @@ def candle_capture_bar(db, binding, start, *, at):
 
 def confirmed_atr(db, page, bar, stamp):
     """Both reference and protection use the same confirmed inputs."""
+    left, right = bar["start"], bar["end"]
+    # M1 is an accelerated *demo-only* acceptance mode. Replaying the entire
+    # multi-year M1 history for every minute would make a short protection
+    # check wait behind millions of bars. A confirmed 16-bar window contains
+    # the 14-period ATR warmup plus the previous close and is recomputed for
+    # each closed candle. H4/D1 keep the durable full-origin shared run below.
+    if page.get("timeframe") == "M1":
+        from ..chart_indicators import calculate
+
+        bars = [item for item in page.get("bars", [])
+                if item.get("source_confirmed") is True and item.get("complete") is True]
+        if len(bars) < 15 or not any(item.get("start") == left for item in bars):
+            fail("ANALYSIS_INPUT_PENDING", "Source ATR14 is warming up")
+        result = calculate(bars, {"name": "ATR", "params": {"period": 14}})
+        values = result["series"][0]["values"]
+        index = next((i for i, item in enumerate(bars) if item["start"] == left), None)
+        raw = values[index]["value"] if index is not None else None
+        if raw is None:
+            fail("ANALYSIS_INPUT_PENDING", "Source ATR14 is warming up")
+        atr = Decimal(str(raw))
+        if not atr.is_finite() or atr <= 0:
+            fail("ANALYSIS_INPUT_PENDING", "Source ATR14 is unavailable")
+        return {"confirmed_at": right, "bar": bar, "atr": str(atr),
+                "run_id": f"m1-window:{page['revision_id']}:{right}",
+                "revision_id": page["revision_id"], "input_revision": page["input_revision"],
+                "history_version_id": page["history_version_id"],
+                "history_revision": page["history_revision"], "algorithm": "atr14-m1-window-v1"}
+
+    from sqlalchemy import func, select
+
     from ..fixed_indicators import outputs, request
     from ..observed_indicators import OBSERVED
+    from ..storage import CompositeMinuteInput, FixedIndicatorRun
 
-    left, right = bar["start"], bar["end"]
     run = request(db, page, {"name": "ATR", "params": {"period": 14}}, stamp=stamp,
                   input_policy=OBSERVED)
-    rows = outputs(db, run, left, right) if run.status == "complete" else []
+    selected = run if run.status == "complete" else None
+    if selected is None:
+        # Live M1 arrivals advance the composite input revision every minute.
+        # They do not invalidate an ATR whose closed-candle boundary is before
+        # those arrivals. Reuse the latest completed observed run only when no
+        # changed M1 input at or before this candle exists in the newer revision.
+        candidates = db.scalars(select(FixedIndicatorRun).where(
+            FixedIndicatorRun.group_key == run.group_key,
+            FixedIndicatorRun.status == "complete",
+            FixedIndicatorRun.target_end == right,
+            FixedIndicatorRun.cursor >= right,
+            FixedIndicatorRun.input_revision < page.get("input_revision", 0),
+        ).order_by(FixedIndicatorRun.input_revision.desc()).limit(32))
+        for candidate in candidates:
+            changed_before_close = db.scalar(select(func.min(CompositeMinuteInput.start)).where(
+                CompositeMinuteInput.revision_id == page["revision_id"],
+                CompositeMinuteInput.input_revision > candidate.input_revision,
+                CompositeMinuteInput.input_revision <= page.get("input_revision", 0),
+                CompositeMinuteInput.start < right,
+            ))
+            if changed_before_close is None:
+                selected = candidate
+                break
+    rows = outputs(db, selected, left, right) if selected is not None else []
     value = next((item for item in rows if item["start"] == left and item.get("initialized")), None)
     if not value:
         fail("ANALYSIS_INPUT_PENDING", "Source ATR14 is warming up")
     atr = Decimal(str(value["values"]["value"]))
     if not atr.is_finite() or atr <= 0:
         fail("ANALYSIS_INPUT_PENDING", "Source ATR14 is unavailable")
-    return {"confirmed_at": right, "bar": bar, "atr": str(atr), "run_id": run.id,
+    return {"confirmed_at": right, "bar": bar, "atr": str(atr), "run_id": selected.id,
             "revision_id": page["revision_id"], "input_revision": page["input_revision"],
             "history_version_id": page["history_version_id"], "history_revision": page["history_revision"],
-            "algorithm": run.algorithm}
+            "algorithm": selected.algorithm}
 
 
 def candle_capture_sample(db, binding, *, at):

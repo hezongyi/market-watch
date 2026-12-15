@@ -1,0 +1,99 @@
+"""History projections from explicit plan/order evidence only."""
+
+from collections import defaultdict
+from datetime import date
+from decimal import Decimal
+
+from sqlalchemy import select
+
+from . import models as m
+from .archive_query import net, public
+from .domain import fail
+
+
+def history(db, acct, q):
+    try:
+        start = date.fromisoformat(q.start).isoformat() if q.start else None
+        end = date.fromisoformat(q.end).isoformat() if q.end else None
+    except ValueError:
+        fail("INVALID_ARGUMENT", "Invalid calendar date")
+    if start and end and start >= end:
+        fail("INVALID_ARGUMENT", "End must follow start")
+
+    order_query = select(m.ArchiveOrder).where(
+        m.ArchiveOrder.account_id == acct.id, m.ArchiveOrder.kind == "closed")
+    if q.symbol:
+        order_query = order_query.where(m.ArchiveOrder.symbol == q.symbol.upper())
+    if start:
+        order_query = order_query.where(m.ArchiveOrder.ended >= start)
+    if end:
+        order_query = order_query.where(m.ArchiveOrder.ended < end)
+    orders = list(db.scalars(order_query))
+    refs = list(db.scalars(select(m.PlanOrderReference).where(
+        m.PlanOrderReference.account_id == acct.id)))
+    plans = {row.id: row for row in db.scalars(select(m.Plan).where(m.Plan.account_id == acct.id))}
+    exact = defaultdict(set)
+    ticket_candidates = defaultdict(set)
+    for ref in refs:
+        if ref.opened:
+            exact[(ref.ticket, ref.symbol, ref.opened)].add(ref.plan_id)
+        ticket_candidates[(ref.ticket, ref.symbol)].add(ref.plan_id)
+
+    grouped = defaultdict(list)
+    unlinked = ambiguous = linked = 0
+    for row in orders:
+        if not row.opened:
+            unlinked += 1
+            continue
+        key = (row.ticket, row.symbol, row.opened)
+        matches = exact.get(key, set())
+        if len(matches) > 1:
+            ambiguous += 1
+        elif len(matches) == 1:
+            plan_id = next(iter(matches))
+            grouped[plan_id].append(row)
+            linked += 1
+        elif ticket_candidates.get((row.ticket, row.symbol)):
+            # A reference on a ticket whose opening identity differs cannot prove
+            # that this broker record belongs to that lifecycle.
+            unlinked += 1
+        else:
+            unlinked += 1
+
+    entries = []
+    for plan_id, rows in grouped.items():
+        plan = plans.get(plan_id)
+        if not plan:
+            continue
+        ordered = sorted(rows, key=lambda row: (row.ended or "", row.id))
+        amounts = [net(row) for row in ordered]
+        complete_net = all(amount is not None and not source_only for amount, source_only in amounts)
+        entries.append({
+            "plan_id": plan.id,
+            "state": plan.state,
+            "title": (db.get(m.Revision, (plan.id, plan.approved_version or plan.version)).spec or {}).get("title"),
+            "approved_version": plan.approved_version,
+            "started": min((row.opened for row in ordered if row.opened), default=None),
+            "ended": max((row.ended for row in ordered if row.ended), default=None),
+            "symbol": ordered[0].symbol if len({row.symbol for row in ordered}) == 1 else None,
+            "order_count": len(ordered),
+            "net": format(sum((amount for amount, _ in amounts if amount is not None), Decimal(0)), ".10f") if complete_net else None,
+            "net_complete": complete_net,
+            "orders": [{**public(row, acct),
+                        "net": format(amount, ".10f") if amount is not None and not source_only else None,
+                        "net_complete": amount is not None and not source_only,
+                        "reported_profit": row.facts.get("profit"),
+                        "relation": "confirmed"}
+                       for row, (amount, source_only) in zip(ordered, amounts, strict=True)],
+        })
+    entries.sort(key=lambda item: (item["ended"] or item["started"] or "", item["plan_id"]), reverse=True)
+    page = entries[q.cursor:q.cursor + q.limit]
+    return {
+        "items": page,
+        "next_cursor": q.cursor + q.limit if len(entries) > q.cursor + q.limit else None,
+        "coverage": {"closed_orders": len(orders), "linked_orders": linked,
+                     "unlinked_orders": unlinked, "ambiguous_orders": ambiguous,
+                     "plans_with_linked_orders": len(entries)},
+        "time_basis": "broker_native",
+        "summary_scope": "linked_orders_only",
+    }
