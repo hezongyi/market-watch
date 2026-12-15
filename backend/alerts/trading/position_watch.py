@@ -15,6 +15,10 @@ def attachment(db, acct, plan, spec):
     if (not order or order["status"] != "position" or order["symbol"] != ref.symbol
             or order_hash(order) != ref.expected_order_hash or Decimal(order["sl"]) <= 0):
         fail("TICKET_CONFLICT", "持仓已变化或缺少止损，请重新选择")
+    if db.scalar(select(m.Assignment.position_id).join(m.Position, m.Assignment.position_id == m.Position.id)
+            .where(m.Position.account_id == acct.id, m.Position.ticket == ref.ticket,
+                   m.Assignment.plan_id != plan.id, m.Assignment.ended_at.is_(None))):
+        fail("MANAGEMENT_CONFLICT", "该持仓已有管理关系，请从原计划调整或转交")
     for other in db.scalars(select(m.Plan).where(m.Plan.account_id == acct.id, m.Plan.id != plan.id,
                             m.Plan.state.in_(["approved", "active", "paused_entries", "expiring"]))):
         revision = db.get(m.Revision, (other.id, other.approved_version))

@@ -8,11 +8,13 @@ import {decimalPlaces, displayDecimal, money} from "./format";
 import {historyQuery, historySummary, type HistoryFilters} from "./ArchiveFilters";
 import { Profit } from "./TradingOrderList";
 import "./archive.css";
+import {PositionOrigin, type PositionInfo} from "./PositionOrigin";
 import type {Account} from "./trading";
 
 export type ArchivedTrade = {id:string; account_id:string; ticket:string; kind:string; side?:string; symbol:string; lots?:string;
   opened?:string; ended?:string; open_price?:string;close_price?:string;sl?:string;tp?:string;profit?:string;net?:string;
   amount?:string;commission?:string;swap?:string;tax?:string;currency?:string;sources:string[];
+  position?: PositionInfo; missing_fields?: string[];
   plan_references?:{plan_id:string;step_id?:string;relation:string;evidence_kind:string;title?:string}[];
   chart?:{symbol?:string;reason?:string;source?:string;open_ms?:number;close_ms?:number}};
 type Page = {items:ArchivedTrade[];next_cursor:string|null};
@@ -172,7 +174,10 @@ export default function ArchivePanel({account, filters, refresh, online, active,
     </div>
     <MobileSheet title={selected?.kind === "cash" ? "资金流水详情" : "历史订单详情"} open={!!selected} close={() => select(undefined)}>
       {selected && <><ArchiveFacts order={selected} />
-        {!!selected.plan_references?.length&&<div className="archive-plan-links"><strong>可核实的计划关联</strong>{selected.plan_references.map(ref=><Button key={ref.plan_id} variant="outline" onClick={()=>{select(undefined);openPlan(ref.plan_id);}}>{ref.title||"查看关联计划"}</Button>)}</div>}
+        {!!selected.missing_fields?.length && <p className="more-description">费用或盈亏记录不完整，净额待核对。</p>}
+        {selected.position && <PositionOrigin plans={account.plans} position={selected.position}
+          open={id => {select(undefined); openPlan(id);}}/>}
+        {!selected.position && !!selected.plan_references?.length&&<div className="archive-plan-links"><strong>可核实的计划关联</strong>{selected.plan_references.map(ref=><Button key={ref.plan_id} variant="outline" onClick={()=>{select(undefined);openPlan(ref.plan_id);}}>{ref.title||"查看关联计划"}</Button>)}</div>}
         {detailError && <p className="mobile-inline-error" role="alert">{detailError}</p>}
         {selected.kind === "closed" && (selected.chart?.reason ? <p className="trading-empty">{selected.chart.reason}</p> :
           <Button variant="outline" disabled={!online || !selected.chart?.symbol || !selected.open_price || !selected.close_price} onClick={() => {const trade = selected; select(undefined); openChart(trade);}}>查看成交图表</Button>)}</>}

@@ -92,3 +92,177 @@ def finish_flat(db, acct, plan):
     event(db, acct, "plan_completed", {"reason": "verified_flat", "positions": [p.id for p in positions]},
           plan_id=plan.id, key=f"flat:{plan.id}:{plan.approved_version}")
     return True
+
+
+def identity_index(db, acct):
+    """One account, one batch of evidence. Ambiguous keys remain unresolved."""
+    from collections import defaultdict
+
+    from .archive import stamp
+
+    positions = {p.id: p for p in db.scalars(select(m.Position).where(m.Position.account_id == acct.id))}
+    identities = defaultdict(set)
+    grants = defaultdict(list)
+    tickets = defaultdict(list)
+    if positions:
+        for leg in db.scalars(select(m.PositionOrder).where(m.PositionOrder.account_id == acct.id,
+                m.PositionOrder.archive_id.is_(None))):
+            order = leg.facts.get("order") or {}
+            opening = stamp(leg.opened)
+            if opening and order.get("open_price") and order.get("order_type"):
+                key = (leg.ticket, leg.symbol, opening, order["order_type"], Decimal(order["open_price"]))
+                identities[key].add(leg.position_id)
+            if not leg.archive_id:
+                tickets[leg.position_id].append(leg)
+        for grant in db.scalars(select(m.Assignment).where(m.Assignment.account_id == acct.id)
+                                .order_by(m.Assignment.generation)):
+            grants[grant.position_id].append(grant)
+    return positions, identities, grants, tickets
+
+
+def match_archive(index, row):
+    positions, identities, _, _ = index
+    facts = row.facts
+    if not row.opened or not facts.get("open_price") or not facts.get("lots"):
+        return None
+    ids = identities.get((row.ticket, row.symbol, row.opened, facts.get("side"), Decimal(facts["open_price"])), ())
+    if len(ids) != 1:
+        return None
+    pos = positions[next(iter(ids))]
+    if not 0 < Decimal(facts["lots"]) <= Decimal(pos.anchor["lots"]):
+        return None
+    return pos
+
+
+def describe(index, pos):
+    grants = index[2][pos.id]
+    active = next((g for g in grants if g.ended_at is None), None)
+    anchor = pos.anchor
+    risk = (Decimal(anchor["open_price"]) - Decimal(anchor["sl"])) * (1 if anchor["order_type"] == "buy" else -1)
+    return dict(position_id=pos.id, group_id=pos.group_id, ticket=pos.ticket, symbol=anchor["symbol"],
+                direction=anchor["order_type"], source_plan_id=pos.source_plan_id,
+                manager_plan_id=active.plan_id if active else None, generation=active.generation if active else None,
+                managed_version=active.version if active else None, status=pos.status,
+                original_lots=anchor["lots"], remaining_lots=pos.remaining_lots,
+                entry=anchor["open_price"], initial_sl=anchor["sl"],
+                original_r=format(risk, "f") if risk > 0 else None,
+                assignments=[dict(plan_id=g.plan_id, version=g.version, generation=g.generation,
+                                  started_at=g.started_at, ended_at=g.ended_at) for g in grants],
+                tickets=[dict(ticket=leg.ticket, previous_ticket=leg.previous_ticket,
+                              command_id=leg.command_id, opened=leg.opened)
+                         for leg in index[3][pos.id]])
+
+
+def list_positions(db, acct, q):
+    index = identity_index(db, acct)
+    items = []
+    for p in index[0].values():
+        if q.plan_id and not any(g.plan_id == q.plan_id for g in index[2][p.id]):
+            continue
+        if q.symbol and p.anchor["symbol"] != q.symbol.upper():
+            continue
+        if q.direction and p.anchor["order_type"] != q.direction:
+            continue
+        item = describe(index, p)
+        if q.available is not None and (not item["manager_plan_id"] and p.status == "open") != q.available:
+            continue
+        items.append(item)
+    items.sort(key=lambda x: (x["status"] != "open", x["position_id"]))
+    end = q.cursor + q.limit
+    return dict(items=items[q.cursor:end], total=len(items), next_cursor=end if len(items) > end else None)
+
+
+def realized(rows):
+    from .archive_query import net
+
+    unique = {row.id: row for row in rows}
+    amounts = [net(row) for row in unique.values()]
+    complete = all(value is not None and not raw for value, raw in amounts)
+    return {"net": format(sum((value for value, _ in amounts), Decimal(0)), ".10f") if complete else None,
+            "net_complete": complete, "realized_count": len(unique)}
+
+
+def get_group(db, acct, q):
+    from .domain import fail
+
+    group = db.get(m.TradingGroup, q.group_id)
+    if not group or group.account_id != acct.id:
+        fail("NOT_FOUND", "未知交易组")
+    index = identity_index(db, acct)
+    members = [p for p in index[0].values() if p.group_id == group.id]
+    orders = db.scalars(select(m.ArchiveOrder).where(m.ArchiveOrder.account_id == acct.id,
+        m.ArchiveOrder.kind == "closed", m.ArchiveOrder.symbol == group.symbol))
+    facts = [o for o in orders if (p := match_archive(index, o)) and p.group_id == group.id]
+    expected = sum((Decimal(p.anchor["lots"]) - Decimal(p.remaining_lots) for p in members), Decimal(0))
+    covered = sum((Decimal(row.facts["lots"]) for row in facts), Decimal(0))
+    return dict(group_id=group.id, symbol=group.symbol, direction=group.direction, budget=group.budget,
+                adds=group.adds, items=[describe(index, p) for p in members],
+                archive_ids=[row.id for row in facts], quantity_complete=expected == covered, **realized(facts))
+
+
+def same_order(pos, order):
+    from .archive import stamp
+
+    anchor = pos.anchor
+    opened = anchor.get("open_time") or anchor["broker_time"]
+    current = order.get("open_time") or order["broker_time"]
+    return (pos.ticket == order["ticket"] and pos.status == "open" and order["status"] == "position"
+            and anchor["symbol"] == order["symbol"] and anchor["order_type"] == order["order_type"]
+            and (stamp(opened) or opened) == (stamp(current) or current)
+            and Decimal(anchor["open_price"]) == Decimal(order["open_price"])
+            and Decimal(pos.remaining_lots) == Decimal(order["lots"]))
+
+
+def enrich_orders(db, acct, orders):
+    tickets = {o["ticket"] for o in orders if o["status"] == "position"}
+    if not tickets:
+        return
+    pairs = db.execute(select(m.Position, m.Assignment).outerjoin(m.Assignment,
+        (m.Assignment.account_id == m.Position.account_id) & (m.Assignment.position_id == m.Position.id)
+        & m.Assignment.ended_at.is_(None)).where(m.Position.account_id == acct.id,
+            m.Position.status == "open", m.Position.ticket.in_(tickets))).all()
+    for order in orders:
+        found = [(p, g) for p, g in pairs if same_order(p, order)]
+        if len(found) == 1:
+            pos, grant = found[0]
+            order["position"] = {"position_id": pos.id, "group_id": pos.group_id,
+                "source_plan_id": pos.source_plan_id, "manager_plan_id": grant.plan_id if grant else None,
+                "generation": grant.generation if grant else None, "initial_sl": pos.anchor["sl"],
+                "original_lots": pos.anchor["lots"]}
+
+
+def attach_external(db, acct, plan, order):
+    from ..storage import now_ms
+    from .domain import digest, fail
+
+    if db.scalar(select(m.Position.id).where(m.Position.account_id == acct.id,
+            m.Position.ticket == order["ticket"], m.Position.status != "closed")):
+        fail("MANAGEMENT_CONFLICT", "该持仓已有管理关系，请从原计划调整或转交")
+    origin = digest([acct.id, order["ticket"], order["symbol"], order.get("open_time") or order["broker_time"],
+                     order["order_type"], order["open_price"]])
+    if db.scalar(select(m.Position.id).where(m.Position.account_id == acct.id, m.Position.origin_key == origin)):
+        fail("TICKET_CONFLICT", "此券商身份已结束，请核对持仓")
+    group = m.TradingGroup(account_id=acct.id, symbol=order["symbol"], direction=order["order_type"])
+    db.add(group)
+    db.flush()
+    pos = m.Position(account_id=acct.id, group_id=group.id, origin_key=origin, anchor=order,
+                     remaining_lots=order["lots"], ticket=order["ticket"])
+    db.add(pos)
+    db.flush()
+    db.add(m.PositionOrder(account_id=acct.id, position_id=pos.id, ticket=order["ticket"],
+        symbol=order["symbol"], opened=order.get("open_time") or order["broker_time"],
+        facts={"order":order, "action":"attach"}))
+    db.add(m.Assignment(account_id=acct.id, position_id=pos.id, plan_id=plan.id, version=plan.version,
+                        generation=1, started_at=now_ms()))
+    db.flush()
+    return pos
+
+def link_archive(db, acct, closed):
+    index = identity_index(db, acct)
+    known = set(db.scalars(select(m.PositionOrder.archive_id).where(m.PositionOrder.account_id == acct.id,
+                           m.PositionOrder.archive_id.in_(closed.keys()))))
+    for ident, row in closed.items():
+        pos = match_archive(index, row)
+        if pos and ident not in known:
+            db.add(m.PositionOrder(account_id=acct.id, position_id=pos.id, archive_id=ident,
+                ticket=row.ticket, symbol=row.symbol, opened=row.opened, facts={"action":"realized"}))

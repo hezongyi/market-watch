@@ -20,7 +20,7 @@ from starlette.websockets import WebSocketState
 
 from ..capabilities.context import CapabilityError
 from ..storage import transaction
-from . import archive_query, bridge, equity, monthly, plan_history, service
+from . import archive_query, bridge, equity, monthly, plan_history, positions, service
 from . import models as m
 from . import schemas as s
 
@@ -75,6 +75,15 @@ def router(authenticated):
     @routes.get("/archive/detail")
     def archive_detail(q: s.ArchiveDetail = Depends(), ctx=Depends(mobile_context)):
         return invoke(lambda db: archive_query.detail(db, service.review_account(db,q.account_id,ctx),q))
+
+    @routes.get("/positions")
+    def positions_view(q: s.PositionQuery = Depends(), ctx=Depends(mobile_context)):
+        return invoke(lambda db: positions.list_positions(db, service.review_account(db, q.account_id, ctx), q))
+
+    @routes.get("/groups/{group_id}")
+    def group_view(group_id: str, account_id: str, ctx=Depends(mobile_context)):
+        q = s.GroupQuery(account_id=account_id, group_id=group_id)
+        return invoke(lambda db: positions.get_group(db, service.review_account(db, account_id, ctx), q))
 
     @routes.get("/history/plans")
     def plan_history_view(response: Response, q: s.PlanHistoryQuery = Depends(), ctx=Depends(mobile_context)):

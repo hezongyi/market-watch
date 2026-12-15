@@ -201,3 +201,41 @@ def test_migration_backfills_verified_successful_open_command():
     assert (ref.plan_id, ref.ticket, ref.opened, ref.evidence_kind) == (
         row.id, "18", "2026-01-02 10:00:00", "command_succeeded")
     engine.dispose()
+
+
+def test_position_identity_proves_multiple_plans_and_counts_realizations_once():
+    from alerts.trading import positions
+    from alerts.trading.schemas import GroupQuery, PositionQuery
+
+    engine, db, account = setup_db()
+    a, b = plan(db, account, "opening"), plan(db, account, "manager")
+    opened = "2026-02-01 10:00:00"
+    anchor = dict(ticket="123", symbol="EURUSD", order_type="sell", open_time=opened, open_price="1.10",
+                  lots="0.10", sl="1.103", status="position", tp="0", broker_time=opened)
+    cmd = command(db, account, a.id, "origin", {"action": "open", "symbol": "EURUSD"}, {"order": anchor})
+    positions.fill(db, cmd, anchor)
+    pos = db.scalar(select(m.Position))
+    old = db.scalar(select(m.Assignment))
+    old.ended_at = old.started_at + 5
+    db.flush()
+    db.add(m.Assignment(account_id=account.id, position_id=pos.id, plan_id=b.id, version=1,
+                        generation=2, started_at=old.ended_at))
+    pos.remaining_lots = "0.05"
+    for pid in (a.id, b.id):
+        db.add(m.PlanOrderReference(id="ref-"+pid, account_id=account.id, plan_id=pid, ticket="123",
+            symbol="EURUSD", order_type="sell", opened=opened, relation="managed_by_plan",
+            evidence_kind="attachment", evidence_id="event-"+pid))
+    db.add(m.ArchiveOrder(id="leg", account_id=account.id, ticket="123", kind="closed", symbol="EURUSD",
+        opened=opened, ended="2026-02-03 12:00:00", facts={"profit":"30","commission":"-1","swap":"0",
+            "sources":["bridge"],"side":"sell","open_price":"1.10","lots":"0.05"}))
+    db.flush()
+    result = history(db, account, PlanHistoryQuery(account_id=account.id))
+    assert result["coverage"]["linked_orders"] == 1
+    assert result["net"] == "29.0000000000"
+    assert {item["relation"] for item in result["items"]} == {"opened", "managed"}
+    group = positions.get_group(db, account, GroupQuery(account_id=account.id, group_id=pos.group_id))
+    assert group["net"] == result["net"]
+    assert group["items"][0]["manager_plan_id"] == b.id
+    assert group["items"][0]["source_plan_id"] == a.id
+    assert positions.list_positions(db, account, PositionQuery(account_id=account.id, plan_id=b.id))["items"]
+    engine.dispose()

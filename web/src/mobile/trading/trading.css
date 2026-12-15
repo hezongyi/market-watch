@@ -496,3 +496,9 @@
 .plan-amend header button { float: right; color: var(--accent); }
 .mobile-trading.plan-amend footer { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); bottom: 0; gap: 10px; padding-block: 10px; }
 .plan-amend footer button { white-space: normal; height: auto; }
+
+.position-origin { border: 1px solid var(--line); background: var(--surface); border-radius: 14px; padding: 0 14px 12px; min-width: 0; }
+.position-origin > :is(div,button[data-variant]) { display: flex; align-items: center; gap: 8px; min-height: 48px; height: auto; padding: 6px 0; width: 100%; text-align: start; color: var(--muted); white-space: nowrap; }
+.position-origin > :is(div,button) strong { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: normal; color: var(--text); text-align: end; }
+.position-origin > button[data-variant] strong { color: var(--accent); }
+.position-origin p { margin: 5px 0 0; font-size: .9em; color: var(--muted); overflow-wrap: anywhere; }

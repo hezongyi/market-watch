@@ -23,6 +23,7 @@ import TradingPlanList from "./TradingPlanList";
 import { HeaderIconButton } from "../components/HeaderIconButton";
 import TradingOverview from "./TradingOverview";
 import TradingOrderSheet from "./TradingOrderSheet";
+import { PositionOrigin } from "./PositionOrigin";
 import TradingPlanSheet from "./TradingPlanSheet";
 import { accountMode, actions, plansForTicket, trading, type Account, type Intent, type Order, type Plan, type TradingSession } from "./trading";
 import { TradingOrderFacts, TradingOrderList } from "./TradingOrderList";
@@ -357,6 +358,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
     }}>
       {account && account.id === sheetAccountId.current && detailOrder && <>
         <TradingOrderFacts order={currentOrder ?? detailOrder} currency={account.identity.currency} lotStep={account.snapshot.instruments?.find(i => i.symbol === detailOrder.symbol)?.lot_step} />
+        {currentOrder?.position && <PositionOrigin position={currentOrder.position} plans={account.plans} open={openPlanHistory} />}
         {plansForTicket(account.plans, detailOrder.ticket).length > 0 ? <div className="trading-linked-plans"><strong>关联计划</strong>{plansForTicket(account.plans, detailOrder.ticket).map(plan => {
           const presentation = planPresentation(plan);
           const conflict = Object.hasOwn(plan.broker_review?.protection_conflicts || {}, detailOrder.ticket);
@@ -368,7 +370,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
             <p><strong>计划保护</strong> · {protection}</p>
           </div>;
         })}</div>
-          : <p className="more-description">没有足够的指令或券商核对证据关联到计划。</p>}
+          : !currentOrder?.position && <p className="more-description">没有足够的指令或券商核对证据关联到计划。</p>}
         {account.plans.flatMap(p => p.commands).filter(c => c.state === "unknown" && c.payload.ticket === detailOrder.ticket).map(c => <div key={c.id} className="trading-review">
           <p role="alert">{actions[c.payload.action]}结果待核对。先在 MT4 查看此订单的当前状态和历史。确认前请勿重复提交。</p>
           <Button variant="outline" onClick={openTradingLogs}>打开交易日志</Button>

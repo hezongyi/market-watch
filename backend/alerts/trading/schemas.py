@@ -509,3 +509,16 @@ class MonthlyOrdersQuery(AccountQuery):
     mode: Literal["equity", "realized"] = "equity"
     cursor: int = Field(default=0, ge=0)
     limit: int = Field(default=50, ge=1, le=200)
+
+
+class PositionQuery(AccountQuery):
+    plan_id: Identifier | None = None
+    symbol: Identifier | None = None
+    direction: Literal["buy", "sell"] | None = None
+    available: bool | None = None
+    cursor: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+class GroupQuery(AccountQuery):
+    group_id: Identifier

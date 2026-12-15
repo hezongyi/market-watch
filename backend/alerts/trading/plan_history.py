@@ -9,6 +9,7 @@ from sqlalchemy import select
 from . import models as m
 from .archive_query import net, public
 from .domain import fail
+from .positions import identity_index, match_archive, realized
 
 
 def history(db, acct, q):
@@ -39,6 +40,8 @@ def history(db, acct, q):
             exact[(ref.ticket, ref.symbol, ref.opened)].add(ref.plan_id)
         ticket_candidates[(ref.ticket, ref.symbol)].add(ref.plan_id)
 
+    index = identity_index(db, acct)
+    details = {}
     grouped = defaultdict(list)
     unlinked = ambiguous = linked = 0
     for row in orders:
@@ -47,6 +50,21 @@ def history(db, acct, q):
             continue
         key = (row.ticket, row.symbol, row.opened)
         matches = exact.get(key, set())
+        position = match_archive(index, row)
+        if position:
+            participants = {g.plan_id for g in index[2][position.id]}
+            if position.source_plan_id:
+                participants.add(position.source_plan_id)
+            if participants and matches <= participants:
+                for pid in participants:
+                    grouped[pid].append(row)
+                    details[pid, row.id] = {
+                        "position_id": position.id, "group_id": position.group_id,
+                        "source_plan_id": position.source_plan_id,
+                        "relation": "opened" if pid == position.source_plan_id else "managed",
+                    }
+                linked += 1
+                continue
         if len(matches) > 1:
             ambiguous += 1
         elif len(matches) == 1:
@@ -70,6 +88,9 @@ def history(db, acct, q):
         complete_net = all(amount is not None and not source_only for amount, source_only in amounts)
         entries.append({
             "plan_id": plan.id,
+            "relation": "opened" if any(details.get((plan.id, o.id), {}).get("relation") == "opened"
+                                        for o in rows) else "managed" if any((plan.id, o.id) in details for o in rows)
+                                        else "confirmed",
             "state": plan.state,
             "title": (db.get(m.Revision, (plan.id, plan.approved_version or plan.version)).spec or {}).get("title"),
             "approved_version": plan.approved_version,
@@ -83,13 +104,14 @@ def history(db, acct, q):
                         "net": format(amount, ".10f") if amount is not None and not source_only else None,
                         "net_complete": amount is not None and not source_only,
                         "reported_profit": row.facts.get("profit"),
-                        "relation": "confirmed"}
+                        **details.get((plan_id, row.id), {"relation": "confirmed"})}
                        for row, (amount, source_only) in zip(ordered, amounts, strict=True)],
         })
     entries.sort(key=lambda item: (item["ended"] or item["started"] or "", item["plan_id"]), reverse=True)
     page = entries[q.cursor:q.cursor + q.limit]
     return {
         "items": page,
+        **realized(row for rows in grouped.values() for row in rows),
         "next_cursor": q.cursor + q.limit if len(entries) > q.cursor + q.limit else None,
         "coverage": {"closed_orders": len(orders), "linked_orders": linked,
                      "unlinked_orders": unlinked, "ambiguous_orders": ambiguous,

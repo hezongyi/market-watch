@@ -184,3 +184,9 @@ until the evidence agrees. Chart period selection has no effect on the execution
 `trading_preview_plan` 返回候选 `digest`、生效版 `approved_version`、持仓结构与管理代次、`steps`、`removed`、`immediate`、`issues`。可复验时返回 `review_digest`。只允许在登录手机会话通过 CSRF 校验后调用 `POST /api/trading/plans/{plan_id}/apply`。请求携带相同的 `plan_id`、`account_id`、`version`、`approved_version`、`digest`、`review_digest` 和 `idempotency_key`。同一请求重试取回原结果。版本过期或持仓、管理关系、即时动作变更时重新预览并交由用户确认。
 
 首批开放单笔已成交入场后的价位或 R 保本、减仓及余仓退出。无唯一成交、原始保护不明、管理权冲突、未核实旧执行或已有未决指令时阻止应用。加仓、多目标和捕捉换版仍受服务端限制。MCP 无批准工具。
+
+### 逻辑持仓与交易组
+
+`trading_list_positions` 对应 `GET /api/trading/positions`。指定账户，可选计划、品种、方向、可托管状态和整数分页游标。每笔返回来源计划、现管理计划、管理代次、原始止损、基准手数、余量和历次分配。缺失的原始 R 保持为空。
+
+`trading_get_group` 对应 `GET /api/trading/groups/{group_id}`。指定账户和组，按已关联的归档事实汇总一次，数量证据完整性与费用完整性分别判断。`trading_plan_history` 按计划展示开仓与参与管理，跨计划净额读取顶层汇总，禁止将各计划参与金额相加。无唯一证据的同号记录不纳入汇总。

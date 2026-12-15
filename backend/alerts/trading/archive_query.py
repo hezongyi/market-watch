@@ -211,6 +211,9 @@ def detail(db, acct, q):
         .where(m.ArchiveEvidence.order_id == row.id)
         .order_by(m.ArchiveEvidence.locator)
     )
+    from .positions import describe, identity_index, match_archive
+    index = identity_index(db, acct)
+    position = match_archive(index, row)
     references = list(db.scalars(select(m.PlanOrderReference).where(
         m.PlanOrderReference.account_id == acct.id,
         m.PlanOrderReference.ticket == row.ticket,
@@ -222,6 +225,7 @@ def detail(db, acct, q):
         m.Plan.id.in_({ref.plan_id for ref in references} or {""}))) }
     return {
         **public(row, acct),
+        "position": describe(index, position) if position else None,
         "chart": chart_facts(db, acct, row) if row.kind == "closed" else None,
         "plan_references": [{"plan_id": ref.plan_id, "step_id": ref.step_id,
                              "relation": ref.relation, "evidence_kind": ref.evidence_kind,

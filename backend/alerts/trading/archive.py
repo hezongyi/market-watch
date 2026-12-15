@@ -167,10 +167,16 @@ def capture(db, acct, incoming, previous):
         return
     writer = Writer(db, acct.id, {o["ticket"] for o in updates})
     evidence = []
+    closed = {}
     for facts in updates:
         row, ev = writer.add("bridge", str(incoming["captured_at"]), facts)
         evidence.append(ev)
+        if row.kind == "closed":
+            closed[row.id] = row
     db.flush()
+    if closed:
+        from .positions import link_archive
+        link_archive(db, acct, closed)
     existing = set(
         db.scalars(
             select(m.ArchiveEvidence.id).where(m.ArchiveEvidence.id.in_([e.id for e in evidence]))

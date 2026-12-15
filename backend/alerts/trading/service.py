@@ -190,6 +190,8 @@ def state(db, acct, query=None):
     all_orders = snap.get("orders", [])
     all_history = snap.get("history", [])
     snap["orders"] = [{**o, "expected_order_hash": order_hash(o)} for o in all_orders[query.order_offset:query.order_offset + 200]]
+    from .positions import enrich_orders
+    enrich_orders(db, acct, snap["orders"])
     snap["history"] = all_history[query.history_offset:query.history_offset + 50]
     page = {"orders_total": len(all_orders), "history_total": len(all_history),
             "next_order_offset": query.order_offset + 200 if len(all_orders) > query.order_offset + 200 else None,
@@ -515,8 +517,10 @@ def approve_plan(db, acct, q):
     spec = PlanSpec.model_validate(rev.spec)
     if spec.attached:
         from .position_watch import attachment
+        from .positions import attach_external
 
         anchor = attachment(db, acct, row, spec)
+        attach_external(db, acct, row, anchor)
         db.add(m.ConditionState(plan_id=row.id, version=row.version, step_id="holding",
                evidence={"status": "managing", "ticket": anchor["ticket"], "filled": True,
                          "anchor": anchor, "lots": anchor["lots"], "entry": anchor["open_price"],
@@ -639,6 +643,10 @@ def control_plan(db, acct, q):
         facts = broker_review(acct, commands)
         if facts["unresolved_commands"]:
             fail("RECONCILIATION_REQUIRED", "Pending or unknown commands prevent archival")
+        managed = db.scalar(select(m.Assignment.position_id).where(m.Assignment.account_id == acct.id,
+            m.Assignment.plan_id == row.id, m.Assignment.ended_at.is_(None)))
+        if managed and spec.attached:
+            fail("PLAN_HAS_EXPOSURE", "先转交或结束仍在管理的持仓")
         if facts["orders"]:
             fail("PLAN_HAS_EXPOSURE", "Close/cancel approved exposure before archival")
         if facts["unmatched_tickets"]:
