@@ -25,6 +25,9 @@ def signature(step):
 
 
 def identify(db, plan, body):
+    from .handoff import inherited_ids, same_action
+    spec = PlanSpec.model_validate(body)
+    inherited = inherited_ids(db, plan, spec)
     known = {}
     for revision in db.scalars(select(m.Revision).where(m.Revision.plan_id == plan.id)
                                .order_by(m.Revision.version.desc())):
@@ -33,15 +36,16 @@ def identify(db, plan, body):
                 known[step.rule_id] = signature(step)
     used = set()
     semantics = set()
-    for item, step in zip(body["steps"], PlanSpec.model_validate(body).steps, strict=True):
-        if step.rule_id and step.rule_id not in known:
+    for item, step in zip(body["steps"], spec.steps, strict=True):
+        prior = inherited.get((step.intent.position_step, same_action(step))) if inherited else None
+        if step.rule_id and step.rule_id not in known and step.rule_id != prior:
             fail("UNKNOWN_RULE", "规则不属于当前计划")
         key = signature(step)
         if key in semantics:
             fail("DUPLICATE_RULE", "相同的规则只能出现一次")
         semantics.add(key)
         rid = next((i for i, old in known.items() if old == key and i not in used), None)
-        item["rule_id"] = rid or uid()
+        item["rule_id"] = prior or rid or uid()
         used.add(item["rule_id"])
 
 
@@ -115,6 +119,44 @@ def completed_legacy(db, source, candidate):
     return completed
 
 
+def check_action(acct, at, anchor, order, step, remaining, completed, check, result):
+    rule = contract(acct, step.intent)
+    preserve = False
+    if step.module == "protection":
+        stop = step.intent.sl or anchor["open_price"]
+        check["stop"] = stop
+        if Decimal(stop) % Decimal(rule["tick_size"]):
+            fail("PRICE_STEP", "保护价不符合报价精度")
+        direction = 1 if order["order_type"] == "buy" else -1
+        preserve = direction * (Decimal(stop) - Decimal(order["sl"])) <= 0
+    if step.module == "exit":
+        from .exits import fractional_lots
+        intent = step.intent
+        if intent.original_fraction:
+            amount = fractional_lots(Decimal(anchor["lots"]), remaining, intent, rule)
+        else:
+            amount = remaining if intent.close_remaining else Decimal(intent.lots)
+        remaining -= amount
+        minimum = Decimal(rule["lot_min"])
+        if (amount < minimum or amount % Decimal(rule["lot_step"]) or remaining < 0
+                or (remaining and remaining < minimum)):
+            fail("SHARE_UNEXECUTABLE", "平仓数量超出有效余量")
+        check["lots"] = str(amount)
+    quote = acct.snapshot["quotes"].get(order["symbol"])
+    if not quote or not 0 <= at - quote["observed_at"] <= 15000:
+        fail("QUOTE_STALE", "等待最新报价")
+    hit = level_observation(anchor, quote, step.condition)
+    check["state"] = "waiting"
+    if hit and (not step.after or step.after in completed):
+        if preserve:
+            check["state"] = "preserved"
+            completed.add(step.id)
+            return remaining
+        result["immediate"].append(step.id)
+        check["state"] = "immediate"
+    return remaining
+
+
 def review(db, acct, plan):
     revision = db.get(m.Revision, (plan.id, plan.version))
     candidate = PlanSpec.model_validate(revision.spec)
@@ -123,6 +165,9 @@ def review(db, acct, plan):
     result = dict(plan_id=plan.id, version=plan.version, approved_version=plan.approved_version,
                   digest=revision.digest, state=plan.state, issues=issues, steps=[], immediate=[],
                   summary=revision.spec)
+    if candidate.external or candidate.positions:
+        from .handoff import review_batch
+        return review_batch(db, acct, plan, candidate, at, result)
     if not plan.approved_version or plan.state not in {"approved", "active", "paused_entries", "expired"}:
         issues.append("PLAN_NOT_AMENDABLE")
         return result
@@ -166,40 +211,7 @@ def review(db, acct, plan):
                 if step.module == "exit":
                     check["lots"] = cmd.payload["lots"]
                 continue
-            rule = contract(acct, step.intent)
-            preserve = False
-            if step.module == "protection":
-                stop = step.intent.sl or anchor["open_price"]
-                check["stop"] = stop
-                if Decimal(stop) % Decimal(rule["tick_size"]):
-                    fail("PRICE_STEP", "保护价不符合报价精度")
-                direction = 1 if order["order_type"] == "buy" else -1
-                preserve = direction * (Decimal(stop) - Decimal(order["sl"])) <= 0
-            if step.module == "exit":
-                from .exits import fractional_lots
-                intent = step.intent
-                if intent.original_fraction:
-                    amount = fractional_lots(Decimal(anchor["lots"]), remaining, intent, rule)
-                else:
-                    amount = remaining if intent.close_remaining else Decimal(intent.lots)
-                remaining -= amount
-                minimum = Decimal(rule["lot_min"])
-                if (amount < minimum or amount % Decimal(rule["lot_step"]) or remaining < 0
-                        or (remaining and remaining < minimum)):
-                    fail("SHARE_UNEXECUTABLE", "平仓数量超出有效余量")
-                check["lots"] = str(amount)
-            quote = acct.snapshot["quotes"].get(order["symbol"])
-            if not quote or not 0 <= at - quote["observed_at"] <= 15000:
-                fail("QUOTE_STALE", "等待最新报价")
-            hit = level_observation(anchor, quote, step.condition)
-            check["state"] = "waiting"
-            if hit and (not step.after or step.after in completed):
-                if preserve:
-                    check["state"] = "preserved"
-                    completed.add(step.id)
-                    continue
-                result["immediate"].append(step.id)
-                check["state"] = "immediate"
+            remaining = check_action(acct, at, anchor, order, step, remaining, completed, check, result)
     except CapabilityError as err:
         issues.append(err.code)
         return result
@@ -211,7 +223,7 @@ def apply(db, acct, plan, q):
     from .service import event, plan_view
 
     revision = db.get(m.Revision, (plan.id, plan.version))
-    if (plan.version != q.version or plan.approved_version != q.approved_version
+    if (plan.version != q.version or (plan.approved_version or 0) != q.approved_version
             or revision.digest != q.digest or revision.spec.get("schema_version") != 2):
         fail("VERSION_CONFLICT", "计划版本已变更，请重新审阅")
     check = review(db, acct, plan)
@@ -220,6 +232,9 @@ def apply(db, acct, plan, q):
     from .references import check_approval
     check_approval(db, revision.spec)
     spec = PlanSpec.model_validate(revision.spec)
+    if spec.external or spec.positions:
+        from .handoff import accept_batch
+        return accept_batch(db, acct, plan, revision, check)
     source, anchor, order, pos, grant = inspect_position(db, acct, plan, spec)
     at = now_ms()
     if not pos:
@@ -304,6 +319,10 @@ def rule_details(plan, spec, anchor, commands, conditions):
     for step in PlanSpec.model_validate(spec).steps:
         if step.module not in {"exit", "protection"}:
             continue
+        binding = consumed.get(step.intent.position_step, {})
+        if binding.get("transferred_to"):
+            continue
+        reference = binding.get("anchor", anchor)
         cmd = current.get(step.id)
         fact = consumed.get(step.id, {})
         state = cmd.state if cmd else "completed" if fact else "waiting"
@@ -312,5 +331,5 @@ def rule_details(plan, spec, anchor, commands, conditions):
         else:
             label = "平余仓" if step.intent.close_remaining else "减仓"
         rows.append(dict(step_id=step.id, rule_id=step.rule_id, state=state, label=label,
-                         command_id=cmd.id if cmd else fact.get("command_id"), **level_details(anchor, step)))
+                         command_id=cmd.id if cmd else fact.get("command_id"), **level_details(reference, step)))
     return rows

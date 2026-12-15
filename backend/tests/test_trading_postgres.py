@@ -407,3 +407,50 @@ def test_v23_upgrade_and_application_rollback_preserve_legacy_evidence(pg):
         assert not db.scalar(select(m.TradingGroup.id))
         assert len(list(db.scalars(select(m.Plan)))) == len(cases)
     assert evidence_hash() == original
+
+
+def test_competing_position_transfers(pg, tmp_path):
+    from alerts.capabilities.context import CapabilityError
+    from alerts.trading import positions
+    from alerts.trading.schemas import PositionQuery
+    from conftest import trading_heartbeats
+    from test_trading_handoff import handoff, prepare, transfer_spec
+
+    from adapters.mt4.agent.mock import MockTerminal
+
+    engine, factory = pg
+    Base.metadata.create_all(engine)
+    trading_heartbeats(factory)
+    snap = snapshot()
+    with factory.begin() as db:
+        acct = m.Account(identity=snap.identity.model_dump(), token_hash=bridge.digest_token("test"),
+            enabled=True, snapshot=snap.model_dump(), generation=1, observed_at=snap.captured_at, sequence=1)
+        db.add(acct)
+        db.flush()
+        aid = acct.id
+    terminal = MockTerminal(tmp_path / "demo.db", snap.model_dump())
+    first, second = handoff(factory, aid, terminal)
+    terminal.close()
+    with factory.begin() as db:
+        acct = service.account(db, aid)
+        item, = positions.list_positions(db, acct, PositionQuery(account_id=aid))["items"]
+        proposals = [prepare(db, acct, transfer_spec(item)) for _ in range(2)]
+    barrier = threading.Barrier(2)
+
+    def apply(q):
+        barrier.wait(timeout=10)
+        try:
+            with factory.begin() as db:
+                return service.idempotent(db, service.account(db, aid), q, service.apply_plan)["id"]
+        except CapabilityError as error:
+            assert error.code == "REVIEW_CHANGED"
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(apply, proposals))
+    assert results.count(None) == 1
+    with factory.begin() as db:
+        owner, = db.scalars(select(m.Assignment).where(m.Assignment.ended_at.is_(None)))
+        assert owner.generation == 4 and owner.plan_id in results
+        assert all(db.get(m.Plan, q.plan_id).state == "transferred" for q in (first, second))
+        assert len(list(db.scalars(select(m.Command)))) == 2

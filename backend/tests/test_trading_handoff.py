@@ -1,0 +1,202 @@
+"""Account-scoped, transactional ownership, preserving original fill facts."""
+from copy import deepcopy
+from decimal import Decimal
+
+import pytest
+from alerts.capabilities.context import CapabilityError
+from alerts.trading import management, positions, service
+from alerts.trading import models as m
+from alerts.trading import schemas as s
+from alerts.trading.domain import order_hash
+from sqlalchemy import select
+from test_trading_commands import account_id as demo_account
+from test_trading_commands import snapshot
+from test_trading_management import roundtrip
+from test_trading_revisions import open_once, quote, spec, steps
+
+from adapters.mt4.agent.mock import MockTerminal
+
+account_id = demo_account
+
+
+def prepare(db, acct, rules, *, pid=None, version=0):
+    draft = service.save_plan(db, acct, s.SavePlan(account_id=acct.id, plan_id=pid, expected_version=version,
+        idempotency_key="prepare", spec=rules))
+    plan = db.get(m.Plan, draft["id"])
+    check = service.preview(db, acct, plan)
+    assert not check["issues"], check
+    return s.ApplyPlan(account_id=acct.id, plan_id=plan.id, version=plan.version,
+        approved_version=plan.approved_version or 0, digest=draft["digest"],
+        review_digest=check["review_digest"], idempotency_key="accept-"+plan.id)
+
+
+def transfer_spec(item):
+    half = steps()[3]
+    half.pop("after")
+    half["intent"]["position_step"] = "p1"
+    return dict(spec(), schema_version=2, positions={"p1": item["position_id"]},
+                takeover={"p1":dict(plan_id=item["manager_plan_id"], version=item["managed_version"],
+                                    generation=item["generation"])}, steps=[half])
+
+
+def handoff(database, aid, terminal):
+    first = open_once(database, aid, terminal)
+    with database.begin() as db:
+        acct = service.account(db, aid)
+        service.apply_plan(db, acct, first)
+        quote(acct, "1.09700")
+        management.tick(db, acct)
+    roundtrip(database, aid, terminal)
+    with database.begin() as db:
+        acct = service.account(db, aid)
+        item, = positions.list_positions(db, acct, s.PositionQuery(account_id=aid))["items"]
+        assert Decimal(item["original_r"]) == Decimal("0.003")
+        rules = transfer_spec(item)
+        target = prepare(db, acct, rules)
+        rival = prepare(db, acct, rules)
+        assert db.get(m.Plan, first.plan_id).state == "active"
+        result = service.idempotent(db, acct, target, service.apply_plan)
+        assert result == service.idempotent(db, acct, target, service.apply_plan)
+        assert result["state"] == "active"
+        assert db.get(m.Plan, first.plan_id).state == "transferred"
+        with pytest.raises(CapabilityError):
+            service.apply_plan(db, acct, rival)
+        with pytest.raises(CapabilityError):
+            service.control_plan(db, acct, s.ControlPlan(account_id=aid, plan_id=first.plan_id,
+                idempotency_key="restore", control="activate", version=2))
+        assert len(list(db.scalars(select(m.Command)))) == 2
+        owner, = db.scalars(select(m.Assignment).where(m.Assignment.ended_at.is_(None)))
+        assert (owner.plan_id, owner.generation) == (target.plan_id, 3)
+        return first, target
+
+
+def test_handoff_then_partial_exit(database, account_id, tmp_path):
+    terminal = MockTerminal(tmp_path / "demo.db", snapshot().model_dump())
+    first, target = handoff(database, account_id, terminal)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        quote(acct, "1.09400")
+        management.tick(db, acct)
+    frame, _ = roundtrip(database, account_id, terminal)
+    assert Decimal(frame["payload"]["lots"]) == Decimal("0.05")
+    with database.begin() as db:
+        cmd = db.scalar(select(m.Command).where(m.Command.step_id == "half"))
+        assert cmd.plan_id == target.plan_id
+        assert db.scalar(select(m.Position)).source_plan_id == first.plan_id
+    terminal.close()
+
+
+def test_atomic_external_batch(database, account_id):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        orders = [external_order(str(n)) for n in (10, 11)]
+        acct.snapshot = {**acct.snapshot, "orders":orders}
+        body = external_spec(orders)
+        q = prepare(db, acct, body)
+        changed = deepcopy(acct.snapshot)
+        changed["orders"][1]["sl"] = "1.10500"
+        acct.snapshot = changed
+        with pytest.raises(CapabilityError):
+            service.apply_plan(db, acct, q)
+        assert not db.scalar(select(m.Assignment))
+        acct.snapshot = {**acct.snapshot, "orders":orders}
+        service.apply_plan(db, acct, q)
+        assert len(list(db.scalars(select(m.Assignment)))) == 2
+        assert not db.scalar(select(m.Command))
+
+
+def test_remainder_transfer_cannot_repeat_consumed_exit(database, account_id, tmp_path):
+    terminal = MockTerminal(tmp_path / "demo.db", snapshot().model_dump())
+    first, second = handoff(database, account_id, terminal)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        quote(acct, "1.09400")
+        management.tick(db, acct)
+    roundtrip(database, account_id, terminal)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        item, = positions.list_positions(db, acct, s.PositionQuery(account_id=account_id))["items"]
+        assert Decimal(item["remaining_lots"]) == Decimal("0.05")
+        assert item["ticket"] != item["tickets"][0]["ticket"]
+        quote(acct, "1.09400")
+        rules = transfer_spec(item)
+        rules["steps"][0]["id"] = "renamed"
+        q = prepare(db, acct, rules)
+        result = service.apply_plan(db, acct, q)
+        assert result["rules"][0]["state"] == "completed"
+        ids = []
+        for change in (first, second, q):
+            rev = db.get(m.Revision, (change.plan_id, change.version))
+            ids.append(next(st["rule_id"] for st in rev.spec["steps"] if st["module"] == "exit"))
+        assert len(set(ids)) == 1
+        management.tick(db, acct)
+        assert len(list(db.scalars(select(m.Command)))) == 3
+        assert db.get(m.Plan, second.plan_id).state == "transferred"
+    terminal.close()
+
+
+def external_order(ticket):
+    return dict(ticket=ticket, symbol="EURUSD", order_type="sell", lots="0.10",
+                status="position", open_price="1.10000", sl="1.10300", tp="0",
+                broker_time="2026.12.15 10:00:00")
+
+
+def external_spec(orders):
+    external, guards = {}, []
+    for i, order in enumerate(orders):
+        alias = f"p{i}"
+        external[alias] = dict(ticket=order["ticket"], symbol=order["symbol"], expected_order_hash=order_hash(order))
+        guard = steps()[1]
+        guard.pop("after")
+        guard["id"] = "guard"+alias
+        guard["intent"]["position_step"] = alias
+        guards.append(guard)
+    return dict(spec(), schema_version=2, external=external, steps=guards)
+
+
+def test_add_external_then_transfer_first_only(database, account_id):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        orders = [external_order(str(n)) for n in (10, 11)]
+        acct.snapshot = {**acct.snapshot, "orders":orders}
+        query = s.PositionQuery(account_id=account_id, available=True)
+        assert positions.list_positions(db, acct, query)["total"] == 2
+        first = prepare(db, acct, external_spec(orders[:1]))
+        service.apply_plan(db, acct, first)
+        assert positions.list_positions(db, acct, query)["total"] == 1
+        both = external_spec(orders)
+        del both["external"]["p0"]
+        original = db.scalar(select(m.Position))
+        both["positions"] = {"p0":original.id}
+        second = prepare(db, acct, both, pid=first.plan_id, version=1)
+        service.apply_plan(db, acct, second)
+        assert not positions.list_positions(db, acct, query)["items"]
+        items = positions.list_positions(db, acct, s.PositionQuery(account_id=account_id))["items"]
+        third = prepare(db, acct, transfer_spec(next(i for i in items if i["ticket"] == "10")))
+        service.apply_plan(db, acct, third)
+        assert db.get(m.Plan, first.plan_id).state == "active"
+        quote(acct, "1.09700")
+        management.tick(db, acct)
+        cmd, = db.scalars(select(m.Command))
+        assert cmd.plan_id == first.plan_id and cmd.payload["ticket"] == "11"
+
+
+@pytest.mark.parametrize("change,code", [
+    ({"order_type":"buy", "sl":"1.09"}, "INCOMPATIBLE_POSITION"),
+    ({"symbol":"XAUUSD"}, "INCOMPATIBLE_POSITION"),
+    ({"sl":"0"}, "STOP_REQUIRED"),
+    ({"status":"pending"}, "POSITION_CHANGED"),
+])
+def test_external_reasons(database, account_id, change, code):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        orders = [external_order("10"), dict(external_order("11"), **change)]
+        acct.snapshot = {**acct.snapshot, "orders":orders}
+        body = external_spec(orders)
+        body["steps"][1]["intent"]["symbol"] = orders[1]["symbol"]
+        draft = service.save_plan(db, acct, s.SavePlan(account_id=acct.id, expected_version=0,
+            idempotency_key="mixed", spec=body))
+        review = service.preview(db, acct, db.get(m.Plan, draft["id"]))
+        assert review["holdings"]["p1"]["issue"] == code
+        assert "review_digest" not in review
+        assert not db.scalar(select(m.Assignment))

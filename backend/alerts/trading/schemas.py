@@ -291,7 +291,15 @@ class PositionBinding(Input):
     symbol: Identifier
 
 
+class Takeover(Input):
+    plan_id: Identifier
+    version: int = Field(gt=0)
+    generation: int = Field(gt=0)
+
+
 class PlanSpec(Input):
+    external: dict[Identifier, PositionBinding] = Field(default_factory=dict, max_length=30)
+    takeover: dict[Identifier, Takeover] = Field(default_factory=dict, max_length=30)
     schema_version: Literal[1, 2] = 1
     idea: str = Field(default="", max_length=2000)
     positions: dict[Identifier, Identifier] = Field(default_factory=dict, max_length=30)
@@ -311,24 +319,32 @@ class PlanSpec(Input):
         if self.entry_deadline and self.entry_deadline > self.expires_at:
             raise ValueError("Entry deadline must not exceed management expiry")
         if self.schema_version == 1:
-            if self.model_fields_set & {"idea", "positions", "group_budget_usd", "add_deadline", "max_adds"} or any(
+            if self.model_fields_set & {"idea", "external", "takeover", "positions", "group_budget_usd", "add_deadline", "max_adds"} or any(
                 st.model_fields_set & {"module", "rule_id", "trigger", "targets", "priority", "occurrences"}
                 for st in self.steps
             ):
                 raise ValueError("Module fields require schema_version=2")
         else:
+            if any(len(k) > 40 for k in self.positions.keys() | self.external.keys()):
+                raise ValueError("Position aliases must fit a step ID")
+            if (self.external.keys() & self.positions.keys() or not self.takeover.keys() <= self.positions.keys()
+                    or len(set(self.positions.values())) != len(self.positions)
+                    or len({v.ticket for v in self.external.values()}) != len(self.external)
+                    or len(self.external) + len(self.positions) > 30):
+                raise ValueError("Distinct positions and matching transfer references required")
             actions = {"entry": {"open", "cancel"}, "protection": {"modify"}, "add": {"open"}, "exit": {"close"}}
             if self.add_deadline and self.add_deadline > self.expires_at:
                 raise ValueError("Invalid add deadline")
             if self.group_budget_usd is not None and Decimal(self.group_budget_usd) <= 0:
                 raise ValueError("Invalid budget")
             for step in self.steps:
-                if step.intent.action not in actions.get(step.module, set()) or step.id in self.positions:
+                if step.intent.action not in actions.get(step.module, set()) or step.id in self.positions or step.id in self.external:
                     raise ValueError("Rule module must match its action and have a distinct ID")
                 if step.module == "add" and step.intent.order_type not in {"buy", "sell"}:
                     raise ValueError("Adds require a protected market order")
         seen = set()
         entries = {"holding": self.attached.symbol} if self.attached else {}
+        entries.update({k: v.symbol for k, v in self.external.items()})
         fractions = {}
         capture_steps = []
         for step in self.steps:
@@ -441,7 +457,7 @@ class ApprovePlan(PlanQuery):
 
 
 class ApplyPlan(ApprovePlan):
-    approved_version: int = Field(gt=0)
+    approved_version: int = Field(ge=0)
     review_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 

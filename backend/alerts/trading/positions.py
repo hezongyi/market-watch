@@ -84,6 +84,10 @@ def finish_flat(db, acct, plan):
         (m.Assignment.account_id == m.Position.account_id) & (m.Assignment.position_id == m.Position.id))
         .where(m.Assignment.account_id == acct.id, m.Assignment.plan_id == plan.id,
                m.Assignment.version == plan.approved_version)))
+    moved = {c.evidence["position_id"] for c in db.scalars(select(m.ConditionState).where(
+        m.ConditionState.plan_id == plan.id, m.ConditionState.version == plan.approved_version))
+        if c.evidence.get("transferred_to") and c.evidence.get("position_id")}
+    positions = [p for p in positions if p.id not in moved]
     if not positions or any(p.status != "closed" or Decimal(p.remaining_lots) != 0 for p in positions):
         return False
     if any(o["ticket"] in {p.ticket for p in positions} for o in acct.snapshot.get("orders", [])):
@@ -167,7 +171,21 @@ def list_positions(db, acct, q):
         if q.available is not None and (not item["manager_plan_id"] and p.status == "open") != q.available:
             continue
         items.append(item)
-    items.sort(key=lambda x: (x["status"] != "open", x["position_id"]))
+    if q.available is True and not q.plan_id and acct.identity["environment"] != "archived":
+        from ..storage import now_ms
+        from .domain import blockers, order_hash
+
+        occupied = {p.ticket for p in index[0].values() if p.status != "closed"}
+        if not blockers(acct, now_ms()) and not acct.snapshot.get("reconcile_next_snapshot"):
+            for order in acct.snapshot.get("orders", []):
+                if (order["ticket"] in occupied or order["status"] != "position" or Decimal(order["sl"]) <= 0
+                        or (q.symbol and order["symbol"] != q.symbol.upper())
+                        or (q.direction and order["order_type"] != q.direction)):
+                    continue
+                items.append(dict(position_id=None, status="external", ticket=order["ticket"],
+                    symbol=order["symbol"], direction=order["order_type"], remaining_lots=order["lots"],
+                    entry=order["open_price"], sl=order["sl"], tp=order["tp"], expected_order_hash=order_hash(order)))
+    items.sort(key=lambda x: (x["status"] != "open", x["position_id"] or x["ticket"]))
     end = q.cursor + q.limit
     return dict(items=items[q.cursor:end], total=len(items), next_cursor=end if len(items) > end else None)
 

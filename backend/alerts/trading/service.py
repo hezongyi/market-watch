@@ -53,7 +53,7 @@ def event(db, acct, kind, payload, *, plan_id=None, command_id=None, key=None, o
 
     record_event(db, acct, event_id=ident, kind=kind, payload=payload,
                  plan_id=plan_id, command_id=command_id)
-    results = {"plan_completed": "模拟计划已平仓", "broker_entry_filled": "模拟挂单已成交",
+    results = {"handoff_completed": "模拟持仓已转交", "plan_completed": "模拟计划已平仓", "broker_entry_filled": "模拟挂单已成交",
                "plan_expired": "模拟计划已到期", "capture_protected": "模拟持仓保护已确认"}
     if kind in results or kind in {"command_succeeded", "command_rejected", "command_unknown", "management_blocked", "protection_changed"}:
         from ..storage import Notification, Outbox
@@ -247,7 +247,7 @@ def plan_view(db, row, *, with_broker_review=True):
     if with_broker_review:
         review["timeline"] = [{"id": e.id, "kind": e.kind, "observed_at": e.observed_at,
                                "command_id": e.command_id, "payload": {k: e.payload[k] for k in
-                               ("step_id", "ticket", "control", "reason") if k in e.payload}}
+                               ("step_id", "ticket", "control", "reason", "handoff_id", "from_plan", "to_plan", "position_id") if k in e.payload}}
                               for e in db.scalars(select(m.Event).where(m.Event.plan_id == row.id,
                                   m.Event.account_id == row.account_id).order_by(m.Event.observed_at.desc(),
                                   m.Event.id.desc()))]
@@ -293,6 +293,9 @@ def plan_view(db, row, *, with_broker_review=True):
                     s["id"] for s in approved.spec["steps"] if s["intent"].get("position_step")}
                 for c in commands if c.version == row.approved_version):
             review["watch"].update(status="needs_review", reason="management_failed", next="核对未完成的管理指令")
+    if row.state == "transferred":
+        review["watch"] = {"status": "transferred", "next": "已转交"}
+        review["rules"] = []
     if approved:
         from .supervision import view
         review["supervision"] = view(db, row, approved.spec, review.get("watch", {}), commands)
@@ -645,7 +648,7 @@ def control_plan(db, acct, q):
             fail("RECONCILIATION_REQUIRED", "Pending or unknown commands prevent archival")
         managed = db.scalar(select(m.Assignment.position_id).where(m.Assignment.account_id == acct.id,
             m.Assignment.plan_id == row.id, m.Assignment.ended_at.is_(None)))
-        if managed and spec.attached:
+        if managed and (spec.attached or spec.positions or spec.external):
             fail("PLAN_HAS_EXPOSURE", "先转交或结束仍在管理的持仓")
         if facts["orders"]:
             fail("PLAN_HAS_EXPOSURE", "Close/cancel approved exposure before archival")
@@ -654,10 +657,31 @@ def control_plan(db, acct, q):
         row.state = "archived"
         event(db, acct, "plan_archived", {"version": q.version}, plan_id=row.id)
         return plan_view(db, row)
-    if row.state in {"archived", "completed", "expired", "expiring"}:
+    if row.state in {"archived", "completed", "expired", "expiring", "transferred"}:
         fail("PLAN_STOPPED", "Terminal plans cannot resume")
     if q.control == "pause_entries" and row.state == "stopped":
         fail("PLAN_STOPPED", "Reactivate the stopped plan first")
+    if q.control == "activate" and spec.schema_version == 2:
+        from .handoff import verified_order
+        from .revisions import owner
+        if blockers(acct, now_ms()) or acct.snapshot.get("reconcile_next_snapshot"):
+            fail("NOT_READY", "等待完整持仓快照")
+        current = False
+        for obs in db.scalars(select(m.ConditionState).where(m.ConditionState.plan_id == row.id,
+                m.ConditionState.version == q.version)):
+            pid = obs.evidence.get("position_id")
+            if not pid or obs.evidence.get("transferred_to"):
+                continue
+            pos = db.get(m.Position, pid)
+            if pos and pos.status == "closed":
+                continue
+            grant = owner(db, acct, pid)
+            if not grant or grant.plan_id != row.id or grant.version != q.version:
+                fail("MANAGEMENT_CONFLICT", "管理权已变更")
+            verified_order(db, acct, pos)
+            current = True
+        if not current:
+            fail("MANAGEMENT_CONFLICT", "没有仍在管理的持仓")
     if q.control == "activate":
         from .supervision import require_runtime
         require_runtime(db, spec.model_dump(), acct.id)

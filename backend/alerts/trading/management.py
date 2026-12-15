@@ -73,7 +73,20 @@ def resolve_position(db, acct, plan_id, version, intent):
     if not intent.position_step:
         return payload
     original = position_origin(db, acct, plan_id, version, intent.position_step, filled=False)
-    ticket, expected_lots, related = remaining_position(db, plan_id, version, original)
+    state = db.get(m.ConditionState, (plan_id, version, intent.position_step))
+    if state and state.evidence.get("handoff_id"):
+        from .handoff import verified_order
+        from .revisions import owner
+
+        pos = db.get(m.Position, state.evidence["position_id"])
+        grant = owner(db, acct, pos.id)
+        if not grant or grant.plan_id != plan_id or grant.version != version:
+            fail("MANAGEMENT_CONFLICT", "管理权已转交")
+        baseline = verified_order(db, acct, pos)
+        ticket, expected_lots, related = pos.ticket, Decimal(pos.remaining_lots), []
+    else:
+        baseline = original
+        ticket, expected_lots, related = remaining_position(db, plan_id, version, original)
     order = next((o for o in acct.snapshot.get("orders", []) if o["ticket"] == ticket), None)
     statuses = {"pending"} if intent.action == "cancel" else (
         {"pending", "position"} if intent.action == "modify" else {"position"})
@@ -89,7 +102,7 @@ def resolve_position(db, acct, plan_id, version, intent):
         if acct.snapshot.get("reconcile_next_snapshot"):
             fail("DEPENDENCY_PENDING", "Waiting for broker snapshot after receipt")
         fail("MANUAL_POSITION_CONFLICT", "Manual position change conflicts with original shares; no replacement entry")
-    expected = original
+    expected = baseline
     for cmd in related:
         if cmd.payload.get("ticket") == ticket and cmd.payload["action"] == "modify" and (cmd.result or {}).get("order"):
             expected = cmd.result["order"]
@@ -238,6 +251,14 @@ def tick(db, acct):
         for step in spec.steps:
             if step.condition.capture:
                 continue
+            if spec.schema_version == 2 and step.intent.position_step:
+                binding = db.get(m.ConditionState, (plan.id, plan.approved_version, step.intent.position_step))
+                if binding and binding.evidence.get("transferred_to"):
+                    continue
+                if binding and binding.evidence.get("handoff_id"):
+                    pos = db.get(m.Position, binding.evidence["position_id"])
+                    if pos.status == "closed":
+                        continue
             if step.condition.kind == "expiry" and step not in pending_expiry:
                 continue
             if ended and step.condition.kind != "expiry":
