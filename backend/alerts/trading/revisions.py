@@ -167,6 +167,14 @@ def review(db, acct, plan):
                     check["lots"] = cmd.payload["lots"]
                 continue
             rule = contract(acct, step.intent)
+            preserve = False
+            if step.module == "protection":
+                stop = step.intent.sl or anchor["open_price"]
+                check["stop"] = stop
+                if Decimal(stop) % Decimal(rule["tick_size"]):
+                    fail("PRICE_STEP", "保护价不符合报价精度")
+                direction = 1 if order["order_type"] == "buy" else -1
+                preserve = direction * (Decimal(stop) - Decimal(order["sl"])) <= 0
             if step.module == "exit":
                 from .exits import fractional_lots
                 intent = step.intent
@@ -186,6 +194,10 @@ def review(db, acct, plan):
             hit = level_observation(anchor, quote, step.condition)
             check["state"] = "waiting"
             if hit and (not step.after or step.after in completed):
+                if preserve:
+                    check["state"] = "preserved"
+                    completed.add(step.id)
+                    continue
                 result["immediate"].append(step.id)
                 check["state"] = "immediate"
     except CapabilityError as err:
@@ -229,6 +241,9 @@ def apply(db, acct, plan, q):
                         generation=generation, started_at=at))
     db.flush()
     for item in check["steps"]:
+        if item["state"] == "preserved":
+            db.add(m.ConditionState(plan_id=plan.id, version=plan.version, step_id=item["step_id"],
+                evidence={"consumed": True, "confirmed": True, "reason": "ALREADY_PROTECTED", "stop": order["sl"]}))
         if not item.get("command_id"):
             continue
         evidence = dict(consumed=True, confirmed=True, command_id=item["command_id"])
@@ -292,7 +307,10 @@ def rule_details(plan, spec, anchor, commands, conditions):
         cmd = current.get(step.id)
         fact = consumed.get(step.id, {})
         state = cmd.state if cmd else "completed" if fact else "waiting"
-        label = "保本" if step.module == "protection" else "平余仓" if step.intent.close_remaining else "减仓"
+        if step.module == "protection":
+            label = f"收紧至 {step.intent.sl}" if step.intent.sl else "保本"
+        else:
+            label = "平余仓" if step.intent.close_remaining else "减仓"
         rows.append(dict(step_id=step.id, rule_id=step.rule_id, state=state, label=label,
                          command_id=cmd.id if cmd else fact.get("command_id"), **level_details(anchor, step)))
     return rows

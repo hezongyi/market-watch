@@ -261,3 +261,32 @@ def test_existing_legacy_half_is_carried_not_repeated(database, account_id, tmp_
         management.tick(db, acct)
         assert len(list(db.scalars(select(m.Command)))) == 2
     terminal.close()
+
+
+@pytest.mark.parametrize("stop,modify", [("1.10200", True), ("1.10400", False)])
+def test_fixed_protection_never_loosens(database, account_id, tmp_path, stop, modify):
+    terminal = MockTerminal(tmp_path / "demo.db", snapshot().model_dump())
+    q = open_once(database, account_id, terminal)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        plan = db.get(m.Plan, q.plan_id)
+        body = deepcopy(db.get(m.Revision, (q.plan_id, 2)).spec)
+        guard = body["steps"][1]
+        guard["intent"].pop("sl_policy")
+        guard["intent"]["sl"] = stop
+        guard["condition"] = dict(kind="at_or_below", source="mt4_exit_v1", threshold="1.10020")
+        candidate = service.save_plan(db, acct, s.SavePlan(account_id=acct.id, plan_id=q.plan_id,
+            expected_version=2, spec=body, idempotency_key="protection"))
+        check = service.preview(db, acct, plan)
+        assert check["issues"] == []
+        assert check["immediate"] == (["protect"] if modify else [])
+        service.apply_plan(db, acct, q.model_copy(update=dict(version=3, digest=candidate["digest"],
+                                              review_digest=check["review_digest"])))
+        management.tick(db, acct)
+    if modify:
+        frame, _ = roundtrip(database, account_id, terminal)
+        assert frame["payload"]["sl"] == stop
+    with database.begin() as db:
+        management.tick(db, service.account(db, account_id))
+        assert len(list(db.scalars(select(m.Command)))) == (2 if modify else 1)
+    terminal.close()

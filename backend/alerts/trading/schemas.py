@@ -337,9 +337,10 @@ class PlanSpec(Input):
             if self.attached and (step.id == "holding" or step.intent.position_step != "holding"
                                   or step.condition.kind not in {"at_or_above", "at_or_below"}):
                 raise ValueError("An attached plan may only manage its confirmed holding")
+            fixed_stop = step.module == "protection" and step.intent.sl is not None and Decimal(step.intent.sl) > 0
             if step.module != "add" and step.condition.kind in {"at_or_above", "at_or_below"} and (
                     not step.intent.position_step or (step.intent.action != "close" and
-                    step.intent.sl_policy != "entry_break_even_v1") or step.intent.tp is not None
+                    step.intent.sl_policy != "entry_break_even_v1" and not fixed_stop) or step.intent.tp is not None
                     or step.intent.price is not None):
                 raise ValueError("Level actions require managed exit or break-even")
             seen.add(step.id)

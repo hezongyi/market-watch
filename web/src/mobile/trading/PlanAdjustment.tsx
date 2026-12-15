@@ -85,13 +85,13 @@ export default function PlanAdjustment({plan, accountId, accountLabel, disabled,
       {review && <section className="amend-banner" data-warn={!!immediate}><Icon size={20}/>
         <div><strong>{immediate ? "生效后即可执行" : "当前没有即时动作"}</strong>
         {review.steps.filter(s => s.state === "immediate").map(s =>
-          <p key={s.step_id}>{s.module === "protection" ? "移至保本" : "平仓 "+s.lots+" 手"}</p>)}
+          <p key={s.step_id}>{s.module === "protection" ? "收紧至 "+price(s.stop || review.entry) : "平仓 "+s.lots+" 手"}</p>)}
         <p>#{review.ticket} · 余仓 {price(review.lots)} 手 · 已成交入场不会重复执行</p></div></section>}
       {review && <section><strong>本次修改</strong><dl className="plan-sheet-facts">
         {review.steps.filter(s => s.module !== "entry").map(s => <div key={s.step_id}>
-          <dt>{s.state === "completed" ? "已完成" : s.change === "kept" ? "沿用" : "新增"} · {s.module === "protection" ? "保护" : "平仓"}</dt>
+          <dt>{s.state === "preserved" ? "保留原止损" : s.state === "completed" ? "已完成" : s.change === "kept" ? "沿用" : "新增"} · {s.module === "protection" ? "保护" : "平仓"}</dt>
           <dd>{s.side} {s.comparison} {price(s.level)}<small>{s.module === "protection" ?
-            "保本至 "+price(review.entry) : "平仓 "+price(s.lots)+" 手"}</small></dd>
+            "保护至 "+price(s.stop || review.entry) : "平仓 "+price(s.lots)+" 手"}</small></dd>
         </div>)}
         {review.removed?.map(id => <div key={id}><dt>移除</dt><dd>{id}</dd></div>)}
         <div><dt>管理至</dt><dd>{displayTime(draft.spec.expires_at)}</dd></div>

@@ -73,6 +73,7 @@ export function PlanSummary({ spec, showTitle = true }: { spec: Spec; showTitle?
           <div><dt>根部冻结</dt><dd>{step.condition.dynamic.root_policy === "submit_observed_h4_demo_v1" ? "提交时已观察 H4 高低点" : "批准的固定止损"}</dd></div>
         </>}
         {step.intent.sizing === "risk_budget_usd_v1" && <div><dt>手数规则</dt><dd>按风险向下取整</dd></div>}
+        {step.module === "protection" && step.intent.sl && <div><dt>保护止损</dt><dd>仅收紧至 {price(step.intent.sl)}</dd></div>}
         {step.intent.sl_policy === "entry_break_even_v1" && <div><dt>止损规则</dt><dd>实际入场价，仅收紧（未扣费用）</dd></div>}
       </dl>
       <TradingDisclosure title="执行细节"><dl className="mobile-facts">

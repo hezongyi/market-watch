@@ -160,5 +160,5 @@ export type AmendmentReview = {
   issues: string[]; digest: string; review_digest: string; version: number; approved_version: number;
   ticket: string; lots: string; entry: string; initial_sl: string; immediate: string[];
   removed?: string[];
-  steps: {step_id: string; state: string; module: string; lots?: string; side?: string; comparison?: string; level?: string; change?: string}[];
+  steps: {step_id: string; state: string; module: string; lots?: string; side?: string; comparison?: string; level?: string; stop?: string; change?: string}[];
 };

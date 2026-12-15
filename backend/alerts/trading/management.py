@@ -104,9 +104,12 @@ def resolve_position(db, acct, plan_id, version, intent):
         fail("MANUAL_POSITION_CONFLICT", "Protection changed outside this approved management chain")
     if intent.sl_policy == "entry_break_even_v1":
         payload["sl"] = position_origin(db, acct, plan_id, version, intent.position_step)["open_price"]
+    if intent.sl_policy == "entry_break_even_v1" or (
+            intent.action == "modify" and intent.sl is not None
+            and db.get(m.Revision, (plan_id, version)).spec.get("schema_version") == 2):
         direction = 1 if order["order_type"] == "buy" else -1
         if Decimal(order["sl"]) > 0 and direction * (Decimal(payload["sl"]) - Decimal(order["sl"])) <= 0:
-            fail("ALREADY_PROTECTED", "已有止损优于或等于保本价")
+            fail("ALREADY_PROTECTED", "已有止损优于或等于目标保护价")
     payload.pop("sl_policy", None)
     payload.pop("position_step", None)
     fraction = payload.pop("original_fraction", None)
@@ -366,7 +369,7 @@ def tick(db, acct):
                         if not row:
                             row = m.ConditionState(plan_id=plan.id, version=plan.approved_version, step_id=step.id)
                             db.add(row)
-                        row.evidence = {"consumed": True, "reason": error.code, "observed_at": now_ms()}
+                        row.evidence = {"consumed": True, "confirmed": True, "reason": error.code, "observed_at": now_ms()}
                         event(db, acct, "protection_preserved", {"step_id": step.id}, plan_id=plan.id)
                         continue
                     if error.code in {"DEPENDENCY_PENDING", "POSITION_CLOSED"}:

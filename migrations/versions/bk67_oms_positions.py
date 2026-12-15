@@ -13,4 +13,4 @@ def upgrade():
 
 
 def downgrade():
-    raise RuntimeError("Retain position and execution evidence on application rollback.")
+    raise RuntimeError("Retain imported broker records, positions and execution evidence on application rollback.")
