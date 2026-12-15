@@ -276,3 +276,57 @@ def test_mcp_batch_proposal_session_review_retry_and_revocation(trading_client, 
         assert not db.scalar(select(m.Command))
         db.delete(db.get(m.Grant, ("mobile-session", aid)))
     assert client.post(path, json=target, headers=headers).status_code == 403
+
+
+def test_release_with_unchanged_sl_then_readopt_without_restoring_old_plan(trading_client, database):
+    from alerts.trading import service
+    from sqlalchemy import select
+    from test_trading_handoff import external_order, external_spec, prepare
+    from test_trading_revisions import steps
+
+    client, aid = trading_client
+    client.cookies.set("session", "browser")
+    headers = {"X-CSRF-Token": "csrf"}
+    order = external_order("20")
+    with database.begin() as db:
+        acct = service.account(db, aid)
+        acct.snapshot = {**acct.snapshot, "orders":[order]}
+        q = prepare(db, acct, external_spec([order]))
+        service.apply_plan(db, acct, q)
+        pid = db.scalar(select(m.Position.id))
+    path = "/api/trading/plans/"+q.plan_id+"/release"
+    request = dict(account_id=aid, plan_id=q.plan_id)
+    response = client.post(path+"/preview", json=request, headers=headers)
+    assert response.status_code == 200, response.text
+    check = response.json()
+    assert check["items"][0]["sl"] == order["sl"]
+    assert check["items"][0]["rules"][0]["module"] == "protection"
+    payload = dict(request, version=1, digest=q.digest, review_digest=check["review_digest"], idempotency_key="release")
+    assert client.post(path, json=payload).status_code == 403
+    with database.begin() as db:
+        acct = service.account(db, aid)
+        acct.snapshot = {**acct.snapshot, "orders":[dict(order, lots="0.05")]}
+    assert client.post(path, json=payload, headers=headers).status_code == 409
+    with database.begin() as db:
+        acct = service.account(db, aid)
+        assert db.scalar(select(m.Assignment)).ended_at is None
+        acct.snapshot = {**acct.snapshot, "orders":[order]}
+    result = client.post(path, json=payload, headers=headers)
+    assert result.status_code == 200 and result.json()["state"] == "released"
+    assert client.post(path, json=payload, headers=headers).json() == result.json()
+    assert client.post("/api/trading/control", json=dict(request, version=1, control="activate",
+        idempotency_key="restore"), headers=headers).status_code == 409
+    available = client.get("/api/trading/positions", params=dict(account_id=aid, available=True)).json()
+    assert available["items"][0]["position_id"] == pid
+    with database.begin() as db:
+        acct = service.account(db, aid)
+        body = external_spec([order])
+        del body["external"]
+        body["positions"] = {"p0":pid}
+        body["steps"][0]["condition"] = steps()[1]["condition"]
+        new = prepare(db, acct, body)
+        service.apply_plan(db, acct, new)
+        new_owner = db.scalar(select(m.Assignment).where(m.Assignment.ended_at.is_(None)))
+        assert (new_owner.generation, new_owner.plan_id) == (2, new.plan_id)
+        assert acct.snapshot["orders"] == [order]
+        assert not db.scalar(select(m.Command))

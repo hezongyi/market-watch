@@ -144,6 +144,23 @@ def router(authenticated):
         return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True),
                                                     q, service.apply_plan))
 
+    @routes.post("/plans/{plan_id}/release/preview")
+    def review_release(plan_id: str, q: s.PlanQuery, ctx=Depends(mobile_context)):
+        from .handoff import release_review
+
+        if plan_id != q.plan_id:
+            raise HTTPException(status_code=422, detail="Plan ID mismatch")
+        return invoke(lambda db: release_review(db, service.account(db, q.account_id, ctx, write=True), q))
+
+    @routes.post("/plans/{plan_id}/release")
+    def release(plan_id: str, q: s.ReleasePlan, ctx=Depends(mobile_context)):
+        from .handoff import release_batch
+
+        if plan_id != q.plan_id:
+            raise HTTPException(status_code=422, detail="Plan ID mismatch")
+        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True),
+                                                    q, release_batch))
+
     @routes.post("/commands")
     def submit(q: s.SubmitCommand, ctx=Depends(mobile_context)):
         return invoke(lambda db: service.submit_command(db, service.account(db, q.account_id, ctx, write=True), q))

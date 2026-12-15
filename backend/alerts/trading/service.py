@@ -305,6 +305,9 @@ def plan_view(db, row, *, with_broker_review=True):
                     s["id"] for s in approved.spec["steps"] if s["intent"].get("position_step")}
                 for c in commands if c.version == row.approved_version):
             review["watch"].update(status="needs_review", reason="management_failed", next="核对未完成的管理指令")
+    if row.state == "released":
+        review["watch"] = {"status": "released", "next": "已解除托管"}
+        review["rules"] = []
     if row.state == "transferred":
         review["watch"] = {"status": "transferred", "next": "已转交"}
         review["rules"] = []
@@ -662,14 +665,22 @@ def control_plan(db, acct, q):
             m.Assignment.plan_id == row.id, m.Assignment.ended_at.is_(None)))
         if managed and (spec.attached or spec.positions or spec.external):
             fail("PLAN_HAS_EXPOSURE", "先转交或结束仍在管理的持仓")
-        if facts["orders"]:
+        transferred = set()
+        if not managed and row.state in {"transferred", "released"}:
+            for evt in db.scalars(select(m.Event).where(m.Event.account_id == acct.id, m.Event.plan_id == row.id,
+                    m.Event.kind.in_({"position_transferred", "management_released"}))):
+                facts_list = evt.payload.get("items", [evt.payload])
+                for item in facts_list:
+                    if item.get("ticket") and item.get("position_id"):
+                        transferred.add(item["ticket"])
+        if any(o["ticket"] not in transferred or o["status"] != "position" for o in facts["orders"]):
             fail("PLAN_HAS_EXPOSURE", "Close/cancel approved exposure before archival")
-        if facts["unmatched_tickets"]:
+        if set(facts["unmatched_tickets"]) - transferred:
             fail("RECONCILIATION_REQUIRED", "Verified close/cancel chain required; missing ticket is insufficient")
         row.state = "archived"
         event(db, acct, "plan_archived", {"version": q.version}, plan_id=row.id)
         return plan_view(db, row)
-    if row.state in {"archived", "completed", "expired", "expiring", "transferred"}:
+    if row.state in {"archived", "completed", "expired", "expiring", "transferred", "released"}:
         fail("PLAN_STOPPED", "Terminal plans cannot resume")
     if q.control == "pause_entries" and row.state == "stopped":
         fail("PLAN_STOPPED", "Reactivate the stopped plan first")

@@ -59,7 +59,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
   const eligible=account.plans.filter(p=>p.version===p.approved_version && ["active","paused_entries"].includes(p.state)
     && (p.spec.external || p.spec.positions) && !selected.some(o=>o.position?.manager_plan_id===p.id)
     && pool.some(o=>o.position?.manager_plan_id===p.id && compatible(o)));
-  const manual=selected.filter(o=>!o.position?.manager_plan_id);
+  const manual=selected.filter(o=>!o.position?.position_id);
   const label=(id:string|null)=>id ? account.plans.find(p=>p.id===id)?.spec.title || "原计划" : "手工持仓";
   const touch=()=>{request.current=undefined;keys.current.save=crypto.randomUUID();setError("");stateChanged(true,false);};
   async function build(){
@@ -94,6 +94,8 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
         spec.steps.push(...inherit(plan,pos.position_id,alias));
         if(!host && !budget && (!spec.max_account_risk_usd || Number(spec.max_account_risk_usd)>Number(plan.approved_spec!.max_account_risk_usd)))
           spec.max_account_risk_usd=plan.approved_spec!.max_account_risk_usd;
+      } else if(pos?.position_id) {
+        spec.positions![alias]=pos.position_id;
       } else {
         const original_sl=sl[order.ticket]?.trim()||undefined;
         spec.external![alias]={ticket:order.ticket,symbol:order.symbol,expected_order_hash:order.expected_order_hash,
@@ -141,7 +143,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
           return <Button variant="plain" key={o.ticket} type="button" aria-pressed={active}
             disabled={blocked||!!reason} onClick={()=>{touch();setTarget("");setSelected(active?selected.filter(x=>x!==o):[...selected,o]);}}>
             <Icon size={18}/><span><strong>{o.symbol} · {o.order_type==="buy"?"多":"空"} {price(o.lots)} 手</strong>
-              <small>#{o.ticket} · {reason||label(o.position?.manager_plan_id??null)}</small></span>
+              <small>#{o.ticket} · {reason||(o.position && !o.position.manager_plan_id?"已解除托管":label(o.position?.manager_plan_id??null))}</small></span>
             <span>{price(o.open_price)}<small>SL {price(o.sl)}</small></span></Button>;
         })}
       </section>

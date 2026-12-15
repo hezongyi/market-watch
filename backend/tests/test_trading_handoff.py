@@ -85,6 +85,10 @@ def test_handoff_then_partial_exit(database, account_id, tmp_path):
         cmd = db.scalar(select(m.Command).where(m.Command.step_id == "half"))
         assert cmd.plan_id == target.plan_id
         assert db.scalar(select(m.Position)).source_plan_id == first.plan_id
+        archived = service.control_plan(db, service.account(db, account_id),
+            s.ControlPlan(account_id=account_id, plan_id=first.plan_id, version=2,
+                          control="archive", idempotency_key="archive-after-transfer"))
+        assert archived["state"] == "archived"
     terminal.close()
 
 

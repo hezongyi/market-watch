@@ -190,3 +190,12 @@ until the evidence agrees. Chart period selection has no effect on the execution
 `trading_list_positions` 对应 `GET /api/trading/positions`。指定账户，可选计划、品种、方向、可托管状态和整数分页游标。每笔返回来源计划、现管理计划、管理代次、原始止损、基准手数、余量和历次分配。缺失的原始 R 保持为空。
 
 `trading_get_group` 对应 `GET /api/trading/groups/{group_id}`。指定账户和组，按已关联的归档事实汇总一次，数量证据完整性与费用完整性分别判断。`trading_plan_history` 按计划展示开仓与参与管理，跨计划净额读取顶层汇总，禁止将各计划参与金额相加。无唯一证据的同号记录不纳入汇总。
+
+### 批量托管与转交
+
+- `trading_list_positions` 传 `available=true` 可选未托管的外部持仓和已解除托管的逻辑持仓。前者 `position_id=null`，后者沿用原持仓编号。按游标读完全部页。
+- 新建管理计划时 `expected_version=0`。已有目标计划必须带上仍受托的全部目标及继续生效的规则。每个持仓使用不同的别名，最多 40 个字符。每条保护、退出规则的 `intent.position_step` 指向对应别名。同批限定同账户、品种及方向。
+- `spec.external[别名]` 包含 `ticket`、`symbol`、`expected_order_hash`、`lots_basis="adoption"` 和 `risk_basis`。风险基准为 `adoption`（当前止损）、`specified`（同时填写 `original_sl`）或 `unknown`（只用价格）。计算基准与券商实际止损分别保留。
+- 已有持仓传 `spec.positions[别名]=position_id`。来自其他计划时另传 `spec.takeover[别名]={plan_id,version,generation}`，与查询结果中当前管理计划、管理版本和代次对应。相同持仓和动作的原规则身份由服务核实并继承。已完成动作不能通过改名复活。
+- 审阅 `holdings` 中的余量、SL、TP、基准和原规则处置，以及 `steps` 和 `immediate`。新目标在 `apply` 请求中用 `approved_version=0` 表示尚未批准。交接成功后按账户和计划重新读取持仓及时间线。遇到冲突重新预览。
+- 登录手机会话通过 `POST /api/trading/plans/{plan_id}/release/preview` 审阅整份计划解除托管的影响。确认后 `POST /api/trading/plans/{plan_id}/release`，带账户、计划、版本、摘要、审阅摘要和请求键。保留券商持仓及 SL/TP，原管理版本终止。重新托管须以现有持仓编号另行审阅。MCP 没有解除或批准入口。

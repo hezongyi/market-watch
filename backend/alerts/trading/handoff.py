@@ -7,7 +7,7 @@ from ..capabilities.context import CapabilityError
 from ..storage import now_ms, uid
 from . import models as m
 from . import positions, revisions
-from .domain import ACTIVE, digest, fail, order_hash
+from .domain import ACTIVE, blockers, digest, fail, order_hash
 from .schemas import PlanSpec
 
 
@@ -69,6 +69,12 @@ def binding(db, acct, plan, spec, alias):
     pos = db.scalar(select(m.Position).where(m.Position.account_id == acct.id,
         m.Position.id == spec.positions[alias]).with_for_update())
     grant = revisions.owner(db, acct, pos.id) if pos else None
+    if pos and not grant and alias not in spec.takeover:
+        previous = db.scalar(select(m.Assignment).where(m.Assignment.position_id == pos.id,
+            m.Assignment.account_id == acct.id).order_by(m.Assignment.generation.desc()))
+        if previous and db.scalar(select(m.Event.id).where(m.Event.account_id == acct.id,
+                m.Event.plan_id == previous.plan_id, m.Event.kind == "management_released")):
+            return verified_order(db, acct, pos), pos, previous
     source = db.get(m.Plan, grant.plan_id) if grant else None
     ref = spec.takeover.get(alias)
     if (not grant or grant.version != source.approved_version or source.account_id != acct.id
@@ -246,13 +252,15 @@ def accept_batch(db, acct, plan, revision, check):
         order = live(acct, item["ticket"])
         if item["position_id"]:
             pos = db.get(m.Position, item["position_id"])
-            prior = revisions.owner(db, acct, pos.id)
-            prior.ended_at = at
+            prior = db.get(m.Assignment, (acct.id, pos.id, item["generation"]))
+            released = prior.ended_at is not None
+            if not released:
+                prior.ended_at = at
             db.flush()
             grant = m.Assignment(account_id=acct.id, plan_id=plan.id, position_id=pos.id, version=plan.version,
                 generation=prior.generation+1, started_at=at, handoff_id=batch)
             db.add(grant)
-            if prior.plan_id != plan.id:
+            if not released and prior.plan_id != plan.id:
                 sources.add(prior.plan_id)
                 for state in db.scalars(select(m.ConditionState).where(m.ConditionState.plan_id == prior.plan_id,
                         m.ConditionState.version == prior.version)):
@@ -288,3 +296,55 @@ def accept_batch(db, acct, plan, revision, check):
     event(db, acct, "plan_applied", {**check, "handoff_id":batch}, plan_id=plan.id)
     db.flush()
     return plan_view(db, plan)
+
+
+def release_review(db, acct, q):
+    from .service import plan
+
+    row = plan(db, acct, q.plan_id)
+    if (row.state not in {"active", "approved", "paused_entries", "stopped", "expired"}
+            or row.version != row.approved_version):
+        fail("PLAN_NOT_AMENDABLE", "请先核对当前已批准版本")
+    if (blockers(acct, now_ms()) or acct.snapshot.get("reconcile_next_snapshot")
+            or db.scalar(select(m.Command.id).where(m.Command.account_id == acct.id, m.Command.state.in_(ACTIVE)))):
+        fail("RECONCILIATION_REQUIRED", "请等待券商回执及完整快照")
+    revision = db.get(m.Revision, (row.id, row.version))
+    spec = PlanSpec.model_validate(revision.spec)
+    if not (spec.external or spec.positions or spec.attached) and spec.schema_version != 2:
+        fail("UNSUPPORTED_RULE", "旧入场计划请先转成交后管理")
+    items = []
+    for grant in db.scalars(select(m.Assignment).where(m.Assignment.account_id == acct.id,
+            m.Assignment.plan_id == row.id, m.Assignment.ended_at.is_(None)).order_by(m.Assignment.position_id)):
+        if grant.version != row.version:
+            fail("MANAGEMENT_CONFLICT", "管理版本已变化")
+        pos = db.get(m.Position, grant.position_id)
+        order = verified_order(db, acct, pos)
+        actions = prior_rules(db, acct, pos, grant)
+        pending = {a["step_id"] for a in actions.values() if a["state"] != "completed"}
+        items.append(dict(ticket=pos.ticket, position_id=pos.id, generation=grant.generation,
+            symbol=order["symbol"], lots=order["lots"], sl=order["sl"], tp=order["tp"],
+            identity=order_hash(order), rules=[dict(step_id=s.id, module=s.module or (
+                "protection" if s.intent.action=="modify" else "exit"), **revisions.level_details(pos.anchor,s))
+                for s in spec.steps if s.id in pending]))
+    if not items:
+        fail("MANAGEMENT_CONFLICT", "未找到仍在管理的持仓")
+    check = dict(account_id=acct.id, plan_id=row.id, version=row.version, digest=revision.digest,
+                 state=row.state, items=items)
+    return {**check, "review_digest":digest(check)}
+
+
+def release_batch(db, acct, q):
+    from .service import event, plan, plan_view
+
+    check = release_review(db, acct, q)
+    if any(check[k] != getattr(q,k) for k in ("version","digest","review_digest")):
+        fail("REVIEW_CHANGED", "持仓或管理版本已变化，请重新审阅")
+    row = plan(db, acct, q.plan_id)
+    at = now_ms()
+    for item in check["items"]:
+        grant = db.get(m.Assignment, (acct.id,item["position_id"],item["generation"]))
+        grant.ended_at = at
+    row.state = "released"
+    event(db, acct, "management_released", check, plan_id=row.id)
+    db.flush()
+    return plan_view(db, row)

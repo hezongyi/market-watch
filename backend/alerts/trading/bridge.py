@@ -125,7 +125,7 @@ def dispatch(db, acct, generation):
         return None
     plan = db.get(m.Plan, cmd.plan_id)
     from .supervision import adds_risk, require_runtime
-    if plan.state in {"stopped", "transferred", "completed", "archived"} or (plan.state == "paused_entries" and adds_risk(cmd.payload)):
+    if plan.state in {"stopped", "transferred", "released", "completed", "archived"} or (plan.state == "paused_entries" and adds_risk(cmd.payload)):
         cmd.state = "rejected"
         cmd.result = {"reason": "plan_stopped_before_dispatch"}
         return None

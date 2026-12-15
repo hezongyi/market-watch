@@ -23,6 +23,8 @@ export function planPresentation(p: Plan): Presentation {
   const pending = status === "pending" || p.commands.some(c => ["accepted", "dispatched", "executing"].includes(c.state));
   if (unknown || status === "unknown" || w?.waiting_for === "RESULT_UNKNOWN" || s?.reason === "RESULT_UNKNOWN")
     return { group: "attention", tone: "unknown", label: "回执待核对", detail: (unknown ? actions[unknown.payload.action] : "指令") + "结果未知，请核对 MT4" };
+  if (state === "released")
+    return { group:"ended", tone:"ended", label:"已解除托管", detail:"券商止损与止盈保留" };
   if (state === "transferred")
     return { group:"ended", tone:"ended", label:"已转交", detail:"管理权已转出" };
   if (w?.status === "needs_review" || Object.keys(review?.quantity_difference || {}).length ||

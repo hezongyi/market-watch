@@ -468,9 +468,12 @@ class ApprovePlan(PlanQuery):
     idempotency_key: Identifier
 
 
-class ApplyPlan(ApprovePlan):
-    approved_version: int = Field(ge=0)
+class ReleasePlan(ApprovePlan):
     review_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class ApplyPlan(ReleasePlan):
+    approved_version: int = Field(ge=0)
 
 
 class SubmitCommand(PlanQuery):
