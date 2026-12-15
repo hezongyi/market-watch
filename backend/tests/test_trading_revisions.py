@@ -182,6 +182,15 @@ def test_reordered_rules_inherit_protection_and_original_r(database, account_id,
         assert len(list(db.scalars(select(m.Command)))) == 2
         quote(acct, "1.09400")
         management.tick(db, acct)
+    if keep_ticket:
+        execute = terminal.execute
+
+        def selected_live_remainder(frame):
+            receipt = execute(frame)
+            receipt["evidence"]["order"] = receipt["evidence"]["remaining_order"]
+            return receipt
+
+        terminal.execute = selected_live_remainder
     frame, _ = roundtrip(database, account_id, terminal)
     assert frame["payload"]["lots"] == "0.05"
     with database.begin() as db:

@@ -47,8 +47,12 @@ def confirmed(db, cmd):
     pos = rows[0]
     remainder = result.get("remaining_order")
     left = Decimal(pos.remaining_lots) - Decimal(cmd.payload["lots"])
+    # A same-ticket MT4 partial close reports the selected live remainder in
+    # both order fields. A replacement-ticket recovery reports the closed leg.
+    live_remainder = (remainder and order == remainder and result.get("closed_lots")
+                      and remainder.get("ticket") == pos.ticket and order["status"] == "position")
     if (order["ticket"] != pos.ticket or order["symbol"] != pos.anchor["symbol"]
-            or order["order_type"] != pos.anchor["order_type"] or order["status"] != "closed"
+            or order["order_type"] != pos.anchor["order_type"] or (order["status"] != "closed" and not live_remainder)
             or Decimal(order["open_price"]) != Decimal(pos.anchor["open_price"])
             or Decimal(result.get("closed_lots", order["lots"])) != Decimal(cmd.payload["lots"])
             or left < 0 or bool(left) != bool(remainder)
