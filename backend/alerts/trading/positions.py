@@ -142,13 +142,16 @@ def describe(index, pos):
     grants = index[2][pos.id]
     active = next((g for g in grants if g.ended_at is None), None)
     anchor = pos.anchor
-    risk = (Decimal(anchor["open_price"]) - Decimal(anchor["sl"])) * (1 if anchor["order_type"] == "buy" else -1)
+    stop = anchor.get("risk_sl", anchor["sl"])
+    risk = (Decimal(anchor["open_price"]) - Decimal(stop or anchor["open_price"])) * (1 if anchor["order_type"] == "buy" else -1)
     return dict(position_id=pos.id, group_id=pos.group_id, ticket=pos.ticket, symbol=anchor["symbol"],
                 direction=anchor["order_type"], source_plan_id=pos.source_plan_id,
                 manager_plan_id=active.plan_id if active else None, generation=active.generation if active else None,
                 managed_version=active.version if active else None, status=pos.status,
                 original_lots=anchor["lots"], remaining_lots=pos.remaining_lots,
-                entry=anchor["open_price"], initial_sl=anchor["sl"],
+                entry=anchor["open_price"], initial_sl=stop,
+                risk_basis=anchor.get("risk_basis", "entry" if pos.source_plan_id else "adoption"),
+                lots_basis=anchor.get("lots_basis", "entry" if pos.source_plan_id else "adoption"),
                 original_r=format(risk, "f") if risk > 0 else None,
                 assignments=[dict(plan_id=g.plan_id, version=g.version, generation=g.generation,
                                   started_at=g.started_at, ended_at=g.ended_at) for g in grants],
@@ -245,7 +248,7 @@ def enrich_orders(db, acct, orders):
             pos, grant = found[0]
             order["position"] = {"position_id": pos.id, "group_id": pos.group_id,
                 "source_plan_id": pos.source_plan_id, "manager_plan_id": grant.plan_id if grant else None,
-                "generation": grant.generation if grant else None, "initial_sl": pos.anchor["sl"],
+                "generation": grant.generation if grant else None, "initial_sl": pos.anchor.get("risk_sl", pos.anchor["sl"]),
                 "original_lots": pos.anchor["lots"]}
 
 

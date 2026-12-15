@@ -46,6 +46,16 @@ def verified_order(db, acct, pos):
     return order
 
 
+def external_anchor(order, ref):
+    stop = ref.original_sl if ref.risk_basis == "specified" else order["sl"]
+    direction = 1 if order["order_type"] == "buy" else -1
+    if ref.risk_basis != "unknown" and (Decimal(stop) <= 0 or
+            direction * (Decimal(order["open_price"]) - Decimal(stop)) <= 0):
+        fail("ORIGINAL_R_UNKNOWN", "原始止损方向无效，可指定正确基准或使用价格条件")
+    return {**order, "risk_basis": ref.risk_basis, "lots_basis": ref.lots_basis,
+            "risk_sl": stop if ref.risk_basis != "unknown" else None}
+
+
 def binding(db, acct, plan, spec, alias):
     if alias in spec.external:
         ref = spec.external[alias]
@@ -164,14 +174,15 @@ def review_batch(db, acct, plan, spec, at, result):
             if side and side != pair:
                 fail("INCOMPATIBLE_POSITION", "只可选择同品种同方向持仓")
             side = pair
-            anchor = pos.anchor if pos else order
+            anchor = pos.anchor if pos else external_anchor(order, spec.external[alias])
             anchors[alias], orders[alias] = anchor, order
             remaining[alias] = Decimal(order["lots"])
             previous[alias] = prior_rules(db, acct, pos, grant) if pos else {}
             selected[alias] = dict(ticket=order["ticket"], order_hash=order_hash(order),
                 opened=order.get("open_time") or order["broker_time"], lots=order["lots"], sl=order["sl"], tp=order["tp"],
-                original_lots=anchor["lots"], entry=anchor["open_price"], initial_sl=anchor["sl"],
-                basis="entry" if pos and pos.source_plan_id else "adoption",
+                original_lots=anchor["lots"], entry=anchor["open_price"], initial_sl=anchor.get("risk_sl", anchor["sl"]),
+                lots_basis=anchor.get("lots_basis", "entry" if pos and pos.source_plan_id else "adoption"),
+                basis=anchor.get("risk_basis", "entry" if pos and pos.source_plan_id else "adoption"),
                 position_id=pos.id if pos else None, generation=grant.generation if grant else 0,
                 from_plan=grant.plan_id if grant else None, prior=list(previous[alias].values()))
         except CapabilityError as err:
@@ -186,6 +197,8 @@ def review_batch(db, acct, plan, spec, at, result):
             if (alias not in orders or step.intent.symbol != orders[alias]["symbol"] or step.trigger or step.targets
                     or step.module not in {"protection","exit"} or step.condition.kind not in {"at_or_above","at_or_below"}):
                 fail("UNSUPPORTED_RULE", "请指定持仓及价位或 R 条件")
+            if step.condition.source == "mt4_r_v1" and selected[alias]["basis"] == "unknown":
+                fail("ORIGINAL_R_UNKNOWN", "请使用价格条件或明确指定原始止损")
             key = same_action(step)
             if (alias,key) in seen:
                 fail("DUPLICATE_RULE", "同一持仓不可重复执行相同规则")
@@ -228,6 +241,7 @@ def accept_batch(db, acct, plan, revision, check):
 
     at, batch = now_ms(), uid()
     sources = set()
+    spec = PlanSpec.model_validate(revision.spec)
     for alias, item in check["holdings"].items():
         order = live(acct, item["ticket"])
         if item["position_id"]:
@@ -248,6 +262,7 @@ def accept_batch(db, acct, plan, revision, check):
                     position_id=pos.id, ticket=pos.ticket), plan_id=prior.plan_id)
         else:
             pos = positions.attach_external(db, acct, plan, order)
+            pos.anchor = external_anchor(order, spec.external[alias])
             revisions.owner(db, acct, pos.id).handoff_id = batch
         db.add(m.ConditionState(plan_id=plan.id, version=plan.version, step_id=alias,
             evidence=dict(anchor=pos.anchor, position_id=pos.id, ticket=pos.ticket, filled=True,

@@ -273,7 +273,7 @@ def plan_view(db, row, *, with_broker_review=True):
         if managed:
             anchor = evidence["anchor"]
             evidence = {**evidence, "status": "managing", "entry": anchor["open_price"],
-                        "initial_sl": anchor["sl"], "lots": anchor["lots"]}
+                        "initial_sl": anchor.get("risk_sl", anchor["sl"]), "lots": anchor["lots"]}
             if with_broker_review:
                 from .revisions import rule_details
                 review["rules"] = rule_details(row, approved.spec, anchor, commands, conditions)

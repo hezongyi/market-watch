@@ -307,7 +307,7 @@ def level_details(anchor, step):
     target = Decimal(step.condition.threshold)
     in_r = step.condition.source == "mt4_r_v1"
     if in_r:
-        target = Decimal(anchor["open_price"]) + target * (Decimal(anchor["open_price"]) - Decimal(anchor["sl"]))
+        target = Decimal(anchor["open_price"]) + target * (Decimal(anchor["open_price"]) - Decimal(anchor.get("risk_sl", anchor["sl"])))
     above = (step.condition.kind == "at_or_above") == (buy or not in_r)
     return {"side": "Bid" if buy else "Ask", "comparison": "≥" if above else "≤", "level": format(target, "f")}
 

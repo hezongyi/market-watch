@@ -61,7 +61,10 @@ def level_observation(order, quote, condition):
     sign = 1 if order["order_type"] == "buy" else -1
     value = Decimal(quote["bid" if sign == 1 else "ask"])
     if condition.source == "mt4_r_v1":
-        risk = sign * (Decimal(order["open_price"]) - Decimal(order["sl"]))
+        stop = order.get("risk_sl", order["sl"])
+        if stop is None:
+            fail("ORIGINAL_R_UNKNOWN", "未指定初始止损")
+        risk = sign * (Decimal(order["open_price"]) - Decimal(stop))
         if risk <= 0:
             fail("ORIGINAL_R_UNKNOWN", "无法确定初始风险距离")
         value = sign * (value - Decimal(order["open_price"])) / risk

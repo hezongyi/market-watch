@@ -291,6 +291,18 @@ class PositionBinding(Input):
     symbol: Identifier
 
 
+class ExternalBinding(PositionBinding):
+    lots_basis: Literal["adoption"]
+    risk_basis: Literal["adoption", "specified", "unknown"]
+    original_sl: Price | None = None
+
+    @model_validator(mode="after")
+    def explicit_basis(self):
+        if (self.risk_basis == "specified") != (self.original_sl is not None):
+            raise ValueError("A specified risk basis requires an explicit original SL")
+        return self
+
+
 class Takeover(Input):
     plan_id: Identifier
     version: int = Field(gt=0)
@@ -298,7 +310,7 @@ class Takeover(Input):
 
 
 class PlanSpec(Input):
-    external: dict[Identifier, PositionBinding] = Field(default_factory=dict, max_length=30)
+    external: dict[Identifier, ExternalBinding] = Field(default_factory=dict, max_length=30)
     takeover: dict[Identifier, Takeover] = Field(default_factory=dict, max_length=30)
     schema_version: Literal[1, 2] = 1
     idea: str = Field(default="", max_length=2000)

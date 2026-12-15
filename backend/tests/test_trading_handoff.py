@@ -145,7 +145,7 @@ def external_spec(orders):
     external, guards = {}, []
     for i, order in enumerate(orders):
         alias = f"p{i}"
-        external[alias] = dict(ticket=order["ticket"], symbol=order["symbol"], expected_order_hash=order_hash(order))
+        external[alias] = dict(lots_basis="adoption", risk_basis="adoption", ticket=order["ticket"], symbol=order["symbol"], expected_order_hash=order_hash(order))
         guard = steps()[1]
         guard.pop("after")
         guard["id"] = "guard"+alias
@@ -200,3 +200,34 @@ def test_external_reasons(database, account_id, change, code):
         assert review["holdings"]["p1"]["issue"] == code
         assert "review_digest" not in review
         assert not db.scalar(select(m.Assignment))
+
+
+@pytest.mark.parametrize("basis,stop,reason", [
+    ("specified", "1.10400", None),
+    ("specified", "1.09900", "ORIGINAL_R_UNKNOWN"),
+    ("unknown", None, None),
+    ("adoption", None, "ORIGINAL_R_UNKNOWN"),
+])
+def test_adoption_basis_is_not_a_broker_edit(database, account_id, basis, stop, reason):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        order = dict(external_order("10"), sl="1.10000")
+        acct.snapshot = {**acct.snapshot, "orders":[order]}
+        body = external_spec([order])
+        body["external"]["p0"].update(risk_basis=basis, original_sl=stop)
+        if basis == "unknown":
+            body["steps"][0]["condition"] = dict(kind="at_or_below", source="mt4_exit_v1", threshold="1.09600")
+        if reason:
+            draft = service.save_plan(db, acct, s.SavePlan(account_id=acct.id, expected_version=0,
+                idempotency_key="bad-risk", spec=body))
+            review = service.preview(db, acct, db.get(m.Plan, draft["id"]))
+            assert reason in review["issues"]
+            return
+        q = prepare(db, acct, body)
+        service.apply_plan(db, acct, q)
+        item, = positions.list_positions(db, acct, s.PositionQuery(account_id=account_id))["items"]
+        assert item["risk_basis"] == basis and item["initial_sl"] == stop
+        assert item["original_r"] == ("0.00400" if stop else None)
+        assert db.scalar(select(m.Position)).anchor["sl"] == "1.10000"
+        assert acct.snapshot["orders"][0]["sl"] == "1.10000"
+        assert not db.scalar(select(m.Command))
