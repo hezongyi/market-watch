@@ -2,7 +2,6 @@
 
 from alerts import notify
 from alerts.storage import Notification, Outbox, now_ms
-from sqlalchemy import select
 
 
 def test_retired_briefing_notification_is_not_claimed(database, monkeypatch):

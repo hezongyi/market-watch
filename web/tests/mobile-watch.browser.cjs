@@ -91,7 +91,7 @@ const server=http.createServer(async(req,res)=>{
   await expect.poll(()=>page.locator('.mobile-spark path[stroke]').count()).toBe(4);
   await expect(page.locator('.mobile-watch-row.stale')).toHaveCount(0);
   const navigationStream=[...streams][0],navigationUnsubscribes=unsubscribes,navigationSparks=sparkReads;
-  for(const name of ['更多','数据']){
+  for(const name of ['更多']){
    await page.getByRole('link',{name,exact:true}).click();
    await expect(page.locator('.mobile-watch')).toBeHidden();
    // Give route effects and the intersection observer time to flush.
@@ -99,6 +99,11 @@ const server=http.createServer(async(req,res)=>{
    assert(streams.has(navigationStream),'navigation must keep the original SSE open');
    assert.equal(unsubscribes,navigationUnsubscribes,'navigation must retain quote subscriptions');
   }
+  await page.getByRole('link',{name:'数据管理，自建行情与来源',exact:true}).click();
+  await expect(page.locator('.mobile-watch')).toBeHidden();
+  await page.waitForTimeout(200);
+  assert(streams.has(navigationStream),'navigation must keep the original SSE open');
+  assert.equal(unsubscribes,navigationUnsubscribes,'navigation must retain quote subscriptions');
   assert.equal(sparkReads,navigationSparks,'hidden Watch must not refresh its historical curves');
   const subscription=[...subscriptions.values()].find(row=>row.query.instrument==='TEST');
   assert(subscription,'hidden Watch retains its quote listener');
