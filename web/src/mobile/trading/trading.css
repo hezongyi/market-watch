@@ -502,3 +502,16 @@
 .position-origin > :is(div,button) strong { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: normal; color: var(--text); text-align: end; }
 .position-origin > button[data-variant] strong { color: var(--accent); }
 .position-origin p { margin: 5px 0 0; font-size: .9em; color: var(--muted); overflow-wrap: anywhere; }
+
+.holding-handoff { display:grid; gap:16px; min-width:0; }
+.holding-handoff > * { min-width:0; overflow-wrap:anywhere; }
+.holding-handoff label { display:grid; gap:6px; color:var(--muted); font-size:.9em; }
+.holding-handoff > section { background:var(--surface); border:1px solid var(--line); border-radius:16px; padding:14px; }
+.holding-handoff .holding-list { padding-block:0; }
+.holding-handoff .holding-list button { display:flex; width:100%; min-height:66px; height:auto; padding:10px 0; text-align:start; gap:10px; }
+.holding-list button+button { border-top:1px solid var(--line); }
+.holding-list button[aria-pressed=true] svg { color:var(--accent); }
+.holding-list span { min-width:0; white-space:normal; }
+.holding-list button span:last-child { margin-left:auto; text-align:end; font-variant-numeric:tabular-nums; }
+.holding-list small { display:block; color:var(--muted); margin-top:3px; }
+.holding-handoff footer button:only-child { grid-column:1 / -1; }

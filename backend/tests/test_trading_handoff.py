@@ -58,6 +58,8 @@ def handoff(database, aid, terminal):
         result = service.idempotent(db, acct, target, service.apply_plan)
         assert result == service.idempotent(db, acct, target, service.apply_plan)
         assert result["state"] == "active"
+        assert [o["ticket"] for o in result["broker_review"]["orders"]] == [item["ticket"]]
+        assert result["broker_review"]["next_steps"] == ["half"]
         assert db.get(m.Plan, first.plan_id).state == "transferred"
         with pytest.raises(CapabilityError):
             service.apply_plan(db, acct, rival)

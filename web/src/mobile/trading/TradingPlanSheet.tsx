@@ -52,7 +52,9 @@ export function PlanSummary({ spec, showTitle = true }: { spec: Spec; showTitle?
         <div><dt>{step.condition?.capture ? "手数上限" : "数量"}</dt><dd>{step.intent.close_remaining ? "全部已核实余仓" : step.intent.original_fraction ? `原始仓位的 ${Number(step.intent.original_fraction) * 100}%（按最小步长向下取整）` : step.intent.lots ? `${step.intent.lots} 手` : "保持原数量"}</dd></div>
         {step.intent.original_fraction && <div><dt>分批手数不足</dt><dd>{step.intent.small_share_policy === "close_remaining" ? "本步骤平全部余仓" : "跳过本次入场"}</dd></div>}
         {step.condition?.drawing && <div><dt>画线退出</dt><dd>{step.condition.drawing.alert_id} · v{step.condition.drawing.version} · {step.condition.drawing.mode === "close" ? "收盘" : "盘中"}</dd></div>}
-        {(step.intent.position_step || step.intent.ticket) && <div><dt>订单</dt><dd>{step.intent.position_step ? spec.attached ? `#${spec.attached.ticket}` : `跟踪入场步骤 ${step.intent.position_step}` : step.intent.ticket}</dd></div>}
+        {(step.intent.position_step || step.intent.ticket) && <div><dt>订单</dt><dd>{step.intent.position_step ? spec.attached ? `#${spec.attached.ticket}` : spec.external?.[step.intent.position_step] ?
+            "#"+spec.external[step.intent.position_step].ticket : spec.positions?.[step.intent.position_step] ?
+              "持仓 "+(Object.keys(spec.positions).indexOf(step.intent.position_step)+1) : `跟踪入场步骤 ${step.intent.position_step}` : step.intent.ticket}</dd></div>}
         {step.intent.price != null && <div><dt>价格 / 市价参考</dt><dd>{step.intent.price}</dd></div>}
         {step.condition?.capture ? <>
           <div><dt>滚动挂空</dt><dd>{step.condition.capture.timeframe} 前低 − 0.3 ATR14</dd></div>
@@ -119,8 +121,8 @@ function PlanBrokerOrders({ review, openOrder }: { review: NonNullable<Plan["bro
   </section>;
 }
 
-export default function TradingPlanSheet({ accountLabel, accountId, plan, disabled, changed, busyChanged, dirtyChanged, openOrder, openLogs }: {
-  accountLabel: string; accountId: string; plan: Plan; disabled: boolean; changed(): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
+export default function TradingPlanSheet({ openPlan, manage, accountLabel, accountId, plan, disabled, changed, busyChanged, dirtyChanged, openOrder, openLogs }: {
+  openPlan(id:string):void; manage?(draft:boolean):void; accountLabel: string; accountId: string; plan: Plan; disabled: boolean; changed(): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
 }) {
   const [adjusting, setAdjusting] = useState<Plan>();
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
@@ -140,7 +142,7 @@ export default function TradingPlanSheet({ accountLabel, accountId, plan, disabl
   const hasApprovedRevision = waitingForApproval && plan.approved_version != null;
   const stopped = plan.state === "stopped";
   const paused = plan.state === "paused_entries";
-  const terminal = ["completed", "expired", "expiring"].includes(plan.state);
+  const terminal = ["completed", "expired", "expiring", "transferred"].includes(plan.state);
   const step = (plan.approved_spec ?? plan.spec).steps.find(s => s.intent.action === "open");
   const side = step?.intent.order_type?.split("_")[0];
   const context = [accountLabel, side === "buy" ? "做多" : side === "sell" ? "做空" : undefined, step?.condition?.capture?.timeframe].filter(Boolean).join(" · ");
@@ -152,7 +154,8 @@ export default function TradingPlanSheet({ accountLabel, accountId, plan, disabl
     w?.protection_status === "no_improvement" ? "保留原止损" : w?.protection_status === "failed" ? "待核对" : undefined;
   const showWatchPrices = !!w && group !== "ended" && !!plan.approved_version &&
     ((!w.filled && (w.entry || w.initial_sl)) || (w.current_sl && !review?.orders.length) || w.protection_sl || protectionNote);
-  const reviewing = hasApprovedRevision && plan.spec.schema_version === 2;
+  const batch = !!(plan.spec.positions || plan.spec.external);
+  const reviewing = (hasApprovedRevision || batch && waitingForApproval) && plan.spec.schema_version === 2;
   const editable = !waitingForApproval && !step?.condition?.capture && !!step && !!plan.approved_version &&
     ["active", "paused_entries", "approved", "expired"].includes(plan.state) &&
     review?.orders.filter(o => o.status === "position").length === 1;
@@ -193,6 +196,14 @@ export default function TradingPlanSheet({ accountLabel, accountId, plan, disabl
     {review && !review.orders.length && review.complete && !waitingForApproval && group === "watch" &&
       <p className="plan-sheet-muted plan-sheet-empty">最近券商快照中没有可确认的关联持仓或挂单。</p>}
 
+    {manage && !terminal && !waitingForApproval && <Button variant="outline" disabled={disabled || busy} onClick={() => manage(false)}>管理持仓</Button>}
+    {plan.timeline?.map(e=>{
+      if(!["position_received","position_transferred"].includes(e.kind))return null;
+      const dest=e.payload.to_plan??e.payload.from_plan;
+      if(typeof dest!=="string")return null;
+      return <Button key={e.id} variant="plain" onClick={()=>openPlan(dest)}>
+        #{String(e.payload.ticket)} · {e.payload.to_plan?"查看接管计划":"查看来源计划"}<ChevronRight size={16}/></Button>;
+    })}
     <PlanWatchTimeline plan={plan} />
     <div className="plan-sheet-disclosures">
       <TradingDisclosure title={waitingForApproval ? "本版计划规则" : "计划规则"} meta={`v${plan.version}`}>
@@ -225,7 +236,7 @@ export default function TradingPlanSheet({ accountLabel, accountId, plan, disabl
     {plan.state !== "archived" && (editable || waitingForApproval || (plan.approved_version && !terminal && plan.state !== "active") || error) &&
     <div className="trading-actions mobile-sheet-actions plan-actions">
       {error && <p role="alert" className="mobile-inline-error">{error}</p>}
-      {(editable || reviewing) && <Button disabled={disabled || busy} onClick={() => setAdjusting(plan)}>
+      {(editable || reviewing) && <Button disabled={disabled || busy} onClick={() => batch ? manage?.(true) : setAdjusting(plan)}>
         {reviewing ? "审阅修改" : "调整计划"}
       </Button>}
       {waitingForApproval && !reviewing && <Button disabled={disabled || busy} onClick={() => void act("approve", async key => {

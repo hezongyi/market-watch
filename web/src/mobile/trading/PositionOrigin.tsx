@@ -5,7 +5,7 @@ import type { Plan } from "./trading";
 
 export type PositionInfo = {
   position_id: string; group_id: string; source_plan_id: string | null; manager_plan_id: string | null;
-  original_lots: string; initial_sl: string; generation: number | null; status?: string;
+  original_lots: string; initial_sl: string|null; managed_version?:number; generation: number | null; status?: string;
   tickets?: { ticket: string; previous_ticket?: string }[];
   assignments?: { plan_id: string; version: number; generation: number; ended_at: number | null }[];
 };
@@ -28,7 +28,7 @@ export function PositionOrigin({ position, open, plans }: {
     {row(from, "开仓来源", "外部订单", true)}
     {row(manager, "当前管理", position.status === "closed" ? "已平仓" : "无")}
     {previous.map(id => row(id, "曾管理", ""))}
-    <p>原仓 {price(position.original_lots)} 手 · 初始止损 {price(position.initial_sl)}</p>
+    <p>原仓 {price(position.original_lots)} 手 · {position.initial_sl ? "初始止损 "+price(position.initial_sl) : "初始止损未知"}</p>
     {tickets.length > 1 && <p>票号 {tickets.map(t => "#"+t).join(" → ")}</p>}
   </section>;
 }

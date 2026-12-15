@@ -23,6 +23,7 @@ import TradingPlanList from "./TradingPlanList";
 import { HeaderIconButton } from "../components/HeaderIconButton";
 import TradingOverview from "./TradingOverview";
 import TradingOrderSheet from "./TradingOrderSheet";
+import HoldingHandoff from "./HoldingHandoff";
 import { PositionOrigin } from "./PositionOrigin";
 import TradingPlanSheet from "./TradingPlanSheet";
 import { accountMode, actions, plansForTicket, trading, type Account, type Intent, type Order, type Plan, type TradingSession } from "./trading";
@@ -87,7 +88,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const pendingCreate = useRef<"instant" | "capture" | "manage" | undefined>(undefined);
   const pendingLocation = useRef<{ tab: string; group: string } | undefined>(undefined);
   const pendingLogs = useRef(false);
-  const [sheet, setSheet] = useState<{ kind: "order"; manage?: boolean; order?: Order; action: Intent["action"] } | { kind: "plan"; plan: Plan } | { kind: "detail"; order: Order }>();
+  const [sheet, setSheet] = useState<{kind:"handoff";ticket?:string;source?:Plan;draft?:Plan} | { kind: "order"; manage?: boolean; order?: Order; action: Intent["action"] } | { kind: "plan"; plan: Plan } | { kind: "detail"; order: Order }>();
   const [sheetOpen, setSheetOpen] = useState(false), [dirty, setDirty] = useState(false), [busy, setBusy] = useState(false);
   const account = accounts.find(a => a.id === accountId);
   const [pnlOpen, setPnlOpen] = useState(false), [orderSymbol, setOrderSymbol] = useState("");
@@ -280,6 +281,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const currentOrder = !historical && detailOrder ? (pnl.complete && !pnl.outdated ? pnl.orders : account?.snapshot.orders)?.find(o =>
     o.ticket === detailOrder.ticket && o.status === detailOrder.status) : undefined;
   let sheetTitle = "审阅交易计划";
+  if (sheet?.kind === "handoff") sheetTitle = sheet.draft ? "审阅交接" : "管理持仓";
   if (sheet?.kind === "plan") sheetTitle = sheet.plan.spec.title || "计划详情";
   if (detailOrder) sheetTitle = historical ? "历史订单详情" : "订单详情";
   if (sheet?.kind === "order") sheetTitle = sheet.manage ? "持仓托管" : sheet.action === "open" ? "新建交易计划" : actions[sheet.action];
@@ -377,13 +379,18 @@ export default function TradingPage({ online, target, session, openChart }: { on
           <p className="trading-hash">指令编号 {c.id}</p>
         </div>)}
         {!historical && (currentOrder ? <div className="trading-detail-actions">
-          {currentOrder.status === "position" && <Button variant="outline" disabled={disabled} onClick={() => open({kind:"order", order:currentOrder, action:"modify", manage:true})}>托管</Button>}
+          {currentOrder.status === "position" && <Button variant="outline" disabled={disabled} onClick={() => open({kind:"handoff", ticket:currentOrder.ticket})}>{currentOrder.position?.manager_plan_id ? "转交管理" : "托管"}</Button>}
           <Button variant="outline" disabled={disabled} onClick={() => open({kind:"order", order:currentOrder, action:"modify"})}>修改</Button>
           <Button variant="outline" disabled={disabled} onClick={() => open({kind:"order", order:currentOrder, action:currentOrder.status === "pending" ? "cancel" : "close"})}>{currentOrder.status === "pending" ? "撤单" : "平仓"}</Button>
         </div> : <p role="status">此订单已不在当前快照中。</p>)}
       </>}
+      {account && account.id === sheetAccountId.current && sheet?.kind === "handoff" && <HoldingHandoff account={account}
+        orders={pnl.complete && !pnl.outdated ? pnl.orders : account.snapshot.orders}
+        disabled={disabled || !online || stale} start={sheet} stateChanged={(d,b) => { setDirty(d); setBusy(b); }}
+        done={plan => { if (activeAccount.current === account.id) {changed();open({kind:"plan",plan});} }} />}
       {account && account.id === sheetAccountId.current && sheet?.kind === "order" && <TradingOrderSheet key={`${sheet.action}-${sheet.order?.ticket || "new"}-${initialType || ""}`} account={account} online={canDraft} executable={!disabled} manage={sheet.manage} order={sheet.order} action={sheet.action} initialType={initialType} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
-      {account && account.id === sheetAccountId.current && sheet?.kind === "plan" && <TradingPlanSheet key={`${account.id}-${sheet.plan.id}`} accountLabel={`${accountMode(account)} · ${account.display_login ?? account.identity.login}`} accountId={account.id} plan={sheet.plan} disabled={disabled} changed={changed} openOrder={order => open({kind:"detail", order})} openLogs={openTradingLogs} busyChanged={setBusy} dirtyChanged={setDirty} />}
+      {account && account.id === sheetAccountId.current && sheet?.kind === "plan" && <TradingPlanSheet openPlan={openPlanHistory} manage={sheet.plan.spec.positions || sheet.plan.spec.external || account.snapshot.orders.some(o => o.position?.manager_plan_id === sheet.plan.id)
+        ? draft => open(draft ? {kind:"handoff",draft:sheet.plan} : {kind:"handoff",source:sheet.plan}) : undefined} key={`${account.id}-${sheet.plan.id}`} accountLabel={`${accountMode(account)} · ${account.display_login ?? account.identity.login}`} accountId={account.id} plan={sheet.plan} disabled={disabled} changed={changed} openOrder={order => open({kind:"detail", order})} openLogs={openTradingLogs} busyChanged={setBusy} dirtyChanged={setDirty} />}
     </MobileSheet>
     <MobileSheet title="新建交易意图" open={createMenu} close={() => setCreateMenu(false)} onClosed={() => {
       const selected = pendingCreate.current; pendingCreate.current = undefined;
@@ -402,6 +409,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
       if (order) open({kind:"order", order, action:"modify", manage:true});
     }}>
       <div className="trading-manage-selection">
+        <Button variant="outline" disabled={disabled} onClick={() => {setManageSelection(false);open({kind:"handoff"});}}>批量托管或转交</Button>
         {!account?.snapshot.orders.some(order => order.status === "position") && <p className="trading-empty">当前快照没有可托管的持仓。</p>}
         {account?.snapshot.orders.filter(order => order.status === "position").map(order => <Button key={order.ticket} variant="outline" onClick={() => {
           pendingManageOrder.current = order;

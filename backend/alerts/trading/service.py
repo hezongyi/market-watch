@@ -256,17 +256,28 @@ def plan_view(db, row, *, with_broker_review=True):
         submitted.update(c.step_id for c in conditions if c.evidence.get("entry_skipped") or c.evidence.get("consumed"))
         filled = {c.step_id for c in commands if c.version == row.approved_version and c.state == "succeeded"}
         filled.update(c.step_id for c in conditions if c.evidence.get("confirmed"))
+        moved = {c.step_id for c in conditions if c.evidence.get("transferred_to")}
+        if approved and (approved.spec.get("external") or approved.spec.get("positions")):
+            from .positions import same_order
+            owned = db.scalars(select(m.Position).join(m.Assignment, m.Assignment.position_id == m.Position.id)
+                .where(m.Assignment.plan_id == row.id, m.Assignment.version == row.approved_version,
+                       m.Assignment.account_id == row.account_id, m.Assignment.ended_at.is_(None),
+                       m.Position.account_id == row.account_id))
+            by_ticket = {o["ticket"]:o for o in account_row.snapshot.get("orders", [])}
+            review["broker_review"]["orders"] = [by_ticket[p.ticket] for p in owned
+                if p.ticket in by_ticket and same_order(p, by_ticket[p.ticket])]
         live = bool(review["broker_review"]["orders"])
         cutoff = approved and (approved.spec.get("entry_deadline") or approved.spec["expires_at"])
         review["broker_review"]["next_steps"] = [
             s["id"] for s in steps if row.state in {"active", "approved", "paused_entries", "expiring"}
-            and s["id"] not in submitted and (not s.get("after") or s["after"] in filled)
+            and s["intent"].get("position_step") not in moved and s["id"] not in submitted and (not s.get("after") or s["after"] in filled)
             and (s["intent"]["action"] != "open" or (row.state != "paused_entries" and now_ms() < cutoff
                 and not account_row.snapshot.get("protection_conflicts")))
             and (not s["intent"].get("position_step") or live)]
     capture_step = next((s for s in (approved or revision).spec["steps"]
                          if (s.get("condition") or {}).get("capture")), None)
-    managed = next((c for c in conditions if c.evidence.get("position_id") and c.evidence.get("anchor")), None)
+    managed = next((c for c in conditions if c.evidence.get("position_id") and c.evidence.get("anchor")
+                    and not c.evidence.get("transferred_to")), None)
     if capture_step or (approved or revision).spec.get("attached") or managed:
         step_id = managed.step_id if managed else capture_step["id"] if capture_step else "holding"
         evidence = next((c.evidence for c in conditions if c.step_id == step_id), {})
