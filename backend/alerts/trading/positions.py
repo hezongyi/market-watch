@@ -118,6 +118,8 @@ def identity_index(db, acct):
                 identities[key].add(leg.position_id)
             if not leg.archive_id:
                 tickets[leg.position_id].append(leg)
+        for pid, legs in tickets.items():
+            legs.sort(key=lambda leg: (-Decimal(leg.facts.get("remaining_lots", positions[pid].anchor["lots"])), leg.id))
         for grant in db.scalars(select(m.Assignment).where(m.Assignment.account_id == acct.id)
                                 .order_by(m.Assignment.generation)):
             grants[grant.position_id].append(grant)
@@ -221,11 +223,29 @@ def get_group(db, acct, q):
                 archive_ids=[row.id for row in facts], quantity_complete=expected == covered, **realized(facts))
 
 
-def same_order(pos, order):
+def current_openings(db, acct, members):
+    """A replacement ticket can have a different broker opening time."""
+    changed = {p.id:p for p in members if p.ticket != p.anchor["ticket"]}
+    openings = {}
+    if changed:
+        for leg in db.scalars(select(m.PositionOrder).where(m.PositionOrder.account_id == acct.id,
+                m.PositionOrder.position_id.in_(changed), m.PositionOrder.previous_ticket.is_not(None),
+                m.PositionOrder.command_id.is_not(None), m.PositionOrder.archive_id.is_(None))):
+            pos = changed[leg.position_id]
+            if (leg.ticket == pos.ticket and leg.opened and leg.facts.get("action") == "close"
+                    and Decimal(leg.facts.get("remaining_lots", "-1")) == Decimal(pos.remaining_lots)):
+                openings[pos.id] = leg.opened if pos.id not in openings else None
+    return openings
+
+
+def same_order(pos, order, openings):
     from .archive import stamp
 
     anchor = pos.anchor
-    opened = anchor.get("open_time") or anchor["broker_time"]
+    opened = ((anchor.get("open_time") or anchor["broker_time"]) if pos.ticket == anchor["ticket"]
+              else openings.get(pos.id))
+    if not opened:
+        return False
     current = order.get("open_time") or order["broker_time"]
     return (pos.ticket == order["ticket"] and pos.status == "open" and order["status"] == "position"
             and anchor["symbol"] == order["symbol"] and anchor["order_type"] == order["order_type"]
@@ -242,8 +262,9 @@ def enrich_orders(db, acct, orders):
         (m.Assignment.account_id == m.Position.account_id) & (m.Assignment.position_id == m.Position.id)
         & m.Assignment.ended_at.is_(None)).where(m.Position.account_id == acct.id,
             m.Position.status == "open", m.Position.ticket.in_(tickets))).all()
+    openings = current_openings(db, acct, (p for p,g in pairs))
     for order in orders:
-        found = [(p, g) for p, g in pairs if same_order(p, order)]
+        found = [(p, g) for p, g in pairs if same_order(p, order, openings)]
         if len(found) == 1:
             pos, grant = found[0]
             order["position"] = {"position_id": pos.id, "group_id": pos.group_id,

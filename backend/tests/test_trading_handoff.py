@@ -233,3 +233,30 @@ def test_adoption_basis_is_not_a_broker_edit(database, account_id, basis, stop, 
         assert db.scalar(select(m.Position)).anchor["sl"] == "1.10000"
         assert acct.snapshot["orders"][0]["sl"] == "1.10000"
         assert not db.scalar(select(m.Command))
+
+
+def test_replacement_opening_identity_requires_receipt(database, account_id, tmp_path):
+    terminal = MockTerminal(tmp_path / "demo.db", snapshot().model_dump())
+    handoff(database, account_id, terminal)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        quote(acct, "1.09400")
+        management.tick(db, acct)
+    roundtrip(database, account_id, terminal)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        order = dict(acct.snapshot["orders"][0], open_time="2026.12.16 00:00:00")
+        positions.enrich_orders(db, acct, [order])
+        assert "position" not in order
+        link = db.scalar(select(m.PositionOrder).where(m.PositionOrder.ticket == order["ticket"],
+            m.PositionOrder.previous_ticket.is_not(None)))
+        link.opened = order["open_time"]
+        link.facts = {**link.facts, "order":order}
+        db.flush()
+        current = dict(order)
+        positions.enrich_orders(db, acct, [current])
+        assert current["position"]["position_id"] == link.position_id
+        reused = dict(order, open_time="2026.12.17 00:00:00")
+        positions.enrich_orders(db, acct, [reused])
+        assert "position" not in reused
+    terminal.close()

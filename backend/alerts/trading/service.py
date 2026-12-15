@@ -258,14 +258,15 @@ def plan_view(db, row, *, with_broker_review=True):
         filled.update(c.step_id for c in conditions if c.evidence.get("confirmed"))
         moved = {c.step_id for c in conditions if c.evidence.get("transferred_to")}
         if approved and (approved.spec.get("external") or approved.spec.get("positions")):
-            from .positions import same_order
+            from .positions import current_openings, same_order
             owned = db.scalars(select(m.Position).join(m.Assignment, m.Assignment.position_id == m.Position.id)
                 .where(m.Assignment.plan_id == row.id, m.Assignment.version == row.approved_version,
                        m.Assignment.account_id == row.account_id, m.Assignment.ended_at.is_(None),
-                       m.Position.account_id == row.account_id))
+                       m.Position.account_id == row.account_id)).all()
+            openings = current_openings(db, account_row, owned)
             by_ticket = {o["ticket"]:o for o in account_row.snapshot.get("orders", [])}
             review["broker_review"]["orders"] = [by_ticket[p.ticket] for p in owned
-                if p.ticket in by_ticket and same_order(p, by_ticket[p.ticket])]
+                if p.ticket in by_ticket and same_order(p, by_ticket[p.ticket], openings)]
         live = bool(review["broker_review"]["orders"])
         cutoff = approved and (approved.spec.get("entry_deadline") or approved.spec["expires_at"])
         review["broker_review"]["next_steps"] = [

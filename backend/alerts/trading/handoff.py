@@ -23,7 +23,7 @@ def live(acct, ticket):
 
 def verified_order(db, acct, pos):
     order = live(acct, pos.ticket)
-    if not positions.same_order(pos, order):
+    if not positions.same_order(pos, order, positions.current_openings(db, acct, [pos])):
         fail("POSITION_CHANGED", "持仓身份或余量已变化")
     # Only confirmed commands from the actual assignment intervals count.
     expected = pos.anchor

@@ -225,3 +225,54 @@ def test_apply_revision_requires_session_csrf_and_write_grant(trading_client, da
     assert client.post(url, json=body, headers=headers).status_code == 403
     with pytest.raises(CapabilityError):
         build_registry().resolve("trading_apply_plan", frozenset({"trading:read", "trading:write"}))
+
+
+def test_mcp_batch_proposal_session_review_retry_and_revocation(trading_client, database):
+    from sqlalchemy import select
+    from test_trading_handoff import external_order, external_spec, transfer_spec
+
+    client, aid = trading_client
+    client.cookies.set("session", "browser")
+    headers = {"X-CSRF-Token": "csrf"}
+    ctx = CallContext("test-assistant", digest("assistant"), frozenset({"trading:read", "trading:write"}),
+                      "test", time.monotonic() + 60)
+    registry = build_registry()
+    save = registry.resolve("trading_save_plan", ctx.scopes)
+    orders = [external_order("10"), external_order("11")]
+    with database.begin() as db:
+        acct = db.get(m.Account, aid)
+        acct.snapshot = {**acct.snapshot, "orders":orders}
+    available = client.get("/api/trading/positions", params={"account_id":aid, "available":True}).json()
+    assert [p["ticket"] for p in available["items"]] == ["10", "11"]
+
+    def approve(body, key):
+        query = save.input_model.model_validate(dict(account_id=aid, expected_version=0, spec=body,
+                                                    idempotency_key="draft"+key))
+        plan = write_operation(ctx, save, query)
+        q = dict(account_id=aid, plan_id=plan["id"])
+        preview = registry.resolve("trading_preview_plan", ctx.scopes)
+        review = client.post("/api/trading/preview", json=q, headers=headers).json()
+        assert not review["issues"], review
+        assert preview.handler(ctx, preview.input_model.model_validate(q))["review_digest"] == review["review_digest"]
+        confirm = dict(q, version=1, approved_version=0, digest=plan["digest"], review_digest=review["review_digest"],
+                       idempotency_key="confirm"+key)
+        path = "/api/trading/plans/"+plan["id"]+"/apply"
+        with pytest.raises(CapabilityError):
+            registry.resolve("trading_apply_plan", ctx.scopes)
+        assert client.post(path, json=confirm).status_code == 403
+        response = client.post(path, json=confirm, headers=headers)
+        assert response.status_code == 200, response.text
+        assert response.json()["state"] == "active"
+        assert client.post(path, json=confirm, headers=headers).json() == response.json()
+        return path, confirm
+
+    _, source = approve(external_spec(orders), "adopt")
+    initial = client.get("/api/trading/positions", params={"account_id":aid, "plan_id":source["plan_id"]}).json()
+    assert initial["total"] == 2
+    path, target = approve(transfer_spec(initial["items"][0]), "move")
+    after = client.get("/api/trading/positions", params={"account_id":aid}).json()
+    assert {i["manager_plan_id"] for i in after["items"]} == {source["plan_id"],target["plan_id"]}
+    with database.begin() as db:
+        assert not db.scalar(select(m.Command))
+        db.delete(db.get(m.Grant, ("mobile-session", aid)))
+    assert client.post(path, json=target, headers=headers).status_code == 403
