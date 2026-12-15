@@ -96,6 +96,11 @@ class Writer:
             combined["workbook_pl"] = facts["profit"]
         sources = sorted(set(old.get("sources", [])) | {source})
         combined["sources"] = sources
+        if combined["kind"] == "closed" and "bridge" in sources:
+            fields = ["profit", "commission", "swap"]
+            if "statement" in sources:
+                fields.append("tax")
+            combined["missing_fields"] = [k for k in fields if combined.get(k) is None]
         if source == "bridge" and old.get("opened") and not combined.get("opened"):
             combined["opened"] = old["opened"]
         if not combined.get("opened") and facts["kind"] in ("closed", "ended_pending", "cancelled"):

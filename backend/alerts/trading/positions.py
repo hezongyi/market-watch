@@ -63,7 +63,7 @@ def confirmed(db, cmd):
         pos.status = "needs_review"
         return
     previous = pos.ticket
-    pos.remaining_lots = str(left)
+    pos.remaining_lots = format(left, "f")
     if remainder:
         pos.ticket = remainder["ticket"]
     else:
@@ -72,3 +72,23 @@ def confirmed(db, cmd):
                 m.Assignment.position_id == pos.id, m.Assignment.ended_at.is_(None))):
             grant.ended_at = cmd.updated_at
     link(db, cmd, pos, remainder or order, previous)
+
+
+def finish_flat(db, acct, plan):
+    """A disappeared ticket alone is never proof of a full exit."""
+    from .service import event
+
+    if acct.snapshot.get("reconcile_next_snapshot"):
+        return False
+    positions = list(db.scalars(select(m.Position).join(m.Assignment,
+        (m.Assignment.account_id == m.Position.account_id) & (m.Assignment.position_id == m.Position.id))
+        .where(m.Assignment.account_id == acct.id, m.Assignment.plan_id == plan.id,
+               m.Assignment.version == plan.approved_version)))
+    if not positions or any(p.status != "closed" or Decimal(p.remaining_lots) != 0 for p in positions):
+        return False
+    if any(o["ticket"] in {p.ticket for p in positions} for o in acct.snapshot.get("orders", [])):
+        return False
+    plan.state = "completed"
+    event(db, acct, "plan_completed", {"reason": "verified_flat", "positions": [p.id for p in positions]},
+          plan_id=plan.id, key=f"flat:{plan.id}:{plan.approved_version}")
+    return True

@@ -46,6 +46,10 @@ def sync(db, acct, generation, snapshot):
     if not 0 <= now_ms() - snapshot.captured_at <= 15_000:
         fail("SNAPSHOT_STALE", "Snapshot capture time must be recent UTC")
     incoming = snapshot.model_dump(mode="json", exclude_none=False)
+    # Pydantic defaults serve old UI readers, but missing fees are not zero.
+    for raw, order in zip(snapshot.history, incoming["history"], strict=True):
+        for field in {"commission", "profit", "swap"} - raw.model_fields_set:
+            order.pop(field, None)
     minutes = incoming.pop("btc_minutes", [])
     batches = incoming.pop("mt4_minutes", {})
     if minutes:

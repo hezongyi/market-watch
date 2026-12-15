@@ -299,3 +299,55 @@ def test_fixed_protection_never_loosens(database, account_id, tmp_path, stop, mo
         management.tick(db, service.account(db, account_id))
         assert len(list(db.scalars(select(m.Command)))) == (2 if modify else 1)
     terminal.close()
+
+
+def test_missing_commission_is_not_a_confirmed_zero(database, account_id):
+    from alerts.trading import bridge
+    from alerts.trading.archive_query import net
+
+    order = dict(ticket="fee-1", symbol="EURUSD", order_type="sell", lots="0.1", sl="1.11", tp="0",
+                 open_price="1.10", close_price="1.09", status="closed", open_time="2026.01.01 02:30:00",
+                 broker_time="2026.01.02 10:45:00", profit="100", swap="0")
+    for seq, amount in [(2, None), (3, Decimal("100"))]:
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            data = snapshot().model_dump()
+            if seq == 3:
+                order["commission"] = "0"
+            data.update(sequence=seq, history=[order])
+            bridge.sync(db, acct, 1, s.Snapshot.model_validate(data))
+            db.flush()
+            fact = db.scalar(select(m.ArchiveOrder).where(m.ArchiveOrder.account_id == account_id))
+            assert net(fact) == (amount, False)
+            assert fact.facts["missing_fields"] == (["commission"] if seq == 2 else [])
+
+
+def test_verified_flat_plan_finishes_after_restart(database, account_id, tmp_path):
+    terminal = MockTerminal(tmp_path / "demo.db", snapshot().model_dump())
+    q = open_once(database, account_id, terminal)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        plan = db.get(m.Plan, q.plan_id)
+        body = deepcopy(db.get(m.Revision, (q.plan_id, 2)).spec)
+        close = body["steps"].pop()
+        close["intent"].pop("original_fraction")
+        close["intent"]["close_remaining"] = True
+        close["condition"] = dict(kind="at_or_above", source="mt4_exit_v1", threshold="1.09900")
+        body["steps"] = [body["steps"][0], close]
+        change = service.save_plan(db, acct, s.SavePlan(account_id=acct.id, plan_id=q.plan_id,
+            expected_version=2, spec=body, idempotency_key="flat"))
+        check = service.preview(db, acct, plan)
+        service.apply_plan(db, acct, q.model_copy(update=dict(version=3, digest=change["digest"],
+                                              review_digest=check["review_digest"])))
+        management.tick(db, acct)
+    roundtrip(database, account_id, terminal)
+    terminal.close()
+    for _ in range(2):
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            management.tick(db, acct)
+            db.flush()
+            assert db.get(m.Plan, q.plan_id).state == "completed"
+            assert not db.scalar(select(m.Assignment).where(m.Assignment.ended_at.is_(None)))
+            assert len(list(db.scalars(select(m.Event).where(m.Event.kind == "plan_completed")))) == 1
+            assert len(list(db.scalars(select(m.Command)))) == 2

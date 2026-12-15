@@ -205,6 +205,10 @@ def tick(db, acct):
             plan.state = "stopped"
             event(db, acct, "management_blocked", {"reason": "invalid_approved_version"}, plan_id=plan.id)
             continue
+        if spec.schema_version == 2:
+            from .positions import finish_flat
+            if finish_flat(db, acct, plan):
+                continue
         entry_closed = now_ms() >= (spec.entry_deadline or spec.expires_at)
         ended = now_ms() >= spec.expires_at
         if spec.attached and not ended:
