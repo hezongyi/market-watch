@@ -138,13 +138,15 @@ const server = http.createServer(async (req, res) => {
      if(/上次读取|离线显示上次目录|联网后核验/.test(panel.textContent))window.__searchHints.push(panel.textContent);
    });observer.observe(document.body,{subtree:true,childList:true,characterData:true});
   });
-  searchDelay=1000;
+  searchDelay=2200;
   await page.getByRole('link',{name:'自选',exact:true}).click();
   await page.getByRole('button',{name:'添加自选',exact:true}).click();
   await expect(rows().first()).toBeVisible();
   await expect(dialog().locator('.symbol-search-footer')).toContainText('正在加载');
+  await page.waitForTimeout(350); // Let the drawer entrance animation finish before measuring.
   const watchY=(await dialog().getByRole('searchbox').boundingBox()).y;
-  await page.waitForTimeout(1400);
+  await page.waitForTimeout(1000);
+  await expect(dialog().locator('.symbol-search-footer')).toContainText('正在加载');
   assert(Math.abs((await dialog().getByRole('searchbox').boundingBox()).y-watchY)<1,'cached watch refresh keeps input position');
   await expect(dialog()).not.toContainText(/上次读取|联网后核验/);await close();
   await page.getByRole('link', { name: '更多', exact: true }).click();
