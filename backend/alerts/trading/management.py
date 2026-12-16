@@ -272,6 +272,9 @@ def tick(db, acct):
                     return
             if finish_flat(db, acct, plan):
                 continue
+            from .pending_entry import manage as manage_pending_entry
+            if manage_pending_entry(db, acct, plan, spec, now_ms()) in {"wait", "stop"}:
+                continue
         entry_closed = now_ms() >= (spec.entry_deadline or spec.expires_at)
         ended = now_ms() >= spec.expires_at
         if spec.attached and not ended:

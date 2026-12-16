@@ -388,6 +388,17 @@ def bind_run(db, acct, plan, step, cmd, evidence):
 
 def verify_run(db, acct, cmd):
     run = db.scalar(select(m.RuleRun).where(m.RuleRun.account_id == acct.id, m.RuleRun.command_id == cmd.id))
+    if run is None:
+        if cmd.payload.get("action") == "cancel" and cmd.step_id == "entry-cancel":
+            revision = db.get(m.Revision, (cmd.plan_id, cmd.version))
+            if revision:
+                first = PlanSpec.model_validate(revision.spec).steps[0]
+                entry = db.scalar(select(m.Command).where(m.Command.plan_id == cmd.plan_id,
+                    m.Command.version == cmd.version, m.Command.step_id == first.id))
+                if (entry and entry.state == "succeeded"
+                        and ((entry.result or {}).get("order") or {}).get("ticket") == cmd.payload.get("ticket")):
+                    return
+        fail("MANAGEMENT_CONFLICT", "该指令没有对应的已批准规则")
     if (run and not run.position_id and run.target_id==cmd.plan_id and run.plan_id==cmd.plan_id
             and run.version==cmd.version and cmd.payload["action"]=="open"):
         return

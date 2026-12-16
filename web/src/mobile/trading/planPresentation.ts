@@ -58,6 +58,7 @@ export function planPresentation(p: Plan): Presentation {
   const reference = entry?.intent.price ?? (!p.approved_version ? w?.entry : undefined);
   const unknown = p.commands.find(c => c.state === "unknown");
   const pending = status === "pending" || p.commands.some(c => ["accepted", "dispatched", "executing"].includes(c.state));
+  const failedEntry = p.commands.find(c => c.payload.action === "open" && c.state === "rejected");
   if (unknown || status === "unknown" || w?.waiting_for === "RESULT_UNKNOWN" || s?.reason === "RESULT_UNKNOWN")
     return { group: "attention", tone: "unknown", label: "回执待核对", detail: (unknown ? actions[unknown.payload.action] : "指令") + "结果未知，请核对 MT4" };
   if (state === "archived")
@@ -75,6 +76,16 @@ export function planPresentation(p: Plan): Presentation {
   if (w?.status === "needs_review" || Object.keys(review?.quantity_difference || {}).length ||
       Object.keys(review?.protection_conflicts || {}).length || (review?.unresolved_commands?.length && !pending))
     return { group: "attention", tone: "review", label: "待核对", detail: "核对券商订单和保护" };
+  if (failedEntry && !review?.orders.length && !p.managed_positions?.length &&
+      (state === "stopped" || state === "active")) {
+    const code = String(failedEntry.result?.code || "");
+    const reason = code === "DEVIATION_LIMIT" ? "行情偏离超过批准范围"
+      : code === "SPREAD_LIMIT" ? "点差超过上限"
+      : code === "RISK_LIMIT" ? "风险超过单笔上限"
+      : code === "ACCOUNT_RISK_LIMIT" ? "风险超过账户上限"
+      : code === "PENDING_DISTANCE" ? "挂单价格距现价过近" : "";
+    return { group: "attention", tone: "blocked", label: "入场被拒", detail: reason || code || "请核对执行记录" };
+  }
   if (status === "blocked" || status === "interrupted" || state === "blocked" || w?.status === "blocked")
     return { group: "attention", tone: "blocked", label: status === "interrupted" ? "值守中断" : "已阻塞", detail: reason || next || s?.reason || w?.reason || "检查值守状态" };
   if (pending)
@@ -104,6 +115,9 @@ export function planPresentation(p: Plan): Presentation {
     return { group: "paused", tone: "paused", label: planPhases[state] || "已暂停", detail: next || spec.title, at: w?.next_at };
   if (!["active", "expiring"].includes(state) || (status && !["watching", "waiting", "inactive"].includes(status)))
     return { group: "attention", tone: "blocked", label: "状态待确认", detail: next || spec.title };
+  if (w?.status === "pending_entry")
+    return { group: "watch", tone: "waiting", label: "等待挂单",
+      detail: w.next || `等待挂单成交 · #${w.ticket ?? ""}`, at: w.expires_at };
   const managing = w?.filled || w?.status === "managing";
   return { group: "watch", tone: managing ? "protect" : "waiting",
     label: state === "expiring" ? planPhases[state] : watchPhase(p),

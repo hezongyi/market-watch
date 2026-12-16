@@ -510,6 +510,14 @@ class SavePlan(AccountQuery):
     spec: PlanSpec
 
 
+class DirectOpen(AccountQuery):
+    idempotency_key: Identifier
+    symbol: Literal["EURUSD", "XAUUSD", "USDCAD", "BTCUSD"]
+    order_type: Literal["buy", "sell"]
+    sl: Price
+    tp: Price | None = None
+
+
 class RefreshEntry(PlanQuery):
     version: int = Field(gt=0)
     idempotency_key: Identifier

@@ -6,12 +6,13 @@ export type Order = { position?: import("./PositionOrigin").PositionInfo; ticket
   open_time?:string; close_price?: string | null; open_price: string; broker_time?: string; commission?: string; swap?: string; profit?: string; sl: string; tp: string; status: string; expected_order_hash: string };
 export type Intent = { action: "open" | "modify" | "cancel" | "close"; symbol: string;
   rule_version: string; order_type?: string; lots?: string; price?: string; sl?: string;
-  tp?: string; sizing?: string; protection_policy?: string; sl_policy?: string; position_step?: string; original_fraction?: string; close_remaining?: boolean; small_share_policy?: string; ticket?: string; expected_order_hash?: string; max_spread: string;
+  tp?: string; sizing?: string; entry_policy?: string; protection_policy?: string; sl_policy?: string; position_step?: string; original_fraction?: string; close_remaining?: boolean; small_share_policy?: string; ticket?: string; expected_order_hash?: string; max_spread: string;
   max_deviation: string; max_loss_usd: string };
 type CaptureSource = { composite_id: string; revision_id: string; calendar: string };
 type Watch = { next?: string; next_at?: number; current_sl?: string; status?: string; entry?: string; initial_sl?: string; lots?: string; reference_start?: number;
   trigger_bar_start?: number; ticket?: string; filled?: boolean; reason?: string; waiting_for?: string;
-  protection_sl?: string; protection_status?: string };
+  protection_sl?: string; protection_status?: string; order_type?: string; expires_at?: number;
+  cancelling?: boolean; cancel_command_id?: string };
 export type Step = { priority?:number; targets?:string[]; trigger?:string; requires_break_even?:boolean; rule_id?: string; module?: "entry" | "protection" | "add" | "exit"; id: string; after?: string; condition?: { capture?: CaptureSource & { timeframe: string; max_chase_atr: string }; kind: string; source?: string; threshold?: string; drawing?: {alert_id: string; version: number; mode: string}; dynamic?: {stop_buffer?: string; composite_id: string; revision_id: string; calendar: string; boundary: string; direction: string; root_policy: string } }; intent: Intent };
 export type Recipe = {template_id:string; version:number; name:string; body:{slots:string[]; steps:(Step & {dependency?:string;priority?:number})[]}};
 export type Spec = { idea?:string; group_external?:boolean;
@@ -48,11 +49,13 @@ export type EquityDay = { day: number; as_of: number; realized_pl?: string; sour
 export type EquityPeriod = "30" | "3m" | "6m" | "year";
 export type EquityHistory = { series?:string; annual?: { peak: string; peak_at: number } | null; start: number; end: number; years: number[]; items: EquityDay[] };
 export type Account = { capture_sources?: Record<string, CaptureSource>; generation?: number; equity_risk?: EquityRisk; id: string; display_login?: string; enabled?: boolean; archive_first_year?: number | null; identity: { broker: string; server: string; login: string; environment: string; currency: string };
+  direct_entry?: { enabled: boolean; risk_usd: string; account_risk_usd?: string; daily_limit: number; used: number; remaining: number; reset_at?: number };
   page?: { positions_total?:number;pending_total?:number;watching_total?:number;orders_total: number; history_total: number; plans_total: number; next_order_offset: number | null; next_history_offset: number | null; next_plan_offset: number | null };
   observed_at: number | null; blockers: string[]; plans: Plan[];
   snapshot: { complete?: boolean; equity?: string; balance?: string; free_margin?: string; captured_at?: number;
     ea_online?: boolean; broker_online?: boolean; trading_allowed?: boolean; history_truncated?: boolean; protection_conflicts?: Record<string, unknown>;
-    instruments?: { symbol: string; version: string; lot_min: string; lot_step: string; tick_size?: string; tick_value?: string }[];
+    instruments?: { symbol: string; version: string; lot_min: string; lot_step: string; tick_size?: string; tick_value?: string;
+      lot_max?: string; stop_distance?: string; freeze_distance?: string; margin_per_lot?: string; trade_allowed?: boolean; usd_contract_size?: string | null }[];
     quotes?: Record<string, { bid: string; ask: string; observed_at: number }>;
     usd_chf_quote?: { bid: string; ask: string; observed_at: number } | null;
     orders: Order[]; history?: Order[] } };
@@ -163,6 +166,8 @@ export const trading = {
   templates: (account_id:string,cursor:number) => api<{items:Recipe[];next_cursor:number|null}>(`/trading/templates?${new URLSearchParams({account_id,cursor:String(cursor)})}`),
   saveTemplate: (body:unknown) => api<Recipe>("/trading/templates",body),
   save: (body: unknown) => api<Plan>("/trading/plans", body),
+  directOpen: (account_id: string, body: { idempotency_key: string; symbol: string; order_type: "buy" | "sell"; sl: string; tp?: string }) =>
+    api<Command>("/trading/direct-open", { account_id, ...body }),
   refreshEntry: (account_id: string, plan: Plan, idempotency_key: string) =>
     api<Plan>(`/trading/plans/${encodeURIComponent(plan.id)}/refresh-entry`, {
       account_id, plan_id: plan.id, version: plan.version, idempotency_key,

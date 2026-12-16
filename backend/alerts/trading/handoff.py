@@ -87,7 +87,7 @@ def binding(db, acct, plan, spec, alias):
                          != (ref.plan_id, ref.version, ref.generation)))
             or (not ref and source.id != plan.id)):
         fail("MANAGEMENT_CONFLICT", "管理计划、版本或授权代次已变化")
-    if source.state not in {"approved", "active", "paused_entries", "stopped", "expired"}:
+    if source.state not in {"approved", "active", "paused_entries", "stopped", "expired", "direct"}:
         fail("PLAN_STOPPED", "来源计划尚不可转交")
     return verified_order(db, acct, pos), pos, grant
 
@@ -411,7 +411,9 @@ def accept_batch(db, acct, plan, revision, check):
     for pid in sorted(sources):
         if not db.scalar(select(m.Assignment.position_id).where(m.Assignment.plan_id == pid,
                 m.Assignment.account_id == acct.id, m.Assignment.ended_at.is_(None))):
-            db.get(m.Plan, pid).state = "transferred"
+            source_plan = db.get(m.Plan, pid)
+            if source_plan.state != "direct":
+                source_plan.state = "transferred"
     revision.approved_at = at
     plan.approved_version = plan.version
     if plan.state != "paused_entries":

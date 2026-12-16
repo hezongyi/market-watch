@@ -155,10 +155,19 @@ def verify_instance(body,steps):
     for rule,step in zip(rules,steps,strict=True):
         intent=rule["intent"]
         signal=rule["condition"]
+        same_order_type=step.intent.order_type==intent.get("order_type")
+        if (rule["module"]=="entry" and intent["action"]=="open" and signal["kind"]=="immediate"):
+            # A plan entry template records direction/order shape, while the new
+            # pending-entry plan derives limit vs stop from its current target.
+            expected=(intent.get("order_type") or "")
+            actual=(step.intent.order_type or "")
+            expected_side="buy" if expected.startswith("buy") else "sell" if expected.startswith("sell") else ""
+            actual_side="buy" if actual.startswith("buy") else "sell" if actual.startswith("sell") else ""
+            same_order_type=bool(expected_side) and expected_side==actual_side
         if (module_of(step)!=rule["module"] or step.intent.action!=intent["action"]
                 or step.condition.kind!=signal["kind"] or step.condition.source!=signal["source"]
                 or step.intent.sl_policy!=intent.get("sl_policy")
-                or step.intent.order_type!=intent.get("order_type")
+                or not same_order_type
                 or step.intent.sizing!=intent.get("sizing")
                 or step.intent.entry_policy!=intent.get("entry_policy")
                 or step.intent.small_share_policy!=intent.get("small_share_policy")

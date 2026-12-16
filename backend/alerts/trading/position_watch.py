@@ -148,6 +148,29 @@ def next_action(plan, spec, state, commands, conditions):
     if state.get("waiting_for"):
         return {"next": "等待恢复后重新核对"}
     cutoff = spec.get("entry_deadline") or spec["expires_at"]
+    first = spec.get("steps", [None])[0]
+    if (first and first.get("module") == "entry"
+            and first.get("intent", {}).get("action") == "open"
+            and first["intent"].get("order_type") not in {"buy", "sell"}
+            and not (first.get("condition") or {}).get("capture")):
+        entry = next((c for c in commands if c.version == plan.approved_version
+                      and c.step_id == first["id"]), None)
+        cancel = next((c for c in commands if c.version == plan.approved_version
+                       and c.step_id == "entry-cancel"), None)
+        if cancel and cancel.state in ACTIVE:
+            return {"next": "等待撤单确认"}
+        if cancel and cancel.state == "succeeded":
+            return {"next": "挂单已撤销"}
+        if entry and entry.state in {"rejected", "expired"}:
+            return {"next": "入场被拒，请核对原因"}
+        if state.get("status") == "entry_failed":
+            return {"next": "入场被拒，请核对原因"}
+        order = ((entry.result or {}).get("order") or {}) if entry else {}
+        if order.get("status") == "pending":
+            if now_ms() >= min(cutoff, spec["expires_at"]):
+                return {"next": "到期撤单"}
+            return {"next": f"等待挂单成交 · #{order['ticket']} {order['order_type']} @ {order['open_price']}",
+                    "next_at": min(cutoff, spec["expires_at"])}
     capture = next((s["condition"]["capture"] for s in spec["steps"]
                     if (s.get("condition") or {}).get("capture")), None)
     if capture:

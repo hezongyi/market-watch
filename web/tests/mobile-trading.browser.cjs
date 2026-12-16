@@ -541,14 +541,26 @@ const server = http.createServer(async (req, res) => {
    assert.equal(raw,amendmentRequest);
    if(process.env.MOBILE_AMENDMENT_CONFLICT) return json({code:'REVIEW_CHANGED',detail:'持仓已变化，请重新审阅'},409);
    return json(plan);
-  }
+ }
+ }
+ if (url.pathname === '/api/trading/plans/manual-fixture/apply') {
+  const q = JSON.parse(raw);
+  saved.approved_version = 1; saved.approved_spec = saved.spec; saved.state = 'active';
+  saved.commands = [{ id: 'command-fixture', step_id: 'entry', state: 'accepted', payload: q }];
+  return json(saved);
  }
  if (process.env.MOBILE_PLAN_UI_ONLY && url.pathname.startsWith('/api/trading/plans/'))
   return json([...account.plans, ...archived.plans].find(item=>item.id===url.pathname.split('/').at(-1)));
  if (url.pathname.startsWith('/api/trading/plans/')) return json(account.plans.find(item=>item.id===url.pathname.split('/').at(-1)) || plan);
  if(url.pathname==='/api/trading/preview'&&process.env.MOBILE_ORDER_REVIEW)
   return json({issues:[],impact_digest:'a'.repeat(64),manual_impacts:[{step_id:'manual',ticket:'12345678',manager_title:'EURUSD 回撤',version:2,skipped:[{module:'exit'},{module:'add'}]}]});
- if (url.pathname === '/api/trading/preview') return json({ issues: [] });
+ if (url.pathname === '/api/trading/preview') {
+  const target = saved?.spec?.schema_version === 2 ? saved : plan;
+  return json({ issues: [], version: target.version ?? 1, approved_version: target.approved_version ?? null,
+    digest: target.digest, review_digest: 'd'.repeat(64), immediate: [target.spec.steps[0].id],
+    ticket: '', lots: '', entry: '', initial_sl: '',
+    steps: target.spec.steps.map(step => ({ step_id: step.id, state: 'pending', module: step.module })) });
+ }
  if (url.pathname === '/api/trading/plans') {
   if (failSave) { failSave = false; return json({ detail: '模拟保存超时，请查询同一请求' }, 504); }
   const q = JSON.parse(raw); saved = { ...plan, id: 'manual-fixture', spec: q.spec, commands: [] }; account.plans.push(saved); return json(saved);
@@ -2130,36 +2142,30 @@ const server = http.createServer(async (req, res) => {
   await close();
   await trade.getByRole('tab',{name:'计划',exact:true}).click();
   await createPlan.click();
-  await dialog().getByRole('button',{name:/即时交易/}).click();
+  await dialog().getByRole('button',{name:/新建交易计划/}).click();
   await expect(dialog()).toHaveAccessibleName('新建交易计划');
-  await expect(dialog().getByLabel('最大点差')).toHaveCount(0);
+  await expect(dialog().getByLabel('最大点差')).toBeVisible();
   await shot('order-entry');
-  await dialog().getByRole('button', { name: /下一步/ }).click();
-  await expect(dialog().getByLabel('手数')).toBeFocused();
   await dialog().getByLabel('手数', { exact: true }).fill('0.10');
   await page.evaluate(() => dispatchEvent(new Event('mw-mobile-back', { cancelable: true })));
   await expect(page.getByRole('alertdialog')).toBeVisible();
   await page.getByRole('alertdialog').getByRole('button', { name: /继续编辑|取消/ }).click();
   await expect(dialog().getByLabel('手数', { exact: true })).toHaveValue('0.10');
-  for (const [label, value] of [['市价参考', '1.10010'], ['止损', '1.09000'], ['止盈（选填）', '1.12000']]) await dialog().getByLabel(label, { exact: true }).fill(value);
-  await dialog().getByRole('button', { name: /下一步/ }).click();
-  await expect(dialog().getByText(/风险上限以 USD 填写/)).toBeVisible();
-  await dialog().getByRole('button', { name: '上一步' }).click();
-  await expect(dialog().getByLabel('市价参考')).toHaveValue('1.10010');
-  await dialog().getByRole('button', { name: /下一步/ }).click();
-  for (const [label, value] of [['最大点差', '0.00030'], ['最大成交偏离', '0.00020'], ['单步风险上限 USD', '200'], ['账户累计风险上限 USD', '400']]) await dialog().getByLabel(label, { exact: true }).fill(value);
+  for (const [label, value] of [['挂单目标价', '1.09800'], ['初始止损（必填）', '1.09000'], ['止盈（选填）', '1.12000'],
+    ['最大点差', '0.00030'], ['最大成交偏离', '0.00020'], ['单步风险上限 USD', '200'], ['账户累计风险上限 USD', '400']])
+    await dialog().getByLabel(label, { exact: true }).fill(value);
   await page.setViewportSize({ width: 375, height: 480 });
   await dialog().getByRole('button', { name: '保存并审阅' }).scrollIntoViewIfNeeded(); await shot('form-short');
   failSave = true; await dialog().getByRole('button', { name: '保存并审阅' }).click();
   await expect(dialog().getByRole('alert')).toContainText('模拟保存超时');
   await dialog().getByRole('button', { name: '保存并审阅' }).click();
+  await expect(dialog()).toContainText('审阅交易计划');
   const saves = requests.filter(r => r.path === '/api/trading/plans'); assert.equal(saves.length, 2); assert.deepEqual(saves[0].body, saves[1].body);
   assert.equal(requests.filter(r => ['/api/trading/approve','/api/trading/commands'].includes(r.path)).length, 0);
-  failSubmit = true; await dialog().getByRole('button', { name: '确认提交到模拟账户' }).click();
-  await expect(dialog().getByRole('alert')).toContainText('回执暂未收到');
-  await dialog().getByRole('button', { name: '查询同一请求' }).click();
+  await dialog().getByRole('button', { name: /批准并启用模拟值守/ }).click();
   await expect(dialog().getByRole('status')).toContainText('已受理'); await shot('accepted-not-filled'); await close();
-  assert.equal(requests.filter(r => r.path === '/api/trading/approve').length, 1);
+  assert.equal(requests.filter(r => r.path === '/api/trading/plans/manual-fixture/apply').length, 1);
+  assert.equal(requests.filter(r => r.path === '/api/trading/commands').length, 0);
   account.blockers = ['RESULT_UNKNOWN']; await pull();
   await expect(trade.getByText(/存在未知结果|交易暂不可用/)).toHaveCount(0);
   await expect(trade.locator('.trading-notice')).toHaveCount(0);

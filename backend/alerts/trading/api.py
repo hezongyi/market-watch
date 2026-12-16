@@ -132,6 +132,10 @@ def router(authenticated):
     def save(q: s.SavePlan, ctx=Depends(mobile_context)):
         return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True), q, service.save_plan))
 
+    @routes.post("/direct-open")
+    def direct_open(q: s.DirectOpen, ctx=Depends(mobile_context)):
+        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True), q, service.direct_open))
+
     @routes.get("/plans/{plan_id}")
     def get_plan(plan_id: str, account_id: str, ctx=Depends(mobile_context)):
         return invoke(lambda db: service.plan_view(db, service.plan(db, service.account(db, account_id, ctx), plan_id)))

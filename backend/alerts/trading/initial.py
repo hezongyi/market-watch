@@ -27,7 +27,8 @@ def check_entry_risk(acct, spec, step, payload, at=None):
     deviation = Decimal(payload.get("max_deviation", intent.max_deviation))
     stop = Decimal(payload.get("sl", intent.sl))
     lots = Decimal(payload.get("lots", intent.lots))
-    adverse = price + sign * deviation
+    pending = intent.order_type not in {"buy", "sell"}
+    adverse = price if pending else price + sign * deviation
     distance = sign * (adverse - stop)
     if distance <= 0:
         fail("PROTECTION_DISTANCE", "含最大偏差的入场仍须位于止损风险侧")
@@ -90,9 +91,10 @@ def validate(db,acct,spec,at,result):
     first=spec.steps[0]
     order=first.intent
     if (spec.attached or first.module!="entry" or first.condition.kind!="immediate" or
-            order.action!="open" or order.order_type not in {"buy","sell"} or order.sizing!="fixed_lots_v1"
+            order.action!="open" or order.order_type not in {"buy","sell","buy_limit","sell_limit","buy_stop","sell_stop"}
+            or order.sizing!="fixed_lots_v1"
             or first.trigger or first.targets or order.position_step):
-        fail("ENTRY_REQUIRED","请选择一笔带止损的市价入场，或绑定已有持仓")
+        fail("ENTRY_REQUIRED","请选择一笔带止损的市价或挂单入场，或绑定已有持仓")
     if at>=min(spec.entry_deadline or spec.expires_at,spec.expires_at):
         fail("ENTRY_DEADLINE","已超过入场期限")
     if db.scalar(select(m.Command.id).where(m.Command.account_id==acct.id,m.Command.state.in_(ACTIVE))):
@@ -100,6 +102,9 @@ def validate(db,acct,spec,at,result):
     require_runtime(db,spec.model_dump(),acct.id)
     check_intent(acct,order.model_dump(exclude_unset=True),at,risk_limit=spec.max_account_risk_usd)
     check_entry_risk(acct, spec, first, order.model_dump(exclude_unset=True), at)
+    pending_entry = order.order_type not in {"buy", "sell"}
+    if pending_entry and not spec.entry_deadline:
+        fail("ENTRY_DEADLINE", "挂单入场必须设置入场截止时间")
     rule=contract(acct,order)
     check_exit_sizes(spec,first.id,Decimal(order.lots),rule)
     adds={s.id for s in spec.steps if s.module=="add"}
@@ -111,7 +116,7 @@ def validate(db,acct,spec,at,result):
         if worst>Decimal(spec.group_budget_usd):
             fail("GROUP_RISK_LIMIT","含最大偏差的初始风险超过组限额")
     result["immediate"].append(first.id)
-    result["steps"].append(dict(step_id=first.id,module="entry",state="immediate",lots=order.lots,
+    result["steps"].append(dict(step_id=first.id,module="entry",state="pending" if pending_entry else "immediate",lots=order.lots,
         stop=order.sl,price=order.price,order_type=order.order_type))
     for step in spec.steps[1:]:
         intent=step.intent

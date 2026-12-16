@@ -1,6 +1,7 @@
 """The transaction-only trading Interface. Never performs terminal/network IO."""
 
-from decimal import Decimal
+from datetime import datetime, time, timedelta, timezone
+from decimal import ROUND_DOWN, Decimal
 
 from sqlalchemy import case, func, select
 
@@ -92,6 +93,120 @@ def visible_accounts(db, ctx):
 def account_summary(acct):
     return {"id": acct.id, "enabled": acct.enabled,
             "identity": {**acct.identity, "login": "••••" + acct.identity["login"][-3:]}}
+
+
+DIRECT_LIMITS = {
+    "EURUSD": ("0.00030", "0.00020"),
+    "XAUUSD": ("1.50", "1.00"),
+    "USDCAD": ("0.00035", "0.00020"),
+    "BTCUSD": ("75", "50"),
+}
+
+
+def _direct_day(at):
+    current = datetime.fromtimestamp(at / 1000, timezone.utc)
+    start = datetime.combine(current.date(), time.min, timezone.utc)
+    return int(start.timestamp() * 1000), int((start + timedelta(days=1)).timestamp() * 1000)
+
+
+def direct_entry_info(db, acct, at=None):
+    from ..config import settings
+
+    at = at or now_ms()
+    start, end = _direct_day(at)
+    commands = list(db.scalars(select(m.Command).join(m.Plan, m.Plan.id == m.Command.plan_id)
+        .where(m.Plan.account_id == acct.id, m.Plan.state == "direct",
+               m.Command.updated_at >= start, m.Command.updated_at < end)))
+    commands = [c for c in commands if c.payload.get("action") == "open"]
+    used = len(commands)
+    limit = settings.direct_entry_daily_limit
+    return {"enabled": limit > 0, "risk_usd": settings.direct_entry_risk_usd,
+            "account_risk_usd": settings.direct_entry_account_risk_usd,
+            "daily_limit": limit, "used": used, "remaining": max(0, limit - used),
+            "reset_at": end}
+
+
+def direct_open(db, acct, q):
+    """One controlled market open execution with fixed USD risk and a daily cap."""
+    from ..config import settings
+    from .money import usd_tick_value
+    from .supervision import require_runtime
+
+    ensure_mutable(db, acct)
+    at = now_ms()
+    info = direct_entry_info(db, acct, at)
+    if not info["enabled"]:
+        fail("DIRECT_OPEN_DISABLED", "市价开仓入口已关闭")
+    if info["remaining"] <= 0:
+        fail("DIRECT_OPEN_LIMIT", "今日市价开仓次数已用完")
+    risk_usd = Decimal(settings.direct_entry_risk_usd)
+    account_limit = Decimal(settings.direct_entry_account_risk_usd)
+    if risk_usd <= 0 or account_limit <= 0:
+        fail("DIRECT_OPEN_DISABLED", "市价开仓风险配置无效")
+    quote = acct.snapshot.get("quotes", {}).get(q.symbol)
+    rule = next((r for r in acct.snapshot.get("instruments", []) if r["symbol"] == q.symbol), None)
+    if not rule or not quote or not 0 <= at - quote.get("observed_at", 0) <= 15000:
+        fail("QUOTE_STALE", "等待最新执行报价")
+    if rule["version"] is None or not rule.get("trade_allowed"):
+        fail("INSTRUMENT_CHANGED", "交易合约不可用")
+    sign = 1 if q.order_type == "buy" else -1
+    price = Decimal(quote["ask" if sign == 1 else "bid"])
+    stop = Decimal(q.sl)
+    tp = Decimal(q.tp) if q.tp is not None else None
+    tick = Decimal(rule["tick_size"])
+    for label, value in (("sl", stop), ("tp", tp)):
+        if value is None:
+            continue
+        gap = sign * (price - value) if label == "sl" else sign * (value - price)
+        if gap <= 0:
+            fail("PROTECTION_DISTANCE", "止损止盈方向错误")
+    max_spread, max_deviation = DIRECT_LIMITS[q.symbol]
+    deviation = Decimal(max_deviation)
+    adverse = price + sign * deviation
+    distance = sign * (adverse - stop)
+    if distance <= 0:
+        fail("PROTECTION_DISTANCE", "止损价必须位于入场风险侧")
+    unit = distance / tick * usd_tick_value(acct, rule, at)
+    step = Decimal(rule["lot_step"])
+    lots = (risk_usd / unit / step).to_integral_value(rounding=ROUND_DOWN) * step
+    if lots < Decimal(rule["lot_min"]):
+        fail("SHARE_UNEXECUTABLE", "固定风险不足以覆盖最小手数")
+    if lots > Decimal(rule["lot_max"]):
+        lots = Decimal(rule["lot_max"])
+    payload = {
+        "action": "open", "symbol": q.symbol, "rule_version": rule["version"],
+        "order_type": q.order_type, "lots": format(lots, "f"),
+        "price": format(price, "f"), "sl": format(stop, "f"),
+        "max_spread": max_spread, "max_deviation": max_deviation,
+        "max_loss_usd": format(risk_usd, "f"),
+    }
+    if tp is not None:
+        payload["tp"] = format(tp, "f")
+    check_intent(acct, payload, at, risk_limit=account_limit)
+    if lots * unit > risk_usd:
+        fail("RISK_LIMIT", "市价开仓风险超过固定风险额度")
+    from .group_risk import exposure
+    total, _ = exposure(acct, set(), at)
+    if total + lots * unit > account_limit:
+        fail("ACCOUNT_RISK_LIMIT", "市价开仓后累计风险超过账户上限")
+    spec_body = {
+        "title": f"市价开仓 · {q.symbol}", "expires_at": at + 60_000,
+        "max_account_risk_usd": format(account_limit, "f"),
+        "steps": [{"id": "entry", "intent": payload}],
+    }
+    spec = PlanSpec.model_validate(spec_body).model_dump(mode="json", exclude_unset=True, exclude_none=True)
+    require_runtime(db, spec, acct.id)
+    plan = m.Plan(id=uid(), account_id=acct.id, version=1, approved_version=1, state="direct")
+    db.add(plan)
+    revision = m.Revision(plan_id=plan.id, version=1, account_id=acct.id, spec=spec,
+                          digest=digest(spec), created_at=at, approved_at=at)
+    db.add(revision)
+    db.flush()
+    from .schemas import SubmitCommand
+    command = submit_command(db, acct, SubmitCommand(account_id=acct.id, plan_id=plan.id,
+        version=1, step_id="entry",
+        idempotency_key=f"direct:{digest([q.idempotency_key])[:40]}"))
+    return command_view(db.get(m.Command, command["id"]))
 
 
 def projections(db, ctx, account_id=None):
@@ -198,14 +313,15 @@ def state(db, acct, query=None):
             "pending_total":sum(o["status"]=="pending" for o in all_orders), "history_total": len(all_history),
             "next_order_offset": query.order_offset + 200 if len(all_orders) > query.order_offset + 200 else None,
             "next_history_offset": query.history_offset + 50 if len(all_history) > query.history_offset + 50 else None,
-            "plans_total": db.scalar(select(func.count()).select_from(m.Plan).where(m.Plan.account_id == acct.id))}
+            "plans_total": db.scalar(select(func.count()).select_from(m.Plan).where(
+                m.Plan.account_id == acct.id, m.Plan.state != "direct"))}
     plan_priority = case(
         (m.Plan.state.in_(("active", "expiring")), 0),
         (m.Plan.state == "paused_entries", 1),
         (m.Plan.state.in_(("approved", "draft")), 2),
         else_=3,
     )
-    plans = list(db.scalars(select(m.Plan).where(m.Plan.account_id == acct.id)
+    plans = list(db.scalars(select(m.Plan).where(m.Plan.account_id == acct.id, m.Plan.state != "direct")
         .order_by(plan_priority, m.Plan.id).offset(query.plan_offset).limit(21)))
     page["next_plan_offset"] = query.plan_offset + 20 if len(plans) > 20 else None
     if page["plans_total"]>20 or query.plan_offset:
@@ -227,6 +343,7 @@ def state(db, acct, query=None):
         if btc:
             sources["BTCUSD"] = btc
     return {**account_summary(acct), "capture_sources": sources, "archive_first_year": int(first_order[:4]) if first_order else None,
+            "direct_entry": direct_entry_info(db, acct),
             "observed_at": acct.observed_at,
             "blockers": blocked, "snapshot": snap, "generation": acct.generation,
             "equity_risk": equity_view(acct, now_ms()), "page": page, "plans": [plan_view(db, p, with_broker_review=False) for p in plans[:20]]}
@@ -260,7 +377,9 @@ def plan_view(db, row, *, with_broker_review=True):
         steps = approved.spec["steps"] if approved else []
         submitted = {c.step_id for c in commands if c.version == row.approved_version}
         submitted.update(c.step_id for c in conditions if c.evidence.get("entry_skipped") or c.evidence.get("consumed"))
-        filled = {c.step_id for c in commands if c.version == row.approved_version and c.state == "succeeded"}
+        filled = {c.step_id for c in commands if c.version == row.approved_version and c.state == "succeeded"
+                  and (c.payload["action"] != "open"
+                       or ((c.result or {}).get("order") or {}).get("status") == "position")}
         filled.update(c.step_id for c in conditions if c.evidence.get("confirmed"))
         moved = {c.step_id for c in conditions if c.evidence.get("transferred_to")}
         owned = []
@@ -305,8 +424,21 @@ def plan_view(db, row, *, with_broker_review=True):
                          if (s.get("condition") or {}).get("capture")), None)
     managed = next((c for c in conditions if c.evidence.get("position_id") and c.evidence.get("anchor")
                     and not c.evidence.get("transferred_to")), None)
-    if capture_step or (approved or revision).spec.get("attached") or managed:
-        step_id = managed.step_id if managed else capture_step["id"] if capture_step else "holding"
+    pending_entry = None
+    if approved and approved.spec.get("schema_version") == 2:
+        first = approved.spec["steps"][0]
+        if (first.get("module") == "entry" and first["intent"].get("action") == "open"
+                and first["intent"].get("order_type") not in {"buy", "sell"}
+                and not (first.get("condition") or {}).get("capture")):
+            entry_cmd = next((c for c in commands if c.version == row.approved_version
+                and c.step_id == first["id"] and c.state == "succeeded"
+                and ((c.result or {}).get("order") or {}).get("status") == "pending"), None)
+            entry_state = next((c for c in conditions if c.step_id == first["id"]), None)
+            if entry_cmd and not (entry_state and entry_state.evidence.get("anchor")):
+                pending_entry = (first, entry_cmd, entry_state.evidence if entry_state else {})
+    if capture_step or (approved or revision).spec.get("attached") or managed or pending_entry:
+        step_id = (managed.step_id if managed else pending_entry[0]["id"] if pending_entry
+                   else capture_step["id"] if capture_step else "holding")
         evidence = next((c.evidence for c in conditions if c.step_id == step_id), {})
         if managed:
             anchor = evidence["anchor"]
@@ -316,9 +448,25 @@ def plan_view(db, row, *, with_broker_review=True):
                 from .revisions import rule_details
                 review["rules"] = rule_details(row, approved.spec, commands, conditions, owned,
                     account_row.snapshot or {}, review["broker_review"])
+        elif pending_entry:
+            first, entry_cmd, evidence = pending_entry
+            order = entry_cmd.result["order"]
+            cancel = next((c for c in commands if c.version == row.approved_version
+                           and c.step_id == "entry-cancel"), None)
+            evidence = {**evidence, "status": "pending_entry", "entry": order["open_price"],
+                        "initial_sl": order.get("sl"), "lots": order["lots"],
+                        "ticket": order["ticket"], "filled": False,
+                        "order_type": order["order_type"],
+                        "expires_at": min(approved.spec.get("entry_deadline") or approved.spec["expires_at"],
+                                          approved.spec["expires_at"])}
+            if cancel:
+                evidence["cancel_command_id"] = cancel.id
+                evidence["cancelling"] = cancel.state in ACTIVE
+            if with_broker_review:
+                review["broker_review"]["next_steps"] = []
         review["watch"] = {k: evidence[k] for k in ("status", "entry", "initial_sl", "lots", "reference_start",
                            "trigger_bar_start", "filled", "ticket", "protection_sl", "protection_status", "native_deadline", "current_sl",
-                           "reason", "waiting_for") if k in evidence}
+                           "reason", "waiting_for", "order_type", "expires_at", "cancelling", "cancel_command_id") if k in evidence}
         if any(c.state == "unknown" for c in commands):
             review["watch"]["waiting_for"] = "RESULT_UNKNOWN"
         from .position_watch import next_action
@@ -652,7 +800,7 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
                          m.Command.version == q.version, m.Command.step_id == step.id))
     if previous:
         return command_view(previous)
-    if row.state not in {"approved", "active", "paused_entries", "expiring"}:
+    if row.state not in {"approved", "active", "paused_entries", "expiring", "direct"}:
         fail("PLAN_STOPPED", "Management is stopped")
     if row.state == "paused_entries" and step.intent.action == "open":
         fail("ENTRIES_PAUSED", "New entries are paused")

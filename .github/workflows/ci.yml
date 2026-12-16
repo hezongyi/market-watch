@@ -284,6 +284,7 @@ jobs:
           node tests/mobile-alerts.browser.cjs
           node tests/mobile-pending.browser.cjs
           node tests/mobile-trading.browser.cjs
+          node tests/mobile-entry-modes.browser.cjs
           node tests/saved-layout-startup.browser.cjs
           node tests/chart-stream-shared.browser.cjs
           node tests/advanced-watchlist-layout.browser.cjs

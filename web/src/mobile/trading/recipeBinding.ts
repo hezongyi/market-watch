@@ -14,9 +14,10 @@ export function bindRecipe(item:Recipe, marketSide?:string, slotTargets:Record<s
   const entry=steps[0]?.module==="entry"?steps[0]:undefined;
   if(entry){
     if(!marketSide) return "请从即时交易套用";
-    if(entry.intent.action!=="open" || entry.condition?.kind!=="immediate" || !["buy","sell"].includes(entry.intent.order_type??""))
+    if(entry.intent.action!=="open" || entry.condition?.kind!=="immediate" ||
+       !["buy","sell","buy_limit","sell_limit","buy_stop","sell_stop"].includes(entry.intent.order_type??""))
       return "请重新绑定入场条件";
-    if(entry.intent.order_type!==marketSide)return "请先选择"+(entry.intent.order_type==="buy"?"买入":"卖出");
+    if(!entry.intent.order_type?.startsWith(marketSide))return "请先选择"+(marketSide==="buy"?"买入":"卖出");
   } else {
     const hasAdd=steps.some(s=>s.module==="add");
     if(hasAdd){
