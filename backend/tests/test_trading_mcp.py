@@ -272,6 +272,20 @@ def test_mcp_batch_proposal_session_review_retry_and_revocation(trading_client, 
     path, target = approve(transfer_spec(initial["items"][0]), "move")
     after = client.get("/api/trading/positions", params={"account_id":aid}).json()
     assert {i["manager_plan_id"] for i in after["items"]} == {source["plan_id"],target["plan_id"]}
+    with pytest.raises(CapabilityError):
+        registry.resolve("trading_submit_command", frozenset({"trading:read"}))
+    submit = registry.resolve("trading_submit_command", ctx.scopes)
+    for i in range(2):
+        query = submit.input_model.model_validate(dict(account_id=aid, plan_id=source["plan_id"], version=1,
+            step_id=f"guardp{i}", idempotency_key=f"cannot-run-{i}"))
+        with pytest.raises(CapabilityError) as blocked:
+            write_operation(ctx, submit, query)
+        assert blocked.value.code == "CONDITION_REQUIRED"
+    tool = registry.resolve("trading_list_positions", ctx.scopes)
+    pages = [tool.handler(ctx, tool.input_model.model_validate(dict(account_id=aid, cursor=i, limit=1)))
+             for i in range(2)]
+    assert [page["next_cursor"] for page in pages] == [1, None]
+    assert [page["items"][0] for page in pages] == after["items"]
     with database.begin() as db:
         assert not db.scalar(select(m.Command))
         db.delete(db.get(m.Grant, ("mobile-session", aid)))

@@ -426,3 +426,50 @@ def test_three_members_stop_after_rejection_and_changed_remainder(database, acco
             assert second["state"] == "rejected" and not last.get("command_id")
             assert len(list(db.scalars(select(m.Command)))) == 2
             assert not bridge.dispatch(db, acct, 1)
+
+
+def test_execution_switch_never_revives_a_queued_add(database, account_id, tmp_path):
+    terminal = MockTerminal(tmp_path / "switch.db", snapshot().model_dump())
+    q = arm(database, account_id, terminal)
+    terminal.close()
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        quote(acct, "1.09610")
+        management.tick(db, acct)
+        add, = db.scalars(select(m.Command).where(m.Command.step_id == "add"))
+        assert add.state == "accepted"
+        service.set_execution(db, acct, s.ExecutionSwitch(account_id=account_id, environment="demo",
+                                                        enabled=False, idempotency_key="off"))
+        assert add.state == "rejected" and db.get(m.Plan, q.plan_id).state == "stopped"
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        service.set_execution(db, acct, s.ExecutionSwitch(account_id=account_id, environment="demo",
+                                                        enabled=True, idempotency_key="on"))
+        quote(acct, "1.09610")
+        management.tick(db, acct)
+        assert not bridge.dispatch(db, acct, 1)
+        assert db.get(m.Plan, q.plan_id).state == "stopped"
+        assert len(list(db.scalars(select(m.Command)))) == 3
+        assert Decimal(acct.snapshot["orders"][0]["sl"]) == Decimal("1.10000")
+
+
+def test_excess_risk_on_actual_add_receipt_freezes_execution(database, account_id, tmp_path):
+    terminal = MockTerminal(tmp_path / "overrun.db", snapshot().model_dump())
+    arm(database, account_id, terminal)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        quote(acct, "1.09610")
+        management.tick(db, acct)
+        frame = bridge.dispatch(db, acct, 1)
+        receipt = terminal.execute(frame)
+        receipt["evidence"]["order"]["open_price"] = "1.09000"
+        bridge.receipt(db, acct, 1, s.Receipt(**receipt))
+    terminal.close()
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        cmd = db.get(m.Command, frame["command_id"])
+        assert cmd.state == "unknown" and "filled_risk_outside_approved_limit" in cmd.result["protection_violations"]
+        assert "RESULT_UNKNOWN" in service.state(db, acct)["blockers"]
+        management.tick(db, acct)
+        assert not bridge.dispatch(db, acct, 1)
+        assert len(list(db.scalars(select(m.Command)))) == 3

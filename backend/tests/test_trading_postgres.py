@@ -334,6 +334,8 @@ def test_v23_upgrade_and_application_rollback_preserve_legacy_evidence(pg):
                 step.pop("module")
             order = dict(ticket=pid, symbol="EURUSD", lots="0.10", order_type="sell", open_price="1.10000",
                          sl="1.10300", tp="1.08000", broker_time="mock-native", status="position")
+            if pid in {"instant","archived"}:
+                order["broker_time"] = "2026.12.01 12:00:00"
             body = dict(spec(), title=pid, steps=[entry])
             evidence = {}
             if pid in {"rolling", "protect_pending"}:
@@ -397,6 +399,23 @@ def test_v23_upgrade_and_application_rollback_preserve_legacy_evidence(pg):
             service.preview(db, acct, plan)
         assert not db.scalar(select(m.RuleRun.id))
         assert not db.scalar(select(m.Assignment.plan_id))
+    assert evidence_hash() == original
+    from scripts.oms_history_links import audit
+
+    with factory.begin() as db:
+        result = audit(db, aid)
+        assert result["plans"] == 8 and result["pending"] == 1 and len(result["candidates"]) == 2
+        assert not db.scalar(select(m.PlanOrderReference))
+    cursor = None
+    while True:
+        with factory.begin() as db:
+            cursor = audit(db, aid, after=cursor, limit=1, apply=True)["next"]
+        if not cursor:
+            break
+    with factory.begin() as db:
+        assert audit(db, aid, apply=True)["inserted"] == 0
+        assert set(db.scalars(select(m.PlanOrderReference.plan_id))) == {"instant","archived"}
+        assert not db.scalar(select(m.Assignment)) and not db.scalar(select(m.Position))
     assert evidence_hash() == original
     # Simulate failure before committing a new manager. Old readers retain all facts.
     with factory() as db:
