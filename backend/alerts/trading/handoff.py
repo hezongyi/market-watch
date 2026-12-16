@@ -190,7 +190,7 @@ def prior_rules(db, acct, pos, grant, selected=None):
         if command and command.state != "succeeded":
             fail("RECONCILIATION_REQUIRED", "请先核实未完成指令")
         rules[same_action(step)] = dict(step_id=step.id, rule_id=step.rule_id, module=step.module,
-            command_id=command.id if command else state.get("command_id"),
+            group_exit=bool(step.targets), command_id=command.id if command else state.get("command_id"),
             state="completed" if command or state.get("confirmed") or state.get("consumed") else "removed")
     return rules
 
@@ -240,6 +240,10 @@ def review_batch(db, acct, plan, spec, at, result):
             if step.targets:
                 from .group_exit import preview
                 check = preview(db,acct,spec,step,anchors,orders,at)
+                old = previous[step.trigger].get(same_action(step))
+                if old and old["state"]=="removed":
+                    old["state"]="kept"
+                    check["change"]="kept"
                 result["steps"].append(check)
                 if check["state"] == "immediate":
                     result["immediate"].append(step.id)

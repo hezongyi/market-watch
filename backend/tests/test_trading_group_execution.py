@@ -359,3 +359,21 @@ def test_fractional_group_restart_preserves_both_remainders(database, account_id
         assert sorted(Decimal(p.remaining_lots) for p in db.scalars(select(m.Position)))==[Decimal(".03"),Decimal(".05")]
         assert len(list(db.scalars(select(m.Command))))==5
     terminal.close()
+
+
+def test_unchanged_shared_exit_is_not_reported_as_removed(database,account_id,tmp_path):
+    terminal=MockTerminal(tmp_path/"demo.db",snapshot().model_dump())
+    _,target=handoff(database,account_id,terminal)
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        quote(acct,"1.09700")
+        body=group_exit_spec(db.scalar(select(m.Position)))
+        request=prepare(db,acct,body,pid=target.plan_id,version=1)
+        result=service.apply_plan(db,acct,request)
+        draft=service.save_plan(db,acct,s.SavePlan(account_id=account_id,plan_id=target.plan_id,
+            expected_version=2,spec=dict(result["spec"],title="Updated title"),idempotency_key="rename"))
+        preview=service.preview(db,acct,db.get(m.Plan,draft["id"]))
+        assert not preview["issues"]
+        prior=preview["holdings"]["p1"]["prior"]
+        assert [p["state"] for p in prior if p["group_exit"]]==["kept"]
+    terminal.close()

@@ -54,6 +54,8 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
   const [spread,setSpread]=useState(""), [deviation,setDeviation]=useState(""), [loss,setLoss]=useState("");
   const [draft,setDraft]=useState(start.draft);
   const [review,setReview]=useState<AmendmentReview>();
+  const [acknowledged,setAcknowledged]=useState(false);
+  const needsConfirmation=Object.values(review?.holdings??{}).some(h=>h.prior.some(p=>p.state==="removed"));
   const [busy,setBusy]=useState(false),[error,setError]=useState("");
   const request=useRef<unknown>(undefined);
   const keys=useRef({save:crypto.randomUUID(),apply:crypto.randomUUID()});
@@ -84,7 +86,15 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
         if(!alias) throw new Error("目标计划持仓已变化，请刷新");
         spec.positions![alias]=id;
       }
-      spec.steps=spec.steps.filter(s=>!!s.intent.position_step && s.intent.position_step in spec.positions!);
+      if(!host.approved_spec || !existing.length) throw new Error("无法核实目标计划，请刷新持仓");
+      const aliases=new Set(Object.keys(spec.positions!));
+      for(const s of spec.steps){
+        const ref=s.trigger??s.intent.position_step;
+        if(!ref || !aliases.has(ref) || (s.module==="add" && aliases.has(s.id)))
+          throw new Error("原计划已有成交或持仓变化，请选择新建管理计划，逐笔核对规则");
+      }
+      if(scale && spec.steps.some(s=>s.module==="add"||s.targets?.length))
+        throw new Error("目标计划已有加仓或整组规则，请勿重复设置");
     }
     const instances:string[][]=[];
     if(recipe) spec.template_source={template_id:recipe.template_id,version:recipe.version,instances};
@@ -124,7 +134,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
     return {account_id:account.id,plan_id:host?.id,expected_version:host?.version??0,idempotency_key:keys.current.save,spec};
   }
   async function submit(){
-    if(blocked)return;
+    if(blocked || (needsConfirmation&&!acknowledged))return;
     setBusy(true);stateChanged(!draft,true);setError("");
     let saved=draft;
     try{
@@ -169,7 +179,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
           <label>计划名称<Input maxLength={120} value={title} placeholder={first.symbol+" 持仓管理"} onChange={e=>setTitle(e.target.value)}/></label>
           <label>管理时长（小时）<Input type="number" min={1} max={8760} required value={hours} onChange={e=>setHours(e.target.value)}/></label></div>}
         <section><strong>持仓规则</strong>
-          <p>沿用所选持仓已有的保护和平仓规则。新增规则逐笔执行，券商止损保持不变。</p>
+          <p>沿用逐笔保护和平仓规则。转出时请核对加仓和整组退出是否停用。券商止损保持不变。</p>
           {!rules.length && <PlanTemplates accountId={account.id} disabled={blocked} apply={(t,v)=>{touch();setRecipe(t);setRules(v);}}/>}
           {recipe && <p>{recipe.name} · v{recipe.version} · 按本次持仓重新计算</p>}
           <PositionRules rules={rules} change={v=>{touch();if(v.length!==rules.length||v.some((r,i)=>r.action!==rules[i].action||r.unit!==rules[i].unit))setRecipe(undefined);setRules(v);}} disabled={blocked}/>
@@ -199,7 +209,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
         <p>{h.basis==="specified"?"手填原始止损":h.basis==="entry"?"初始止损":"接管止损"} {h.initial_sl?price(h.initial_sl):"未知"}</p>
         {h.prior.filter(p=>p.state==="interrupted").map(p=><div key={p.step_id}><p>原分批退出已中断，本次不会重发。</p>
           <ExitReceipts items={p.targets??[]}/></div>)}
-        {h.prior.filter(p=>p.state==="removed").map(p=><p key={p.step_id} role="alert">停用原规则 · {p.step_id}</p>)}
+        {h.prior.filter(p=>p.state==="removed").map(p=><p key={p.step_id} role="alert">将停用 · {p.group_exit?"整组退出":p.module==="add"?"同向加仓":p.module==="protection"?"持仓保护":p.module==="exit"?"逐笔平仓":"原规则"}</p>)}
         {review.steps.filter(s=>s.alias===alias).map(s=><div key={s.step_id}><p>
           {s.state==="completed"?"已完成":s.state==="immediate"?"立即执行":s.state==="preserved"?"保留保护":s.change==="kept"?"沿用":"新增"}
           {" · "}{s.side} {s.comparison} {price(s.level)} · {s.module==="add"?"同向加仓 "+price(s.lots)+" 手":s.targets?(s.original_fraction?"逐笔平原仓 "+Number(s.original_fraction)*100+"%":"整组平仓"):s.module==="protection"?"保护至 "+price(s.stop??h.entry):"平仓 "+(s.lots?price(s.lots)+" 手":"已确认")}</p>
@@ -212,10 +222,12 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
         </div>)}
       </section>)}
     </>}
+    {needsConfirmation && <label><input type="checkbox" disabled={blocked} checked={acknowledged}
+      onChange={e=>setAcknowledged(e.target.checked)}/>我已核对并同意停用上述规则</label>}
     {error && <div role="alert">{error}</div>}
     <footer className="mobile-sheet-actions">
       {draft && <Button type="button" variant="outline" disabled={busy} onClick={()=>done(draft)}>查看草稿</Button>}
-      <Button type="submit" disabled={blocked||(!draft&&!selected.length)}>{busy?"处理中…":review?"批准并启用管理":draft?"重新审阅":(renewing?"审阅修改 · ":"审阅交接 · ")+selected.length+" 笔"}</Button>
+      <Button type="submit" disabled={blocked||(needsConfirmation&&!acknowledged)||(!draft&&!selected.length)}>{busy?"处理中…":review?"批准并启用管理":draft?"重新审阅":(renewing?"审阅修改 · ":"审阅交接 · ")+selected.length+" 笔"}</Button>
     </footer>
   </form>;
 }

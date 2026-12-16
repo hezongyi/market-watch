@@ -252,7 +252,7 @@ const server = http.createServer(async (req, res) => {
    const saved=account.plans.at(-1);
    const alias=Object.keys(saved.spec.positions)[0];
    return json({issues:[],version:1,approved_version:null,digest:saved.digest,review_digest:'d'.repeat(64),immediate:[],
-    holdings:{[alias]:{...account.snapshot.orders[0],prior:[],basis:'entry',initial_sl:'1.09000',entry:'1.10010',from_plan:plan.id}},
+    holdings:{[alias]:{...account.snapshot.orders[0],prior:process.env.MOBILE_SCALE_ONLY?[]:[{step_id:'shared',module:'exit',state:'removed',group_exit:true}],basis:'entry',initial_sl:'1.09000',entry:'1.10010',from_plan:plan.id}},
     steps:saved.spec.steps.map((s,i)=>({module:s.module,alias,step_id:s.id,side:'Bid',comparison:'≥',level:i?'1.12030':'1.11020',
       lots:i===2?'0.05':i?'0.10':undefined,change:i>1?'added':'kept',state:i?'waiting':'completed',
       ...(i===2?{stop:'1.102',worst_risk:'57',group_risk:'0',account_risk:'0',available:'80',requires_break_even:true}:{}),
@@ -523,7 +523,12 @@ const server = http.createServer(async (req, res) => {
     await expect(dialog()).toContainText('预计最大新增风险 57 USD');
     await expect(dialog()).toContainText('退出范围');
     await shot('scale-review');
-   }else await shot('handoff-carry');
+   }else {
+    await expect(dialog()).toContainText('将停用 · 整组退出');
+    await expect(button('批准并启用管理')).toBeDisabled();
+    await dialog().getByLabel('我已核对并同意停用上述规则').check();
+    await shot('handoff-carry');
+   }
    await button('批准并启用管理').click();
    await expect.poll(()=>plan.state).toBe('transferred');
    assert.equal(requests.filter(r=>r.path==='/api/trading/commands').length,0);

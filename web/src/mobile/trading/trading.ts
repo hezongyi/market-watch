@@ -182,7 +182,7 @@ export type ReleaseReview = {
 export type AmendmentReview = {
   issues: string[]; digest: string; review_digest: string; version: number; approved_version: number|null;
   holdings?: Record<string,{ticket:string;lots:string;sl:string;tp:string;entry:string;basis:string;initial_sl:string|null;
-    from_plan:string|null;prior:{step_id:string;state:string;targets?:ExitProgress[]}[];issue?:string}>;
+    from_plan:string|null;prior:{step_id:string;state:string;module?:string;group_exit?:boolean;targets?:ExitProgress[]}[];issue?:string}>;
   ticket: string; lots: string; entry: string; initial_sl: string; immediate: string[];
   removed?: string[];
   steps: {alias?:string;worst_risk?:string;group_risk?:string;account_risk?:string;available?:string;
