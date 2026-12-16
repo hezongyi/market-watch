@@ -1,3 +1,5 @@
+import CompletedPlan from "./CompletedPlan";
+import type {ArchivedTrade} from "./ArchivePanel";
 import PlanHoldings from "./PlanHoldings";
 import { confirmInitial } from "./trading";
 import ManualReview, { requiresImpactCheck } from "./ManualReview";
@@ -132,8 +134,8 @@ function PlanBrokerOrders({ review, openOrder }: { review: NonNullable<Plan["bro
 }
 
 type PlanPage="main"|"timeline"|"positions"|"versions";
-export default function TradingPlanSheet({ page,navigate,currency, openPlan, manage, accountLabel, accountId, plan, disabled, changed, busyChanged, dirtyChanged, openOrder, openLogs }: {
-  page:PlanPage; navigate(page:PlanPage):void; currency:string; openPlan(id:string):void; manage?(draft:boolean,ticket?:string,join?:boolean):void; accountLabel: string; accountId: string; plan: Plan; disabled: boolean; changed(): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
+export default function TradingPlanSheet({ online,openChart,page,navigate,currency, openPlan, manage, accountLabel, accountId, plan, disabled, changed, busyChanged, dirtyChanged, openOrder, openLogs }: {
+  online:boolean;openChart(trade:ArchivedTrade):void;page:PlanPage; navigate(page:PlanPage):void; currency:string; openPlan(id:string):void; manage?(draft:boolean,ticket?:string,join?:boolean):void; accountLabel: string; accountId: string; plan: Plan; disabled: boolean; changed(): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
 }) {
   const [release,setRelease]=useState<ReleaseReview>();
   const [adjusting, setAdjusting] = useState<Plan>();
@@ -224,7 +226,10 @@ export default function TradingPlanSheet({ page,navigate,currency, openPlan, man
     </>}
   </div>;
   return <div className="mobile-trading plan-sheet">
-    {overview ? <PlanOverview plan={plan} currency={currency} navigate={navigate}
+    {plan.state==="completed" && tone==="ended" && review?.complete && !review.orders.length ?
+      <section aria-label="计划状态"><CompletedPlan key={accountId+":"+plan.id} accountId={accountId} planId={plan.id}
+        currency={currency} online={online} openPlan={openPlan} openChart={openChart}/></section> :
+    overview ? <PlanOverview plan={plan} currency={currency} navigate={navigate}
       onAdd={presentation.single && editable ? ()=>setAdjusting(plan) : undefined} disabled={disabled||busy}/> :
     <section className="plan-sheet-status" data-tone={tone} aria-label="计划状态">
       <div className="plan-sheet-meta"><span>{context}</span><span>v{plan.version}</span></div>

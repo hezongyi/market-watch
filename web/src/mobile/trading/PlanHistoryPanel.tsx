@@ -1,4 +1,5 @@
 import {useEffect, useRef, useState} from "react";
+import LinkedOrderSheet from "./LinkedOrderSheet";
 import PlanReplay, { type ReplayPosition } from "./PlanReplay";
 import { ChevronRight, Layers, LoaderCircle } from "lucide-react";
 import {Button} from "../components/ui/button";
@@ -6,7 +7,7 @@ import MobileSheet from "../MobileSheet";
 import {api, errorMessage} from "../../api";
 import {money} from "./format";
 import {historyQuery, type HistoryFilters} from "./ArchiveFilters";
-import {ArchiveFacts, type ArchivedTrade} from "./ArchivePanel";
+import type {ArchivedTrade} from "./ArchivePanel";
 import type {Account} from "./trading";
 import "./plan-history.css";
 
@@ -29,8 +30,7 @@ export default function PlanHistoryPanel({account,filters,active,online,refresh,
   const [cursor,setCursor]=useState(0),[retry,setRetry]=useState(0);
   const previousRefresh=useRef(refresh);
   const [replay,setReplay]=useState<PlanHistory>();
-  const [detail,setDetail]=useState<ArchivedTrade>();
-  const [detailError,setDetailError]=useState("");
+  const [detail,setDetail]=useState<LinkedOrder>();
   useEffect(()=>{if(!active){setDetail(undefined);setReplay(undefined);}},[active]);
   const dateQuery=historyQuery({...filters,group:"closed"});
   const serial=new URLSearchParams(dateQuery); serial.set("account_id",account.id);
@@ -56,14 +56,6 @@ export default function PlanHistoryPanel({account,filters,active,online,refresh,
     return()=>{controller.abort();setLoading(false);};
   },[active,online,refresh,account.id,serial.toString(),cursor,retry]);
   const coverage=result?.coverage;
-  useEffect(()=>{
-    if(!detail||!active||!online||detail.account_id!==account.id)return;
-    const controller=new AbortController();setDetailError("");
-    void api<ArchivedTrade>("/trading/archive/detail?"+new URLSearchParams({account_id:account.id,id:detail.id}),undefined,controller.signal)
-      .then(value=>{if(!controller.signal.aborted)setDetail(value);})
-      .catch(e=>{if(!controller.signal.aborted)setDetailError(errorMessage(e));});
-    return()=>controller.abort();
-  },[account.id,detail?.id,active,online]);
   return <section className="plan-history-panel" aria-label="按计划查看历史">
     {coverage&&<div className="plan-history-coverage" role="status">
       <header><strong>已关联净盈亏 · {account.identity.currency}</strong>
@@ -93,15 +85,11 @@ export default function PlanHistoryPanel({account,filters,active,online,refresh,
     <MobileSheet title={replay?.title||"计划复盘"} description={(replay?.symbol??"多品种")+" · 按计划复盘"}
       open={!!replay} close={()=>setReplay(undefined)}>
       {replay&&<PlanReplay plan={replay} currency={account.identity.currency}
-        select={o=>setDetail({...o,close_price:o.close_price??undefined,profit:o.profit??undefined,net:o.net??undefined,
-          commission:o.commission??undefined,swap:o.swap??undefined,tax:o.tax??undefined})}
+        select={setDetail}
         openPlan={id=>{setReplay(undefined);openPlan(id);}}/>}
     </MobileSheet>
-    <MobileSheet title="计划关联订单详情" open={!!detail} close={()=>setDetail(undefined)}>
-      {detail&&<><ArchiveFacts order={detail}/>
-        {detail.chart?.reason?<p>{detail.chart.reason}</p>:<Button disabled={!online||!detail.chart?.symbol||!detail.open_price||!detail.close_price}
-          onClick={()=>{setDetail(undefined);setReplay(undefined);openChart(detail);}}>查看成交图表</Button>}{detailError&&<p className="mobile-inline-error" role="alert">{detailError}</p>}</>}
-    </MobileSheet>
+    <LinkedOrderSheet accountId={account.id} online={online&&active} order={detail} close={()=>setDetail(undefined)}
+      openChart={order=>{setReplay(undefined);openChart(order);}}/>
     {loading&&<div className="plan-history-loading"><LoaderCircle aria-label="正在读取计划历史"/></div>}
     {result?.next_cursor!=null&&!loading&&<Button variant="outline" onClick={()=>setCursor(result.next_cursor!)}>更多计划历史</Button>}
   </section>;

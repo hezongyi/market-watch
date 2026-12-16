@@ -17,7 +17,8 @@ function rowAmount(order:LinkedOrder){
   return order.reported_profit==null?"净额待核对":"来源盈亏 "+money(order.reported_profit);
 }
 
-export default function PlanReplay({plan,currency,select,openPlan}:{
+export default function PlanReplay({plan,currency,select,openPlan,embedded=false}:{
+  embedded?:boolean;
   plan:PlanHistory;currency:string;select(order:LinkedOrder):void;openPlan(id:string):void;
 }){
   const positions=plan.positions??[];
@@ -41,7 +42,7 @@ export default function PlanReplay({plan,currency,select,openPlan}:{
   }
   const complete=plan.net_complete&&plan.net!=null;
   return <section className="plan-replay" aria-label="按计划复盘">
-    <div className="replay-summary"><small>筛选范围内 · 已实现净盈亏 {currency}</small>
+    <div className="replay-summary"><small>{embedded?"已完成":"筛选范围内"} · 已实现净盈亏 {currency}</small>
       <strong className="history-net" data-sign={complete?Math.sign(Number(plan.net)):0}>{complete?amount(plan.net!):"净额待核对"}</strong>
       <small>{positions.length?positions.length+" 笔持仓 · ":""}{plan.order_count} 次退出{complete?"":" · 费用信息不完整"}</small>
     </div>
@@ -67,6 +68,6 @@ export default function PlanReplay({plan,currency,select,openPlan}:{
     })}
     {Array.from(groups).filter(([id])=>!positions.some(p=>p.position_id===id)).map(([id,orders])=>
       <article key={id}>{closes(orders)}</article>)}
-    <Button variant="outline" onClick={()=>openPlan(plan.plan_id)}>查看计划与时间线</Button>
+    {!embedded&&<Button variant="outline" onClick={()=>openPlan(plan.plan_id)}>查看计划与时间线</Button>}
   </section>;
 }

@@ -33,7 +33,10 @@ export type Plan = {
   broker_review?: { observed_at: number | null; orders: Order[]; history: Order[]; complete: boolean;
     history_truncated: boolean; quantity_difference: Record<string, string>; protection_conflicts: Record<string, unknown>;
     unresolved_commands: string[]; next_steps: string[] };
-  spec: Spec; conditions?: { step_id: string; version: number; evidence: { targets?:ExitProgress[];exit_triggered?:boolean; position_id?:string; transferred_to?:string; reason?: string; unavailable_at?: number; observed_at?: number; threshold?: string; source?: string } }[]; approved_spec: Spec | null; digest: string; commands: Command[] };
+  spec: Spec; conditions?: { step_id: string; version: number; evidence: {
+    ticket?:string; protection_status?:string; protection_sl?:string; breakout_atr?:string;
+    breakout_bar?:{high?:string|number;start?:number;end?:number;source_confirmed?:boolean};
+    protection_revision?:string|number; targets?:ExitProgress[];exit_triggered?:boolean; position_id?:string; transferred_to?:string; reason?: string; unavailable_at?: number; observed_at?: number; threshold?: string; source?: string } }[]; approved_spec: Spec | null; digest: string; commands: Command[] };
 export type EquityRisk = { calendar_year?: number; fixed_year?: number | null; years?: number[]; difference?: string | null; paused_at: number | null; hour_complete?: boolean; basis_reason?: string | null; year: number | null; started_at: number | null; peak_at: number | null;
   peak: string | null; adjusted_peak: string | null; paused: boolean; real_equity: string | null;
   percent: string | null; band: "unknown" | "normal" | "watch" | "warning" | "limit"; reason: string | null };

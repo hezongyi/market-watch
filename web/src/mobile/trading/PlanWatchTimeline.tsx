@@ -22,7 +22,27 @@ const reasons:Record<string,string>={
   RESULT_UNKNOWN:"回执待核对，请勿重复提交",ALREADY_PROTECTED:"已有止损提供同等或更强保护",
 };
 
-function decision(e:TradingEvent){
+function protectionFacts(plan:Plan, event:TradingEvent) {
+  const missing="当时未记录";
+  const step=plan.approved_spec?.steps.find(s=>s.condition?.capture);
+  const rows=plan.conditions?.filter(c=>step && c.step_id===step.id && c.version===plan.approved_version &&
+    c.evidence.ticket && c.evidence.ticket===event.payload.ticket &&
+    (event.kind==="capture_protection_noop" ? c.evidence.protection_status==="no_improvement" &&
+     c.evidence.protection_sl===event.payload.target_sl : c.evidence.protection_status==="done"));
+  const evidence=rows?.length===1?rows[0].evidence:undefined;
+  const bar=evidence?.breakout_bar;
+  const confirmed=bar?.source_confirmed===true;
+  const high=confirmed&&bar.high!=null?String(bar.high):missing;
+  const period=confirmed&&bar.start!=null&&bar.end!=null?displayTime(bar.start,true)+" 至 "+displayTime(bar.end,true):missing;
+  const atr=evidence?.breakout_atr;
+  const items=["成交柱 "+period, "柱高 "+high+" · ATR14 "+(atr??missing)];
+  if (step && evidence?.protection_sl)
+    items.push("柱高 + 0.3 × ATR14，按最小报价单位向上取整至 "+price(evidence.protection_sl));
+  if(evidence?.protection_revision!=null)items.push("保护行情修订 "+evidence.protection_revision);
+  return items;
+}
+
+function decision(e:TradingEvent, plan:Plan){
   const p=e.payload??{};
   const facts:string[]=[];
   if(typeof p.version==="number") facts.push("版本 "+p.version);
@@ -32,6 +52,8 @@ function decision(e:TradingEvent){
     facts.push("原止损 "+price(p.current_sl)+"，候选止损 "+price(p.target_sl));
     facts.push("候选价没有收紧风险，本次保留原止损，单次保护检查已结束。");
   }
+  if(e.kind==="capture_protection_noop" || e.kind==="capture_protected")
+    facts.push(...protectionFacts(plan,e));
   if(e.kind==="command_unknown")facts.push("等待按原指令核对，切勿重复提交。");
   return facts;
 }
@@ -40,7 +62,7 @@ export default function PlanWatchTimeline({ plan,next }: { plan: Plan; next?():v
   const waiting=next?plan.rules?.find(r=>r.state==="waiting"):undefined;
   const check = plan.supervision;
   const events = (plan.timeline || []).filter(e => Number.isFinite(e.observed_at)).map(e => ({
-    id:e.id, facts:decision(e), command:e.command_id, label: eventLabel(e, plan), at: e.observed_at, kind: e.kind,
+    id:e.id, facts:decision(e,plan), command:e.command_id, label: eventLabel(e, plan), at: e.observed_at, kind: e.kind,
   })).sort((a, b) => b.at - a.at);
   const hasChecks = check?.last_checked_at != null || check?.last_evaluated_at != null;
   if (!events.length && !hasChecks && !waiting) return null;

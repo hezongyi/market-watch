@@ -99,6 +99,11 @@ if (process.env.MOBILE_PLAN_UI_ONLY) {
   }
   if(item.approved_version) item.approved_spec=item.spec;
  }
+ protectedPlan.spec.steps[0].condition={kind:'capture',capture:{timeframe:'H4',calendar:'utc',max_chase_atr:'0.15'}};
+ protectedPlan.conditions=[{step_id:'entry',version:1,evidence:{ticket:'12345678',protection_status:'done',protection_sl:'1.09400',
+   breakout_bar:{source_confirmed:true,start:at-14400000,end:at,high:'1.0934'},breakout_atr:'0.002',protection_revision:36}}];
+ protectedPlan.watch.protection_status='done';
+ protectedPlan.timeline.push({id:'confirmed',kind:'capture_protected',observed_at:at+100,payload:{ticket:'12345678'}});
  protectedPlan.broker_review.orders=[account.snapshot.orders[0]];
  paused.broker_review.orders=[{...account.snapshot.orders[0],ticket:'3456',symbol:'AUDUSD',lots:'0.12',profit:'18.00'}];
  paused.rules=[{ticket:'3456',step_id:'exit',module:'exit',label:'减仓',level:'1.12000',side:'Bid',
@@ -237,6 +242,11 @@ const server = http.createServer(async (req, res) => {
     {id:'c'.repeat(64),account_id:account.id,kind:'closed',sources:['bridge'],ticket:'41',symbol:'EURUSD',side:'buy',lots:'0.01',opened:'2026-02-01 10:00:00',ended:'2026-02-02 10:00:00',profit:'6',net:'5.0000000000',net_complete:true,commission:'-1',swap:'0'},
     {id:'d'.repeat(64),account_id:account.id,kind:'closed',sources:['bridge'],ticket:'41',symbol:'EURUSD',side:'buy',lots:'0.01',opened:'2026-02-01 10:00:00',ended:'2026-02-03 10:00:00',profit:'4',net:'3.0000000000',net_complete:true,commission:'-1',swap:'0'}]};
    const cursor=Number(url.searchParams.get('cursor')||0);
+   if(url.searchParams.get('limit')==='100'){
+    const done={...linkedPlan,plan_id:'ended-fixture',state:'completed',symbol:'USDCAD',net:'8.00',
+      orders:linkedPlan.orders.map((o,i)=>({...o,id:(i?'e':'f').repeat(64),symbol:'USDCAD'}))};
+    return json({items:cursor?[done]:[linkedPlan],next_cursor:cursor?null:100});
+   }
    const second={...linkedPlan,plan_id:'plan-second',title:'第二项计划',orders:[]};
    Object.assign(linkedPlan,{positions:[{position_id:'first',source_plan_id:plan.id,original_lots:'0.02',
      entry:'1.10010',initial_sl:'1.09000',tickets:[{ticket:'41',opened:linkedPlan.started}],
@@ -246,6 +256,7 @@ const server = http.createServer(async (req, res) => {
    return json({items:cursor?[second]:[linkedPlan],net_complete:true,net:'8',realized_count:2,next_cursor:cursor?null:20,coverage:{closed_orders:3,linked_orders:2,unlinked_orders:1,ambiguous_orders:0,plans_with_linked_orders:1},time_basis:'broker_native',summary_scope:'linked_orders_only'});
  }
  if (url.pathname === '/api/trading/archive/detail') {
+  if(url.searchParams.get('id')==='f'.repeat(64))return json({id:'f'.repeat(64),account_id:account.id,ticket:'41',kind:'closed',symbol:'USDCAD',sources:['bridge'],net:'5',chart:{reason:'成交图表时区待核对'}});
   const id=url.searchParams.get('id'), row=[...archiveRows,{id:'a'.repeat(64),account_id:archived.id,ticket:'23',kind:'closed',side:'buy',symbol:'EURUSD',lots:'0.01',opened:'2020-01-01 00:00:00',ended:'2020-01-02 00:00:00',open_price:'1.1',close_price:'1.2',profit:'4',sources:['workbook'],chart:{reason:'券商时区待核实，无法精确标注成交'}}].find(o=>o.id===id);
   return json({...row,...(validArchiveChart?{chart:{symbol:chartTicker,source:'composite',open_ms:Math.floor(Date.now()/3600000)*3600000-5*3600000,close_ms:Math.floor(Date.now()/3600000)*3600000-3*3600000},open_price:'1.10010',close_price:'1.10090',sl:'1.09950'}:{}),evidence:[]});
  }
@@ -627,6 +638,7 @@ const server = http.createServer(async (req, res) => {
     await screens('timeline');
     await dialog().getByText('保留原止损',{exact:true}).click();
     await expect(dialog()).toContainText('候选价没有收紧风险');
+    await expect(dialog()).toContainText('ATR14 当时未记录');
     if(process.env.MOBILE_PARITY)await screens('proof');else await shot('timeline-proof');
     const back=()=>page.evaluate(()=>window.dispatchEvent(new Event('mw-mobile-back',{cancelable:true})));
     await back();
@@ -837,6 +849,16 @@ const server = http.createServer(async (req, res) => {
     await shot('plan-detail-'+theme+'-'+width+'-'+font);
    }
    await close();
+   const protection=account.plans.find(p=>p.id==='protect-fixture');
+   const confirmed=protection.timeline.pop();
+   protection.watch.protection_status='sent';
+   protection.conditions[0].evidence.protection_status='sent';
+   await trade.getByRole('button',{name:/EURUSD 保护计划/}).click();
+   await expect(dialog().locator('.plan-sheet-facts dd').filter({hasText:'1.094'}).locator('small')).toHaveText('等待券商确认');
+   await close();
+   protection.timeline.push(confirmed);
+   protection.watch.protection_status='done';
+   protection.conditions[0].evidence.protection_status='done';
    await trade.getByRole('button',{name:/EURUSD 保护计划/}).click();
    const status=dialog().getByRole('region',{name:'计划状态'});
    await expect(status).toContainText('确认突破柱保护');
@@ -844,7 +866,11 @@ const server = http.createServer(async (req, res) => {
    await expect(status).toContainText('18:00');
    const brokerOrders=dialog().getByRole('region',{name:'关联券商订单'});
    await expect(brokerOrders).toContainText('券商止损 1.09');
-   await expect(dialog().locator('.plan-sheet-facts dd').filter({hasText:'1.094'}).locator('small')).toHaveText('等待券商确认');
+   await expect(dialog().locator('.plan-sheet-facts dd').filter({hasText:'1.094'}).locator('small')).toHaveText('已确认');
+   await timeline.getByText('保护止损已确认',{exact:true}).click();
+   await expect(timeline).toContainText('柱高 1.0934 · ATR14 0.002');
+   await expect(timeline).toContainText('按最小报价单位向上取整至 1.094');
+   await expect(timeline).toContainText('保护行情修订 36');
    await shot('protection');
    await brokerOrders.getByRole('button',{name:/#12345678/}).click();
    await expect(dialog()).toHaveAccessibleName('订单详情');
@@ -863,7 +889,15 @@ const server = http.createServer(async (req, res) => {
    await trade.getByRole('button',{name:/USDCAD/}).click();
    await expect(status).toContainText('已完成');
    await expect(timeline).toContainText('计划已完成');
+   await expect(status).toContainText('+8.00');
+   await expect(status).toContainText('2 次退出');
+   await expect(status).not.toContainText('888,888');
    await screens('finished');
+   await status.getByRole('button',{name:/USDCAD · #41/}).first().click();
+   await expect(dialog()).toHaveAccessibleName('计划关联订单详情');
+   await expect(dialog()).toContainText('成交图表时区待核对');
+   await close();
+   await expect(status).toContainText('+8.00');
    await page.mouse.click(10,5);
    await expect(dialog()).toHaveCount(0);
    await trade.getByRole('button',{name:/更多计划/}).click();
