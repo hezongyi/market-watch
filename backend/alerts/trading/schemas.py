@@ -514,6 +514,7 @@ class ReleasePlan(ApprovePlan):
 
 
 class ApplyPlan(ReleasePlan):
+    confirm_entry: bool = Field(default=False, strict=True)
     approved_version: int = Field(ge=0)
 
 

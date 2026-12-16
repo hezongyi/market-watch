@@ -140,9 +140,9 @@ export const trading = {
   release: (account_id:string, plan:Plan, review_digest:string, idempotency_key:string) =>
     api<Plan>(`/trading/plans/${encodeURIComponent(plan.id)}/release`, {account_id,plan_id:plan.id,version:plan.version,
       digest:plan.digest,review_digest,idempotency_key}),
-  apply: (account_id: string, p: Plan, review_digest: string, key: string) =>
+  apply: (account_id: string, p: Plan, review_digest: string, key: string,confirm_entry?:boolean) =>
     api<Plan>(`/trading/plans/${encodeURIComponent(p.id)}/apply`, { account_id, plan_id: p.id, version: p.version,
-      approved_version: p.approved_version ?? 0, digest: p.digest, review_digest, idempotency_key: key }),
+      confirm_entry,approved_version: p.approved_version ?? 0, digest: p.digest, review_digest, idempotency_key: key }),
   approve: (account_id: string, p: Plan, key: string,impact_digest?:string) => api<Plan>("/trading/approve", { account_id,impact_digest, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key: key }),
   submit: (account_id: string, p: Plan, step_id: string, key: string) => api<Command>("/trading/commands", { account_id, plan_id: p.id, version: p.approved_version || p.version, step_id, idempotency_key: key }),
   control: (account_id: string, p: Plan, control: string, key: string) => api<Plan>("/trading/control", { account_id, plan_id: p.id, version: p.approved_version, control, idempotency_key: key }),
@@ -188,3 +188,17 @@ export type AmendmentReview = {
   steps: {alias?:string;worst_risk?:string;group_risk?:string;account_risk?:string;available?:string;
     requires_break_even?:boolean;original_fraction?:string;targets?:{alias:string;future?:boolean;ticket?:string;lots?:string}[]; step_id: string; state: string; module: string; lots?: string; side?: string; comparison?: string; level?: string; stop?: string; change?: string}[];
 };
+
+// Keep the exact reviewed payload for retries after a lost approval response.
+export async function confirmInitial(accountId:string, plan:Plan, key:string, reviews:Record<string,string>) {
+  const id=JSON.stringify([accountId,plan.id,plan.version,plan.digest,key]);
+  if(!reviews[id]){
+    const review=await trading.review(accountId,plan.id);
+    const entry=plan.spec.steps[0];
+    if(review.issues.length || !review.review_digest || review.digest!==plan.digest ||
+       entry?.module!=="entry" || review.immediate.length!==1 || review.immediate[0]!==entry.id)
+      throw new Error(review.issues.join("、")||"计划已更新，请重新审阅入场");
+    reviews[id]=review.review_digest;
+  }
+  return trading.apply(accountId,plan,reviews[id],key,true);
+}

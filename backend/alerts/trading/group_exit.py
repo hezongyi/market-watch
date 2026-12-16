@@ -96,6 +96,8 @@ def freeze(db,acct,plan,spec,step):
     def binding(alias):
         return db.get(m.ConditionState,(plan.id,plan.approved_version,alias))
     anchor = binding(step.trigger)
+    if not anchor or not anchor.evidence.get("position_id") or anchor.evidence.get("transferred_to"):
+        return None
     pos = db.get(m.Position,anchor.evidence["position_id"])
     if pos.status=="closed":
         return None

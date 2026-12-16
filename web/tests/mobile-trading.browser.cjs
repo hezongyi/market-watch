@@ -265,6 +265,26 @@ const server = http.createServer(async (req, res) => {
    return json(saved);
   }
  }
+ if(process.env.MOBILE_INITIAL_ONLY){
+  if(url.pathname==='/api/trading/plans'){
+   const body=JSON.parse(raw);
+   assert.deepEqual(body.spec.steps.map(s=>s.module),['entry','protection','add','exit']);
+   assert.equal(body.spec.steps[2].trigger,'entry');
+   assert.equal(body.spec.steps[2].intent.sl,'1.102');
+   assert.deepEqual(body.spec.steps[3].targets,['entry',body.spec.steps[2].id]);
+   plan.spec=body.spec;
+   return json(plan);
+  }
+  if(url.pathname==='/api/trading/preview')return json({issues:[],version:1,digest:plan.digest,review_digest:'d'.repeat(64),immediate:['entry'],steps:[]});
+  if(url.pathname==='/api/trading/plans/plan-fixture/apply'){
+   const body=JSON.parse(raw);
+   if(requests.filter(r=>r.path.endsWith('/apply')).length===1)return json({detail:'lost response'},504);
+   assert.equal(body.confirm_entry,true);
+   assert.equal(body.approved_version,0);
+   assert.equal(body.review_digest,'d'.repeat(64));
+   return json({...plan,state:'active',approved_version:1,commands:[{id:'one',step_id:'entry'}]});
+  }
+ }
  if (process.env.MOBILE_HANDOFF_ONLY) {
   if(url.pathname==='/api/trading/templates'){
    assert.equal(url.searchParams.get('account_id'),account.id);
@@ -408,6 +428,41 @@ const server = http.createServer(async (req, res) => {
   await page.screenshot({ path: path.join(out, name + '.png') });
  };
  try {
+  if(process.env.MOBILE_INITIAL_ONLY){
+   page.setDefaultTimeout(9000);
+   await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+   await trade.getByRole('tab',{name:'计划',exact:true}).click();
+   await trade.getByRole('button',{name:'新建交易意图'}).click();
+   const button=name=>dialog().getByRole('button',{name});
+   const fill=async pairs=>{for(const [label,value]of pairs)await dialog().getByLabel(label,{exact:true}).fill(value);};
+   await button(/即时交易/).click();
+   await fill([['手数','0.10'],['市价参考','1.10010'],['止损','1.09000']]);
+   await dialog().getByText(/成交后管理（可选）/).click();
+   await button('添加持仓规则').click();
+   await fill([['触发值','1']]);
+   await dialog().getByLabel('同向加仓一次').check();
+   await fill([['加仓触发值','1.3'],['加仓手数','0.05'],['加仓止损','1.102'],['组风险上限（USD）','200'],
+     ['加仓有效小时','10'],['整组退出 R（可选）','3']]);
+   await button(/下一步/).click();
+   await fill([['最大点差','0.0003'],['最大成交偏离','0.0002'],['单步风险上限 USD','200'],['账户累计风险上限 USD','400']]);
+   await button('保存并审阅').click();
+   await expect(dialog()).toContainText('组上限 200 USD');
+   await shot('initial-review');
+   await button('确认提交到模拟账户').click();
+   await button('查询同一请求').waitFor();
+   const previews=()=>requests.filter(r=>r.path.endsWith('/preview')).length;
+   const beforeRetry=previews();
+   await button('查询同一请求').click();
+   await expect(dialog()).toContainText('入场已受理');
+   const attempts=requests.filter(r=>r.path.endsWith('/apply'));
+   assert.equal(attempts.length,2);
+   assert.deepEqual(attempts[0].body,attempts[1].body);
+   assert.equal(previews(),beforeRetry);
+   assert.equal(requests.filter(r=>r.path.endsWith('/commands')).length,0);
+   assert.deepEqual(errors,[]);
+   console.log('Initial combined plan passed');
+   return;
+  }
   if (process.env.MOBILE_RELEASE_ONLY) {
    page.setDefaultTimeout(7000);
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');

@@ -39,8 +39,19 @@ def fill(db, cmd, order):
         state.evidence = {**state.evidence,"position_id":pos.id}
     db.add(m.Assignment(account_id=cmd.account_id, position_id=pos.id, plan_id=cmd.plan_id, version=cmd.version,
                         generation=1, started_at=cmd.updated_at))
+    if run and not run.position_id:
+        revision=db.get(m.Revision,(cmd.plan_id,cmd.version))
+        if revision.spec.get("group_budget_usd") and revision.spec.get("max_adds"):
+            group.budget=dict(max_adds=revision.spec["max_adds"],group_budget_usd=revision.spec["group_budget_usd"])
+        db.add(m.ConditionState(plan_id=cmd.plan_id,version=cmd.version,step_id=cmd.step_id,
+            evidence=dict(consumed=True,confirmed=True,filled=True,anchor=order,command_id=cmd.id,
+                          position_id=pos.id,ticket=pos.ticket)))
     link(db, cmd, pos, order)
     db.flush()
+    if run and not run.position_id:
+        run.position_id=pos.id
+        run.generation=1
+        db.flush()
 
 
 def confirmed(db, cmd):

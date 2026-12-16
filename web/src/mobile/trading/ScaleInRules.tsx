@@ -3,6 +3,7 @@ import { Input } from "../components/ui/input";
 import MobileSelect from "../MobileSelect";
 import type { Order, Spec } from "./trading";
 
+type Basis=Pick<Order,"symbol"|"order_type"|"open_price"> & {ticket?:string;position?:{initial_sl?:string|null}};
 export type ScaleIn = {
   threshold:string; unit:string; lots:string; stop:string; limit:string;
   deadline:string; closeR:string; exitMode:string; sizing:string; protection:boolean;
@@ -10,14 +11,14 @@ export type ScaleIn = {
 export const emptyScale:ScaleIn={threshold:"", unit:"r",lots:"",stop:"",limit:"",deadline:"",
   closeR:"",exitMode:"all",sizing:"fixed_lots_v1",protection:true};
 
-export function addScale(spec:Spec, alias:string, order:Order, scale:ScaleIn, version:string, spread:string, deviation:string, loss:string){
+export function addScale(spec:Spec, alias:string, order:Basis, scale:ScaleIn, version:string, spread:string, deviation:string, loss:string){
   const buy=order.order_type==="buy";
   const threshold=scale.threshold;
   const entry=Number(order.open_price), initial=Number(order.position?.initial_sl);
   if((scale.unit==="r"||scale.closeR) && (!initial || (entry-initial)*(buy?1:-1)<=0))
     throw new Error("缺少原始风险距离，请核对原仓止损");
   const reference=scale.unit==="r"?entry+(entry-initial)*Number(threshold):Number(threshold);
-  if(reference<=0 || (reference-Number(scale.stop))*(buy?1:-1)<=0)throw new Error("请核对加仓触发价和止损方向");
+  if(!Number.isFinite(reference)||reference<=0 || (reference-Number(scale.stop))*(buy?1:-1)<=0)throw new Error("请核对加仓触发价和止损方向");
   if(scale.closeR && (entry+(entry-initial)*Number(scale.closeR)-reference)*(buy?1:-1)<=0)
     throw new Error("整组退出须在加仓触发之后");
   const common={symbol:order.symbol,rule_version:version,max_spread:spread,max_deviation:deviation,max_loss_usd:loss};
@@ -34,11 +35,11 @@ export function addScale(spec:Spec, alias:string, order:Order, scale:ScaleIn, ve
     intent:{...common,action:"close",position_step:alias,...(scale.exitMode==="half"?{original_fraction:"0.5"}:{close_remaining:true})}});
 }
 
-export default function ScaleInRules({order,change,disabled}:{
-  order:Order;change(value:ScaleIn|undefined):void;disabled:boolean;
+export default function ScaleInRules({order,change,disabled,valueAtStart}:{
+  valueAtStart?:ScaleIn;order:Basis;change(value:ScaleIn|undefined):void;disabled:boolean;
 }){
-  const [value,setValue]=useState(emptyScale);
-  const [active,setActive]=useState(false);
+  const [value,setValue]=useState(valueAtStart??emptyScale);
+  const [active,setActive]=useState(!!valueAtStart);
   function update(patch:Partial<ScaleIn>){
     const next={...value,...patch}; setValue(next); change(next);
   }
@@ -50,7 +51,7 @@ export default function ScaleInRules({order,change,disabled}:{
     <label><input type="checkbox" disabled={disabled} checked={active}
       onChange={e=>{setActive(e.target.checked);change(e.target.checked?value:undefined);}}/>同向加仓一次</label>
     {active && <>
-      <p>依据 #{order.ticket}，按成交时市价{order.order_type==="buy"?"买入":"卖出"}。加仓有独立止损。</p>
+      <p>依据{order.ticket?" #"+order.ticket:"本次入场"}，按成交时市价{order.order_type==="buy"?"买入":"卖出"}。加仓有独立止损。</p>
       <label><input type="checkbox" checked={value.protection} disabled={disabled}
         onChange={e=>update({protection:e.target.checked})}/>原仓已保本才加仓</label>
       <div className="trading-field-pair">

@@ -1,3 +1,4 @@
+import { confirmInitial } from "./trading";
 import ManualReview from "./ManualReview";
 import type { ManualImpact } from "./trading";
 import PlanOverview from "./PlanOverview";
@@ -48,11 +49,14 @@ export function PlanSummary({ spec, showTitle = true }: { spec: Spec; showTitle?
     {showTitle && <h3>{spec.title}</h3>}
     <dl className="mobile-facts">{spec.entry_deadline && <div><dt>停止新入场</dt><dd>{displayTime(spec.entry_deadline)}</dd></div>}<div><dt>{spec.entry_deadline ? "持仓管理截止" : spec.steps.some(s => s.condition?.capture) ? "停止新入场" : "有效至"}</dt><dd>{displayTime(spec.expires_at)}</dd></div>
       <div><dt>账户累计风险上限</dt><dd>{spec.max_account_risk_usd} USD</dd></div></dl>
+    {spec.add_deadline && <p>加仓截止 {displayTime(spec.add_deadline)} · 最多 {spec.max_adds} 次 · 组上限 {spec.group_budget_usd} USD</p>}
     {spec.steps.filter(step => step.intent.action === "close").length > 1 && <p>退出同时触发时按下列顺序，以上一步券商确认后的余量为准。</p>}
     {spec.steps.map((step, index) => <section className="trading-step" key={step.id}>
       {step.intent.protection_policy === "explicit_clear_sl_demo_v1" && <p role="alert">此旧计划要求清除止损，已禁止执行。</p>}
       {!step.condition?.capture && <h4><span>{index + 1}</span>{stepActionText(step.intent)} · {step.intent.symbol}</h4>}
       <dl className="mobile-facts">
+        {step.module==="add"&&<div><dt>同向加仓</dt><dd>{step.requires_break_even?"仅原仓保本后":"无需保本"} · {step.intent.sizing==="risk_budget_usd_v1"?"按风险计算，上限见数量":"固定手数"}</dd></div>}
+        {!!step.targets?.length&&<div><dt>退出范围</dt><dd>整组 · 最多 {step.targets.length} 笔</dd></div>}
         {!step.condition?.capture && step.intent.order_type && <div><dt>方向</dt><dd>{orderTypes.find(t => t.value === step.intent.order_type)?.label || step.intent.order_type}</dd></div>}
         <div><dt>{step.condition?.capture ? "手数上限" : "数量"}</dt><dd>{step.intent.close_remaining ? "全部已核实余仓" : step.intent.original_fraction ? `原始仓位的 ${Number(step.intent.original_fraction) * 100}%（按最小步长向下取整）` : step.intent.lots ? `${step.intent.lots} 手` : "保持原数量"}</dd></div>
         {step.intent.original_fraction && <div><dt>分批手数不足</dt><dd>{step.intent.small_share_policy === "close_remaining" ? "本步骤平全部余仓" : "跳过本次入场"}</dd></div>}
@@ -133,6 +137,7 @@ export default function TradingPlanSheet({ currency, openPlan, manage, accountLa
   const [release,setRelease]=useState<ReleaseReview>();
   const [adjusting, setAdjusting] = useState<Plan>();
   const [impact,setImpact]=useState<ManualImpact>();
+  const initialReviews=useRef<Record<string,string>>({});
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const keys = useRef<Record<string, string>>({});
   async function act(name: string, fn: (key: string) => Promise<unknown>) {
@@ -163,7 +168,8 @@ export default function TradingPlanSheet({ currency, openPlan, manage, accountLa
     w?.protection_status === "no_improvement" ? "保留原止损" : w?.protection_status === "failed" ? "待核对" : undefined;
   const showWatchPrices = !!w && group !== "ended" && !!plan.approved_version &&
     ((!w.filled && (w.entry || w.initial_sl)) || (w.current_sl && !review?.orders.length) || w.protection_sl || protectionNote);
-  const batch = !!(plan.spec.positions || plan.spec.external);
+  const batch = !!(Object.keys(plan.spec.positions??{}).length || Object.keys(plan.spec.external??{}).length);
+  const initial = !batch && !plan.approved_version && plan.spec.schema_version===2;
   const reviewing = (hasApprovedRevision || batch && waitingForApproval) && plan.spec.schema_version === 2;
   const editable = !waitingForApproval && !step?.condition?.capture && !!step && !!plan.approved_version &&
     ["active", "paused_entries", "approved", "expired"].includes(plan.state) &&
@@ -240,7 +246,7 @@ export default function TradingPlanSheet({ currency, openPlan, manage, accountLa
       <ExitReceipts items={c.evidence.targets!}/>
     </section>)}
     {waitingForApproval && <ManualReview review={impact}/>}
-    {waitingForApproval && <PlanReviewFacts spec={plan.spec} />}
+    {waitingForApproval && (initial?<PlanSummary spec={plan.spec} showTitle={false}/>:<PlanReviewFacts spec={plan.spec} />)}
     {!overview && review && !!review.orders.length && <PlanBrokerOrders review={review} openOrder={openOrder} />}
     {showWatchPrices && <dl className="plan-sheet-facts">
       {!w.filled && w.entry && <div><dt>计划参考入场</dt><dd>{price(w.entry)}{w.lots && ` · ${price(w.lots)} 手`}</dd></div>}
@@ -308,6 +314,10 @@ export default function TradingPlanSheet({ currency, openPlan, manage, accountLa
         {reviewing ? "审阅修改" : "调整计划"}
       </Button>}
       {waitingForApproval && !reviewing && <Button disabled={disabled || busy} onClick={() => void act("approve", async key => {
+        if(initial){
+          await confirmInitial(accountId,plan,key,initialReviews.current);
+          return;
+        }
         const preview = await trading.preview(accountId, plan.id);
         if (preview.issues.length) throw new Error(preview.steps?.find(s => s.error?.message)?.error?.message || preview.issues.join("、"));
         if(preview.impact_digest!==impact?.impact_digest){
@@ -315,7 +325,7 @@ export default function TradingPlanSheet({ currency, openPlan, manage, accountLa
         }
         const approved = await trading.approve(accountId, plan, key,impact?.impact_digest);
         if (w) await trading.control(accountId, approved, "activate", keys.current.start ||= crypto.randomUUID());
-      })}>{w ? "批准并启用值守" : "批准当前版本"}</Button>}
+      })}>{initial?"批准并立即入场":w ? "批准并启用值守" : "批准当前版本"}</Button>}
       {plan.approved_version && !terminal && !interrupted && plan.state !== "active" && <Button variant={waitingForApproval ? "outline" : "default"} disabled={disabled || busy} onClick={() => void act("activate", key => trading.control(accountId, plan, "activate", key))}>
         {stopped ? "恢复动态管理" : paused ? "恢复新增入场" : w ? "启用值守" : "激活批准计划"}
       </Button>}

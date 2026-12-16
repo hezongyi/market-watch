@@ -168,6 +168,9 @@ def review(db, acct, plan):
     if candidate.external or candidate.positions:
         from .handoff import review_batch
         return review_batch(db, acct, plan, candidate, at, result)
+    if not plan.approved_version and plan.state=="draft":
+        from . import initial
+        return initial.review(db,acct,candidate,at,result)
     if not plan.approved_version or plan.state not in {"approved", "active", "paused_entries", "expired"}:
         issues.append("PLAN_NOT_AMENDABLE")
         return result
@@ -235,6 +238,11 @@ def apply(db, acct, plan, q):
     if spec.external or spec.positions:
         from .handoff import accept_batch
         return accept_batch(db, acct, plan, revision, check)
+    if not plan.approved_version:
+        if not q.confirm_entry:
+            fail("REVIEW_REQUIRED","请在手机审阅并明确确认立即入场")
+        from .initial import activate
+        return activate(db,acct,plan,revision,spec,check)
     source, anchor, order, pos, grant = inspect_position(db, acct, plan, spec)
     at = now_ms()
     if not pos:
@@ -283,6 +291,9 @@ def apply(db, acct, plan, q):
 
 
 def bind_run(db, acct, plan, step, cmd, evidence):
+    if step.module=="entry":
+        return m.RuleRun(account_id=acct.id,plan_id=plan.id,rule_id=step.rule_id,command_id=cmd.id,
+            target_id=plan.id,evidence=evidence,original_version=cmd.version,version=cmd.version)
     alias = step.trigger if step.module == "add" else step.intent.position_step
     anchor = db.get(m.ConditionState, (plan.id, plan.approved_version, alias))
     position_id = anchor.evidence.get("position_id") if anchor else None
@@ -300,6 +311,9 @@ def bind_run(db, acct, plan, step, cmd, evidence):
 
 def verify_run(db, acct, cmd):
     run = db.scalar(select(m.RuleRun).where(m.RuleRun.account_id == acct.id, m.RuleRun.command_id == cmd.id))
+    if (run and not run.position_id and run.target_id==cmd.plan_id and run.plan_id==cmd.plan_id
+            and run.version==cmd.version and cmd.payload["action"]=="open"):
+        return
     grant = owner(db, acct, run.position_id) if run else None
     if not grant or grant.generation != run.generation or grant.plan_id != cmd.plan_id or grant.version != cmd.version:
         fail("MANAGEMENT_CONFLICT", "该指令的持仓授权已经失效")
