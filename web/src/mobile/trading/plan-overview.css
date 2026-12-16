@@ -160,7 +160,7 @@ button.metrics:not([data-slot]) {
   .oms-overview .row { column-gap: 14px; }
   .oms-actions { gap: 10px; }
   .oms-actions button { min-height: 48px; border-radius: 12px; }
-  .oms-actions button:first-of-type:not(:only-of-type) {
+  .oms-actions:not([data-market-draft="true"]) button:first-of-type:not(:only-of-type) {
     background: color-mix(in srgb,var(--accent) 10%,var(--surface)); color: var(--accent); box-shadow: none;
   }
 }
@@ -177,6 +177,10 @@ button.metrics:not([data-slot]) {
 }
 .mobile-trading .oms-actions button:nth-of-type(3) { grid-column:1/-1; }
 .mobile-trading .oms-actions button:only-of-type { grid-column: 1/-1; }
+.mobile-trading .oms-actions[data-market-draft="true"] { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.mobile-trading .oms-actions[data-market-draft="true"] button { grid-column: auto; }
+.mobile-trading .oms-actions[data-market-draft="true"] .draft-approve { grid-column: 1/-1; }
+.oms-actions .draft-quote-notice { margin: 0; }
 .plan-sheet .plan-detail-card {
   overflow-wrap: anywhere;
   padding: 12px 14px;

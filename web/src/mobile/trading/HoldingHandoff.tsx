@@ -10,6 +10,7 @@ import { displayTime } from "../displayTime";
 import { price } from "./format";
 import ScaleInRules, { addScale, type ScaleIn } from "./ScaleInRules";
 import PositionRules, { exitSteps, type Rule } from "./PositionRules";
+import TradingDisclosure from "./TradingDisclosure";
 import { accountMode, trading, type Recipe, type Account, type AmendmentReview, type Order, type Plan, type Spec, type Step } from "./trading";
 
 type Start = { join?:boolean; source?:Plan; ticket?:string; draft?:Plan };
@@ -20,7 +21,17 @@ const messages:Record<string,string> = {
   MANUAL_POSITION_CONFLICT:"券商持仓与原记录不符", RECONCILIATION_REQUIRED:"等待券商回执与快照一致",
   SHARED_DEPENDENCY:"请先核对原计划跨仓规则", INCOMPLETE_SCOPE:"请核对全部目标的持仓规则",
   SHARE_UNEXECUTABLE:"减仓量不符合券商手数限制", PLAN_EXPIRED:"管理期限已过",
+  QUOTE_STALE:"等待券商更新报价", SPREAD_LIMIT:"当前点差超过执行上限",
+  RISK_LIMIT:"加仓风险超过单笔上限", ACCOUNT_RISK_LIMIT:"加仓风险超过账户上限",
+  GROUP_RISK_LIMIT:"加仓风险超过交易组上限",
 };
+// Fallback limits for existing positions without an approved source plan.
+// Protection and exit rules cannot increase exposure. Scale-ins require explicit limits.
+const managementSpread: Record<string, string> = {
+  EURUSD: "0.00030", USDCAD: "0.00035", XAUUSD: "1.50", BTCUSD: "75",
+};
+const managementBudget = "10";
+
 function liveAlias(plan:Plan,id:string) {
   return plan.conditions?.find(c=>c.evidence.position_id===id && !c.evidence.transferred_to)?.step_id;
 }
@@ -37,6 +48,18 @@ function inherit(plan:Plan, id:string, alias:string):Step[] {
     return {...s,id:names.get(s.id)!,after:s.after ? names.get(s.after) : undefined,
       module:s.intent.action==="modify"?"protection":"exit",intent:{...s.intent,position_step:alias}};
   });
+}
+
+function managedLimits(plan: Plan | undefined, order: Order) {
+  const alias = plan && order.position && liveAlias(plan, order.position.position_id);
+  const steps = plan?.approved_spec?.steps.filter(s => s.intent.symbol === order.symbol) ?? [];
+  const entry = steps.find(s => s.id === alias && s.intent.action === "open") ??
+    steps.find(s => s.intent.action === "open" && s.module !== "add" && s.intent.order_type?.startsWith(order.order_type));
+  const guard = steps.find(s => alias && s.intent.position_step === alias);
+  const intent = guard?.intent ?? entry?.intent;
+  const fallback = managementSpread[order.symbol];
+  return {max_spread: intent?.max_spread ?? fallback, max_deviation: intent?.max_deviation ?? fallback,
+    max_loss_usd: intent?.max_loss_usd ?? managementBudget};
 }
 
 export default function HoldingHandoff({account,orders,start,disabled,done,stateChanged}:Props) {
@@ -75,14 +98,17 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
   async function build(){
     if (!first || (target && !eligible.some(p=>p.id===target))) throw new Error("请重新选择持仓和目标计划");
     const contract=account.snapshot.instruments?.find(i=>i.symbol===first.symbol);
-    if(!contract) throw new Error("缺少交易合约");
+    if(!contract || !managementSpread[first.symbol]) throw new Error("缺少可托管的交易合约");
     const spec:Spec={schema_version:2,title:title.trim() || first.symbol+" 持仓管理",
-      expires_at:Date.now()+Math.round(Number(hours)*3600000),max_account_risk_usd:budget,steps:[],
+      expires_at:Date.now()+Math.round(Number(hours)*3600000),max_account_risk_usd:scale ? budget : "",steps:[],
       ...host?.approved_spec,external:{},positions:{},takeover:{}};
+    spec.steps = [...spec.steps];
     // Only the new external bindings in this draft may share a new group.
     delete spec.group_external;
     if(combine && manual.length>1) spec.group_external=true;
     if (scale && (selected.length!==1 || !first.position?.manager_plan_id)) throw new Error("请单独选择一笔已托管的原仓");
+    if (scale && [spread, deviation, loss, spec.max_account_risk_usd].some(field => !(Number(field) > 0)))
+      throw new Error("最大点差、最大偏差和风险上限须大于 0");
     if(host){
       const existing=pool.filter(o=>o.position?.manager_plan_id===host.id);
       for(const o of existing){
@@ -108,34 +134,40 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
       const pos=order.position;
       const current=host && pos?.manager_plan_id===host.id ? liveAlias(host,pos.position_id):undefined;
       const alias=current??crypto.randomUUID();
+      let source = host;
       if(current){
         if(!spec.positions![current])throw new Error("请核对原计划的持仓范围");
       } else if(pos?.manager_plan_id){
         const id=pos.manager_plan_id;
-        const plan=sources.get(id) ?? await trading.plan(account.id,id);
-        sources.set(id,plan);
-        if(!pos.generation || !plan.approved_version || pos.managed_version!==plan.approved_version)
+        source=sources.get(id) ?? await trading.plan(account.id,id);
+        sources.set(id,source);
+        if(!pos.generation || !source.approved_version || pos.managed_version!==source.approved_version)
           throw new Error("管理版本已更新，请重新选择");
         spec.positions![alias]=pos.position_id;
-        spec.takeover![alias]={plan_id:id,version:plan.approved_version,generation:pos.generation};
-        spec.steps.push(...inherit(plan,pos.position_id,alias));
-        if(!host && !budget && (!spec.max_account_risk_usd || Number(spec.max_account_risk_usd)>Number(plan.approved_spec!.max_account_risk_usd)))
-          spec.max_account_risk_usd=plan.approved_spec!.max_account_risk_usd;
+        spec.takeover![alias]={plan_id:id,version:source.approved_version,generation:pos.generation};
+        spec.steps.push(...inherit(source,pos.position_id,alias));
       } else if(pos?.position_id) {
         spec.positions![alias]=pos.position_id;
+        source=account.plans.find(p=>p.id===pos.source_plan_id);
       } else {
         const original_sl=sl[order.ticket]?.trim()||undefined;
         spec.external![alias]={ticket:order.ticket,symbol:order.symbol,expected_order_hash:order.expected_order_hash,
           lots_basis:"adoption",risk_basis:original_sl?"specified":rules.some(r=>r.unit==="r")?"adoption":"unknown", original_sl};
       }
+      const inheritedBudget = source?.approved_spec?.max_account_risk_usd;
+      if(!host && !scale && inheritedBudget &&
+        (!spec.max_account_risk_usd || Number(inheritedBudget)<Number(spec.max_account_risk_usd)))
+        spec.max_account_risk_usd=inheritedBudget;
+      const limits = scale ? {max_loss_usd:loss,max_spread:spread,max_deviation:deviation} : managedLimits(source,order);
       const additions=exitSteps(rules,{symbol:order.symbol,rule_version:contract.version,
-        max_loss_usd:loss,max_spread:spread,max_deviation:deviation},alias);
+        ...limits},alias);
       const ids=additions.map(()=>crypto.randomUUID());
       instances.push(ids);
       additions.forEach((s,i)=>spec.steps.push({...s,id:ids[i],module:s.intent.action==="modify"?"protection":"exit"}));
       if(scale)addScale(spec,alias,order,scale,contract.version,spread,deviation,loss);
       if(!spec.steps.some(s=>s.intent.position_step===alias||s.trigger===alias)) throw new Error("请为 #"+order.ticket+" 添加管理规则");
     }
+    if(!spec.max_account_risk_usd) spec.max_account_risk_usd = managementBudget;
     return {account_id:account.id,plan_id:host?.id,expected_version:host?.version??0,idempotency_key:keys.current.save,spec};
   }
   async function submit(){
@@ -163,7 +195,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
       if(e instanceof ApiError && ["MANAGEMENT_CONFLICT","POSITION_CHANGED","MANUAL_POSITION_CONFLICT","REVIEW_CHANGED"].includes(e.code)){
         setConflict(true);setReview(undefined);setAcknowledged(false);keys.current.apply=crypto.randomUUID();
       }
-      setError(errorMessage(e));
+      setError(e instanceof ApiError ? messages[e.code] ?? errorMessage(e) : errorMessage(e));
     }
     finally{setBusy(false);stateChanged(!saved,false);}
   }
@@ -185,7 +217,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
         })}
       </section>
       {!!selected.length && <>
-        {manual.length>1 && <label><input type="checkbox" checked={combine} disabled={blocked}
+        {manual.length>1 && <label className="handoff-check"><input type="checkbox" checked={combine} disabled={blocked}
           onChange={e=>setCombine(e.target.checked)}/>将这 {manual.length} 笔新接管持仓归为同一次交易机会</label>}
         <MobileSelect label="交给" value={target} disabled={blocked} items={[{value:"",label:"新建管理计划"},...eligible.map(p=>({value:p.id,label:(p.id===start.source?.id?"保留原计划 · ":"")+p.spec.title}))]}
           onChange={v=>{touch();setTarget(v);}}/>
@@ -199,20 +231,24 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
           <PositionRules fixed rules={rules} change={v=>{touch();if(v.length!==rules.length||v.some((r,i)=>r.action!==rules[i].action||r.unit!==rules[i].unit))setRecipe(undefined);setRules(v);}} disabled={blocked}/>
         </section>
         {selected.length===1 && first.position?.manager_plan_id && <ScaleInRules key={first.ticket} order={first} disabled={blocked} change={v=>{touch();setScale(v);}}/>}
-        {(!!rules.length||scale) && <>
-          {!!manual.length && <p>手工单以接管时手数为基数。R 默认按接管时止损计算，手填原始止损只影响计算。</p>}
-          {rules.some(r=>r.unit==="r") && manual.map(o=><label key={o.ticket}>#{o.ticket} 原始止损
+        {!!manual.length && rules.some(r=>r.unit==="r") && <TradingDisclosure title="原始止损（可选）">
+          <p>默认以接管时的止损计算 R。指定原始止损只影响计算。</p>
+          {manual.map(o=><label key={o.ticket}>#{o.ticket} 原始止损
             <Input inputMode="decimal" placeholder={"接管止损 "+price(o.sl)} value={sl[o.ticket]??""} onChange={e=>setSL({...sl,[o.ticket]:e.target.value})}/></label>)}
+        </TradingDisclosure>}
+        {scale && <>
+          <p>加仓会新增敞口，请设置执行限额。</p>
           <div className="trading-field-pair">
-            <label>最大点差<Input required inputMode="decimal" value={spread} onChange={e=>setSpread(e.target.value)}/></label>
-            <label>最大偏差<Input required inputMode="decimal" value={deviation} onChange={e=>setDeviation(e.target.value)}/></label>
+            <label>最大点差<Input required inputMode="decimal" pattern="[0-9]+([.][0-9]{1,10})?" value={spread} onChange={e=>setSpread(e.target.value)}/></label>
+            <label>最大偏差<Input required inputMode="decimal" pattern="[0-9]+([.][0-9]{1,10})?" value={deviation} onChange={e=>setDeviation(e.target.value)}/></label>
           </div>
-          {!host && <label>账户风险上限（USD）<Input required inputMode="decimal" value={budget} onChange={e=>setBudget(e.target.value)}/></label>}
-          <label>单笔风险上限（USD）<Input required inputMode="decimal" value={loss} onChange={e=>setLoss(e.target.value)}/></label>
+          {!host && <label>账户风险上限（USD）<Input required inputMode="decimal" pattern="[0-9]+([.][0-9]{1,10})?" value={budget} onChange={e=>setBudget(e.target.value)}/></label>}
+          <label>单笔风险上限（USD）<Input required inputMode="decimal" pattern="[0-9]+([.][0-9]{1,10})?" value={loss} onChange={e=>setLoss(e.target.value)}/></label>
         </>}
       </>}
     </>}
-    {draft && <p>管理至 {displayTime(draft.spec.expires_at)}<br/>账户风险上限 {draft.spec.max_account_risk_usd} USD</p>}
+    {draft && <p>管理至 {displayTime(draft.spec.expires_at)}
+      {draft.spec.steps.some(s=>s.module==="add") && <><br/>账户风险上限 {draft.spec.max_account_risk_usd} USD</>}</p>}
     {draft?.spec.add_deadline && <p>加仓截止 {displayTime(draft.spec.add_deadline)} · 最多 {draft.spec.max_adds} 次</p>}
     {review && <>
       <div className="amend-banner" data-warn={!!review.immediate.length}><ShieldCheck size={20}/>
@@ -238,7 +274,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
         </div>)}
       </section>)}
     </>}
-    {needsConfirmation && <label><input type="checkbox" disabled={blocked} checked={acknowledged}
+    {needsConfirmation && <label className="handoff-check"><input type="checkbox" disabled={blocked} checked={acknowledged}
       onChange={e=>setAcknowledged(e.target.checked)}/>我已核对并同意停用上述规则</label>}
     {conflict ? <section className="manual-review">
       <div role="alert" className="manual-notice"><strong>交接冲突 · 未变更管理权</strong>

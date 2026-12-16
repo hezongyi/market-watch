@@ -20,6 +20,10 @@ const review = { observed_at: Date.now(), complete: true, orders: [], history: [
   quantity_difference: { '12345678': '0.01' }, protection_conflicts: {}, unresolved_commands: [], next_steps: ['exit'] };
 const plan = { broker_review: review, id: 'plan-fixture', version: 1, approved_version: null, state: 'draft', spec, approved_spec: null, digest: 'a'.repeat(64), commands: [] };
 const account = { id: 'demo-fixture', display_login: '71028456', identity: { broker: 'Synthetic Demo', server: 'isolated-demo', login: '••••456', environment: 'demo', currency: 'USD' }, blockers: [], plans: [plan], snapshot: { complete: true, balance: '10000', equity: '10000', free_margin: '9800', ea_online: true, broker_online: true, trading_allowed: true, instruments: [{ symbol: 'EURUSD', version: 'v1', lot_min: '0.01', lot_step: '0.010000000', tick_size:'0.000010000' }], quotes: { EURUSD: { bid: '1.09990', ask: '1.10010', observed_at: Date.now() } }, orders: [{ ticket: '12345678', symbol: 'EURUSD', order_type: 'buy', lots: '0.200000000', open_price: '1.10010', sl: '1.09000', tp: '1.12000', status: 'position', expected_order_hash: 'b'.repeat(64) }], history: [], history_truncated: true } };
+if (process.env.MOBILE_DRAFT_RECOVERY) {
+ plan.spec={...spec,schema_version:2,steps:[{...spec.steps[0],module:'entry'}]};
+ plan.broker_review={...review,quantity_difference:{}};
+}
 if ((process.env.MOBILE_TRANSFER_ONLY || process.env.MOBILE_SCALE_ONLY) || process.env.MOBILE_RELEASE_ONLY) {
  const guard={id:'guard',rule_id:'guard-stable',module:'protection',after:'entry',condition:{kind:'at_or_above',source:'mt4_r_v1',threshold:'1'},
   intent:{action:'modify',symbol:'EURUSD',rule_version:'v1',position_step:'entry',sl_policy:'entry_break_even_v1',max_spread:'0.0003',max_deviation:'0.0002',max_loss_usd:'100'}};
@@ -294,6 +298,24 @@ const server = http.createServer(async (req, res) => {
     return json(plan);
   }
  }
+ if (process.env.MOBILE_DRAFT_RECOVERY && req.method==='POST') {
+  const body=JSON.parse(raw);
+  if(url.pathname==='/api/trading/preview')return json({issues:['DEVIATION_LIMIT']});
+  if(url.pathname==='/api/trading/plans/plan-fixture/refresh-entry'){
+   assert.equal(body.version,1);
+   assert.equal(body.account_id,account.id);
+   assert.ok(body.idempotency_key);
+   plan.spec.steps[0].intent={...intent,price:'1.10510',sl:'1.09500',tp:'1.12500'};
+   Object.assign(plan,{version:2,digest:'e'.repeat(64)});
+   return json(plan);
+  }
+  if(url.pathname==='/api/trading/control'){
+   assert.equal(body.version,2);
+   assert.equal(body.control,'archive');
+   plan.state='archived';
+   return json(plan);
+  }
+ }
  if ((process.env.MOBILE_TRANSFER_ONLY || process.env.MOBILE_SCALE_ONLY)) {
   if(url.pathname==='/api/trading/plans') {
    const body=JSON.parse(raw);
@@ -309,6 +331,10 @@ const server = http.createServer(async (req, res) => {
     assert.equal(body.spec.group_budget_usd,'80');
     assert.deepEqual(flat.targets,[alias,add.id]);
     assert.equal(flat.condition.threshold,'3');
+   } else {
+    const added=body.spec.steps[2].intent;
+    assert.equal(body.spec.max_account_risk_usd,'400');
+    assert.deepEqual([added.max_spread,added.max_deviation,added.max_loss_usd],['0.0003','0.0002','100']);
    }
    assert.deepEqual(body.spec.steps.slice(0,2).map(s=>s.rule_id),['guard-stable','exit-stable']);
    assert(body.spec.steps.slice(0,2).every(s=>s.intent.position_step===alias && !s.after));
@@ -383,6 +409,8 @@ const server = http.createServer(async (req, res) => {
    assert.equal(!!body.spec.group_external,!!process.env.MOBILE_GROUP_EXTERNAL);
    assert.deepEqual(Object.values(body.spec.external).map(o=>o.ticket),['12345678','12345679']);
    assert.deepEqual(body.spec.steps.map(s=>s.intent.position_step),Object.keys(body.spec.external));
+   assert.equal(body.spec.max_account_risk_usd,'10');
+   assert(body.spec.steps.every(s=>s.intent.max_spread==='0.00030' && s.intent.max_loss_usd==='10'));
    Object.assign(plan,{spec:body.spec,digest:'f'.repeat(64)});
    return json(plan);
   }
@@ -753,7 +781,12 @@ const server = http.createServer(async (req, res) => {
       await dialog().getByLabel(label).fill(value);
     await shot('scale-editor');
    }
-   if(!process.env.MOBILE_SCALE_ONLY)await screens('transfer');
+   if(!process.env.MOBILE_SCALE_ONLY){
+    await expect(dialog().getByLabel('最大点差')).toHaveCount(0);
+    await button('添加持仓规则').click();
+    await dialog().getByLabel('触发值').fill('3');
+    await screens('transfer');
+   }
    await button(/审阅交接 · 1 笔/).click();
    await expect(dialog()).toContainText('已完成 · Bid');
    await expect(dialog()).toContainText('沿用 · Bid');
@@ -773,6 +806,29 @@ const server = http.createServer(async (req, res) => {
    assert.equal(requests.filter(r=>r.path==='/api/trading/commands').length,0);
    assert.deepEqual(errors,[]);
    console.log('Mobile transfer passed');
+   return;
+  }
+  if (process.env.MOBILE_DRAFT_RECOVERY) {
+   await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+   await trade.getByRole('tab',{name:'计划',exact:true}).click();
+   await trade.locator('.trading-plan-row').first().click();
+   const button=name=>dialog().getByRole('button',{name,exact:true});
+   await button('批准并立即入场').click();
+   await expect(dialog().getByRole('alert')).toContainText('请先更新报价');
+   await button('更新报价').click();
+   await expect(dialog()).toContainText('已更新至 v2');
+   await expect(dialog()).toContainText('1.095');
+   await expect(button('批准并立即入场')).toBeEnabled();
+   await screens('reprice');
+   await button('归档草稿').click();
+   await page.getByRole('alertdialog').getByRole('button',{name:'取消',exact:true}).click();
+   await expect(button('归档草稿')).toBeInViewport();
+   await button('归档草稿').click();
+   await page.getByRole('alertdialog').getByRole('button',{name:'确认归档',exact:true}).click();
+   await expect(dialog()).toContainText('已归档');
+   assert(!requests.some(r=>r.path.endsWith('/apply')||r.path.endsWith('/approve')||r.path.endsWith('/commands')));
+   assert.deepEqual(errors,[]);
+   console.log('Mobile draft quote refresh and archive passed');
    return;
   }
   if (process.env.MOBILE_HANDOFF_ONLY) {
@@ -796,8 +852,9 @@ const server = http.createServer(async (req, res) => {
      await expect(dialog().getByLabel('触发值')).toHaveValue('1.5');
      await shot('template-expanded');
    }else await button('添加持仓规则').click();
-   for(const [label,value] of [['触发值','1'],['最大点差','0.0003'],['最大偏差','0.0002'],['单笔风险','100'],['账户风险','400']])
-     await dialog().getByLabel(label).fill(value);
+   await expect(dialog().getByLabel('最大点差')).toHaveCount(0);
+   await expect(dialog().getByLabel('单笔风险上限')).toHaveCount(0);
+   await dialog().getByLabel('触发值').fill('1');
    await button(/审阅交接 · 2 笔/).click();
    if(process.env.MOBILE_CONFLICT){
     await expect(dialog().getByRole('alert')).toContainText('持仓管理权已变化');

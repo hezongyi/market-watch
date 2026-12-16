@@ -160,6 +160,10 @@ export const trading = {
   templates: (account_id:string,cursor:number) => api<{items:Recipe[];next_cursor:number|null}>(`/trading/templates?${new URLSearchParams({account_id,cursor:String(cursor)})}`),
   saveTemplate: (body:unknown) => api<Recipe>("/trading/templates",body),
   save: (body: unknown) => api<Plan>("/trading/plans", body),
+  refreshEntry: (account_id: string, plan: Plan, idempotency_key: string) =>
+    api<Plan>(`/trading/plans/${encodeURIComponent(plan.id)}/refresh-entry`, {
+      account_id, plan_id: plan.id, version: plan.version, idempotency_key,
+    }),
   preview: (account_id: string, plan_id: string) => api<ManualImpact & { issues: string[]; steps?: {check?: {target?: Watch}; error?: {message?: string}}[] }>("/trading/preview", { account_id, plan_id }),
   review: (account_id: string, plan_id: string) => api<AmendmentReview>("/trading/preview", { account_id, plan_id }),
   reviewRelease: (account_id:string, plan_id:string) =>

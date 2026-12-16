@@ -510,6 +510,11 @@ class SavePlan(AccountQuery):
     spec: PlanSpec
 
 
+class RefreshEntry(PlanQuery):
+    version: int = Field(gt=0)
+    idempotency_key: Identifier
+
+
 class ApprovePlan(PlanQuery):
     impact_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     version: int = Field(gt=0)

@@ -73,13 +73,15 @@ def test_unapproved_and_assistant_cannot_approve(database, account_id):
     assert not any("approv" in name for name in names)
 
 
-def test_archive_expired_unapproved_draft_preserves_history(database, account_id):
+@pytest.mark.parametrize("expired", [False, True])
+def test_archive_unapproved_draft_preserves_history(database, account_id, expired):
     with database.begin() as db:
         a = service.account(db, account_id)
         p = draft(db, a)
         rev = db.get(m.Revision, (p["id"], 1))
-        rev.spec = {**rev.spec, "expires_at": now_ms() - 1}
-        rev.digest = digest(rev.spec)
+        if expired:
+            rev.spec = {**rev.spec, "expires_at": now_ms() - 1}
+            rev.digest = digest(rev.spec)
         q = s.ControlPlan(account_id=a.id, plan_id=p["id"], version=1,
                           control="archive", idempotency_key="archive")
         with pytest.raises(CapabilityError, match="版本已变更"):

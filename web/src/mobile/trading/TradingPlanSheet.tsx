@@ -8,14 +8,15 @@ import ExitReceipts from "./ExitReceipts";
 import PlanTemplates from "./PlanTemplates";
 import { useEffect, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
-import { errorMessage } from "../../api";
+import { ApiError, errorMessage } from "../../api";
 import { Button } from "../components/ui/button";
+import { MobileConfirm } from "../WatchOverlays";
 import { displayTime } from "../displayTime";
 import { decimalPlaces, displayDecimal, price } from "./format";
 import PlanAdjustment from "./PlanAdjustment";
 import TradingDisclosure from "./TradingDisclosure";
 import PlanWatchTimeline from "./PlanWatchTimeline";
-import { canArchiveExpiredPlan, planPresentation, singleEntryReceipt } from "./planPresentation";
+import { canArchiveExpiredPlan, draftDeadline, isMarketEntryDraft, isUnapprovedDraft, planPresentation, singleEntryReceipt } from "./planPresentation";
 import { actions, orderTypes, phases, trading, type Order, type Plan, type ReleaseReview, type Spec } from "./trading";
 
 const reasons: Record<string, string> = {
@@ -133,8 +134,8 @@ function PlanBrokerOrders({ review, openOrder }: { review: NonNullable<Plan["bro
 }
 
 type PlanPage="main"|"timeline"|"positions"|"versions";
-export default function TradingPlanSheet({ cached,online,page,navigate,currency, openPlan, manage, accountLabel, accountId, plan, disabled, changed, busyChanged, dirtyChanged, openOrder, openLogs, session }: {
-  cached?:boolean;online:boolean;page:PlanPage; navigate(page:PlanPage):void; currency:string; openPlan(id:string):void; manage?(draft:boolean,ticket?:string,join?:boolean):void; accountLabel: string; accountId: string; plan: Plan; disabled: boolean; changed(): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
+export default function TradingPlanSheet({ cached,online,page,navigate,currency, openPlan, manage, accountLabel, accountId, plan, disabled, draftDisabled, changed, updated, busyChanged, dirtyChanged, openOrder, openLogs, session }: {
+  cached?:boolean;online:boolean;page:PlanPage; navigate(page:PlanPage):void; currency:string; openPlan(id:string):void; manage?(draft:boolean,ticket?:string,join?:boolean):void; accountLabel: string; accountId: string; plan: Plan; disabled: boolean; draftDisabled: boolean; changed(): void; updated(plan: Plan): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
   session: TradingSession;
 }) {
   const [release,setRelease]=useState<ReleaseReview>();
@@ -145,13 +146,20 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
   const needsCheck=requiresImpactCheck(impact)&&!checked;
   const initialReviews=useRef<Record<string,string>>({});
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const [archiveConfirm, setArchiveConfirm] = useState(false);
+  const [quoteNotice, setQuoteNotice] = useState("");
   const keys = useRef<Record<string, string>>({});
-  async function act(name: string, fn: (key: string) => Promise<unknown>) {
-    if (busy || disabled) return;
-    const key = keys.current[name] ||= crypto.randomUUID();
-    setBusy(true); busyChanged?.(true); setError("");
-    try { await fn(key); delete keys.current[name]; changed(); }
-    catch (e) { setError(errorMessage(e)); }
+  async function act(name: string, fn: (key: string) => Promise<unknown>, draftAction = false) {
+    if (busy || (draftAction ? draftDisabled : disabled)) return;
+    const action = name + ":" + plan.version;
+    const key = keys.current[action] ||= crypto.randomUUID();
+    setBusy(true); busyChanged?.(true); setError(""); setQuoteNotice("");
+    try { await fn(key); delete keys.current[action]; changed(); }
+    catch (e) {
+      const message = errorMessage(e);
+      const code = e instanceof ApiError ? e.code : message;
+      setError(code.split("、").includes("DEVIATION_LIMIT") ? "报价已超出允许偏差。请先更新报价，再审阅并批准。" : message);
+    }
     finally { setBusy(false); busyChanged?.(false); }
   }
   const { watch: w, broker_review: review } = plan;
@@ -159,10 +167,13 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
   const { tone, group } = presentation;
   const now = Date.now();
   const unapprovedRevision = plan.approved_version !== plan.version && plan.state !== "archived";
-  const draftExpired = unapprovedRevision && plan.spec.expires_at <= now;
-  const expiredDraft = draftExpired && plan.state === "draft" && plan.approved_version == null && !plan.commands.length;
+  const freshDraft = isUnapprovedDraft(plan);
+  const marketDraft = isMarketEntryDraft(plan);
+  const deadline = draftDeadline(plan);
+  const draftExpired = unapprovedRevision && deadline <= now;
+  const expiredDraft = freshDraft && draftExpired;
   const archiveExpired = !["unknown", "waiting"].includes(tone) && canArchiveExpiredPlan(plan, now);
-  const archiveAction = expiredDraft || archiveExpired;
+  const archiveAction = freshDraft || archiveExpired;
   const waitingForApproval = unapprovedRevision && !draftExpired;
   const hasApprovedRevision = unapprovedRevision && plan.approved_version != null;
   const stopped = plan.state === "stopped";
@@ -301,7 +312,7 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
         {tone === "unknown" ? <>
           <p role="alert">先在 MT4 核对当前订单和历史。确认前请勿重复提交。</p>
           <Button variant="outline" onClick={openLogs}>打开交易日志</Button>
-        </> : expiredDraft ? <p>{displayTime(plan.spec.expires_at)} 已过期。草稿未获批准，也未发送交易指令。</p> :
+        </> : expiredDraft ? <p>{displayTime(deadline)} 已过期。草稿未获批准，也未发送交易指令。</p> :
           archiveExpired ? <p>{displayTime(plan.approved_spec?.expires_at)} 已到期。{plan.commands.some(c => c.payload.action === "open" && c.state === "rejected") && "券商拒绝了入场。"}无关联持仓、挂单或未决回执。</p> :
           tone === "review" || tone === "blocked" ? <p role="alert">{tone === "review" && reason ? reason : next}</p> :
           paused ? <p>暂停新增入场。已有持仓的管理规则继续有效。</p> :
@@ -357,8 +368,9 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
       </div></TradingDisclosure>}
     </div>
     {plan.state !== "archived" && (overview || editable || waitingForApproval || (canActivate && !filledEntry) || archiveAction || error) &&
-    <div className="trading-actions mobile-sheet-actions plan-actions oms-actions">
+    <div className="trading-actions mobile-sheet-actions plan-actions oms-actions" data-market-draft={marketDraft && !draftExpired}>
       {error && <p role="alert" className="mobile-inline-error">{error}</p>}
+      {quoteNotice && <p role="status" className="plan-sheet-muted draft-quote-notice">{quoteNotice}</p>}
       {overview && <Button variant="outline" onClick={()=>navigate("positions")}>管理持仓</Button>}
       {(editable || reviewing || (overview && manage)) && <Button disabled={disabled || busy} onClick={() => batch ? manage?.(reviewing) : setAdjusting(plan)}>
         {reviewing ? "审阅修改" : "调整计划"}
@@ -369,19 +381,35 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
           return;
         }
         const preview = await trading.preview(accountId, plan.id);
+        if (marketDraft && preview.issues.includes("DEVIATION_LIMIT")) throw new Error("DEVIATION_LIMIT");
         if (preview.issues.length) throw new Error(preview.steps?.find(s => s.error?.message)?.error?.message || preview.issues.join("、"));
         if(preview.impact_digest!==impact?.impact_digest){
           setAccepted(undefined);setImpact(preview);throw new Error("请先核对托管影响，再次确认后生效");
         }
         const approved = await trading.approve(accountId, plan, key,impact?.impact_digest);
         if (w) await trading.control(accountId, approved, "activate", keys.current.start ||= crypto.randomUUID());
-      })}>{initial?"批准并立即入场":w ? "批准并启用值守" : "批准当前版本"}</Button>}
-      {archiveAction && <Button variant="outline" disabled={disabled || busy} onClick={() => void act("archive", key => trading.control(accountId, plan, "archive", key))}>
-        {expiredDraft ? "归档草稿" : "核对后归档"}
+      })} className={marketDraft ? "draft-approve" : undefined}>{initial?"批准并立即入场":w ? "批准并启用值守" : "批准当前版本"}</Button>}
+      {marketDraft && !draftExpired && <Button variant="outline" disabled={draftDisabled || busy} onClick={() => void act("refreshEntry", async key => {
+        const refreshed = await trading.refreshEntry(accountId, plan, key);
+        updated(refreshed);
+        setQuoteNotice(refreshed.version === plan.version ? "参考价已是最新报价。" :
+          `已更新至 v${refreshed.version}。请核对参考入场价和止损。`);
+      }, true)}>更新报价</Button>}
+      {archiveAction && <Button variant="outline" disabled={(freshDraft ? draftDisabled : disabled) || busy} onClick={() => {
+        if (freshDraft && !draftExpired) setArchiveConfirm(true);
+        else void act("archive", key => trading.control(accountId, plan, "archive", key), freshDraft);
+      }}>
+        {freshDraft ? "归档草稿" : "核对后归档"}
       </Button>}
       {canActivate && !filledEntry && <Button variant={waitingForApproval ? "outline" : "default"} disabled={disabled || busy} onClick={() => void act("activate", key => trading.control(accountId, plan, "activate", key))}>
         {stopped ? "恢复动态管理" : paused ? "恢复新增入场" : w ? "启用值守" : "激活批准计划"}
       </Button>}
     </div>}
+    {archiveConfirm && freshDraft && <MobileConfirm title="归档这份草稿？"
+      description="草稿将移到已结束计划，保留参阅。"
+      actionLabel="确认归档" onClose={() => setArchiveConfirm(false)} onAccept={() => {
+        setArchiveConfirm(false);
+        void act("archive", key => trading.control(accountId, plan, "archive", key), true);
+      }} />}
   </div>;
 }

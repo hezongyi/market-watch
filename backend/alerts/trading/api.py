@@ -136,6 +136,15 @@ def router(authenticated):
     def get_plan(plan_id: str, account_id: str, ctx=Depends(mobile_context)):
         return invoke(lambda db: service.plan_view(db, service.plan(db, service.account(db, account_id, ctx), plan_id)))
 
+    @routes.post("/plans/{plan_id}/refresh-entry")
+    def refresh_entry(plan_id: str, q: s.RefreshEntry, ctx=Depends(mobile_context)):
+        if plan_id != q.plan_id:
+            raise HTTPException(status_code=422, detail="Plan ID mismatch")
+        from .initial import refresh_entry_quote
+
+        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True),
+                                                    q, refresh_entry_quote))
+
     @routes.post("/preview")
     def preview(q: s.PlanQuery, ctx=Depends(mobile_context)):
         return invoke(lambda db: service.preview(db, service.account(db, q.account_id, ctx),

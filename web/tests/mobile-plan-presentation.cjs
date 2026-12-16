@@ -40,6 +40,8 @@ for (const steps of [[step,step],[{...step,condition:{capture:{}}}]])
 assert.equal(show({state:'expired',approved_spec:{steps:[step,step]}}).group,'attention');
 const expired={...spec,expires_at:Date.now()-1};
 assert.equal(show({state:'draft',approved_version:null,spec:expired,commands:[]}).label,'草稿已过期');
+assert.equal(show({state:'draft',approved_version:null,commands:[],
+  spec:{...spec,expires_at:Date.now()+60_000,entry_deadline:Date.now()-1}}).label,'草稿已过期');
 const stopped={...plan,state:'stopped',spec:expired,approved_spec:expired,commands:[],
   broker_review:{...review,orders:[],quantity_difference:{},protection_conflicts:{},unresolved_commands:[],unmatched_tickets:[]}};
 assert.equal(api.planPresentation(stopped).detail,'无关联持仓或挂单 · 可归档');

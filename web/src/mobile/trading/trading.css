@@ -506,6 +506,8 @@
 .holding-handoff { display:grid; gap:16px; min-width:0; }
 .holding-handoff > * { min-width:0; overflow-wrap:anywhere; }
 .holding-handoff label { display:grid; gap:6px; color:var(--muted); font-size:.9em; }
+.holding-handoff .handoff-check { display:flex; align-items:center; gap:10px; min-height:44px; color:inherit; }
+.holding-handoff .handoff-check input[type=checkbox] { width:18px; height:18px; flex:none; accent-color:var(--accent); }
 .holding-handoff > section { background:var(--surface); border:1px solid var(--line); border-radius:16px; padding:14px; }
 .holding-handoff .holding-list { padding-block:0; }
 .holding-handoff .holding-list button { display:flex; width:100%; min-height:66px; height:auto; padding:10px 0; text-align:start; gap:10px; }

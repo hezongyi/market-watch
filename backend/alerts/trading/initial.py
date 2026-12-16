@@ -6,11 +6,55 @@ from sqlalchemy import select
 from ..capabilities.context import CapabilityError
 from ..storage import now_ms
 from . import models as m
-from .domain import ACTIVE, check_intent, digest, fail
+from .domain import ACTIVE, FRESH_MS, check_intent, digest, fail
 from .exits import check_exit_sizes
 from .money import usd_tick_value
 from .order_target import contract
 from .supervision import require_runtime
+
+
+def refresh_entry_quote(db, acct, q):
+    from .schemas import PlanSpec, SavePlan
+    from .service import plan, plan_view, save_plan
+
+    row = plan(db, acct, q.plan_id)
+    if row.version != q.version:
+        fail("VERSION_CONFLICT", "计划已更新，请重新审阅")
+    if row.state != "draft" or row.approved_version is not None or db.scalar(
+        select(m.Command.id).where(m.Command.plan_id == row.id).limit(1)
+    ):
+        fail("NOT_ENTRY_DRAFT", "仅可更新尚未批准和发单的草稿")
+    revision = db.get(m.Revision, (row.id, row.version))
+    spec = PlanSpec.model_validate(revision.spec)
+    first = spec.steps[0]
+    order = first.intent
+    if (spec.attached or spec.external or spec.positions or
+            (spec.schema_version == 2 and first.module != "entry") or first.condition.kind != "immediate" or
+            order.order_type not in {"buy", "sell"} or order.sizing != "fixed_lots_v1" or
+            order.ticket or revision.approved_at is not None):
+        fail("NOT_ENTRY_DRAFT", "仅可更新未批准的市价入场草稿")
+    at = now_ms()
+    if at >= min(spec.entry_deadline or spec.expires_at, spec.expires_at):
+        fail("ENTRY_DEADLINE", "已超过入场期限，可以归档草稿")
+    quote = acct.snapshot.get("quotes", {}).get(order.symbol)
+    if not quote or not 0 <= at - quote["observed_at"] <= FRESH_MS:
+        fail("QUOTE_STALE", "券商报价尚未更新，请稍后再试")
+    reference = Decimal(quote["ask" if order.order_type == "buy" else "bid"])
+    shift = reference - Decimal(order.price)
+    updated = dict(revision.spec["steps"][0]["intent"])
+    for field in ("price", "sl", "tp"):
+        if updated.get(field) is not None and Decimal(updated[field]) > 0:
+            level = Decimal(updated[field]) + shift
+            if level <= 0:
+                fail("PROTECTION_DISTANCE", "使用新报价后保护价无效")
+            updated[field] = format(level, "f")
+    check_intent(acct, updated, at, risk_limit=spec.max_account_risk_usd, preview_only=True)
+    if not shift:
+        return plan_view(db, row)
+    body = {**revision.spec, "steps": [{**revision.spec["steps"][0], "intent": updated},
+                                      *revision.spec["steps"][1:]]}
+    return save_plan(db, acct, SavePlan(account_id=acct.id, plan_id=row.id,
+                                      expected_version=row.version, idempotency_key=q.idempotency_key, spec=body))
 
 
 def validate(db,acct,spec,at,result):

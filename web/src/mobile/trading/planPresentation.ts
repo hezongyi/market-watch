@@ -33,6 +33,22 @@ export function canArchiveExpiredPlan(p: Plan, at = Date.now()) {
     !Object.keys(review.protection_conflicts).length;
 }
 
+export function isUnapprovedDraft(p: Plan) {
+  return p.state === "draft" && p.approved_version == null && !p.commands.length;
+}
+
+export function isMarketEntryDraft(p: Plan) {
+  const first = p.spec.steps[0];
+  return isUnapprovedDraft(p) && !!first && !p.spec.attached && !Object.keys(p.spec.positions ?? {}).length &&
+    !Object.keys(p.spec.external ?? {}).length && (p.spec.schema_version !== 2 || first.module === "entry") &&
+    (!first.condition || first.condition.kind === "immediate") && first.intent.action === "open" &&
+    ["buy", "sell"].includes(first.intent.order_type ?? "") && (!first.intent.sizing || first.intent.sizing === "fixed_lots_v1");
+}
+
+export function draftDeadline(p: Plan) {
+  return isMarketEntryDraft(p) ? p.spec.entry_deadline ?? p.spec.expires_at : p.spec.expires_at;
+}
+
 export function planPresentation(p: Plan): Presentation {
   const { supervision: s, watch: w, broker_review: review, state, spec } = p;
   const status = s?.status;
@@ -50,7 +66,7 @@ export function planPresentation(p: Plan): Presentation {
     return { group:"ended", tone:"ended", label:"已解除托管", detail:"券商止损与止盈保留" };
   if (state === "transferred")
     return { group:"ended", tone:"ended", label:"已转交", detail:"管理权已转出" };
-  if (!pending && state === "draft" && p.approved_version == null && !p.commands.length && spec.expires_at <= Date.now())
+  if (!pending && isUnapprovedDraft(p) && draftDeadline(p) <= Date.now())
     return { group: "attention", tone: "ended", label: "草稿已过期", detail: "未发单 · 可归档" };
   if (!pending && state === "stopped" && canArchiveExpiredPlan(p))
     return { group: "attention", tone: "ended", label: "已到期", detail: "无关联持仓或挂单 · 可归档" };

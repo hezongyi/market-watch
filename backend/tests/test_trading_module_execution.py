@@ -3,7 +3,7 @@ from decimal import Decimal
 
 import pytest
 from alerts.capabilities.context import CapabilityError
-from alerts.trading import management, service
+from alerts.trading import initial, management, service
 from alerts.trading import models as m
 from sqlalchemy import select
 from test_trading_commands import account_id as demo_account
@@ -135,6 +135,46 @@ def test_entry_registration_rolls_back_on_failure(database,account_id,monkeypatc
         assert not db.get(m.Revision,(plan.id,plan.version)).approved_at
         assert not db.scalar(select(m.Command.id))
 
+
+@pytest.mark.parametrize(("side", "stop", "take_profit", "new_price", "new_stop", "new_tp"), [
+    ("buy", "1.09000", "1.12000", "1.10210", "1.09200", "1.12200"),
+    ("sell", "1.11000", "1.08000", "1.10200", "1.11190", "1.08190"),
+])
+def test_refresh_entry_keeps_protection_distance_without_dispatch(database, account_id,
+        side, stop, take_profit, new_price, new_stop, new_tp):
+    from alerts.trading.schemas import ApplyPlan, RefreshEntry, SavePlan
+    from test_trading_commands import intent
+
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        first, guard = steps()[:2]
+        first["intent"] = intent(order_type=side, sl=stop, tp=take_profit)
+        old = service.save_plan(db, acct, SavePlan(account_id=acct.id, expected_version=0,
+            idempotency_key="new-draft", spec=dict(spec(), schema_version=2, steps=[first, guard])))
+        quote(acct, "1.10210")
+        row = db.get(m.Plan, old["id"])
+        assert service.preview(db, acct, row)["issues"] == ["DEVIATION_LIMIT"]
+        request = RefreshEntry(account_id=acct.id, plan_id=row.id, version=1, idempotency_key="refresh")
+        updated = service.idempotent(db, acct, request, initial.refresh_entry_quote)
+        assert updated == service.idempotent(db, acct, request, initial.refresh_entry_quote)
+        assert updated["version"] == 2 and updated["state"] == "draft" and updated["approved_version"] is None
+        revised = updated["spec"]["steps"][0]["intent"]
+        assert [Decimal(revised[k]) for k in ("price", "sl", "tp")] == list(map(Decimal, (new_price, new_stop, new_tp)))
+        assert {k:v for k,v in revised.items() if k not in ("price", "sl", "tp")} == {
+            k:v for k,v in old["spec"]["steps"][0]["intent"].items() if k not in ("price", "sl", "tp")}
+        assert updated["spec"]["steps"][1:] == old["spec"]["steps"][1:]
+        assert updated["spec"]["expires_at"] == old["spec"]["expires_at"]
+        assert db.get(m.Revision, (row.id, 1)).digest == old["digest"]
+        assert not db.scalar(select(m.Command.id))
+        review = service.preview(db, acct, row)
+        assert not review["issues"]
+        with pytest.raises(CapabilityError, match="计划已更新"):
+            initial.refresh_entry_quote(db, acct, request)
+        service.apply_plan(db, acct, ApplyPlan(account_id=acct.id, plan_id=row.id,
+            version=updated["version"], approved_version=0, digest=updated["digest"],
+            review_digest=review["review_digest"], confirm_entry=True, idempotency_key="confirm-refreshed-entry"))
+        with pytest.raises(CapabilityError, match="仅可更新"):
+            initial.refresh_entry_quote(db, acct, request.model_copy(update={"version": 2}))
 
 def test_initial_group_budget_rechecked_before_dispatch(database,account_id):
     from alerts.trading import bridge
