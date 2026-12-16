@@ -12,6 +12,7 @@ export type MobileSheetProps = {
   retain?: boolean;
   dismissible?: boolean;
   close(): void;
+  onBack?(): void;
   onClosed?(): void;
   children: ReactNode;
 };
@@ -25,14 +26,15 @@ export default function MobileSheet(props: MobileSheetProps) {
 function NativeMobileSheet({
   title,
   dirty = false,
+  onBack,
   close,
   children,
 }: MobileSheetProps) {
   const dialog = useRef<HTMLDialogElement>(null),
     label = useId();
-  const current = useRef({ dirty, close });
+  const current = useRef({ dirty, close, onBack });
   const [discard, setDiscard] = useState(false);
-  current.current = { dirty, close };
+  current.current = { dirty, close, onBack };
   const leave = () => {
     if (current.current.dirty) setDiscard(true);
     else current.current.close();
@@ -48,7 +50,8 @@ function NativeMobileSheet({
         return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      leave();
+      if (!current.current.dirty && current.current.onBack) current.current.onBack();
+      else leave();
     };
     addEventListener("mw-mobile-back", back, true);
     return () => {

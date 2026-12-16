@@ -60,7 +60,10 @@ export function WatchDrawer(props: MobileSheetProps) {
     if (dirty) setDiscard(true);
     else close();
   };
-  useOverlayBack(popup, leave);
+  useOverlayBack(popup, () => {
+    if (open && dismissible && !dirty && props.onBack) props.onBack();
+    else leave();
+  });
   if (!host?.container) return null;
   return <Drawer
     open={open}

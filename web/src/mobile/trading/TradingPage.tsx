@@ -365,6 +365,9 @@ export default function TradingPage({ online, target, session, openChart }: { on
         onClick={()=>open({...sheet,page:"main"})}/></span>:undefined} description={sheet?.kind==="plan" && account && sheet.plan.rules?.length ?
       [accountMode(account),account.display_login??account.identity.login,"v"+sheet.plan.version,planPresentation(sheet.plan).label].join(" · ") : undefined} open={sheetOpen && !!account && sheetAccountId.current === account.id} dirty={dirty} dismissible={!busy} close={() => {
         detailRequest.current?.abort();
+        setSheetOpen(false);
+      }} onBack={() => {
+        detailRequest.current?.abort();
         if(sheet?.kind==="detail" && sheet.parent)open(sheet.parent);
         else if(sheet?.kind==="plan" && sheet.page && sheet.page!=="main")open({...sheet,page:"main"});
         else setSheetOpen(false);
