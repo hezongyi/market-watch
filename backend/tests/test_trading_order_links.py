@@ -238,4 +238,72 @@ def test_position_identity_proves_multiple_plans_and_counts_realizations_once():
     assert group["items"][0]["manager_plan_id"] == b.id
     assert group["items"][0]["source_plan_id"] == a.id
     assert positions.list_positions(db, account, PositionQuery(account_id=account.id, plan_id=b.id))["items"]
+    # A second handoff must not multiply money or disappear across page boundaries.
+    c = plan(db, account, "third-manager")
+    current = db.scalar(select(m.Assignment).where(m.Assignment.ended_at.is_(None)))
+    current.ended_at = current.started_at + 1
+    db.flush()
+    db.add(m.Assignment(account_id=account.id, position_id=pos.id, plan_id=c.id, version=1,
+                        generation=3, started_at=current.ended_at))
+    incomplete = m.ArchiveOrder(id="leg2", account_id=account.id, ticket="123", kind="closed",
+        symbol="EURUSD", opened=opened, ended="2026-02-04 11:00:00",
+        facts={"profit":"2", "swap":"0", "sources":["bridge"], "side":"sell", "open_price":"1.10", "lots":"0.01"})
+    pos.remaining_lots = "0.04"
+    db.add(incomplete)
+    db.flush()
+    participants = []
+    for page in range(3):
+        response = history(db, account, PlanHistoryQuery(account_id=account.id, cursor=page, limit=1))
+        assert response["next_cursor"] == (page+1 if page<2 else None)
+        item, = response["items"]
+        participants.append(item["plan_id"])
+        assert item["net"] is None and not item["net_complete"]
+        assert response["realized_count"] == 2 and response["net"] is None
+        holding, = item["positions"]
+        assert [g["plan_id"] for g in holding["assignments"]] == [a.id, b.id, c.id]
+    assert set(participants) == {a.id, b.id, c.id}
+    prior = history(db, account, PlanHistoryQuery(account_id=account.id, end="2026-02-04"))
+    assert prior["net"] == "29.0000000000" and prior["realized_count"] == 1
+    incomplete.facts = {**incomplete.facts, "commission":"-0.5"}
+    db.flush()
+    complete = history(db, account, PlanHistoryQuery(account_id=account.id))
+    group = positions.get_group(db, account, GroupQuery(account_id=account.id, group_id=pos.group_id))
+    assert complete["net"] == group["net"] == "30.5000000000"
+    assert group["quantity_complete"] and group["realized_count"] == 2
+    engine.dispose()
+
+
+def test_read_only_inventory_then_resume_verified_history_without_authority():
+    from scripts.oms_history_links import audit
+
+    engine, db, account = setup_db()
+    row = plan(db, account, "p")
+    other = plan(db, account, "other")
+    for ident in ("a", "b", "c", "d"):
+        order = dict(ticket=ident, symbol="EURUSD", order_type="sell", status="position",
+                     broker_time="2026.01.01 10:00:00", open_price="1.1")
+        if ident == "c":
+            del order["broker_time"]
+        cmd = command(db, account, row.id, ident, {"action":"open", "symbol":"EURUSD"}, {"order":order})
+        cmd.step_id = ident
+        if ident == "d":
+            cmd.state = "unknown"
+        db.flush()
+    db.add(m.PlanOrderReference(id="old", account_id=account.id, plan_id=other.id,
+        ticket="b", symbol="EURUSD", opened="2026-01-01 10:00:00", relation="opened_by_plan",
+        evidence_kind="command_succeeded", evidence_id="old"))
+    db.commit()
+    first = audit(db, account.id, limit=1)
+    assert first["plans"] == 2 and first["pending"] == 1 and first["candidates"] == ["a"]
+    assert list(db.scalars(select(m.PlanOrderReference.id))) == ["old"]
+    assert audit(db, account.id, apply=True, limit=1)["inserted"] == 1
+    db.commit()
+    rest = audit(db, account.id, apply=True, after=first["next"])
+    assert rest["ambiguous"] == ["b"] and rest["incomplete"] == ["c"]
+    assert rest["next"] is None and rest["inserted"] == 0
+    assert audit(db, account.id, apply=True)["inserted"] == 0
+    assert len(list(db.scalars(select(m.PlanOrderReference)))) == 2
+    assert not db.scalar(select(m.Assignment)) and not db.scalar(select(m.Position))
+    assert len(list(db.scalars(select(m.Command)))) == 4
+    db.close()
     engine.dispose()
