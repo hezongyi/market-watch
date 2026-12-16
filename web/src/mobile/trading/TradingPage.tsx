@@ -49,6 +49,19 @@ function accountStatus(account: Account | undefined, unavailable: boolean) {
   return { channel, enabled, blockers };
 }
 
+async function loadPlanPages(account: Account, throughOffset: number, signal: AbortSignal): Promise<Account> {
+  if (!account.page) return account;
+  const plans = new Map(account.plans.map(plan => [plan.id, plan]));
+  let nextOffset = account.page.next_plan_offset;
+  while (nextOffset != null && nextOffset <= throughOffset) {
+    const page = await trading.state(account.id, "plan_offset", nextOffset, signal);
+    for (const plan of page.plans) if (!plans.has(plan.id)) plans.set(plan.id, plan);
+    const followingOffset = page.page?.next_plan_offset;
+    nextOffset = followingOffset != null && followingOffset > nextOffset ? followingOffset : null;
+  }
+  return { ...account, plans: [...plans.values()], page: { ...account.page, next_plan_offset: nextOffset } };
+}
+
 function AccountIdentity({ account, channel, trigger = false }: { account: Account; channel?: ChannelState; trigger?: boolean }) {
   const indicator = channel && channelStates[channel];
   return <span className="trading-account-name">
@@ -74,6 +87,8 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const [loadedPool,setLoadedPool]=useState(false);
   const chartVisible = useLocation().pathname==="/chart";
   const surface = useRef<HTMLDivElement>(null);
+  const planSentinel = useRef<HTMLDivElement>(null);
+  const [planOffset, setPlanOffset] = useState(0);
   const historyReturnScroll = useRef<number | undefined>(undefined);
   const [pulling, setPulling] = useState(false);
   const [verifiedRead, setVerifiedRead] = useState(false);
@@ -130,7 +145,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
     setLinked(undefined);
     activeAccount.current = id; session.selected = id;
     setAccountId(id); setPnlOpen(false); setArchivePnlOpen(false); setOrderSymbol(""); setSheetOpen(false); setSheet(undefined); closeAccounts();
-    setMonthlySelection(undefined); setHistoryFilters(historyDefaults()); setFiltersOpen(false); setTab("overview"); setExpanded(false); setError("");
+    setMonthlySelection(undefined); setHistoryFilters(historyDefaults()); setFiltersOpen(false); setTab("overview"); setPlanOffset(0); setExpanded(false); setError("");
   }
   useEffect(() => { if (surface.current) surface.current.scrollTop = 0; }, [accountId, tab]);
   useEffect(() => {
@@ -213,11 +228,15 @@ export default function TradingPage({ online, target, session, openChart }: { on
             selectAccount((preferred ?? fallback)?.id ?? "", true);
           }
           const id = activeAccount.current;
+          let detail = result.items.find(a => a.id === id);
           if (!legacy && id) {
-            let detail: Account;
-            if (tab === "overview" && !sheetOpen) detail = await trading.state(id, "plan_offset", 0, controller.signal);
-            else if (tab === "events" && !sheetOpen) detail = await trading.overview(id, controller.signal);
-            else detail = await trading.state(id, "plan_offset", 0, controller.signal);
+            detail = tab === "events" && !sheetOpen ? await trading.overview(id, controller.signal)
+              : await trading.state(id, "plan_offset", 0, controller.signal);
+          }
+          if (detail && tab === "plans" && planOffset > 0) {
+            detail = await loadPlanPages(detail, planOffset, controller.signal);
+          }
+          if (detail) {
             if (stopped || id !== activeAccount.current || detail.id !== id) return;
             result.items = result.items.map(a => a.id === id ? { ...a, ...detail } : a);
           }
@@ -237,7 +256,17 @@ export default function TradingPage({ online, target, session, openChart }: { on
     }
     void load();
     return () => { stopped = true; clearTimeout(timer); controller.abort(); };
-  }, [online, refresh, expanded, session, tab, accountId, accountsOpen, sheetOpen]);
+  }, [online, refresh, expanded, session, tab, accountId, accountsOpen, sheetOpen, planOffset]);
+  const nextPlanOffset = account?.page?.next_plan_offset;
+  useEffect(() => {
+    if (tab !== "plans" || !online || expanded || chartVisible || sheetOpen || accountsOpen ||
+        nextPlanOffset == null || nextPlanOffset <= planOffset || !surface.current || !planSentinel.current) return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) setPlanOffset(nextPlanOffset);
+    }, { root: surface.current, rootMargin: "0px 0px 120px 0px" });
+    observer.observe(planSentinel.current);
+    return () => observer.disconnect();
+  }, [tab, online, expanded, chartVisible, sheetOpen, accountsOpen, accountId, nextPlanOffset, planOffset]);
   useEffect(() => {
     snapshotPageRequest.current?.abort(); setSnapshotPageBusy(false);
     return () => snapshotPageRequest.current?.abort();
@@ -255,22 +284,18 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const disabled = !account || channel !== "ready";
   const protectionAttentionPlanIds = new Set(Object.keys(account?.snapshot.protection_conflicts || {})
     .flatMap(ticket => plansForTicket(account?.plans || [], ticket).map(plan => plan.id)));
-  async function more(offset: "order_offset" | "history_offset" | "plan_offset", value: number | null | undefined) {
+  async function moreOrders(value: number | null | undefined) {
     if (!account || value == null || snapshotPageBusy || !online) return;
     const controller = new AbortController(); snapshotPageRequest.current = controller;
     setSnapshotPageBusy(true);
     try {
       setExpanded(true);
-      const next = await trading.state(account.id, offset, value, controller.signal);
+      const next = await trading.state(account.id, "order_offset", value, controller.signal);
       if (controller.signal.aborted) return;
       setAccounts(items => items.map(a => a.id !== account.id ? a : { ...a, page: { ...next.page!,
-        next_order_offset: offset === "order_offset" ? next.page!.next_order_offset : a.page!.next_order_offset,
-        next_history_offset: offset === "history_offset" ? next.page!.next_history_offset : a.page!.next_history_offset,
-        next_plan_offset: offset === "plan_offset" ? next.page!.next_plan_offset : a.page!.next_plan_offset },
-        plans: offset === "plan_offset" ? [...a.plans, ...next.plans.filter(p => !a.plans.some(old => old.id === p.id))] : a.plans,
+        next_history_offset: a.page!.next_history_offset, next_plan_offset: a.page!.next_plan_offset },
         snapshot: { ...a.snapshot,
-          orders: offset === "order_offset" ? [...a.snapshot.orders, ...next.snapshot.orders.filter(o => !a.snapshot.orders.some(old => old.ticket === o.ticket))] : a.snapshot.orders,
-          history: offset === "history_offset" ? [...(a.snapshot.history || []), ...(next.snapshot.history || []).filter(o => !(a.snapshot.history || []).some(old => old.ticket === o.ticket && old.broker_time === o.broker_time && old.lots === o.lots && old.status === o.status))] : a.snapshot.history } }));
+          orders: [...a.snapshot.orders, ...next.snapshot.orders.filter(o => !a.snapshot.orders.some(old => old.ticket === o.ticket))] } }));
     } catch (e) { if (!controller.signal.aborted) setError(errorMessage(e)); }
     finally { if (!controller.signal.aborted) setSnapshotPageBusy(false); }
   }
@@ -343,7 +368,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
         <TabsContent value="plans">
           {!account.plans.length && <p className="trading-empty">暂无计划。助手草稿和手机交易意图会在这里出现。</p>}
           {!!account.plans.length && <TradingPlanList plans={account.plans} attentionPlanIds={protectionAttentionPlanIds} open={plan => open({kind:"plan", plan})} />}
-          {account.page?.next_plan_offset != null && <Button variant="outline" disabled={snapshotPageBusy || !online} onClick={() => void more("plan_offset", account.page?.next_plan_offset)}>更多计划</Button>}
+          {nextPlanOffset != null && <div ref={planSentinel} aria-hidden="true" />}
         </TabsContent>
         <TabsContent value="orders" className="trading-orders-panel">
           {archived&&<div className="trading-empty">此账户已归档 <Button variant="ghost" onClick={()=>setTab("events")}>查看历史订单</Button></div>}
@@ -359,7 +384,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
             outdated={unavailable || (!!orderSymbol && pnl.outdated) || account.blockers.some(b => b === "SNAPSHOT_STALE" || b === "BRIDGE_OFFLINE")}
             onSelect={order => open({kind: "detail", order})}
           />}
-          {!orderSymbol && account.page?.next_order_offset != null && <Button variant="outline" disabled={snapshotPageBusy || !online} onClick={() => void more("order_offset", account.page?.next_order_offset)}>更多订单</Button>}
+          {!orderSymbol && account.page?.next_order_offset != null && <Button variant="outline" disabled={snapshotPageBusy || !online} onClick={() => void moreOrders(account.page?.next_order_offset)}>更多订单</Button>}
         </TabsContent>
         <TabsContent value="events">
           <TradingHistoryPanel key={account.id} account={account} filters={historyFilters} monthly={monthlySelection} clearMonth={() => setMonthlySelection(undefined)} clearSymbol={()=>setHistoryFilters(old=>({...old,symbol:""}))} active={tab === "events" && !filtersOpen && !accountsOpen && !archivePnlOpen} surface={surface} refresh={refresh} online={online} openPlan={openPlanHistory} openChart={trade => {

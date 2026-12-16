@@ -899,6 +899,8 @@ const server = http.createServer(async (req, res) => {
    }
    await page.setViewportSize({width:375,height:812});
    await page.evaluate(()=>{document.querySelector('.mobile-app').dataset.theme='light';document.documentElement.style.fontSize='14px'});
+   const pagedPlanInfo=account.page;
+   account.page={...pagedPlanInfo,next_plan_offset:null};
    await trade.getByRole('tab',{name:'计划',exact:true}).click();
    await trade.getByRole('button',{name:'新建交易意图',exact:true}).click();
    await expect(dialog()).toHaveAccessibleName('新建交易意图');
@@ -920,7 +922,7 @@ const server = http.createServer(async (req, res) => {
    await expect(trade.locator('.plan-list > details').filter({has:page.locator('summary',{hasText:'已结束计划'})}).locator('summary')).toContainText('1');
    await expect(trade.locator('.plan-list > section').first().locator('.plan-status')).toHaveText(['回执待核对','值守中断','待批准']);
    await expect(trade.getByRole('button',{name:/XAUUSD/})).toContainText('H4');
-   await expect(trade.getByRole('button',{name:/更多计划/})).toBeVisible();
+   await expect(trade.getByRole('button',{name:'更多计划',exact:true})).toHaveCount(0);
    for(const theme of ['light','dark']) for(const width of [320,375,412]) for(const font of [14,21]) {
     await page.setViewportSize({width,height:812});
     await page.evaluate(({theme,font})=>{document.querySelector('.mobile-app').dataset.theme=theme;document.documentElement.style.fontSize=font+'px';},{theme,font});
@@ -1033,11 +1035,20 @@ const server = http.createServer(async (req, res) => {
    await expect(status).toContainText('+8.00');
    await page.mouse.click(10,5);
    await expect(dialog()).toHaveCount(0);
-   await trade.getByRole('button',{name:/更多计划/}).click();
-   await expect(trade.getByRole('button',{name:/第二页/})).toBeVisible();
-   await expect(trade.getByRole('button',{name:/更多计划/})).toHaveCount(0);
-   assert(!requests.some(r=>r.path==='/api/trading/commands'));
    const draft=account.plans[0], active=account.plans[2];
+   account.plans=[...account.plans,...Array.from({length:20-account.plans.length},(_,i)=>({...active,id:`page-one-${i}`}))];
+   account.page=pagedPlanInfo;
+   await page.reload();
+   await trade.getByRole('tab',{name:'计划',exact:true}).click();
+   await expect(trade.locator('.trading-plan-row')).toHaveCount(20);
+   await expect(trade.getByRole('button',{name:'更多计划',exact:true})).toHaveCount(0);
+   await expect(trade.getByRole('button',{name:/第二页/})).toHaveCount(0);
+   await trade.locator('.trading-panel-scroll').evaluate(el=>{el.scrollTop=el.scrollHeight;});
+   await expect(trade.getByRole('button',{name:/第二页/})).toBeVisible();
+   await expect(trade.getByText(/自动刷新已暂停/)).toHaveCount(0);
+   await expect.poll(()=>requests.filter(r=>r.path==='/api/trading/state'&&r.query.plan_offset==='20').length).toBeGreaterThanOrEqual(2);
+   await expect(trade.getByRole('button',{name:/第二页/})).toHaveCount(1);
+   assert(!requests.some(r=>r.path==='/api/trading/commands'));
    account.plans=[
     {...active,id:'wait',supervision:{status:'waiting',reason:'QUOTE_STALE'}},
     {...active,id:'pending',supervision:{status:'pending',next_action:'等待券商回执'}},
