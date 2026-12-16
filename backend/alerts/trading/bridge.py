@@ -66,7 +66,9 @@ def sync(db, acct, generation, snapshot):
                  o["status"], o["lots"], o["sl"], o["tp"], o["open_price"]) for o in snap.get("orders", [])]
 
     receipt_pending = acct.snapshot.get("reconcile_next_snapshot")
-    wait_for_fx = any(v.get("reason") == "fill_fx_unavailable" for v in acct.snapshot.get("protection_conflicts", {}).values())
+    conflict_reasons = {v.get("reason") for v in acct.snapshot.get("protection_conflicts", {}).values()}
+    wait_for_fx = "fill_fx_unavailable" in conflict_reasons
+    wait_for_contract = bool({"contract_unavailable", "fill_account_risk_unknown"} & conflict_reasons)
     if isinstance(receipt_pending, dict) and incoming["captured_at"] <= receipt_pending["at"]:
         fact = receipt_pending["order"]
         collection = "orders" if fact["status"] in {"pending", "position"} else "history"
@@ -74,7 +76,8 @@ def sync(db, acct, generation, snapshot):
 
         if not any(order_hash(o) == order_hash(fact) for o in incoming[collection] if o["ticket"] == fact["ticket"]):
             incoming["reconcile_next_snapshot"] = receipt_pending
-    if (not acct.sequence or receipt_pending or (wait_for_fx and incoming.get("usd_chf_quote") != acct.snapshot.get("usd_chf_quote")) or inventory(acct.snapshot) != inventory(incoming) or
+    if (not acct.sequence or receipt_pending or (wait_for_fx and incoming.get("usd_chf_quote") != acct.snapshot.get("usd_chf_quote")) or
+            (wait_for_contract and incoming["instruments"] != acct.snapshot.get("instruments")) or inventory(acct.snapshot) != inventory(incoming) or
             any(acct.snapshot.get(k) != incoming.get(k) for k in ("history", "complete", "errors", "broker_online"))):
         from .reconciliation import record_snapshot
 
@@ -166,7 +169,8 @@ def dispatch(db, acct, generation):
             else:
                 from .positions import require_unclaimed
                 require_unclaimed(db,acct,cmd.payload["ticket"],plan.id)
-        if not acct.snapshot.get("ticket_identity_v1"):
+        if not all(acct.snapshot.get(flag) for flag in
+                   ("ticket_identity_v1", "file_ticket_identity_v1", "pending_fill_identity_v1")):
             # Do not consume a queued protection or cancellation during a rolling upgrade.
             if not adds_risk(cmd.payload):
                 return None

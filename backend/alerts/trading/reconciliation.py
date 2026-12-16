@@ -2,11 +2,14 @@
 
 from collections import defaultdict
 from decimal import Decimal
+from types import SimpleNamespace
 
 from sqlalchemy import select
 
+from ..capabilities.context import CapabilityError
 from . import models as m
 from .domain import ACTIVE, digest
+from .money import usd_tick_value
 
 
 def pending_fill_matches(order, command_id):
@@ -95,29 +98,26 @@ def broker_review(acct, commands):
             "unresolved_commands": [c.id for c in commands if c.state in ACTIVE]}
 
 
-def pending_fill_risk(live, cmd, snapshot):
-    if live["status"] != "position":
-        return None
-    sign = 1 if live["order_type"] == "buy" else -1
-    rule = next((r for r in snapshot["instruments"] if r["symbol"] == live["symbol"]), None)
-    if not rule:
-        return "contract_unavailable"
-    fx = Decimal(1)
-    if rule["symbol"] == "BTCUSD":
-        size = Decimal(rule.get("usd_contract_size") or "0")
-        if size <= 0:
-            return "contract_unavailable"
-        exposure = sign * (Decimal(live["open_price"]) - Decimal(live["sl"]))
-        risk = max(Decimal(0), exposure) * size * Decimal(live["lots"])
-        return "fill_exceeds_step_budget" if risk > Decimal(cmd.payload["max_loss_usd"]) else None
-    if snapshot["identity"]["currency"] == "CHF":
-        quote = snapshot.get("usd_chf_quote")
-        if not quote or not 0 <= snapshot["captured_at"] - quote["observed_at"] <= 15000:
-            return "fill_fx_unavailable"
-        fx = Decimal(quote["bid"])
-    exposure = sign * (Decimal(live["open_price"]) - Decimal(live["sl"]))
-    risk = max(Decimal(0), exposure) * Decimal(live["lots"]) * Decimal(rule["tick_value"]) / Decimal(rule["tick_size"]) / fx
-    return "fill_exceeds_step_budget" if risk > Decimal(cmd.payload["max_loss_usd"]) else None
+def snapshot_exposure(snapshot):
+    account = SimpleNamespace(snapshot=snapshot, identity=snapshot["identity"])
+    rules = {r["symbol"]: r for r in snapshot["instruments"]}
+    exposure, unavailable = {}, {}
+    for order in snapshot["orders"]:
+        ticket = order["ticket"]
+        rule = rules.get(order["symbol"]) or order.get("valuation")
+        if (not rule or Decimal(rule["tick_size"]) <= 0 or Decimal(rule["tick_value"]) <= 0
+                or Decimal(order["sl"]) <= 0):
+            unavailable[ticket] = "contract_unavailable"
+            continue
+        try:
+            value = usd_tick_value(account, rule, snapshot["captured_at"])
+        except CapabilityError as error:
+            unavailable[ticket] = "fill_fx_unavailable" if error.code.startswith("FX_") else "contract_unavailable"
+            continue
+        distance = (Decimal(order["open_price"]) - Decimal(order["sl"])) * (
+            1 if order["order_type"].startswith("buy") else -1)
+        exposure[ticket] = max(Decimal(0), distance) * Decimal(order["lots"]) * value / Decimal(rule["tick_size"])
+    return exposure, unavailable
 
 
 def record_snapshot(db, acct, snapshot, *, check_protection=True):
@@ -131,40 +131,70 @@ def record_snapshot(db, acct, snapshot, *, check_protection=True):
         groups[cmd.plan_id].append(cmd)
     # A modify may be explicitly approved in a separate ticket-based plan.
     all_commands = [c for commands in groups.values() for c in commands]
-    protection = {}
+    protection, pending_modifies = {}, defaultdict(list)
     for cmd in sorted(all_commands, key=lambda c: (c.updated_at, c.id)):
         result = cmd.result or {}
         order = result.get("remaining_order") or result.get("order") or {}
         if order.get("status") in {"position", "pending"}:
             protection[order["ticket"]] = order
+        if order.get("status") == "pending" and cmd.payload["action"] == "modify":
+            pending_modifies[order["ticket"]].append((order, cmd))
     in_flight = {
         payload.get("ticket") for payload in db.scalars(select(m.Command.payload).where(
             m.Command.account_id == acct.id, m.Command.state.in_(ACTIVE)))}
     conflicts = {}
+    exposure = None
+    prior_conflicts = acct.snapshot.get("protection_conflicts", {})
     for plan_id, commands in groups.items():
         origins, live, history, gaps, _ = inventory(commands, snapshot)
         if check_protection:
             for ticket, live_order in live.items():
                 expected = {k: protection[ticket][k] for k in ("sl", "tp")}
                 original, opening = origins[ticket]
-                risk = (pending_fill_risk(live_order, opening, snapshot)
-                        if original["status"] == "pending" and matches(original, live_order, command_id=opening.id)
-                        else None)
-                if ticket in in_flight or (not risk and Decimal(live_order["sl"]) > 0 and all(
-                        Decimal(live_order[k]) == Decimal(v) for k, v in expected.items())):
+                risk = None
+                if opening.payload["action"] == "open" and original["status"] == "pending" and live_order["status"] == "position":
+                    if not matches(original, live_order, command_id=opening.id):
+                        risk = "fill_identity_unverified"
+                    else:
+                        budget = next((cmd for order, cmd in reversed(pending_modifies[ticket])
+                                       if matches(original, order)), opening)
+                        if exposure is None:
+                            amounts, unavailable = snapshot_exposure(snapshot)
+                            exposure = sum(amounts.values(), Decimal(0))
+                        risk = unavailable.get(ticket)
+                        if risk is None and amounts[ticket] > Decimal(budget.payload["max_loss_usd"]):
+                            risk = "fill_exceeds_step_budget"
+                        opening_revision = db.get(m.Revision, (opening.plan_id, opening.version))
+                        group_budget = opening_revision.spec.get("group_budget_usd")
+                        if risk is None and group_budget and amounts[ticket] > Decimal(group_budget):
+                            risk = "fill_exceeds_group_budget"
+                        # Aggregate risk is checked at the fill and while an aggregate conflict is open.
+                        # Later independent plans retain their own account ceiling.
+                        prior = prior_conflicts.get(ticket, {}).get("reason")
+                        if risk is None and (prior or not db.scalar(select(m.Event.id).where(
+                                m.Event.account_id == acct.id, m.Event.source_key == "fill:" + opening.id))):
+                            revision = opening_revision if budget.id == opening.id else db.get(m.Revision, (budget.plan_id, budget.version))
+                            if unavailable:
+                                risk = "fill_fx_unavailable" if "fill_fx_unavailable" in unavailable.values() else "fill_account_risk_unknown"
+                            elif exposure > Decimal(revision.spec["max_account_risk_usd"]):
+                                risk = "fill_exceeds_account_budget"
+                if not risk and (ticket in in_flight or (Decimal(live_order["sl"]) > 0 and all(
+                        Decimal(live_order[k]) == Decimal(v) for k, v in expected.items()))):
+                    continue
+                if not risk and conflicts.get(ticket, {}).get("reason"):
                     continue
                 if risk:
                     expected["reason"] = risk
                 conflicts[ticket] = expected
-                if acct.snapshot.get("protection_conflicts", {}).get(ticket) != expected:
+                if prior_conflicts.get(ticket) != expected:
                     event(db, acct, "protection_changed", {"order": live[ticket], "expected": expected}, plan_id=plan_id)
         for ticket, (original, cmd) in origins.items():
             rows = sorted(history[ticket].values(), key=lambda o: o["broker_time"])
             fill = live.get(ticket) or next((o for o in rows if o["status"] == "closed"), None)
-            if original["status"] == "pending" and fill and fill["order_type"] in {"buy", "sell"} and matches(
+            if cmd.payload["action"] == "open" and original["status"] == "pending" and fill and fill["order_type"] in {"buy", "sell"} and matches(
                     original, fill, command_id=cmd.id):
                 from .positions import fill as record_fill
-                if cmd.payload["action"] == "open" and fill["status"] == "position":
+                if fill["status"] == "position":
                     record_fill(db, cmd, fill)
                 event(db, acct, "broker_entry_filled", {"order": fill}, key="fill:" + cmd.id,
                       plan_id=plan_id, command_id=cmd.id)

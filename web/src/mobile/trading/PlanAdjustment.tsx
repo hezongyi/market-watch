@@ -16,7 +16,7 @@ type Props = {
   remember(attempt?: PendingAmendment): Promise<void>;
 };
 
-type DraftRule = Rule & {stepId?: string};
+type DraftRule = Rule & {stepId?: string; original?: Step; originalAction?: string};
 
 const messages: Record<string, string> = {
   POSITION_CHANGED: "持仓或止损已变化，请先核对订单",
@@ -36,6 +36,7 @@ export default function PlanAdjustment({plan, accountId, accountLabel, disabled,
   const [version,setVersion] = useState(plan.version);
   const [baseSpec,setBaseSpec] = useState(plan.spec);
   const [extra,setExtra] = useState<DraftRule[]>([]);
+  const [editableIds,setEditableIds] = useState<string[]>([]);
   const [template,setTemplate] = useState<{source: Pick<Recipe,"template_id"|"version">; count:number}>();
   const [review, setReview] = useState<AmendmentReview | undefined>(attempt?.review);
   const [busy, setBusy] = useState(false);
@@ -64,20 +65,22 @@ export default function PlanAdjustment({plan, accountId, accountLabel, disabled,
       const approved=new Set(plan.approved_spec?.steps.map(s=>s.id));
       const rules:DraftRule[]=[];
       const entryId = saved.spec.steps.find(step=>step.intent.action==="open")?.id;
-      const steps=saved.spec.steps.filter(s=>{
+      for (const s of saved.spec.steps) {
         const i=s.intent,c=s.condition;
         if(approved.has(s.id)||!c||!["mt4_r_v1","mt4_exit_v1"].includes(c.source??"")
           || !["at_or_above","at_or_below"].includes(c.kind)||s.priority||s.targets?.length||s.trigger
-          || !i.position_step || i.position_step!==entryId || (s.after && s.after!==entryId))return true;
+          || (c.source==="mt4_r_v1" && c.kind!=="at_or_above")
+          || !i.position_step || i.position_step!==entryId || (s.after && s.after!==entryId))continue;
         const action=i.original_fraction?"part":i.close_remaining?"all":
           i.sl_policy==="entry_break_even_v1"?"be":i.sl?"stop":undefined;
-        if(!action)return true;
+        if(!action)continue;
         rules.push({stepId:s.id,value:c.threshold??"",unit:c.source==="mt4_r_v1"?"r":c.kind==="at_or_below"?"below":"above",
-          action,stop:i.sl,percent:i.original_fraction?String(Number(i.original_fraction)*100):"",afterEntry:!!s.after});
-        return false;
-      });
+          action,stop:i.sl,percent:i.original_fraction?String(Number(i.original_fraction)*100):"",afterEntry:!!s.after,
+          original:s,originalAction:action});
+      }
       setExtra(rules);
-      setBaseSpec({...saved.spec,steps});
+      setEditableIds(rules.flatMap(rule=>rule.original?[rule.original.id]:[]));
+      setBaseSpec(saved.spec);
     }
     resetRequest(); setDraft(undefined); setReview(undefined); setError("");
   }
@@ -90,16 +93,32 @@ export default function PlanAdjustment({plan, accountId, accountLabel, disabled,
     if (!entry) throw new Error("无法核对原始入场");
     const {symbol,rule_version,max_loss_usd,max_spread,max_deviation} = entry.intent;
     const base = {symbol,rule_version,max_loss_usd,max_spread,max_deviation,position_step:entry.id};
-    const steps: Step[] = baseSpec.steps.map(s => ({...s,module:s.module ??
-      (s.intent.action === "modify" ? "protection" : s.intent.action === "close" ? "exit" : "entry")}));
+    const restored = new Map<string,Step>();
+    const additions = extra.map(rule=>{
+      const original=rule.original;
+      const i=original?.intent ?? entry.intent;
+      const [change]=exitSteps([rule],{symbol:i.symbol,rule_version:i.rule_version,max_loss_usd:i.max_loss_usd,
+        max_spread:i.max_spread,max_deviation:i.max_deviation},entry.id);
+      const step:Step = {...original,...change,id:rule.stepId ?? crypto.randomUUID(),
+        module:change.intent.action==="modify"?"protection":"exit"};
+      if (original && rule.originalAction===rule.action) {
+        step.condition={...original.condition,...change.condition!};
+        step.intent={...original.intent,...change.intent};
+      }
+      if(original)restored.set(original.id,step);
+      return step;
+    });
+    const steps:Step[] = baseSpec.steps.flatMap(s => {
+      const edited=restored.get(s.id);
+      if(editableIds.includes(s.id))return edited?[edited]:[];
+      return [{...s,module:s.module ?? (s.intent.action==="modify"?"protection":s.intent.action==="close"?"exit":"entry")}];
+    });
     const condition = (threshold:string) => ({kind:"at_or_above",source:"mt4_r_v1",threshold});
     if (guard) steps.push({id:crypto.randomUUID(), after:entry.id, module:"protection", condition:condition(guard),
       intent:{...base,action:"modify",sl_policy:"entry_break_even_v1"}});
     if (exit) steps.push({id:crypto.randomUUID(), after:entry.id, module:"exit", condition:condition(exit),
       intent:{...base,action:"close",original_fraction:String(Number(share)/100)}});
-    const additions = exitSteps(extra,base,entry.id).map((step,index)=>({...step,id:extra[index].stepId ?? crypto.randomUUID(),
-      module:step.intent.action==="modify"?"protection" as const:"exit" as const}));
-    steps.push(...additions);
+    steps.push(...additions.filter((_,index)=>!extra[index].original));
     const stepIds = new Set(steps.map(step=>step.id));
     const source = baseSpec.template_source;
     const templateSource = template ? {...template.source,instances:[additions.slice(0,template.count).map(step=>step.id)]}

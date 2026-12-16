@@ -557,19 +557,21 @@ def test_same_ticket_ea_receipt_and_late_history(database, account_id, tmp_path)
     terminal.close()
 
 
-@pytest.mark.parametrize("repriced", [False, True])
-def test_gap_fill_above_budget_pauses_new_entries_and_preserves_actual_entry(database, account_id, tmp_path, repriced):
+@pytest.mark.parametrize("mode", ["gap", "repriced", "in_flight", "account", "unverified"])
+def test_gap_fill_above_budget_pauses_new_entries_and_preserves_actual_entry(database, account_id, tmp_path, mode):
     terminal = MockTerminal(tmp_path / "broker.db", snapshot().model_dump())
     with database.begin() as db:
         a = service.account(db, account_id)
         q = approved(db, a)
         rev = db.get(m.Revision, (q.plan_id,1))
-        pending = intent(order_type="buy_stop",price="1.10100",sl="1.10000",max_loss_usd="12")
+        pending = intent(order_type="buy_stop",price="1.10100",sl="1.10000",max_loss_usd="50" if mode in {"repriced", "account"} else "12")
         rev.spec = {**rev.spec,"steps":[{"id":"entry","intent":pending}]}
+        if mode == "account":
+            rev.spec = {**rev.spec, "max_account_risk_usd": "20"}
         service.submit_command(db,a,q)
     roundtrip(database,account_id,terminal)
     filled_price = "1.10200"
-    if repriced:
+    if mode in {"repriced", "in_flight"}:
         with database.begin() as db:
             a = service.account(db, account_id)
             current = a.snapshot["orders"][0]
@@ -585,20 +587,39 @@ def test_gap_fill_above_budget_pauses_new_entries_and_preserves_actual_entry(dat
                 digest=plan["digest"], idempotency_key="approve-reprice"))
             service.submit_command(db, a, s.SubmitCommand(account_id=a.id, plan_id=plan["id"], version=1,
                 step_id="reprice", idempotency_key="submit-reprice"))
-        _, receipt = roundtrip(database, account_id, terminal)
-        assert receipt["state"] == "succeeded"
-        # Within the budget at the approved new price, but not after the fill.
-        # The fill is still below the original buy stop at 1.10100.
-        filled_price = "1.10090"
+        if mode == "repriced":
+            _, receipt = roundtrip(database, account_id, terminal)
+            assert receipt["state"] == "succeeded"
+            # The fill is below the original buy stop but exceeds the newer 12 USD budget.
+            filled_price = "1.10090"
+        else:
+            with database.begin() as db:
+                frame = bridge.dispatch(db, service.account(db, account_id), 1)
+                assert frame["payload"]["action"] == "modify"
     with database.begin() as db:
         a=service.account(db,account_id)
         snap=terminal.snapshot()
+        if mode == "account":
+            filled_price = "1.10140"
+            snap["orders"].append({**snap["orders"][0], "ticket":"99", "open_price":"1.10100",
+                                   "order_type":"buy", "status":"position", "comment":None})
         snap["orders"][0].update(order_type="buy",status="position",open_price=filled_price)
+        if mode == "unverified":
+            snap["orders"][0]["comment"] = None
         snap["sequence"]=a.sequence+1
         bridge.sync(db,a,1,s.Snapshot(**snap))
         entry=db.scalar(select(m.Command).where(m.Command.plan_id==q.plan_id))
-        assert management.filled_order(db,a,entry)["open_price"]==filled_price
+        if mode != "unverified":
+            assert management.filled_order(db,a,entry)["open_price"]==filled_price
+        else:
+            assert db.scalar(select(m.Position.id)) is None
         ticket=snap["orders"][0]["ticket"]
-        assert a.snapshot["protection_conflicts"][ticket]["reason"]=="fill_exceeds_step_budget"
+        reason = {"account":"fill_exceeds_account_budget", "unverified":"fill_identity_unverified"}.get(mode,"fill_exceeds_step_budget")
+        assert a.snapshot["protection_conflicts"][ticket]["reason"]==reason
+        if mode == "in_flight":
+            bridge.receipt(db,a,1,s.Receipt(command_id=frame["command_id"],state="rejected",evidence={}))
+            snap["sequence"] += 1
+            bridge.sync(db,a,1,s.Snapshot(**snap))
+            assert a.snapshot["protection_conflicts"][ticket]["reason"]==reason
         assert "PROTECTION_CHANGED" in service.preview(db,a,db.get(m.Plan,q.plan_id))["issues"]
     terminal.close()

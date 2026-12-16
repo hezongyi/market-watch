@@ -54,6 +54,7 @@ class FileTerminal:
         snap = json.loads(path.read_text(encoding="utf-8-sig"))
         if snap["identity"] != self.identity or snap["identity"]["environment"] not in {"demo", "live"}:
             raise ValueError("MT4 terminal identity mismatch")
+        snap["file_ticket_identity_v1"] = True
         return snap
 
     def query(self, command_id):
@@ -64,6 +65,8 @@ class FileTerminal:
         snap = self.snapshot()
         if frame["identity"] != self.identity:
             raise ValueError("Bound identity mismatch")
+        if not snap.get("ticket_identity_v1") or not snap.get("pending_fill_identity_v1"):
+            raise PreconditionChanged("Terminal upgrade required for order identity")
         action = frame["payload"]
         order = next((o for o in snap["orders"] if o["ticket"] == action.get("ticket")), {})
         if action["action"] != "open":

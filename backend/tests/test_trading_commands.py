@@ -15,7 +15,8 @@ from alerts.trading.domain import check_intent, digest, order_hash
 
 def snapshot():
     at = now_ms()
-    return s.Snapshot(ticket_identity_v1=True, broker_credit="0", closed_net="0", cash_operations=[], broker_clock=at // 1000, identity={"broker": "mock", "server": "demo", "login": "123456",
+    return s.Snapshot(ticket_identity_v1=True, file_ticket_identity_v1=True, pending_fill_identity_v1=True,
+        broker_credit="0", closed_net="0", cash_operations=[], broker_clock=at // 1000, identity={"broker": "mock", "server": "demo", "login": "123456",
         "environment": "demo", "currency": "USD", "terminal_id": "isolated-mock"},
         sequence=1, captured_at=at, ea_online=True, broker_online=True, trading_allowed=True,
         balance="10000", equity="10000", free_margin="10000", instruments=[{
@@ -347,11 +348,12 @@ def test_legacy_ticket_approval_requires_preexisting_opening(database,account_id
         assert rev.digest==digest(rev.spec) and cancel["expected_order_hash"]==order_hash(order,legacy=True)
 
 
-def test_old_ea_cannot_open_without_protection_capability(database,account_id):
+@pytest.mark.parametrize("capability", ["ticket_identity_v1", "pending_fill_identity_v1", "file_ticket_identity_v1"])
+def test_mixed_executor_versions_cannot_open_without_protection_capability(database,account_id,capability):
     with database.begin() as db:
         acct=service.account(db,account_id)
         cmd=service.submit_command(db,acct,approved(db,acct))
-        acct.snapshot={**acct.snapshot,"ticket_identity_v1":False}
+        acct.snapshot={**acct.snapshot,capability:False}
         assert not bridge.dispatch(db,acct,1)
         assert db.get(m.Command,cmd["id"]).state=="rejected"
 

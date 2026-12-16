@@ -1,4 +1,5 @@
 """Only verified fills and explicit remainder evidence may extend the ticket chain."""
+from datetime import datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -18,6 +19,11 @@ def fill(db, cmd, order):
         return
     if db.scalar(select(m.Position.id).where(m.Position.account_id == cmd.account_id,
                                              m.Position.origin_key == cmd.id)):
+        return
+    if db.scalar(select(m.Position.id).where(m.Position.account_id == cmd.account_id,
+            m.Position.ticket == order["ticket"], m.Position.status != "closed").limit(1)):
+        # A replayed legacy fill must not create a second owner of a ticket
+        # already adopted by another plan, even if its origin key differs.
         return
     run = db.scalar(select(m.RuleRun).where(m.RuleRun.account_id == cmd.account_id,m.RuleRun.command_id == cmd.id))
     if run and run.position_id:
@@ -324,9 +330,14 @@ def attach_external(db, acct, plan, order, *, group=None):
     prior = {natural_key(acct.id,broker_fact(o)) for o in acct.snapshot.get("history",[])
              if o["ticket"]==order["ticket"] and o["status"]=="closed"}
     prior.update(natural_key(acct.id,facts) for facts in closed_evidence(db,acct,{order["ticket"]}))
+    clock = acct.snapshot.get("broker_clock")
+    try:
+        boundary = datetime.fromtimestamp(clock, timezone.utc).strftime("%Y-%m-%d %H:%M:%S") if clock else None
+    except (ValueError, OverflowError, OSError):
+        boundary = None
     db.add(m.PositionOrder(account_id=acct.id, position_id=pos.id, ticket=order["ticket"],
         symbol=order["symbol"], opened=order.get("open_time") or order["broker_time"],
-        facts={"order":order, "action":"attach","prior_exits":sorted(prior)}))
+        facts={"order":order, "action":"attach","prior_exits":sorted(prior),"broker_boundary":boundary}))
     db.add(m.Assignment(account_id=acct.id, position_id=pos.id, plan_id=plan.id, version=plan.version,
                         generation=1, started_at=now_ms()))
     db.flush()
@@ -489,10 +500,12 @@ def settle_broker_exits(db, acct, snapshot):
         if len(initial)!=1 or not stamp(initial[0].opened):
             continue
         leg=initial[0]
-        if leg.facts.get("action")=="attach" and "prior_exits" not in leg.facts:
-            # Old handoffs have no durable boundary between pre- and post-attach
-            # partial closes. Keep the assignment for manual reconciliation.
-            continue
+        if leg.facts.get("action")=="attach":
+            boundary = leg.facts.get("broker_boundary")
+            if not boundary or boundary < stamp(leg.opened):
+                # Old handoffs cannot distinguish a late pre-attach partial.
+                continue
+            exits = {key:f for key,f in exits.items() if f["ended"] > boundary}
         original=Decimal(leg.facts["order"]["lots"])
         for key in leg.facts.get("prior_exits",[]):
             exits.pop(key,None)

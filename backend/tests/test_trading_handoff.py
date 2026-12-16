@@ -1,16 +1,18 @@
 """Account-scoped, transactional ownership, preserving original fill facts."""
 from copy import deepcopy
+from datetime import datetime, timezone
 from decimal import Decimal
 
 import pytest
 from alerts.capabilities.context import CapabilityError
+from alerts.storage import now_ms
 from alerts.trading import management, positions, service
 from alerts.trading import models as m
 from alerts.trading import schemas as s
 from alerts.trading.domain import order_hash
 from sqlalchemy import select
 from test_trading_commands import account_id as demo_account
-from test_trading_commands import snapshot
+from test_trading_commands import approved, intent, snapshot
 from test_trading_management import roundtrip
 from test_trading_revisions import open_once, quote, spec, steps
 
@@ -366,7 +368,8 @@ def test_broker_exit_conserves_ownership(database,account_id,change):
     order=external_order("99")
     with database.begin() as db:
         acct=service.account(db,account_id)
-        acct.snapshot={**acct.snapshot,"orders":[order]}
+        acct.snapshot={**acct.snapshot,"orders":[order],
+                       "broker_clock":int(datetime(2026,12,15,10,15,tzinfo=timezone.utc).timestamp())}
         q=prepare(db,acct,external_spec([order]))
         service.apply_plan(db,acct,q)
     closed=dict(order,status="closed",close_price=order["sl"],open_time=order["broker_time"],
@@ -479,8 +482,8 @@ def test_durable_precondition_refusal_survives_transport_loss(database,account_i
         assert not (tmp_path/"command.tsv").exists()
 
 
-@pytest.mark.parametrize("before,legacy", [(True,False),(False,False),(True,True)])
-def test_settlement_uses_only_managed_bridge_exits(database,account_id,before,legacy):
+@pytest.mark.parametrize("before,legacy,late", [(True,False,False),(False,False,False),(True,True,False),(True,False,True)])
+def test_settlement_uses_only_managed_bridge_exits(database,account_id,before,legacy,late):
     from alerts.trading import bridge
 
     order=external_order("99")
@@ -491,20 +494,53 @@ def test_settlement_uses_only_managed_bridge_exits(database,account_id,before,le
     with database.begin() as db:
         acct=service.account(db,account_id)
         snap=snapshot().model_dump()
-        snap.update(sequence=2,orders=[order],history=[part] if before else [])
+        snap.update(sequence=2,orders=[order],history=[part] if before and not late else [],
+                    broker_clock=int(datetime(2026,12,15,11 if before else 10,30,tzinfo=timezone.utc).timestamp()))
         bridge.sync(db,acct,1,s.Snapshot.model_validate(snap))
         service.apply_plan(db,acct,prepare(db,acct,external_spec([order])))
         if legacy:
             leg=db.scalar(select(m.PositionOrder))
-            leg.facts={key:value for key,value in leg.facts.items() if key!="prior_exits"}
-        snap.update(sequence=3,orders=[dict(order,lots="0.05")],history=[part])
+            leg.facts={key:value for key,value in leg.facts.items() if key not in {"prior_exits","broker_boundary"}}
+        snap.update(sequence=3,orders=[dict(order,lots="0.05")],history=[] if late else [part])
         bridge.sync(db,acct,1,s.Snapshot.model_validate(snap))
     with database.begin() as db:
         acct=service.account(db,account_id)
         snap=snapshot().model_dump()
         final=dict(part,broker_time="2026.12.15 12:00:00")
-        snap.update(sequence=4,history=[part] if legacy else [part,final] if before else [final])
+        snap.update(sequence=4,history=[part] if legacy or late else [part,final] if before else [final])
         bridge.sync(db,acct,1,s.Snapshot.model_validate(snap))
-        assert db.scalar(select(m.Position)).status==("open" if legacy else "closed")
-        if legacy:
+        assert db.scalar(select(m.Position)).status==("open" if legacy or late else "closed")
+        if legacy or late:
             assert db.scalar(select(m.Assignment)).ended_at is None
+
+
+def test_legacy_pending_fill_replay_keeps_the_plan_that_adopted_the_position(database,account_id,tmp_path):
+    from alerts.trading import bridge
+
+    terminal=MockTerminal(tmp_path/"broker.db",snapshot().model_dump())
+    try:
+        with database.begin() as db:
+            acct=service.account(db,account_id)
+            q=approved(db,acct)
+            rev=db.get(m.Revision,(q.plan_id,1))
+            rev.spec={**rev.spec,"steps":[{"id":"entry","intent":intent(order_type="buy_stop",price="1.10100")}]}
+            service.submit_command(db,acct,q)
+        frame,_=roundtrip(database,account_id,terminal)
+        snap=terminal.snapshot()
+        live={**snap["orders"][0],"status":"position","order_type":"buy"}
+        with database.begin() as db:
+            acct=service.account(db,account_id)
+            service.control_plan(db,acct,s.ControlPlan(account_id=acct.id,plan_id=q.plan_id,version=1,
+                control="stop_management",idempotency_key="stop-old-entry"))
+            # Legacy versions recorded this event without Position or Assignment rows.
+            service.event(db,acct,"broker_entry_filled",{"order":live},key="fill:"+frame["command_id"],
+                          plan_id=q.plan_id,command_id=frame["command_id"])
+            acct.snapshot={**acct.snapshot,"orders":[live]}
+            target=prepare(db,acct,external_spec([live]))
+            service.apply_plan(db,acct,target)
+            bridge.sync(db,acct,1,s.Snapshot(**{**snap,"orders":[live],"sequence":acct.sequence+1,
+                                                "captured_at":now_ms(),"history_truncated":False}))
+            assert len(list(db.scalars(select(m.Position))))==1
+            assert [row.plan_id for row in db.scalars(select(m.Assignment).where(m.Assignment.ended_at.is_(None)))]==[target.plan_id]
+    finally:
+        terminal.close()

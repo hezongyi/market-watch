@@ -413,7 +413,14 @@ const server = http.createServer(async (req, res) => {
    assert.equal(protection.intent.sl,'1.10020');
    assert.equal(protection.condition.source,'mt4_exit_v1');
    assert.equal(protection.condition.threshold,plan.version===1?'1.10750':'1.10900');
-   if(plan.version===1)assert.deepEqual(body.spec.template_source,{template_id:'be',version:1,instances:[[protection.id]]});
+   if(plan.version===1) {
+    assert.deepEqual(body.spec.template_source,{template_id:'be',version:1,instances:[[protection.id]]});
+    Object.assign(exit.intent,{max_spread:'0.00001',max_loss_usd:'11',small_share_policy:'close_remaining'});
+   } else {
+    assert.equal(exit.intent.max_spread,'0.00001');
+    assert.equal(exit.intent.max_loss_usd,'11');
+    assert.equal(exit.intent.small_share_policy,'close_remaining');
+   }
    assert.deepEqual(body.spec.steps[0].intent,intent);
    Object.assign(plan,{version:plan.version+1,digest:'b'.repeat(64),spec:body.spec});
    return json(plan);
@@ -427,10 +434,11 @@ const server = http.createServer(async (req, res) => {
    assert.equal(body.approved_version,1);
    if(!amendmentRequest){
     amendmentRequest=raw;
-    Object.assign(plan,{approved_version:plan.version,approved_spec:plan.spec});
+    if(!process.env.MOBILE_AMENDMENT_CONFLICT) Object.assign(plan,{approved_version:plan.version,approved_spec:plan.spec});
     return json({detail:'timeout'},504);
    }
    assert.equal(raw,amendmentRequest);
+   if(process.env.MOBILE_AMENDMENT_CONFLICT) return json({code:'REVIEW_CHANGED',detail:'持仓已变化，请重新审阅'},409);
    return json(plan);
   }
  }
@@ -544,9 +552,12 @@ const server = http.createServer(async (req, res) => {
     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
    },{theme,font});
    const key=process.env.MOBILE_PARITY?[width,theme,font,name].join('-'):'overview-'+[width,theme,font].join('-');
-   const surface=await dialog().count()?dialog():trade;
    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),key+' page overflow');
-   if(name!=='chart')assert(await surface.evaluate(el=>el.scrollWidth<=el.clientWidth+1),key+' content overflow');
+   if(name!=='chart')assert(await page.evaluate(()=>{
+    const sheet=[...document.querySelectorAll('[role="dialog"]')].findLast(el=>el.clientWidth>0);
+    const surface=sheet ?? document.querySelector('.trading-page');
+    return !!surface && surface.scrollWidth<=surface.clientWidth+1;
+   }),key+' content overflow');
    await page.screenshot({path:path.join(out,key+'.png'),animations:'disabled'});
   }
   await page.setViewportSize(original);
@@ -856,6 +867,16 @@ const server = http.createServer(async (req, res) => {
    await trade.getByRole('tab',{name:'计划',exact:true}).click();
    await trade.locator('.plan-list button').first().click();
    await button('核对批准结果').click();
+   if(process.env.MOBILE_AMENDMENT_CONFLICT) {
+    await expect(dialog().getByRole('alert')).toContainText('持仓已变化，请重新审阅');
+    await expect(button('返回调整')).toBeVisible();
+    await expect(button('核对批准结果')).toHaveCount(0);
+    assert.equal(plan.approved_version,1);
+    assert.equal(requests.filter(r=>r.path.endsWith('/apply')).length,2);
+    assert.deepEqual(errors,[]);
+    console.log('Mobile recovered amendment conflict passed');
+    return;
+   }
    await expect.poll(()=>plan.approved_version).toBe(4);
    await expect(dialog().locator('.plan-amend')).toHaveCount(0);
    assert.equal(requests.filter(r=>r.path.endsWith('/apply')).length,2);
@@ -1460,8 +1481,9 @@ const server = http.createServer(async (req, res) => {
    await expect(page.getByRole('button',{name:'重新定位成交'})).toHaveAttribute('aria-pressed','true',{timeout:30000});
    await visible();await page.screenshot({path:path.join(out,'trade-chart-m1.png')});
    await page.getByRole('button',{name:'返回历史订单'}).click();
-   await expect(trade.getByRole('tab',{name:'历史',exact:true})).toHaveAttribute('aria-selected','true');
    await expect(dialog()).toHaveAccessibleName('历史订单详情');
+   await close();
+   await expect(trade.getByRole('tab',{name:'历史',exact:true})).toHaveAttribute('aria-selected','true');
    assert.deepEqual(errors,[]);console.log('focused archive chart passed');return;
   }
   await page.goto('http://127.0.0.1:' + server.address().port + '/m/more');
@@ -2054,10 +2076,10 @@ const server = http.createServer(async (req, res) => {
   await assertTradeVisible();
   await page.screenshot({path:path.join(out,'archive-chart-located-375.png')});
   await page.getByRole('button',{name:'返回历史订单'}).click();
-  await expect(trade.getByRole('tab',{name:'历史',exact:true})).toHaveAttribute('aria-selected','true');
   await expect(dialog()).toHaveAccessibleName('历史订单详情');
   await expect(dialog()).toContainText('EURUSD');
   await close();
+  await expect(trade.getByRole('tab',{name:'历史',exact:true})).toHaveAttribute('aria-selected','true');
   await expect(choose.locator('.trading-account-login')).toHaveText(archived.display_login);
   await expect(trade.getByText('EURUSD',{exact:true})).toBeVisible();
   assert.deepEqual(errors, []);

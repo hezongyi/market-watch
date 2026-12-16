@@ -111,6 +111,8 @@ class Snapshot(Input):
     broker_credit: Price | None = None
     closed_net: Price | None = None
     ticket_identity_v1: bool = False
+    file_ticket_identity_v1: bool = False
+    pending_fill_identity_v1: bool = False
     pending_expiry_v1: bool = False
     broker_clock: int | None = Field(default=None, ge=0)
     cash_operations: list[CashOperation] | None = None

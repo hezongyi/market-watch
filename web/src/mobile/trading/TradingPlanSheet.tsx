@@ -209,7 +209,10 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
   if (adjusting || pendingAmendment) return <PlanAdjustment summary={spec => <PlanSummary spec={spec} showTitle={false}/>}
     plan={adjusting ?? plan} accountId={accountId} accountLabel={accountLabel} attempt={pendingAmendment}
     remember={async attempt => {
-      if (!attempt) setRestoredAttempt(undefined);
+      if (!attempt) {
+        if (pendingAmendment) setAdjusting(current => current ?? plan);
+        setRestoredAttempt(undefined);
+      }
       await session.rememberAmendment(amendmentKey, attempt);
     }}
     disabled={disabled} busyChanged={busyChanged} dirtyChanged={dirtyChanged}
