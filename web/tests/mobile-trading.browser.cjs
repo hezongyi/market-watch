@@ -37,7 +37,7 @@ if(process.env.MOBILE_OVERVIEW_ONLY){
  plan.rules=['guard','half'].map((step_id,i)=>({step_id,module:i?'exit':'protection',ticket:'12345678',
    label:i?'减仓':'保本',entry:'1.10010',initial_sl:'1.09000',level:i?'1.12030':'1.11020',side:'Bid',
    comparison:'≥',state:i?'waiting':'completed',quote:'1.11525',observed_at:Date.now(),progress_r:'1.5'}));
- plan.timeline=[{id:'receipt',kind:'command_succeeded',payload:{},observed_at:Date.now()}];
+ plan.timeline=[{id:'noop',kind:'capture_protection_noop',payload:{ticket:'12345678',current_sl:'1.10300',target_sl:'1.10400'},observed_at:Date.now()},{id:'receipt',kind:'command_succeeded',payload:{},observed_at:Date.now()}];
 }
 if (process.env.MOBILE_HANDOFF_ONLY) {
  account.snapshot.orders.push({...account.snapshot.orders[0],ticket:"12345679",lots:"0.10",expected_order_hash:"c".repeat(64)});
@@ -518,6 +518,9 @@ const server = http.createServer(async (req, res) => {
     await expect(dialog()).toContainText('风险基准止损');
     await button(/过程记录/).click();
     await expect(dialog().getByText('值守记录',{exact:true})).toBeVisible();
+    await dialog().getByText('保留原止损',{exact:true}).click();
+    await expect(dialog()).toContainText('候选价没有收紧风险');
+    await shot('timeline-proof');
     const back=()=>page.evaluate(()=>window.dispatchEvent(new Event('mw-mobile-back',{cancelable:true})));
     await back();
     await button(/管理持仓.*有效止损/).click();

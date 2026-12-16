@@ -1,4 +1,5 @@
 import { CircleAlert, CircleCheck } from "lucide-react";
+import { price } from "./format";
 import { displayTime } from "../displayTime";
 import TradingDisclosure from "./TradingDisclosure";
 import { actions, eventLabels, type Plan, type TradingEvent } from "./trading";
@@ -14,10 +15,31 @@ function eventLabel(event: TradingEvent, plan: Plan) {
   return (control || eventLabels[event.kind] || event.kind) + (action ? " · " + action : "");
 }
 
+const reasons:Record<string,string>={
+  REDUCTION_PRIORITY:"减仓优先，本次不再加仓",CLOSE_PRIORITY:"清仓优先，跳过重复动作",
+  GROUP_EXIT_PRIORITY:"整组退出优先",MANUAL_REDUCTION:"已按手工减仓更新余量，冲突规则停用",
+  verified_flat:"券商已确认全部平仓",QUOTE_STALE:"报价已过期，等待新报价",
+  RESULT_UNKNOWN:"回执待核对，请勿重复提交",ALREADY_PROTECTED:"已有止损提供同等或更强保护",
+};
+
+function decision(e:TradingEvent){
+  const p=e.payload??{};
+  const facts:string[]=[];
+  if(typeof p.version==="number") facts.push("版本 "+p.version);
+  if(typeof p.ticket==="string") facts.push("#"+p.ticket);
+  if(typeof p.reason==="string" && reasons[p.reason])facts.push(reasons[p.reason]);
+  if(e.kind==="capture_protection_noop" && typeof p.current_sl==="string" && typeof p.target_sl==="string"){
+    facts.push("原止损 "+price(p.current_sl)+"，候选止损 "+price(p.target_sl));
+    facts.push("候选价没有收紧风险，本次保留原止损，单次保护检查已结束。");
+  }
+  if(e.kind==="command_unknown")facts.push("等待按原指令核对，切勿重复提交。");
+  return facts;
+}
+
 export default function PlanWatchTimeline({ plan }: { plan: Plan }) {
   const check = plan.supervision;
   const events = (plan.timeline || []).filter(e => Number.isFinite(e.observed_at)).map(e => ({
-    id: e.id, label: eventLabel(e, plan), at: e.observed_at, kind: e.kind,
+    id:e.id, facts:decision(e), command:e.command_id, label: eventLabel(e, plan), at: e.observed_at, kind: e.kind,
   })).sort((a, b) => b.at - a.at);
   const hasChecks = check?.last_checked_at != null || check?.last_evaluated_at != null;
   if (!events.length && !hasChecks) return null;
@@ -27,7 +49,14 @@ export default function PlanWatchTimeline({ plan }: { plan: Plan }) {
       const warning = ["command_unknown", "command_rejected", "management_blocked", "protection_changed"].includes(node.kind);
       const Icon = warning ? CircleAlert : CircleCheck;
       return <li key={node.id} data-state={warning ? "review" : "done"}>
-        <Icon aria-hidden="true" /><span>{node.label}<time>{displayTime(node.at, true)}</time></span>
+        <Icon aria-hidden="true" /><span>
+          {node.facts.length || node.command ? <details>
+            <summary>{node.label}</summary>
+            {node.facts.map((fact,i)=><p key={i}>{fact}</p>)}
+            {node.command&&<p className="trading-hash">指令 {node.command}</p>}
+          </details>:node.label}
+          <time>{displayTime(node.at, true)}</time>
+        </span>
       </li>;
     })}</ol>;
   }

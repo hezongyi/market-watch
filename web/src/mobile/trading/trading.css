@@ -524,3 +524,6 @@
 .plan-templates small { color:var(--muted-foreground); line-height:1.55; }
 .plan-templates button { overflow-wrap:anywhere; white-space:normal; height:auto; min-height:40px; }
 .recipe-modules { display:flex; flex-wrap:wrap; gap:6px; }
+.plan-watch-timeline details { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.plan-watch-timeline summary { cursor: pointer; color: var(--accent); }
+.plan-watch-timeline details p { margin: 6px 0; line-height: 1.5; font-size: .92em; }
