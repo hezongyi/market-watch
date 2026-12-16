@@ -14,8 +14,13 @@ def attachment(db, acct, plan, spec):
     ref = spec.attached
     require_unclaimed(db,acct,ref.ticket,plan.id)
     order = next((o for o in acct.snapshot["orders"] if o["ticket"] == ref.ticket), None)
+    anchor_state = db.get(m.ConditionState, (plan.id, plan.version, "holding"))
+    anchor = (anchor_state.evidence.get("anchor") if anchor_state else None) or {}
+    legacy_approval = (bool(anchor) and ref.expected_order_hash == order_hash(anchor, legacy=True)
+                       and order is not None and order_hash(order) == order_hash(anchor))
     if (not order or order["status"] != "position" or order["symbol"] != ref.symbol
-            or order_hash(order) != ref.expected_order_hash or Decimal(order["sl"]) <= 0):
+            or (order_hash(order) != ref.expected_order_hash and not legacy_approval)
+            or Decimal(order["sl"]) <= 0):
         fail("TICKET_CONFLICT", "持仓已变化或缺少止损，请重新选择")
     if db.scalar(select(m.Assignment.position_id).join(m.Position, m.Assignment.position_id == m.Position.id)
             .where(m.Position.account_id == acct.id, m.Position.ticket == ref.ticket,
@@ -81,6 +86,7 @@ def level_observation(order, quote, condition):
 def reconcile_holding(db, acct, plan):
     from ..capabilities.context import CapabilityError
     from .management import remaining_position
+    from .reconciliation import matches
     from .service import event
 
     row = db.get(m.ConditionState, (plan.id, plan.approved_version, "holding"))
@@ -93,21 +99,24 @@ def reconcile_holding(db, acct, plan):
     anchor = row.evidence["anchor"]
     try:
         ticket, qty, commands = remaining_position(db, plan.id, plan.approved_version, anchor)
-        live = next((o for o in acct.snapshot["orders"] if o["ticket"] == ticket), None)
-        if not live:
-            closed = [o for o in acct.snapshot["history"] if o["ticket"] == ticket and o["status"] == "closed"
-                      and o["symbol"] == anchor["symbol"] and o["order_type"] == anchor["order_type"]]
-            if sum(Decimal(o["lots"]) for o in closed) == qty:
-                fail("POSITION_CLOSED", "Closed in broker history")
-            fail("POSITION_UNVERIFIED", "Missing broker position")
         expected = anchor
         for cmd in commands:
             if cmd.payload.get("ticket") == ticket and cmd.payload["action"] == "modify":
                 expected = cmd.result["order"]
             if cmd.result.get("remaining_ticket") == ticket:
                 expected = cmd.result["remaining_order"]
-        if (live["status"] != "position" or live["symbol"] != anchor["symbol"] or
-                live["order_type"] != anchor["order_type"] or Decimal(live["lots"]) != qty
+        live = next((o for o in acct.snapshot["orders"] if o["ticket"] == ticket), None)
+        if not live:
+            # A partial close before takeover can be identical in quantity to
+            # the managed remainder. Only verified settlement may mark it flat.
+            closed = db.scalar(select(m.Position.id).join(m.Assignment,
+                (m.Assignment.position_id == m.Position.id) & (m.Assignment.account_id == m.Position.account_id))
+                .where(m.Position.account_id == acct.id, m.Position.status == "closed",
+                       m.Assignment.plan_id == plan.id, m.Assignment.version == plan.approved_version))
+            if closed:
+                fail("POSITION_CLOSED", "Closed by verified broker settlement")
+            fail("POSITION_UNVERIFIED", "Missing broker position")
+        if (live["status"] != "position" or not matches(expected, live) or Decimal(live["lots"]) != qty
                 or Decimal(live["sl"]) <= 0 or any(Decimal(live[k]) != Decimal(expected[k])
                                                     for k in ("sl", "tp", "open_price"))):
             fail("MANUAL_POSITION_CONFLICT", "Position changed outside plan")

@@ -543,6 +543,14 @@ def test_account_scoped_evidence_after_bk68(pg):
     engine,factory=pg
     cfg=Config("alembic.ini")
     command.upgrade(cfg,"bk68_oms_templates")
+    # Historical revisions use current ORM tables on a fresh install. Recreate
+    # the constraint layout of an already deployed bk68 database.
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE trading_position_orders DROP CONSTRAINT IF EXISTS fk_position_orders_command_account"))
+        conn.execute(text("ALTER TABLE trading_position_orders DROP CONSTRAINT IF EXISTS fk_position_orders_archive_account"))
+        conn.execute(text("ALTER TABLE trading_rule_runs DROP CONSTRAINT IF EXISTS fk_rule_runs_command_account"))
+        conn.execute(text("ALTER TABLE trading_commands DROP CONSTRAINT IF EXISTS uq_trading_commands_account_id"))
+        conn.execute(text("ALTER TABLE trading_archive_orders DROP CONSTRAINT IF EXISTS uq_trading_archive_orders_account_id"))
     with factory.begin() as db:
         for aid in ("a","b"):
             db.add(m.Account(id=aid,identity={"login":aid},token_hash=bridge.digest_token(aid),snapshot={}))
@@ -558,6 +566,8 @@ def test_account_scoped_evidence_after_bk68(pg):
                          request_id="q",expires_at=0,intent_hash="a"*64,payload={}))
         db.add(m.ArchiveOrder(id="arch",account_id="b",ticket="1",kind="closed",symbol="EURUSD",facts={}))
     command.upgrade(cfg,"head")
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "bk69_oms_account_evidence"
     for field,model in [
         ("fk_position_orders_command_account",m.PositionOrder(account_id="a",position_id="p",command_id="cmd",
             ticket="1",symbol="EURUSD",facts={})),
@@ -570,3 +580,49 @@ def test_account_scoped_evidence_after_bk68(pg):
             db.add(model)
             db.flush()
         assert exc.value.orig.diag.constraint_name==field
+
+
+def test_bk68_repairs_missing_pending_fill_and_remainder_links(pg):
+    from alerts.trading import positions
+    from alerts.trading.handoff import verified_order
+
+    _, factory = pg
+    cfg = Config("alembic.ini")
+    command.upgrade(cfg, "bk68_oms_templates")
+    pending = dict(ticket="1", symbol="EURUSD", order_type="sell_stop", lots="0.10",
+        open_price="1.10000", sl="1.10400", tp="0", status="pending", broker_time="2026.12.15 10:00:00")
+    fill = dict(pending, order_type="sell", status="position", broker_time="2026.12.15 10:10:00")
+    remainder = dict(fill, ticket="2", lots="0.05")
+    with factory.begin() as db:
+        acct = m.Account(id="legacy",identity={"login":"demo"},token_hash=bridge.digest_token("demo"),
+            snapshot={"orders":[remainder], "history":[]})
+        db.add(acct)
+        db.flush()
+        db.add(m.Plan(id="legacy",account_id=acct.id,state="active",version=1,approved_version=1))
+        db.flush()
+        db.add(m.Revision(account_id=acct.id,plan_id="legacy",version=1,spec={},digest="a"*64))
+        db.add(m.TradingGroup(id="old-group",account_id=acct.id,symbol="EURUSD",direction="sell"))
+        db.flush()
+        for key,action,result in [
+            ("open","open",{"order":pending}),
+            ("reduce","close",{"closed_lots":"0.05","remaining_ticket":"2","remaining_order":remainder}),
+            ("modify","modify",{"order":remainder}),
+        ]:
+            db.add(m.Command(id=key,plan_id="legacy",account_id=acct.id,version=1,step_id=key,
+                state="succeeded",request_id=key,expires_at=0,intent_hash="a"*64,
+                payload={"action":action,"ticket":"1","lots":"0.05"},result=result))
+        db.flush()
+        db.add(m.Event(account_id=acct.id,plan_id="legacy",command_id="open",source_key="fill:open",
+            kind="broker_entry_filled",payload={"order":fill}))
+        db.add(m.Position(id="old-position",account_id=acct.id,source_plan_id="legacy",group_id="old-group",
+            ticket="2",anchor=fill,origin_key="open",remaining_lots="0.05"))
+        db.flush()
+        db.add(m.PositionOrder(account_id=acct.id,position_id="old-position",command_id="modify",
+            ticket="2",symbol="EURUSD",opened=remainder["broker_time"],facts={"action":"modify","order":remainder}))
+    command.upgrade(cfg,"head")
+    with factory.begin() as db:
+        acct = db.get(m.Account, "legacy")
+        for _ in range(2):
+            positions.restore_missing_legacy_links(db,acct)
+        assert set(db.scalars(select(m.PositionOrder.command_id))) == {"open","reduce","modify"}
+        assert verified_order(db,acct,db.get(m.Position,"old-position"))["ticket"] == "2"

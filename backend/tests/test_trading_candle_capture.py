@@ -456,7 +456,8 @@ def pending_capture(capture_setup):
     db, acct, plan, cmd, samples, at = capture_setup
     order = {"ticket": "51", "symbol": "EURUSD", "order_type": "sell_stop", "lots": "0.04",
              "open_price": cmd.payload["price"], "sl": cmd.payload["sl"], "tp": "0",
-             "status": "pending", "broker_time": "native"}
+             "status": "pending", "broker_time": "native", "open_time": "native",
+             "comment": "MW:" + cmd.id[:20]}
     cmd.state, cmd.result = "succeeded", {"order": order}
     acct.snapshot = {**acct.snapshot, "orders": [order]}
     management.tick(db, acct)
@@ -477,6 +478,17 @@ def test_reused_pending_ticket_is_never_cancelled(pending_capture, mode):
     management.tick(db,acct)
     assert db.query(m.Command).count()==1
     assert db.get(m.ConditionState,(plan.id,1,"entry")).evidence["reason"]=="TICKET_CONFLICT"
+
+
+def test_reused_pending_ticket_cannot_claim_a_new_position(pending_capture):
+    db, acct, plan, order, _, _ = pending_capture
+    acct.snapshot = {**acct.snapshot, "orders": [dict(order, status="position", order_type="sell",
+        open_time="different-opening", comment="unrelated")]}
+    management.tick(db, acct)
+    state = db.get(m.ConditionState, (plan.id, 1, "entry")).evidence
+    assert not state.get("filled")
+    assert state["reason"] == "TICKET_CONFLICT"
+    assert db.query(m.Command).count() == 1
 
 
 @pytest.mark.parametrize("mode", ["expire", "pause", "resize"])

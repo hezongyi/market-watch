@@ -128,11 +128,12 @@ def _advance(db, acct, plan, spec, step, state, at):
     if snap.get("reconcile_next_snapshot"):
         state["waiting_for"] = "DEPENDENCY_PENDING"
         return False
+    from .reconciliation import matches, same_opening
+
     live = next((o for o in snap.get("orders", []) if o["ticket"] == ticket), None)
-    if live and order and live["status"] == order["status"] and (
-            (live.get("open_time") or live["broker_time"]) != (order.get("open_time") or order["broker_time"])):
-        fail("TICKET_CONFLICT", "Original capture ticket has been reused")
-    history = [o for o in snap.get("history", []) if o["ticket"] == ticket]
+    if live and order and not matches(order, live, command_id=cmd.id):
+        fail("TICKET_CONFLICT", "无法确认当前订单属于原入场指令")
+    history = [o for o in snap.get("history", []) if order and matches(order, o, command_id=cmd.id)]
     closed = [o for o in history if o["status"] == "closed"]
     if closed or (live and live["status"] == "position") or (order and order["status"] == "position"):
         state.update(filled=True, triggered=True, consumed=True)
@@ -152,7 +153,11 @@ def _advance(db, acct, plan, spec, step, state, at):
             return False
         state.update(ticket=ticket, lots=str(qty))
         live = next((o for o in snap["orders"] if o["ticket"] == ticket), None)
-        closed = [o for o in snap.get("history", []) if o["ticket"] == ticket and o["status"] == "closed"]
+        remainder = next((c.result["remaining_order"] for c in reversed(commands)
+                          if c.result.get("remaining_ticket") == ticket), None)
+        anchor = remainder or order
+        closed = [o for o in snap.get("history", []) if o["ticket"] == ticket and o["status"] == "closed"
+                  and (matches(order, o, command_id=cmd.id) if remainder is None else same_opening(anchor, o))]
         if not live:
             if (closed and order and
                     sum(Decimal(o["lots"]) for o in closed) == (Decimal(order["lots"]) if ticket == order["ticket"] else qty) and
@@ -170,6 +175,8 @@ def _advance(db, acct, plan, spec, step, state, at):
         opened=live.get("open_time") or live["broker_time"]
         if state.get("filled_opened") and state["filled_opened"]!=opened and state.get("filled_ticket")==ticket:
             fail("TICKET_CONFLICT","Filled capture ticket has been reused")
+        if remainder and not same_opening(remainder, live):
+            fail("TICKET_CONFLICT", "The confirmed remainder has a different opening identity")
         state.update(filled_opened=opened, filled_ticket=ticket)
         state["current_sl"] = live["sl"]
         for confirmed in commands:

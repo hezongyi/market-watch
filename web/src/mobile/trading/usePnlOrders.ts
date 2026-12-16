@@ -33,8 +33,12 @@ export function usePnlOrders(account: Account | undefined, active: boolean) {
     return () => controller.abort();
   }, [active, account, paged, retry]);
   const source = paged ? saved?.id === account?.id ? saved : undefined : account;
+  const outdated = paged && (!source || source.generation !== account?.generation
+    || (source.observed_at ?? 0) < (account?.observed_at ?? 0)
+    || (source.snapshot.captured_at ?? 0) < (account?.snapshot.captured_at ?? 0));
   return {orders: source?.snapshot.orders ?? account?.snapshot.orders ?? [], complete: !!source,
+    snapshot: source?.snapshot,
     observedAt: source?.observed_at, snapshotComplete: source?.snapshot.complete,
-    outdated: paged && (source?.observed_at !== account?.observed_at || source?.generation !== account?.generation || source?.snapshot.captured_at !== account?.snapshot.captured_at),
+    outdated,
     error: paged ? error : "", retry: () => setRetry(value => value + 1)};
 }

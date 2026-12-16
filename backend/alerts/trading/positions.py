@@ -387,10 +387,15 @@ def active_legacy_tickets(db, acct, plan_id=None):
 
 def restore_legs(db, acct, source, pos):
     """The verified receipt chain is authoritative, never ticket numbering."""
-    link(db, source, pos, pos.anchor, remaining=pos.anchor["lots"])
+    existing = set(db.scalars(select(m.PositionOrder.command_id).where(
+        m.PositionOrder.account_id==acct.id,m.PositionOrder.position_id==pos.id,
+        m.PositionOrder.command_id.is_not(None))))
+    if source.id not in existing:
+        link(db, source, pos, pos.anchor, remaining=pos.anchor["lots"])
     for cmd in db.scalars(select(m.Command).where(m.Command.account_id==acct.id,
             m.Command.plan_id==source.plan_id,m.Command.version==source.version,m.Command.state=="succeeded")):
-        if cmd.payload["action"]=="close" and (cmd.result or {}).get("remaining_order"):
+        if (cmd.id not in existing and cmd.payload["action"]=="close" and
+                (cmd.result or {}).get("remaining_order")):
             rest=cmd.result["remaining_order"]
             link(db,cmd,pos,rest,cmd.payload["ticket"],remaining=rest["lots"])
 
@@ -400,19 +405,25 @@ def restore_missing_legacy_links(db,acct):
     from ..capabilities.context import CapabilityError
     from .management import remaining_position
 
-    linked=select(m.PositionOrder.position_id).where(m.PositionOrder.account_id==acct.id,
-        m.PositionOrder.command_id.is_not(None))
     for pos,source in db.execute(select(m.Position,m.Command).join(m.Command,
             (m.Command.id==m.Position.origin_key)&(m.Command.account_id==m.Position.account_id))
             .where(m.Position.account_id==acct.id,m.Position.status=="open",
-                   m.Position.source_plan_id==m.Command.plan_id,m.Command.state=="succeeded",
-                   m.Position.id.not_in(linked))):
+                   m.Position.source_plan_id==m.Command.plan_id,m.Command.state=="succeeded")):
         rev=db.get(m.Revision,(source.plan_id,source.version))
-        if (not rev or rev.spec.get("schema_version",1)!=1 or source.payload.get("action")!="open"
-                or (source.result or {}).get("order")!=pos.anchor):
+        if not rev or rev.spec.get("schema_version",1)!=1 or source.payload.get("action")!="open":
+            continue
+        original=(source.result or {}).get("order")
+        if not original:
+            continue
+        if original!=pos.anchor and original.get("status")=="pending":
+            fill_event=db.scalar(select(m.Event).where(m.Event.account_id==acct.id,
+                m.Event.source_key=="fill:"+source.id))
+            if not fill_event or (fill_event.payload.get("order") or {})!=pos.anchor:
+                continue
+        elif original!=pos.anchor:
             continue
         try:
-            ticket,qty,_=remaining_position(db,source.plan_id,source.version,pos.anchor,single_entry=True)
+            ticket,qty,_=remaining_position(db,source.plan_id,source.version,original,single_entry=True)
         except CapabilityError:
             continue
         if ticket==pos.ticket and qty==Decimal(pos.remaining_lots):
@@ -478,6 +489,10 @@ def settle_broker_exits(db, acct, snapshot):
         if len(initial)!=1 or not stamp(initial[0].opened):
             continue
         leg=initial[0]
+        if leg.facts.get("action")=="attach" and "prior_exits" not in leg.facts:
+            # Old handoffs have no durable boundary between pre- and post-attach
+            # partial closes. Keep the assignment for manual reconciliation.
+            continue
         original=Decimal(leg.facts["order"]["lots"])
         for key in leg.facts.get("prior_exits",[]):
             exits.pop(key,None)

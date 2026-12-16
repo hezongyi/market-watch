@@ -1,4 +1,4 @@
-import { writeSnapshot, type Profile } from "../cache";
+import { dropSnapshot, readSnapshot, writeSnapshot, type Profile } from "../cache";
 import { api } from "../../api";
 
 export type Order = { position?: import("./PositionOrigin").PositionInfo; ticket: string; symbol: string; order_type: string; lots: string;
@@ -99,6 +99,25 @@ export function equityReadingKeys(account: Account) {
 export class TradingSession {
   constructor(readonly profile?: Profile) {}
   readonly readings = new Map<string, EquityReading>();
+  readonly pendingAmendments = new Map<string, PendingAmendment>();
+
+  async recoverAmendment(key: string) {
+    if (!this.profile || this.pendingAmendments.has(key)) return this.pendingAmendments.get(key);
+    const saved = await readSnapshot<PendingAmendment>(this.profile, "trading-amendment/" + key);
+    return saved?.value;
+  }
+
+  async rememberAmendment(key: string, attempt?: PendingAmendment) {
+    if (attempt) this.pendingAmendments.set(key, attempt);
+    else this.pendingAmendments.delete(key);
+    if (!this.profile) return;
+    try {
+      if (attempt) await writeSnapshot(this.profile, "trading-amendment/" + key, attempt);
+      else await dropSnapshot(this.profile, "trading-amendment/" + key);
+    } catch {
+      // The same signed-in app session can still retry from memory.
+    }
+  }
 
   rememberEquity(account: Account) {
     const risk = account.equity_risk;
@@ -121,6 +140,8 @@ export class TradingSession {
   readonly events = new Map<string, { items: TradingEvent[]; next_cursor: string | null }>();
   readonly histories = new Map<string, EquityHistory>();
 }
+
+export type PendingAmendment = {draft: Plan; review: AmendmentReview; key: string};
 
 export const trading = {
   history: (accountId: string, period: EquityPeriod, year: number, signal: AbortSignal) =>

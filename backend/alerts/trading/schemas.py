@@ -79,6 +79,7 @@ class StopValuation(Input):
 
 
 class Order(Input):
+    comment: str | None = None
     open_time: str | None = None
     close_time: str | None = None
     valuation: StopValuation | None = None

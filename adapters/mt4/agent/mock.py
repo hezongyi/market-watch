@@ -50,6 +50,7 @@ class MockTerminal:
             if payload["action"] == "open":
                 # Use the full execution UUID as a synthetic ticket; no short wrapping IDs.
                 target = {"ticket": frame["command_id"], "symbol": payload["symbol"], "order_type": payload["order_type"],
+                          "comment": "MW:" + frame["command_id"][:20], "open_time": "mock-native",
                           "lots": payload["lots"], "open_price": payload["price"], "sl": payload["sl"],
                           "tp": payload.get("tp", "0"), "broker_time": "mock-native", "commission": "0",
                           "swap": "0", "profit": "0", "status": "position" if payload["order_type"] in {"buy", "sell"} else "pending"}

@@ -199,7 +199,7 @@ export default function ArchivePanel({account, filters, refresh, online, active,
         {!selected.position && !!selected.plan_references?.length&&<div className="archive-plan-links"><strong>可核实的计划关联</strong>{selected.plan_references.map(ref=><Button key={ref.plan_id} variant="outline" onClick={()=>{select(undefined);openPlan(ref.plan_id);}}>{ref.title||"查看关联计划"}</Button>)}</div>}
         {detailError && <p className="mobile-inline-error" role="alert">{detailError}</p>}
         {selected.kind === "closed" && (selected.chart?.reason ? <p className="trading-empty">{selected.chart.reason}</p> :
-          <Button variant="outline" disabled={!online || !selected.chart?.symbol || !selected.open_price || !selected.close_price} onClick={() => {const trade = selected; select(undefined); openChart(trade);}}>查看成交图表</Button>)}</>}
+          <Button variant="outline" disabled={!online || !selected.chart?.symbol || !selected.open_price || !selected.close_price} onClick={() => openChart(selected)}>查看成交图表</Button>)}</>}
     </MobileSheet>
   </section>;
 }

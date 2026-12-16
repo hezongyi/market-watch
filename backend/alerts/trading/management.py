@@ -110,6 +110,12 @@ def resolve_position(db, acct, plan_id, version, intent):
             expected = cmd.result["order"]
         if (cmd.result or {}).get("remaining_ticket") == ticket:
             expected = cmd.result["remaining_order"]
+    if expected["status"] == "pending" and order["status"] == "position":
+        from .reconciliation import matches
+
+        entry = entry_command(db, plan_id, version, intent.position_step)
+        if not entry or not matches(original, order, command_id=entry.id):
+            fail("DEPENDENCY_PENDING", "挂单成交缺少原指令的券商标记，等待核对")
     if (order["symbol"] != original["symbol"] or order["order_type"] not in
             {original["order_type"], original["order_type"].split("_")[0]}):
         fail("MANUAL_POSITION_CONFLICT", "Position identity changed")

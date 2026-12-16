@@ -9,12 +9,29 @@ from . import models as m
 from .domain import ACTIVE, digest
 
 
-def matches(original, order):
+def pending_fill_matches(order, command_id):
+    # MT4 carries the command UUID prefix through a pending order's activation.
+    # Ticket, side, size and protection alone cannot prove a reused ticket.
+    return bool(command_id and order.get("comment") == "MW:" + command_id[:20])
+
+
+def matches(original, order, *, command_id=None):
     if original["symbol"] != order["symbol"] or original["ticket"] != order["ticket"]:
         return False
     if original["status"] == "pending":
-        return order["order_type"] in {original["order_type"], original["order_type"].split("_")[0]}
-    return original["order_type"] == order["order_type"] and Decimal(original["open_price"]) == Decimal(order["open_price"])
+        if order["status"] in {"position", "closed"}:
+            return (order["order_type"] in {original["order_type"], original["order_type"].split("_")[0]}
+                    and pending_fill_matches(order, command_id))
+        return order["order_type"] == original["order_type"] and same_opening(original, order)
+    return (original["order_type"] == order["order_type"] and same_opening(original, order)
+            and Decimal(original["open_price"]) == Decimal(order["open_price"]))
+
+
+def same_opening(original, order):
+    # Historical broker_time describes the close. An explicit historical
+    # open_time can be compared with the opening receipt's older representation.
+    opened = order.get("open_time") or (order["broker_time"] if order["status"] in {"pending", "position"} else None)
+    return opened is not None and opened == (original.get("open_time") or original["broker_time"])
 
 
 def history_key(order):
@@ -49,15 +66,16 @@ def inventory(commands, snapshot):
     history = defaultdict(dict)
     for order in snapshot.get("history", []):
         ticket = order["ticket"]
-        if ticket in origins and order["status"] in {"closed", "cancelled"} and matches(origins[ticket][0], order):
+        if ticket in origins and order["status"] in {"closed", "cancelled"} and matches(
+                origins[ticket][0], order, command_id=origins[ticket][1].id):
             history[ticket][history_key(order)] = order
     gaps, changed = {}, {}
-    for ticket, (original, _) in origins.items():
+    for ticket, (original, command) in origins.items():
         order = live.get(ticket)
-        current = Decimal(order["lots"]) if order and matches(original, order) else Decimal(0)
+        current = Decimal(order["lots"]) if order and matches(original, order, command_id=command.id) else Decimal(0)
         historical = sum(Decimal(o["lots"]) for o in history[ticket].values())
         covered = current + transferred[ticket] + max(receipt_quantity[ticket], historical)
-        if covered != Decimal(original["lots"]) or (order and not matches(original, order)):
+        if covered != Decimal(original["lots"]) or (order and not matches(original, order, command_id=command.id)):
             gaps[ticket] = str(Decimal(original["lots"]) - covered)
         if order and (Decimal(order["sl"]) <= 0 or
                       any(Decimal(order[k]) != Decimal(protection[ticket][k]) for k in ("sl", "tp"))):
@@ -77,12 +95,10 @@ def broker_review(acct, commands):
             "unresolved_commands": [c.id for c in commands if c.state in ACTIVE]}
 
 
-def pending_fill_risk(original, live, cmd, snapshot):
-    if original["status"] != "pending" or live["status"] != "position":
+def pending_fill_risk(live, cmd, snapshot):
+    if live["status"] != "position":
         return None
     sign = 1 if live["order_type"] == "buy" else -1
-    if sign * (Decimal(live["open_price"]) - Decimal(original["open_price"])) <= 0:
-        return None
     rule = next((r for r in snapshot["instruments"] if r["symbol"] == live["symbol"]), None)
     if not rule:
         return "contract_unavailable"
@@ -131,7 +147,9 @@ def record_snapshot(db, acct, snapshot, *, check_protection=True):
             for ticket, live_order in live.items():
                 expected = {k: protection[ticket][k] for k in ("sl", "tp")}
                 original, opening = origins[ticket]
-                risk = pending_fill_risk(original, live_order, opening, snapshot)
+                risk = (pending_fill_risk(live_order, opening, snapshot)
+                        if original["status"] == "pending" and matches(original, live_order, command_id=opening.id)
+                        else None)
                 if ticket in in_flight or (not risk and Decimal(live_order["sl"]) > 0 and all(
                         Decimal(live_order[k]) == Decimal(v) for k, v in expected.items())):
                     continue
@@ -143,7 +161,8 @@ def record_snapshot(db, acct, snapshot, *, check_protection=True):
         for ticket, (original, cmd) in origins.items():
             rows = sorted(history[ticket].values(), key=lambda o: o["broker_time"])
             fill = live.get(ticket) or next((o for o in rows if o["status"] == "closed"), None)
-            if original["status"] == "pending" and fill and fill["order_type"] in {"buy", "sell"} and matches(original, fill):
+            if original["status"] == "pending" and fill and fill["order_type"] in {"buy", "sell"} and matches(
+                    original, fill, command_id=cmd.id):
                 from .positions import fill as record_fill
                 if cmd.payload["action"] == "open" and fill["status"] == "position":
                     record_fill(db, cmd, fill)

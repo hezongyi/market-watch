@@ -442,7 +442,8 @@ def test_ticket_reuse_is_fenced_through_receipt(database,account_id,tmp_path,sta
         assert Decimal(db.scalar(select(m.Position)).remaining_lots)==Decimal("0.10")
 
 
-def test_durable_precondition_refusal_survives_transport_loss(database,account_id,tmp_path):
+@pytest.mark.parametrize("stage", ["file_precondition_v1", "ea_preflight_v1"])
+def test_durable_precondition_refusal_survives_transport_loss(database,account_id,tmp_path,stage):
     from alerts.trading import bridge
 
     from adapters.mt4.agent.journal import Journal
@@ -459,7 +460,7 @@ def test_durable_precondition_refusal_survives_transport_loss(database,account_i
         journal=Journal(tmp_path/"journal.db")
         assert journal.receive(frame)
         refusal=dict(command_id=key,state="rejected",evidence=dict(intent_hash=frame["intent_hash"],
-            stage="file_precondition_v1",not_submitted=True,generation=1,journal_recovered=True))
+            stage=stage,not_submitted=True,generation=1,journal_recovered=True))
         journal.save_result(key,refusal)
         journal.close()
     with database.begin() as db:
@@ -478,8 +479,8 @@ def test_durable_precondition_refusal_survives_transport_loss(database,account_i
         assert not (tmp_path/"command.tsv").exists()
 
 
-@pytest.mark.parametrize("before", [True,False])
-def test_settlement_uses_only_managed_bridge_exits(database,account_id,before):
+@pytest.mark.parametrize("before,legacy", [(True,False),(False,False),(True,True)])
+def test_settlement_uses_only_managed_bridge_exits(database,account_id,before,legacy):
     from alerts.trading import bridge
 
     order=external_order("99")
@@ -493,12 +494,17 @@ def test_settlement_uses_only_managed_bridge_exits(database,account_id,before):
         snap.update(sequence=2,orders=[order],history=[part] if before else [])
         bridge.sync(db,acct,1,s.Snapshot.model_validate(snap))
         service.apply_plan(db,acct,prepare(db,acct,external_spec([order])))
+        if legacy:
+            leg=db.scalar(select(m.PositionOrder))
+            leg.facts={key:value for key,value in leg.facts.items() if key!="prior_exits"}
         snap.update(sequence=3,orders=[dict(order,lots="0.05")],history=[part])
         bridge.sync(db,acct,1,s.Snapshot.model_validate(snap))
     with database.begin() as db:
         acct=service.account(db,account_id)
         snap=snapshot().model_dump()
         final=dict(part,broker_time="2026.12.15 12:00:00")
-        snap.update(sequence=4,history=[part,final] if before else [final])
+        snap.update(sequence=4,history=[part] if legacy else [part,final] if before else [final])
         bridge.sync(db,acct,1,s.Snapshot.model_validate(snap))
-        assert db.scalar(select(m.Position)).status=="closed"
+        assert db.scalar(select(m.Position)).status==("open" if legacy else "closed")
+        if legacy:
+            assert db.scalar(select(m.Assignment)).ended_at is None

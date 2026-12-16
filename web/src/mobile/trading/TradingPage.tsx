@@ -294,7 +294,8 @@ export default function TradingPage({ online, target, session, openChart }: { on
   useEffect(()=>{
     if(sheet?.kind==="handoff"&&!loadingOrders)setLoadedPool(true);
   },[sheet?.kind,loadingOrders]);
-  const verifiedOrders=pnl.complete&&!pnl.outdated?pnl.orders:account?.snapshot.orders??[];
+  const orderSnapshot = pnl.complete && !pnl.outdated ? pnl.snapshot : account?.snapshot;
+  const verifiedOrders = orderSnapshot?.orders ?? [];
   const cached=!online||stale||!!error||account?.blockers.some(b=>b==="SNAPSHOT_STALE"||b==="BRIDGE_OFFLINE");
   const currentOrder = !historical && detailOrder ? verifiedOrders.find(o =>
     o.ticket === detailOrder.ticket && o.status === detailOrder.status && o.symbol===detailOrder.symbol &&
@@ -393,7 +394,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
       {cached && account && sheet?.kind==="plan" && <p role="status" className="trading-notice">
         {!online?"网络中断":"快照待更新"} · 最近快照 {displayTime(account.snapshot.captured_at??account.observed_at??readAt)}，恢复核对前已停用交易操作。</p>}
       {account && account.id === sheetAccountId.current && detailOrder && <>
-        <TradingOrderFacts snapshot={account.snapshot} order={currentOrder ?? detailOrder} currency={account.identity.currency} lotStep={account.snapshot.instruments?.find(i => i.symbol === detailOrder.symbol)?.lot_step} />
+        <TradingOrderFacts snapshot={orderSnapshot ?? account.snapshot} order={currentOrder ?? detailOrder} currency={account.identity.currency} lotStep={account.snapshot.instruments?.find(i => i.symbol === detailOrder.symbol)?.lot_step} />
         {currentOrder?.position && <PositionOrigin position={currentOrder.position} plans={account.plans} open={openPlanHistory} />}
         {!currentOrder?.position && plansForTicket(account.plans, detailOrder.ticket).length > 0 ? <div className="trading-linked-plans"><strong>关联计划</strong>{plansForTicket(account.plans, detailOrder.ticket).map(plan => {
           const presentation = planPresentation(plan);
@@ -419,12 +420,12 @@ export default function TradingPage({ online, target, session, openChart }: { on
         </div> : loadingOrders ? <p role="status">{pnl.error||"正在核对其余持仓…"}</p> : <p role="status">此订单已不在当前快照中。</p>)}
       </>}
       {sheet?.kind==="handoff" && !loadedPool && loadingOrders && <p role="status">{pnl.error||"正在核对其余持仓…"}</p>}
-      {account && account.id === sheetAccountId.current && sheet?.kind === "handoff" && (!loadingOrders || loadedPool) && <HoldingHandoff account={account}
-        orders={pnl.complete && !pnl.outdated ? pnl.orders : account.snapshot.orders}
+      {account && account.id === sheetAccountId.current && sheet?.kind === "handoff" && (!loadingOrders || loadedPool) && <HoldingHandoff account={{...account,snapshot:orderSnapshot ?? account.snapshot}}
+        orders={verifiedOrders}
         disabled={disabled || !online || stale || loadingOrders} start={sheet} stateChanged={(d,b) => { setDirty(d); setBusy(b); }}
         done={plan => { if (activeAccount.current === account.id) {changed();open({kind:"plan",plan});} }} />}
       {account && account.id === sheetAccountId.current && sheet?.kind === "order" && <TradingOrderSheet key={`${sheet.action}-${sheet.order?.ticket || "new"}-${initialType || ""}`} account={account} online={canDraft} executable={!disabled} manage={sheet.manage} order={sheet.order} action={sheet.action} initialType={initialType} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
-      {account && account.id === sheetAccountId.current && sheet?.kind === "plan" && <TradingPlanSheet cached={cached} online={online} page={sheet.page??"main"} navigate={page=>open({...sheet,page})} currency={account.identity.currency} openPlan={openPlanHistory} manage={sheet.plan.spec.positions || sheet.plan.spec.external || verifiedOrders.some(o => o.position?.manager_plan_id === sheet.plan.id)
+      {account && account.id === sheetAccountId.current && sheet?.kind === "plan" && <TradingPlanSheet session={session} cached={cached} online={online} page={sheet.page??"main"} navigate={page=>open({...sheet,page})} currency={account.identity.currency} openPlan={openPlanHistory} manage={sheet.plan.spec.positions || sheet.plan.spec.external || verifiedOrders.some(o => o.position?.manager_plan_id === sheet.plan.id)
         ? (draft,ticket,join) => open(draft ? {kind:"handoff",draft:sheet.plan} : {kind:"handoff",source:sheet.plan,ticket,join}) : undefined} key={`${account.id}-${sheet.plan.id}`} accountLabel={`${accountMode(account)} · ${account.display_login ?? account.identity.login}`} accountId={account.id} plan={sheet.plan} disabled={disabled||!!cached} changed={changed} openOrder={order => open({kind:"detail", order, parent:sheet})} openLogs={openTradingLogs} busyChanged={setBusy} dirtyChanged={setDirty} />}
     </MobileSheet>
     <MobileSheet title="新建交易意图" open={createMenu} close={() => setCreateMenu(false)} onClosed={() => {

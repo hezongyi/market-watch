@@ -25,7 +25,7 @@ int OnInit() {
    value=p[27];p[27]="other";Check(!CancellationHistoryMatches(p));p[27]=value;
    value=p[28];p[28]="other";Check(!CancellationHistoryMatches(p));p[28]=value;
    p[9]="close";Check(!CancellationHistoryMatches(p));p[9]="cancel";
-   ArrayResize(p,27);Check(CancellationHistoryMatches(p));
+   ArrayResize(p,27);Check(!CancellationHistoryMatches(p));
    Atomic("cancellation-history-test.json","{\"suite\":\"cancellation-history-v1\",\"checks\":"+
       IntegerToString(checks)+",\"failed\":"+IntegerToString(failed)+",\"at\":"+
       IntegerToString((long)TimeGMT()*1000)+",\"trading_enabled\":false}");

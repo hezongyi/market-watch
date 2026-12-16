@@ -354,3 +354,46 @@ def test_old_ea_cannot_open_without_protection_capability(database,account_id):
         acct.snapshot={**acct.snapshot,"ticket_identity_v1":False}
         assert not bridge.dispatch(db,acct,1)
         assert db.get(m.Command,cmd["id"]).state=="rejected"
+
+
+def test_reconnected_dispatch_waits_for_this_generation(database, account_id):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        command = service.submit_command(db, acct, approved(db, acct))
+        acct.observed_at = 0
+        generation = bridge.connect(db, acct, "test-token")
+        assert bridge.dispatch(db, acct, generation) is None
+        assert db.get(m.Command, command["id"]).state == "accepted"
+        bridge.sync(db, acct, generation, snapshot().model_copy(update={"ticket_identity_v1": False}))
+        assert bridge.dispatch(db, acct, generation) is None
+        assert db.get(m.Command, command["id"]).state == "rejected"
+
+
+def test_old_cancellation_history_without_opening_identity_stays_unknown(database, account_id):
+    pending = {"ticket": "42", "symbol": "EURUSD", "lots": "0.10", "order_type": "buy_limit",
+               "status": "pending", "open_price": "1.09900", "sl": "1.09000", "tp": "1.12000",
+               "broker_time": "2026.12.01 10:00:00", "open_time": "2026.12.01 10:00:00"}
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        acct.snapshot = {**acct.snapshot, "orders": [pending]}
+        request = approved(db, acct)
+        rev = db.get(m.Revision, (request.plan_id, 1))
+        cancel = {k: v for k, v in intent().items() if k in
+                  {"symbol", "rule_version", "max_loss_usd", "max_spread", "max_deviation"}}
+        cancel.update(action="cancel", ticket="42", expected_order_hash=order_hash(pending))
+        rev.spec = {**rev.spec, "steps": [{"id": "entry", "intent": cancel}]}
+        command = service.submit_command(db, acct, request)
+        assert bridge.dispatch(db, acct, 1)
+        row = db.get(m.Command, command["id"])
+        row.payload = {k: v for k, v in row.payload.items() if k != "expected_identity"}
+        acct.observed_at = 0
+        generation = bridge.connect(db, acct, "test-token")
+        for _ in range(2):
+            bridge.receipt(db, acct, generation, s.Receipt(command_id=row.id, state="succeeded", evidence={
+                "broker_verified": True, "journal_recovered": True, "intent_hash": digest(row.payload),
+                "reason": "cancellation confirmed by broker history",
+                "order": {**pending, "status": "cancelled", "broker_time": "2026.12.01 11:00:00"},
+            }))
+            assert row.state == "unknown"
+            assert row.result["confirmation_violations"] == ["legacy_cancellation_identity_missing"]
+        assert bridge.dispatch(db, acct, generation) is None

@@ -10,6 +10,7 @@ from alerts.trading import bridge, management, service
 from alerts.trading import models as m
 from alerts.trading import schemas as s
 from alerts.trading.conditions import atr_threshold, crossing, freeze_observed_root
+from alerts.trading.domain import order_hash
 from sqlalchemy import select
 from test_trading_commands import approved, intent, snapshot
 
@@ -556,24 +557,47 @@ def test_same_ticket_ea_receipt_and_late_history(database, account_id, tmp_path)
     terminal.close()
 
 
-def test_gap_fill_above_budget_pauses_new_entries_and_preserves_actual_entry(database, account_id, tmp_path):
+@pytest.mark.parametrize("repriced", [False, True])
+def test_gap_fill_above_budget_pauses_new_entries_and_preserves_actual_entry(database, account_id, tmp_path, repriced):
     terminal = MockTerminal(tmp_path / "broker.db", snapshot().model_dump())
     with database.begin() as db:
         a = service.account(db, account_id)
         q = approved(db, a)
         rev = db.get(m.Revision, (q.plan_id,1))
-        pending = intent(order_type="buy_stop",price="1.10100",sl="1.10000",max_loss_usd="15")
+        pending = intent(order_type="buy_stop",price="1.10100",sl="1.10000",max_loss_usd="12")
         rev.spec = {**rev.spec,"steps":[{"id":"entry","intent":pending}]}
         service.submit_command(db,a,q)
     roundtrip(database,account_id,terminal)
+    filled_price = "1.10200"
+    if repriced:
+        with database.begin() as db:
+            a = service.account(db, account_id)
+            current = a.snapshot["orders"][0]
+            service.control_plan(db, a, s.ControlPlan(account_id=a.id, plan_id=q.plan_id, version=1,
+                control="stop_management", idempotency_key="stop-original"))
+            modify = {k: intent()[k] for k in ("symbol", "rule_version", "max_spread", "max_deviation")}
+            modify.update(action="modify", ticket=current["ticket"], expected_order_hash=order_hash(current),
+                          price="1.10060", sl="1.09960", max_loss_usd="12")
+            plan = service.save_plan(db, a, s.SavePlan(account_id=a.id, expected_version=0, idempotency_key="reprice",
+                spec={"title": "Reprice pending order", "expires_at": now_ms()+300_000, "max_account_risk_usd": "400",
+                      "steps": [{"id": "reprice", "intent": modify}]}))
+            service.approve_plan(db, a, s.ApprovePlan(account_id=a.id, plan_id=plan["id"], version=1,
+                digest=plan["digest"], idempotency_key="approve-reprice"))
+            service.submit_command(db, a, s.SubmitCommand(account_id=a.id, plan_id=plan["id"], version=1,
+                step_id="reprice", idempotency_key="submit-reprice"))
+        _, receipt = roundtrip(database, account_id, terminal)
+        assert receipt["state"] == "succeeded"
+        # Within the budget at the approved new price, but not after the fill.
+        # The fill is still below the original buy stop at 1.10100.
+        filled_price = "1.10090"
     with database.begin() as db:
         a=service.account(db,account_id)
         snap=terminal.snapshot()
-        snap["orders"][0].update(order_type="buy",status="position",open_price="1.10200")
+        snap["orders"][0].update(order_type="buy",status="position",open_price=filled_price)
         snap["sequence"]=a.sequence+1
         bridge.sync(db,a,1,s.Snapshot(**snap))
-        entry=db.scalar(select(m.Command))
-        assert management.filled_order(db,a,entry)["open_price"]=="1.10200"
+        entry=db.scalar(select(m.Command).where(m.Command.plan_id==q.plan_id))
+        assert management.filled_order(db,a,entry)["open_price"]==filled_price
         ticket=snap["orders"][0]["ticket"]
         assert a.snapshot["protection_conflicts"][ticket]["reason"]=="fill_exceeds_step_budget"
         assert "PROTECTION_CHANGED" in service.preview(db,a,db.get(m.Plan,q.plan_id))["issues"]

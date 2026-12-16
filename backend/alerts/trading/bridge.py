@@ -62,7 +62,8 @@ def sync(db, acct, generation, snapshot):
                 save_minutes(db, acct.id, rows, incoming["captured_at"], symbol)
     # Floating profit changes every tick. Reconcile only structural/snapshot coverage changes.
     def inventory(snap):
-        return [(o["ticket"], o.get("open_time") or o["broker_time"], o["status"], o["lots"], o["sl"], o["tp"], o["open_price"]) for o in snap.get("orders", [])]
+        return [(o["ticket"], o.get("open_time") or o["broker_time"], o.get("comment"),
+                 o["status"], o["lots"], o["sl"], o["tp"], o["open_price"]) for o in snap.get("orders", [])]
 
     receipt_pending = acct.snapshot.get("reconcile_next_snapshot")
     wait_for_fx = any(v.get("reason") == "fill_fx_unavailable" for v in acct.snapshot.get("protection_conflicts", {}).values())
@@ -124,6 +125,10 @@ def recheck_entry(db, acct, cmd, rev):
 
 def dispatch(db, acct, generation):
     fence(acct, generation)
+    # A reconnect starts a new sequence. Do not evaluate queued orders using
+    # the previous executor's capabilities before this generation reports in.
+    if acct.sequence == 0:
+        return None
     if db.scalar(select(m.Command.id).where(m.Command.account_id == acct.id,
                        m.Command.state.in_({"unknown", "dispatched", "executing"}))):
         return None
@@ -194,7 +199,7 @@ def receipt(db, acct, generation, body):
           command_id=cmd.id, plan_id=cmd.plan_id, occurred_at=body.occurred_at)
     # Late generation receipts and contradictory final results only append evidence.
     not_sent = (body.state=="rejected" and body.evidence.get("not_submitted") is True
-                and body.evidence.get("stage")=="file_precondition_v1"
+                and body.evidence.get("stage") in {"file_precondition_v1", "ea_preflight_v1"}
                 and body.evidence.get("generation")==cmd.generation
                 and not body.evidence.get("order") and not body.evidence.get("broker_verified"))
     recovered = (cmd.state == "unknown" and body.evidence.get("journal_recovered") is True
@@ -215,6 +220,15 @@ def receipt(db, acct, generation, body):
         if fact.symbol != cmd.payload["symbol"] or body.evidence.get("intent_hash") != digest(cmd.payload):
             fail("INVALID_RECEIPT", "Broker evidence does not match the dispatched intent")
         action = cmd.payload["action"]
+        if (action == "cancel" and not cmd.payload.get("expected_identity")
+                and body.evidence.get("reason") == "cancellation confirmed by broker history"):
+            # A legacy terminal may still replay a history-only match.
+            cmd.state = "unknown"
+            cmd.updated_at = now_ms()
+            cmd.result = {**body.evidence, "confirmation_violations": ["legacy_cancellation_identity_missing"]}
+            event(db, acct, "command_unknown", {"reason": "legacy_cancellation_identity_missing"},
+                  key=f"command:{cmd.id}:legacy-cancel", command_id=cmd.id, plan_id=cmd.plan_id)
+            return
         if action != "open" and cmd.payload.get("expected_identity") and digest([
                 fact.ticket, fact.order_type, fact.open_time or fact.broker_time]) != cmd.payload["expected_identity"]:
             cmd.state, cmd.updated_at = "unknown", now_ms()

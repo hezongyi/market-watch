@@ -2,11 +2,11 @@ import CompletedPlan from "./CompletedPlan";
 import PlanHoldings from "./PlanHoldings";
 import { confirmInitial } from "./trading";
 import ManualReview, { requiresImpactCheck } from "./ManualReview";
-import type { ManualImpact } from "./trading";
+import type { ManualImpact, PendingAmendment, TradingSession } from "./trading";
 import PlanOverview from "./PlanOverview";
 import ExitReceipts from "./ExitReceipts";
 import PlanTemplates from "./PlanTemplates";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { errorMessage } from "../../api";
 import { Button } from "../components/ui/button";
@@ -133,8 +133,9 @@ function PlanBrokerOrders({ review, openOrder }: { review: NonNullable<Plan["bro
 }
 
 type PlanPage="main"|"timeline"|"positions"|"versions";
-export default function TradingPlanSheet({ cached,online,page,navigate,currency, openPlan, manage, accountLabel, accountId, plan, disabled, changed, busyChanged, dirtyChanged, openOrder, openLogs }: {
+export default function TradingPlanSheet({ cached,online,page,navigate,currency, openPlan, manage, accountLabel, accountId, plan, disabled, changed, busyChanged, dirtyChanged, openOrder, openLogs, session }: {
   cached?:boolean;online:boolean;page:PlanPage; navigate(page:PlanPage):void; currency:string; openPlan(id:string):void; manage?(draft:boolean,ticket?:string,join?:boolean):void; accountLabel: string; accountId: string; plan: Plan; disabled: boolean; changed(): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
+  session: TradingSession;
 }) {
   const [release,setRelease]=useState<ReleaseReview>();
   const [adjusting, setAdjusting] = useState<Plan>();
@@ -179,6 +180,16 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
   const editable = !waitingForApproval && !step?.condition?.capture && !!step && !!plan.approved_version &&
     ["active", "paused_entries", "approved", "expired"].includes(plan.state) &&
     review?.orders.filter(o => o.status === "position").length === 1;
+  const amendmentKey = JSON.stringify([accountId, plan.id]);
+  const [restoredAttempt, setRestoredAttempt] = useState<PendingAmendment>();
+  useEffect(() => {
+    let active = true;
+    void session.recoverAmendment(amendmentKey).then(attempt => {
+      if (active) setRestoredAttempt(attempt);
+    }).catch(() => {});
+    return () => {active = false;};
+  }, [session, amendmentKey]);
+  const pendingAmendment = session.pendingAmendments.get(amendmentKey) ?? restoredAttempt;
   if (release) return <div className="mobile-trading plan-amend holding-handoff">
     <header><strong>解除托管 · {release.items.length} 笔</strong><p>{accountLabel} · {plan.spec.title}</p></header>
     <p>停止下列自动动作。持仓继续保留，现有券商止损和止盈不变。之后可重新选择管理计划。</p>
@@ -195,7 +206,12 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
       })}>确认解除托管</Button>
     </footer>
   </div>;
-  if (adjusting) return <PlanAdjustment summary={spec => <PlanSummary spec={spec} showTitle={false}/>} plan={adjusting} accountId={accountId} accountLabel={accountLabel}
+  if (adjusting || pendingAmendment) return <PlanAdjustment summary={spec => <PlanSummary spec={spec} showTitle={false}/>}
+    plan={adjusting ?? plan} accountId={accountId} accountLabel={accountLabel} attempt={pendingAmendment}
+    remember={async attempt => {
+      if (!attempt) setRestoredAttempt(undefined);
+      await session.rememberAmendment(amendmentKey, attempt);
+    }}
     disabled={disabled} busyChanged={busyChanged} dirtyChanged={dirtyChanged}
     done={() => { dirtyChanged?.(false); setAdjusting(undefined); changed(); }} />;
   const filledEntry=singleEntryReceipt(plan);
