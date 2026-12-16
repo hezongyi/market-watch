@@ -163,6 +163,23 @@
 .trading-intent-menu [data-slot="button"] { display: grid; grid-template-columns: 24px minmax(0,1fr); justify-content: start; height: auto; min-height: 58px; white-space: normal; text-align: left; }
 .trading-intent-menu [data-slot="button"] svg { grid-row: span 2; }
 .trading-intent-menu small { color: var(--muted); font-weight: 400; }
+.trading-entry-section { margin-top: 16px; }
+.trading-entry-section:first-child { margin-top: 0; }
+.trading-entry-section-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 34px; margin: 0 2px 4px; }
+.trading-entry-section-head h3 { margin: 0; font-size: 1.02em; line-height: 1.4; font-weight: 670; }
+.trading-entry-group { background: var(--surface); border: 1px solid color-mix(in srgb, var(--line) 68%, var(--surface)); border-radius: 16px; padding: 0 14px; }
+.trading-entry-row { width: 100%; min-height: 56px; display: flex; align-items: center; gap: 9px; padding: 11px 0; line-height: 1.4; color: var(--text); text-align: left; background: transparent; border: 0; font: inherit; }
+button.trading-entry-row { cursor: pointer; }
+.trading-entry-row + .trading-entry-row { border-top: 1px solid color-mix(in srgb, var(--line) 68%, var(--surface)); }
+.trading-entry-glyph { width: 27px; flex: none; display: flex; justify-content: center; color: var(--muted); }
+.trading-entry-copy { flex: 1; min-width: 0; }
+.trading-entry-copy strong { display: block; font-weight: 590; font-size: 1.02em; }
+.trading-entry-copy small { display: block; margin-top: 3px; line-height: 1.48; font-size: .87em; font-weight: 450; color: var(--muted); overflow-wrap: anywhere; }
+.trading-entry-chevron { color: var(--muted); opacity: .72; flex: none; }
+.trading-entry-row[data-selected="true"] .trading-entry-copy strong { color: var(--accent); }
+.trading-entry-row:disabled { opacity: .55; cursor: default; }
+.trading-entry-check { width: 20px; height: 20px; border: 1.5px solid var(--line); border-radius: 50%; display: grid; place-items: center; color: transparent; flex: none; }
+.trading-entry-check.checked { color: var(--accent); border-color: var(--accent); }
 .trading-linked-plans { display: grid; gap: 6px; margin: 12px 0; }
 .trading-linked-plans [data-slot="button"] { height: auto; min-height: 44px; white-space: normal; }
 .trading-linked-plan { display: grid; gap: 2px; }

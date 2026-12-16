@@ -11,7 +11,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs"
 import { TabsPanels } from "../components/TabsPanels";
 import MobileSheet from "../MobileSheet";
 import { MobileOverlaysProvider } from "../WatchOverlays";
-import { ChevronLeft, ChevronDown, CircleCheck, CircleAlert, CirclePause, Plus, ListFilter, LayoutGrid, X, BookOpen, Zap } from "lucide-react";
+import { ChevronLeft, ChevronDown, CircleCheck, CircleAlert, CirclePause, Plus, ListFilter, LayoutGrid, X, LayoutTemplate, Zap } from "lucide-react";
 import PagePullRefresh from "../PagePullRefresh";
 import OrderPnlSheet from "./OrderPnlSheet";
 import ArchivePnlSheet from "./ArchivePnlSheet";
@@ -28,10 +28,11 @@ import TradingOverview from "./TradingOverview";
 import TradingOrderSheet from "./TradingOrderSheet";
 import PlanEntrySheet from "./PlanEntrySheet";
 import DirectOpenSheet from "./DirectOpenSheet";
+import { EntryGroup, EntryRow } from "./EntryRows";
 import HoldingHandoff from "./HoldingHandoff";
 import { PositionOrigin } from "./PositionOrigin";
 import TradingPlanSheet from "./TradingPlanSheet";
-import { accountMode, actions, plansForTicket, trading, type Account, type Intent, type Order, type Plan, type TradingSession } from "./trading";
+import { accountMode, actions, plansForTicket, trading, type Account, type Intent, type Order, type Plan, type Recipe, type TradingSession } from "./trading";
 import { TradingOrderFacts, TradingOrderList } from "./TradingOrderList";
 import { planPresentation } from "./planPresentation";
 
@@ -109,7 +110,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const pendingLocation = useRef<{ tab: string; group: string } | undefined>(undefined);
   const pendingLogs = useRef(false);
   type PlanPanel={kind:"plan";plan:Plan;page?:"main"|"timeline"|"positions"|"versions"};
-  const [sheet, setSheet] = useState<{kind:"handoff";join?:boolean;ticket?:string;source?:Plan;draft?:Plan} | { kind: "order"; manage?: boolean; order?: Order; action: Intent["action"] } | PlanPanel | { kind: "detail"; order: Order; parent?:PlanPanel } | {kind:"planNew";templateStart?:boolean} | {kind:"directOpen"}>();
+  const [sheet, setSheet] = useState<{kind:"handoff";join?:boolean;ticket?:string;source?:Plan;draft?:Plan} | { kind: "order"; manage?: boolean; order?: Order; action: Intent["action"] } | PlanPanel | { kind: "detail"; order: Order; parent?:PlanPanel } | {kind:"planNew";templateStart?:boolean;initialTemplate?:Recipe} | {kind:"directOpen"}>();
   const [sheetOpen, setSheetOpen] = useState(false), [dirty, setDirty] = useState(false), [busy, setBusy] = useState(false);
   const account = accounts.find(a => a.id === accountId);
   const [pnlOpen, setPnlOpen] = useState(false), [orderSymbol, setOrderSymbol] = useState("");
@@ -348,7 +349,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
             active={!!monthlySelection || historyFiltered(historyFilters)} onClick={openFilters} />
           {!monthlySelection&&<HeaderIconButton icon={LayoutGrid} label="查看历史盈亏分布" aria-haspopup="dialog" aria-expanded={archivePnlOpen}
             active={!!historyFilters.symbol} onClick={()=>setArchivePnlOpen(true)} />}
-        </> : tab === "orders" && !archived ? <HeaderIconButton icon={LayoutGrid} label="查看盈亏分布" aria-haspopup="dialog" aria-expanded={pnlOpen} active={!!orderSymbol} onClick={() => setPnlOpen(true)} /> : !archived && <HeaderIconButton icon={Plus} label="新建交易意图" aria-haspopup="dialog" aria-expanded={createMenu}
+        </> : tab === "orders" && !archived ? <HeaderIconButton icon={LayoutGrid} label="查看盈亏分布" aria-haspopup="dialog" aria-expanded={pnlOpen} active={!!orderSymbol} onClick={() => setPnlOpen(true)} /> : !archived && <HeaderIconButton icon={Plus} label="新建交易计划" aria-haspopup="dialog" aria-expanded={createMenu}
           disabled={!canDraft} onClick={() => setCreateMenu(true)} />}
       </div>
     </header>
@@ -404,8 +405,12 @@ export default function TradingPage({ online, target, session, openChart }: { on
     <ArchiveFilters accountId={account?.id} key={filterOpening} open={filtersOpen} value={historyFilters} close={() => setFiltersOpen(false)} apply={value => {setMonthlySelection(undefined); setHistoryFilters(value); setFiltersOpen(false); if (surface.current) surface.current.scrollTop = 0;}} />
     <MobileSheet title={sheetTitle} headerActions={sheet?.kind==="plan" && sheet.page && sheet.page!=="main" ?
       <span className="oms-back"><HeaderIconButton icon={ChevronLeft} label="返回计划详情" disabled={busy}
-        onClick={()=>open({...sheet,page:"main"})}/></span>:undefined} description={sheet?.kind==="plan" && account && (sheet.plan.rules?.length || planPresentation(sheet.plan).single) ?
-      [accountMode(account),account.display_login??account.identity.login,"v"+sheet.plan.version,planPresentation(sheet.plan).label].join(" · ") : undefined} open={sheetOpen && !!account && sheetAccountId.current === account.id} dirty={dirty} dismissible={!busy} close={() => {
+        onClick={()=>open({...sheet,page:"main"})}/></span>:undefined} description={sheet?.kind==="planNew"
+        ? sheet.templateStart ? "只复制规则，不复制订单和执行记录" : account ? `${accountMode(account)} · ${account.display_login ?? account.identity.login}` : undefined
+        : sheet?.kind==="directOpen" && account ? `${accountMode(account)} · ${account.display_login ?? account.identity.login}`
+        : sheet?.kind==="plan" && account && (sheet.plan.rules?.length || planPresentation(sheet.plan).single)
+          ? [accountMode(account),account.display_login??account.identity.login,"v"+sheet.plan.version,planPresentation(sheet.plan).label].join(" · ") : undefined}
+      open={sheetOpen && !!account && sheetAccountId.current === account.id} dirty={dirty} dismissible={!busy} close={() => {
         detailRequest.current?.abort();
         setSheetOpen(false);
       }} onBack={() => {
@@ -451,32 +456,39 @@ export default function TradingPage({ online, target, session, openChart }: { on
         disabled={disabled || !online || stale || loadingOrders} start={sheet} stateChanged={(d,b) => { setDirty(d); setBusy(b); }}
         done={plan => { if (activeAccount.current === account.id) {changed();open({kind:"plan",plan});} }} />}
       {account && account.id === sheetAccountId.current && sheet?.kind === "order" && <TradingOrderSheet key={`${sheet.action}-${sheet.order?.ticket || "new"}`} account={account} online={canDraft} executable={!disabled} manage={sheet.manage} order={sheet.order} action={sheet.action} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
-      {account && account.id === sheetAccountId.current && sheet?.kind === "planNew" && <PlanEntrySheet key={`${account.id}-${sheet.templateStart ? "template" : "new"}`} account={account} templateStart={sheet.templateStart} online={canDraft} executable={!disabled} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
+      {account && account.id === sheetAccountId.current && sheet?.kind === "planNew" && <PlanEntrySheet key={`${account.id}-plan-new-${sheet.initialTemplate?.template_id ?? "blank"}`} account={account} templateStart={sheet.templateStart} initialTemplate={sheet.initialTemplate}
+        onTemplateStartDone={template => setSheet(current => current?.kind === "planNew" && current.templateStart
+          ? {kind:"planNew", templateStart:false, initialTemplate:template} : current)}
+        online={canDraft} executable={!disabled} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
       {account && account.id === sheetAccountId.current && sheet?.kind === "directOpen" && <DirectOpenSheet key={`${account.id}-direct`} account={account} online={canDraft} executable={!disabled} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
       {account && account.id === sheetAccountId.current && sheet?.kind === "plan" && <TradingPlanSheet session={session} cached={cached} online={online} page={sheet.page??"main"} navigate={page=>open({...sheet,page})} currency={account.identity.currency} openPlan={openPlanHistory} manage={sheet.plan.spec.positions || sheet.plan.spec.external || verifiedOrders.some(o => o.position?.manager_plan_id === sheet.plan.id)
         ? (draft,ticket,join) => open(draft ? {kind:"handoff",draft:sheet.plan} : {kind:"handoff",source:sheet.plan,ticket,join}) : undefined} key={`${account.id}-${sheet.plan.id}`} accountLabel={`${accountMode(account)} · ${account.display_login ?? account.identity.login}`} accountId={account.id} plan={sheet.plan} disabled={disabled||!!cached} draftDisabled={!canDraft} changed={changed}
         updated={plan => setSheet(current => current?.kind === "plan" && current.plan.id === plan.id && current.plan.version <= plan.version
           ? {...current,plan} : current)} openOrder={order => open({kind:"detail", order, parent:sheet})} openLogs={openTradingLogs} busyChanged={setBusy} dirtyChanged={setDirty} />}
     </MobileSheet>
-    <MobileSheet title="新建交易意图" open={createMenu} close={() => setCreateMenu(false)} onClosed={() => {
+    <MobileSheet title="新建交易计划" description={account ? `${accountMode(account)} · ${account.display_login ?? account.identity.login}` : undefined}
+      open={createMenu} close={() => setCreateMenu(false)} onClosed={() => {
       const selected = pendingCreate.current; pendingCreate.current = undefined;
       if (selected === "new") open({kind:"planNew"});
       if (selected === "template") open({kind:"planNew",templateStart:true});
       if (selected === "direct") open({kind:"directOpen"});
     }}>
-      <div className="trading-intent-menu">
-        <Button variant="outline" onClick={() => {pendingCreate.current="new"; setCreateMenu(false);}}><Plus aria-hidden="true" />新建交易计划 <small>挂单入场 · 成交后托管</small></Button>
-        <Button variant="outline" onClick={() => {pendingCreate.current="template"; setCreateMenu(false);}}><BookOpen aria-hidden="true" />从模板创建 <small>套用已保存规则模板</small></Button>
-        <Button variant="outline" disabled={!account?.direct_entry?.enabled || account.direct_entry.remaining <= 0}
-          onClick={() => {pendingCreate.current="direct"; setCreateMenu(false);}}>
-          <Zap aria-hidden="true" />市价开仓 <small>{account?.direct_entry
-            ? account.direct_entry.enabled
-              ? account.direct_entry.remaining <= 0
-                ? `固定风险 ${account.direct_entry.risk_usd} USD · 今日次数已用完`
-                : `固定风险 ${account.direct_entry.risk_usd} USD · 今日剩余 ${account.direct_entry.remaining}/${account.direct_entry.daily_limit} 次`
-              : "入口已关闭"
-            : "受控后备入口"}</small>
-        </Button>
+      <div className="trading-entry-section">
+        <EntryGroup>
+          <EntryRow icon={Plus} title="新的入场" hint="先确定入场和初始止损，成交后可以再补规则"
+            onClick={() => {pendingCreate.current="new"; setCreateMenu(false);}} />
+          <EntryRow icon={LayoutTemplate} title="从模板创建" hint="选择整份计划，再调整参数"
+            onClick={() => {pendingCreate.current="template"; setCreateMenu(false);}} />
+          <EntryRow icon={Zap} title="市价开仓" disabled={!account?.direct_entry?.enabled || account.direct_entry.remaining <= 0}
+            hint={account?.direct_entry
+              ? account.direct_entry.enabled
+                ? account.direct_entry.remaining <= 0
+                  ? `固定风险 ${account.direct_entry.risk_usd} USD · 今日次数已用完`
+                  : `固定风险 ${account.direct_entry.risk_usd} USD · 今日剩余 ${account.direct_entry.remaining}/${account.direct_entry.daily_limit} 次`
+                : "入口已关闭"
+              : "受控后备入口"}
+            onClick={() => {pendingCreate.current="direct"; setCreateMenu(false);}} />
+        </EntryGroup>
       </div>
     </MobileSheet>
     <MobileSheet title={switchAccount && switchRequest ? (switchRequest.enabled ? "启用账户交易" : "关闭账户交易") : "交易账户"}

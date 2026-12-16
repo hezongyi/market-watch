@@ -102,19 +102,22 @@ const server = http.createServer(async (req, res) => {
   const dialog = () => page.getByRole('dialog').last();
   try {
     await page.goto(`http://127.0.0.1:${server.address().port}/m/trading`);
-    await page.getByRole('button', {name: '新建交易意图'}).click();
+    await page.getByRole('button', {name: '新建交易计划'}).click();
     const menu = dialog();
-    const buttons = menu.locator('.trading-intent-menu button');
+    await expect(menu).toHaveAccessibleName('新建交易计划');
+    await expect(menu).toContainText('模拟 · 71028456');
+    const buttons = menu.locator('.trading-entry-row');
     await expect(buttons).toHaveCount(3);
-    await expect(menu).toContainText('新建交易计划');
+    await expect(menu).toContainText('新的入场');
     await expect(menu).toContainText('从模板创建');
     await expect(menu).toContainText('市价开仓');
     await expect(menu).not.toContainText('持仓托管');
     await expect(menu).toContainText('今日剩余 2/2 次');
+    await expect(menu.locator('.trading-entry-row').first()).toContainText('先确定入场和初始止损，成交后可以再补规则');
 
     // 1) New pending plan: user enters a target; system derives plain-language
     // pullback buy and internally records buy_limit.
-    await menu.getByRole('button', {name: /新建交易计划/}).click();
+    await menu.getByRole('button', {name: /新的入场/}).click();
     await expect(dialog()).toHaveAccessibleName('新建交易计划');
     await dialog().getByLabel('挂单目标价', {exact: true}).fill('1.09800');
     await dialog().getByLabel('初始止损（必填）', {exact: true}).fill('1.09500');
@@ -142,11 +145,16 @@ const server = http.createServer(async (req, res) => {
 
     // 2) From template: shows saved templates before the form.
     requests.length = 0;
-    await page.getByRole('button', {name: '新建交易意图'}).click();
+    await page.getByRole('button', {name: '新建交易计划'}).click();
     await dialog().getByRole('button', {name: /从模板创建/}).click();
     await expect(dialog()).toHaveAccessibleName('从模板创建');
+    await expect(dialog()).toContainText('只复制规则，不复制订单和执行记录');
     await expect(dialog().getByRole('button', {name: /回落保护模板/})).toBeVisible();
+    await expect(dialog()).toContainText('保护 · 1R 保本');
+    await expect(dialog()).toContainText('平仓 · 未设置');
     await dialog().getByRole('button', {name: /回落保护模板/}).click();
+    await dialog().getByRole('button', {name: '使用模板'}).click();
+    await expect(dialog()).toHaveAccessibleName('新建交易计划');
     await expect(dialog().getByLabel('交易方向')).toBeVisible();
     await expect(dialog()).toContainText('已套用模板');
     await dialog().getByLabel('挂单目标价', {exact: true}).fill('1.10200');
@@ -163,7 +171,7 @@ const server = http.createServer(async (req, res) => {
 
     // 3) Controlled market open: fixed risk + daily quota, no plan created.
     requests.length = 0;
-    await page.getByRole('button', {name: '新建交易意图'}).click();
+    await page.getByRole('button', {name: '新建交易计划'}).click();
     await dialog().getByRole('button', {name: /市价开仓/}).click();
     await expect(dialog()).toHaveAccessibleName('市价开仓');
     await dialog().getByLabel('止损价（必填）', {exact: true}).fill('1.09610');
@@ -183,7 +191,7 @@ const server = http.createServer(async (req, res) => {
     await dialog().getByRole('button', {name: '关闭', exact: true}).click();
     await expect(dialog()).toHaveCount(0);
     await page.waitForTimeout(700);
-    await page.getByRole('button', {name: '新建交易意图'}).click();
+    await page.getByRole('button', {name: '新建交易计划'}).click();
     await expect(dialog()).toContainText('今日剩余 1/2 次');
     await dialog().getByRole('button', {name: /市价开仓/}).click();
     await dialog().getByLabel('止损价（必填）', {exact: true}).fill('1.09610');
@@ -193,7 +201,7 @@ const server = http.createServer(async (req, res) => {
     await dialog().getByRole('button', {name: '关闭', exact: true}).click();
     await expect(dialog()).toHaveCount(0);
     await page.waitForTimeout(700);
-    await page.getByRole('button', {name: '新建交易意图'}).click();
+    await page.getByRole('button', {name: '新建交易计划'}).click();
     await expect(dialog().getByRole('button', {name: /市价开仓/})).toBeDisabled();
     await expect(dialog()).toContainText('今日次数已用完');
     assert.deepEqual(errors, []);

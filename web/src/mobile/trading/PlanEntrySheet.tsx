@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { BookOpen } from "lucide-react";
+import { ArrowDownToLine, LayoutTemplate } from "lucide-react";
 import { errorMessage } from "../../api";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -12,7 +12,8 @@ import PositionRules, { exitSteps, type Rule } from "./PositionRules";
 import ScaleInRules, { addScale, type ScaleIn } from "./ScaleInRules";
 import { bindRecipe, templateNeedsBinding } from "./recipeBinding";
 import ManualReview, { requiresImpactCheck } from "./ManualReview";
-import { confirmInitial, trading, accountMode, type Account, type ManualImpact, type Plan, type Recipe, type Spec } from "./trading";
+import { EntryCheck, EntryGroup, EntryRow, EntrySectionHead } from "./EntryRows";
+import { confirmInitial, trading, accountMode, type Account, type ManualImpact, type Plan, type Recipe, type Spec, type Step } from "./trading";
 
 const symbols = ["EURUSD", "XAUUSD", "USDCAD", "BTCUSD"];
 const defaults: Record<string, { spread: string; deviation: string }> = {
@@ -53,19 +54,51 @@ function templateSide(recipe?: Recipe) {
   return undefined;
 }
 
-export default function PlanEntrySheet({ account, templateStart, online, executable, changed, stateChanged }: {
-  account: Account; templateStart?: boolean; online: boolean; executable: boolean; changed(): void;
+function templateThreshold(step?: Step) {
+  return step?.condition?.threshold ? `${step.condition.threshold}R` : "?R";
+}
+
+function guardSummary(recipe?: Recipe) {
+  const step = recipe?.body.steps.find(s => s.module === "protection" && s.intent.sl_policy === "entry_break_even_v1");
+  return step ? `${templateThreshold(step)} 保本` : "未设置";
+}
+
+function addSummary(recipe?: Recipe) {
+  const step = recipe?.body.steps.find(s => s.module === "add");
+  return step ? `${templateThreshold(step)} 加 ${step.intent.lots ?? "…"} 手` : "未设置";
+}
+
+function exitSummary(recipe?: Recipe) {
+  const steps = recipe?.body.steps.filter(s => s.module === "exit" && s.intent.action === "close") ?? [];
+  if (!steps.length) return "未设置";
+  return steps.map(step => step.intent.close_remaining
+    ? `${templateThreshold(step)} 平清余仓`
+    : `${templateThreshold(step)} 平原仓 ${Math.round(Number(step.intent.original_fraction || 0) * 100)}%`).join(" · ");
+}
+
+function templateSummary(recipe?: Recipe) {
+  return [guardSummary(recipe), exitSummary(recipe)].join(" · ");
+}
+
+export default function PlanEntrySheet({ account, templateStart, initialTemplate, onTemplateStartDone, online, executable, changed, stateChanged }: {
+  account: Account; templateStart?: boolean; initialTemplate?: Recipe; onTemplateStartDone?(template?: Recipe): void;
+  online: boolean; executable: boolean; changed(): void;
   stateChanged(dirty: boolean, busy: boolean): void;
 }) {
   const instruments = (account.snapshot.instruments || []).filter(i => symbols.includes(i.symbol));
+  const initialSide = templateSide(initialTemplate) ?? "buy";
+  const initialBound = initialTemplate && !templateNeedsBinding(initialTemplate)
+    ? bindRecipe(initialTemplate, initialSide) : undefined;
+  const boundTemplate = typeof initialBound === "object" ? initialBound : undefined;
   const [choosingTemplate, setChoosingTemplate] = useState(!!templateStart);
   const [templates, setTemplates] = useState<Recipe[]>();
   const [templateMessage, setTemplateMessage] = useState("");
   const [templateBusy, setTemplateBusy] = useState(false);
-  const [recipe, setRecipe] = useState<Recipe>();
+  const [pickedTemplate, setPickedTemplate] = useState("");
+  const [recipe, setRecipe] = useState<Recipe | undefined>(initialTemplate);
   const [symbol, setSymbol] = useState(instruments[0]?.symbol || "EURUSD");
   const [mode, setMode] = useState<"pending" | "capture">("pending");
-  const [side, setSide] = useState<"buy" | "sell">("buy");
+  const [side, setSide] = useState<"buy" | "sell">(initialSide);
   const [target, setTarget] = useState("");
   const [sl, setSl] = useState("");
   const [tp, setTp] = useState("");
@@ -78,8 +111,8 @@ export default function PlanEntrySheet({ account, templateStart, online, executa
   const [risk, setRisk] = useState("50");
   const [spread, setSpread] = useState(defaults[symbol]?.spread || "");
   const [deviation, setDeviation] = useState(defaults[symbol]?.deviation || "");
-  const [rules, setRules] = useState<Rule[]>([]);
-  const [scale, setScale] = useState<ScaleIn>();
+  const [rules, setRules] = useState<Rule[]>(boundTemplate?.rules ?? []);
+  const [scale, setScale] = useState<ScaleIn | undefined>(boundTemplate?.scale);
   const [stage, setStage] = useState<"form" | "review">("form");
   const [plan, setPlan] = useState<Plan>();
   const [impact, setImpact] = useState<ManualImpact>();
@@ -100,6 +133,7 @@ export default function PlanEntrySheet({ account, templateStart, online, executa
   const capture = mode === "capture";
   const derived = pendingType(side, target, quote);
   const phrase = pendingPhrase(derived, target);
+  const selectedTemplate = templates?.find(item => item.template_id === pickedTemplate);
 
   useEffect(() => {
     if (!choosingTemplate || templates !== undefined) return;
@@ -107,7 +141,10 @@ export default function PlanEntrySheet({ account, templateStart, online, executa
     setTemplateBusy(true);
     setTemplateMessage("");
     void trading.templates(account.id, 0).then(page => {
-      if (active) setTemplates(page.items);
+      if (active) {
+        setTemplates(page.items);
+        setPickedTemplate(current => current || page.items[0]?.template_id || "");
+      }
     }).catch(e => {
       if (active) setTemplateMessage(errorMessage(e));
     }).finally(() => {
@@ -138,11 +175,15 @@ export default function PlanEntrySheet({ account, templateStart, online, executa
       setTemplateMessage(bound);
       return;
     }
+    setTemplateMessage("");
+    if (onTemplateStartDone) {
+      onTemplateStartDone(item);
+      return;
+    }
     setSide(nextSide);
     setRecipe(item);
     setRules(bound.rules);
     setScale(bound.scale);
-    setTemplateMessage("");
     setChoosingTemplate(false);
     touch();
   }
@@ -269,30 +310,42 @@ export default function PlanEntrySheet({ account, templateStart, online, executa
 
   if (choosingTemplate) {
     return <div className="mobile-trading">
-      <div className="trading-context"><strong>从模板创建</strong><small>选择规则骨架，再填写本次价格、止损与风险</small></div>
-      <section className="trading-form">
-        <h3>我的模板</h3>
-        {templateMessage && <p role="alert" className="mobile-inline-error">{templateMessage}</p>}
-        {templates === undefined && !templateBusy && <p className="more-description">暂无模板。</p>}
-        {templates?.length === 0 && <p className="more-description">暂无模板。可从已批准计划详情保存模板。</p>}
-        <div className="plan-templates">
+      {templateMessage && <p role="alert" className="mobile-inline-error">{templateMessage}</p>}
+      <section className="trading-entry-section">
+        <EntrySectionHead title="我的模板" action={
+          <Button type="button" variant="plain" disabled={templateBusy} onClick={() => {
+            setTemplateMessage("");
+            if (onTemplateStartDone) onTemplateStartDone();
+            else setChoosingTemplate(false);
+          }}>手填新计划</Button>
+        } />
+        <EntryGroup>
           {templates?.map(item => {
             const needs = templateNeedsBinding(item);
-            const bound = needs ? undefined : bindRecipe(item, templateSide(item) ?? side);
-            const hint = needs ? "需绑定已有持仓，请从订单或计划页使用"
-              : typeof bound === "string" ? bound : `${item.body.steps.length} 条规则`;
-            return <div className="plan-template-choice" key={item.template_id}>
-              <Button type="button" variant="outline" disabled={templateBusy || needs}
-                onClick={() => chooseTemplate(item)}>
-                <BookOpen aria-hidden="true" />{item.name} · v{item.version}<small>{hint}</small>
-              </Button>
-            </div>;
+            return <EntryRow key={item.template_id} icon={LayoutTemplate} title={item.name}
+              hint={[templateSummary(item), needs ? "需绑定已有持仓" : ""].filter(Boolean).join(" · ")}
+              selected={pickedTemplate === item.template_id}
+              end={<EntryCheck on={pickedTemplate === item.template_id} />}
+              onClick={() => { setPickedTemplate(item.template_id); setTemplateMessage(""); }} />;
           })}
-        </div>
-        {templateBusy && <p role="status">正在读取模板…</p>}
-        <Button type="button" variant="plain" disabled={templateBusy}
-          onClick={() => { setChoosingTemplate(false); setTemplateMessage(""); }}>直接手填计划</Button>
+          {templates?.length === 0 && <EntryRow icon={LayoutTemplate} title="暂无可用模板" hint="从已批准计划详情保存模板" />}
+          {templates === undefined && <EntryRow icon={LayoutTemplate} title={templateBusy ? "正在读取模板…" : "暂无可用模板"}
+            hint={templateBusy ? undefined : "从已批准计划详情保存模板"} />}
+        </EntryGroup>
       </section>
+      {selectedTemplate && <section className="trading-entry-section">
+        <EntrySectionHead title="将创建" />
+        <EntryGroup>
+          <EntryRow icon={ArrowDownToLine} title="新入场" hint="重新选择本次的方向、价格和风险" />
+          <EntryRow title={`保护 · ${guardSummary(selectedTemplate)}`} />
+          <EntryRow title={`加仓 · ${addSummary(selectedTemplate)}`} />
+          <EntryRow title={`平仓 · ${exitSummary(selectedTemplate)}`} />
+        </EntryGroup>
+      </section>}
+      <div className="mobile-sheet-actions">
+        <Button type="button" disabled={templateBusy || !selectedTemplate || templateNeedsBinding(selectedTemplate)}
+          onClick={() => { if (selectedTemplate) chooseTemplate(selectedTemplate); }}>使用模板</Button>
+      </div>
     </div>;
   }
 

@@ -25,6 +25,7 @@ export default function MobileSheet(props: MobileSheetProps) {
 
 function NativeMobileSheet({
   title,
+  description,
   dirty = false,
   onBack,
   close,
@@ -71,7 +72,10 @@ function NativeMobileSheet({
       }}
     >
       <header>
-        <h2 id={label}>{title}</h2>
+        <div>
+          <h2 id={label}>{title}</h2>
+          {description && <p className="mobile-sheet-description">{description}</p>}
+        </div>
         <button aria-label="关闭" onClick={leave}>
           <X aria-hidden="true" />
         </button>
