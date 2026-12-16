@@ -2,7 +2,7 @@ import ExitReceipts from "./ExitReceipts";
 import PlanTemplates from "./PlanTemplates";
 import { useRef, useState } from "react";
 import { CheckCircle2, Circle, ShieldCheck } from "lucide-react";
-import { errorMessage } from "../../api";
+import { ApiError, errorMessage } from "../../api";
 import MobileSelect from "../MobileSelect";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -57,6 +57,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
   const [acknowledged,setAcknowledged]=useState(false);
   const needsConfirmation=Object.values(review?.holdings??{}).some(h=>h.prior.some(p=>p.state==="removed"));
   const [busy,setBusy]=useState(false),[error,setError]=useState("");
+  const [conflict,setConflict]=useState(false);
   const request=useRef<unknown>(undefined);
   const keys=useRef({save:crypto.randomUUID(),apply:crypto.randomUUID()});
   const blocked=busy||disabled;
@@ -135,7 +136,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
   }
   async function submit(){
     if(blocked || (needsConfirmation&&!acknowledged))return;
-    setBusy(true);stateChanged(!draft,true);setError("");
+    setBusy(true);stateChanged(!draft,true);setError("");setConflict(false);
     let saved=draft;
     try{
       if(review && draft){
@@ -149,10 +150,16 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
       const check=await trading.review(account.id,saved.id);
       if(check.version!==saved.version || check.digest!==saved.digest || check.approved_version!==saved.approved_version)
         throw new Error("版本已更新，请重新打开计划");
+      setConflict(check.issues.some(code=>["MANAGEMENT_CONFLICT","POSITION_CHANGED","MANUAL_POSITION_CONFLICT"].includes(code)));
       if(check.issues.length) throw new Error(check.issues.map(c=>messages[c]??c).join("、"));
       if(!check.holdings || !check.review_digest) throw new Error("缺少逐笔审阅结果");
       setReview(check);
-    }catch(e){setError(errorMessage(e));}
+    }catch(e){
+      if(e instanceof ApiError && ["MANAGEMENT_CONFLICT","POSITION_CHANGED","MANUAL_POSITION_CONFLICT","REVIEW_CHANGED"].includes(e.code)){
+        setConflict(true);setReview(undefined);setAcknowledged(false);keys.current.apply=crypto.randomUUID();
+      }
+      setError(errorMessage(e));
+    }
     finally{setBusy(false);stateChanged(!saved,false);}
   }
   return <form className="mobile-trading plan-amend holding-handoff" onChange={touch}
@@ -224,7 +231,13 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
     </>}
     {needsConfirmation && <label><input type="checkbox" disabled={blocked} checked={acknowledged}
       onChange={e=>setAcknowledged(e.target.checked)}/>我已核对并同意停用上述规则</label>}
-    {error && <div role="alert">{error}</div>}
+    {conflict ? <section className="manual-review">
+      <div role="alert" className="manual-notice"><strong>交接冲突 · 未变更管理权</strong>
+        <p>{error}</p><p>请核对最新持仓与管理者。已完成的动作不会重复执行。</p></div>
+      {!!selected.length && <><strong>审阅时的持仓</strong><dl>
+        {selected.map(o=><div key={o.ticket}><dt>#{o.ticket}</dt><dd>{price(o.lots)} 手 · 止损 {price(o.sl)}</dd></div>)}
+      </dl></>}
+    </section> : error && <div role="alert">{error}</div>}
     <footer className="mobile-sheet-actions">
       {draft && <Button type="button" variant="outline" disabled={busy} onClick={()=>done(draft)}>查看草稿</Button>}
       <Button type="submit" disabled={blocked||(needsConfirmation&&!acknowledged)||(!draft&&!selected.length)}>{busy?"处理中…":review?"批准并启用管理":draft?"重新审阅":(renewing?"审阅修改 · ":"审阅交接 · ")+selected.length+" 笔"}</Button>

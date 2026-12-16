@@ -53,6 +53,7 @@ export default function PlanOverview({plan,currency,navigate}:Props) {
   const value=Number(next?.progress_r),goal=next?targetR(next,plan):0;
   const progress=Number.isFinite(value)&&goal>0;
   const protectedNow=(Number(current.sl)-Number(current.open_price))*(current.order_type==="buy"?1:-1)>=0&&Number(current.sl)>0;
+  const totalLots=orders.reduce((sum,o)=>sum+Number(o.lots),0);
   const pnl=orders.every(o=>o.profit!=null&&Number.isFinite(Number(o.profit)))?
     orders.reduce((total,o)=>total+Number(o.profit),0):null;
   const reveal=(r:RuleFact)=>{select(r.ticket!);expand(r.module);};
@@ -73,7 +74,7 @@ export default function PlanOverview({plan,currency,navigate}:Props) {
         </>}
       </button>:<div className="focus"><strong>{plan.watch?.next||"查看当前持仓"}</strong></div>}
       <button className="metrics" type="button" onClick={()=>navigate("positions")}>
-        <span><small>管理持仓</small><strong>{orders.length} 笔{orders.length===1&&" · "+displayDecimal(current.lots,Math.max(2,price(current.lots).split(".")[1]?.length||0))+" 手"}</strong></span>
+        <span><small>管理持仓</small><strong>{orders.length} 笔 · {displayDecimal(totalLots.toFixed(10),2)} 手</strong></span>
         <span><small>有效止损</small><strong>{orders.length>1?"逐笔查看":Number(current.sl)>0?ticketPrice(current.sl):"未设置"}</strong></span>
         <span><small>浮盈亏 · {currency}</small><strong style={{color:pnl==null?undefined:pnl<0?"var(--down)":"var(--up)"}}>
           {pnl==null?"待核对":(pnl>0?"+":"")+money(pnl.toFixed(2))}</strong></span><ChevronRight size={15}/>

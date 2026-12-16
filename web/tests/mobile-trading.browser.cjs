@@ -500,7 +500,12 @@ const server = http.createServer(async (req, res) => {
     await dialog().getByLabel(label,{exact:true}).fill(value);
    await dialog().getByRole('button',{name:'保存并审阅'}).click();
    await expect(dialog()).toContainText('成交后停用 1 条退出、1 条加仓规则');
+   const confirm=dialog().getByRole('button',{name:'确认提交到模拟账户'});
+   await expect(confirm).toBeDisabled();
+   await expect(dialog().locator('.manual-review')).toContainText('预计剩余0.10 手');
    await screens('orderReview');
+   await dialog().getByLabel('已核对计划影响').check();
+   await expect(confirm).toBeEnabled();
    assert(!requests.some(r=>r.path.endsWith('/approve')||r.path.endsWith('/commands')));
    assert.deepEqual(errors,[]);
    return;
@@ -574,13 +579,14 @@ const server = http.createServer(async (req, res) => {
    const button=name=>dialog().getByRole('button',{name});
    if(process.env.MOBILE_OVERVIEW_ONLY){
     if(process.env.MOBILE_MULTI){
+     await screens('multi');
      await button(/管理持仓.*有效止损/).click();
      const holdings=dialog().getByRole('region',{name:'关联券商订单'});
      await expect(holdings).toContainText('3 笔 · 0.30 手');
      await expect(holdings).toContainText('其他计划开仓');
      await expect(holdings).toContainText('外部持仓');
      await expect(holdings).toContainText('+50.00');
-     await screens('multi');
+     await shot('multi-holdings');
      await holdings.locator('summary').filter({hasText:'外部持仓'}).click();
      await expect(holdings.getByText('接管 1R')).toBeVisible();
      assert.deepEqual(errors,[]);
@@ -1538,7 +1544,7 @@ const server = http.createServer(async (req, res) => {
   await expect(dialog()).toContainText('OMS 下一步 · 收紧至保本');
   await expect(dialog()).toContainText('计划保护 · 计划保护已确认');
   await dialog().getByRole('button', { name: '平仓', exact: true }).click();
-  await expect(dialog().getByLabel('手数')).toHaveValue('0.200000000');
+  await expect(dialog().getByLabel('手数')).toHaveValue('0.20');
   await expect(dialog().getByText(/部分平仓/)).toBeVisible();
    await screens('partial');
   await close();

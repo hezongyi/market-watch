@@ -1,6 +1,6 @@
 import PlanHoldings from "./PlanHoldings";
 import { confirmInitial } from "./trading";
-import ManualReview from "./ManualReview";
+import ManualReview, { requiresImpactCheck } from "./ManualReview";
 import type { ManualImpact } from "./trading";
 import PlanOverview from "./PlanOverview";
 import ExitReceipts from "./ExitReceipts";
@@ -138,6 +138,9 @@ export default function TradingPlanSheet({ page,navigate,currency, openPlan, man
   const [release,setRelease]=useState<ReleaseReview>();
   const [adjusting, setAdjusting] = useState<Plan>();
   const [impact,setImpact]=useState<ManualImpact>();
+  const [accepted,setAccepted]=useState<string>();
+  const checked=!!impact?.impact_digest && accepted===impact.impact_digest;
+  const needsCheck=requiresImpactCheck(impact)&&!checked;
   const initialReviews=useRef<Record<string,string>>({});
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const keys = useRef<Record<string, string>>({});
@@ -245,7 +248,8 @@ export default function TradingPlanSheet({ page,navigate,currency, openPlan, man
       <strong>{c.evidence.exit_triggered ? stopped ? "分笔退出中断 · 请重新审阅余仓" : "分笔退出中" : "分笔退出记录"}</strong>
       <ExitReceipts items={c.evidence.targets!}/>
     </section>)}
-    {waitingForApproval && <ManualReview review={impact}/>}
+    {waitingForApproval && <ManualReview review={impact} checked={checked} acknowledge={v=>setAccepted(v?impact?.impact_digest:undefined)}
+        locked={busy}/>}
     {waitingForApproval && (initial?<PlanSummary spec={plan.spec} showTitle={false}/>:<PlanReviewFacts spec={plan.spec} />)}
     {!overview && review && !!review.orders.length && <PlanBrokerOrders review={review} openOrder={openOrder} />}
     {showWatchPrices && <dl className="plan-sheet-facts">
@@ -313,7 +317,7 @@ export default function TradingPlanSheet({ page,navigate,currency, openPlan, man
       {(editable || reviewing || (overview && manage)) && <Button disabled={disabled || busy} onClick={() => batch ? manage?.(reviewing) : setAdjusting(plan)}>
         {reviewing ? "审阅修改" : "调整计划"}
       </Button>}
-      {waitingForApproval && !reviewing && <Button disabled={disabled || busy} onClick={() => void act("approve", async key => {
+      {waitingForApproval && !reviewing && <Button disabled={disabled || busy || needsCheck} onClick={() => void act("approve", async key => {
         if(initial){
           await confirmInitial(accountId,plan,key,initialReviews.current);
           return;
@@ -321,7 +325,7 @@ export default function TradingPlanSheet({ page,navigate,currency, openPlan, man
         const preview = await trading.preview(accountId, plan.id);
         if (preview.issues.length) throw new Error(preview.steps?.find(s => s.error?.message)?.error?.message || preview.issues.join("、"));
         if(preview.impact_digest!==impact?.impact_digest){
-          setImpact(preview);throw new Error("请先核对托管影响，再次确认后生效");
+          setAccepted(undefined);setImpact(preview);throw new Error("请先核对托管影响，再次确认后生效");
         }
         const approved = await trading.approve(accountId, plan, key,impact?.impact_digest);
         if (w) await trading.control(accountId, approved, "activate", keys.current.start ||= crypto.randomUUID());

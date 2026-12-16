@@ -2,7 +2,7 @@ import { confirmInitial } from "./trading";
 import ScaleInRules, {addScale,type ScaleIn} from "./ScaleInRules";
 import PlanTemplates from "./PlanTemplates";
 import type { Spec, Recipe } from "./trading";
-import ManualReview from "./ManualReview";
+import ManualReview, { requiresImpactCheck } from "./ManualReview";
 import type { ManualImpact } from "./trading";
 import { useEffect, useRef, useState } from "react";
 import { errorMessage } from "../../api";
@@ -10,7 +10,7 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Field, FieldGroup, FieldLabel } from "../components/ui/field";
 import { displayTime } from "../displayTime";
-import { price as formatPrice } from "./format";
+import { displayDecimal, price as formatPrice } from "./format";
 import PositionRules, { exitSteps, type Rule } from "./PositionRules";
 import MobileSelect from "../MobileSelect";
 import { PlanSummary } from "./TradingPlanSheet";
@@ -29,7 +29,7 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
     if (stage !== previousStage.current) stageTitle.current?.focus();
     previousStage.current = stage;
   }, [stage]);
-  const [type, setType] = useState(initialType || "buy"), [lots, setLots] = useState(order?.lots || "");
+  const [type, setType] = useState(initialType || "buy"), [lots, setLots] = useState(order?.lots ? displayDecimal(order.lots,2) : "");
   const [price, setPrice] = useState(""), [sl, setSl] = useState(""), [tp, setTp] = useState("");
   const [spread, setSpread] = useState(""), [deviation, setDeviation] = useState("");
   const [loss, setLoss] = useState(""), [risk, setRisk] = useState("");
@@ -47,6 +47,9 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
   const source = account.capture_sources?.[symbol];
   const [minutes, setMinutes] = useState("30");
   const [impact,setImpact]=useState<ManualImpact>();
+  const [accepted,setAccepted]=useState<string>();
+  const checked=!!impact?.impact_digest && accepted===impact.impact_digest;
+  const needsCheck=requiresImpactCheck(impact)&&!checked;
   const initialReviews=useRef<Record<string,string>>({});
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [plan, setPlan] = useState<Plan>(), [result, setResult] = useState("");
@@ -105,7 +108,7 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
     }
     const saved = await trading.save(request.current); setPlan(saved); changed();
     const preview = await trading.preview(account.id, saved.id);
-    setImpact(preview);
+    setAccepted(undefined);setImpact(preview);
     setTarget(preview.steps?.[0]?.check?.target);
     if (preview.issues.length) throw new Error(preview.steps?.find(s => s.error?.message)?.error?.message || preview.issues.join("、"));
   }
@@ -155,7 +158,7 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
         </>}
         {(action === "open" || action === "close") && <>
           {field("trade-lots", capture ? "手数上限" : "手数", lots, setLots)}
-          {action === "close" && <p className="more-description">当前 {order?.lots} 手。填入较小的手数可部分平仓。</p>}
+          {action === "close" && <p className="more-description">当前 {order?.lots && displayDecimal(order.lots,2)} 手。填入较小的手数可部分平仓。</p>}
         </>}
         {!capture && !manage && (action === "open" || action === "modify") && <>
           {field("trade-price", action === "open" && ["buy", "sell"].includes(type) ? "市价参考" : "订单价格", price, setPrice, action === "open")}
@@ -201,10 +204,11 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
       </FieldGroup>}
     </form> : <>
       {target && <p className="trading-review">参考入场 {target.entry} · 止损 {target.initial_sl} · {target.lots} 手</p>}
-      <ManualReview review={impact}/>
+      <ManualReview review={impact} checked={checked} acknowledge={v=>setAccepted(v?impact?.impact_digest:undefined)}
+        locked={busy||approvalDone.current} order={order} lots={action==="close"?lots:undefined}/>
       <PlanSummary spec={plan.spec} />
       <p className="more-description">{executable ? `确认后提交版本 ${plan.version}。受理后请查看券商结果。` : "草稿已保存，当前账户尚不能执行。可稍后从计划页审阅。"}</p>
-      {!result && executable && <Button disabled={busy || !online} onClick={() => void perform(async () => {
+      {!result && executable && <Button disabled={busy || !online || needsCheck} onClick={() => void perform(async () => {
         if(plan.spec.schema_version===2){
           const applied=await confirmInitial(account.id,plan,keys.current.approve,initialReviews.current)
             .finally(()=>{submitAttempted.current=!!Object.keys(initialReviews.current).length;});
@@ -216,7 +220,7 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
           const preview = await trading.preview(account.id, plan.id);
           if (preview.issues.length) throw new Error(preview.steps?.find(s => s.error?.message)?.error?.message || preview.issues.join("、"));
           if(preview.impact_digest!==impact?.impact_digest){
-            setImpact(preview);throw new Error("管理范围已改变，请重新核对后确认");
+            setAccepted(undefined);setImpact(preview);throw new Error("管理范围已改变，请重新核对后确认");
           }
           await trading.approve(account.id, plan, keys.current.approve,impact?.impact_digest);
           approvalDone.current = true;

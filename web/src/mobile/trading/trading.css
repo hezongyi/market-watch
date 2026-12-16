@@ -527,3 +527,13 @@
 .plan-watch-timeline details { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .plan-watch-timeline summary { cursor: pointer; color: var(--accent); }
 .plan-watch-timeline details p { margin: 6px 0; line-height: 1.5; font-size: .92em; }
+.manual-review { display:grid; gap:14px; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.manual-notice { border-radius:15px; background:color-mix(in srgb,var(--warning) 8%,var(--surface)); padding:14px; }
+.manual-notice strong { display:flex; gap:8px; align-items:center; color:var(--warning); }
+.manual-notice p { line-height:1.6; margin:6px 0 0; }
+.manual-review dl,.manual-review label { margin:0; padding:12px 14px; background:var(--surface); border:1px solid var(--line); border-radius:14px; }
+.manual-review dl div,.manual-review label { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+.manual-review dl div+div { margin-top:10px; }
+.manual-review dt { color:var(--muted); }
+.manual-review dd { margin:0; font-weight:550; }
+.manual-review input[type=checkbox] { width:22px; height:22px; accent-color:var(--accent); }
