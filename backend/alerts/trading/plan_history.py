@@ -9,7 +9,7 @@ from sqlalchemy import select
 from . import models as m
 from .archive_query import net, public
 from .domain import fail
-from .positions import identity_index, match_archive, realized
+from .positions import describe, identity_index, match_archive, realized
 
 
 def history(db, acct, q):
@@ -109,6 +109,22 @@ def history(db, acct, q):
         })
     entries.sort(key=lambda item: (item["ended"] or item["started"] or "", item["plan_id"]), reverse=True)
     page = entries[q.cursor:q.cursor + q.limit]
+    # Attach lifecycle context only for the positions on this page. The filter and
+    # net total still apply strictly to matching broker closes, never to assignments.
+    member_ids = {o["position_id"] for p in page for o in p["orders"] if o.get("position_id")}
+    changes = defaultdict(list)
+    if member_ids:
+        query = (select(m.RuleRun.position_id, m.Command).join(m.Command, m.Command.id == m.RuleRun.command_id)
+                 .where(m.RuleRun.account_id == acct.id, m.Command.account_id == acct.id,
+                        m.RuleRun.position_id.in_(member_ids), m.Command.state == "succeeded")
+                 .order_by(m.Command.updated_at, m.Command.id))
+        for member, cmd in db.execute(query):
+            if cmd.payload["action"] == "modify" and cmd.payload.get("sl"):
+                changes[member].append(dict(command_id=cmd.id, plan_id=cmd.plan_id,
+                                            confirmed_at=cmd.updated_at, sl=cmd.payload["sl"]))
+    for item in page:
+        ids = dict.fromkeys(o["position_id"] for o in item["orders"] if o.get("position_id"))
+        item["positions"] = [dict(describe(index, index[0][pid]), protections=changes[pid]) for pid in ids]
     return {
         "items": page,
         **realized(row for rows in grouped.values() for row in rows),

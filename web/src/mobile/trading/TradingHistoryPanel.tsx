@@ -24,6 +24,6 @@ export default function TradingHistoryPanel({account,filters,monthly,clearMonth,
     {mode==="orders"||!canShowPlans
       ? <ArchivePanel account={account} filters={filters} monthly={monthly} clearMonth={clearMonth} clearSymbol={clearSymbol}
           active={active} surface={surface} online={online} refresh={refresh} openChart={openChart} openPlan={openPlan}/>
-      : <PlanHistoryPanel account={account} filters={filters} active={active} online={online} refresh={refresh} openPlan={openPlan}/ >}
+      : <PlanHistoryPanel openChart={openChart} account={account} filters={filters} active={active} online={online} refresh={refresh} openPlan={openPlan}/ >}
   </section>;
 }

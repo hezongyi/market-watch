@@ -212,6 +212,12 @@ def test_group_flat_with_future_member_and_restart(database, account_id, tmp_pat
             history=plan_history.history(db,acct,s.PlanHistoryQuery(account_id=account_id))
             assert by_group["quantity_complete"]
             assert history["coverage"]["plans_with_linked_orders"]==2
+            replay=next(item for item in history["items"] if item["plan_id"]==q.plan_id)
+            assert len(replay["orders"])==3 and len(replay["positions"])==2
+            assert {row["position_id"] for row in replay["orders"]}=={p["position_id"] for p in replay["positions"]}
+            original=next(p for p in replay["positions"] if p["source_plan_id"]!=q.plan_id)
+            assert Decimal(original["protections"][0]["sl"])==Decimal(original["entry"])
+            assert len({g["plan_id"] for g in original["assignments"]})==2
             for totals in (by_group,history):
                 assert totals["realized_count"]==3 and totals["net_complete"]
                 assert Decimal(totals["net"])==Decimal("97")

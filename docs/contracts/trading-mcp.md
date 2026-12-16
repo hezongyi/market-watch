@@ -2,7 +2,7 @@
 
 v2.2 候选的 `trading_get_plan` 可返回批准版本的 `supervision`。生命周期仍看 `state`。最近检查、成功判断和输入分别使用 `last_checked_at`、`last_evaluated_at`、`input_at`，均为 UTC 毫秒，缺失返回 null。`status` 为 unknown、pending、interrupted、paused、waiting、watching 或 inactive。`reason` 和 `next_action` 用于解释。结果未知时只查询原 `command_id` 并核对券商事实，禁止重发。
 
-All nine tools are registered in `alerts.trading.capabilities`. Input schemas are generated
+All 19 tools are registered in `alerts.trading.capabilities`. Input schemas are generated
 from `alerts.trading.schemas`; HTTP and MCP call the same transaction-only Interface.
 
 For the configured development Agent, official HTTPS SDK client and phone approval workflow,
@@ -11,6 +11,16 @@ see [Agent connection runbook](../runbooks/trading-mcp-agent.md).
 | Tool | Scope | Input model |
 | --- | --- | --- |
 | trading_list_accounts | trading:read | Empty |
+| trading_list_templates | trading:read | TemplateQuery |
+| trading_list_positions | trading:read | PositionQuery |
+| trading_get_group | trading:read | GroupQuery |
+| trading_archive_orders | trading:read | ArchiveQuery |
+| trading_plan_history | trading:read | PlanHistoryQuery |
+| trading_archive_detail | trading:read | ArchiveDetail |
+| trading_monthly_pnl | trading:read | MonthlyQuery |
+| trading_monthly_orders | trading:read | MonthlyOrdersQuery |
+| trading_equity_history | trading:read | EquityHistoryQuery |
+| trading_save_template | trading:write | SaveTemplate |
 | trading_get_state | trading:read | StateQuery |
 | trading_list_events | trading:read | EventQuery |
 | trading_get_plan | trading:read | PlanQuery |
@@ -183,7 +193,15 @@ until the evidence agrees. Chart period selection has no effect on the execution
 
 `trading_preview_plan` 返回候选 `digest`、生效版 `approved_version`、持仓结构与管理代次、`steps`、`removed`、`immediate`、`issues`。可复验时返回 `review_digest`。只允许在登录手机会话通过 CSRF 校验后调用 `POST /api/trading/plans/{plan_id}/apply`。请求携带相同的 `plan_id`、`account_id`、`version`、`approved_version`、`digest`、`review_digest` 和 `idempotency_key`。同一请求重试取回原结果。版本过期或持仓、管理关系、即时动作变更时重新预览并交由用户确认。
 
-首批开放单笔已成交入场后的价位或 R 保本、减仓及余仓退出。无唯一成交、原始保护不明、管理权冲突、未核实旧执行或已有未决指令时阻止应用。加仓、多目标和捕捉换版仍受服务端限制。MCP 无批准工具。
+成交后可追加到价或 R 保护、减仓和退出。单仓换版要求唯一的原成交、可核实的初始保护和有效管理权。原始入场不会再次发送。捕捉计划仍沿用独立的成交柱保护逻辑。MCP 无批准工具。
+
+### 市价组合计划
+
+新建时使用 `expected_version=0` 和 `schema_version=2`。首步为立即执行、固定手数且自带止损的市价入场。明确入场和管理期限。后续保护、加仓、退出以该步或已声明的组成员为目标。手机确认时须带布尔值 `confirm_entry=true`，与审阅摘要及 `approved_version=0` 一起提交。批准和注册入场指令在同一事务内完成。批准返回命令后按 UUID 查回执，勿另调 `trading_submit_command`。网络响应丢失时在同一授权会话重试原审批请求，保持请求键和整个请求体不变。
+
+同向加仓设置 `trigger`、`requires_break_even`、独立止损、加仓截止、组与账户限额和次数上限。整组退出用 `targets` 同时列出原仓和已批准的加仓步骤，触发后逐票核对。单笔按原仓比例减仓时，详情的 `rules[].close_lots` 是按快照和合约步长计算的预计量，执行前重新核实。缺少有效报价、手数不合法或组内存在未决回执时不得假定可执行。
+
+`trading_get_plan` 的 `managed_positions` 给出当前有效管理关系的来源计划、持仓、票号、原始量和风险基准。时间线的 `current_sl` 和 `target_sl` 用于解释保留原止损的决定。历史事件缺字段时不得从现价倒推。
 
 ### 逻辑持仓与交易组
 
