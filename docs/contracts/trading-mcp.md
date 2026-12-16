@@ -227,3 +227,9 @@ until the evidence agrees. Chart period selection has no effect on the execution
 ### 托管持仓的单次操作
 
 独立指定 ticket 修改或减仓时，预览会返回 manual_impacts 与 impact_digest。手机须展示当前管理计划、版本、票号和成交后停用的退出及加仓规则，并在会话批准请求中带回 impact_digest。原批准版本、管理代次、订单摘要或冲突范围改变时需重新审阅。提交与桥接派发再次核对，只有券商成功回执才消耗冲突规则。MCP 不提供批准操作。
+
+### 多笔外部持仓的首次归组
+
+`trading_save_plan` 的第二版计划可以显式设置 `spec.group_external=true`。仅对本稿 `external` 中至少两笔同账户、同品种、同方向的新接管持仓有效。缺省逐笔建组。已有 `positions` 保留原交易组，转交不会重写历史。预览返回 `group_external`，批准按同一摘要复核。归组不产生券商指令，组额度和执行规则仍须单独审阅。
+
+`trading_plan_history` 每个计划的 `positions` 提供当前页已关联持仓的开仓来源、票号链、管理代次和已确认的保护调整。管理时间与回执为 UTC 毫秒，券商时间保留原值。筛选区间只限定平仓事实与净额。多个计划参与同一持仓时，使用顶层去重汇总。

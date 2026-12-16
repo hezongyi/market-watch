@@ -330,12 +330,13 @@ const server = http.createServer(async (req, res) => {
     assert.equal(new Set(body.spec.steps.map(s=>s.id)).size,2);
     assert.ok(body.spec.steps.every(s=>s.condition.threshold==='1'&&!s.rule_id));
    }
+   assert.equal(!!body.spec.group_external,!!process.env.MOBILE_GROUP_EXTERNAL);
    assert.deepEqual(Object.values(body.spec.external).map(o=>o.ticket),['12345678','12345679']);
    assert.deepEqual(body.spec.steps.map(s=>s.intent.position_step),Object.keys(body.spec.external));
    Object.assign(plan,{spec:body.spec,digest:'f'.repeat(64)});
    return json(plan);
   }
-  if(url.pathname==='/api/trading/preview') return json({issues:process.env.MOBILE_CONFLICT?['MANAGEMENT_CONFLICT']:[],version:1,approved_version:null,digest:plan.digest,
+  if(url.pathname==='/api/trading/preview') return json({group_external:!!plan.spec.group_external,issues:process.env.MOBILE_CONFLICT?['MANAGEMENT_CONFLICT']:[],version:1,approved_version:null,digest:plan.digest,
     review_digest:'d'.repeat(64),immediate:[],
     holdings:Object.fromEntries(Object.entries(plan.spec.external).map(([alias,o],i)=>[alias,{...account.snapshot.orders[i],
       prior:[],basis:'adoption',initial_sl:'1.09000',entry:'1.10010',from_plan:null}])),
@@ -671,6 +672,9 @@ const server = http.createServer(async (req, res) => {
    await button(/批量托管或转交/).click();
    await button(/#12345678/).click();
    await button(/#12345679/).click();
+   const group=dialog().getByLabel(/归为同一次交易机会/);
+   await expect(group).not.toBeChecked();
+   if(process.env.MOBILE_GROUP_EXTERNAL)await group.check();
    await shot('handoff-select');
    await screens('join');
    if(process.env.MOBILE_TEMPLATE_ONLY){
@@ -691,6 +695,7 @@ const server = http.createServer(async (req, res) => {
     return;
    }
    await expect(dialog()).toContainText('交接时不发券商指令');
+   await expect(dialog()).toContainText(process.env.MOBILE_GROUP_EXTERNAL?'新接管持仓归入同一交易组':'新接管持仓逐笔建组');
    await shot('handoff-review');
    await screens('reviewTransfer');
    await button('批准并启用管理').click();

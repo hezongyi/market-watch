@@ -14,7 +14,7 @@ type Watch = { next?: string; next_at?: number; current_sl?: string; status?: st
   protection_sl?: string; protection_status?: string };
 export type Step = { targets?:string[]; trigger?:string; requires_break_even?:boolean; rule_id?: string; module?: "entry" | "protection" | "add" | "exit"; id: string; after?: string; condition?: { capture?: CaptureSource & { timeframe: string; max_chase_atr: string }; kind: string; source?: string; threshold?: string; drawing?: {alert_id: string; version: number; mode: string}; dynamic?: {stop_buffer?: string; composite_id: string; revision_id: string; calendar: string; boundary: string; direction: string; root_policy: string } }; intent: Intent };
 export type Recipe = {template_id:string; version:number; name:string; body:{slots:string[]; steps:(Step & {dependency?:string;priority?:number})[]}};
-export type Spec = { idea?:string;
+export type Spec = { idea?:string; group_external?:boolean;
   template_source?: {template_id:string;version:number;instances?:string[][]};
   positions?:Record<string,string>; max_adds?:number; group_budget_usd?:string; add_deadline?:number;
   external?:Record<string,{ticket:string;symbol:string;expected_order_hash:string;lots_basis:"adoption";risk_basis:string;original_sl?:string}>;
@@ -183,6 +183,7 @@ export type ReleaseReview = {
 };
 
 export type AmendmentReview = {
+  group_external?:boolean;
   issues: string[]; digest: string; review_digest: string; version: number; approved_version: number|null;
   holdings?: Record<string,{ticket:string;lots:string;sl:string;tp:string;entry:string;basis:string;initial_sl:string|null;
     from_plan:string|null;prior:{step_id:string;state:string;module?:string;group_exit?:boolean;targets?:ExitProgress[]}[];issue?:string}>;

@@ -318,6 +318,7 @@ class TemplateSource(Input):
 
 class PlanSpec(Input):
     template_source: TemplateSource | None = None
+    group_external: bool = Field(default=False, strict=True)
     external: dict[Identifier, ExternalBinding] = Field(default_factory=dict, max_length=30)
     takeover: dict[Identifier, Takeover] = Field(default_factory=dict, max_length=30)
     schema_version: Literal[1, 2] = 1
@@ -339,12 +340,14 @@ class PlanSpec(Input):
         if self.entry_deadline and self.entry_deadline > self.expires_at:
             raise ValueError("Entry deadline must not exceed management expiry")
         if self.schema_version == 1:
-            if self.model_fields_set & {"idea", "external", "takeover", "positions", "group_budget_usd", "add_deadline", "max_adds"} or any(
+            if self.model_fields_set & {"idea", "group_external", "external", "takeover", "positions", "group_budget_usd", "add_deadline", "max_adds"} or any(
                 st.model_fields_set & {"requires_break_even", "module", "rule_id", "trigger", "targets", "priority", "occurrences"}
                 for st in self.steps
             ):
                 raise ValueError("Module fields require schema_version=2")
         else:
+            if self.group_external and len(self.external) < 2:
+                raise ValueError("Grouping requires at least two newly adopted positions")
             if any(len(k) > 40 for k in self.positions.keys() | self.external.keys()):
                 raise ValueError("Position aliases must fit a step ID")
             if (self.external.keys() & self.positions.keys() or not self.takeover.keys() <= self.positions.keys()

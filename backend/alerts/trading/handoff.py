@@ -197,6 +197,7 @@ def prior_rules(db, acct, pos, grant, selected=None):
 
 def review_batch(db, acct, plan, spec, at, result):
     issues = result["issues"]
+    result["group_external"] = spec.group_external
     selected = result["holdings"] = {}
     if plan.state not in {"draft", "active", "approved", "paused_entries"} or plan.approved_version == plan.version:
         issues.append("PLAN_NOT_AMENDABLE")
@@ -313,6 +314,7 @@ def accept_batch(db, acct, plan, revision, check):
     at, batch = now_ms(), uid()
     sources = set()
     spec = PlanSpec.model_validate(revision.spec)
+    new_group = None
     for alias, item in check["holdings"].items():
         order = live(acct, item["ticket"])
         if item["position_id"]:
@@ -334,7 +336,9 @@ def accept_batch(db, acct, plan, revision, check):
                 event(db, acct, "position_transferred", dict(handoff_id=batch, to_plan=plan.id,
                     position_id=pos.id, ticket=pos.ticket), plan_id=prior.plan_id)
         else:
-            pos = positions.attach_external(db, acct, plan, order)
+            pos = positions.attach_external(db, acct, plan, order, group=new_group)
+            if spec.group_external and new_group is None:
+                new_group = db.get(m.TradingGroup, pos.group_id)
             pos.anchor = external_anchor(order, spec.external[alias])
             revisions.owner(db, acct, pos.id).handoff_id = batch
         db.add(m.ConditionState(plan_id=plan.id, version=plan.version, step_id=alias,

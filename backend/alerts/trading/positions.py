@@ -295,7 +295,7 @@ def enrich_orders(db, acct, orders):
                 "original_lots": pos.anchor["lots"]}
 
 
-def attach_external(db, acct, plan, order):
+def attach_external(db, acct, plan, order, *, group=None):
     from ..storage import now_ms
     from .domain import digest, fail
 
@@ -306,9 +306,12 @@ def attach_external(db, acct, plan, order):
                      order["order_type"], order["open_price"]])
     if db.scalar(select(m.Position.id).where(m.Position.account_id == acct.id, m.Position.origin_key == origin)):
         fail("TICKET_CONFLICT", "此券商身份已结束，请核对持仓")
-    group = m.TradingGroup(account_id=acct.id, symbol=order["symbol"], direction=order["order_type"])
-    db.add(group)
-    db.flush()
+    if group is None:
+        group = m.TradingGroup(account_id=acct.id, symbol=order["symbol"], direction=order["order_type"])
+        db.add(group)
+        db.flush()
+    elif (group.account_id, group.symbol, group.direction) != (acct.id, order["symbol"], order["order_type"]):
+        fail("INCOMPATIBLE_POSITION", "同一交易组只可接管本账户同品种同方向持仓")
     pos = m.Position(account_id=acct.id, group_id=group.id, origin_key=origin, anchor=order,
                      remaining_lots=order["lots"], ticket=order["ticket"])
     db.add(pos)

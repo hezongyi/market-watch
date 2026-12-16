@@ -45,6 +45,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
     !start.join && !!start.source && o.position?.manager_plan_id===start.source.id));
   const [target,setTarget]=useState(start.join?start.source?.id??"":"");
   const [scale,setScale]=useState<ScaleIn>();
+  const [combine,setCombine]=useState(false);
   const [hours,setHours]=useState("24");
   const [title,setTitle]=useState("");
   const [recipe,setRecipe]=useState<Recipe>();
@@ -78,6 +79,9 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
     const spec:Spec={schema_version:2,title:title.trim() || first.symbol+" 持仓管理",
       expires_at:Date.now()+Math.round(Number(hours)*3600000),max_account_risk_usd:budget,steps:[],
       ...host?.approved_spec,external:{},positions:{},takeover:{}};
+    // Only the new external bindings in this draft may share a new group.
+    delete spec.group_external;
+    if(combine && manual.length>1) spec.group_external=true;
     if (scale && (selected.length!==1 || !first.position?.manager_plan_id)) throw new Error("请单独选择一笔已托管的原仓");
     if(host){
       const existing=pool.filter(o=>o.position?.manager_plan_id===host.id);
@@ -153,6 +157,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
       setConflict(check.issues.some(code=>["MANAGEMENT_CONFLICT","POSITION_CHANGED","MANUAL_POSITION_CONFLICT"].includes(code)));
       if(check.issues.length) throw new Error(check.issues.map(c=>messages[c]??c).join("、"));
       if(!check.holdings || !check.review_digest) throw new Error("缺少逐笔审阅结果");
+      if(!!check.group_external!==!!saved.spec.group_external) throw new Error("交易组范围已变化，请重新核对");
       setReview(check);
     }catch(e){
       if(e instanceof ApiError && ["MANAGEMENT_CONFLICT","POSITION_CHANGED","MANUAL_POSITION_CONFLICT","REVIEW_CHANGED"].includes(e.code)){
@@ -173,13 +178,15 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
           const reason=start.join && o.position?.manager_plan_id===start.source?.id?"已在计划内":Number(o.sl)<=0?"未设止损":!compatible(o)?"品种或方向不同":"";
           const Icon=active?CheckCircle2:Circle;
           return <Button variant="plain" key={o.ticket} type="button" aria-pressed={active}
-            disabled={blocked||!!reason} onClick={()=>{touch();setTarget(start.join?start.source?.id??"":"");setScale(undefined);setSelected(active?selected.filter(x=>x!==o):[...selected,o]);}}>
+            disabled={blocked||!!reason} onClick={()=>{touch();setTarget(start.join?start.source?.id??"":"");setScale(undefined);setCombine(false);setSelected(active?selected.filter(x=>x!==o):[...selected,o]);}}>
             <Icon size={18}/><span><strong>{o.symbol} · {o.order_type==="buy"?"多":"空"} {price(o.lots)} 手</strong>
               <small>#{o.ticket} · {reason||(o.position && !o.position.manager_plan_id?"已解除托管":label(o.position?.manager_plan_id??null))}</small></span>
             <span>{price(o.open_price)}<small>SL {price(o.sl)}</small></span></Button>;
         })}
       </section>
       {!!selected.length && <>
+        {manual.length>1 && <label><input type="checkbox" checked={combine} disabled={blocked}
+          onChange={e=>setCombine(e.target.checked)}/>将这 {manual.length} 笔新接管持仓归为同一次交易机会</label>}
         <MobileSelect label="交给" value={target} disabled={blocked} items={[{value:"",label:"新建管理计划"},...eligible.map(p=>({value:p.id,label:(p.id===start.source?.id?"保留原计划 · ":"")+p.spec.title}))]}
           onChange={v=>{touch();setTarget(v);}}/>
         {!host && <div className="trading-field-pair">
@@ -210,6 +217,8 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
     {review && <>
       <div className="amend-banner" data-warn={!!review.immediate.length}><ShieldCheck size={20}/>
         <strong>{review.immediate.length?"生效后可立即执行 "+review.immediate.length+" 项":"交接时不发券商指令"}</strong></div>
+      {Object.keys(draft?.spec.external??{}).length>1 && <p>{review.group_external?
+        "新接管持仓归入同一交易组，共用组风险额度":"新接管持仓逐笔建组"}。已有持仓保留原组。</p>}
       {Object.entries(review.holdings!).map(([alias,h])=><section key={alias}>
         <strong>#{h.ticket} · {price(h.lots)} 手</strong><p>{label(h.from_plan)} → {draft?.spec.title}</p>
         <p>SL {price(h.sl)} · TP {Number(h.tp)?price(h.tp):"未设"}</p>

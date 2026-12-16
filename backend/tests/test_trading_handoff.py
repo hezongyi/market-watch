@@ -326,3 +326,34 @@ def test_manual_reduction_supersedes_triggered_exit_requires_impact(database,acc
             verified_order(db,acct,pos)
         assert changed.value.code=="MANUAL_POSITION_CONFLICT"
     terminal.close()
+
+
+@pytest.mark.parametrize("combine", [False, True])
+def test_external_group_is_opt_in_and_survives_transfer(database, account_id, combine):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        orders = [external_order(str(n)) for n in (10, 11)]
+        acct.snapshot = {**acct.snapshot, "orders": orders}
+        body = external_spec(orders)
+        if combine:
+            body["group_external"] = True
+        q = prepare(db, acct, body)
+        check = service.preview(db, acct, db.get(m.Plan, q.plan_id))
+        assert check["group_external"] is combine
+        service.apply_plan(db, acct, q)
+        query = s.PositionQuery(account_id=account_id)
+        items = positions.list_positions(db, acct, query)["items"]
+        groups = {item["position_id"]: item["group_id"] for item in items}
+        assert len(set(groups.values())) == (1 if combine else 2)
+        assert len(list(db.scalars(select(m.TradingGroup)))) == len(set(groups.values()))
+        service.apply_plan(db, acct, prepare(db, acct, transfer_spec(items[0])))
+        assert groups == {item["position_id"]: item["group_id"]
+                          for item in positions.list_positions(db, acct, query)["items"]}
+        assert not db.scalar(select(m.Command))
+
+
+def test_group_external_needs_multiple_new_positions_and_strict_consent():
+    with pytest.raises(ValueError):
+        s.PlanSpec(**external_spec([external_order("10")]), group_external=True)
+    with pytest.raises(ValueError):
+        s.PlanSpec(**external_spec([external_order("10"), external_order("11")]), group_external="true")
