@@ -11,7 +11,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs"
 import { TabsPanels } from "../components/TabsPanels";
 import MobileSheet from "../MobileSheet";
 import { MobileOverlaysProvider } from "../WatchOverlays";
-import { ChevronDown, CircleCheck, CircleAlert, CirclePause, Plus, ListFilter, LayoutGrid, X } from "lucide-react";
+import { ChevronLeft, ChevronDown, CircleCheck, CircleAlert, CirclePause, Plus, ListFilter, LayoutGrid, X } from "lucide-react";
 import PagePullRefresh from "../PagePullRefresh";
 import OrderPnlSheet from "./OrderPnlSheet";
 import ArchivePnlSheet from "./ArchivePnlSheet";
@@ -89,7 +89,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const pendingLocation = useRef<{ tab: string; group: string } | undefined>(undefined);
   const pendingLogs = useRef(false);
   type PlanPanel={kind:"plan";plan:Plan;page?:"main"|"timeline"|"positions"|"versions"};
-  const [sheet, setSheet] = useState<{kind:"handoff";ticket?:string;source?:Plan;draft?:Plan} | { kind: "order"; manage?: boolean; order?: Order; action: Intent["action"] } | PlanPanel | { kind: "detail"; order: Order; parent?:PlanPanel }>();
+  const [sheet, setSheet] = useState<{kind:"handoff";join?:boolean;ticket?:string;source?:Plan;draft?:Plan} | { kind: "order"; manage?: boolean; order?: Order; action: Intent["action"] } | PlanPanel | { kind: "detail"; order: Order; parent?:PlanPanel }>();
   const [sheetOpen, setSheetOpen] = useState(false), [dirty, setDirty] = useState(false), [busy, setBusy] = useState(false);
   const account = accounts.find(a => a.id === accountId);
   const [pnlOpen, setPnlOpen] = useState(false), [orderSymbol, setOrderSymbol] = useState("");
@@ -287,7 +287,8 @@ export default function TradingPage({ online, target, session, openChart }: { on
     o.ticket === detailOrder.ticket && o.status === detailOrder.status) : undefined;
   let sheetTitle = "审阅交易计划";
   if (sheet?.kind === "handoff") sheetTitle = sheet.draft ? "审阅交接" : "管理持仓";
-  if (sheet?.kind === "plan") sheetTitle = sheet.plan.spec.title || "计划详情";
+  if (sheet?.kind === "plan") sheetTitle = sheet.page==="positions"?"管理持仓":sheet.page==="timeline"?"过程记录":
+    sheet.page==="versions"?"交易思路与版本":sheet.plan.spec.title || "计划详情";
   if (detailOrder) sheetTitle = historical ? "历史订单详情" : "订单详情";
   if (sheet?.kind === "order") sheetTitle = sheet.manage ? "持仓托管" : sheet.action === "open" ? "新建交易计划" : actions[sheet.action];
   const canDraft = !!account && !expanded && online && !stale && !error && account.blockers.every(b => ["ACCOUNT_DISABLED", "TRADING_ALLOWED"].includes(b));
@@ -359,7 +360,9 @@ export default function TradingPage({ online, target, session, openChart }: { on
       select={symbol=>{setHistoryFilters(old=>({...old,symbol}));setArchivePnlOpen(false);if(surface.current)surface.current.scrollTop=0;}}
       changeGroup={()=>setHistoryFilters(old=>({...old,group:"closed"}))}/>}
     <ArchiveFilters accountId={account?.id} key={filterOpening} open={filtersOpen} value={historyFilters} close={() => setFiltersOpen(false)} apply={value => {setMonthlySelection(undefined); setHistoryFilters(value); setFiltersOpen(false); if (surface.current) surface.current.scrollTop = 0;}} />
-    <MobileSheet title={sheetTitle} description={sheet?.kind==="plan" && account && sheet.plan.rules?.length ?
+    <MobileSheet title={sheetTitle} headerActions={sheet?.kind==="plan" && sheet.page && sheet.page!=="main" ?
+      <span className="oms-back"><HeaderIconButton icon={ChevronLeft} label="返回计划详情" disabled={busy}
+        onClick={()=>open({...sheet,page:"main"})}/></span>:undefined} description={sheet?.kind==="plan" && account && sheet.plan.rules?.length ?
       [accountMode(account),account.display_login??account.identity.login,"v"+sheet.plan.version,planPresentation(sheet.plan).label].join(" · ") : undefined} open={sheetOpen && !!account && sheetAccountId.current === account.id} dirty={dirty} dismissible={!busy} close={() => {
         detailRequest.current?.abort();
         if(sheet?.kind==="detail" && sheet.parent)open(sheet.parent);
@@ -401,7 +404,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
         done={plan => { if (activeAccount.current === account.id) {changed();open({kind:"plan",plan});} }} />}
       {account && account.id === sheetAccountId.current && sheet?.kind === "order" && <TradingOrderSheet key={`${sheet.action}-${sheet.order?.ticket || "new"}-${initialType || ""}`} account={account} online={canDraft} executable={!disabled} manage={sheet.manage} order={sheet.order} action={sheet.action} initialType={initialType} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
       {account && account.id === sheetAccountId.current && sheet?.kind === "plan" && <TradingPlanSheet page={sheet.page??"main"} navigate={page=>open({...sheet,page})} currency={account.identity.currency} openPlan={openPlanHistory} manage={sheet.plan.spec.positions || sheet.plan.spec.external || account.snapshot.orders.some(o => o.position?.manager_plan_id === sheet.plan.id)
-        ? draft => open(draft ? {kind:"handoff",draft:sheet.plan} : {kind:"handoff",source:sheet.plan}) : undefined} key={`${account.id}-${sheet.plan.id}`} accountLabel={`${accountMode(account)} · ${account.display_login ?? account.identity.login}`} accountId={account.id} plan={sheet.plan} disabled={disabled} changed={changed} openOrder={order => open({kind:"detail", order, parent:sheet})} openLogs={openTradingLogs} busyChanged={setBusy} dirtyChanged={setDirty} />}
+        ? (draft,ticket,join) => open(draft ? {kind:"handoff",draft:sheet.plan} : {kind:"handoff",source:sheet.plan,ticket,join}) : undefined} key={`${account.id}-${sheet.plan.id}`} accountLabel={`${accountMode(account)} · ${account.display_login ?? account.identity.login}`} accountId={account.id} plan={sheet.plan} disabled={disabled} changed={changed} openOrder={order => open({kind:"detail", order, parent:sheet})} openLogs={openTradingLogs} busyChanged={setBusy} dirtyChanged={setDirty} />}
     </MobileSheet>
     <MobileSheet title="新建交易意图" open={createMenu} close={() => setCreateMenu(false)} onClosed={() => {
       const selected = pendingCreate.current; pendingCreate.current = undefined;

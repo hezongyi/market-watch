@@ -1,5 +1,5 @@
 import { CircleAlert, CircleCheck } from "lucide-react";
-import { price } from "./format";
+import { displayDecimal, price } from "./format";
 import { displayTime } from "../displayTime";
 import TradingDisclosure from "./TradingDisclosure";
 import { actions, eventLabels, type Plan, type TradingEvent } from "./trading";
@@ -36,13 +36,14 @@ function decision(e:TradingEvent){
   return facts;
 }
 
-export default function PlanWatchTimeline({ plan }: { plan: Plan }) {
+export default function PlanWatchTimeline({ plan,next }: { plan: Plan; next?():void }) {
+  const waiting=next?plan.rules?.find(r=>r.state==="waiting"):undefined;
   const check = plan.supervision;
   const events = (plan.timeline || []).filter(e => Number.isFinite(e.observed_at)).map(e => ({
     id:e.id, facts:decision(e), command:e.command_id, label: eventLabel(e, plan), at: e.observed_at, kind: e.kind,
   })).sort((a, b) => b.at - a.at);
   const hasChecks = check?.last_checked_at != null || check?.last_evaluated_at != null;
-  if (!events.length && !hasChecks) return null;
+  if (!events.length && !hasChecks && !waiting) return null;
 
   function history(nodes: typeof events) {
     return <ol className="plan-watch-timeline">{nodes.map(node => {
@@ -62,6 +63,11 @@ export default function PlanWatchTimeline({ plan }: { plan: Plan }) {
   }
   return <section className="plan-watch-progress" aria-label="值守记录">
     <h3>值守记录</h3>
+    {waiting&&<button className="timeline-next" onClick={next}>
+      <small>下一步</small>
+      <b>{waiting.close_lots?"平仓 "+displayDecimal(waiting.close_lots,2)+" 手":waiting.label}</b>
+      <small>{waiting.side} {waiting.comparison} {displayDecimal(waiting.level,waiting.price_places??0)}</small>
+    </button>}
     {!!events.length && history(events.slice(0, 3))}
     {(events.length > 3 || hasChecks) && <TradingDisclosure title="更多值守记录">
       {events.length > 3 && history(events.slice(3))}

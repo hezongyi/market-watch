@@ -25,7 +25,10 @@ export type ExitProgress = {ticket:string;state?:string;lots:string;close_lots?:
 export type RuleFact = {price_places?:number; close_lots?:string; quantity_issue?:string; step_id:string;ticket?:string;position_id:string;module:string;state:string;label:string;entry:string;initial_sl?:string;
   side:string;comparison:string;level:string;quote?:string;observed_at?:number;progress_r?:string;reason?:string;command_id?:string};
 export type ManualImpact = {impact_digest?:string;manual_impacts?:{step_id:string;ticket:string;manager_title:string;version:number;skipped:{module:string}[]}[]};
-export type Plan = { rules?:RuleFact[]; timeline?: TradingEvent[]; watch?: Watch; id: string; version: number; approved_version: number | null; state: string;
+export type Plan = {
+  managed_positions?:{position_id:string;ticket:string;source_plan_id:string|null;original_lots:string;
+    initial_sl?:string|null;risk_basis:string}[];
+  rules?:RuleFact[]; timeline?: TradingEvent[]; watch?: Watch; id: string; version: number; approved_version: number | null; state: string;
   supervision?: { status: string; reason: string | null; last_checked_at: number | null; last_evaluated_at: number | null; input_at: number | null; command_id: string | null; next_action: string | null };
   broker_review?: { observed_at: number | null; orders: Order[]; history: Order[]; complete: boolean;
     history_truncated: boolean; quantity_difference: Record<string, string>; protection_conflicts: Record<string, unknown>;

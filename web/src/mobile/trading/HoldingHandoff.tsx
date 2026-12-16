@@ -12,7 +12,7 @@ import ScaleInRules, { addScale, type ScaleIn } from "./ScaleInRules";
 import PositionRules, { exitSteps, type Rule } from "./PositionRules";
 import { accountMode, trading, type Recipe, type Account, type AmendmentReview, type Order, type Plan, type Spec, type Step } from "./trading";
 
-type Start = { source?:Plan; ticket?:string; draft?:Plan };
+type Start = { join?:boolean; source?:Plan; ticket?:string; draft?:Plan };
 type Props = { start:Start; account:Account; orders:Order[]; disabled:boolean; done(p:Plan):void; stateChanged(d:boolean,b:boolean):void };
 const messages:Record<string,string> = {
   ORIGINAL_R_UNKNOWN:"无法确定初始风险，请使用价格或指定原始止损",
@@ -42,8 +42,8 @@ function inherit(plan:Plan, id:string, alias:string):Step[] {
 export default function HoldingHandoff({account,orders,start,disabled,done,stateChanged}:Props) {
   const [pool]=useState(()=>orders.filter(o=>o.status==="position"));
   const [selected,setSelected]=useState(()=>pool.filter(o=>start.ticket ? o.ticket===start.ticket :
-    !!start.source && o.position?.manager_plan_id===start.source.id));
-  const [target,setTarget]=useState("");
+    !start.join && !!start.source && o.position?.manager_plan_id===start.source.id));
+  const [target,setTarget]=useState(start.join?start.source?.id??"":"");
   const [scale,setScale]=useState<ScaleIn>();
   const [hours,setHours]=useState("24");
   const [title,setTitle]=useState("");
@@ -163,10 +163,10 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
         {!pool.length && <p>当前没有持仓</p>}
         {pool.map(o=>{
           const active=selected.includes(o);
-          const reason=Number(o.sl)<=0?"未设止损":!compatible(o)?"品种或方向不同":"";
+          const reason=start.join && o.position?.manager_plan_id===start.source?.id?"已在计划内":Number(o.sl)<=0?"未设止损":!compatible(o)?"品种或方向不同":"";
           const Icon=active?CheckCircle2:Circle;
           return <Button variant="plain" key={o.ticket} type="button" aria-pressed={active}
-            disabled={blocked||!!reason} onClick={()=>{touch();setTarget("");setScale(undefined);setSelected(active?selected.filter(x=>x!==o):[...selected,o]);}}>
+            disabled={blocked||!!reason} onClick={()=>{touch();setTarget(start.join?start.source?.id??"":"");setScale(undefined);setSelected(active?selected.filter(x=>x!==o):[...selected,o]);}}>
             <Icon size={18}/><span><strong>{o.symbol} · {o.order_type==="buy"?"多":"空"} {price(o.lots)} 手</strong>
               <small>#{o.ticket} · {reason||(o.position && !o.position.manager_plan_id?"已解除托管":label(o.position?.manager_plan_id??null))}</small></span>
             <span>{price(o.open_price)}<small>SL {price(o.sl)}</small></span></Button>;

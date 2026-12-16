@@ -60,6 +60,9 @@ def handoff(database, aid, terminal):
         assert result["state"] == "active"
         assert [o["ticket"] for o in result["broker_review"]["orders"]] == [item["ticket"]]
         assert result["broker_review"]["next_steps"] == ["half"]
+        source, = result["managed_positions"]
+        assert source["source_plan_id"] == first.plan_id and source["ticket"] == item["ticket"]
+        assert Decimal(source["initial_sl"]) == Decimal("1.10300")
         assert db.get(m.Plan, first.plan_id).state == "transferred"
         with pytest.raises(CapabilityError):
             service.apply_plan(db, acct, rival)

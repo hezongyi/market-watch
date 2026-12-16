@@ -270,6 +270,11 @@ def plan_view(db, row, *, with_broker_review=True):
                 .where(m.Assignment.plan_id == row.id, m.Assignment.version == row.approved_version,
                        m.Assignment.account_id == row.account_id, m.Assignment.ended_at.is_(None),
                        m.Position.account_id == row.account_id)).all()
+            review["managed_positions"] = [
+                dict(position_id=p.id, ticket=p.ticket, source_plan_id=p.source_plan_id,
+                     original_lots=p.anchor["lots"], initial_sl=p.anchor.get("risk_sl",p.anchor["sl"]),
+                     risk_basis=p.anchor.get("risk_basis","entry" if p.source_plan_id else "adoption"))
+                for p in owned]
             openings = current_openings(db, account_row, owned)
             by_ticket = {o["ticket"]:o for o in account_row.snapshot.get("orders", [])}
             if owned or approved.spec.get("external") or approved.spec.get("positions"):

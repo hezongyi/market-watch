@@ -33,6 +33,7 @@ if ((process.env.MOBILE_TRANSFER_ONLY || process.env.MOBILE_SCALE_ONLY) || proce
 }
 if(process.env.MOBILE_OVERVIEW_ONLY){
  Object.assign(account.snapshot.orders[0],{profit:'45.00',order_type:'sell',lots:'0.10',open_price:'1.10000',sl:'1.10000'});
+ plan.managed_positions=[{ticket:'12345678',source_plan_id:plan.id,position_id:'p1',initial_sl:'1.10300',risk_basis:'entry',original_lots:'0.10'}];
  plan.spec.title='EURUSD ↘ 空 H4 回撤做空';
  Object.assign(plan.spec.steps[0].intent,{order_type:'sell',lots:'0.10',price:'1.10000',sl:'1.10300'});
  plan.watch={status:"managing",filled:true};
@@ -536,6 +537,7 @@ const server = http.createServer(async (req, res) => {
     await back();
     await button(/管理持仓.*有效止损/).click();
     await expect(dialog().getByRole('region',{name:'关联券商订单'})).toBeVisible();
+    await expect(dialog()).toContainText('0.00300');
     await screens('positions');
     await dialog().getByRole('region',{name:'关联券商订单'}).getByRole('button').first().click();
     await expect(dialog()).toContainText('修改');

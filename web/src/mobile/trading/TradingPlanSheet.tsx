@@ -1,3 +1,4 @@
+import PlanHoldings from "./PlanHoldings";
 import { confirmInitial } from "./trading";
 import ManualReview from "./ManualReview";
 import type { ManualImpact } from "./trading";
@@ -132,7 +133,7 @@ function PlanBrokerOrders({ review, openOrder }: { review: NonNullable<Plan["bro
 
 type PlanPage="main"|"timeline"|"positions"|"versions";
 export default function TradingPlanSheet({ page,navigate,currency, openPlan, manage, accountLabel, accountId, plan, disabled, changed, busyChanged, dirtyChanged, openOrder, openLogs }: {
-  page:PlanPage; navigate(page:PlanPage):void; currency:string; openPlan(id:string):void; manage?(draft:boolean):void; accountLabel: string; accountId: string; plan: Plan; disabled: boolean; changed(): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
+  page:PlanPage; navigate(page:PlanPage):void; currency:string; openPlan(id:string):void; manage?(draft:boolean,ticket?:string,join?:boolean):void; accountLabel: string; accountId: string; plan: Plan; disabled: boolean; changed(): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
 }) {
   const [release,setRelease]=useState<ReleaseReview>();
   const [adjusting, setAdjusting] = useState<Plan>();
@@ -196,11 +197,10 @@ export default function TradingPlanSheet({ page,navigate,currency, openPlan, man
   const overview = !!plan.rules?.length && group==="watch" && tone==="protect" && !waitingForApproval &&
     review?.complete && review.orders.length>0 && review.orders.every(o=>o.status==="position") && !interrupted;
   if(overview && page!=="main")return <div className="mobile-trading plan-sheet">
-    <Button variant="plain" onClick={()=>navigate("main")}>返回计划详情</Button>
-    {page==="positions" && <>
-      <PlanBrokerOrders review={review} openOrder={openOrder}/>
-      {manage && <Button disabled={disabled||busy} onClick={()=>manage(false)}>批量管理与转交</Button>}
-    </>}
+    {(page==="positions"||page==="timeline") && <PlanHoldings plan={plan} currency={currency} orders={review.orders}
+      timeline={page==="timeline"} disabled={disabled||busy} openOrder={openOrder} openPlan={openPlan}
+      transfer={manage?(ticket)=>manage(false,ticket,!ticket):undefined} history={()=>navigate("timeline")}/>}
+    {page==="positions" && manage && <Button variant="outline" disabled={disabled||busy} onClick={()=>manage(false)}>批量管理与转交</Button>}
     {page==="versions" && <>
       <strong>交易思路与版本 · v{plan.version}</strong>
       {plan.spec.idea && <p>{plan.spec.idea}</p>}
@@ -208,8 +208,8 @@ export default function TradingPlanSheet({ page,navigate,currency, openPlan, man
       <PlanTemplates accountId={accountId} plan={plan} disabled={disabled||busy}/>
     </>}
     {page==="timeline" && <>
-      <strong>过程记录</strong>
-      <PlanWatchTimeline plan={plan}/>
+      <div className="plan-process"><PlanWatchTimeline plan={plan} next={()=>navigate("positions")}/></div>
+      <Button variant="outline" onClick={()=>navigate("positions")}>按持仓查看规则</Button>
       {plan.commands.map(c=><TradingDisclosure key={c.id} title={actions[c.payload.action]+" · "+(phases[c.state]??c.state)}
         meta={c.payload.ticket?"#"+c.payload.ticket:undefined}>
         <p className="trading-hash">指令 {c.id}</p>
