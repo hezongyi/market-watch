@@ -510,7 +510,7 @@ const server = http.createServer(async (req, res) => {
    if(process.env.MOBILE_OVERVIEW_ONLY){
     await expect(dialog()).toContainText('平原仓 50%');
     for(const width of [320,375,412])for(const theme of ['light','dark'])for(const font of [14,21]){
-     await page.setViewportSize({width,height:812});
+     await page.setViewportSize({width,height:width===320?640:width===412?915:812});
      await page.evaluate(({theme,font})=>{document.querySelector('.mobile-app').dataset.theme=theme;document.documentElement.style.fontSize=font+'px';},{theme,font});
      await shot('overview-'+[width,theme,font].join('-'));
     }
@@ -518,8 +518,13 @@ const server = http.createServer(async (req, res) => {
     await expect(dialog()).toContainText('风险基准止损');
     await button(/过程记录/).click();
     await expect(dialog().getByText('值守记录',{exact:true})).toBeVisible();
-    await button('返回计划详情').click();
+    const back=()=>page.evaluate(()=>window.dispatchEvent(new Event('mw-mobile-back',{cancelable:true})));
+    await back();
     await button(/管理持仓.*有效止损/).click();
+    await expect(dialog().getByRole('region',{name:'关联券商订单'})).toBeVisible();
+    await dialog().getByRole('region',{name:'关联券商订单'}).getByRole('button').first().click();
+    await expect(dialog()).toContainText('修改');
+    await back();
     await expect(dialog().getByRole('region',{name:'关联券商订单'})).toBeVisible();
     await button('返回计划详情').click();
     await button(/交易思路与版本/).click();

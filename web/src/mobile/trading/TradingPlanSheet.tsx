@@ -130,10 +130,10 @@ function PlanBrokerOrders({ review, openOrder }: { review: NonNullable<Plan["bro
   </section>;
 }
 
-export default function TradingPlanSheet({ currency, openPlan, manage, accountLabel, accountId, plan, disabled, changed, busyChanged, dirtyChanged, openOrder, openLogs }: {
-  currency:string; openPlan(id:string):void; manage?(draft:boolean):void; accountLabel: string; accountId: string; plan: Plan; disabled: boolean; changed(): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
+type PlanPage="main"|"timeline"|"positions"|"versions";
+export default function TradingPlanSheet({ page,navigate,currency, openPlan, manage, accountLabel, accountId, plan, disabled, changed, busyChanged, dirtyChanged, openOrder, openLogs }: {
+  page:PlanPage; navigate(page:PlanPage):void; currency:string; openPlan(id:string):void; manage?(draft:boolean):void; accountLabel: string; accountId: string; plan: Plan; disabled: boolean; changed(): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
 }) {
-  const [page,navigate]=useState<"main"|"timeline"|"positions"|"versions">("main");
   const [release,setRelease]=useState<ReleaseReview>();
   const [adjusting, setAdjusting] = useState<Plan>();
   const [impact,setImpact]=useState<ManualImpact>();
