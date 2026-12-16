@@ -5,6 +5,7 @@ import MobileSelect from "../MobileSelect";
 import { displayTime } from "../displayTime";
 import { displayDecimal, money, price } from "./format";
 import { phases, type Plan, type RuleFact } from "./trading";
+import { pnlDecimal, summarizePnl } from "./orderPnl";
 import "./plan-overview.css";
 
 const modules = [
@@ -63,8 +64,8 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
   const progress=Number.isFinite(value)&&goal>0;
   const protectedNow=(Number(current.sl)-Number(current.open_price))*(current.order_type==="buy"?1:-1)>=0&&Number(current.sl)>0;
   const totalLots=orders.reduce((sum,o)=>sum+Number(o.lots),0);
-  const pnl=orders.every(o=>o.profit!=null&&Number.isFinite(Number(o.profit)))?
-    orders.reduce((total,o)=>total+Number(o.profit),0):null;
+  const pnlSummary=summarizePnl(orders);
+  const pnl=pnlSummary.missing?null:Number(pnlDecimal(pnlSummary.total));
   const reveal=(r:RuleFact)=>{select(r.ticket!);expand(r.module);};
   return <div className="oms-overview">
     <section className="hero" aria-label="计划状态">
@@ -91,7 +92,7 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
       <button className="metrics" type="button" onClick={()=>navigate("positions")}>
         <span><small>管理持仓</small><strong>{orders.length} 笔 · {displayDecimal(totalLots.toFixed(10),2)} 手</strong></span>
         <span><small>{cached?"快照止损":"有效止损"}</small><strong>{orders.length>1?"逐笔查看":Number(current.sl)>0?ticketPrice(current.sl):"未设置"}</strong></span>
-        <span><small>浮盈亏 · {currency}</small><strong style={{color:pnl==null?undefined:pnl<0?"var(--down)":"var(--up)"}}>
+        <span><small>净浮盈亏 · {currency}</small><strong style={{color:pnl==null?undefined:pnl<0?"var(--down)":"var(--up)"}}>
           {pnl==null?"待核对":(pnl>0?"+":"")+money(pnl.toFixed(2))}</strong></span><ChevronRight size={15}/>
       </button>
     </section>

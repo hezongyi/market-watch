@@ -24,29 +24,91 @@ def signature(step):
     return digest(body)
 
 
+def logical_signature(step, aliases):
+    """Rule semantics with dependency aliases resolved to stable rule identities."""
+    body = step.model_dump(exclude={"rule_id", "id", "priority"})
+    body["module"] = step.module or {"open": "entry", "modify": "protection",
+                                     "close": "exit", "cancel": "entry"}[step.intent.action]
+
+    def ref(value):
+        return aliases.get(value, value) if value else value
+
+    if body.get("after"):
+        body["after"] = ref(body["after"])
+    if body.get("trigger"):
+        body["trigger"] = ref(body["trigger"])
+    if body.get("targets"):
+        body["targets"] = [ref(value) for value in body["targets"]]
+    if body["intent"].get("position_step"):
+        body["intent"]["position_step"] = ref(body["intent"]["position_step"])
+    for fields in [body["intent"], body["condition"]]:
+        for key in ("threshold", "lots", "price", "sl", "tp", "max_spread", "max_deviation",
+                    "max_loss_usd", "original_fraction"):
+            if fields.get(key) is not None:
+                fields[key] = format(Decimal(fields[key]).normalize(), "f")
+    return digest(body)
+
+
 def identify(db, plan, body):
     from .handoff import inherited_ids, same_action
     spec = PlanSpec.model_validate(body)
     inherited = inherited_ids(db, plan, spec)
     known = {}
-    for revision in db.scalars(select(m.Revision).where(m.Revision.plan_id == plan.id)
-                               .order_by(m.Revision.version.desc())):
+    all_known = set()
+    revisions = list(db.scalars(select(m.Revision).where(m.Revision.plan_id == plan.id)
+                                .order_by(m.Revision.version.desc())))
+    for revision in revisions:
         if revision.spec.get("schema_version") == 2:
-            for step in PlanSpec.model_validate(revision.spec).steps:
-                known[step.rule_id] = signature(step)
-    used = set()
-    semantics = set()
-    for item, step in zip(body["steps"], spec.steps, strict=True):
-        prior = inherited.get((step.trigger or step.intent.position_step, same_action(step))) if inherited else None
-        if step.rule_id and step.rule_id not in known and step.rule_id != prior:
+            steps = PlanSpec.model_validate(revision.spec).steps
+            aliases = {step.id: step.rule_id or step.id for step in steps}
+            for step in steps:
+                rid = step.rule_id or step.id
+                all_known.add(rid)
+                known.setdefault(rid, logical_signature(step, aliases))
+    inherited_ids_set = set(inherited.values())
+    for step in spec.steps:
+        if step.rule_id and step.rule_id not in all_known and step.rule_id not in inherited_ids_set:
             fail("UNKNOWN_RULE", "规则不属于当前计划")
-        key = signature(step)
+
+    resolved = {}
+    used = set()
+    base_aliases = {
+        step.id: (step.rule_id if step.rule_id and (
+            step.rule_id in all_known or step.rule_id in inherited_ids_set) else step.id)
+        for step in spec.steps
+    }
+    for _ in range(len(spec.steps) + 1):
+        aliases = {step.id: resolved.get(step.id, base_aliases[step.id]) for step in spec.steps}
+        progress = False
+        for item, step in zip(body["steps"], spec.steps, strict=True):
+            if step.id in resolved:
+                continue
+            prior = inherited.get((step.trigger or step.intent.position_step, same_action(step))) if inherited else None
+            key = logical_signature(step, aliases)
+            want = step.rule_id if step.rule_id in known and known[step.rule_id] == key else None
+            rid = prior or (want if want and want not in used else None)
+            if not rid:
+                rid = next((i for i, old in known.items() if old == key and i not in used), None)
+            if rid and rid not in used:
+                resolved[step.id] = rid
+                used.add(rid)
+                progress = True
+        if not progress:
+            break
+    for item, step in zip(body["steps"], spec.steps, strict=True):
+        rid = resolved.get(step.id)
+        if not rid:
+            rid = uid()
+            resolved[step.id] = rid
+            used.add(rid)
+        item["rule_id"] = rid
+    aliases = {step.id: resolved[step.id] for step in spec.steps}
+    semantics = set()
+    for step in spec.steps:
+        key = logical_signature(step, aliases)
         if key in semantics:
             fail("DUPLICATE_RULE", "相同的规则只能出现一次")
         semantics.add(key)
-        rid = next((i for i, old in known.items() if old == key and i not in used), None)
-        item["rule_id"] = prior or rid or uid()
-        used.add(item["rule_id"])
 
 
 def owner(db, acct, position_id):
@@ -179,6 +241,9 @@ def review(db, acct, plan):
     if not plan.approved_version or plan.state not in {"approved", "active", "paused_entries", "expired"}:
         issues.append("PLAN_NOT_AMENDABLE")
         return result
+    if plan.approved_version == plan.version:
+        issues.append("PLAN_NOT_AMENDABLE")
+        return result
     if db.scalar(select(m.Command.id).where(m.Command.account_id == acct.id, m.Command.state.in_(ACTIVE))):
         issues.append("RECONCILIATION_REQUIRED")
     if candidate.expires_at <= at:
@@ -191,15 +256,18 @@ def review(db, acct, plan):
                       generation=grant.generation if grant else 0, position_id=pos.id if pos else None,
                       lots=order["lots"], entry=anchor["open_price"], initial_sl=anchor["sl"])
         prior = db.get(m.Revision, (plan.id, plan.approved_version))
-        before = {signature(st): st.id for st in PlanSpec.model_validate(prior.spec).steps}
-        after = {signature(st) for st in candidate.steps}
+        prior_spec = PlanSpec.model_validate(prior.spec)
+        prior_aliases = {st.id: st.rule_id or st.id for st in prior_spec.steps}
+        candidate_aliases = {st.id: st.rule_id or st.id for st in candidate.steps}
+        before = {logical_signature(st, prior_aliases): st.id for st in prior_spec.steps}
+        after = {logical_signature(st, candidate_aliases) for st in candidate.steps}
         result["removed"] = [name for key, name in before.items() if key not in after]
         inherited = completed_legacy(db, source, candidate)
         completed = {source.step_id}
         remaining = Decimal(order["lots"])
         for step in candidate.steps:
             check = dict(step_id=step.id, rule_id=step.rule_id, module=step.module)
-            check["change"] = "kept" if signature(step) in before else "added"
+            check["change"] = "kept" if logical_signature(step, candidate_aliases) in before else "added"
             result["steps"].append(check)
             if step.module == "entry":
                 check.update(state="filled", command_id=source.id)
@@ -234,6 +302,8 @@ def apply(db, acct, plan, q):
     if (plan.version != q.version or (plan.approved_version or 0) != q.approved_version
             or revision.digest != q.digest or revision.spec.get("schema_version") != 2):
         fail("VERSION_CONFLICT", "计划版本已变更，请重新审阅")
+    if plan.approved_version == plan.version:
+        fail("PLAN_NOT_AMENDABLE", "当前版本已经生效，请保存新草稿后再应用")
     check = review(db, acct, plan)
     if check["issues"] or check.get("review_digest") != q.review_digest:
         fail("REVIEW_CHANGED", "请重新预览 " + ", ".join(check["issues"] or ["即时执行条件或持仓已变化"]))

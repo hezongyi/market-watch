@@ -30,7 +30,9 @@ export default function PlanReplay({plan,currency,select,openPlan,embedded=false
   }
   function closes(orders:LinkedOrder[],p?:ReplayPosition){
     return orders.map(o=>{
-      const next=p?.tickets.find(t=>t.previous_ticket===o.ticket);
+      // Only a genuine ticket replacement is a chain link; same-ticket
+      // partial closes must show one ticket once.
+      const next=p?.tickets.find(t=>t.previous_ticket===o.ticket && t.ticket!==o.ticket);
       return <button type="button" className="plan-history-order" key={o.id} onClick={()=>select(o)}>
         <span><small>{o.ended||"时间待核对"} · 券商</small>
           <b>{o.symbol} · #{o.ticket}{next?" → #"+next.ticket:""}</b>

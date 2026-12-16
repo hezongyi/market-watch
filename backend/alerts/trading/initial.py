@@ -13,6 +13,35 @@ from .order_target import contract
 from .supervision import require_runtime
 
 
+def check_entry_risk(acct, spec, step, payload, at=None):
+    """Worst executable price under the approved deviation must fit every budget."""
+    if (step.module != "entry" or step.intent.action != "open"
+            or step.intent.entry_policy == "candle_capture_v1"
+            or step.intent.sizing != "fixed_lots_v1"):
+        return
+    intent = step.intent
+    rule = contract(acct, intent)
+    at = at or now_ms()
+    sign = 1 if intent.order_type == "buy" else -1
+    price = Decimal(payload.get("price", intent.price))
+    deviation = Decimal(payload.get("max_deviation", intent.max_deviation))
+    stop = Decimal(payload.get("sl", intent.sl))
+    lots = Decimal(payload.get("lots", intent.lots))
+    adverse = price + sign * deviation
+    distance = sign * (adverse - stop)
+    if distance <= 0:
+        fail("PROTECTION_DISTANCE", "含最大偏差的入场仍须位于止损风险侧")
+    risk = distance / Decimal(rule["tick_size"]) * usd_tick_value(acct, rule, at) * lots
+    if risk > Decimal(intent.max_loss_usd):
+        fail("RISK_LIMIT", "含最大偏差的初始风险超过单笔风险上限")
+    if spec.group_budget_usd is not None and risk > Decimal(spec.group_budget_usd):
+        fail("GROUP_RISK_LIMIT", "含最大偏差的初始风险超过交易组限额")
+    from .group_risk import exposure
+    total, _ = exposure(acct, set(), at)
+    if total + risk > Decimal(spec.max_account_risk_usd):
+        fail("ACCOUNT_RISK_LIMIT", "含最大偏差的初始风险超过账户累计风险上限")
+
+
 def refresh_entry_quote(db, acct, q):
     from .schemas import PlanSpec, SavePlan
     from .service import plan, plan_view, save_plan
@@ -70,6 +99,7 @@ def validate(db,acct,spec,at,result):
         fail("RECONCILIATION_REQUIRED","请先核对未完成指令")
     require_runtime(db,spec.model_dump(),acct.id)
     check_intent(acct,order.model_dump(exclude_unset=True),at,risk_limit=spec.max_account_risk_usd)
+    check_entry_risk(acct, spec, first, order.model_dump(exclude_unset=True), at)
     rule=contract(acct,order)
     check_exit_sizes(spec,first.id,Decimal(order.lots),rule)
     adds={s.id for s in spec.steps if s.module=="add"}

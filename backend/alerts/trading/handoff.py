@@ -22,6 +22,8 @@ def live(acct, ticket):
 
 
 def verified_order(db, acct, pos):
+    if acct.snapshot.get("reconcile_next_snapshot"):
+        fail("DEPENDENCY_PENDING", "等待券商快照确认上一笔回执")
     order = live(acct, pos.ticket)
     if not positions.same_order(pos, order, positions.current_openings(db, acct, [pos])):
         fail("POSITION_CHANGED", "持仓身份或余量已变化")
@@ -136,10 +138,19 @@ def prior_rules(db, acct, pos, grant, selected=None):
     settled = set(db.scalars(select(m.Command.step_id).where(m.Command.plan_id == grant.plan_id,
         m.Command.version == grant.version, m.Command.state == "succeeded")))
     interrupted = set()
+    steps_by_id = {step.id: step for step in spec.steps}
     for key,e in states.items():
         if not e.get("exit_triggered") or e.get("consumed") or key in settled:
             continue
+        step = steps_by_id.get(key)
+        if not step:
+            fail("RECONCILIATION_REQUIRED", "存在未结算的触发信号")
+        from .triggers import trigger_blocks
+        if trigger_blocks(db, grant.plan_id, grant.version, step, e):
+            fail("RECONCILIATION_REQUIRED", "存在未结算的触发信号")
         targets=e.get("targets",[])
+        if not targets:
+            continue
         source=db.get(m.Plan,grant.plan_id)
         if not targets or source.state!="stopped" or not any(t.get("state") in {"rejected","expired"} for t in targets):
             fail("RECONCILIATION_REQUIRED", "存在未结算的触发信号")
@@ -165,22 +176,42 @@ def prior_rules(db, acct, pos, grant, selected=None):
     if not aliases:
         fail("POSITION_CHANGED", "无法核实原始持仓引用")
     selected = set(selected or ())
+
+    def ref_position(ref):
+        if not ref:
+            return None
+        state = states.get(ref)
+        if state and state.get("position_id"):
+            return state["position_id"]
+        return spec.positions.get(ref)
+
     for step in spec.steps:
         if step.condition.capture:
             fail("SHARED_DEPENDENCY", "请先核对待执行的一次保护")
         if step.trigger or step.targets:
-            affected = {states.get(ref,{}).get("position_id") for ref in [step.trigger,*step.targets,step.id]}
+            affected = {ref_position(ref) for ref in [step.trigger,*step.targets,step.id]}
             affected.discard(None)
             affected = {pid for pid in affected if db.get(m.Position,pid).status!="closed"}
             if pos.id in affected and not affected.issubset(selected):
                 fail("SHARED_DEPENDENCY", "整组规则涵盖其他持仓，请选择完整关联范围")
         if step.after:
             before = next(s for s in spec.steps if s.id == step.after)
-            if before.intent.position_step and ((step.intent.position_step in aliases) !=
-                                                (before.intent.position_step in aliases)):
-                fail("SHARED_DEPENDENCY", "规则依赖另一笔持仓")
-        if step.intent.action == "open" and step.module != "add" and step.id not in aliases:
-            fail("SHARED_DEPENDENCY", "请核对来源计划的其他入场责任")
+            before_settled_entry = before.module == "entry" and bool(
+                states.get(before.id, {}).get("position_id"))
+            if not before_settled_entry:
+                before_pos = ref_position(before.trigger or before.intent.position_step) or ref_position(before.id)
+                step_pos = ref_position(step.trigger or step.intent.position_step) or ref_position(step.id)
+                if before_pos and step_pos and before_pos != step_pos:
+                    if before_pos in selected or step_pos in selected:
+                        if not {before_pos, step_pos}.issubset(selected):
+                            fail("SHARED_DEPENDENCY", "规则依赖另一笔持仓")
+                    elif before.intent.position_step and step.intent.position_step:
+                        if (step.intent.position_step in aliases) != (before.intent.position_step in aliases):
+                            fail("SHARED_DEPENDENCY", "规则依赖另一笔持仓")
+        if step.intent.action == "open" and step.module != "add":
+            settled_entry = states.get(step.id, {}).get("position_id")
+            if not settled_entry and step.id not in aliases:
+                fail("SHARED_DEPENDENCY", "请核对来源计划的其他入场责任")
     rules = {}
     for step in spec.steps:
         if step.id in interrupted:
@@ -192,12 +223,12 @@ def prior_rules(db, acct, pos, grant, selected=None):
         state = states.get(step.id, {})
         command = db.scalar(select(m.Command).where(m.Command.account_id == acct.id,
             m.Command.plan_id == grant.plan_id, m.Command.version == grant.version, m.Command.step_id == step.id))
-        if command and command.state in {"rejected","expired"} and (
-                command.generation is None or (command.state=="rejected" and
-                (command.result or {}).get("intent_hash")==digest(command.payload))):
-            rules[same_action(step)] = dict(step_id=step.id, rule_id=step.rule_id, module=step.module,
-                command_id=command.id, state=command.state)
-            continue
+        if command and command.state in {"rejected","expired"}:
+            from .triggers import command_outcome
+            if command_outcome(command) in {"not_sent","rejected"}:
+                rules[same_action(step)] = dict(step_id=step.id, rule_id=step.rule_id, module=step.module,
+                    command_id=command.id, state=command.state)
+                continue
         if command and command.state != "succeeded":
             fail("RECONCILIATION_REQUIRED", "请先核实未完成指令")
         rules[same_action(step)] = dict(step_id=step.id, rule_id=step.rule_id, module=step.module,

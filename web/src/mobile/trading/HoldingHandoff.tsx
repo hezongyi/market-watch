@@ -72,6 +72,8 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
   const [hours,setHours]=useState("24");
   const [title,setTitle]=useState("");
   const [recipe,setRecipe]=useState<Recipe>();
+  const [scaleTarget,setScaleTarget]=useState<string>();
+  const [scaleVersion,setScaleVersion]=useState(0);
   const [rules,setRules]=useState<Rule[]>([]);
   const [sl,setSL]=useState<Record<string,string>>({});
   const [budget,setBudget]=useState("");
@@ -87,6 +89,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
   const blocked=busy||disabled;
   const host=account.plans.find(p=>p.id===target);
   const first=selected[0];
+  const scaleOrder=scale ? (scaleTarget ? selected.find(o=>o.ticket===scaleTarget) : selected[0]) : undefined;
   const compatible=(o:Order)=>!first || (o.symbol===first.symbol && o.order_type===first.order_type);
   const renewing=!!start.source && target===start.source.id;
   const eligible=account.plans.filter(p=>p.version===p.approved_version && ["active","paused_entries"].includes(p.state)
@@ -106,7 +109,9 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
     // Only the new external bindings in this draft may share a new group.
     delete spec.group_external;
     if(combine && manual.length>1) spec.group_external=true;
-    if (scale && (selected.length!==1 || !first.position?.manager_plan_id)) throw new Error("请单独选择一笔已托管的原仓");
+    const scaleOrder=scale ? (scaleTarget ? selected.find(o=>o.ticket===scaleTarget) : selected[0]) : undefined;
+    if (scale && (selected.length>1 && !scaleTarget || !scaleOrder || !scaleOrder.position?.manager_plan_id))
+      throw new Error("请单独选择一笔已托管的原仓");
     if (scale && [spread, deviation, loss, spec.max_account_risk_usd].some(field => !(Number(field) > 0)))
       throw new Error("最大点差、最大偏差和风险上限须大于 0");
     if(host){
@@ -127,13 +132,20 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
       if(scale && spec.steps.some(s=>s.module==="add"||s.targets?.length))
         throw new Error("目标计划已有加仓或整组规则，请勿重复设置");
     }
+    const templateAddOnly=!!recipe && !recipe.body.steps.some(s=>s.module==="entry") &&
+      recipe.body.steps.some(s=>s.module==="add");
+    const templateCross=!!recipe && !templateAddOnly && !recipe.body.steps.some(s=>s.module==="entry") &&
+      (recipe.body.slots.length>1 || new Set(rules.map(r=>r.targetTicket).filter(Boolean)).size>1);
     const instances:string[][]=[];
     if(recipe) spec.template_source={template_id:recipe.template_id,version:recipe.version,instances};
     const sources=new Map<string,Plan>();
+    const aliasByTicket=new Map<string,string>();
+    const limitsByTicket=new Map<string,{max_spread:string;max_deviation:string;max_loss_usd:string}>();
     for(const order of selected){
       const pos=order.position;
       const current=host && pos?.manager_plan_id===host.id ? liveAlias(host,pos.position_id):undefined;
       const alias=current??crypto.randomUUID();
+      aliasByTicket.set(order.ticket,alias);
       let source = host;
       if(current){
         if(!spec.positions![current])throw new Error("请核对原计划的持仓范围");
@@ -159,13 +171,38 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
         (!spec.max_account_risk_usd || Number(inheritedBudget)<Number(spec.max_account_risk_usd)))
         spec.max_account_risk_usd=inheritedBudget;
       const limits = scale ? {max_loss_usd:loss,max_spread:spread,max_deviation:deviation} : managedLimits(source,order);
-      const additions=exitSteps(rules,{symbol:order.symbol,rule_version:contract.version,
+      limitsByTicket.set(order.ticket,limits);
+      const orderRules=rules.filter(r=>!r.targetTicket || r.targetTicket===order.ticket);
+      const chosen=templateCross ? [] : exitSteps(orderRules,{symbol:order.symbol,rule_version:contract.version,
         ...limits},alias);
-      const ids=additions.map(()=>crypto.randomUUID());
-      instances.push(ids);
-      additions.forEach((s,i)=>spec.steps.push({...s,id:ids[i],module:s.intent.action==="modify"?"protection":"exit"}));
-      if(scale)addScale(spec,alias,order,scale,contract.version,spread,deviation,loss);
-      if(!spec.steps.some(s=>s.intent.position_step===alias||s.trigger===alias)) throw new Error("请为 #"+order.ticket+" 添加管理规则");
+      const ids=chosen.map(()=>crypto.randomUUID());
+      if(recipe && !templateAddOnly && !templateCross) instances.push(ids);
+      chosen.forEach((s,i)=>spec.steps.push({...s,id:ids[i],module:s.intent.action==="modify"?"protection":"exit"}));
+      if(scale && order===scaleOrder){
+        const scaleIds=addScale(spec,alias,order,scale,contract.version,spread,deviation,loss);
+        if(recipe && templateAddOnly) instances.push(scaleIds);
+      }
+      if(!templateCross && !spec.steps.some(s=>s.intent.position_step===alias||s.trigger===alias))
+        throw new Error("请为 #"+order.ticket+" 添加管理规则");
+    }
+    if(templateCross){
+      const crossIds:string[]=[];
+      for(const rule of rules){
+        if(!rule.targetTicket) throw new Error("请为模板规则绑定目标持仓");
+        const order=selected.find(o=>o.ticket===rule.targetTicket);
+        if(!order) throw new Error("模板目标不在本次持仓范围");
+        const alias=aliasByTicket.get(order.ticket)!;
+        const limits=limitsByTicket.get(order.ticket)!;
+        const [step]=exitSteps([rule],{symbol:order.symbol,rule_version:contract.version,...limits},alias);
+        const id=crypto.randomUUID();crossIds.push(id);
+        spec.steps.push({...step,id,module:step.intent.action==="modify"?"protection":"exit"});
+      }
+      instances.push(crossIds);
+      for(const order of selected){
+        const alias=aliasByTicket.get(order.ticket)!;
+        if(!spec.steps.some(s=>s.intent.position_step===alias||s.trigger===alias))
+          throw new Error("请为 #"+order.ticket+" 添加管理规则");
+      }
     }
     if(!spec.max_account_risk_usd) spec.max_account_risk_usd = managementBudget;
     return {account_id:account.id,plan_id:host?.id,expected_version:host?.version??0,idempotency_key:keys.current.save,spec};
@@ -210,7 +247,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
           const reason=start.join && o.position?.manager_plan_id===start.source?.id?"已在计划内":Number(o.sl)<=0?"未设止损":!compatible(o)?"品种或方向不同":"";
           const Icon=active?CheckCircle2:Circle;
           return <Button variant="plain" key={o.ticket} type="button" aria-pressed={active}
-            disabled={blocked||!!reason} onClick={()=>{touch();setTarget(start.join?start.source?.id??"":"");setScale(undefined);setCombine(false);setSelected(active?selected.filter(x=>x!==o):[...selected,o]);}}>
+            disabled={blocked||!!reason} onClick={()=>{touch();setTarget(start.join?start.source?.id??"":"");setScale(undefined);setScaleTarget(undefined);setCombine(false);setSelected(active?selected.filter(x=>x!==o):[...selected,o]);}}>
             <Icon size={18}/><span><strong>{o.symbol} · {o.order_type==="buy"?"多":"空"} {price(o.lots)} 手</strong>
               <small>#{o.ticket} · {reason||(o.position && !o.position.manager_plan_id?"已解除托管":label(o.position?.manager_plan_id??null))}</small></span>
             <span>{price(o.open_price)}<small>SL {price(o.sl)}</small></span></Button>;
@@ -226,11 +263,25 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
           <label>管理时长（小时）<Input type="number" min={1} max={8760} required value={hours} onChange={e=>setHours(e.target.value)}/></label></div>}
         <section><strong>持仓规则</strong>
           <p>沿用逐笔保护和平仓规则。转出时请核对加仓和整组退出是否停用。券商止损保持不变。</p>
-          {!rules.length && <PlanTemplates accountId={account.id} disabled={blocked} apply={(t,v)=>{touch();setRecipe(t);setRules(v);}}/>}
+          {!rules.length && !scale && <PlanTemplates accountId={account.id} disabled={blocked}
+            targets={selected.map(o=>({value:o.ticket,label:`#${o.ticket} · ${o.symbol}`}))}
+            apply={(t,v,sc,binding)=>{
+              touch();setRecipe(t);
+              if(sc){
+                setRules([]);setScale(sc);
+                setScaleTarget(binding?.addTarget??binding?.slots?.[t.body.slots[0]]??selected[0]?.ticket);
+                setScaleVersion(v=>v+1);
+              }else{setRules(v);setScale(undefined);setScaleTarget(undefined);}
+            }}/>}
           {recipe && <p>{recipe.name} · v{recipe.version} · 按本次持仓重新计算</p>}
-          <PositionRules fixed rules={rules} change={v=>{touch();if(v.length!==rules.length||v.some((r,i)=>r.action!==rules[i].action||r.unit!==rules[i].unit))setRecipe(undefined);setRules(v);}} disabled={blocked}/>
+          <PositionRules fixed rules={rules} change={v=>{touch();if(v.length!==rules.length||v.some((r,i)=>r.action!==rules[i].action||r.unit!==rules[i].unit||r.targetTicket!==rules[i].targetTicket))setRecipe(undefined);setRules(v);}} disabled={blocked}/>
         </section>
-        {selected.length===1 && first.position?.manager_plan_id && <ScaleInRules key={first.ticket} order={first} disabled={blocked} change={v=>{touch();setScale(v);}}/>}
+        {(scale || (selected.length===1 && first.position?.manager_plan_id)) && (scaleOrder??first)?.position?.manager_plan_id &&
+          <ScaleInRules key={`${(scaleOrder??first)?.ticket}:${scaleVersion}`} order={scaleOrder??first} disabled={blocked}
+            valueAtStart={scale} change={v=>{touch();
+              if(recipe && (!v || !scale || v.unit!==scale.unit || v.protection!==scale.protection ||
+                v.sizing!==scale.sizing || v.exitMode!==scale.exitMode || !!v.closeR!==!!scale.closeR)) setRecipe(undefined);
+              setScale(v);}}/>}
         {!!manual.length && rules.some(r=>r.unit==="r") && <TradingDisclosure title="原始止损（可选）">
           <p>默认以接管时的止损计算 R。指定原始止损只影响计算。</p>
           {manual.map(o=><label key={o.ticket}>#{o.ticket} 原始止损
@@ -256,7 +307,8 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
       {Object.keys(draft?.spec.external??{}).length>1 && <p>{review.group_external?
         "新接管持仓归入同一交易组，共用组风险额度":"新接管持仓逐笔建组"}。已有持仓保留原组。</p>}
       {Object.entries(review.holdings!).map(([alias,h])=><section key={alias}>
-        <strong>#{h.ticket} · {price(h.lots)} 手</strong><p>{label(h.from_plan)} → {draft?.spec.title}</p>
+        <strong>#{h.ticket} · {price(h.lots)} 手</strong>
+        <p>{h.from_plan===draft?.id?"当前计划持仓 · 规则沿用":label(h.from_plan)+" → "+draft?.spec.title}</p>
         <p>SL {price(h.sl)} · TP {Number(h.tp)?price(h.tp):"未设"}</p>
         <p>{h.basis==="specified"?"手填原始止损":h.basis==="entry"?"初始止损":"接管止损"} {h.initial_sl?price(h.initial_sl):"未知"}</p>
         {h.prior.filter(p=>p.state==="interrupted").map(p=><div key={p.step_id}><p>原分批退出已中断，本次不会重发。</p>

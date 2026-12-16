@@ -50,6 +50,9 @@ def register(db, acct, plan, spec, step, payload, *, at, request_id, command_ste
         require_unclaimed(db,acct,payload["ticket"],plan.id)
     payload = upgrade_target(db,acct,plan,payload)
     check_intent(acct, payload, at, risk_limit=spec.max_account_risk_usd)
+    if spec.schema_version == 2 and step.module == "entry":
+        from .initial import check_entry_risk
+        check_entry_risk(acct, spec, step, payload, at)
     if payload["action"] != "open":
         target = next(o for o in acct.snapshot["orders"] if o["ticket"] == payload["ticket"])
         payload = {**payload, "expected_identity": digest([target["ticket"], target["order_type"],

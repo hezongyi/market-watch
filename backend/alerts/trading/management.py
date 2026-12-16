@@ -213,16 +213,41 @@ def expiry_actions(db, acct, plan, spec, *, entry_closed, ended, capture):
     return pending_expiry
 
 
+def _bound_position(db, plan, spec, alias):
+    if not alias:
+        return None
+    if alias in spec.positions:
+        return spec.positions[alias]
+    state = db.get(m.ConditionState, (plan.id, plan.approved_version, alias))
+    if state and state.evidence.get("position_id"):
+        return state.evidence["position_id"]
+    return None
+
+
+def _step_positions(db, plan, spec, step):
+    if step.module == "add":
+        return set()
+    if step.targets:
+        ids = {_bound_position(db, plan, spec, alias) for alias in step.targets}
+    else:
+        ids = {_bound_position(db, plan, spec, step.intent.position_step)}
+    return {pid for pid in ids if pid}
+
+
 def tick(db, acct):
     from .bridge import expire_commands
+    from .group_exit import consume as consume_group
+    from .group_exit import process as process_group
     from .service import submit_command
 
     expire_commands(db, acct)
     if blockers(acct, now_ms()) or db.scalar(select(m.Command.id).where(m.Command.account_id == acct.id,
                                                                  m.Command.state.in_(ACTIVE))):
         return
+    candidates = []
     for plan in db.scalars(select(m.Plan).where(m.Plan.account_id == acct.id,
-                         m.Plan.state.in_({"active", "paused_entries", "expiring", "expired"}))):
+                         m.Plan.state.in_({"active", "paused_entries", "expiring", "expired"}))
+                         .order_by(m.Plan.id)):
         try:
             spec = PlanSpec.model_validate(db.get(m.Revision, (plan.id, plan.approved_version)).spec)
         except ValidationError:
@@ -230,13 +255,18 @@ def tick(db, acct):
             event(db, acct, "management_blocked", {"reason": "invalid_approved_version"}, plan_id=plan.id)
             continue
         if spec.schema_version == 2:
-            from .group_exit import process as process_group
             from .positions import finish_flat
 
-            if any(step.targets for step in spec.steps) and spec.expires_at > now_ms() and plan.state in {"active","paused_entries"}:
+            has_frozen_exit = any(
+                step.targets and (state := db.get(
+                    m.ConditionState, (plan.id, plan.approved_version, step.id)))
+                and state.evidence.get("exit_triggered") and not state.evidence.get("consumed")
+                for step in spec.steps)
+            if (has_frozen_exit and spec.expires_at > now_ms()
+                    and plan.state in {"active", "paused_entries"}):
                 if acct.snapshot.get("reconcile_next_snapshot"):
                     continue
-                if process_group(db,acct,plan,spec):
+                if process_group(db, acct, plan, spec):
                     if plan.state == "stopped":
                         continue
                     return
@@ -271,6 +301,8 @@ def tick(db, acct):
         for step in spec.steps:
             if step.condition.capture or (step.targets and (ended or plan.state not in {"active","paused_entries"})):
                 continue
+            key = (plan.id, plan.approved_version, step.id)
+            row = db.get(m.ConditionState, key)
             alias = step.trigger if step.module == "add" else step.intent.position_step
             if spec.schema_version == 2 and alias:
                 binding = db.get(m.ConditionState, (plan.id, plan.approved_version, alias))
@@ -298,8 +330,6 @@ def tick(db, acct):
             if db.scalar(select(m.Command.id).where(m.Command.plan_id == plan.id,
                                  m.Command.version == plan.approved_version, m.Command.step_id == step.id)):
                 continue
-            key = (plan.id, plan.approved_version, step.id)
-            row = db.get(m.ConditionState, key)
             current = None
             if row and (row.evidence.get("consumed") or row.evidence.get("entry_skipped")):
                 continue
@@ -436,40 +466,101 @@ def tick(db, acct):
             continue
         if not capture:
             record(db, plan, reason=waiting, input_at=observed)
-        if spec.schema_version == 2:
-            from .group_exit import prioritize
-            ready = prioritize(db,acct,plan,ready)
         for step, current in ready:
-            if step.targets:
-                if process_group(db,acct,plan,spec,selected=step):
-                    return
-                continue
-            try:
-                command = submit_command(db, acct, SubmitCommand(account_id=acct.id, plan_id=plan.id,
-                    version=plan.approved_version, step_id=step.id,
-                    idempotency_key=f"auto:{plan.id}:{plan.approved_version}:{step.id}"), triggered=True, trigger_evidence=current)
-                event(db, acct, "management_triggered", {"step_id": step.id}, plan_id=plan.id, command_id=command["id"])
+            candidates.append({"plan": plan, "spec": spec, "step": step, "current": current})
+    if not candidates:
+        return
+    for index, item in enumerate(candidates):
+        item["index"] = index
+    reducing_positions = set()
+    flat_positions = set()
+    for item in candidates:
+        if item["spec"].schema_version == 2 and item["step"].module == "exit":
+            positions = _step_positions(db, item["plan"], item["spec"], item["step"])
+            reducing_positions |= positions
+            if item["step"].intent.close_remaining:
+                flat_positions |= positions
+    for item in candidates:
+        if item["spec"].schema_version != 2:
+            continue
+        step = item["step"]
+        if step.module == "add":
+            # A reducing exit has account-wide priority in this round. An add
+            # covered by it is permanently skipped rather than replayed later.
+            if reducing_positions:
+                consume_group(db, acct, item["plan"], step, "REDUCTION_PRIORITY")
+                item["skip"] = True
+        elif not step.intent.close_remaining and not step.targets and step.intent.position_step:
+            target = _bound_position(db, item["plan"], item["spec"], step.intent.position_step)
+            if target and target in flat_positions:
+                consume_group(db, acct, item["plan"], step, "CLOSE_PRIORITY")
+                item["skip"] = True
+    effective = [item for item in candidates if not item.get("skip")
+                 and item["plan"].state != "stopped"]
+    if not effective:
+        return
+
+    def key(item):
+        plan, spec, step = item["plan"], item["spec"], item["step"]
+        if spec.schema_version != 2:
+            return (0, item["index"])
+        if step.intent.close_remaining:
+            tier = -1 if step.targets else 0
+        else:
+            tier = {"protection": 1, "exit": 2, "add": 3}.get(step.module, 4)
+        alias = step.trigger or step.intent.position_step
+        binding = db.get(m.ConditionState, (plan.id, plan.approved_version, alias)) if alias else None
+        position_id = (binding.evidence.get("position_id") if binding else None) or \
+            spec.positions.get(alias) or (spec.positions.get(step.trigger) if step.trigger else None) or ""
+        approval = db.get(m.Revision, (plan.id, plan.approved_version))
+        approval_at = approval.approved_at or 0
+        tightness = Decimal(0)
+        if step.module == "protection" and binding:
+            anchor = binding.evidence.get("anchor") or {}
+            if anchor:
+                tightness = Decimal(step.intent.sl or anchor.get("open_price", "0")) * (
+                    -1 if anchor.get("order_type") == "buy" else 1)
+        return (1, tier, tightness, approval_at, step.priority, position_id, step.id, plan.id)
+
+    for item in sorted(effective, key=key):
+        plan, spec, step, current = item["plan"], item["spec"], item["step"], item["current"]
+        if plan.state == "stopped":
+            continue
+        if step.targets:
+            if process_group(db, acct, plan, spec, selected=step):
                 return
-            except CapabilityError as error:
-                if step.condition.kind in {"at_or_above", "at_or_below"} and error.code in {
-                        "QUOTE_STALE", "SPREAD_LIMIT", "PROTECTION_DISTANCE", "ALREADY_PROTECTED"}:
-                    continue
-                if error.code == "SHARE_UNEXECUTABLE" and step.intent.action == "open":
-                    state = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
-                    evidence = {**(current or {}), "entry_skipped": True, "reason": error.code}
-                    if state:
-                        state.evidence = evidence
-                    else:
-                        db.add(m.ConditionState(plan_id=plan.id, version=plan.approved_version, step_id=step.id, evidence=evidence))
-                    event(db, acct, "entry_skipped", {"step_id": step.id, "reason": error.code}, plan_id=plan.id)
-                    continue
-                if step.module == "add" and error.code in {"CONDITION_REQUIRED","ADD_LIMIT","GROUP_RISK_LIMIT",
-                        "MARGIN_LIMIT","RISK_LIMIT","ADD_EXPIRED","ACCOUNT_RISK_LIMIT","FX_QUOTE_STALE"}:
-                    record(db,plan,reason=error.code)
-                    continue
-                if error.code in {"NOT_READY", "DEPENDENCY_PENDING", "ENTRIES_PAUSED", "POSITION_CLOSED", "EQUITY_PAUSED",
-                                   "EQUITY_LIMIT", "EQUITY_BASIS_PENDING", "ACCOUNT_RISK_UNKNOWN"}:
-                    continue
-                plan.state = "stopped"
-                event(db, acct, "management_blocked", error.result(), plan_id=plan.id)
-                break
+            continue
+        try:
+            command = submit_command(db, acct, SubmitCommand(account_id=acct.id, plan_id=plan.id,
+                version=plan.approved_version, step_id=step.id,
+                idempotency_key=f"auto:{plan.id}:{plan.approved_version}:{step.id}"), triggered=True, trigger_evidence=current)
+            event(db, acct, "management_triggered", {"step_id": step.id}, plan_id=plan.id, command_id=command["id"])
+            return
+        except CapabilityError as error:
+            if step.condition.kind in {"at_or_above", "at_or_below"} and error.code in {
+                    "QUOTE_STALE", "SPREAD_LIMIT", "PROTECTION_DISTANCE", "ALREADY_PROTECTED"}:
+                if error.code == "SPREAD_LIMIT":
+                    row = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
+                    if row:
+                        row.evidence = {**row.evidence, "last_rejection": error.result(),
+                                        "last_rejected_at": now_ms()}
+                continue
+            if error.code == "SHARE_UNEXECUTABLE" and step.intent.action == "open":
+                state = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
+                evidence = {**(current or {}), "entry_skipped": True, "reason": error.code}
+                if state:
+                    state.evidence = evidence
+                else:
+                    db.add(m.ConditionState(plan_id=plan.id, version=plan.approved_version, step_id=step.id, evidence=evidence))
+                event(db, acct, "entry_skipped", {"step_id": step.id, "reason": error.code}, plan_id=plan.id)
+                continue
+            if step.module == "add" and error.code in {"CONDITION_REQUIRED","ADD_LIMIT","GROUP_RISK_LIMIT",
+                    "MARGIN_LIMIT","RISK_LIMIT","ADD_EXPIRED","ACCOUNT_RISK_LIMIT","FX_QUOTE_STALE"}:
+                record(db,plan,reason=error.code)
+                continue
+            if error.code in {"NOT_READY", "DEPENDENCY_PENDING", "ENTRIES_PAUSED", "POSITION_CLOSED", "EQUITY_PAUSED",
+                               "EQUITY_LIMIT", "EQUITY_BASIS_PENDING", "ACCOUNT_RISK_UNKNOWN"}:
+                continue
+            plan.state = "stopped"
+            event(db, acct, "management_blocked", error.result(), plan_id=plan.id)
+            continue

@@ -27,7 +27,10 @@ export type RuleFact = {price_places?:number; close_lots?:string; quantity_issue
 export type ManualImpact = {impact_digest?:string;manual_impacts?:{step_id:string;ticket:string;manager_title:string;version:number;skipped:{module:string}[]}[]};
 export type Plan = {
   managed_positions?:{position_id:string;ticket:string;source_plan_id:string|null;original_lots:string;
-    initial_sl?:string|null;risk_basis:string}[];
+    initial_sl?:string|null;risk_basis:string;
+    tickets?:{ticket:string;previous_ticket?:string|null;command_id?:string|null;opened?:string|null}[];
+    assignments?:{plan_id:string;version:number;generation:number;started_at:number;ended_at:number|null}[];
+    manager_plan_id?:string|null;manager_version?:number|null;manager_generation?:number|null;manager_started_at?:number|null}[];
   rules?:RuleFact[]; timeline?: TradingEvent[]; watch?: Watch; id: string; version: number; approved_version: number | null; state: string;
   supervision?: { status: string; reason: string | null; last_checked_at: number | null; last_evaluated_at: number | null; input_at: number | null; command_id: string | null; next_action: string | null };
   broker_review?: { observed_at: number | null; orders: Order[]; history: Order[]; complete: boolean;

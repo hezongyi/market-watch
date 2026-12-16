@@ -4,7 +4,8 @@ import { Input } from "../components/ui/input";
 import MobileSelect from "../MobileSelect";
 import type { Intent, Step } from "./trading";
 
-export type Rule = { unit: string; value: string; action: string; percent: string; stop?:string; afterEntry?:boolean };
+export type Rule = { unit: string; value: string; action: string; percent: string; stop?:string; afterEntry?:boolean;
+  targetTicket?:string; targetLabel?:string };
 export function exitSteps(rules: Rule[], base: Pick<Intent, "symbol" | "rule_version" | "max_loss_usd" | "max_spread" | "max_deviation">, position_step: string): Step[] {
   return rules.map((r, i) => {
     if (!(Number(r.value) > 0)) throw new Error("触发值须大于零");
@@ -34,6 +35,7 @@ export default function PositionRules({rules, change, disabled, fixed=false}: {f
       const update = (patch: Partial<Rule>) => change(rules.map((old, j) => i === j ? {...old, ...patch} : old));
       return <section className="trading-step" key={i}>
         <div className="watch-rule-head"><strong>规则 {i+1}</strong>
+          {r.targetLabel&&<small>{r.targetLabel}</small>}
           <Button type="button" variant="ghost" disabled={disabled} aria-label={`删除规则 ${i+1}`} onClick={() => change(rules.filter((_,j) => j !== i))}><X /></Button>
         </div>
         <div className="trading-field-pair">

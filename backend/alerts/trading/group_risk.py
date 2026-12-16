@@ -126,12 +126,22 @@ def check_dispatch(db, acct, plan, cmd, spec):
     if step:
         evaluate(db,acct,plan,spec,step,dispatched=cmd.payload)
     elif spec.group_budget_usd:
-        intent=next(s.intent for s in spec.steps if s.id==cmd.step_id)
-        rule=contract(acct,intent)
-        distance=abs(D(cmd.payload["price"])-D(cmd.payload["sl"]))+D(cmd.payload["max_deviation"])
-        worst=distance/D(rule["tick_size"])*usd_tick_value(acct,rule,now_ms())*D(cmd.payload["lots"])
-        if worst>D(spec.group_budget_usd) or D(cmd.payload["max_loss_usd"])>D(spec.group_budget_usd):
-            fail("GROUP_RISK_LIMIT","派发前首仓风险超出交易组限额")
+        entry = next((s for s in spec.steps if s.id==cmd.step_id and s.module=="entry"), None)
+        if entry:
+            from .initial import check_entry_risk
+            check_entry_risk(acct, spec, entry, cmd.payload, now_ms())
+        else:
+            intent=next(s.intent for s in spec.steps if s.id==cmd.step_id)
+            rule=contract(acct,intent)
+            distance=abs(D(cmd.payload["price"])-D(cmd.payload["sl"]))+D(cmd.payload["max_deviation"])
+            worst=distance/D(rule["tick_size"])*usd_tick_value(acct,rule,now_ms())*D(cmd.payload["lots"])
+            if worst>D(spec.group_budget_usd) or D(cmd.payload["max_loss_usd"])>D(spec.group_budget_usd):
+                fail("GROUP_RISK_LIMIT","派发前首仓风险超出交易组限额")
+    else:
+        entry = next((s for s in spec.steps if s.id==cmd.step_id and s.module=="entry"), None)
+        if entry:
+            from .initial import check_entry_risk
+            check_entry_risk(acct, spec, entry, cmd.payload, now_ms())
 
 
 def verify_fill(db, acct, cmd, spec, ticket, risk):

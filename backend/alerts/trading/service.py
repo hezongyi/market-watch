@@ -265,16 +265,26 @@ def plan_view(db, row, *, with_broker_review=True):
         moved = {c.step_id for c in conditions if c.evidence.get("transferred_to")}
         owned = []
         if approved and approved.spec.get("schema_version")==2:
-            from .positions import current_openings, same_order
+            from .positions import current_openings, describe, identity_index, same_order
             owned = db.scalars(select(m.Position).join(m.Assignment, m.Assignment.position_id == m.Position.id)
                 .where(m.Assignment.plan_id == row.id, m.Assignment.version == row.approved_version,
                        m.Assignment.account_id == row.account_id, m.Assignment.ended_at.is_(None),
                        m.Position.account_id == row.account_id)).all()
-            review["managed_positions"] = [
-                dict(position_id=p.id, ticket=p.ticket, source_plan_id=p.source_plan_id,
-                     original_lots=p.anchor["lots"], initial_sl=p.anchor.get("risk_sl",p.anchor["sl"]),
-                     risk_basis=p.anchor.get("risk_basis","entry" if p.source_plan_id else "adoption"))
-                for p in owned]
+            index = identity_index(db, account_row) if owned else None
+            review["managed_positions"] = []
+            for p in owned:
+                info = describe(index, p)
+                active = next((g for g in info["assignments"] if g["ended_at"] is None), None)
+                review["managed_positions"].append(dict(
+                    position_id=p.id, ticket=p.ticket, source_plan_id=p.source_plan_id,
+                    original_lots=p.anchor["lots"],
+                    initial_sl=p.anchor.get("risk_sl", p.anchor["sl"]),
+                    risk_basis=p.anchor.get("risk_basis", "entry" if p.source_plan_id else "adoption"),
+                    tickets=info["tickets"], assignments=info["assignments"],
+                    manager_plan_id=active["plan_id"] if active else None,
+                    manager_version=active["version"] if active else None,
+                    manager_generation=active["generation"] if active else None,
+                    manager_started_at=active["started_at"] if active else None))
             openings = current_openings(db, account_row, owned)
             by_ticket = {o["ticket"]:o for o in account_row.snapshot.get("orders", [])}
             if owned or approved.spec.get("external") or approved.spec.get("positions"):

@@ -47,7 +47,9 @@ def impact(db,acct,step):
         if not aliases.intersection([rule.trigger,rule.intent.position_step,*rule.targets]):
             continue
         if state.get("exit_triggered"):
-            fail("RECONCILIATION_REQUIRED","已触发退出，请先核对逐笔结果")
+            from .triggers import trigger_blocks
+            if trigger_blocks(db, manager.id, grant.version, rule, state):
+                fail("RECONCILIATION_REQUIRED","已触发退出，请先核对逐笔结果")
         if intent.action=="close" and (rule.intent.action=="close" or rule.module=="add"):
             skipped.append(dict(step_id=rule.id,module=rule.module or "exit"))
     return dict(step_id=step.id,position_id=pos.id,ticket=pos.ticket,order_hash=order_hash(live),

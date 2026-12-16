@@ -30,9 +30,15 @@ export function addScale(spec:Spec, alias:string, order:Basis, scale:ScaleIn, ve
     condition:{kind:buy||scale.unit==="r"?"at_or_above":"at_or_below",source:scale.unit==="r"?"mt4_r_v1":"mt4_exit_v1",threshold},
     intent:{...common,action:"open",order_type:order.order_type,price:reference.toFixed(10),lots:scale.lots,
       sl:scale.stop,sizing:scale.sizing}});
-  if(scale.closeR)spec.steps.push({id:crypto.randomUUID(),module:"exit",trigger:alias,targets:[alias,add],
+  const ids=[add];
+  if(scale.closeR){
+   const flat=crypto.randomUUID();
+   spec.steps.push({id:flat,module:"exit",trigger:alias,targets:[alias,add],
     condition:{kind:"at_or_above",source:"mt4_r_v1",threshold:scale.closeR},
     intent:{...common,action:"close",position_step:alias,...(scale.exitMode==="half"?{original_fraction:"0.5"}:{close_remaining:true})}});
+   ids.push(flat);
+  }
+  return ids;
 }
 
 export default function ScaleInRules({order,change,disabled,valueAtStart}:{

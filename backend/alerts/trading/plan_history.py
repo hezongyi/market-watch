@@ -9,7 +9,7 @@ from sqlalchemy import select
 from . import models as m
 from .archive_query import net, public
 from .domain import fail
-from .positions import describe, identity_index, match_archive, realized
+from .positions import describe, identity_index, match_archive_detail, realized
 
 
 def history(db, acct, q):
@@ -50,7 +50,13 @@ def history(db, acct, q):
             continue
         key = (row.ticket, row.symbol, row.opened)
         matches = exact.get(key, set())
-        position = match_archive(index, row)
+        position, boundary_issue = match_archive_detail(index, row)
+        if boundary_issue:
+            if boundary_issue == "ambiguous_boundary":
+                ambiguous += 1
+            else:
+                unlinked += 1
+            continue
         if position:
             participants = {g.plan_id for g in index[2][position.id]}
             if position.source_plan_id:

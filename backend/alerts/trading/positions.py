@@ -154,19 +154,45 @@ def identity_index(db, acct):
     return positions, identities, grants, tickets
 
 
-def match_archive(index, row):
+def archive_boundary(index, pos, row):
+    from .archive import stamp
+
+    attach = next((leg for leg in index[3].get(pos.id, [])
+                   if leg.facts.get("action") == "attach"), None)
+    if not attach:
+        return None
+    boundary = attach.facts.get("broker_boundary")
+    if not boundary or not row.ended:
+        return "ambiguous_boundary"
+    ended = stamp(row.ended) or row.ended
+    if ended < boundary:
+        return "before_takeover"
+    if ended == boundary:
+        return "ambiguous_boundary"
+    return None
+
+
+def match_archive_detail(index, row):
     positions, identities, _, _ = index
     facts = row.facts
     if not row.opened or not facts.get("open_price") or not facts.get("lots"):
-        return None
+        return None, None
     ids = identities.get((row.ticket, row.symbol, row.opened, facts.get("side"), Decimal(facts["open_price"])), ())
     if len(ids) != 1:
-        return None
+        return None, None
     pos = positions[next(iter(ids))]
     if any(row.id in leg.facts.get("prior_exits",[]) for leg in index[3][pos.id]):
-        return None
+        return None, "before_takeover"
     if not 0 < Decimal(facts["lots"]) <= Decimal(pos.anchor["lots"]):
-        return None
+        return None, None
+    reason = archive_boundary(index, pos, row)
+    if reason:
+        return None, reason
+    return pos, None
+
+
+def match_archive(index, row):
+    pos, _ = match_archive_detail(index, row)
     return pos
 
 
@@ -496,7 +522,8 @@ def settle_broker_exits(db, acct, snapshot):
             continue
         # For a replacement only the amount outstanding when this ticket
         # opened counts. For retained tickets include all earlier partials.
-        initial = [leg for leg in index[3][pid] if leg.ticket==pos.ticket and leg.previous_ticket!=pos.ticket]
+        initial = [leg for leg in index[3][pid] if leg.ticket==pos.ticket
+                   and leg.previous_ticket!=pos.ticket and leg.facts.get("action")!="modify"]
         if len(initial)!=1 or not stamp(initial[0].opened):
             continue
         leg=initial[0]

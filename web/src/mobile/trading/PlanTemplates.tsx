@@ -1,4 +1,4 @@
-import { bindRecipe } from "./recipeBinding";
+import { bindRecipe, templateNeedsBinding, type RecipeBinding } from "./recipeBinding";
 import type { ScaleIn } from "./ScaleInRules";
 import { useRef, useState } from "react";
 import { errorMessage } from "../../api";
@@ -11,8 +11,10 @@ import { trading, type Plan, type Recipe, type Step } from "./trading";
 const labels = {entry:"入场", protection:"保护", add:"加仓", exit:"平仓"};
 const moduleOf = (s:Step) => s.module ?? ({open:"entry",cancel:"entry",modify:"protection",close:"exit"} as const)[s.intent.action];
 
-type Props = {accountId:string; disabled:boolean; plan?:Plan; marketSide?:string; apply?(item:Recipe,rules:Rule[],scale?:ScaleIn):void};
-export default function PlanTemplates({accountId,disabled,plan,apply,marketSide}:Props) {
+type Props = {accountId:string; disabled:boolean; plan?:Plan; marketSide?:string;
+  targets?:{value:string;label:string}[];
+  apply?(item:Recipe,rules:Rule[],scale?:ScaleIn,binding?:RecipeBinding):void};
+export default function PlanTemplates({accountId,disabled,plan,apply,marketSide,targets}:Props) {
   const [items,setItems] = useState<Recipe[]>();
   const [cursor,setCursor] = useState<number|null>(null);
   const [busy,setBusy] = useState(false);
@@ -21,6 +23,7 @@ export default function PlanTemplates({accountId,disabled,plan,apply,marketSide}
   const [selected,setSelected] = useState("");
   const [modules,setModules] = useState<string[]>([]);
   const [archive,setArchive] = useState(false);
+  const [binding,setBinding] = useState<{item:Recipe;slots:Record<string,string>}>();
   const key = useRef({body:"",id:""});
   const current = items?.find(t=>t.template_id===selected);
   const choices = [...new Set(plan?.spec.steps.map(moduleOf))];
@@ -66,9 +69,30 @@ export default function PlanTemplates({accountId,disabled,plan,apply,marketSide}
     </> : <>
       {!items.length && <small>暂无模板，可从计划详情保存。</small>}
       {items.map(t=>{
-        const binding=bindRecipe(t,marketSide);
-        return <Button type="button" variant="outline" disabled={blocked||typeof binding==="string"} key={t.template_id}
-          onClick={()=>typeof binding!=="string"&&apply?.(t,binding.rules,binding.scale)}>{t.name} · v{t.version} · {typeof binding==="string"?binding:t.body.steps.length+" 条规则"}</Button>;
+        const needs=templateNeedsBinding(t);
+        const bound=needs?undefined:bindRecipe(t,marketSide);
+        const title=needs?(targets?.length?t.body.steps.length+" 条规则 · 绑定目标":"请先选择持仓"):typeof bound==="string"?bound:t.body.steps.length+" 条规则";
+        return <div className="plan-template-choice" key={t.template_id}>
+          <Button type="button" variant="outline" disabled={blocked||(needs?!targets?.length:typeof bound==="string")}
+            onClick={()=>{
+              if(needs){
+                const initial:Record<string,string>={};
+                t.body.slots.forEach((slot,index)=>{initial[slot]=targets?.[index]?.value??"";});
+                setBinding({item:t,slots:initial});setMessage("");
+              } else if(bound && typeof bound!=="string") apply?.(t,bound.rules,bound.scale,bound);
+            }}>{t.name} · v{t.version} · {title}</Button>
+          {binding?.item.template_id===t.template_id && <section className="manual-review">
+            {t.body.slots.map(slot=><MobileSelect key={slot} label={`绑定模板目标 ${slot}`} value={binding.slots[slot]??""} disabled={blocked}
+              items={[{value:"",label:"请选择目标持仓"},...(targets??[])]}
+              onChange={value=>setBinding(old=>old&&{...old,slots:{...old.slots,[slot]:value}})}/>)}
+            <Button type="button" disabled={blocked||t.body.slots.some(slot=>!binding.slots[slot])}
+              onClick={()=>{
+                const result=bindRecipe(t,marketSide,binding.slots);
+                if(typeof result==="string"){setMessage(result);return;}
+                apply?.(t,result.rules,result.scale,result);setBinding(undefined);
+              }}>绑定并套用模板</Button>
+          </section>}
+        </div>;
       })}
     </>}
     {cursor!=null && <Button type="button" variant="plain" disabled={blocked} onClick={()=>void run(()=>load(cursor))}>更多模板</Button>}
