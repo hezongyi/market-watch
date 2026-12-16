@@ -25,7 +25,7 @@ def fail(code, message):
 
 def order_hash(row):
     # Floating P&L and observation time must not invalidate a ticket edit.
-    return digest({k: row[k] for k in ("ticket", "symbol", "order_type", "lots", "open_price", "sl", "tp", "status")})
+    return digest({"opened": row.get("open_time") or row["broker_time"], **{k: row[k] for k in ("ticket", "symbol", "order_type", "lots", "open_price", "sl", "tp", "status")}})
 
 
 def blockers(account, at):

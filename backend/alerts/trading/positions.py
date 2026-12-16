@@ -6,11 +6,11 @@ from sqlalchemy import select
 from . import models as m
 
 
-def link(db, cmd, pos, order, previous=None):
+def link(db, cmd, pos, order, previous=None, *, remaining=None):
     db.add(m.PositionOrder(account_id=cmd.account_id, position_id=pos.id, command_id=cmd.id,
         ticket=order["ticket"], previous_ticket=previous, symbol=order["symbol"],
-        opened=order.get("open_time") or pos.anchor.get("open_time") or pos.anchor["broker_time"],
-        facts={"order": order, "action": cmd.payload["action"], "remaining_lots": pos.remaining_lots}))
+        opened=order.get("open_time") or (order.get("broker_time") if order["status"]=="position" else None) or pos.anchor.get("open_time") or pos.anchor["broker_time"],
+        facts={"order": order, "action": cmd.payload["action"], "remaining_lots": remaining or pos.remaining_lots}))
 
 
 def fill(db, cmd, order):
@@ -203,6 +203,7 @@ def list_positions(db, acct, q):
         from .domain import blockers, order_hash
 
         occupied = {p.ticket for p in index[0].values() if p.status != "closed"}
+        occupied.update(active_legacy_tickets(db, acct))
         if not blockers(acct, now_ms()) and not acct.snapshot.get("reconcile_next_snapshot"):
             for order in acct.snapshot.get("orders", []):
                 if (order["ticket"] in occupied or order["status"] != "position" or Decimal(order["sl"]) <= 0
@@ -334,3 +335,116 @@ def link_archive(db, acct, closed):
         if pos and ident not in known:
             db.add(m.PositionOrder(account_id=acct.id, position_id=pos.id, archive_id=ident,
                 ticket=row.ticket, symbol=row.symbol, opened=row.opened, facts={"action":"realized"}))
+
+
+def legacy_tickets(db, plan, spec):
+    """Read legacy ownership without synthesizing assignments during migration."""
+    tickets = {spec["attached"]["ticket"]} if spec.get("attached") else set()
+    for row in db.scalars(select(m.ConditionState).where(m.ConditionState.plan_id == plan.id,
+            m.ConditionState.version == plan.approved_version)):
+        if row.evidence.get("ticket") and not row.evidence.get("transferred_to"):
+            tickets.add(row.evidence["ticket"])
+    for cmd in db.scalars(select(m.Command).where(m.Command.account_id==plan.account_id,
+            m.Command.plan_id==plan.id,m.Command.version==plan.approved_version,m.Command.state=="succeeded")):
+        result=cmd.result or {}
+        if cmd.payload["action"]=="open" and result.get("order"):
+            tickets.add(result["order"]["ticket"])
+        if result.get("remaining_ticket"):
+            tickets.add(result["remaining_ticket"])
+    return tickets
+
+
+def require_unclaimed(db, acct, ticket, plan_id):
+    """Legacy implicit rules and upgraded grants must agree under the account lock."""
+    from .domain import fail
+
+    if db.scalar(select(m.Assignment.plan_id).join(m.Position,m.Position.id==m.Assignment.position_id)
+            .where(m.Position.account_id==acct.id,m.Position.ticket==ticket,
+                   m.Assignment.account_id==acct.id,m.Assignment.ended_at.is_(None),
+                   m.Assignment.plan_id!=plan_id)):
+        fail("MANAGEMENT_CONFLICT","持仓已有管理计划，请通过转交调整")
+    if ticket in active_legacy_tickets(db, acct, plan_id):
+        fail("MANAGEMENT_CONFLICT","旧计划仍在管理此持仓，请先核对原计划")
+
+
+def active_legacy_tickets(db, acct, plan_id=None):
+    occupied = set()
+    for plan,rev in db.execute(select(m.Plan,m.Revision).join(m.Revision,
+            (m.Plan.id==m.Revision.plan_id)&(m.Plan.approved_version==m.Revision.version))
+            .where(m.Plan.account_id==acct.id,m.Plan.id!=plan_id,
+                   m.Plan.state.in_(["active","approved","paused_entries","expiring"]))):
+        if rev.spec.get("schema_version",1)==1:
+            occupied.update(legacy_tickets(db,plan,rev.spec))
+    return occupied
+
+
+def restore_legs(db, acct, source, pos):
+    """The verified receipt chain is authoritative, never ticket numbering."""
+    link(db, source, pos, pos.anchor, remaining=pos.anchor["lots"])
+    for cmd in db.scalars(select(m.Command).where(m.Command.account_id==acct.id,
+            m.Command.plan_id==source.plan_id,m.Command.version==source.version,m.Command.state=="succeeded")):
+        if cmd.payload["action"]=="close" and (cmd.result or {}).get("remaining_order"):
+            rest=cmd.result["remaining_order"]
+            link(db,cmd,pos,rest,cmd.payload["ticket"],remaining=rest["lots"])
+
+
+def settle_broker_exits(db, acct, snapshot):
+    """Close only a uniquely identified, fully accounted broker lifecycle.
+
+    A disappearing ticket, a historical partial exit or an imported statement
+    alone cannot prove the current remainder was sold. Avoid racing a command
+    which may still report a replacement ticket.
+    """
+    from collections import defaultdict
+
+    from ..storage import now_ms
+    from .archive import broker_fact, natural_key, stamp
+    from .domain import ACTIVE
+    from .service import event
+
+    if (not snapshot.get("broker_online") or not snapshot.get("complete") or snapshot.get("errors")
+            or snapshot.get("reconcile_next_snapshot") or not snapshot.get("history")):
+        return
+    present = {o["ticket"] for o in snapshot["orders"]}
+    closed = {o["ticket"] for o in snapshot["history"] if o["status"]=="closed"} - present
+    if not closed or not db.scalar(select(m.Position.id).where(m.Position.account_id==acct.id,
+            m.Position.status=="open",m.Position.ticket.in_(closed))):
+        return
+    if db.scalar(select(m.Command.id).where(m.Command.account_id==acct.id,m.Command.state.in_(ACTIVE))):
+        snapshot["retry_settlement"] = True
+        return
+    index=identity_index(db,acct)
+    rows=defaultdict(dict)
+    for order in snapshot["history"]:
+        if order["status"]!="closed":
+            continue
+        facts=broker_fact(order)
+        if not facts["opened"] or not facts["ended"] or facts["ended"] < facts["opened"]:
+            continue
+        key=(facts["ticket"],facts["symbol"],facts["opened"],facts["side"],Decimal(facts["open_price"]))
+        matches=index[1].get(key,())
+        if len(matches)==1:
+            rows[next(iter(matches))][natural_key(acct.id,facts)]=facts
+    at=now_ms()
+    for pid, exits in rows.items():
+        pos=index[0][pid]
+        if pos.status!="open" or pos.ticket not in closed:
+            continue
+        # For a replacement only the amount outstanding when this ticket
+        # opened counts. For retained tickets include all earlier partials.
+        initial = [leg for leg in index[3][pid] if leg.ticket==pos.ticket and leg.previous_ticket!=pos.ticket]
+        if len(initial)!=1 or not stamp(initial[0].opened):
+            continue
+        leg=initial[0]
+        original=Decimal(leg.facts["order"]["lots"])
+        amounts=[Decimal(f["lots"]) for f in exits.values() if f["ticket"]==pos.ticket and f["opened"]==stamp(leg.opened)]
+        if not amounts or min(amounts)<=0 or sum(amounts)!=original or original<Decimal(pos.remaining_lots):
+            continue
+        pos.status="closed"
+        pos.remaining_lots="0"
+        for grant in index[2][pid]:
+            if grant.ended_at is None:
+                grant.ended_at=at
+                event(db,acct,"position_closed_by_broker",{"position_id":pid,"ticket":pos.ticket,
+                    "reason":"verified_flat","archive_ids":sorted(exits)},plan_id=grant.plan_id,
+                    key="broker-flat:"+pid)

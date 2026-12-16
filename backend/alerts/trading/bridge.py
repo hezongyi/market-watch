@@ -62,7 +62,7 @@ def sync(db, acct, generation, snapshot):
                 save_minutes(db, acct.id, rows, incoming["captured_at"], symbol)
     # Floating profit changes every tick. Reconcile only structural/snapshot coverage changes.
     def inventory(snap):
-        return [(o["ticket"], o["status"], o["lots"], o["sl"], o["tp"], o["open_price"]) for o in snap.get("orders", [])]
+        return [(o["ticket"], o.get("open_time") or o["broker_time"], o["status"], o["lots"], o["sl"], o["tp"], o["open_price"]) for o in snap.get("orders", [])]
 
     receipt_pending = acct.snapshot.get("reconcile_next_snapshot")
     wait_for_fx = any(v.get("reason") == "fill_fx_unavailable" for v in acct.snapshot.get("protection_conflicts", {}).values())
@@ -82,6 +82,9 @@ def sync(db, acct, generation, snapshot):
     same_coverage = acct.sequence and acct.snapshot.get("archive_started") and all(
         acct.snapshot.get(k) == incoming.get(k) for k in ("complete", "broker_online", "history_truncated", "errors"))
     capture(db, acct, incoming, acct.snapshot if same_coverage else {})
+    if acct.snapshot.get("retry_settlement") or not same_coverage or receipt_pending or inventory(acct.snapshot)!=inventory(incoming) or acct.snapshot.get("history")!=incoming["history"]:
+        from .positions import settle_broker_exits
+        settle_broker_exits(db,acct,incoming)
     incoming["archive_started"] = True if incoming["complete"] and incoming["broker_online"] else acct.snapshot.get("archive_started", False)
     incoming.setdefault("protection_conflicts", acct.snapshot.get("protection_conflicts", {}))
     from .equity import observe
@@ -146,8 +149,13 @@ def dispatch(db, acct, generation):
             from .manual import check_approval
             from .schemas import PlanSpec
             step=next((s for s in PlanSpec.model_validate(rev.spec).steps if s.id==cmd.step_id),None)
-            if step:
+            if step and step.intent.ticket:
                 check_approval(db,acct,plan,step)
+            else:
+                from .positions import require_unclaimed
+                require_unclaimed(db,acct,cmd.payload["ticket"],plan.id)
+        if cmd.payload["action"] != "open" and not acct.snapshot.get("ticket_identity_v1"):
+            fail("TERMINAL_UPGRADE_REQUIRED", "请升级 MT4 桥和 EA 后再管理持仓")
         if adds_risk(cmd.payload):
             require_runtime(db, rev.spec, acct.id)
             recheck_entry(db, acct, cmd, rev)
@@ -193,6 +201,13 @@ def receipt(db, acct, generation, body):
         if fact.symbol != cmd.payload["symbol"] or body.evidence.get("intent_hash") != digest(cmd.payload):
             fail("INVALID_RECEIPT", "Broker evidence does not match the dispatched intent")
         action = cmd.payload["action"]
+        if action != "open" and cmd.payload.get("expected_identity") and digest([
+                fact.ticket, fact.order_type, fact.open_time or fact.broker_time]) != cmd.payload["expected_identity"]:
+            cmd.state, cmd.updated_at = "unknown", now_ms()
+            cmd.result = {**body.evidence, "confirmation_violations": ["ticket_identity_changed"]}
+            event(db, acct, "command_unknown", {"reason": "ticket_identity_changed"},
+                  key=f"command:{cmd.id}:identity", command_id=cmd.id, plan_id=cmd.plan_id)
+            return
         if action == "cancel" and (fact.ticket != cmd.payload["ticket"] or fact.status != "cancelled"):
             cmd.state, cmd.updated_at = "unknown", now_ms()
             cmd.result = {**body.evidence, "confirmation_violations": ["cancellation_not_confirmed"]}

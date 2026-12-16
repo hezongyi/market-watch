@@ -4,7 +4,7 @@
 // Project changes: exact demo binding, atomic snapshots, durable UUID journal,
 // generation/deadline fencing, ticket preconditions, omitted protection retention.
 #property strict
-#property version "1.107"
+#property version "1.108"
 #include "QuoteClock.mqh"
 
 input string TerminalId = "SET-ISOLATED-DEMO-ID";
@@ -161,7 +161,7 @@ void Publish() {
    }
    if(balance!=AccountBalance() || credit!=AccountCredit() || OrdersHistoryTotal()!=historyTotal) complete=false;
    Atomic("snapshot.json","{\"identity\":"+Identity()+",\"sequence\":1,\"captured_at\":"+IntegerToString(utc)+
-      ",\"pending_expiry_v1\":true,\"broker_credit\":"+N(credit)+",\"closed_net\":"+N(closedNet)+",\"cash_operations\":"+cash+"],\"broker_clock\":"+IntegerToString((long)TimeCurrent())+",\"ea_online\":true,\"broker_online\":"+B(IsConnected())+",\"trading_allowed\":"+B(Permitted())+
+      ",\"ticket_identity_v1\":true,\"pending_expiry_v1\":true,\"broker_credit\":"+N(credit)+",\"closed_net\":"+N(closedNet)+",\"cash_operations\":"+cash+"],\"broker_clock\":"+IntegerToString((long)TimeCurrent())+",\"ea_online\":true,\"broker_online\":"+B(IsConnected())+",\"trading_allowed\":"+B(Permitted())+
       ",\"balance\":"+N(balance)+",\"equity\":"+N(AccountEquity())+",\"free_margin\":"+N(AccountFreeMargin())+
       ",\"instruments\":"+rules+"],\"quotes\":"+quotes+"},\"usd_chf_quote\":"+(AccountCurrency()=="CHF"?QuoteJson("USDCHF"):"null")+",\"orders\":"+orders+"],\"history\":"+history+
       "],\"history_from\":null,\"history_truncated\":true,\"complete\":"+B(complete)+",\"errors\":[]"+MinuteHistory(symbols)+"}");
@@ -175,13 +175,14 @@ bool CancellationHistoryMatches(string &p[]) {
    // A delayed broker history update can resolve this exact cancellation even
    // after a restart. This path only reads facts; no quote/permission/lease is
    // needed and it must never call a trading function or guess a new ticket.
-   if(p[0]!=FileProtocol() || p[9]!="cancel" || !Bound() ||
+   if(ArraySize(p)!=29 || p[0]!=FileProtocol() || p[9]!="cancel" || !Bound() ||
       p[5]!=AccountCompany() || p[6]!=AccountServer() ||
       (int)StringToInteger(p[7])!=AccountNumber() || p[8]!=TerminalId ||
       Read(p[1]+".executing")!=p[2]) return false;
    int ticket=(int)StringToInteger(p[16]); string s=p[10];
    double tick=SymbolInfoDouble(s,SYMBOL_TRADE_TICK_SIZE);
    if(tick<=0 || !OrderSelect(ticket,SELECT_BY_TICKET) || OrderTicket()!=ticket ||
+      TimeToString(OrderOpenTime(),TIME_DATE|TIME_SECONDS)!=p[27] || TypeName(OrderType())!=p[28] ||
       OrderCloseTime()==0 || OrderType()<2 || OrderType()>5 || OrderSymbol()!=s ||
       MathAbs(OrderLots()-StringToDouble(p[17]))>0.00000001 ||
       MathAbs(OrderOpenPrice()-StringToDouble(p[18]))>tick/2 ||
@@ -197,7 +198,7 @@ bool RecoverCancellation(string &p[]) {
 void Execute() {
    string text=Read("command.tsv"); if(text=="") return;
    string p[]; int fields=StringSplit(text,'\t',p);
-   if(fields!=27 && fields!=28) return;
+   if(fields!=27 && fields!=28 && fields!=29) return;
    string id=p[1],hash=p[2];
    if(StringLen(id)!=36 || StringFind(id,"\\")>=0 || StringFind(id,"/")>=0) return;
    if(FileIsExist(root+id+".result.json")) {
@@ -234,6 +235,7 @@ void Execute() {
    int ticket=(int)StringToInteger(p[16]); double lots=StringToDouble(p[12]);
    double price=StringToDouble(p[13]),sl=StringToDouble(p[14]),tp=StringToDouble(p[15]);
    double originalLots=0; datetime expiry=0;
+   if((action=="open")==(fields==29)) {Result(id,hash,"rejected","ticket identity required",false);return;}
    if(fields==28) {
       long remaining=StringToInteger(p[27])-(long)TimeGMT();
       if(remaining<=0 || action!="open" || type!=OP_SELLSTOP) {
@@ -243,6 +245,7 @@ void Execute() {
    }
    if(action!="open") {
       if(!OrderSelect(ticket,SELECT_BY_TICKET) || OrderCloseTime()!=0 || OrderSymbol()!=s ||
+         TimeToString(OrderOpenTime(),TIME_DATE|TIME_SECONDS)!=p[27] || TypeName(OrderType())!=p[28] ||
          MathAbs(OrderLots()-StringToDouble(p[17]))>0.00000001 || MathAbs(OrderOpenPrice()-StringToDouble(p[18]))>tick/2 ||
          MathAbs(OrderStopLoss()-StringToDouble(p[19]))>tick/2 || MathAbs(OrderTakeProfit()-StringToDouble(p[20]))>tick/2) {
          Result(id,hash,"rejected","ticket precondition changed",false);return;

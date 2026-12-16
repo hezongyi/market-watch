@@ -27,7 +27,7 @@ def position_origin(db, acct, plan_id, version, step_id, *, filled=True):
     return filled_order(db, acct, entry) if filled else entry.result["order"]
 
 
-def remaining_position(db, plan_id, version, original):
+def remaining_position(db, plan_id, version, original, *, single_entry=False):
     ticket, expected_lots = original["ticket"], Decimal(original["lots"])
     # Walk only explicit broker-confirmed relationships. Never infer from comments.
     revision = db.get(m.Revision, (plan_id, version))
@@ -65,6 +65,8 @@ def remaining_position(db, plan_id, version, original):
                 or remainder["order_type"] != original["order_type"].split("_")[0]
                 or Decimal(remainder["lots"]) != expected_lots):
             fail("TICKET_RELATION_UNKNOWN", "Inconsistent broker-confirmed remainder")
+    if single_entry and any(c.payload["action"] == "close" and c.id not in consumed for c in related):
+        fail("TICKET_RELATION_UNKNOWN", "Unlinked close receipt in the original position chain")
     return ticket, expected_lots, related
 
 
@@ -111,6 +113,9 @@ def resolve_position(db, acct, plan_id, version, intent):
     if (order["symbol"] != original["symbol"] or order["order_type"] not in
             {original["order_type"], original["order_type"].split("_")[0]}):
         fail("MANUAL_POSITION_CONFLICT", "Position identity changed")
+    if (order["order_type"] == expected["order_type"] and
+            (order.get("open_time") or order["broker_time"]) != (expected.get("open_time") or expected["broker_time"])):
+        fail("MANUAL_POSITION_CONFLICT", "Ticket opening identity changed")
     if any(Decimal(order[k]) != Decimal(expected[k]) for k in ("sl", "tp")):
         if acct.snapshot.get("reconcile_next_snapshot"):
             fail("DEPENDENCY_PENDING", "Waiting for broker snapshot after receipt")

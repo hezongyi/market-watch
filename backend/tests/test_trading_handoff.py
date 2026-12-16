@@ -357,3 +357,83 @@ def test_group_external_needs_multiple_new_positions_and_strict_consent():
         s.PlanSpec(**external_spec([external_order("10")]), group_external=True)
     with pytest.raises(ValueError):
         s.PlanSpec(**external_spec([external_order("10"), external_order("11")]), group_external="true")
+
+
+@pytest.mark.parametrize("change",["complete","missing","partial","other_time","offline","transient"])
+def test_broker_exit_conserves_ownership(database,account_id,change):
+    from alerts.trading import bridge
+
+    order=external_order("99")
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        acct.snapshot={**acct.snapshot,"orders":[order]}
+        q=prepare(db,acct,external_spec([order]))
+        service.apply_plan(db,acct,q)
+    closed=dict(order,status="closed",close_price=order["sl"],open_time=order["broker_time"],
+        broker_time="2026.12.15 10:30:00")
+    if change=="other_time":
+        closed["open_time"]="2026.12.15 10:01:00"
+    if change=="partial":
+        closed["lots"]="0.05"
+    for seq in (2,3):
+        with database.begin() as db:
+            acct=service.account(db,account_id)
+            data=snapshot().model_dump()
+            data.update(sequence=seq,history=[] if change=="missing" else [closed,closed],
+                        broker_online=change!="offline",complete=change!="transient")
+            bridge.sync(db,acct,1,s.Snapshot.model_validate(data))
+            management.tick(db,acct)
+            pos=db.scalar(select(m.Position))
+            grant=db.scalar(select(m.Assignment))
+            complete=change=="complete"
+            assert (pos.status=="closed")==complete
+            assert (Decimal(pos.remaining_lots)==0)==complete
+            assert (grant.ended_at is not None)==complete
+            assert (db.get(m.Plan,q.plan_id).state=="completed")==complete
+            assert not db.scalar(select(m.Command.id))
+
+
+@pytest.mark.parametrize("stage",["dispatch","file","receipt","legacy_ea"])
+def test_ticket_reuse_is_fenced_through_receipt(database,account_id,tmp_path,stage):
+    import json
+
+    from alerts.trading import bridge
+
+    from adapters.mt4.agent.files import FileTerminal
+
+    original=external_order("99")
+    original.update(open_time=original["broker_time"])
+    reused=dict(original,open_time="2026.12.16 10:00:00")
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        acct.snapshot={**acct.snapshot,"orders":[original]}
+        service.apply_plan(db,acct,prepare(db,acct,external_spec([original])))
+        quote(acct,"1.09700")
+        management.tick(db,acct)
+        cmd=db.scalar(select(m.Command))
+        assert cmd.state=="accepted"
+        if stage=="dispatch":
+            acct.snapshot={**acct.snapshot,"orders":[reused]}
+        if stage=="legacy_ea":
+            acct.snapshot={**acct.snapshot,"ticket_identity_v1":False}
+        frame=bridge.dispatch(db,acct,1)
+        if stage in {"dispatch","legacy_ea"}:
+            assert not frame and cmd.state=="rejected"
+        elif stage=="file":
+            file=tmp_path/"snapshot.json"
+            file.write_text(json.dumps({**acct.snapshot,"orders":[reused]}))
+            terminal=FileTerminal(tmp_path,acct.identity)
+            with pytest.raises(ValueError,match="order changed"):
+                terminal.execute(frame)
+            assert not (tmp_path/"command.tsv").exists()
+            file.write_text(json.dumps(acct.snapshot))
+            terminal.execute(frame)
+            assert (tmp_path/"command.tsv").read_text().strip().split("\t")[27:]==[original["open_time"],"sell"]
+            terminal.lock.close()
+        else:
+            bridge.receipt(db,acct,1,s.Receipt(command_id=cmd.id,state="succeeded",
+                evidence={"intent_hash":frame["intent_hash"],"broker_verified":True,
+                          "order":dict(reused,sl=cmd.payload["sl"])}))
+            assert cmd.state=="unknown"
+        assert db.scalar(select(m.Assignment)).ended_at is None
+        assert Decimal(db.scalar(select(m.Position)).remaining_lots)==Decimal("0.10")

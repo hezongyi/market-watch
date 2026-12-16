@@ -427,6 +427,36 @@ def test_v23_upgrade_and_application_rollback_preserve_legacy_evidence(pg):
         assert len(list(db.scalars(select(m.Plan)))) == len(cases)
     assert evidence_hash() == original
 
+    from alerts.capabilities.context import CapabilityError
+    from alerts.trading import positions
+    from alerts.trading import schemas as s
+    from conftest import trading_heartbeats
+    from test_trading_handoff import external_spec, prepare
+
+    trading_heartbeats(factory)
+    with factory.begin() as db:
+        acct = service.account(db, aid)
+        fresh = snapshot()
+        order = db.get(m.ConditionState, ("attached", 1, "holding")).evidence["anchor"]
+        acct.snapshot = {**fresh.model_dump(), "orders":[order]}
+        acct.observed_at = fresh.captured_at
+        db.scalar(select(m.Command).where(m.Command.plan_id=="unknown")).state = "rejected"
+        db.flush()
+        assert not positions.list_positions(db, acct, s.PositionQuery(account_id=aid,available=True))["items"]
+        spec_b = external_spec([order])
+        draft = service.save_plan(db,acct,s.SavePlan(account_id=aid,expected_version=0,
+            idempotency_key="conflict",spec=spec_b))
+        assert "MANAGEMENT_CONFLICT" in service.preview(db,acct,db.get(m.Plan,draft["id"]))["issues"]
+        def control(value):
+            return service.control_plan(db,acct,s.ControlPlan(account_id=aid,plan_id="attached",
+                version=1,control=value,idempotency_key=value))
+        control("stop_management")
+        db.flush()
+        service.apply_plan(db,acct,prepare(db,acct,spec_b))
+        with pytest.raises(CapabilityError) as conflict:
+            control("activate")
+        assert conflict.value.code=="MANAGEMENT_CONFLICT"
+
 
 def test_competing_position_transfers(pg, tmp_path, monkeypatch):
     from alerts.capabilities.context import CapabilityError

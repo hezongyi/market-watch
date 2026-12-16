@@ -74,7 +74,7 @@ def inspect_position(db, acct, plan, candidate):
         fail("ENTRY_UNCONFIRMED", "需唯一且已核实的原始成交")
     source = opened[0]
     anchor = filled_order(db, acct, source)
-    ticket, lots, related = remaining_position(db, plan.id, plan.approved_version, anchor)
+    ticket, lots, related = remaining_position(db, plan.id, plan.approved_version, anchor, single_entry=True)
     order = next((o for o in acct.snapshot["orders"] if o["ticket"] == ticket), None)
     expected = anchor
     for cmd in related:
@@ -87,7 +87,12 @@ def inspect_position(db, acct, plan, candidate):
             or Decimal(order["sl"]) <= 0 or order["status"] != "position"
             or order.get("broker_time") != expected.get("broker_time")):
         fail("POSITION_CHANGED", "余仓或保护与原始成交链不符，请先核对")
+    from .positions import require_unclaimed
+    require_unclaimed(db,acct,ticket,plan.id)
     pos = db.scalar(select(m.Position).where(m.Position.account_id == acct.id, m.Position.origin_key == source.id))
+    if not pos and db.scalar(select(m.Position.id).where(m.Position.account_id==acct.id,
+            m.Position.ticket==ticket,m.Position.status!="closed")):
+        fail("MANAGEMENT_CONFLICT","此持仓已有交易组，请核对管理权")
     grant = owner(db, acct, pos.id) if pos else None
     if pos and (pos.status != "open" or pos.ticket != ticket or Decimal(pos.remaining_lots) != lots
                 or not grant or grant.plan_id != plan.id or grant.version != plan.approved_version):
@@ -255,6 +260,8 @@ def apply(db, acct, plan, q):
         db.flush()
         db.add(m.Assignment(account_id=acct.id, position_id=pos.id, plan_id=plan.id, version=source.version,
                             generation=1, started_at=source.updated_at, ended_at=at))
+        from .positions import restore_legs
+        restore_legs(db,acct,source,pos)
         generation = 2
     else:
         grant.ended_at = at
@@ -317,6 +324,10 @@ def verify_run(db, acct, cmd):
     grant = owner(db, acct, run.position_id) if run else None
     if not grant or grant.generation != run.generation or grant.plan_id != cmd.plan_id or grant.version != cmd.version:
         fail("MANAGEMENT_CONFLICT", "该指令的持仓授权已经失效")
+    if cmd.payload.get("ticket"):
+        from .handoff import verified_order
+        if verified_order(db,acct,db.get(m.Position,run.position_id))["ticket"]!=cmd.payload["ticket"]:
+            fail("POSITION_CHANGED","指令目标已变更")
 
 def level_details(anchor, step):
     buy = anchor["order_type"] == "buy"

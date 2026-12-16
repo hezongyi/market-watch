@@ -61,6 +61,7 @@ def external_anchor(order, ref):
 def binding(db, acct, plan, spec, alias):
     if alias in spec.external:
         ref = spec.external[alias]
+        positions.require_unclaimed(db,acct,ref.ticket,plan.id)
         order = live(acct, ref.ticket)
         if order["symbol"] != ref.symbol or order_hash(order) != ref.expected_order_hash:
             fail("POSITION_CHANGED", "托管持仓已变化")
@@ -191,7 +192,9 @@ def prior_rules(db, acct, pos, grant, selected=None):
         state = states.get(step.id, {})
         command = db.scalar(select(m.Command).where(m.Command.account_id == acct.id,
             m.Command.plan_id == grant.plan_id, m.Command.version == grant.version, m.Command.step_id == step.id))
-        if command and command.state in {"rejected","expired"} and command.generation is None:
+        if command and command.state in {"rejected","expired"} and (
+                command.generation is None or (command.state=="rejected" and
+                (command.result or {}).get("intent_hash")==digest(command.payload))):
             rules[same_action(step)] = dict(step_id=step.id, rule_id=step.rule_id, module=step.module,
                 command_id=command.id, state=command.state)
             continue

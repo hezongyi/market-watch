@@ -10,7 +10,9 @@ from .order_target import contract
 
 
 def attachment(db, acct, plan, spec):
+    from .positions import require_unclaimed
     ref = spec.attached
+    require_unclaimed(db,acct,ref.ticket,plan.id)
     order = next((o for o in acct.snapshot["orders"] if o["ticket"] == ref.ticket), None)
     if (not order or order["status"] != "position" or order["symbol"] != ref.symbol
             or order_hash(order) != ref.expected_order_hash or Decimal(order["sl"]) <= 0):

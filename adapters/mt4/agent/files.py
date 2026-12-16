@@ -15,6 +15,10 @@ def atomic(path, text):
     os.replace(temporary, path)
 
 
+class PreconditionChanged(ValueError):
+    """The command file has not been written and no broker call is possible."""
+
+
 class FileTerminal:
     def __init__(self, directory, identity):
         self.root = Path(directory)
@@ -65,8 +69,8 @@ class FileTerminal:
         if action["action"] != "open":
             from .journal import digest
             keys = ("ticket", "symbol", "order_type", "lots", "open_price", "sl", "tp", "status")
-            if not order or digest({k: order[k] for k in keys}) != action.get("expected_order_hash"):
-                raise ValueError("Terminal order changed after backend dispatch; do not execute")
+            if not order or digest({"opened":order.get("open_time") or order["broker_time"], **{k: order[k] for k in keys}}) != action.get("expected_order_hash"):
+                raise PreconditionChanged("Terminal order changed after backend dispatch; do not execute")
         protocol = "mw-mt4-live-v1" if self.identity["environment"] == "live" else "mw-mt4-v1"
         fields = [protocol, frame["command_id"], frame["intent_hash"], frame["generation"],
                   frame["expires_at"] // 1000, self.identity["broker"], self.identity["server"],
@@ -76,7 +80,11 @@ class FileTerminal:
                   order.get("lots", ""), order.get("open_price", ""), order.get("sl", ""), order.get("tp", ""),
                   action["max_spread"], action["max_deviation"], action["rule_version"], action["max_loss_usd"],
                   frame["max_account_risk_usd"], action.get("protection_policy", "bounded_risk_v1")]
-        if action.get("pending_until"):
+        if action["action"] != "open":
+            if not snap.get("ticket_identity_v1") or not order.get("open_time"):
+                raise PreconditionChanged("Terminal upgrade required for ticket identity")
+            fields.extend([order["open_time"], order["order_type"]])
+        elif action.get("pending_until"):
             if not snap.get("pending_expiry_v1"):
                 raise ValueError("Terminal does not support native deadlines")
             fields.append(action["pending_until"] // 1000)

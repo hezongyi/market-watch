@@ -3,7 +3,7 @@ from decimal import Decimal
 
 from ..storage import uid
 from . import models as m
-from .domain import check_intent, fail
+from .domain import check_intent, digest, fail
 from .exits import check_exit_sizes
 from .supervision import adds_risk, require_runtime
 
@@ -15,7 +15,14 @@ def register(db, acct, plan, spec, step, payload, *, at, request_id, command_ste
         fail("NOT_APPROVED", "Command requires an approved version on this account")
     if step.module == "entry" and payload["action"]=="open" and spec.group_budget_usd:
         payload = {**payload, "max_loss_usd":str(min(Decimal(payload["max_loss_usd"]), Decimal(spec.group_budget_usd)))}
+    if spec.schema_version==1 and payload.get("ticket") and not step.intent.ticket:
+        from .positions import require_unclaimed
+        require_unclaimed(db,acct,payload["ticket"],plan.id)
     check_intent(acct, payload, at, risk_limit=spec.max_account_risk_usd)
+    if payload["action"] != "open":
+        target = next(o for o in acct.snapshot["orders"] if o["ticket"] == payload["ticket"])
+        payload = {**payload, "expected_identity": digest([target["ticket"], target["order_type"],
+                   target.get("open_time") or target["broker_time"]])}
     if adds_risk(payload):
         if plan.state == "paused_entries":
             fail("ENTRIES_PAUSED", "New entries are paused")

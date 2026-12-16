@@ -242,8 +242,9 @@ def test_expired_entry_amended_next_day_with_fresh_quote(database, account_id, t
         assert len(list(db.scalars(select(m.Command)))) == 1
 
 
-def test_existing_legacy_half_is_carried_not_repeated(database, account_id, tmp_path):
-    terminal = MockTerminal(tmp_path / "broker.db", snapshot().model_dump())
+@pytest.mark.parametrize("preserve",[True,False])
+def test_existing_legacy_half_is_carried_not_repeated(database, account_id, tmp_path, preserve):
+    terminal = MockTerminal(tmp_path / "broker.db", snapshot().model_dump(), preserve_ticket=preserve)
     rules = [steps()[i] for i in (0, 3)]
     legacy = [{k: v for k, v in step.items() if k != "module"} for step in rules]
     with database.begin() as db:
@@ -264,6 +265,9 @@ def test_existing_legacy_half_is_carried_not_repeated(database, account_id, tmp_
     roundtrip(database, account_id, terminal)
     with database.begin() as db:
         acct = service.account(db, account_id)
+        # Only the legacy command journal exists before bk67.
+        for table in (m.PositionOrder,m.Assignment,m.Position,m.TradingGroup):
+            db.execute(table.__table__.delete())
         change = service.save_plan(db, acct, s.SavePlan(account_id=account_id, expected_version=1,
             idempotency_key="change", plan_id=pid, spec=dict(spec(), schema_version=2, steps=rules)))
         result = service.preview(db, acct, db.get(m.Plan, pid))
@@ -272,6 +276,8 @@ def test_existing_legacy_half_is_carried_not_repeated(database, account_id, tmp_
         service.apply_plan(db, acct, s.ApplyPlan(account_id=account_id, plan_id=pid,
             version=2, approved_version=1, digest=change["digest"], idempotency_key="apply",
             review_digest=result["review_digest"]))
+        legs=list(db.scalars(select(m.PositionOrder)))
+        assert len(legs)==2 and len({leg.ticket for leg in legs})==(1 if preserve else 2)
         quote(acct, "1.09400")
         management.tick(db, acct)
         assert len(list(db.scalars(select(m.Command)))) == 2

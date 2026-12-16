@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidStatus
 from websockets.sync.client import connect
 
-from .files import FileTerminal
+from .files import FileTerminal, PreconditionChanged
 from .journal import Journal
 from .reconcile import recover
 
@@ -51,7 +51,15 @@ def run(config):
                         fresh = journal.receive(frame)
                         if fresh:
                             # This one handoff follows the FULL SQLite commit above.
-                            terminal.execute(frame)
+                            try:
+                                terminal.execute(frame)
+                            except PreconditionChanged as error:
+                                result = {"command_id": frame["command_id"], "state": "rejected",
+                                          "evidence": {"intent_hash": frame["intent_hash"],
+                                                       "reason": str(error), "not_submitted": True}}
+                                journal.save_result(frame["command_id"], result)
+                                ws.send(json.dumps({"type": "receipt", "body": result}))
+                                continue
                         # Existing uncertain handoffs are queried, never rewritten.
                         result = terminal.query(frame["command_id"]) or {
                             "command_id": frame["command_id"], "state": "executing", "evidence": {}}

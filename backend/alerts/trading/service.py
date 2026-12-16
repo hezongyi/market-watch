@@ -722,6 +722,10 @@ def control_plan(db, acct, q):
         fail("PLAN_STOPPED", "Terminal plans cannot resume")
     if q.control == "pause_entries" and row.state == "stopped":
         fail("PLAN_STOPPED", "Reactivate the stopped plan first")
+    if q.control == "activate" and spec.schema_version == 1:
+        from .positions import legacy_tickets, require_unclaimed
+        for ticket in legacy_tickets(db,row,spec.model_dump()):
+            require_unclaimed(db,acct,ticket,row.id)
     if q.control == "activate" and spec.schema_version == 2:
         from .handoff import verified_order
         from .revisions import owner

@@ -109,6 +109,7 @@ class Snapshot(Input):
     btc_minutes: list[tuple[int, Price, Price, Price, Price]] = Field(default_factory=list, max_length=2880)
     broker_credit: Price | None = None
     closed_net: Price | None = None
+    ticket_identity_v1: bool = False
     pending_expiry_v1: bool = False
     broker_clock: int | None = Field(default=None, ge=0)
     cash_operations: list[CashOperation] | None = None
@@ -138,6 +139,7 @@ class Action(Input):
     rule_version: Identifier
     order_type: OrderType | None = None
     ticket: Identifier | None = None
+    expected_identity: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     expected_order_hash: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     position_step: str | None = Field(default=None, max_length=40)
     original_fraction: Price | None = None

@@ -78,7 +78,7 @@ def test_budget_rounds_down_and_blocks_fixed():
         size(rule, Decimal(8), Decimal(200), Decimal("0.05"), False)
 
 
-@pytest.mark.parametrize("change", ["quote","sl","version","equity","limit"])
+@pytest.mark.parametrize("change", ["quote","sl","version","equity","limit","terminal"])
 def test_recheck_before_sending_add(database, account_id, tmp_path, change):
     terminal = MockTerminal(tmp_path / "demo.db", snapshot().model_dump())
     arm(database, account_id, terminal)
@@ -88,7 +88,11 @@ def test_recheck_before_sending_add(database, account_id, tmp_path, change):
         management.tick(db, acct)
         cmd = db.scalar(select(m.Command).where(m.Command.step_id=="add"))
         assert cmd and cmd.state == "accepted"
-        if change == "quote":
+        if change == "terminal":
+            frame = bridge.dispatch(db,acct,1)
+            bridge.receipt(db,acct,1,s.Receipt(command_id=cmd.id,state="rejected",
+                evidence={"intent_hash":frame["intent_hash"],"reason":"ticket precondition changed"}))
+        elif change == "quote":
             quote(acct, "1.09611")
         elif change == "sl":
             acct.snapshot["orders"][0]["sl"] = "1.10300"
@@ -100,7 +104,7 @@ def test_recheck_before_sending_add(database, account_id, tmp_path, change):
             db.scalar(select(m.TradingGroup)).adds = 1
         assert not bridge.dispatch(db, acct, 1)
         assert cmd.state == "rejected"
-        if change == "quote":
+        if change in {"quote","terminal"}:
             from alerts.trading.handoff import release_review
             review = release_review(db,acct,s.PlanQuery(account_id=acct.id,plan_id=cmd.plan_id))
             assert review["items"][0]["ticket"] == acct.snapshot["orders"][0]["ticket"]
