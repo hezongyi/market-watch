@@ -60,6 +60,7 @@ class Revision(Base):
 class Command(Base):
     __tablename__ = "trading_commands"
     __table_args__ = (
+        UniqueConstraint("account_id","id",name="uq_trading_commands_account_id"),
         UniqueConstraint("account_id", "request_id"),
         UniqueConstraint("account_id", "plan_id", "version", "step_id"),
         ForeignKeyConstraint(["plan_id", "version"], ["trading_revisions.plan_id", "trading_revisions.version"]),
@@ -165,6 +166,7 @@ class EquityHour(Base):
 
 class ArchiveOrder(Base):
     __tablename__ = "trading_archive_orders"
+    __table_args__ = (UniqueConstraint("account_id","id",name="uq_trading_archive_orders_account_id"),)
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     account_id: Mapped[str] = mapped_column(ForeignKey("trading_accounts.id"), index=True)
     ticket: Mapped[str] = mapped_column(String(100), index=True)
@@ -236,6 +238,8 @@ class Assignment(Base):
 class RuleRun(Base):
     __tablename__ = "trading_rule_runs"
     __table_args__ = (
+        ForeignKeyConstraint(["account_id", "command_id"], ["trading_commands.account_id", "trading_commands.id"],
+                             name="fk_rule_runs_command_account", use_alter=True),
         UniqueConstraint("account_id", "rule_id", "target_id", "ordinal"),
         ForeignKeyConstraint(["account_id", "plan_id"], ["trading_plans.account_id", "trading_plans.id"]),
         ForeignKeyConstraint(["plan_id", "version"], ["trading_revisions.plan_id", "trading_revisions.version"]),
@@ -260,6 +264,10 @@ class RuleRun(Base):
 class PositionOrder(Base):
     __tablename__ = "trading_position_orders"
     __table_args__ = (
+        ForeignKeyConstraint(["account_id", "archive_id"], ["trading_archive_orders.account_id", "trading_archive_orders.id"],
+                             name="fk_position_orders_archive_account", use_alter=True),
+        ForeignKeyConstraint(["account_id", "command_id"], ["trading_commands.account_id", "trading_commands.id"],
+                             name="fk_position_orders_command_account", use_alter=True),
         ForeignKeyConstraint(["account_id", "position_id"], ["trading_positions.account_id", "trading_positions.id"]),
         UniqueConstraint("account_id", "command_id"),
         UniqueConstraint("account_id", "archive_id"),

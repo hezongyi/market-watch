@@ -261,7 +261,7 @@ def test_predecessor_migration_preserves_market_and_is_repeatable(pg):
     command.upgrade(config, "head")
     command.upgrade(config, "head")
     with engine.connect() as connection:
-        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "bk68_oms_templates"
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "bk69_oms_account_evidence"
         assert connection.scalar(text("SELECT value FROM preferences WHERE key='trading-fixture-kept'")) == {"kept": True}
         plan = connection.execute(text("SELECT enabled, next_run_at, revision FROM briefing_plans WHERE id='daily-morning'")).one()
         assert tuple(plan) == (False, None, 5)
@@ -496,3 +496,38 @@ def test_competing_position_transfers(pg, tmp_path, monkeypatch):
         assert len(list(db.scalars(select(m.Assignment)))) == 4
         assert all(db.get(m.Plan, q.plan_id).state == "transferred" for q in (first, second))
         assert len(list(db.scalars(select(m.Command)))) == 2
+
+
+def test_account_scoped_evidence_after_bk68(pg):
+    from sqlalchemy.exc import IntegrityError
+
+    engine,factory=pg
+    cfg=Config("alembic.ini")
+    command.upgrade(cfg,"bk68_oms_templates")
+    with factory.begin() as db:
+        for aid in ("a","b"):
+            db.add(m.Account(id=aid,identity={"login":aid},token_hash=bridge.digest_token(aid),snapshot={}))
+            db.flush()
+            db.add(m.Plan(id=aid,account_id=aid,state="active",version=1,approved_version=1))
+            db.flush()
+            db.add(m.Revision(account_id=aid,plan_id=aid,version=1,spec={},digest="a"*64))
+            db.flush()
+        db.add(m.TradingGroup(id="g",account_id="a",symbol="EURUSD",direction="sell"))
+        db.flush()
+        db.add(m.Position(id="p",account_id="a",group_id="g",ticket="1",anchor={},origin_key="o",remaining_lots="1"))
+        db.add(m.Command(id="cmd",plan_id="b",account_id="b",version=1,step_id="entry",state="succeeded",
+                         request_id="q",expires_at=0,intent_hash="a"*64,payload={}))
+        db.add(m.ArchiveOrder(id="arch",account_id="b",ticket="1",kind="closed",symbol="EURUSD",facts={}))
+    command.upgrade(cfg,"head")
+    for field,model in [
+        ("fk_position_orders_command_account",m.PositionOrder(account_id="a",position_id="p",command_id="cmd",
+            ticket="1",symbol="EURUSD",facts={})),
+        ("fk_position_orders_archive_account",m.PositionOrder(account_id="a",position_id="p",archive_id="arch",
+            ticket="1",symbol="EURUSD",facts={})),
+        ("fk_rule_runs_command_account",m.RuleRun(account_id="a",plan_id="a",version=1,original_version=1,
+            rule_id="r",target_id="a",command_id="cmd")),
+    ]:
+        with pytest.raises(IntegrityError) as exc, factory.begin() as db:
+            db.add(model)
+            db.flush()
+        assert exc.value.orig.diag.constraint_name==field
