@@ -199,6 +199,24 @@ def review_batch(db, acct, plan, spec, at, result):
     completed, seen = set(), set()
     try:
         for step in spec.steps:
+            if step.targets:
+                from .group_exit import preview
+                check = preview(db,acct,spec,step,anchors,orders,at)
+                result["steps"].append(check)
+                if check["state"] == "immediate":
+                    result["immediate"].append(step.id)
+                seen.update((a,step.rule_id) for a in step.targets if a in orders)
+                continue
+            if step.module == "add":
+                from .group_risk import evaluate
+                _, check = evaluate(db, acct, plan, spec, step, preview=True)
+                if check["state"] == "immediate" and not (step.after and step.after not in completed):
+                    result["immediate"].append(step.id)
+                else:
+                    check["state"] = "waiting"
+                seen.add((step.trigger, step.rule_id))
+                result["steps"].append(check)
+                continue
             alias = step.intent.position_step
             if (alias not in orders or step.intent.symbol != orders[alias]["symbol"] or step.trigger or step.targets
                     or step.module not in {"protection","exit"} or step.condition.kind not in {"at_or_above","at_or_below"}):
@@ -278,6 +296,8 @@ def accept_batch(db, acct, plan, revision, check):
         event(db, acct, "position_received", dict(handoff_id=batch, from_plan=item["from_plan"],
             position_id=pos.id, ticket=pos.ticket), plan_id=plan.id)
     for action in check["steps"]:
+        if action["module"] == "add":
+            db.get(m.TradingGroup, action["group_id"]).budget = action["budget"]
         if action["state"] in {"completed","preserved"}:
             db.add(m.ConditionState(plan_id=plan.id, version=plan.version, step_id=action["step_id"],
                 evidence=dict(confirmed=True, consumed=True, command_id=action.get("command_id"), handoff_id=batch)))

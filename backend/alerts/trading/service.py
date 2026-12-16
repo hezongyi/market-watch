@@ -588,7 +588,9 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
     expiry_step = step.condition.kind == "expiry" and step.intent.action == "cancel"
     if spec.expires_at <= now_ms() and not expiry_step:
         fail("PLAN_EXPIRED", "Only an approved expiry cancellation may run after expiry")
-    cutoff = spec.entry_deadline or spec.expires_at
+    cutoff = (spec.add_deadline if step.module == "add" else spec.entry_deadline) or spec.expires_at
+    if step.targets:
+        fail("CONDITION_REQUIRED", "整组退出由值守按批准目标执行")
     if step.intent.action == "open":
         condition_state = db.get(m.ConditionState, (row.id, q.version, step.id))
         if condition_state and condition_state.evidence.get("consumed"):
@@ -634,7 +636,11 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
             payload["price"] = quote["ask"] if payload["order_type"] == "buy" else quote["bid"]
     if step.condition.capture:
         fail("CONDITION_REQUIRED", "Only the capture controller may submit dynamic entries")
-    if step.intent.sizing == "risk_budget_usd_v1":
+    if step.module == "add":
+        from .group_risk import evaluate
+        payload, budget = evaluate(db, acct, row, spec, step)
+        trigger_evidence = {**(trigger_evidence or {}), "budget":budget}
+    elif step.intent.sizing == "risk_budget_usd_v1":
         from .order_target import risk_size
 
         payload["lots"] = risk_size(acct, step.intent, payload["price"], payload["sl"], now_ms())

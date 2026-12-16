@@ -272,7 +272,9 @@ void Execute() {
       if((sl>0 && (buy?reference-sl:sl-reference)<distance) || (tp>0 && (buy?tp-reference:reference-tp)<distance)) {Result(id,hash,"rejected","protection distance",false);return;}
       double riskDistance=action=="open"?MathAbs(reference-sl):MathMax(0,((type>=2?price:OrderOpenPrice())-sl)*(buy?1:-1));
       double risk=riskDistance/tick*(action=="open"?lots:originalLots)*rate;
-      if(sl>0 && risk>maxLoss) {Result(id,hash,"rejected","risk limit",false);return;}
+      bool tightenOnly=action=="modify" && p[13]=="" && p[15]=="" && p[14]!="" &&
+         OrderStopLoss()>0 && (sl-OrderStopLoss())*(buy?1:-1)>0;
+      if(!tightenOnly && sl>0 && risk>maxLoss) {Result(id,hash,"rejected","risk limit",false);return;}
       double accountLimit=StringToDouble(p[25]),totalRisk=risk;
       if(accountLimit<=0 || sl<=0) {Result(id,hash,"rejected","account risk unknown",false);return;}
       bool repair=action=="modify" && p[13]=="" && p[14]!="" &&
@@ -288,7 +290,7 @@ void Execute() {
          bool otherBuy=OrderType()==OP_BUY || OrderType()==OP_BUYLIMIT || OrderType()==OP_BUYSTOP;
          totalRisk+=MathMax(0,(OrderOpenPrice()-OrderStopLoss())*(otherBuy?1:-1))/otherTick*otherValue*OrderLots();
       }
-      if(totalRisk>accountLimit) {Result(id,hash,"rejected","account risk limit",false);return;}
+      if(!tightenOnly && totalRisk>accountLimit) {Result(id,hash,"rejected","account risk limit",false);return;}
       // Account traversal changes MT4's selected order; restore the target.
       if(action=="modify" && !OrderSelect(ticket,SELECT_BY_TICKET)) {Result(id,hash,"rejected","target vanished",false);return;}
       if(action=="open" && type<2) price=market;

@@ -219,7 +219,16 @@ def tick(db, acct):
             event(db, acct, "management_blocked", {"reason": "invalid_approved_version"}, plan_id=plan.id)
             continue
         if spec.schema_version == 2:
+            from .group_exit import process as process_group
             from .positions import finish_flat
+
+            if any(step.targets for step in spec.steps) and spec.expires_at > now_ms() and plan.state in {"active","paused_entries"}:
+                if acct.snapshot.get("reconcile_next_snapshot"):
+                    continue
+                if process_group(db,acct,plan,spec):
+                    if plan.state == "stopped":
+                        continue
+                    return
             if finish_flat(db, acct, plan):
                 continue
         entry_closed = now_ms() >= (spec.entry_deadline or spec.expires_at)
@@ -249,7 +258,7 @@ def tick(db, acct):
         ready = []
         waiting, observed = None, None
         for step in spec.steps:
-            if step.condition.capture:
+            if step.condition.capture or step.targets:
                 continue
             if spec.schema_version == 2 and step.intent.position_step:
                 binding = db.get(m.ConditionState, (plan.id, plan.approved_version, step.intent.position_step))
@@ -263,7 +272,7 @@ def tick(db, acct):
                 continue
             if ended and step.condition.kind != "expiry":
                 continue
-            if (entry_closed or acct.snapshot.get("protection_conflicts")) and step.intent.action == "open":
+            if ((entry_closed and step.module != "add") or acct.snapshot.get("protection_conflicts")) and step.intent.action == "open":
                 continue
             if plan.state == "paused_entries" and step.intent.action == "open":
                 continue
@@ -290,7 +299,10 @@ def tick(db, acct):
                     waiting = "QUOTE_STALE"
                     continue
                 try:
-                    original = position_origin(db, acct, plan.id, plan.approved_version, step.intent.position_step)
+                    if step.module == "add" and now_ms() >= spec.add_deadline:
+                        continue
+                    original = position_origin(db, acct, plan.id, plan.approved_version,
+                        step.trigger if step.module == "add" else step.intent.position_step)
                     current = level_observation(original, quote, step.condition)
                 except CapabilityError as error:
                     if error.code != "DEPENDENCY_PENDING":
@@ -412,6 +424,9 @@ def tick(db, acct):
             continue
         if not capture:
             record(db, plan, reason=waiting, input_at=observed)
+        if spec.schema_version == 2:
+            from .group_exit import prioritize
+            ready = prioritize(db,acct,plan,ready)
         for step, current in ready:
             try:
                 command = submit_command(db, acct, SubmitCommand(account_id=acct.id, plan_id=plan.id,
@@ -431,6 +446,10 @@ def tick(db, acct):
                     else:
                         db.add(m.ConditionState(plan_id=plan.id, version=plan.approved_version, step_id=step.id, evidence=evidence))
                     event(db, acct, "entry_skipped", {"step_id": step.id, "reason": error.code}, plan_id=plan.id)
+                    continue
+                if step.module == "add" and error.code in {"CONDITION_REQUIRED","ADD_LIMIT","GROUP_RISK_LIMIT",
+                        "MARGIN_LIMIT","RISK_LIMIT","ADD_EXPIRED","ACCOUNT_RISK_LIMIT","FX_QUOTE_STALE"}:
+                    record(db,plan,reason=error.code)
                     continue
                 if error.code in {"NOT_READY", "DEPENDENCY_PENDING", "ENTRIES_PAUSED", "POSITION_CLOSED", "EQUITY_PAUSED",
                                    "EQUITY_LIMIT", "EQUITY_BASIS_PENDING", "ACCOUNT_RISK_UNKNOWN"}:

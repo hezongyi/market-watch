@@ -273,6 +273,7 @@ class Condition(Input):
 
 
 class Step(Input):
+    requires_break_even: bool = False
     module: Literal["entry", "protection", "add", "exit"] | None = None
     rule_id: Identifier | None = None
     trigger: Identifier | None = None
@@ -332,7 +333,7 @@ class PlanSpec(Input):
             raise ValueError("Entry deadline must not exceed management expiry")
         if self.schema_version == 1:
             if self.model_fields_set & {"idea", "external", "takeover", "positions", "group_budget_usd", "add_deadline", "max_adds"} or any(
-                st.model_fields_set & {"module", "rule_id", "trigger", "targets", "priority", "occurrences"}
+                st.model_fields_set & {"requires_break_even", "module", "rule_id", "trigger", "targets", "priority", "occurrences"}
                 for st in self.steps
             ):
                 raise ValueError("Module fields require schema_version=2")
@@ -352,6 +353,8 @@ class PlanSpec(Input):
             for step in self.steps:
                 if step.intent.action not in actions.get(step.module, set()) or step.id in self.positions or step.id in self.external:
                     raise ValueError("Rule module must match its action and have a distinct ID")
+                if step.requires_break_even and step.module != "add":
+                    raise ValueError("A protection prerequisite only applies to scale-ins")
                 if step.module == "add" and step.intent.order_type not in {"buy", "sell"}:
                     raise ValueError("Adds require a protected market order")
         seen = set()

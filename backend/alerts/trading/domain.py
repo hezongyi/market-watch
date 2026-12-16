@@ -101,13 +101,16 @@ def check_intent(account, payload, at, *, risk_limit, preview_only=False):
     price = D(intent.price) if intent.price is not None else D(ticket["open_price"])
     reference = market if order_type in {"buy", "sell"} else price
     distance = max(D(rule["stop_distance"]), D(rule["freeze_distance"]))
+    tighten_only = (intent.action == "modify" and intent.price is None and intent.tp is None
+                    and intent.sl is not None and D(ticket["sl"]) > 0
+                    and (D(intent.sl)-D(ticket["sl"])) * (1 if buy else -1) > 0)
     if intent.action in {"open", "modify"}:
         tick_usd = usd_tick_value(account, rule, at)
         if intent.action == "modify":
             effective_sl = D(payload.get("sl", ticket["sl"]))
             entry = price if ticket["status"] == "pending" else D(ticket["open_price"])
             loss = max(D(0), (entry - effective_sl) * (1 if buy else -1)) / tick * tick_usd * D(ticket["lots"])
-            if effective_sl and (loss > D(intent.max_loss_usd) or loss > D(risk_limit)):
+            if effective_sl and not tighten_only and (loss > D(intent.max_loss_usd) or loss > D(risk_limit)):
                 fail("RISK_LIMIT", "Modified protection exceeds approved USD budget")
     if intent.action == "open":
         if order_type in {"buy", "sell"} and abs(price - market) > D(intent.max_deviation):
@@ -147,7 +150,7 @@ def check_intent(account, payload, at, *, risk_limit, preview_only=False):
                 fail("ACCOUNT_RISK_UNKNOWN", "All active account exposure needs known protection/rules")
             total += (max(D(0), (D(row["open_price"]) - D(row["sl"])) * (1 if row["order_type"].startswith("buy") else -1)) /
                       D(contract["tick_size"]) * usd_tick_value(account, contract, at) * D(row["lots"]))
-        if total > D(risk_limit):
+        if not tighten_only and total > D(risk_limit):
             fail("ACCOUNT_RISK_LIMIT", "Cumulative protected exposure exceeds approved account limit")
     return {"symbol": intent.symbol, "quote": quote, "rule_version": rule["version"],
             "terminal_check_required": True, "account_risk_unknown": False}

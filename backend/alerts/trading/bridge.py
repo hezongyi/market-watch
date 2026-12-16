@@ -96,6 +96,11 @@ def recheck_entry(db, acct, cmd, rev):
     from .schemas import PlanSpec
 
     spec = PlanSpec.model_validate(rev.spec)
+    if spec.schema_version == 2:
+        from .group_risk import check_dispatch
+        check_dispatch(db,acct,db.get(m.Plan,cmd.plan_id),cmd,spec)
+        if any(s.module == "add" and s.id == cmd.step_id for s in spec.steps):
+            return
     at = now_ms()
     if at >= (spec.entry_deadline or spec.expires_at):
         fail("PLAN_EXPIRED", "Entry deadline passed before dispatch")

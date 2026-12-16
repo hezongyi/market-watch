@@ -283,16 +283,18 @@ def apply(db, acct, plan, q):
 
 
 def bind_run(db, acct, plan, step, cmd, evidence):
-    anchor = db.get(m.ConditionState, (plan.id, plan.approved_version, step.intent.position_step))
+    alias = step.trigger if step.module == "add" else step.intent.position_step
+    anchor = db.get(m.ConditionState, (plan.id, plan.approved_version, alias))
     position_id = anchor.evidence.get("position_id") if anchor else None
     grant = owner(db, acct, position_id)
     if not grant or grant.plan_id != plan.id or grant.version != plan.approved_version:
         fail("MANAGEMENT_CONFLICT", "持仓管理权限已变更")
+    target_id = db.get(m.Position,position_id).group_id if step.module == "add" else position_id
     if db.scalar(select(m.RuleRun.id).where(m.RuleRun.account_id == acct.id,
-            m.RuleRun.rule_id == step.rule_id, m.RuleRun.target_id == position_id)):
+            m.RuleRun.rule_id == step.rule_id, m.RuleRun.target_id == target_id)):
         fail("RULE_CONSUMED", "该规则已执行")
     return m.RuleRun(account_id=acct.id, plan_id=plan.id, rule_id=step.rule_id, command_id=cmd.id,
-        target_id=position_id, position_id=position_id, generation=grant.generation, evidence=evidence,
+        target_id=target_id, position_id=position_id, generation=grant.generation, evidence=evidence,
         original_version=cmd.version, version=cmd.version)
 
 

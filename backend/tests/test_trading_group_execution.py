@@ -1,0 +1,266 @@
+"""Exercise T4–T6 against a durable isolated terminal and real worker paths."""
+from decimal import Decimal
+
+import pytest
+from alerts.capabilities.context import CapabilityError
+from alerts.storage import now_ms
+from alerts.trading import bridge, management, plan_history, service
+from alerts.trading import models as m
+from alerts.trading import positions as position_service
+from alerts.trading import schemas as s
+from sqlalchemy import select
+from test_trading_commands import account_id as demo_account
+from test_trading_commands import snapshot
+from test_trading_handoff import handoff, prepare
+from test_trading_management import roundtrip
+from test_trading_revisions import quote, spec, steps
+
+from adapters.mt4.agent.mock import MockTerminal
+
+account_id = demo_account
+
+
+def group_spec(position, *, budget="20", sizing="fixed_lots_v1"):
+    add, half = steps()[2:]
+    half.pop("after")
+    half["intent"]["position_step"] = "p1"
+    add.update(trigger="p1", requires_break_even=True)
+    add["condition"] = dict(kind="at_or_below",source="mt4_exit_v1",threshold="1.09610")
+    add["intent"].update(price="1.09600", lots="0.05", sl="1.09800", max_loss_usd="15", sizing=sizing)
+    return dict(spec(), schema_version=2, positions={"p1":position.id}, steps=[half,add],
+                add_deadline=now_ms()+240000, max_adds=1, group_budget_usd=budget)
+
+
+def arm(database, aid, terminal, **kwargs):
+    _, target = handoff(database, aid, terminal)
+    with database.begin() as db:
+        acct = service.account(db, aid)
+        pos = db.scalar(select(m.Position))
+        quote(acct, "1.09700")
+        q = prepare(db, acct, group_spec(pos, **kwargs), pid=target.plan_id, version=1)
+        result = service.apply_plan(db, acct, q)
+        assert result["state"] == "active"
+        management.tick(db, acct)
+        assert len(list(db.scalars(select(m.Command)))) == 2
+        return q
+
+
+def test_one_add_in_original_group(database, account_id, tmp_path):
+    terminal = MockTerminal(tmp_path / "demo.db", snapshot().model_dump())
+    q = arm(database, account_id, terminal)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        quote(acct, "1.09610")
+        management.tick(db, acct)
+    frame,_ = roundtrip(database, account_id, terminal)
+    assert frame["payload"]["price"] == "1.09600"
+    assert Decimal(frame["payload"]["lots"]) == Decimal("0.05")
+    terminal.close()
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        quote(acct, "1.09610")
+        management.tick(db, acct)
+        positions = list(db.scalars(select(m.Position)))
+        assert len(positions) == 2 and len({p.group_id for p in positions}) == 1
+        added, = [p for p in positions if p.source_plan_id == q.plan_id]
+        assert Decimal(added.anchor["sl"]) - Decimal(added.anchor["open_price"]) == Decimal(".002")
+        group = db.get(m.TradingGroup, added.group_id)
+        assert group.adds == 1
+        assert len(list(db.scalars(select(m.Command)))) == 3
+        assert not bridge.dispatch(db, acct, 1)
+
+
+def test_budget_rounds_down_and_blocks_fixed():
+    from alerts.trading.group_risk import size
+    rule = dict(lot_step="0.01",lot_min="0.01",lot_max="10")
+    assert size(rule, Decimal(8), Decimal(200), Decimal("0.05"), True) == Decimal("0.04")
+    with pytest.raises(CapabilityError):
+        size(rule, Decimal(8), Decimal(200), Decimal("0.05"), False)
+
+
+@pytest.mark.parametrize("change", ["quote","sl","version","equity","limit"])
+def test_recheck_before_sending_add(database, account_id, tmp_path, change):
+    terminal = MockTerminal(tmp_path / "demo.db", snapshot().model_dump())
+    arm(database, account_id, terminal)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        quote(acct, "1.09610")
+        management.tick(db, acct)
+        cmd = db.scalar(select(m.Command).where(m.Command.step_id=="add"))
+        assert cmd and cmd.state == "accepted"
+        if change == "quote":
+            quote(acct, "1.09611")
+        elif change == "sl":
+            acct.snapshot["orders"][0]["sl"] = "1.10300"
+        elif change == "version":
+            acct.snapshot["instruments"][0]["version"] = "v2"
+        elif change == "equity":
+            acct.snapshot["equity_risk"]["paused"] = True
+        else:
+            db.scalar(select(m.TradingGroup)).adds = 1
+        assert not bridge.dispatch(db, acct, 1)
+        assert cmd.state == "rejected"
+    terminal.close()
+
+
+def test_reduction_suppresses_add_after_restart(database, account_id, tmp_path):
+    terminal = MockTerminal(tmp_path / "demo.db", snapshot().model_dump())
+    q = arm(database, account_id, terminal)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        quote(acct,"1.09400")
+        management.tick(db,acct)
+    frame,_ = roundtrip(database, account_id, terminal)
+    assert frame["payload"]["action"] == "close"
+    terminal.close()
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        quote(acct,"1.09400")
+        management.tick(db,acct)
+        assert not bridge.dispatch(db,acct,1)
+        assert db.get(m.ConditionState,(q.plan_id,2,"add")).evidence["reason"] == "REDUCTION_PRIORITY"
+        assert db.scalar(select(m.TradingGroup)).adds == 0
+
+
+def group_exit_spec(pos):
+    body = group_spec(pos)
+    close = steps()[3]
+    close.pop("after")
+    close.update(id="flat",trigger="p1",targets=["p1","add"])
+    close["condition"]["threshold"]="3"
+    close["intent"].pop("original_fraction")
+    close["intent"].update(position_step="p1",close_remaining=True)
+    body["steps"].append(close)
+    return body
+
+
+class StatementTerminal(MockTerminal):
+    """Supply statement timestamps, execution prices and per-close fees to archive capture."""
+
+    @staticmethod
+    def facts(order):
+        order["open_time"]="2026.12.15 12:00:00"
+        if order["status"]=="closed":
+            order["close_time"]="2026.12.15 16:00:00"
+            order["close_price"]=order.get("close_price") or "1.09100"
+            order["profit"]=str((Decimal(order["open_price"])-Decimal(order["close_price"]))*Decimal(order["lots"])*100000)
+            order["commission"]="-1"
+
+    def snapshot(self):
+        snap=super().snapshot()
+        for index,order in enumerate(snap["history"]):
+            order["close_price"]=self.prices[index]
+        for order in snap["orders"]+snap["history"]:
+            self.facts(order)
+        return snap
+
+    def execute(self,frame):
+        receipt=super().execute(frame)
+        if frame["payload"]["action"]=="close":
+            self.prices.append(self.ask)
+            receipt["evidence"]["order"]["close_price"]=self.ask
+        for key in ("order","remaining_order"):
+            if key in receipt["evidence"]:
+                self.facts(receipt["evidence"][key])
+        return receipt
+
+
+@pytest.mark.parametrize("gap", [False,True])
+def test_group_flat_with_future_member_and_restart(database, account_id, tmp_path, gap):
+    terminal = StatementTerminal(tmp_path / "demo.db", snapshot().model_dump())
+    terminal.prices=[]
+    _, target = handoff(database, account_id, terminal)
+    with database.begin() as db:
+        acct = service.account(db,account_id)
+        quote(acct,"1.09700")
+        pos = db.scalar(select(m.Position))
+        q = prepare(db,acct,group_exit_spec(pos),pid=target.plan_id,version=1)
+        service.apply_plan(db,acct,q)
+    def tick(ask):
+        terminal.ask=ask
+        with database.begin() as db:
+            acct = service.account(db,account_id)
+            quote(acct,ask)
+            management.tick(db,acct)
+    tick("1.09610")
+    roundtrip(database,account_id,terminal)
+    if not gap:
+        tick("1.09400")
+        frame,_=roundtrip(database,account_id,terminal)
+        assert Decimal(frame["payload"]["lots"]) == Decimal("0.05")
+    tick("1.09100")
+    roundtrip(database,account_id,terminal)
+    prices=terminal.prices
+    terminal.close()
+    terminal = StatementTerminal(tmp_path / "demo.db", snapshot().model_dump())
+    terminal.prices=prices
+    tick("1.09900" if gap else "1.09100")
+    roundtrip(database,account_id,terminal)
+    tick("1.09100")
+    assert not terminal.snapshot()["orders"]
+    with database.begin() as db:
+        assert db.get(m.Plan,q.plan_id).state == "completed"
+        cmds=list(db.scalars(select(m.Command)))
+        assert [c.payload["action"] for c in cmds].count("open")==2
+        assert [c.payload["action"] for c in cmds].count("close")== (2 if gap else 3)
+        assert all(p.status=="closed" for p in db.scalars(select(m.Position)))
+        assert not db.scalar(select(m.Assignment).where(m.Assignment.ended_at.is_(None)))
+        if not gap:
+            acct=service.account(db,account_id)
+            group=db.scalar(select(m.TradingGroup))
+            by_group=position_service.get_group(db,acct,s.GroupQuery(account_id=account_id,group_id=group.id))
+            history=plan_history.history(db,acct,s.PlanHistoryQuery(account_id=account_id))
+            assert by_group["quantity_complete"]
+            assert history["coverage"]["plans_with_linked_orders"]==2
+            for totals in (by_group,history):
+                assert totals["realized_count"]==3 and totals["net_complete"]
+                assert Decimal(totals["net"])==Decimal("97")
+    terminal.close()
+
+
+def test_group_second_rejection_is_not_replayed(database, account_id, tmp_path):
+    terminal = MockTerminal(tmp_path / "demo.db", snapshot().model_dump())
+    _, target = handoff(database, account_id, terminal)
+    with database.begin() as db:
+        acct = service.account(db,account_id)
+        quote(acct,"1.09700")
+        pos = db.scalar(select(m.Position))
+        q = prepare(db,acct,group_exit_spec(pos),pid=target.plan_id,version=1)
+        service.apply_plan(db,acct,q)
+        quote(acct,"1.09610")
+        management.tick(db,acct)
+    roundtrip(database,account_id,terminal)
+    with database.begin() as db:
+        acct = service.account(db,account_id)
+        quote(acct,"1.09100")
+        management.tick(db,acct)
+    roundtrip(database,account_id,terminal)
+    with database.begin() as db:
+        acct = service.account(db,account_id)
+        management.tick(db,acct)
+        frame=bridge.dispatch(db,acct,1)
+        bridge.receipt(db,acct,1,s.Receipt(command_id=frame["command_id"],state="rejected",evidence={"reason":"synthetic"}))
+    with database.begin() as db:
+        acct = service.account(db,account_id)
+        management.tick(db,acct)
+        assert db.get(m.Plan,q.plan_id).state=="stopped"
+        progress=db.get(m.ConditionState,(q.plan_id,q.version,"flat")).evidence
+        assert [t["state"] for t in progress["targets"]]==["succeeded","rejected"]
+        assert len(list(db.scalars(select(m.Command))))==5
+        assert not bridge.dispatch(db,acct,1)
+    terminal.close()
+
+
+def test_repair_above_risk_limit_only_for_strict_tightening(database,account_id):
+    from alerts.trading.domain import check_intent, order_hash
+    from test_trading_handoff import external_order
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        order=external_order("70")
+        acct.snapshot={**acct.snapshot,"orders":[order,external_order("71")]}
+        payload=dict(action="modify",ticket=order["ticket"],expected_order_hash=order_hash(order),
+            symbol="EURUSD",rule_version="v1",sl="1.10200",max_loss_usd="10",max_deviation="0.0002",max_spread="0.0003")
+        check_intent(acct,payload,now_ms(),risk_limit="15")
+        for stop in ["1.10300","1.10400","0"]:
+            with pytest.raises(CapabilityError):
+                check_intent(acct,dict(payload,sl=stop),now_ms(),risk_limit="15")

@@ -19,13 +19,24 @@ def fill(db, cmd, order):
     if db.scalar(select(m.Position.id).where(m.Position.account_id == cmd.account_id,
                                              m.Position.origin_key == cmd.id)):
         return
-    group = m.TradingGroup(account_id=cmd.account_id, symbol=order["symbol"], direction=order["order_type"])
-    db.add(group)
+    run = db.scalar(select(m.RuleRun).where(m.RuleRun.account_id == cmd.account_id,m.RuleRun.command_id == cmd.id))
+    if run and run.position_id:
+        group = db.get(m.TradingGroup,run.target_id)
+        group.adds += 1
+        db.add(m.ConditionState(plan_id=cmd.plan_id,version=cmd.version,step_id=cmd.step_id,
+            evidence=dict(consumed=True,confirmed=True,filled=True,anchor=order,command_id=cmd.id,
+                          ticket=order["ticket"],handoff_id=cmd.id)))
+    else:
+        group = m.TradingGroup(account_id=cmd.account_id, symbol=order["symbol"], direction=order["order_type"])
+        db.add(group)
     db.flush()
     pos = m.Position(account_id=cmd.account_id, source_plan_id=cmd.plan_id, group_id=group.id,
                      origin_key=cmd.id, anchor=order, ticket=order["ticket"], remaining_lots=order["lots"])
     db.add(pos)
     db.flush()
+    if run and run.position_id:
+        state = db.get(m.ConditionState,(cmd.plan_id,cmd.version,cmd.step_id))
+        state.evidence = {**state.evidence,"position_id":pos.id}
     db.add(m.Assignment(account_id=cmd.account_id, position_id=pos.id, plan_id=cmd.plan_id, version=cmd.version,
                         generation=1, started_at=cmd.updated_at))
     link(db, cmd, pos, order)
