@@ -104,6 +104,8 @@ def test_postgres_dump_restore_of_signal_and_outbox(tmp_path, monkeypatch):
             storage.bootstrap(engine)
             factory = sessionmaker(engine, expire_on_commit=False)
             with factory.begin() as db:
+                # The disposable database starts with legacy feeds disabled.
+                db.get(storage.Instrument, "EURUSD").enabled = True
                 rule = create(db, "restore-check", config(notify_ntfy=True), at=0)
                 consume(db, rule.id, sample(0, 9), detected_at=0)
                 assert consume(db, rule.id, sample(1, 11), detected_at=300001)
