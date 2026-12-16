@@ -11,12 +11,15 @@ function mobileAlertEvent(widget, container, send, readRows, readEventBar) {
   const documents = new Set();
   const view = () => ({...identity(), range:chart.getVisibleRange()});
   const identity = () => ({ symbol: chart.symbolExt?.()?.ticker || chart.symbol(), resolution: chart.resolution() });
+  function removeMarkers() {
+    for (const id of entities) { try { chart.removeEntity(id); } catch {} }
+    entities = [];
+  }
   function clear(restore = true) {
     clearTimeout(periodTimer);
     if (restore && active?.locating) restoreView = view();
     generation++; active = undefined;
-    for (const id of entities) { try { chart.removeEntity(id); } catch {} }
-    entities = [];
+    removeMarkers();
   }
   const changed = () => {
     if (ownChange || !active) return;
@@ -169,7 +172,19 @@ function mobileAlertEvent(widget, container, send, readRows, readEventBar) {
       check();active.locating=false;
       send({type:'mobile-event-location',token:target.token,eventId:target.eventId,...identity(),status:'located',reason:matched?.versionChanged?'行情版本已更新，显示当前历史；条件取自触发记录':target.anchorKind==='approximate-time'?'判定柱待核实':undefined});
     };
-    const work=enqueue(async()=>{try{await task();}finally{await restoreCancelled();}});
+    const work=enqueue(async()=>{
+      try {
+        try { await task(); }
+        catch(error) {
+          // The private chart applies queued native range and drawing updates
+          // after dataReady. Retry once if that model was temporarily absent.
+          if(!target.trade || error?.message!=='Value is null')throw error;
+          check();removeMarkers();
+          await new Promise(resolve=>setTimeout(resolve,100));check();
+          await task();
+        }
+      } finally {await restoreCancelled();}
+    });
     try {await Promise.race([work,timeout]);}
     catch(error) {if(current()){clear();restoreView=initialView;void enqueue(restoreCancelled).catch(()=>{});send({type:'mobile-event-location',token:target.token,eventId:target.eventId,...identity(),status:'error',reason:String(error.message||error)});}}
     finally {clearTimeout(timer);}

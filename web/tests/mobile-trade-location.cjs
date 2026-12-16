@@ -6,6 +6,7 @@ const fs = require('node:fs');
 // a trade must stay visible when the user changes its chart interval.
 async function main() {
   let resolution = '60', intervalChanged, range = {from: 0, to: 60000};
+  let transientFailures = 0;
   const messages = [], shapes = new Map();
   const subscription = {subscribe() {}, unsubscribe() {}};
   const chart = {
@@ -14,7 +15,13 @@ async function main() {
     onIntervalChanged: () => ({subscribe(_, fn) {intervalChanged = fn;}, unsubscribe() {}}),
     getVisibleRange: () => range, dataReady(callback) {callback?.(); return true;},
     async setVisibleRange(value) {range = value;},
-    async createShape(point, options) {const id = String(shapes.size + 1); shapes.set(id, {point, options}); return id;},
+    async createShape(point, options) {
+      if (shapes.size===1 && transientFailures===0) {
+        transientFailures++;
+        throw new Error('Value is null');
+      }
+      const id = String(shapes.size + 1); shapes.set(id, {point, options}); return id;
+    },
     getShapeById(id) {return {setProperties(value) {Object.assign(shapes.get(id).options, value);},
       getPoints() {return [shapes.get(id).point];}, setPoints(points) {shapes.get(id).point = points[0];}};},
     removeEntity(id) {shapes.delete(id);},
@@ -30,6 +37,8 @@ async function main() {
       anchorMs: 10000000, anchorKind: 'intrabar-time', price: '1.1', leftKind: 'price',
       trade: {endMs: 50000000, exit: '1.2', sl: '1.05'}});
     assert.equal(messages.at(-1).status, 'located');
+    assert.equal(transientFailures, 1);
+    assert.equal(shapes.size, 5, 'transient native failure leaves no duplicate markers');
     resolution = '5'; intervalChanged();
     await new Promise(resolve => setTimeout(resolve, 30));
     assert.equal(messages.at(-1).status, 'located');
