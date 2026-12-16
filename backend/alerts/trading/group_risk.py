@@ -21,6 +21,8 @@ def size(rule, available, unit, cap, dynamic):
     lots = cap
     if dynamic:
         lots = (min(available / unit, cap, D(rule["lot_max"])) / step).to_integral_value(rounding=ROUND_DOWN) * step
+    if dynamic and lots < D(rule["lot_min"]):
+        fail("GROUP_RISK_LIMIT", "可用加仓额度不足最小手数")
     if lots * unit > available:
         fail("GROUP_RISK_LIMIT", "固定手数超过可用风险额度")
     if not D(rule["lot_min"]) <= lots <= D(rule["lot_max"]) or lots % step:
@@ -123,3 +125,28 @@ def check_dispatch(db, acct, plan, cmd, spec):
     step = next((s for s in spec.steps if s.id==cmd.step_id and s.module=="add"),None)
     if step:
         evaluate(db,acct,plan,spec,step,dispatched=cmd.payload)
+    elif spec.group_budget_usd:
+        intent=next(s.intent for s in spec.steps if s.id==cmd.step_id)
+        rule=contract(acct,intent)
+        distance=abs(D(cmd.payload["price"])-D(cmd.payload["sl"]))+D(cmd.payload["max_deviation"])
+        worst=distance/D(rule["tick_size"])*usd_tick_value(acct,rule,now_ms())*D(cmd.payload["lots"])
+        if worst>D(spec.group_budget_usd) or D(cmd.payload["max_loss_usd"])>D(spec.group_budget_usd):
+            fail("GROUP_RISK_LIMIT","派发前首仓风险超出交易组限额")
+
+
+def verify_fill(db, acct, cmd, spec, ticket, risk):
+    """Reprice existing members at receipt time, even if the new fill is already visible."""
+    if not spec.get("group_budget_usd") or spec.get("schema_version")!=2:
+        return
+    run = db.scalar(select(m.RuleRun).where(m.RuleRun.account_id==acct.id, m.RuleRun.command_id==cmd.id))
+    if not run:
+        fail("GROUP_RISK_UNKNOWN","缺少执行依据")
+    if run.position_id:
+        members = list(db.scalars(select(m.Position).where(m.Position.account_id==acct.id,
+            m.Position.group_id==run.target_id,m.Position.status!="closed")))
+        tickets = {verified_order(db,acct,pos)["ticket"] for pos in members}
+        if len(tickets)!=len(members) or ticket in tickets or not members:
+            fail("GROUP_RISK_UNKNOWN","无法确认交易组持仓")
+        risk += exposure(acct,tickets,now_ms())[1]
+    if risk > D(spec["group_budget_usd"]):
+        fail("GROUP_RISK_LIMIT","实际成交后超过交易组风险限额")

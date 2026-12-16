@@ -13,7 +13,7 @@ from .schemas import PlanSpec
 
 
 def signature(step):
-    body = step.model_dump(exclude={"rule_id", "id"})
+    body = step.model_dump(exclude={"rule_id", "id", "priority"})
     body["module"] = step.module or {"open": "entry", "modify": "protection",
                                      "close": "exit", "cancel": "entry"}[step.intent.action]
     for fields in [body["intent"], body["condition"]]:

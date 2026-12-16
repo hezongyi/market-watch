@@ -258,13 +258,14 @@ def tick(db, acct):
         ready = []
         waiting, observed = None, None
         for step in spec.steps:
-            if step.condition.capture or step.targets:
+            if step.condition.capture or (step.targets and (ended or plan.state not in {"active","paused_entries"})):
                 continue
-            if spec.schema_version == 2 and step.intent.position_step:
-                binding = db.get(m.ConditionState, (plan.id, plan.approved_version, step.intent.position_step))
+            alias = step.trigger if step.module == "add" else step.intent.position_step
+            if spec.schema_version == 2 and alias:
+                binding = db.get(m.ConditionState, (plan.id, plan.approved_version, alias))
                 if binding and binding.evidence.get("transferred_to"):
                     continue
-                if binding and binding.evidence.get("handoff_id"):
+                if binding and binding.evidence.get("position_id"):
                     pos = db.get(m.Position, binding.evidence["position_id"])
                     if pos.status == "closed":
                         continue
@@ -396,7 +397,7 @@ def tick(db, acct):
                     db.add(row)
                 if not fired:
                     continue
-            if current and step.intent.position_step and not current.get("exit_triggered"):
+            if current and step.intent.position_step and not step.targets and not current.get("exit_triggered"):
                 # Latch only an eligible position's exit. Persist simultaneous triggers
                 # before dispatching the first step in approved list order.
                 try:
@@ -428,6 +429,10 @@ def tick(db, acct):
             from .group_exit import prioritize
             ready = prioritize(db,acct,plan,ready)
         for step, current in ready:
+            if step.targets:
+                if process_group(db,acct,plan,spec,selected=step):
+                    return
+                continue
             try:
                 command = submit_command(db, acct, SubmitCommand(account_id=acct.id, plan_id=plan.id,
                     version=plan.approved_version, step_id=step.id,

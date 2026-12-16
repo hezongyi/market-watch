@@ -134,3 +134,22 @@ def test_entry_registration_rolls_back_on_failure(database,account_id,monkeypatc
         assert plan.state=="draft" and not plan.approved_version
         assert not db.get(m.Revision,(plan.id,plan.version)).approved_at
         assert not db.scalar(select(m.Command.id))
+
+
+def test_initial_group_budget_rechecked_before_dispatch(database,account_id):
+    from alerts.trading import bridge
+
+    first,_,add,_=steps()
+    add["intent"]=dict(add["intent"],price="1.09600",sl="1.09800")
+    body=dict(spec(),schema_version=2,steps=[first,add],max_adds=1,group_budget_usd="33")
+    body["add_deadline"]=body["expires_at"]
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        quote(acct,"1.10010")
+        q=prepare(db,acct,body)
+        service.apply_plan(db,acct,q.model_copy(update={"confirm_entry":True}))
+        cmd=db.scalar(select(m.Command))
+        assert Decimal(cmd.payload["max_loss_usd"])==33
+        acct.snapshot["instruments"][0]["tick_value"]="1.2"
+        assert not bridge.dispatch(db,acct,1)
+        assert cmd.state=="rejected" and cmd.result["code"]=="GROUP_RISK_LIMIT"

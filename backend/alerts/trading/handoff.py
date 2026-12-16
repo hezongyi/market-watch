@@ -97,6 +97,10 @@ def same_action(step):
         # cannot create a second execution of the same scale-in.
         intent = step.intent.model_copy(update={"price":None})
         return revisions.signature(step.model_copy(update={"intent":intent,"trigger":"holding","after":None,"priority":0}))
+    # Every group exit covers the entire validated group. The caller keys by
+    # the actual trigger position. Neither member aliases nor order are identity.
+    if step.targets:
+        step = step.model_copy(update={"trigger":"holding", "targets":["whole_group"]})
     intent = step.intent.model_copy(update={"position_step": "holding"})
     return revisions.signature(step.model_copy(update={"intent": intent, "after": None, "priority": 0}))
 
@@ -187,6 +191,10 @@ def prior_rules(db, acct, pos, grant, selected=None):
         state = states.get(step.id, {})
         command = db.scalar(select(m.Command).where(m.Command.account_id == acct.id,
             m.Command.plan_id == grant.plan_id, m.Command.version == grant.version, m.Command.step_id == step.id))
+        if command and command.state in {"rejected","expired"} and command.generation is None:
+            rules[same_action(step)] = dict(step_id=step.id, rule_id=step.rule_id, module=step.module,
+                command_id=command.id, state=command.state)
+            continue
         if command and command.state != "succeeded":
             fail("RECONCILIATION_REQUIRED", "请先核实未完成指令")
         rules[same_action(step)] = dict(step_id=step.id, rule_id=step.rule_id, module=step.module,
@@ -241,6 +249,16 @@ def review_batch(db, acct, plan, spec, at, result):
             if step.targets:
                 from .group_exit import preview
                 check = preview(db,acct,spec,step,anchors,orders,at)
+                if step.intent.original_fraction:
+                    for item in check["targets"]:
+                        if item.get("future"):
+                            continue
+                        key = item["alias"]
+                        remaining[key] -= Decimal(item["lots"])
+                        rule = revisions.contract(acct, step.intent)
+                        if remaining[key] < 0 or (remaining[key] and (
+                                remaining[key] < Decimal(rule["lot_min"]) or remaining[key] % Decimal(rule["lot_step"]))):
+                            fail("SHARE_UNEXECUTABLE", "整组及逐笔减仓合计超出有效余量")
                 old = previous[step.trigger].get(same_action(step))
                 if old and old["state"]=="removed":
                     old["state"]="kept"
@@ -253,11 +271,14 @@ def review_batch(db, acct, plan, spec, at, result):
             if step.module == "add":
                 from .group_risk import evaluate
                 old = previous.get(step.trigger,{}).get(same_action(step))
-                if old and old["state"]=="completed":
+                if old and old["state"] in {"completed","expired","rejected"}:
                     fail("RULE_CONSUMED","该加仓机会已结算，请删除重复规则")
                 if old:
                     old["state"]="kept"
                 _, check = evaluate(db, acct, plan, spec, step, preview=True)
+                if db.scalar(select(m.RuleRun.id).where(m.RuleRun.account_id==acct.id,
+                        m.RuleRun.rule_id==step.rule_id,m.RuleRun.target_id==check["group_id"])):
+                    fail("RULE_CONSUMED","该加仓机会已结算，请删除重复规则")
                 if check["state"] == "immediate" and not (step.after and step.after not in completed):
                     result["immediate"].append(step.id)
                 else:

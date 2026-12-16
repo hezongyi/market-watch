@@ -100,6 +100,10 @@ def test_recheck_before_sending_add(database, account_id, tmp_path, change):
             db.scalar(select(m.TradingGroup)).adds = 1
         assert not bridge.dispatch(db, acct, 1)
         assert cmd.state == "rejected"
+        if change == "quote":
+            from alerts.trading.handoff import release_review
+            review = release_review(db,acct,s.PlanQuery(account_id=acct.id,plan_id=cmd.plan_id))
+            assert review["items"][0]["ticket"] == acct.snapshot["orders"][0]["ticket"]
     terminal.close()
 
 
@@ -364,6 +368,19 @@ def test_fractional_group_restart_preserves_both_remainders(database, account_id
         assert sorted(Decimal(i["close_lots"]) for i in progress["targets"])==[Decimal(".02"),Decimal(".05")]
         assert sorted(Decimal(p.remaining_lots) for p in db.scalars(select(m.Position)))==[Decimal(".03"),Decimal(".05")]
         assert len(list(db.scalars(select(m.Command))))==5
+        from test_trading_handoff import transfer_spec
+        members=position_service.list_positions(db,acct,s.PositionQuery(account_id=account_id))["items"]
+        src,added=sorted(members,key=lambda p:Decimal(p["original_lots"]),reverse=True)
+        action=body["steps"][-1]
+        action.update(trigger="new",targets=["extra","new"])
+        action["intent"]["position_step"]="new"
+        renamed=dict(spec(),schema_version=2,positions={"new":src["position_id"],"extra":added["position_id"]},
+            takeover={alias:transfer_spec(item)["takeover"]["p1"] for alias,item in [("new",src),("extra",added)]},
+            steps=[action])
+        draft=service.save_plan(db,acct,s.SavePlan(account_id=acct.id,expected_version=0,
+            spec=renamed,idempotency_key="rename"))
+        preview=service.preview(db,acct,db.get(m.Plan,draft["id"]))
+        assert "RULE_CONSUMED" in preview["issues"],preview
     terminal.close()
 
 
@@ -473,3 +490,124 @@ def test_excess_risk_on_actual_add_receipt_freezes_execution(database, account_i
         management.tick(db, acct)
         assert not bridge.dispatch(db, acct, 1)
         assert len(list(db.scalars(select(m.Command)))) == 3
+
+def test_tiny_add_budget_preserves_exit(database,account_id,tmp_path):
+    terminal = MockTerminal(tmp_path / "demo.db", snapshot().model_dump())
+    q=arm(database,account_id,terminal,sizing="risk_budget_usd_v1")
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        quote(acct,"1.09610")
+        # An adverse tick-value change makes the approved cap insufficient for even one lot step.
+        acct.snapshot["instruments"][0]["tick_value"]="100"
+        management.tick(db,acct)
+        assert db.get(m.Plan,q.plan_id).state=="active"
+        assert not bridge.dispatch(db,acct,1)
+        acct.snapshot["instruments"][0]["tick_value"]="1"
+        quote(acct,"1.09400")
+        management.tick(db,acct)
+        assert bridge.dispatch(db,acct,1)["payload"]["action"]=="close"
+    terminal.close()
+
+
+def test_group_half_reserves_quantity(database,account_id,tmp_path):
+    terminal=MockTerminal(tmp_path/"demo.db",snapshot().model_dump())
+    _,target=handoff(database,account_id,terminal)
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        quote(acct,"1.09700")
+        body=group_exit_spec(db.scalar(select(m.Position)))
+        single,_,group=body["steps"]
+        single["intent"].pop("original_fraction")
+        single["intent"]["lots"]="0.07"
+        group["intent"].pop("close_remaining")
+        group["intent"]["original_fraction"]="0.7"
+        draft=service.save_plan(db,acct,s.SavePlan(account_id=acct.id,plan_id=target.plan_id,
+            expected_version=1,idempotency_key="overdraw",spec=body))
+        review=service.preview(db,acct,db.get(m.Plan,draft["id"]))
+        assert "SHARE_UNEXECUTABLE" in review["issues"]
+    terminal.close()
+
+
+def test_actual_add_revalues_older_members(database,account_id,tmp_path):
+    terminal=MockTerminal(tmp_path/"demo.db",snapshot().model_dump())
+    from test_trading_revisions import open_once
+    original=open_once(database,account_id,terminal)
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        service.apply_plan(db,acct,original)
+        body=group_spec(db.scalar(select(m.Position)),budget="41")
+        body["steps"][1]["requires_break_even"]=False
+        request=prepare(db,acct,body,pid=original.plan_id,version=2)
+        service.apply_plan(db,acct,request)
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        quote(acct,"1.09610")
+        management.tick(db,acct)
+        frame=bridge.dispatch(db,acct,1)
+        receipt=terminal.execute(frame)
+        # USD exposure rises from 30+10 to 30.9+10.3. The new fill alone is within 11.
+        acct.snapshot["instruments"][0]["tick_value"]="1.03"
+        bridge.receipt(db,acct,1,s.Receipt(**receipt))
+        cmd=db.get(m.Command,frame["command_id"])
+        assert cmd.state=="unknown"
+        assert "filled_group_risk_outside_approved_limit" in cmd.result["protection_violations"]
+        assert "filled_risk_outside_approved_limit" not in cmd.result["protection_violations"]
+    terminal.close()
+
+
+def test_group_partial_does_not_consume_future_add(database,account_id,tmp_path):
+    terminal=MockTerminal(tmp_path/"demo.db",snapshot().model_dump())
+    _,target=handoff(database,account_id,terminal)
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        quote(acct,"1.09700")
+        body=group_exit_spec(db.scalar(select(m.Position)))
+        body["steps"].pop(0)
+        group=body["steps"][-1]
+        group["intent"].pop("close_remaining")
+        group["intent"]["original_fraction"]="0.5"
+        group["condition"]["threshold"]="1.1"
+        q=prepare(db,acct,body,pid=target.plan_id,version=1)
+        service.apply_plan(db,acct,q)
+        quote(acct,"1.09650")
+        management.tick(db,acct)
+    frame,_=roundtrip(database,account_id,terminal)
+    assert frame["payload"]["action"]=="close"
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        quote(acct,"1.09610")
+        management.tick(db,acct)
+        assert bridge.dispatch(db,acct,1)["payload"]["action"]=="open"
+    terminal.close()
+
+
+def test_group_partial_waits_for_tighter_protection(database,account_id,tmp_path):
+    terminal=MockTerminal(tmp_path/"demo.db",snapshot().model_dump())
+    _,target=handoff(database,account_id,terminal)
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        quote(acct,"1.09700")
+        body=group_exit_spec(db.scalar(select(m.Position)))
+        guard=steps()[1]
+        guard.pop("after")
+        guard["intent"].pop("sl_policy")
+        guard["intent"].update(sl="1.09900",position_step="p1")
+        guard["condition"]["threshold"]="2"
+        body["steps"][0]=guard
+        group=body["steps"][-1]
+        group["intent"].pop("close_remaining")
+        group["intent"]["original_fraction"]="0.5"
+        q=prepare(db,acct,body,pid=target.plan_id,version=1)
+        service.apply_plan(db,acct,q)
+        quote(acct,"1.09100")
+        management.tick(db,acct)
+    frame,_=roundtrip(database,account_id,terminal)
+    assert frame["payload"]["action"]=="modify"
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        quote(acct,"1.09100")
+        management.tick(db,acct)
+        assert bridge.dispatch(db,acct,1)["payload"]["action"]=="close"
+        run=db.scalar(select(m.RuleRun).where(m.RuleRun.command_id.is_(None)))
+        assert run.evidence["reason"]=="REDUCTION_PRIORITY"
+    terminal.close()

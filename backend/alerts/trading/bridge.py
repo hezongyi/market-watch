@@ -247,6 +247,12 @@ def receipt(db, acct, generation, body):
                         total += (max(D(0), (D(other["open_price"]) - D(other["sl"])) * (1 if other["order_type"].startswith("buy") else -1)) /
                                   D(contract["tick_size"]) * other_tick * D(other["lots"]))
                     revision = db.get(m.Revision, (cmd.plan_id, cmd.version))
+                    from .group_risk import verify_fill
+                    try:
+                        verify_fill(db,acct,cmd,revision.spec,fact.ticket,risk)
+                    except CapabilityError as exc:
+                        violations.append("filled_group_risk_outside_approved_limit" if exc.code=="GROUP_RISK_LIMIT"
+                                          else "filled_group_risk_unknown")
                     if total > D(revision.spec["max_account_risk_usd"]):
                         violations.append("filled_account_risk_outside_approved_limit")
             if violations:

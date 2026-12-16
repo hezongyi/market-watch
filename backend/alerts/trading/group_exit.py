@@ -66,18 +66,29 @@ def consume(db,acct,plan,step,reason):
         row = m.ConditionState(plan_id=plan.id,version=plan.approved_version,step_id=step.id)
         db.add(row)
     row.evidence = {"consumed":True,"reason":reason,"observed_at":now_ms()}
+    if step.module=="add":
+        trigger = db.get(m.ConditionState,(plan.id,plan.approved_version,step.trigger))
+        pid = trigger.evidence.get("position_id") if trigger else None
+        grant = owner(db,acct,pid) if pid else None
+        if grant and grant.plan_id==plan.id and grant.version==plan.approved_version:
+            group_id = db.get(m.Position,pid).group_id
+            if not db.scalar(select(m.RuleRun.id).where(m.RuleRun.account_id==acct.id,
+                    m.RuleRun.rule_id==step.rule_id,m.RuleRun.target_id==group_id)):
+                db.add(m.RuleRun(account_id=acct.id, plan_id=plan.id, version=plan.approved_version,
+                    original_version=plan.approved_version, generation=grant.generation, rule_id=step.rule_id,
+                    position_id=pid, target_id=group_id, evidence=row.evidence))
     event(db,acct,"rule_skipped",{"step_id":step.id,"reason":reason},plan_id=plan.id)
 
 
 def prioritize(db,acct,plan,ready):
-    reducing = {s.intent.position_step for s,_ in ready if s.module=="exit"}
-    flat = {s.intent.position_step for s,_ in ready if s.intent.close_remaining}
+    reducing = {key for s,_ in ready if s.module=="exit" for key in (s.targets or [s.intent.position_step])}
+    flat = {key for s,_ in ready if s.intent.close_remaining for key in (s.targets or [s.intent.position_step])}
     selected = []
     for step,current in ready:
         target = step.intent.position_step
         if step.module=="add" and step.trigger in reducing:
             consume(db,acct,plan,step,"REDUCTION_PRIORITY")
-        elif target in flat and not step.intent.close_remaining:
+        elif target in flat and not step.intent.close_remaining and not step.targets:
             consume(db,acct,plan,step,"CLOSE_PRIORITY")
         else:
             tier = 0 if step.intent.close_remaining else {"protection":1,"exit":2,"add":3}.get(step.module,4)
@@ -86,7 +97,9 @@ def prioritize(db,acct,plan,ready):
                 binding = db.get(m.ConditionState,(plan.id,plan.approved_version,target))
                 anchor = binding.evidence["anchor"]
                 tightness = Decimal(step.intent.sl or anchor["open_price"]) * (-1 if anchor["order_type"]=="buy" else 1)
-            selected.append(((tier,tightness,step.priority,step.id), step,current))
+            binding = db.get(m.ConditionState,(plan.id,plan.approved_version,step.trigger or target)) if target or step.trigger else None
+            position = binding.evidence.get("position_id","") if binding else ""
+            selected.append(((tier,tightness,step.priority,position,step.id), step,current))
     return [(s,c) for _,s,c in sorted(selected,key=lambda x:x[0])]
 
 
@@ -132,7 +145,7 @@ def freeze(db,acct,plan,spec,step):
     for other in spec.steps:
         if other.id == step.id:
             continue
-        if (other.module=="add" and other.trigger in step.targets) or (step.intent.close_remaining and other.intent.position_step in step.targets):
+        if step.intent.close_remaining and (other.trigger or other.intent.position_step) in step.targets:
             consume(db,acct,plan,other,"GROUP_EXIT_PRIORITY")
     row = m.ConditionState(plan_id=plan.id,version=plan.approved_version,step_id=step.id,
         evidence=dict(trigger=observation,targets=members,exit_triggered=True))
@@ -188,7 +201,7 @@ def advance(db,acct,plan,spec,step,row):
     return False
 
 
-def process(db,acct,plan,spec):
+def process(db,acct,plan,spec, *, selected=None):
     def priority(step):
         state=db.get(m.ConditionState,(plan.id,plan.approved_version,step.id))
         return (not (state and state.evidence.get("exit_triggered")),not step.intent.close_remaining,step.priority,step.id)
@@ -196,6 +209,8 @@ def process(db,acct,plan,spec):
     for step in sorted((s for s in spec.steps if s.targets),key=priority):
         row = db.get(m.ConditionState,(plan.id,plan.approved_version,step.id))
         if row and row.evidence.get("consumed"):
+            continue
+        if step != selected and not (row and row.evidence.get("exit_triggered")):
             continue
         try:
             row = row or freeze(db,acct,plan,spec,step)

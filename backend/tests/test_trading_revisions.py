@@ -174,6 +174,7 @@ def test_reordered_rules_inherit_protection_and_original_r(database, account_id,
         protect = candidate["steps"].pop(1)
         old = protect.pop("rule_id")
         protect["id"] = "renamed"
+        protect["priority"] = 9
         candidate["steps"].append(protect)
         change = service.save_plan(db, acct, s.SavePlan(account_id=acct.id, plan_id=q.plan_id, expected_version=2,
             idempotency_key="v3", spec=candidate))

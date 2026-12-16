@@ -13,6 +13,8 @@ def register(db, acct, plan, spec, step, payload, *, at, request_id, command_ste
 
     if not plan.approved_version or plan.account_id != acct.id:
         fail("NOT_APPROVED", "Command requires an approved version on this account")
+    if step.module == "entry" and payload["action"]=="open" and spec.group_budget_usd:
+        payload = {**payload, "max_loss_usd":str(min(Decimal(payload["max_loss_usd"]), Decimal(spec.group_budget_usd)))}
     check_intent(acct, payload, at, risk_limit=spec.max_account_risk_usd)
     if adds_risk(payload):
         if plan.state == "paused_entries":
