@@ -7,10 +7,22 @@ const reasons: Record<string, string> = {
 };
 
 type Presentation = {
-  group: "attention" | "watch" | "paused" | "ended";
+  group: "attention" | "filled" | "watch" | "paused" | "ended";
   tone: "unknown" | "review" | "blocked" | "waiting" | "draft" | "protect" | "paused" | "ended";
-  label: string; detail: string; risk?: string; at?: number;
+  label: string; detail: string; single?: boolean; risk?: string; at?: number;
 };
+
+// A filled entry is a historical fact. Only a complete broker snapshot proves it is still open.
+export function singleEntryReceipt(p: Plan) {
+  const steps=p.approved_spec?.steps;
+  if (!p.approved_version || steps?.length!==1) return;
+  const step=steps[0];
+  if (step.condition?.capture || step.intent.action!=="open" || !["buy","sell"].includes(step.intent.order_type??"")) return;
+  const fills=p.commands.filter(c=>c.step_id===step.id && c.state==="succeeded" && c.payload.action==="open");
+  const order=fills.length===1 ? fills[0].result?.order : undefined;
+  if (order && typeof order==="object" && "ticket" in order && typeof order.ticket==="string" && order.ticket)
+    return {ticket:order.ticket,intent:step.intent};
+}
 
 export function planPresentation(p: Plan): Presentation {
   const { supervision: s, watch: w, broker_review: review, state, spec } = p;
@@ -34,6 +46,21 @@ export function planPresentation(p: Plan): Presentation {
     return { group: "attention", tone: "blocked", label: status === "interrupted" ? "值守中断" : "已阻塞", detail: reason || next || s?.reason || w?.reason || "检查值守状态" };
   if (pending)
     return { group: "watch", tone: "waiting", label: "等待回执", detail: s?.next_action || "等待券商确认" };
+  const receipt=singleEntryReceipt(p);
+  if (receipt && p.version===p.approved_version && ["approved","active","expired"].includes(state)) {
+    const current=review?.orders[0];
+    if (review && (!review.complete || review.orders.length!==1 || current?.status!=="position" ||
+        current.ticket!==receipt.ticket || current.symbol!==receipt.intent.symbol || current.order_type!==receipt.intent.order_type ||
+        !(Number(current.sl)>0) || !Number.isFinite(Number(current.sl)))) {
+      if (review.complete && !current && review.history.some(o=>o.ticket===receipt.ticket && o.status==="closed"))
+        return {group:"ended",tone:"ended",label:"入场已完成",detail:"券商已记录平仓"};
+      return {group:"attention",tone:"review",label:"入场已成交",detail:"请核对当前持仓和止损"};
+    }
+    return {group:"filled",tone:"protect",label:state==="expired"?"管理已到期":"入场已完成",
+      detail:review?"仅券商止损":"已成交 · 查看持仓与保护",single:!!review};
+  }
+  if (state==="expired" && review?.complete && review.orders.some(o=>o.status==="position"))
+    return {group:"attention",tone:"review",label:"管理已到期",detail:"仍有持仓，请核对券商止损和后续管理"};
   if (["archived", "completed", "expired"].includes(state))
     return { group: "ended", tone: "ended", label: planPhases[state], detail: spec.title };
   if (state === "draft" || (p.approved_version != null && p.approved_version !== p.version))

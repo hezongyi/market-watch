@@ -1,4 +1,5 @@
 import { ChevronRight, History, Plus } from "lucide-react";
+import { singleEntryReceipt } from "./planPresentation";
 import { displayDecimal, money } from "./format";
 import type { Order, Plan } from "./trading";
 import "./plan-holdings.css";
@@ -13,9 +14,10 @@ export default function PlanHoldings({plan,currency,timeline,disabled,orders,ope
   const qty=orders.length+" 笔 · "+displayDecimal(quantity.toFixed(10),2)+" 手";
   const pnl=<strong style={{color:total===null?undefined:total<0?"var(--down)":"var(--up)"}}>
     {total===null?"待核对":(total>0?"+":"")+money(total.toFixed(2))}</strong>;
+  const entry=singleEntryReceipt(plan);
   const facts=orders.map(order=>{
     const source=plan.managed_positions?.find(p=>p.ticket===order.ticket)??order.position;
-    const origin=source?.source_plan_id;
+    const origin=source ? source.source_plan_id : entry?.ticket===order.ticket ? plan.id : undefined;
     const rules=plan.rules?.filter(r=>r.ticket===order.ticket)??[];
     const rule=rules.find(r=>r.state==="waiting")??rules.find(r=>r.state==="stale");
     const latest=rule??rules.find(r=>r.quote);

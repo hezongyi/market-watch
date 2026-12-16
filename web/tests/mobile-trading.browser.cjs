@@ -61,7 +61,8 @@ if (process.env.MOBILE_HANDOFF_ONLY) {
 if (process.env.MOBILE_AMENDMENT_ONLY) {
  account.snapshot.orders[0].lots='0.120000000';
  const original={...spec,steps:[spec.steps[0]]};
- Object.assign(plan,{approved_version:1,state:'active',spec:original,approved_spec:original,
+ Object.assign(plan,{approved_version:1,state:'approved',spec:original,approved_spec:original,
+  commands:[{id:'fill-entry',step_id:'entry',state:'succeeded',payload:intent,result:{order:{...account.snapshot.orders[0]}}}],
   broker_review:{...review,quantity_difference:{},next_steps:[],orders:account.snapshot.orders}});
 }
 account.capture_sources={EURUSD:{composite_id:'composite-fixture',revision_id:'revision-fixture',calendar:'ny17'}};
@@ -99,6 +100,9 @@ if (process.env.MOBILE_PLAN_UI_ONLY) {
   if(item.approved_version) item.approved_spec=item.spec;
  }
  protectedPlan.broker_review.orders=[account.snapshot.orders[0]];
+ paused.broker_review.orders=[{...account.snapshot.orders[0],ticket:'3456',symbol:'AUDUSD',lots:'0.12',profit:'18.00'}];
+ paused.rules=[{ticket:'3456',step_id:'exit',module:'exit',label:'减仓',level:'1.12000',side:'Bid',
+   comparison:'≥',state:'waiting',quote:'1.11500',close_lots:'0.06',price_places:5}];
  account.page={next_plan_offset:20,orders_total:0,history_total:0,plans_total:26,next_order_offset:null,next_history_offset:null};
 }
 const errors = [], requests = [], streams = new Set();
@@ -735,8 +739,16 @@ const server = http.createServer(async (req, res) => {
    await trade.getByRole('tab',{name:'计划',exact:true}).click();
    await trade.locator('.plan-list button').first().click();
    const button = name => dialog().getByRole('button',{name,exact:true});
+   await expect(trade.locator('[data-trading-group="filled"]')).toContainText('入场已完成');
+   await expect(dialog()).toContainText('入场已完成');
+   await expect(dialog()).toContainText('仅券商止损');
+   await expect(button('激活批准计划')).toHaveCount(0);
+   await expect(button('调整计划')).toBeVisible();
    await screens('solo');
-   await button('调整计划').click();
+   await button('管理持仓').click();
+   await expect(dialog()).not.toContainText('来源待核对');
+   await dialog().getByRole('button',{name:'返回计划详情'}).click();
+   await button('添加管理规则').click();
    await dialog().locator('summary').filter({hasText:'保护'}).click();
    await dialog().getByPlaceholder('例如 1').fill('1');
    await dialog().locator('summary').filter({hasText:'平仓'}).click();
@@ -843,6 +855,7 @@ const server = http.createServer(async (req, res) => {
    await trade.getByRole('button',{name:/AUDUSD/}).click();
    await expect(timeline).toHaveCount(0);
    await expect(status).toContainText('已有持仓的管理规则继续有效');
+   await expect(status).toContainText('平仓 0.06 手');
    await screens('paused');
    await expect(dialog().getByRole('button',{name:'恢复新增入场'})).toBeInViewport();
    await close();

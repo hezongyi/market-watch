@@ -45,6 +45,7 @@ export default function TradingPlanList({ plans, attentionPlanIds = new Set<stri
   return <div className="plan-list">
     {section("attention", "需要处理")}
     {section("watch", "正在值守")}
+    {section("filled", "已入场")}
     {section("paused", "已暂停")}
     {section("ended", "已结束计划")}
   </div>;

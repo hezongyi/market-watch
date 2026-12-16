@@ -14,7 +14,7 @@ import { decimalPlaces, displayDecimal, price } from "./format";
 import PlanAdjustment from "./PlanAdjustment";
 import TradingDisclosure from "./TradingDisclosure";
 import PlanWatchTimeline from "./PlanWatchTimeline";
-import { planPresentation } from "./planPresentation";
+import { planPresentation, singleEntryReceipt } from "./planPresentation";
 import { actions, orderTypes, phases, trading, type Order, type Plan, type ReleaseReview, type Spec } from "./trading";
 
 const reasons: Record<string, string> = {
@@ -197,7 +197,9 @@ export default function TradingPlanSheet({ page,navigate,currency, openPlan, man
   if (adjusting) return <PlanAdjustment summary={spec => <PlanSummary spec={spec} showTitle={false}/>} plan={adjusting} accountId={accountId} accountLabel={accountLabel}
     disabled={disabled} busyChanged={busyChanged} dirtyChanged={dirtyChanged}
     done={() => { dirtyChanged?.(false); setAdjusting(undefined); changed(); }} />;
-  const overview = !!plan.rules?.length && group==="watch" && tone==="protect" && !waitingForApproval &&
+  const filledEntry=singleEntryReceipt(plan);
+  const overview = (presentation.single || (!!plan.rules?.length && ((group==="watch" && tone==="protect") ||
+    (paused && tone==="paused")))) && !waitingForApproval &&
     review?.complete && review.orders.length>0 && review.orders.every(o=>o.status==="position") && !interrupted;
   if(overview && page!=="main")return <div className="mobile-trading plan-sheet">
     {(page==="positions"||page==="timeline") && <PlanHoldings plan={plan} currency={currency} orders={review.orders}
@@ -222,7 +224,8 @@ export default function TradingPlanSheet({ page,navigate,currency, openPlan, man
     </>}
   </div>;
   return <div className="mobile-trading plan-sheet">
-    {overview ? <PlanOverview plan={plan} currency={currency} navigate={navigate}/> :
+    {overview ? <PlanOverview plan={plan} currency={currency} navigate={navigate}
+      onAdd={presentation.single && editable ? ()=>setAdjusting(plan) : undefined} disabled={disabled||busy}/> :
     <section className="plan-sheet-status" data-tone={tone} aria-label="计划状态">
       <div className="plan-sheet-meta"><span>{context}</span><span>v{plan.version}</span></div>
       <strong className="plan-status" data-tone={tone}>{label}</strong>
@@ -299,7 +302,7 @@ export default function TradingPlanSheet({ page,navigate,currency, openPlan, man
       </TradingDisclosure>
       </>}
       {plan.state !== "archived" && plan.approved_version && <TradingDisclosure title="计划管理"><div className="trading-actions">
-        {!terminal && <>{!plan.spec.attached && !paused && !stopped && <Button variant="outline" disabled={disabled || busy} onClick={() => void act("pause", key => trading.control(accountId, plan, "pause_entries", key))}>暂停新增入场</Button>}
+        {!terminal && <>{!filledEntry && !plan.spec.attached && !paused && !stopped && <Button variant="outline" disabled={disabled || busy} onClick={() => void act("pause", key => trading.control(accountId, plan, "pause_entries", key))}>暂停新增入场</Button>}
         {!stopped && <Button variant="outline" disabled={disabled || busy} onClick={() => void act("stop", key => trading.control(accountId, plan, "stop_management", key))}>停止动态管理</Button>}</>}
         {(manage || plan.spec.attached) && !waitingForApproval && !["released","completed","transferred","expiring"].includes(plan.state) &&
           <Button variant="outline" disabled={disabled||busy} onClick={()=>void act("releasePreview",async ()=>{
@@ -310,7 +313,7 @@ export default function TradingPlanSheet({ page,navigate,currency, openPlan, man
         <Button variant="outline" disabled={disabled || busy} onClick={() => void act("archive", key => trading.control(accountId, plan, "archive", key))}>核对后归档</Button>
       </div></TradingDisclosure>}
     </div>
-    {plan.state !== "archived" && (overview || editable || waitingForApproval || (plan.approved_version && !terminal && plan.state !== "active") || error) &&
+    {plan.state !== "archived" && (overview || editable || waitingForApproval || (plan.approved_version && !terminal && !filledEntry && plan.state !== "active") || error) &&
     <div className={"trading-actions mobile-sheet-actions plan-actions"+(overview?" oms-actions":"")}>
       {error && <p role="alert" className="mobile-inline-error">{error}</p>}
       {overview && <Button variant="outline" onClick={()=>navigate("positions")}>管理持仓</Button>}
@@ -330,7 +333,7 @@ export default function TradingPlanSheet({ page,navigate,currency, openPlan, man
         const approved = await trading.approve(accountId, plan, key,impact?.impact_digest);
         if (w) await trading.control(accountId, approved, "activate", keys.current.start ||= crypto.randomUUID());
       })}>{initial?"批准并立即入场":w ? "批准并启用值守" : "批准当前版本"}</Button>}
-      {plan.approved_version && !terminal && !interrupted && plan.state !== "active" && <Button variant={waitingForApproval ? "outline" : "default"} disabled={disabled || busy} onClick={() => void act("activate", key => trading.control(accountId, plan, "activate", key))}>
+      {plan.approved_version && !terminal && !filledEntry && !interrupted && plan.state !== "active" && <Button variant={waitingForApproval ? "outline" : "default"} disabled={disabled || busy} onClick={() => void act("activate", key => trading.control(accountId, plan, "activate", key))}>
         {stopped ? "恢复动态管理" : paused ? "恢复新增入场" : w ? "启用值守" : "激活批准计划"}
       </Button>}
     </div>}

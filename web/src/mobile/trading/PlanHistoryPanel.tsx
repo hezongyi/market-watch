@@ -100,7 +100,7 @@ export default function PlanHistoryPanel({account,filters,active,online,refresh,
     <MobileSheet title="计划关联订单详情" open={!!detail} close={()=>setDetail(undefined)}>
       {detail&&<><ArchiveFacts order={detail}/>
         {detail.chart?.reason?<p>{detail.chart.reason}</p>:<Button disabled={!online||!detail.chart?.symbol||!detail.open_price||!detail.close_price}
-          onClick={()=>{setDetail(undefined);openChart(detail);}}>查看成交图表</Button>}{detailError&&<p className="mobile-inline-error" role="alert">{detailError}</p>}</>}
+          onClick={()=>{setDetail(undefined);setReplay(undefined);openChart(detail);}}>查看成交图表</Button>}{detailError&&<p className="mobile-inline-error" role="alert">{detailError}</p>}</>}
     </MobileSheet>
     {loading&&<div className="plan-history-loading"><LoaderCircle aria-label="正在读取计划历史"/></div>}
     {result?.next_cursor!=null&&!loading&&<Button variant="outline" onClick={()=>setCursor(result.next_cursor!)}>更多计划历史</Button>}

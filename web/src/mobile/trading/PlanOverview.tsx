@@ -1,5 +1,6 @@
 import { useState, type CSSProperties } from "react";
 import { BookOpen, ChevronRight, History, LogIn, LogOut, Layers, ShieldCheck } from "lucide-react";
+import { Button } from "../components/ui/button";
 import MobileSelect from "../MobileSelect";
 import { displayTime } from "../displayTime";
 import { displayDecimal, money, price } from "./format";
@@ -31,8 +32,8 @@ function targetR(rule:RuleFact,plan:Plan) {
   const c=plan.approved_spec?.steps.find(s=>s.id===rule.step_id)?.condition;
   return c?.source==="mt4_r_v1"&&c.kind==="at_or_above"?Number(c.threshold):0;
 }
-type Props={plan:Plan; currency:string; navigate(page:"positions"|"timeline"|"versions"):void};
-export default function PlanOverview({plan,currency,navigate}:Props) {
+type Props={onAdd?():void; disabled:boolean; plan:Plan; currency:string; navigate(page:"positions"|"timeline"|"versions"):void};
+export default function PlanOverview({plan,currency,navigate,onAdd,disabled}:Props) {
   const orders=plan.broker_review!.orders;
   const [selected,select]=useState("");
   const [expanded,expand]=useState("");
@@ -59,7 +60,13 @@ export default function PlanOverview({plan,currency,navigate}:Props) {
   const reveal=(r:RuleFact)=>{select(r.ticket!);expand(r.module);};
   return <div className="oms-overview">
     <section className="hero" aria-label="计划状态">
-      {next ? <button className="focus" type="button" onClick={()=>reveal(next)}>
+      {plan.state==="paused_entries" && <div className="pause-note">已暂停新增入场 · 已有持仓的管理规则继续有效</div>}
+      {onAdd ? <div className="focus">
+        <span className="spread"><span className="trade-gain">入场已完成</span><small>MT4 已确认</small></span>
+        <strong className="focusTitle">仅券商止损</strong>
+        <span className="muted">{plan.state==="expired"?"管理期限已过，持仓仍在。请延长期限并审阅规则。":"尚未设置后续动作，可为已成交的持仓添加保护和退出规则。"}</span>
+        <Button variant="outline" className="add-rules" disabled={disabled} onClick={onAdd}>添加管理规则</Button>
+      </div> : next ? <button className="focus" type="button" onClick={()=>reveal(next)}>
         <span className="spread"><span className="kicker"><span className="pulse"/>
           {next.state==="stale"?"等待最新报价":distance(next)===0?"已到价 · 等待核对":"下一步"}{orders.length>1&&" · #"+next.ticket}</span>
           {progress&&<span className="muted">当前 <b className="blue">{value.toFixed(2)}R</b></span>}</span>
@@ -88,7 +95,7 @@ export default function PlanOverview({plan,currency,navigate}:Props) {
         const items=rows.filter(r=>r.module===key);
         const rule=items.find(r=>r.state==="waiting")??items[0];
         const entry=key==="entry";
-        const hint=entry?ticketPrice(current.open_price)+" · "+displayDecimal(current.lots,2)+" 手":key==="protection"&&protectedNow&&rule&&["succeeded","completed"].includes(rule.state)&&items.length===1?((Number(current.sl)===Number(current.open_price)?"保本":"已保护")+" · 止损 "+ticketPrice(current.sl)):items.map(r=>
+        const hint=onAdd&&key==="protection"?"券商止损 "+ticketPrice(current.sl):entry?ticketPrice(current.open_price)+" · "+displayDecimal(current.lots,2)+" 手":key==="protection"&&protectedNow&&rule&&["succeeded","completed"].includes(rule.state)&&items.length===1?((Number(current.sl)===Number(current.open_price)?"保本":"已保护")+" · 止损 "+ticketPrice(current.sl)):items.map(r=>
           (targetR(r,plan)?targetR(r,plan)+"R":r.side+" "+r.comparison+" "+price(r.level))+" "+describe(r,plan)).join(" · ");
         return <div className="rule" key={key}>
           <button className="row" type="button" data-tone={entry||["succeeded","completed"].includes(rule?.state)?"done":rule?.state} disabled={!entry&&!rule} aria-expanded={expanded===key}
