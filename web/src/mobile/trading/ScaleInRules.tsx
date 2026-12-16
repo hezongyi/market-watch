@@ -5,10 +5,10 @@ import type { Order, Spec } from "./trading";
 
 export type ScaleIn = {
   threshold:string; unit:string; lots:string; stop:string; limit:string;
-  deadline:string; closeR:string; sizing:string; protection:boolean;
+  deadline:string; closeR:string; exitMode:string; sizing:string; protection:boolean;
 };
 export const emptyScale:ScaleIn={threshold:"", unit:"r",lots:"",stop:"",limit:"",deadline:"",
-  closeR:"",sizing:"fixed_lots_v1",protection:true};
+  closeR:"",exitMode:"all",sizing:"fixed_lots_v1",protection:true};
 
 export function addScale(spec:Spec, alias:string, order:Order, scale:ScaleIn, version:string, spread:string, deviation:string, loss:string){
   const buy=order.order_type==="buy";
@@ -31,7 +31,7 @@ export function addScale(spec:Spec, alias:string, order:Order, scale:ScaleIn, ve
       sl:scale.stop,sizing:scale.sizing}});
   if(scale.closeR)spec.steps.push({id:crypto.randomUUID(),module:"exit",trigger:alias,targets:[alias,add],
     condition:{kind:"at_or_above",source:"mt4_r_v1",threshold:scale.closeR},
-    intent:{...common,action:"close",position_step:alias,close_remaining:true}});
+    intent:{...common,action:"close",position_step:alias,...(scale.exitMode==="half"?{original_fraction:"0.5"}:{close_remaining:true})}});
 }
 
 export default function ScaleInRules({order,change,disabled}:{
@@ -63,7 +63,10 @@ export default function ScaleInRules({order,change,disabled}:{
         {field("stop","加仓止损")}{field("limit","组风险上限（USD）")}
         {field("deadline","加仓有效小时")}{field("closeR","整组退出 R（可选）")}
       </div>
-      <p>加仓截止不晚于管理期限。整组退出按原仓 R 计算，覆盖原仓和本次加仓的剩余手数。</p>
+      {value.closeR && <MobileSelect label="整组退出方式" value={value.exitMode} disabled={disabled}
+        onChange={exitMode=>update({exitMode})} items={[{value:"all",label:"平清全部余仓"},{value:"half",label:"逐笔平原仓的 50%"}]}/>}
+      <p>加仓截止不晚于管理期限。整组退出按原仓 R 触发。{value.closeR && value.exitMode==="half"?
+        "每笔按各自初始手数减半，向下取整。无法满足最小手数时不加仓。":"覆盖原仓和本次加仓的剩余手数。"}</p>
     </>}
   </section>;
 }

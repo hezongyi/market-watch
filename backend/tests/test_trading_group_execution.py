@@ -302,3 +302,43 @@ def test_shared_exit_requires_whole_group_for_transfer(database, account_id, tmp
         assert db.scalar(select(m.TradingGroup)).adds==1
         assert len(list(db.scalars(select(m.Command))))==3
     terminal.close()
+
+
+def test_fractional_group_restart_preserves_both_remainders(database, account_id, tmp_path):
+    terminal = MockTerminal(tmp_path / "demo.db", snapshot().model_dump())
+    _, target = handoff(database, account_id, terminal)
+    with database.begin() as db:
+        acct = service.account(db,account_id)
+        quote(acct,"1.09700")
+        pos = db.scalar(select(m.Position))
+        body = group_exit_spec(pos)
+        body["steps"].pop(0)
+        action = body["steps"][-1]["intent"]
+        action.pop("close_remaining")
+        action["original_fraction"]="0.5"
+        q = prepare(db,acct,body,pid=target.plan_id,version=1)
+        service.apply_plan(db,acct,q)
+        quote(acct,"1.09610")
+        management.tick(db,acct)
+    roundtrip(database,account_id,terminal)
+    for ask in ("1.09100","1.09900"):
+        with database.begin() as db:
+            acct = service.account(db,account_id)
+            quote(acct,ask)
+            management.tick(db,acct)
+        roundtrip(database,account_id,terminal)
+        terminal.close()
+        terminal = MockTerminal(tmp_path / "demo.db", snapshot().model_dump())
+    with database.begin() as db:
+        acct = service.account(db,account_id)
+        quote(acct,"1.09100")
+        management.tick(db,acct)
+        management.tick(db,acct)
+        assert not bridge.dispatch(db,acct,1)
+        assert db.get(m.Plan,q.plan_id).state=="active"
+        progress=db.get(m.ConditionState,(q.plan_id,q.version,"flat")).evidence
+        assert progress["confirmed"] and all(i["confirmed"] for i in progress["targets"])
+        assert sorted(Decimal(i["close_lots"]) for i in progress["targets"])==[Decimal(".02"),Decimal(".05")]
+        assert sorted(Decimal(p.remaining_lots) for p in db.scalars(select(m.Position)))==[Decimal(".03"),Decimal(".05")]
+        assert len(list(db.scalars(select(m.Command))))==5
+    terminal.close()

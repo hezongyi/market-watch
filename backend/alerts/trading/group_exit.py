@@ -7,6 +7,7 @@ from ..capabilities.context import CapabilityError
 from ..storage import now_ms
 from . import models as m
 from .domain import digest, fail
+from .exits import fractional_lots
 from .order_target import contract
 from .position_watch import level_observation
 from .revisions import level_details, owner
@@ -15,16 +16,16 @@ from .service import event
 
 def preview(db, acct, spec, step, anchors, orders, at):
     alias = step.trigger
-    if (step.module != "exit" or not step.intent.close_remaining or not step.targets or
+    if (step.module != "exit" or not (step.intent.close_remaining or step.intent.original_fraction) or not step.targets or
             len(set(step.targets)) != len(step.targets) or alias not in spec.positions
             or step.intent.position_step != alias or alias not in step.targets
             or step.condition.kind not in {"at_or_above","at_or_below"} or step.after):
-        fail("GROUP_SCOPE", "整组退出须明确列出触发仓及每笔清仓目标")
+        fail("GROUP_SCOPE", "整组退出须明确列出触发仓及每笔退出目标")
     reference = db.get(m.Position,spec.positions[alias])
     group = reference.group_id
     if reference.anchor["symbol"] != step.intent.symbol:
         fail("INCOMPATIBLE_POSITION", "退出合约不匹配")
-    contract(acct,step.intent)
+    rule = contract(acct,step.intent)
     existing = {p.id for p in db.scalars(select(m.Position).where(m.Position.account_id==acct.id,
         m.Position.group_id==group,m.Position.status!="closed"))}
     future = {s.id for s in spec.steps if s.module=="add" and s.trigger in spec.positions and
@@ -32,14 +33,28 @@ def preview(db, acct, spec, step, anchors, orders, at):
     targets = {spec.positions[k] for k in step.targets if k in spec.positions}
     if targets!=existing or set(step.targets)-spec.positions.keys()!=future:
         fail("GROUP_SCOPE","整组退出必须覆盖当前交易组及批准的加仓目标")
+    if step.condition.source=="mt4_r_v1" and anchors[alias].get("risk_basis")=="unknown":
+        fail("ORIGINAL_R_UNKNOWN","触发持仓没有原始风险基准")
+    details = []
+    for key in step.targets:
+        item = dict(alias=key)
+        if key in orders:
+            item.update(ticket=orders[key]["ticket"],lots=orders[key]["lots"])
+            if step.intent.original_fraction:
+                item["lots"]=str(fractional_lots(Decimal(anchors[key]["lots"]),Decimal(item["lots"]),step.intent,rule))
+        else:
+            item.update(future=True)
+        details.append(item)
+    if db.scalar(select(m.RuleRun.id).where(m.RuleRun.account_id==acct.id,
+            m.RuleRun.rule_id==step.rule_id,m.RuleRun.target_id.in_(targets))):
+        fail("RULE_CONSUMED","该组退出规则已经执行，请核对逐笔记录")
     quote = acct.snapshot["quotes"].get(step.intent.symbol)
     if not quote or not 0 <= at-quote["observed_at"] <= 15000:
         fail("QUOTE_STALE","等待新报价")
     hit = level_observation(anchors[alias],quote,step.condition)
     return dict(step_id=step.id, rule_id=step.rule_id, module=step.module, alias=alias, group_id=group,
         state="immediate" if hit else "waiting", **level_details(anchors[alias],step),
-        targets=[dict(alias=k,ticket=orders[k]["ticket"],lots=orders[k]["lots"]) if k in orders
-                 else dict(alias=k,future=True) for k in step.targets])
+        targets=details,original_fraction=step.intent.original_fraction)
 
 
 def consume(db,acct,plan,step,reason):
@@ -105,13 +120,17 @@ def freeze(db,acct,plan,spec,step):
         if (not grant or grant.plan_id!=plan.id or grant.version!=plan.approved_version or
                 member.group_id!=pos.group_id):
             fail("MANAGEMENT_CONFLICT","持仓组管理权已变化")
-        members.append(dict(alias=alias,position_id=member.id,ticket=member.ticket,
+        verified_order(db,acct,member)
+        quantity=Decimal(member.remaining_lots)
+        if step.intent.original_fraction:
+            quantity=fractional_lots(Decimal(member.anchor["lots"]),quantity,step.intent,contract(acct,step.intent))
+        members.append(dict(close_lots=str(quantity),alias=alias,position_id=member.id,ticket=member.ticket,
                             lots=member.remaining_lots,generation=grant.generation))
     members.sort(key=lambda item:item["position_id"])
     for other in spec.steps:
         if other.id == step.id:
             continue
-        if (other.module=="add" and other.trigger in step.targets) or other.intent.position_step in step.targets:
+        if (other.module=="add" and other.trigger in step.targets) or (step.intent.close_remaining and other.intent.position_step in step.targets):
             consume(db,acct,plan,other,"GROUP_EXIT_PRIORITY")
     row = m.ConditionState(plan_id=plan.id,version=plan.approved_version,step_id=step.id,
         evidence=dict(trigger=observation,targets=members,exit_triggered=True))
@@ -135,7 +154,13 @@ def advance(db,acct,plan,spec,step,row):
         pos = db.get(m.Position,pid)
         if cmd:
             item.update(command_id=cmd.id,state=cmd.state)
-            if cmd.state=="succeeded" and pos.status=="closed":
+            expected=Decimal(item["lots"])-Decimal(item.get("close_lots",item["lots"]))
+            if (cmd.state=="succeeded" and Decimal(cmd.payload["lots"])==Decimal(item.get("close_lots",item["lots"]))
+                    and ((not expected and pos.status=="closed") or
+                         (expected and (cmd.result or {}).get("remaining_order")
+                          and Decimal(cmd.result["remaining_order"]["lots"])==expected
+                          and cmd.result["remaining_ticket"]==pos.ticket and Decimal(pos.remaining_lots)==expected))):
+                item["confirmed"]=True
                 continue
             row.evidence = {**row.evidence,"targets":items}
             fail("GROUP_EXIT_INCOMPLETE","请核对分笔回执后再处理余仓")
@@ -149,6 +174,8 @@ def advance(db,acct,plan,spec,step,row):
             fail("MANAGEMENT_CONFLICT","逐笔退出范围已变化")
         intent = step.intent.model_copy(update={"position_step":item["alias"]})
         payload = resolve_position(db,acct,plan.id,plan.approved_version,intent)
+        if Decimal(payload["lots"])!=Decimal(item.get("close_lots",item["lots"])):
+            fail("POSITION_CHANGED","实际减仓量与触发时不符")
         cmd = register(db,acct,plan,spec,step.model_copy(update={"intent":intent}),payload,at=now_ms(),
             request_id="batch:"+key,command_step=child,intent_hash=key,deadline=spec.expires_at,
             evidence={"parent_step":step.id,"position_id":pid,"trigger_evidence":row.evidence["trigger"]})
@@ -160,7 +187,11 @@ def advance(db,acct,plan,spec,step,row):
 
 
 def process(db,acct,plan,spec):
-    for step in sorted((s for s in spec.steps if s.targets),key=lambda s:(s.priority,s.id)):
+    def priority(step):
+        state=db.get(m.ConditionState,(plan.id,plan.approved_version,step.id))
+        return (not (state and state.evidence.get("exit_triggered")),not step.intent.close_remaining,step.priority,step.id)
+
+    for step in sorted((s for s in spec.steps if s.targets),key=priority):
         row = db.get(m.ConditionState,(plan.id,plan.approved_version,step.id))
         if row and row.evidence.get("consumed"):
             continue

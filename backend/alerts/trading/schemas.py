@@ -418,9 +418,10 @@ class PlanSpec(Input):
                 if entries[ref] != step.intent.symbol:
                     raise ValueError("Exit symbol must match its opening step")
                 if step.intent.original_fraction is not None:
-                    fractions[ref] = fractions.get(ref, Decimal(0)) + Decimal(step.intent.original_fraction)
-                    if fractions[ref] > 1:
-                        raise ValueError("Original-position exit responsibilities cannot exceed one")
+                    for target in step.targets or [ref]:
+                        fractions[target] = fractions.get(target, Decimal(0)) + Decimal(step.intent.original_fraction)
+                        if fractions[target] > 1:
+                            raise ValueError("Original-position exit responsibilities cannot exceed one")
         if capture_steps and (len(capture_steps) != 1 or len(entries) != 1):
             raise ValueError("A candle capture plan contains exactly one entry opportunity")
         if Decimal(self.max_account_risk_usd) <= 0:

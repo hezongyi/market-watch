@@ -20,5 +20,5 @@ def check_exit_sizes(spec, entry, lots, rule):
     remaining = lots
     for step in spec.steps:
         intent = step.intent
-        if intent.position_step == entry and intent.original_fraction and remaining:
+        if (intent.position_step == entry or entry in step.targets) and intent.original_fraction and remaining:
             remaining -= fractional_lots(lots, remaining, intent, rule)

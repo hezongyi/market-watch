@@ -199,13 +199,13 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
         {h.prior.filter(p=>p.state==="removed").map(p=><p key={p.step_id} role="alert">停用原规则 · {p.step_id}</p>)}
         {review.steps.filter(s=>s.alias===alias).map(s=><div key={s.step_id}><p>
           {s.state==="completed"?"已完成":s.state==="immediate"?"立即执行":s.state==="preserved"?"保留保护":s.change==="kept"?"沿用":"新增"}
-          {" · "}{s.side} {s.comparison} {price(s.level)} · {s.module==="add"?"同向加仓 "+price(s.lots)+" 手":s.targets?"整组平仓":s.module==="protection"?"保护至 "+price(s.stop??h.entry):"平仓 "+(s.lots?price(s.lots)+" 手":"已确认")}</p>
+          {" · "}{s.side} {s.comparison} {price(s.level)} · {s.module==="add"?"同向加仓 "+price(s.lots)+" 手":s.targets?(s.original_fraction?"逐笔平原仓 "+Number(s.original_fraction)*100+"%":"整组平仓"):s.module==="protection"?"保护至 "+price(s.stop??h.entry):"平仓 "+(s.lots?price(s.lots)+" 手":"已确认")}</p>
           {s.module==="add" && <>
             <p>{s.requires_break_even?"要求原仓已保本":"无需原仓保本"} · 独立止损 {price(s.stop)}</p>
             <p>预计最大新增风险 {price(s.worst_risk)} USD · 可用 {price(s.available)} USD</p>
             <p>当前组风险 {price(s.group_risk)} / {draft?.spec.group_budget_usd} USD · 账户风险 {price(s.account_risk)} USD</p>
           </>}
-          {s.targets && <p>退出范围 · {s.targets.map(t=>t.future?"本次加仓":"#"+t.ticket+" 余 "+price(t.lots)+" 手").join("、")}</p>}
+          {s.targets && <p>退出范围 · {s.targets.map(t=>t.future?"本次加仓":"#"+t.ticket+" 平 "+price(t.lots)+" 手").join("、")}</p>}
         </div>)}
       </section>)}
     </>}
