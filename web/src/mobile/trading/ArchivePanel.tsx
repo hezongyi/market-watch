@@ -17,6 +17,8 @@ export type ArchivedTrade = {id:string; account_id:string; ticket:string; kind:s
   position?: PositionInfo; missing_fields?: string[];
   plan_references?:{plan_id:string;step_id?:string;relation:string;evidence_kind:string;title?:string}[];
   chart?:{symbol?:string;reason?:string;source?:string;open_ms?:number;close_ms?:number}};
+type Totals = {total:string;closed_count:number;unknown_count:number;source_pl_count:number;
+  unresolved_time_count:number;daily:Record<string,string|null>};
 type Page = {items:ArchivedTrade[];next_cursor:string|null};
 type State = Page & {query:string;loaded:boolean;loading:boolean;error:string};
 const labels:Record<string,string>={cash:"资金流水",cancelled:"已撤销",ended_pending:"历史挂单",position:"持仓",closed:"已平仓"};
@@ -98,6 +100,16 @@ export default function ArchivePanel({account, filters, refresh, online, active,
   const query = monthly ? new URLSearchParams({year:String(monthly.year),month:String(monthly.month),mode:monthly.mode}) : historyQuery(filters); query.set("account_id", account.id);
   const endpoint = monthly ? "/trading/equity/monthly/orders?" : "/trading/archive/orders?";
   const serial = query.toString();
+  const [summary,setSummary]=useState<{query:string;data:Totals}>();
+  const totals=summary?.query===serial && !monthly ? summary.data : undefined;
+  useEffect(()=>{
+    if(!active || !online || monthly || filters.group!=="closed")return;
+    const controller=new AbortController();
+    void api<Totals>("/trading/archive/pnl?"+serial+"&daily=true",undefined,controller.signal)
+      .then(data=>{if(!controller.signal.aborted)setSummary(data.daily?{query:serial,data}:undefined);})
+      .catch(()=>{if(!controller.signal.aborted)setSummary(undefined);});
+    return ()=>controller.abort();
+  },[active,online,monthly,filters.group,serial,refresh]);
   const empty = ():State => ({query:serial, items:[], next_cursor:null, loaded:false, loading:false, error:""});
   const [state, setState] = useState<State>(empty);
   const current = useRef(state); current.current = state;
@@ -157,12 +169,19 @@ export default function ArchivePanel({account, filters, refresh, online, active,
       {!filters.symbol && <small>券商时间</small>}
       {filters.symbol&&<Button variant="outline" className="archive-symbol-chip" onClick={clearSymbol} aria-label={`清除 ${filters.symbol} 品种筛选`}>{filters.symbol}<X data-icon="inline-end" aria-hidden="true"/></Button>}
     </div>}
+    {!!totals?.closed_count && page.loaded && <div className="archive-realized">
+      <span><b>{totals.unknown_count?"已知盈亏":totals.source_pl_count?"已实现盈亏":"已实现净盈亏"}</b>
+        <small>{totals.closed_count} 笔{totals.unknown_count>0&&" · "+totals.unknown_count+" 笔金额待核对"}
+          {totals.source_pl_count>0&&" · 含来源盈亏"}{totals.unresolved_time_count>0&&" · 未计时间不明记录"}</small></span>
+      <strong>{totals.unknown_count===totals.closed_count?"待核对":<Profit value={totals.total}/>}</strong>
+    </div>}
     {!page.items.length && page.loaded && !page.loading && !page.error && <p className="trading-empty">暂无对应记录</p>}
     {page.items.map((order, index) => {
       const { day } = brokerStamp(order);
       const newDay = index === 0 || brokerStamp(page.items[index - 1]).day !== day;
       return <Fragment key={order.id}>
-        {newDay && <h3 className="archive-day">{day}</h3>}
+        {newDay && <h3 className="archive-day">{day}
+          {totals?.daily[day]!=null&&<Profit value={totals.daily[day]}/>}</h3>}
         <ArchiveRow order={order} open={() => {setDetailError(""); select(order);}} />
       </Fragment>;
     })}

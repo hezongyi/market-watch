@@ -1,4 +1,4 @@
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, ShieldCheck } from "lucide-react";
 import { netProfit, pnlDecimal, summarizePnl } from "./orderPnl";
 import { decimalPlaces, displayDecimal, money, price } from "./format";
 import { orderTypes, plansForTicket, type Account, type Order, type Plan } from "./trading";
@@ -91,7 +91,8 @@ function OrderRows({ orders, snapshot, plans = [], onSelect }: OrderListProps) {
       <span className="order-line">
         <span className="order-identity"><strong>{order.symbol}</strong>
           <small data-side={side(order)}>{side(order)} {displayDecimal(order.lots, decimalPlaces(rule?.lot_step ?? "0.01"))}</small>
-          {plansForTicket(plans, order.ticket).map(plan => <small className="order-plan-link" key={plan.id}>计划 · {plan.spec.title}</small>)}</span>
+          {order.position?.manager_plan_id ? <ShieldCheck size={15} color="var(--accent)" aria-label="计划托管中"/> :
+          plansForTicket(plans, order.ticket).map(plan => <small className="order-plan-link" key={plan.id}>计划 · {plan.spec.title}</small>)}</span>
         <b>{pending ? price(order.open_price) : order.status === "cancelled" ? "已撤单" :
           <Profit value={netProfit(order)} />}</b>
       </span>
@@ -102,22 +103,66 @@ function OrderRows({ orders, snapshot, plans = [], onSelect }: OrderListProps) {
   })}</div>;
 }
 
-export function TradingOrderFacts({ order, currency, lotStep }: { order: Order; currency: string; lotStep?: string }) {
+function RiskSummary({order,snapshot,currency}:{order:Order;snapshot:Snapshot;currency:string}) {
+  const instrument=snapshot.instruments?.find(i=>i.symbol===order.symbol);
+  const tick=instrument?.tick_size??order.valuation?.tick_size;
+  const value=Number(instrument?.tick_value??order.valuation?.tick_value);
+  const direction=side(order)==="buy"?1:-1;
+  const start=Number(order.open_price), stop=Number(order.sl), initial=Number(order.position?.initial_sl);
+  const unit=direction*(start-initial);
+  const quote=snapshot.quotes?.[order.symbol];
+  const latest=order.valuation&&(!quote||order.valuation.observed_at>quote.observed_at)?order.valuation:quote;
+  const current=Number(direction===1?latest?.bid:latest?.ask);
+  const progress=direction*(current-start)/unit;
+  const basis=order.position?.risk_basis;
+  const known=unit>0&&initial>0&&basis!=="unknown";
+  const cost=(distance:number,lots?:string)=>{
+    if(distance===0)return "0.00 "+currency;
+    const estimate=distance*Number(lots)*value/Number(tick);
+    return Number(tick)>0&&value>0&&Number.isFinite(estimate)?money(estimate.toFixed(10))+" "+currency:"待核对";
+  };
+  const exposure=direction*(start-stop);
+  return <section className="ticket-risk">
+    <div className="ticket-hero">
+      <small>净浮盈亏 · {currency}</small>
+      <div><strong><Profit value={netProfit(order)}/></strong>
+        {known&&current>0&&Number.isFinite(progress)&&<b className={progress<0?"trade-loss":"trade-gain"}>
+          {progress>0?"+":""}{progress.toFixed(2)}R</b>}</div>
+      <PositionPrices order={order} quote={quote} tickSize={tick}/>
+    </div>
+    <strong>价格与风险</strong>
+    <dl>
+      <div><dt>止损 / 止盈</dt><dd>{protection(order.sl)} / {protection(order.tp)}</dd></div>
+      {known&&<div><dt>{basis==="adoption"?"接管风险":basis==="specified"?"指定基准风险":"初始风险"}</dt>
+        <dd>{cost(unit,order.position?.original_lots)}</dd></div>}
+      <div><dt>当前价格风险</dt><dd>{stop>0?cost(Math.max(0,exposure),order.lots):"未设止损"}</dd></div>
+      {known&&stop>0&&<div><dt>已降低风险</dt><dd>{cost(Math.max(0,unit-Math.max(0,exposure)),order.lots)}</dd></div>}
+      {stop>0&&exposure<0&&<div><dt>止损锁定盈利</dt><dd>{cost(-exposure,order.lots)}</dd></div>}
+      {known&&<div><dt>基准 1R</dt><dd>{displayDecimal(unit.toFixed(10),decimalPlaces(tick))}</dd></div>}
+    </dl>
+    <small>按当前合约估算，不含手续费、隔夜费和滑点。</small>
+  </section>;
+}
+
+export function TradingOrderFacts({ order, currency, lotStep,snapshot }: { order: Order; currency: string; lotStep?: string;snapshot?:Snapshot }) {
+  const live=order.status==="position"&&snapshot;
   const closed = order.status === "closed";
   const pending = order.status === "pending" || order.status === "cancelled";
   return <div className="mobile-trading trading-order-detail">
     <strong className="order-detail-title">{order.symbol} · {orderType(order)} {displayDecimal(order.lots, decimalPlaces(lotStep ?? "0.01"))} 手</strong>
+    {live&&<RiskSummary order={order} snapshot={live} currency={currency}/>}
+    <details open={!live}><summary>券商信息 · <span>#{order.ticket}</span></summary>
     <dl className="mobile-facts">
-      <div><dt>订单号</dt><dd>#{order.ticket}</dd></div>
+
       <div><dt>{pending ? "挂单价" : "开仓价"}</dt><dd>{price(order.open_price)}</dd></div>
       {closed && <div><dt>平仓价</dt><dd>{price(order.close_price ?? undefined)}</dd></div>}
-      <div><dt>止损 / 止盈</dt><dd>{protection(order.sl)} / {protection(order.tp)}</dd></div>
+      {!live&&<div><dt>止损 / 止盈</dt><dd>{protection(order.sl)} / {protection(order.tp)}</dd></div>}
       <div><dt>{timeLabel(order)}时间（券商）</dt><dd>{order.broker_time || "未知"}</dd></div>
       {(order.status !== "pending") && <>
         <div><dt>{order.status === "position" ? "浮动盈亏" : "交易盈亏"}（{currency}）</dt><dd><Profit value={order.profit} /></dd></div>
         <div><dt>佣金 / 隔夜费（{currency}）</dt><dd>{money(order.commission ?? undefined)} / {money(order.swap ?? undefined)}</dd></div>
       </>}
       {!pending && <div className="order-net"><dt>{closed ? "已实现净盈亏" : "净浮盈亏"}（{currency}）</dt><dd><Profit value={netProfit(order)} /></dd></div>}
-    </dl>
+    </dl></details>
   </div>;
 }

@@ -33,6 +33,10 @@ if ((process.env.MOBILE_TRANSFER_ONLY || process.env.MOBILE_SCALE_ONLY) || proce
 }
 if(process.env.MOBILE_OVERVIEW_ONLY){
  Object.assign(account.snapshot.orders[0],{profit:'45.00',order_type:'sell',lots:'0.10',open_price:'1.10000',sl:'1.10000'});
+ Object.assign(account.snapshot.orders[0],{commission:'0',swap:'0'});
+ Object.assign(account.snapshot.orders[0].position,{original_lots:'0.10',initial_sl:'1.10300'});
+ account.snapshot.instruments[0].tick_value='1';
+ account.snapshot.quotes.EURUSD={bid:'1.09540',ask:'1.09550',observed_at:Date.now()};
  plan.managed_positions=[{ticket:'12345678',source_plan_id:plan.id,position_id:'p1',initial_sl:'1.10300',risk_basis:'entry',original_lots:'0.10'}];
  plan.spec.title='EURUSD ↘ 空 H4 回撤做空';
  Object.assign(plan.spec.steps[0].intent,{order_type:'sell',lots:'0.10',price:'1.10000',sl:'1.10300'});
@@ -106,6 +110,19 @@ let archivePnlFixture=false;
 let dual = false, archivedVisible = false, validArchiveChart = false;
 const chartId='a'.repeat(64),chartTicker='MWC:'+chartId;
 let archiveRows = [], failArchivePage = 0;
+if(process.env.MOBILE_OVERVIEW_ONLY && !process.env.MOBILE_MULTI){
+ plan.broker_review.orders=[...account.snapshot.orders];
+ const {position,...sample}=account.snapshot.orders[0];
+ ['15.00','9.60','13.40','8.00','19.24','-13.59','-6.90'].forEach((profit,i)=>{
+  account.snapshot.orders.push({...sample,ticket:String(12345690+i),profit,symbol:i===5?'XAUUSD':'EURUSD',
+    lots:i%2?'0.05':'0.10',order_type:i===1?'buy':'sell'});
+ });
+ archiveRows=['31.40','-8.40','44.00','19.60','-14.60','22.00','22.00'].map((net,i)=>({
+  id:String(i+1).padStart(64,'0'),account_id:account.id,kind:'closed',sources:['bridge'],ticket:String(4123+i),
+  symbol:i===1?'XAUUSD':'EURUSD',side:i%2?'sell':'buy',lots:'0.10',net,profit:net,commission:'0',swap:'0',
+  opened:'2026-12-09 10:00:00',ended:'2026-12-'+(i<2?'14':'11')+' 1'+(7-i)+':30:00',
+  open_price:'1.10000',close_price:'1.10100'}));
+}
 const archived={...account,id:'archive-fixture',archive_first_year:2012,display_login:'71028444',identity:{broker:'NORD',server:'',login:'71028444',environment:'archived',currency:'USD'},enabled:false,blockers:['DEMO_ONLY'],plans:[],page:{orders_total:0,history_total:0,plans_total:0,next_order_offset:null,next_history_offset:null,next_plan_offset:null},snapshot:{complete:true,orders:[],history:[]}};
 const archivedRecent={...archived,id:'archive-recent-fixture',archive_first_year:2020,display_login:'71028455',identity:{...archived.identity,broker:'OANDA',login:'71028455'}};
 let failSave = false, failSubmit = false, hideLinkedPlan = false, submitKey, saved;
@@ -176,6 +193,8 @@ const server = http.createServer(async (req, res) => {
   return json({items: group==='pending_history'?['USDCAD']:group==='cash'?[]:['EURUSD']});
  }
  if (url.pathname === '/api/trading/archive/pnl') {
+  if(process.env.MOBILE_OVERVIEW_ONLY&&url.searchParams.get('daily')==='true')
+   return json({daily:{'2026-12-14':'23','2026-12-11':'93'},total:'116',closed_count:7,source_pl_count:0,unknown_count:0,unresolved_time_count:0});
   if (!archivePnlFixture) return json({eligible:true,group:'closed',time_basis:'broker_native',total:'0',gain:'0',loss:'0',closed_count:0,unknown_count:0,source_pl_count:0,unresolved_time_count:0,items:[]});
   const accountId=url.searchParams.get('account_id'), group=url.searchParams.get('group');
   const rows=accountId===archived.id?[
@@ -474,6 +493,7 @@ const server = http.createServer(async (req, res) => {
     document.querySelector('.mobile-app').dataset.theme=theme;
     document.documentElement.style.fontSize=font+'px';
     document.querySelectorAll('.mobile-drawer-scroll').forEach(el=>el.scrollTop=0);
+    if(!document.querySelector('[role="dialog"]'))document.querySelectorAll('.trading-panel-scroll,.mobile-tabs-carousel > .overflow-hidden').forEach(el=>el.scrollTop=0);
     await document.fonts.ready;
     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
    },{theme,font});
@@ -612,6 +632,8 @@ const server = http.createServer(async (req, res) => {
     await screens('positions');
     await dialog().getByRole('region',{name:'关联券商订单'}).getByRole('button').first().click();
     await expect(dialog()).toContainText('修改');
+    await expect(dialog().locator('.ticket-risk')).toContainText('30.00 USD');
+    await expect(dialog().locator('.ticket-risk')).toContainText('+1.50R');
     await screens('ticket');
     await back();
     await expect(dialog().getByRole('region',{name:'关联券商订单'})).toBeVisible();
@@ -624,6 +646,8 @@ const server = http.createServer(async (req, res) => {
      await trade.getByRole('tab',{name:'订单',exact:true}).click();
      await screens('orders');
      await trade.getByRole('tab',{name:'历史',exact:true}).click();
+     await expect(trade.locator('.archive-realized')).toContainText('+116.00');
+     await expect(trade.locator('.archive-day').first()).toContainText('+23.00');
      await screens('history');
      await trade.getByRole('button',{name:'筛选历史记录',exact:true}).click();
      await screens('historyFilter');

@@ -227,6 +227,12 @@ def test_archive_pnl_uses_full_filtered_closed_history_and_preserves_source_pl()
         add(db, owner, source, facts, locator)
     db.flush()
 
+    totals = pnl(db, account, ArchiveQuery(account_id=account.id, start="2026-01-01", end="2026-02-01",
+                                         limit=1), daily=True)
+    assert totals["daily"] == {"2026-01-10": "8.0000000000", "2026-01-11": None,
+                               "2026-01-12": None, "2026-01-13": None}
+    filtered = pnl(db, account, ArchiveQuery(account_id=account.id, symbol="GBPUSD"), daily=True)
+    assert filtered["daily"] == {"2026-01-12": "-3.0000000000"}
     result = pnl(
         db,
         account,

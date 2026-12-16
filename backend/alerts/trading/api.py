@@ -65,8 +65,8 @@ def router(authenticated):
         return invoke(lambda db: archive_query.orders(db, service.review_account(db,q.account_id,ctx),q))
 
     @routes.get("/archive/pnl")
-    def archive_pnl(q: s.ArchiveQuery = Depends(), ctx=Depends(mobile_context)):
-        return invoke(lambda db: archive_query.pnl(db, service.review_account(db,q.account_id,ctx),q))
+    def archive_pnl(daily: bool = False, q: s.ArchiveQuery = Depends(), ctx=Depends(mobile_context)):
+        return invoke(lambda db: archive_query.pnl(db, service.review_account(db,q.account_id,ctx),q,daily=daily))
 
     @routes.get("/archive/symbols")
     def archive_symbols(q: s.ArchiveQuery = Depends(), ctx=Depends(mobile_context)):

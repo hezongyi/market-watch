@@ -537,3 +537,17 @@
 .manual-review dt { color:var(--muted); }
 .manual-review dd { margin:0; font-weight:550; }
 .manual-review input[type=checkbox] { width:22px; height:22px; accent-color:var(--accent); }
+.ticket-risk { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; margin:12px 0; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.ticket-risk small { color:var(--muted); }
+.ticket-risk dl,.ticket-hero { display:grid; gap:9px; margin:0; padding:14px; border-radius:16px; background:var(--surface); border:1px solid var(--line); }
+.ticket-risk dl>div,.ticket-hero>div { display:flex; flex-wrap:wrap; align-items:center; gap:8px; justify-content:space-between; }
+.ticket-risk dt { color:var(--muted); }
+.ticket-risk dd { margin:0; font-weight:550; }
+.ticket-hero strong { font-size:2rem; }
+.ticket-hero .order-prices { display:flex; gap:8px; flex-wrap:wrap; }
+.trading-order-detail summary { min-height:44px; padding:12px 0; overflow-wrap:anywhere; cursor:pointer; }
+.position-origin>strong { display:block; padding:14px 0 4px; }
+.trading-detail-actions.mobile-sheet-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.trading-detail-actions.mobile-sheet-actions button { flex:1 1 72px; white-space:normal; min-width:0; height:auto; padding:10px 5px; }
+.trading-detail-actions.mobile-sheet-actions button:last-child { background:color-mix(in srgb,var(--down) 9%,var(--surface)); color:var(--down); }
+.position-origin>button[data-variant] { background:transparent; }

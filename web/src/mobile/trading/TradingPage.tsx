@@ -376,9 +376,9 @@ export default function TradingPage({ online, target, session, openChart }: { on
       if (pendingLogs.current) {pendingLogs.current = false; navigate("/more?logs=trading");}
     }}>
       {account && account.id === sheetAccountId.current && detailOrder && <>
-        <TradingOrderFacts order={currentOrder ?? detailOrder} currency={account.identity.currency} lotStep={account.snapshot.instruments?.find(i => i.symbol === detailOrder.symbol)?.lot_step} />
+        <TradingOrderFacts snapshot={account.snapshot} order={currentOrder ?? detailOrder} currency={account.identity.currency} lotStep={account.snapshot.instruments?.find(i => i.symbol === detailOrder.symbol)?.lot_step} />
         {currentOrder?.position && <PositionOrigin position={currentOrder.position} plans={account.plans} open={openPlanHistory} />}
-        {plansForTicket(account.plans, detailOrder.ticket).length > 0 ? <div className="trading-linked-plans"><strong>关联计划</strong>{plansForTicket(account.plans, detailOrder.ticket).map(plan => {
+        {!currentOrder?.position && plansForTicket(account.plans, detailOrder.ticket).length > 0 ? <div className="trading-linked-plans"><strong>关联计划</strong>{plansForTicket(account.plans, detailOrder.ticket).map(plan => {
           const presentation = planPresentation(plan);
           const conflict = Object.hasOwn(plan.broker_review?.protection_conflicts || {}, detailOrder.ticket);
           const protection = conflict ? "券商保护待核对" : plan.watch?.protection_status === "done" ? "计划保护已确认" :
@@ -395,7 +395,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
           <Button variant="outline" onClick={openTradingLogs}>打开交易日志</Button>
           <p className="trading-hash">指令编号 {c.id}</p>
         </div>)}
-        {!historical && (currentOrder ? <div className="trading-detail-actions">
+        {!historical && (currentOrder ? <div className="trading-detail-actions mobile-sheet-actions">
           {currentOrder.status === "position" && <Button variant="outline" disabled={disabled} onClick={() => open({kind:"handoff", ticket:currentOrder.ticket})}>{currentOrder.position?.manager_plan_id ? "转交管理" : "托管"}</Button>}
           <Button variant="outline" disabled={disabled} onClick={() => open({kind:"order", order:currentOrder, action:"modify"})}>修改</Button>
           <Button variant="outline" disabled={disabled} onClick={() => open({kind:"order", order:currentOrder, action:currentOrder.status === "pending" ? "cancel" : "close"})}>{currentOrder.status === "pending" ? "撤单" : "平仓"}</Button>

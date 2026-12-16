@@ -2,7 +2,7 @@ import { writeSnapshot, type Profile } from "../cache";
 import { api } from "../../api";
 
 export type Order = { position?: import("./PositionOrigin").PositionInfo; ticket: string; symbol: string; order_type: string; lots: string;
-  valuation?: { bid: string; ask: string; tick_size: string; observed_at: number } | null;
+  valuation?: { bid: string; ask: string; tick_size: string; tick_value?:string; observed_at: number } | null;
   close_price?: string | null; open_price: string; broker_time?: string; commission?: string; swap?: string; profit?: string; sl: string; tp: string; status: string; expected_order_hash: string };
 export type Intent = { action: "open" | "modify" | "cancel" | "close"; symbol: string;
   rule_version: string; order_type?: string; lots?: string; price?: string; sl?: string;
@@ -46,7 +46,7 @@ export type Account = { capture_sources?: Record<string, CaptureSource>; generat
   observed_at: number | null; blockers: string[]; plans: Plan[];
   snapshot: { complete?: boolean; equity?: string; balance?: string; free_margin?: string; captured_at?: number;
     ea_online?: boolean; broker_online?: boolean; trading_allowed?: boolean; history_truncated?: boolean; protection_conflicts?: Record<string, unknown>;
-    instruments?: { symbol: string; version: string; lot_min: string; lot_step: string; tick_size?: string }[];
+    instruments?: { symbol: string; version: string; lot_min: string; lot_step: string; tick_size?: string; tick_value?: string }[];
     quotes?: Record<string, { bid: string; ask: string; observed_at: number }>;
     usd_chf_quote?: { bid: string; ask: string; observed_at: number } | null;
     orders: Order[]; history?: Order[] } };

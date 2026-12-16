@@ -139,7 +139,7 @@ def orders(db, acct, q):
     }
 
 
-def pnl(db, acct, q):
+def pnl(db, acct, q, *, daily=False):
     """Full-history realized P&L under the same account, date and symbol scope."""
     if q.group != "closed":
         return {"eligible": False, "group": q.group, "time_basis": "broker_native"}
@@ -152,6 +152,7 @@ def pnl(db, acct, q):
         else db.scalar(select(func.count()).select_from(base.where(r.ended.is_(None)).subquery()))
     ) or 0
     rows = db.scalars(base.where(r.ended.is_not(None)))
+    days = {}
     groups = {}
     total = gain = loss = Decimal(0)
     closed_count = unknown_count = source_pl_count = 0
@@ -165,6 +166,13 @@ def pnl(db, acct, q):
         group["closed_count"] += 1
         closed_count += 1
         value, source_pl = net(row)
+        if daily:
+            day = row.ended[:10]
+            days.setdefault(day, Decimal(0))
+            if value is None or source_pl:
+                days[day] = None
+            elif days[day] is not None:
+                days[day] += value
         if source_pl and value is not None:
             group["source_pl_count"] += 1
             source_pl_count += 1
@@ -188,6 +196,8 @@ def pnl(db, acct, q):
     for item in items:
         item["net"] = format(item["net"], ".10f")
     return {
+        **({"daily": {key: format(amount, ".10f") if amount is not None else None
+                      for key, amount in days.items()}} if daily else {}),
         "eligible": True,
         "group": q.group,
         "time_basis": "broker_native",

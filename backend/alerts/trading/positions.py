@@ -292,6 +292,7 @@ def enrich_orders(db, acct, orders):
             order["position"] = {"position_id": pos.id, "group_id": pos.group_id,
                 "source_plan_id": pos.source_plan_id, "manager_plan_id": grant.plan_id if grant else None,
                 "generation": grant.generation if grant else None, "managed_version": grant.version if grant else None, "initial_sl": pos.anchor.get("risk_sl", pos.anchor["sl"]),
+                "risk_basis": pos.anchor.get("risk_basis", "entry" if pos.source_plan_id else "adoption"),
                 "original_lots": pos.anchor["lots"]}
 
 
