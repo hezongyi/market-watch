@@ -1,3 +1,4 @@
+import ExitReceipts from "./ExitReceipts";
 import PlanTemplates from "./PlanTemplates";
 import { useRef, useState } from "react";
 import { CheckCircle2, Circle, ShieldCheck } from "lucide-react";
@@ -29,7 +30,7 @@ function inherit(plan:Plan, id:string, alias:string):Step[] {
   if (!source) throw new Error("请先核对原计划版本");
   const key=liveAlias(plan,id) ?? (source.attached ? "holding" : source.steps.find(s=>s.intent.action==="open")?.id);
   if (!key) throw new Error("无法核实原持仓引用");
-  const rules=source.steps.filter(s=>s.intent.position_step===key);
+  const rules=source.steps.filter(s=>s.intent.position_step===key && !s.targets?.length && !s.trigger);
   const names=new Map(rules.map(s=>[s.id,crypto.randomUUID()]));
   return rules.map(s=>{
     if (s.after && s.after!==key && !names.has(s.after)) throw new Error("请先核对跨仓依赖");
@@ -196,6 +197,8 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
         <strong>#{h.ticket} · {price(h.lots)} 手</strong><p>{label(h.from_plan)} → {draft?.spec.title}</p>
         <p>SL {price(h.sl)} · TP {Number(h.tp)?price(h.tp):"未设"}</p>
         <p>{h.basis==="specified"?"手填原始止损":h.basis==="entry"?"初始止损":"接管止损"} {h.initial_sl?price(h.initial_sl):"未知"}</p>
+        {h.prior.filter(p=>p.state==="interrupted").map(p=><div key={p.step_id}><p>原分批退出已中断，本次不会重发。</p>
+          <ExitReceipts items={p.targets??[]}/></div>)}
         {h.prior.filter(p=>p.state==="removed").map(p=><p key={p.step_id} role="alert">停用原规则 · {p.step_id}</p>)}
         {review.steps.filter(s=>s.alias===alias).map(s=><div key={s.step_id}><p>
           {s.state==="completed"?"已完成":s.state==="immediate"?"立即执行":s.state==="preserved"?"保留保护":s.change==="kept"?"沿用":"新增"}

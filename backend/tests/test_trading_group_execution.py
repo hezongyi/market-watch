@@ -248,6 +248,23 @@ def test_group_second_rejection_is_not_replayed(database, account_id, tmp_path):
         assert [t["state"] for t in progress["targets"]]==["succeeded","rejected"]
         assert len(list(db.scalars(select(m.Command))))==5
         assert not bridge.dispatch(db,acct,1)
+        with pytest.raises(CapabilityError) as error:
+            service.control_plan(db,acct,s.ControlPlan(account_id=account_id,plan_id=q.plan_id,
+                version=q.version,control="activate",idempotency_key="retry"))
+        assert error.value.code=="GROUP_EXIT_INCOMPLETE"
+        member=db.scalar(select(m.Position).where(m.Position.status=="open"))
+        grant=db.scalar(select(m.Assignment).where(m.Assignment.position_id==member.id,m.Assignment.ended_at.is_(None)))
+        action=steps()[1]
+        action.pop("after")
+        action["intent"]["position_step"]="left"
+        replacement=dict(spec(),schema_version=2,positions={"left":member.id},
+            takeover={"left":dict(plan_id=q.plan_id,version=q.version,generation=grant.generation)},steps=[action])
+        next_plan=prepare(db,acct,replacement)
+        check=service.preview(db,acct,db.get(m.Plan,next_plan.plan_id))
+        assert any(r["state"]=="interrupted" for r in check["holdings"]["left"]["prior"])
+        service.apply_plan(db,acct,next_plan)
+        assert db.get(m.Plan,q.plan_id).state=="transferred"
+        assert len(list(db.scalars(select(m.Command))))==5
     terminal.close()
 
 

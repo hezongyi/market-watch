@@ -1,3 +1,4 @@
+import ExitReceipts from "./ExitReceipts";
 import PlanTemplates from "./PlanTemplates";
 import { useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
@@ -144,6 +145,7 @@ export default function TradingPlanSheet({ openPlan, manage, accountLabel, accou
   const hasApprovedRevision = waitingForApproval && plan.approved_version != null;
   const stopped = plan.state === "stopped";
   const paused = plan.state === "paused_entries";
+  const interrupted = plan.conditions?.some(c=>c.evidence.exit_triggered && c.evidence.targets?.length);
   const terminal = ["completed", "expired", "expiring", "transferred", "released"].includes(plan.state);
   const step = (plan.approved_spec ?? plan.spec).steps.find(s => s.intent.action === "open");
   const side = step?.intent.order_type?.split("_")[0];
@@ -202,6 +204,10 @@ export default function TradingPlanSheet({ openPlan, manage, accountLabel, accou
       {tone !== "unknown" && !!review.unresolved_commands.length && <p role="alert">待核对指令 {review.unresolved_commands.length} 条</p>}
       {!review.complete && <p role="alert">券商快照不完整</p>}
     </div>}
+    {plan.conditions?.filter(c=>c.evidence.targets?.length).map(c=><section key={c.step_id}>
+      <strong>{c.evidence.exit_triggered ? stopped ? "分笔退出中断 · 请重新审阅余仓" : "分笔退出中" : "分笔退出记录"}</strong>
+      <ExitReceipts items={c.evidence.targets!}/>
+    </section>)}
     {waitingForApproval && <PlanReviewFacts spec={plan.spec} />}
     {review && !!review.orders.length && <PlanBrokerOrders review={review} openOrder={openOrder} />}
     {showWatchPrices && <dl className="plan-sheet-facts">
@@ -272,7 +278,7 @@ export default function TradingPlanSheet({ openPlan, manage, accountLabel, accou
         const approved = await trading.approve(accountId, plan, key);
         if (w) await trading.control(accountId, approved, "activate", keys.current.start ||= crypto.randomUUID());
       })}>{w ? "批准并启用值守" : "批准当前版本"}</Button>}
-      {plan.approved_version && !terminal && plan.state !== "active" && <Button variant={waitingForApproval ? "outline" : "default"} disabled={disabled || busy} onClick={() => void act("activate", key => trading.control(accountId, plan, "activate", key))}>
+      {plan.approved_version && !terminal && !interrupted && plan.state !== "active" && <Button variant={waitingForApproval ? "outline" : "default"} disabled={disabled || busy} onClick={() => void act("activate", key => trading.control(accountId, plan, "activate", key))}>
         {stopped ? "恢复动态管理" : paused ? "恢复新增入场" : w ? "启用值守" : "激活批准计划"}
       </Button>}
     </div>}

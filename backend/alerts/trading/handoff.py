@@ -128,8 +128,27 @@ def prior_rules(db, acct, pos, grant, selected=None):
         m.ConditionState.plan_id == grant.plan_id, m.ConditionState.version == grant.version))}
     settled = set(db.scalars(select(m.Command.step_id).where(m.Command.plan_id == grant.plan_id,
         m.Command.version == grant.version, m.Command.state == "succeeded")))
-    if any(e.get("exit_triggered") and not e.get("consumed") and key not in settled for key,e in states.items()):
-        fail("RECONCILIATION_REQUIRED", "存在未结算的触发信号")
+    interrupted = set()
+    for key,e in states.items():
+        if not e.get("exit_triggered") or e.get("consumed") or key in settled:
+            continue
+        targets=e.get("targets",[])
+        source=db.get(m.Plan,grant.plan_id)
+        if not targets or source.state!="stopped" or not any(t.get("state") in {"rejected","expired"} for t in targets):
+            fail("RECONCILIATION_REQUIRED", "存在未结算的触发信号")
+        for item in targets:
+            member=db.get(m.Position,item["position_id"])
+            if not member or member.account_id!=acct.id:
+                fail("POSITION_CHANGED","无法核对退出范围")
+            if member.status!="closed" and member.id not in (selected or ()):
+                fail("SHARED_DEPENDENCY","请一起审阅所有未平持仓")
+            if item.get("command_id"):
+                cmd=db.get(m.Command,item["command_id"])
+                if (not cmd or cmd.plan_id!=grant.plan_id or cmd.version!=grant.version
+                        or cmd.state!=item["state"] or cmd.state not in {"succeeded","rejected","expired"}
+                        or (cmd.state=="succeeded" and not item.get("confirmed"))):
+                    fail("RECONCILIATION_REQUIRED","请逐笔核对分批结果")
+        interrupted.add(key)
     aliases = {k for k,v in states.items() if v.get("position_id") == pos.id}
     if spec.attached:
         aliases.add("holding")
@@ -145,6 +164,7 @@ def prior_rules(db, acct, pos, grant, selected=None):
         if step.trigger or step.targets:
             affected = {states.get(ref,{}).get("position_id") for ref in [step.trigger,*step.targets,step.id]}
             affected.discard(None)
+            affected = {pid for pid in affected if db.get(m.Position,pid).status!="closed"}
             if pos.id in affected and not affected.issubset(selected):
                 fail("SHARED_DEPENDENCY", "整组规则涵盖其他持仓，请选择完整关联范围")
         if step.after:
@@ -156,6 +176,10 @@ def prior_rules(db, acct, pos, grant, selected=None):
             fail("SHARED_DEPENDENCY", "请核对来源计划的其他入场责任")
     rules = {}
     for step in spec.steps:
+        if step.id in interrupted:
+            rules[same_action(step)] = dict(step_id=step.id,rule_id=step.rule_id,module=step.module,
+                state="interrupted",targets=states[step.id]["targets"])
+            continue
         if (step.trigger or step.intent.position_step) not in aliases:
             continue
         state = states.get(step.id, {})

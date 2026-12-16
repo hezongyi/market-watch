@@ -21,12 +21,13 @@ export type Spec = {
   takeover?:Record<string,{plan_id:string;version:number;generation:number}>;
   schema_version?: number; attached?: {ticket:string; symbol:string}; title: string; entry_deadline?: number | null; expires_at: number; max_account_risk_usd: string; notify_ntfy?: boolean; steps: Step[] };
 export type Command = { id: string; step_id: string; state: string; result?: Record<string, unknown>; payload: Intent };
+export type ExitProgress = {ticket:string;state?:string;lots:string;close_lots?:string;confirmed?:boolean;command_id?:string};
 export type Plan = { timeline?: TradingEvent[]; watch?: Watch; id: string; version: number; approved_version: number | null; state: string;
   supervision?: { status: string; reason: string | null; last_checked_at: number | null; last_evaluated_at: number | null; input_at: number | null; command_id: string | null; next_action: string | null };
   broker_review?: { observed_at: number | null; orders: Order[]; history: Order[]; complete: boolean;
     history_truncated: boolean; quantity_difference: Record<string, string>; protection_conflicts: Record<string, unknown>;
     unresolved_commands: string[]; next_steps: string[] };
-  spec: Spec; conditions?: { step_id: string; version: number; evidence: { position_id?:string; transferred_to?:string; reason?: string; unavailable_at?: number; observed_at?: number; threshold?: string; source?: string } }[]; approved_spec: Spec | null; digest: string; commands: Command[] };
+  spec: Spec; conditions?: { step_id: string; version: number; evidence: { targets?:ExitProgress[];exit_triggered?:boolean; position_id?:string; transferred_to?:string; reason?: string; unavailable_at?: number; observed_at?: number; threshold?: string; source?: string } }[]; approved_spec: Spec | null; digest: string; commands: Command[] };
 export type EquityRisk = { calendar_year?: number; fixed_year?: number | null; years?: number[]; difference?: string | null; paused_at: number | null; hour_complete?: boolean; basis_reason?: string | null; year: number | null; started_at: number | null; peak_at: number | null;
   peak: string | null; adjusted_peak: string | null; paused: boolean; real_equity: string | null;
   percent: string | null; band: "unknown" | "normal" | "watch" | "warning" | "limit"; reason: string | null };
@@ -178,7 +179,7 @@ export type ReleaseReview = {
 export type AmendmentReview = {
   issues: string[]; digest: string; review_digest: string; version: number; approved_version: number|null;
   holdings?: Record<string,{ticket:string;lots:string;sl:string;tp:string;entry:string;basis:string;initial_sl:string|null;
-    from_plan:string|null;prior:{step_id:string;state:string}[];issue?:string}>;
+    from_plan:string|null;prior:{step_id:string;state:string;targets?:ExitProgress[]}[];issue?:string}>;
   ticket: string; lots: string; entry: string; initial_sl: string; immediate: string[];
   removed?: string[];
   steps: {alias?:string;worst_risk?:string;group_risk?:string;account_risk?:string;available?:string;

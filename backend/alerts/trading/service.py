@@ -701,6 +701,8 @@ def control_plan(db, acct, q):
         current = False
         for obs in db.scalars(select(m.ConditionState).where(m.ConditionState.plan_id == row.id,
                 m.ConditionState.version == q.version)):
+            if obs.evidence.get("exit_triggered") and obs.evidence.get("targets"):
+                fail("GROUP_EXIT_INCOMPLETE","分笔退出未完成，请审阅剩余持仓并重新交接")
             pid = obs.evidence.get("position_id")
             if not pid or obs.evidence.get("transferred_to"):
                 continue
@@ -725,7 +727,7 @@ def control_plan(db, acct, q):
     if q.control == "activate" and row.state == "stopped":
         for obs in db.scalars(select(m.ConditionState).where(m.ConditionState.plan_id == row.id,
                                                               m.ConditionState.version == q.version)):
-            if not (obs.evidence.get("status") or obs.evidence.get("consumed") or obs.evidence.get("entry_skipped")):
+            if not (obs.evidence.get("exit_triggered") or obs.evidence.get("status") or obs.evidence.get("consumed") or obs.evidence.get("entry_skipped")):
                 db.delete(obs)
         event(db, acct, "plan_reactivated", {"version": q.version}, plan_id=row.id)
     row.state = {"activate": "active", "pause_entries": "paused_entries", "stop_management": "stopped"}[q.control]
