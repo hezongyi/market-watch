@@ -31,6 +31,14 @@ if ((process.env.MOBILE_TRANSFER_ONLY || process.env.MOBILE_SCALE_ONLY) || proce
  Object.assign(plan,{spec:approved,approved_spec:approved,version:2,approved_version:2,state:'active',
    conditions:[{step_id:'entry',evidence:{position_id:'p1'}}],broker_review:{...review,quantity_difference:{},orders:account.snapshot.orders}});
 }
+if(process.env.MOBILE_OVERVIEW_ONLY){
+ account.snapshot.orders[0].profit="36.60";
+ plan.watch={status:"managing",filled:true};
+ plan.rules=['guard','half'].map((step_id,i)=>({step_id,module:i?'exit':'protection',ticket:'12345678',
+   label:i?'减仓':'保本',entry:'1.10010',initial_sl:'1.09000',level:i?'1.12030':'1.11020',side:'Bid',
+   comparison:'≥',state:i?'waiting':'completed',quote:'1.11525',observed_at:Date.now(),progress_r:'1.5'}));
+ plan.timeline=[{id:'receipt',kind:'command_succeeded',payload:{},observed_at:Date.now()}];
+}
 if (process.env.MOBILE_HANDOFF_ONLY) {
  account.snapshot.orders.push({...account.snapshot.orders[0],ticket:"12345679",lots:"0.10",expected_order_hash:"c".repeat(64)});
 }
@@ -423,6 +431,27 @@ const server = http.createServer(async (req, res) => {
    await trade.getByRole('tab',{name:'计划',exact:true}).click();
    await trade.locator('.plan-list button').first().click();
    const button=name=>dialog().getByRole('button',{name});
+   if(process.env.MOBILE_OVERVIEW_ONLY){
+    await expect(dialog()).toContainText('平原仓 50%');
+    for(const width of [320,375,412])for(const theme of ['light','dark'])for(const font of [14,21]){
+     await page.setViewportSize({width,height:812});
+     await page.evaluate(({theme,font})=>{document.querySelector('.mobile-app').dataset.theme=theme;document.documentElement.style.fontSize=font+'px';},{theme,font});
+     await shot('overview-'+[width,theme,font].join('-'));
+    }
+    await button(/下一步/).click();
+    await expect(dialog()).toContainText('风险基准止损');
+    await button(/过程记录/).click();
+    await expect(dialog().getByText('值守记录',{exact:true})).toBeVisible();
+    await button('返回计划详情').click();
+    await button(/管理持仓.*有效止损/).click();
+    await expect(dialog().getByRole('region',{name:'关联券商订单'})).toBeVisible();
+    await button('返回计划详情').click();
+    await button(/交易思路与版本/).click();
+    await expect(dialog()).toContainText('保存或管理模板');
+    assert.deepEqual(errors,[]);
+    console.log('Plan overview passed');
+    return;
+   }
    await button('管理持仓').click();
    if(process.env.MOBILE_SCALE_ONLY){
     await dialog().getByLabel('同向加仓一次').check();

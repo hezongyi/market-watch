@@ -14,7 +14,7 @@ type Watch = { next?: string; next_at?: number; current_sl?: string; status?: st
   protection_sl?: string; protection_status?: string };
 export type Step = { targets?:string[]; trigger?:string; requires_break_even?:boolean; rule_id?: string; module?: "entry" | "protection" | "add" | "exit"; id: string; after?: string; condition?: { capture?: CaptureSource & { timeframe: string; max_chase_atr: string }; kind: string; source?: string; threshold?: string; drawing?: {alert_id: string; version: number; mode: string}; dynamic?: {stop_buffer?: string; composite_id: string; revision_id: string; calendar: string; boundary: string; direction: string; root_policy: string } }; intent: Intent };
 export type Recipe = {template_id:string; version:number; name:string; body:{slots:string[]; steps:(Step & {dependency?:string;priority?:number})[]}};
-export type Spec = {
+export type Spec = { idea?:string;
   template_source?: {template_id:string;version:number;instances?:string[][]};
   positions?:Record<string,string>; max_adds?:number; group_budget_usd?:string; add_deadline?:number;
   external?:Record<string,{ticket:string;symbol:string;expected_order_hash:string;lots_basis:"adoption";risk_basis:string;original_sl?:string}>;
@@ -22,7 +22,9 @@ export type Spec = {
   schema_version?: number; attached?: {ticket:string; symbol:string}; title: string; entry_deadline?: number | null; expires_at: number; max_account_risk_usd: string; notify_ntfy?: boolean; steps: Step[] };
 export type Command = { id: string; step_id: string; state: string; result?: Record<string, unknown>; payload: Intent };
 export type ExitProgress = {ticket:string;state?:string;lots:string;close_lots?:string;confirmed?:boolean;command_id?:string};
-export type Plan = { timeline?: TradingEvent[]; watch?: Watch; id: string; version: number; approved_version: number | null; state: string;
+export type RuleFact = {step_id:string;ticket?:string;position_id:string;module:string;state:string;label:string;entry:string;initial_sl?:string;
+  side:string;comparison:string;level:string;quote?:string;observed_at?:number;progress_r?:string;reason?:string;command_id?:string};
+export type Plan = { rules?:RuleFact[]; timeline?: TradingEvent[]; watch?: Watch; id: string; version: number; approved_version: number | null; state: string;
   supervision?: { status: string; reason: string | null; last_checked_at: number | null; last_evaluated_at: number | null; input_at: number | null; command_id: string | null; next_action: string | null };
   broker_review?: { observed_at: number | null; orders: Order[]; history: Order[]; complete: boolean;
     history_truncated: boolean; quantity_difference: Record<string, string>; protection_conflicts: Record<string, unknown>;
@@ -36,7 +38,7 @@ export type EquityDay = { day: number; as_of: number; realized_pl?: string; sour
 export type EquityPeriod = "30" | "3m" | "6m" | "year";
 export type EquityHistory = { series?:string; annual?: { peak: string; peak_at: number } | null; start: number; end: number; years: number[]; items: EquityDay[] };
 export type Account = { capture_sources?: Record<string, CaptureSource>; generation?: number; equity_risk?: EquityRisk; id: string; display_login?: string; enabled?: boolean; archive_first_year?: number | null; identity: { broker: string; server: string; login: string; environment: string; currency: string };
-  page?: { orders_total: number; history_total: number; plans_total: number; next_order_offset: number | null; next_history_offset: number | null; next_plan_offset: number | null };
+  page?: { positions_total?:number;pending_total?:number;watching_total?:number;orders_total: number; history_total: number; plans_total: number; next_order_offset: number | null; next_history_offset: number | null; next_plan_offset: number | null };
   observed_at: number | null; blockers: string[]; plans: Plan[];
   snapshot: { complete?: boolean; equity?: string; balance?: string; free_margin?: string; captured_at?: number;
     ea_online?: boolean; broker_online?: boolean; trading_allowed?: boolean; history_truncated?: boolean; protection_conflicts?: Record<string, unknown>;

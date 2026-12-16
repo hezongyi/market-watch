@@ -264,3 +264,21 @@ def test_replacement_opening_identity_requires_receipt(database, account_id, tmp
         positions.enrich_orders(db, acct, [reused])
         assert "position" not in reused
     terminal.close()
+
+
+def test_rule_quotes_belong_to_each_live_holding(database, account_id):
+    with database.begin() as db:
+        acct = service.account(db,account_id)
+        orders = [external_order("210"),dict(external_order("211"),open_price="1.10100",sl="1.10500")]
+        acct.snapshot = {**acct.snapshot,"orders":orders}
+        quote(acct,"1.09800")
+        request=prepare(db,acct,external_spec(orders))
+        plan=service.apply_plan(db,acct,request)
+        by_ticket={r["ticket"]:r for r in plan["rules"]}
+        assert Decimal(by_ticket["210"]["level"])==Decimal("1.097")
+        assert Decimal(by_ticket["211"]["progress_r"])==Decimal("0.75")
+        assert Decimal(by_ticket["210"]["progress_r"])!=Decimal("0.75")
+        assert by_ticket["211"]["side"]=="Ask"
+        acct.snapshot["quotes"]["EURUSD"]["observed_at"]-=60000
+        stale=service.plan_view(db,db.get(m.Plan,request.plan_id))
+        assert all(r["state"]=="stale" and "quote" not in r for r in stale["rules"])

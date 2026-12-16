@@ -193,7 +193,9 @@ def state(db, acct, query=None):
     from .positions import enrich_orders
     enrich_orders(db, acct, snap["orders"])
     snap["history"] = all_history[query.history_offset:query.history_offset + 50]
-    page = {"orders_total": len(all_orders), "history_total": len(all_history),
+    page = {"orders_total": len(all_orders),
+            "positions_total":sum(o["status"]=="position" for o in all_orders),
+            "pending_total":sum(o["status"]=="pending" for o in all_orders), "history_total": len(all_history),
             "next_order_offset": query.order_offset + 200 if len(all_orders) > query.order_offset + 200 else None,
             "next_history_offset": query.history_offset + 50 if len(all_history) > query.history_offset + 50 else None,
             "plans_total": db.scalar(select(func.count()).select_from(m.Plan).where(m.Plan.account_id == acct.id))}
@@ -206,6 +208,9 @@ def state(db, acct, query=None):
     plans = list(db.scalars(select(m.Plan).where(m.Plan.account_id == acct.id)
         .order_by(plan_priority, m.Plan.id).offset(query.plan_offset).limit(21)))
     page["next_plan_offset"] = query.plan_offset + 20 if len(plans) > 20 else None
+    if page["plans_total"]>20 or query.plan_offset:
+        from .supervision import watching_total
+        page["watching_total"]=watching_total(db,acct.id)
     blocked = blockers(acct, now_ms())
     if db.scalar(select(m.Command.id).where(m.Command.account_id == acct.id, m.Command.state == "unknown")):
         blocked.append("RESULT_UNKNOWN")
@@ -257,7 +262,8 @@ def plan_view(db, row, *, with_broker_review=True):
         filled = {c.step_id for c in commands if c.version == row.approved_version and c.state == "succeeded"}
         filled.update(c.step_id for c in conditions if c.evidence.get("confirmed"))
         moved = {c.step_id for c in conditions if c.evidence.get("transferred_to")}
-        if approved and (approved.spec.get("external") or approved.spec.get("positions")):
+        owned = []
+        if approved and approved.spec.get("schema_version")==2:
             from .positions import current_openings, same_order
             owned = db.scalars(select(m.Position).join(m.Assignment, m.Assignment.position_id == m.Position.id)
                 .where(m.Assignment.plan_id == row.id, m.Assignment.version == row.approved_version,
@@ -265,14 +271,18 @@ def plan_view(db, row, *, with_broker_review=True):
                        m.Position.account_id == row.account_id)).all()
             openings = current_openings(db, account_row, owned)
             by_ticket = {o["ticket"]:o for o in account_row.snapshot.get("orders", [])}
-            review["broker_review"]["orders"] = [by_ticket[p.ticket] for p in owned
-                if p.ticket in by_ticket and same_order(p, by_ticket[p.ticket], openings)]
+            if owned or approved.spec.get("external") or approved.spec.get("positions"):
+                review["broker_review"]["orders"] = [by_ticket[p.ticket] for p in owned
+                    if p.ticket in by_ticket and same_order(p, by_ticket[p.ticket], openings)]
         live = bool(review["broker_review"]["orders"])
-        cutoff = approved and (approved.spec.get("entry_deadline") or approved.spec["expires_at"])
+        def deadline(step):
+            key="add_deadline" if step.get("module")=="add" else "entry_deadline"
+            return min(approved.spec.get(key) or approved.spec["expires_at"],approved.spec["expires_at"])
+
         review["broker_review"]["next_steps"] = [
             s["id"] for s in steps if row.state in {"active", "approved", "paused_entries", "expiring"}
-            and s["intent"].get("position_step") not in moved and s["id"] not in submitted and (not s.get("after") or s["after"] in filled)
-            and (s["intent"]["action"] != "open" or (row.state != "paused_entries" and now_ms() < cutoff
+            and (s.get("trigger") or s["intent"].get("position_step")) not in moved and s["id"] not in submitted and (not s.get("after") or s["after"] in filled)
+            and (s["intent"]["action"] != "open" or (row.state != "paused_entries" and now_ms() < deadline(s)
                 and not account_row.snapshot.get("protection_conflicts")))
             and (not s["intent"].get("position_step") or live)]
     capture_step = next((s for s in (approved or revision).spec["steps"]
@@ -288,7 +298,8 @@ def plan_view(db, row, *, with_broker_review=True):
                         "initial_sl": anchor.get("risk_sl", anchor["sl"]), "lots": anchor["lots"]}
             if with_broker_review:
                 from .revisions import rule_details
-                review["rules"] = rule_details(row, approved.spec, anchor, commands, conditions)
+                review["rules"] = rule_details(row, approved.spec, commands, conditions, owned,
+                    account_row.snapshot or {}, review["broker_review"])
         review["watch"] = {k: evidence[k] for k in ("status", "entry", "initial_sl", "lots", "reference_start",
                            "trigger_bar_start", "filled", "ticket", "protection_sl", "protection_status", "native_deadline", "current_sl",
                            "reason", "waiting_for") if k in evidence}

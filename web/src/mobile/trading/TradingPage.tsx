@@ -354,7 +354,8 @@ export default function TradingPage({ online, target, session, openChart }: { on
       select={symbol=>{setHistoryFilters(old=>({...old,symbol}));setArchivePnlOpen(false);if(surface.current)surface.current.scrollTop=0;}}
       changeGroup={()=>setHistoryFilters(old=>({...old,group:"closed"}))}/>}
     <ArchiveFilters accountId={account?.id} key={filterOpening} open={filtersOpen} value={historyFilters} close={() => setFiltersOpen(false)} apply={value => {setMonthlySelection(undefined); setHistoryFilters(value); setFiltersOpen(false); if (surface.current) surface.current.scrollTop = 0;}} />
-    <MobileSheet title={sheetTitle} open={sheetOpen && !!account && sheetAccountId.current === account.id} dirty={dirty} dismissible={!busy} close={() => setSheetOpen(false)} onClosed={() => {
+    <MobileSheet title={sheetTitle} description={sheet?.kind==="plan" && account && sheet.plan.rules?.length ?
+      [accountMode(account),account.display_login??account.identity.login,"v"+sheet.plan.version,planPresentation(sheet.plan).label].join(" · ") : undefined} open={sheetOpen && !!account && sheetAccountId.current === account.id} dirty={dirty} dismissible={!busy} close={() => setSheetOpen(false)} onClosed={() => {
       setDirty(false); setSheet(undefined);
       if (pendingLogs.current) {pendingLogs.current = false; navigate("/more?logs=trading");}
     }}>
@@ -389,7 +390,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
         disabled={disabled || !online || stale} start={sheet} stateChanged={(d,b) => { setDirty(d); setBusy(b); }}
         done={plan => { if (activeAccount.current === account.id) {changed();open({kind:"plan",plan});} }} />}
       {account && account.id === sheetAccountId.current && sheet?.kind === "order" && <TradingOrderSheet key={`${sheet.action}-${sheet.order?.ticket || "new"}-${initialType || ""}`} account={account} online={canDraft} executable={!disabled} manage={sheet.manage} order={sheet.order} action={sheet.action} initialType={initialType} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
-      {account && account.id === sheetAccountId.current && sheet?.kind === "plan" && <TradingPlanSheet openPlan={openPlanHistory} manage={sheet.plan.spec.positions || sheet.plan.spec.external || account.snapshot.orders.some(o => o.position?.manager_plan_id === sheet.plan.id)
+      {account && account.id === sheetAccountId.current && sheet?.kind === "plan" && <TradingPlanSheet currency={account.identity.currency} openPlan={openPlanHistory} manage={sheet.plan.spec.positions || sheet.plan.spec.external || account.snapshot.orders.some(o => o.position?.manager_plan_id === sheet.plan.id)
         ? draft => open(draft ? {kind:"handoff",draft:sheet.plan} : {kind:"handoff",source:sheet.plan}) : undefined} key={`${account.id}-${sheet.plan.id}`} accountLabel={`${accountMode(account)} · ${account.display_login ?? account.identity.login}`} accountId={account.id} plan={sheet.plan} disabled={disabled} changed={changed} openOrder={order => open({kind:"detail", order})} openLogs={openTradingLogs} busyChanged={setBusy} dirtyChanged={setDirty} />}
     </MobileSheet>
     <MobileSheet title="新建交易意图" open={createMenu} close={() => setCreateMenu(false)} onClosed={() => {

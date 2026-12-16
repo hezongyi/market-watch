@@ -314,24 +314,60 @@ def level_details(anchor, step):
     return {"side": "Bid" if buy else "Ask", "comparison": "≥" if above else "≤", "level": format(target, "f")}
 
 
-def rule_details(plan, spec, anchor, commands, conditions):
+def rule_details(plan, spec, commands, conditions, owned, snapshot, review):
+    from .domain import FRESH_MS
+
+    at = now_ms()
     current = {c.step_id: c for c in commands if c.version == plan.approved_version}
-    consumed = {c.step_id: c.evidence for c in conditions if c.evidence.get("consumed")}
+    evidence = {c.step_id: c.evidence for c in conditions}
+    positions = {p.id:p for p in owned}
+    orders = {o["ticket"]:o for o in review["orders"]}
     rows = []
     for step in PlanSpec.model_validate(spec).steps:
-        if step.module not in {"exit", "protection"}:
+        if step.module not in {"exit", "protection","add"} or step.condition.kind not in {"at_or_above","at_or_below"}:
             continue
-        binding = consumed.get(step.intent.position_step, {})
-        if binding.get("transferred_to"):
+        alias = step.trigger or step.intent.position_step
+        binding = evidence.get(alias,{})
+        if binding.get("transferred_to") or not binding.get("anchor"):
             continue
-        reference = binding.get("anchor", anchor)
+        reference = binding["anchor"]
+        pos = positions.get(binding.get("position_id"))
+        ticket = pos.ticket if pos else None
+        order = orders.get(ticket)
         cmd = current.get(step.id)
-        fact = consumed.get(step.id, {})
-        state = cmd.state if cmd else "completed" if fact else "waiting"
+        fact = evidence.get(step.id,{})
+        state = cmd.state if cmd else "completed" if fact.get("consumed") else "waiting"
+        if fact.get("exit_triggered") and fact.get("targets"):
+            state = "interrupted" if plan.state=="stopped" else "executing"
+        if state=="waiting":
+            if not order or not review["complete"]:
+                state="unverified"
+            elif step.module=="add" and at >= (spec.get("add_deadline") or spec["expires_at"]):
+                state="expired"
+            elif plan.state=="stopped" or (step.module=="add" and plan.state=="paused_entries"):
+                state="paused"
+            elif step.id not in review["next_steps"]:
+                state="deferred"
         if step.module == "protection":
             label = f"收紧至 {step.intent.sl}" if step.intent.sl else "保本"
+        elif step.module == "add":
+            label = "同向加仓"
         else:
-            label = "平余仓" if step.intent.close_remaining else "减仓"
+            label = ("整组" if step.targets else "")+("平余仓" if step.intent.close_remaining else "减仓")
+        fields = level_details(reference,step)
+        quote = (snapshot.get("quotes") or {}).get(step.intent.symbol)
+        if quote and 0 <= at-quote["observed_at"] <= FRESH_MS and order:
+            value=quote[fields["side"].lower()]
+            fields.update(quote=value,observed_at=quote["observed_at"])
+            stop=reference.get("risk_sl",reference["sl"])
+            distance=Decimal(reference["open_price"])-Decimal(stop or reference["open_price"])
+            if distance and stop and (distance>0)==(reference["order_type"]=="buy"):
+                fields["progress_r"]=format((Decimal(value)-Decimal(reference["open_price"]))/distance,"f")
+        elif state=="waiting":
+            state="stale"
         rows.append(dict(step_id=step.id, rule_id=step.rule_id, state=state, label=label,
-                         command_id=cmd.id if cmd else fact.get("command_id"), **level_details(reference, step)))
+                         ticket=ticket,position_id=binding.get("position_id"),module=step.module,
+                         reason=fact.get("reason"),entry=reference["open_price"],
+                         initial_sl=reference.get("risk_sl",reference["sl"]),
+                         command_id=cmd.id if cmd else fact.get("command_id"), **fields))
     return rows

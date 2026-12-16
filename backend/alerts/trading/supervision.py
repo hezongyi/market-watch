@@ -80,3 +80,26 @@ def view(db, plan, spec, watch, commands):
     return dict(status=status, reason=reason, last_checked_at=checked,
                 last_evaluated_at=data.get("last_evaluated_at"), input_at=data.get("input_at"),
                 next_action=next_action, command_id=pending.id if pending else None)
+
+
+
+def watching_total(db, account_id):
+    """Match view's watching/waiting states across all pages, without loading plan histories."""
+    from sqlalchemy import select
+
+    from . import models as m
+    from .references import bindings
+
+    pending=select(m.Command.id).where(m.Command.account_id==account_id,
+        m.Command.plan_id==m.Plan.id,m.Command.state.in_(ACTIVE)).exists()
+    specs=db.scalars(select(m.Revision.spec).join(m.Plan,(m.Plan.id==m.Revision.plan_id)&
+        (m.Plan.approved_version==m.Revision.version)).where(m.Plan.account_id==account_id,
+        m.Plan.state.in_(("active","expiring")),~pending))
+    health={}
+    total=0
+    for spec in specs:
+        key=tuple(sorted((b["composite_id"],b["revision_id"]) for b in bindings(spec)))
+        if key not in health:
+            health[key]=unavailable(db,spec,account_id)
+        total+=health[key] is None
+    return total

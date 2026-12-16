@@ -286,3 +286,26 @@ def test_modify_checks_other_positions_and_explicit_clear_policy(database, accou
         payload['protection_policy'] = 'explicit_clear_sl_demo_v1'
         with pytest.raises(CapabilityError, match='止损'):
             check_intent(acct, payload, now_ms(), risk_limit='400')
+
+
+def test_overview_totals_are_not_first_page_counts(database,account_id,monkeypatch):
+    from alerts.trading import supervision
+    from test_trading_handoff import external_order
+
+    calls=[]
+    monkeypatch.setattr(supervision,"unavailable",lambda db,spec,account_id:calls.append(account_id))
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        acct.snapshot={**acct.snapshot,"orders":[external_order(str(i)) for i in range(201)]+[
+            dict(external_order("999"),status="pending",order_type="sell_stop")]}
+        for i in range(23):
+            p=m.Plan(id=f"p{i}",account_id=account_id,version=1,approved_version=1,state="active")
+            db.add(p)
+            db.add(m.Revision(plan_id=p.id,version=1,account_id=account_id,digest=digest([p.id]),
+                spec=dict(title="test",expires_at=now_ms()+60000,steps=[])))
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        result=service.state(db,acct,s.StateQuery(account_id=account_id,plan_offset=20,order_offset=200))
+        assert len(result["plans"])==3 and len(result["snapshot"]["orders"])==2
+        assert result["page"]["watching_total"]==23 and len(calls)==4
+        assert result["page"]["positions_total"]==201 and result["page"]["pending_total"]==1

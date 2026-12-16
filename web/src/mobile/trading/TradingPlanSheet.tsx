@@ -1,3 +1,4 @@
+import PlanOverview from "./PlanOverview";
 import ExitReceipts from "./ExitReceipts";
 import PlanTemplates from "./PlanTemplates";
 import { useRef, useState } from "react";
@@ -123,9 +124,10 @@ function PlanBrokerOrders({ review, openOrder }: { review: NonNullable<Plan["bro
   </section>;
 }
 
-export default function TradingPlanSheet({ openPlan, manage, accountLabel, accountId, plan, disabled, changed, busyChanged, dirtyChanged, openOrder, openLogs }: {
-  openPlan(id:string):void; manage?(draft:boolean):void; accountLabel: string; accountId: string; plan: Plan; disabled: boolean; changed(): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
+export default function TradingPlanSheet({ currency, openPlan, manage, accountLabel, accountId, plan, disabled, changed, busyChanged, dirtyChanged, openOrder, openLogs }: {
+  currency:string; openPlan(id:string):void; manage?(draft:boolean):void; accountLabel: string; accountId: string; plan: Plan; disabled: boolean; changed(): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
 }) {
+  const [page,navigate]=useState<"main"|"timeline"|"positions"|"versions">("main");
   const [release,setRelease]=useState<ReleaseReview>();
   const [adjusting, setAdjusting] = useState<Plan>();
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
@@ -182,7 +184,33 @@ export default function TradingPlanSheet({ openPlan, manage, accountLabel, accou
   if (adjusting) return <PlanAdjustment summary={spec => <PlanSummary spec={spec} showTitle={false}/>} plan={adjusting} accountId={accountId} accountLabel={accountLabel}
     disabled={disabled} busyChanged={busyChanged} dirtyChanged={dirtyChanged}
     done={() => { dirtyChanged?.(false); setAdjusting(undefined); changed(); }} />;
+  const overview = !!plan.rules?.length && group==="watch" && tone==="protect" && !waitingForApproval &&
+    review?.complete && review.orders.length>0 && review.orders.every(o=>o.status==="position") && !interrupted;
+  if(overview && page!=="main")return <div className="mobile-trading plan-sheet">
+    <Button variant="plain" onClick={()=>navigate("main")}>返回计划详情</Button>
+    {page==="positions" && <>
+      <PlanBrokerOrders review={review} openOrder={openOrder}/>
+      {manage && <Button disabled={disabled||busy} onClick={()=>manage(false)}>批量管理与转交</Button>}
+    </>}
+    {page==="versions" && <>
+      <strong>交易思路与版本 · v{plan.version}</strong>
+      {plan.spec.idea && <p>{plan.spec.idea}</p>}
+      <PlanSummary spec={plan.spec}/>
+      <PlanTemplates accountId={accountId} plan={plan} disabled={disabled||busy}/>
+    </>}
+    {page==="timeline" && <>
+      <strong>过程记录</strong>
+      <PlanWatchTimeline plan={plan}/>
+      {plan.commands.map(c=><TradingDisclosure key={c.id} title={actions[c.payload.action]+" · "+(phases[c.state]??c.state)}
+        meta={c.payload.ticket?"#"+c.payload.ticket:undefined}>
+        <p className="trading-hash">指令 {c.id}</p>
+        {c.payload.sl&&<p>请求止损 {price(c.payload.sl)}</p>}
+        {c.payload.lots&&<p>请求数量 {price(c.payload.lots)} 手</p>}
+      </TradingDisclosure>)}
+    </>}
+  </div>;
   return <div className="mobile-trading plan-sheet">
+    {overview ? <PlanOverview plan={plan} currency={currency} navigate={navigate}/> :
     <section className="plan-sheet-status" data-tone={tone} aria-label="计划状态">
       <div className="plan-sheet-meta"><span>{context}</span><span>v{plan.version}</span></div>
       <strong className="plan-status" data-tone={tone}>{label}</strong>
@@ -196,7 +224,7 @@ export default function TradingPlanSheet({ openPlan, manage, accountLabel, accou
           {presentation.at != null && <time>预计 {displayTime(presentation.at, true)}</time>}</p> : null}
       {hasApprovedRevision && <p className="plan-sheet-muted">v{plan.version} 待批准 · 当前批准版本 v{plan.approved_version}
         {tone === "draft" && approvedNext && <><br />当前版本下一步 · {approvedNext}</>}</p>}
-    </section>
+    </section>}
 
     {review && <div className="trading-review plan-sheet-review">
       {Object.entries(review.quantity_difference).map(([ticket, lots]) => <p role="alert" key={ticket}>#{ticket} 数量待核对，差额 {lots} 手</p>)}
@@ -209,7 +237,7 @@ export default function TradingPlanSheet({ openPlan, manage, accountLabel, accou
       <ExitReceipts items={c.evidence.targets!}/>
     </section>)}
     {waitingForApproval && <PlanReviewFacts spec={plan.spec} />}
-    {review && !!review.orders.length && <PlanBrokerOrders review={review} openOrder={openOrder} />}
+    {!overview && review && !!review.orders.length && <PlanBrokerOrders review={review} openOrder={openOrder} />}
     {showWatchPrices && <dl className="plan-sheet-facts">
       {!w.filled && w.entry && <div><dt>计划参考入场</dt><dd>{price(w.entry)}{w.lots && ` · ${price(w.lots)} 手`}</dd></div>}
       {!w.filled && w.initial_sl && <div><dt>计划初始止损</dt><dd>{price(w.initial_sl)}</dd></div>}
@@ -220,7 +248,7 @@ export default function TradingPlanSheet({ openPlan, manage, accountLabel, accou
     {review && !review.orders.length && review.complete && !waitingForApproval && group === "watch" &&
       <p className="plan-sheet-muted plan-sheet-empty">最近券商快照中没有可确认的关联持仓或挂单。</p>}
 
-    {manage && !terminal && !waitingForApproval && <Button variant="outline" disabled={disabled || busy} onClick={() => manage(false)}>管理持仓</Button>}
+    {!overview && manage && !terminal && !waitingForApproval && <Button variant="outline" disabled={disabled || busy} onClick={() => manage(false)}>管理持仓</Button>}
     {plan.timeline?.map(e=>{
       if(!["position_received","position_transferred"].includes(e.kind))return null;
       const dest=e.payload.to_plan??e.payload.from_plan;
@@ -228,8 +256,9 @@ export default function TradingPlanSheet({ openPlan, manage, accountLabel, accou
       return <Button key={e.id} variant="plain" onClick={()=>openPlan(dest)}>
         #{String(e.payload.ticket)} · {e.payload.to_plan?"查看接管计划":"查看来源计划"}<ChevronRight size={16}/></Button>;
     })}
-    <PlanWatchTimeline plan={plan} />
+    {!overview && <PlanWatchTimeline plan={plan} />}
     <div className="plan-sheet-disclosures">
+      {!overview && <>
       <TradingDisclosure title="规则模板" meta={plan.spec.template_source ? "源版本 v"+plan.spec.template_source.version : undefined}>
         <PlanTemplates key={plan.id+plan.version} accountId={accountId} plan={plan} disabled={disabled||busy}/>
       </TradingDisclosure>
@@ -254,6 +283,7 @@ export default function TradingPlanSheet({ openPlan, manage, accountLabel, accou
           <p className="trading-hash">{cmd.id}</p></section>)}
         <details><summary>版本内容摘要</summary><p className="trading-hash">{plan.digest}</p></details>
       </TradingDisclosure>
+      </>}
       {plan.state !== "archived" && plan.approved_version && <TradingDisclosure title="计划管理"><div className="trading-actions">
         {!terminal && <>{!plan.spec.attached && !paused && !stopped && <Button variant="outline" disabled={disabled || busy} onClick={() => void act("pause", key => trading.control(accountId, plan, "pause_entries", key))}>暂停新增入场</Button>}
         {!stopped && <Button variant="outline" disabled={disabled || busy} onClick={() => void act("stop", key => trading.control(accountId, plan, "stop_management", key))}>停止动态管理</Button>}</>}
@@ -266,10 +296,11 @@ export default function TradingPlanSheet({ openPlan, manage, accountLabel, accou
         <Button variant="outline" disabled={disabled || busy} onClick={() => void act("archive", key => trading.control(accountId, plan, "archive", key))}>核对后归档</Button>
       </div></TradingDisclosure>}
     </div>
-    {plan.state !== "archived" && (editable || waitingForApproval || (plan.approved_version && !terminal && plan.state !== "active") || error) &&
-    <div className="trading-actions mobile-sheet-actions plan-actions">
+    {plan.state !== "archived" && (overview || editable || waitingForApproval || (plan.approved_version && !terminal && plan.state !== "active") || error) &&
+    <div className={"trading-actions mobile-sheet-actions plan-actions"+(overview?" oms-actions":"")}>
       {error && <p role="alert" className="mobile-inline-error">{error}</p>}
-      {(editable || reviewing) && <Button disabled={disabled || busy} onClick={() => batch ? manage?.(true) : setAdjusting(plan)}>
+      {overview && <Button variant="outline" onClick={()=>navigate("positions")}>管理持仓</Button>}
+      {(editable || reviewing || (overview && manage)) && <Button disabled={disabled || busy} onClick={() => batch ? manage?.(reviewing) : setAdjusting(plan)}>
         {reviewing ? "审阅修改" : "调整计划"}
       </Button>}
       {waitingForApproval && !reviewing && <Button disabled={disabled || busy} onClick={() => void act("approve", async key => {

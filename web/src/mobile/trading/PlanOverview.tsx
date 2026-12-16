@@ -1,0 +1,110 @@
+import { useState, type CSSProperties } from "react";
+import { BookOpen, ChevronRight, History, LogIn, LogOut, Plus, ShieldCheck } from "lucide-react";
+import MobileSelect from "../MobileSelect";
+import { displayTime } from "../displayTime";
+import { displayDecimal, money, price } from "./format";
+import { phases, type Plan, type RuleFact } from "./trading";
+import "./plan-overview.css";
+
+const modules = [
+  ["entry","入场",LogIn],["protection","保护",ShieldCheck],["add","加仓",Plus],["exit","平仓",LogOut],
+] as const;
+const labels:Record<string,string> = {...phases,completed:"已完成",waiting:"等待中",paused:"已暂停",
+  deferred:"等待前置",stale:"报价过期",unverified:"待核对",interrupted:"已中断"};
+function status(rule:RuleFact) {
+  if(rule.reason==="ALREADY_PROTECTED")return "保留原止损";
+  if(rule.reason==="REDUCTION_PRIORITY"||rule.reason==="CLOSE_PRIORITY"||rule.reason==="GROUP_EXIT_PRIORITY")return "已跳过";
+  return labels[rule.state]??"待核对";
+}
+function describe(rule:RuleFact,plan:Plan) {
+  const step=plan.approved_spec?.steps.find(s=>s.id===rule.step_id);
+  if(!step)return rule.label;
+  const i=step.intent;
+  if(i.original_fraction)return (step.targets?.length?"逐笔":"")+"平原仓 "+Number(i.original_fraction)*100+"%";
+  if(i.action==="open")return (i.sizing==="risk_budget_usd_v1"?"加仓上限 ":"加仓 ")+price(i.lots)+" 手";
+  if(i.sl_policy==="entry_break_even_v1")return "移至保本";
+  return rule.label;
+}
+function targetR(rule:RuleFact,plan:Plan) {
+  const c=plan.approved_spec?.steps.find(s=>s.id===rule.step_id)?.condition;
+  return c?.source==="mt4_r_v1"&&c.kind==="at_or_above"?Number(c.threshold):0;
+}
+type Props={plan:Plan; currency:string; navigate(page:"positions"|"timeline"|"versions"):void};
+export default function PlanOverview({plan,currency,navigate}:Props) {
+  const orders=plan.broker_review!.orders;
+  const [selected,select]=useState("");
+  const [expanded,expand]=useState("");
+  const rules=plan.rules??[];
+  const eligible=rules.filter(r=>r.ticket && orders.some(o=>o.ticket===r.ticket));
+  function distance(r:RuleFact) {
+    if(!r.quote)return Infinity;
+    const diff=(Number(r.level)-Number(r.quote))*(r.comparison==="≥"?1:-1);
+    return Math.max(0,diff);
+  }
+  const next=eligible.filter(r=>r.state==="waiting").sort((a,b)=>distance(a)-distance(b))[0] ??
+    eligible.find(r=>r.state==="stale");
+  const ticket=orders.find(o=>o.ticket===selected)?.ticket??next?.ticket??orders[0].ticket;
+  const current=orders.find(o=>o.ticket===ticket)!;
+  const rows=eligible.filter(r=>r.ticket===ticket);
+  const value=Number(next?.progress_r),goal=next?targetR(next,plan):0;
+  const progress=Number.isFinite(value)&&goal>0;
+  const protectedNow=(Number(current.sl)-Number(current.open_price))*(current.order_type==="buy"?1:-1)>=0&&Number(current.sl)>0;
+  const pnl=orders.every(o=>o.profit!=null&&Number.isFinite(Number(o.profit)))?
+    orders.reduce((total,o)=>total+Number(o.profit),0):null;
+  const reveal=(r:RuleFact)=>{select(r.ticket!);expand(r.module);};
+  return <div className="oms-overview">
+    <section className="hero" aria-label="计划状态">
+      {next ? <button className="focus" type="button" onClick={()=>reveal(next)}>
+        <span className="spread"><span className="kicker"><span className="pulse"/>
+          {next.state==="stale"?"等待最新报价":distance(next)===0?"已到价 · 等待核对":"下一步"}{orders.length>1&&" · #"+next.ticket}</span>
+          {progress&&<span className="muted">当前 <b className="blue">{value.toFixed(2)}R</b></span>}</span>
+        <span className="focusTitle">{describe(next,plan)}<ChevronRight size={19}/></span>
+        <span className="muted"><span>{next.side} {next.comparison} <b>{price(next.level)}</b></span>
+          {next.quote&&<span>当前 {price(next.quote)}</span>}</span>
+        {progress&&<>
+          <span className="track" style={{"--progress":Math.max(0,Math.min(1,value/goal))*100+"%"} as CSSProperties}
+            role="img" aria-label={`当前 ${value.toFixed(2)}R，目标 ${goal}R`}>
+            <span className="bar"/><i className="point"/>{goal>1&&<i style={{left:100/goal+"%"}} className="tick"/>}
+          </span><span className="scale"><span>入场 0R</span>{goal===2&&<span>1R{protectedNow&&next.ticket===ticket?" 已保本":""}</span>}<span>{goal}R 触发</span></span>
+        </>}
+      </button>:<div className="focus"><strong>{plan.watch?.next||"查看当前持仓"}</strong></div>}
+      <button className="metrics" type="button" onClick={()=>navigate("positions")}>
+        <span><small>管理持仓</small><strong>{orders.length} 笔{orders.length===1&&" · "+displayDecimal(current.lots,Math.max(2,price(current.lots).split(".")[1]?.length||0))+" 手"}</strong></span>
+        <span><small>有效止损</small><strong>{orders.length>1?"逐笔查看":Number(current.sl)>0?price(current.sl):"未设置"}</strong></span>
+        <span><small>浮盈亏 · {currency}</small><strong style={{color:pnl==null?undefined:pnl<0?"var(--down)":"var(--up)"}}>
+          {pnl==null?"待核对":(pnl>0?"+":"")+money(pnl.toFixed(2))}</strong></span><ChevronRight size={15}/>
+      </button>
+    </section>
+    <div className="spread"><strong>计划规则</strong>{orders.length>1?
+      <MobileSelect label="查看持仓规则" value={ticket} onChange={v=>{select(v);expand("");}} items={orders.map(o=>({value:o.ticket,label:"#"+o.ticket}))}/>:
+      <small>当前 v{plan.approved_version}</small>}</div>
+    <section className="group">
+      {modules.map(([key,title,Icon])=>{
+        const items=rows.filter(r=>r.module===key);
+        const rule=items.find(r=>r.state==="waiting")??items[0];
+        const entry=key==="entry";
+        const hint=entry?price(current.open_price)+" · "+price(current.lots)+" 手":key==="protection"&&protectedNow&&rule&&["succeeded","completed"].includes(rule.state)&&items.length===1?"已保护 · 止损 "+price(current.sl):items.map(r=>
+          (targetR(r,plan)?targetR(r,plan)+"R":r.side+" "+r.comparison+" "+price(r.level))+" "+describe(r,plan)).join(" · ");
+        return <div className="rule" key={key}>
+          <button className="row" type="button" data-tone={entry||["succeeded","completed"].includes(rule?.state)?"done":rule?.state} disabled={!entry&&!rule} aria-expanded={expanded===key}
+            onClick={()=>expand(expanded===key?"":key)}>
+            <Icon size={19}/><span><b>{title}</b>{hint&&<small>{hint}</small>}</span>
+            <span className="rowVal">{entry?"已成交":rule?status(rule):"未设置"}</span><ChevronRight size={16}/>
+          </button>
+          {expanded===key&&<div className="proof">
+            {entry&&<p>#{ticket} · {current.symbol} · {current.order_type==="buy"?"买入":"卖出"} · 当前余量 {price(current.lots)} 手</p>}
+            {items.map(r=><div key={r.step_id}><b>{status(r)} · {describe(r,plan)}</b>
+              <p>{r.side} {r.comparison} {price(r.level)}{r.quote&&" · 报价 "+price(r.quote)}</p>
+              {r.initial_sl&&<p>入场 {price(r.entry)} · 风险基准止损 {price(r.initial_sl)}</p>}
+              {r.observed_at&&<p>报价时间 {displayTime(r.observed_at,true)}</p>}
+              {r.command_id&&<p>指令 {r.command_id}</p>}</div>)}
+          </div>}
+        </div>;
+      })}
+    </section>
+    <section className="group">
+      <button className="row" onClick={()=>navigate("timeline")}><History size={19}/><b>过程记录</b><small>依据与回执</small><ChevronRight size={16}/></button>
+      <button className="row" onClick={()=>navigate("versions")}><BookOpen size={19}/><b>交易思路与版本</b><small>v{plan.version}</small><ChevronRight size={16}/></button>
+    </section>
+  </div>;
+}
