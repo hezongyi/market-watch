@@ -20,7 +20,7 @@ const review = { observed_at: Date.now(), complete: true, orders: [], history: [
   quantity_difference: { '12345678': '0.01' }, protection_conflicts: {}, unresolved_commands: [], next_steps: ['exit'] };
 const plan = { broker_review: review, id: 'plan-fixture', version: 1, approved_version: null, state: 'draft', spec, approved_spec: null, digest: 'a'.repeat(64), commands: [] };
 const account = { id: 'demo-fixture', display_login: '71028456', identity: { broker: 'Synthetic Demo', server: 'isolated-demo', login: '••••456', environment: 'demo', currency: 'USD' }, blockers: [], plans: [plan], snapshot: { complete: true, balance: '10000', equity: '10000', free_margin: '9800', ea_online: true, broker_online: true, trading_allowed: true, instruments: [{ symbol: 'EURUSD', version: 'v1', lot_min: '0.01', lot_step: '0.010000000', tick_size:'0.000010000' }], quotes: { EURUSD: { bid: '1.09990', ask: '1.10010', observed_at: Date.now() } }, orders: [{ ticket: '12345678', symbol: 'EURUSD', order_type: 'buy', lots: '0.200000000', open_price: '1.10010', sl: '1.09000', tp: '1.12000', status: 'position', expected_order_hash: 'b'.repeat(64) }], history: [], history_truncated: true } };
-if (process.env.MOBILE_TRANSFER_ONLY || process.env.MOBILE_RELEASE_ONLY) {
+if ((process.env.MOBILE_TRANSFER_ONLY || process.env.MOBILE_SCALE_ONLY) || process.env.MOBILE_RELEASE_ONLY) {
  const guard={id:'guard',rule_id:'guard-stable',module:'protection',after:'entry',condition:{kind:'at_or_above',source:'mt4_r_v1',threshold:'1'},
   intent:{action:'modify',symbol:'EURUSD',rule_version:'v1',position_step:'entry',sl_policy:'entry_break_even_v1',max_spread:'0.0003',max_deviation:'0.0002',max_loss_usd:'100'}};
  const half={...guard,id:'half',rule_id:'exit-stable',module:'exit',condition:{...guard.condition,threshold:'2'},
@@ -219,14 +219,24 @@ const server = http.createServer(async (req, res) => {
     return json(plan);
   }
  }
- if (process.env.MOBILE_TRANSFER_ONLY) {
+ if ((process.env.MOBILE_TRANSFER_ONLY || process.env.MOBILE_SCALE_ONLY)) {
   if(url.pathname==='/api/trading/plans') {
    const body=JSON.parse(raw);
    const alias=Object.keys(body.spec.positions)[0];
    assert.deepEqual(body.spec.takeover[alias],{plan_id:plan.id,version:2,generation:2});
    assert.equal(body.spec.positions[alias],'p1');
-   assert.deepEqual(body.spec.steps.map(s=>s.rule_id),['guard-stable','exit-stable']);
-   assert(body.spec.steps.every(s=>s.intent.position_step===alias && !s.after));
+   if(process.env.MOBILE_SCALE_ONLY) {
+    const [,,add,flat]=body.spec.steps;
+    assert.equal(add.trigger,alias);
+    assert.equal(add.requires_break_even,true);
+    assert.equal(add.intent.lots,'0.05');
+    assert.equal(add.intent.sl,'1.102');
+    assert.equal(body.spec.group_budget_usd,'80');
+    assert.deepEqual(flat.targets,[alias,add.id]);
+    assert.equal(flat.condition.threshold,'3');
+   }
+   assert.deepEqual(body.spec.steps.slice(0,2).map(s=>s.rule_id),['guard-stable','exit-stable']);
+   assert(body.spec.steps.slice(0,2).every(s=>s.intent.position_step===alias && !s.after));
    account.plans.push({...plan,id:'target',state:'draft',version:1,spec:body.spec,approved_version:null,approved_spec:null});
    return json(account.plans.at(-1));
   }
@@ -236,7 +246,9 @@ const server = http.createServer(async (req, res) => {
    return json({issues:[],version:1,approved_version:null,digest:saved.digest,review_digest:'d'.repeat(64),immediate:[],
     holdings:{[alias]:{...account.snapshot.orders[0],prior:[],basis:'entry',initial_sl:'1.09000',entry:'1.10010',from_plan:plan.id}},
     steps:saved.spec.steps.map((s,i)=>({module:s.module,alias,step_id:s.id,side:'Bid',comparison:'≥',level:i?'1.12030':'1.11020',
-      lots:i?'0.10':undefined,change:'kept',state:i?'waiting':'completed'}))});
+      lots:i===2?'0.05':i?'0.10':undefined,change:i>1?'added':'kept',state:i?'waiting':'completed',
+      ...(i===2?{stop:'1.102',worst_risk:'57',group_risk:'0',account_risk:'0',available:'80',requires_break_even:true}:{}),
+      ...(i===3?{targets:[{ticket:'12345678',lots:'0.20'},{future:true}]}:{})}))});
   }
   if(url.pathname==='/api/trading/plans/target/apply'){
    const saved=account.plans.at(-1);
@@ -394,17 +406,29 @@ const server = http.createServer(async (req, res) => {
    console.log('Mobile release passed');
    return;
   }
-  if (process.env.MOBILE_TRANSFER_ONLY) {
+  if ((process.env.MOBILE_TRANSFER_ONLY || process.env.MOBILE_SCALE_ONLY)) {
    page.setDefaultTimeout(7000);
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
    await trade.getByRole('tab',{name:'计划',exact:true}).click();
    await trade.locator('.plan-list button').first().click();
    const button=name=>dialog().getByRole('button',{name});
    await button('管理持仓').click();
+   if(process.env.MOBILE_SCALE_ONLY){
+    await dialog().getByLabel('同向加仓一次').check();
+    for(const [label,value] of [['加仓触发值','1.3'],['加仓手数','0.05'],['加仓止损','1.102'],['组风险上限','80'],
+        ['加仓有效小时','10'],['整组退出 R','3'],['最大点差','0.0003'],['最大偏差','0.0002'],['单笔风险','100'],['账户风险','400']])
+      await dialog().getByLabel(label).fill(value);
+    await shot('scale-editor');
+   }
    await button(/审阅交接 · 1 笔/).click();
    await expect(dialog()).toContainText('已完成 · Bid');
    await expect(dialog()).toContainText('沿用 · Bid');
-   await shot('handoff-carry');
+   if(process.env.MOBILE_SCALE_ONLY){
+    await expect(dialog()).toContainText('同向加仓 0.05 手');
+    await expect(dialog()).toContainText('预计最大新增风险 57 USD');
+    await expect(dialog()).toContainText('退出范围');
+    await shot('scale-review');
+   }else await shot('handoff-carry');
    await button('批准并启用管理').click();
    await expect.poll(()=>plan.state).toBe('transferred');
    assert.equal(requests.filter(r=>r.path==='/api/trading/commands').length,0);

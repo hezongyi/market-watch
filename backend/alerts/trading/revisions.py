@@ -37,7 +37,7 @@ def identify(db, plan, body):
     used = set()
     semantics = set()
     for item, step in zip(body["steps"], spec.steps, strict=True):
-        prior = inherited.get((step.intent.position_step, same_action(step))) if inherited else None
+        prior = inherited.get((step.trigger or step.intent.position_step, same_action(step))) if inherited else None
         if step.rule_id and step.rule_id not in known and step.rule_id != prior:
             fail("UNKNOWN_RULE", "规则不属于当前计划")
         key = signature(step)

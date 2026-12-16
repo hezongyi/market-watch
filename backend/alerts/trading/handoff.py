@@ -90,6 +90,11 @@ def binding(db, acct, plan, spec, alias):
 def same_action(step):
     # A new alias or the removal of an already filled entry dependency
     # must not let a completed exit execute a second time.
+    if step.module == "add":
+        # Scope is the group. Editing the alias, reference quote or ordering
+        # cannot create a second execution of the same scale-in.
+        intent = step.intent.model_copy(update={"price":None})
+        return revisions.signature(step.model_copy(update={"intent":intent,"trigger":"holding","after":None,"priority":0}))
     intent = step.intent.model_copy(update={"position_step": "holding"})
     return revisions.signature(step.model_copy(update={"intent": intent, "after": None, "priority": 0}))
 
@@ -108,15 +113,16 @@ def inherited_ids(db, plan, spec):
         if revision.spec.get("schema_version") != 2:
             continue
         for step in PlanSpec.model_validate(revision.spec).steps:
-            if not step.intent.position_step:
+            alias = step.trigger or step.intent.position_step
+            if not alias:
                 continue
-            binding = db.get(m.ConditionState, (grant.plan_id, grant.version, step.intent.position_step))
+            binding = db.get(m.ConditionState, (grant.plan_id, grant.version, alias))
             if binding and binding.evidence.get("position_id") == grant.position_id:
                 ids.setdefault((selections[grant.position_id], same_action(step)), step.rule_id)
     return ids
 
 
-def prior_rules(db, acct, pos, grant):
+def prior_rules(db, acct, pos, grant, selected=None):
     spec = PlanSpec.model_validate(db.get(m.Revision, (grant.plan_id, grant.version)).spec)
     states = {s.step_id:s.evidence for s in db.scalars(select(m.ConditionState).where(
         m.ConditionState.plan_id == grant.plan_id, m.ConditionState.version == grant.version))}
@@ -132,28 +138,34 @@ def prior_rules(db, acct, pos, grant):
         aliases.add(origin.step_id)
     if not aliases:
         fail("POSITION_CHANGED", "无法核实原始持仓引用")
+    selected = set(selected or ())
     for step in spec.steps:
+        if step.condition.capture:
+            fail("SHARED_DEPENDENCY", "请先核对待执行的一次保护")
+        if step.trigger or step.targets:
+            affected = {states.get(ref,{}).get("position_id") for ref in [step.trigger,*step.targets,step.id]}
+            affected.discard(None)
+            if pos.id in affected and not affected.issubset(selected):
+                fail("SHARED_DEPENDENCY", "整组规则涵盖其他持仓，请选择完整关联范围")
         if step.after:
             before = next(s for s in spec.steps if s.id == step.after)
             if before.intent.position_step and ((step.intent.position_step in aliases) !=
                                                 (before.intent.position_step in aliases)):
                 fail("SHARED_DEPENDENCY", "规则依赖另一笔持仓")
-        if step.intent.action == "open" and step.id not in aliases:
+        if step.intent.action == "open" and step.module != "add" and step.id not in aliases:
             fail("SHARED_DEPENDENCY", "请核对来源计划的其他入场责任")
     rules = {}
     for step in spec.steps:
-        if step.trigger or step.targets or step.module == "add" or step.condition.capture:
-            fail("SHARED_DEPENDENCY", "请先核对跨仓规则和待执行保护")
-        if step.intent.position_step not in aliases:
+        if (step.trigger or step.intent.position_step) not in aliases:
             continue
         state = states.get(step.id, {})
         command = db.scalar(select(m.Command).where(m.Command.account_id == acct.id,
             m.Command.plan_id == grant.plan_id, m.Command.version == grant.version, m.Command.step_id == step.id))
         if command and command.state != "succeeded":
             fail("RECONCILIATION_REQUIRED", "请先核实未完成指令")
-        rules[same_action(step)] = dict(step_id=step.id, rule_id=step.rule_id,
+        rules[same_action(step)] = dict(step_id=step.id, rule_id=step.rule_id, module=step.module,
             command_id=command.id if command else state.get("command_id"),
-            state="completed" if command or state.get("confirmed") else "removed")
+            state="completed" if command or state.get("confirmed") or state.get("consumed") else "removed")
     return rules
 
 
@@ -183,7 +195,7 @@ def review_batch(db, acct, plan, spec, at, result):
             anchor = pos.anchor if pos else external_anchor(order, spec.external[alias])
             anchors[alias], orders[alias] = anchor, order
             remaining[alias] = Decimal(order["lots"])
-            previous[alias] = prior_rules(db, acct, pos, grant) if pos else {}
+            previous[alias] = prior_rules(db, acct, pos, grant, spec.positions.values()) if pos else {}
             selected[alias] = dict(ticket=order["ticket"], order_hash=order_hash(order),
                 opened=order.get("open_time") or order["broker_time"], lots=order["lots"], sl=order["sl"], tp=order["tp"],
                 original_lots=anchor["lots"], entry=anchor["open_price"], initial_sl=anchor.get("risk_sl", anchor["sl"]),
@@ -209,6 +221,11 @@ def review_batch(db, acct, plan, spec, at, result):
                 continue
             if step.module == "add":
                 from .group_risk import evaluate
+                old = previous.get(step.trigger,{}).get(same_action(step))
+                if old and old["state"]=="completed":
+                    fail("RULE_CONSUMED","该加仓机会已结算，请删除重复规则")
+                if old:
+                    old["state"]="kept"
                 _, check = evaluate(db, acct, plan, spec, step, preview=True)
                 if check["state"] == "immediate" and not (step.after and step.after not in completed):
                     result["immediate"].append(step.id)
@@ -333,13 +350,14 @@ def release_review(db, acct, q):
     if not (spec.external or spec.positions or spec.attached) and spec.schema_version != 2:
         fail("UNSUPPORTED_RULE", "旧入场计划请先转成交后管理")
     items = []
-    for grant in db.scalars(select(m.Assignment).where(m.Assignment.account_id == acct.id,
-            m.Assignment.plan_id == row.id, m.Assignment.ended_at.is_(None)).order_by(m.Assignment.position_id)):
+    grants = list(db.scalars(select(m.Assignment).where(m.Assignment.account_id == acct.id,
+            m.Assignment.plan_id == row.id, m.Assignment.ended_at.is_(None)).order_by(m.Assignment.position_id)))
+    for grant in grants:
         if grant.version != row.version:
             fail("MANAGEMENT_CONFLICT", "管理版本已变化")
         pos = db.get(m.Position, grant.position_id)
         order = verified_order(db, acct, pos)
-        actions = prior_rules(db, acct, pos, grant)
+        actions = prior_rules(db, acct, pos, grant, [g.position_id for g in grants])
         pending = {a["step_id"] for a in actions.values() if a["state"] != "completed"}
         items.append(dict(ticket=pos.ticket, position_id=pos.id, generation=grant.generation,
             symbol=order["symbol"], lots=order["lots"], sl=order["sl"], tp=order["tp"],

@@ -264,3 +264,41 @@ def test_repair_above_risk_limit_only_for_strict_tightening(database,account_id)
         for stop in ["1.10300","1.10400","0"]:
             with pytest.raises(CapabilityError):
                 check_intent(acct,dict(payload,sl=stop),now_ms(),risk_limit="15")
+
+
+def test_shared_exit_requires_whole_group_for_transfer(database, account_id, tmp_path):
+    from test_trading_handoff import transfer_spec
+    terminal = MockTerminal(tmp_path / "demo.db", snapshot().model_dump())
+    _, target = handoff(database, account_id, terminal)
+    with database.begin() as db:
+        acct = service.account(db,account_id)
+        quote(acct,"1.09700")
+        pos = db.scalar(select(m.Position))
+        q = prepare(db,acct,group_exit_spec(pos),pid=target.plan_id,version=1)
+        service.apply_plan(db,acct,q)
+        quote(acct,"1.09610")
+        management.tick(db,acct)
+    roundtrip(database,account_id,terminal)
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        members=position_service.list_positions(db,acct,s.PositionQuery(account_id=account_id))["items"]
+        first, second = sorted(members,key=lambda p:Decimal(p["original_lots"]),reverse=True)
+        partial = transfer_spec(first)
+        created=service.save_plan(db,acct,s.SavePlan(account_id=account_id,expected_version=0,
+            spec=partial,idempotency_key="partial"))
+        preview=service.preview(db,acct,db.get(m.Plan,created["id"]))
+        assert "SHARED_DEPENDENCY" in preview["issues"]
+        both=transfer_spec(first)
+        both["positions"]["p2"]=second["position_id"]
+        both["takeover"]["p2"]=transfer_spec(second)["takeover"]["p1"]
+        guard=steps()[1]
+        guard.pop("after")
+        guard["intent"]["position_step"]="p2"
+        both["steps"].append(guard)
+        new=prepare(db,acct,both)
+        result=service.apply_plan(db,acct,new)
+        assert len(result["broker_review"]["orders"])==2
+        assert db.get(m.Plan,target.plan_id).state=="transferred"
+        assert db.scalar(select(m.TradingGroup)).adds==1
+        assert len(list(db.scalars(select(m.Command))))==3
+    terminal.close()

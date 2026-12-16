@@ -515,3 +515,7 @@
 .holding-list button span:last-child { margin-left:auto; text-align:end; font-variant-numeric:tabular-nums; }
 .holding-list small { display:block; color:var(--muted); margin-top:3px; }
 .holding-handoff footer button:only-child { grid-column:1 / -1; }
+.holding-handoff .scale-in-editor { display:grid; gap:12px; }
+.holding-handoff .scale-in-editor > label { display:flex; align-items:center; min-height:36px; color:inherit; }
+.holding-handoff .scale-in-editor input[type=checkbox] { width:18px; height:18px; accent-color:var(--accent); }
+.holding-handoff .scale-in-editor .trading-field-pair { align-items:end; }
