@@ -383,3 +383,46 @@ def test_unchanged_shared_exit_is_not_reported_as_removed(database,account_id,tm
         prior=preview["holdings"]["p1"]["prior"]
         assert [p["state"] for p in prior if p["group_exit"]]==["kept"]
     terminal.close()
+
+
+def test_three_members_stop_after_rejection_and_changed_remainder(database, account_id, tmp_path):
+    from test_trading_handoff import external_order, external_spec
+
+    orders = [dict(external_order(str(n)), commission="0", swap="0", profit="0") for n in (10, 11, 12)]
+    terminal = MockTerminal(tmp_path / "three.db", dict(snapshot().model_dump(), orders=orders))
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        acct.snapshot = {**acct.snapshot, "orders": orders}
+        adoption = prepare(db, acct, dict(external_spec(orders), group_external=True))
+        service.apply_plan(db, acct, adoption)
+        members = {f"p{i}": p.id for i, p in enumerate(db.scalars(select(m.Position).order_by(m.Position.id)))}
+        flat = group_exit_spec(db.scalar(select(m.Position)))["steps"][-1]
+        flat.update(trigger="p0", targets=list(members))
+        flat["intent"]["position_step"] = "p0"
+        body = dict(spec(), schema_version=2, positions=members, steps=[flat])
+        q = prepare(db, acct, body, pid=adoption.plan_id, version=1)
+        service.apply_plan(db, acct, q)
+        quote(acct, "1.09100")
+        management.tick(db, acct)
+    roundtrip(database, account_id, terminal)
+    terminal.close()
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        management.tick(db, acct)
+        frame = bridge.dispatch(db, acct, 1)
+        bridge.receipt(db, acct, 1, s.Receipt(command_id=frame["command_id"], state="rejected",
+                                            evidence={"reason": "synthetic"}))
+    for _ in range(2):
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            progress = db.get(m.ConditionState, (q.plan_id, q.version, "flat"))
+            third = progress.evidence["targets"][2]["ticket"]
+            acct.snapshot = {**acct.snapshot, "orders": [
+                dict(o, lots="0.05") if o["ticket"] == third else o for o in acct.snapshot["orders"]]}
+            management.tick(db, acct)
+            assert db.get(m.Plan, q.plan_id).state == "stopped"
+            first, second, last = progress.evidence["targets"]
+            assert first["confirmed"] and first["state"] == "succeeded"
+            assert second["state"] == "rejected" and not last.get("command_id")
+            assert len(list(db.scalars(select(m.Command)))) == 2
+            assert not bridge.dispatch(db, acct, 1)

@@ -409,7 +409,7 @@ def test_v23_upgrade_and_application_rollback_preserve_legacy_evidence(pg):
     assert evidence_hash() == original
 
 
-def test_competing_position_transfers(pg, tmp_path):
+def test_competing_position_transfers(pg, tmp_path, monkeypatch):
     from alerts.capabilities.context import CapabilityError
     from alerts.trading import positions
     from alerts.trading.schemas import PositionQuery
@@ -435,6 +435,25 @@ def test_competing_position_transfers(pg, tmp_path):
         acct = service.account(db, aid)
         item, = positions.list_positions(db, acct, PositionQuery(account_id=aid))["items"]
         proposals = [prepare(db, acct, transfer_spec(item)) for _ in range(2)]
+    # Abort after the old interval was closed and flushed, before commit.
+    original_event = service.event
+
+    def interrupt(db, acct, kind, *args, **kwargs):
+        if kind == "position_transferred":
+            db.flush()
+            assert not db.scalar(select(m.Assignment).where(m.Assignment.plan_id == second.plan_id,
+                                                           m.Assignment.ended_at.is_(None)))
+            raise RuntimeError("interrupt transfer")
+        return original_event(db, acct, kind, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "event", interrupt)
+        with pytest.raises(RuntimeError, match="interrupt transfer"), factory.begin() as db:
+            service.idempotent(db, service.account(db, aid), proposals[0], service.apply_plan)
+    with factory.begin() as db:
+        owner, = db.scalars(select(m.Assignment).where(m.Assignment.ended_at.is_(None)))
+        assert owner.plan_id == second.plan_id and owner.generation == 3
+        assert db.get(m.Plan, second.plan_id).state == "active"
     barrier = threading.Barrier(2)
 
     def apply(q):
@@ -452,5 +471,9 @@ def test_competing_position_transfers(pg, tmp_path):
     with factory.begin() as db:
         owner, = db.scalars(select(m.Assignment).where(m.Assignment.ended_at.is_(None)))
         assert owner.generation == 4 and owner.plan_id in results
+        winner = next(q for q in proposals if q.plan_id == owner.plan_id)
+        replay = service.idempotent(db, service.account(db, aid), winner, service.apply_plan)
+        assert replay["id"] == owner.plan_id
+        assert len(list(db.scalars(select(m.Assignment)))) == 4
         assert all(db.get(m.Plan, q.plan_id).state == "transferred" for q in (first, second))
         assert len(list(db.scalars(select(m.Command)))) == 2

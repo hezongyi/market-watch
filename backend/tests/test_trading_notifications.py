@@ -46,3 +46,58 @@ def test_trade_result_projects_once_and_receipt_does_not_execute(database, accou
         acknowledge(db, ident)
         assert db.scalar(select(m.Command.state)) == 'accepted'
         assert db.scalar(select(func.count()).select_from(m.Command)) == 1
+
+
+def test_offline_protection_delivery_retry_keeps_one_broker_action(database, account_id, tmp_path, monkeypatch):  # noqa: F811
+    import json
+
+    import httpx
+    from alerts import notify
+    from alerts.trading import management
+    from test_notify import configure
+    from test_trading_commands import snapshot
+    from test_trading_management import roundtrip
+    from test_trading_revisions import open_once, quote
+
+    from adapters.mt4.agent.mock import MockTerminal
+
+    configure(monkeypatch)
+    terminal = MockTerminal(tmp_path / "offline.db", snapshot().model_dump())
+    q = open_once(database, account_id, terminal, notify=True)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        service.apply_plan(db, acct, q)
+        quote(acct, "1.09700")
+        management.tick(db, acct)
+    roundtrip(database, account_id, terminal)
+    terminal.close()
+    with database.begin() as db:
+        cmd, = db.scalars(select(m.Command).where(m.Command.version == 2))
+        assert cmd.state == "succeeded" and cmd.payload["action"] == "modify"
+        row, = db.scalars(select(Outbox))
+        ident = row.notification_id
+        note = db.get(Notification, ident)
+        assert note.payload["context"]["command_id"] == cmd.id
+        assert note.payload["context"]["plan_id"] == q.plan_id
+    clicks = []
+
+    def send(request):
+        clicks.append(json.loads(request.content)["click"])
+        if len(clicks) == 1:
+            raise httpx.ReadTimeout("response lost", request=request)
+        return httpx.Response(200, json={"id": "retried"})
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as client:
+        assert notify.deliver_once(client)
+        with database.begin() as db:
+            row, = db.scalars(select(Outbox))
+            assert row.status == "pending"
+            row.next_at = 0
+            management.tick(db, service.account(db, account_id))
+        assert notify.deliver_once(client)
+        assert not notify.deliver_once(client)
+    assert clicks == [notify.notification_link("trading", notification_id=ident)] * 2
+    with database.begin() as db:
+        row, = db.scalars(select(Outbox))
+        assert row.status == "accepted" and row.attempts == 2
+        assert db.scalar(select(func.count()).select_from(m.Command)) == 2

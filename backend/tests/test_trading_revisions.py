@@ -48,7 +48,7 @@ def test_module_matrix():
             assert len(s.PlanSpec.model_validate(fields).steps) == n
 
 
-def open_once(database, aid, terminal):
+def open_once(database, aid, terminal, *, notify=False):
     with database.begin() as db:
         acct = service.account(db, aid)
         entry = steps()[0]
@@ -65,6 +65,8 @@ def open_once(database, aid, terminal):
         acct = service.account(db, aid)
         assert service.submit_command(db, acct, q)["id"] == first["id"]
         candidate = dict(draft["spec"], schema_version=2, steps=[steps()[i] for i in (0,1,3)])
+        if notify:
+            candidate["notify_ntfy"] = True
         result = service.save_plan(db, acct, s.SavePlan(account_id=aid, plan_id=pid, expected_version=1,
             idempotency_key="change", spec=candidate))
         with pytest.raises(CapabilityError) as err:
