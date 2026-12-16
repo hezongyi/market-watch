@@ -1,3 +1,5 @@
+import { bindRecipe } from "./recipeBinding";
+import type { ScaleIn } from "./ScaleInRules";
 import { useRef, useState } from "react";
 import { errorMessage } from "../../api";
 import MobileSelect from "../MobileSelect";
@@ -9,27 +11,8 @@ import { trading, type Plan, type Recipe, type Step } from "./trading";
 const labels = {entry:"入场", protection:"保护", add:"加仓", exit:"平仓"};
 const moduleOf = (s:Step) => s.module ?? ({open:"entry",cancel:"entry",modify:"protection",close:"exit"} as const)[s.intent.action];
 
-function managementRules(item:Recipe): Rule[] | undefined {
-  const {slots,steps} = item.body;
-  if (slots.length !== 1 || steps.length > 10) return;
-  const rules:Rule[] = [];
-  for (const s of steps) {
-    const {intent:i,condition:c} = s;
-    if (s.after || s.trigger || s.targets?.length || s.priority || !c ||
-        i.position_step !== slots[0] || (s.dependency && s.dependency !== slots[0]) ||
-        !["at_or_above","at_or_below"].includes(c.kind)) return;
-    const unit = c.source==="mt4_r_v1" ? "r" : c.kind==="at_or_below" ? "below" : "above";
-    if (unit==="r" && c.kind!=="at_or_above") return;
-    const action = i.sl_policy==="entry_break_even_v1" ? "be" : i.close_remaining ? "all" : i.original_fraction ? "part" : "";
-    const percent = Math.round(Number(i.original_fraction)*100);
-    if (!action || (action==="part" && percent/100!==Number(i.original_fraction))) return;
-    rules.push({unit,action,percent:action==="part"?String(percent):"",value:c.threshold??""});
-  }
-  return rules;
-}
-
-type Props = {accountId:string; disabled:boolean; plan?:Plan; apply?(item:Recipe,rules:Rule[]):void};
-export default function PlanTemplates({accountId,disabled,plan,apply}:Props) {
+type Props = {accountId:string; disabled:boolean; plan?:Plan; marketSide?:string; apply?(item:Recipe,rules:Rule[],scale?:ScaleIn):void};
+export default function PlanTemplates({accountId,disabled,plan,apply,marketSide}:Props) {
   const [items,setItems] = useState<Recipe[]>();
   const [cursor,setCursor] = useState<number|null>(null);
   const [busy,setBusy] = useState(false);
@@ -83,9 +66,9 @@ export default function PlanTemplates({accountId,disabled,plan,apply}:Props) {
     </> : <>
       {!items.length && <small>暂无模板，可从计划详情保存。</small>}
       {items.map(t=>{
-        const rules=managementRules(t);
-        return <Button type="button" variant="outline" disabled={blocked||!rules} key={t.template_id}
-          onClick={()=>rules&&apply?.(t,rules)}>{t.name} · v{t.version} · {rules?rules.length+" 条规则":"需另行绑定"}</Button>;
+        const binding=bindRecipe(t,marketSide);
+        return <Button type="button" variant="outline" disabled={blocked||typeof binding==="string"} key={t.template_id}
+          onClick={()=>typeof binding!=="string"&&apply?.(t,binding.rules,binding.scale)}>{t.name} · v{t.version} · {typeof binding==="string"?binding:t.body.steps.length+" 条规则"}</Button>;
       })}
     </>}
     {cursor!=null && <Button type="button" variant="plain" disabled={blocked} onClick={()=>void run(()=>load(cursor))}>更多模板</Button>}

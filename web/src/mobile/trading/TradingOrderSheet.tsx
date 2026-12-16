@@ -79,13 +79,16 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
       const now = Date.now(), deadline = now + Number(hours) * 3600000, until = now + Number(days) * 86400000;
       if ((exits.length || scale) && (!Number.isInteger(Number(days)) || Number(days) < 1 || (capture && until < deadline)))
         throw new Error("管理天数须为正整数，并覆盖入场期限");
-      if(market && (exits.length||scale)){
+      if(market && (exits.length||scale||recipe)){
         const spec:Spec={schema_version:2,title:symbol+" · "+(type==="buy"?"买入":"卖出")+"与持仓管理",
           entry_deadline:now+Math.round(Number(minutes)*60000),expires_at:until,max_account_risk_usd:risk,
           notify_ntfy:true,steps:[{id:"entry",module:"entry",intent}]};
         for(const row of exits)spec.steps.push({...row,module:row.intent.action==="modify"?"protection":"exit"});
-        if(recipe)spec.template_source={template_id:recipe.template_id,version:recipe.version,instances:[exits.map(s=>s.id)]};
         if(scale)addScale(spec,"entry",basis,scale,instrument.version,spread,deviation,loss);
+        if(recipe){
+          const bound=recipe.body.steps[0].module==="entry"?spec.steps:exits;
+          spec.template_source={template_id:recipe.template_id,version:recipe.version,instances:[bound.map(s=>s.id)]};
+        }
         request.current={account_id:account.id,expected_version:0,idempotency_key:keys.current.save,spec};
       }else request.current = manage && order ? { account_id: account.id, expected_version: 0, idempotency_key: keys.current.save,
         spec: { title: `${symbol} · 持仓托管 #${order.ticket}`, expires_at: until, notify_ntfy: true,
@@ -162,18 +165,22 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
         </>}
         {market && <details className="trading-history" open={expanded} onToggle={e=>setExpanded(e.currentTarget.open)}>
           <summary>成交后管理（可选）</summary>
-          {!rules.length&&<PlanTemplates accountId={account.id} disabled={locked} apply={(t,v)=>{setRecipe(t);setRules(v);dirty.current=true;stateChanged(true,false);}}/>}
-          {recipe&&<p>{recipe.name} · v{recipe.version}</p>}
-          <PositionRules rules={rules} disabled={locked} change={v=>{
+          {!rules.length&&!scale&&!recipe&&<PlanTemplates marketSide={type} accountId={account.id} disabled={locked} apply={(t,v,a)=>{setRecipe(t);setRules(v);setScale(a);dirty.current=true;stateChanged(true,false);}}/>}
+          {recipe&&<p>{recipe.name} · v{recipe.version} · 价格、手数与额度需重新填写</p>}
+          <PositionRules fixed rules={rules} disabled={locked} change={v=>{
             if(v.length!==rules.length||v.some((r,i)=>r.action!==rules[i].action||r.unit!==rules[i].unit))setRecipe(undefined);
             setRules(v);dirty.current=true;stateChanged(true,false);
           }}/>
-          <ScaleInRules key={symbol+type} order={basis} disabled={locked} valueAtStart={scale} change={v=>{setScale(v);dirty.current=true;stateChanged(true,false);}}/>
+          <ScaleInRules key={symbol+type+String(!!scale)} order={basis} disabled={locked} valueAtStart={scale} change={v=>{
+            if(recipe?.body.steps[0]?.module==="entry" && (!v || !scale || v.unit!==scale.unit ||
+              v.protection!==scale.protection || v.sizing!==scale.sizing || v.exitMode!==scale.exitMode ||
+              !!v.closeR!==!!scale.closeR))setRecipe(undefined);
+            setScale(v);dirty.current=true;stateChanged(true,false);}}/>
           {(!!rules.length||scale)&&field("watch-days","管理天数（从现在起）",days,setDays)}
         </details>}
         {(manage || capture) && <>
           {manage && order && <p>{order.symbol} · {Number(order.lots)} 手 · 入场 {formatPrice(order.open_price)} · 止损 {formatPrice(order.sl)}</p>}
-          <PositionRules rules={rules} disabled={locked} change={v => { setRules(v); dirty.current = true; stateChanged(true, false); }} />
+          <PositionRules fixed rules={rules} disabled={locked} change={v => { setRules(v); dirty.current = true; stateChanged(true, false); }} />
           {!!rules.length && field("watch-days", "管理天数（从现在起）", days, setDays)}
         </>}
         <Button type="submit" disabled={busy || !online || (manage && !rules.length) || (capture && !source)}>下一步：风险限制</Button>

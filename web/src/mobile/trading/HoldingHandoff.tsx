@@ -182,7 +182,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
           <p>沿用逐笔保护和平仓规则。转出时请核对加仓和整组退出是否停用。券商止损保持不变。</p>
           {!rules.length && <PlanTemplates accountId={account.id} disabled={blocked} apply={(t,v)=>{touch();setRecipe(t);setRules(v);}}/>}
           {recipe && <p>{recipe.name} · v{recipe.version} · 按本次持仓重新计算</p>}
-          <PositionRules rules={rules} change={v=>{touch();if(v.length!==rules.length||v.some((r,i)=>r.action!==rules[i].action||r.unit!==rules[i].unit))setRecipe(undefined);setRules(v);}} disabled={blocked}/>
+          <PositionRules fixed rules={rules} change={v=>{touch();if(v.length!==rules.length||v.some((r,i)=>r.action!==rules[i].action||r.unit!==rules[i].unit))setRecipe(undefined);setRules(v);}} disabled={blocked}/>
         </section>
         {selected.length===1 && first.position?.manager_plan_id && <ScaleInRules key={first.ticket} order={first} disabled={blocked} change={v=>{touch();setScale(v);}}/>}
         {(!!rules.length||scale) && <>

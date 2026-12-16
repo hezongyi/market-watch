@@ -266,9 +266,22 @@ const server = http.createServer(async (req, res) => {
   }
  }
  if(process.env.MOBILE_INITIAL_ONLY){
+  if(url.pathname==='/api/trading/templates'){
+   const condition=threshold=>({kind:'at_or_above',source:'mt4_r_v1',threshold});
+   return json({next_cursor:null,items:[{template_id:'combo',version:2,name:'组合示例',body:{slots:[],steps:[
+    {id:'r1',module:'entry',intent:{action:'open',order_type:'buy'},condition:{kind:'immediate'}},
+    {id:'r2',module:'protection',after:'r1',intent:{action:'modify',position_step:'r1',sl_policy:'entry_break_even_v1'},condition:condition('1')},
+    {id:'r3',module:'add',trigger:'r1',requires_break_even:true,intent:{action:'open',order_type:'buy'},condition:condition('1.3')},
+    {id:'r4',module:'exit',trigger:'r1',targets:['r1','r3'],intent:{action:'close',position_step:'r1',close_remaining:true},condition:condition('3')}
+   ]}}]});
+  }
   if(url.pathname==='/api/trading/plans'){
    const body=JSON.parse(raw);
    assert.deepEqual(body.spec.steps.map(s=>s.module),['entry','protection','add','exit']);
+   if(process.env.MOBILE_COMBO_TEMPLATE){
+    assert.equal(body.spec.steps[1].after,'entry');
+    assert.deepEqual(body.spec.template_source,{template_id:'combo',version:2,instances:[body.spec.steps.map(s=>s.id)]});
+   }
    assert.equal(body.spec.steps[2].trigger,'entry');
    assert.equal(body.spec.steps[2].intent.sl,'1.102');
    assert.deepEqual(body.spec.steps[3].targets,['entry',body.spec.steps[2].id]);
@@ -438,9 +451,17 @@ const server = http.createServer(async (req, res) => {
    await button(/即时交易/).click();
    await fill([['手数','0.10'],['市价参考','1.10010'],['止损','1.09000']]);
    await dialog().getByText(/成交后管理（可选）/).click();
-   await button('添加持仓规则').click();
-   await fill([['触发值','1']]);
-   await dialog().getByLabel('同向加仓一次').check();
+   if(process.env.MOBILE_COMBO_TEMPLATE){
+    await button('从我的模板添加').click();
+    await button(/组合示例/).click();
+    await expect(dialog().getByLabel('加仓触发值')).toHaveValue('1.3');
+    await expect(dialog().getByLabel('加仓止损')).toHaveValue('');
+    await expect(dialog().getByLabel('整组退出 R（可选）')).toHaveValue('3');
+   }else{
+    await button('添加持仓规则').click();
+    await fill([['触发值','1']]);
+    await dialog().getByLabel('同向加仓一次').check();
+   }
    await fill([['加仓触发值','1.3'],['加仓手数','0.05'],['加仓止损','1.102'],['组风险上限（USD）','200'],
      ['加仓有效小时','10'],['整组退出 R（可选）','3']]);
    await button(/下一步/).click();
