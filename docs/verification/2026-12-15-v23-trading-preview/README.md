@@ -70,3 +70,27 @@ git show dfc4ba55:web/src/mobile/trading/plan-prototype-v23/visual.mjs
 ## 后续接入
 
 真实交易结果依照服务端、券商与历史记录核验。独立检查真机的系统字体、键盘、安全区、WebView 返回和手势。此次设计确认没有接入券商、改动 OMS 执行或部署应用。
+
+## 正式路由复验入口
+
+在完整网页镜像解出的静态目录旁准备与源码一致的 web/tests 和 node_modules。在隔离浏览器容器的 web 工作目录执行以下命令。基准目录来自固定预览提交，输出目录必须是新目录。
+
+```bash
+MOBILE_TRADING_DIST=/path/to/dist node tests/mobile-oms-matrix.cjs /reference/baseline.json /out/run
+node /reference/compare.mjs /reference/frames /out/run/frames /out/run/diff
+```
+
+第一步在正式路由使用合成 HTTP 响应，保留各交互路径的原始截图、420 张同名图和 sources.json。第二步对每张参考图验证摘要，再逐像素比较，任何差异都会返回非零状态。按 comparison.json 区分缺图、尺寸和像素差异。名单一致不能替代逐图复核。当前成交时间、账户和交易明细包含与原型不同的数据，测试另含超长标题、大金额、费用缺失及真实图表组件。
+
+### 47fc3c3d 的正式路由结果
+
+同名图 420 张，缺图 0，尺寸不符 0，有像素差异 420。原型摘要保持不变。[逐图差异像素数和正式图 RGBA 摘要](47fc3c3d/comparison.csv)可按文件名查阅。浏览器场景使用脱敏合成数据。以下为该轮抽查结果。
+
+| 画面 | 复核结果 |
+| --- | --- |
+| [主详情](47fc3c3d/375-light-14-main.png) · [过程记录](47fc3c3d/375-light-14-timeline.png) · [管理持仓](47fc3c3d/375-light-14-positions.png) | 下一动作、预计手数、有效止损和规则顺序可核对。正式抽屉按内容定高，事件较少时背景露出更多。 |
+| [订单列表](47fc3c3d/375-light-14-orders.png) · [订单详情](47fc3c3d/375-light-14-ticket.png) · [小屏大字](47fc3c3d/320-dark-21-ticket.png) | 用净浮盈、R、当前风险和管理关系替代首屏券商字段堆叠。费用与券商字段在折叠项内。合约估算不计滑点。 |
+| [手工减仓](47fc3c3d/375-light-14-orderReview.png) · [冲突](47fc3c3d/375-light-14-conflict.png) | 托管规则受影响时明确勾选。正式页保留版本、额度和指令细节，不填入无法确认的交易成本。冲突页明确显示审阅时持仓，须重新审阅。 |
+| [按订单](47fc3c3d/375-light-14-history.png) · [按计划](47fc3c3d/375-light-14-replay.png) | 原型按示例时间排布。正式页汇总跟随实际查询范围，复盘按逻辑持仓分段。测试专门使用超长标题和超大金额验证折行。 |
+
+以上只能证明正式路由覆盖及交互结果。未通过一比一像素比对。真实 WebView 的系统返回、触摸和系统字体渲染需单列验收。
