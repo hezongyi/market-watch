@@ -137,13 +137,14 @@ function Plot({ data, currency, active }: { data: Point[]; currency: string; act
   </>;
 }
 
-export default function EquityChart({ session, accountId, currency, active, year, hour, complete, refresh, archived=false }: {
-  archived?:boolean; session: TradingSession; accountId: string; currency: string; active: boolean; year: number; hour: number; complete: boolean; refresh: number;
+export default function EquityChart({ session, accountId, accountIds, currency, active, year, hour, complete, refresh, archived=false }: {
+  archived?:boolean; session: TradingSession; accountId: string; accountIds?: string[]; currency: string; active: boolean; year: number; hour: number; complete: boolean; refresh: number;
 }) {
   const [period, setPeriod] = useState<EquityPeriod>("6m"), [chosenYear, setYear] = useState(year);
   const [legendOpen, setLegendOpen] = useState(false);
   const [yearsOpen, setYearsOpen] = useState(false);
-  const cacheKey = JSON.stringify([accountId, period, period === "year" ? chosenYear : null]);
+  const accountIdsKey=accountIds?.join(",")??"";
+  const cacheKey = JSON.stringify([accountIdsKey || accountId, period, period === "year" ? chosenYear : null]);
   const [, updated] = useState(0);
   const result = session.histories.get(cacheKey);
   const [error, setError] = useState(""), [retry, setRetry] = useState(0);
@@ -153,7 +154,7 @@ export default function EquityChart({ session, accountId, currency, active, year
     if (!active) return;
     const controller = new AbortController();
     setError("");
-    void trading.history(accountId, period, chosenYear, controller.signal).then(data => {
+    void trading.history(accountId, period, chosenYear, controller.signal, accountIdsKey ? accountIdsKey.split(",") : undefined).then(data => {
       if (controller.signal.aborted) return;
       session.histories.set(cacheKey, data);
       updated(n => n + 1);
@@ -161,7 +162,7 @@ export default function EquityChart({ session, accountId, currency, active, year
       if (archived && period!=="year" && data.years.length && !data.years.includes(chosenYear)) setYear(data.years[0]);
     }).catch(e => { if (!controller.signal.aborted) setError(errorMessage(e)); });
     return () => controller.abort();
-  }, [active, session, cacheKey, accountId, period, chosenYear, hour, complete, refresh, retry]);
+  }, [active, session, cacheKey, accountId, accountIdsKey, period, chosenYear, hour, complete, refresh, retry]);
   const data = useMemo(() => points(result), [result]);
   const labels = { "30": "30天", "3m": "3月", "6m": "6月", year: "年度" };
   return <section className="equity-history" aria-label="权益趋势">

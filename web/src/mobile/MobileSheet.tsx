@@ -4,7 +4,8 @@ import { useWatchOverlays, WatchDrawer } from "./WatchOverlays";
 
 export type MobileSheetProps = {
   title: string;
-  description?: string;
+  className?: string;
+  description?: ReactNode;
   headerActions?: ReactNode;
   dirty?: boolean;
   open?: boolean;
@@ -25,6 +26,7 @@ export default function MobileSheet(props: MobileSheetProps) {
 
 function NativeMobileSheet({
   title,
+  className,
   description,
   dirty = false,
   onBack,
@@ -63,7 +65,7 @@ function NativeMobileSheet({
   return (
     <dialog
       ref={dialog}
-      className="mobile-sheet"
+      className={className ? `mobile-sheet ${className}` : "mobile-sheet"}
       aria-labelledby={label}
       data-mobile-dirty={dirty || undefined}
       onCancel={(event) => {

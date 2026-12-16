@@ -13,7 +13,7 @@ export default function TradingHistoryPanel({account,filters,monthly,clearMonth,
 }) {
   const [mode,setMode]=useState<"orders"|"plans">("orders");
   useEffect(()=>{if(monthly)setMode("orders");},[monthly]);
-  const canShowPlans=!monthly&&filters.group==="closed";
+  const canShowPlans=!account.archive_account_ids&&!monthly&&filters.group==="closed";
   return <section className="trading-history-view">
     <div className="trading-history-switch" role="group" aria-label="历史查看方式">
       <Button variant={mode==="orders"?"default":"outline"} aria-pressed={mode==="orders"} onClick={()=>setMode("orders")}>按订单</Button>

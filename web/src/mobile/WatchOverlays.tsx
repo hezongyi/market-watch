@@ -52,7 +52,7 @@ export function WatchDrawer(props: MobileSheetProps) {
   // Keep the last open view during exit; don't flash another panel or empty its form.
   const lastOpen = useRef(props);
   if (open) lastOpen.current = props;
-  const { title, description, headerActions, children, dirty, close, onClosed, fullHeight, dismissible = true } = lastOpen.current;
+  const { title, className, description, headerActions, children, dirty, close, onClosed, fullHeight, dismissible = true } = lastOpen.current;
   const popup = useRef<HTMLDivElement>(null);
   const opened = useRef(false);
   if (open) opened.current = true;
@@ -88,7 +88,7 @@ export function WatchDrawer(props: MobileSheetProps) {
         ref={popup}
         keepMounted={retain}
         container={host.container}
-        className="mobile-sheet mobile-control-drawer"
+        className={className ? `mobile-sheet mobile-control-drawer ${className}` : "mobile-sheet mobile-control-drawer"}
         data-mobile-overlay={open ? "true" : undefined}
         data-mobile-dirty={open && dirty || undefined}
         data-full-height={fullHeight || undefined}

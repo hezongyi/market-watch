@@ -21,6 +21,20 @@ def review_account(db, account_id, ctx):
     return authorized(db, db.get(m.Account, account_id), account_id, ctx, write=False, allow_unknown=False)
 
 
+def review_archive_accounts(db, account_id, account_ids, ctx):
+    """Authorize a bounded archive-only account scope for combined history views."""
+    ids = list(dict.fromkeys(account_ids or [account_id]))
+    if not ids or len(ids) > 100 or account_id not in ids:
+        fail("INVALID_ARGUMENT", "Invalid archived account scope")
+    accounts = [review_account(db, ident, ctx) for ident in ids]
+    if any(acct.identity["environment"] != "archived" for acct in accounts):
+        fail("FORBIDDEN", "Combined history only supports archived accounts")
+    currencies = {acct.identity.get("currency") for acct in accounts}
+    if len(currencies) != 1:
+        fail("INVALID_ARGUMENT", "Archived accounts must use the same currency")
+    return accounts
+
+
 def authorized(db, row, account_id, ctx, *, write, allow_unknown):
     if row is None:
         fail("NOT_FOUND", "Unknown trading account")

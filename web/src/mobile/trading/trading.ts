@@ -48,7 +48,7 @@ export type EquityDay = { day: number; as_of: number; realized_pl?: string; sour
   equity: string | null; real_equity: string | null; reason: string | null };
 export type EquityPeriod = "30" | "3m" | "6m" | "year";
 export type EquityHistory = { series?:string; annual?: { peak: string; peak_at: number } | null; start: number; end: number; years: number[]; items: EquityDay[] };
-export type Account = { capture_sources?: Record<string, CaptureSource>; generation?: number; equity_risk?: EquityRisk; id: string; display_login?: string; enabled?: boolean; archive_first_year?: number | null; identity: { broker: string; server: string; login: string; environment: string; currency: string };
+export type Account = { capture_sources?: Record<string, CaptureSource>; generation?: number; equity_risk?: EquityRisk; id: string; display_login?: string; enabled?: boolean; archive_first_year?: number | null; archive_account_ids?: string[]; archive_brokers?: string[]; identity: { broker: string; server: string; login: string; environment: string; currency: string };
   direct_entry?: { enabled: boolean; risk_usd: string; account_risk_usd?: string; daily_limit: number; used: number; remaining: number; reset_at?: number };
   page?: { positions_total?:number;pending_total?:number;watching_total?:number;orders_total: number; history_total: number; plans_total: number; next_order_offset: number | null; next_history_offset: number | null; next_plan_offset: number | null };
   observed_at: number | null; blockers: string[]; plans: Plan[];
@@ -150,8 +150,11 @@ export class TradingSession {
 export type PendingAmendment = {draft: Plan; review: AmendmentReview; key: string};
 
 export const trading = {
-  history: (accountId: string, period: EquityPeriod, year: number, signal: AbortSignal) =>
-    api<EquityHistory>(`/trading/equity/history?${new URLSearchParams({ account_id: accountId, period, year: String(year), granularity: "day" })}`, undefined, signal),
+  history: (accountId: string, period: EquityPeriod, year: number, signal: AbortSignal, accountIds?: string[]) => {
+    const query = new URLSearchParams({ account_id: accountIds?.[0] ?? accountId, period, year: String(year), granularity: "day" });
+    accountIds?.forEach(id => query.append("account_ids", id));
+    return api<EquityHistory>(`/trading/equity/history?${query}`, undefined, signal);
+  },
   setEquityYear: (account_id: string, year: number | null, expected_year: number | null, idempotency_key: string) =>
     api<EquityRisk>("/trading/equity/reference", { account_id, year, expected_year, idempotency_key }),
   resumeEquity: (account_id: string, paused_at: number, idempotency_key: string) =>

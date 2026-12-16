@@ -13,7 +13,7 @@ export function EntryGroup({children}:{children:ReactNode}) {
 }
 
 export function EntryRow({icon: Icon, title, hint, end, onClick, disabled, selected}:{
-  icon?: LucideIcon; title:string; hint?:ReactNode; end?:ReactNode;
+  icon?:LucideIcon; title:string; hint?:ReactNode; end?:ReactNode;
   onClick?(): void; disabled?: boolean; selected?: boolean;
 }) {
   const content = <>

@@ -374,28 +374,27 @@ export default function PlanEntrySheet({ account, templateStart, initialTemplate
   }
 
   return <div className="mobile-trading">
-    <div className="trading-context"><strong>新建交易计划</strong>
-      <small>{account.identity.currency} {accountMode(account)}账户 · 挂单入场 · 成交后托管</small></div>
+    <div className="trading-context">
+      <h3>{capture ? "条件值守 · 回撤做空" : "动态挂单"}</h3>
+      <small>{account.identity.currency} {accountMode(account)}账户 · 挂单入场 · 成交后托管</small>
+    </div>
     <form className="trading-form" onSubmit={e => { e.preventDefault(); void perform(saveForReview); }}>
-      <h3>计划入场</h3>
       {recipe && <p className="trading-review">已套用模板：<strong>{recipe.name}</strong> · v{recipe.version}
         <Button type="button" variant="plain" disabled={busy}
           onClick={() => { setRecipe(undefined); setRules([]); setScale(undefined); touch(); }}>清除模板</Button></p>}
-      <div className="trading-field-pair">
-        <Field><FieldLabel htmlFor="plan-symbol">品种</FieldLabel><MobileSelect id="plan-symbol" disabled={busy} label="交易品种"
+      <Field><FieldLabel htmlFor="plan-symbol">品种</FieldLabel><MobileSelect id="plan-symbol" disabled={busy} label="交易品种"
           value={symbol} onChange={v => {
             edit(setSymbol, v);
             setTarget(""); setSl(""); setTp(""); setLots("");
             setSpread(defaults[v]?.spread || ""); setDeviation(defaults[v]?.deviation || "");
             setRecipe(undefined); setRules([]); setScale(undefined);
           }} items={instruments.map(i => ({ value: i.symbol, label: i.symbol }))} /></Field>
-        <Field><FieldLabel htmlFor="plan-mode">入场方式</FieldLabel><MobileSelect id="plan-mode" disabled={busy || !!recipe}
+      <Field><FieldLabel htmlFor="plan-mode">入场方式</FieldLabel><MobileSelect id="plan-mode" disabled={busy || !!recipe}
           label="入场方式" value={mode} onChange={v => {
             edit(setMode, v as "pending" | "capture");
             if (v === "capture") { setRecipe(undefined); setRules([]); setScale(undefined); }
             setStage("form");
           }} items={[{ value: "pending", label: "挂单入场" }, { value: "capture", label: "条件值守 · 回撤做空" }]} /></Field>
-      </div>
       {capture ? <>
         <div className="trading-field-pair">
           <Field><FieldLabel htmlFor="plan-timeframe">周期</FieldLabel><MobileSelect id="plan-timeframe" disabled={busy}
@@ -433,12 +432,14 @@ export default function PlanEntrySheet({ account, templateStart, initialTemplate
           {field("plan-lots", "手数", lots, setLots)}
         </div>
       </>}
-      {quote && <p className="more-description">Bid {formatPrice(quote.bid)} · Ask {formatPrice(quote.ask)} · {quote.observed_at ? displayTime(quote.observed_at, true) : "时间未知"}</p>}
-      {capture && <div className="trading-review"><strong>条件值守</strong> · {timeframe} 前低下方自动挂空 · 成交后按规则托管</div>}
-      {!capture && <div className="trading-review" aria-live="polite">
-        <strong>挂单方式</strong> · {phrase || "填写方向与目标价后自动生成"}
-        {derived && <small> · {pendingSide[derived]} · 系统自动按价格关系确定挂单，批准后保持</small>}
-      </div>}
+      <div className="plan-entry-callout" aria-live="polite">
+        <strong>{capture ? `条件值守 · ${timeframe} 前低下方自动挂空` : "挂单方式"}</strong>
+        {capture ? <p>前一根收盘低点下方挂空，高点上方止损，两侧各留 0.3 × ATR14。
+          {timeframe === "M1" && " M1 仅用于模拟账户快速验收。"} {!captureSource && " 此品种没有唯一可用的自建行情源。"}</p>
+          : <p>{phrase || "填写方向与目标价后自动生成"}
+            {derived && ` · ${pendingSide[derived]} · 系统自动按价格关系确定挂单，批准后保持`}</p>}
+        {quote && <small>Bid {formatPrice(quote.bid)} · Ask {formatPrice(quote.ask)} · {quote.observed_at ? displayTime(quote.observed_at, true) : "时间未知"}</small>}
+      </div>
       <div className="trading-field-pair">
         <Field><FieldLabel htmlFor="plan-hours">挂单有效（小时）</FieldLabel><MobileSelect id="plan-hours" disabled={busy} label="挂单有效小时"
           value={hours} onChange={v => edit(setHours, v)} items={hoursOptions.map(v => ({ value: v, label: v + " 小时" }))} /></Field>
@@ -462,9 +463,11 @@ export default function PlanEntrySheet({ account, templateStart, initialTemplate
         {field("plan-spread", "最大点差", spread, setSpread)}
         {field("plan-deviation", "最大成交偏离", deviation, setDeviation)}
       </div>
-      <Button type="submit" disabled={busy || !online || (capture ? !captureSource || !(Number(chase) > 0) : !derived)}>
-        {busy ? "正在预检…" : "保存并审阅"}
-      </Button>
+      <div className="mobile-sheet-actions">
+        <Button type="submit" disabled={busy || !online || (capture ? !captureSource || !(Number(chase) > 0) : !derived)}>
+          {busy ? "正在预检…" : "保存并审阅"}
+        </Button>
+      </div>
       {error && <p role="alert" className="mobile-inline-error">{error}</p>}
     </form>
   </div>;

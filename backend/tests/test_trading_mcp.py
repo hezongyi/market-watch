@@ -10,6 +10,7 @@ from alerts.mcp.adapter import write_operation
 from alerts.storage import AgentCredential, LoginSession, now_ms
 from alerts.trading import models as m
 from alerts.trading.api import router
+from alerts.trading.archive import Writer
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from test_trading_commands import intent, snapshot
@@ -198,6 +199,48 @@ def test_monthly_performance_is_read_only_and_account_scoped(trading_client):
         assert tool.handler(ctx,tool.input_model(account_id=aid,**args))
         with pytest.raises(CapabilityError):
             tool.handler(ctx,tool.input_model(account_id="ungranted",**args))
+
+
+def test_combined_archive_routes_authorize_each_account_and_aggregate(trading_client, database):
+    client, first_id = trading_client
+    with database.begin() as db:
+        first = db.get(m.Account, first_id)
+        first.identity = {"environment":"archived", "login":"123456", "broker":"NORD",
+                          "server":"NORD", "currency":"USD"}
+        second = m.Account(id="archive-oanda", identity={"environment":"archived", "login":"654321",
+            "broker":"OANDA", "server":"OANDA", "currency":"USD"}, token_hash="archive-token",
+            enabled=False, snapshot={"orders":[]})
+        db.add(second)
+        db.flush()
+        db.add(m.Grant(agent_id="mobile-session", account_id=second.id, write=False))
+        for account, ticket, value, locator in ((first, "1", "10", "first"),
+                                                 (second, "2", "5", "second")):
+            row, evidence = Writer(db, account.id).add("bridge", locator, {
+                "ticket":ticket, "kind":"closed", "symbol":"EURUSD", "opened":"2020-01-01 09:00:00",
+                "ended":"2020-01-02 09:00:00", "profit":value, "commission":"0", "swap":"0"})
+            db.add(evidence)
+        second_id = second.id
+    client.cookies.set("session", "browser")
+    scope = [("account_id", first_id), ("account_ids", first_id), ("account_ids", second_id)]
+    response = client.get("/api/trading/archive/orders", params=scope)
+    assert response.status_code == 200, response.text
+    assert {item["account_source"]["broker"] for item in response.json()["items"]} == {"NORD", "OANDA"}
+    pnl_result = client.get("/api/trading/archive/pnl", params=scope + [("group", "closed")])
+    assert pnl_result.status_code == 200 and pnl_result.json()["total"] == "15.0000000000"
+    symbols = client.get("/api/trading/archive/symbols", params=scope + [("group", "closed")])
+    assert symbols.status_code == 200 and symbols.json()["items"] == ["EURUSD"]
+    curve = client.get("/api/trading/equity/history", params=scope + [
+        ("period", "30"), ("year", "2020"), ("granularity", "day")])
+    assert curve.status_code == 200, curve.text
+    assert curve.json()["items"][-1]["realized_pl"] == "15"
+    monthly_result = client.get("/api/trading/equity/monthly", params=scope + [("year", "2020")])
+    assert monthly_result.status_code == 200, monthly_result.text
+    assert monthly_result.json()["months"][0]["realized"] == "15.0000000000"
+    month_orders = client.get("/api/trading/equity/monthly/orders", params=scope + [
+        ("year", "2020"), ("month", "1"), ("mode", "realized")])
+    assert month_orders.status_code == 200 and len(month_orders.json()["items"]) == 2
+    denied = client.get("/api/trading/archive/orders", params=scope + [("account_ids", "not-granted")])
+    assert denied.status_code in (403, 404)
 
 
 def test_apply_revision_requires_session_csrf_and_write_grant(trading_client, database, tmp_path):

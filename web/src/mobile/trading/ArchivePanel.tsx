@@ -11,7 +11,7 @@ import "./archive.css";
 import {PositionOrigin, type PositionInfo} from "./PositionOrigin";
 import type {Account} from "./trading";
 
-export type ArchivedTrade = {id:string; account_id:string; ticket:string; kind:string; side?:string; symbol:string; lots?:string;
+export type ArchivedTrade = {id:string; account_id:string; account_source?:{broker:string;login:string;currency?:string|null}; ticket:string; kind:string; side?:string; symbol:string; lots?:string;
   opened?:string; ended?:string; open_price?:string;close_price?:string;sl?:string;tp?:string;profit?:string;net?:string;
   amount?:string;commission?:string;swap?:string;tax?:string;currency?:string;sources:string[];
   position?: PositionInfo; missing_fields?: string[];
@@ -32,7 +32,7 @@ function brokerStamp(order: ArchivedTrade) {
   return { day: match?.[1] || "日期待核对", time: match?.[2] };
 }
 
-function ArchiveRow({ order, open }: { order: ArchivedTrade; open(): void }) {
+function ArchiveRow({ order, open, showAccountSource=false }: { order: ArchivedTrade; open(): void; showAccountSource?:boolean }) {
   const { day, time } = brokerStamp(order);
   const cash = order.kind === "cash";
   const digits = Math.max(decimalPlaces(order.open_price), decimalPlaces(order.close_price));
@@ -55,6 +55,7 @@ function ArchiveRow({ order, open }: { order: ArchivedTrade; open(): void }) {
         {cash ? "#" + order.ticket : order.open_price != null ? displayDecimal(order.open_price, digits) : null}
         {order.close_price != null && (order.open_price != null ? " → " : "") + displayDecimal(order.close_price, digits)}
       </span>
+      {showAccountSource&&order.account_source&&<span className="archive-order-account">{order.account_source.broker} · {order.account_source.login}</span>}
       <time><span className="sr-only">{day} </span>{time}</time>
     </small>
   </button>;
@@ -97,7 +98,9 @@ export default function ArchivePanel({account, filters, refresh, online, active,
   monthly?:MonthlySelection; clearMonth():void; clearSymbol():void; account:Account; filters:HistoryFilters; refresh:number; online:boolean; active:boolean;
   surface:RefObject<HTMLDivElement|null>; openChart(t:ArchivedTrade):void; openPlan(id:string):void;
 }) {
-  const query = monthly ? new URLSearchParams({year:String(monthly.year),month:String(monthly.month),mode:monthly.mode}) : historyQuery(filters); query.set("account_id", account.id);
+  const query = monthly ? new URLSearchParams({year:String(monthly.year),month:String(monthly.month),mode:monthly.mode}) : historyQuery(filters);
+  query.set("account_id", account.archive_account_ids?.[0] ?? account.id);
+  account.archive_account_ids?.forEach(id=>query.append("account_ids",id));
   const endpoint = monthly ? "/trading/equity/monthly/orders?" : "/trading/archive/orders?";
   const serial = query.toString();
   const [summary,setSummary]=useState<{query:string;data:Totals}>();
@@ -129,9 +132,9 @@ export default function ArchivePanel({account, filters, refresh, online, active,
       if (controller.signal.aborted) return;
       setState(old => {
         const previous = cursor && old.query === serial ? old.items : [];
-        const ids = new Set(previous.map(item => item.id));
+        const ids = new Set(previous.map(item => `${item.account_id}:${item.id}`));
         return {...result, query:serial, loaded:true, loading:false, error:"",
-          items:[...previous, ...result.items.filter(item => !ids.has(item.id))]};
+          items:[...previous, ...result.items.filter(item => !ids.has(`${item.account_id}:${item.id}`))]};
       });
     } catch (error) {
       if (!controller.signal.aborted) setState(old => ({...old, loading:false, error:errorMessage(error)}));
@@ -157,11 +160,12 @@ export default function ArchivePanel({account, filters, refresh, online, active,
   useEffect(() => {
     if (!selected || !online || !active) return;
     const controller = new AbortController(); setDetailError("");
-    void api<ArchivedTrade>("/trading/archive/detail?" + new URLSearchParams({account_id:account.id, id:selected.id}), undefined, controller.signal)
+    const sourceAccountId=selected.account_id||account.id;
+    void api<ArchivedTrade>("/trading/archive/detail?" + new URLSearchParams({account_id:sourceAccountId, id:selected.id}), undefined, controller.signal)
       .then(result => {if (!controller.signal.aborted) select(result);})
       .catch(error => {if (!controller.signal.aborted) setDetailError(errorMessage(error));});
     return () => controller.abort();
-  }, [account.id, selected?.id, online, active]);
+  }, [account.id, selected?.id, selected?.account_id, online, active]);
   return <section className="archive-panel" aria-label="历史记录">
     {monthly && <><Button variant="outline" onClick={clearMonth} aria-label="清除月份筛选">{monthly.year}年{monthly.month}月 · {monthly.mode==="equity"?"当月相关订单":"当月已平仓"}<X data-icon="inline-end"/></Button>{monthly.mode==="equity"&&<p className="monthly-related-note">列表金额为整笔已实现盈亏，并非当月贡献。</p>}</>}
     {!monthly && <div className="archive-filter-summary-row">
@@ -179,10 +183,10 @@ export default function ArchivePanel({account, filters, refresh, online, active,
     {page.items.map((order, index) => {
       const { day } = brokerStamp(order);
       const newDay = index === 0 || brokerStamp(page.items[index - 1]).day !== day;
-      return <Fragment key={order.id}>
+      return <Fragment key={`${order.account_id}:${order.id}`}>
         {newDay && <h3 className="archive-day">{day}
           {totals?.daily[day]!=null&&<Profit value={totals.daily[day]}/>}</h3>}
-        <ArchiveRow order={order} open={() => {setDetailError(""); select(order);}} />
+        <ArchiveRow order={order} showAccountSource={!!account.archive_account_ids} open={() => {setDetailError(""); select(order);}} />
       </Fragment>;
     })}
     <div className="archive-load-status" ref={sentinel} aria-live="polite" aria-busy={page.loading}>
@@ -193,10 +197,11 @@ export default function ArchivePanel({account, filters, refresh, online, active,
     </div>
     <MobileSheet title={selected?.kind === "cash" ? "资金流水详情" : "历史订单详情"} open={!!selected} close={() => select(undefined)}>
       {selected && <><ArchiveFacts order={selected} />
+        {account.archive_account_ids&&selected.account_source&&<p className="more-description">所属账户 · {selected.account_source.broker} · {selected.account_source.login}</p>}
         {!!selected.missing_fields?.length && <p className="more-description">费用或盈亏记录不完整，净额待核对。</p>}
-        {selected.position && <PositionOrigin plans={account.plans} position={selected.position}
+        {selected.position && !account.archive_account_ids && <PositionOrigin plans={account.plans} position={selected.position}
           open={id => {select(undefined); openPlan(id);}}/>}
-        {!selected.position && !!selected.plan_references?.length&&<div className="archive-plan-links"><strong>可核实的计划关联</strong>{selected.plan_references.map(ref=><Button key={ref.plan_id} variant="outline" onClick={()=>{select(undefined);openPlan(ref.plan_id);}}>{ref.title||"查看关联计划"}</Button>)}</div>}
+        {!account.archive_account_ids&&!selected.position && !!selected.plan_references?.length&&<div className="archive-plan-links"><strong>可核实的计划关联</strong>{selected.plan_references.map(ref=><Button key={ref.plan_id} variant="outline" onClick={()=>{select(undefined);openPlan(ref.plan_id);}}>{ref.title||"查看关联计划"}</Button>)}</div>}
         {detailError && <p className="mobile-inline-error" role="alert">{detailError}</p>}
         {selected.kind === "closed" && (selected.chart?.reason ? <p className="trading-empty">{selected.chart.reason}</p> :
           <Button variant="outline" disabled={!online || !selected.chart?.symbol || !selected.open_price || !selected.close_price} onClick={() => openChart(selected)}>查看成交图表</Button>)}</>}

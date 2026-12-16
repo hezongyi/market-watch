@@ -31,7 +31,7 @@ export default function LinkedOrderSheet({accountId,order,online,close,openChart
   const verified=detail&&detail.id===selected?.id&&detail.account_id===accountId?detail:undefined;
   const facts=verified??(selected&&{...selected,close_price:selected.close_price??undefined,profit:selected.profit??undefined,
     net:selected.net??undefined,commission:selected.commission??undefined,swap:selected.swap??undefined,tax:selected.tax??undefined});
-  return <MobileSheet title="计划关联订单详情" open={!!selected} close={close}>
+  return <MobileSheet className="trading-sheet" title="计划关联订单详情" open={!!selected} close={close}>
     {facts&&<ArchiveFacts order={facts}/>}
     {error?<p role="alert">{error}</p>:verified?.chart?.reason?<p>{verified.chart.reason}</p>:
       <Button disabled={!online||!verified?.chart?.symbol||!verified.open_price||!verified.close_price}

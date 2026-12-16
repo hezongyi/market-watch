@@ -64,7 +64,7 @@ export default function TradingOverview({ session, account, online, unavailable,
     finally { setBusy(false); }
   }
 
-  const monthly = <MonthlyPnl accountId={account.id} currency={currency} active={active && online} refresh={refresh} hour={Math.floor((snapshot.captured_at || 0) / 3600000)} select={selectMonth}/>;
+  const monthly = <MonthlyPnl accountId={account.id} accountIds={account.archive_account_ids} archived={account.identity.environment==="archived"} currency={currency} active={active && online} refresh={refresh} hour={Math.floor((snapshot.captured_at || 0) / 3600000)} select={selectMonth}/>;
   const loaded = verifiedRead;
   const count = (value: number, partial: boolean) => !loaded || !online ? "—" : `${partial ? "≥" : ""}${value}`;
   const ordersPartial = (account.page?.next_order_offset != null && account.page.positions_total==null) || !snapshot.complete;
@@ -78,11 +78,11 @@ export default function TradingOverview({ session, account, online, unavailable,
   if (account.identity.environment==="archived") return <>
     {active && status && <div className="trading-overview-status" role="status">{status}</div>}
     <section className="trading-archive-overview" aria-label="归档账户">
-      <strong>账户已归档</strong>
-      <span>实时值守、持仓和挂单不可用</span>
+      <strong>{account.archive_account_ids?"全部归档账户":"账户已归档"}</strong>
+      <span>{account.archive_account_ids?`${account.archive_account_ids.length} 个历史账户 · ${currency}`:"实时值守、持仓和挂单不可用"}</span>
       <Button variant="outline" onClick={openHistory}>查看历史订单与资金流水</Button>
     </section>
-    <EquityChart archived session={session} accountId={account.id} currency={currency}
+    <EquityChart archived session={session} accountId={account.id} accountIds={account.archive_account_ids} currency={currency}
       active={active && online} year={new Date().getFullYear()} refresh={refresh} complete hour={0} />{monthly}
   </>;
   return <>

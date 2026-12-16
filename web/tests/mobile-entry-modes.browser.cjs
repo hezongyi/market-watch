@@ -106,6 +106,8 @@ const server = http.createServer(async (req, res) => {
     const menu = dialog();
     await expect(menu).toHaveAccessibleName('新建交易计划');
     await expect(menu).toContainText('模拟 · 71028456');
+    await expect(menu).toHaveCSS('border-top-left-radius', '18px');
+    await expect(menu.locator('.trading-entry-group')).toHaveCSS('border-top-left-radius', '16px');
     const buttons = menu.locator('.trading-entry-row');
     await expect(buttons).toHaveCount(3);
     await expect(menu).toContainText('新的入场');

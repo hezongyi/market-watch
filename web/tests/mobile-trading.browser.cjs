@@ -150,7 +150,7 @@ const accountsPath = projected ? '/api/trading/accounts/summary' : '/api/trading
 const server = http.createServer(async (req, res) => {
  const url = new URL(req.url, 'http://localhost'); let raw = ''; for await (const c of req) raw += c;
  const json = (v, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)); };
- if (url.pathname.startsWith('/api/')) requests.push({ path: url.pathname, query: Object.fromEntries(url.searchParams), method: req.method, body: raw ? JSON.parse(raw) : undefined });
+ if (url.pathname.startsWith('/api/')) requests.push({ path: url.pathname, query: {...Object.fromEntries(url.searchParams), account_ids:url.searchParams.getAll('account_ids')}, method: req.method, body: raw ? JSON.parse(raw) : undefined });
  if (url.pathname === '/api/session') return json({ csrf: 'test', subject: 'admin' });
  if (url.pathname === '/api/health') return json({ version: 'fixture', ntfy_configured: false, delivery_enabled: false });
  if (process.env.MOBILE_PLAN_UI_ONLY && url.pathname === '/api/trading/state' && url.searchParams.get('plan_offset')==='20')
@@ -241,8 +241,9 @@ const server = http.createServer(async (req, res) => {
  }
  if (url.pathname === '/api/trading/archive/orders') {
   const accountId=url.searchParams.get('account_id'), group=url.searchParams.get('group');
-  const historical=[{id:'a'.repeat(64),account_id:archived.id,ticket:'23',kind:'closed',side:'buy',symbol:'EURUSD',lots:'0.01',opened:'2020-01-01 00:00:00',ended:'2020-01-02 00:00:00',open_price:'1.1',close_price:'1.2',profit:'4',currency:null,sources:['workbook'],chart:{reason:'券商时区待核实，无法精确标注成交'}}];
-  const items=accountId===archived.id?historical:accountId===account.id?archiveRows:[];
+  const historical=[{id:'a'.repeat(64),account_id:archived.id,account_source:{broker:'NORD',login:archived.display_login},ticket:'23',kind:'closed',side:'buy',symbol:'EURUSD',lots:'0.01',opened:'2020-01-01 00:00:00',ended:'2020-01-02 00:00:00',open_price:'1.1',close_price:'1.2',profit:'4',currency:null,sources:['workbook'],chart:{reason:'券商时区待核实，无法精确标注成交'}}];
+  const combined=[...historical,{...historical[0],id:'9'.repeat(64),account_id:archivedRecent.id,account_source:{broker:'OANDA',login:archivedRecent.display_login},ticket:'24',symbol:'XAUUSD',profit:'6',net:'6'}];
+  const items=url.searchParams.getAll('account_ids').length>1?combined:accountId===archived.id?historical:accountId===account.id?archiveRows:[];
   const filtered=items.filter(o=>(group==='closed'?o.kind==='closed':group==='pending_history'?['cancelled','ended_pending'].includes(o.kind):o.kind==='cash')
    &&(!url.searchParams.get('symbol')||o.symbol===url.searchParams.get('symbol'))
    &&(!url.searchParams.get('start')||o.ended>=url.searchParams.get('start'))
@@ -1480,6 +1481,7 @@ const server = http.createServer(async (req, res) => {
    archivedVisible=true;
    await page.reload();
    await trade.getByRole('button',{name:/选择交易账户/}).click();
+   await dialog().getByRole('button',{name:/展开单独账户/}).click();
    await dialog().getByRole('radio',{name:/2012 年起，已归档/}).click();
    await expect(trade.locator('.trading-archive-overview')).toContainText('账户已归档');
    await expect(trade.locator('.trading-archive-overview')).toContainText('实时值守、持仓和挂单不可用');
@@ -1613,7 +1615,7 @@ const server = http.createServer(async (req, res) => {
    await page.reload();await expect(card.getByRole('combobox',{name:'盈亏年度'})).toContainText('2024 年');
    await trade.getByRole('button',{name:/选择交易账户/}).click();await dialog().getByRole('radio',{name:/实盘/}).click();
    await expect(card.locator('.monthly-total')).toHaveText('−120.00');
-   await trade.getByRole('button',{name:/选择交易账户/}).click();await dialog().getByRole('radio',{name:/2012 年起，已归档/}).click();
+   await trade.getByRole('button',{name:/选择交易账户/}).click();await dialog().getByRole('button',{name:/展开单独账户/}).click();await dialog().getByRole('radio',{name:/2012 年起，已归档/}).click();
    await expect(card.locator('.monthly-total')).toHaveText('待统计');await card.getByRole('button',{name:'已实现',exact:true}).click();
    await expect(card.locator('.monthly-caption')).toContainText('原表 PL');
    await trade.getByRole('button',{name:/选择交易账户/}).click();await dialog().getByRole('radio',{name:/模拟/}).click();
@@ -1791,17 +1793,53 @@ const server = http.createServer(async (req, res) => {
    }
    assert.equal(await page.evaluate(()=>localStorage.getItem('mw-archive-pnl-layout')),'area','layout preference persists');
    await close();await page.evaluate(()=>document.documentElement.style.fontSize='14px');
-   await trade.getByRole('button',{name:/选择交易账户/}).click();await dialog().getByRole('radio',{name:/2012 年起，已归档/}).click();
+   await trade.getByRole('button',{name:/选择交易账户/}).click();await dialog().getByRole('button',{name:/展开单独账户/}).click();await dialog().getByRole('radio',{name:/2012 年起，已归档/}).click();
    await trade.getByRole('tab',{name:'历史',exact:true}).click();await trade.getByRole('button',{name:'查看历史盈亏分布',exact:true}).click();
    await expect(dialog().locator('.order-pnl-total > strong')).toHaveText('+4.00');
    await expect(dialog().locator('.order-pnl-tile')).toContainText('含原表 PL');
    assert.deepEqual(errors,[]);assert.equal(requests.filter(r=>r.method!=='GET').length,0);
    console.log(`Archive P&L acceptance passed: filtered full-history API scope, unknown values, 30-day/custom range retention after symbol selection, cash/pending explanation, archived account, 375/412 light/dark 100/150%; no writes (${today})`);return;
   }
+  if(process.env.MOBILE_ARCHIVE_ALL_ONLY){
+   dual=true;archivedVisible=true;archivePnlFixture=true;
+   await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+   const choose=trade.getByRole('button',{name:/选择交易账户/});
+   await choose.click();
+   const radios=dialog().getByRole('radio');
+   await expect(radios).toHaveCount(3);
+   assert.match(await radios.nth(0).getAttribute('aria-label'),/实盘/);
+   assert.match(await radios.nth(1).getAttribute('aria-label'),/模拟/);
+   assert.match(await radios.nth(2).getAttribute('aria-label'),/全部归档账户/);
+   await expect(dialog().getByRole('button',{name:/展开单独账户 · 2/})).toBeVisible();
+   await shot('all-archive-account-drawer');
+   await dialog().getByRole('radio',{name:/全部归档账户/}).click();
+   await expect(choose.locator('.trading-account-broker')).toHaveText('全部归档账户');
+   await expect(choose.locator('.trading-account-login')).toHaveText('2 个账户');
+   await expect(choose.locator('[data-kind="broker-list"]')).toHaveText('NORD · OANDA');
+   await expect(trade.getByText('2 个历史账户 · USD')).toBeVisible();
+   await expect.poll(()=>requests.some(request=>request.path==='/api/trading/equity/history'&&request.query.account_ids?.length===2)).toBe(true);
+   await expect.poll(()=>requests.some(request=>request.path==='/api/trading/equity/monthly'&&request.query.account_ids?.length===2)).toBe(true);
+   await trade.getByRole('tab',{name:'历史',exact:true}).click();
+   await expect(trade.locator('.archive-list-row')).toHaveCount(2);
+   await expect(trade.locator('.archive-order-account')).toContainText(['NORD','OANDA']);
+   await expect.poll(()=>requests.some(request=>request.path==='/api/trading/archive/orders'&&request.query.account_ids?.length===2)).toBe(true);
+   await trade.getByRole('button',{name:'筛选历史记录',exact:true}).click();
+   await expect.poll(()=>requests.some(request=>request.path==='/api/trading/archive/symbols'&&request.query.account_ids?.length===2)).toBe(true);
+   await expect(dialog().getByRole('combobox',{name:'交易品种'})).toBeEnabled();
+   await close();
+   await trade.getByRole('button',{name:'查看历史盈亏分布',exact:true}).click();
+   await expect.poll(()=>requests.some(request=>request.path==='/api/trading/archive/pnl'&&request.query.account_ids?.length===2)).toBe(true);
+   await expect(dialog().locator('.archive-pnl-scope')).toBeVisible();
+   await shot('all-archive-history');
+   assert.deepEqual(errors,[]);
+   console.log('Combined archived account UI passed: live/demo/group ordering, individual accounts expandable, aggregate curve/monthly/history/symbol scope, source identity retained');
+   return;
+  }
   if(process.env.MOBILE_ARCHIVE_CHART_ONLY){
    archivedVisible=true;validArchiveChart=true;
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
    await trade.getByRole('button',{name:/选择交易账户/}).click();
+   await dialog().getByRole('button',{name:/展开单独账户/}).click();
    await dialog().getByRole('radio',{name:/2012 年起，已归档/}).click();
    await trade.getByRole('tab',{name:'历史',exact:true}).click();
    await trade.locator('.archive-list-row').first().click();
@@ -2368,8 +2406,11 @@ const server = http.createServer(async (req, res) => {
   await expect(channelIcon).toHaveAttribute('data-state','ready');
   archivedVisible=true; await page.reload();
   await choose.click();
-  const accountOrder=await dialog().locator('.trading-account-choice').evaluateAll(rows=>rows.map(row=>row.querySelector('[data-kind="year"]')?.textContent || row.querySelector('[data-kind="mode"]')?.textContent));
-  assert.deepEqual(accountOrder,['MT4 模拟','MT4 实盘','2020','2012'],'active accounts stay first; archived accounts sort by latest first-order year');
+  const accountOrder=await dialog().locator('.trading-account-choice').evaluateAll(rows=>rows.map(row=>row.querySelector('[data-kind="mode"]')?.textContent || row.querySelector('[data-kind="archive-count"]')?.textContent));
+  assert.deepEqual(accountOrder,['MT4 实盘','MT4 模拟','全部'],'live, demo, then aggregate archive account');
+  await dialog().getByRole('button',{name:/展开单独账户/}).click();
+  const archivedOrder=await dialog().locator('.trading-account-choice [data-kind="year"]').evaluateAll(nodes=>nodes.map(node=>node.textContent));
+  assert.deepEqual(archivedOrder,['2020','2012'],'individual archived accounts remain expandable and sort by latest first-order year');
   const archiveRadio=dialog().getByRole('radio',{name:/2012 年起，已归档/});
   await expect(archiveRadio).toBeVisible();
   await expect(archiveRadio.locator('[data-slot=badge]')).toHaveText(['MT4 实盘', 'USD', '2012', '已归档']);

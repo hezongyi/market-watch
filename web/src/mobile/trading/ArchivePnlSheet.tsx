@@ -60,7 +60,8 @@ export default function ArchivePnlSheet({
     }
   });
   const query = historyQuery(filters);
-  query.set("account_id", account.id);
+  query.set("account_id", account.archive_account_ids?.[0] ?? account.id);
+  account.archive_account_ids?.forEach(id=>query.append("account_ids",id));
   const serial = query.toString();
   useEffect(() => {
     if (!open) return;

@@ -21,6 +21,7 @@
   display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 8px; min-width: 0;
 }
 .archive-order-prices { overflow-wrap: anywhere; }
+.archive-order-account { color: var(--text); font-size: .8rem; }
 .archive-list-row b, .archive-list-row time { margin-inline-start: auto; }
 .archive-list-row b[data-pnl="gain"] { color: var(--up); }
 .archive-list-row b[data-pnl="loss"] { color: var(--down); }
