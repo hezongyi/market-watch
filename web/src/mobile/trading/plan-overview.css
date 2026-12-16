@@ -168,5 +168,22 @@ button.metrics:not([data-slot]) {
 .plan-sheet .oms-overview {
   .add-rules { width:100%; margin-top:14px; color:var(--accent); }
   .pause-note { padding:14px 16px 0; color:var(--muted); font-size:.9em; }
+  .hero.plan-sheet-status { padding: 16px; }
+  .hero.plan-sheet-status .focusTitle { font-size: 1.42em; margin: 2px 0; }
+  .hero.plan-sheet-status[data-tone="unknown"], .hero.plan-sheet-status[data-tone="review"] {
+    background: var(--surface);
+    border-color: color-mix(in srgb,var(--down) 35%,var(--line));
+  }
 }
 .mobile-trading .oms-actions button:nth-of-type(3) { grid-column:1/-1; }
+.mobile-trading .oms-actions button:only-of-type { grid-column: 1/-1; }
+.plan-sheet .plan-detail-card {
+  overflow-wrap: anywhere;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+}
+.plan-sheet .plan-detail-card h3 { margin: 0 0 6px; font-size: 1rem; }
+.plan-sheet .plan-detail-card p:last-child { margin-bottom: 0; }
+.plan-sheet .plan-detail-card .plan-sheet-facts > div:last-child { border-bottom: 0; }

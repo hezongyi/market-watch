@@ -33,6 +33,14 @@ function targetR(rule:RuleFact,plan:Plan) {
   return c?.source==="mt4_r_v1"&&c.kind==="at_or_above"?Number(c.threshold):0;
 }
 type Props={cached?:boolean;onAdd?():void; disabled:boolean; plan:Plan; currency:string; navigate(page:"positions"|"timeline"|"versions"):void};
+
+export function PlanDetailLinks({version,navigate}:{version:number;navigate:Props["navigate"]}) {
+  return <section className="group" aria-label="计划详情入口">
+    <button className="row" onClick={()=>navigate("timeline")}><History size={19}/><b>过程记录</b><small>依据与回执</small><ChevronRight size={16}/></button>
+    <button className="row" onClick={()=>navigate("versions")}><BookOpen size={19}/><b>交易思路与版本</b><small>v{version}</small><ChevronRight size={16}/></button>
+  </section>;
+}
+
 export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabled}:Props) {
   const orders=plan.broker_review!.orders;
   const [selected,select]=useState("");
@@ -116,9 +124,6 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
         </div>;
       })}
     </section>
-    <section className="group">
-      <button className="row" onClick={()=>navigate("timeline")}><History size={19}/><b>过程记录</b><small>依据与回执</small><ChevronRight size={16}/></button>
-      <button className="row" onClick={()=>navigate("versions")}><BookOpen size={19}/><b>交易思路与版本</b><small>v{plan.version}</small><ChevronRight size={16}/></button>
-    </section>
+    <PlanDetailLinks version={plan.version} navigate={navigate}/>
   </div>;
 }
