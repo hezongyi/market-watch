@@ -27,11 +27,13 @@ def verified_order(db, acct, pos):
         fail("POSITION_CHANGED", "持仓身份或余量已变化")
     # Only confirmed commands from the actual assignment intervals count.
     expected = pos.anchor
-    commands = db.scalars(select(m.Command).join(m.Assignment,
+    managed = (select(m.Command.id).join(m.Assignment,
         (m.Assignment.plan_id == m.Command.plan_id) & (m.Assignment.version == m.Command.version))
         .where(m.Assignment.position_id == pos.id, m.Assignment.account_id == acct.id,
-               m.Command.account_id == acct.id, m.Command.state == "succeeded")
-        .order_by(m.Assignment.generation, m.Command.updated_at, m.Command.id))
+               m.Command.account_id == acct.id, m.Command.state == "succeeded"))
+    linked = select(m.PositionOrder.command_id).where(m.PositionOrder.account_id==acct.id,m.PositionOrder.position_id==pos.id)
+    commands=db.scalars(select(m.Command).where(m.Command.account_id==acct.id,m.Command.state=="succeeded",
+        m.Command.id.in_(managed.union(linked))).order_by(m.Command.updated_at,m.Command.id))
     for cmd in commands:
         if cmd.payload.get("ticket") != expected["ticket"]:
             continue

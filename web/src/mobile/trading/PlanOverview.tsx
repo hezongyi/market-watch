@@ -12,6 +12,7 @@ const modules = [
 const labels:Record<string,string> = {...phases,completed:"已完成",waiting:"等待中",paused:"已暂停",
   deferred:"等待前置",stale:"报价过期",unverified:"待核对",interrupted:"已中断"};
 function status(rule:RuleFact) {
+  if(rule.reason==="MANUAL_REDUCTION")return "手工减仓已停用";
   if(rule.reason==="ALREADY_PROTECTED")return "保留原止损";
   if(rule.reason==="REDUCTION_PRIORITY"||rule.reason==="CLOSE_PRIORITY"||rule.reason==="GROUP_EXIT_PRIORITY")return "已跳过";
   return labels[rule.state]??"待核对";

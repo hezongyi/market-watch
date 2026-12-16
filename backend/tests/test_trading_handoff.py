@@ -282,3 +282,44 @@ def test_rule_quotes_belong_to_each_live_holding(database, account_id):
         acct.snapshot["quotes"]["EURUSD"]["observed_at"]-=60000
         stale=service.plan_view(db,db.get(m.Plan,request.plan_id))
         assert all(r["state"]=="stale" and "quote" not in r for r in stale["rules"])
+
+
+def test_manual_reduction_supersedes_triggered_exit_requires_impact(database,account_id,tmp_path):
+    terminal=MockTerminal(tmp_path/"manual.db",snapshot().model_dump())
+    _,target=handoff(database,account_id,terminal)
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        quote(acct,"1.09400")
+        order=acct.snapshot["orders"][0]
+        intent=dict(action="close",symbol="EURUSD",rule_version="v1",ticket=order["ticket"],
+            expected_order_hash=order_hash(order),lots="0.05",max_spread="0.001",max_deviation="0.001",max_loss_usd="100")
+        draft=service.save_plan(db,acct,s.SavePlan(account_id=acct.id,expected_version=0,idempotency_key="once",
+            spec=dict(spec(),steps=[dict(id="manual",intent=intent)])))
+        pid=draft["id"]
+        query=s.ApprovePlan(account_id=acct.id,plan_id=pid,version=1,digest=draft["digest"],idempotency_key="confirm")
+        with pytest.raises(CapabilityError) as stale:
+            service.approve_plan(db,acct,query)
+        assert stale.value.code=="REVIEW_CHANGED"
+        check=service.preview(db,acct,db.get(m.Plan,pid))
+        assert check["manual_impacts"][0]["manager_plan_id"]==target.plan_id
+        assert check["manual_impacts"][0]["skipped"]==[dict(step_id="half",module="exit")]
+        service.approve_plan(db,acct,query.model_copy(update={"impact_digest":check["impact_digest"]}))
+        service.submit_command(db,acct,s.SubmitCommand(account_id=acct.id,plan_id=pid,version=1,
+            step_id="manual",idempotency_key="manual"))
+        management.tick(db,acct)
+    roundtrip(database,account_id,terminal)
+    with database.begin() as db:
+        from alerts.trading.handoff import verified_order
+        acct=service.account(db,account_id)
+        quote(acct,"1.09300")
+        management.tick(db,acct)
+        assert len(list(db.scalars(select(m.Command))))==3
+        state=db.get(m.ConditionState,(target.plan_id,target.version,"half"))
+        assert state.evidence["reason"]=="MANUAL_REDUCTION"
+        pos=db.scalar(select(m.Position))
+        assert Decimal(verified_order(db,acct,pos)["lots"])==Decimal(".05")
+        acct.snapshot["orders"][0]["sl"]="1.10200"
+        with pytest.raises(CapabilityError) as changed:
+            verified_order(db,acct,pos)
+        assert changed.value.code=="MANUAL_POSITION_CONFLICT"
+    terminal.close()

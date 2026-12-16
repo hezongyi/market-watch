@@ -1,3 +1,5 @@
+import ManualReview from "./ManualReview";
+import type { ManualImpact } from "./trading";
 import { useEffect, useRef, useState } from "react";
 import { errorMessage } from "../../api";
 import { Button } from "../components/ui/button";
@@ -35,6 +37,7 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
   const [days, setDays] = useState("7");
   const source = account.capture_sources?.[symbol];
   const [minutes, setMinutes] = useState("30");
+  const [impact,setImpact]=useState<ManualImpact>();
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [plan, setPlan] = useState<Plan>(), [result, setResult] = useState("");
   const request = useRef<unknown>(undefined), keys = useRef({ save: crypto.randomUUID(), approve: crypto.randomUUID(), submit: crypto.randomUUID() });
@@ -81,6 +84,7 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
     }
     const saved = await trading.save(request.current); setPlan(saved); changed();
     const preview = await trading.preview(account.id, saved.id);
+    setImpact(preview);
     setTarget(preview.steps?.[0]?.check?.target);
     if (preview.issues.length) throw new Error(preview.steps?.find(s => s.error?.message)?.error?.message || preview.issues.join("、"));
   }
@@ -161,13 +165,17 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
       </FieldGroup>}
     </form> : <>
       {target && <p className="trading-review">参考入场 {target.entry} · 止损 {target.initial_sl} · {target.lots} 手</p>}
+      <ManualReview review={impact}/>
       <PlanSummary spec={plan.spec} />
       <p className="more-description">{executable ? `确认后提交版本 ${plan.version}。受理后请查看券商结果。` : "草稿已保存，当前账户尚不能执行。可稍后从计划页审阅。"}</p>
       {!result && executable && <Button disabled={busy || !online} onClick={() => void perform(async () => {
         if (!approvalDone.current) {
           const preview = await trading.preview(account.id, plan.id);
           if (preview.issues.length) throw new Error(preview.steps?.find(s => s.error?.message)?.error?.message || preview.issues.join("、"));
-          await trading.approve(account.id, plan, keys.current.approve);
+          if(preview.impact_digest!==impact?.impact_digest){
+            setImpact(preview);throw new Error("管理范围已改变，请重新核对后确认");
+          }
+          await trading.approve(account.id, plan, keys.current.approve,impact?.impact_digest);
           approvalDone.current = true;
         }
         if (capture || manage) {

@@ -74,7 +74,7 @@ def resolve_position(db, acct, plan_id, version, intent):
         return payload
     original = position_origin(db, acct, plan_id, version, intent.position_step, filled=False)
     state = db.get(m.ConditionState, (plan_id, version, intent.position_step))
-    if state and state.evidence.get("handoff_id"):
+    if state and (state.evidence.get("handoff_id") or state.evidence.get("position_id")):
         from .handoff import verified_order
         from .revisions import owner
 

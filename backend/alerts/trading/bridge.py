@@ -142,6 +142,12 @@ def dispatch(db, acct, generation):
         if rev.spec.get("schema_version") == 2:
             from .revisions import verify_run
             verify_run(db, acct, cmd)
+        elif cmd.payload.get("ticket"):
+            from .manual import check_approval
+            from .schemas import PlanSpec
+            step=next((s for s in PlanSpec.model_validate(rev.spec).steps if s.id==cmd.step_id),None)
+            if step:
+                check_approval(db,acct,plan,step)
         if adds_risk(cmd.payload):
             require_runtime(db, rev.spec, acct.id)
             recheck_entry(db, acct, cmd, rev)
@@ -257,6 +263,8 @@ def receipt(db, acct, generation, body):
 
         db.flush()
         confirmed(db, cmd)
+        from .manual import record as manual_record
+        manual_record(db,acct,cmd)
         record_snapshot(db, acct, acct.snapshot, check_protection=False)
         observed_order = body.evidence.get("remaining_order") or body.evidence["order"]
         acct.snapshot = {**acct.snapshot, "reconcile_next_snapshot": {"at": cmd.updated_at, "order": observed_order}}

@@ -451,7 +451,9 @@ def preview(db, acct, row):
     if spec.expires_at <= now_ms():
         issues.append("PLAN_EXPIRED")
     checks = []
+    impacts = []
     from ..capabilities.context import CapabilityError
+    from .manual import impact
 
     if spec.attached:
         from .position_watch import attachment
@@ -514,11 +516,17 @@ def preview(db, acct, row):
         try:
             check = check_intent(acct, step.intent.model_dump(exclude_unset=True), now_ms(),
                                  risk_limit=spec.max_account_risk_usd, preview_only=True)
+            if manual:=impact(db,acct,step):
+                impacts.append(manual)
             checks.append({"step_id": step.id, "check": check})
         except CapabilityError as error:
             checks.append({"step_id": step.id, "error": error.result()})
             issues.append(error.code)
-    return {"plan_id": row.id, "version": row.version, "issues": sorted(set(issues)), "steps": checks,
+    result={}
+    if impacts:
+        result=dict(manual_impacts=impacts,impact_digest=digest([row.id,row.version,
+            db.get(m.Revision,(row.id,row.version)).digest,impacts]))
+    return {**result,"plan_id": row.id, "version": row.version, "issues": sorted(set(issues)), "steps": checks,
             "summary": spec.model_dump(mode="json", exclude_unset=True)}
 
 
@@ -546,6 +554,8 @@ def approve_plan(db, acct, q):
     check = preview(db, acct, row)
     if check["issues"]:
         fail("PREVIEW_BLOCKED", ", ".join(check["issues"]))
+    from .manual import approve
+    approve(db,acct,row,check,q)
     spec = PlanSpec.model_validate(rev.spec)
     if spec.attached:
         from .position_watch import attachment
@@ -634,7 +644,9 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
     if db.scalar(select(m.Command.id).where(m.Command.account_id == acct.id, m.Command.state.in_(ACTIVE))):
         fail("RECONCILIATION_REQUIRED", "An account command is pending or unknown; do not resubmit")
     from .management import resolve_position
+    from .manual import check_approval
 
+    check_approval(db,acct,row,step)
     payload = resolve_position(db, acct, row.id, q.version, step.intent)
     if step.condition.dynamic:
         if not trigger_evidence or not 0 <= now_ms() - trigger_evidence["observed_at"] <= 15_000:

@@ -205,3 +205,7 @@ until the evidence agrees. Chart period selection has no effect on the execution
 - `trading_list_templates` 对应 `GET /api/trading/templates`，指定 `account_id`，按 `next_cursor` 继续。默认只列最新未归档版本。按 `template_id` 和 `version` 可复查历史。
 - `trading_save_template` 对应 `POST /api/trading/templates`，新建传 `expected_version=0`、名称、来源 `source_plan_id`、`source_version` 和幂等键。可传 `modules` 提取模块。更新传模板 ID 和现版本。归档只传账户、模板 ID、现版本、幂等键和 `archive=true`。
 - 保存计划时传完整展开的 spec 和 `spec.template_source={template_id,version,instances}`。instances 的每个数组按模板顺序列出本批新步骤的 id，不是 rule_id。只有一批且覆盖全部步骤时可省略。每个占位符重新绑定，内部引用按新 id 重写，不能合并不同目标。来源已归档或更新时不能新套用，已保存计划保留完整独立修订。
+
+### 托管持仓的单次操作
+
+独立指定 ticket 修改或减仓时，预览会返回 manual_impacts 与 impact_digest。手机须展示当前管理计划、版本、票号和成交后停用的退出及加仓规则，并在会话批准请求中带回 impact_digest。原批准版本、管理代次、订单摘要或冲突范围改变时需重新审阅。提交与桥接派发再次核对，只有券商成功回执才消耗冲突规则。MCP 不提供批准操作。

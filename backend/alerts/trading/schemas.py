@@ -503,6 +503,7 @@ class SavePlan(AccountQuery):
 
 
 class ApprovePlan(PlanQuery):
+    impact_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     version: int = Field(gt=0)
     digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     idempotency_key: Identifier

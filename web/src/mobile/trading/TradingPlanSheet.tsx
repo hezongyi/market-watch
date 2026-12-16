@@ -1,3 +1,5 @@
+import ManualReview from "./ManualReview";
+import type { ManualImpact } from "./trading";
 import PlanOverview from "./PlanOverview";
 import ExitReceipts from "./ExitReceipts";
 import PlanTemplates from "./PlanTemplates";
@@ -130,6 +132,7 @@ export default function TradingPlanSheet({ currency, openPlan, manage, accountLa
   const [page,navigate]=useState<"main"|"timeline"|"positions"|"versions">("main");
   const [release,setRelease]=useState<ReleaseReview>();
   const [adjusting, setAdjusting] = useState<Plan>();
+  const [impact,setImpact]=useState<ManualImpact>();
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const keys = useRef<Record<string, string>>({});
   async function act(name: string, fn: (key: string) => Promise<unknown>) {
@@ -236,6 +239,7 @@ export default function TradingPlanSheet({ currency, openPlan, manage, accountLa
       <strong>{c.evidence.exit_triggered ? stopped ? "分笔退出中断 · 请重新审阅余仓" : "分笔退出中" : "分笔退出记录"}</strong>
       <ExitReceipts items={c.evidence.targets!}/>
     </section>)}
+    {waitingForApproval && <ManualReview review={impact}/>}
     {waitingForApproval && <PlanReviewFacts spec={plan.spec} />}
     {!overview && review && !!review.orders.length && <PlanBrokerOrders review={review} openOrder={openOrder} />}
     {showWatchPrices && <dl className="plan-sheet-facts">
@@ -306,7 +310,10 @@ export default function TradingPlanSheet({ currency, openPlan, manage, accountLa
       {waitingForApproval && !reviewing && <Button disabled={disabled || busy} onClick={() => void act("approve", async key => {
         const preview = await trading.preview(accountId, plan.id);
         if (preview.issues.length) throw new Error(preview.steps?.find(s => s.error?.message)?.error?.message || preview.issues.join("、"));
-        const approved = await trading.approve(accountId, plan, key);
+        if(preview.impact_digest!==impact?.impact_digest){
+          setImpact(preview);throw new Error("请先核对托管影响，再次确认后生效");
+        }
+        const approved = await trading.approve(accountId, plan, key,impact?.impact_digest);
         if (w) await trading.control(accountId, approved, "activate", keys.current.start ||= crypto.randomUUID());
       })}>{w ? "批准并启用值守" : "批准当前版本"}</Button>}
       {plan.approved_version && !terminal && !interrupted && plan.state !== "active" && <Button variant={waitingForApproval ? "outline" : "default"} disabled={disabled || busy} onClick={() => void act("activate", key => trading.control(accountId, plan, "activate", key))}>

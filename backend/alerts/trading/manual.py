@@ -1,0 +1,101 @@
+"""One-off ticket actions are approved against the current management generation."""
+from sqlalchemy import select
+
+from . import models as m
+from .domain import digest, fail, order_hash
+from .schemas import PlanSpec
+
+
+def impact(db,acct,step):
+    from .handoff import verified_order
+
+    intent=step.intent
+    if not intent.ticket or intent.action not in {"modify","close"}:
+        return None
+    rows=db.execute(select(m.Position,m.Assignment).join(m.Assignment,
+        (m.Assignment.position_id==m.Position.id)&(m.Assignment.account_id==m.Position.account_id)).where(
+        m.Position.account_id==acct.id,m.Position.status!="closed",m.Position.ticket==intent.ticket,
+        m.Assignment.ended_at.is_(None))).all()
+    if not rows:
+        return None
+    if len(rows)!=1 or acct.snapshot.get("reconcile_next_snapshot"):
+        fail("RECONCILIATION_REQUIRED","请等待持仓核对完成")
+    pos,grant=rows[0]
+    live=verified_order(db,acct,pos)
+    manager=db.get(m.Plan,grant.plan_id)
+    if grant.version!=manager.approved_version:
+        fail("MANAGEMENT_CONFLICT","管理版本待核对")
+    spec=PlanSpec.model_validate(db.get(m.Revision,(manager.id,grant.version)).spec)
+    facts={c.step_id:c.evidence for c in db.scalars(select(m.ConditionState).where(
+        m.ConditionState.plan_id==manager.id,m.ConditionState.version==grant.version))}
+    aliases={k for k,v in facts.items() if v.get("position_id")==pos.id}
+    if spec.attached:
+        aliases.add("holding")
+    origin=db.get(m.Command,pos.origin_key)
+    if origin and origin.plan_id==manager.id:
+        aliases.add(origin.step_id)
+    completed=set(db.scalars(select(m.Command.step_id).where(m.Command.plan_id==manager.id,
+        m.Command.version==grant.version,m.Command.state=="succeeded")))
+    skipped=[]
+    for rule in spec.steps:
+        state=facts.get(rule.id,{})
+        if state.get("consumed") or rule.id in completed:
+            continue
+        if not aliases.intersection([rule.trigger,rule.intent.position_step,*rule.targets]):
+            continue
+        if state.get("exit_triggered"):
+            fail("RECONCILIATION_REQUIRED","已触发退出，请先核对逐笔结果")
+        if intent.action=="close" and (rule.intent.action=="close" or rule.module=="add"):
+            skipped.append(dict(step_id=rule.id,module=rule.module or "exit"))
+    return dict(step_id=step.id,position_id=pos.id,ticket=pos.ticket,order_hash=order_hash(live),
+        manager_plan_id=manager.id,manager_title=spec.title,version=grant.version,generation=grant.generation,
+        skipped=skipped,action=intent.action)
+
+
+def check_approval(db,acct,plan,step):
+    if not step.intent.ticket:
+        return
+    current=impact(db,acct,step)
+    key=f"manual:{plan.id}:{plan.approved_version}:{step.id}"
+    event=db.scalar(select(m.Event).where(m.Event.account_id==acct.id,m.Event.source_key==key))
+    if current!=(event.payload if event else None):
+        fail("MANAGEMENT_CONFLICT","托管范围已变化，请重新审阅单次操作")
+
+
+def approve(db,acct,row,check,q):
+    from .service import event
+
+    impacts=check.get("manual_impacts",[])
+    expected=digest([row.id,row.version,q.digest,impacts]) if impacts else None
+    if expected!=q.impact_digest:
+        fail("REVIEW_CHANGED","请在新版手机端审阅单次操作对托管规则的影响")
+    for item in impacts:
+        event(db,acct,"manual_reviewed",item,plan_id=row.id,
+              key=f"manual:{row.id}:{row.version}:{item['step_id']}")
+
+
+def record(db,acct,cmd):
+    from .positions import link
+    from .service import event
+
+    if cmd.payload["action"] not in {"modify","close"}:
+        return
+    prior=db.scalar(select(m.Event).where(m.Event.account_id==acct.id,
+        m.Event.source_key==f"manual:{cmd.plan_id}:{cmd.version}:{cmd.step_id}"))
+    if not prior:
+        return
+    item=prior.payload
+    pos=db.get(m.Position,item["position_id"])
+    if item["action"]=="modify":
+        link(db,cmd,pos,cmd.result["order"])
+    pid=item["manager_plan_id"]
+    for rule in item["skipped"]:
+        key=(pid,item["version"],rule["step_id"])
+        state=db.get(m.ConditionState,key)
+        if not state:
+            state=m.ConditionState(plan_id=pid,version=item["version"],step_id=rule["step_id"])
+            db.add(state)
+        state.evidence={**(state.evidence or {}),"consumed":True,"reason":"MANUAL_REDUCTION",
+                        "command_id":cmd.id,"confirmed":False,"exit_triggered":False}
+    event(db,acct,"manual_confirmed",dict(item,remaining_ticket=pos.ticket,remaining_lots=pos.remaining_lots),
+          command_id=cmd.id,plan_id=pid,key="manual-result:"+cmd.id)
