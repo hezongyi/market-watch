@@ -4,10 +4,10 @@ import { displayDecimal, money } from "./format";
 import type { Order, Plan } from "./trading";
 import "./plan-holdings.css";
 
-type Props={plan:Plan; currency:string; timeline?:boolean; disabled:boolean; orders:Order[];
+type Props={cached?:boolean;plan:Plan; currency:string; timeline?:boolean; disabled:boolean; orders:Order[];
   openPlan(id:string):void; openOrder(order:Order):void; transfer?(ticket?:string):void; history():void};
 
-export default function PlanHoldings({plan,currency,timeline,disabled,orders,openOrder,openPlan,transfer,history}:Props){
+export default function PlanHoldings({cached,plan,currency,timeline,disabled,orders,openOrder,openPlan,transfer,history}:Props){
   const total=orders.every(o=>o.profit!=null&&Number.isFinite(Number(o.profit)))?
     orders.reduce((sum,o)=>sum+Number(o.profit),0):null;
   const quantity=orders.reduce((sum,o)=>sum+Number(o.lots),0);
@@ -31,7 +31,7 @@ export default function PlanHoldings({plan,currency,timeline,disabled,orders,ope
     return {order,origin,px,progress,direction,diff,sl,rule,latest,basis};
   });
   if(timeline)return <div className="oms-metrics">
-    <span>管理持仓<b>{qty}</b></span><span>有效止损<b>{orders.length===1?facts[0].sl:"逐笔查看"}</b></span>
+    <span>管理持仓<b>{qty}</b></span><span>{cached?"快照止损":"有效止损"}<b>{orders.length===1?facts[0].sl:"逐笔查看"}</b></span>
     <span>浮盈亏 · {currency}{pnl}</span>
   </div>;
   return <section className="oms-holdings" aria-label="关联券商订单">
@@ -48,10 +48,10 @@ export default function PlanHoldings({plan,currency,timeline,disabled,orders,ope
             {Number.isFinite(progress)&&<strong style={{color:progress>=0?"var(--up)":"var(--down)"}}>{progress>0?"+":""}{progress.toFixed(2)}R</strong>}
             <ChevronRight size={16}/></summary>
           <dl>
-            <div><dt>入场 → 当前</dt><dd>{px(order.open_price)} → {latest?.quote?px(latest.quote):"等待报价"}</dd></div>
-            <div><dt>有效止损</dt><dd>{sl}{Number(order.sl)>0&&(Number(order.sl)-Number(order.open_price))*direction>=0?" · 已保本":""}</dd></div>
+            <div><dt>入场 → {cached?"上次":"当前"}</dt><dd>{px(order.open_price)} → {latest?.quote?px(latest.quote):"等待报价"}</dd></div>
+            <div><dt>{cached?"快照止损":"有效止损"}</dt><dd>{sl}{Number(order.sl)>0&&(Number(order.sl)-Number(order.open_price))*direction>=0?" · 已保本":""}</dd></div>
             <div><dt>{basis==="adoption"?"接管":basis==="specified"?"指定":"原始"} 1R</dt><dd>{diff>0?px(diff.toFixed(10)):"无可核实基准"}</dd></div>
-            {rule&&<div><dt>下一步</dt><dd>{rule.side} {rule.comparison} {px(rule.level)} · {rule.close_lots?"平仓 "+displayDecimal(rule.close_lots,2)+" 手":rule.label}</dd></div>}
+            {rule&&<div><dt>{cached?"上次记录":"下一步"}</dt><dd>{rule.side} {rule.comparison} {px(rule.level)} · {rule.close_lots?"平仓 "+displayDecimal(rule.close_lots,2)+" 手":rule.label}</dd></div>}
           </dl>
         </details>
         <footer>

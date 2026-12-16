@@ -1,5 +1,5 @@
-import {useEffect, useRef, useState} from "react";
-import LinkedOrderSheet from "./LinkedOrderSheet";
+import {useContext, useEffect, useRef, useState} from "react";
+import {ShowLinkedOrder} from "./LinkedOrderSheet";
 import PlanReplay, { type ReplayPosition } from "./PlanReplay";
 import { ChevronRight, Layers, LoaderCircle } from "lucide-react";
 import {Button} from "../components/ui/button";
@@ -7,7 +7,7 @@ import MobileSheet from "../MobileSheet";
 import {api, errorMessage} from "../../api";
 import {money} from "./format";
 import {historyQuery, type HistoryFilters} from "./ArchiveFilters";
-import type {ArchivedTrade} from "./ArchivePanel";
+
 import type {Account} from "./trading";
 import "./plan-history.css";
 
@@ -24,17 +24,22 @@ function dateLabel(value?:string|null) {
   return match ? `${match[1]}${match[2]?` ${match[2]}`:""}` : "时间待核对";
 }
 
-export default function PlanHistoryPanel({account,filters,active,online,refresh,openPlan,openChart}:{openChart(t:ArchivedTrade):void;account:Account;filters:HistoryFilters;active:boolean;online:boolean;refresh:number;openPlan(id:string):void}) {
+export default function PlanHistoryPanel({account,filters,active,online,refresh,openPlan}:{account:Account;filters:HistoryFilters;active:boolean;online:boolean;refresh:number;openPlan(id:string):void}) {
   const [result,setResult]=useState<Result>();
   const [loading,setLoading]=useState(false),[error,setError]=useState("");
   const [cursor,setCursor]=useState(0),[retry,setRetry]=useState(0);
   const previousRefresh=useRef(refresh);
   const [replay,setReplay]=useState<PlanHistory>();
-  const [detail,setDetail]=useState<LinkedOrder>();
-  useEffect(()=>{if(!active){setDetail(undefined);setReplay(undefined);}},[active]);
+  const setDetail=useContext(ShowLinkedOrder);
+  useEffect(()=>{if(!active){setReplay(undefined);}},[active]);
   const dateQuery=historyQuery({...filters,group:"closed"});
   const serial=new URLSearchParams(dateQuery); serial.set("account_id",account.id);
-  useEffect(()=>{setResult(undefined);setReplay(undefined);setDetail(undefined);setCursor(0);setError("");},[serial.toString()]);
+  const scope=serial.toString();
+  const lastScope=useRef(scope);
+  useEffect(()=>{
+    if(lastScope.current===scope)return;
+    lastScope.current=scope;
+    setResult(undefined);setReplay(undefined);setCursor(0);setError("");},[scope]);
   useEffect(()=>{
     if(!active||!online)return;
     if(previousRefresh.current!==refresh){
@@ -88,8 +93,7 @@ export default function PlanHistoryPanel({account,filters,active,online,refresh,
         select={setDetail}
         openPlan={id=>{setReplay(undefined);openPlan(id);}}/>}
     </MobileSheet>
-    <LinkedOrderSheet accountId={account.id} online={online&&active} order={detail} close={()=>setDetail(undefined)}
-      openChart={order=>{setReplay(undefined);openChart(order);}}/>
+
     {loading&&<div className="plan-history-loading"><LoaderCircle aria-label="正在读取计划历史"/></div>}
     {result?.next_cursor!=null&&!loading&&<Button variant="outline" onClick={()=>setCursor(result.next_cursor!)}>更多计划历史</Button>}
   </section>;

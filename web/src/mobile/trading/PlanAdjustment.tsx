@@ -1,6 +1,8 @@
 import { useRef, useState } from "react";
 import { BadgeCheck, ChevronDown, LockKeyhole, LogIn, LogOut, ShieldCheck, TriangleAlert } from "lucide-react";
-import { errorMessage } from "../../api";
+import PlanTemplates from "./PlanTemplates";
+import PositionRules, {exitSteps, type Rule} from "./PositionRules";
+import { ApiError, errorMessage } from "../../api";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { displayTime } from "../displayTime";
@@ -26,6 +28,10 @@ const messages: Record<string, string> = {
 export default function PlanAdjustment({plan, accountId, accountLabel, disabled, done, busyChanged, dirtyChanged, summary}: Props) {
   const pending = plan.approved_version !== plan.version;
   const [draft, setDraft] = useState<Plan | undefined>(pending ? plan : undefined);
+  const [uncertain,setUncertain] = useState(false);
+  const [version,setVersion] = useState(plan.version);
+  const [baseSpec,setBaseSpec] = useState(plan.spec);
+  const [extra,setExtra] = useState<Rule[]>([]);
   const [review, setReview] = useState<AmendmentReview>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -35,24 +41,49 @@ export default function PlanAdjustment({plan, accountId, accountLabel, disabled,
   const [hours, setHours] = useState("");
   const keys = useRef({save: crypto.randomUUID(), apply: crypto.randomUUID()});
   const request = useRef<Spec | undefined>(undefined);
-  const entry = plan.spec.steps.find(s => s.intent.action === "open");
+  function resetRequest() {
+    request.current=undefined;
+    keys.current={save:crypto.randomUUID(),apply:crypto.randomUUID()};
+    dirtyChanged?.(true);
+  }
+  function editDraft(saved:Plan) {
+    setVersion(saved.version);
+    if (pending && saved.version===plan.version) {
+      const approved=new Set(plan.approved_spec?.steps.map(s=>s.id));
+      const rules:Rule[]=[];
+      const steps=saved.spec.steps.filter(s=>{
+        const i=s.intent,c=s.condition;
+        if(approved.has(s.id)||!c||c.source!=="mt4_r_v1"||c.kind!=="at_or_above"||s.priority||s.targets?.length||
+          !i.position_step||(!i.original_fraction&&!i.close_remaining&&i.sl_policy!=="entry_break_even_v1"))return true;
+        rules.push({value:c.threshold??"",unit:"r",action:i.original_fraction?"part":i.close_remaining?"all":"be",
+          percent:i.original_fraction?String(Number(i.original_fraction)*100):"",afterEntry:!!s.after});
+        return false;
+      });
+      setExtra(rules);
+      setBaseSpec({...saved.spec,steps});
+    }
+    resetRequest(); setDraft(undefined); setReview(undefined); setError("");
+  }
+  const entry = baseSpec.steps.find(s => s.intent.action === "open");
   const holding = plan.broker_review?.orders.find(o => o.status === "position");
   const invalid = [guard,exit,hours].some(v => v && (!/^\d+(\.\d{1,8})?$/.test(v) || Number(v) <= 0)) ||
     (exit && (!/^\d+$/.test(share) || Number(share) < 1 || Number(share) > 100)) ||
-    (!hours && plan.spec.expires_at <= Date.now()) || Number(hours) > 8760;
+    (!hours && baseSpec.expires_at <= Date.now()) || Number(hours) > 8760;
   function candidate(): Spec {
     if (!entry) throw new Error("无法核对原始入场");
     const {symbol,rule_version,max_loss_usd,max_spread,max_deviation} = entry.intent;
     const base = {symbol,rule_version,max_loss_usd,max_spread,max_deviation,position_step:entry.id};
-    const steps: Step[] = plan.spec.steps.map(s => ({...s,module:s.module ??
+    const steps: Step[] = baseSpec.steps.map(s => ({...s,module:s.module ??
       (s.intent.action === "modify" ? "protection" : s.intent.action === "close" ? "exit" : "entry")}));
     const condition = (threshold:string) => ({kind:"at_or_above",source:"mt4_r_v1",threshold});
     if (guard) steps.push({id:crypto.randomUUID(), after:entry.id, module:"protection", condition:condition(guard),
       intent:{...base,action:"modify",sl_policy:"entry_break_even_v1"}});
     if (exit) steps.push({id:crypto.randomUUID(), after:entry.id, module:"exit", condition:condition(exit),
       intent:{...base,action:"close",original_fraction:String(Number(share)/100)}});
-    return {...plan.spec,schema_version:2,steps,
-      expires_at:hours ? Date.now()+Math.round(Number(hours)*3600000) : plan.spec.expires_at};
+    for(const step of exitSteps(extra,base,entry.id))
+      steps.push({...step,id:crypto.randomUUID(),module:step.intent.action==="modify"?"protection":"exit"});
+    return {...baseSpec,schema_version:2,steps,
+      expires_at:hours ? Date.now()+Math.round(Number(hours)*3600000) : baseSpec.expires_at};
   }
   async function run(action:"save"|"preview"|"apply") {
     if (disabled || busy) return;
@@ -62,7 +93,7 @@ export default function PlanAdjustment({plan, accountId, accountLabel, disabled,
         await trading.apply(accountId,draft,review.review_digest,keys.current.apply);
         done(); return;
       }
-      const saved = draft ?? await trading.save({account_id:accountId,plan_id:plan.id,expected_version:plan.version,
+      const saved = draft ?? await trading.save({account_id:accountId,plan_id:plan.id,expected_version:version,
         idempotency_key:keys.current.save,spec:request.current ??= candidate()});
       setDraft(saved); dirtyChanged?.(false);
       if (action === "save") { done(); return; }
@@ -72,7 +103,12 @@ export default function PlanAdjustment({plan, accountId, accountLabel, disabled,
       if (result.issues.length) throw new Error(result.issues.map(code => messages[code] ?? code).join("、"));
       if (!result.review_digest) throw new Error("缺少审阅依据，请刷新");
       setReview(result);
-    } catch(e) { setError(errorMessage(e)); setReview(undefined); }
+    } catch(e) {
+      const unknown=action==="apply" && (!(e instanceof ApiError) || e.status>=500 || e.status===408 || !!e.retryable);
+      setUncertain(unknown);
+      if(!unknown)setReview(undefined);
+      setError(unknown?"批准结果尚未确认，请核对原请求，避免重复操作。":errorMessage(e));
+    }
     finally { setBusy(false); busyChanged?.(false); }
   }
   const blocked = busy || disabled;
@@ -100,24 +136,28 @@ export default function PlanAdjustment({plan, accountId, accountLabel, disabled,
       <details open={!review}><summary>修改后完整规则</summary>{summary(draft.spec)}</details>
     </> : <>
       <p>{holding?.symbol} · #{holding?.ticket} · 有效止损 {holding?.sl}</p>
-      <section className="amend-modules" onChange={() => { dirtyChanged?.(true); request.current=undefined; keys.current.save=crypto.randomUUID(); }}>
+      <section className="amend-modules" onChange={resetRequest}>
         <div><LogIn size={19}/><b>入场</b><span>已成交 · {price(holding?.lots)} 手</span><LockKeyhole size={16}/></div>
         <details><summary><ShieldCheck size={19}/><b>保护</b><span>{guard ? guard+"R 保本" : "添加保本"}</span><ChevronDown size={16}/></summary>
           <label>盈利达到多少 R 时移至入场价<Input inputMode="decimal" placeholder="例如 1" value={guard} onChange={e => setGuard(e.target.value)}/></label></details>
         <details><summary><LogOut size={19}/><b>平仓</b><span>{exit ? exit+"R 平原仓 "+share+"%" : "添加减仓"}</span><ChevronDown size={16}/></summary>
           <label>盈利达到多少 R<Input inputMode="decimal" placeholder="例如 2" value={exit} onChange={e => setExit(e.target.value)}/></label>
           <label>平原仓比例 %<Input inputMode="numeric" value={share} onChange={e => setShare(e.target.value)}/></label></details>
-        <label>从现在起管理几小时<Input inputMode="decimal" value={hours} placeholder={"保留至 "+displayTime(plan.spec.expires_at)} onChange={e => setHours(e.target.value)}/></label>
+        <label>从现在起管理几小时<Input inputMode="decimal" value={hours} placeholder={"保留至 "+displayTime(baseSpec.expires_at)} onChange={e => setHours(e.target.value)}/></label>
       </section>
+      <PlanTemplates accountId={accountId} disabled={blocked} apply={(_,rules)=>{
+        setExtra(old=>[...old,...rules]);resetRequest();
+      }}/>
+      {!!extra.length && <PositionRules rules={extra} disabled={blocked} change={rules=>{setExtra(rules);resetRequest();}}/>}
       <p>沿用原始成交价和初始止损计算 1R。已有规则保留，留空的模块不会新增动作。</p>
       {invalid && <p role="alert">请检查倍数、比例和管理期限。</p>}
     </>}
     {error && <p className="mobile-inline-error" role="alert">{error}</p>}
     <footer className="trading-actions mobile-sheet-actions">
-      {draft && <Button disabled={busy} variant="outline" onClick={done}>返回详情</Button>}
-      {!draft && <Button variant="outline" disabled={blocked || !!invalid || !(guard || exit || hours)} onClick={() => void run("save")}>保存草稿</Button>}
-      <Button disabled={blocked || (!draft && (!!invalid || !(guard || exit || hours)))} onClick={() => void run(review ? "apply":"preview")}>
-        {review ? "批准并应用" : "审阅修改"}</Button>
+      {draft && !uncertain && <Button disabled={busy} variant="outline" onClick={()=>editDraft(draft)}>返回调整</Button>}
+      {!draft && <Button variant="outline" disabled={blocked || !!invalid || !(guard || exit || hours || extra.length)} onClick={() => void run("save")}>保存草稿</Button>}
+      <Button disabled={blocked || (!draft && (!!invalid || !(guard || exit || hours || extra.length)))} onClick={() => void run(review ? "apply":"preview")}>
+        {uncertain ? "核对批准结果" : review ? "批准并应用" : "审阅修改"}</Button>
     </footer>
   </div>;
 }

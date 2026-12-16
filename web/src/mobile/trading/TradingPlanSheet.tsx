@@ -1,5 +1,4 @@
 import CompletedPlan from "./CompletedPlan";
-import type {ArchivedTrade} from "./ArchivePanel";
 import PlanHoldings from "./PlanHoldings";
 import { confirmInitial } from "./trading";
 import ManualReview, { requiresImpactCheck } from "./ManualReview";
@@ -134,8 +133,8 @@ function PlanBrokerOrders({ review, openOrder }: { review: NonNullable<Plan["bro
 }
 
 type PlanPage="main"|"timeline"|"positions"|"versions";
-export default function TradingPlanSheet({ online,openChart,page,navigate,currency, openPlan, manage, accountLabel, accountId, plan, disabled, changed, busyChanged, dirtyChanged, openOrder, openLogs }: {
-  online:boolean;openChart(trade:ArchivedTrade):void;page:PlanPage; navigate(page:PlanPage):void; currency:string; openPlan(id:string):void; manage?(draft:boolean,ticket?:string,join?:boolean):void; accountLabel: string; accountId: string; plan: Plan; disabled: boolean; changed(): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
+export default function TradingPlanSheet({ cached,online,page,navigate,currency, openPlan, manage, accountLabel, accountId, plan, disabled, changed, busyChanged, dirtyChanged, openOrder, openLogs }: {
+  cached?:boolean;online:boolean;page:PlanPage; navigate(page:PlanPage):void; currency:string; openPlan(id:string):void; manage?(draft:boolean,ticket?:string,join?:boolean):void; accountLabel: string; accountId: string; plan: Plan; disabled: boolean; changed(): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
 }) {
   const [release,setRelease]=useState<ReleaseReview>();
   const [adjusting, setAdjusting] = useState<Plan>();
@@ -204,7 +203,7 @@ export default function TradingPlanSheet({ online,openChart,page,navigate,curren
     (paused && tone==="paused")))) && !waitingForApproval &&
     review?.complete && review.orders.length>0 && review.orders.every(o=>o.status==="position") && !interrupted;
   if(overview && page!=="main")return <div className="mobile-trading plan-sheet">
-    {(page==="positions"||page==="timeline") && <PlanHoldings plan={plan} currency={currency} orders={review.orders}
+    {(page==="positions"||page==="timeline") && <PlanHoldings cached={cached} plan={plan} currency={currency} orders={review.orders}
       timeline={page==="timeline"} disabled={disabled||busy} openOrder={openOrder} openPlan={openPlan}
       transfer={manage?(ticket)=>manage(false,ticket,!ticket):undefined} history={()=>navigate("timeline")}/>}
     {page==="positions" && manage && <Button variant="outline" disabled={disabled||busy} onClick={()=>manage(false)}>批量管理与转交</Button>}
@@ -228,8 +227,8 @@ export default function TradingPlanSheet({ online,openChart,page,navigate,curren
   return <div className="mobile-trading plan-sheet">
     {plan.state==="completed" && tone==="ended" && review?.complete && !review.orders.length ?
       <section aria-label="计划状态"><CompletedPlan key={accountId+":"+plan.id} accountId={accountId} planId={plan.id}
-        currency={currency} online={online} openPlan={openPlan} openChart={openChart}/></section> :
-    overview ? <PlanOverview plan={plan} currency={currency} navigate={navigate}
+        currency={currency} online={online} openPlan={openPlan}/></section> :
+    overview ? <PlanOverview cached={cached} plan={plan} currency={currency} navigate={navigate}
       onAdd={presentation.single && editable ? ()=>setAdjusting(plan) : undefined} disabled={disabled||busy}/> :
     <section className="plan-sheet-status" data-tone={tone} aria-label="计划状态">
       <div className="plan-sheet-meta"><span>{context}</span><span>v{plan.version}</span></div>

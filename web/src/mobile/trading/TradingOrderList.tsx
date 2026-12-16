@@ -136,7 +136,7 @@ function RiskSummary({order,snapshot,currency}:{order:Order;snapshot:Snapshot;cu
       {known&&<div><dt>{basis==="adoption"?"接管风险":basis==="specified"?"指定基准风险":"初始风险"}</dt>
         <dd>{cost(unit,order.position?.original_lots)}</dd></div>}
       <div><dt>当前价格风险</dt><dd>{stop>0?cost(Math.max(0,exposure),order.lots):"未设止损"}</dd></div>
-      {known&&stop>0&&<div><dt>已降低风险</dt><dd>{cost(Math.max(0,unit-Math.max(0,exposure)),order.lots)}</dd></div>}
+      {known&&stop>0&&<div><dt>已降低风险</dt><dd>{cost(Math.max(0,unit*Number(order.position?.original_lots)-Math.max(0,exposure)*Number(order.lots)),"1")}</dd></div>}
       {stop>0&&exposure<0&&<div><dt>止损锁定盈利</dt><dd>{cost(-exposure,order.lots)}</dd></div>}
       {known&&<div><dt>基准 1R</dt><dd>{displayDecimal(unit.toFixed(10),decimalPlaces(tick))}</dd></div>}
     </dl>

@@ -1,9 +1,11 @@
-import {useEffect, useState} from "react";
+import {createContext, useEffect, useState} from "react";
 import {api, errorMessage} from "../../api";
 import {Button} from "../components/ui/button";
 import MobileSheet from "../MobileSheet";
 import {ArchiveFacts, type ArchivedTrade} from "./ArchivePanel";
 import type {LinkedOrder} from "./PlanHistoryPanel";
+
+export const ShowLinkedOrder = createContext<(order:LinkedOrder)=>void>(()=>{});
 
 type Props={accountId:string; order?:LinkedOrder; online:boolean; close():void; openChart(trade:ArchivedTrade):void};
 
@@ -33,6 +35,6 @@ export default function LinkedOrderSheet({accountId,order,online,close,openChart
     {facts&&<ArchiveFacts order={facts}/>}
     {error?<p role="alert">{error}</p>:verified?.chart?.reason?<p>{verified.chart.reason}</p>:
       <Button disabled={!online||!verified?.chart?.symbol||!verified.open_price||!verified.close_price}
-        onClick={()=>{if(verified){close();openChart(verified);}}}>查看成交图表</Button>}
+        onClick={()=>{if(verified){openChart(verified);}}}>查看成交图表</Button>}
   </MobileSheet>;
 }

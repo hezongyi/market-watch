@@ -16,13 +16,13 @@ import type { MobileSheetProps } from "./MobileSheet";
 const OverlayActive = createContext(true);
 export const useOverlayActive = () => useContext(OverlayActive);
 
-const WatchOverlays = createContext<{ container: HTMLDivElement | null } | null>(null);
+const WatchOverlays = createContext<{ container: HTMLDivElement | null; suspended:boolean } | null>(null);
 export const useWatchOverlays = () => useContext(WatchOverlays);
 export const MOBILE_OVERLAYS = 'dialog.mobile-sheet[open], [data-mobile-overlay="true"]';
 
-export function WatchOverlaysProvider({ children }: { children: ReactNode }) {
+export function WatchOverlaysProvider({ children,suspended=false }: { children: ReactNode; suspended?:boolean }) {
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
-  const value = useMemo(() => ({ container }), [container]);
+  const value = useMemo(() => ({ container,suspended }), [container,suspended]);
   return <WatchOverlays.Provider value={value}>
     {children}
     <div className="mobile-overlays" ref={setContainer} />
@@ -45,12 +45,14 @@ export function useOverlayBack(element: RefObject<HTMLElement | null>, leave: ()
 }
 
 export function WatchDrawer(props: MobileSheetProps) {
-  const { open = true, retain = false } = props;
+  const host = useWatchOverlays();
+  const suspended = !!host?.suspended && props.open!==false;
+  const open = !suspended && props.open!==false;
+  const retain = suspended || props.retain;
   // Keep the last open view during exit; don't flash another panel or empty its form.
   const lastOpen = useRef(props);
   if (open) lastOpen.current = props;
   const { title, description, headerActions, children, dirty, close, onClosed, fullHeight, dismissible = true } = lastOpen.current;
-  const host = useWatchOverlays();
   const popup = useRef<HTMLDivElement>(null);
   const opened = useRef(false);
   if (open) opened.current = true;
@@ -75,7 +77,7 @@ export function WatchDrawer(props: MobileSheetProps) {
       else close();
     }}
     onOpenChangeComplete={next => {
-      if (!next && opened.current) {
+      if (!next && !suspended && opened.current) {
         opened.current = false;
         onClosed?.();
       }

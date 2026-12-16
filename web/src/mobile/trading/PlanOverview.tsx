@@ -32,8 +32,8 @@ function targetR(rule:RuleFact,plan:Plan) {
   const c=plan.approved_spec?.steps.find(s=>s.id===rule.step_id)?.condition;
   return c?.source==="mt4_r_v1"&&c.kind==="at_or_above"?Number(c.threshold):0;
 }
-type Props={onAdd?():void; disabled:boolean; plan:Plan; currency:string; navigate(page:"positions"|"timeline"|"versions"):void};
-export default function PlanOverview({plan,currency,navigate,onAdd,disabled}:Props) {
+type Props={cached?:boolean;onAdd?():void; disabled:boolean; plan:Plan; currency:string; navigate(page:"positions"|"timeline"|"versions"):void};
+export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabled}:Props) {
   const orders=plan.broker_review!.orders;
   const [selected,select]=useState("");
   const [expanded,expand]=useState("");
@@ -68,11 +68,11 @@ export default function PlanOverview({plan,currency,navigate,onAdd,disabled}:Pro
         <Button variant="outline" className="add-rules" disabled={disabled} onClick={onAdd}>添加管理规则</Button>
       </div> : next ? <button className="focus" type="button" onClick={()=>reveal(next)}>
         <span className="spread"><span className="kicker"><span className="pulse"/>
-          {next.state==="stale"?"等待最新报价":distance(next)===0?"已到价 · 等待核对":"下一步"}{orders.length>1&&" · #"+next.ticket}</span>
-          {progress&&<span className="muted">当前 <b className="blue">{value.toFixed(2)}R</b></span>}</span>
+          {cached?"上次记录":next.state==="stale"?"等待最新报价":distance(next)===0?"已到价 · 等待核对":"下一步"}{orders.length>1&&" · #"+next.ticket}</span>
+          {progress&&<span className="muted">{cached?"上次":"当前"} <b className="blue">{value.toFixed(2)}R</b></span>}</span>
         <span className="focusTitle">{next.close_lots?"平仓 "+displayDecimal(next.close_lots,2)+" 手":describe(next,plan)}<ChevronRight size={19}/></span>
         <span className="muted"><span>{next.side} {next.comparison} <b>{quotePrice(next.level)}</b></span>
-          {next.quote&&<span>当前 {quotePrice(next.quote)}</span>}</span>
+          {next.quote&&<span>{cached?"上次":"当前"} {quotePrice(next.quote)}</span>}</span>
         {progress&&<>
           <span className="track" style={{"--progress":Math.max(0,Math.min(1,value/goal))*100+"%"} as CSSProperties}
             role="img" aria-label={`当前 ${value.toFixed(2)}R，目标 ${goal}R`}>
@@ -82,7 +82,7 @@ export default function PlanOverview({plan,currency,navigate,onAdd,disabled}:Pro
       </button>:<div className="focus"><strong>{plan.watch?.next||"查看当前持仓"}</strong></div>}
       <button className="metrics" type="button" onClick={()=>navigate("positions")}>
         <span><small>管理持仓</small><strong>{orders.length} 笔 · {displayDecimal(totalLots.toFixed(10),2)} 手</strong></span>
-        <span><small>有效止损</small><strong>{orders.length>1?"逐笔查看":Number(current.sl)>0?ticketPrice(current.sl):"未设置"}</strong></span>
+        <span><small>{cached?"快照止损":"有效止损"}</small><strong>{orders.length>1?"逐笔查看":Number(current.sl)>0?ticketPrice(current.sl):"未设置"}</strong></span>
         <span><small>浮盈亏 · {currency}</small><strong style={{color:pnl==null?undefined:pnl<0?"var(--down)":"var(--up)"}}>
           {pnl==null?"待核对":(pnl>0?"+":"")+money(pnl.toFixed(2))}</strong></span><ChevronRight size={15}/>
       </button>

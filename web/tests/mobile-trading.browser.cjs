@@ -115,7 +115,13 @@ const live = { ...account, id: 'live-fixture', display_login: '90317456', identi
  enabled: false, blockers: ['ACCOUNT_DISABLED'], plans: [], snapshot: { ...account.snapshot, orders: [] } };
 let monthlyFail=false;
 let pnlPaged=false, pnlMismatch=false;
+if(process.env.MOBILE_PAGED_PLAN){
+ pnlPaged=true;
+ const managed=account.snapshot.orders[0];
+ account.snapshot.orders=[...Array.from({length:200},(_,i)=>({...managed,ticket:String(i+1),position:undefined})),managed];
+}
 let archivePnlFixture=false;
+let amendmentRequest;
 let dual = false, archivedVisible = false, validArchiveChart = false;
 const chartId='a'.repeat(64),chartTicker='MWC:'+chartId;
 let archiveRows = [], failArchivePage = 0;
@@ -256,6 +262,11 @@ const server = http.createServer(async (req, res) => {
    return json({items:cursor?[second]:[linkedPlan],net_complete:true,net:'8',realized_count:2,next_cursor:cursor?null:20,coverage:{closed_orders:3,linked_orders:2,unlinked_orders:1,ambiguous_orders:0,plans_with_linked_orders:1},time_basis:'broker_native',summary_scope:'linked_orders_only'});
  }
  if (url.pathname === '/api/trading/archive/detail') {
+  if(['c','e'].some(letter=>url.searchParams.get('id')===letter.repeat(64)))return json({
+    id:url.searchParams.get('id'),account_id:account.id,ticket:'41',kind:'closed',sources:['bridge'],
+    symbol:url.searchParams.get('id').startsWith('e')?'USDCAD':'EURUSD',side:'buy',lots:'0.01',net:'3',
+    chart:{symbol:chartTicker,source:'composite',open_ms:Math.floor(Date.now()/3600000)*3600000-5*3600000,close_ms:Math.floor(Date.now()/3600000)*3600000-3*3600000},
+    open_price:'1.10010',close_price:'1.10090',sl:'1.10010'});
   if(url.searchParams.get('id')==='f'.repeat(64))return json({id:'f'.repeat(64),account_id:account.id,ticket:'41',kind:'closed',symbol:'USDCAD',sources:['bridge'],net:'5',chart:{reason:'成交图表时区待核对'}});
   const id=url.searchParams.get('id'), row=[...archiveRows,{id:'a'.repeat(64),account_id:archived.id,ticket:'23',kind:'closed',side:'buy',symbol:'EURUSD',lots:'0.01',opened:'2020-01-01 00:00:00',ended:'2020-01-02 00:00:00',open_price:'1.1',close_price:'1.2',profit:'4',sources:['workbook'],chart:{reason:'券商时区待核实，无法精确标注成交'}}].find(o=>o.id===id);
   return json({...row,...(validArchiveChart?{chart:{symbol:chartTicker,source:'composite',open_ms:Math.floor(Date.now()/3600000)*3600000-5*3600000,close_ms:Math.floor(Date.now()/3600000)*3600000-3*3600000},open_price:'1.10010',close_price:'1.10090',sl:'1.09950'}:{}),evidence:[]});
@@ -384,22 +395,33 @@ const server = http.createServer(async (req, res) => {
   }
  }
  if (process.env.MOBILE_AMENDMENT_ONLY) {
+  if(url.pathname==='/api/trading/templates') return json({next_cursor:null,items:[{template_id:'be',version:1,name:'保本示例',
+    body:{slots:['holding1'],steps:[{module:'protection',intent:{action:'modify',position_step:'holding1',sl_policy:'entry_break_even_v1'},
+      condition:{kind:'at_or_above',source:'mt4_r_v1',threshold:'1.5'}}]}}]});
   if(url.pathname==='/api/trading/plans') {
    const body=JSON.parse(raw);
-   assert.equal(body.expected_version,1);
-   assert.deepEqual(body.spec.steps.map(s=>s.module),['entry','protection','exit']);
-   assert.equal(body.spec.steps[2].intent.original_fraction,'0.5');
-   Object.assign(plan,{version:2,digest:'b'.repeat(64),spec:body.spec});
+   assert.equal(body.expected_version,plan.version);
+   assert.deepEqual(body.spec.steps.map(s=>s.module),['entry','exit','protection']);
+   assert.equal(body.spec.steps[1].intent.original_fraction,'0.5');
+   assert.equal(body.spec.steps[2].intent.position_step,'entry');
+   assert.equal(body.spec.steps[2].condition.threshold,'1.5');
+   assert.deepEqual(body.spec.steps[0].intent,intent);
+   Object.assign(plan,{version:plan.version+1,digest:'b'.repeat(64),spec:body.spec});
    return json(plan);
   }
-  if(url.pathname==='/api/trading/preview') return json({issues:[],version:2,approved_version:1,digest:plan.digest,
+  if(url.pathname==='/api/trading/preview') return json({issues:plan.version===2?['SHARE_UNEXECUTABLE']:[],version:plan.version,approved_version:1,digest:plan.digest,
     review_digest:'c'.repeat(64),immediate:[plan.spec.steps[1].id],ticket:'12345678',lots:'0.12',entry:'1.10010',
     steps:plan.spec.steps.map((s,i)=>({module:s.module,step_id:s.id,side:'Bid',comparison:'≥',level:['','1.1102','1.1203'][i],lots:'0.06',state:['filled','immediate','waiting'][i]}))});
   if(url.pathname==='/api/trading/plans/plan-fixture/apply') {
    const body=JSON.parse(raw);
    assert.equal(body.review_digest,'c'.repeat(64));
    assert.equal(body.approved_version,1);
-   Object.assign(plan,{approved_version:2,approved_spec:plan.spec});
+   if(!amendmentRequest){
+    amendmentRequest=raw;
+    Object.assign(plan,{approved_version:plan.version,approved_spec:plan.spec});
+    return json({detail:'timeout'},504);
+   }
+   assert.equal(raw,amendmentRequest);
    return json(plan);
   }
  }
@@ -614,6 +636,17 @@ const server = http.createServer(async (req, res) => {
    await trade.locator('.plan-list button').first().click();
    const button=name=>dialog().getByRole('button',{name});
    if(process.env.MOBILE_OVERVIEW_ONLY){
+    if(process.env.MOBILE_PAGED_PLAN){
+     await button(/管理持仓.*有效止损/).click();
+     await button(/查看订单/).click();
+     await expect(dialog().getByRole('button',{name:'转交管理'})).toBeEnabled();
+     await dialog().getByRole('button',{name:'转交管理'}).click();
+     await expect(dialog().locator('.holding-list button[aria-pressed=true]')).toContainText('#12345678');
+     assert(requests.some(r=>r.query.order_offset==='200'));
+     assert.deepEqual(errors,[]);
+     console.log('Plan to ticket 201 and transfer passed');
+     return;
+    }
     if(process.env.MOBILE_MULTI){
      await screens('multi');
      await button(/管理持仓.*有效止损/).click();
@@ -631,6 +664,16 @@ const server = http.createServer(async (req, res) => {
     await expect(dialog()).toContainText('平原仓 50%');
     await expect(dialog()).toContainText('平仓 0.05 手');
     await screens('main');
+    await context.setOffline(true);await page.evaluate(()=>dispatchEvent(new Event('offline')));
+    await expect(dialog()).toContainText('网络中断');
+    await expect(dialog()).toContainText('快照止损');
+    await screens('offline');
+    account.blockers=['SNAPSHOT_STALE'];
+    await context.setOffline(false);await page.evaluate(()=>dispatchEvent(new Event('online')));
+    await expect(dialog()).toContainText('快照待更新');
+    await screens('stale');
+    account.blockers=[];
+    await expect(dialog()).toContainText('有效止损',{timeout:16000});
     await button(/下一步/).click();
     await expect(dialog()).toContainText('风险基准止损');
     await button(/过程记录/).click();
@@ -651,6 +694,16 @@ const server = http.createServer(async (req, res) => {
     await expect(dialog().locator('.ticket-risk')).toContainText('30.00 USD');
     await expect(dialog().locator('.ticket-risk')).toContainText('+1.50R');
     await screens('ticket');
+    const reduced=dialog().locator('.ticket-risk dl div').filter({hasText:'已降低风险'});
+    await expect(reduced).toContainText('30.00 USD');
+    if(!process.env.MOBILE_PARITY){
+     const managed=account.snapshot.orders[0];
+     Object.assign(managed,{sl:'1.10300',lots:'0.05'});
+     await expect(reduced).toContainText('15.00 USD',{timeout:10000});
+     managed.sl='1.10100';
+     await expect(reduced).toContainText('25.00 USD',{timeout:10000});
+     Object.assign(managed,{sl:'1.10000',lots:'0.10'});
+    }
     await back();
     await expect(dialog().getByRole('region',{name:'关联券商订单'})).toBeVisible();
     await button('返回计划详情').click();
@@ -761,18 +814,30 @@ const server = http.createServer(async (req, res) => {
    await expect(dialog()).not.toContainText('来源待核对');
    await dialog().getByRole('button',{name:'返回计划详情'}).click();
    await button('添加管理规则').click();
-   await dialog().locator('summary').filter({hasText:'保护'}).click();
-   await dialog().getByPlaceholder('例如 1').fill('1');
+   await button('从我的模板添加').click();
+   await dialog().getByRole('button',{name:/保本示例/}).click();
    await dialog().locator('summary').filter({hasText:'平仓'}).click();
    await dialog().getByPlaceholder('例如 2').fill('2');
    await shot('amend');
    await screens('editRules');
    await button('审阅修改').click();
+   await expect(dialog()).toContainText('平仓手数与余仓');
+   await button('返回调整').click();
+   await dialog().locator('summary').filter({hasText:'平仓'}).click();
+   await dialog().getByPlaceholder('例如 2').fill('2.5');
+   await button('审阅修改').click();
    await expect(dialog()).toContainText('生效后即可执行');
+   await button('返回调整').click();
+   await dialog().locator('summary').filter({hasText:'平仓'}).click();
+   await expect(dialog().getByPlaceholder('例如 2')).toHaveValue('2.5');
+   await button('审阅修改').click();
    await shot('review');
    await screens('reviewRules');
    await button('批准并应用').click();
-   await expect.poll(()=>plan.approved_version).toBe(2);
+   await button('核对批准结果').click();
+   await expect.poll(()=>plan.approved_version).toBe(4);
+   await expect(dialog().locator('.plan-amend')).toHaveCount(0);
+   assert.equal(requests.filter(r=>r.path.endsWith('/apply')).length,2);
    assert.deepEqual(errors,[]);
    console.log('Mobile amendment passed');
    return;
@@ -897,6 +962,22 @@ const server = http.createServer(async (req, res) => {
    await expect(dialog()).toHaveAccessibleName('计划关联订单详情');
    await expect(dialog()).toContainText('成交图表时区待核对');
    await close();
+   async function chartRoundTrip(symbol){
+    await dialog().getByRole('button',{name:'查看成交图表'}).click();
+    if(chartResourcesAvailable)await expect(page.getByRole('button',{name:'重新定位成交'})).toHaveAttribute('aria-pressed','true',{timeout:30000});
+    if(chartResourcesAvailable){
+     await expect.poll(()=>page.evaluate(()=>MW_TEST_WIDGET.activeChart().getAllShapes().length)).toBe(5);
+     if(symbol==='EURUSD')await screens('chart');
+    }
+    await page.getByRole('button',{name:'返回历史订单'}).click();
+    await settle();
+    await expect(dialog()).toHaveAccessibleName('计划关联订单详情');
+    await expect(dialog()).toContainText(symbol);
+    await expect(dialog().getByRole('button',{name:'查看成交图表'})).toBeEnabled();
+   }
+   await status.getByRole('button',{name:/USDCAD · #41/}).last().click();
+   await chartRoundTrip('USDCAD');
+   await close();
    await expect(status).toContainText('+8.00');
    await page.mouse.click(10,5);
    await expect(dialog()).toHaveCount(0);
@@ -926,7 +1007,7 @@ const server = http.createServer(async (req, res) => {
    await expect(trade.locator('.plan-collapsible summary')).toContainText('已结束计划2');
    if(process.env.MOBILE_PARITY){
     await sections.last().getByRole('button',{name:/等待最新报价/}).first().click();
-    await screens('stale');
+    await expect(dialog()).toContainText('等待');
     await close();
    }
    await sections.first().getByRole('button',{name:/v2 待批准/}).click();
@@ -1005,6 +1086,7 @@ const server = http.createServer(async (req, res) => {
    await dialog().getByRole('button',{name:/EURUSD · #41/}).first().click();
    await expect(dialog()).toHaveAccessibleName('计划关联订单详情');
    await expect(dialog()).toContainText('EURUSD');
+   await chartRoundTrip('EURUSD');
    await close();
    await dialog().getByRole('button',{name:'查看计划与时间线'}).click();
    await expect(dialog()).toContainText('EURUSD 审批计划');
@@ -1015,7 +1097,7 @@ const server = http.createServer(async (req, res) => {
    await trade.getByRole('tab',{name:'概览',exact:true}).click();
    await context.setOffline(true);await page.evaluate(()=>dispatchEvent(new Event('offline')));
    await expect(trade.locator('.trading-overview-status')).toContainText('当前离线');
-   await screens('offline');
+
    await expect(trade.locator('.trading-runtime-summary button').first()).toContainText('—');
    await context.setOffline(false);await page.evaluate(()=>dispatchEvent(new Event('online')));
    await expect(trade.locator('.trading-overview-status')).toHaveCount(0);
@@ -1351,7 +1433,7 @@ const server = http.createServer(async (req, res) => {
    const facts=()=>page.evaluate(()=>{const c=MW_TEST_WIDGET.activeChart();return {range:c.getVisibleRange(),shapes:c.getAllShapes().map(s=>({name:s.name,points:c.getShapeById(s.id).getPoints()}))}});
    const visible=async()=>{await settle();const c=await facts();console.log('trade chart',JSON.stringify(c));assert(c.shapes.filter(s=>s.name==='vertical_line').flatMap(s=>s.points).every(p=>p.time>=c.range.from&&p.time<=c.range.to),'both trade ends in view');};
    await visible();await page.screenshot({path:path.join(out,'trade-chart-initial.png')});
-   await screens('chart');
+
    await page.evaluate(()=>MW_TEST_WIDGET.activeChart().setResolution('1'));
    await page.getByRole('button',{name:'重新定位成交'}).click();
    await expect(page.getByRole('button',{name:'重新定位成交'})).toHaveAttribute('aria-pressed','true',{timeout:30000});

@@ -1,21 +1,21 @@
-import {useEffect, useState} from "react";
+import {useContext, useEffect, useState} from "react";
 import {api, errorMessage} from "../../api";
 import {Button} from "../components/ui/button";
-import LinkedOrderSheet from "./LinkedOrderSheet";
-import type {ArchivedTrade} from "./ArchivePanel";
+import {ShowLinkedOrder} from "./LinkedOrderSheet";
+
 import PlanReplay from "./PlanReplay";
-import type {LinkedOrder, PlanHistory} from "./PlanHistoryPanel";
+import type {PlanHistory} from "./PlanHistoryPanel";
 
 type Props = {accountId:string; planId:string; currency:string; online:boolean;
-  openPlan(id:string):void; openChart(trade:ArchivedTrade):void};
+  openPlan(id:string):void; };
 type Page = {items:PlanHistory[]; next_cursor:number|null};
 
 // Use the archive's fee and deduplication rules. A broker snapshot can omit older exits.
-export default function CompletedPlan({accountId,planId,currency,online,openPlan,openChart}:Props) {
+export default function CompletedPlan({accountId,planId,currency,online,openPlan}:Props) {
   const [record,setRecord]=useState<PlanHistory|null>();
   const [error,setError]=useState("");
   const [retry,setRetry]=useState(0);
-  const [selected,select]=useState<LinkedOrder>();
+  const select=useContext(ShowLinkedOrder);
   useEffect(()=>{
     if(!online)return;
     const controller=new AbortController();
@@ -46,7 +46,6 @@ export default function CompletedPlan({accountId,planId,currency,online,openPlan
   return <>
     <PlanReplay embedded plan={record} currency={currency} openPlan={openPlan}
       select={select}/>
-    <LinkedOrderSheet accountId={accountId} order={selected} online={online}
-      close={()=>select(undefined)} openChart={openChart}/>
+
   </>;
 }

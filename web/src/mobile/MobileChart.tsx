@@ -625,12 +625,19 @@ export default forwardRef<
     setEventMarkersHidden(false);
     setEventStatus({status:"waiting",reason:""});
     if(!ready || !visible)return;
+    let frame=0;
     if(eventTarget){
-      void chart.current?.update({type:"mobile-command",action:"event-markers-visible",visible:true});
-      void chart.current?.update({type:"mobile-command",action:"locate-event",target:eventTarget});
+      // A reused chart was display:none. Its iframe needs a layout pass before
+      // the chart library can read the visible time range or place drawings.
+      const locate=()=>{
+        void chart.current?.update({type:"mobile-command",action:"event-markers-visible",visible:true});
+        void chart.current?.update({type:"mobile-command",action:"locate-event",target:eventTarget});
+      };
+      if(eventTarget.trade) frame=requestAnimationFrame(()=>{frame=requestAnimationFrame(locate);});
+      else locate();
     }
     else void chart.current?.update({type:"mobile-command",action:"clear-event"});
-    return ()=>{void chart.current?.update({type:"mobile-command",action:"clear-event"});};
+    return ()=>{cancelAnimationFrame(frame);void chart.current?.update({type:"mobile-command",action:"clear-event"});};
   },[ready,visible,eventTarget]);
   const retrySave = async () => {
     setSavePending(true);

@@ -14,11 +14,12 @@ export function usePnlOrders(account: Account | undefined, active: boolean) {
     void (async () => {
       try {
         const first = await trading.state(account.id, "order_offset", 0, controller.signal);
+        if(first.id!==account.id)throw new Error("订单账户不符");
         const orders = [...first.snapshot.orders];
         let offset = first.page?.next_order_offset;
         while (offset != null) {
           const next = await trading.state(account.id, "order_offset", offset, controller.signal);
-          if (next.generation !== first.generation || next.observed_at !== first.observed_at || next.snapshot.captured_at !== first.snapshot.captured_at)
+          if (next.id!==account.id || next.generation !== first.generation || next.observed_at !== first.observed_at || next.snapshot.captured_at !== first.snapshot.captured_at)
             throw new Error("账户正在更新，稍后重试");
           orders.push(...next.snapshot.orders);
           const following = next.page?.next_order_offset;
@@ -34,6 +35,6 @@ export function usePnlOrders(account: Account | undefined, active: boolean) {
   const source = paged ? saved?.id === account?.id ? saved : undefined : account;
   return {orders: source?.snapshot.orders ?? account?.snapshot.orders ?? [], complete: !!source,
     observedAt: source?.observed_at, snapshotComplete: source?.snapshot.complete,
-    outdated: paged && (source?.observed_at !== account?.observed_at || source?.generation !== account?.generation),
+    outdated: paged && (source?.observed_at !== account?.observed_at || source?.generation !== account?.generation || source?.snapshot.captured_at !== account?.snapshot.captured_at),
     error: paged ? error : "", retry: () => setRetry(value => value + 1)};
 }
