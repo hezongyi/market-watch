@@ -252,7 +252,8 @@ def plan_view(db, row, *, with_broker_review=True):
     if with_broker_review:
         review["timeline"] = [{"id": e.id, "kind": e.kind, "observed_at": e.observed_at,
                                "command_id": e.command_id, "payload": {k: e.payload[k] for k in
-                               ("step_id", "ticket", "control", "reason", "handoff_id", "from_plan", "to_plan", "position_id") if k in e.payload}}
+                               ("step_id", "ticket", "control", "reason", "handoff_id", "from_plan", "to_plan", "position_id",
+                                "current_sl", "target_sl", "version") if k in e.payload}}
                               for e in db.scalars(select(m.Event).where(m.Event.plan_id == row.id,
                                   m.Event.account_id == row.account_id).order_by(m.Event.observed_at.desc(),
                                   m.Event.id.desc()))]

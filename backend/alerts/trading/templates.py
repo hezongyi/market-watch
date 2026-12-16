@@ -158,6 +158,12 @@ def verify_instance(body,steps):
         if (module_of(step)!=rule["module"] or step.intent.action!=intent["action"]
                 or step.condition.kind!=signal["kind"] or step.condition.source!=signal["source"]
                 or step.intent.sl_policy!=intent.get("sl_policy")
+                or step.intent.order_type!=intent.get("order_type")
+                or step.intent.sizing!=intent.get("sizing")
+                or step.intent.entry_policy!=intent.get("entry_policy")
+                or step.intent.small_share_policy!=intent.get("small_share_policy")
+                or step.requires_break_even!=rule.get("requires_break_even")
+                or step.priority!=rule.get("priority")
                 or bool(step.intent.close_remaining)!=bool(intent.get("close_remaining"))
                 or bool(step.intent.original_fraction)!=bool(intent.get("original_fraction"))
                 or len(step.targets)!=len(rule.get("targets",[]))):

@@ -351,3 +351,16 @@ def test_verified_flat_plan_finishes_after_restart(database, account_id, tmp_pat
             assert not db.scalar(select(m.Assignment).where(m.Assignment.ended_at.is_(None)))
             assert len(list(db.scalars(select(m.Event).where(m.Event.kind == "plan_completed")))) == 1
             assert len(list(db.scalars(select(m.Command)))) == 2
+
+
+def test_plan_timeline_exposes_protection_decision_without_private_payload(database,account_id,tmp_path):
+    terminal=MockTerminal(tmp_path/"demo.db",snapshot().model_dump())
+    request=open_once(database,account_id,terminal)
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        facts=dict(current_sl="1.10300",target_sl="1.10400",ticket="123")
+        service.event(db,acct,"capture_protection_noop",dict(facts,internal="omit"),plan_id=request.plan_id)
+        db.flush()
+        result=service.plan_view(db,db.get(m.Plan,request.plan_id))
+        assert [e["payload"] for e in result["timeline"] if e["kind"]=="capture_protection_noop"]==[facts]
+    terminal.close()

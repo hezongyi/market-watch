@@ -125,3 +125,18 @@ def test_rebind_rejects_merged_slots_and_broken_dependency():
     whole.steps[1].after=None
     with pytest.raises(CapabilityError,match="前置"):
         verify_instance(body,whole.steps)
+
+
+@pytest.mark.parametrize("field,value",[("order_type","buy"),("sizing","risk_budget_usd_v1"),
+                                         ("requires_break_even",True),("priority",5)])
+def test_rebind_cannot_change_action_semantics(field,value):
+    from alerts.trading.schemas import PlanSpec
+    from alerts.trading.templates import recipe, verify_instance
+    from test_trading_revisions import spec, steps
+
+    whole=PlanSpec.model_validate(dict(spec(),schema_version=2,steps=steps()))
+    body=recipe(whole,[])
+    add=whole.steps[2]
+    setattr(add if field in {"requires_break_even","priority"} else add.intent,field,value)
+    with pytest.raises(CapabilityError,match="动作"):
+        verify_instance(body,whole.steps)
