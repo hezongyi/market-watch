@@ -32,7 +32,7 @@ export type Plan = {
   supervision?: { status: string; reason: string | null; last_checked_at: number | null; last_evaluated_at: number | null; input_at: number | null; command_id: string | null; next_action: string | null };
   broker_review?: { observed_at: number | null; orders: Order[]; history: Order[]; complete: boolean;
     history_truncated: boolean; quantity_difference: Record<string, string>; protection_conflicts: Record<string, unknown>;
-    unresolved_commands: string[]; next_steps: string[] };
+    unmatched_tickets?: string[]; unresolved_commands: string[]; next_steps: string[] };
   spec: Spec; conditions?: { step_id: string; version: number; evidence: {
     ticket?:string; protection_status?:string; protection_sl?:string; breakout_atr?:string;
     breakout_bar?:{high?:string|number;start?:number;end?:number;source_confirmed?:boolean};
@@ -172,7 +172,9 @@ export const trading = {
       confirm_entry,approved_version: p.approved_version ?? 0, digest: p.digest, review_digest, idempotency_key: key }),
   approve: (account_id: string, p: Plan, key: string,impact_digest?:string) => api<Plan>("/trading/approve", { account_id,impact_digest, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key: key }),
   submit: (account_id: string, p: Plan, step_id: string, key: string) => api<Command>("/trading/commands", { account_id, plan_id: p.id, version: p.approved_version || p.version, step_id, idempotency_key: key }),
-  control: (account_id: string, p: Plan, control: string, key: string) => api<Plan>("/trading/control", { account_id, plan_id: p.id, version: p.approved_version, control, idempotency_key: key }),
+  control: (account_id: string, p: Plan, control: string, key: string) => api<Plan>("/trading/control", {
+    account_id, plan_id: p.id, version: control === "archive" ? p.approved_version ?? p.version : p.approved_version,
+    control, idempotency_key: key }),
   state: (account_id: string, offset: string, value: number, signal?: AbortSignal) => api<Account>(`/trading/state?account_id=${encodeURIComponent(account_id)}&${offset}=${value}`, undefined, signal),
   events: (account_id: string, signal?: AbortSignal, before?: string) => api<{ items: TradingEvent[]; next_cursor: string | null }>(`/trading/events?account_id=${encodeURIComponent(account_id)}${before ? `&before=${encodeURIComponent(before)}` : ""}`, undefined, signal),
 };

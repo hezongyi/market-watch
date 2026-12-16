@@ -24,6 +24,15 @@ export function singleEntryReceipt(p: Plan) {
     return {ticket:order.ticket,intent:step.intent};
 }
 
+export function canArchiveExpiredPlan(p: Plan, at = Date.now()) {
+  const review = p.broker_review;
+  return ["stopped", "expired"].includes(p.state) && p.version === p.approved_version &&
+    !!p.approved_spec && p.approved_spec.expires_at <= at && !!review?.complete &&
+    !p.managed_positions?.length && !review.orders.length && !review.unresolved_commands.length &&
+    !review.unmatched_tickets?.length && !Object.keys(review.quantity_difference).length &&
+    !Object.keys(review.protection_conflicts).length;
+}
+
 export function planPresentation(p: Plan): Presentation {
   const { supervision: s, watch: w, broker_review: review, state, spec } = p;
   const status = s?.status;
@@ -35,10 +44,18 @@ export function planPresentation(p: Plan): Presentation {
   const pending = status === "pending" || p.commands.some(c => ["accepted", "dispatched", "executing"].includes(c.state));
   if (unknown || status === "unknown" || w?.waiting_for === "RESULT_UNKNOWN" || s?.reason === "RESULT_UNKNOWN")
     return { group: "attention", tone: "unknown", label: "回执待核对", detail: (unknown ? actions[unknown.payload.action] : "指令") + "结果未知，请核对 MT4" };
+  if (state === "archived")
+    return { group: "ended", tone: "ended", label: planPhases[state], detail: spec.title };
   if (state === "released")
     return { group:"ended", tone:"ended", label:"已解除托管", detail:"券商止损与止盈保留" };
   if (state === "transferred")
     return { group:"ended", tone:"ended", label:"已转交", detail:"管理权已转出" };
+  if (!pending && state === "draft" && p.approved_version == null && !p.commands.length && spec.expires_at <= Date.now())
+    return { group: "attention", tone: "ended", label: "草稿已过期", detail: "未发单 · 可归档" };
+  if (!pending && state === "stopped" && canArchiveExpiredPlan(p))
+    return { group: "attention", tone: "ended", label: "已到期", detail: "无关联持仓或挂单 · 可归档" };
+  if (!pending && !review && state === "stopped" && p.approved_spec && p.approved_spec.expires_at <= Date.now())
+    return { group: "attention", tone: "ended", label: "已到期", detail: "查看执行结果" };
   if (w?.status === "needs_review" || Object.keys(review?.quantity_difference || {}).length ||
       Object.keys(review?.protection_conflicts || {}).length || (review?.unresolved_commands?.length && !pending))
     return { group: "attention", tone: "review", label: "待核对", detail: "核对券商订单和保护" };
@@ -61,7 +78,7 @@ export function planPresentation(p: Plan): Presentation {
   }
   if (state==="expired" && review?.complete && review.orders.some(o=>o.status==="position"))
     return {group:"attention",tone:"review",label:"管理已到期",detail:"仍有持仓，请核对券商止损和后续管理"};
-  if (["archived", "completed", "expired"].includes(state))
+  if (["completed", "expired"].includes(state))
     return { group: "ended", tone: "ended", label: planPhases[state], detail: spec.title };
   if (state === "draft" || (p.approved_version != null && p.approved_version !== p.version))
     return { group: "attention", tone: "draft", label: "待批准", detail: reference ? "参考入场 " + reference : "审阅计划规则", risk: spec.max_account_risk_usd };

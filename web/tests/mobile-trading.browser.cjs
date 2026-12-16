@@ -462,8 +462,8 @@ const server = http.createServer(async (req, res) => {
   saved.commands = [command]; return json(command);
  }
  if (process.env.MOBILE_PLAN_UI_ONLY && url.pathname === '/api/trading/control') {
-  const item=account.plans[0];
-  item.state={activate:'active',pause_entries:'paused_entries',stop_management:'stopped',archive:'archived'}[JSON.parse(raw).control];
+  const q=JSON.parse(raw), item=account.plans.find(plan=>plan.id===q.plan_id);
+  item.state={activate:'active',pause_entries:'paused_entries',stop_management:'stopped',archive:'archived'}[q.control];
   return json(item);
  }
  if (url.pathname === '/api/trading/control') return json(plan);
@@ -1104,6 +1104,33 @@ const server = http.createServer(async (req, res) => {
    }
    assert(!requests.some(r=>r.path==='/api/trading/commands'));
    await close();
+   const expiredSpec={...draft.spec,expires_at:Date.now()-60000};
+   const expiredDraft={...draft,id:'expired-draft',version:4,state:'draft',approved_version:null,approved_spec:null,
+    spec:{...expiredSpec,title:'过期的 EURUSD 草稿'}};
+   const expiredStopped={...draft,id:'expired-stopped',state:'stopped',approved_version:1,version:1,approved_spec:expiredSpec,
+    spec:{...expiredSpec,title:'已到期的 USDCAD 验收'},watch:{status:'needs_review'},
+    commands:[{id:'rejected-open',step_id:'entry',payload:{...intent,symbol:'USDCAD'},state:'rejected'}]};
+   account.plans=[expiredDraft,expiredStopped];
+   await page.reload(); await trade.getByRole('tab',{name:'计划',exact:true}).click();
+   const beforeArchive=requests.length;
+   for(const [item,label,action] of [
+    [expiredDraft,'草稿已过期','归档草稿'],[expiredStopped,'券商拒绝了入场','核对后归档'],
+   ]){
+    await trade.getByRole('button',{name:new RegExp(item.spec.title)}).click();
+    await expect(dialog()).toContainText(label);
+    await expect(dialog().getByRole('button',{name:/批准当前版本|批准并|恢复动态管理|激活批准计划/})).toHaveCount(0);
+    const archive=dialog().getByRole('button',{name:action,exact:true});
+    await expect(archive).toBeInViewport();
+    const request=page.waitForRequest(r=>r.url().endsWith('/api/trading/control'));
+    await archive.click();
+    const body=(await request).postDataJSON();
+    assert.equal(body.control,'archive'); assert.equal(body.plan_id,item.id);
+    assert.equal(body.version,item.approved_version ?? item.version);
+    await expect(status).toContainText('已归档');
+    await close();
+   }
+   assert.deepEqual(requests.slice(beforeArchive).filter(r=>r.method==='POST'&&r.path.startsWith('/api/trading/')).map(r=>r.path),
+    ['/api/trading/control','/api/trading/control']);
    account.plans=[]; await page.reload(); await trade.getByRole('tab',{name:'计划',exact:true}).click();
    await expect(trade.getByText(/暂无计划/)).toBeVisible();
    await screens('empty');

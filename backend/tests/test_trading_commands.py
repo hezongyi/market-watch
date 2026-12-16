@@ -11,6 +11,7 @@ from alerts.trading import bridge, service
 from alerts.trading import models as m
 from alerts.trading import schemas as s
 from alerts.trading.domain import check_intent, digest, order_hash
+from sqlalchemy import select
 
 
 def snapshot():
@@ -70,6 +71,35 @@ def test_unapproved_and_assistant_cannot_approve(database, account_id):
     names = {c.name for c in build_registry().visible(frozenset({"trading:write", "trading:read"}))}
     assert "trading_save_plan" in names and "trading_submit_command" in names
     assert not any("approv" in name for name in names)
+
+
+def test_archive_expired_unapproved_draft_preserves_history(database, account_id):
+    with database.begin() as db:
+        a = service.account(db, account_id)
+        p = draft(db, a)
+        rev = db.get(m.Revision, (p["id"], 1))
+        rev.spec = {**rev.spec, "expires_at": now_ms() - 1}
+        rev.digest = digest(rev.spec)
+        q = s.ControlPlan(account_id=a.id, plan_id=p["id"], version=1,
+                          control="archive", idempotency_key="archive")
+        with pytest.raises(CapabilityError, match="版本已变更"):
+            service.idempotent(db, a, q.model_copy(update={"version": 2}), service.control_plan)
+        result = service.idempotent(db, a, q, service.control_plan)
+        assert result["state"] == "archived"
+        assert result["spec"] == rev.spec
+        assert result["approved_version"] is None and result["commands"] == []
+        assert service.idempotent(db, a, q, service.control_plan) == result
+        events = list(db.scalars(select(m.Event).where(m.Event.plan_id == p["id"], m.Event.kind == "plan_archived")))
+        assert [event.payload for event in events] == [{"version": 1}]
+        confirm = s.ApprovePlan(account_id=a.id, plan_id=p["id"], version=1,
+                               digest=rev.digest, idempotency_key="approve")
+        with pytest.raises(CapabilityError, match="计划已归档"):
+            service.approve_plan(db, a, confirm)
+        with pytest.raises(CapabilityError, match="计划已归档"):
+            service.apply_plan(db, a, s.ApplyPlan(**confirm.model_dump(), approved_version=0, review_digest="a" * 64))
+        with pytest.raises(CapabilityError, match="计划已归档"):
+            service.save_plan(db, a, s.SavePlan(account_id=a.id, plan_id=p["id"], expected_version=1,
+                spec={**p["spec"], "expires_at": now_ms() + 60_000}, idempotency_key="edit"))
 
 
 def test_active_plans_are_returned_before_ended_uuid_pages(database, account_id):

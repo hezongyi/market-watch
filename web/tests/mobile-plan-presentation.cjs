@@ -38,4 +38,11 @@ for (const state of ['completed','transferred','released','stopped','archived'])
 for (const steps of [[step,step],[{...step,condition:{capture:{}}}]])
   assert(!show({approved_spec:{steps}}).single);
 assert.equal(show({state:'expired',approved_spec:{steps:[step,step]}}).group,'attention');
+const expired={...spec,expires_at:Date.now()-1};
+assert.equal(show({state:'draft',approved_version:null,spec:expired,commands:[]}).label,'草稿已过期');
+const stopped={...plan,state:'stopped',spec:expired,approved_spec:expired,commands:[],
+  broker_review:{...review,orders:[],quantity_difference:{},protection_conflicts:{},unresolved_commands:[],unmatched_tickets:[]}};
+assert.equal(api.planPresentation(stopped).detail,'无关联持仓或挂单 · 可归档');
+for(const facts of [{complete:false},{orders:[order]},{unresolved_commands:['unknown']},{unmatched_tickets:['123']}])
+  assert.equal(api.canArchiveExpiredPlan({...stopped,broker_review:{...stopped.broker_review,...facts}}),false);
 console.log('Single-entry receipt, expiry, unresolved command, protection and ownership checks passed.');

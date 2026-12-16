@@ -365,6 +365,8 @@ def save_plan(db, acct, q):
         fail("PLAN_EXPIRED", "Plan expiry must be in the future")
     if q.plan_id:
         row = plan(db, acct, q.plan_id)
+        if row.state == "archived":
+            fail("PLAN_STOPPED", "计划已归档")
     else:
         row = m.Plan(id=uid(), account_id=acct.id, version=0, state="draft")
         db.add(row)
@@ -441,7 +443,10 @@ def save_plan(db, acct, q):
 def apply_plan(db, acct, q):
     from .revisions import apply
     ensure_mutable(db, acct)
-    return apply(db, acct, plan(db, acct, q.plan_id), q)
+    row = plan(db, acct, q.plan_id)
+    if row.state == "archived":
+        fail("PLAN_STOPPED", "计划已归档")
+    return apply(db, acct, row, q)
 
 
 def preview(db, acct, row):
@@ -545,6 +550,8 @@ def demo_only_capture(acct, spec):
 def approve_plan(db, acct, q):
     ensure_mutable(db, acct)
     row = plan(db, acct, q.plan_id)
+    if row.state == "archived":
+        fail("PLAN_STOPPED", "计划已归档")
     rev = db.get(m.Revision, (row.id, row.version))
     if row.version != q.version or rev.digest != q.digest:
         fail("VERSION_CONFLICT", "Confirmation must match the reviewed version and digest")
@@ -685,10 +692,28 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
     return command_view(cmd)
 
 
+def archive_plan(db, acct, row, version):
+    row.state = "archived"
+    event(db, acct, "plan_archived", {"version": version}, plan_id=row.id)
+    return plan_view(db, row)
+
+
 def control_plan(db, acct, q):
     ensure_mutable(db, acct)
     if not acct.enabled and q.control in {"activate", "pause_entries"}:
         fail("ACCOUNT_DISABLED", "Trading is disabled on this account")
+    if q.control == "archive":
+        draft = plan(db, acct, q.plan_id)
+        if draft.state == "draft" and draft.approved_version is None:
+            if draft.version != q.version:
+                fail("VERSION_CONFLICT", "计划版本已变更，请重新打开详情")
+            if (db.scalar(select(m.Revision.version).where(
+                    m.Revision.plan_id == draft.id, m.Revision.approved_at.is_not(None)).limit(1))
+                or db.scalar(select(m.Command.id).where(m.Command.plan_id == draft.id).limit(1))
+                or db.scalar(select(m.Assignment.position_id).where(
+                    m.Assignment.plan_id == draft.id, m.Assignment.ended_at.is_(None)).limit(1))):
+                fail("RECONCILIATION_REQUIRED", "请先核对计划的批准、指令或持仓记录")
+            return archive_plan(db, acct, draft, q.version)
     row, spec = approved(db, acct, q, allow_expired=q.control in {"stop_management", "archive"})
     if q.control == "archive":
         if set(blockers(acct, now_ms())) - {"ACCOUNT_DISABLED", "TRADING_ALLOWED"}:
@@ -715,9 +740,7 @@ def control_plan(db, acct, q):
             fail("PLAN_HAS_EXPOSURE", "Close/cancel approved exposure before archival")
         if set(facts["unmatched_tickets"]) - transferred:
             fail("RECONCILIATION_REQUIRED", "Verified close/cancel chain required; missing ticket is insufficient")
-        row.state = "archived"
-        event(db, acct, "plan_archived", {"version": q.version}, plan_id=row.id)
-        return plan_view(db, row)
+        return archive_plan(db, acct, row, q.version)
     if row.state in {"archived", "completed", "expired", "expiring", "transferred", "released"}:
         fail("PLAN_STOPPED", "Terminal plans cannot resume")
     if q.control == "pause_entries" and row.state == "stopped":

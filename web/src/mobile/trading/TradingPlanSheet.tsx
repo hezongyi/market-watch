@@ -15,7 +15,7 @@ import { decimalPlaces, displayDecimal, price } from "./format";
 import PlanAdjustment from "./PlanAdjustment";
 import TradingDisclosure from "./TradingDisclosure";
 import PlanWatchTimeline from "./PlanWatchTimeline";
-import { planPresentation, singleEntryReceipt } from "./planPresentation";
+import { canArchiveExpiredPlan, planPresentation, singleEntryReceipt } from "./planPresentation";
 import { actions, orderTypes, phases, trading, type Order, type Plan, type ReleaseReview, type Spec } from "./trading";
 
 const reasons: Record<string, string> = {
@@ -157,12 +157,20 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
   const { watch: w, broker_review: review } = plan;
   const presentation = planPresentation(plan);
   const { tone, group } = presentation;
-  const waitingForApproval = plan.approved_version !== plan.version && plan.state !== "archived";
-  const hasApprovedRevision = waitingForApproval && plan.approved_version != null;
+  const now = Date.now();
+  const unapprovedRevision = plan.approved_version !== plan.version && plan.state !== "archived";
+  const draftExpired = unapprovedRevision && plan.spec.expires_at <= now;
+  const expiredDraft = draftExpired && plan.state === "draft" && plan.approved_version == null && !plan.commands.length;
+  const archiveExpired = !["unknown", "waiting"].includes(tone) && canArchiveExpiredPlan(plan, now);
+  const archiveAction = expiredDraft || archiveExpired;
+  const waitingForApproval = unapprovedRevision && !draftExpired;
+  const hasApprovedRevision = unapprovedRevision && plan.approved_version != null;
   const stopped = plan.state === "stopped";
   const paused = plan.state === "paused_entries";
   const interrupted = plan.conditions?.some(c=>c.evidence.exit_triggered && c.evidence.targets?.length);
   const terminal = ["completed", "expired", "expiring", "transferred", "released"].includes(plan.state);
+  const approvedExpired = !!plan.approved_spec && plan.approved_spec.expires_at <= now;
+  const canActivate = !!plan.approved_version && !approvedExpired && !terminal && !interrupted && plan.state !== "active";
   const step = (plan.approved_spec ?? plan.spec).steps.find(s => s.intent.action === "open");
   const side = step?.intent.order_type?.split("_")[0];
   const context = [accountLabel, side === "buy" ? "做多" : side === "sell" ? "做空" : undefined, step?.condition?.capture?.timeframe].filter(Boolean).join(" · ");
@@ -176,8 +184,8 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
     ((!w.filled && (w.entry || w.initial_sl)) || (w.current_sl && !review?.orders.length) || w.protection_sl || protectionNote);
   const batch = !!(Object.keys(plan.spec.positions??{}).length || Object.keys(plan.spec.external??{}).length);
   const initial = !batch && !plan.approved_version && plan.spec.schema_version===2;
-  const reviewing = (hasApprovedRevision || batch && waitingForApproval) && plan.spec.schema_version === 2;
-  const editable = !waitingForApproval && !step?.condition?.capture && !!step && !!plan.approved_version &&
+  const reviewing = waitingForApproval && (hasApprovedRevision || batch) && plan.spec.schema_version === 2;
+  const editable = !unapprovedRevision && !step?.condition?.capture && !!step && !!plan.approved_version &&
     ["active", "paused_entries", "approved", "expired"].includes(plan.state) &&
     review?.orders.filter(o => o.status === "position").length === 1;
   const amendmentKey = JSON.stringify([accountId, plan.id]);
@@ -219,7 +227,7 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
     done={() => { dirtyChanged?.(false); setAdjusting(undefined); changed(); }} />;
   const filledEntry=singleEntryReceipt(plan);
   const overview = (presentation.single || (!!plan.rules?.length && ((group==="watch" && tone==="protect") ||
-    (paused && tone==="paused")))) && !waitingForApproval &&
+    (paused && tone==="paused")))) && !unapprovedRevision &&
     review?.complete && review.orders.length>0 && review.orders.every(o=>o.status==="position") && !interrupted;
   if(page === "positions")return <div className="mobile-trading plan-sheet">
     {overview ? <>
@@ -293,12 +301,14 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
         {tone === "unknown" ? <>
           <p role="alert">先在 MT4 核对当前订单和历史。确认前请勿重复提交。</p>
           <Button variant="outline" onClick={openLogs}>打开交易日志</Button>
-        </> : tone === "review" || tone === "blocked" ? <p role="alert">{tone === "review" && reason ? reason : next}</p> :
+        </> : expiredDraft ? <p>{displayTime(plan.spec.expires_at)} 已过期。草稿未获批准，也未发送交易指令。</p> :
+          archiveExpired ? <p>{displayTime(plan.approved_spec?.expires_at)} 已到期。{plan.commands.some(c => c.payload.action === "open" && c.state === "rejected") && "券商拒绝了入场。"}无关联持仓、挂单或未决回执。</p> :
+          tone === "review" || tone === "blocked" ? <p role="alert">{tone === "review" && reason ? reason : next}</p> :
           paused ? <p>暂停新增入场。已有持仓的管理规则继续有效。</p> :
           stopped ? <p>OMS 已停止动态管理。券商已有订单和止损止盈继续有效。</p> :
           group === "watch" && next ? <p><span className="plan-sheet-muted">下一步</span> {next}
             {presentation.at != null && <time>预计 {displayTime(presentation.at, true)}</time>}</p> : null}
-        {hasApprovedRevision && <p className="plan-sheet-muted">v{plan.version} 待批准 · 当前批准版本 v{plan.approved_version}
+        {hasApprovedRevision && <p className="plan-sheet-muted">v{plan.version} {draftExpired ? "草稿已过期" : "待批准"} · 当前批准版本 v{plan.approved_version}
           {tone === "draft" && approvedNext && <><br />当前版本下一步 · {approvedNext}</>}</p>}
       </div>
     </section>}
@@ -329,24 +339,24 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
     {review && !review.orders.length && review.complete && !waitingForApproval && group === "watch" &&
       <p className="plan-sheet-muted plan-sheet-empty">最近券商快照中没有可确认的关联持仓或挂单。</p>}
 
-    {!overview && manage && !terminal && !waitingForApproval && <Button variant="outline" disabled={disabled || busy} onClick={() => manage(false)}>管理持仓</Button>}
+    {!overview && manage && !terminal && !unapprovedRevision && <Button variant="outline" disabled={disabled || busy} onClick={() => manage(false)}>管理持仓</Button>}
     {!overview && <div className="oms-overview">
       <PlanDetailLinks version={plan.version} navigate={navigate}/>
     </div>}
     <div className="plan-sheet-disclosures">
       {plan.state !== "archived" && plan.approved_version && <TradingDisclosure title="计划管理"><div className="trading-actions">
-        {!terminal && <>{!filledEntry && !plan.spec.attached && !paused && !stopped && <Button variant="outline" disabled={disabled || busy} onClick={() => void act("pause", key => trading.control(accountId, plan, "pause_entries", key))}>暂停新增入场</Button>}
+        {!terminal && <>{!approvedExpired && !filledEntry && !plan.spec.attached && !paused && !stopped && <Button variant="outline" disabled={disabled || busy} onClick={() => void act("pause", key => trading.control(accountId, plan, "pause_entries", key))}>暂停新增入场</Button>}
         {!stopped && <Button variant="outline" disabled={disabled || busy} onClick={() => void act("stop", key => trading.control(accountId, plan, "stop_management", key))}>停止动态管理</Button>}</>}
-        {(manage || plan.spec.attached) && !waitingForApproval && !["released","completed","transferred","expiring"].includes(plan.state) &&
+        {(manage || plan.spec.attached) && !unapprovedRevision && !["released","completed","transferred","expiring"].includes(plan.state) &&
           <Button variant="outline" disabled={disabled||busy} onClick={()=>void act("releasePreview",async ()=>{
             const check=await trading.reviewRelease(accountId,plan.id);
             if(check.version!==plan.version||check.digest!==plan.digest) throw new Error("版本已更新，请重新打开详情");
             setRelease(check);
           })}>解除托管</Button>}
-        <Button variant="outline" disabled={disabled || busy} onClick={() => void act("archive", key => trading.control(accountId, plan, "archive", key))}>核对后归档</Button>
+        {!archiveAction && <Button variant="outline" disabled={disabled || busy} onClick={() => void act("archive", key => trading.control(accountId, plan, "archive", key))}>核对后归档</Button>}
       </div></TradingDisclosure>}
     </div>
-    {plan.state !== "archived" && (overview || editable || waitingForApproval || (plan.approved_version && !terminal && !filledEntry && plan.state !== "active") || error) &&
+    {plan.state !== "archived" && (overview || editable || waitingForApproval || (canActivate && !filledEntry) || archiveAction || error) &&
     <div className="trading-actions mobile-sheet-actions plan-actions oms-actions">
       {error && <p role="alert" className="mobile-inline-error">{error}</p>}
       {overview && <Button variant="outline" onClick={()=>navigate("positions")}>管理持仓</Button>}
@@ -366,7 +376,10 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
         const approved = await trading.approve(accountId, plan, key,impact?.impact_digest);
         if (w) await trading.control(accountId, approved, "activate", keys.current.start ||= crypto.randomUUID());
       })}>{initial?"批准并立即入场":w ? "批准并启用值守" : "批准当前版本"}</Button>}
-      {plan.approved_version && !terminal && !filledEntry && !interrupted && plan.state !== "active" && <Button variant={waitingForApproval ? "outline" : "default"} disabled={disabled || busy} onClick={() => void act("activate", key => trading.control(accountId, plan, "activate", key))}>
+      {archiveAction && <Button variant="outline" disabled={disabled || busy} onClick={() => void act("archive", key => trading.control(accountId, plan, "archive", key))}>
+        {expiredDraft ? "归档草稿" : "核对后归档"}
+      </Button>}
+      {canActivate && !filledEntry && <Button variant={waitingForApproval ? "outline" : "default"} disabled={disabled || busy} onClick={() => void act("activate", key => trading.control(accountId, plan, "activate", key))}>
         {stopped ? "恢复动态管理" : paused ? "恢复新增入场" : w ? "启用值守" : "激活批准计划"}
       </Button>}
     </div>}
