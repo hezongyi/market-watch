@@ -78,6 +78,10 @@ def sync(db, acct, generation, snapshot):
         from .reconciliation import record_snapshot
 
         record_snapshot(db, acct, incoming)
+    if not acct.snapshot.get("legacy_links_checked") or not acct.sequence:
+        from .positions import restore_missing_legacy_links
+        restore_missing_legacy_links(db,acct)
+    incoming["legacy_links_checked"]=True
     from .archive import capture
     same_coverage = acct.sequence and acct.snapshot.get("archive_started") and all(
         acct.snapshot.get(k) == incoming.get(k) for k in ("complete", "broker_online", "history_truncated", "errors"))
@@ -142,6 +146,9 @@ def dispatch(db, acct, generation):
     try:
         if plan.approved_version != cmd.version:
             fail("NOT_APPROVED", "Approved version changed")
+        if cmd.payload.get("ticket") and not cmd.payload.get("expected_identity"):
+            from .commands import upgrade_target
+            cmd.payload = upgrade_target(db,acct,plan,cmd.payload)
         if rev.spec.get("schema_version") == 2:
             from .revisions import verify_run
             verify_run(db, acct, cmd)
@@ -154,8 +161,11 @@ def dispatch(db, acct, generation):
             else:
                 from .positions import require_unclaimed
                 require_unclaimed(db,acct,cmd.payload["ticket"],plan.id)
-        if cmd.payload["action"] != "open" and not acct.snapshot.get("ticket_identity_v1"):
-            fail("TERMINAL_UPGRADE_REQUIRED", "请升级 MT4 桥和 EA 后再管理持仓")
+        if not acct.snapshot.get("ticket_identity_v1"):
+            # Do not consume a queued protection or cancellation during a rolling upgrade.
+            if not adds_risk(cmd.payload):
+                return None
+            fail("TERMINAL_UPGRADE_REQUIRED", "请先升级 MT4 桥和 EA，核对降风险能力")
         if adds_risk(cmd.payload):
             require_runtime(db, rev.spec, acct.id)
             recheck_entry(db, acct, cmd, rev)
@@ -183,14 +193,18 @@ def receipt(db, acct, generation, body):
     event(db, acct, "bridge_receipt", evidence, key="receipt:" + digest(evidence),
           command_id=cmd.id, plan_id=cmd.plan_id, occurred_at=body.occurred_at)
     # Late generation receipts and contradictory final results only append evidence.
+    not_sent = (body.state=="rejected" and body.evidence.get("not_submitted") is True
+                and body.evidence.get("stage")=="file_precondition_v1"
+                and body.evidence.get("generation")==cmd.generation
+                and not body.evidence.get("order") and not body.evidence.get("broker_verified"))
     recovered = (cmd.state == "unknown" and body.evidence.get("journal_recovered") is True
-                 and body.evidence.get("broker_verified") is True
+                 and (not_sent or body.evidence.get("broker_verified") is True)
                  and body.evidence.get("intent_hash") == digest(cmd.payload))
     if (cmd.generation != generation and not recovered) or cmd.state in TERMINAL:
         return
     if cmd.state == "unknown" and body.state != "unknown":
         # Explicit result query must return durable terminal journal + broker facts.
-        if not body.evidence.get("journal_recovered") or not body.evidence.get("broker_verified"):
+        if not recovered:
             return
     if body.state == "succeeded" and not body.evidence.get("broker_verified"):
         fail("INVALID_RECEIPT", "Success requires broker-verified facts")

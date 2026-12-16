@@ -175,14 +175,15 @@ bool CancellationHistoryMatches(string &p[]) {
    // A delayed broker history update can resolve this exact cancellation even
    // after a restart. This path only reads facts; no quote/permission/lease is
    // needed and it must never call a trading function or guess a new ticket.
-   if(ArraySize(p)!=29 || p[0]!=FileProtocol() || p[9]!="cancel" || !Bound() ||
+   // Legacy cancellation files are read only for recovery of a durable executing UUID.
+   if((ArraySize(p)!=29 && ArraySize(p)!=27) || p[0]!=FileProtocol() || p[9]!="cancel" || !Bound() ||
       p[5]!=AccountCompany() || p[6]!=AccountServer() ||
       (int)StringToInteger(p[7])!=AccountNumber() || p[8]!=TerminalId ||
       Read(p[1]+".executing")!=p[2]) return false;
    int ticket=(int)StringToInteger(p[16]); string s=p[10];
    double tick=SymbolInfoDouble(s,SYMBOL_TRADE_TICK_SIZE);
    if(tick<=0 || !OrderSelect(ticket,SELECT_BY_TICKET) || OrderTicket()!=ticket ||
-      TimeToString(OrderOpenTime(),TIME_DATE|TIME_SECONDS)!=p[27] || TypeName(OrderType())!=p[28] ||
+      (ArraySize(p)==29 && (TimeToString(OrderOpenTime(),TIME_DATE|TIME_SECONDS)!=p[27] || TypeName(OrderType())!=p[28])) ||
       OrderCloseTime()==0 || OrderType()<2 || OrderType()>5 || OrderSymbol()!=s ||
       MathAbs(OrderLots()-StringToDouble(p[17]))>0.00000001 ||
       MathAbs(OrderOpenPrice()-StringToDouble(p[18]))>tick/2 ||

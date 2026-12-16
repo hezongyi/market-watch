@@ -17,6 +17,9 @@ def impact(db,acct,step):
         m.Position.account_id==acct.id,m.Position.status!="closed",m.Position.ticket==intent.ticket,
         m.Assignment.ended_at.is_(None))).all()
     if not rows:
+        from .positions import active_legacy_tickets
+        if intent.ticket in active_legacy_tickets(db, acct):
+            fail("MANAGEMENT_CONFLICT","旧计划仍在值守，请先停止原计划或升级管理规则，再审阅手工操作")
         return None
     if len(rows)!=1 or acct.snapshot.get("reconcile_next_snapshot"):
         fail("RECONCILIATION_REQUIRED","请等待持仓核对完成")
@@ -90,6 +93,12 @@ def record(db,acct,cmd):
         link(db,cmd,pos,cmd.result["order"])
     pid=item["manager_plan_id"]
     for rule in item["skipped"]:
+        if rule["module"]=="add":
+            from .group_exit import consume
+            spec=PlanSpec.model_validate(db.get(m.Revision,(pid,item["version"])).spec)
+            step=next(s for s in spec.steps if s.id==rule["step_id"])
+            consume(db,acct,db.get(m.Plan,pid),step,"MANUAL_REDUCTION")
+            db.flush()
         key=(pid,item["version"],rule["step_id"])
         state=db.get(m.ConditionState,key)
         if not state:

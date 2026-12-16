@@ -309,3 +309,48 @@ def test_overview_totals_are_not_first_page_counts(database,account_id,monkeypat
         assert len(result["plans"])==3 and len(result["snapshot"]["orders"])==2
         assert result["page"]["watching_total"]==23 and len(calls)==4
         assert result["page"]["positions_total"]==201 and result["page"]["pending_total"]==1
+
+
+@pytest.mark.parametrize("mode", ["ok","reused","missing"])
+def test_legacy_ticket_approval_requires_preexisting_opening(database,account_id,mode):
+    from alerts.trading import archive
+
+    order=dict(ticket="42",symbol="EURUSD",lots="0.10",order_type="buy_limit",open_price="1.09900",
+        sl="1.09000",tp="1.12000",status="pending",broker_time="2026.12.01 10:00:00")
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        acct.snapshot={**acct.snapshot,"orders":[order]}
+        if mode!="missing":
+            archive.capture(db,acct,acct.snapshot,{})
+        cancel={k:v for k,v in intent().items() if k in
+            {"symbol","rule_version","max_loss_usd","max_spread","max_deviation"}}
+        cancel.update(action="cancel",ticket="42",expected_order_hash=order_hash(order,legacy=True))
+        body=dict(title="Legacy",expires_at=now_ms()+300000,max_account_risk_usd="400",
+            steps=[dict(id="cancel",intent=cancel)])
+        plan=m.Plan(account_id=acct.id,version=1,approved_version=1,state="approved")
+        db.add(plan)
+        db.flush()
+        rev=m.Revision(plan_id=plan.id,version=1,account_id=acct.id,spec=body,digest=digest(body),approved_at=now_ms())
+        db.add(rev)
+        db.flush()
+        q=s.SubmitCommand(account_id=acct.id,plan_id=plan.id,version=1,step_id="cancel",idempotency_key="legacy")
+        if mode=="reused":
+            acct.snapshot={**acct.snapshot,"orders":[dict(order,broker_time="2026.12.02 10:00:00")]}
+        if mode!="ok":
+            with pytest.raises(CapabilityError) as conflict:
+                service.submit_command(db,acct,q)
+            assert conflict.value.code=="TICKET_CONFLICT"
+            return
+        service.submit_command(db,acct,q)
+        frame=bridge.dispatch(db,acct,1)
+        assert frame["payload"]["expected_order_hash"]==order_hash(order)
+        assert rev.digest==digest(rev.spec) and cancel["expected_order_hash"]==order_hash(order,legacy=True)
+
+
+def test_old_ea_cannot_open_without_protection_capability(database,account_id):
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        cmd=service.submit_command(db,acct,approved(db,acct))
+        acct.snapshot={**acct.snapshot,"ticket_identity_v1":False}
+        assert not bridge.dispatch(db,acct,1)
+        assert db.get(m.Command,cmd["id"]).state=="rejected"

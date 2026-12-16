@@ -157,6 +157,8 @@ def match_archive(index, row):
     if len(ids) != 1:
         return None
     pos = positions[next(iter(ids))]
+    if any(row.id in leg.facts.get("prior_exits",[]) for leg in index[3][pos.id]):
+        return None
     if not 0 < Decimal(facts["lots"]) <= Decimal(pos.anchor["lots"]):
         return None
     return pos
@@ -318,9 +320,13 @@ def attach_external(db, acct, plan, order, *, group=None):
                      remaining_lots=order["lots"], ticket=order["ticket"])
     db.add(pos)
     db.flush()
+    from .archive import broker_fact, natural_key
+    prior = {natural_key(acct.id,broker_fact(o)) for o in acct.snapshot.get("history",[])
+             if o["ticket"]==order["ticket"] and o["status"]=="closed"}
+    prior.update(natural_key(acct.id,facts) for facts in closed_evidence(db,acct,{order["ticket"]}))
     db.add(m.PositionOrder(account_id=acct.id, position_id=pos.id, ticket=order["ticket"],
         symbol=order["symbol"], opened=order.get("open_time") or order["broker_time"],
-        facts={"order":order, "action":"attach"}))
+        facts={"order":order, "action":"attach","prior_exits":sorted(prior)}))
     db.add(m.Assignment(account_id=acct.id, position_id=pos.id, plan_id=plan.id, version=plan.version,
                         generation=1, started_at=now_ms()))
     db.flush()
@@ -372,8 +378,9 @@ def active_legacy_tickets(db, acct, plan_id=None):
     for plan,rev in db.execute(select(m.Plan,m.Revision).join(m.Revision,
             (m.Plan.id==m.Revision.plan_id)&(m.Plan.approved_version==m.Revision.version))
             .where(m.Plan.account_id==acct.id,m.Plan.id!=plan_id,
-                   m.Plan.state.in_(["active","approved","paused_entries","expiring"]))):
-        if rev.spec.get("schema_version",1)==1:
+                   m.Plan.state.in_(["active","approved","paused_entries","expiring","expired"]))):
+        if rev.spec.get("schema_version",1)==1 and (plan.state!="expired" or any(
+                s.get("condition",{}).get("capture") for s in rev.spec["steps"])):
             occupied.update(legacy_tickets(db,plan,rev.spec))
     return occupied
 
@@ -386,6 +393,39 @@ def restore_legs(db, acct, source, pos):
         if cmd.payload["action"]=="close" and (cmd.result or {}).get("remaining_order"):
             rest=cmd.result["remaining_order"]
             link(db,cmd,pos,rest,cmd.payload["ticket"],remaining=rest["lots"])
+
+
+def restore_missing_legacy_links(db,acct):
+    """Repair only a legacy journal that uniquely proves today's exact remainder."""
+    from ..capabilities.context import CapabilityError
+    from .management import remaining_position
+
+    linked=select(m.PositionOrder.position_id).where(m.PositionOrder.account_id==acct.id,
+        m.PositionOrder.command_id.is_not(None))
+    for pos,source in db.execute(select(m.Position,m.Command).join(m.Command,
+            (m.Command.id==m.Position.origin_key)&(m.Command.account_id==m.Position.account_id))
+            .where(m.Position.account_id==acct.id,m.Position.status=="open",
+                   m.Position.source_plan_id==m.Command.plan_id,m.Command.state=="succeeded",
+                   m.Position.id.not_in(linked))):
+        rev=db.get(m.Revision,(source.plan_id,source.version))
+        if (not rev or rev.spec.get("schema_version",1)!=1 or source.payload.get("action")!="open"
+                or (source.result or {}).get("order")!=pos.anchor):
+            continue
+        try:
+            ticket,qty,_=remaining_position(db,source.plan_id,source.version,pos.anchor,single_entry=True)
+        except CapabilityError:
+            continue
+        if ticket==pos.ticket and qty==Decimal(pos.remaining_lots):
+            restore_legs(db,acct,source,pos)
+    db.flush()
+
+
+def closed_evidence(db,acct,tickets):
+    # Raw bridge facts only. Merged workbook fields and inferred opening times
+    # must never count as broker proof of a closed position.
+    return db.scalars(select(m.ArchiveEvidence.facts).join(m.ArchiveOrder).where(
+        m.ArchiveOrder.account_id==acct.id,m.ArchiveOrder.ticket.in_(tickets),
+        m.ArchiveOrder.kind=="closed",m.ArchiveEvidence.source=="bridge"))
 
 
 def settle_broker_exits(db, acct, snapshot):
@@ -415,10 +455,12 @@ def settle_broker_exits(db, acct, snapshot):
         return
     index=identity_index(db,acct)
     rows=defaultdict(dict)
+    facts_by_id={natural_key(acct.id,f):f for f in closed_evidence(db,acct,closed)}
     for order in snapshot["history"]:
-        if order["status"]!="closed":
-            continue
-        facts=broker_fact(order)
+        if order["status"]=="closed":
+            fact=broker_fact(order)
+            facts_by_id[natural_key(acct.id,fact)]=fact
+    for facts in facts_by_id.values():
         if not facts["opened"] or not facts["ended"] or facts["ended"] < facts["opened"]:
             continue
         key=(facts["ticket"],facts["symbol"],facts["opened"],facts["side"],Decimal(facts["open_price"]))
@@ -437,6 +479,8 @@ def settle_broker_exits(db, acct, snapshot):
             continue
         leg=initial[0]
         original=Decimal(leg.facts["order"]["lots"])
+        for key in leg.facts.get("prior_exits",[]):
+            exits.pop(key,None)
         amounts=[Decimal(f["lots"]) for f in exits.values() if f["ticket"]==pos.ticket and f["opened"]==stamp(leg.opened)]
         if not amounts or min(amounts)<=0 or sum(amounts)!=original or original<Decimal(pos.remaining_lots):
             continue

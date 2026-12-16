@@ -56,7 +56,9 @@ def run(config):
                             except PreconditionChanged as error:
                                 result = {"command_id": frame["command_id"], "state": "rejected",
                                           "evidence": {"intent_hash": frame["intent_hash"],
-                                                       "reason": str(error), "not_submitted": True}}
+                                                       "reason": str(error), "not_submitted": True,
+                                                       "stage": "file_precondition_v1", "generation": generation,
+                                                       "journal_recovered": True}}
                                 journal.save_result(frame["command_id"], result)
                                 ws.send(json.dumps({"type": "receipt", "body": result}))
                                 continue

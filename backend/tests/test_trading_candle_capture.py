@@ -464,6 +464,22 @@ def pending_capture(capture_setup):
 
 
 @pytest.mark.parametrize("mode", ["expire", "pause", "resize"])
+def test_reused_pending_ticket_is_never_cancelled(pending_capture, mode):
+    db, acct, plan, order, sample, at = pending_capture
+    acct.snapshot={**acct.snapshot,"orders":[dict(order,open_time="new-opening")]}
+    if mode=="expire":
+        rev=db.get(m.Revision,(plan.id,1))
+        rev.spec={**rev.spec,"entry_deadline":at-1,"expires_at":at-1}
+    elif mode=="pause":
+        plan.state="paused_entries"
+    else:
+        sample.update(reference_start=at,entry="1.0799987",initial_sl="1.1013018")
+    management.tick(db,acct)
+    assert db.query(m.Command).count()==1
+    assert db.get(m.ConditionState,(plan.id,1,"entry")).evidence["reason"]=="TICKET_CONFLICT"
+
+
+@pytest.mark.parametrize("mode", ["expire", "pause", "resize"])
 def test_cancel_before_replace_or_finish(pending_capture, mode):
     db, acct, plan, order, sample, at = pending_capture
     if mode == "expire":

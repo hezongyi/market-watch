@@ -23,9 +23,12 @@ def fail(code, message):
     raise CapabilityError(code, message)
 
 
-def order_hash(row):
+def order_hash(row, *, legacy=False):
     # Floating P&L and observation time must not invalidate a ticket edit.
-    return digest({"opened": row.get("open_time") or row["broker_time"], **{k: row[k] for k in ("ticket", "symbol", "order_type", "lots", "open_price", "sl", "tp", "status")}})
+    fields = {k: row[k] for k in ("ticket", "symbol", "order_type", "lots", "open_price", "sl", "tp", "status")}
+    if not legacy:
+        fields["opened"] = row.get("open_time") or row["broker_time"]
+    return digest(fields)
 
 
 def blockers(account, at):

@@ -129,6 +129,9 @@ def _advance(db, acct, plan, spec, step, state, at):
         state["waiting_for"] = "DEPENDENCY_PENDING"
         return False
     live = next((o for o in snap.get("orders", []) if o["ticket"] == ticket), None)
+    if live and order and live["status"] == order["status"] and (
+            (live.get("open_time") or live["broker_time"]) != (order.get("open_time") or order["broker_time"])):
+        fail("TICKET_CONFLICT", "Original capture ticket has been reused")
     history = [o for o in snap.get("history", []) if o["ticket"] == ticket]
     closed = [o for o in history if o["status"] == "closed"]
     if closed or (live and live["status"] == "position") or (order and order["status"] == "position"):
@@ -164,6 +167,10 @@ def _advance(db, acct, plan, spec, step, state, at):
             fail("MANUAL_POSITION_CONFLICT", "Position identity or quantity changed")
         if state.get("status") == "needs_review" and state.get("reason") not in {"POSITION_UNVERIFIED", "pending_cancel_failed"}:
             return False
+        opened=live.get("open_time") or live["broker_time"]
+        if state.get("filled_opened") and state["filled_opened"]!=opened and state.get("filled_ticket")==ticket:
+            fail("TICKET_CONFLICT","Filled capture ticket has been reused")
+        state.update(filled_opened=opened, filled_ticket=ticket)
         state["current_sl"] = live["sl"]
         for confirmed in commands:
             if confirmed.payload.get("ticket") == ticket and confirmed.payload["action"] == "modify":

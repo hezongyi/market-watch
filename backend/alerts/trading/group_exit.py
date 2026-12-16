@@ -91,7 +91,7 @@ def prioritize(db,acct,plan,ready):
         elif target in flat and not step.intent.close_remaining and not step.targets:
             consume(db,acct,plan,step,"CLOSE_PRIORITY")
         else:
-            tier = 0 if step.intent.close_remaining else {"protection":1,"exit":2,"add":3}.get(step.module,4)
+            tier = (-1 if step.targets else 0) if step.intent.close_remaining else {"protection":1,"exit":2,"add":3}.get(step.module,4)
             tightness = Decimal(0)
             if step.module=="protection":
                 binding = db.get(m.ConditionState,(plan.id,plan.approved_version,target))

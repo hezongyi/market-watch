@@ -1,4 +1,5 @@
 """Exercise T4–T6 against a durable isolated terminal and real worker paths."""
+from copy import deepcopy
 from decimal import Decimal
 
 import pytest
@@ -182,7 +183,14 @@ def test_group_flat_with_future_member_and_restart(database, account_id, tmp_pat
         acct = service.account(db,account_id)
         quote(acct,"1.09700")
         pos = db.scalar(select(m.Position))
-        q = prepare(db,acct,group_exit_spec(pos),pid=target.plan_id,version=1)
+        batch=group_exit_spec(pos)
+        if gap:
+            single=deepcopy(batch["steps"][-1])
+            single.pop("targets")
+            single.pop("trigger")
+            single.update(id="a-single",priority=0)
+            batch["steps"].append(single)
+        q = prepare(db,acct,batch,pid=target.plan_id,version=1)
         service.apply_plan(db,acct,q)
     def tick(ask):
         terminal.ask=ask

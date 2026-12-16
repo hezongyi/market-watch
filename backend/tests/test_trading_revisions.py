@@ -278,6 +278,13 @@ def test_existing_legacy_half_is_carried_not_repeated(database, account_id, tmp_
             review_digest=result["review_digest"]))
         legs=list(db.scalars(select(m.PositionOrder)))
         assert len(legs)==2 and len({leg.ticket for leg in legs})==(1 if preserve else 2)
+        from alerts.trading import positions
+        from alerts.trading.handoff import verified_order
+        db.execute(m.PositionOrder.__table__.delete())
+        positions.restore_missing_legacy_links(db,acct)
+        positions.restore_missing_legacy_links(db,acct)
+        assert len(list(db.scalars(select(m.PositionOrder))))==2
+        assert verified_order(db,acct,db.scalar(select(m.Position)))["ticket"]==acct.snapshot["orders"][0]["ticket"]
         quote(acct, "1.09400")
         management.tick(db, acct)
         assert len(list(db.scalars(select(m.Command)))) == 2

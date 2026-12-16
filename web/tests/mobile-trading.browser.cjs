@@ -126,9 +126,9 @@ let dual = false, archivedVisible = false, validArchiveChart = false;
 const chartId='a'.repeat(64),chartTicker='MWC:'+chartId;
 let archiveRows = [], failArchivePage = 0;
 if(process.env.MOBILE_OVERVIEW_ONLY && !process.env.MOBILE_MULTI){
- plan.broker_review.orders=[...account.snapshot.orders];
+ plan.broker_review.orders=account.snapshot.orders.filter(o=>o.position);
  const {position,...sample}=account.snapshot.orders[0];
- ['15.00','9.60','13.40','8.00','19.24','-13.59','-6.90'].forEach((profit,i)=>{
+ if(!pnlPaged) ['15.00','9.60','13.40','8.00','19.24','-13.59','-6.90'].forEach((profit,i)=>{
   account.snapshot.orders.push({...sample,ticket:String(12345690+i),profit,symbol:i===5?'XAUUSD':'EURUSD',
     lots:i%2?'0.05':'0.10',order_type:i===1?'buy':'sell'});
  });

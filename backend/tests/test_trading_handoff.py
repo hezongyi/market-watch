@@ -418,7 +418,10 @@ def test_ticket_reuse_is_fenced_through_receipt(database,account_id,tmp_path,sta
             acct.snapshot={**acct.snapshot,"ticket_identity_v1":False}
         frame=bridge.dispatch(db,acct,1)
         if stage in {"dispatch","legacy_ea"}:
-            assert not frame and cmd.state=="rejected"
+            assert not frame and cmd.state==("accepted" if stage=="legacy_ea" else "rejected")
+            if stage=="legacy_ea":
+                acct.snapshot={**acct.snapshot,"ticket_identity_v1":True}
+                assert bridge.dispatch(db,acct,1)["command_id"]==cmd.id
         elif stage=="file":
             file=tmp_path/"snapshot.json"
             file.write_text(json.dumps({**acct.snapshot,"orders":[reused]}))
@@ -437,3 +440,65 @@ def test_ticket_reuse_is_fenced_through_receipt(database,account_id,tmp_path,sta
             assert cmd.state=="unknown"
         assert db.scalar(select(m.Assignment)).ended_at is None
         assert Decimal(db.scalar(select(m.Position)).remaining_lots)==Decimal("0.10")
+
+
+def test_durable_precondition_refusal_survives_transport_loss(database,account_id,tmp_path):
+    from alerts.trading import bridge
+
+    from adapters.mt4.agent.journal import Journal
+
+    order=external_order("99")
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        acct.snapshot={**acct.snapshot,"orders":[order]}
+        service.apply_plan(db,acct,prepare(db,acct,external_spec([order])))
+        quote(acct,"1.09700")
+        management.tick(db,acct)
+        frame=bridge.dispatch(db,acct,1)
+        key=frame["command_id"]
+        journal=Journal(tmp_path/"journal.db")
+        assert journal.receive(frame)
+        refusal=dict(command_id=key,state="rejected",evidence=dict(intent_hash=frame["intent_hash"],
+            stage="file_precondition_v1",not_submitted=True,generation=1,journal_recovered=True))
+        journal.save_result(key,refusal)
+        journal.close()
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        acct.observed_at=0
+        generation=bridge.connect(db,acct,"test-token")
+        cmd=db.get(m.Command,key)
+        assert cmd.state=="unknown"
+        journal=Journal(tmp_path/"journal.db")
+        refusal=journal.result(key)
+        journal.close()
+        bridge.receipt(db,acct,generation,s.Receipt(**{**refusal,"evidence":{**refusal["evidence"],"generation":2}}))
+        assert cmd.state=="unknown"
+        bridge.receipt(db,acct,generation,s.Receipt(**refusal))
+        assert cmd.state=="rejected" and not bridge.dispatch(db,acct,generation)
+        assert not (tmp_path/"command.tsv").exists()
+
+
+@pytest.mark.parametrize("before", [True,False])
+def test_settlement_uses_only_managed_bridge_exits(database,account_id,before):
+    from alerts.trading import bridge
+
+    order=external_order("99")
+    part=dict(order,lots="0.05",status="closed",open_time=order["broker_time"],
+              broker_time="2026.12.15 11:00:00",close_price="1.10000")
+    if before:
+        order["lots"]="0.05"
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        snap=snapshot().model_dump()
+        snap.update(sequence=2,orders=[order],history=[part] if before else [])
+        bridge.sync(db,acct,1,s.Snapshot.model_validate(snap))
+        service.apply_plan(db,acct,prepare(db,acct,external_spec([order])))
+        snap.update(sequence=3,orders=[dict(order,lots="0.05")],history=[part])
+        bridge.sync(db,acct,1,s.Snapshot.model_validate(snap))
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        snap=snapshot().model_dump()
+        final=dict(part,broker_time="2026.12.15 12:00:00")
+        snap.update(sequence=4,history=[part,final] if before else [final])
+        bridge.sync(db,acct,1,s.Snapshot.model_validate(snap))
+        assert db.scalar(select(m.Position)).status=="closed"

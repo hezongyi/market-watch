@@ -3,9 +3,39 @@ from decimal import Decimal
 
 from ..storage import uid
 from . import models as m
-from .domain import check_intent, digest, fail
+from .domain import check_intent, digest, fail, order_hash
 from .exits import check_exit_sizes
 from .supervision import adds_risk, require_runtime
+
+
+def upgrade_target(db, acct, plan, payload):
+    """Only upgrade legacy authorizations with independent pre-approval evidence."""
+    from sqlalchemy import select
+
+    from .archive import stamp
+
+    if not payload.get("ticket"):
+        return payload
+    order = next((o for o in acct.snapshot["orders"] if o["ticket"]==payload["ticket"]),None)
+    if not order or payload.get("expected_order_hash") != order_hash(order,legacy=True):
+        return payload
+    rev = db.get(m.Revision,(plan.id,plan.approved_version))
+    opened = stamp(order.get("open_time") or order["broker_time"])
+    candidates = set()
+    for ev in db.scalars(select(m.ArchiveEvidence).join(m.ArchiveOrder).where(
+            m.ArchiveOrder.account_id==acct.id, m.ArchiveOrder.ticket==order["ticket"],
+            m.ArchiveOrder.kind==order["status"], m.ArchiveEvidence.source=="bridge")):
+        if not ev.locator.isdigit() or int(ev.locator)>rev.created_at:
+            continue
+        facts=ev.facts
+        if (facts.get("symbol")==order["symbol"] and facts.get("side")==order["order_type"]
+                and all(facts.get(k) is not None and Decimal(facts[k])==Decimal(order[k])
+                        for k in ("lots","open_price","sl","tp"))):
+            candidates.add(facts.get("opened"))
+    if not opened or candidates!={opened}:
+        fail("TICKET_CONFLICT","旧版授权缺少唯一开仓凭证，请从订单详情重新审阅操作")
+    return {**payload,"expected_order_hash":order_hash(order),
+            "expected_identity":digest([order["ticket"],order["order_type"],order.get("open_time") or order["broker_time"]])}
 
 
 def register(db, acct, plan, spec, step, payload, *, at, request_id, command_step, intent_hash, deadline, evidence):
@@ -18,6 +48,7 @@ def register(db, acct, plan, spec, step, payload, *, at, request_id, command_ste
     if spec.schema_version==1 and payload.get("ticket") and not step.intent.ticket:
         from .positions import require_unclaimed
         require_unclaimed(db,acct,payload["ticket"],plan.id)
+    payload = upgrade_target(db,acct,plan,payload)
     check_intent(acct, payload, at, risk_limit=spec.max_account_risk_usd)
     if payload["action"] != "open":
         target = next(o for o in acct.snapshot["orders"] if o["ticket"] == payload["ticket"])

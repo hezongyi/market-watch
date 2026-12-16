@@ -443,6 +443,15 @@ def test_v23_upgrade_and_application_rollback_preserve_legacy_evidence(pg):
         db.scalar(select(m.Command).where(m.Command.plan_id=="unknown")).state = "rejected"
         db.flush()
         assert not positions.list_positions(db, acct, s.PositionQuery(account_id=aid,available=True))["items"]
+        from alerts.trading.manual import impact
+        direct = steps()[1]
+        direct.pop("after")
+        direct["intent"].pop("position_step")
+        direct["intent"].pop("sl_policy")
+        direct["intent"].update(ticket=order["ticket"],expected_order_hash=order_hash(order),sl="1.10200")
+        with pytest.raises(CapabilityError) as blocked:
+            impact(db,acct,s.Step.model_validate(direct))
+        assert blocked.value.code=="MANAGEMENT_CONFLICT"
         spec_b = external_spec([order])
         draft = service.save_plan(db,acct,s.SavePlan(account_id=aid,expected_version=0,
             idempotency_key="conflict",spec=spec_b))
