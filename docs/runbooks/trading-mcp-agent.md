@@ -172,3 +172,7 @@ docker compose -p mw-dev -f "$launcher" stop trading-worker api web
 ### 接管和转交已有持仓
 
 先用 `trading_list_positions` 查看账户内的管理者、代次和余量，移动端看到的票号可能只是部分平仓后的余票。按[托管契约](../contracts/trading-mcp.md#批量托管与转交)准备目标草稿。用 `trading_preview_plan` 对照每笔的基准来源、继续或停用的规则和立即会执行的动作。将结果交给用户在手机上确认。原计划在确认前继续有效。用户确认后重新读取目标计划和来源计划的事件，以交接 ID 和持仓代次核对归属。超时先查原请求，不能用新草稿重复执行。不要用停用原计划和另建即时单代替交接。
+
+### 复用规则
+
+使用 trading_list_templates 在当前账户读取目标版本。核对 body.required，逐项补齐本次目标、合约、行情、止损、手数、风险上限与期限。每笔引用独立的步骤 ID，清除历史规则编号。缺前置动作、画线失效或券商快照不完整时先报告缺项。将展开结果及 template_source 一并保存为草稿，预检后请用户在手机审阅。trading_save_template 仅写模板修订，不能批准或发单。更新或归档模板不会修改已批准计划。

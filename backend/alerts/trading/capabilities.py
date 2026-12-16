@@ -3,7 +3,7 @@
 from ..capabilities.models import Empty, Record
 from ..capabilities.registry import Capability
 from ..storage import transaction
-from . import archive_query, equity, monthly, plan_history, positions, service
+from . import archive_query, equity, monthly, plan_history, positions, service, templates
 from . import schemas as s
 
 
@@ -17,7 +17,17 @@ def register(registry):
     registry.register(Capability("trading_list_accounts", "List only accounts granted to this credential. "
                                  "Use the explicit account id on all plan and command calls.",
                                  Empty, Record, frozenset({"trading:read"}), "read", list_accounts))
+    def save_template(ctx, q, db=None):
+        if db is None:
+            with transaction() as session:
+                return save_template(ctx,q,session)
+        acct = service.account(db,q.account_id,ctx,write=True)
+        return templates.save_template(db,acct,q,ctx.agent_id)
+
+    registry.register(Capability("trading_save_template","Save a reusable module or plan recipe, or archive it. No execution.",
+        s.SaveTemplate, Record, frozenset({"trading:write"}), "write", save_template))
     entries = [
+        ("trading_list_templates", s.TemplateQuery, "read", templates.list_templates),
         ("trading_list_positions", s.PositionQuery, "read", positions.list_positions),
         ("trading_get_group", s.GroupQuery, "read", positions.get_group),
         ("trading_archive_orders", s.ArchiveQuery, "read", archive_query.orders),
@@ -37,7 +47,7 @@ def register(registry):
     ]
     for name, model, effect, operation in entries:
         def handler(ctx, q, db=None, *, op=operation, write=effect == "write"):
-            if op in (positions.list_positions, positions.get_group, archive_query.orders, archive_query.detail, monthly.history, monthly.orders, equity.history, plan_history.history):
+            if op in (templates.list_templates, positions.list_positions, positions.get_group, archive_query.orders, archive_query.detail, monthly.history, monthly.orders, equity.history, plan_history.history):
                 if db is not None:
                     return op(db, service.review_account(db, q.account_id, ctx), q)
                 with transaction() as session:

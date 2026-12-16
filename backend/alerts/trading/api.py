@@ -20,7 +20,7 @@ from starlette.websockets import WebSocketState
 
 from ..capabilities.context import CapabilityError
 from ..storage import transaction
-from . import archive_query, bridge, equity, monthly, plan_history, positions, service
+from . import archive_query, bridge, equity, monthly, plan_history, positions, service, templates
 from . import models as m
 from . import schemas as s
 
@@ -118,6 +118,15 @@ def router(authenticated):
     @routes.get("/state")
     def state(q: s.StateQuery = Depends(), ctx=Depends(mobile_context)):
         return invoke(lambda db: service.state(db, service.account(db, q.account_id, ctx), q))
+
+    @routes.get("/templates")
+    def templates_view(response: Response, q: s.TemplateQuery = Depends(), ctx=Depends(mobile_context)):
+        response.headers["Cache-Control"] = "private, no-store"
+        return invoke(lambda db: templates.list_templates(db,service.review_account(db,q.account_id,ctx),q))
+
+    @routes.post("/templates")
+    def templates_save(q: s.SaveTemplate, ctx=Depends(mobile_context)):
+        return invoke(lambda db: templates.save_template(db,service.account(db,q.account_id,ctx,write=True),q,ctx.agent_id))
 
     @routes.post("/plans")
     def save(q: s.SavePlan, ctx=Depends(mobile_context)):

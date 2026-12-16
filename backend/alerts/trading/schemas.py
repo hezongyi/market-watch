@@ -310,7 +310,14 @@ class Takeover(Input):
     generation: int = Field(gt=0)
 
 
+class TemplateSource(Input):
+    instances: list[list[Identifier]] = Field(default_factory=list, max_length=30)
+    template_id: Identifier
+    version: int = Field(gt=0)
+
+
 class PlanSpec(Input):
+    template_source: TemplateSource | None = None
     external: dict[Identifier, ExternalBinding] = Field(default_factory=dict, max_length=30)
     takeover: dict[Identifier, Takeover] = Field(default_factory=dict, max_length=30)
     schema_version: Literal[1, 2] = 1
@@ -452,6 +459,35 @@ class StateQuery(AccountQuery):
     order_offset: int = Field(default=0, ge=0)
     history_offset: int = Field(default=0, ge=0)
     plan_offset: int = Field(default=0, ge=0)
+
+
+class TemplateQuery(AccountQuery):
+    template_id: Identifier | None = None
+    version: int | None = Field(default=None, gt=0)
+    cursor: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+class SaveTemplate(AccountQuery):
+    template_id: Identifier | None = None
+    expected_version: int = Field(ge=0)
+    idempotency_key: Identifier
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    source_plan_id: Identifier | None = None
+    source_version: int | None = Field(default=None, gt=0)
+    modules: list[Literal["entry","protection","add","exit"]] = Field(default_factory=list,max_length=4)
+    archive: bool = False
+
+    @model_validator(mode="after")
+    def valid_source(self):
+        if bool(self.template_id) != bool(self.expected_version):
+            raise ValueError("Template revision requires current version")
+        if self.archive:
+            if not self.template_id or self.source_plan_id or self.source_version or self.name or self.modules:
+                raise ValueError("Archive only an existing template")
+        elif not (self.name and self.name.strip() and self.source_plan_id and self.source_version):
+            raise ValueError("Template name and source revision required")
+        return self
 
 
 class PlanQuery(AccountQuery):

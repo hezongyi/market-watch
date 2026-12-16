@@ -339,6 +339,9 @@ def idempotent(db, acct, query, operation):
 
 def save_plan(db, acct, q):
     ensure_mutable(db, acct)
+    if q.spec.template_source:
+        from .templates import verify_source
+        verify_source(db,acct,q)
     if demo_only_capture(acct, q.spec):
         fail("DEMO_POLICY", "M1 回撤捕捉目前仅可用于模拟账户")
     if q.spec.expires_at <= now_ms():

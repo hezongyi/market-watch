@@ -13,7 +13,9 @@ type Watch = { next?: string; next_at?: number; current_sl?: string; status?: st
   trigger_bar_start?: number; ticket?: string; filled?: boolean; reason?: string; waiting_for?: string;
   protection_sl?: string; protection_status?: string };
 export type Step = { targets?:string[]; trigger?:string; requires_break_even?:boolean; rule_id?: string; module?: "entry" | "protection" | "add" | "exit"; id: string; after?: string; condition?: { capture?: CaptureSource & { timeframe: string; max_chase_atr: string }; kind: string; source?: string; threshold?: string; drawing?: {alert_id: string; version: number; mode: string}; dynamic?: {stop_buffer?: string; composite_id: string; revision_id: string; calendar: string; boundary: string; direction: string; root_policy: string } }; intent: Intent };
+export type Recipe = {template_id:string; version:number; name:string; body:{slots:string[]; steps:(Step & {dependency?:string;priority?:number})[]}};
 export type Spec = {
+  template_source?: {template_id:string;version:number;instances?:string[][]};
   positions?:Record<string,string>; max_adds?:number; group_budget_usd?:string; add_deadline?:number;
   external?:Record<string,{ticket:string;symbol:string;expected_order_hash:string;lots_basis:"adoption";risk_basis:string;original_sl?:string}>;
   takeover?:Record<string,{plan_id:string;version:number;generation:number}>;
@@ -124,6 +126,8 @@ export const trading = {
   summary: (signal: AbortSignal) => api<{items: Account[]}>("/trading/accounts/summary", undefined, signal),
   overview: (id: string, signal: AbortSignal) => api<Account>(`/trading/overview?account_id=${encodeURIComponent(id)}`, undefined, signal),
   plan: (account: string, plan: string, signal?: AbortSignal) => api<Plan>(`/trading/plans/${encodeURIComponent(plan)}?account_id=${encodeURIComponent(account)}`, undefined, signal),
+  templates: (account_id:string,cursor:number) => api<{items:Recipe[];next_cursor:number|null}>(`/trading/templates?${new URLSearchParams({account_id,cursor:String(cursor)})}`),
+  saveTemplate: (body:unknown) => api<Recipe>("/trading/templates",body),
   save: (body: unknown) => api<Plan>("/trading/plans", body),
   preview: (account_id: string, plan_id: string) => api<{ issues: string[]; steps?: {check?: {target?: Watch}; error?: {message?: string}}[] }>("/trading/preview", { account_id, plan_id }),
   review: (account_id: string, plan_id: string) => api<AmendmentReview>("/trading/preview", { account_id, plan_id }),

@@ -1,3 +1,4 @@
+import PlanTemplates from "./PlanTemplates";
 import { useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { errorMessage } from "../../api";
@@ -223,6 +224,9 @@ export default function TradingPlanSheet({ openPlan, manage, accountLabel, accou
     })}
     <PlanWatchTimeline plan={plan} />
     <div className="plan-sheet-disclosures">
+      <TradingDisclosure title="规则模板" meta={plan.spec.template_source ? "源版本 v"+plan.spec.template_source.version : undefined}>
+        <PlanTemplates key={plan.id+plan.version} accountId={accountId} plan={plan} disabled={disabled||busy}/>
+      </TradingDisclosure>
       <TradingDisclosure title={waitingForApproval ? "本版计划规则" : "计划规则"} meta={`v${plan.version}`}>
         <PlanSummary spec={plan.spec} showTitle={false} />
         {waitingForApproval && <p className="more-description">批准适用于当前账户、版本和列出的动作。Windows 离线时动态管理暂停，券商已有止损、止盈和挂单继续有效。</p>}

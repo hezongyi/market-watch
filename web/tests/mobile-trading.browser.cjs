@@ -258,9 +258,20 @@ const server = http.createServer(async (req, res) => {
   }
  }
  if (process.env.MOBILE_HANDOFF_ONLY) {
+  if(url.pathname==='/api/trading/templates'){
+   assert.equal(url.searchParams.get('account_id'),account.id);
+   return json({next_cursor:null,items:[{template_id:'be',version:4,name:'保本示例',
+     body:{slots:['holding1'],steps:[{module:'protection',intent:{action:'modify',position_step:'holding1',sl_policy:'entry_break_even_v1'},
+       condition:{kind:'at_or_above',source:'mt4_r_v1',threshold:'1.5'}}]}}]});
+  }
   if(url.pathname==='/api/trading/plans') {
    const body=JSON.parse(raw);
    assert.equal(body.expected_version,0);
+   if(process.env.MOBILE_TEMPLATE_ONLY) {
+    assert.deepEqual(body.spec.template_source,{template_id:'be',version:4,instances:body.spec.steps.map(s=>[s.id])});
+    assert.equal(new Set(body.spec.steps.map(s=>s.id)).size,2);
+    assert.ok(body.spec.steps.every(s=>s.condition.threshold==='1'&&!s.rule_id));
+   }
    assert.deepEqual(Object.values(body.spec.external).map(o=>o.ticket),['12345678','12345679']);
    assert.deepEqual(body.spec.steps.map(s=>s.intent.position_step),Object.keys(body.spec.external));
    Object.assign(plan,{spec:body.spec,digest:'f'.repeat(64)});
@@ -447,7 +458,12 @@ const server = http.createServer(async (req, res) => {
    await button(/#12345678/).click();
    await button(/#12345679/).click();
    await shot('handoff-select');
-   await button('添加持仓规则').click();
+   if(process.env.MOBILE_TEMPLATE_ONLY){
+     await button('从我的模板添加').click();
+     await button(/保本示例/).click();
+     await expect(dialog().getByLabel('触发值')).toHaveValue('1.5');
+     await shot('template-expanded');
+   }else await button('添加持仓规则').click();
    for(const [label,value] of [['触发值','1'],['最大点差','0.0003'],['最大偏差','0.0002'],['单笔风险','100'],['账户风险','400']])
      await dialog().getByLabel(label).fill(value);
    await button(/审阅交接 · 2 笔/).click();

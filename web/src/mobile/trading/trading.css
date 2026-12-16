@@ -519,3 +519,8 @@
 .holding-handoff .scale-in-editor > label { display:flex; align-items:center; min-height:36px; color:inherit; }
 .holding-handoff .scale-in-editor input[type=checkbox] { width:18px; height:18px; accent-color:var(--accent); }
 .holding-handoff .scale-in-editor .trading-field-pair { align-items:end; }
+
+.plan-templates { display:grid; gap:10px; min-width:0; grid-template-columns:minmax(0,1fr); }
+.plan-templates small { color:var(--muted-foreground); line-height:1.55; }
+.plan-templates button { overflow-wrap:anywhere; white-space:normal; height:auto; min-height:40px; }
+.recipe-modules { display:flex; flex-wrap:wrap; gap:6px; }

@@ -199,3 +199,9 @@ until the evidence agrees. Chart period selection has no effect on the execution
 - 已有持仓传 `spec.positions[别名]=position_id`。来自其他计划时另传 `spec.takeover[别名]={plan_id,version,generation}`，与查询结果中当前管理计划、管理版本和代次对应。相同持仓和动作的原规则身份由服务核实并继承。已完成动作不能通过改名复活。
 - 审阅 `holdings` 中的余量、SL、TP、基准和原规则处置，以及 `steps` 和 `immediate`。新目标在 `apply` 请求中用 `approved_version=0` 表示尚未批准。交接成功后按账户和计划重新读取持仓及时间线。遇到冲突重新预览。
 - 登录手机会话通过 `POST /api/trading/plans/{plan_id}/release/preview` 审阅整份计划解除托管的影响。确认后 `POST /api/trading/plans/{plan_id}/release`，带账户、计划、版本、摘要、审阅摘要和请求键。保留券商持仓及 SL/TP，原管理版本终止。重新托管须以现有持仓编号另行审阅。MCP 没有解除或批准入口。
+
+### 账户内规则模板
+
+- `trading_list_templates` 对应 `GET /api/trading/templates`，指定 `account_id`，按 `next_cursor` 继续。默认只列最新未归档版本。按 `template_id` 和 `version` 可复查历史。
+- `trading_save_template` 对应 `POST /api/trading/templates`，新建传 `expected_version=0`、名称、来源 `source_plan_id`、`source_version` 和幂等键。可传 `modules` 提取模块。更新传模板 ID 和现版本。归档只传账户、模板 ID、现版本、幂等键和 `archive=true`。
+- 保存计划时传完整展开的 spec 和 `spec.template_source={template_id,version,instances}`。instances 的每个数组按模板顺序列出本批新步骤的 id，不是 rule_id。只有一批且覆盖全部步骤时可省略。每个占位符重新绑定，内部引用按新 id 重写，不能合并不同目标。来源已归档或更新时不能新套用，已保存计划保留完整独立修订。

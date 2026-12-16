@@ -1,3 +1,4 @@
+import PlanTemplates from "./PlanTemplates";
 import { useRef, useState } from "react";
 import { CheckCircle2, Circle, ShieldCheck } from "lucide-react";
 import { errorMessage } from "../../api";
@@ -8,7 +9,7 @@ import { displayTime } from "../displayTime";
 import { price } from "./format";
 import ScaleInRules, { addScale, type ScaleIn } from "./ScaleInRules";
 import PositionRules, { exitSteps, type Rule } from "./PositionRules";
-import { accountMode, trading, type Account, type AmendmentReview, type Order, type Plan, type Spec, type Step } from "./trading";
+import { accountMode, trading, type Recipe, type Account, type AmendmentReview, type Order, type Plan, type Spec, type Step } from "./trading";
 
 type Start = { source?:Plan; ticket?:string; draft?:Plan };
 type Props = { start:Start; account:Account; orders:Order[]; disabled:boolean; done(p:Plan):void; stateChanged(d:boolean,b:boolean):void };
@@ -45,6 +46,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
   const [scale,setScale]=useState<ScaleIn>();
   const [hours,setHours]=useState("24");
   const [title,setTitle]=useState("");
+  const [recipe,setRecipe]=useState<Recipe>();
   const [rules,setRules]=useState<Rule[]>([]);
   const [sl,setSL]=useState<Record<string,string>>({});
   const [budget,setBudget]=useState("");
@@ -83,6 +85,8 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
       }
       spec.steps=spec.steps.filter(s=>!!s.intent.position_step && s.intent.position_step in spec.positions!);
     }
+    const instances:string[][]=[];
+    if(recipe) spec.template_source={template_id:recipe.template_id,version:recipe.version,instances};
     const sources=new Map<string,Plan>();
     for(const order of selected){
       const pos=order.position;
@@ -110,7 +114,9 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
       }
       const additions=exitSteps(rules,{symbol:order.symbol,rule_version:contract.version,
         max_loss_usd:loss,max_spread:spread,max_deviation:deviation},alias);
-      for(const s of additions) spec.steps.push({...s,id:crypto.randomUUID(),module:s.intent.action==="modify"?"protection":"exit"});
+      const ids=additions.map(()=>crypto.randomUUID());
+      instances.push(ids);
+      additions.forEach((s,i)=>spec.steps.push({...s,id:ids[i],module:s.intent.action==="modify"?"protection":"exit"}));
       if(scale)addScale(spec,alias,order,scale,contract.version,spread,deviation,loss);
       if(!spec.steps.some(s=>s.intent.position_step===alias||s.trigger===alias)) throw new Error("请为 #"+order.ticket+" 添加管理规则");
     }
@@ -163,7 +169,9 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
           <label>管理时长（小时）<Input type="number" min={1} max={8760} required value={hours} onChange={e=>setHours(e.target.value)}/></label></div>}
         <section><strong>持仓规则</strong>
           <p>沿用所选持仓已有的保护和平仓规则。新增规则逐笔执行，券商止损保持不变。</p>
-          <PositionRules rules={rules} change={v=>{touch();setRules(v);}} disabled={blocked}/>
+          {!rules.length && <PlanTemplates accountId={account.id} disabled={blocked} apply={(t,v)=>{touch();setRecipe(t);setRules(v);}}/>}
+          {recipe && <p>{recipe.name} · v{recipe.version} · 按本次持仓重新计算</p>}
+          <PositionRules rules={rules} change={v=>{touch();if(v.length!==rules.length||v.some((r,i)=>r.action!==rules[i].action||r.unit!==rules[i].unit))setRecipe(undefined);setRules(v);}} disabled={blocked}/>
         </section>
         {selected.length===1 && first.position?.manager_plan_id && <ScaleInRules key={first.ticket} order={first} disabled={blocked} change={v=>{touch();setScale(v);}}/>}
         {(!!rules.length||scale) && <>

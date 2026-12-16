@@ -275,3 +275,15 @@ class PositionOrder(Base):
     symbol: Mapped[str] = mapped_column(String(32))
     opened: Mapped[str | None] = mapped_column(String(32))
     facts: Mapped[dict] = mapped_column(JSON)
+
+
+class TemplateRevision(Base):
+    __tablename__ = "trading_template_revisions"
+    account_id: Mapped[str] = mapped_column(ForeignKey("trading_accounts.id"), primary_key=True)
+    template_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    version: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(100))
+    author: Mapped[str] = mapped_column(String(80))
+    body: Mapped[dict] = mapped_column(JSON)
+    archived: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[int] = mapped_column(BigInteger, default=now_ms)
