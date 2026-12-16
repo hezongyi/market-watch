@@ -150,3 +150,17 @@ button.metrics:not([data-slot]) {
 .mobile-trading .plan-actions.oms-actions { display:grid; grid-template-columns:minmax(0,3fr) minmax(0,4fr); gap:10px; }
 .oms-actions p { grid-column:1/-1; }
 .mobile-control-drawer:has(.oms-overview) .mobile-drawer-header h2 {font-size:1.22rem}
+
+.mobile-control-drawer:has(.oms-overview) {
+  .mobile-drawer-header { border-bottom-color: transparent; }
+  .mobile-drawer-scroll { padding-top: 2px; }
+  .oms-overview { margin-inline: -2px; }
+  .hero + .spread { margin: 9px 2px 0; }
+  .group + .group { margin-top: 4px; }
+  .oms-overview .row { column-gap: 14px; }
+  .oms-actions { gap: 10px; }
+  .oms-actions button { min-height: 48px; border-radius: 12px; }
+  .oms-actions button:first-of-type:not(:only-of-type) {
+    background: color-mix(in srgb,var(--accent) 10%,var(--surface)); color: var(--accent); box-shadow: none;
+  }
+}

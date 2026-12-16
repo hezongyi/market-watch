@@ -32,11 +32,13 @@ if ((process.env.MOBILE_TRANSFER_ONLY || process.env.MOBILE_SCALE_ONLY) || proce
    conditions:[{step_id:'entry',evidence:{position_id:'p1'}}],broker_review:{...review,quantity_difference:{},orders:account.snapshot.orders}});
 }
 if(process.env.MOBILE_OVERVIEW_ONLY){
- account.snapshot.orders[0].profit="36.60";
+ Object.assign(account.snapshot.orders[0],{profit:'45.00',order_type:'sell',lots:'0.10',open_price:'1.10000',sl:'1.10000'});
+ plan.spec.title='EURUSD ↘ 空 H4 回撤做空';
+ Object.assign(plan.spec.steps[0].intent,{order_type:'sell',lots:'0.10',price:'1.10000',sl:'1.10300'});
  plan.watch={status:"managing",filled:true};
  plan.rules=['guard','half'].map((step_id,i)=>({step_id,module:i?'exit':'protection',ticket:'12345678',
-   label:i?'减仓':'保本',entry:'1.10010',initial_sl:'1.09000',level:i?'1.12030':'1.11020',side:'Bid',
-   comparison:'≥',state:i?'waiting':'completed',quote:'1.11525',observed_at:Date.now(),progress_r:'1.5'}));
+   label:i?'减仓':'保本',entry:'1.10000',initial_sl:'1.10300',level:i?'1.09400':'1.09700',side:'Ask',price_places:5,close_lots:i?'0.05':undefined,
+   comparison:'≤',state:i?'waiting':'completed',quote:'1.09550',observed_at:Date.now(),progress_r:'1.5'}));
  plan.timeline=[{id:'noop',kind:'capture_protection_noop',payload:{ticket:'12345678',current_sl:'1.10300',target_sl:'1.10400'},observed_at:Date.now()},{id:'receipt',kind:'command_succeeded',payload:{},observed_at:Date.now()}];
 }
 if (process.env.MOBILE_HANDOFF_ONLY) {
@@ -408,7 +410,8 @@ const server = http.createServer(async (req, res) => {
 (async () => {
  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE, args: ['--no-sandbox','--disable-dev-shm-usage'] });
- const context = await browser.newContext({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true, serviceWorkers: 'block' }), page = await context.newPage();
+ const context = await browser.newContext({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true, serviceWorkers: 'block',
+   ...(process.env.MOBILE_PARITY?{locale:'zh-CN',timezoneId:'Asia/Shanghai',deviceScaleFactor:1,reducedMotion:'reduce'}:{}) }), page = await context.newPage();
  page.on('pageerror', e => {errors.push(e.message);console.error('PAGE ERROR',e.message)});page.on('crash',()=>console.error('PAGE CRASH'));
  const dialog = () => page.getByRole('dialog').last();
  const trade = page.getByRole('region', { name: '交易', exact: true });
@@ -505,33 +508,53 @@ const server = http.createServer(async (req, res) => {
    page.setDefaultTimeout(7000);
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
    await trade.getByRole('tab',{name:'计划',exact:true}).click();
+   async function screens(name){
+    if(!process.env.MOBILE_PARITY&&name!=='main')return;
+    for(const width of [320,375,412])for(const theme of ['light','dark'])for(const font of [14,21]){
+     await page.setViewportSize({width,height:width===320?640:width===412?915:812});
+     await page.evaluate(({theme,font})=>{document.querySelector('.mobile-app').dataset.theme=theme;document.documentElement.style.fontSize=font+'px';},{theme,font});
+     await page.evaluate(()=>document.querySelectorAll('.mobile-drawer-scroll').forEach(el=>el.scrollTop=0));
+     await shot(process.env.MOBILE_PARITY?[width,theme,font,name].join('-'):'overview-'+[width,theme,font].join('-'));
+    }
+   }
+   await screens('list');
    await trade.locator('.plan-list button').first().click();
    const button=name=>dialog().getByRole('button',{name});
    if(process.env.MOBILE_OVERVIEW_ONLY){
     await expect(dialog()).toContainText('平原仓 50%');
-    for(const width of [320,375,412])for(const theme of ['light','dark'])for(const font of [14,21]){
-     await page.setViewportSize({width,height:width===320?640:width===412?915:812});
-     await page.evaluate(({theme,font})=>{document.querySelector('.mobile-app').dataset.theme=theme;document.documentElement.style.fontSize=font+'px';},{theme,font});
-     await shot('overview-'+[width,theme,font].join('-'));
-    }
+    await expect(dialog()).toContainText('平仓 0.05 手');
+    await screens('main');
     await button(/下一步/).click();
     await expect(dialog()).toContainText('风险基准止损');
     await button(/过程记录/).click();
     await expect(dialog().getByText('值守记录',{exact:true})).toBeVisible();
+    await screens('timeline');
     await dialog().getByText('保留原止损',{exact:true}).click();
     await expect(dialog()).toContainText('候选价没有收紧风险');
-    await shot('timeline-proof');
+    if(process.env.MOBILE_PARITY)await screens('proof');else await shot('timeline-proof');
     const back=()=>page.evaluate(()=>window.dispatchEvent(new Event('mw-mobile-back',{cancelable:true})));
     await back();
     await button(/管理持仓.*有效止损/).click();
     await expect(dialog().getByRole('region',{name:'关联券商订单'})).toBeVisible();
+    await screens('positions');
     await dialog().getByRole('region',{name:'关联券商订单'}).getByRole('button').first().click();
     await expect(dialog()).toContainText('修改');
+    await screens('ticket');
     await back();
     await expect(dialog().getByRole('region',{name:'关联券商订单'})).toBeVisible();
     await button('返回计划详情').click();
     await button(/交易思路与版本/).click();
     await expect(dialog()).toContainText('保存或管理模板');
+    if(process.env.MOBILE_PARITY){
+     await back();
+     await close();
+     await trade.getByRole('tab',{name:'订单',exact:true}).click();
+     await screens('orders');
+     await trade.getByRole('tab',{name:'历史',exact:true}).click();
+     await screens('history');
+     await trade.getByRole('button',{name:'筛选历史记录',exact:true}).click();
+     await screens('historyFilter');
+    }
     assert.deepEqual(errors,[]);
     console.log('Plan overview passed');
     return;

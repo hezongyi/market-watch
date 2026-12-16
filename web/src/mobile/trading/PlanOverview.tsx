@@ -1,5 +1,5 @@
 import { useState, type CSSProperties } from "react";
-import { BookOpen, ChevronRight, History, LogIn, LogOut, Plus, ShieldCheck } from "lucide-react";
+import { BookOpen, ChevronRight, History, LogIn, LogOut, Layers, ShieldCheck } from "lucide-react";
 import MobileSelect from "../MobileSelect";
 import { displayTime } from "../displayTime";
 import { displayDecimal, money, price } from "./format";
@@ -7,11 +7,12 @@ import { phases, type Plan, type RuleFact } from "./trading";
 import "./plan-overview.css";
 
 const modules = [
-  ["entry","入场",LogIn],["protection","保护",ShieldCheck],["add","加仓",Plus],["exit","平仓",LogOut],
+  ["entry","入场",LogIn],["protection","保护",ShieldCheck],["add","加仓",Layers],["exit","平仓",LogOut],
 ] as const;
 const labels:Record<string,string> = {...phases,completed:"已完成",waiting:"等待中",paused:"已暂停",
   deferred:"等待前置",stale:"报价过期",unverified:"待核对",interrupted:"已中断"};
 function status(rule:RuleFact) {
+  if(rule.quantity_issue)return "手数待核对";
   if(rule.reason==="MANUAL_REDUCTION")return "手工减仓已停用";
   if(rule.reason==="ALREADY_PROTECTED")return "保留原止损";
   if(rule.reason==="REDUCTION_PRIORITY"||rule.reason==="CLOSE_PRIORITY"||rule.reason==="GROUP_EXIT_PRIORITY")return "已跳过";
@@ -47,6 +48,8 @@ export default function PlanOverview({plan,currency,navigate}:Props) {
   const ticket=orders.find(o=>o.ticket===selected)?.ticket??next?.ticket??orders[0].ticket;
   const current=orders.find(o=>o.ticket===ticket)!;
   const rows=eligible.filter(r=>r.ticket===ticket);
+  const quotePrice=(v:string,r=next)=>displayDecimal(v,r?.price_places??0);
+  const ticketPrice=(v:string)=>quotePrice(v,rows[0]);
   const value=Number(next?.progress_r),goal=next?targetR(next,plan):0;
   const progress=Number.isFinite(value)&&goal>0;
   const protectedNow=(Number(current.sl)-Number(current.open_price))*(current.order_type==="buy"?1:-1)>=0&&Number(current.sl)>0;
@@ -59,9 +62,9 @@ export default function PlanOverview({plan,currency,navigate}:Props) {
         <span className="spread"><span className="kicker"><span className="pulse"/>
           {next.state==="stale"?"等待最新报价":distance(next)===0?"已到价 · 等待核对":"下一步"}{orders.length>1&&" · #"+next.ticket}</span>
           {progress&&<span className="muted">当前 <b className="blue">{value.toFixed(2)}R</b></span>}</span>
-        <span className="focusTitle">{describe(next,plan)}<ChevronRight size={19}/></span>
-        <span className="muted"><span>{next.side} {next.comparison} <b>{price(next.level)}</b></span>
-          {next.quote&&<span>当前 {price(next.quote)}</span>}</span>
+        <span className="focusTitle">{next.close_lots?"平仓 "+displayDecimal(next.close_lots,2)+" 手":describe(next,plan)}<ChevronRight size={19}/></span>
+        <span className="muted"><span>{next.side} {next.comparison} <b>{quotePrice(next.level)}</b></span>
+          {next.quote&&<span>当前 {quotePrice(next.quote)}</span>}</span>
         {progress&&<>
           <span className="track" style={{"--progress":Math.max(0,Math.min(1,value/goal))*100+"%"} as CSSProperties}
             role="img" aria-label={`当前 ${value.toFixed(2)}R，目标 ${goal}R`}>
@@ -71,7 +74,7 @@ export default function PlanOverview({plan,currency,navigate}:Props) {
       </button>:<div className="focus"><strong>{plan.watch?.next||"查看当前持仓"}</strong></div>}
       <button className="metrics" type="button" onClick={()=>navigate("positions")}>
         <span><small>管理持仓</small><strong>{orders.length} 笔{orders.length===1&&" · "+displayDecimal(current.lots,Math.max(2,price(current.lots).split(".")[1]?.length||0))+" 手"}</strong></span>
-        <span><small>有效止损</small><strong>{orders.length>1?"逐笔查看":Number(current.sl)>0?price(current.sl):"未设置"}</strong></span>
+        <span><small>有效止损</small><strong>{orders.length>1?"逐笔查看":Number(current.sl)>0?ticketPrice(current.sl):"未设置"}</strong></span>
         <span><small>浮盈亏 · {currency}</small><strong style={{color:pnl==null?undefined:pnl<0?"var(--down)":"var(--up)"}}>
           {pnl==null?"待核对":(pnl>0?"+":"")+money(pnl.toFixed(2))}</strong></span><ChevronRight size={15}/>
       </button>
@@ -84,7 +87,7 @@ export default function PlanOverview({plan,currency,navigate}:Props) {
         const items=rows.filter(r=>r.module===key);
         const rule=items.find(r=>r.state==="waiting")??items[0];
         const entry=key==="entry";
-        const hint=entry?price(current.open_price)+" · "+price(current.lots)+" 手":key==="protection"&&protectedNow&&rule&&["succeeded","completed"].includes(rule.state)&&items.length===1?"已保护 · 止损 "+price(current.sl):items.map(r=>
+        const hint=entry?ticketPrice(current.open_price)+" · "+displayDecimal(current.lots,2)+" 手":key==="protection"&&protectedNow&&rule&&["succeeded","completed"].includes(rule.state)&&items.length===1?((Number(current.sl)===Number(current.open_price)?"保本":"已保护")+" · 止损 "+ticketPrice(current.sl)):items.map(r=>
           (targetR(r,plan)?targetR(r,plan)+"R":r.side+" "+r.comparison+" "+price(r.level))+" "+describe(r,plan)).join(" · ");
         return <div className="rule" key={key}>
           <button className="row" type="button" data-tone={entry||["succeeded","completed"].includes(rule?.state)?"done":rule?.state} disabled={!entry&&!rule} aria-expanded={expanded===key}
@@ -95,7 +98,9 @@ export default function PlanOverview({plan,currency,navigate}:Props) {
           {expanded===key&&<div className="proof">
             {entry&&<p>#{ticket} · {current.symbol} · {current.order_type==="buy"?"买入":"卖出"} · 当前余量 {price(current.lots)} 手</p>}
             {items.map(r=><div key={r.step_id}><b>{status(r)} · {describe(r,plan)}</b>
-              <p>{r.side} {r.comparison} {price(r.level)}{r.quote&&" · 报价 "+price(r.quote)}</p>
+              <p>{r.side} {r.comparison} {quotePrice(r.level,r)}{r.quote&&" · 报价 "+quotePrice(r.quote,r)}</p>
+              {r.close_lots&&<p>按当前余量预计平仓 {displayDecimal(r.close_lots,2)} 手，执行时重新核对。</p>}
+              {r.quantity_issue&&<p>减仓量或余仓不符合券商手数限制，请调整退出规则。</p>}
               {r.initial_sl&&<p>入场 {price(r.entry)} · 风险基准止损 {price(r.initial_sl)}</p>}
               {r.observed_at&&<p>报价时间 {displayTime(r.observed_at,true)}</p>}
               {r.command_id&&<p>指令 {r.command_id}</p>}</div>)}

@@ -330,6 +330,7 @@ def level_details(anchor, step):
 
 def rule_details(plan, spec, commands, conditions, owned, snapshot, review):
     from .domain import FRESH_MS
+    from .exits import fractional_lots
 
     at = now_ms()
     current = {c.step_id: c for c in commands if c.version == plan.approved_version}
@@ -369,6 +370,17 @@ def rule_details(plan, spec, commands, conditions, owned, snapshot, review):
         else:
             label = ("整组" if step.targets else "")+("平余仓" if step.intent.close_remaining else "减仓")
         fields = level_details(reference,step)
+        rule = next((r for r in snapshot.get("instruments",[]) if r["symbol"]==step.intent.symbol
+                     and r["version"]==step.intent.rule_version),None)
+        if rule:
+            fields["price_places"] = max(0,-Decimal(rule["tick_size"]).normalize().as_tuple().exponent)
+            if order and state=="waiting" and step.intent.original_fraction and not step.targets:
+                try:
+                    fields["close_lots"] = format(fractional_lots(Decimal(reference["lots"]),
+                        Decimal(order["lots"]),step.intent,rule),"f")
+                except CapabilityError as err:
+                    state="unverified"
+                    fields["quantity_issue"]=err.code
         quote = (snapshot.get("quotes") or {}).get(step.intent.symbol)
         if quote and 0 <= at-quote["observed_at"] <= FRESH_MS and order:
             value=quote[fields["side"].lower()]

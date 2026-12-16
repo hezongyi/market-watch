@@ -102,6 +102,9 @@ def test_apply_after_fill_once(database, account_id, tmp_path):
     assert frame["payload"]["sl"] == "1.10000"
     with database.begin() as db:
         management.tick(db, service.account(db, account_id))
+        view=service.plan_view(db,db.get(m.Plan,q.plan_id))
+        half=next(row for row in view["rules"] if row["module"]=="exit")
+        assert half["price_places"]==5 and Decimal(half["close_lots"])==Decimal("0.05")
         assert sorted(c.payload["action"] for c in db.scalars(select(m.Command))) == ["modify", "open"]
         assert all(r.approved_at for r in db.scalars(select(m.Revision)))
     terminal.close()
