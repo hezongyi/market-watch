@@ -19,7 +19,7 @@ const spec = { title: '模拟计划 · 原始份额与保护检查', expires_at:
 const review = { observed_at: Date.now(), complete: true, orders: [], history: [], history_truncated: true,
   quantity_difference: { '12345678': '0.01' }, protection_conflicts: {}, unresolved_commands: [], next_steps: ['exit'] };
 const plan = { broker_review: review, id: 'plan-fixture', version: 1, approved_version: null, state: 'draft', spec, approved_spec: null, digest: 'a'.repeat(64), commands: [] };
-const account = { id: 'demo-fixture', display_login: '71028456', identity: { broker: 'Synthetic Demo', server: 'isolated-demo', login: '••••456', environment: 'demo', currency: 'USD' }, blockers: [], plans: [plan], snapshot: { complete: true, balance: '10000', equity: '10000', free_margin: '9800', ea_online: true, broker_online: true, trading_allowed: true, instruments: [{ symbol: 'EURUSD', version: 'v1', lot_min: '0.01', lot_step: '0.010000000', tick_size:'0.000010000' }], quotes: { EURUSD: { bid: '1.09990', ask: '1.10010', observed_at: Date.now() } }, orders: [{ ticket: '12345678', symbol: 'EURUSD', order_type: 'buy', lots: '0.200000000', open_price: '1.10010', sl: '1.09000', tp: '1.12000', status: 'position', expected_order_hash: 'b'.repeat(64) }], history: [], history_truncated: true } };
+const account = { id: 'demo-fixture', display_login: '71028456', identity: { broker: 'Synthetic Demo', server: 'isolated-demo', login: '••••456', environment: 'demo', currency: 'USD' }, blockers: [], plans: [plan], snapshot: { captured_at: Date.now(), complete: true, balance: '10000', equity: '10000', free_margin: '9800', ea_online: true, broker_online: true, trading_allowed: true, instruments: [{ symbol: 'EURUSD', version: 'v1', lot_min: '0.01', lot_step: '0.010000000', tick_size:'0.000010000' }], quotes: { EURUSD: { bid: '1.09990', ask: '1.10010', observed_at: Date.now() } }, orders: [{ ticket: '12345678', symbol: 'EURUSD', order_type: 'buy', lots: '0.200000000', open_price: '1.10010', sl: '1.09000', tp: '1.12000', status: 'position', expected_order_hash: 'b'.repeat(64) }], history: [], history_truncated: true } };
 if (process.env.MOBILE_DRAFT_RECOVERY) {
  plan.spec={...spec,schema_version:2,steps:[{...spec.steps[0],module:'entry'}]};
  plan.broker_review={...review,quantity_difference:{}};
@@ -147,6 +147,7 @@ const archivedRecent={...archived,id:'archive-recent-fixture',archive_first_year
 let failSave = false, failSubmit = false, hideLinkedPlan = false, submitKey, saved;
 const projected = process.env.MW_TEST_PROJECTIONS === '1' || !!process.env.MOBILE_PLAN_UI_ONLY;
 const accountsPath = projected ? '/api/trading/accounts/summary' : '/api/trading/accounts';
+const connectionCaptureOverride = new Map();
 const server = http.createServer(async (req, res) => {
  const url = new URL(req.url, 'http://localhost'); let raw = ''; for await (const c of req) raw += c;
  const json = (v, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)); };
@@ -159,7 +160,7 @@ const server = http.createServer(async (req, res) => {
   const items = [{...account, plans:account.plans.filter(p=>!hideLinkedPlan || p.id!==plan.id)}, ...(dual?[live]:[]), ...(archivedVisible?[archived, archivedRecent]:[])];
   const summary = ({id, identity, enabled, display_login, archive_first_year, observed_at, blockers, snapshot, capture_sources}) => ({
    id, identity, enabled, display_login, archive_first_year, observed_at, blockers, plans:[], capture_sources,
-   snapshot:{orders:[], captured_at:snapshot.captured_at, complete:snapshot.complete, ea_online:snapshot.ea_online,
+   snapshot:{orders:[], captured_at:connectionCaptureOverride.get(id) ?? Date.now(), complete:snapshot.complete, ea_online:snapshot.ea_online,
     broker_online:snapshot.broker_online, trading_allowed:snapshot.trading_allowed}
   });
   if (url.pathname === accountsPath) return json({items:items.map(summary)});
@@ -178,8 +179,8 @@ const server = http.createServer(async (req, res) => {
   return json({...account,observed_at:newer?(account.observed_at??0)+1:account.observed_at,generation:pnlMismatch&&offset?2:1,
     snapshot:{...account.snapshot,orders:account.snapshot.orders.slice(offset,offset+200)},page:{orders_total:201,next_order_offset:offset?null:200}});
  }
- if (url.pathname === '/api/trading/accounts' && pnlPaged) return json({items:[{...account,generation:1,snapshot:{...account.snapshot,orders:account.snapshot.orders.slice(0,200)},page:{orders_total:201,next_order_offset:200}},live]});
- if (url.pathname === '/api/trading/accounts') return json({ items: [{ ...account, plans: account.plans.filter(p => !hideLinkedPlan || p.id !== plan.id).map(({broker_review, ...row}) => row) }, ...(dual ? [live] : []), ...(archivedVisible ? [archived, archivedRecent] : [])] });
+ if (url.pathname === '/api/trading/accounts' && pnlPaged) return json({items:[{...account,generation:1,snapshot:{...account.snapshot,captured_at:connectionCaptureOverride.get(account.id) ?? Date.now(),orders:account.snapshot.orders.slice(0,200)},page:{orders_total:201,next_order_offset:200}},live]});
+ if (url.pathname === '/api/trading/accounts') return json({ items: [{ ...account, snapshot:{...account.snapshot,captured_at:connectionCaptureOverride.get(account.id) ?? Date.now()}, plans: account.plans.filter(p => !hideLinkedPlan || p.id !== plan.id).map(({broker_review, ...row}) => row) }, ...(dual ? [{...live,snapshot:{...live.snapshot,captured_at:connectionCaptureOverride.get(live.id) ?? Date.now()}}] : []), ...(archivedVisible ? [archived, archivedRecent] : [])] });
  if (url.pathname === '/api/trading/equity/monthly') {
   if(monthlyFail)return json({detail:'test failure'},503);
   const id=url.searchParams.get('account_id'),a=id===live.id?live:id===archived.id?archived:account;
@@ -651,6 +652,11 @@ const server = http.createServer(async (req, res) => {
   for (let i=1;i<=7;i++) await touch.send('Input.dispatchTouchEvent', {type:'touchMove',touchPoints:[{x,y:y+24*i}]});
   await touch.send('Input.dispatchTouchEvent', {type:'touchEnd',touchPoints:[]});
  };
+ const refreshAccountRead = async () => {
+  const response = page.waitForResponse(r => new URL(r.url()).pathname === accountsPath && r.ok());
+  await pull();
+  await response;
+ };
  const shot = async name => {
   await settle();
   const surface = await dialog().count() ? dialog() : trade;
@@ -706,6 +712,58 @@ const server = http.createServer(async (req, res) => {
   },appearance);
  }
  try {
+  if(process.env.MOBILE_CONNECTION_ONLY){
+   dual=true;account.enabled=true;
+   await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+   const choose=trade.getByRole('button',{name:/选择交易账户，当前为/});
+   await expect(choose).toBeVisible();
+   await choose.click();
+   const rowChannel=mode=>dialog().getByRole('radio',{name:new RegExp(mode)}).locator('.trading-channel');
+   const connectivity=mode=>dialog().getByRole('status',{name:new RegExp(`${mode} MT4`)});
+   await expect(rowChannel('模拟')).toHaveAttribute('data-state','ready');
+   await expect(rowChannel('实盘')).toHaveAttribute('data-state','closed');
+   await expect(connectivity('模拟')).toHaveText('已连接');
+   await expect(connectivity('实盘')).toHaveText('已连接');
+   for(const width of [320,375,412]){
+    await page.setViewportSize({width,height:812});
+    const geometry=await dialog().getByRole('radio').evaluateAll(rows=>rows.map(row=>{
+     const broker=row.querySelector('.trading-account-broker').getBoundingClientRect();
+     const login=row.querySelector('.trading-account-login').getBoundingClientRect();
+     const tags=row.querySelector('.trading-account-details .trading-account-tags').getBoundingClientRect();
+     const connection=row.parentElement.querySelector('.trading-account-connectivity').getBoundingClientRect();
+     const right=row.parentElement.getBoundingClientRect().right;
+     return {twoLines:broker.bottom<=login.top+1 && tags.top<login.bottom && tags.bottom>login.top,
+      visible:tags.right<=right+1 && connection.right<=right+1};
+    }));
+    assert(geometry.every(row=>row.twoLines&&row.visible),`account rows fit at ${width}px: ${JSON.stringify(geometry)}`);
+    await shot(`connection-${width}`);
+   }
+   live.snapshot.broker_online=false;
+   await refreshAccountRead();
+   await expect(rowChannel('实盘')).toHaveAttribute('data-state','closed');
+   await expect(connectivity('实盘')).toHaveText('连接不稳定');
+   await refreshAccountRead();
+   await expect(connectivity('实盘')).toHaveText('连接异常');
+   live.snapshot.broker_online=true;
+   await refreshAccountRead();
+   await expect(connectivity('实盘')).toHaveText('连接中');
+   await refreshAccountRead();
+   await expect(connectivity('实盘')).toHaveText('已连接');
+   connectionCaptureOverride.set(live.id,Date.now()-31_000);
+   await refreshAccountRead();
+   await expect(connectivity('实盘')).toHaveText('已断开');
+   connectionCaptureOverride.delete(live.id);
+   await refreshAccountRead();
+   await expect(connectivity('实盘')).toHaveText('连接中');
+   await refreshAccountRead();
+   await expect(connectivity('实盘')).toHaveText('已连接');
+   await context.setOffline(true);
+   await page.evaluate(()=>dispatchEvent(new Event('offline')));
+   await expect(connectivity('实盘')).toHaveText('状态未更新');
+   assert.deepEqual(errors,[]);
+   console.log('MT4 connection status acceptance passed: separate trade permission, 30s offline threshold, two-snapshot recovery, connection issue and app offline');
+   return;
+  }
   if(process.env.MOBILE_ORDER_REVIEW){
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
    await trade.getByRole('tab',{name:'订单',exact:true}).click();
@@ -2276,7 +2334,9 @@ const server = http.createServer(async (req, res) => {
    {id:'1'.repeat(64),account_id:account.id,ticket:'closed-fixture',kind:'closed',side:'buy',symbol:'EURUSD',lots:'0.12',opened:'2026-12-08 10:00:00',ended:'2026-12-08 10:30:00',open_price:'1.10010',close_price:'1.10090',profit:'12.345',commission:'-0.200',swap:'-0.005',net:'12.14',currency:'USD',sources:['bridge'],chart:{reason:'模拟时间未绑定交易商时区'}} ,
    {id:'d'.repeat(64),account_id:account.id,ticket:'cancel-fixture',kind:'cancelled',side:'buy_limit',symbol:'EURUSD',lots:'0.12',opened:'2026-12-08 12:00:00',open_price:'1.10010',currency:'USD',sources:['bridge']}
   ];
+  const historyRefresh=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/trading/archive/orders'&&r.ok());
   await pull();
+  await historyRefresh;
   const closedRow = trade.locator('.archive-list-row').filter({hasText:'12.14'});
   await expect(closedRow).toContainText('+12.14');
   await expect(closedRow.locator('b')).toHaveAttribute('data-pnl','gain');
@@ -2371,11 +2431,30 @@ const server = http.createServer(async (req, res) => {
   await expect(dialog().getByRole('radio', {name:/模拟/})).toBeChecked();
   await expect(liveSwitch()).not.toBeChecked();
   const rowChannel = mode => dialog().getByRole('radio', {name:new RegExp(mode)}).locator('.trading-channel');
+  const connectivity = mode => dialog().getByRole('status', {name:new RegExp(`${mode} MT4`)});
   await expect(rowChannel('模拟')).toHaveAttribute('data-state','ready');
   await expect(rowChannel('实盘')).toHaveAttribute('data-state','closed');
-  live.blockers.push('BROKER_ONLINE');
-  await expect(rowChannel('实盘')).toHaveAttribute('data-state','blocked');
-  await expect(rowChannel('模拟')).toHaveAttribute('data-state','ready');
+  await expect(connectivity('模拟')).toHaveText('已连接');
+  await expect(connectivity('实盘')).toHaveText('已连接');
+  live.snapshot.broker_online = false;
+  await refreshAccountRead();
+  await expect(rowChannel('实盘')).toHaveAttribute('data-state','closed');
+  await expect(connectivity('实盘')).toHaveText('连接不稳定');
+  await refreshAccountRead();
+  await expect(connectivity('实盘')).toHaveText('连接异常');
+  live.snapshot.broker_online = true;
+  await refreshAccountRead();
+  await expect(connectivity('实盘')).toHaveText('连接中');
+  await refreshAccountRead();
+  await expect(connectivity('实盘')).toHaveText('已连接');
+  connectionCaptureOverride.set(live.id, Date.now() - 31_000);
+  await refreshAccountRead();
+  await expect(connectivity('实盘')).toHaveText('已断开');
+  connectionCaptureOverride.delete(live.id);
+  await refreshAccountRead();
+  await expect(connectivity('实盘')).toHaveText('连接中');
+  await refreshAccountRead();
+  await expect(connectivity('实盘')).toHaveText('已连接');
   live.blockers = ['ACCOUNT_DISABLED'];
   await expect(rowChannel('实盘')).toHaveAttribute('data-state','closed');
   for (const width of [320, 375, 412]) for (const font of [14, 21]) {
@@ -2389,7 +2468,7 @@ const server = http.createServer(async (req, res) => {
         right: tag.right, limit: el.getBoundingClientRect().right };
     });
     assert(geometry.below && geometry.right <= geometry.limit + 1, 'broker above complete account details');
-    if (font === 14) assert(geometry.aligned, 'account number and tags fit the second line');
+      if (font === 14) assert(geometry.aligned, `account number and tags fit the second line: ${JSON.stringify(geometry)}`);
    }
    if (font === 14) {
     const heights = await dialog().locator('.trading-account-choice').evaluateAll(rows => rows.map(row => row.getBoundingClientRect().height));
@@ -2406,6 +2485,7 @@ const server = http.createServer(async (req, res) => {
   await dialog().getByRole('button', {name:'确认启用实盘交易'}).click();
   await expect(liveSwitch()).toBeChecked();
   await expect(rowChannel('实盘')).toHaveAttribute('data-state','ready');
+  await expect(connectivity('实盘')).toHaveText('已连接');
   await expect(dialog().getByRole('radio', {name:/模拟/})).toBeChecked();
   await liveSwitch().click();
   await dialog().getByRole('button', {name:'确认关闭实盘交易'}).click();

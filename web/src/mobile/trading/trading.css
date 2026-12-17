@@ -345,9 +345,19 @@
 .trading-archive-expand svg[data-expanded] { transform: rotate(180deg); }
 .trading-account-choice .trading-account-permission {
   margin: 0;
-  display: grid; min-width: 48px; min-height: 48px; gap: 3px; place-content: center; justify-items: center;
+  display: grid; min-width: 48px; min-height: 56px; gap: 3px; place-content: center; justify-items: center;
   cursor: pointer; white-space: nowrap;
 }
+.trading-account-connectivity { display: inline-flex; align-items: center; gap: 3px; color: var(--muted); font-size: .68rem; line-height: 1.2; }
+.trading-account-connectivity > span { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--muted); }
+.trading-account-connectivity[data-state="connected"] { color: var(--up); }
+.trading-account-connectivity[data-state="connected"] > span { background: var(--up); }
+.trading-account-connectivity[data-state="connecting"], .trading-account-connectivity[data-state="unstable"],
+.trading-account-connectivity[data-state="issue"], .trading-account-connectivity[data-state="disconnected"] { color: var(--warning); }
+.trading-account-connectivity[data-state="connecting"] > span,
+.trading-account-connectivity[data-state="unstable"] > span,
+.trading-account-connectivity[data-state="issue"] > span,
+.trading-account-connectivity[data-state="disconnected"] > span { background: var(--warning); }
 
 .trading-account-heading .trading-channel {
   display: inline-flex; align-items: center; margin-inline-start: 2px; color: var(--muted);

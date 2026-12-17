@@ -35,21 +35,22 @@ import TradingPlanSheet from "./TradingPlanSheet";
 import { accountMode, actions, plansForTicket, trading, type Account, type Intent, type Order, type Plan, type Recipe, type TradingSession } from "./trading";
 import { TradingOrderFacts, TradingOrderList } from "./TradingOrderList";
 import { planPresentation } from "./planPresentation";
+import { advanceConnectionSample, connectionLabels, type ConnectionSample, type ConnectionState } from "./accountConnection";
 
 const accountPreference = "trading-account-selection";
 const ARCHIVE_ALL_ID = "archive-all";
 
 const channelStates = {
-  ready: { icon: CircleCheck, label: "交易通道就绪" },
+  ready: { icon: CircleCheck, label: "交易许可已开启" },
   closed: { icon: CirclePause, label: "账户交易已关闭" },
-  blocked: { icon: CircleAlert, label: "交易暂不可用" },
+  blocked: { icon: CircleAlert, label: "账户状态未读取" },
 } as const;
 type ChannelState = keyof typeof channelStates;
 
-function accountStatus(account: Account | undefined, unavailable: boolean) {
+function accountStatus(account: Account | undefined) {
   const enabled = account?.enabled ?? !account?.blockers.includes("ACCOUNT_DISABLED");
   const blockers = account?.blockers.filter(b => enabled || !["ACCOUNT_DISABLED", "TRADING_ALLOWED"].includes(b)) ?? [];
-  const channel: ChannelState = !account || unavailable || blockers.length ? "blocked" : enabled ? "ready" : "closed";
+  const channel: ChannelState = !account ? "blocked" : enabled ? "ready" : "closed";
   return { channel, enabled, blockers };
 }
 
@@ -111,6 +112,9 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const historyReturnScroll = useRef<number | undefined>(undefined);
   const [pulling, setPulling] = useState(false);
   const [verifiedRead, setVerifiedRead] = useState(false);
+  const connectionSamples = useRef<Record<string, ConnectionSample>>({});
+  const [connectionReadAvailable, setConnectionReadAvailable] = useState(false);
+  const [connectionStates, setConnectionStates] = useState<Record<string, ConnectionState>>({});
   const snapshotPageRequest = useRef<AbortController | null>(null);
   const [snapshotPageBusy, setSnapshotPageBusy] = useState(false);
   const [accounts, setAccounts] = useState<Account[]>(session.accounts), [accountId, setAccountId] = useState(session.selected);
@@ -261,6 +265,15 @@ export default function TradingPage({ online, target, session, openChart }: { on
             return prior ? { ...prior, ...summary, plans: prior.plans,
               snapshot: { ...prior.snapshot, ...summary.snapshot, orders: prior.snapshot.orders } } : summary;
           }));
+          const nextConnectionSamples = { ...connectionSamples.current };
+          for (const item of result.items) {
+            if (["live", "demo"].includes(item.identity.environment)) {
+              nextConnectionSamples[item.id] = advanceConnectionSample(nextConnectionSamples[item.id], item, Date.now());
+            }
+          }
+          connectionSamples.current = nextConnectionSamples;
+          setConnectionStates(Object.fromEntries(Object.entries(nextConnectionSamples).map(([id, sample]) => [id, sample.state])));
+          setConnectionReadAvailable(true);
           const id = activeAccount.current;
           let detail = result.items.find(a => a.id === id);
           if (!legacy && id && id !== ARCHIVE_ALL_ID) {
@@ -280,6 +293,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
         }
       } catch (e) {
         if (stopped) return;
+        setConnectionReadAvailable(false);
         if ([401, 403].includes((e as {status?: number}).status ?? 0)) {
           session.accounts = []; session.histories.clear(); session.events.clear();
           setAccounts([]); setVerifiedRead(false); setSheetOpen(false);
@@ -314,8 +328,8 @@ export default function TradingPage({ online, target, session, openChart }: { on
   }, [readAt]);
   const stale = pulling || !verifiedRead || !readAt || expiredRead === readAt || Date.now() - readAt >= 15_000;
   const unavailable = !online || stale || expanded || Boolean(error);
-  const { channel } = accountStatus(account, unavailable);
-  const disabled = !account || channel !== "ready";
+  const { channel, blockers } = accountStatus(account);
+  const disabled = !account || channel !== "ready" || blockers.length > 0;
   const protectionAttentionPlanIds = new Set(Object.keys(account?.snapshot.protection_conflicts || {})
     .flatMap(ticket => plansForTicket(account?.plans || [], ticket).map(plan => plan.id)));
   async function moreOrders(value: number | null | undefined) {
@@ -555,7 +569,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
           if (session.profile) void writeSnapshot(session.profile, accountPreference, id).catch(() => {});
         }}>
         {orderedAccounts.map(a => {
-          const { channel: rowChannel } = accountStatus(a, !online);
+          const { channel: rowChannel } = accountStatus(a);
           const aggregate = a.id === ARCHIVE_ALL_ID;
           const archiveChild = a.identity.environment === "archived" && !aggregate;
           return <div className="trading-account-choice" data-archive-child={archiveChild || undefined} key={a.id}>
@@ -575,6 +589,12 @@ export default function TradingPage({ online, target, session, openChart }: { on
                 onCheckedChange={next => {
                   setSwitchError(""); setSwitchRequest({ accountId: a.id, enabled: next, key: crypto.randomUUID() });
                 }} />
+              <span className="trading-account-connectivity" data-state={
+                !online || !connectionReadAvailable ? "unknown" : connectionStates[a.id] ?? "unknown"
+              } role="status" aria-label={`${accountMode(a)} MT4 ${!online || !connectionReadAvailable ? "状态未更新" : connectionLabels[connectionStates[a.id] ?? "unknown"]}`}>
+                <span aria-hidden="true" />
+                {online && connectionReadAvailable ? connectionLabels[connectionStates[a.id] ?? "unknown"] : "状态未更新"}
+              </span>
             </label>}
           </div>;
         })}
