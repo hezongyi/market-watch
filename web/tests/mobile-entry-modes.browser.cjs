@@ -66,14 +66,16 @@ const server = http.createServer(async (req, res) => {
     savedPlan = {spec: body.spec};
     return json(savedPlanBody());
   }
-  if (url.pathname === '/api/trading/preview') {
+  if (url.pathname === '/api/trading/preview-entry') {
     return json({issues: [], version: 1, approved_version: null, digest: 'a'.repeat(64),
       review_digest: 'd'.repeat(64), immediate: ['entry'], ticket: '', lots: '', entry: '', initial_sl: '',
       steps: [{step_id: 'entry', state: 'pending', module: 'entry'}]});
   }
-  if (url.pathname === '/api/trading/plans/plan-entry/apply') {
-    return json({...savedPlanBody(), approved_version: 1, state: 'active',
-      commands: [{id: 'cmd-entry-12345678', step_id: 'entry', state: 'accepted', payload: body}]});
+  if (url.pathname === '/api/trading/approve-entry' || url.pathname === '/api/trading/control') {
+    const start = url.pathname.endsWith('/control');
+    return json({...savedPlanBody(), approved_version: 1, approved_spec: savedPlan.spec,
+      state: start ? 'active' : 'approved',
+      entry_preparation: {mode: savedPlan.spec.steps[0].condition?.capture ? 'capture' : 'pending', started_at: start ? Date.now() : null}});
   }
   if (url.pathname === '/api/trading/direct-open') {
     account.direct_entry.used += 1;
@@ -105,7 +107,10 @@ const server = http.createServer(async (req, res) => {
     await page.getByRole('button', {name: '新建交易计划'}).click();
     const menu = dialog();
     await expect(menu).toHaveAccessibleName('新建交易计划');
-    await expect(menu).toContainText('模拟 · 71028456');
+    const identity = menu.locator('.trading-create-account');
+    await expect(identity.locator('.trading-account-broker')).toHaveText('Synthetic Demo');
+    await expect(identity.locator('.trading-account-login')).toHaveText('71028456');
+    await expect(identity.locator('[data-kind="mode"]')).toHaveText('MT4 模拟');
     await expect(menu).toHaveCSS('border-top-left-radius', '18px');
     await expect(menu.locator('.trading-entry-group')).toHaveCSS('border-top-left-radius', '16px');
     const buttons = menu.locator('.trading-entry-row');
@@ -138,14 +143,21 @@ const server = http.createServer(async (req, res) => {
     assert.equal(save.body.spec.steps[0].intent.price, '1.09800');
     assert.equal(save.body.spec.steps[1].module, 'protection');
     assert(save.body.spec.entry_deadline > now && save.body.spec.expires_at > save.body.spec.entry_deadline);
-    await dialog().getByRole('button', {name: /批准并启用模拟值守/}).click();
-    await expect(dialog()).toContainText('计划已启用');
-    const apply = requests.find(r => r.path === '/api/trading/plans/plan-entry/apply');
-    assert.equal(apply.body.confirm_entry, true);
+    account.blockers = ['BRIDGE_OFFLINE', 'SNAPSHOT_STALE'];
+    await dialog().getByRole('button', {name: '批准计划', exact: true}).click();
+    await expect(dialog()).toContainText('已批准');
+    assert(requests.some(r => r.path === '/api/trading/approve-entry'));
+    assert(!requests.some(r => r.path.endsWith('/control') || r.path.endsWith('/commands') || r.path.endsWith('/apply')));
+    await dialog().getByRole('button', {name: '启动值守', exact: true}).click();
+    await expect(dialog()).toContainText('值守已启动');
+    assert(requests.some(r => r.path.endsWith('/control') && r.body.control === 'activate'));
     await dialog().getByRole('button', {name: '关闭', exact: true}).click();
     await expect(dialog()).toHaveCount(0);
 
-    // 2) From template: shows saved templates before the form.
+    // 2) Offline with no quote: configure a pending type and save from template.
+    account.snapshot.quotes = {};
+    await page.reload();
+    await expect(page.locator('.trading-account-trigger')).toContainText('Synthetic Demo');
     requests.length = 0;
     await page.getByRole('button', {name: '新建交易计划'}).click();
     await dialog().getByRole('button', {name: /从模板创建/}).click();
@@ -162,6 +174,9 @@ const server = http.createServer(async (req, res) => {
     await dialog().getByLabel('挂单目标价', {exact: true}).fill('1.10200');
     await dialog().getByLabel('初始止损（必填）', {exact: true}).fill('1.10500');
     await dialog().getByLabel('手数', {exact: true}).fill('0.02');
+    await expect(dialog()).toContainText('暂无最新报价，请手动选择挂单方式');
+    await dialog().getByLabel('挂单方式').click();
+    await page.getByRole('option',{name: '突破买入'}).click();
     await expect(dialog()).toContainText('价格突破 1.10200 时买入');
     await dialog().getByRole('button', {name: '保存并审阅'}).click();
     await expect(dialog()).toContainText('审阅交易计划');
@@ -171,7 +186,28 @@ const server = http.createServer(async (req, res) => {
     await dialog().getByRole('button', {name: '关闭', exact: true}).click();
     await expect(dialog()).toHaveCount(0);
 
+    // Capture uses its own pinned source with the terminal still disconnected.
+    account.capture_sources = {EURUSD: {composite_id: 'fixture', revision_id: 'approved-source', calendar: 'ny17'}};
+    await page.reload();
+    await page.getByRole('button', {name: '新建交易计划'}).click();
+    await dialog().getByRole('button', {name: /新的入场/}).click();
+    await dialog().getByRole('combobox', {name: '入场方式'}).click();
+    await page.getByRole('option', {name: '条件值守 · 回撤做空'}).click();
+    await dialog().getByLabel('最大追入距离（ATR 倍数）').fill('0.1');
+    await dialog().getByLabel('手数上限', {exact: true}).fill('0.1');
+    await dialog().getByRole('button', {name: '保存并审阅'}).click();
+    await expect(dialog()).toContainText('审阅交易计划');
+    assert.equal(savedPlan.spec.steps[0].condition.capture.revision_id, 'approved-source');
+    await dialog().getByRole('button', {name: '批准计划', exact: true}).click();
+    await dialog().getByRole('button', {name: '启动值守', exact: true}).click();
+    await expect(dialog()).toContainText('值守已启动');
+    await dialog().getByRole('button', {name: '关闭', exact: true}).click();
+    await expect(dialog()).toHaveCount(0);
+
     // 3) Controlled market open: fixed risk + daily quota, no plan created.
+    account.snapshot.quotes = {EURUSD: {...quote, observed_at: Date.now()}};
+    account.blockers = [];
+    await page.reload();
     requests.length = 0;
     await page.getByRole('button', {name: '新建交易计划'}).click();
     await dialog().getByRole('button', {name: /市价开仓/}).click();

@@ -66,23 +66,37 @@ async function loadPlanPages(account: Account, throughOffset: number, signal: Ab
   return { ...account, plans: [...plans.values()], page: { ...account.page, next_plan_offset: nextOffset } };
 }
 
-function AccountIdentity({ account, channel, trigger = false }: { account: Account; channel?: ChannelState; trigger?: boolean }) {
+function AccountIdentity({ account, channel, trigger = false, showArchiveCount = true, archiveChild = false }: {
+  account: Account; channel?: ChannelState; trigger?: boolean; showArchiveCount?: boolean; archiveChild?: boolean;
+}) {
   const indicator = channel && channelStates[channel];
   const aggregate = !!account.archive_account_ids;
+  const archived = account.identity.environment === "archived";
+  const identityTags = <>
+    {!aggregate && <Badge variant="outline" data-kind="mode" data-mode={archived ? "live" : account.identity.environment}>
+      {archived ? "MT4 实盘" : "MT4 " + accountMode(account)}
+    </Badge>}
+    {account.identity.currency && <Badge variant="outline" data-kind="currency">{account.identity.currency}</Badge>}
+  </>;
+  const broker = <span className="trading-account-broker">
+    {aggregate ? "全部归档账户" : account.identity.broker || "历史账户"}{trigger && <ChevronDown aria-hidden="true" />}
+  </span>;
+  const status = !archived && indicator && <span className="trading-channel" data-state={channel} title={indicator.label}>
+    <indicator.icon aria-hidden="true" />
+  </span>;
   return <span className="trading-account-name">
-    <span className="trading-account-broker">{aggregate ? "全部归档账户" : account.identity.broker || "历史账户"}{trigger && <ChevronDown aria-hidden="true" />}</span>
+    {archiveChild ? <span className="trading-archive-account-heading">
+      {broker}<span className="trading-account-tags">{identityTags}</span>
+    </span> : status ? <span className="trading-account-heading">{broker}{status}</span> : broker}
     <span className="trading-account-details">
-      <span className="trading-account-login">{aggregate ? `${account.archive_account_ids!.length} 个账户` : account.display_login ?? account.identity.login}</span>
+      {(!aggregate || showArchiveCount) && <span className="trading-account-login">
+        {aggregate ? `${account.archive_account_ids!.length} 个账户` : account.display_login ?? account.identity.login}
+      </span>}
       <span className="trading-account-tags">
-        {!aggregate&&<Badge variant="outline" data-kind="mode" data-mode={account.identity.environment === "archived" ? "live" : account.identity.environment}>{account.identity.environment === "archived" ? "MT4 实盘" : "MT4 " + accountMode(account)}</Badge>}
-        {account.identity.currency && <Badge variant="outline" data-kind="currency">{account.identity.currency}</Badge>}
+        {!archiveChild && identityTags}
         {aggregate&&account.archive_brokers?.length&&<Badge variant="outline" data-kind="broker-list">{account.archive_brokers.join(" · ")}</Badge>}
-        {aggregate&&<Badge variant="outline" data-kind="archive-count">全部</Badge>}
         {!aggregate&&account.identity.environment === "archived" && account.archive_first_year && <Badge variant="outline" data-kind="year">{account.archive_first_year}</Badge>}
-        {account.identity.environment === "archived" && <Badge variant="outline" data-kind="archive">已归档</Badge>}
-        {account.identity.environment!=="archived" && indicator && <span className="trading-channel" data-state={channel} title={indicator.label}>
-          <indicator.icon aria-hidden="true" />
-        </span>}
+        {!aggregate && account.identity.environment === "archived" && <Badge variant="outline" data-kind="archive">已归档</Badge>}
       </span>
     </span>
   </span>;
@@ -244,6 +258,11 @@ export default function TradingPage({ online, target, session, openChart }: { on
             const fallback = result.items.find(a => a.identity.environment === "demo") ?? result.items[0];
             selectAccount(preferred ?? fallback?.id ?? "", true);
           }
+          if (!legacy) setAccounts(current => result.items.map(summary => {
+            const prior = current.find(a => a.id === summary.id);
+            return prior ? { ...prior, ...summary, plans: prior.plans,
+              snapshot: { ...prior.snapshot, ...summary.snapshot, orders: prior.snapshot.orders } } : summary;
+          }));
           const id = activeAccount.current;
           let detail = result.items.find(a => a.id === id);
           if (!legacy && id && id !== ARCHIVE_ALL_ID) {
@@ -350,15 +369,17 @@ export default function TradingPage({ online, target, session, openChart }: { on
   if (sheet?.kind === "order") sheetTitle = sheet.manage ? "持仓托管" : sheet.action === "open" ? "新建交易计划" : actions[sheet.action];
   if (sheet?.kind === "planNew") sheetTitle = sheet.templateStart ? "从模板创建" : "新建交易计划";
   if (sheet?.kind === "directOpen") sheetTitle = "市价开仓";
-  const canDraft = !!account && !expanded && online && !stale && !error && account.blockers.every(b => ["ACCOUNT_DISABLED", "TRADING_ALLOWED"].includes(b));
+  const canDraft = !!account && !archived && !expanded && online;
+  const canReadCurrent = canDraft && !stale && !error;
 
   return <section className="mobile-content mobile-controls mobile-trading trading-page" aria-label="交易">
     <MobileOverlaysProvider suspended={chartVisible || !!linked}>
     <ShowLinkedOrder.Provider value={setLinked}>
     <header className="mobile-title">
-      <Button variant="plain" className="mobile-group-button trading-account-trigger" aria-label={account ? `选择交易账户，当前为${accountMode(account)} ${account.identity.currency}，${account.identity.broker} ${account.display_login ?? account.identity.login}，${account.identity.environment === "archived" ? `${account.archive_first_year ? account.archive_first_year + " 年起，" : ""}已归档` : channelStates[channel].label}` : "选择交易账户"}
+      <Button variant="plain" className="mobile-group-button trading-account-trigger"
+        aria-label={account ? `选择交易账户，当前为${accountMode(account)} ${account.identity.currency}，${account.identity.broker} ${account.display_login ?? account.identity.login}` : "选择交易账户"}
         aria-haspopup="dialog" aria-expanded={accountsOpen} disabled={!account} onClick={() => setAccountsOpen(true)}>
-        {account ? <AccountIdentity account={account} channel={channel} trigger /> : "交易账户"}
+        {account ? <AccountIdentity account={account} trigger /> : "交易账户"}
       </Button>
       <div className="mobile-header-actions">
         {tab === "events" ? <>
@@ -439,8 +460,8 @@ export default function TradingPage({ online, target, session, openChart }: { on
       setDirty(false); setSheet(undefined);
       if (pendingLogs.current) {pendingLogs.current = false; navigate("/more?logs=trading");}
     }}>
-      {cached && account && sheet?.kind==="plan" && <p role="status" className="trading-notice">
-        {!online?"网络中断":"快照待更新"} · 最近快照 {displayTime(account.snapshot.captured_at??account.observed_at??readAt)}，恢复核对前已停用交易操作。</p>}
+      {!online && account && sheet?.kind==="plan" && <p role="status" className="trading-notice">
+        网络中断 · 显示最近读取的计划。</p>}
       {account && account.id === sheetAccountId.current && detailOrder && <>
         <TradingOrderFacts snapshot={orderSnapshot ?? account.snapshot} order={currentOrder ?? detailOrder} currency={account.identity.currency} lotStep={account.snapshot.instruments?.find(i => i.symbol === detailOrder.symbol)?.lot_step} />
         {currentOrder?.position && <PositionOrigin position={currentOrder.position} plans={account.plans} open={openPlanHistory} />}
@@ -472,18 +493,18 @@ export default function TradingPage({ online, target, session, openChart }: { on
         orders={verifiedOrders}
         disabled={disabled || !online || stale || loadingOrders} start={sheet} stateChanged={(d,b) => { setDirty(d); setBusy(b); }}
         done={plan => { if (activeAccount.current === account.id) {changed();open({kind:"plan",plan});} }} />}
-      {account && account.id === sheetAccountId.current && sheet?.kind === "order" && <TradingOrderSheet key={`${sheet.action}-${sheet.order?.ticket || "new"}`} account={account} online={canDraft} executable={!disabled} manage={sheet.manage} order={sheet.order} action={sheet.action} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
+      {account && account.id === sheetAccountId.current && sheet?.kind === "order" && <TradingOrderSheet key={`${sheet.action}-${sheet.order?.ticket || "new"}`} account={account} online={canReadCurrent} executable={!disabled} manage={sheet.manage} order={sheet.order} action={sheet.action} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
       {account && account.id === sheetAccountId.current && sheet?.kind === "planNew" && <PlanEntrySheet key={`${account.id}-plan-new-${sheet.initialTemplate?.template_id ?? "blank"}`} account={account} templateStart={sheet.templateStart} initialTemplate={sheet.initialTemplate}
         onTemplateStartDone={template => setSheet(current => current?.kind === "planNew" && current.templateStart
           ? {kind:"planNew", templateStart:false, initialTemplate:template} : current)}
-        online={canDraft} executable={!disabled} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
-      {account && account.id === sheetAccountId.current && sheet?.kind === "directOpen" && <DirectOpenSheet key={`${account.id}-direct`} account={account} online={canDraft} executable={!disabled} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
+        online={canDraft} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
+      {account && account.id === sheetAccountId.current && sheet?.kind === "directOpen" && <DirectOpenSheet key={`${account.id}-direct`} account={account} online={canReadCurrent} executable={!disabled} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
       {account && account.id === sheetAccountId.current && sheet?.kind === "plan" && <TradingPlanSheet session={session} cached={cached} online={online} page={sheet.page??"main"} navigate={page=>open({...sheet,page})} currency={account.identity.currency} openPlan={openPlanHistory} manage={sheet.plan.spec.positions || sheet.plan.spec.external || verifiedOrders.some(o => o.position?.manager_plan_id === sheet.plan.id)
         ? (draft,ticket,join) => open(draft ? {kind:"handoff",draft:sheet.plan} : {kind:"handoff",source:sheet.plan,ticket,join}) : undefined} key={`${account.id}-${sheet.plan.id}`} accountLabel={`${accountMode(account)} · ${account.display_login ?? account.identity.login}`} accountId={account.id} plan={sheet.plan} disabled={disabled||!!cached} draftDisabled={!canDraft} changed={changed}
         updated={plan => setSheet(current => current?.kind === "plan" && current.plan.id === plan.id && current.plan.version <= plan.version
           ? {...current,plan} : current)} openOrder={order => open({kind:"detail", order, parent:sheet})} openLogs={openTradingLogs} busyChanged={setBusy} dirtyChanged={setDirty} />}
     </MobileSheet>
-    <MobileSheet className="trading-sheet" title="新建交易计划" description={account ? <span className="trading-create-account"><AccountIdentity account={account} channel={channel} /></span> : undefined}
+    <MobileSheet className="trading-sheet" title="新建交易计划" description={account ? <span className="trading-create-account"><AccountIdentity account={account} /></span> : undefined}
       open={createMenu} close={() => setCreateMenu(false)} onClosed={() => {
       const selected = pendingCreate.current; pendingCreate.current = undefined;
       if (selected === "new") open({kind:"planNew"});
@@ -496,7 +517,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
             onClick={() => {pendingCreate.current="new"; setCreateMenu(false);}} />
           <EntryRow icon={LayoutTemplate} title="从模板创建" hint="选择整份计划，再调整参数"
             onClick={() => {pendingCreate.current="template"; setCreateMenu(false);}} />
-          <EntryRow icon={Zap} title="市价开仓" disabled={!account?.direct_entry?.enabled || account.direct_entry.remaining <= 0}
+          <EntryRow icon={Zap} title="市价开仓" disabled={disabled || !account?.direct_entry?.enabled || account.direct_entry.remaining <= 0}
             hint={account?.direct_entry
               ? account.direct_entry.enabled
                 ? account.direct_entry.remaining <= 0
@@ -508,8 +529,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
         </EntryGroup>
       </div>
     </MobileSheet>
-    <MobileSheet title={switchAccount && switchRequest ? (switchRequest.enabled ? "启用账户交易" : "关闭账户交易") : "交易账户"}
-      description={switchRequest ? undefined : account?.archive_account_ids ? `当前视图 · ${account.archive_account_ids.length} 个归档账户` : `当前账户 · ${channelStates[channel].label}`}
+    <MobileSheet className="trading-sheet" title={switchAccount && switchRequest ? (switchRequest.enabled ? "启用账户交易" : "关闭账户交易") : "选择交易账户"}
       open={accountsOpen && !!account} dismissible={!switchBusy} close={closeAccounts}>
       {switchAccount && switchRequest ? <div className="mobile-trading">
         <AccountIdentity account={switchAccount} />
@@ -529,7 +549,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
             finally { setSwitchBusy(false); }
           }}>{switchBusy ? "处理中…" : `确认${switchRequest.enabled ? "启用" : "关闭"}${accountMode(switchAccount)}交易`}</Button>
         </div>
-      </div> : <RadioGroup value={accountId} aria-label="选择交易账户" className="watch-group-list trading-account-list"
+      </div> : <EntryGroup><RadioGroup value={accountId} aria-label="选择交易账户" className="trading-account-list"
         onValueChange={value => {
           const id = String(value);
           if(id!==ARCHIVE_ALL_ID&&accounts.some(a=>a.id===id&&a.identity.environment==="archived"))setArchiveAccountsExpanded(true);
@@ -537,15 +557,18 @@ export default function TradingPage({ online, target, session, openChart }: { on
           if (session.profile) void writeSnapshot(session.profile, accountPreference, id).catch(() => {});
         }}>
         {orderedAccounts.map(a => {
-          const { channel: rowChannel } = accountStatus(a, unavailable);
-          return <div className="trading-account-choice" key={a.id}>
+          const { channel: rowChannel } = accountStatus(a, !online);
+          const aggregate = a.id === ARCHIVE_ALL_ID;
+          const archiveChild = a.identity.environment === "archived" && !aggregate;
+          return <div className="trading-account-choice" data-archive-child={archiveChild || undefined} key={a.id}>
             <RadioGroupItem value={a.id} variant="row" aria-label={`${accountMode(a)} ${a.identity.currency} ${a.identity.broker} ${a.display_login ?? a.identity.login}，${a.identity.environment === "archived" ? `${a.archive_first_year ? a.archive_first_year + " 年起，" : ""}已归档` : channelStates[rowChannel].label}`}
               onClick={() => { if (a.id === accountId) closeAccounts(); }}>
-              <AccountIdentity account={a} channel={rowChannel} />
+              <AccountIdentity account={a} channel={rowChannel} showArchiveCount={false} archiveChild={archiveChild} />
             </RadioGroupItem>
-            {a.id===ARCHIVE_ALL_ID&&<Button type="button" variant="ghost" className="trading-archive-expand"
+            {aggregate&&<Button type="button" variant="ghost" className="trading-archive-expand"
+              aria-label={`${archiveAccountsExpanded ? "收起单独账户" : "展开单独账户"} · ${archivedAccounts.length}`}
               aria-expanded={archiveAccountsExpanded} onClick={()=>setArchiveAccountsExpanded(value=>!value)}>
-              {archiveAccountsExpanded?"收起单独账户":"展开单独账户"} · {archivedAccounts.length}
+              {archivedAccounts.length} 个
               <ChevronDown aria-hidden="true" data-expanded={archiveAccountsExpanded||undefined}/>
             </Button>}
             {a.identity.environment!=="archived" && typeof a.enabled === "boolean" && <label className="trading-account-permission">
@@ -554,11 +577,10 @@ export default function TradingPage({ online, target, session, openChart }: { on
                 onCheckedChange={next => {
                   setSwitchError(""); setSwitchRequest({ accountId: a.id, enabled: next, key: crypto.randomUUID() });
                 }} />
-              <small>{a.enabled ? "交易已开" : "交易已关"}</small>
             </label>}
           </div>;
         })}
-      </RadioGroup>}
+      </RadioGroup></EntryGroup>}
     </MobileSheet>
     </ShowLinkedOrder.Provider>
     </MobileOverlaysProvider>

@@ -3,6 +3,8 @@ import { actions, planPhases, watchPhase, type Plan } from "./trading";
 const reasons: Record<string, string> = {
   trading_management: "交易管理进程未就绪", mt4_continuation: "MT4 行情接续未就绪",
   CHECK_PENDING: "等待本计划下一次检查", QUOTE_STALE: "等待最新报价",
+  EXECUTION_NOT_READY: "等待券商执行条件恢复", PENDING_DISTANCE: "等待满足挂单距离",
+  CAPTURE_EVIDENCE_GAP: "行情观测有缺段，无法确认首次突破",
   ANALYSIS_INPUT_PENDING: "等待已确认的行情数据", SPREAD_LIMIT: "等待点差回落",
 };
 
@@ -45,8 +47,18 @@ export function isMarketEntryDraft(p: Plan) {
     ["buy", "sell"].includes(first.intent.order_type ?? "") && (!first.intent.sizing || first.intent.sizing === "fixed_lots_v1");
 }
 
+export function isDeferredEntryDraft(p: Plan) {
+  if (!isUnapprovedDraft(p) || p.spec.attached || Object.keys(p.spec.positions ?? {}).length ||
+      Object.keys(p.spec.external ?? {}).length) return false;
+  const first = p.spec.steps[0];
+  if (first?.intent.action !== "open") return false;
+  return p.spec.schema_version !== 2 ? !!first.condition?.capture :
+    first.module === "entry" && (!first.condition || first.condition.kind === "immediate") &&
+    /^(buy|sell)_(limit|stop)$/.test(first.intent.order_type ?? "");
+}
+
 export function draftDeadline(p: Plan) {
-  return isMarketEntryDraft(p) ? p.spec.entry_deadline ?? p.spec.expires_at : p.spec.expires_at;
+  return isUnapprovedDraft(p) ? p.spec.entry_deadline ?? p.spec.expires_at : p.spec.expires_at;
 }
 
 export function planPresentation(p: Plan): Presentation {
@@ -57,7 +69,8 @@ export function planPresentation(p: Plan): Presentation {
   const entry = spec.steps.find(step => step.intent.action === "open");
   const reference = entry?.intent.price ?? (!p.approved_version ? w?.entry : undefined);
   const unknown = p.commands.find(c => c.state === "unknown");
-  const pending = status === "pending" || p.commands.some(c => ["accepted", "dispatched", "executing"].includes(c.state));
+  const pending = status === "pending" || p.commands.some(c =>
+    ["dispatched", "executing"].includes(c.state) || (c.state === "accepted" && !(p.entry_preparation && status === "waiting")));
   const failedEntry = p.commands.find(c => c.payload.action === "open" && c.state === "rejected");
   if (unknown || status === "unknown" || w?.waiting_for === "RESULT_UNKNOWN" || s?.reason === "RESULT_UNKNOWN")
     return { group: "attention", tone: "unknown", label: "回执待核对", detail: (unknown ? actions[unknown.payload.action] : "指令") + "结果未知，请核对 MT4" };
@@ -73,9 +86,11 @@ export function planPresentation(p: Plan): Presentation {
     return { group: "attention", tone: "ended", label: "已到期", detail: "无关联持仓或挂单 · 可归档" };
   if (!pending && !review && state === "stopped" && p.approved_spec && p.approved_spec.expires_at <= Date.now())
     return { group: "attention", tone: "ended", label: "已到期", detail: "查看执行结果" };
+  if (s?.reason === "BROKER_ACTION_BLOCKED")
+    return { group: "attention", tone: "review", label: "券商操作受阻", detail: "核对计划关联的持仓或到期待撤挂单" };
   if (w?.status === "needs_review" || Object.keys(review?.quantity_difference || {}).length ||
       Object.keys(review?.protection_conflicts || {}).length || (review?.unresolved_commands?.length && !pending))
-    return { group: "attention", tone: "review", label: "待核对", detail: "核对券商订单和保护" };
+    return { group: "attention", tone: "review", label: "待核对", detail: reasons[w?.reason || ""] || "核对券商订单和保护" };
   if (failedEntry && !review?.orders.length && !p.managed_positions?.length &&
       (state === "stopped" || state === "active")) {
     const code = String(failedEntry.result?.code || "");

@@ -212,3 +212,108 @@ def test_pending_plan_template_rebinds_order_shape_by_direction(database, accoun
             idempotency_key="pending-reuse", spec=body))
         assert reused["spec"]["steps"][0]["intent"]["order_type"] == "sell_stop"
         assert reused["spec"]["template_source"]["template_id"] == saved["template_id"]
+
+
+def prepare_deferred(db, acct, body):
+    from alerts.trading import entry_preparation
+
+    draft = service.save_plan(db, acct, s.SavePlan(account_id=acct.id, expected_version=0,
+        idempotency_key="deferred-draft", spec=body))
+    approved = entry_preparation.approve(db, acct, s.ApprovePlan(account_id=acct.id, plan_id=draft["id"],
+        version=draft["version"], digest=draft["digest"], idempotency_key="deferred-approve"))
+    return approved
+
+
+def start_deferred(db, acct, plan):
+    return service.control_plan(db, acct, s.ControlPlan(account_id=acct.id, plan_id=plan["id"],
+        version=plan["version"], control="activate", idempotency_key="deferred-start"))
+
+
+def test_offline_draft_approval_and_start_wait_for_execution(database, account_id, tmp_path):
+    terminal = MockTerminal(tmp_path / "deferred.db", snapshot().model_dump())
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        acct.snapshot = {**acct.snapshot, "ea_online": False}
+        plan = prepare_deferred(db, acct, pending_spec())
+        assert plan["state"] == "approved" and plan["entry_preparation"]["started_at"] is None
+        management.tick(db, acct)
+        with pytest.raises(CapabilityError) as bypass:
+            service.submit_command(db, acct, s.SubmitCommand(account_id=acct.id, plan_id=plan["id"],
+                version=1, step_id="entry", idempotency_key="bypass"))
+        assert bypass.value.code == "CONDITION_REQUIRED"
+        assert not db.scalar(select(m.Command))
+        started = start_deferred(db, acct, plan)
+        assert started["state"] == "active" and started["entry_preparation"]["started_at"]
+        management.tick(db, acct)
+        assert not db.scalar(select(m.Command))
+        assert service.plan_view(db, db.get(m.Plan, plan["id"]))["supervision"]["reason"] == "EXECUTION_NOT_READY"
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        acct.snapshot = {**acct.snapshot, "ea_online": True}
+        quote(acct, "1.10300")
+        management.tick(db, acct)
+        assert not db.scalar(select(m.Command))
+        quote(acct, "1.10000")
+        management.tick(db, acct)
+        command = db.scalar(select(m.Command))
+        assert command and command.state == "accepted"
+        # Broker moves between registration and dispatch. Preserve the same
+        # definitely unsent command and execute only when the fixed price fits.
+        quote(acct, "1.10300")
+        assert bridge.dispatch(db, acct, 1) is None
+        assert command.state == "accepted" and command.generation is None
+        quote(acct, "1.10000")
+    frame, receipt = roundtrip(database, account_id, terminal)
+    assert frame["payload"]["price"] == "1.10200" and receipt["state"] == "succeeded"
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        management.tick(db, acct)
+        assert bridge.dispatch(db, acct, 1) is None
+        assert len(list(db.scalars(select(m.Command)))) == 1
+    terminal.close()
+
+
+def test_deferred_expiry_without_terminal_and_unknown_never_resends(database, account_id, monkeypatch):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        body = pending_spec()
+        first = prepare_deferred(db, acct, body)
+        start_deferred(db, acct, first)
+        management.tick(db, acct)
+        frame = bridge.dispatch(db, acct, 1)
+        assert frame
+        cmd = db.get(m.Command, frame["command_id"])
+        cmd.state = "unknown"
+        db.flush()
+        approved = prepare_deferred(db, acct, body)
+        start_deferred(db, acct, approved)
+        deadline = body["entry_deadline"]
+        monkeypatch.setattr(management, "now_ms", lambda: deadline + 1)
+        management.tick(db, acct)
+        assert bridge.dispatch(db, acct, 1) is None
+        assert db.get(m.Plan, approved["id"]).state == "expired"
+        assert list(db.scalars(select(m.Command))) == [cmd]
+        assert cmd.state == "unknown"
+
+
+def test_waiting_deferred_entry_does_not_block_expiry_cancel(database, account_id, tmp_path, monkeypatch):
+    terminal = MockTerminal(tmp_path / "queue-priority.db", snapshot().model_dump())
+    body = pending_spec(deadline_offset=5000)
+    first = activate_pending(database, account_id, terminal, body)
+    roundtrip(database, account_id, terminal)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        next_plan = prepare_deferred(db, acct, pending_spec())
+        start_deferred(db, acct, next_plan)
+        management.tick(db, acct)
+        waiting = db.scalar(select(m.Command).where(m.Command.plan_id == next_plan["id"]))
+        assert waiting.state == "accepted"
+        quote(acct, "1.10300")
+        assert bridge.dispatch(db, acct, 1) is None
+        monkeypatch.setattr(management, "now_ms", lambda: body["entry_deadline"] + 1)
+        management.tick(db, acct)
+        frame = bridge.dispatch(db, acct, 1)
+        cmd = db.get(m.Command, frame["command_id"])
+        assert cmd.plan_id == first["id"] and cmd.payload["action"] == "cancel"
+        assert waiting.state == "accepted" and waiting.generation is None
+    terminal.close()

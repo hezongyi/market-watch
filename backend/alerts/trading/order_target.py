@@ -10,7 +10,7 @@ from .money import usd_tick_value
 
 
 def contract(acct, intent):
-    for rule in acct.snapshot["instruments"]:
+    for rule in acct.snapshot.get("instruments", []):
         if rule["symbol"] == intent.symbol and rule["version"] == intent.rule_version:
             return rule
     fail("INSTRUMENT_CHANGED", "Approved broker contract unavailable")

@@ -70,11 +70,12 @@ def event(db, acct, kind, payload, *, plan_id=None, command_id=None, key=None, o
                  plan_id=plan_id, command_id=command_id)
     results = {"handoff_completed": "模拟持仓已转交", "plan_completed": "模拟计划已平仓", "broker_entry_filled": "模拟挂单已成交",
                "plan_expired": "模拟计划已到期", "capture_protected": "模拟持仓保护已确认"}
-    if kind in results or kind in {"command_succeeded", "command_rejected", "command_unknown", "management_blocked", "protection_changed"}:
+    if kind in results or kind in {"command_succeeded", "command_rejected", "command_unknown", "management_blocked", "protection_changed", "broker_action_blocked"}:
         from ..storage import Notification, Outbox
         labels = {**results, "command_succeeded": "券商已确认模拟交易", "command_rejected": "模拟交易已拒绝",
                   "command_unknown": "模拟交易结果未知，请用 MT4 核对", "management_blocked": "模拟计划管理已停止",
-                  "protection_changed": "券商保护与计划不一致，已暂停新增入场"}
+                  "protection_changed": "券商保护与计划不一致，已暂停新增入场",
+                  "broker_action_blocked": "计划的券商操作受阻，请核对持仓或挂单"}
         plan_row = db.get(m.Plan, plan_id) if plan_id else None
         revision = db.get(m.Revision, (plan_id, plan_row.approved_version)) if plan_row and plan_row.approved_version else None
         if kind == "command_succeeded" and revision and any(
@@ -237,8 +238,9 @@ def projections(db, ctx, account_id=None):
     if account_id is not None:
         query = query.where(m.Account.id == account_id)
     items = []
+    rows = db.execute(query).all()
     at = now_ms()
-    for ident, identity, enabled, observed, generation, opened, uncertain, *values in db.execute(query):
+    for ident, identity, enabled, observed, generation, opened, uncertain, *values in rows:
         snap = {k: v for k, v in zip(fields, values) if v is not None}
         acct = m.Account(id=ident, identity=identity, enabled=enabled, observed_at=observed, snapshot=snap)
         item = {**account_summary(acct), "display_login": identity["login"], "generation": generation,
@@ -269,8 +271,13 @@ def set_execution(db, acct, q, *, require_ready=True):
         cmd.state, cmd.updated_at = "rejected", now_ms()
         cmd.result = {"reason": "account_execution_disabled"}
         event(db, acct, "command_rejected", cmd.result, plan_id=cmd.plan_id, command_id=cmd.id)
+    from .entry_preparation import prepared
+
     for row in db.scalars(select(m.Plan).where(m.Plan.account_id == acct.id, m.Plan.state.in_(
             {"approved", "active", "paused_entries", "expiring"}))):
+        if q.enabled and prepared(db, row) and not db.scalar(select(m.Command.id).where(
+                m.Command.plan_id == row.id).limit(1)):
+            continue
         row.state = "stopped"
         event(db, acct, "plan_control", {"control": "stop_management", "reason": "account_execution_disabled"},
               plan_id=row.id)
@@ -501,6 +508,10 @@ def plan_view(db, row, *, with_broker_review=True):
         review["watch"] = {"status": "transferred", "next": "已转交"}
         review["rules"] = []
     if approved:
+        from .entry_preparation import prepared
+        preparation = prepared(db, row)
+        if preparation:
+            review["entry_preparation"] = preparation.value
         from .supervision import view
         review["supervision"] = view(db, row, approved.spec, review.get("watch", {}), commands)
     return {**review, "id": row.id, "account_id": row.account_id, "version": row.version,
@@ -527,7 +538,13 @@ def idempotent(db, acct, query, operation):
 
 
 def save_plan(db, acct, q):
-    ensure_mutable(db, acct)
+    from .entry_preparation import mode
+
+    existing = plan(db, acct, q.plan_id) if q.plan_id else None
+    isolated_draft = mode(q.spec) and (existing is None or (
+        existing.state == "draft" and existing.approved_version is None))
+    if not isolated_draft:
+        ensure_mutable(db, acct)
     if q.spec.template_source:
         from .templates import verify_source
         verify_source(db,acct,q)
@@ -535,8 +552,8 @@ def save_plan(db, acct, q):
         fail("DEMO_POLICY", "M1 回撤捕捉目前仅可用于模拟账户")
     if q.spec.expires_at <= now_ms():
         fail("PLAN_EXPIRED", "Plan expiry must be in the future")
-    if q.plan_id:
-        row = plan(db, acct, q.plan_id)
+    if existing:
+        row = existing
         if row.state == "archived":
             fail("PLAN_STOPPED", "计划已归档")
     else:
@@ -794,6 +811,10 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
     step = next((s for s in spec.steps if s.id == q.step_id), None)
     if not step:
         fail("NOT_APPROVED", "Step is outside the approved plan")
+    from .entry_preparation import prepared
+    preparation = prepared(db, row)
+    if preparation and (not triggered or not preparation.value["started_at"]):
+        fail("CONDITION_REQUIRED", "该计划只允许值守按已批准的条件提交指令")
     expiry_step = step.condition.kind == "expiry" and step.intent.action == "cancel"
     if spec.expires_at <= now_ms() and not expiry_step:
         fail("PLAN_EXPIRED", "Only an approved expiry cancellation may run after expiry")
@@ -826,7 +847,10 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
         inherited = db.get(m.ConditionState, (row.id, q.version, step.after))
         if not (inherited and inherited.evidence.get("confirmed")) and (not dependency or dependency.state != "succeeded"):
             fail("DEPENDENCY_PENDING", "Previous step has not been confirmed")
-    if db.scalar(select(m.Command.id).where(m.Command.account_id == acct.id, m.Command.state.in_(ACTIVE))):
+    from .commands import blocking, register
+
+    adds_exposure = step.intent.action == "open" or (step.intent.action == "modify" and step.intent.price is not None)
+    if blocking(db, acct.id, include_waiting_entries=adds_exposure):
         fail("RECONCILIATION_REQUIRED", "An account command is pending or unknown; do not resubmit")
     from .management import resolve_position
     from .manual import check_approval
@@ -847,6 +871,9 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
             payload["price"] = quote["ask"] if payload["order_type"] == "buy" else quote["bid"]
     if step.condition.capture:
         fail("CONDITION_REQUIRED", "Only the capture controller may submit dynamic entries")
+    if (preparation and step.id == spec.steps[0].id and payload.get("order_type") == "sell_stop"
+            and acct.snapshot.get("pending_expiry_v1")):
+        payload["pending_until"] = cutoff
     if step.module == "add":
         from .group_risk import evaluate
         payload, budget = evaluate(db, acct, row, spec, step)
@@ -855,12 +882,11 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
         from .order_target import risk_size
 
         payload["lots"] = risk_size(acct, step.intent, payload["price"], payload["sl"], now_ms())
-    from .commands import register
-
     deadline = cutoff if payload["action"] == "open" else spec.expires_at
     cmd = register(db, acct, row, spec, step, payload, at=now_ms(), request_id=q.idempotency_key,
                    command_step=step.id, intent_hash=expected, deadline=now_ms() + 30000 if expiry_step else deadline,
-                   evidence={"trigger_evidence": trigger_evidence})
+                   evidence={"trigger_evidence": trigger_evidence},
+                   wait_before_send=bool(preparation and step.id == spec.steps[0].id))
     return command_view(cmd)
 
 
@@ -871,6 +897,19 @@ def archive_plan(db, acct, row, version):
 
 
 def control_plan(db, acct, q):
+    from .entry_preparation import prepared, start
+
+    if q.control in {"activate", "archive"}:
+        candidate = plan(db, acct, q.plan_id)
+        if preparation := prepared(db, candidate):
+            row, spec = approved(db, acct, q, allow_expired=q.control == "archive")
+            if q.control == "activate" and row.state in {"approved", "paused_entries", "stopped", "active"}:
+                if not db.scalar(select(m.Command.id).where(m.Command.plan_id == row.id).limit(1)):
+                    return start(db, acct, row, spec, preparation)
+            if q.control == "archive" and not db.scalar(select(m.Command.id).where(
+                    m.Command.plan_id == row.id, m.Command.generation.is_not(None)).limit(1)):
+                if not db.scalar(select(m.Command.id).where(m.Command.plan_id == row.id, m.Command.state.in_(ACTIVE)).limit(1)):
+                    return archive_plan(db, acct, row, q.version)
     ensure_mutable(db, acct)
     if not acct.enabled and q.control in {"activate", "pause_entries"}:
         fail("ACCOUNT_DISABLED", "Trading is disabled on this account")

@@ -1,12 +1,13 @@
 """Fenced bridge session and write-ahead dispatch. No resend of uncertain calls."""
 
 import secrets
+from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import case, select
 
 from ..storage import now_ms
 from . import models as m
-from .domain import ACTIVE, TERMINAL, check_intent, digest, fail
+from .domain import ACTIVE, FRESH_MS, TERMINAL, blockers, check_intent, digest, fail
 from .service import event
 
 
@@ -119,8 +120,31 @@ def recheck_entry(db, acct, cmd, rev):
         if not step.condition.capture:
             continue
         row = db.get(m.ConditionState, (cmd.plan_id, cmd.version, step.id))
-        prior = (row.evidence.get("source") if row else None) or {}
+        evidence = row.evidence if row else {}
+        prior = evidence.get("source") or {}
         sample = candle_capture_sample(db, step.condition.capture, at=at)
+        from .entry_preparation import prepared
+        preparation = prepared(db, db.get(m.Plan, cmd.plan_id))
+        if preparation and sample["observed_at"] < sample["current_bar_start"]:
+            fail("ANALYSIS_INPUT_PENDING", "等待当前周期报价")
+        if preparation and (frozen := evidence.get("frozen_trigger")):
+            if cmd.payload.get("order_type") != "sell":
+                fail("CAPTURE_TRIGGERED", "首次突破已确认，旧挂单指令不得发出")
+            quote = acct.snapshot.get("quotes", {}).get(step.intent.symbol)
+            if not quote or not 0 <= at - quote["observed_at"] <= FRESH_MS:
+                fail("QUOTE_STALE", "等待券商报价")
+            budget = Decimal(step.condition.capture.max_chase_atr) * Decimal(frozen["source"]["atr14"])
+            if abs(Decimal(quote["bid"]) - Decimal(frozen["entry"])) > budget:
+                fail("DEVIATION_LIMIT", "首次突破已超出批准追入范围")
+            if abs(Decimal(sample["quote"]) - Decimal(quote["bid"])) > Decimal(step.intent.max_deviation):
+                fail("ANALYSIS_INPUT_PENDING", "等待行情源与券商报价回到批准偏差内")
+            if abs(Decimal(quote["bid"]) - Decimal(cmd.payload["price"])) > Decimal(cmd.payload["max_deviation"]):
+                fail("CAPTURE_REQUOTE", "仍在批准追入范围内，需要更新确定未发出的执行报价")
+            return
+        if preparation and evidence.get("status") == "needs_review":
+            fail("CAPTURE_EVIDENCE_GAP", "缺少足够的连续行情来确认首次触发")
+        if preparation and Decimal(sample["quote"]) <= Decimal(cmd.payload["price"]):
+            fail("ANALYSIS_INPUT_PENDING", "等待值守线程核对首次突破")
         if any(prior.get(k) != sample.get(k) for k in
                ("reference_start", "reference_end", "entry", "initial_sl", "atr14", "revision_id")):
             fail("SOURCE_BINDING_CHANGED", "Capture reference changed before dispatch")
@@ -136,7 +160,9 @@ def dispatch(db, acct, generation):
                        m.Command.state.in_({"unknown", "dispatched", "executing"}))):
         return None
     cmd = db.scalar(select(m.Command).where(m.Command.account_id == acct.id,
-                       m.Command.state == "accepted").order_by(m.Command.updated_at).limit(1))
+                       m.Command.state == "accepted").order_by(
+                           case((m.Command.payload["action"].as_string() == "open", 1), else_=0),
+                           m.Command.updated_at).limit(1))
     if not cmd:
         return None
     if cmd.expires_at <= now_ms():
@@ -144,10 +170,17 @@ def dispatch(db, acct, generation):
         cmd.updated_at = now_ms()
         return None
     plan = db.get(m.Plan, cmd.plan_id)
-    from .supervision import adds_risk, require_runtime
+    from .supervision import adds_risk, record, require_runtime
+    from .entry_preparation import WAITABLE, prepared
+
+    preparation = prepared(db, plan)
     if plan.state in {"stopped", "transferred", "released", "completed", "archived"} or (plan.state == "paused_entries" and adds_risk(cmd.payload)):
         cmd.state = "rejected"
         cmd.result = {"reason": "plan_stopped_before_dispatch"}
+        return None
+    if preparation and blockers(acct, now_ms()):
+        if cmd.payload["action"] == "open":
+            record(db, plan, reason="EXECUTION_NOT_READY")
         return None
     rev = db.get(m.Revision, (cmd.plan_id, cmd.version))
     from ..capabilities.context import CapabilityError
@@ -180,10 +213,20 @@ def dispatch(db, acct, generation):
             recheck_entry(db, acct, cmd, rev)
         check_intent(acct, cmd.payload, now_ms(), risk_limit=rev.spec["max_account_risk_usd"])
     except CapabilityError as error:
+        if preparation and error.code in {"CAPTURE_TRIGGERED", "CAPTURE_REQUOTE"}:
+            cmd.state, cmd.result, cmd.updated_at = "expired", error.result(), now_ms()
+            event(db, acct, "command_expired", error.result(), command_id=cmd.id, plan_id=cmd.plan_id)
+            return None
+        if (preparation and error.code in WAITABLE | {"ANALYSIS_INPUT_PENDING", "SOURCE_NOT_READY"}
+                and cmd.payload["action"] == "open"):
+            record(db, plan, reason=error.code)
+            return None
         cmd.state = "rejected"
         cmd.result = error.result()
         event(db, acct, "command_rejected", error.result(), command_id=cmd.id, plan_id=cmd.plan_id)
         return None
+    if preparation:
+        cmd.expires_at = min(cmd.expires_at, now_ms() + 30_000)
     cmd.state, cmd.generation, cmd.updated_at = "dispatched", generation, now_ms()
     event(db, acct, "command_dispatched", {"generation": generation}, command_id=cmd.id, plan_id=cmd.plan_id)
     return {"type": "command", "command_id": cmd.id, "request_id": cmd.request_id,
@@ -247,7 +290,6 @@ def receipt(db, acct, generation, body):
                   key=f"command:{cmd.id}:confirmation", command_id=cmd.id, plan_id=cmd.plan_id)
             return
         if cmd.payload["action"] == "open":
-            from decimal import Decimal
             D = Decimal
             violations = []
             if fact.order_type != cmd.payload["order_type"] or D(fact.lots) != D(cmd.payload["lots"]):

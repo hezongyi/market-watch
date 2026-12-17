@@ -544,6 +544,16 @@ const server = http.createServer(async (req, res) => {
    return json(plan);
  }
  }
+ if (url.pathname === '/api/trading/preview-entry') return json({issues: [], steps: []});
+ if (url.pathname === '/api/trading/approve-entry') {
+  Object.assign(saved, {approved_version: 1, approved_spec: saved.spec, state:'approved',
+   entry_preparation:{mode:'pending',started_at:null}});
+  return json(saved);
+ }
+ if (url.pathname === '/api/trading/control' && saved?.entry_preparation && JSON.parse(raw).plan_id === 'manual-fixture' && JSON.parse(raw).control === 'activate') {
+  Object.assign(saved, {state:'active',entry_preparation:{...saved.entry_preparation,started_at:Date.now()}});
+  return json(saved);
+ }
  if (url.pathname === '/api/trading/plans/manual-fixture/apply') {
   const q = JSON.parse(raw);
   saved.approved_version = 1; saved.approved_spec = saved.spec; saved.state = 'active';
@@ -672,6 +682,13 @@ const server = http.createServer(async (req, res) => {
     const surface=sheet ?? document.querySelector('.trading-page');
     return !!surface && surface.scrollWidth<=surface.clientWidth+1;
    }),key+' content overflow');
+   if (name === 'archive-account-drawer-expanded') {
+    assert(await dialog().locator('[data-archive-child]').evaluateAll(rows => rows.every(row => {
+     const broker = row.querySelector('.trading-account-broker');
+     const details = row.querySelector('.trading-account-details');
+     return broker.scrollWidth <= broker.clientWidth + 1 && details.scrollWidth <= details.clientWidth + 1;
+    })), key + ' archived identity fits both lines');
+   }
    await page.screenshot({path:path.join(out,key+'.png'),animations:'disabled'});
   }
   await page.setViewportSize(original);
@@ -804,7 +821,7 @@ const server = http.createServer(async (req, res) => {
     await screens('offline');
     account.blockers=['SNAPSHOT_STALE'];
     await context.setOffline(false);await page.evaluate(()=>dispatchEvent(new Event('online')));
-    await expect(dialog()).toContainText('快照待更新');
+    await expect(dialog()).not.toContainText('快照待更新');
     await screens('stale');
     account.blockers=[];
     await expect(dialog()).toContainText('有效止损',{timeout:16000});
@@ -1160,18 +1177,20 @@ const server = http.createServer(async (req, res) => {
    await trade.getByRole('button',{name:'新建交易计划',exact:true}).click();
    await expect(dialog()).toHaveAccessibleName('新建交易计划');
    await screens('new');
-   await dialog().getByRole('button',{name:/即时交易/}).click();
+   await dialog().getByRole('button',{name:/新的入场/}).click();
    await expect(dialog()).toHaveAccessibleName('新建交易计划');
-   await expect(dialog().getByLabel('市价参考')).toBeVisible();
+   await expect(dialog().getByLabel('挂单目标价')).toBeVisible();
    await screens('editEntry');
    await dialog().getByRole('button',{name:'关闭',exact:true}).click();
    await expect(dialog()).toHaveCount(0);
    await trade.getByRole('button',{name:'新建交易计划',exact:true}).click();
-   await dialog().getByRole('button',{name:/条件值守/}).click();
+   await dialog().getByRole('button',{name:/新的入场/}).click();
    await expect(dialog()).toHaveAccessibleName('新建交易计划');
+   await dialog().getByRole('combobox',{name:'入场方式'}).click();
+   await page.getByRole('option',{name:'条件值守 · 回撤做空'}).click();
    await dialog().getByRole('combobox',{name:'周期'}).click();
    await page.getByRole('option',{name:'M1',exact:true}).click();
-   await expect(dialog()).toContainText('M1 仅用于模拟账户的快速验收');
+   await expect(dialog()).toContainText('M1 仅用于模拟账户快速验收');
    // Selecting M1 dirties the draft, so closing should exercise the discard
    // confirmation rather than leaving the browser test blocked on the sheet.
    await dialog().getByRole('button', { name: '关闭', exact: true }).click();
@@ -1346,7 +1365,7 @@ const server = http.createServer(async (req, res) => {
    const sections=trade.locator('.plan-list > section');
    await expect(sections.first().locator('.plan-status')).toHaveText(['回执待核对','待核对','状态待确认','待批准']);
    await expect(sections.first()).toContainText('仍按 v1 管理');
-   await expect(sections.last().locator('.plan-status')).toHaveText(['等待数据','等待回执']);
+   await expect(sections.last().locator('.plan-status')).toHaveText(['等待条件','等待回执']);
    await expect(sections.last()).toContainText('等待最新报价');
    await expect(trade.locator('.plan-collapsible summary')).toContainText('已结束计划2');
    if(process.env.MOBILE_PARITY){
@@ -1801,17 +1820,38 @@ const server = http.createServer(async (req, res) => {
    console.log(`Archive P&L acceptance passed: filtered full-history API scope, unknown values, 30-day/custom range retention after symbol selection, cash/pending explanation, archived account, 375/412 light/dark 100/150%; no writes (${today})`);return;
   }
   if(process.env.MOBILE_ARCHIVE_ALL_ONLY){
-   dual=true;archivedVisible=true;archivePnlFixture=true;
+   dual=true;archivedVisible=true;archivePnlFixture=true;account.enabled=true;
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
    const choose=trade.getByRole('button',{name:/选择交易账户/});
    await choose.click();
    const radios=dialog().getByRole('radio');
+   await expect(dialog()).toHaveAccessibleName('选择交易账户');
+   await expect(dialog().getByText(/当前账户 ·/)).toHaveCount(0);
    await expect(radios).toHaveCount(3);
    assert.match(await radios.nth(0).getAttribute('aria-label'),/实盘/);
    assert.match(await radios.nth(1).getAttribute('aria-label'),/模拟/);
    assert.match(await radios.nth(2).getAttribute('aria-label'),/全部归档账户/);
-   await expect(dialog().getByRole('button',{name:/展开单独账户 · 2/})).toBeVisible();
+   const group=dialog().locator('.trading-entry-group');
+   await expect(group).toHaveCSS('border-top-left-radius','16px');
+   await expect(group.getByRole('switch')).toHaveCount(2);
+   const expand=group.getByRole('button',{name:/展开单独账户 · 2/});
+   await expect(expand).toHaveText('2 个');
+   await expect(expand).toHaveAttribute('aria-expanded','false');
    await shot('all-archive-account-drawer');
+   await expand.click();
+   await expect(radios).toHaveCount(5);
+   const years=group.locator('[data-archive-child] [data-kind="year"]');
+   await expect(years).toHaveText(['2020','2012']);
+   const archiveRows=group.locator('[data-archive-child]');
+   await expect(archiveRows.locator('.trading-archive-account-heading [data-kind="mode"]')).toHaveText(['MT4 实盘','MT4 实盘']);
+   await expect(archiveRows.locator('.trading-account-details [data-kind="archive"]')).toHaveText(['已归档','已归档']);
+   await screens('archive-account-drawer-expanded');
+   await group.getByRole('button',{name:/收起单独账户 · 2/}).click();
+   await expect(radios).toHaveCount(3);
+   await group.getByRole('switch',{name:/实盘/}).click();
+   await expect(dialog().getByRole('heading',{name:'启用账户交易'})).toBeVisible();
+   await dialog().getByRole('button',{name:'取消',exact:true}).click();
+   await expect(radios).toHaveCount(3);
    await dialog().getByRole('radio',{name:/全部归档账户/}).click();
    await expect(choose.locator('.trading-account-broker')).toHaveText('全部归档账户');
    await expect(choose.locator('.trading-account-login')).toHaveText('2 个账户');
@@ -1832,6 +1872,7 @@ const server = http.createServer(async (req, res) => {
    await expect(dialog().locator('.archive-pnl-scope')).toBeVisible();
    await shot('all-archive-history');
    assert.deepEqual(errors,[]);
+   assert.equal(requests.filter(request=>request.method!=='GET').length,0);
    console.log('Combined archived account UI passed: live/demo/group ordering, individual accounts expandable, aggregate curve/monthly/history/symbol scope, source identity retained');
    return;
   }
@@ -2003,7 +2044,7 @@ const server = http.createServer(async (req, res) => {
   await expect(trade.locator('.equity-primary small')).toHaveText('CHF');
   const channelIcon = trade.locator('.trading-account-trigger .trading-channel');
   await expect(trade.getByText('连接与报价')).toHaveCount(0);
-  await expect(channelIcon).toHaveAttribute('title','交易通道就绪');
+  await expect(channelIcon).toHaveCount(0);
   const header = trade.getByRole('tablist'), primary = trade.locator('.equity-primary strong'), drawdown = trade.locator('.equity-comparison b');
   await expect(trade.getByText('最大回撤',{exact:true})).toBeVisible();
   const beforeRisk = {...account.equity_risk};
@@ -2031,7 +2072,7 @@ const server = http.createServer(async (req, res) => {
   account.blockers = ['BROKER_OFFLINE']; await pull();
   await expect(trade.getByText('交易暂不可用',{exact:true})).toHaveCount(0);
   await expect(trade.locator('.trading-notice')).toHaveCount(0);
-  await expect(trade.getByRole('button',{name:'新建交易计划'})).toBeDisabled();
+  await expect(trade.getByRole('button',{name:'新建交易计划'})).toBeEnabled();
   account.blockers = [];
   // Returning to a fresh Web document can still recover each last valid reading.
   await page.reload();await expect(primary).toHaveText('9,880.00');await expect(drawdown).toHaveText('−1.20%');
@@ -2045,10 +2086,10 @@ const server = http.createServer(async (req, res) => {
   for (const blocker of ['EA_ONLINE', 'BROKER_ONLINE', 'TRADING_ALLOWED', 'SNAPSHOT_STALE']) {
    account.blockers = [blocker];
    await pull();
-   await expect(channelIcon).toHaveAttribute('data-state','blocked');
+   await expect(channelIcon).toHaveCount(0);
    account.blockers = [];
    await pull();
-   await expect(channelIcon).toHaveAttribute('data-state','ready');
+   await expect(channelIcon).toHaveCount(0);
   }
   const cdp = await context.newCDPSession(page);
   const overview = trade.getByRole('tabpanel', { name: '概览', exact: true });
@@ -2192,6 +2233,8 @@ const server = http.createServer(async (req, res) => {
   for (const [label, value] of [['挂单目标价', '1.09800'], ['初始止损（必填）', '1.09000'], ['止盈（选填）', '1.12000'],
     ['最大点差', '0.00030'], ['最大成交偏离', '0.00020'], ['单步风险上限 USD', '200'], ['账户累计风险上限 USD', '400']])
     await dialog().getByLabel(label, { exact: true }).fill(value);
+  await dialog().getByRole('combobox',{name:'挂单方式'}).click();
+  await page.getByRole('option',{name:'回落买入'}).click();
   await page.setViewportSize({ width: 375, height: 480 });
   await dialog().getByRole('button', { name: '保存并审阅' }).scrollIntoViewIfNeeded(); await shot('form-short');
   failSave = true; await dialog().getByRole('button', { name: '保存并审阅' }).click();
@@ -2200,14 +2243,17 @@ const server = http.createServer(async (req, res) => {
   await expect(dialog()).toContainText('审阅交易计划');
   const saves = requests.filter(r => r.path === '/api/trading/plans'); assert.equal(saves.length, 2); assert.deepEqual(saves[0].body, saves[1].body);
   assert.equal(requests.filter(r => ['/api/trading/approve','/api/trading/commands'].includes(r.path)).length, 0);
-  await dialog().getByRole('button', { name: /批准并启用模拟值守/ }).click();
-  await expect(dialog().getByRole('status')).toContainText('已受理'); await shot('accepted-not-filled'); await close();
-  assert.equal(requests.filter(r => r.path === '/api/trading/plans/manual-fixture/apply').length, 1);
+  await dialog().getByRole('button', { name: '批准计划', exact:true }).click();
+  await expect(dialog()).toContainText('已批准');
+  assert.equal(requests.filter(r => r.path === '/api/trading/control').length, 0);
+  await dialog().getByRole('button', { name: '启动值守', exact:true }).click();
+  await expect(dialog().getByRole('status')).toContainText('值守已启动'); await shot('supervision-started'); await close();
+  assert.equal(requests.filter(r => r.path === '/api/trading/approve-entry').length, 1);
   assert.equal(requests.filter(r => r.path === '/api/trading/commands').length, 0);
   account.blockers = ['RESULT_UNKNOWN']; await pull();
   await expect(trade.getByText(/存在未知结果|交易暂不可用/)).toHaveCount(0);
   await expect(trade.locator('.trading-notice')).toHaveCount(0);
-  await expect(trade.getByRole('button', { name: '新建交易计划' })).toBeDisabled();
+  await expect(trade.getByRole('button', { name: '新建交易计划' })).toBeEnabled();
   await trade.getByRole('tab',{name:'历史',exact:true}).tap();
   await expect(trade.getByText('暂无对应记录',{exact:true})).toBeVisible();
   await expect(trade.getByText('交易事件', { exact: true })).toHaveCount(0);
@@ -2233,7 +2279,7 @@ const server = http.createServer(async (req, res) => {
   await filterHistory('历史挂单');
   await expect(trade.locator('.archive-list-row').filter({hasText:'已撤销'})).toBeVisible();
   await context.setOffline(true); await page.evaluate(() => dispatchEvent(new Event('offline')));
-  await expect(channelIcon).toHaveAttribute('data-state','blocked');
+  await expect(channelIcon).toHaveCount(0);
   await expect(trade.getByText(/当前离线/)).toBeVisible(); await shot('unknown-offline');
   await expect(trade.locator('.archive-list-row').filter({hasText:'已撤销'})).toBeVisible();
   await context.setOffline(false); await page.evaluate(() => dispatchEvent(new Event('online')));
@@ -2355,7 +2401,7 @@ const server = http.createServer(async (req, res) => {
   await expect(liveSwitch()).not.toBeChecked();
   await dialog().getByRole('radio', {name:/实盘/}).click();
   await expect(dialog()).toHaveCount(0);
-  await expect(channelIcon).toHaveAttribute('title','账户交易已关闭');
+  await expect(channelIcon).toHaveCount(0);
   await expect(choose.locator('.trading-account-login')).toHaveText(live.display_login);
   await expect(choose.locator('[data-slot=badge]')).toHaveText(['MT4 实盘','USD']);
   await trade.getByRole('tab', {name:'计划',exact:true}).click();
@@ -2365,7 +2411,7 @@ const server = http.createServer(async (req, res) => {
   await choose.click(); await dialog().getByRole('radio', {name:/模拟/}).click();
   await expect(choose).toContainText('模拟');
   assert.equal(requests.filter(r => r.path === '/api/trading/execution').length, 2);
-  await expect(channelIcon).toHaveAttribute('data-state','ready');
+  await expect(channelIcon).toHaveCount(0);
   await expect(trade.getByRole('button',{name:'刷新状态'})).toHaveCount(0);
   // Returning must paint the selected account before the network response.
   await choose.click(); await dialog().getByRole('radio', {name:/实盘/}).click();
@@ -2378,7 +2424,7 @@ const server = http.createServer(async (req, res) => {
    await open();
    await expect(choose.locator('.trading-account-login')).toHaveText(live.display_login);
    await expect(trade.locator('.equity-facts dd').first()).toHaveText('10,000.00');
-   await expect(channelIcon).toHaveAttribute('data-state','blocked');
+   await expect(channelIcon).toHaveCount(0);
    live.snapshot.equity='10050';
   } finally {releaseReturn();}
   await expect(trade.locator('.equity-facts dd').first()).toHaveText('10,050.00');
@@ -2394,20 +2440,20 @@ const server = http.createServer(async (req, res) => {
   await page.reload();
   await expect(choose.locator('.trading-account-login')).toHaveText(live.display_login);
   await choose.click(); await dialog().getByRole('radio',{name:/模拟/}).click();
-  await expect(channelIcon).toHaveAttribute('data-state','ready');
+  await expect(channelIcon).toHaveCount(0);
   // A request can hang after the last successful poll while navigator is still online.
   let release;
   const held = new Promise(resolve => { release = resolve; });
   await page.route('**'+accountsPath, async route => { await held; await route.continue(); });
   await pull();
   try {
-   await expect(channelIcon).toHaveAttribute('data-state','blocked',{timeout:18000});
+   await expect(channelIcon).toHaveCount(0);
   } finally { release(); }
-  await expect(channelIcon).toHaveAttribute('data-state','ready');
+  await expect(channelIcon).toHaveCount(0);
   archivedVisible=true; await page.reload();
   await choose.click();
-  const accountOrder=await dialog().locator('.trading-account-choice').evaluateAll(rows=>rows.map(row=>row.querySelector('[data-kind="mode"]')?.textContent || row.querySelector('[data-kind="archive-count"]')?.textContent));
-  assert.deepEqual(accountOrder,['MT4 实盘','MT4 模拟','全部'],'live, demo, then aggregate archive account');
+  const accountOrder=await dialog().locator('.trading-account-choice').evaluateAll(rows=>rows.map(row=>row.querySelector('[data-kind="mode"]')?.textContent || row.querySelector('.trading-account-broker')?.textContent));
+  assert.deepEqual(accountOrder,['MT4 实盘','MT4 模拟','全部归档账户'],'live, demo, then aggregate archive account');
   await dialog().getByRole('button',{name:/展开单独账户/}).click();
   const archivedOrder=await dialog().locator('.trading-account-choice [data-kind="year"]').evaluateAll(nodes=>nodes.map(node=>node.textContent));
   assert.deepEqual(archivedOrder,['2020','2012'],'individual archived accounts remain expandable and sort by latest first-order year');
@@ -2477,7 +2523,7 @@ const server = http.createServer(async (req, res) => {
   await expect(choose.locator('.trading-account-login')).toHaveText(archived.display_login);
   await expect(trade.getByText('EURUSD',{exact:true})).toBeVisible();
   assert.deepEqual(errors, []);
-  fs.writeFileSync(path.join(out, 'proof.json'), JSON.stringify({ checks: ['CHF native money / USD risk; consolidated account channel and stalled poll expiry', 'eight viewport/theme/font combinations', 'native touch follows finger before release', 'system back returns from review to trading tab', 'More data entry and return', 'leaving trading stops polling', 'original fraction review', 'dirty form cancel preserves fields', 'short form viewport', 'save retry same body and key', 'approve once, submit retry same key', 'accepted distinct from filled', 'unknown freezes writes', 'offline preserves history', 'notification plan link reads without mutations', 'archived account broker/currency/first-order-year badges in header and drawer', 'archived account read-only, realized curve, history and unresolved-time detail', 'recent trade chart entry/exit/stop markers and return to selected archived history'], errors }, null, 2));
+  fs.writeFileSync(path.join(out, 'proof.json'), JSON.stringify({ checks: ['CHF native money / USD risk; trading header stays stable during connection changes', 'viewport/theme/font combinations', 'native touch follows finger before release', 'system back returns from review to trading tab', 'More data entry and return', 'leaving trading stops polling', 'original fraction review', 'dirty form cancel preserves fields', 'short form viewport', 'save retry same body and key', 'approve once before explicitly starting supervision', 'unknown receipt preserves plan drafting', 'offline preserves history', 'notification plan link reads without mutations', 'archived account broker/currency/first-order-year badges in header and drawer', 'archived account read-only, realized curve, history and unresolved-time detail', 'recent trade chart entry/exit/stop markers and return to selected archived history'], errors }, null, 2));
   console.log('mobile trading browser acceptance passed: ' + out);
  } catch(error) {console.error('TEST FAILURE',error); await page.screenshot({path:path.join(out,'failure.png'),timeout:3000}).catch(()=>{}); throw error;} finally { for (const s of streams) s.end(); await context.close(); await browser.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

@@ -387,3 +387,31 @@ def test_release_with_unchanged_sl_then_readopt_without_restoring_old_plan(tradi
         assert (new_owner.generation, new_owner.plan_id) == (2, new.plan_id)
         assert acct.snapshot["orders"] == [order]
         assert not db.scalar(select(m.Command))
+
+
+def test_offline_entry_approval_requires_csrf_and_never_enqueues(trading_client, database):
+    from test_trading_entry_modes import pending_spec
+
+    client, aid = trading_client
+    client.cookies.set("session", "browser")
+    headers = {"X-CSRF-Token": "csrf"}
+    with database.begin() as db:
+        acct = db.get(m.Account, aid)
+        acct.snapshot = {**acct.snapshot, "ea_online": False, "quotes": {}}
+    draft = client.post("/api/trading/plans", headers=headers, json={
+        "account_id": aid, "expected_version": 0, "idempotency_key": "offline-draft", "spec": pending_spec(),
+    }).json()
+    query = {"account_id": aid, "plan_id": draft["id"]}
+    assert not client.post("/api/trading/preview-entry", headers=headers, json=query).json()["issues"]
+    confirm = {**query, "version": draft["version"], "digest": draft["digest"], "idempotency_key": "offline-approval"}
+    assert client.post("/api/trading/approve-entry", json=confirm).status_code == 403
+    assert client.post("/api/trading/approve-entry", headers=headers, json=confirm).json()["state"] == "approved"
+    started = client.post("/api/trading/control", headers=headers, json={
+        **query, "version": draft["version"], "control": "activate", "idempotency_key": "offline-activation",
+    }).json()
+    assert started["state"] == "active" and started["entry_preparation"]["started_at"]
+    assert started["commands"] == []
+    submit = client.post("/api/trading/commands", headers=headers, json={
+        **query, "version": draft["version"], "step_id": "entry", "idempotency_key": "bypass-worker",
+    })
+    assert submit.status_code == 409 and submit.json()["detail"]["code"] == "CONDITION_REQUIRED"

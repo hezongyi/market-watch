@@ -3,6 +3,8 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
+from alerts.storage import now_ms
+from sqlalchemy import select
 from alerts.trading import bridge, management, service
 from alerts.trading import models as m
 from alerts.trading.candle_capture import levels, protection_level, tighter_short_stop
@@ -624,3 +626,70 @@ def test_market_catchup_over_limit_is_frozen(pending_capture):
     management.tick(db, acct)
     assert db.query(m.ConditionState).one().evidence["reason"] == "market_chase_limit"
     assert db.query(m.Command).count() == 2
+
+
+@pytest.mark.parametrize("recovery", ["within_limit", "outside_limit", "missing_evidence", "requote"])
+def test_deferred_capture_freezes_first_source_signal_during_terminal_outage(capture_setup, monkeypatch, recovery):
+    from alerts.trading import capture_management, entry_preparation
+    from alerts.trading.candle_capture import capture_period
+    from test_trading_entry_modes import prepare_deferred, start_deferred
+
+    db, acct, prior, old_command, samples, _ = capture_setup
+    old_command.state = "expired"
+    db.get(m.Plan, prior["id"]).state = "archived"
+    db.flush()
+    at = now_ms() - 3000
+    clock = [at]
+    for module in (management, capture_management, entry_preparation):
+        monkeypatch.setattr(module, "now_ms", lambda: clock[0])
+    start, end = capture_period(at, "H4", "ny17")
+    samples[0].update(observed_at=at, reference_start=start-14_400_000, reference_end=start,
+                      current_bar_start=start, current_bar_end=end)
+    snapshot = acct.snapshot
+    acct.snapshot = {**snapshot, "ea_online": False}
+    approved = prepare_deferred(db, acct, prior["spec"])
+    management.tick(db, acct)
+    assert db.get(m.ConditionState, (approved["id"], 1, "entry")) is None
+    start_deferred(db, acct, approved)
+    management.tick(db, acct)
+    state = db.get(m.ConditionState, (approved["id"], 1, "entry"))
+    assert state.evidence["activation_reference"]["reference_end"] == start
+
+    clock[0] = at + (16_000 if recovery == "missing_evidence" else 1000)
+    samples[0].update(observed_at=clock[0], quote="1.08969")
+    management.tick(db, acct)
+    if recovery == "missing_evidence":
+        assert state.evidence["reason"] == "CAPTURE_EVIDENCE_GAP"
+        assert not state.evidence.get("frozen_trigger")
+        return
+    assert state.evidence["frozen_trigger"]["entry"] == "1.089700"
+    assert state.evidence["frozen_trigger"]["observed_at"] == at + 1000
+    clock[0] = at + 2000
+    bid = "1.08800" if recovery == "outside_limit" else "1.08965"
+    samples[0].update(observed_at=clock[0], quote=bid, reference_start=start, reference_end=end,
+                      entry="1.085", initial_sl="1.090", atr14="0.003")
+    acct.snapshot = {**snapshot, "captured_at": at, "quotes": {**snapshot["quotes"], "EURUSD": {
+        **snapshot["quotes"]["EURUSD"], "bid": bid, "ask": str(Decimal(bid) + Decimal("0.00010")),
+        "observed_at": clock[0]}}}
+    acct.observed_at = at
+    management.tick(db, acct)
+    new_command = db.scalar(select(m.Command).where(m.Command.plan_id == approved["id"]))
+    if recovery == "outside_limit":
+        assert new_command is None
+        assert state.evidence["reason"] == "market_chase_limit"
+        return
+    assert new_command.payload["order_type"] == "sell"
+    assert new_command.payload["sl"] == "1.101300"
+    if recovery == "requote":
+        samples[0]["quote"] = "1.08969"
+        original = new_command
+        quote = {**acct.snapshot["quotes"]["EURUSD"], "bid": "1.08969", "ask": "1.08979"}
+        acct.snapshot = {**acct.snapshot, "quotes": {**acct.snapshot["quotes"], "EURUSD": quote}}
+        assert bridge.dispatch(db, acct, 1) is None
+        assert original.state == "expired" and original.generation is None
+        management.tick(db, acct)
+        new_command = db.scalar(select(m.Command).where(m.Command.plan_id == approved["id"], m.Command.state == "accepted"))
+        assert new_command.id != original.id and new_command.payload["sl"] == original.payload["sl"]
+    frame = bridge.dispatch(db, acct, 1)
+    assert frame["command_id"] == new_command.id
+    assert bridge.dispatch(db, acct, 1) is None

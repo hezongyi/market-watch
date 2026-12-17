@@ -22,7 +22,7 @@ def check_entry_risk(acct, spec, step, payload, at=None):
     intent = step.intent
     rule = contract(acct, intent)
     at = at or now_ms()
-    sign = 1 if intent.order_type == "buy" else -1
+    sign = 1 if intent.order_type.startswith("buy") else -1
     price = Decimal(payload.get("price", intent.price))
     deviation = Decimal(payload.get("max_deviation", intent.max_deviation))
     stop = Decimal(payload.get("sl", intent.sl))
@@ -87,7 +87,7 @@ def refresh_entry_quote(db, acct, q):
                                       expected_version=row.version, idempotency_key=q.idempotency_key, spec=body))
 
 
-def validate(db,acct,spec,at,result):
+def validate(db,acct,spec,at,result, *, configuration_only=False):
     first=spec.steps[0]
     order=first.intent
     if (spec.attached or first.module!="entry" or first.condition.kind!="immediate" or
@@ -97,24 +97,35 @@ def validate(db,acct,spec,at,result):
         fail("ENTRY_REQUIRED","请选择一笔带止损的市价或挂单入场，或绑定已有持仓")
     if at>=min(spec.entry_deadline or spec.expires_at,spec.expires_at):
         fail("ENTRY_DEADLINE","已超过入场期限")
-    if db.scalar(select(m.Command.id).where(m.Command.account_id==acct.id,m.Command.state.in_(ACTIVE))):
-        fail("RECONCILIATION_REQUIRED","请先核对未完成指令")
-    require_runtime(db,spec.model_dump(),acct.id)
-    check_intent(acct,order.model_dump(exclude_unset=True),at,risk_limit=spec.max_account_risk_usd)
-    check_entry_risk(acct, spec, first, order.model_dump(exclude_unset=True), at)
     pending_entry = order.order_type not in {"buy", "sell"}
     if pending_entry and not spec.entry_deadline:
         fail("ENTRY_DEADLINE", "挂单入场必须设置入场截止时间")
+    if not configuration_only:
+        if db.scalar(select(m.Command.id).where(m.Command.account_id==acct.id,m.Command.state.in_(ACTIVE))):
+            fail("RECONCILIATION_REQUIRED","请先核对未完成指令")
+        require_runtime(db,spec.model_dump(),acct.id)
+        check_intent(acct,order.model_dump(exclude_unset=True),at,risk_limit=spec.max_account_risk_usd)
+        check_entry_risk(acct, spec, first, order.model_dump(exclude_unset=True), at)
     rule=contract(acct,order)
+    if configuration_only:
+        from .domain import check_order_grid
+
+        check_order_grid(order.model_dump(exclude_unset=True), rule)
+        entry, sl = Decimal(order.price), Decimal(order.sl)
+        sign = 1 if order.order_type.startswith("buy") else -1
+        if (entry - sl) * sign <= 0 or (order.tp and Decimal(order.tp)
+                and (Decimal(order.tp) - entry) * sign <= 0):
+            fail("PROTECTION_DISTANCE", "止损和止盈须位于入场价的正确一侧")
     check_exit_sizes(spec,first.id,Decimal(order.lots),rule)
     adds={s.id for s in spec.steps if s.module=="add"}
     if adds:
         if not spec.group_budget_usd or not spec.max_adds:
             fail("ADD_CONFIGURATION","请设置加仓次数与组风险限额")
-        distance=abs(Decimal(order.price)-Decimal(order.sl))+Decimal(order.max_deviation)
-        worst=distance/Decimal(rule["tick_size"])*usd_tick_value(acct,rule,at)*Decimal(order.lots)
-        if worst>Decimal(spec.group_budget_usd):
-            fail("GROUP_RISK_LIMIT","含最大偏差的初始风险超过组限额")
+        if not configuration_only:
+            distance=abs(Decimal(order.price)-Decimal(order.sl))+Decimal(order.max_deviation)
+            worst=distance/Decimal(rule["tick_size"])*usd_tick_value(acct,rule,at)*Decimal(order.lots)
+            if worst>Decimal(spec.group_budget_usd):
+                fail("GROUP_RISK_LIMIT","含最大偏差的初始风险超过组限额")
     result["immediate"].append(first.id)
     result["steps"].append(dict(step_id=first.id,module="entry",state="pending" if pending_entry else "immediate",lots=order.lots,
         stop=order.sl,price=order.price,order_type=order.order_type))

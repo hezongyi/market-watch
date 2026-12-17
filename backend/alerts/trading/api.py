@@ -17,6 +17,7 @@ from fastapi import (
 )
 from pydantic import ValidationError
 from sqlalchemy import select
+from starlette.concurrency import run_in_threadpool
 from starlette.websockets import WebSocketState
 
 from ..capabilities.context import CapabilityError
@@ -134,7 +135,10 @@ def router(authenticated):
 
     @routes.post("/plans")
     def save(q: s.SavePlan, ctx=Depends(mobile_context)):
-        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True), q, service.save_plan))
+        from .entry_preparation import mode
+
+        return invoke(lambda db: service.idempotent(db, service.account(
+            db, q.account_id, ctx, write=True, allow_unknown=bool(mode(q.spec))), q, service.save_plan))
 
     @routes.post("/direct-open")
     def direct_open(q: s.DirectOpen, ctx=Depends(mobile_context)):
@@ -157,6 +161,23 @@ def router(authenticated):
     def preview(q: s.PlanQuery, ctx=Depends(mobile_context)):
         return invoke(lambda db: service.preview(db, service.account(db, q.account_id, ctx),
                                                 service.plan(db, service.account(db, q.account_id, ctx), q.plan_id)))
+
+    @routes.post("/preview-entry")
+    def preview_entry(q: s.PlanQuery, ctx=Depends(mobile_context)):
+        from .entry_preparation import review
+
+        def run(db):
+            acct = service.review_account(db, q.account_id, ctx)
+            return review(db, acct, service.plan(db, acct, q.plan_id))
+
+        return invoke(run)
+
+    @routes.post("/approve-entry")
+    def approve_entry(q: s.ApprovePlan, ctx=Depends(mobile_context)):
+        from .entry_preparation import approve
+
+        return invoke(lambda db: service.idempotent(db, service.account(
+            db, q.account_id, ctx, write=True, allow_unknown=True), q, approve))
 
     @routes.post("/approve")
     def approve(q: s.ApprovePlan, ctx=Depends(mobile_context)):
@@ -197,7 +218,8 @@ def router(authenticated):
 
     @routes.post("/control")
     def control(q: s.ControlPlan, ctx=Depends(mobile_context)):
-        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True), q, service.control_plan))
+        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True,
+            allow_unknown=q.control in {"activate", "archive"}), q, service.control_plan))
 
     @routes.get("/events")
     def events(q: s.EventQuery = Depends(), ctx=Depends(mobile_context)):
@@ -209,12 +231,40 @@ def router(authenticated):
 def bridge_router():
     routes = APIRouter()
 
+    def connect(account_id, token):
+        with transaction() as db:
+            return bridge.connect(db, service.account(db, account_id), token)
+
+    def receive(account_id, generation, raw):
+        if len(raw) > 4_000_000:
+            raise ValueError("Bridge frame too large")
+        message = json.loads(raw)
+        if not isinstance(message, dict):
+            raise ValueError("Invalid bridge frame")
+        with transaction() as db:
+            acct = service.account(db, account_id)
+            match message.get("type"):
+                case "snapshot":
+                    bridge.sync(db, acct, generation, s.Snapshot.model_validate(message["body"]))
+                case "receipt":
+                    bridge.receipt(db, acct, generation, s.Receipt.model_validate(message["body"]))
+                case _:
+                    raise ValueError("Unknown bridge frame")
+        return message["type"]
+
+    def next_frame(account_id, generation):
+        with transaction() as db:
+            acct = service.account(db, account_id)
+            bridge.expire_commands(db, acct)
+            outgoing = bridge.dispatch(db, acct, generation)
+            uncertain = list(db.scalars(select(m.Command.id).where(m.Command.account_id == account_id,
+                                                                  m.Command.state == "unknown")))
+        return outgoing, uncertain
+
     @routes.websocket("/api/trading/bridge/{account_id}")
     async def socket(ws: WebSocket, account_id: str):
         try:
-            with transaction() as db:
-                acct = service.account(db, account_id)
-                generation = bridge.connect(db, acct, ws.headers.get("x-bridge-token", ""))
+            generation = await run_in_threadpool(connect, account_id, ws.headers.get("x-bridge-token", ""))
         except CapabilityError:
             await ws.close(code=1008)
             return
@@ -226,27 +276,11 @@ def bridge_router():
             while True:
                 done, _ = await asyncio.wait({incoming}, timeout=0.5)
                 if done:
-                    raw = incoming.result()
-                    if len(raw) > 4_000_000:
-                        raise ValueError("Bridge frame too large")
-                    message = json.loads(raw)
-                    with transaction() as db:
-                        acct = service.account(db, account_id)
-                        if message.get("type") == "snapshot":
-                            bridge.sync(db, acct, generation, s.Snapshot.model_validate(message["body"]))
-                        elif message.get("type") == "receipt":
-                            bridge.receipt(db, acct, generation, s.Receipt.model_validate(message["body"]))
-                        else:
-                            raise ValueError("Unknown bridge frame")
-                    await ws.send_json({"type": "ack", "for": message["type"]})
+                    kind = await run_in_threadpool(receive, account_id, generation, incoming.result())
+                    await ws.send_json({"type": "ack", "for": kind})
                     incoming = asyncio.create_task(ws.receive_text())
-                with transaction() as db:
-                    acct = service.account(db, account_id)
-                    bridge.expire_commands(db, acct)
-                    outgoing = bridge.dispatch(db, acct, generation)
-                    uncertain = list(db.scalars(select(m.Command.id).where(m.Command.account_id == account_id,
-                                                                          m.Command.state == "unknown")))
                 # The dispatch transaction has committed before any network send.
+                outgoing, uncertain = await run_in_threadpool(next_frame, account_id, generation)
                 if outgoing:
                     await ws.send_json(outgoing)
                 elif uncertain and time.monotonic() >= next_query:

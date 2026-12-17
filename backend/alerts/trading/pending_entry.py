@@ -19,7 +19,7 @@ def _state(db, plan, step, evidence):
     return row
 
 
-def manage(db, acct, plan, spec, at):
+def manage(db, acct, plan, spec, at, *, preparation=None):
     """Return 'wait'/'stop' to pause normal rule evaluation, or None to continue."""
     if spec.schema_version != 2:
         return None
@@ -32,7 +32,7 @@ def manage(db, acct, plan, spec, at):
     cmd = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
         m.Command.version == plan.approved_version, m.Command.step_id == entry.id))
     if cmd is None:
-        return "wait" if entry.intent.order_type not in {"buy", "sell"} else None
+        return "wait" if not preparation and entry.intent.order_type not in {"buy", "sell"} else None
     if cmd.state in {"accepted", "dispatched", "executing", "unknown"}:
         return "wait"
     if cmd.state in {"rejected", "expired"}:
@@ -90,7 +90,7 @@ def manage(db, acct, plan, spec, at):
             request_id=f"entry-cancel:{plan.id}:{plan.approved_version}",
             plan_id=plan.id, version=plan.approved_version, step_id="entry-cancel",
             intent_hash=digest(payload), payload=payload, state="accepted",
-            expires_at=min(at + 30000, cutoff + 60000), updated_at=at)
+            expires_at=at + 30000 if preparation else min(at + 30000, cutoff + 60000), updated_at=at)
         db.add(cancel)
         db.flush()
         _state(db, plan, entry, dict(status="pending_entry", ticket=ticket,

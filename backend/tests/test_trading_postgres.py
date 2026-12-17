@@ -626,3 +626,45 @@ def test_bk68_repairs_missing_pending_fill_and_remainder_links(pg):
             positions.restore_missing_legacy_links(db,acct)
         assert set(db.scalars(select(m.PositionOrder.command_id))) == {"open","reduce","modify"}
         assert verified_order(db,acct,db.get(m.Position,"old-position"))["ticket"] == "2"
+
+
+def test_deferred_approval_and_worker_dispatch_are_serialized(pg):
+    from conftest import trading_heartbeats
+    from test_trading_entry_modes import pending_spec, prepare_deferred, start_deferred
+    from alerts.trading import management
+
+    engine, factory = pg
+    Base.metadata.create_all(engine)
+    trading_heartbeats(factory)
+    snap = snapshot()
+    with factory.begin() as db:
+        acct = m.Account(identity=snap.identity.model_dump(), token_hash=bridge.digest_token("prepared-fixture"),
+                         enabled=True, snapshot={**snap.model_dump(), "ea_online": False},
+                         observed_at=snap.captured_at, generation=1, sequence=1)
+        db.add(acct)
+        db.flush()
+        aid = acct.id
+        approved_plan = prepare_deferred(db, acct, pending_spec())
+    with factory.begin() as db:
+        acct = service.account(db, aid)
+        assert approved_plan["entry_preparation"]["started_at"] is None
+        assert not db.scalar(select(m.Command.id))
+        start_deferred(db, acct, approved_plan)
+        acct.snapshot = snap.model_dump()
+
+    gate = threading.Barrier(2)
+
+    def tick_and_dispatch():
+        gate.wait(timeout=10)
+        with factory.begin() as db:
+            acct = service.account(db, aid)
+            management.tick(db, acct)
+            return bridge.dispatch(db, acct, 1)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        frames = list(pool.map(lambda _: tick_and_dispatch(), range(2)))
+    assert sum(frame is not None for frame in frames) == 1
+    with factory() as db:
+        cmd, = db.scalars(select(m.Command)).all()
+        assert cmd.plan_id == approved_plan["id"] and cmd.state == "dispatched"
+        assert cmd.generation == 1

@@ -50,6 +50,20 @@ def blockers(account, at):
     return result
 
 
+def check_order_grid(payload, rule):
+    tick = D(rule["tick_size"])
+    for key in ("price", "sl", "tp"):
+        value = payload.get(key)
+        if key in payload and value is None:
+            fail("INVALID_ARGUMENT", "Omit protection to preserve it; use decimal 0 to clear it")
+        if value is not None and (D(value) < 0 or D(value) % tick):
+            fail("PRICE_STEP", f"{key} violates tick size")
+    if payload.get("lots") is not None:
+        lots = D(payload["lots"])
+        if not D(rule["lot_min"]) <= lots <= D(rule["lot_max"]) or lots % D(rule["lot_step"]):
+            fail("LOT_STEP", "Quantity violates broker minimum/maximum/step")
+
+
 def check_intent(account, payload, at, *, risk_limit, preview_only=False):
     intent = Action.model_validate(payload)
     blocked = blockers(account, at)
@@ -85,20 +99,12 @@ def check_intent(account, payload, at, *, risk_limit, preview_only=False):
         if intent.action == "cancel" and ticket["status"] != "pending":
             fail("TICKET_CONFLICT", "Only pending orders can be cancelled")
     tick = D(rule["tick_size"])
-    for key in ("price", "sl", "tp"):
-        value = payload.get(key)
-        if key in payload and value is None:
-            fail("INVALID_ARGUMENT", "Omit protection to preserve it; use decimal 0 to clear it")
-        if value is not None and (D(value) < 0 or D(value) % tick):
-            fail("PRICE_STEP", f"{key} violates tick size")
-    if intent.lots is not None:
+    check_order_grid(payload, rule)
+    if intent.action == "close":
         lots = D(intent.lots)
-        if not D(rule["lot_min"]) <= lots <= D(rule["lot_max"]) or lots % D(rule["lot_step"]):
-            fail("LOT_STEP", "Quantity violates broker minimum/maximum/step")
-        if intent.action == "close":
-            left = D(ticket["lots"]) - lots
-            if left < 0 or (left and (left < D(rule["lot_min"]) or left % D(rule["lot_step"]))):
-                fail("LOT_REMAINDER", "Close would leave an invalid quantity")
+        left = D(ticket["lots"]) - lots
+        if left < 0 or (left and (left < D(rule["lot_min"]) or left % D(rule["lot_step"]))):
+            fail("LOT_REMAINDER", "Close would leave an invalid quantity")
     order_type = intent.order_type if intent.action == "open" else ticket["order_type"]
     buy = order_type.startswith("buy")
     market = ask if buy else bid
@@ -119,9 +125,9 @@ def check_intent(account, payload, at, *, risk_limit, preview_only=False):
     if intent.action == "open":
         if order_type in {"buy", "sell"} and abs(price - market) > D(intent.max_deviation):
             fail("DEVIATION_LIMIT", "Execution quote moved beyond approved deviation")
-        if order_type in {"buy_limit", "sell_stop"} and market - price < distance:
+        if order_type in {"buy_limit", "sell_stop"} and (market <= price or market - price < distance):
             fail("PENDING_DISTANCE", "Pending price is too high/close")
-        if order_type in {"buy_stop", "sell_limit"} and price - market < distance:
+        if order_type in {"buy_stop", "sell_limit"} and (price <= market or price - market < distance):
             fail("PENDING_DISTANCE", "Pending price is too low/close")
     if intent.action in {"open", "modify"}:
         for key in ("sl", "tp"):

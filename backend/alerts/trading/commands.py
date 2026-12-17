@@ -1,11 +1,25 @@
 """Register an approved action while holding the account lock."""
 from decimal import Decimal
 
-from ..storage import uid
+from sqlalchemy import String, cast, literal, select
+
+from ..storage import Preference, uid
 from . import models as m
-from .domain import check_intent, digest, fail, order_hash
+from .domain import ACTIVE, check_intent, digest, fail, order_hash
 from .exits import check_exit_sizes
 from .supervision import adds_risk, require_runtime
+
+
+def blocking(db, account_id, *, include_waiting_entries=True):
+    query = select(m.Command.id).where(m.Command.account_id == account_id, m.Command.state.in_(ACTIVE))
+    if not include_waiting_entries:
+        # A definitely unsent deferred entry can wait without monopolizing
+        # the account. A command already dispatched always blocks new work.
+        key = literal("entry-preparation:") + m.Command.plan_id + ":" + cast(m.Command.version, String)
+        prepared = select(Preference.key).where(Preference.key == key).exists()
+        query = query.where(~((m.Command.state == "accepted") &
+                              (m.Command.payload["action"].as_string() == "open") & prepared))
+    return db.scalar(query.order_by((m.Command.state == "unknown").desc()).limit(1))
 
 
 def upgrade_target(db, acct, plan, payload):
@@ -38,7 +52,7 @@ def upgrade_target(db, acct, plan, payload):
             "expected_identity":digest([order["ticket"],order["order_type"],order.get("open_time") or order["broker_time"]])}
 
 
-def register(db, acct, plan, spec, step, payload, *, at, request_id, command_step, intent_hash, deadline, evidence):
+def register(db, acct, plan, spec, step, payload, *, at, request_id, command_step, intent_hash, deadline, evidence, wait_before_send=False):
     from .service import event
 
     if not plan.approved_version or plan.account_id != acct.id:
@@ -67,7 +81,7 @@ def register(db, acct, plan, spec, step, payload, *, at, request_id, command_ste
     cmd = m.Command(id=uid(), account_id=acct.id, request_id=request_id,
                     plan_id=plan.id, version=plan.approved_version, step_id=command_step,
                     intent_hash=intent_hash, payload=payload, state="accepted",
-                    expires_at=min(deadline, at + 30000), updated_at=at)
+                    expires_at=deadline if wait_before_send else min(deadline, at + 30000), updated_at=at)
     run = None
     if spec.schema_version == 2:
         from .revisions import bind_run

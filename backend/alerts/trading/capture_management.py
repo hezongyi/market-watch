@@ -40,7 +40,9 @@ def _enqueue(db, acct, plan, spec, step, payload, key, *, expires_at, first=Fals
     request_id = f"capture:{plan.id}:{plan.approved_version}:{suffix}"
     existing = db.scalar(select(m.Command).where(m.Command.account_id == acct.id,
                                                   m.Command.request_id == request_id))
-    from .commands import register
+    from .commands import blocking, register
+    from .entry_preparation import prepared
+    from .supervision import adds_risk
 
     normalized = Action.model_validate(payload).model_dump(mode="json", exclude_unset=True)
     expected = digest(normalized)
@@ -48,9 +50,12 @@ def _enqueue(db, acct, plan, spec, step, payload, key, *, expires_at, first=Fals
         if existing.intent_hash != expected:
             fail("IDEMPOTENCY_CONFLICT", "Request ID already has another intent")
         return existing
+    if adds_risk(normalized) and blocking(db, acct.id):
+        fail("DEPENDENCY_PENDING", "等待另一个指令核对")
     return register(db, acct, plan, spec, step, normalized, at=now_ms(), request_id=request_id,
                     command_step=command_step, intent_hash=expected, deadline=expires_at,
-                    evidence={"capture_key": key})
+                    evidence={"capture_key": key},
+                    wait_before_send=bool(prepared(db, plan) and normalized.get("order_type") == "sell"))
 
 
 def _intent_base(step):
@@ -80,6 +85,60 @@ def _action_for_ticket(acct, step, ticket, action, *, price=None, sl=None):
     return payload
 
 
+def observe_prepared(db, acct, plan, spec, step, started_at, at):
+    """Persist approved-source observations independently of broker readiness."""
+    from .candle_capture import capture_period
+    from .domain import FRESH_MS
+    from .inputs import candle_capture_sample
+
+    row = _state(db, plan, step)
+    state = dict(row.evidence)
+    if (state.get("filled") or state.get("triggered") or state.get("frozen_trigger") or state["status"] == "needs_review"
+            or at >= (spec.entry_deadline or spec.expires_at) or plan.state != "active"):
+        return
+    binding = step.condition.capture
+    try:
+        sample = candle_capture_sample(db, binding, at=at)
+        seen_at = sample["observed_at"]
+        prior = state.get("observed_source")
+        if sample["reference_end"] != sample["current_bar_start"]:
+            fail("ANALYSIS_INPUT_PENDING", "等待当前周期之前的收盘 K 线确认")
+        if not max(started_at, sample["current_bar_start"]) <= seen_at <= at:
+            fail("ANALYSIS_INPUT_PENDING", "等待启用后第一笔可验证行情")
+        if prior and seen_at < prior["observed_at"]:
+            fail("SOURCE_BINDING_CHANGED", "行情观测时间倒退")
+        initial_period = capture_period(started_at, binding.timeframe, binding.calendar)[0]
+        if (seen_at - (prior["observed_at"] if prior else started_at) > FRESH_MS or
+                (prior and sample.get("epoch") != prior.get("epoch")) or
+                (not prior and sample["current_bar_start"] != initial_period)):
+            fail("CAPTURE_EVIDENCE_GAP", "缺少足够的连续行情来确认首次触发")
+        rule = contract(acct, step.intent)
+        # During a roll, check the old threshold as well as the newly confirmed
+        # reference so a boundary update cannot erase an observed first crossing.
+        bid = Decimal(sample["quote"])
+        for reference in (prior, sample):
+            if not reference or bid > Decimal(price(reference["entry"], rule, up=False)):
+                continue
+            entry = price(reference["entry"], rule, up=False)
+            stop = price(reference["initial_sl"], rule, up=True)
+            state.update(frozen_trigger={"source": reference, "entry": entry, "initial_sl": stop,
+                         "observed_at": seen_at, "quote": sample["quote"], "bar_start": sample["current_bar_start"]})
+            break
+        state["observed_source"] = sample
+        if not prior:
+            state["activation_reference"] = sample
+        state.pop("input_waiting", None)
+    except CapabilityError as error:
+        if error.code in {"ANALYSIS_INPUT_PENDING", "QUOTE_STALE", "SOURCE_NOT_READY"}:
+            state["input_waiting"] = error.code
+        else:
+            state.update(status="needs_review", reason=error.code)
+            event(db, acct, "management_blocked", {"reason": error.code, "step_id": step.id}, plan_id=plan.id,
+                  key=f"capture-evidence:{plan.id}:{plan.approved_version}:{error.code}")
+    if state != row.evidence:
+        row.evidence = state
+
+
 def process(db, acct, plan, spec, step):
     row = _state(db, plan, step)
     state = dict(row.evidence)
@@ -88,8 +147,11 @@ def process(db, acct, plan, spec, step):
     try:
         sent = _advance(db, acct, plan, spec, step, state, at)
     except CapabilityError as error:
-        if error.code in {"ANALYSIS_INPUT_PENDING", "QUOTE_STALE", "SPREAD_LIMIT", "DEPENDENCY_PENDING",
-                          "PENDING_DISTANCE", "PROTECTION_DISTANCE", "NOT_READY", "SOURCE_NOT_READY"}:
+        from .entry_preparation import WAITABLE, prepared
+
+        if (error.code in {"ANALYSIS_INPUT_PENDING", "QUOTE_STALE", "SPREAD_LIMIT", "DEPENDENCY_PENDING",
+                           "PENDING_DISTANCE", "PROTECTION_DISTANCE", "NOT_READY", "SOURCE_NOT_READY"}
+                or (error.code in WAITABLE and prepared(db, plan))):
             state["waiting_for"] = error.code
         else:
             state.update(status="needs_review", reason=error.code)
@@ -109,8 +171,13 @@ def _advance(db, acct, plan, spec, step, state, at):
     if state.get("retired_id") and not state.get("entry_command_id"):
         cmd = None
     if cmd and cmd.state in {"rejected", "expired"}:
-        retryable = cmd.state == "expired" and cmd.generation is None
-        if (stopped or retryable) and not state.get("triggered"):
+        from .entry_preparation import prepared
+
+        stale_before_send = ((cmd.result or {}).get("code") in {"CAPTURE_TRIGGERED", "SOURCE_BINDING_CHANGED"}
+                             and bool(prepared(db, plan)))
+        retryable = cmd.generation is None and (cmd.state == "expired" or stale_before_send)
+        requote = cmd.generation is None and (cmd.result or {}).get("code") == "CAPTURE_REQUOTE"
+        if ((stopped or retryable) and not state.get("triggered")) or requote:
             _retire(state, cmd)
             cmd = None
         else:
@@ -170,7 +237,7 @@ def _advance(db, acct, plan, spec, step, state, at):
         if (live["status"] != "position" or not order or live["symbol"] != step.intent.symbol or
                 live["order_type"] != "sell" or Decimal(live["lots"]) != qty or Decimal(live["sl"]) <= 0):
             fail("MANUAL_POSITION_CONFLICT", "Position identity or quantity changed")
-        if state.get("status") == "needs_review" and state.get("reason") not in {"POSITION_UNVERIFIED", "pending_cancel_failed"}:
+        if state.get("status") == "needs_review" and state.get("reason") not in {"POSITION_UNVERIFIED", "pending_cancel_failed", "CAPTURE_EVIDENCE_GAP"}:
             return False
         opened=live.get("open_time") or live["broker_time"]
         if state.get("filled_opened") and state["filled_opened"]!=opened and state.get("filled_ticket")==ticket:
@@ -235,7 +302,26 @@ def _advance(db, acct, plan, spec, step, state, at):
     bid = Decimal(quote["bid"])
     if state.get("triggered"):
         return _catchup(db, acct, plan, spec, step, state, bid, at, cutoff)
-    return _roll(db, acct, plan, spec, step, state, live, bid, at, cutoff)
+    from .entry_preparation import prepared
+
+    preparation = prepared(db, plan)
+    if preparation:
+        frozen = state.get("frozen_trigger")
+        if frozen:
+            source = frozen["source"]
+            if live:
+                # Preserve the current ticket's expected prices until the
+                # cancellation receipt is verified.
+                return _cancel(db, acct, plan, spec, step, state, live, "catchup")
+            state.update(triggered=True, trigger_entry=frozen["entry"], trigger_bar_start=frozen["bar_start"],
+                         source=source, entry=frozen["entry"], initial_sl=frozen["initial_sl"], atr14=source["atr14"],
+                         reference_start=source["reference_start"], status="market_catchup")
+            return _catchup(db, acct, plan, spec, step, state, bid, at, cutoff)
+        if state.get("input_waiting") or not state.get("observed_source"):
+            state["waiting_for"] = state.get("input_waiting") or "ANALYSIS_INPUT_PENDING"
+            return False
+    return _roll(db, acct, plan, spec, step, state, live, bid, at, cutoff,
+                 observed=state.get("observed_source") if preparation else None)
 
 
 def _retire(state, cmd):
@@ -257,24 +343,28 @@ def _catchup(db, acct, plan, spec, step, state, bid, at, cutoff):
     if remaining < 0:
         state.update(status="needs_review", reason="market_chase_limit", observed_bid=str(bid))
         return False
-    lots = risk_size(acct, step.intent, bid, state["initial_sl"], at)
-    payload = _market_payload(acct, step, state["initial_sl"], lots)
     # MT4 requires a positive limit. Sub-tick tolerance permits zero extra ticks.
     tolerance = max(Decimal("0.0000000001"), remaining / 2)
-    payload["max_deviation"] = format(min(tolerance, Decimal(step.intent.max_deviation)).quantize(
-        Decimal("0.0000000001"), rounding="ROUND_DOWN"), "f")
+    deviation = min(tolerance, Decimal(step.intent.max_deviation)).quantize(
+        Decimal("0.0000000001"), rounding="ROUND_DOWN")
+    if bid - deviation <= 0:
+        fail("DEVIATION_LIMIT", "Price is outside the approved catch-up band")
+    lots = risk_size(acct, step.intent, bid - deviation, state["initial_sl"], at)
+    payload = _market_payload(acct, step, state["initial_sl"], lots)
+    payload["max_deviation"] = format(deviation, "f")
     cmd = _enqueue(db, acct, plan, spec, step, payload,
-                   f"market:{state['trigger_bar_start']}:{state['trigger_entry']}", expires_at=cutoff)
+                   f"market:{state['trigger_bar_start']}:{state['trigger_entry']}:{state.get('retired_id', 'first')}",
+                   expires_at=cutoff)
     state.update(status="entry_sent", entry_command_id=cmd.id, entry_type="sell", lots=lots,
                  broker_offset=broker_offset(acct.snapshot), submitted_at=at)
     return True
 
 
-def _roll(db, acct, plan, spec, step, state, live, bid, at, cutoff):
+def _roll(db, acct, plan, spec, step, state, live, bid, at, cutoff, *, observed=None):
     from .inputs import candle_capture_sample
 
     binding = step.condition.capture
-    raw = candle_capture_sample(db, binding, at=at)
+    raw = observed if observed is not None else candle_capture_sample(db, binding, at=at)
     if abs(Decimal(raw["quote"]) - bid) > Decimal(step.intent.max_deviation):
         fail("capture_quote_mapping_deviation", "Broker quote differs from approved source")
     if live and state["reference_start"] > raw["reference_start"]:
@@ -286,6 +376,8 @@ def _roll(db, acct, plan, spec, step, state, live, bid, at, cutoff):
         target = short_target(acct, step.intent, raw, at)
     data = {k: target[k] for k in ("entry", "initial_sl", "atr14", "reference_start")}
     data["lots"] = target.get("lots") or live["lots"]
+    if observed is not None and bid <= Decimal(target["entry"]):
+        fail("PENDING_DISTANCE", "券商报价已到挂单价，等待批准来源确认")
     if bid <= Decimal(target["entry"]):
         state.update(triggered=True, trigger_entry=target["entry"], trigger_bar_start=raw["current_bar_start"],
                      status="market_catchup", **data)

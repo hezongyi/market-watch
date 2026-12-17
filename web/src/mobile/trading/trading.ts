@@ -27,6 +27,7 @@ export type RuleFact = {price_places?:number; close_lots?:string; quantity_issue
   side:string;comparison:string;level:string;quote?:string;observed_at?:number;progress_r?:string;reason?:string;command_id?:string};
 export type ManualImpact = {impact_digest?:string;manual_impacts?:{step_id:string;ticket:string;manager_title:string;version:number;skipped:{module:string}[]}[]};
 export type Plan = {
+  entry_preparation?: { mode: "pending" | "capture"; started_at: number | null };
   managed_positions?:{position_id:string;ticket:string;source_plan_id:string|null;original_lots:string;
     initial_sl?:string|null;risk_basis:string;
     tickets?:{ticket:string;previous_ticket?:string|null;command_id?:string|null;opened?:string|null}[];
@@ -185,6 +186,10 @@ export const trading = {
   apply: (account_id: string, p: Plan, review_digest: string, key: string,confirm_entry?:boolean) =>
     api<Plan>(`/trading/plans/${encodeURIComponent(p.id)}/apply`, { account_id, plan_id: p.id, version: p.version,
       confirm_entry,approved_version: p.approved_version ?? 0, digest: p.digest, review_digest, idempotency_key: key }),
+  previewEntry: (account_id: string, plan_id: string) =>
+    api<{issues: string[]; steps?: {error?: {message: string}}[]}>("/trading/preview-entry", {account_id, plan_id}),
+  approveEntry: (account_id: string, p: Plan, idempotency_key: string) =>
+    api<Plan>("/trading/approve-entry", {account_id, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key}),
   approve: (account_id: string, p: Plan, key: string,impact_digest?:string) => api<Plan>("/trading/approve", { account_id,impact_digest, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key: key }),
   submit: (account_id: string, p: Plan, step_id: string, key: string) => api<Command>("/trading/commands", { account_id, plan_id: p.id, version: p.approved_version || p.version, step_id, idempotency_key: key }),
   control: (account_id: string, p: Plan, control: string, key: string) => api<Plan>("/trading/control", {
@@ -197,7 +202,7 @@ export const trading = {
 export function watchPhase(plan: Plan) {
   const status = plan.supervision?.status;
   if (status === "interrupted") return "值守中断";
-  if (status === "waiting") return "等待数据";
+  if (status === "waiting") return plan.supervision?.reason === "EXECUTION_NOT_READY" ? "等待执行" : "等待条件";
   if (status === "unknown") return "回执待核对";
   if (status === "pending") return "等待回执";
   if (status === "watching" && !plan.watch) return "值守中";

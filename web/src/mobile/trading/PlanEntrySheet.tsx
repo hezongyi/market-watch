@@ -11,9 +11,8 @@ import { PlanSummary } from "./TradingPlanSheet";
 import PositionRules, { exitSteps, type Rule } from "./PositionRules";
 import ScaleInRules, { addScale, type ScaleIn } from "./ScaleInRules";
 import { bindRecipe, templateNeedsBinding } from "./recipeBinding";
-import ManualReview, { requiresImpactCheck } from "./ManualReview";
 import { EntryCheck, EntryGroup, EntryRow, EntrySectionHead } from "./EntryRows";
-import { confirmInitial, trading, accountMode, type Account, type ManualImpact, type Plan, type Recipe, type Spec, type Step } from "./trading";
+import { trading, accountMode, type Account, type Plan, type Recipe, type Spec, type Step } from "./trading";
 
 const symbols = ["EURUSD", "XAUUSD", "USDCAD", "BTCUSD"];
 const defaults: Record<string, { spread: string; deviation: string }> = {
@@ -80,9 +79,9 @@ function templateSummary(recipe?: Recipe) {
   return [guardSummary(recipe), exitSummary(recipe)].join(" · ");
 }
 
-export default function PlanEntrySheet({ account, templateStart, initialTemplate, onTemplateStartDone, online, executable, changed, stateChanged }: {
+export default function PlanEntrySheet({ account, templateStart, initialTemplate, onTemplateStartDone, online, changed, stateChanged }: {
   account: Account; templateStart?: boolean; initialTemplate?: Recipe; onTemplateStartDone?(template?: Recipe): void;
-  online: boolean; executable: boolean; changed(): void;
+  online: boolean; changed(): void;
   stateChanged(dirty: boolean, busy: boolean): void;
 }) {
   const instruments = (account.snapshot.instruments || []).filter(i => symbols.includes(i.symbol));
@@ -100,6 +99,7 @@ export default function PlanEntrySheet({ account, templateStart, initialTemplate
   const [mode, setMode] = useState<"pending" | "capture">("pending");
   const [side, setSide] = useState<"buy" | "sell">(initialSide);
   const [target, setTarget] = useState("");
+  const [pendingKind, setPendingKind] = useState("auto");
   const [sl, setSl] = useState("");
   const [tp, setTp] = useState("");
   const [lots, setLots] = useState("");
@@ -115,23 +115,20 @@ export default function PlanEntrySheet({ account, templateStart, initialTemplate
   const [scale, setScale] = useState<ScaleIn | undefined>(boundTemplate?.scale);
   const [stage, setStage] = useState<"form" | "review">("form");
   const [plan, setPlan] = useState<Plan>();
-  const [impact, setImpact] = useState<ManualImpact>();
-  const [accepted, setAccepted] = useState<string>();
   const [result, setResult] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const keys = useRef({ save: crypto.randomUUID(), approve: crypto.randomUUID(), submit: crypto.randomUUID(),
     version: -1, request: undefined as { account_id: string; expected_version: number; idempotency_key: string; spec: Spec } | undefined });
   const editVersion = useRef(0);
-  const reviews = useRef<Record<string, string>>({});
   const dirty = useRef(false);
-  const checked = !!impact?.impact_digest && accepted === impact.impact_digest;
-  const needsCheck = requiresImpactCheck(impact) && !checked;
   const quote = account.snapshot.quotes?.[symbol];
   const instrument = instruments.find(i => i.symbol === symbol);
   const captureSource = account.capture_sources?.[symbol];
   const capture = mode === "capture";
-  const derived = pendingType(side, target, quote);
+  const hasRecentQuote = !!quote && Date.now() - quote.observed_at <= 15_000;
+  const derived = pendingKind === "auto" ? pendingType(side, target, hasRecentQuote ? quote : undefined)
+    : `${side}_${pendingKind}`;
   const phrase = pendingPhrase(derived, target);
   const selectedTemplate = templates?.find(item => item.template_id === pickedTemplate);
 
@@ -199,14 +196,7 @@ export default function PlanEntrySheet({ account, templateStart, initialTemplate
       if (!(Number(target) > 0)) throw new Error("请填写挂单目标价");
       if (!(Number(sl) > 0)) throw new Error("请填写初始止损");
     }
-    if (!quote) throw new Error("当前没有最新报价，请稍后重试");
-    if (!capture) {
-      if (!derived) throw new Error("目标价需高于或低于当前报价，不能等于现价");
-      const market = Number(side === "buy" ? quote.ask : quote.bid);
-      const distance = Math.max(Number(instrument.stop_distance || 0), Number(instrument.freeze_distance || 0));
-      if (distance > 0 && Math.abs(Number(target) - market) < distance)
-        throw new Error("挂单目标价距当前报价过近，请调整目标价");
-    }
+    if (!capture && !derived) throw new Error("请选择挂单方式");
     for (const [label, value] of [["单步风险上限", loss], ["账户累计风险上限", risk], ["最大点差", spread], ["最大成交偏离", deviation]])
       if (!(Number(value) > 0)) throw new Error(label + "须大于 0");
     if (!(Number(hours) > 0) || !(Number(days) > 0)) throw new Error("有效期须大于 0");
@@ -257,39 +247,33 @@ export default function PlanEntrySheet({ account, templateStart, initialTemplate
       keys.current.save = crypto.randomUUID();
       keys.current.approve = crypto.randomUUID();
       keys.current.submit = crypto.randomUUID();
-      reviews.current = {};
       keys.current.request = { account_id: account.id, expected_version: 0,
         idempotency_key: keys.current.save, spec };
     }
     const saved = await trading.save(keys.current.request);
     setPlan(saved);
-    const preview = await trading.preview(account.id, saved.id);
-    setAccepted(undefined);
-    setImpact(preview);
+    const preview = await trading.previewEntry(account.id, saved.id);
     if (preview.issues.length) {
       throw new Error(preview.steps?.find(s => s.error?.message)?.error?.message || preview.issues.join("、"));
     }
     setStage("review");
     dirty.current = false;
     stateChanged(false, false);
+    changed();
   }
 
-  async function approveAndEnable() {
+  async function approve() {
     if (!plan) return;
-    if (plan.spec.schema_version === 2) {
-      const applied = await confirmInitial(account.id, plan, keys.current.approve, reviews.current);
-      const entry = applied.commands.find(command => command.step_id === "entry");
-      setPlan(applied);
-      setResult(`计划已启用 · 入场指令已受理，等待挂单触发（指令 ${entry?.id?.slice(0, 8) || "—"}）`);
-    } else {
-      const approved = await trading.approve(account.id, plan, keys.current.approve, impact?.impact_digest);
-      const activated = await trading.control(account.id, { ...approved, approved_version: approved.version },
-        "activate", keys.current.submit);
-      setPlan(activated);
-      setResult("计划已启用 · 等待回撤条件触发");
-    }
-    dirty.current = false;
-    stateChanged(false, false);
+    const approved = await trading.approveEntry(account.id, plan, keys.current.approve);
+    setPlan(approved);
+    changed();
+  }
+
+  async function enable() {
+    if (!plan) return;
+    const activated = await trading.control(account.id, plan, "activate", keys.current.submit);
+    setPlan(activated);
+    setResult("值守已启动，可在计划页查看进度");
     changed();
   }
 
@@ -353,21 +337,19 @@ export default function PlanEntrySheet({ account, templateStart, initialTemplate
     return <div className="mobile-trading">
       <div className="trading-context"><strong>审阅交易计划</strong><small>{account.identity.currency} {accountMode(account)}账户 · {symbol}</small></div>
       <PlanSummary spec={plan.spec} />
-      <ManualReview review={impact} checked={checked} acknowledge={v => setAccepted(v ? impact?.impact_digest : undefined)}
-        locked={busy || !!result} />
       {!result && <p className="more-description">
-        {executable ? "批准后计划由 OMS 值守执行；挂单未成交前不会触发出场后的管理规则，到期未成交会自动撤单。" : "草稿已保存，当前账户尚不能执行。可稍后在计划页审阅。"}
+        {plan.approved_version ? "已批准。启动值守后，OMS 会按批准的规则等待执行条件。"
+          : "批准后锁定本版规则。可稍后在计划页启动值守。"}
       </p>}
-      {!result && executable && <Button disabled={busy || !online || needsCheck}
-        onClick={() => void perform(approveAndEnable)}>
-        {busy ? "批准并启用中…" : "批准并启用模拟值守"}
-      </Button>}
-      <div className="trading-form-actions">
-        {!result && <Button type="button" variant="outline" disabled={busy}
-          onClick={() => { setStage("form"); setAccepted(undefined); dirty.current = true; stateChanged(true, false); }}>返回修改</Button>}
-        {!executable && <Button type="button" variant="outline" disabled={busy}
-          onClick={() => void perform(async () => { changed(); setResult("草稿已保存"); })}>完成</Button>}
-      </div>
+      {!result && <div className="trading-form-actions">
+        {plan.approved_version
+          ? <Button disabled={busy || !online} onClick={() => void perform(enable)}>启动值守</Button>
+          : <>
+            <Button disabled={busy || !online} onClick={() => void perform(approve)}>批准计划</Button>
+            <Button type="button" variant="outline" disabled={busy}
+              onClick={() => { setStage("form"); dirty.current = true; stateChanged(true, false); }}>返回修改</Button>
+          </>}
+      </div>}
       {result && <p role="status">{result}</p>}
       {error && <p role="alert" className="mobile-inline-error">{error}</p>}
     </div>;
@@ -424,6 +406,14 @@ export default function PlanEntrySheet({ account, templateStart, initialTemplate
             }} items={[{ value: "buy", label: "买入" }, { value: "sell", label: "卖出" }]} /></Field>
           {field("plan-target", "挂单目标价", target, setTarget)}
         </div>
+        <Field><FieldLabel htmlFor="plan-pending-kind">挂单方式</FieldLabel>
+          <MobileSelect id="plan-pending-kind" label="挂单方式" disabled={busy} value={pendingKind}
+            onChange={v => edit(setPendingKind, v)} items={[
+              { value: "auto", label: "按报价判断" },
+              { value: "limit", label: pendingSide[`${side}_limit`] },
+              { value: "stop", label: pendingSide[`${side}_stop`] },
+            ]} />
+        </Field>
         <div className="trading-field-pair">
           {field("plan-sl", "初始止损（必填）", sl, setSl)}
           {field("plan-tp", "止盈（选填）", tp, setTp, false)}
@@ -436,9 +426,8 @@ export default function PlanEntrySheet({ account, templateStart, initialTemplate
         <strong>{capture ? `条件值守 · ${timeframe} 前低下方自动挂空` : "挂单方式"}</strong>
         {capture ? <p>前一根收盘低点下方挂空，高点上方止损，两侧各留 0.3 × ATR14。
           {timeframe === "M1" && " M1 仅用于模拟账户快速验收。"} {!captureSource && " 此品种没有唯一可用的自建行情源。"}</p>
-          : <p>{phrase || "填写方向与目标价后自动生成"}
-            {derived && ` · ${pendingSide[derived]} · 系统自动按价格关系确定挂单，批准后保持`}</p>}
-        {quote && <small>Bid {formatPrice(quote.bid)} · Ask {formatPrice(quote.ask)} · {quote.observed_at ? displayTime(quote.observed_at, true) : "时间未知"}</small>}
+          : <p>{phrase || (hasRecentQuote ? "填写方向与目标价，或手动选择挂单方式。" : "暂无最新报价，请手动选择挂单方式。")}</p>}
+        {hasRecentQuote && quote && <small>Bid {formatPrice(quote.bid)} · Ask {formatPrice(quote.ask)} · {quote.observed_at ? displayTime(quote.observed_at, true) : "时间未知"}</small>}
       </div>
       <div className="trading-field-pair">
         <Field><FieldLabel htmlFor="plan-hours">挂单有效（小时）</FieldLabel><MobileSelect id="plan-hours" disabled={busy} label="挂单有效小时"

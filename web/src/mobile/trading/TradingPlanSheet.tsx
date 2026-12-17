@@ -16,10 +16,11 @@ import { decimalPlaces, displayDecimal, price } from "./format";
 import PlanAdjustment from "./PlanAdjustment";
 import TradingDisclosure from "./TradingDisclosure";
 import PlanWatchTimeline from "./PlanWatchTimeline";
-import { canArchiveExpiredPlan, draftDeadline, isMarketEntryDraft, isUnapprovedDraft, planPresentation, singleEntryReceipt } from "./planPresentation";
+import { canArchiveExpiredPlan, draftDeadline, isDeferredEntryDraft, isMarketEntryDraft, isUnapprovedDraft, planPresentation, singleEntryReceipt } from "./planPresentation";
 import { actions, orderTypes, phases, trading, type Order, type Plan, type ReleaseReview, type Spec, type Step } from "./trading";
 
 const reasons: Record<string, string> = {
+  CAPTURE_EVIDENCE_GAP: "行情观测有缺段，无法确认首次突破",
   SPREAD_LIMIT: "等待点差回落", RESULT_UNKNOWN: "等待券商核对回执", QUOTE_STALE: "等待最新报价",
   PENDING_DISTANCE: "等待满足挂单距离", PROTECTION_DISTANCE: "等待满足保护距离", DEPENDENCY_PENDING: "等待订单同步",
   ANALYSIS_INPUT_PENDING: "等待行情确认", market_chase_limit: "已超过追入上限，本次未入场",
@@ -176,18 +177,23 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
   const unapprovedRevision = plan.approved_version !== plan.version && plan.state !== "archived";
   const freshDraft = isUnapprovedDraft(plan);
   const marketDraft = isMarketEntryDraft(plan);
+  const deferredDraft = isDeferredEntryDraft(plan);
+  const deferredStart = !!plan.entry_preparation && !plan.commands.length;
+  const deferredArchive = !!plan.entry_preparation && !plan.commands.length && !plan.managed_positions?.length;
   const deadline = draftDeadline(plan);
   const draftExpired = unapprovedRevision && deadline <= now;
   const expiredDraft = freshDraft && draftExpired;
   const archiveExpired = !["unknown", "waiting"].includes(tone) && canArchiveExpiredPlan(plan, now);
-  const archiveAction = freshDraft || archiveExpired;
+  const archiveAction = freshDraft || archiveExpired ||
+    (deferredArchive && (["approved", "stopped", "expired"].includes(plan.state) || w?.status === "needs_review"));
   const waitingForApproval = unapprovedRevision && !draftExpired;
   const hasApprovedRevision = unapprovedRevision && plan.approved_version != null;
   const stopped = plan.state === "stopped";
   const paused = plan.state === "paused_entries";
   const interrupted = plan.conditions?.some(c=>c.evidence.exit_triggered && c.evidence.targets?.length);
   const terminal = ["completed", "expired", "expiring", "transferred", "released"].includes(plan.state);
-  const approvedExpired = !!plan.approved_spec && plan.approved_spec.expires_at <= now;
+  const approvedExpired = !!plan.approved_spec &&
+    (deferredStart ? plan.approved_spec.entry_deadline ?? plan.approved_spec.expires_at : plan.approved_spec.expires_at) <= now;
   const canActivate = !!plan.approved_version && !approvedExpired && !terminal && !interrupted && plan.state !== "active";
   const step = (plan.approved_spec ?? plan.spec).steps.find(s => s.intent.action === "open");
   const side = step?.intent.order_type?.split("_")[0];
@@ -201,7 +207,7 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
   const showWatchPrices = !!w && group !== "ended" && !!plan.approved_version &&
     ((!w.filled && (w.entry || w.initial_sl)) || (w.current_sl && !review?.orders.length) || w.protection_sl || protectionNote);
   const batch = !!(Object.keys(plan.spec.positions??{}).length || Object.keys(plan.spec.external??{}).length);
-  const initial = !batch && !plan.approved_version && plan.spec.schema_version===2;
+  const initial = !batch && !plan.approved_version && plan.spec.schema_version===2 && !deferredDraft;
   const reviewing = waitingForApproval && (hasApprovedRevision || batch) && plan.spec.schema_version === 2;
   const editable = !unapprovedRevision && !step?.condition?.capture && !!step && !!plan.approved_version &&
     ["active", "paused_entries", "approved", "expired"].includes(plan.state) &&
@@ -382,7 +388,11 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
       {(editable || reviewing || (overview && manage)) && <Button disabled={disabled || busy} onClick={() => batch ? manage?.(reviewing) : setAdjusting(plan)}>
         {reviewing ? "审阅修改" : "调整计划"}
       </Button>}
-      {waitingForApproval && !reviewing && <Button disabled={disabled || busy || needsCheck} onClick={() => void act("approve", async key => {
+      {waitingForApproval && !reviewing && <Button disabled={(deferredDraft ? draftDisabled : disabled) || busy || (!deferredDraft && needsCheck)} onClick={() => void act("approve", async key => {
+        if (deferredDraft) {
+          updated(await trading.approveEntry(accountId, plan, key));
+          return;
+        }
         if(initial){
           await confirmInitial(accountId,plan,key,initialReviews.current);
           return;
@@ -395,21 +405,23 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
         }
         const approved = await trading.approve(accountId, plan, key,impact?.impact_digest);
         if (w) await trading.control(accountId, approved, "activate", keys.current.start ||= crypto.randomUUID());
-      })} className={marketDraft ? "draft-approve" : undefined}>{initial?"批准并立即入场":w ? "批准并启用值守" : "批准当前版本"}</Button>}
+      }, deferredDraft)} className={marketDraft ? "draft-approve" : undefined}>{deferredDraft ? "批准计划" : initial?"批准并立即入场":w ? "批准并启用值守" : "批准当前版本"}</Button>}
       {marketDraft && !draftExpired && <Button variant="outline" disabled={draftDisabled || busy} onClick={() => void act("refreshEntry", async key => {
         const refreshed = await trading.refreshEntry(accountId, plan, key);
         updated(refreshed);
         setQuoteNotice(refreshed.version === plan.version ? "参考价已是最新报价。" :
           `已更新至 v${refreshed.version}。请核对参考入场价和止损。`);
       }, true)}>更新报价</Button>}
-      {archiveAction && <Button variant="outline" disabled={(freshDraft ? draftDisabled : disabled) || busy} onClick={() => {
+      {archiveAction && <Button variant="outline" disabled={((freshDraft || deferredArchive) ? draftDisabled : disabled) || busy} onClick={() => {
         if (freshDraft && !draftExpired) setArchiveConfirm(true);
-        else void act("archive", key => trading.control(accountId, plan, "archive", key), freshDraft);
+        else void act("archive", key => trading.control(accountId, plan, "archive", key), freshDraft || deferredArchive);
       }}>
         {freshDraft ? "归档草稿" : "核对后归档"}
       </Button>}
-      {canActivate && !filledEntry && <Button variant={waitingForApproval ? "outline" : "default"} disabled={disabled || busy} onClick={() => void act("activate", key => trading.control(accountId, plan, "activate", key))}>
-        {stopped ? "恢复动态管理" : paused ? "恢复新增入场" : w ? "启用值守" : "激活批准计划"}
+      {canActivate && !filledEntry && <Button variant={waitingForApproval ? "outline" : "default"} disabled={(deferredStart ? draftDisabled : disabled) || busy} onClick={() => void act("activate", async key => {
+        updated(await trading.control(accountId, plan, "activate", key));
+      }, deferredStart)}>
+        {stopped ? "恢复动态管理" : paused ? "恢复新增入场" : deferredStart || w ? "启动值守" : "激活批准计划"}
       </Button>}
     </div>}
     {archiveConfirm && freshDraft && <MobileConfirm title="归档这份草稿？"
