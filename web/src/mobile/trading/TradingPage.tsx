@@ -66,8 +66,8 @@ async function loadPlanPages(account: Account, throughOffset: number, signal: Ab
   return { ...account, plans: [...plans.values()], page: { ...account.page, next_plan_offset: nextOffset } };
 }
 
-function AccountIdentity({ account, channel, trigger = false, showArchiveCount = true, archiveChild = false }: {
-  account: Account; channel?: ChannelState; trigger?: boolean; showArchiveCount?: boolean; archiveChild?: boolean;
+function AccountIdentity({ account, channel, trigger = false, showArchiveCount = true }: {
+  account: Account; channel?: ChannelState; trigger?: boolean; showArchiveCount?: boolean;
 }) {
   const indicator = channel && channelStates[channel];
   const aggregate = !!account.archive_account_ids;
@@ -85,15 +85,13 @@ function AccountIdentity({ account, channel, trigger = false, showArchiveCount =
     <indicator.icon aria-hidden="true" />
   </span>;
   return <span className="trading-account-name">
-    {archiveChild ? <span className="trading-archive-account-heading">
-      {broker}<span className="trading-account-tags">{identityTags}</span>
-    </span> : status ? <span className="trading-account-heading">{broker}{status}</span> : broker}
+    {status ? <span className="trading-account-heading">{broker}{status}</span> : broker}
     <span className="trading-account-details">
       {(!aggregate || showArchiveCount) && <span className="trading-account-login">
         {aggregate ? `${account.archive_account_ids!.length} 个账户` : account.display_login ?? account.identity.login}
       </span>}
       <span className="trading-account-tags">
-        {!archiveChild && identityTags}
+        {identityTags}
         {aggregate&&account.archive_brokers?.length&&<Badge variant="outline" data-kind="broker-list">{account.archive_brokers.join(" · ")}</Badge>}
         {!aggregate&&account.identity.environment === "archived" && account.archive_first_year && <Badge variant="outline" data-kind="year">{account.archive_first_year}</Badge>}
         {!aggregate && account.identity.environment === "archived" && <Badge variant="outline" data-kind="archive">已归档</Badge>}
@@ -563,7 +561,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
           return <div className="trading-account-choice" data-archive-child={archiveChild || undefined} key={a.id}>
             <RadioGroupItem value={a.id} variant="row" aria-label={`${accountMode(a)} ${a.identity.currency} ${a.identity.broker} ${a.display_login ?? a.identity.login}，${a.identity.environment === "archived" ? `${a.archive_first_year ? a.archive_first_year + " 年起，" : ""}已归档` : channelStates[rowChannel].label}`}
               onClick={() => { if (a.id === accountId) closeAccounts(); }}>
-              <AccountIdentity account={a} channel={rowChannel} showArchiveCount={false} archiveChild={archiveChild} />
+              <AccountIdentity account={a} channel={rowChannel} showArchiveCount={false} />
             </RadioGroupItem>
             {aggregate&&<Button type="button" variant="ghost" className="trading-archive-expand"
               aria-label={`${archiveAccountsExpanded ? "收起单独账户" : "展开单独账户"} · ${archivedAccounts.length}`}

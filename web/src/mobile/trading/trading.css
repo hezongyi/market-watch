@@ -323,20 +323,20 @@
   position: absolute; inset-inline-start: 0; margin: 0; width: 16px; color: var(--accent);
 }
 .trading-account-choice + .trading-account-choice { border-top: 1px solid var(--line); }
-.trading-account-choice[data-archive-child] { padding-inline-start: 12px; }
-.trading-account-heading, .trading-archive-account-heading { display: flex; align-items: center; gap: 6px; min-width: 0; }
-:is(.trading-account-heading, .trading-archive-account-heading) .trading-account-broker {
+.trading-account-choice[data-archive-child] { grid-template-columns: minmax(0, 1fr); container-type: inline-size; }
+.trading-account-heading { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.trading-account-heading .trading-account-broker,
+.trading-account-choice[data-archive-child] .trading-account-broker {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.trading-account-choice[data-archive-child] :is(.trading-account-details, .trading-account-tags) { flex-wrap: nowrap; }
-.trading-account-choice[data-archive-child] .trading-account-login { white-space: nowrap; }
-.trading-account-choice[data-archive-child] .trading-account-tags [data-slot="badge"] { font-size: .75rem; padding-inline: 4px; }
+.trading-account-choice[data-archive-child] :is(.trading-account-details, .trading-account-tags) { flex-wrap: nowrap; gap: 2px; }
+.trading-account-choice[data-archive-child] .trading-account-login { white-space: nowrap; font-size: min(.95rem, 5.9cqi); }
+.trading-account-choice[data-archive-child] .trading-account-tags [data-slot="badge"] {
+  font-size: min(.79rem, 4.05cqi); padding-inline: clamp(1px, calc(3cqi - 7px), 5px);
+}
 @media (max-width: 360px) {
-  .trading-account-choice[data-archive-child] { padding-inline-start: 4px; }
   .trading-account-list .trading-account-tags [data-slot="badge"] { padding-inline: 3px; }
   .trading-account-list .trading-account-details { gap: 3px 4px; }
-  .trading-archive-account-heading, .trading-account-choice[data-archive-child] .trading-account-details { gap: 4px; }
-  .trading-account-choice[data-archive-child] .trading-account-tags [data-slot="badge"] { padding-inline: 3px; }
 }
 .mobile-controls .mobile-sheet .trading-archive-expand {
   min-height: 44px; gap: 5px; padding-inline: 6px; color: var(--muted); white-space: nowrap;

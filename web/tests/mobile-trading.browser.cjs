@@ -683,11 +683,19 @@ const server = http.createServer(async (req, res) => {
     return !!surface && surface.scrollWidth<=surface.clientWidth+1;
    }),key+' content overflow');
    if (name === 'archive-account-drawer-expanded') {
-    assert(await dialog().locator('[data-archive-child]').evaluateAll(rows => rows.every(row => {
+    const layout = await dialog().locator('[data-archive-child]').evaluateAll(rows => rows.map(row => {
      const broker = row.querySelector('.trading-account-broker');
      const details = row.querySelector('.trading-account-details');
-     return broker.scrollWidth <= broker.clientWidth + 1 && details.scrollWidth <= details.clientWidth + 1;
-    })), key + ' archived identity fits both lines');
+     const login = row.querySelector('.trading-account-login').getBoundingClientRect();
+     const badges = Array.from(details.querySelectorAll('[data-slot="badge"]'), badge => badge.getBoundingClientRect());
+     const right = row.getBoundingClientRect().right;
+     return {
+      brokerOnFirstLine: broker.getBoundingClientRect().bottom <= login.top + 1.5,
+      badgesFollowLogin: badges.every(badge => badge.left >= login.right && badge.top < login.bottom && badge.bottom > login.top),
+      allVisible: broker.scrollWidth <= broker.clientWidth + 1 && badges.every(badge => badge.right <= right + 1),
+     };
+    }));
+    assert(layout.every(row => Object.values(row).every(Boolean)), `${key} archived two-line layout: ${JSON.stringify(layout)}`);
    }
    await page.screenshot({path:path.join(out,key+'.png'),animations:'disabled'});
   }
@@ -1843,8 +1851,11 @@ const server = http.createServer(async (req, res) => {
    const years=group.locator('[data-archive-child] [data-kind="year"]');
    await expect(years).toHaveText(['2020','2012']);
    const archiveRows=group.locator('[data-archive-child]');
-   await expect(archiveRows.locator('.trading-archive-account-heading [data-kind="mode"]')).toHaveText(['MT4 实盘','MT4 实盘']);
-   await expect(archiveRows.locator('.trading-account-details [data-kind="archive"]')).toHaveText(['已归档','已归档']);
+   for (const row of await archiveRows.all()) {
+    await expect(row.locator('.trading-account-details [data-slot="badge"]')).toHaveCount(4);
+    assert.deepEqual(await row.locator('.trading-account-details [data-slot="badge"]').evaluateAll(badges => badges.map(badge => badge.dataset.kind)),
+     ['mode', 'currency', 'year', 'archive']);
+   }
    await screens('archive-account-drawer-expanded');
    await group.getByRole('button',{name:/收起单独账户 · 2/}).click();
    await expect(radios).toHaveCount(3);
