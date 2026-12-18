@@ -40,8 +40,8 @@ def trigger_blocks(db, plan_id, version, step, evidence):
     targets = evidence.get("targets")
     if targets:
         source = db.get(m.Plan, plan_id)
-        if source.state != "stopped" or not any(
-                item.get("state") in {"rejected", "expired"} for item in targets):
+        if source.state != "stopped" or not (evidence.get("window_missed") or any(
+                item.get("state") in {"rejected", "expired"} for item in targets)):
             return "RECONCILIATION_REQUIRED"
         for item in targets:
             if not item.get("command_id"):

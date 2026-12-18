@@ -109,12 +109,14 @@ def check_intent(account, payload, at, *, risk_limit, preview_only=False):
     buy = order_type.startswith("buy")
     market = ask if buy else bid
     price = D(intent.price) if intent.price is not None else D(ticket["open_price"])
-    reference = market if order_type in {"buy", "sell"} else price
+    reference = ((bid if buy else ask) if intent.action == "modify" else market) if order_type in {"buy", "sell"} else price
     distance = max(D(rule["stop_distance"]), D(rule["freeze_distance"]))
+    tp_only = (intent.action == "modify" and intent.price is None and intent.sl is None
+               and intent.tp is not None and D(ticket["sl"]) > 0)
     tighten_only = (intent.action == "modify" and intent.price is None and intent.tp is None
                     and intent.sl is not None and D(ticket["sl"]) > 0
                     and (D(intent.sl)-D(ticket["sl"])) * (1 if buy else -1) > 0)
-    if intent.action in {"open", "modify"}:
+    if intent.action in {"open", "modify"} and not tp_only:
         tick_usd = usd_tick_value(account, rule, at)
         if intent.action == "modify":
             effective_sl = D(payload.get("sl", ticket["sl"]))
@@ -130,6 +132,8 @@ def check_intent(account, payload, at, *, risk_limit, preview_only=False):
         if order_type in {"buy_stop", "sell_limit"} and (price <= market or price - market < distance):
             fail("PENDING_DISTANCE", "Pending price is too low/close")
     if intent.action in {"open", "modify"}:
+        if intent.action == "modify" and D(payload.get("sl", ticket["sl"])) <= 0:
+            fail("STOP_REQUIRED", "必须保留有效止损")
         for key in ("sl", "tp"):
             raw = payload.get(key, ticket[key] if ticket else "0")
             value = D(raw)
@@ -143,7 +147,7 @@ def check_intent(account, payload, at, *, risk_limit, preview_only=False):
             fail("RISK_LIMIT", "Initial risk exceeds approved USD budget")
         if D(rule["margin_per_lot"]) * D(intent.lots) > D(snap["free_margin"]):
             fail("MARGIN_LIMIT", "Insufficient observed free margin")
-    if intent.action in {"open", "modify"}:
+    if intent.action in {"open", "modify"} and not tp_only:
         from .equity import check_change
         check_change(account, intent, ticket, reference, rule, at)
         repair = (intent.action == "modify" and intent.price is None and intent.sl is not None and

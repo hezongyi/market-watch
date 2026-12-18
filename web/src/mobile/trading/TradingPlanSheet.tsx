@@ -14,10 +14,11 @@ import { MobileConfirm } from "../WatchOverlays";
 import { displayTime } from "../displayTime";
 import { decimalPlaces, displayDecimal, price } from "./format";
 import PlanAdjustment from "./PlanAdjustment";
+import { triggerNames } from "./PositionRules";
 import TradingDisclosure from "./TradingDisclosure";
 import PlanWatchTimeline from "./PlanWatchTimeline";
-import { canArchiveExpiredPlan, draftDeadline, isDeferredEntryDraft, isMarketEntryDraft, isUnapprovedDraft, planPresentation, singleEntryReceipt } from "./planPresentation";
-import { actions, orderTypes, phases, trading, type Order, type Plan, type ReleaseReview, type Spec, type Step } from "./trading";
+import { canArchiveExpiredPlan, draftDeadline, isDeferredEntryDraft, isMarketEntryDraft, isUnboundManagement, isUnapprovedDraft, planPresentation, singleEntryReceipt } from "./planPresentation";
+import { actions, orderTypes, phases, trading, type CaptureSource, type Order, type Plan, type ReleaseReview, type Spec, type Step } from "./trading";
 
 const reasons: Record<string, string> = {
   CAPTURE_EVIDENCE_GAP: "行情观测有缺段，无法确认首次突破",
@@ -32,6 +33,12 @@ const reasons: Record<string, string> = {
 };
 function conditionText(step: Spec["steps"][number]) {
   const c = step.condition;
+  if (c?.managed_exit) {
+    const {candle,execute_at,after_bars,below_r,window_minutes}=c.managed_exit;
+    return [candle?.timeframe,triggerNames[c.kind],c.threshold,execute_at && displayTime(execute_at),
+      after_bars && `第 ${after_bars} 根`,below_r && `低于 ${below_r}R`,
+      `窗口 ${window_minutes ?? 30} 分钟`].filter(Boolean).join(" · ");
+  }
   if (c && ["at_or_above","at_or_below"].includes(c.kind)) {
     const r = c.source === "mt4_r_v1";
     return `${r ? "盈利" : "平仓侧价格"} ${c.kind === "at_or_above" ? "≥" : "≤"} ${c.threshold}${r ? "R" : ""}`;
@@ -42,6 +49,8 @@ function conditionText(step: Spec["steps"][number]) {
 const triggers: Record<string, string> = { immediate: "立即执行", cross_above: "上穿", cross_below: "下穿", expiry: "到期", drawing_cross: "穿越画线" };
 
 function stepActionText(intent: Spec["steps"][number]["intent"]) {
+  if (intent.action === "modify" && intent.tp != null) return Number(intent.tp) ? "设置券商止盈" : "清除券商止盈";
+  if (intent.sl_policy === "confirmed_trail_v1") return "移动保护";
   if (intent.sl_policy === "entry_break_even_v1") return "移至保本";
   if (intent.original_fraction) return "部分平仓";
   if (intent.close_remaining) return "平全部余仓";
@@ -62,12 +71,16 @@ export function PlanSummary({ spec, showTitle = true }: { spec: Spec; showTitle?
     {spec.steps.filter(step => step.intent.action === "close").length > 1 && <p>退出同时触发时按下列顺序，以上一步券商确认后的余量为准。</p>}
     {spec.steps.map((step, index) => <section className="trading-step" key={step.id}>
       {step.intent.protection_policy === "explicit_clear_sl_demo_v1" && <p role="alert">此旧计划要求清除止损，已禁止执行。</p>}
-      {!step.condition?.capture && <h4><span>{index + 1}</span>{stepActionText(step.intent)} · {step.intent.symbol}</h4>}
+      {!step.condition?.capture && <h4><span>{index + 1}</span>{spec.split_entry && index < 2
+        ? (index === 0 ? "券商止盈票" : "余量票") : stepActionText(step.intent)} · {step.intent.symbol}</h4>}
       <dl className="mobile-facts">
         {step.module==="add"&&<div><dt>同向加仓</dt><dd>{step.requires_break_even?"仅原仓保本后":"无需保本"} · {step.intent.sizing==="risk_budget_usd_v1"?"按风险计算，上限见数量":"固定手数"}</dd></div>}
         {!!step.targets?.length&&<div><dt>退出范围</dt><dd>整组 · 最多 {step.targets.length} 笔</dd></div>}
         {!step.condition?.capture && step.intent.order_type && <div><dt>方向</dt><dd>{entryTypeLabel(step)}</dd></div>}
         <div><dt>{step.condition?.capture ? "手数上限" : "数量"}</dt><dd>{step.intent.close_remaining ? "全部已核实余仓" : step.intent.original_fraction ? `原始仓位的 ${Number(step.intent.original_fraction) * 100}%（按最小步长向下取整）` : step.intent.lots ? `${step.intent.lots} 手` : "保持原数量"}</dd></div>
+        {step.module === "protection" && step.intent.tp != null && <div><dt>券商止盈</dt><dd>{Number(step.intent.tp) ? `${step.intent.tp} · 整张票全部余仓` : "清除"} · 保留现有止损</dd></div>}
+        {step.retain_broker_tp && <div><dt>券商止盈</dt><dd>保留已有 TP</dd></div>}
+        {step.target_lots && <div><dt>每笔手数</dt><dd>{Object.values(step.target_lots).map(v=>`${price(v)} 手`).join(" / ")}</dd></div>}
         {step.intent.original_fraction && <div><dt>分批手数不足</dt><dd>{step.intent.small_share_policy === "close_remaining" ? "本步骤平全部余仓" : "跳过本次入场"}</dd></div>}
         {step.condition?.drawing && <div><dt>画线退出</dt><dd>{step.condition.drawing.alert_id} · v{step.condition.drawing.version} · {step.condition.drawing.mode === "close" ? "收盘" : "盘中"}</dd></div>}
         {(step.intent.position_step || step.intent.ticket) && <div><dt>订单</dt><dd>{step.intent.position_step ? spec.attached ? `#${spec.attached.ticket}` : spec.external?.[step.intent.position_step] ?
@@ -135,16 +148,26 @@ function PlanBrokerOrders({ review, openOrder }: { review: NonNullable<Plan["bro
     {review.orders.map(order => <Button type="button" variant="outline" key={order.ticket} onClick={() => openOrder(order)}>
       <span><strong>{order.symbol} · {order.status === "pending" ? "挂单" : "持仓"}</strong>
         <small>#{order.ticket} · {order.order_type.replaceAll("_", " ")} {displayDecimal(order.lots, Math.max(2, decimalPlaces(order.lots)))} 手</small>
-        <small>券商止损 {order.sl && Number(order.sl) === 0 ? "未设" : price(order.sl)}</small></span>
+        <small>SL {Number(order.sl) ? price(order.sl) : "未设"} · TP {Number(order.tp) ? price(order.tp) : "未设"}</small></span>
       <ChevronRight aria-hidden="true" />
     </Button>)}
   </section>;
 }
 
+const splitPhases: Record<string,string> = { waiting:"待发送", accepted:"待发送", dispatched:"等待券商确认",
+  executing:"等待券商确认", unknown:"待核对", unverified:"等待券商快照", pending:"已挂单", filled:"已成交",
+  rejected:"已拒绝", expired:"已过期", skipped:"未发送", needs_review:"待核对", cancelling:"待撤单确认",
+  cancelled:"已撤单", closed:"已平仓" };
+const splitReasons: Record<string,string> = { SPLIT_FIRST_FAILED:"首张票失败", ENTRY_DEADLINE:"已超过入场期限",
+  DEVIATION_LIMIT:"报价超出批准偏差", MARGIN_LIMIT:"可用保证金不足", ACCOUNT_RISK_LIMIT:"超过账户风险限额",
+  entry_command_failed:"券商拒绝入场", expiry_cancellation_failed:"撤单未获确认" };
+
 type PlanPage="main"|"timeline"|"positions"|"versions";
-export default function TradingPlanSheet({ cached,online,page,navigate,currency, openPlan, manage, accountLabel, accountId, plan, disabled, draftDisabled, changed, updated, busyChanged, dirtyChanged, openOrder, openLogs, session }: {
+export default function TradingPlanSheet({ cached,online,page,navigate,currency, exitSources, openPlan, manage, editDraft, accountLabel, accountId, plan, disabled, draftDisabled, changed, updated, busyChanged, dirtyChanged, openOrder, openLogs, session }: {
   cached?:boolean;online:boolean;page:PlanPage; navigate(page:PlanPage):void; currency:string; openPlan(id:string):void; manage?(draft:boolean,ticket?:string,join?:boolean):void; accountLabel: string; accountId: string; plan: Plan; disabled: boolean; draftDisabled: boolean; changed(): void; updated(plan: Plan): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
+  editDraft(plan: Plan): void;
   session: TradingSession;
+  exitSources?:Record<string,CaptureSource>;
 }) {
   const [release,setRelease]=useState<ReleaseReview>();
   const [adjusting, setAdjusting] = useState<Plan>();
@@ -186,7 +209,8 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
   const archiveExpired = !["unknown", "waiting"].includes(tone) && canArchiveExpiredPlan(plan, now);
   const archiveAction = freshDraft || archiveExpired ||
     (deferredArchive && (["approved", "stopped", "expired"].includes(plan.state) || w?.status === "needs_review"));
-  const waitingForApproval = unapprovedRevision && !draftExpired;
+  const unbound = isUnboundManagement(plan);
+  const waitingForApproval = unapprovedRevision && !draftExpired && !unbound;
   const hasApprovedRevision = unapprovedRevision && plan.approved_version != null;
   const stopped = plan.state === "stopped";
   const paused = plan.state === "paused_entries";
@@ -209,7 +233,7 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
   const batch = !!(Object.keys(plan.spec.positions??{}).length || Object.keys(plan.spec.external??{}).length);
   const initial = !batch && !plan.approved_version && plan.spec.schema_version===2 && !deferredDraft;
   const reviewing = waitingForApproval && (hasApprovedRevision || batch) && plan.spec.schema_version === 2;
-  const editable = !unapprovedRevision && !step?.condition?.capture && !!step && !!plan.approved_version &&
+  const editable = !unapprovedRevision && !plan.spec.split_entry && !step?.condition?.capture && !!step && !!plan.approved_version &&
     ["active", "paused_entries", "approved", "expired"].includes(plan.state) &&
     review?.orders.filter(o => o.status === "position").length === 1;
   const amendmentKey = JSON.stringify([accountId, plan.id]);
@@ -240,6 +264,9 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
   </div>;
   if (adjusting || pendingAmendment) return <PlanAdjustment summary={spec => <PlanSummary spec={spec} showTitle={false}/>}
     plan={adjusting ?? plan} accountId={accountId} accountLabel={accountLabel} attempt={pendingAmendment}
+    ruleContext={review?.orders[0] && {symbol:review.orders[0].symbol,side:review.orders[0].order_type,
+      source:exitSources?.[review.orders[0].symbol],currency,
+      targets:[{value:review.orders[0].ticket,label:`#${review.orders[0].ticket}`}]}}
     remember={async attempt => {
       if (!attempt) {
         if (pendingAmendment) setAdjusting(current => current ?? plan);
@@ -272,9 +299,9 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
       {hasApprovedRevision && plan.approved_spec && <TradingDisclosure title="当前批准的规则" meta={`v${plan.approved_version}`}>
         <PlanSummary spec={plan.approved_spec} showTitle={false} />
       </TradingDisclosure>}
-      <TradingDisclosure title="规则模板" meta={plan.spec.template_source ? "源版本 v"+plan.spec.template_source.version : undefined}>
+      {!unbound && <TradingDisclosure title="规则模板" meta={plan.spec.template_source ? "源版本 v"+plan.spec.template_source.version : undefined}>
         <PlanTemplates key={plan.id+plan.version} accountId={accountId} plan={plan} disabled={disabled||busy}/>
-      </TradingDisclosure>
+      </TradingDisclosure>}
     </div>
   </div>;
 
@@ -337,7 +364,7 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
       </div>
     </section>}
 
-    {review && <div className="trading-review plan-sheet-review">
+    {review && !unbound && <div className="trading-review plan-sheet-review">
       {Object.entries(review.quantity_difference).map(([ticket, lots]) => <p role="alert" key={ticket}>#{ticket} 数量待核对，差额 {lots} 手</p>)}
       {Object.keys(review.protection_conflicts).map(ticket => <p role="alert" key={ticket}>#{ticket} 保护与确认值不一致</p>)}
       {tone !== "unknown" && !!review.unresolved_commands.length && <p role="alert">待核对指令 {review.unresolved_commands.length} 条</p>}
@@ -347,10 +374,27 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
       <strong>{c.evidence.exit_triggered ? stopped ? "分笔退出中断 · 请重新审阅余仓" : "分笔退出中" : "分笔退出记录"}</strong>
       <ExitReceipts items={c.evidence.targets!}/>
     </section>)}
+    {!!plan.split_entries?.length && <section className="plan-detail-card" aria-label="拆票执行">
+      <h3>拆票执行</h3>
+      <dl className="mobile-facts">{plan.split_entries.map((leg,index)=><div key={leg.step_id}>
+        <dt>{index === 0 ? "券商止盈票" : "余量票"} · {price(leg.lots)} 手</dt>
+        <dd>{splitPhases[leg.state] ?? leg.state}{leg.ticket && ` · #${leg.ticket}`}
+          {leg.reason && <small>{splitReasons[leg.reason] ?? leg.reason}</small>}
+        </dd>
+      </div>)}</dl>
+    </section>}
+    {unbound && plan.spec.management_rules && <section className="plan-detail-card">
+      <strong>{plan.spec.management_rules.symbol} · {plan.spec.management_rules.side === "buy" ? "多仓" : "空仓"}</strong>
+      {plan.spec.management_rules.rules.map((rule,index) => <p key={index}>
+        {rule.unit === "r" ? `盈利 ≥ ${rule.value}R` : `价格 ${rule.unit === "above" ? "≥" : "≤"} ${rule.value}`}
+        {" · "}{rule.action === "be" ? "移至保本" : rule.action === "stop" ? "收紧至 " + rule.stop :
+          rule.action === "all" ? "平全部余仓" : "平原仓 " + rule.percent + "%"}
+      </p>)}
+    </section>}
     {waitingForApproval && <ManualReview review={impact} checked={checked} acknowledge={v=>setAccepted(v?impact?.impact_digest:undefined)}
         locked={busy}/>}
     {waitingForApproval && <section className="plan-detail-card" aria-label="待批准规则">
-      {initial?<PlanSummary spec={plan.spec} showTitle={false}/>:<PlanReviewFacts spec={plan.spec} />}
+      {initial || plan.spec.split_entry?<PlanSummary spec={plan.spec} showTitle={false}/>:<PlanReviewFacts spec={plan.spec} />}
     </section>}
     {!overview && review && !!review.orders.length && <PlanBrokerOrders review={review} openOrder={openOrder} />}
     {showWatchPrices && <dl className="plan-sheet-facts">
@@ -380,8 +424,10 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
         {!archiveAction && <Button variant="outline" disabled={disabled || busy} onClick={() => void act("archive", key => trading.control(accountId, plan, "archive", key))}>核对后归档</Button>}
       </div></TradingDisclosure>}
     </div>
-    {plan.state !== "archived" && (overview || editable || waitingForApproval || (canActivate && !filledEntry) || archiveAction || error) &&
+    {plan.state !== "archived" && (unbound || overview || editable || waitingForApproval || (canActivate && !filledEntry) || archiveAction || error) &&
     <div className="trading-actions mobile-sheet-actions plan-actions oms-actions" data-market-draft={marketDraft && !draftExpired}>
+      {unbound && manage && <Button disabled={disabled || busy} onClick={() => manage(false,undefined,true)}>加入持仓</Button>}
+      {unbound && <Button variant="outline" disabled={draftDisabled || busy} onClick={() => editDraft(plan)}>编辑草稿</Button>}
       {error && <p role="alert" className="mobile-inline-error">{error}</p>}
       {quoteNotice && <p role="status" className="plan-sheet-muted draft-quote-notice">{quoteNotice}</p>}
       {overview && <Button variant="outline" onClick={()=>navigate("positions")}>管理持仓</Button>}

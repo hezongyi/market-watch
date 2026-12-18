@@ -6,6 +6,7 @@ import { displayTime } from "../displayTime";
 import { displayDecimal, money, price } from "./format";
 import { phases, type Plan, type RuleFact } from "./trading";
 import { pnlDecimal, summarizePnl } from "./orderPnl";
+import { triggerNames } from "./PositionRules";
 import "./plan-overview.css";
 
 const modules = [
@@ -16,7 +17,8 @@ const labels:Record<string,string> = {...phases,completed:"已完成",waiting:"�
 function status(rule:RuleFact) {
   if(rule.quantity_issue)return "手数待核对";
   if(rule.reason==="MANUAL_REDUCTION")return "手工减仓已停用";
-  if(rule.reason==="ALREADY_PROTECTED")return "保留原止损";
+  if(rule.reason==="ALREADY_PROTECTED")return rule.trigger_kind==="broker_tp"?"保留券商止盈":"保留原止损";
+  if(rule.reason==="TIME_R_NOT_MET")return "未满足退出条件";
   if(rule.reason==="REDUCTION_PRIORITY"||rule.reason==="CLOSE_PRIORITY"||rule.reason==="GROUP_EXIT_PRIORITY")return "已跳过";
   return labels[rule.state]??"待核对";
 }
@@ -49,7 +51,7 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
   const rules=plan.rules??[];
   const eligible=rules.filter(r=>r.ticket && orders.some(o=>o.ticket===r.ticket));
   function distance(r:RuleFact) {
-    if(!r.quote)return Infinity;
+    if(!r.quote||r.trigger_kind)return Infinity;
     const diff=(Number(r.level)-Number(r.quote))*(r.comparison==="≥"?1:-1);
     return Math.max(0,diff);
   }
@@ -67,6 +69,11 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
   const pnlSummary=summarizePnl(orders);
   const pnl=pnlSummary.missing?null:Number(pnlDecimal(pnlSummary.total));
   const reveal=(r:RuleFact)=>{select(r.ticket!);expand(r.module);};
+  const condition=(r:RuleFact)=>r.trigger_kind
+    ? [r.exit_condition?.candle?.timeframe,triggerNames[r.trigger_kind],r.level,
+      r.exit_condition?.execute_at && displayTime(r.exit_condition.execute_at),
+      r.exit_condition?.after_bars && `第 ${r.exit_condition.after_bars} 根`].filter(Boolean).join(" · ")
+    : `${r.side} ${r.comparison} ${quotePrice(r.level,r)}`;
   return <div className="oms-overview">
     <section className="hero" aria-label="计划状态">
       {plan.state==="paused_entries" && <div className="pause-note">已暂停新增入场 · 已有持仓的管理规则继续有效</div>}
@@ -80,7 +87,7 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
           {cached?"上次记录":next.state==="stale"?"等待最新报价":distance(next)===0?"已到价 · 等待核对":"下一步"}{orders.length>1&&" · #"+next.ticket}</span>
           {progress&&<span className="muted">{cached?"上次":"当前"} <b className="blue">{value.toFixed(2)}R</b></span>}</span>
         <span className="focusTitle">{next.close_lots?"平仓 "+displayDecimal(next.close_lots,2)+" 手":describe(next,plan)}<ChevronRight size={19}/></span>
-        <span className="muted"><span>{next.side} {next.comparison} <b>{quotePrice(next.level)}</b></span>
+        <span className="muted"><span>{condition(next)}</span>
           {next.quote&&<span>{cached?"上次":"当前"} {quotePrice(next.quote)}</span>}</span>
         {progress&&<>
           <span className="track" style={{"--progress":Math.max(0,Math.min(1,value/goal))*100+"%"} as CSSProperties}
@@ -105,7 +112,7 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
         const rule=items.find(r=>r.state==="waiting")??items[0];
         const entry=key==="entry";
         const hint=onAdd&&key==="protection"?"券商止损 "+ticketPrice(current.sl):entry?ticketPrice(current.open_price)+" · "+displayDecimal(current.lots,2)+" 手":key==="protection"&&protectedNow&&rule&&["succeeded","completed"].includes(rule.state)&&items.length===1?((Number(current.sl)===Number(current.open_price)?"保本":"已保护")+" · 止损 "+ticketPrice(current.sl)):items.map(r=>
-          (targetR(r,plan)?targetR(r,plan)+"R":r.side+" "+r.comparison+" "+price(r.level))+" "+describe(r,plan)).join(" · ");
+          (targetR(r,plan)?targetR(r,plan)+"R":condition(r))+" "+describe(r,plan)).join(" · ");
         return <div className="rule" key={key}>
           <button className="row" type="button" data-tone={entry||["succeeded","completed"].includes(rule?.state)?"done":rule?.state} disabled={!entry&&!rule} aria-expanded={expanded===key}
             onClick={()=>expand(expanded===key?"":key)}>
@@ -115,7 +122,12 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
           {expanded===key&&<div className="proof">
             {entry&&<p>#{ticket} · {current.symbol} · {current.order_type==="buy"?"买入":"卖出"} · 当前余量 {price(current.lots)} 手</p>}
             {items.map(r=><div key={r.step_id}><b>{status(r)} · {describe(r,plan)}</b>
-              <p>{r.side} {r.comparison} {quotePrice(r.level,r)}{r.quote&&" · 报价 "+quotePrice(r.quote,r)}</p>
+              <p>{condition(r)}{r.quote&&" · 报价 "+quotePrice(r.quote,r)}</p>
+              {r.current_tp!=null&&<p>券商 TP {Number(r.current_tp)?price(r.current_tp):"未设"} · SL {price(current.sl)}</p>}
+              {r.trail&&<p>{r.trail.bar_end&&displayTime(r.trail.bar_end,true)+" · "}
+                {r.trail.state==="armed"?"等待下一根确认收盘":r.trail.state==="preserved"?"保留止损 "+price(r.trail.previous_sl):
+                  r.trail.state==="confirmed"?"券商止损已更新至 "+price(r.trail.stop):
+                  "目标止损 "+price(r.trail.stop)+" · "+(labels[r.trail.state]??"待核对")}</p>}
               {r.close_lots&&<p>按当前余量预计平仓 {displayDecimal(r.close_lots,2)} 手，执行时重新核对。</p>}
               {r.quantity_issue&&<p>减仓量或余仓不符合券商手数限制，请调整退出规则。</p>}
               {r.initial_sl&&<p>入场 {price(r.entry)} · 风险基准止损 {price(r.initial_sl)}</p>}

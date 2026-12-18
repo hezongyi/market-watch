@@ -1,4 +1,5 @@
 import { ChevronRight, ShieldCheck } from "lucide-react";
+import { Button } from "../components/ui/button";
 import { netProfit, pnlDecimal, summarizePnl } from "./orderPnl";
 import { decimalPlaces, displayDecimal, money, price } from "./format";
 import { orderTypes, plansForTicket, type Account, type Order, type Plan } from "./trading";
@@ -32,14 +33,15 @@ function PositionPrices({ order, quote, tickSize }: {
 
 type OrderListProps = { orders: Order[]; snapshot: Snapshot; plans?: Plan[]; onSelect(order: Order): void };
 
-function PositionSummary({ positions, complete, outdated }: {
-  positions: Order[]; complete: boolean; outdated: boolean;
+function PositionSummary({ positions, complete, outdated, onOpen }: {
+  positions: Order[]; complete: boolean; outdated: boolean; onOpen(): void;
 }) {
   const { total, gain, loss, missing } = summarizePnl(positions);
   const known = positions.length > missing;
   const gross = gain - loss;
   const split = known && gross > 0n && !missing && complete;
   return <section className="position-summary" aria-label="持仓盈亏汇总">
+    <Button type="button" variant="plain" className="position-summary-open" aria-label="查看盈亏分布" onClick={onOpen}>
     <div className="position-total">
       <span>{!known || (complete && !missing) ? "持仓净浮盈亏" : "已知净浮盈亏"}</span>
       <strong>{known ? <Profit value={pnlDecimal(total)} /> : "待补齐"}</strong>
@@ -57,11 +59,12 @@ function PositionSummary({ positions, complete, outdated }: {
       {[!complete && "快照不完整", known && missing > 0 && `${missing} 笔盈亏未知，未计入合计`,
         outdated && "数据待更新"].filter(Boolean).join(" · ")}
     </small>}
+    </Button>
   </section>;
 }
 
-export function TradingOrderList({ orders, snapshot, plans, complete, partial, outdated, onSelect }:
-  OrderListProps & { complete: boolean; partial: boolean; outdated: boolean }) {
+export function TradingOrderList({ orders, snapshot, plans, complete, partial, outdated, onSelect, onOpenPnl }:
+  OrderListProps & { complete: boolean; partial: boolean; outdated: boolean; onOpenPnl(): void }) {
   const positions = orders.filter(order => order.status === "position");
   const pending = orders.filter(order => order.status === "pending");
   function group(title: string, metric: string, rows: Order[]) {
@@ -75,7 +78,7 @@ export function TradingOrderList({ orders, snapshot, plans, complete, partial, o
     </section>;
   }
   return <>
-    {!!positions.length && <PositionSummary positions={positions} complete={complete} outdated={outdated} />}
+    {!!positions.length && <PositionSummary positions={positions} complete={complete} outdated={outdated} onOpen={onOpenPnl} />}
     {group("持仓", "净浮盈亏", positions)}
     {group("挂单", "挂单价", pending)}
   </>;

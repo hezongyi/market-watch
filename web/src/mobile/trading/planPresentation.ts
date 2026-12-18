@@ -52,12 +52,18 @@ export function isDeferredEntryDraft(p: Plan) {
       Object.keys(p.spec.external ?? {}).length) return false;
   const first = p.spec.steps[0];
   if (first?.intent.action !== "open") return false;
+  if (p.spec.split_entry) return true;
   return p.spec.schema_version !== 2 ? !!first.condition?.capture :
     first.module === "entry" && (!first.condition || first.condition.kind === "immediate") &&
     /^(buy|sell)_(limit|stop)$/.test(first.intent.order_type ?? "");
 }
 
+export function isUnboundManagement(p: Plan) {
+  return isUnapprovedDraft(p) && !!p.spec.management_rules && !p.spec.steps.length;
+}
+
 export function draftDeadline(p: Plan) {
+  if (isUnboundManagement(p)) return Infinity;
   return isUnapprovedDraft(p) ? p.spec.entry_deadline ?? p.spec.expires_at : p.spec.expires_at;
 }
 
@@ -80,6 +86,8 @@ export function planPresentation(p: Plan): Presentation {
     return { group:"ended", tone:"ended", label:"已解除托管", detail:"券商止损与止盈保留" };
   if (state === "transferred")
     return { group:"ended", tone:"ended", label:"已转交", detail:"管理权已转出" };
+  if (isUnboundManagement(p))
+    return { group:"attention", tone:"draft", label:"待加入持仓", detail:"加入持仓后可审阅并启用" };
   if (!pending && isUnapprovedDraft(p) && draftDeadline(p) <= Date.now())
     return { group: "attention", tone: "ended", label: "草稿已过期", detail: "未发单 · 可归档" };
   if (!pending && state === "stopped" && canArchiveExpiredPlan(p))
@@ -91,6 +99,12 @@ export function planPresentation(p: Plan): Presentation {
   if (w?.status === "needs_review" || Object.keys(review?.quantity_difference || {}).length ||
       Object.keys(review?.protection_conflicts || {}).length || (review?.unresolved_commands?.length && !pending))
     return { group: "attention", tone: "review", label: "待核对", detail: reasons[w?.reason || ""] || "核对券商订单和保护" };
+  const split = p.split_entries;
+  if (split?.some(leg => leg.state === "needs_review"))
+    return { group: "attention", tone: "review", label: "拆票待核对", detail: "查看各张票的券商状态" };
+  if (["active", "paused_entries"].includes(state) && split?.[0].state === "filled"
+      && ["rejected", "expired", "skipped", "cancelled"].includes(split[1]?.state))
+    return { group: "attention", tone: "review", label: "仅首张票成交", detail: "已成交仓位按批准规则管理，可查看余量未入场原因" };
   if (failedEntry && !review?.orders.length && !p.managed_positions?.length &&
       (state === "stopped" || state === "active")) {
     const code = String(failedEntry.result?.code || "");

@@ -17,6 +17,7 @@ from sqlalchemy import select
 def snapshot():
     at = now_ms()
     return s.Snapshot(ticket_identity_v1=True, file_ticket_identity_v1=True, pending_fill_identity_v1=True,
+        pending_expiry_v1=True, split_pending_expiry_v1=True, pending_expiry_receipt_v1=True,
         broker_credit="0", closed_net="0", cash_operations=[], broker_clock=at // 1000, identity={"broker": "mock", "server": "demo", "login": "123456",
         "environment": "demo", "currency": "USD", "terminal_id": "isolated-mock"},
         sequence=1, captured_at=at, ea_online=True, broker_online=True, trading_allowed=True,
@@ -122,6 +123,29 @@ def test_active_plans_are_returned_before_ended_uuid_pages(database, account_id)
         assert result["page"]["plans_total"] == 22
         assert result["page"]["next_plan_offset"] == 20
         assert result["plans"][0]["id"] == active_id
+
+
+def test_rejected_entry_is_returned_before_generic_active_plans(database, account_id):
+    spec = {"title": "fixture", "expires_at": now_ms() + 60_000,
+            "max_account_risk_usd": "5", "steps": []}
+    with database.begin() as db:
+        for index in range(20):
+            plan_id = f"00000000-0000-0000-0000-{index:012d}"
+            db.add(m.Plan(id=plan_id, account_id=account_id, version=1, approved_version=1, state="active"))
+            db.add(m.Revision(plan_id=plan_id, version=1, account_id=account_id,
+                spec=spec, digest=digest([plan_id])))
+        rejected_id = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+        db.add(m.Plan(id=rejected_id, account_id=account_id, version=1, approved_version=1, state="stopped"))
+        db.add(m.Revision(plan_id=rejected_id, version=1, account_id=account_id,
+            spec=spec, digest=digest([rejected_id]), approved_at=now_ms()))
+        db.add(m.Command(id="rejected-entry", account_id=account_id, request_id="rejected-entry",
+            plan_id=rejected_id, version=1, step_id="entry", intent_hash=digest("rejected-entry"),
+            payload={"action": "open", "symbol": "EURUSD", "order_type": "buy"},
+            state="rejected", generation=1, expires_at=now_ms(), result={"code": "RISK_LIMIT"}))
+    with database.begin() as db:
+        result = service.state(db, service.account(db, account_id))
+        assert result["page"]["plans_total"] == 21
+        assert rejected_id in {plan["id"] for plan in result["plans"]}
 
 
 def test_http_mcp_retry_has_one_durable_command(database, account_id):

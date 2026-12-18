@@ -54,6 +54,8 @@ class MockTerminal:
                           "lots": payload["lots"], "open_price": payload["price"], "sl": payload["sl"],
                           "tp": payload.get("tp", "0"), "broker_time": "mock-native", "commission": "0",
                           "swap": "0", "profit": "0", "status": "position" if payload["order_type"] in {"buy", "sell"} else "pending"}
+                if payload.get("pending_until"):
+                    target["expiration"] = int(payload["pending_until"]) // 1000 * 1000
                 snap["orders"].append(target)
             elif not target:
                 raise ValueError("Ticket conflict")

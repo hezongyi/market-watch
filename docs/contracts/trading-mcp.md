@@ -189,6 +189,8 @@ until the evidence agrees. Chart period selection has no effect on the execution
 
 ## v2.3 单持仓换版
 
+只配置保护或平仓时，可用同一个 `trading_save_plan` 保存待加入持仓的计划。设置 `spec.schema_version=2`、`steps=[]` 和 `management_rules={symbol, side, hours, rules}`。规则的 `unit` 为 `r`、`above` 或 `below`，`action` 为 `be`、`stop`、`part` 或 `all`。阈值 `value`、保护价 `stop` 和减仓百分比 `percent` 使用字符串。此版本可读取，审阅返回 `HOLDINGS_REQUIRED`。加入持仓时仍保存到原计划 ID，为选中的持仓设置 `positions` 或 `external`，并提交具体的保护或平仓步骤以及管理截止时间。沿用逐笔审阅和手机审批流程。
+
 同一账户上，`trading_save_plan` 使用 `plan_id` 和最新 `expected_version` 保存候选修订。显式指定 `spec.schema_version=2` 及每步 `module`。原始成交步骤保持不变，`rule_id` 由服务分配。已存在的规则只有本计划可以引用。旧草稿仍使用原摘要和批准入口。
 
 `trading_preview_plan` 返回候选 `digest`、生效版 `approved_version`、持仓结构与管理代次、`steps`、`removed`、`immediate`、`issues`。可复验时返回 `review_digest`。只允许在登录手机会话通过 CSRF 校验后调用 `POST /api/trading/plans/{plan_id}/apply`。请求携带相同的 `plan_id`、`account_id`、`version`、`approved_version`、`digest`、`review_digest` 和 `idempotency_key`。同一请求重试取回原结果。版本过期或持仓、管理关系、即时动作变更时重新预览并交由用户确认。
@@ -233,3 +235,13 @@ until the evidence agrees. Chart period selection has no effect on the execution
 `trading_save_plan` 的第二版计划可以显式设置 `spec.group_external=true`。仅对本稿 `external` 中至少两笔同账户、同品种、同方向的新接管持仓有效。缺省逐笔建组。已有 `positions` 保留原交易组，转交不会重写历史。预览返回 `group_external`，批准按同一摘要复核。归组不产生券商指令，组额度和执行规则仍须单独审阅。
 
 `trading_plan_history` 每个计划的 `positions` 提供当前页已关联持仓的开仓来源、票号链、管理代次和已确认的保护调整。管理时间与回执为 UTC 毫秒，券商时间保留原值。筛选区间只限定平仓事实与净额。多个计划参与同一持仓时，使用顶层去重汇总。
+
+### v2.3 平仓规则与分拆入场
+
+- 平仓计划继续通过 `trading_save_plan` 写入，`schema_version=2`。用 `module="exit"` 配置退出，`module="protection"` 配置券商止盈或移动保护。每个条件、持仓范围和执行动作都必须落在同一份待审阅 spec 内，MCP 可保存及调用 `trading_preview_plan`，批准和派发仍由手机完成。
+- 执行报价价位使用 `condition.kind="at_or_above"` 或 `"at_or_below"`，`source="mt4_exit_v1"` 表示多仓比较 Bid、空仓比较 Ask，含等号。R 价位使用 `source="mt4_r_v1"`，风险基准为最初确认的入场价与初始止损。平仓手数由 `intent.lots` 指定，原仓比例由 `intent.original_fraction` 指定，全部余仓由 `intent.close_remaining=true` 指定。服务端按真实合约步长预览实际执行量和余量。
+- H4/D1 已收盘条件使用 `source="managed_exit_v1"`。`close_above`、`close_below` 和 `net_profit` 携带 `managed_exit.candle` 或整组净值条件；`at_time` 携带 UTC 毫秒 `execute_at`；`after_bars` 携带 `candle` 与 `after_bars`，可选 `below_r`。趋势线使用 `line_above` 或 `line_below`，在 `managed_exit.points` 提供两个已确认 K 线锚点。图表取价产生的固定阈值仍按 `mt4_exit_v1` 执行，不会把浏览器显示价格作为券商成交价。
+- 逐笔退出将同一规则绑定到 `intent.position_step`。显式整组退出传 `trigger`、`targets` 和 `exit_scope="selected_positions"`。`targets` 是计划内获批的逻辑持仓别名，`target_lots` 可为各目标指定固定数量。触发后冻结获批名单及数量，逐笔派发、核对回执和换票后的余量。计划外持仓或新开的入场不会自动加入。
+- 券商原生止盈不是持续观察的价格条件。以 `module="protection"`、`condition.kind="immediate"` 和仅含 `intent.tp` 的 `modify` 请求设置或清除 TP。它作用于整张票的当前余量，预览确认每张目标票并保留现有 SL，直到 MT4 回执与后续快照都核实后才显示生效。仅开启一个退出执行权，切换券商 TP 与 OMS 到价平仓时重新审阅。
+- 拆分市价入场使用 `spec.split_entry="broker_tp_v1"`，需要两条连续的 `module="entry"` 即时入场步骤和共享 `entry_deadline`。两腿的账户、品种、方向、合约版本和市场参考价一致，数量与初始止损分别核算。第一腿设置独立券商 TP，第二腿的 TP 必须不同或省略。手机审批摘要显示两腿数量、总风险与保证金。服务端先派发第一腿，只有身份核对的成交事实确认后才派发第二腿；未知结果不会重复发送，第二腿被拒后第一腿仍由计划管理。挂单拆分需要当前 EA 提供 `split_pending_expiry_v1`。
+- MCP 不提供计划批准或执行权限。测试与人工操作遵循同一审批摘要、版本、幂等和账户隔离检查。

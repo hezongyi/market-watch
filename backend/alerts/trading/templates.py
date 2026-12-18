@@ -17,6 +17,10 @@ def recipe(spec, modules):
     chosen = [s for s in spec.steps if not modules or module_of(s) in modules]
     if not chosen or set(modules) - {module_of(s) for s in chosen}:
         fail("EMPTY_TEMPLATE","请选择计划中已有的模块")
+    if (spec.split_entry and any(step.module == "entry" for step in chosen)) or any(
+           step.condition.managed_exit or step.exit_scope or step.retain_broker_tp
+           or (step.intent.action == "modify" and step.intent.tp is not None) for step in chosen):
+        fail("UNSUPPORTED_TEMPLATE_RULE", "含绑定行情、券商止盈或指定持仓范围的规则，请在计划中配置")
     aliases = {s.id:"rule"+str(i+1) for i,s in enumerate(chosen)}
     slots = {}
     fields = {"symbol","rule_version","risk_limits","expires_at"}

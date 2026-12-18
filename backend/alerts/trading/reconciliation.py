@@ -98,6 +98,16 @@ def broker_review(acct, commands):
             "unresolved_commands": [c.id for c in commands if c.state in ACTIVE]}
 
 
+def split_exposure_tickets(commands, snapshot):
+    origins, live, _, gaps, _ = inventory(commands, snapshot)
+    if any(ticket in gaps or not matches(origins[ticket][0], row, command_id=origins[ticket][1].id)
+           for ticket, row in live.items()):
+        from .domain import fail
+
+        fail("GROUP_RISK_UNKNOWN", "拆票组内持仓身份或数量待核对")
+    return live.keys()
+
+
 def snapshot_exposure(snapshot):
     account = SimpleNamespace(snapshot=snapshot, identity=snapshot["identity"])
     rules = {r["symbol"]: r for r in snapshot["instruments"]}
@@ -166,8 +176,19 @@ def record_snapshot(db, acct, snapshot, *, check_protection=True):
                             risk = "fill_exceeds_step_budget"
                         opening_revision = db.get(m.Revision, (opening.plan_id, opening.version))
                         group_budget = opening_revision.spec.get("group_budget_usd")
-                        if risk is None and group_budget and amounts[ticket] > Decimal(group_budget):
-                            risk = "fill_exceeds_group_budget"
+                        if risk is None and group_budget:
+                            group_risk = amounts[ticket]
+                            if opening_revision.spec.get("split_entry"):
+                                try:
+                                    members = split_exposure_tickets(commands, snapshot)
+                                    if any(member in unavailable for member in members):
+                                        risk = "fill_group_risk_unknown"
+                                    else:
+                                        group_risk = sum((amounts[member] for member in members), Decimal(0))
+                                except CapabilityError:
+                                    risk = "fill_group_risk_unknown"
+                            if risk is None and group_risk > Decimal(group_budget):
+                                risk = "fill_exceeds_group_budget"
                         # Aggregate risk is checked at the fill and while an aggregate conflict is open.
                         # Later independent plans retain their own account ceiling.
                         prior = prior_conflicts.get(ticket, {}).get("reason")
@@ -195,7 +216,7 @@ def record_snapshot(db, acct, snapshot, *, check_protection=True):
                     original, fill, command_id=cmd.id):
                 from .positions import fill as record_fill
                 if fill["status"] == "position":
-                    record_fill(db, cmd, fill)
+                    record_fill(db, cmd, fill, snapshot=snapshot)
                 event(db, acct, "broker_entry_filled", {"order": fill}, key="fill:" + cmd.id,
                       plan_id=plan_id, command_id=cmd.id)
             for index, order in enumerate(rows):

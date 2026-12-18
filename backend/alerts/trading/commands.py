@@ -71,6 +71,12 @@ def register(db, acct, plan, spec, step, payload, *, at, request_id, command_ste
         target = next(o for o in acct.snapshot["orders"] if o["ticket"] == payload["ticket"])
         payload = {**payload, "expected_identity": digest([target["ticket"], target["order_type"],
                    target.get("open_time") or target["broker_time"]])}
+        if payload["action"] == "modify" and spec.schema_version == 2:
+            evidence = {**evidence, "expected_modification": {
+                "ticket": target["ticket"], "status": target["status"], "lots": target["lots"],
+                "open_price": payload.get("price", target["open_price"]),
+                "sl": payload.get("sl", target["sl"]), "tp": payload.get("tp", target["tp"]),
+            }}
     if adds_risk(payload):
         if plan.state == "paused_entries":
             fail("ENTRIES_PAUSED", "New entries are paused")

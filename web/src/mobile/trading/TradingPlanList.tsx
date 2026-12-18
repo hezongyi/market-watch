@@ -7,7 +7,7 @@ import type { Plan } from "./trading";
 const icons = { unknown: SearchCheck, review: SearchCheck, blocked: CircleAlert, draft: FilePenLine, waiting: Clock3,
   protect: ShieldCheck, paused: CirclePause, ended: CircleCheck };
 
-export default function TradingPlanList({ plans, attentionPlanIds = new Set<string>(), open }: { plans: Plan[]; attentionPlanIds?: Set<string>; open(plan: Plan): void }) {
+export default function TradingPlanList({ plans, attentionPlanIds = new Set<string>(), countReady = true, open }: { plans: Plan[]; attentionPlanIds?: Set<string>; countReady?: boolean; open(plan: Plan): void }) {
   const rows = plans.map(plan => ({ plan, ...(attentionPlanIds.has(plan.id)
     ? {group:"attention" as const,tone:"review" as const,label:"待核对",detail:"核对券商订单和保护"}
     : planPresentation(plan)) }));
@@ -38,7 +38,7 @@ export default function TradingPlanList({ plans, attentionPlanIds = new Set<stri
     });
     return group === "ended" || group === "paused"
       ? <details className="plan-collapsible" data-trading-group={group}>
-          <summary><span>{title}</span><small>{items.length}</small><span aria-hidden="true">›</span></summary>{content}
+          <summary><span>{title}</span><small>{countReady ? items.length : "…"}</small><span aria-hidden="true">›</span></summary>{content}
         </details>
       : <section data-trading-group={group} className="plan-group"><h3>{title} <small>{items.length}</small></h3>{content}</section>;
   }

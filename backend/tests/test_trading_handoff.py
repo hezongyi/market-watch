@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 from alerts.capabilities.context import CapabilityError
 from alerts.storage import now_ms
-from alerts.trading import management, positions, service
+from alerts.trading import entry_preparation, management, positions, service
 from alerts.trading import models as m
 from alerts.trading import schemas as s
 from alerts.trading.domain import order_hash
@@ -97,6 +97,44 @@ def test_handoff_then_partial_exit(database, account_id, tmp_path):
     terminal.close()
 
 
+def test_unbound_management_requires_holdings_before_apply(database, account_id):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        order = external_order("10")
+        definition = dict(symbol=order["symbol"], side=order["order_type"], hours=24,
+                          rules=[dict(unit="r", value="2", action="part", percent="50")])
+        unbound = dict(spec(), schema_version=2, management_rules=definition, steps=[])
+        draft = service.save_plan(db, acct, s.SavePlan(account_id=acct.id, expected_version=0,
+            idempotency_key="unbound", spec=unbound))
+        plan = db.get(m.Plan, draft["id"])
+        assert draft["state"] == "draft" and draft["approved_version"] is None
+        check = service.preview(db, acct, plan)
+        assert check["issues"] == ["HOLDINGS_REQUIRED"] and "review_digest" not in check
+        assert entry_preparation.review(db, acct, plan)["issues"] == ["NOT_ENTRY_DRAFT"]
+        with pytest.raises(CapabilityError, match="独立挂单"):
+            entry_preparation.approve(db, acct, s.ApprovePlan(account_id=acct.id, plan_id=plan.id,
+                version=1, digest=draft["digest"], idempotency_key="unbound-entry"))
+        with pytest.raises(CapabilityError, match="HOLDINGS_REQUIRED"):
+            service.apply_plan(db, acct, s.ApplyPlan(account_id=acct.id, plan_id=plan.id,
+                version=1, approved_version=0, digest=draft["digest"], review_digest=draft["digest"],
+                confirm_entry=True, idempotency_key="unbound-apply"))
+        assert not list(db.scalars(select(m.Assignment)))
+        assert not list(db.scalars(select(m.Command)))
+
+        acct.snapshot = {**acct.snapshot, "orders": [order]}
+        body = dict(external_spec([order]), management_rules=definition)
+        half = steps()[3]
+        half.pop("after")
+        half["intent"]["position_step"] = "p0"
+        body["steps"] = [half]
+        q = prepare(db, acct, body, pid=plan.id, version=1)
+        applied = service.apply_plan(db, acct, q)
+        assert applied["id"] == draft["id"] and applied["approved_version"] == 2
+        assert applied["state"] == "active"
+        assert len(list(db.scalars(select(m.Assignment)))) == 1
+        assert not list(db.scalars(select(m.Command)))
+
+
 def test_atomic_external_batch(database, account_id):
     with database.begin() as db:
         acct = service.account(db, account_id)
@@ -116,7 +154,8 @@ def test_atomic_external_batch(database, account_id):
         assert not db.scalar(select(m.Command))
 
 
-def test_remainder_transfer_cannot_repeat_consumed_exit(database, account_id, tmp_path):
+@pytest.mark.parametrize("saved_management", [False, True])
+def test_remainder_transfer_cannot_repeat_consumed_exit(database, account_id, tmp_path, saved_management):
     terminal = MockTerminal(tmp_path / "demo.db", snapshot().model_dump())
     first, second = handoff(database, account_id, terminal)
     with database.begin() as db:
@@ -132,6 +171,10 @@ def test_remainder_transfer_cannot_repeat_consumed_exit(database, account_id, tm
         quote(acct, "1.09400")
         rules = transfer_spec(item)
         rules["steps"][0]["id"] = "renamed"
+        if saved_management:
+            rules["management_rules"] = dict(symbol="EURUSD", side="sell", hours=24,
+                rules=[dict(unit="r", value="2", action="part", percent="50")])
+            rules["steps"][0]["intent"]["max_spread"] = "0.00035"
         q = prepare(db, acct, rules)
         result = service.apply_plan(db, acct, q)
         assert result["rules"][0]["state"] == "completed"

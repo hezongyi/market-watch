@@ -1,5 +1,5 @@
 import type {MonthlySelection} from "./MonthlyPnl";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { errorMessage } from "../../api";
 import { readSnapshot, writeSnapshot } from "../cache";
@@ -11,7 +11,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs"
 import { TabsPanels } from "../components/TabsPanels";
 import MobileSheet from "../MobileSheet";
 import { MobileOverlaysProvider } from "../WatchOverlays";
-import { ChevronLeft, ChevronDown, CircleCheck, CircleAlert, CirclePause, Plus, ListFilter, LayoutGrid, X, LayoutTemplate, Zap } from "lucide-react";
+import { ChevronLeft, ChevronDown, CircleCheck, CircleAlert, CirclePause, Plus, ListFilter, LayoutGrid, X, LayoutTemplate } from "lucide-react";
 import PagePullRefresh from "../PagePullRefresh";
 import OrderPnlSheet from "./OrderPnlSheet";
 import ArchivePnlSheet from "./ArchivePnlSheet";
@@ -26,13 +26,13 @@ import TradingPlanList from "./TradingPlanList";
 import { HeaderIconButton } from "../components/HeaderIconButton";
 import TradingOverview from "./TradingOverview";
 import TradingOrderSheet from "./TradingOrderSheet";
-import PlanEntrySheet from "./PlanEntrySheet";
-import DirectOpenSheet from "./DirectOpenSheet";
+import PlanEntryPage from "./PlanEntryPage";
+import DirectOpenPage from "./DirectOpenPage";
 import { EntryGroup, EntryRow } from "./EntryRows";
 import HoldingHandoff from "./HoldingHandoff";
 import { PositionOrigin } from "./PositionOrigin";
 import TradingPlanSheet from "./TradingPlanSheet";
-import { accountMode, actions, plansForTicket, trading, type Account, type Intent, type Order, type Plan, type Recipe, type TradingSession } from "./trading";
+import { accountMode, actions, clearTradingReadFailure, logTradingReadFailure, plansForTicket, trading, type Account, type Intent, type Order, type Plan, type TradingSession } from "./trading";
 import { TradingOrderFacts, TradingOrderList } from "./TradingOrderList";
 import { planPresentation } from "./planPresentation";
 import { advanceConnectionSample, connectionLabels, type ConnectionSample, type ConnectionState } from "./accountConnection";
@@ -54,21 +54,28 @@ function accountStatus(account: Account | undefined) {
   return { channel, enabled, blockers };
 }
 
-async function loadPlanPages(account: Account, throughOffset: number, signal: AbortSignal): Promise<Account> {
+async function loadPlanPages(account: Account, signal: AbortSignal): Promise<Account> {
   if (!account.page) return account;
   const plans = new Map(account.plans.map(plan => [plan.id, plan]));
   let nextOffset = account.page.next_plan_offset;
-  while (nextOffset != null && nextOffset <= throughOffset) {
+  while (nextOffset != null) {
     const page = await trading.state(account.id, "plan_offset", nextOffset, signal);
-    for (const plan of page.plans) if (!plans.has(plan.id)) plans.set(plan.id, plan);
+    for (const plan of page.plans) plans.set(plan.id, plan);
     const followingOffset = page.page?.next_plan_offset;
     nextOffset = followingOffset != null && followingOffset > nextOffset ? followingOffset : null;
   }
   return { ...account, plans: [...plans.values()], page: { ...account.page, next_plan_offset: nextOffset } };
 }
 
-function AccountIdentity({ account, channel, trigger = false, showArchiveCount = true }: {
-  account: Account; channel?: ChannelState; trigger?: boolean; showArchiveCount?: boolean;
+function mergePlanPages(current: Account, cachedPlans: Plan[]): Account {
+  if (!current.page) return current;
+  const plans = new Map(cachedPlans.map(plan => [plan.id, plan]));
+  for (const plan of current.plans) plans.set(plan.id, plan);
+  return { ...current, plans: [...plans.values()], page: { ...current.page, next_plan_offset: null } };
+}
+
+function AccountIdentity({ account, channel, trigger = false, showArchiveCount = true, statusAfterCurrency = false }: {
+  account: Account; channel?: ChannelState; trigger?: boolean; showArchiveCount?: boolean; statusAfterCurrency?: boolean;
 }) {
   const indicator = channel && channelStates[channel];
   const aggregate = !!account.archive_account_ids;
@@ -86,13 +93,14 @@ function AccountIdentity({ account, channel, trigger = false, showArchiveCount =
     <indicator.icon aria-hidden="true" />
   </span>;
   return <span className="trading-account-name">
-    {status ? <span className="trading-account-heading">{broker}{status}</span> : broker}
+    {status ? <span className="trading-account-heading">{broker}{!statusAfterCurrency && status}</span> : broker}
     <span className="trading-account-details">
       {(!aggregate || showArchiveCount) && <span className="trading-account-login">
         {aggregate ? `${account.archive_account_ids!.length} 个账户` : account.display_login ?? account.identity.login}
       </span>}
       <span className="trading-account-tags">
         {identityTags}
+        {statusAfterCurrency && status}
         {aggregate&&account.archive_brokers?.length&&<Badge variant="outline" data-kind="broker-list">{account.archive_brokers.join(" · ")}</Badge>}
         {!aggregate&&account.identity.environment === "archived" && account.archive_first_year && <Badge variant="outline" data-kind="year">{account.archive_first_year}</Badge>}
         {!aggregate && account.identity.environment === "archived" && <Badge variant="outline" data-kind="archive">已归档</Badge>}
@@ -107,8 +115,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const [loadedPool,setLoadedPool]=useState(false);
   const chartVisible = useLocation().pathname==="/chart";
   const surface = useRef<HTMLDivElement>(null);
-  const planSentinel = useRef<HTMLDivElement>(null);
-  const [planOffset, setPlanOffset] = useState(0);
+  const planPagesCache = useRef<{ accountId: string; refresh: number; plans: Plan[] } | undefined>(undefined);
   const historyReturnScroll = useRef<number | undefined>(undefined);
   const [pulling, setPulling] = useState(false);
   const [verifiedRead, setVerifiedRead] = useState(false);
@@ -118,19 +125,25 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const snapshotPageRequest = useRef<AbortController | null>(null);
   const [snapshotPageBusy, setSnapshotPageBusy] = useState(false);
   const [accounts, setAccounts] = useState<Account[]>(session.accounts), [accountId, setAccountId] = useState(session.selected);
+  const preferredAccount = useRef(session.selected);
   const [monthlySelection, setMonthlySelection] = useState<MonthlySelection>();
   const [historyFilters, setHistoryFilters] = useState<HistoryFilters>(historyDefaults);
   const [archivePnlOpen, setArchivePnlOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false), [filterOpening, setFilterOpening] = useState(0);
   const [expanded, setExpanded] = useState(false);
-  const [error, setError] = useState(""), [refresh, setRefresh] = useState(0), [readAt, setReadAt] = useState(session.readAt);
+  const [refresh, setRefresh] = useState(0), [readAt, setReadAt] = useState(session.readAt);
   const [tab, setTab] = useState("overview");
   const [createMenu, setCreateMenu] = useState(false);
-  const pendingCreate = useRef<"new" | "template" | "direct" | undefined>(undefined);
+  const pendingCreate = useRef<"new" | "template" | undefined>(undefined);
+  const [planEditor, setPlanEditor] = useState<{ accountId: string; templateStart: boolean; draft?: Plan }>();
+  const pendingPlanEdit = useRef<{ accountId: string; draft: Plan } | undefined>(undefined);
+  const planListScroll = useRef<number | undefined>(undefined);
+  const createPlanButton = useRef<HTMLButtonElement>(null);
   const pendingLocation = useRef<{ tab: string; group: string } | undefined>(undefined);
   const pendingLogs = useRef(false);
   type PlanPanel={kind:"plan";plan:Plan;page?:"main"|"timeline"|"positions"|"versions"};
-  const [sheet, setSheet] = useState<{kind:"handoff";join?:boolean;ticket?:string;source?:Plan;draft?:Plan} | { kind: "order"; manage?: boolean; order?: Order; action: Intent["action"] } | PlanPanel | { kind: "detail"; order: Order; parent?:PlanPanel } | {kind:"planNew";templateStart?:boolean;initialTemplate?:Recipe} | {kind:"directOpen"}>();
+  const [sheet, setSheet] = useState<{kind:"handoff";join?:boolean;ticket?:string;source?:Plan;draft?:Plan} | { kind: "order"; manage?: boolean; order?: Order; action: Intent["action"] } | PlanPanel | { kind: "detail"; order: Order; parent?:PlanPanel }>();
+  const [directAccountId, setDirectAccountId] = useState("");
   const [sheetOpen, setSheetOpen] = useState(false), [dirty, setDirty] = useState(false), [busy, setBusy] = useState(false);
   const archivedAccounts = accounts.filter(a => a.identity.environment === "archived");
   const archiveAggregate: Account | undefined = archivedAccounts.length ? {
@@ -144,7 +157,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
   } : undefined;
   const account = accountId === ARCHIVE_ALL_ID ? archiveAggregate : accounts.find(a => a.id === accountId);
   const [pnlOpen, setPnlOpen] = useState(false), [orderSymbol, setOrderSymbol] = useState("");
-  const pnl = usePnlOrders(account, online && (tab === "orders" || sheetOpen));
+  const pnl = usePnlOrders(account, online && !directAccountId && (tab === "orders" || sheetOpen || !!planEditor));
   const archived=account?.identity.environment==="archived";
   const [accountsOpen, setAccountsOpen] = useState(false);
   const [archiveAccountsExpanded, setArchiveAccountsExpanded] = useState(false);
@@ -158,6 +171,28 @@ export default function TradingPage({ online, target, session, openChart }: { on
     ...(archiveAccountsExpanded ? [...archivedAccounts].sort((left, right) =>
       (right.archive_first_year ?? 0) - (left.archive_first_year ?? 0)) : []),
   ];
+  useEffect(() => {
+    if (session.accounts.length || !session.profile) return;
+    let active = true;
+    void session.restoreAccounts().then(saved => {
+      if (!active || !saved?.value?.length || session.accounts.length) return;
+      void readSnapshot<string>(session.profile!, accountPreference).then(preference => {
+        if (!active) return;
+        preferredAccount.current = preference?.value ?? session.selected;
+        const preferred = saved.value.find(item => item.id === preferredAccount.current)?.id;
+        const fallback = saved.value.find(item => item.identity.environment === "demo")?.id ?? saved.value[0].id;
+        const selected = preferred ?? fallback;
+        session.accounts = saved.value;
+        session.selected = selected;
+        session.readAt = saved.readAt;
+        activeAccount.current = selected;
+        setAccounts(saved.value);
+        setAccountId(selected);
+        setReadAt(saved.readAt);
+      }).catch(() => {});
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [session]);
   function closeAccounts() {
     setAccountsOpen(false);
     setSwitchRequest(undefined);
@@ -168,6 +203,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const activeAccount = useRef("");
   activeAccount.current = accountId;
   function selectAccount(id: string, freshSnapshot = false) {
+    if (!freshSnapshot) preferredAccount.current = id;
     if (id !== activeAccount.current && !freshSnapshot) {
       setVerifiedRead(false);
       setRefresh(value => value + 1);
@@ -176,9 +212,17 @@ export default function TradingPage({ online, target, session, openChart }: { on
     setLinked(undefined);
     activeAccount.current = id; session.selected = id;
     setAccountId(id); setPnlOpen(false); setArchivePnlOpen(false); setOrderSymbol(""); setSheetOpen(false); setSheet(undefined); closeAccounts();
-    setMonthlySelection(undefined); setHistoryFilters(historyDefaults()); setFiltersOpen(false); setTab("overview"); setPlanOffset(0); setExpanded(false); setError("");
+    setDirectAccountId("");
+    setPlanEditor(undefined); planListScroll.current = undefined;
+    setMonthlySelection(undefined); setHistoryFilters(historyDefaults()); setFiltersOpen(false); setTab("overview"); setExpanded(false);
   }
   useEffect(() => { if (surface.current) surface.current.scrollTop = 0; }, [accountId, tab]);
+  useLayoutEffect(() => {
+    if (planEditor || planListScroll.current == null || !surface.current) return;
+    surface.current.scrollTop = planListScroll.current;
+    planListScroll.current = undefined;
+    if (!sheetOpen) createPlanButton.current?.focus({ preventScroll: true });
+  }, [planEditor, sheetOpen]);
   useEffect(() => {
     const pending = pendingLocation.current;
     if (!pending || pending.tab !== tab) return;
@@ -211,19 +255,19 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const targetAccount = target.get("account"), targetPlan = target.get("plan"), targetCommand = target.get("command");
   const openedTarget = useRef("");
   useEffect(() => {
-    if (!online || !targetAccount || !targetPlan || !accounts.length || busy || dirty || accountsOpen || sheetOpen) return;
+    if (!online || !targetAccount || !targetPlan || !accounts.length || busy || dirty || accountsOpen || sheetOpen || directAccountId || planEditor) return;
     const key = `${targetAccount}:${targetPlan}:${targetCommand || ""}`;
     if (openedTarget.current === key) return;
-    if (!accounts.some(a => a.id === targetAccount)) { setError("关联交易账户不可访问，请检查账户授权。"); return; }
+    if (!accounts.some(a => a.id === targetAccount)) { logTradingReadFailure("linked plan", new Error("Associated trading account is unavailable")); return; }
     const controller = new AbortController();
     selectAccount(targetAccount); targetRequest.current = controller;
     void trading.plan(targetAccount, targetPlan, controller.signal).then(plan => {
       if (controller.signal.aborted || activeAccount.current !== targetAccount) return;
       openedTarget.current = key; sheetAccountId.current = targetAccount;
       setTab("plans"); setSheet({ kind: "plan", plan }); setSheetOpen(true);
-    }).catch(e => { if (!controller.signal.aborted) setError(errorMessage(e)); });
+    }).catch(e => { if (!controller.signal.aborted) logTradingReadFailure("plan refresh", e); });
     return () => controller.abort();
-  }, [online, targetAccount, targetPlan, targetCommand, accounts.length, busy, dirty, sheetOpen, accountsOpen]);
+  }, [online, targetAccount, targetPlan, targetCommand, accounts.length, busy, dirty, sheetOpen, accountsOpen, directAccountId, planEditor]);
   const changed = () => { setExpanded(false); setRefresh(r => r + 1); };
   const reviewingPlanId = sheet?.kind === "plan" ? sheet.plan.id : undefined;
   useEffect(() => {
@@ -232,102 +276,125 @@ export default function TradingPage({ online, target, session, openChart }: { on
     void trading.plan(account.id, reviewingPlanId, controller.signal).then(plan => {
       if (controller.signal.aborted) return;
       setSheet(current => current?.kind === "plan" && current.plan.id === plan.id && current.plan.version <= plan.version ? { ...current, plan } : current);
-    }).catch(e => { if (!controller.signal.aborted) setError(errorMessage(e)); });
+    }).catch(e => { if (!controller.signal.aborted) logTradingReadFailure("linked plan", e); });
     return () => controller.abort();
   }, [online, sheetOpen, reviewingPlanId, account?.id, refresh, readAt]);
   useEffect(() => {
-    if (!online || expanded) { setPulling(false); return; }
-    const controller = new AbortController();
-    let stopped = false, timer: ReturnType<typeof setTimeout>;
+    if (!online || expanded || chartVisible || directAccountId) { setPulling(false); return; }
+    let stopped = false, timer: ReturnType<typeof setTimeout>, activeController: AbortController | undefined;
+    const pollInterval = 12_000;
+    function schedule() {
+      clearTimeout(timer);
+      if (!stopped && !document.hidden) timer = setTimeout(() => void load(), pollInterval);
+    }
     async function load() {
-      if (stopped) return;
+      if (stopped || document.hidden || activeController) return;
+      const controller = new AbortController();
+      activeController = controller;
       try {
-        if (!document.hidden) {
-          let legacy = false;
-          const result = await trading.summary(controller.signal).catch(e => {
-            if (e.status !== 404) throw e;
-            legacy = true;
-            return trading.accounts(controller.signal);
-          });
-          const preference = !stopped && !activeAccount.current && result.items.length && session.profile
-            ? await readSnapshot<string>(session.profile, accountPreference).catch(() => undefined)
-            : undefined;
-          if (stopped) return;
-          const activeIsAggregate = activeAccount.current === ARCHIVE_ALL_ID && result.items.some(a => a.identity.environment === "archived");
-          if (!activeIsAggregate && !result.items.some(a => a.id === activeAccount.current)) {
-            const preferred = preference?.value===ARCHIVE_ALL_ID && result.items.some(a=>a.identity.environment==="archived")
-              ? ARCHIVE_ALL_ID : result.items.find(a => a.id === preference?.value)?.id;
-            const fallback = result.items.find(a => a.identity.environment === "demo") ?? result.items[0];
-            selectAccount(preferred ?? fallback?.id ?? "", true);
+        let legacy = false;
+        const result = await trading.summary(controller.signal).catch(e => {
+          if (e.status !== 404) throw e;
+          legacy = true;
+          return trading.accounts(controller.signal);
+        });
+        const preference = !stopped && !preferredAccount.current && result.items.length && session.profile
+          ? await readSnapshot<string>(session.profile, accountPreference).catch(() => undefined)
+          : undefined;
+        if (preference?.value) preferredAccount.current = preference.value;
+        if (stopped || controller.signal.aborted) return;
+        const activeIsAggregate = activeAccount.current === ARCHIVE_ALL_ID && result.items.some(a => a.identity.environment === "archived");
+        const preferred = preferredAccount.current === ARCHIVE_ALL_ID && result.items.some(a=>a.identity.environment==="archived")
+          ? ARCHIVE_ALL_ID : result.items.find(a => a.id === preferredAccount.current)?.id;
+        if (!activeIsAggregate && preferred && preferred !== activeAccount.current) {
+          selectAccount(preferred, true);
+        } else if (!activeIsAggregate && !result.items.some(a => a.id === activeAccount.current)) {
+          const fallback = result.items.find(a => a.identity.environment === "demo") ?? result.items[0];
+          selectAccount(fallback?.id ?? "", true);
+        }
+        if (!legacy) setAccounts(current => result.items.map(summary => {
+          const prior = current.find(a => a.id === summary.id);
+          return prior ? { ...prior, ...summary, plans: prior.plans,
+            snapshot: { ...prior.snapshot, ...summary.snapshot, orders: prior.snapshot.orders } } : summary;
+        }));
+        const nextConnectionSamples = { ...connectionSamples.current };
+        for (const item of result.items) {
+          if (["live", "demo"].includes(item.identity.environment)) {
+            nextConnectionSamples[item.id] = advanceConnectionSample(nextConnectionSamples[item.id], item, Date.now());
           }
-          if (!legacy) setAccounts(current => result.items.map(summary => {
-            const prior = current.find(a => a.id === summary.id);
-            return prior ? { ...prior, ...summary, plans: prior.plans,
-              snapshot: { ...prior.snapshot, ...summary.snapshot, orders: prior.snapshot.orders } } : summary;
-          }));
-          const nextConnectionSamples = { ...connectionSamples.current };
-          for (const item of result.items) {
-            if (["live", "demo"].includes(item.identity.environment)) {
-              nextConnectionSamples[item.id] = advanceConnectionSample(nextConnectionSamples[item.id], item, Date.now());
+        }
+        connectionSamples.current = nextConnectionSamples;
+        setConnectionStates(Object.fromEntries(Object.entries(nextConnectionSamples).map(([id, sample]) => [id, sample.state])));
+        setConnectionReadAvailable(true);
+        const id = activeAccount.current;
+        let detail = result.items.find(a => a.id === id);
+        if (!legacy && id && id !== ARCHIVE_ALL_ID) {
+          detail = tab === "events" && !sheetOpen ? await trading.overview(id, controller.signal)
+            : await trading.state(id, "plan_offset", 0, controller.signal);
+        }
+        if (detail && tab === "plans" && !legacy) {
+          const cached = planPagesCache.current;
+          if (cached?.accountId === id && cached.refresh === refresh) {
+            detail = mergePlanPages(detail, cached.plans);
+          } else {
+            detail = await loadPlanPages(detail, controller.signal);
+            if (detail.page?.next_plan_offset == null) {
+              planPagesCache.current = { accountId: id, refresh, plans: detail.plans };
             }
           }
-          connectionSamples.current = nextConnectionSamples;
-          setConnectionStates(Object.fromEntries(Object.entries(nextConnectionSamples).map(([id, sample]) => [id, sample.state])));
-          setConnectionReadAvailable(true);
-          const id = activeAccount.current;
-          let detail = result.items.find(a => a.id === id);
-          if (!legacy && id && id !== ARCHIVE_ALL_ID) {
-            detail = tab === "events" && !sheetOpen ? await trading.overview(id, controller.signal)
-              : await trading.state(id, "plan_offset", 0, controller.signal);
-          }
-          if (detail && tab === "plans" && planOffset > 0) {
-            detail = await loadPlanPages(detail, planOffset, controller.signal);
-          }
-          if (detail) {
-            if (stopped || id !== activeAccount.current || detail.id !== id) return;
-            result.items = result.items.map(a => a.id === id ? { ...a, ...detail } : a);
-          }
-          result.items.forEach(a => session.rememberEquity(a));
-          session.accounts = result.items; session.readAt = Date.now();
-          setAccounts(result.items); setReadAt(session.readAt); setVerifiedRead(true); setError("");
         }
+        if (detail) {
+          if (stopped || controller.signal.aborted || id !== activeAccount.current || detail.id !== id) return;
+          result.items = result.items.map(a => a.id === id ? { ...a, ...detail } : a);
+        }
+        result.items.forEach(a => session.rememberEquity(a));
+        session.rememberAccounts(result.items); session.readAt = Date.now();
+        setAccounts(result.items); setReadAt(session.readAt); setVerifiedRead(true);
+        clearTradingReadFailure("account snapshot");
       } catch (e) {
-        if (stopped) return;
+        if (stopped || controller.signal.aborted) return;
         setConnectionReadAvailable(false);
         if ([401, 403].includes((e as {status?: number}).status ?? 0)) {
           session.accounts = []; session.histories.clear(); session.events.clear();
           setAccounts([]); setVerifiedRead(false); setSheetOpen(false);
         }
-        setError(errorMessage(e));
+        logTradingReadFailure("account snapshot", e);
       }
-      finally { if (!stopped) { setPulling(false); timer = setTimeout(() => void load(), 3000); } }
+      finally {
+        if (activeController === controller) activeController = undefined;
+        if (!stopped) { setPulling(false); schedule(); }
+      }
     }
+    function visibilityChanged() {
+      clearTimeout(timer);
+      if (document.hidden) activeController?.abort();
+      else void load();
+    }
+    document.addEventListener("visibilitychange", visibilityChanged);
     void load();
-    return () => { stopped = true; clearTimeout(timer); controller.abort(); };
-  }, [online, refresh, expanded, session, tab, accountId, accountsOpen, sheetOpen, planOffset]);
-  const nextPlanOffset = account?.page?.next_plan_offset;
-  useEffect(() => {
-    if (tab !== "plans" || !online || expanded || chartVisible || sheetOpen || accountsOpen ||
-        nextPlanOffset == null || nextPlanOffset <= planOffset || !surface.current || !planSentinel.current) return;
-    const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) setPlanOffset(nextPlanOffset);
-    }, { root: surface.current, rootMargin: "0px 0px 120px 0px" });
-    observer.observe(planSentinel.current);
-    return () => observer.disconnect();
-  }, [tab, online, expanded, chartVisible, sheetOpen, accountsOpen, accountId, nextPlanOffset, planOffset]);
+    return () => {
+      stopped = true; clearTimeout(timer); activeController?.abort();
+      document.removeEventListener("visibilitychange", visibilityChanged);
+    };
+  }, [online, refresh, expanded, chartVisible, session, tab, accountId, accountsOpen, sheetOpen, directAccountId]);
   useEffect(() => {
     snapshotPageRequest.current?.abort(); setSnapshotPageBusy(false);
     return () => snapshotPageRequest.current?.abort();
   }, [online, account?.id, refresh]);
   useEffect(() => { if (!sheetOpen) { setDirty(false); setBusy(false); } }, [sheetOpen]);
-  const [expiredRead, setExpiredRead] = useState<number>();
+  const [freshnessCheckAt, setFreshnessCheckAt] = useState(Date.now());
+  const freshnessAt = account?.identity.environment === "archived" ? undefined : Math.min(
+    account?.observed_at ?? 0,
+    account?.snapshot.captured_at ?? 0,
+  );
   useEffect(() => {
-    if (!readAt) return;
-    const timer = setTimeout(() => setExpiredRead(readAt), Math.max(0, readAt + 15_000 - Date.now()));
+    setFreshnessCheckAt(Date.now());
+    if (!freshnessAt) return;
+    const timer = setTimeout(() => setFreshnessCheckAt(Date.now()), Math.max(0, freshnessAt + 15_001 - Date.now()));
     return () => clearTimeout(timer);
-  }, [readAt]);
-  const stale = pulling || !verifiedRead || !readAt || expiredRead === readAt || Date.now() - readAt >= 15_000;
-  const unavailable = !online || stale || expanded || Boolean(error);
+  }, [freshnessAt]);
+  const stale = !archived && (!online || !verifiedRead || !freshnessAt || freshnessCheckAt > freshnessAt + 15_000);
+  const unavailable = stale || expanded;
   const { channel, blockers } = accountStatus(account);
   const disabled = !account || channel !== "ready" || blockers.length > 0;
   const protectionAttentionPlanIds = new Set(Object.keys(account?.snapshot.protection_conflicts || {})
@@ -344,7 +411,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
         next_history_offset: a.page!.next_history_offset, next_plan_offset: a.page!.next_plan_offset },
         snapshot: { ...a.snapshot,
           orders: [...a.snapshot.orders, ...next.snapshot.orders.filter(o => !a.snapshot.orders.some(old => old.ticket === o.ticket))] } }));
-    } catch (e) { if (!controller.signal.aborted) setError(errorMessage(e)); }
+    } catch (e) { if (!controller.signal.aborted) logTradingReadFailure("additional orders", e); }
     finally { if (!controller.signal.aborted) setSnapshotPageBusy(false); }
   }
   function openFilters() {setFilterOpening(value => value + 1); setFiltersOpen(true);}
@@ -359,17 +426,17 @@ export default function TradingPage({ online, target, session, openChart }: { on
     void trading.plan(accountId,id,controller.signal).then(plan=>{
       if (controller.signal.aborted || activeAccount.current!==accountId) return;
       sheetAccountId.current=accountId;setSheet({kind:"plan",plan});setSheetOpen(true);
-    }).catch(error=>{if(!controller.signal.aborted)setError(errorMessage(error));});
+    }).catch(error=>{if(!controller.signal.aborted)logTradingReadFailure("plan details", error);});
   }
   const detailOrder = sheet?.kind === "detail" ? sheet.order : undefined;
   const historical = detailOrder?.status === "closed" || detailOrder?.status === "cancelled";
   const loadingOrders=account?.page?.next_order_offset!=null && (!pnl.complete||pnl.outdated);
   useEffect(()=>{
-    if(sheet?.kind==="handoff"&&!loadingOrders)setLoadedPool(true);
-  },[sheet?.kind,loadingOrders]);
+    if((sheet?.kind==="handoff"||planEditor)&&!loadingOrders)setLoadedPool(true);
+  },[sheet?.kind,planEditor,loadingOrders]);
   const orderSnapshot = pnl.complete && !pnl.outdated ? pnl.snapshot : account?.snapshot;
   const verifiedOrders = orderSnapshot?.orders ?? [];
-  const cached=!online||stale||!!error||account?.blockers.some(b=>b==="SNAPSHOT_STALE"||b==="BRIDGE_OFFLINE");
+  const cached=stale||account?.blockers.some(b=>b==="SNAPSHOT_STALE"||b==="BRIDGE_OFFLINE");
   const currentOrder = !historical && detailOrder ? verifiedOrders.find(o =>
     o.ticket === detailOrder.ticket && o.status === detailOrder.status && o.symbol===detailOrder.symbol &&
     o.order_type===detailOrder.order_type && (!detailOrder.broker_time || (o.open_time??o.broker_time)===(detailOrder.open_time??detailOrder.broker_time))) : undefined;
@@ -379,19 +446,39 @@ export default function TradingPage({ online, target, session, openChart }: { on
     sheet.page==="versions"?"交易思路与版本":sheet.plan.spec.title || "计划详情";
   if (detailOrder) sheetTitle = historical ? "历史订单详情" : "订单详情";
   if (sheet?.kind === "order") sheetTitle = sheet.manage ? "持仓托管" : sheet.action === "open" ? "新建交易计划" : actions[sheet.action];
-  if (sheet?.kind === "planNew") sheetTitle = sheet.templateStart ? "从模板创建" : "新建交易计划";
-  if (sheet?.kind === "directOpen") sheetTitle = "市价开仓";
   const canDraft = !!account && !archived && !expanded && online;
-  const canReadCurrent = canDraft && !stale && !error;
+  const canReadCurrent = canDraft && !stale;
+
+  if (account && !archived && account.id === directAccountId) return <DirectOpenPage key={account.id}
+    account={account} profileKey={JSON.stringify([session.profile?.origin, session.profile?.subject])} online={online} changed={changed}
+    close={() => { setDirectAccountId(""); changed(); }}
+    viewOrder={order => { setDirectAccountId(""); open({kind:"detail",order}); changed(); }} />;
+
+  if (account && !archived && planEditor?.accountId === account.id) return <div className="mobile-controls plan-entry-surface">
+    <MobileOverlaysProvider>
+    <PlanEntryPage key={account.id} account={account} identity={<AccountIdentity account={account} channel={channel} statusAfterCurrency />}
+      templateStart={planEditor.templateStart} initialDraft={planEditor.draft} online={canDraft} changed={changed}
+      close={() => { setPlanEditor(undefined); if (planEditor.draft) open({kind:"plan",plan:planEditor.draft}); }}
+      openSaved={plan => { if (activeAccount.current === account.id) { setPlanEditor(undefined); open({kind:"plan",plan}); } }}
+      renderManagement={(composer, stateChanged) => (!loadingOrders || loadedPool) ?
+        <HoldingHandoff account={{...account,snapshot:orderSnapshot ?? account.snapshot}} orders={verifiedOrders} start={{}} composer={composer}
+          disabled={disabled || !online || stale || loadingOrders} stateChanged={stateChanged}
+          done={plan => { if (activeAccount.current === account.id) {
+            changed(); setPlanEditor(undefined); open({kind:"plan",plan});
+          } }} />
+        : <div className="mobile-trading"><p role="status">{pnl.error || "正在核对其余持仓…"}</p>
+          <Button variant="plain" onClick={() => composer.back(composer)}>返回新建计划</Button></div>} />
+    </MobileOverlaysProvider>
+  </div>;
 
   return <section className="mobile-content mobile-controls mobile-trading trading-page" aria-label="交易">
     <MobileOverlaysProvider suspended={chartVisible || !!linked}>
     <ShowLinkedOrder.Provider value={setLinked}>
     <header className="mobile-title">
       <Button variant="plain" className="mobile-group-button trading-account-trigger"
-        aria-label={account ? `选择交易账户，当前为${accountMode(account)} ${account.identity.currency}，${account.identity.broker} ${account.display_login ?? account.identity.login}` : "选择交易账户"}
+        aria-label={account ? `选择交易账户，当前为${accountMode(account)} ${account.identity.currency}，${account.identity.broker} ${account.display_login ?? account.identity.login}${archived ? "" : `，${channelStates[channel].label}`}` : "选择交易账户"}
         aria-haspopup="dialog" aria-expanded={accountsOpen} disabled={!account} onClick={() => setAccountsOpen(true)}>
-        {account ? <AccountIdentity account={account} trigger /> : "交易账户"}
+        {account ? <AccountIdentity account={account} channel={channel} trigger statusAfterCurrency /> : "交易账户"}
       </Button>
       <div className="mobile-header-actions">
         {tab === "events" ? <>
@@ -399,7 +486,8 @@ export default function TradingPage({ online, target, session, openChart }: { on
             active={!!monthlySelection || historyFiltered(historyFilters)} onClick={openFilters} />
           {!monthlySelection&&<HeaderIconButton icon={LayoutGrid} label="查看历史盈亏分布" aria-haspopup="dialog" aria-expanded={archivePnlOpen}
             active={!!historyFilters.symbol} onClick={()=>setArchivePnlOpen(true)} />}
-        </> : tab === "orders" && !archived ? <HeaderIconButton icon={LayoutGrid} label="查看盈亏分布" aria-haspopup="dialog" aria-expanded={pnlOpen} active={!!orderSymbol} onClick={() => setPnlOpen(true)} /> : !archived && <HeaderIconButton icon={Plus} label="新建交易计划" aria-haspopup="dialog" aria-expanded={createMenu}
+        </> : tab === "orders" && !archived ? <HeaderIconButton icon={Plus} label="市价开仓"
+          disabled={!account} onClick={() => setDirectAccountId(account?.id ?? "")} /> : tab === "plans" && !archived && <HeaderIconButton ref={createPlanButton} icon={Plus} label="新建交易计划" aria-haspopup="dialog" aria-expanded={createMenu}
           disabled={!canDraft} onClick={() => setCreateMenu(true)} />}
       </div>
     </header>
@@ -410,17 +498,18 @@ export default function TradingPage({ online, target, session, openChart }: { on
       scope={accountId + tab} refreshing={pulling} refresh={() => {setPulling(true); changed();}} />
     {!online && tab !== "overview" && <p className="trading-notice" role="status">当前离线，仅显示本次页面已读取的状态。交易操作已停用。</p>}
     {expanded && <p className="trading-notice" role="status">正在浏览分页快照，自动刷新已暂停。下拉刷新后可继续交易。</p>}
-    {error && <p className="mobile-inline-error" role="alert">{error}</p>}
     {targetCommand && targetAccount === account?.id && <p className="trading-hash">关联指令：{targetCommand}</p>}
-    {!account ? <p className="trading-empty" role="status">{readAt ? "当前账户不可用。请核对账户授权。" : !online ? "尚无可显示的账户快照" : error ? "未能读取账户，请刷新重试" : ""}</p> : <>
+    {!account ? <p className="trading-empty" role="status">{readAt ? "当前账户不可用。请核对账户授权。" : !online ? "尚无可显示的账户快照" : ""}</p> : <>
         <TabsPanels>
         <TabsContent value="overview">
-          <TradingOverview session={session} key={account.id} account={account} online={online} unavailable={unavailable} active={tab === "overview"} refresh={refresh} changed={changed} openPlans={() => locate("plans", "watch")} openOrders={group => locate("orders", group)} openAttention={() => locate("plans", "attention")} openHistory={() => setTab("events")} verifiedRead={verifiedRead} selectMonth={value => {setMonthlySelection(value); setTab("events");}} />
+          <TradingOverview session={session} key={account.id} account={account} online={online} stale={stale} unavailable={unavailable} active={tab === "overview"} refresh={refresh} changed={changed} openPlans={() => locate("plans", "watch")} openOrders={group => locate("orders", group)} openAttention={() => locate("plans", "attention")} openHistory={() => setTab("events")} verifiedRead={verifiedRead} selectMonth={value => {setMonthlySelection(value); setTab("events");}} />
         </TabsContent>
         <TabsContent value="plans">
-          {!account.plans.length && <p className="trading-empty">{account.archive_account_ids?"全部归档视图提供历史订单和盈亏统计。":"暂无计划。助手草稿和手机交易意图会在这里出现。"}</p>}
-          {!!account.plans.length && <TradingPlanList plans={account.plans} attentionPlanIds={protectionAttentionPlanIds} open={plan => open({kind:"plan", plan})} />}
-          {nextPlanOffset != null && <div ref={planSentinel} aria-hidden="true" />}
+          {!account.plans.length && (account.archive_account_ids ? <p className="trading-empty">全部归档视图提供历史订单和盈亏统计。</p> :
+            <div className="empty trading-plan-empty" role="status"><CircleCheck size={28} aria-hidden="true" /><h3>暂无交易计划</h3></div>)}
+          {!!account.plans.length && <TradingPlanList plans={account.plans} attentionPlanIds={protectionAttentionPlanIds}
+            countReady={planPagesCache.current?.accountId === account.id && planPagesCache.current.refresh === refresh}
+            open={plan => open({kind:"plan", plan})} />}
         </TabsContent>
         <TabsContent value="orders" className="trading-orders-panel">
           {archived&&<div className="trading-empty">此账户已归档 <Button variant="ghost" onClick={()=>setTab("events")}>查看历史订单</Button></div>}
@@ -434,7 +523,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
             complete={orderSymbol ? pnl.complete && !!pnl.snapshotComplete : !!account.snapshot.complete && account.page?.next_order_offset == null}
             partial={account.page?.next_order_offset != null && (!orderSymbol || !pnl.complete)}
             outdated={unavailable || (!!orderSymbol && pnl.outdated) || account.blockers.some(b => b === "SNAPSHOT_STALE" || b === "BRIDGE_OFFLINE")}
-            onSelect={order => open({kind: "detail", order})}
+            onSelect={order => open({kind: "detail", order})} onOpenPnl={() => setPnlOpen(true)}
           />}
           {!orderSymbol && account.page?.next_order_offset != null && <Button variant="outline" disabled={snapshotPageBusy || !online} onClick={() => void moreOrders(account.page?.next_order_offset)}>更多订单</Button>}
         </TabsContent>
@@ -455,10 +544,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
     <ArchiveFilters accountId={account?.archive_account_ids?.[0] ?? account?.id} accountIds={account?.archive_account_ids} key={filterOpening} open={filtersOpen} value={historyFilters} close={() => setFiltersOpen(false)} apply={value => {setMonthlySelection(undefined); setHistoryFilters(value); setFiltersOpen(false); if (surface.current) surface.current.scrollTop = 0;}} />
     <MobileSheet className="trading-sheet" title={sheetTitle} headerActions={sheet?.kind==="plan" && sheet.page && sheet.page!=="main" ?
       <span className="oms-back"><HeaderIconButton icon={ChevronLeft} label="返回计划详情" disabled={busy}
-        onClick={()=>open({...sheet,page:"main"})}/></span>:undefined} description={sheet?.kind==="planNew"
-        ? sheet.templateStart ? "只复制规则，不复制订单和执行记录" : account ? `${accountMode(account)} · ${account.display_login ?? account.identity.login}` : undefined
-        : sheet?.kind==="directOpen" && account ? `${accountMode(account)} · ${account.display_login ?? account.identity.login}`
-        : sheet?.kind==="plan" && account && (sheet.plan.rules?.length || planPresentation(sheet.plan).single)
+        onClick={()=>open({...sheet,page:"main"})}/></span>:undefined} description={sheet?.kind==="plan" && account && (sheet.plan.rules?.length || planPresentation(sheet.plan).single)
           ? [accountMode(account),account.display_login??account.identity.login,"v"+sheet.plan.version,planPresentation(sheet.plan).label].join(" · ") : undefined}
       open={sheetOpen && !!account && sheetAccountId.current === account.id} dirty={dirty} dismissible={!busy} close={() => {
         detailRequest.current?.abort();
@@ -470,6 +556,9 @@ export default function TradingPage({ online, target, session, openChart }: { on
         else setSheetOpen(false);
       }} onClosed={() => {
       setDirty(false); setSheet(undefined);
+      const edit = pendingPlanEdit.current;
+      pendingPlanEdit.current = undefined;
+      if (edit && activeAccount.current === edit.accountId) setPlanEditor({...edit,templateStart:false});
       if (pendingLogs.current) {pendingLogs.current = false; navigate("/more?logs=trading");}
     }}>
       {!online && account && sheet?.kind==="plan" && <p role="status" className="trading-notice">
@@ -506,38 +595,27 @@ export default function TradingPage({ online, target, session, openChart }: { on
         disabled={disabled || !online || stale || loadingOrders} start={sheet} stateChanged={(d,b) => { setDirty(d); setBusy(b); }}
         done={plan => { if (activeAccount.current === account.id) {changed();open({kind:"plan",plan});} }} />}
       {account && account.id === sheetAccountId.current && sheet?.kind === "order" && <TradingOrderSheet key={`${sheet.action}-${sheet.order?.ticket || "new"}`} account={account} online={canReadCurrent} executable={!disabled} manage={sheet.manage} order={sheet.order} action={sheet.action} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
-      {account && account.id === sheetAccountId.current && sheet?.kind === "planNew" && <PlanEntrySheet key={`${account.id}-plan-new-${sheet.initialTemplate?.template_id ?? "blank"}`} account={account} templateStart={sheet.templateStart} initialTemplate={sheet.initialTemplate}
-        onTemplateStartDone={template => setSheet(current => current?.kind === "planNew" && current.templateStart
-          ? {kind:"planNew", templateStart:false, initialTemplate:template} : current)}
-        online={canDraft} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
-      {account && account.id === sheetAccountId.current && sheet?.kind === "directOpen" && <DirectOpenSheet key={`${account.id}-direct`} account={account} online={canReadCurrent} executable={!disabled} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
-      {account && account.id === sheetAccountId.current && sheet?.kind === "plan" && <TradingPlanSheet session={session} cached={cached} online={online} page={sheet.page??"main"} navigate={page=>open({...sheet,page})} currency={account.identity.currency} openPlan={openPlanHistory} manage={sheet.plan.spec.positions || sheet.plan.spec.external || verifiedOrders.some(o => o.position?.manager_plan_id === sheet.plan.id)
+      {account && account.id === sheetAccountId.current && sheet?.kind === "plan" && <TradingPlanSheet session={session} cached={cached} online={online} page={sheet.page??"main"} navigate={page=>open({...sheet,page})} currency={account.identity.currency} exitSources={account.exit_sources} openPlan={openPlanHistory} manage={sheet.plan.spec.management_rules || sheet.plan.spec.positions || sheet.plan.spec.external || verifiedOrders.some(o => o.position?.manager_plan_id === sheet.plan.id)
         ? (draft,ticket,join) => open(draft ? {kind:"handoff",draft:sheet.plan} : {kind:"handoff",source:sheet.plan,ticket,join}) : undefined} key={`${account.id}-${sheet.plan.id}`} accountLabel={`${accountMode(account)} · ${account.display_login ?? account.identity.login}`} accountId={account.id} plan={sheet.plan} disabled={disabled||!!cached} draftDisabled={!canDraft} changed={changed}
+        editDraft={draft => { pendingPlanEdit.current = {accountId:account.id,draft}; setSheetOpen(false); }}
         updated={plan => setSheet(current => current?.kind === "plan" && current.plan.id === plan.id && current.plan.version <= plan.version
           ? {...current,plan} : current)} openOrder={order => open({kind:"detail", order, parent:sheet})} openLogs={openTradingLogs} busyChanged={setBusy} dirtyChanged={setDirty} />}
     </MobileSheet>
-    <MobileSheet className="trading-sheet" title="新建交易计划" description={account ? <span className="trading-create-account"><AccountIdentity account={account} /></span> : undefined}
+    <MobileSheet className="trading-sheet" title="新建交易计划" description={account ? <span className="trading-create-account"><AccountIdentity account={account} channel={accountStatus(account).channel} /></span> : undefined}
       open={createMenu} close={() => setCreateMenu(false)} onClosed={() => {
       const selected = pendingCreate.current; pendingCreate.current = undefined;
-      if (selected === "new") open({kind:"planNew"});
-      if (selected === "template") open({kind:"planNew",templateStart:true});
-      if (selected === "direct") open({kind:"directOpen"});
+      if (selected && account && canDraft) {
+        planListScroll.current = surface.current?.scrollTop ?? 0;
+        setLoadedPool(false);
+        setPlanEditor({ accountId: account.id, templateStart: selected === "template" });
+      }
     }}>
       <div className="trading-entry-section">
         <EntryGroup>
-          <EntryRow icon={Plus} title="新的入场" hint="先确定入场和初始止损，成交后可以再补规则"
+          <EntryRow icon={Plus} title="新建计划" hint="按需设置入场、保护、加仓和平仓"
             onClick={() => {pendingCreate.current="new"; setCreateMenu(false);}} />
           <EntryRow icon={LayoutTemplate} title="从模板创建" hint="选择整份计划，再调整参数"
             onClick={() => {pendingCreate.current="template"; setCreateMenu(false);}} />
-          <EntryRow icon={Zap} title="市价开仓" disabled={disabled || !account?.direct_entry?.enabled || account.direct_entry.remaining <= 0}
-            hint={account?.direct_entry
-              ? account.direct_entry.enabled
-                ? account.direct_entry.remaining <= 0
-                  ? `固定风险 ${account.direct_entry.risk_usd} USD · 今日次数已用完`
-                  : `固定风险 ${account.direct_entry.risk_usd} USD · 今日剩余 ${account.direct_entry.remaining}/${account.direct_entry.daily_limit} 次`
-                : "入口已关闭"
-              : "受控后备入口"}
-            onClick={() => {pendingCreate.current="direct"; setCreateMenu(false);}} />
         </EntryGroup>
       </div>
     </MobileSheet>

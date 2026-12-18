@@ -1,0 +1,68 @@
+import type { ReactNode } from "react";
+import { ChevronDown, Layers, LogIn, LogOut, ShieldCheck } from "lucide-react";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../components/ui/collapsible";
+import PositionRules, { isProtectionRule, triggerNames, type Rule, type RuleContext } from "./PositionRules";
+import type { ScaleIn } from "./ScaleInRules";
+
+const modules = {
+  entry: { title: "入场", icon: LogIn },
+  protection: { title: "保护", icon: ShieldCheck },
+  add: { title: "加仓", icon: Layers },
+  exit: { title: "平仓", icon: LogOut },
+};
+
+export type PlanModuleName = keyof typeof modules;
+
+// The RuleRow from the v2.3 preview, with a Base UI trigger for the live form.
+function RuleRow({ name, summary, disabled }: {
+  name: PlanModuleName; summary?: string; disabled?: boolean;
+}) {
+  const { title, icon: Icon } = modules[name];
+  return <CollapsibleTrigger className="plan-editor-trigger" disabled={disabled}>
+    <span className="plan-rule-glyph"><Icon size={19} strokeWidth={1.8} aria-hidden="true" /></span>
+    <span className="plan-rule-copy"><strong>{title}</strong><small>{summary || "未设置"}</small></span>
+    {!summary && <span className="plan-rule-value" aria-hidden="true">添加</span>}
+    <ChevronDown className="trading-entry-chevron" size={16} strokeWidth={1.8} aria-hidden="true" />
+  </CollapsibleTrigger>;
+}
+
+export function PlanModule({ name, summary, open, onToggle, disabled, children }: {
+  name: PlanModuleName; summary?: string; open: boolean; onToggle(open: boolean): void;
+  disabled?: boolean; children: ReactNode;
+}) {
+  return <Collapsible className="plan-editor-module" data-module={name} open={open} onOpenChange={onToggle}>
+    <RuleRow name={name} summary={summary} disabled={disabled} />
+    <CollapsibleContent className="plan-editor-module-body">{children}</CollapsibleContent>
+  </Collapsible>;
+}
+
+export function PlanRuleModule({ name, rules, change, open, onToggle, disabled, context }: {
+  name: "protection" | "exit"; rules: Rule[]; change(rules: Rule[]): void;
+  open: boolean; onToggle(open: boolean): void; disabled?: boolean;
+  context?:RuleContext;
+}) {
+  const matches = (rule: Rule) => isProtectionRule(rule) === (name === "protection");
+  const sectionRules = rules.filter(matches);
+  const first = sectionRules[0];
+  const action = first && (first.action === "be" ? "保本" : first.action === "stop" ? "收紧止损"
+    : first.action === "trail" ? "移动保护" : first.action === "broker_tp" ? `券商止盈 ${first.tp ?? ""}`
+    : first.action === "clear_tp" ? "清除券商止盈" : first.action === "fixed" ? `平 ${first.lots ?? "指定"} 手`
+    : first.action === "part" ? `平原仓 ${first.percent || "…"}%` : "平清余仓");
+  const condition = first?.managed_kind ? [triggerNames[first.managed_kind],first.managed_exit?.candle?.timeframe,first.value].filter(Boolean).join(" ")
+    : first?.value && (first.unit === "r" ? `${first.value}R` : `${first.unit === "below" ? "≤" : "≥"} ${first.value}`);
+  const summary = first && [condition, action, sectionRules.length > 1 && `共 ${sectionRules.length} 条`].filter(Boolean).join(" · ");
+  return <PlanModule name={name} summary={summary} open={open} onToggle={onToggle} disabled={disabled}>
+    <PositionRules fixed module={name} rules={sectionRules} disabled={!!disabled} context={context}
+      change={next => {
+        let index = 0;
+        const updated = rules.flatMap(rule => matches(rule) ? next.slice(index, ++index) : [rule]);
+        change([...updated, ...next.slice(index)]);
+      }} />
+  </PlanModule>;
+}
+
+export function scaleSummary(scale?: ScaleIn) {
+  if (!scale) return undefined;
+  const condition = scale.threshold && (scale.unit === "r" ? `${scale.threshold}R` : scale.threshold);
+  return [condition, scale.lots ? `加 ${scale.lots} 手` : "同向加仓一次"].filter(Boolean).join(" · ");
+}

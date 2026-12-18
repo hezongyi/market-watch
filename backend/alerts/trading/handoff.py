@@ -92,7 +92,7 @@ def binding(db, acct, plan, spec, alias):
     return verified_order(db, acct, pos), pos, grant
 
 
-def same_action(step):
+def same_action(step, *, for_management_rules=False, positions=None):
     # A new alias or the removal of an already filled entry dependency
     # must not let a completed exit execute a second time.
     if step.module == "add":
@@ -102,9 +102,18 @@ def same_action(step):
         return revisions.signature(step.model_copy(update={"intent":intent,"trigger":"holding","after":None,"priority":0}))
     # Every group exit covers the entire validated group. The caller keys by
     # the actual trigger position. Neither member aliases nor order are identity.
-    if step.targets:
+    if step.targets and not step.exit_scope:
         step = step.model_copy(update={"trigger":"holding", "targets":["whole_group"]})
-    intent = step.intent.model_copy(update={"position_step": "holding"})
+    if step.exit_scope:
+        positions = positions or {}
+        targets = {alias: positions.get(alias, alias) for alias in step.targets}
+        step = step.model_copy(update={"trigger": targets[step.trigger], "targets": sorted(targets.values()),
+            "target_lots": {targets[k]: format(Decimal(v).normalize(), "f") for k, v in step.target_lots.items()}})
+    updates = {"position_step": "holding"}
+    if for_management_rules and not step.targets:
+        # Limits govern dispatch, but changing them must never replay a partial exit.
+        updates.update(rule_version="rule", max_spread="0", max_deviation="0", max_loss_usd="0")
+    intent = step.intent.model_copy(update=updates)
     return revisions.signature(step.model_copy(update={"intent": intent, "after": None, "priority": 0}))
 
 
@@ -127,11 +136,18 @@ def inherited_ids(db, plan, spec):
                 continue
             binding = db.get(m.ConditionState, (grant.plan_id, grant.version, alias))
             if binding and binding.evidence.get("position_id") == grant.position_id:
-                ids.setdefault((selections[grant.position_id], same_action(step)), step.rule_id)
+                mapped = {}
+                if step.exit_scope:
+                    for ref in step.targets:
+                        state = db.get(m.ConditionState, (grant.plan_id, grant.version, ref))
+                        if state and state.evidence.get("position_id"):
+                            mapped[ref] = state.evidence["position_id"]
+                ids.setdefault((selections[grant.position_id], same_action(step,
+                    for_management_rules=bool(spec.management_rules), positions=mapped)), step.rule_id)
     return ids
 
 
-def prior_rules(db, acct, pos, grant, selected=None):
+def prior_rules(db, acct, pos, grant, selected=None, *, for_management_rules=False):
     spec = PlanSpec.model_validate(db.get(m.Revision, (grant.plan_id, grant.version)).spec)
     states = {s.step_id:s.evidence for s in db.scalars(select(m.ConditionState).where(
         m.ConditionState.plan_id == grant.plan_id, m.ConditionState.version == grant.version))}
@@ -152,7 +168,7 @@ def prior_rules(db, acct, pos, grant, selected=None):
         if not targets:
             continue
         source=db.get(m.Plan,grant.plan_id)
-        if not targets or source.state!="stopped" or not any(t.get("state") in {"rejected","expired"} for t in targets):
+        if source.state!="stopped" or not (e.get("window_missed") or any(t.get("state") in {"rejected","expired"} for t in targets)):
             fail("RECONCILIATION_REQUIRED", "存在未结算的触发信号")
         for item in targets:
             member=db.get(m.Position,item["position_id"])
@@ -213,9 +229,10 @@ def prior_rules(db, acct, pos, grant, selected=None):
             if not settled_entry and step.id not in aliases:
                 fail("SHARED_DEPENDENCY", "请核对来源计划的其他入场责任")
     rules = {}
+    mapped = {alias: pid for alias in states if (pid := ref_position(alias))}
     for step in spec.steps:
         if step.id in interrupted:
-            rules[same_action(step)] = dict(step_id=step.id,rule_id=step.rule_id,module=step.module,
+            rules[same_action(step, for_management_rules=for_management_rules, positions=mapped)] = dict(step_id=step.id,rule_id=step.rule_id,module=step.module,
                 state="interrupted",targets=states[step.id]["targets"])
             continue
         if (step.trigger or step.intent.position_step) not in aliases:
@@ -226,12 +243,12 @@ def prior_rules(db, acct, pos, grant, selected=None):
         if command and command.state in {"rejected","expired"}:
             from .triggers import command_outcome
             if command_outcome(command) in {"not_sent","rejected"}:
-                rules[same_action(step)] = dict(step_id=step.id, rule_id=step.rule_id, module=step.module,
+                rules[same_action(step, for_management_rules=for_management_rules, positions=mapped)] = dict(step_id=step.id, rule_id=step.rule_id, module=step.module,
                     command_id=command.id, state=command.state)
                 continue
         if command and command.state != "succeeded":
             fail("RECONCILIATION_REQUIRED", "请先核实未完成指令")
-        rules[same_action(step)] = dict(step_id=step.id, rule_id=step.rule_id, module=step.module,
+        rules[same_action(step, for_management_rules=for_management_rules, positions=mapped)] = dict(step_id=step.id, rule_id=step.rule_id, module=step.module,
             group_exit=bool(step.targets), command_id=command.id if command else state.get("command_id"),
             state="completed" if command or state.get("confirmed") or state.get("consumed") else "removed")
     return rules
@@ -258,13 +275,16 @@ def review_batch(db, acct, plan, spec, at, result):
         try:
             order, pos, grant = binding(db, acct, plan, spec, alias)
             pair = (order["symbol"], order["order_type"])
+            if spec.management_rules and pair != (spec.management_rules.symbol, spec.management_rules.side):
+                fail("INCOMPATIBLE_POSITION", "持仓品种和方向须与管理计划一致")
             if side and side != pair:
                 fail("INCOMPATIBLE_POSITION", "只可选择同品种同方向持仓")
             side = pair
             anchor = pos.anchor if pos else external_anchor(order, spec.external[alias])
             anchors[alias], orders[alias] = anchor, order
             remaining[alias] = Decimal(order["lots"])
-            previous[alias] = prior_rules(db, acct, pos, grant, spec.positions.values()) if pos else {}
+            previous[alias] = prior_rules(db, acct, pos, grant, spec.positions.values(),
+                                          for_management_rules=bool(spec.management_rules)) if pos else {}
             selected[alias] = dict(ticket=order["ticket"], order_hash=order_hash(order),
                 opened=order.get("open_time") or order["broker_time"], lots=order["lots"], sl=order["sl"], tp=order["tp"],
                 original_lots=anchor["lots"], entry=anchor["open_price"], initial_sl=anchor.get("risk_sl", anchor["sl"]),
@@ -283,7 +303,7 @@ def review_batch(db, acct, plan, spec, at, result):
             if step.targets:
                 from .group_exit import preview
                 check = preview(db,acct,spec,step,anchors,orders,at)
-                if step.intent.original_fraction:
+                if step.intent.original_fraction or step.target_lots:
                     for item in check["targets"]:
                         if item.get("future"):
                             continue
@@ -293,7 +313,7 @@ def review_batch(db, acct, plan, spec, at, result):
                         if remaining[key] < 0 or (remaining[key] and (
                                 remaining[key] < Decimal(rule["lot_min"]) or remaining[key] % Decimal(rule["lot_step"]))):
                             fail("SHARE_UNEXECUTABLE", "整组及逐笔减仓合计超出有效余量")
-                old = previous[step.trigger].get(same_action(step))
+                old = previous[step.trigger].get(same_action(step, positions=spec.positions))
                 if old and old["state"]=="removed":
                     old["state"]="kept"
                     check["change"]="kept"
@@ -321,18 +341,23 @@ def review_batch(db, acct, plan, spec, at, result):
                 result["steps"].append(check)
                 continue
             alias = step.intent.position_step
+            from .managed_exit import supported
+            broker_tp = step.module == "protection" and step.intent.action == "modify" and step.intent.tp is not None and step.condition.kind == "immediate"
             if (alias not in orders or step.intent.symbol != orders[alias]["symbol"] or step.trigger or step.targets
-                    or step.module not in {"protection","exit"} or step.condition.kind not in {"at_or_above","at_or_below"}):
+                    or step.module not in {"protection","exit"} or
+                    not supported(step)):
                 fail("UNSUPPORTED_RULE", "请指定持仓及价位或 R 条件")
             if step.condition.source == "mt4_r_v1" and selected[alias]["basis"] == "unknown":
                 fail("ORIGINAL_R_UNKNOWN", "请使用价格条件或明确指定原始止损")
-            key = same_action(step)
+            key = same_action(step, for_management_rules=bool(spec.management_rules))
             if (alias,key) in seen:
                 fail("DUPLICATE_RULE", "同一持仓不可重复执行相同规则")
             seen.add((alias,key))
             old = previous[alias].get(key)
+            detail = ({"label":"券商止盈", "tp":step.intent.tp, "current_tp":orders[alias]["tp"],
+                       "lots":orders[alias]["lots"]} if broker_tp else revisions.level_details(anchors[alias], step))
             check = dict(step_id=step.id, rule_id=step.rule_id, module=step.module,
-                         alias=alias, change="kept" if old else "added", **revisions.level_details(anchors[alias], step))
+                         alias=alias, change="kept" if old else "added", **detail)
             result["steps"].append(check)
             if old and old["rule_id"] and old["rule_id"] != step.rule_id:
                 fail("MANAGEMENT_CONFLICT", "管理规则已变化，请重新生成草稿")
@@ -353,7 +378,7 @@ def review_batch(db, acct, plan, spec, at, result):
             if old:
                 old["state"] = "kept"
             remaining[alias] = revisions.check_action(acct, at, anchors[alias], orders[alias],
-                step, remaining[alias], completed, check, result)
+                step, remaining[alias], completed, check, result, db=db)
         if set(orders) != {a for a,k in seen}:
             fail("INCOMPLETE_SCOPE", "每笔持仓都需要明确管理规则")
     except CapabilityError as err:

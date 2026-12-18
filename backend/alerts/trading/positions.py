@@ -14,7 +14,7 @@ def link(db, cmd, pos, order, previous=None, *, remaining=None):
         facts={"order": order, "action": cmd.payload["action"], "remaining_lots": remaining or pos.remaining_lots}))
 
 
-def fill(db, cmd, order):
+def fill(db, cmd, order, *, snapshot=None):
     if cmd.payload["action"] != "open" or order["status"] != "position":
         return
     if db.scalar(select(m.Position.id).where(m.Position.account_id == cmd.account_id,
@@ -26,6 +26,15 @@ def fill(db, cmd, order):
         # already adopted by another plan, even if its origin key differs.
         return
     run = db.scalar(select(m.RuleRun).where(m.RuleRun.account_id == cmd.account_id,m.RuleRun.command_id == cmd.id))
+    from .order_target import verified_fill_time
+
+    snap = snapshot or db.get(m.Account, cmd.account_id).snapshot
+    dispatched = db.scalar(select(m.Event).where(m.Event.command_id == cmd.id, m.Event.kind == "command_dispatched"))
+    # Verify a contemporaneous broker offset. Delayed historical fills use the
+    # explicitly configured broker timezone when a relative exit needs it.
+    if dispatched and -15_000 <= snap.get("captured_at", 0) - dispatched.observed_at <= 86_400_000:
+        if filled_at := verified_fill_time(snap, order, since=dispatched.observed_at):
+            order = {**order, "filled_at_utc": filled_at}
     if run and run.position_id:
         group = db.get(m.TradingGroup,run.target_id)
         group.adds += 1
@@ -33,8 +42,18 @@ def fill(db, cmd, order):
             evidence=dict(consumed=True,confirmed=True,filled=True,anchor=order,command_id=cmd.id,
                           ticket=order["ticket"],handoff_id=cmd.id)))
     else:
-        group = m.TradingGroup(account_id=cmd.account_id, symbol=order["symbol"], direction=order["order_type"])
-        db.add(group)
+        group = None
+        if run:
+            revision = db.get(m.Revision, (cmd.plan_id, cmd.version))
+            if revision.spec.get("split_entry"):
+                opening_ids = [step["id"] for step in revision.spec["steps"][:2]]
+                group = db.scalar(select(m.TradingGroup).join(m.Position, m.Position.group_id == m.TradingGroup.id)
+                    .join(m.Command, m.Command.id == m.Position.origin_key)
+                    .where(m.Command.account_id == cmd.account_id, m.Command.plan_id == cmd.plan_id,
+                           m.Command.version == cmd.version, m.Command.step_id.in_(opening_ids)).limit(1))
+        if group is None:
+            group = m.TradingGroup(account_id=cmd.account_id, symbol=order["symbol"], direction=order["order_type"])
+            db.add(group)
     db.flush()
     pos = m.Position(account_id=cmd.account_id, source_plan_id=cmd.plan_id, group_id=group.id,
                      origin_key=cmd.id, anchor=order, ticket=order["ticket"], remaining_lots=order["lots"])

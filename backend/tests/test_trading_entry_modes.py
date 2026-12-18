@@ -6,11 +6,11 @@ import pytest
 from alerts.capabilities.context import CapabilityError
 from alerts.config import settings
 from alerts.storage import now_ms
-from alerts.trading import bridge, management, positions, service, templates
+from alerts.trading import bridge, entry_preparation, management, positions, service, templates
 from alerts.trading import models as m
 from alerts.trading import schemas as s
 from sqlalchemy import select
-from test_trading_commands import snapshot
+from test_trading_commands import intent, snapshot
 from test_trading_handoff import prepare, transfer_spec
 from test_trading_management import roundtrip
 from test_trading_revisions import quote, spec, steps
@@ -59,6 +59,180 @@ def activate_pending(database, aid, terminal, body=None):
             "confirm_entry": True, "idempotency_key": "pending-entry"}))
 
 
+def split_spec(*, pending=False):
+    opening = intent(order_type="buy_limit" if pending else "buy", lots="0.02",
+                     price="1.09900" if pending else "1.10010", sl="1.09800", tp="1.10500")
+    remainder = {**opening, "lots": "0.03"}
+    del remainder["tp"]
+    return dict(spec(), schema_version=2, split_entry="broker_tp_v1", entry_deadline=now_ms()+120_000,
+                steps=[dict(id="tp-entry", module="entry", intent=opening),
+                       dict(id="remainder", module="entry", intent=remainder)])
+
+
+def prepare_split(db, acct, body):
+    return service.save_plan(db, acct, s.SavePlan(account_id=acct.id, expected_version=0,
+        idempotency_key="split-draft", spec=body))
+
+
+def start_split(db, acct, draft):
+    approved = entry_preparation.approve(db, acct, s.ApprovePlan(account_id=acct.id, plan_id=draft["id"],
+        version=draft["version"], digest=draft["digest"], idempotency_key="split-approve"))
+    assert approved["entry_preparation"]["mode"] == "split"
+    management.tick(db, acct)
+    assert not bridge.dispatch(db, acct, 1)
+    service.control_plan(db, acct, s.ControlPlan(account_id=acct.id, plan_id=draft["id"], version=1,
+        control="activate", idempotency_key="split-start"))
+    management.tick(db, acct)
+
+
+@pytest.mark.parametrize("limit,available,issue", [("400", "45", "MARGIN_LIMIT"), ("10", "10000", "ACCOUNT_RISK_LIMIT")])
+def test_split_review_checks_combined_exposure(database, account_id, limit, available, issue):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        acct.snapshot = {**acct.snapshot, "free_margin": available}
+        draft = prepare_split(db, acct, {**split_spec(), "max_account_risk_usd": limit})
+        row = service.plan(db, acct, draft["id"])
+        review = service.preview(db, acct, row)
+        assert review["issues"] == [issue]
+        assert [s["lots"] for s in review["steps"][:2]] == ["0.02", "0.03"]
+        with pytest.raises(CapabilityError) as exc:
+            start_split(db, acct, draft)
+        assert exc.value.code == issue
+        assert not db.scalar(select(m.Command))
+
+
+@pytest.mark.parametrize("reject_second", [False, True])
+def test_split_waits_for_fresh_first_ticket_then_manages_known_exposure(database, account_id, tmp_path, reject_second):
+    terminal = MockTerminal(tmp_path / "split.db", snapshot().model_dump())
+    body = split_spec()
+    body["steps"].append(dict(id="first-exit", module="exit", after="tp-entry",
+        condition={"kind":"at_or_below", "source":"mt4_exit_v1", "threshold":"1.09500"},
+        intent=dict(action="close", position_step="tp-entry", close_remaining=True, symbol="EURUSD",
+                    rule_version="v1", max_spread="0.00030", max_deviation="0.00020", max_loss_usd="200")))
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        draft = prepare_split(db, acct, body)
+        start_split(db, acct, draft)
+        first = bridge.dispatch(db, acct, 1)
+        assert first["payload"]["lots"] == "0.02" and first["payload"]["tp"] == "1.10500"
+        first_receipt = terminal.execute(first)
+        bridge.receipt(db, acct, 1, s.Receipt.model_validate(first_receipt))
+        management.tick(db, acct)
+        assert not bridge.dispatch(db, acct, 1)
+    terminal.close()
+    terminal = MockTerminal(tmp_path / "split.db", snapshot().model_dump())
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        capture = terminal.snapshot()
+        capture["sequence"] = acct.sequence + 1
+        bridge.sync(db, acct, 1, s.Snapshot.model_validate(capture))
+        management.tick(db, acct)
+        second = bridge.dispatch(db, acct, 1)
+        assert second["payload"]["lots"] == "0.03" and "tp" not in second["payload"]
+        receipt = terminal.execute(second) if not reject_second else {
+            "state": "rejected", "command_id": second["command_id"], "evidence": {"code":"BROKER_REJECTED"}}
+        bridge.receipt(db, acct, 1, s.Receipt.model_validate(receipt))
+        capture = terminal.snapshot()
+        capture["sequence"] = acct.sequence + 1
+        bridge.sync(db, acct, 1, s.Snapshot.model_validate(capture))
+        management.tick(db, acct)
+        row = service.plan(db, acct, draft["id"])
+        view = service.plan_view(db, row)
+        assert view["state"] == "active"
+        assert [leg["state"] for leg in view["split_entries"]] == ["filled", "rejected" if reject_second else "filled"]
+        assert len(view["managed_positions"]) == (1 if reject_second else 2)
+        assert len({leg["ticket"] for leg in view["split_entries"]}) == 2
+        assert not bridge.dispatch(db, acct, 1)
+        quote(acct, "1.09490")
+        management.tick(db, acct)
+        closing = bridge.dispatch(db, acct, 1)
+        assert closing["payload"]["ticket"] == first_receipt["evidence"]["order"]["ticket"]
+        assert closing["payload"]["lots"] == "0.02"
+    terminal.close()
+
+
+def test_split_pending_cancels_each_ticket_after_cutoff(database, account_id, tmp_path, monkeypatch):
+    capture = {**snapshot().model_dump(), "split_pending_expiry_v1": True, "pending_expiry_v1": True,
+               "pending_expiry_receipt_v1": True}
+    terminal = MockTerminal(tmp_path / "pending-split.db", capture)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        acct.snapshot = capture
+        body = {**split_spec(pending=True), "entry_deadline": now_ms()+3_000}
+        draft = prepare_split(db, acct, body)
+        start_split(db, acct, draft)
+    first, first_receipt = roundtrip(database, account_id, terminal)
+    with database.begin() as db:
+        management.tick(db, service.account(db, account_id))
+    second, second_receipt = roundtrip(database, account_id, terminal)
+    assert first["payload"]["lots"] == "0.02" and second["payload"]["lots"] == "0.03"
+    assert first["payload"]["pending_until"] == second["payload"]["pending_until"] == body["entry_deadline"]
+    assert first_receipt["evidence"]["order"]["expiration"] == body["entry_deadline"] // 1000 * 1000
+    assert second_receipt["evidence"]["order"]["expiration"] == body["entry_deadline"] // 1000 * 1000
+    monkeypatch.setattr(management, "now_ms", lambda: body["entry_deadline"]+1)
+    cancelled = []
+    for _ in range(2):
+        with database.begin() as db:
+            management.tick(db, service.account(db, account_id))
+        cancel, _ = roundtrip(database, account_id, terminal)
+        cancelled.append(cancel["payload"]["ticket"])
+    assert set(cancelled) == {first["command_id"], second["command_id"]}
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        management.tick(db, acct)
+        row = service.plan(db, acct, draft["id"])
+        assert row.state == "expired"
+        assert [leg["state"] for leg in service.plan_view(db, row)["split_entries"]] == ["cancelled", "cancelled"]
+        assert not acct.snapshot["orders"]
+    terminal.close()
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_split_group_close_disarms_unfilled_sibling(database, account_id, tmp_path, pending):
+    capture = {**snapshot().model_dump(), "split_pending_expiry_v1": True, "pending_expiry_v1": True,
+               "pending_expiry_receipt_v1": True}
+    terminal = MockTerminal(tmp_path / "split-group.db", capture)
+    body = split_spec(pending=pending)
+    body["steps"].append(dict(id="all-out", module="exit", trigger="tp-entry",
+        targets=["tp-entry", "remainder"], exit_scope="selected_positions",
+        condition=dict(kind="at_or_below", source="mt4_exit_v1", threshold="1.10100"),
+        intent=dict(action="close", close_remaining=True, position_step="tp-entry", symbol="EURUSD", rule_version="v1",
+                    max_spread="0.00030", max_deviation="0.00020", max_loss_usd="200")))
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        acct.snapshot = capture
+        draft = prepare_split(db, acct, body)
+        start_split(db, acct, draft)
+    first, _ = roundtrip(database, account_id, terminal)
+    if pending:
+        with database.begin() as db:
+            management.tick(db, service.account(db, account_id))
+        second, _ = roundtrip(database, account_id, terminal)
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            fresh = terminal.snapshot()
+            fresh["orders"][0].update(status="position", order_type="buy")
+            fresh["sequence"] = acct.sequence + 1
+            terminal.db.execute("UPDATE facts SET body=? WHERE key='snapshot'", (canonical(fresh),))
+            terminal.db.commit()
+            bridge.sync(db, acct, 1, s.Snapshot.model_validate(fresh))
+            management.tick(db, acct)
+        cancelled, _ = roundtrip(database, account_id, terminal)
+        assert cancelled["payload"]["action"] == "cancel" and cancelled["payload"]["ticket"] == second["command_id"]
+    with database.begin() as db:
+        management.tick(db, service.account(db, account_id))
+    closed, _ = roundtrip(database, account_id, terminal)
+    assert closed["payload"]["action"] == "close" and closed["payload"]["ticket"] == first["command_id"]
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        management.tick(db, acct)
+        view = service.plan_view(db, service.plan(db, acct, draft["id"]))
+        assert view["state"] == "completed"
+        assert [leg["state"] for leg in view["split_entries"]] == ["closed", "cancelled" if pending else "skipped"]
+        assert not bridge.dispatch(db, acct, 1)
+    terminal.close()
+
+
 def test_pending_entry_waits_then_fills_and_manages(database, account_id, tmp_path):
     terminal = MockTerminal(tmp_path / "pending.db", snapshot().model_dump())
     plan = activate_pending(database, account_id, terminal)
@@ -102,7 +276,9 @@ def test_pending_entry_expires_and_cancels(database, account_id, tmp_path, monke
     terminal = MockTerminal(tmp_path / "expiry.db", snapshot().model_dump())
     body = pending_spec(deadline_offset=3_000)
     plan = activate_pending(database, account_id, terminal, body)
-    roundtrip(database, account_id, terminal)
+    frame, receipt = roundtrip(database, account_id, terminal)
+    assert frame["payload"]["pending_until"] == body["entry_deadline"]
+    assert receipt["evidence"]["order"]["expiration"] == body["entry_deadline"] // 1000 * 1000
     cutoff = body["entry_deadline"]
     from alerts.trading import management as mgmt
 
@@ -127,6 +303,40 @@ def test_pending_entry_expires_and_cancels(database, account_id, tmp_path, monke
         management.tick(db, acct)
         assert db.get(m.Plan, plan["id"]).state == "expired"
         assert not acct.snapshot["orders"]
+    terminal.close()
+
+
+def test_pending_expiration_mismatch_stays_unknown(database, account_id, tmp_path):
+    terminal = MockTerminal(tmp_path / "expiry-mismatch.db", snapshot().model_dump())
+    body = pending_spec(deadline_offset=60_000)
+    plan = activate_pending(database, account_id, terminal, body)
+    with database.begin() as db:
+        frame = bridge.dispatch(db, service.account(db, account_id), 1)
+    receipt = terminal.execute(frame)
+    receipt["evidence"]["order"]["expiration"] += 5000
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        bridge.receipt(db, acct, 1, s.Receipt.model_validate(receipt))
+        command = db.scalar(select(m.Command).where(m.Command.plan_id == plan["id"], m.Command.step_id == "entry"))
+        assert command.state == "unknown"
+        assert command.result["protection_violations"] == ["pending_expiration_mismatch"]
+        assert acct.snapshot["orders"] == []
+    terminal.close()
+
+
+def test_broker_minute_expiry_is_accepted_only_early(database, account_id, tmp_path):
+    terminal = MockTerminal(tmp_path / "expiry-minute.db", snapshot().model_dump())
+    body = pending_spec(deadline_offset=60_000)
+    plan = activate_pending(database, account_id, terminal, body)
+    with database.begin() as db:
+        frame = bridge.dispatch(db, service.account(db, account_id), 1)
+    receipt = terminal.execute(frame)
+    receipt["evidence"]["order"]["expiration"] = body["entry_deadline"] // 1000 * 1000 - 52_000
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        bridge.receipt(db, acct, 1, s.Receipt.model_validate(receipt))
+        command = db.scalar(select(m.Command).where(m.Command.plan_id == plan["id"], m.Command.step_id == "entry"))
+        assert command.state == "succeeded"
     terminal.close()
 
 
@@ -227,6 +437,30 @@ def prepare_deferred(db, acct, body):
 def start_deferred(db, acct, plan):
     return service.control_plan(db, acct, s.ControlPlan(account_id=acct.id, plan_id=plan["id"],
         version=plan["version"], control="activate", idempotency_key="deferred-start"))
+
+
+@pytest.mark.parametrize("add_side", ["sell", "buy"])
+def test_pending_entry_accepts_only_same_side_scale_in(database, account_id, add_side):
+    body = pending_spec()
+    scale = {
+        **steps()[2],
+        "intent": {**steps()[2]["intent"], "order_type": add_side, "lots": "0.01",
+                   "price": "1.09900", "sl": "1.10100" if add_side == "sell" else "1.09700", "tp": "0"},
+    }
+    body["steps"].insert(2, scale)
+    body.update(max_adds=1, group_budget_usd="60", add_deadline=body["expires_at"])
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        if add_side == "buy":
+            with pytest.raises(CapabilityError) as error:
+                prepare_deferred(db, acct, body)
+            assert error.value.code == "ADD_CONFIGURATION"
+        else:
+            plan = prepare_deferred(db, acct, body)
+            assert plan["state"] == "approved"
+            assert {step["module"] for step in plan["spec"]["steps"]} == {"entry", "protection", "add", "exit"}
+            assert start_deferred(db, acct, plan)["state"] == "active"
+        assert not db.scalar(select(m.Command))
 
 
 def test_offline_draft_approval_and_start_wait_for_execution(database, account_id, tmp_path):

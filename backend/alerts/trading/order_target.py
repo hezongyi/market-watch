@@ -73,11 +73,19 @@ def fill_bar(snapshot, order, binding, state):
     offset = broker_offset(snapshot)
     if not state.get("submitted_at") or offset is None or state.get("broker_offset") != offset:
         return None
+    utc = verified_fill_time(snapshot, order, since=state["submitted_at"])
+    if utc is None:
+        return None
+    return period(utc, binding.timeframe, binding.calendar)[0]
+
+
+def verified_fill_time(snapshot, order, *, since):
+    offset = broker_offset(snapshot)
+    if offset is None:
+        return None
     try:
         opened = datetime.strptime(order.get("open_time") or order["broker_time"], "%Y.%m.%d %H:%M:%S")
     except ValueError:
         return None
     utc = int(opened.replace(tzinfo=timezone.utc).timestamp() - offset) * 1000
-    if not state["submitted_at"] - 15000 <= utc <= snapshot["captured_at"] + 15000:
-        return None
-    return period(utc, binding.timeframe, binding.calendar)[0]
+    return utc if since - 15000 <= utc <= snapshot["captured_at"] + 15000 else None

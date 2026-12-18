@@ -393,8 +393,10 @@ def _roll(db, acct, plan, spec, step, state, live, bid, at, cutoff, *, observed=
     if not live:
         payload = _intent_base(step)
         payload.update(price=data["entry"], sl=data["initial_sl"], lots=data["lots"])
-        if acct.snapshot.get("pending_expiry_v1"):
-            payload["pending_until"] = cutoff
+        if (not acct.snapshot.get("pending_expiry_v1")
+                or not acct.snapshot.get("pending_expiry_receipt_v1")):
+            fail("PENDING_EXPIRY_UNVERIFIED", "当前 MT4 桥接尚不能核验券商原生挂单到期时间")
+        payload["pending_until"] = cutoff
         cmd = _enqueue(db, acct, plan, spec, step, payload, f"entry:{state.get('retired_id', 'first')}",
                        expires_at=cutoff, first=not state.get("retired_id"))
         state.update(status="entry_sent", entry_command_id=cmd.id, entry_type="sell_stop",

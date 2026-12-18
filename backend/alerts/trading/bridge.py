@@ -48,9 +48,10 @@ def sync(db, acct, generation, snapshot):
         fail("SNAPSHOT_STALE", "Snapshot capture time must be recent UTC")
     incoming = snapshot.model_dump(mode="json", exclude_none=False)
     # Pydantic defaults serve old UI readers, but missing fees are not zero.
-    for raw, order in zip(snapshot.history, incoming["history"], strict=True):
-        for field in {"commission", "profit", "swap"} - raw.model_fields_set:
-            order.pop(field, None)
+    for collection in ("orders", "history"):
+        for raw, order in zip(getattr(snapshot, collection), incoming[collection], strict=True):
+            for field in {"commission", "profit", "swap"} - raw.model_fields_set:
+                order.pop(field, None)
     minutes = incoming.pop("btc_minutes", [])
     batches = incoming.pop("mt4_minutes", {})
     if minutes:
@@ -64,7 +65,8 @@ def sync(db, acct, generation, snapshot):
     # Floating profit changes every tick. Reconcile only structural/snapshot coverage changes.
     def inventory(snap):
         return [(o["ticket"], o.get("open_time") or o["broker_time"], o.get("comment"),
-                 o["status"], o["lots"], o["sl"], o["tp"], o["open_price"]) for o in snap.get("orders", [])]
+                 o["status"], o["lots"], o["sl"], o["tp"], o["open_price"], o.get("expiration"))
+                for o in snap.get("orders", [])]
 
     receipt_pending = acct.snapshot.get("reconcile_next_snapshot")
     conflict_reasons = {v.get("reason") for v in acct.snapshot.get("protection_conflicts", {}).values()}
@@ -77,6 +79,21 @@ def sync(db, acct, generation, snapshot):
 
         if not any(order_hash(o) == order_hash(fact) for o in incoming[collection] if o["ticket"] == fact["ticket"]):
             incoming["reconcile_next_snapshot"] = receipt_pending
+    if isinstance(receipt_pending, dict) and receipt_pending.get("protection_modify"):
+        from .domain import order_hash
+
+        fact = receipt_pending["order"]
+        current = next((o for o in incoming["orders"] if o["ticket"] == fact["ticket"]), None)
+        closed = any(o["ticket"] == fact["ticket"] and o.get("open_time") == fact.get("open_time")
+                     and o["symbol"] == fact["symbol"] and o["status"] == "closed"
+                     for o in incoming["history"])
+        if (not incoming["complete"] or incoming["errors"] or not incoming["broker_online"]
+                or (not closed and not current)):
+            incoming["reconcile_next_snapshot"] = receipt_pending
+        elif current and order_hash(current) == order_hash(fact) and receipt_pending.get("command_id"):
+            cmd = db.get(m.Command, receipt_pending["command_id"])
+            if cmd and cmd.account_id == acct.id and cmd.state == "succeeded":
+                cmd.result = {**cmd.result, "snapshot_confirmed_at": incoming["captured_at"]}
     if (not acct.sequence or receipt_pending or (wait_for_fx and incoming.get("usd_chf_quote") != acct.snapshot.get("usd_chf_quote")) or
             (wait_for_contract and incoming["instruments"] != acct.snapshot.get("instruments")) or inventory(acct.snapshot) != inventory(incoming) or
             any(acct.snapshot.get(k) != incoming.get(k) for k in ("history", "complete", "errors", "broker_online"))):
@@ -116,6 +133,9 @@ def recheck_entry(db, acct, cmd, rev):
     at = now_ms()
     if at >= (spec.entry_deadline or spec.expires_at):
         fail("PLAN_EXPIRED", "Entry deadline passed before dispatch")
+    if spec.split_entry:
+        from .entry_preparation import check_split_entry
+        check_split_entry(db, acct, db.get(m.Plan, cmd.plan_id), spec, cmd.step_id, at)
     for step in spec.steps:
         if not step.condition.capture:
             continue
@@ -170,8 +190,8 @@ def dispatch(db, acct, generation):
         cmd.updated_at = now_ms()
         return None
     plan = db.get(m.Plan, cmd.plan_id)
-    from .supervision import adds_risk, record, require_runtime
     from .entry_preparation import WAITABLE, prepared
+    from .supervision import adds_risk, record, require_runtime
 
     preparation = prepared(db, plan)
     if plan.state in {"stopped", "transferred", "released", "completed", "archived"} or (plan.state == "paused_entries" and adds_risk(cmd.payload)):
@@ -289,9 +309,29 @@ def receipt(db, acct, generation, body):
             event(db, acct, "command_unknown", {"reason": "cancellation_not_confirmed"},
                   key=f"command:{cmd.id}:confirmation", command_id=cmd.id, plan_id=cmd.plan_id)
             return
+        if action == "modify":
+            run = db.scalar(select(m.RuleRun).where(m.RuleRun.command_id == cmd.id))
+            expected = run.evidence.get("expected_modification") if run else None
+            if expected and (fact.ticket != expected["ticket"] or fact.status != expected["status"]
+                    or any(Decimal(getattr(fact, key)) != Decimal(expected[key])
+                           for key in ("lots", "open_price", "sl", "tp"))):
+                cmd.state, cmd.updated_at = "unknown", now_ms()
+                cmd.result = {**body.evidence, "confirmation_violations": ["protection_modification_mismatch"]}
+                event(db, acct, "command_unknown", {"reason": "protection_modification_mismatch"},
+                      key=f"command:{cmd.id}:confirmation", command_id=cmd.id, plan_id=cmd.plan_id)
+                return
         if cmd.payload["action"] == "open":
             D = Decimal
             violations = []
+            if fact.status not in {"pending", "position"}:
+                violations.append("opening_order_not_active")
+            if cmd.payload.get("pending_until") and fact.status == "pending":
+                expected_expiration = (int(cmd.payload["pending_until"]) // 1000) * 1000
+                expiry_delta = (expected_expiration - fact.expiration) if fact.expiration is not None else None
+                # Some MT4 servers store pending expiry at minute precision.
+                # Earlier expiry is safe only within that known quantization window.
+                if expiry_delta is None or not 0 <= expiry_delta < 60_000:
+                    violations.append("pending_expiration_mismatch")
             if fact.order_type != cmd.payload["order_type"] or D(fact.lots) != D(cmd.payload["lots"]):
                 violations.append("opening_quantity_or_direction_changed")
             if D(fact.sl) <= 0:
@@ -362,7 +402,8 @@ def receipt(db, acct, generation, body):
         manual_record(db,acct,cmd)
         record_snapshot(db, acct, acct.snapshot, check_protection=False)
         observed_order = body.evidence.get("remaining_order") or body.evidence["order"]
-        acct.snapshot = {**acct.snapshot, "reconcile_next_snapshot": {"at": cmd.updated_at, "order": observed_order}}
+        acct.snapshot = {**acct.snapshot, "reconcile_next_snapshot": {"at": cmd.updated_at, "order": observed_order,
+                         **({"protection_modify": True, "command_id": cmd.id} if action == "modify" and expected else {})}}
     if changed and body.state != "executing":
         event(db, acct, "command_" + body.state, {"state": body.state, "result": body.evidence},
               key=f"command:{cmd.id}:{body.state}", command_id=cmd.id, plan_id=cmd.plan_id,

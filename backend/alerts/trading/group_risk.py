@@ -151,7 +151,14 @@ def verify_fill(db, acct, cmd, spec, ticket, risk):
     run = db.scalar(select(m.RuleRun).where(m.RuleRun.account_id==acct.id, m.RuleRun.command_id==cmd.id))
     if not run:
         fail("GROUP_RISK_UNKNOWN","缺少执行依据")
-    if run.position_id:
+    if spec.get("split_entry"):
+        from .reconciliation import split_exposure_tickets
+
+        commands = list(db.scalars(select(m.Command).where(m.Command.account_id == acct.id,
+            m.Command.plan_id == cmd.plan_id, m.Command.version == cmd.version)))
+        tickets = split_exposure_tickets(commands, acct.snapshot) - {ticket}
+        risk += exposure(acct, tickets, now_ms())[1]
+    elif run.position_id:
         members = list(db.scalars(select(m.Position).where(m.Position.account_id==acct.id,
             m.Position.group_id==run.target_id,m.Position.status!="closed")))
         tickets = {verified_order(db,acct,pos)["ticket"] for pos in members}

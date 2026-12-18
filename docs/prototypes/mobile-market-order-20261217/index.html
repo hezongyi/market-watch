@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>市价开仓下单器预览</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="phone" id="app">
+    <header class="topbar">
+      <button class="icon-button" aria-label="返回" onclick="history.back()">‹</button>
+      <div><h1>市价开仓</h1><p>Dukascopy · 1234567 <span>模拟</span></p></div>
+      <span class="preview-tag">预览</span>
+    </header>
+
+    <section class="symbol-row">
+      <div class="symbol-picker">
+        <small>交易品种</small>
+        <button class="symbol-select" id="symbol" aria-haspopup="listbox" aria-expanded="false">EURUSD <span>⌄</span></button>
+        <div class="symbol-menu" id="symbol-menu" role="listbox" aria-label="最近使用的品种" hidden>
+          <small>最近使用</small>
+          <button type="button" role="option" data-symbol="EURUSD" aria-selected="true"><span>EURUSD <i>最近交易</i></span><b>1.07394</b></button>
+          <button type="button" role="option" data-symbol="XAUUSD" aria-selected="false"><span>XAUUSD</span><b>2345.670</b></button>
+          <button type="button" role="option" data-symbol="USDCAD" aria-selected="false"><span>USDCAD</span><b>1.36245</b></button>
+        </div>
+      </div>
+      <div class="quote-state"><i></i>模拟实时报价</div>
+    </section>
+
+    <section class="quote-panel" aria-label="买卖实时报价">
+      <button class="quote-side sell" data-side="sell" aria-pressed="true">
+        <span>卖出 <small>BID</small></span><strong id="bid" class="quote-price" aria-label="1.07394">1.07394</strong>
+      </button>
+      <button class="quote-side buy" data-side="buy" aria-pressed="false">
+        <span>买入 <small>ASK</small></span><strong id="ask" class="quote-price" aria-label="1.07406">1.07406</strong>
+      </button>
+      <div class="spread">点差 <b id="spread">1.2 pip</b></div>
+    </section>
+
+    <section class="quick-presets" aria-label="止损止盈快捷设置">
+      <div class="presets-heading"><span>快捷止损止盈</span><small>按点击时所选方向的报价计算</small></div>
+      <div class="preset-list">
+        <button type="button" data-stop="10" data-r="2">10 pip · 2R</button>
+        <button type="button" data-stop="20" data-r="2" aria-pressed="true">20 pip · 2R <small>默认</small></button>
+        <button type="button" data-stop="30" data-r="2">30 pip · 2R</button>
+        <button type="button" data-stop="20" data-r="3">20 pip · 3R</button>
+      </div>
+      <p>选择后止损止盈价固定，可继续手动修改。</p>
+    </section>
+
+    <section class="fields">
+      <label class="field"><span>止损价 <b>必填</b></span><input id="sl" inputmode="decimal" value="1.07594"></label>
+      <label class="field"><span>止盈价 <em>选填</em></span><input id="tp" inputmode="decimal" value="1.06994" placeholder="填写后计算盈利与 R"></label>
+      <label class="field risk-field"><span>允许亏损 <b>必填</b></span><div class="money-input"><input id="risk" inputmode="decimal" value="10.00"><span>USD</span></div></label>
+    </section>
+
+    <section class="calc" aria-live="polite">
+      <div class="calc-heading"><span>实时估算</span><small>按当前报价与止损计算</small></div>
+      <div class="primary-metrics">
+        <div><small>预计手数</small><strong id="lots">0.08 <i>手</i></strong></div>
+        <div class="risk-metric"><small>预计止损风险</small><strong id="risk-out">9.60 <i>USD</i></strong></div>
+      </div>
+      <div class="detail-metrics">
+        <span>到止损 <b id="sl-pips">10.0 pip</b></span>
+        <span id="tp-detail">到止盈 <b id="tp-pips">20.0 pip</b></span>
+        <span id="profit-detail">预计盈利 <b id="profit">19.20 USD</b></span>
+        <span id="r-detail" class="r-value">盈利 <b id="r-value">2.0R</b></span>
+      </div>
+      <div class="account-risk">
+        <div><span>账户风险</span><strong><b id="current-risk">24.00</b> <i>→</i> <b id="projected-risk">33.60</b> USD</strong></div>
+        <small>下单后 · 上限 <b id="risk-limit">50.00</b> USD</small>
+        <div class="risk-track"><i id="risk-track-fill"></i></div>
+      </div>
+      <p class="calc-note">估算不含手续费，实际成交价可能变化。</p>
+    </section>
+
+    <p class="inline-error" id="error" hidden></p>
+    <div class="execution-status" id="execution-status" role="status" hidden></div>
+    <footer class="action-area">
+      <button class="submit" id="submit">卖出 0.08 手</button>
+      <p id="submit-note">点击后直接提交市价指令 · 仅为交互预览</p>
+    </footer>
+  </main>
+  <div class="toast" id="toast" role="status"></div>
+  <script src="preview.js"></script>
+</body>
+</html>

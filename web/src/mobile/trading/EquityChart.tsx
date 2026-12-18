@@ -1,8 +1,7 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { Check, ChevronDown, Info } from "lucide-react";
 import MobileSheet from "../MobileSheet";
-import { errorMessage } from "../../api";
-import { Button } from "../components/ui/button";
+import { logTradingReadFailure, clearTradingReadFailure } from "./trading";
 import { displayTime } from "../displayTime";
 import { trading, type EquityDay, type EquityHistory, type EquityPeriod, type TradingSession } from "./trading";
 
@@ -137,8 +136,8 @@ function Plot({ data, currency, active }: { data: Point[]; currency: string; act
   </>;
 }
 
-export default function EquityChart({ session, accountId, accountIds, currency, active, year, hour, complete, refresh, archived=false }: {
-  archived?:boolean; session: TradingSession; accountId: string; accountIds?: string[]; currency: string; active: boolean; year: number; hour: number; complete: boolean; refresh: number;
+export default function EquityChart({ session, accountId, accountIds, currency, active, year, hour, complete, refresh, stale=false, archived=false }: {
+  archived?:boolean; stale?:boolean; session: TradingSession; accountId: string; accountIds?: string[]; currency: string; active: boolean; year: number; hour: number; complete: boolean; refresh: number;
 }) {
   const [period, setPeriod] = useState<EquityPeriod>("6m"), [chosenYear, setYear] = useState(year);
   const [legendOpen, setLegendOpen] = useState(false);
@@ -147,25 +146,24 @@ export default function EquityChart({ session, accountId, accountIds, currency, 
   const cacheKey = JSON.stringify([accountIdsKey || accountId, period, period === "year" ? chosenYear : null]);
   const [, updated] = useState(0);
   const result = session.histories.get(cacheKey);
-  const [error, setError] = useState(""), [retry, setRetry] = useState(0);
   const [historyYears, setHistoryYears] = useState<number[]>([]);
   const years = [...historyYears].sort((a, b) => b - a);
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
-    setError("");
     void trading.history(accountId, period, chosenYear, controller.signal, accountIdsKey ? accountIdsKey.split(",") : undefined).then(data => {
       if (controller.signal.aborted) return;
       session.histories.set(cacheKey, data);
       updated(n => n + 1);
       setHistoryYears(data.years);
       if (archived && period!=="year" && data.years.length && !data.years.includes(chosenYear)) setYear(data.years[0]);
-    }).catch(e => { if (!controller.signal.aborted) setError(errorMessage(e)); });
+      clearTradingReadFailure("equity history");
+    }).catch(e => { if (!controller.signal.aborted) logTradingReadFailure("equity history", e); });
     return () => controller.abort();
-  }, [active, session, cacheKey, accountId, accountIdsKey, period, chosenYear, hour, complete, refresh, retry]);
+  }, [active, session, cacheKey, accountId, accountIdsKey, period, chosenYear, hour, complete, refresh]);
   const data = useMemo(() => points(result), [result]);
   const labels = { "30": "30天", "3m": "3月", "6m": "6月", year: "年度" };
-  return <section className="equity-history" aria-label="权益趋势">
+  return <section className="equity-history" aria-label="权益趋势" data-stale={!archived && stale || undefined}>
     <header><h2><button type="button" className="equity-legend-trigger" aria-label="权益趋势图例说明"
       aria-haspopup="dialog" aria-expanded={legendOpen} onClick={() => setLegendOpen(true)}>
       {archived?"累计已实现盈亏":"权益趋势"} <Info size={15} aria-hidden="true" />
@@ -194,7 +192,6 @@ export default function EquityChart({ session, accountId, accountIds, currency, 
         <div><dt>账户权益</dt><dd>计入持仓浮动盈亏后的账户金额。</dd></div>
       </dl>}
     </MobileSheet>
-    {error && <div role="alert" className="equity-chart-empty">{error} <Button variant="ghost" onClick={() => setRetry(v => v+1)}>重试</Button></div>}
     {archived && result?.items.length ? <p className="archive-asof">截至 {new Date(result.end).toISOString().slice(0,10)} · 原表 PL</p> : null}
     {!result ? <div className="equity-chart-empty" aria-busy={active}>{active ? "" : "等待连接"}</div>
       : <Plot key={cacheKey} data={data} currency={currency} active={active} />}

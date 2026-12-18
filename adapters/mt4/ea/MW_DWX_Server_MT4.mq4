@@ -68,6 +68,12 @@ string QuoteJson(string s) {
    return "{\"bid\":"+N(MarketInfo(s,MODE_BID))+",\"ask\":"+N(MarketInfo(s,MODE_ASK))+
       ",\"observed_at\":"+IntegerToString(QuoteObservedAt(s))+",\"broker_time\":"+Q(TimeToString(native,TIME_DATE|TIME_SECONDS))+"}";
 }
+long UtcExpirationMillis(datetime expiration) {
+   if(expiration<=0) return 0;
+   // MT4 reports OrderExpiration in broker-server time. Map it using the
+   // broker/UTC clock pair observed in the same snapshot.
+   return ((long)TimeGMT()+(long)expiration-(long)TimeCurrent())*1000;
+}
 double UsdRate() {
    if(AccountCurrency()=="USD") return 1;
    double bid=MarketInfo("USDCHF",MODE_BID),ask=MarketInfo("USDCHF",MODE_ASK);
@@ -101,6 +107,7 @@ string SelectedOrder(bool historical=false) {
       (StringFind(OrderComment(),"MW:")==0 ? ",\"comment\":"+Q(StringSubstr(OrderComment(),0,23)) : "")+
       ",\"order_type\":"+Q(TypeName(OrderType()))+",\"lots\":"+N(OrderLots())+
       ",\"open_price\":"+N(OrderOpenPrice())+",\"sl\":"+N(OrderStopLoss())+",\"tp\":"+N(OrderTakeProfit())+
+      (OrderExpiration()>0 ? ",\"expiration\":"+IntegerToString(UtcExpirationMillis(OrderExpiration())) : "")+
       ",\"status\":"+Q(status)+",\"broker_time\":"+Q(TimeToString(historical ? OrderCloseTime():OrderOpenTime(),TIME_DATE|TIME_SECONDS))+
       ",\"open_time\":"+Q(TimeToString(OrderOpenTime(),TIME_DATE|TIME_SECONDS))+
       (historical ? ",\"close_time\":"+Q(TimeToString(OrderCloseTime(),TIME_DATE|TIME_SECONDS)) : "")+
@@ -162,7 +169,7 @@ void Publish() {
    }
    if(balance!=AccountBalance() || credit!=AccountCredit() || OrdersHistoryTotal()!=historyTotal) complete=false;
    Atomic("snapshot.json","{\"identity\":"+Identity()+",\"sequence\":1,\"captured_at\":"+IntegerToString(utc)+
-      ",\"ticket_identity_v1\":true,\"pending_fill_identity_v1\":true,\"pending_expiry_v1\":true,\"broker_credit\":"+N(credit)+",\"closed_net\":"+N(closedNet)+",\"cash_operations\":"+cash+"],\"broker_clock\":"+IntegerToString((long)TimeCurrent())+",\"ea_online\":true,\"broker_online\":"+B(IsConnected())+",\"trading_allowed\":"+B(Permitted())+
+      ",\"ticket_identity_v1\":true,\"pending_fill_identity_v1\":true,\"pending_expiry_v1\":true,\"split_pending_expiry_v1\":true,\"pending_expiry_receipt_v1\":true,\"broker_credit\":"+N(credit)+",\"closed_net\":"+N(closedNet)+",\"cash_operations\":"+cash+"],\"broker_clock\":"+IntegerToString((long)TimeCurrent())+",\"ea_online\":true,\"broker_online\":"+B(IsConnected())+",\"trading_allowed\":"+B(Permitted())+
       ",\"balance\":"+N(balance)+",\"equity\":"+N(AccountEquity())+",\"free_margin\":"+N(AccountFreeMargin())+
       ",\"instruments\":"+rules+"],\"quotes\":"+quotes+"},\"usd_chf_quote\":"+(AccountCurrency()=="CHF"?QuoteJson("USDCHF"):"null")+",\"orders\":"+orders+"],\"history\":"+history+
       "],\"history_from\":null,\"history_truncated\":true,\"complete\":"+B(complete)+",\"errors\":[]"+MinuteHistory(symbols)+"}");
@@ -246,7 +253,7 @@ void Execute() {
    if((action=="open")==(fields==29)) {RejectPreflight(id,hash,generation,"ticket identity required");return;}
    if(fields==28) {
       long remaining=StringToInteger(p[27])-(long)TimeGMT();
-      if(remaining<=0 || action!="open" || type!=OP_SELLSTOP) {
+      if(remaining<=0 || action!="open" || type<OP_BUYLIMIT || type>OP_SELLSTOP) {
          RejectPreflight(id,hash,generation,"invalid pending deadline");return;
       }
       expiry=(datetime)((long)TimeCurrent()+remaining);
@@ -272,25 +279,27 @@ void Execute() {
       if(remainder<0 || (remainder>0.00000001 && (remainder<minimum || !StepValid(remainder,step)))) {RejectPreflight(id,hash,generation,"invalid remainder");return;}
    }
    if(action=="open" || action=="modify") {
-      double rate=DollarTick(s);
-      if(rate<=0) {RejectPreflight(id,hash,generation,"fresh USDCHF required for CHF risk");return;}
+      bool tpOnly=action=="modify" && p[13]=="" && p[14]=="" && p[15]!="" && OrderStopLoss()>0;
+      double rate=tpOnly?0:DollarTick(s);
+      if(!tpOnly && rate<=0) {RejectPreflight(id,hash,generation,"fresh USDCHF required for CHF risk");return;}
       if(type<0 || (price>0 && !StepValid(price,tick)) || !StepValid(sl,tick) || !StepValid(tp,tick)) {RejectPreflight(id,hash,generation,"price step");return;}
       bool buy=type==OP_BUY || type==OP_BUYLIMIT || type==OP_BUYSTOP;
-      double market=buy?ask:bid,reference=type<2?market:price;
+      double market=buy?ask:bid,reference=type<2?(action=="modify"?(buy?bid:ask):market):price;
       double distance=MathMax(MarketInfo(s,MODE_STOPLEVEL),MarketInfo(s,MODE_FREEZELEVEL))*point;
       if(action=="open" && type<2 && MathAbs(price-market)>deviation) {RejectPreflight(id,hash,generation,"deviation");return;}
-      if(action=="open" && sl<=0) {RejectPreflight(id,hash,generation,"initial SL required");return;}
-      if((sl>0 && (buy?reference-sl:sl-reference)<distance) || (tp>0 && (buy?tp-reference:reference-tp)<distance)) {RejectPreflight(id,hash,generation,"protection distance");return;}
+      if(sl<=0) {RejectPreflight(id,hash,generation,"SL required");return;}
+      double slGap=buy?reference-sl:sl-reference,tpGap=buy?tp-reference:reference-tp;
+      if(slGap<=0 || slGap<distance || (tp>0 && (tpGap<=0 || tpGap<distance))) {RejectPreflight(id,hash,generation,"protection distance");return;}
       double riskDistance=action=="open"?MathAbs(reference-sl):MathMax(0,((type>=2?price:OrderOpenPrice())-sl)*(buy?1:-1));
       double risk=riskDistance/tick*(action=="open"?lots:originalLots)*rate;
       bool tightenOnly=action=="modify" && p[13]=="" && p[15]=="" && p[14]!="" &&
          OrderStopLoss()>0 && (sl-OrderStopLoss())*(buy?1:-1)>0;
-      if(!tightenOnly && sl>0 && risk>maxLoss) {RejectPreflight(id,hash,generation,"risk limit");return;}
+      if(!tpOnly && !tightenOnly && risk>maxLoss) {RejectPreflight(id,hash,generation,"risk limit");return;}
       double accountLimit=StringToDouble(p[25]),totalRisk=risk;
       if(accountLimit<=0 || sl<=0) {RejectPreflight(id,hash,generation,"account risk unknown");return;}
       bool repair=action=="modify" && p[13]=="" && p[14]!="" &&
          (OrderStopLoss()<=0 || (sl-OrderStopLoss())*(buy?1:-1)>0);
-      for(int position=0;position<OrdersTotal();position++) {
+      for(int position=0;!tpOnly && position<OrdersTotal();position++) {
          if(!OrderSelect(position,SELECT_BY_POS,MODE_TRADES)) {RejectPreflight(id,hash,generation,"account traversal failed");return;}
          if(action=="modify" && OrderTicket()==ticket) continue;
          string otherSymbol=OrderSymbol();
@@ -301,7 +310,7 @@ void Execute() {
          bool otherBuy=OrderType()==OP_BUY || OrderType()==OP_BUYLIMIT || OrderType()==OP_BUYSTOP;
          totalRisk+=MathMax(0,(OrderOpenPrice()-OrderStopLoss())*(otherBuy?1:-1))/otherTick*otherValue*OrderLots();
       }
-      if(!tightenOnly && totalRisk>accountLimit) {RejectPreflight(id,hash,generation,"account risk limit");return;}
+      if(!tpOnly && !tightenOnly && totalRisk>accountLimit) {RejectPreflight(id,hash,generation,"account risk limit");return;}
       // Account traversal changes MT4's selected order; restore the target.
       if(action=="modify" && !OrderSelect(ticket,SELECT_BY_TICKET)) {RejectPreflight(id,hash,generation,"target vanished");return;}
       if(action=="open" && type<2) price=market;

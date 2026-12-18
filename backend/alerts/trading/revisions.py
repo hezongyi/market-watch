@@ -39,6 +39,11 @@ def logical_signature(step, aliases):
         body["trigger"] = ref(body["trigger"])
     if body.get("targets"):
         body["targets"] = [ref(value) for value in body["targets"]]
+        if step.exit_scope:
+            body["targets"].sort()
+    if step.target_lots:
+        body["target_lots"] = {ref(key): format(Decimal(value).normalize(), "f")
+                               for key, value in step.target_lots.items()}
     if body["intent"].get("position_step"):
         body["intent"]["position_step"] = ref(body["intent"]["position_step"])
     for fields in [body["intent"], body["condition"]]:
@@ -60,7 +65,7 @@ def identify(db, plan, body):
     for revision in revisions:
         if revision.spec.get("schema_version") == 2:
             steps = PlanSpec.model_validate(revision.spec).steps
-            aliases = {step.id: step.rule_id or step.id for step in steps}
+            aliases = {**revision.spec.get("positions", {}), **{step.id: step.rule_id or step.id for step in steps}}
             for step in steps:
                 rid = step.rule_id or step.id
                 all_known.add(rid)
@@ -78,12 +83,13 @@ def identify(db, plan, body):
         for step in spec.steps
     }
     for _ in range(len(spec.steps) + 1):
-        aliases = {step.id: resolved.get(step.id, base_aliases[step.id]) for step in spec.steps}
+        aliases = {**spec.positions, **{step.id: resolved.get(step.id, base_aliases[step.id]) for step in spec.steps}}
         progress = False
         for item, step in zip(body["steps"], spec.steps, strict=True):
             if step.id in resolved:
                 continue
-            prior = inherited.get((step.trigger or step.intent.position_step, same_action(step))) if inherited else None
+            prior = inherited.get((step.trigger or step.intent.position_step,
+                same_action(step, for_management_rules=bool(spec.management_rules), positions=spec.positions))) if inherited else None
             key = logical_signature(step, aliases)
             want = step.rule_id if step.rule_id in known and known[step.rule_id] == key else None
             rid = prior or (want if want and want not in used else None)
@@ -102,7 +108,7 @@ def identify(db, plan, body):
             resolved[step.id] = rid
             used.add(rid)
         item["rule_id"] = rid
-    aliases = {step.id: resolved[step.id] for step in spec.steps}
+    aliases = {**spec.positions, **{step.id: resolved[step.id] for step in spec.steps}}
     semantics = set()
     for step in spec.steps:
         key = logical_signature(step, aliases)
@@ -186,10 +192,28 @@ def completed_legacy(db, source, candidate):
     return completed
 
 
-def check_action(acct, at, anchor, order, step, remaining, completed, check, result):
+def check_action(acct, at, anchor, order, step, remaining, completed, check, result, *, db=None):
+    from . import managed_exit
     rule = contract(acct, step.intent)
     preserve = False
-    if step.module == "protection":
+    broker_tp = step.intent.action == "modify" and step.intent.tp is not None
+    if step.condition.kind == "trail_after_r":
+        stop = anchor.get("risk_sl", anchor["sl"])
+        if not stop or (Decimal(anchor["open_price"]) - Decimal(stop)) * (1 if order["order_type"] == "buy" else -1) <= 0:
+            fail("ORIGINAL_R_UNKNOWN", "移动保护需要已核实的初始风险")
+        managed_exit.candles(db, step.condition.managed_exit.candle, step.intent.symbol, at, 1)
+        check.update(state="waiting", stop=order["sl"], current_tp=order["tp"])
+        return remaining
+    if broker_tp:
+        from .domain import check_intent
+
+        check.update(tp=step.intent.tp, current_tp=order["tp"], lots=order["lots"], stop=order["sl"])
+        preserve = Decimal(order["tp"]) == Decimal(step.intent.tp)
+        if not preserve:
+            payload = step.intent.model_dump(exclude_unset=True, exclude={"position_step"})
+            payload.update(ticket=order["ticket"], expected_order_hash=order_hash(order))
+            check_intent(acct, payload, at, risk_limit=result["summary"]["max_account_risk_usd"])
+    elif step.module == "protection":
         stop = step.intent.sl or anchor["open_price"]
         check["stop"] = stop
         if Decimal(stop) % Decimal(rule["tick_size"]):
@@ -197,6 +221,14 @@ def check_action(acct, at, anchor, order, step, remaining, completed, check, res
         direction = 1 if order["order_type"] == "buy" else -1
         preserve = direction * (Decimal(stop) - Decimal(order["sl"])) <= 0
     if step.module == "exit":
+        predecessor = next((s for s in result["summary"]["steps"] if s["id"] == step.after), None)
+        prior_intent = predecessor["intent"] if predecessor else {}
+        clear_predecessor = (prior_intent.get("action") == "modify" and prior_intent.get("tp") is not None
+                             and Decimal(prior_intent["tp"]) == 0
+                             and prior_intent.get("position_step") == step.intent.position_step)
+        managed_exit.check_existing_tp(step, order, clear_predecessor=clear_predecessor)
+        if clear_predecessor and Decimal(order["tp"]) > 0:
+            check["requires_broker_tp_clear"] = step.after
         from .exits import fractional_lots
         intent = step.intent
         if intent.original_fraction:
@@ -208,11 +240,18 @@ def check_action(acct, at, anchor, order, step, remaining, completed, check, res
         if (amount < minimum or amount % Decimal(rule["lot_step"]) or remaining < 0
                 or (remaining and remaining < minimum)):
             fail("SHARE_UNEXECUTABLE", "平仓数量超出有效余量")
-        check["lots"] = str(amount)
+        check.update(lots=str(amount), remaining_lots=str(remaining), original_lots=anchor["lots"],
+                     entry=anchor["open_price"], stop=order["sl"], current_tp=order["tp"])
     quote = acct.snapshot["quotes"].get(order["symbol"])
     if not quote or not 0 <= at - quote["observed_at"] <= 15000:
         fail("QUOTE_STALE", "等待最新报价")
-    hit = level_observation(anchor, quote, step.condition)
+    if step.condition.managed_exit:
+        evidence = managed_exit.evaluate(db, acct, step, anchor, at)
+        if evidence:
+            check["trigger_evidence"] = evidence
+        hit = bool(evidence and not evidence.get("consume"))
+    else:
+        hit = broker_tp or level_observation(anchor, quote, step.condition)
     check["state"] = "waiting"
     if hit and (not step.after or step.after in completed):
         if preserve:
@@ -225,6 +264,7 @@ def check_action(acct, at, anchor, order, step, remaining, completed, check, res
 
 
 def review(db, acct, plan):
+    from .managed_exit import supported
     revision = db.get(m.Revision, (plan.id, plan.version))
     candidate = PlanSpec.model_validate(revision.spec)
     at = now_ms()
@@ -232,6 +272,12 @@ def review(db, acct, plan):
     result = dict(plan_id=plan.id, version=plan.version, approved_version=plan.approved_version,
                   digest=revision.digest, state=plan.state, issues=issues, steps=[], immediate=[],
                   summary=revision.spec)
+    if not candidate.steps:
+        result["issues"] = ["HOLDINGS_REQUIRED"]
+        return result
+    if candidate.split_entry:
+        result["issues"] = ["SPLIT_ENTRY_REQUIRES_PREPARATION"]
+        return result
     if candidate.external or candidate.positions:
         from .handoff import review_batch
         return review_batch(db, acct, plan, candidate, at, result)
@@ -272,10 +318,15 @@ def review(db, acct, plan):
             if step.module == "entry":
                 check.update(state="filled", command_id=source.id)
                 continue
-            if (step.intent.position_step != source.step_id or step.condition.kind not in {"at_or_above","at_or_below"}
+            broker_tp = step.module == "protection" and step.intent.action == "modify" and step.intent.tp is not None and step.condition.kind == "immediate"
+            if (step.intent.position_step != source.step_id or
+                    not supported(step)
                     or step.module not in {"exit","protection"}):
                 fail("UNSUPPORTED_RULE", "仅支持已成交订单的价位或 R 条件保护和平仓")
-            check.update(level_details(anchor, step))
+            if not broker_tp:
+                check.update(level_details(anchor, step))
+            else:
+                check.update(label="券商止盈", tp=step.intent.tp, current_tp=order["tp"], lots=order["lots"])
             run = db.scalar(select(m.RuleRun).where(m.RuleRun.account_id == acct.id,
                 m.RuleRun.rule_id == step.rule_id, m.RuleRun.plan_id == plan.id))
             if run or step.id in inherited:
@@ -287,7 +338,7 @@ def review(db, acct, plan):
                 if step.module == "exit":
                     check["lots"] = cmd.payload["lots"]
                 continue
-            remaining = check_action(acct, at, anchor, order, step, remaining, completed, check, result)
+            remaining = check_action(acct, at, anchor, order, step, remaining, completed, check, result, db=db)
     except CapabilityError as err:
         issues.append(err.code)
         return result
@@ -389,12 +440,15 @@ def bind_run(db, acct, plan, step, cmd, evidence):
 def verify_run(db, acct, cmd):
     run = db.scalar(select(m.RuleRun).where(m.RuleRun.account_id == acct.id, m.RuleRun.command_id == cmd.id))
     if run is None:
-        if cmd.payload.get("action") == "cancel" and cmd.step_id == "entry-cancel":
+        if cmd.payload.get("action") == "cancel" and cmd.step_id in {"entry-cancel", "entry-cancel-remainder"}:
             revision = db.get(m.Revision, (cmd.plan_id, cmd.version))
             if revision:
-                first = PlanSpec.model_validate(revision.spec).steps[0]
+                spec = PlanSpec.model_validate(revision.spec)
+                if cmd.step_id == "entry-cancel-remainder" and not spec.split_entry:
+                    fail("MANAGEMENT_CONFLICT", "没有获批的拆票余量")
+                opening = spec.steps[int(cmd.step_id == "entry-cancel-remainder")]
                 entry = db.scalar(select(m.Command).where(m.Command.plan_id == cmd.plan_id,
-                    m.Command.version == cmd.version, m.Command.step_id == first.id))
+                    m.Command.version == cmd.version, m.Command.step_id == opening.id))
                 if (entry and entry.state == "succeeded"
                         and ((entry.result or {}).get("order") or {}).get("ticket") == cmd.payload.get("ticket")):
                     return
@@ -412,6 +466,12 @@ def verify_run(db, acct, cmd):
 
 def level_details(anchor, step):
     buy = anchor["order_type"] == "buy"
+    if step.condition.managed_exit:
+        return {"side": "Bid" if buy else "Ask", "trigger_kind": step.condition.kind,
+                "exit_condition": step.condition.managed_exit.model_dump(exclude_none=True),
+                "level": step.condition.threshold}
+    if step.intent.tp is not None and step.condition.kind == "immediate":
+        return {"side": "Bid" if buy else "Ask", "trigger_kind": "broker_tp", "level": step.intent.tp}
     target = Decimal(step.condition.threshold)
     in_r = step.condition.source == "mt4_r_v1"
     if in_r:
@@ -423,15 +483,17 @@ def level_details(anchor, step):
 def rule_details(plan, spec, commands, conditions, owned, snapshot, review):
     from .domain import FRESH_MS
     from .exits import fractional_lots
+    from .managed_exit import supported
 
     at = now_ms()
     current = {c.step_id: c for c in commands if c.version == plan.approved_version}
+    by_id = {c.id: c for c in commands}
     evidence = {c.step_id: c.evidence for c in conditions}
     positions = {p.id:p for p in owned}
     orders = {o["ticket"]:o for o in review["orders"]}
     rows = []
     for step in PlanSpec.model_validate(spec).steps:
-        if step.module not in {"exit", "protection","add"} or step.condition.kind not in {"at_or_above","at_or_below"}:
+        if step.module not in {"exit", "protection","add"} or not supported(step):
             continue
         alias = step.trigger or step.intent.position_step
         binding = evidence.get(alias,{})
@@ -456,12 +518,41 @@ def rule_details(plan, spec, commands, conditions, owned, snapshot, review):
             elif step.id not in review["next_steps"]:
                 state="deferred"
         if step.module == "protection":
-            label = f"收紧至 {step.intent.sl}" if step.intent.sl else "保本"
+            if step.condition.kind == "trail_after_r":
+                label = "移动保护"
+            elif step.intent.tp is not None:
+                label = "清除券商止盈" if not Decimal(step.intent.tp) else "设置券商止盈"
+                if (cmd and cmd.state == "succeeded") or fact.get("confirmed"):
+                    confirmed = not cmd or (cmd.result or {}).get("snapshot_confirmed_at")
+                    live_target = (order and review["complete"] and not snapshot.get("reconcile_next_snapshot")
+                                   and Decimal(order["tp"]) == Decimal(step.intent.tp))
+                    state = "completed" if confirmed and (live_target or (not order and plan.state == "completed")) else "unverified"
+            else:
+                label = f"收紧至 {step.intent.sl}" if step.intent.sl else "保本"
         elif step.module == "add":
             label = "同向加仓"
         else:
             label = ("整组" if step.targets else "")+("平余仓" if step.intent.close_remaining else "减仓")
         fields = level_details(reference,step)
+        if fact.get("trail"):
+            trail = dict(fact["trail"])
+            modification = by_id.get(trail.get("command_id"))
+            if modification:
+                trail["state"] = modification.state
+                if modification.state == "succeeded":
+                    broker = (modification.result or {}).get("order")
+                    trail["state"] = ("confirmed" if order and broker and review["complete"]
+                        and not snapshot.get("reconcile_next_snapshot") and order_hash(order) == order_hash(broker)
+                        else "unverified")
+                if trail["state"] in {"rejected", "expired", "unknown", "unverified"}:
+                    state = trail["state"]
+            fields["trail"] = trail
+        if fact.get("targets"):
+            fields["targets"] = fact["targets"]
+        if step.intent.lots and step.module == "exit":
+            fields["close_lots"] = step.intent.lots
+        if step.intent.tp is not None and order:
+            fields["current_tp"] = order["tp"]
         rule = next((r for r in snapshot.get("instruments",[]) if r["symbol"]==step.intent.symbol
                      and r["version"]==step.intent.rule_version),None)
         if rule:
@@ -485,7 +576,7 @@ def rule_details(plan, spec, commands, conditions, owned, snapshot, review):
             state="stale"
         rows.append(dict(step_id=step.id, rule_id=step.rule_id, state=state, label=label,
                          ticket=ticket,position_id=binding.get("position_id"),module=step.module,
-                         reason=fact.get("reason"),entry=reference["open_price"],
+                         reason=fact.get("reason") or fact.get("waiting_reason"),entry=reference["open_price"],
                          initial_sl=reference.get("risk_sl",reference["sl"]),
                          command_id=cmd.id if cmd else fact.get("command_id"), **fields))
     return rows

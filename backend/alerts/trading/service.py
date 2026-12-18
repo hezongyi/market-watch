@@ -3,11 +3,12 @@
 from datetime import datetime, time, timedelta, timezone
 from decimal import ROUND_DOWN, Decimal
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, exists, func, select
 
+from ..capabilities.context import CapabilityError
 from ..storage import now_ms, uid
 from . import models as m
-from .domain import ACTIVE, blockers, check_intent, digest, fail, order_hash
+from .domain import ACTIVE, FRESH_MS, blockers, check_intent, digest, fail, order_hash
 from .schemas import PlanSpec, StateQuery
 
 
@@ -124,7 +125,7 @@ def _direct_day(at):
     return int(start.timestamp() * 1000), int((start + timedelta(days=1)).timestamp() * 1000)
 
 
-def direct_entry_info(db, acct, at=None):
+def direct_entry_info(db, acct, at=None, *, include_exposure=False):
     from ..config import settings
 
     at = at or now_ms()
@@ -135,14 +136,59 @@ def direct_entry_info(db, acct, at=None):
     commands = [c for c in commands if c.payload.get("action") == "open"]
     used = len(commands)
     limit = settings.direct_entry_daily_limit
-    return {"enabled": limit > 0, "risk_usd": settings.direct_entry_risk_usd,
+    current_risk = None
+    risk_known = bool(include_exposure and acct.snapshot.get("complete") and acct.snapshot.get("orders") is not None
+                      and acct.snapshot.get("instruments") and acct.observed_at
+                      and 0 <= at - acct.observed_at <= FRESH_MS
+                      and 0 <= at - acct.snapshot.get("captured_at", 0) <= FRESH_MS)
+    if risk_known:
+        try:
+            from .group_risk import exposure
+            current_risk, _ = exposure(acct, set(), at)
+        except CapabilityError:
+            risk_known = False
+    result = {"enabled": limit > 0, "risk_usd": settings.direct_entry_risk_usd,
             "account_risk_usd": settings.direct_entry_account_risk_usd,
             "daily_limit": limit, "used": used, "remaining": max(0, limit - used),
             "reset_at": end}
+    if include_exposure:
+        result["current_risk_usd"] = format(current_risk, "f") if risk_known else None
+    return result
+
+
+def direct_open_state(db, acct, request_key=None, *, quote_expired=False):
+    """Read the execution snapshot and the current receipt for this opening request."""
+    from .commands import blocking
+
+    at = now_ms()
+    snap = acct.snapshot
+    instruments = [rule for rule in snap.get("instruments", []) if rule["symbol"] in DIRECT_LIMITS]
+    quotes = {symbol: quote for symbol, quote in snap.get("quotes", {}).items() if symbol in DIRECT_LIMITS}
+    command = None
+    if request_key:
+        command = db.scalar(select(m.Command).join(m.Plan, m.Plan.id == m.Command.plan_id).where(
+            m.Command.account_id == acct.id, m.Plan.state == "direct",
+            m.Command.request_id == f"direct:{digest([request_key])[:40]}"))
+    blocked = blockers(acct, at)
+    if blocking(db, acct.id):
+        blocked.append("COMMAND_PENDING")
+    if snap.get("reconcile_next_snapshot"):
+        blocked.append("DEPENDENCY_PENDING")
+    if snap.get("protection_conflicts"):
+        blocked.append("PROTECTION_CHANGED")
+    return {
+        "snapshot": {"instruments": instruments, "quotes": quotes,
+                     "usd_chf_quote": snap.get("usd_chf_quote"), "free_margin": snap.get("free_margin")},
+        "direct_entry": direct_entry_info(db, acct, at, include_exposure=True),
+        "limits": {symbol: {"spread": spread, "deviation": deviation}
+                   for symbol, (spread, deviation) in DIRECT_LIMITS.items()},
+        "blockers": blocked, "command": command_view(command) if command else None,
+        "request_not_accepted": quote_expired and command is None,
+    }
 
 
 def direct_open(db, acct, q):
-    """One controlled market open execution with fixed USD risk and a daily cap."""
+    """One market open execution with a USD risk budget and a daily cap."""
     from ..config import settings
     from .money import usd_tick_value
     from .supervision import require_runtime
@@ -154,18 +200,30 @@ def direct_open(db, acct, q):
         fail("DIRECT_OPEN_DISABLED", "市价开仓入口已关闭")
     if info["remaining"] <= 0:
         fail("DIRECT_OPEN_LIMIT", "今日市价开仓次数已用完")
-    risk_usd = Decimal(settings.direct_entry_risk_usd)
+    risk_usd = Decimal(q.risk_usd or settings.direct_entry_risk_usd)
     account_limit = Decimal(settings.direct_entry_account_risk_usd)
     if risk_usd <= 0 or account_limit <= 0:
         fail("DIRECT_OPEN_DISABLED", "市价开仓风险配置无效")
+    if risk_usd > account_limit:
+        fail("RISK_LIMIT", "允许亏损不能超过账户单笔风险上限")
     quote = acct.snapshot.get("quotes", {}).get(q.symbol)
     rule = next((r for r in acct.snapshot.get("instruments", []) if r["symbol"] == q.symbol), None)
-    if not rule or not quote or not 0 <= at - quote.get("observed_at", 0) <= 15000:
+    if not rule or not quote or not 0 <= at - quote.get("observed_at", 0) <= FRESH_MS:
         fail("QUOTE_STALE", "等待最新执行报价")
     if rule["version"] is None or not rule.get("trade_allowed"):
         fail("INSTRUMENT_CHANGED", "交易合约不可用")
     sign = 1 if q.order_type == "buy" else -1
+    max_spread, max_deviation = DIRECT_LIMITS[q.symbol]
     price = Decimal(quote["ask" if sign == 1 else "bid"])
+    if q.review:
+        if not 0 <= at - q.review.observed_at < FRESH_MS:
+            fail("QUOTE_STALE", "提交时的报价已到期，请核对新报价")
+        if q.review.rule_version != rule["version"]:
+            fail("INSTRUMENT_CHANGED", "券商合约规则已更新，请重新核对")
+        reference = Decimal(q.review.price)
+        if abs(price - reference) > Decimal(max_deviation):
+            fail("DEVIATION_LIMIT", "提交时的报价偏差超限，请核对新报价")
+        price = reference
     stop = Decimal(q.sl)
     tp = Decimal(q.tp) if q.tp is not None else None
     tick = Decimal(rule["tick_size"])
@@ -175,7 +233,6 @@ def direct_open(db, acct, q):
         gap = sign * (price - value) if label == "sl" else sign * (value - price)
         if gap <= 0:
             fail("PROTECTION_DISTANCE", "止损止盈方向错误")
-    max_spread, max_deviation = DIRECT_LIMITS[q.symbol]
     deviation = Decimal(max_deviation)
     adverse = price + sign * deviation
     distance = sign * (adverse - stop)
@@ -183,11 +240,10 @@ def direct_open(db, acct, q):
         fail("PROTECTION_DISTANCE", "止损价必须位于入场风险侧")
     unit = distance / tick * usd_tick_value(acct, rule, at)
     step = Decimal(rule["lot_step"])
-    lots = (risk_usd / unit / step).to_integral_value(rounding=ROUND_DOWN) * step
+    cap = min(Decimal(rule["lot_max"]), Decimal(q.review.lots)) if q.review else Decimal(rule["lot_max"])
+    lots = (min(risk_usd / unit, cap) / step).to_integral_value(rounding=ROUND_DOWN) * step
     if lots < Decimal(rule["lot_min"]):
-        fail("SHARE_UNEXECUTABLE", "固定风险不足以覆盖最小手数")
-    if lots > Decimal(rule["lot_max"]):
-        lots = Decimal(rule["lot_max"])
+        fail("SHARE_UNEXECUTABLE", "允许亏损不足以覆盖最小手数")
     payload = {
         "action": "open", "symbol": q.symbol, "rule_version": rule["version"],
         "order_type": q.order_type, "lots": format(lots, "f"),
@@ -199,7 +255,7 @@ def direct_open(db, acct, q):
         payload["tp"] = format(tp, "f")
     check_intent(acct, payload, at, risk_limit=account_limit)
     if lots * unit > risk_usd:
-        fail("RISK_LIMIT", "市价开仓风险超过固定风险额度")
+        fail("RISK_LIMIT", "市价开仓风险超过允许亏损")
     from .group_risk import exposure
     total, _ = exposure(acct, set(), at)
     if total + lots * unit > account_limit:
@@ -298,7 +354,7 @@ def check_terminal(db, acct, revision, symbol):
         fail("SOURCE_BINDING_CHANGED", "请刷新并使用执行账户的 MT4 行情")
 
 
-def capture_sources(db, symbols):
+def capture_sources(db, symbols, *, calendars=("ny17", "utc")):
     from ..storage import CompositeRevision, Instrument, MarketComposite
 
     rows = db.execute(select(Instrument.symbol, CompositeRevision).select_from(MarketComposite)
@@ -311,7 +367,7 @@ def capture_sources(db, symbols):
         target = db.get(MarketDataset, db.get(RealtimeMapping, rev.mapping_id).target_dataset_id)
         if target.identity["source"] == "mt4":
             continue
-        if key in symbols and rev.rules.get("aggregation_calendar") in {"ny17", "utc"}:
+        if key in symbols and rev.rules.get("aggregation_calendar") in calendars:
             result.setdefault(key, []).append({"composite_id": rev.composite_id, "revision_id": rev.id,
                                                "calendar": rev.rules["aggregation_calendar"]})
     return {k: v[0] for k, v in result.items() if len(v) == 1}
@@ -336,7 +392,13 @@ def state(db, acct, query=None):
             "next_history_offset": query.history_offset + 50 if len(all_history) > query.history_offset + 50 else None,
             "plans_total": db.scalar(select(func.count()).select_from(m.Plan).where(
                 m.Plan.account_id == acct.id, m.Plan.state != "direct"))}
+    rejected_entry = exists(select(m.Command.id).where(
+        m.Command.plan_id == m.Plan.id,
+        m.Command.state == "rejected",
+        m.Command.payload["action"].as_string() == "open",
+    ))
     plan_priority = case(
+        (rejected_entry, -1),
         (m.Plan.state.in_(("active", "expiring")), 0),
         (m.Plan.state == "paused_entries", 1),
         (m.Plan.state.in_(("approved", "draft")), 2),
@@ -353,17 +415,22 @@ def state(db, acct, query=None):
         blocked.append("RESULT_UNKNOWN")
     first_order = db.scalar(select(func.min(m.ArchiveOrder.opened)).where(
         m.ArchiveOrder.account_id == acct.id)) if acct.identity["environment"] == "archived" else None
-    sources = capture_sources(db, {i["symbol"] for i in snap.get("instruments", [])}) if snap.get("instruments") else {}
-    if snap.get("instruments"):
+    symbols = {i["symbol"] for i in snap.get("instruments", [])}
+    sources = capture_sources(db, symbols) if symbols else {}
+    exit_sources = capture_sources(db, symbols, calendars=("ny17", "utc0")) if symbols else {}
+    if symbols:
         from ..mt4_continuation import sources as mt4_sources
-        sources.update(mt4_sources(db, acct))
+        terminal_sources = mt4_sources(db, acct)
+        sources.update(terminal_sources)
+        exit_sources.update(terminal_sources)
     if any(i["symbol"] == "BTCUSD" and i.get("usd_contract_size") for i in snap.get("instruments", [])):
         from . import btc_feed
 
         btc = btc_feed.source(db, acct)
         if btc:
             sources["BTCUSD"] = btc
-    return {**account_summary(acct), "capture_sources": sources, "archive_first_year": int(first_order[:4]) if first_order else None,
+    return {**account_summary(acct), "capture_sources": sources, "exit_sources": exit_sources,
+            "archive_first_year": int(first_order[:4]) if first_order else None,
             "direct_entry": direct_entry_info(db, acct),
             "observed_at": acct.observed_at,
             "blockers": blocked, "snapshot": snap, "generation": acct.generation,
@@ -428,8 +495,14 @@ def plan_view(db, row, *, with_broker_review=True):
             openings = current_openings(db, account_row, owned)
             by_ticket = {o["ticket"]:o for o in account_row.snapshot.get("orders", [])}
             if owned or approved.spec.get("external") or approved.spec.get("positions"):
-                review["broker_review"]["orders"] = [by_ticket[p.ticket] for p in owned
+                pending = [o for o in review["broker_review"]["orders"]
+                           if approved.spec.get("split_entry") and o["status"] == "pending"]
+                review["broker_review"]["orders"] = pending + [by_ticket[p.ticket] for p in owned
                     if p.ticket in by_ticket and same_order(p, by_ticket[p.ticket], openings)]
+        if approved and approved.spec.get("split_entry"):
+            from .pending_entry import split_status
+
+            review["split_entries"] = split_status(db, row, steps, commands, conditions)
         live = bool(review["broker_review"]["orders"])
         def deadline(step):
             key="add_deadline" if step.get("module")=="add" else "entry_deadline"
@@ -495,7 +568,8 @@ def plan_view(db, row, *, with_broker_review=True):
         if managed and review.get("rules"):
             waiting = next((rule for rule in review["rules"] if rule["state"] == "waiting"), None)
             if waiting and row.state in {"active", "paused_entries"} and not any(c.state in ACTIVE for c in commands):
-                review["watch"]["next"] = f"{waiting['side']} {waiting['comparison']} {waiting['level']} · {waiting['label']}"
+                review["watch"]["next"] = (waiting["label"] if waiting.get("trigger_kind") else
+                    f"{waiting['side']} {waiting['comparison']} {waiting['level']} · {waiting['label']}")
         if row.state in {"active", "paused_entries"} and any(
                 c.state in {"rejected", "expired"} and c.step_id in {
                     s["id"] for s in approved.spec["steps"] if s["intent"].get("position_step")}
@@ -550,7 +624,7 @@ def save_plan(db, acct, q):
         verify_source(db,acct,q)
     if demo_only_capture(acct, q.spec):
         fail("DEMO_POLICY", "M1 回撤捕捉目前仅可用于模拟账户")
-    if q.spec.expires_at <= now_ms():
+    if q.spec.steps and q.spec.expires_at <= now_ms():
         fail("PLAN_EXPIRED", "Plan expiry must be in the future")
     if existing:
         row = existing
@@ -559,6 +633,8 @@ def save_plan(db, acct, q):
     else:
         row = m.Plan(id=uid(), account_id=acct.id, version=0, state="draft")
         db.add(row)
+    if not q.spec.steps and (row.approved_version is not None or row.state != "draft"):
+        fail("PLAN_NOT_AMENDABLE", "只有未批准的草稿可以保存为待加入持仓")
     if row.version != q.expected_version:
         fail("VERSION_CONFLICT", "Reload current plan before editing")
     row.version += 1
@@ -568,6 +644,17 @@ def save_plan(db, acct, q):
         identify(db, row, spec)
     # Explicit source references also participate in normal history reclamation fences.
     for index, step in enumerate(q.spec.steps):
+        trigger = step.condition.managed_exit
+        if trigger and trigger.candle:
+            from ..history_retention import lock_reference_values
+            from ..storage import CompositeRevision
+            from .managed_exit import candles, trend_price
+
+            bars = candles(db, trigger.candle, step.intent.symbol, now_ms(), 512 if trigger.points else 1)
+            if trigger.points:
+                trend_price(bars, trigger.points)
+            check_terminal(db, acct, db.get(CompositeRevision, trigger.candle.revision_id), step.intent.symbol)
+            lock_reference_values(db, {"composite_revision_id": trigger.candle.revision_id})
         if step.condition.drawing:
             from .drawing_exit import check_binding
 
@@ -639,7 +726,11 @@ def apply_plan(db, acct, q):
 
 
 def preview(db, acct, row):
-    if db.get(m.Revision, (row.id, row.version)).spec.get("schema_version") == 2:
+    spec = db.get(m.Revision, (row.id, row.version)).spec
+    if spec.get("split_entry") and row.state == "draft":
+        from .entry_preparation import review
+        return review(db, acct, row)
+    if spec.get("schema_version") == 2:
         from .revisions import review
         return review(db, acct, row)
     spec = PlanSpec.model_validate(db.get(m.Revision, (row.id, row.version)).spec)
@@ -857,6 +948,13 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
 
     check_approval(db,acct,row,step)
     payload = resolve_position(db, acct, row.id, q.version, step.intent)
+    if step.module == "exit":
+        from .managed_exit import check_existing_tp
+        order = next(o for o in acct.snapshot["orders"] if o["ticket"] == payload["ticket"])
+        check_existing_tp(step, order)
+    if step.condition.managed_exit and (not trigger_evidence or not
+            trigger_evidence.get("observed_at", 0) <= now_ms() < trigger_evidence.get("execution_deadline", 0)):
+        fail("EXIT_WINDOW_MISSED", "等待有效的获批退出触发或重新审阅")
     if step.condition.dynamic:
         if not trigger_evidence or not 0 <= now_ms() - trigger_evidence["observed_at"] <= 15_000:
             fail("ANALYSIS_INPUT_PENDING", "Fresh approved self-built trigger evidence required")
@@ -871,8 +969,15 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
             payload["price"] = quote["ask"] if payload["order_type"] == "buy" else quote["bid"]
     if step.condition.capture:
         fail("CONDITION_REQUIRED", "Only the capture controller may submit dynamic entries")
-    if (preparation and step.id == spec.steps[0].id and payload.get("order_type") == "sell_stop"
-            and acct.snapshot.get("pending_expiry_v1")):
+    prepared_entry = bool(preparation and (step.id == spec.steps[0].id or spec.split_entry and step.module == "entry"))
+    if prepared_entry and spec.split_entry:
+        from .entry_preparation import check_split_entry
+        check_split_entry(db, acct, row, spec, step.id, now_ms())
+    pending_order = payload.get("order_type") in {"buy_limit", "sell_limit", "buy_stop", "sell_stop"}
+    if spec.schema_version == 2 and pending_order:
+        payload["pending_until"] = cutoff
+    elif (payload.get("order_type") == "sell_stop" and acct.snapshot.get("pending_expiry_v1")
+            and acct.snapshot.get("pending_expiry_receipt_v1")):
         payload["pending_until"] = cutoff
     if step.module == "add":
         from .group_risk import evaluate
@@ -883,10 +988,12 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
 
         payload["lots"] = risk_size(acct, step.intent, payload["price"], payload["sl"], now_ms())
     deadline = cutoff if payload["action"] == "open" else spec.expires_at
+    if step.condition.managed_exit:
+        deadline = min(deadline, trigger_evidence["execution_deadline"])
     cmd = register(db, acct, row, spec, step, payload, at=now_ms(), request_id=q.idempotency_key,
                    command_step=step.id, intent_hash=expected, deadline=now_ms() + 30000 if expiry_step else deadline,
                    evidence={"trigger_evidence": trigger_evidence},
-                   wait_before_send=bool(preparation and step.id == spec.steps[0].id))
+                   wait_before_send=prepared_entry)
     return command_view(cmd)
 
 

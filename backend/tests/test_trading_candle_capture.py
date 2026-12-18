@@ -4,7 +4,6 @@ from types import SimpleNamespace
 
 import pytest
 from alerts.storage import now_ms
-from sqlalchemy import select
 from alerts.trading import bridge, management, service
 from alerts.trading import models as m
 from alerts.trading.candle_capture import levels, protection_level, tighter_short_stop
@@ -16,6 +15,7 @@ from alerts.trading.schemas import (
     PlanSpec,
     SavePlan,
 )
+from sqlalchemy import select
 from test_composite_chart import populated
 from test_composite_quotes import quote_state
 from test_trading_commands import snapshot
@@ -603,7 +603,7 @@ def test_fill_bar_tracks_open_time_not_reconnection():
 
 def test_native_expiry_survives_replacement(pending_capture):
     db, acct, plan, order, sample, at = pending_capture
-    acct.snapshot = {**acct.snapshot, "pending_expiry_v1": True}
+    acct.snapshot = {**acct.snapshot, "pending_expiry_v1": True, "pending_expiry_receipt_v1": True}
     sample.update(reference_start=at, entry="1.0799987", initial_sl="1.1013018")
     management.tick(db, acct)
     cancel = db.query(m.Command).filter_by(state="accepted").one()

@@ -96,6 +96,61 @@ def test_installed_application_exposes_trading_routes(trading_client):
     client.close()
 
 
+def test_direct_open_risk_and_receipt_are_account_scoped(trading_client, database):
+    client, aid = trading_client
+    path = "/api/trading/direct-open"
+    params = {"account_id": aid, "request_key": "ticket-risk"}
+    assert client.get(path, params=params).status_code == 401
+    client.cookies.set("session", "browser")
+    state = client.get(path, params=params)
+    assert state.status_code == 200, state.text
+    assert "no-store" in state.headers["Cache-Control"]
+    assert state.json()["direct_entry"]["current_risk_usd"] == "0"
+    assert state.json()["command"] is None
+
+    body = {"account_id": aid, "idempotency_key": "ticket-risk", "symbol": "EURUSD",
+            "order_type": "buy", "sl": "1.09610", "tp": "1.10810", "risk_usd": "18"}
+    headers = {"X-CSRF-Token": "csrf"}
+    assert client.post(path, json=body).status_code == 403
+    assert client.post(path, json={**body, "risk_usd": "0"}, headers=headers).status_code == 422
+    too_high = client.post(path, json={**body, "risk_usd": "51"}, headers=headers)
+    assert too_high.status_code == 409
+    assert too_high.json()["detail"]["code"] == "RISK_LIMIT"
+    quote = state.json()["snapshot"]["quotes"]["EURUSD"]
+    rule = state.json()["snapshot"]["instruments"][0]
+    review = {"price": quote["ask"], "observed_at": quote["observed_at"],
+              "rule_version": rule["version"], "lots": "0.03"}
+    old = {**review, "observed_at": now_ms() - 20000}
+    expired = client.get(path, params={**params, "quote_observed_at": old["observed_at"]})
+    assert expired.json()["request_not_accepted"] is True
+    assert client.post(path, json={**body, "review": old}, headers=headers).json()["detail"]["code"] == "QUOTE_STALE"
+    shifted = {**review, "price": "1.10100"}
+    assert client.post(path, json={**body, "review": shifted}, headers=headers).json()["detail"]["code"] == "DEVIATION_LIMIT"
+    body["review"] = review
+    result = client.post(path, json=body, headers=headers)
+    assert result.status_code == 200, result.text
+    cmd = result.json()
+    assert cmd["payload"]["lots"] == "0.03"
+    assert cmd["payload"]["max_loss_usd"] == "18"
+    assert client.post(path, json=body, headers=headers).json()["id"] == cmd["id"]
+    assert client.post(path, json={**body, "risk_usd": "19"}, headers=headers).status_code == 409
+    state = client.get(path, params=params).json()
+    assert state["command"]["id"] == cmd["id"]
+    recovered = client.get(path, params={**params, "quote_observed_at": old["observed_at"]}).json()
+    assert recovered["command"]["id"] == cmd["id"]
+    assert recovered["request_not_accepted"] is False
+    assert "COMMAND_PENDING" in state["blockers"]
+    with database.begin() as db:
+        row = db.get(m.Command, cmd["id"])
+        row.state = "unknown"
+    assert client.get(path, params=params).json()["command"]["state"] == "unknown"
+    assert client.post(path, json=body, headers=headers).json()["id"] == cmd["id"]
+    assert client.post(path, json={**body, "idempotency_key": "new-risk"}, headers=headers).status_code == 409
+    with database.begin() as db:
+        db.delete(db.get(m.Grant, ("mobile-session", aid)))
+    assert client.get(path, params=params).status_code == 403
+
+
 def test_websocket_dispatches_committed_command_and_requires_broker_facts(trading_client, database):
     from alerts.trading.api import bridge_router
     from alerts.trading.domain import digest as intent_digest

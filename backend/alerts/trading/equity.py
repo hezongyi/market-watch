@@ -187,7 +187,6 @@ def view(acct, at):
 
 
 def check_change(acct, intent, ticket, reference, rule, at):
-    snap = acct.snapshot
     buy = (intent.order_type if intent.action == "open" else ticket["order_type"]).startswith("buy")
     sign = 1 if buy else -1
     if intent.action == "modify":
@@ -205,6 +204,11 @@ def check_change(acct, intent, ticket, reference, rule, at):
     else:
         change = (D(intent.sl) - reference) * sign
         lots = D(intent.lots)
+    check_projected_loss(acct, -change * lots * D(rule["tick_value"]) / D(rule["tick_size"]), at)
+
+
+def check_projected_loss(acct, loss, at):
+    snap = acct.snapshot
     if snap.get("reconcile_next_snapshot"):
         fail("DEPENDENCY_PENDING", "等待券商更新上一笔指令的账户快照")
     state = snap.get("equity_risk", {})
@@ -216,7 +220,7 @@ def check_change(acct, intent, ticket, reference, rule, at):
     if real is None:
         fail("ACCOUNT_RISK_UNKNOWN", reason)
     peak = state.get("adjusted_peak") or snap["equity"]
-    projected = real + change * lots * D(rule["tick_value"]) / D(rule["tick_size"])
+    projected = real - loss
     pct = drawdown(projected, peak)
     if pct is None:
         fail("ACCOUNT_RISK_UNKNOWN", "年度权益基准待核对")

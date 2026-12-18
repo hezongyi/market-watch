@@ -629,9 +629,9 @@ def test_bk68_repairs_missing_pending_fill_and_remainder_links(pg):
 
 
 def test_deferred_approval_and_worker_dispatch_are_serialized(pg):
+    from alerts.trading import management
     from conftest import trading_heartbeats
     from test_trading_entry_modes import pending_spec, prepare_deferred, start_deferred
-    from alerts.trading import management
 
     engine, factory = pg
     Base.metadata.create_all(engine)

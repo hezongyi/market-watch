@@ -88,8 +88,9 @@ class FileTerminal:
                 raise PreconditionChanged("Terminal upgrade required for ticket identity")
             fields.extend([order["open_time"], order["order_type"]])
         elif action.get("pending_until"):
-            if not snap.get("pending_expiry_v1"):
-                raise ValueError("Terminal does not support native deadlines")
+            capability = "pending_expiry_v1" if action["order_type"] == "sell_stop" else "split_pending_expiry_v1"
+            if not snap.get(capability) or not snap.get("pending_expiry_receipt_v1"):
+                raise ValueError("Terminal does not support verified native deadlines")
             fields.append(action["pending_until"] // 1000)
         values = [str(v) for v in fields]
         if any(any(c in v for c in "\t\r\n") for v in values):

@@ -21,10 +21,11 @@ from starlette.concurrency import run_in_threadpool
 from starlette.websockets import WebSocketState
 
 from ..capabilities.context import CapabilityError
-from ..storage import transaction
+from ..storage import now_ms, transaction
 from . import archive_query, bridge, equity, monthly, plan_history, positions, service, templates
 from . import models as m
 from . import schemas as s
+from .domain import FRESH_MS
 
 
 def invoke(operation):
@@ -140,9 +141,26 @@ def router(authenticated):
         return invoke(lambda db: service.idempotent(db, service.account(
             db, q.account_id, ctx, write=True, allow_unknown=bool(mode(q.spec))), q, service.save_plan))
 
+    @routes.get("/direct-open")
+    def direct_open_state(response: Response, q: s.AccountQuery = Depends(),
+                          request_key: s.Identifier | None = None,
+                          quote_observed_at: int | None = Query(default=None, gt=0), ctx=Depends(mobile_context)):
+        response.headers["Cache-Control"] = "private, no-store"
+
+        def read(db):
+            expired = bool(request_key and quote_observed_at and now_ms() - quote_observed_at >= FRESH_MS)
+            # Once the frozen quote expires, serialize the lookup with submissions.
+            # A delayed POST with this quote can no longer enqueue a command.
+            acct = (service.account(db, q.account_id, ctx) if expired else
+                    service.review_account(db, q.account_id, ctx))
+            return service.direct_open_state(db, acct, request_key, quote_expired=expired)
+
+        return invoke(read)
+
     @routes.post("/direct-open")
     def direct_open(q: s.DirectOpen, ctx=Depends(mobile_context)):
-        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True), q, service.direct_open))
+        return invoke(lambda db: service.idempotent(db, service.account(
+            db, q.account_id, ctx, write=True, allow_unknown=True), q, service.direct_open))
 
     @routes.get("/plans/{plan_id}")
     def get_plan(plan_id: str, account_id: str, ctx=Depends(mobile_context)):

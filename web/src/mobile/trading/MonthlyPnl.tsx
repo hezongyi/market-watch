@@ -1,9 +1,9 @@
 import {useEffect, useState} from "react";
 import {Info} from "lucide-react";
-import {api, errorMessage} from "../../api";
+import {api} from "../../api";
 import MobileSheet from "../MobileSheet";
 import MobileSelect from "../MobileSelect";
-import {Button} from "../components/ui/button";
+import {clearTradingReadFailure, logTradingReadFailure} from "./trading";
 import {ToggleGroup, ToggleGroupItem} from "../components/ui/toggle-group";
 import {money} from "./format";
 import {pnlUnits, pnlDecimal} from "./orderPnl";
@@ -22,7 +22,7 @@ export default function MonthlyPnl({accountId, accountIds, archived=false, curre
 }) {
   const [year,setYear]=useState<number|undefined>(()=>savedYear(accountIds ? "archive-all" : accountId));
   const [mode,setMode]=useState<"equity"|"realized">(archived ? "realized" : "equity"), [showInfo,setShowInfo]=useState(false);
-  const [error,setError]=useState(""), [retry,setRetry]=useState(0), [,redraw]=useState(0);
+  const [,redraw]=useState(0);
   const scopeKey=accountIds?.join(",")??accountId;
   const scopeIds=accountIds?.length?scopeKey.split(","):undefined;
   const key=scopeKey+":"+(year??"default"), result=cache.get(key);
@@ -30,15 +30,16 @@ export default function MonthlyPnl({accountId, accountIds, archived=false, curre
   useEffect(()=>{setMode(archived?"realized":"equity");},[archived,accountId]);
   useEffect(()=>{
     if(!active)return;
-    const controller=new AbortController();setError("");
+    const controller=new AbortController();
     const q=new URLSearchParams({account_id:scopeIds?.[0]??accountId});if(year)q.set("year",String(year));
     scopeIds?.forEach(id=>q.append("account_ids",id));
     void api<Data>("/trading/equity/monthly?"+q,undefined,controller.signal).then(data=>{
       if(controller.signal.aborted)return;
       cache.set(key,data);cache.set(scopeKey+":"+data.year,data);redraw(n=>n+1);
-    }).catch(e=>{if(!controller.signal.aborted)setError(errorMessage(e));});
+      clearTradingReadFailure("monthly PnL");
+    }).catch(e=>{if(!controller.signal.aborted)logTradingReadFailure("monthly PnL",e);});
     return()=>controller.abort();
-  },[active,accountId,scopeKey,year,key,refresh,hour,retry]);
+  },[active,accountId,scopeKey,year,key,refresh,hour]);
   const months=result?.months??[];
   const valid=months.filter(m=>!m.future&&m[mode]!=null);
   const total=valid.reduce((sum,m)=>sum+(pnlUnits(m[mode]??undefined)??0n),0n);
@@ -68,7 +69,6 @@ export default function MonthlyPnl({accountId, accountIds, archived=false, curre
       <strong className="monthly-total" data-pnl={total<0n?"loss":total>0n?"gain":undefined}>{valid.length?signed(pnlDecimal(total)):"待统计"}</strong>
       <p className="monthly-caption">{partial?"已知月份合计":result?.year===current.getUTCFullYear()?"年内累计":"全年累计"} · {currency}{sourcePL?" · 含原表 PL":""}{latestAsOf&&result?.year===current.getUTCFullYear()?<span>截至 {new Date(latestAsOf).toISOString().slice(5,16).replace("T"," ")}</span>:null}</p>
     </div>
-    {error&&<p className="mobile-inline-error" role="alert">读取失败，保留上次数据。<Button variant="ghost" onClick={()=>setRetry(n=>n+1)}>重试</Button><span className="sr-only">{error}</span></p>}
     <div className="monthly-grid">{(months.length?months:Array.from({length:12},(_,i)=>({month:i+1,future:false,equity:null,realized:null,estimated:false,reason:null,source_pl:false,count:0,unknown_count:0,as_of:null}))).map(m=>{
       const value=m[mode], n=value==null?null:Number(value), isCurrent=result?.year===current.getUTCFullYear()&&m.month===current.getUTCMonth()+1;
       const state=m.future?"future":value==null?"missing":n===0&&m.count===0?"no-trades":n===0?"zero":n!>0?"gain":"loss";

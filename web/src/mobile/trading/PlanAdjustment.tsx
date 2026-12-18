@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { BadgeCheck, ChevronDown, LockKeyhole, LogIn, LogOut, ShieldCheck, TriangleAlert } from "lucide-react";
 import PlanTemplates from "./PlanTemplates";
-import PositionRules, {exitSteps, type Rule} from "./PositionRules";
+import PositionRules, {exitSteps, triggerNames, type Rule, type RuleContext} from "./PositionRules";
 import { ApiError, errorMessage } from "../../api";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -14,6 +14,7 @@ type Props = {
   busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void;
   attempt?: PendingAmendment;
   remember(attempt?: PendingAmendment): Promise<void>;
+  ruleContext?:RuleContext;
 };
 
 type DraftRule = Rule & {stepId?: string; original?: Step; originalAction?: string};
@@ -29,7 +30,7 @@ const messages: Record<string, string> = {
   UNSUPPORTED_RULE: "此计划包含暂不支持换版的规则",
 };
 
-export default function PlanAdjustment({plan, accountId, accountLabel, disabled, done, busyChanged, dirtyChanged, summary, attempt, remember}: Props) {
+export default function PlanAdjustment({plan, accountId, accountLabel, disabled, done, busyChanged, dirtyChanged, summary, attempt, remember, ruleContext}: Props) {
   const pending = plan.approved_version !== plan.version;
   const [draft, setDraft] = useState<Plan | undefined>(attempt?.draft ?? (pending ? plan : undefined));
   const [uncertain,setUncertain] = useState(!!attempt);
@@ -67,15 +68,17 @@ export default function PlanAdjustment({plan, accountId, accountLabel, disabled,
       const entryId = saved.spec.steps.find(step=>step.intent.action==="open")?.id;
       for (const s of saved.spec.steps) {
         const i=s.intent,c=s.condition;
-        if(approved.has(s.id)||!c||!["mt4_r_v1","mt4_exit_v1"].includes(c.source??"")
-          || !["at_or_above","at_or_below"].includes(c.kind)||s.priority||s.targets?.length||s.trigger
+        const brokerTp=i.action==="modify"&&i.tp!=null&&c?.kind==="immediate";
+        if(approved.has(s.id)||!c||(!brokerTp&&!c.managed_exit&&!["mt4_r_v1","mt4_exit_v1"].includes(c.source??""))
+          || (!brokerTp&&!c.managed_exit&&!["at_or_above","at_or_below"].includes(c.kind))||s.priority||s.targets?.length||s.trigger
           || (c.source==="mt4_r_v1" && c.kind!=="at_or_above")
           || !i.position_step || i.position_step!==entryId || (s.after && s.after!==entryId))continue;
-        const action=i.original_fraction?"part":i.close_remaining?"all":
-          i.sl_policy==="entry_break_even_v1"?"be":i.sl?"stop":undefined;
+        const action=brokerTp?(Number(i.tp)?"broker_tp":"clear_tp"):i.original_fraction?"part":i.close_remaining?"all":i.action==="close"&&i.lots?"fixed":
+          i.sl_policy==="entry_break_even_v1"?"be":i.sl_policy==="confirmed_trail_v1"?"trail":i.sl?"stop":undefined;
         if(!action)continue;
         rules.push({stepId:s.id,value:c.threshold??"",unit:c.source==="mt4_r_v1"?"r":c.kind==="at_or_below"?"below":"above",
-          action,stop:i.sl,percent:i.original_fraction?String(Number(i.original_fraction)*100):"",afterEntry:!!s.after,
+          action,stop:i.sl,tp:i.tp,lots:i.lots,percent:i.original_fraction?String(Number(i.original_fraction)*100):"",afterEntry:!!s.after,
+          managed_kind:c.managed_exit?c.kind:undefined,managed_exit:c.managed_exit,retain_broker_tp:s.retain_broker_tp,
           original:s,originalAction:action});
       }
       setExtra(rules);
@@ -102,7 +105,7 @@ export default function PlanAdjustment({plan, accountId, accountLabel, disabled,
       const step:Step = {...original,...change,id:rule.stepId ?? crypto.randomUUID(),
         module:change.intent.action==="modify"?"protection":"exit"};
       if (original && rule.originalAction===rule.action) {
-        step.condition={...original.condition,...change.condition!};
+        step.condition=change.condition;
         step.intent={...original.intent,...change.intent};
       }
       if(original)restored.set(original.id,step);
@@ -169,8 +172,11 @@ export default function PlanAdjustment({plan, accountId, accountLabel, disabled,
       {review && <section><strong>本次修改</strong><dl className="plan-sheet-facts">
         {review.steps.filter(s => s.module !== "entry").map(s => <div key={s.step_id}>
           <dt>{s.state === "preserved" ? "保留原止损" : s.state === "completed" ? "已完成" : s.change === "kept" ? "沿用" : "新增"} · {s.module === "protection" ? "保护" : "平仓"}</dt>
-          <dd>{s.side} {s.comparison} {price(s.level)}<small>{s.module === "protection" ?
-            "保护至 "+price(s.stop || review.entry) : "平仓 "+price(s.lots)+" 手"}</small></dd>
+          <dd>{s.tp!=null ? `TP ${price(s.current_tp)} → ${price(s.tp)} · 保留 SL ${price(s.stop)}`
+            : s.trigger_kind ? [triggerNames[s.trigger_kind],s.exit_condition?.candle?.timeframe,s.level].filter(Boolean).join(" ")
+            : `${s.side ?? ""} ${s.comparison ?? ""} ${price(s.level)}`}
+            <small>{s.module === "exit" ? `平仓 ${price(s.lots)} 手 · 预计余仓 ${price(s.remaining_lots)} 手`
+            : s.tp==null && "当前止损 "+price(s.stop || review.entry)}</small></dd>
         </div>)}
         {review.removed?.map(id => <div key={id}><dt>移除</dt><dd>{id}</dd></div>)}
         <div><dt>管理至</dt><dd>{displayTime(draft.spec.expires_at)}</dd></div>
@@ -192,7 +198,7 @@ export default function PlanAdjustment({plan, accountId, accountLabel, disabled,
         setTemplate({source:{template_id:source.template_id,version:source.version},count:rules.length});
         setExtra(old=>[...rules,...old]);resetRequest();
       }}/>}
-      {!!extra.length && <PositionRules fixed rules={extra} disabled={blocked} change={rules=>{
+      <PositionRules fixed rules={extra} disabled={blocked} context={ruleContext} change={rules=>{
         // Changing a template's action or membership makes the rules custom.
         if(template && (rules.length < template.count || extra.slice(0,template.count).some((r,i)=>
           r.unit!==rules[i]?.unit || r.action!==rules[i]?.action || r.afterEntry!==rules[i]?.afterEntry)))setTemplate(undefined);
@@ -203,7 +209,7 @@ export default function PlanAdjustment({plan, accountId, accountLabel, disabled,
             return {...rule,stepId:undefined};
           return rule;
         }));resetRequest();
-      }}/>}
+      }}/>
       <p>沿用原始成交价和初始止损计算 1R。已有规则保留，留空的模块不会新增动作。</p>
       {invalid && <p role="alert">请检查倍数、比例和管理期限。</p>}
     </>}
