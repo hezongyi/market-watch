@@ -6,6 +6,7 @@ The file adapter verifies the identity of its separately bound MT4 terminal.
 import argparse
 import json
 import logging
+import ssl
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -22,11 +23,13 @@ def run(config):
     parsed = urlparse(config["url"])
     if parsed.scheme != "wss" or parsed.username or parsed.password or parsed.query:
         raise ValueError("Use verified WSS without URL credentials/query")
+    tls_context = ssl.create_default_context(cafile=config.get("ca_file"))
     terminal = FileTerminal(config["terminal_files"], config["identity"])
     journal = Journal(config["journal_path"])
     while True:
         try:
-            with connect(config["url"], additional_headers={"X-Bridge-Token": config["token"]},
+            with connect(config["url"], ssl=tls_context,
+                         additional_headers={"X-Bridge-Token": config["token"]},
                          max_size=4_000_000, open_timeout=10, close_timeout=5) as ws:
                 hello = json.loads(ws.recv(timeout=10))
                 if hello.get("protocol") != "mw-mt4-v1":

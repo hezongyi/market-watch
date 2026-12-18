@@ -481,6 +481,8 @@
 .trading-account-connectivity > span { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--muted); }
 .trading-account-connectivity[data-state="connected"] { color: var(--up); }
 .trading-account-connectivity[data-state="connected"] > span { background: var(--up); }
+.trading-account-connectivity[data-state="stale"] { color: var(--muted); opacity: .72; }
+.trading-account-connectivity[data-state="stale"] > span { background: var(--muted); }
 .trading-account-connectivity[data-state="connecting"], .trading-account-connectivity[data-state="unstable"],
 .trading-account-connectivity[data-state="issue"], .trading-account-connectivity[data-state="disconnected"] { color: var(--warning); }
 .trading-account-connectivity[data-state="connecting"] > span,

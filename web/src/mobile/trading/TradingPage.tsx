@@ -353,8 +353,8 @@ export default function TradingPage({ online, target, session, openChart }: { on
         clearTradingReadFailure("account snapshot");
       } catch (e) {
         if (stopped || controller.signal.aborted) return;
-        setConnectionReadAvailable(false);
         if ([401, 403].includes((e as {status?: number}).status ?? 0)) {
+          setConnectionReadAvailable(false);
           session.accounts = []; session.histories.clear(); session.events.clear();
           setAccounts([]); setVerifiedRead(false); setSheetOpen(false);
         }
@@ -668,10 +668,10 @@ export default function TradingPage({ online, target, session, openChart }: { on
                   setSwitchError(""); setSwitchRequest({ accountId: a.id, enabled: next, key: crypto.randomUUID() });
                 }} />
               <span className="trading-account-connectivity" data-state={
-                !online || !connectionReadAvailable ? "unknown" : connectionStates[a.id] ?? "unknown"
-              } role="status" aria-label={`${accountMode(a)} MT4 ${!online || !connectionReadAvailable ? "状态未更新" : connectionLabels[connectionStates[a.id] ?? "unknown"]}`}>
+                !connectionReadAvailable ? "unknown" : !online || (a.id === accountId && stale) ? "stale" : connectionStates[a.id] ?? "unknown"
+              } role="status" aria-label={`${accountMode(a)} MT4 ${!connectionReadAvailable ? "状态未更新" : !online || (a.id === accountId && stale) ? "状态已过期" : connectionLabels[connectionStates[a.id] ?? "unknown"]}`}>
                 <span aria-hidden="true" />
-                {online && connectionReadAvailable ? connectionLabels[connectionStates[a.id] ?? "unknown"] : "状态未更新"}
+                {!connectionReadAvailable ? "状态未更新" : !online || (a.id === accountId && stale) ? "状态已过期" : connectionLabels[connectionStates[a.id] ?? "unknown"]}
               </span>
             </label>}
           </div>;

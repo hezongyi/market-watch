@@ -21,6 +21,7 @@ def test_agent_recovers_stale_ea_then_busy_bridge_without_replaying(tmp_path, mo
     path.write_text(json.dumps(snap))
     os.utime(path, (time.time() - 60, time.time() - 60))
     sent, attempts, waits, resources = [], [], [], []
+    tls_context = object()
 
     class Done(BaseException):
         pass
@@ -44,6 +45,7 @@ def test_agent_recovers_stale_ea_then_busy_bridge_without_replaying(tmp_path, mo
 
     def connect(*args, **kwargs):
         attempts.append(1)
+        assert kwargs["ssl"] is tls_context
         if len(attempts) == 2:
             raise handshake_error
         return Socket()
@@ -65,6 +67,7 @@ def test_agent_recovers_stale_ea_then_busy_bridge_without_replaying(tmp_path, mo
         return result
 
     monkeypatch.setattr(agent, "connect", connect)
+    monkeypatch.setattr(agent.ssl, "create_default_context", lambda cafile=None: tls_context)
     monkeypatch.setattr(agent.time, "sleep", sleep)
     monkeypatch.setattr(agent, "FileTerminal", terminal)
     monkeypatch.setattr(agent, "Journal", journal)
@@ -72,7 +75,8 @@ def test_agent_recovers_stale_ea_then_busy_bridge_without_replaying(tmp_path, mo
         with pytest.raises(Done):
             agent.run({"url": "wss://example.test/api/trading/bridge/demo", "token": "test-only",
                        "identity": snap["identity"], "terminal_files": str(tmp_path),
-                       "journal_path": str(tmp_path / "journal.sqlite")})
+                       "journal_path": str(tmp_path / "journal.sqlite"),
+                       "ca_file": str(tmp_path / "lan-ca.pem")})
         assert len(attempts) == 3
         assert waits == [5, 5]
         assert [m["type"] for m in sent] == ["snapshot"]
