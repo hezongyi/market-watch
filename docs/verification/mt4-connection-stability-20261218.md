@@ -18,6 +18,7 @@
 - Web 更新时两条桥接连接短暂重连。它们在约 15 秒内重新接受，随后实盘快照年龄低于 1 秒。此前一组相同类型拒绝发生在桥接任务启动后，重试到旧会话保护窗口结束即恢复。
 - 连接握手的 403 来自桥接单执行器保护。服务端以最近快照时间拒绝 20 秒内的并行执行器，客户端每 5 秒重试。该保护避免两个终端同时处理命令，不代表 TLS 或凭证失败。当前窗口未观察到它持续发生。
 - 实盘 OMS 账户 `enabled=false`，本轮未创建命令、未提交真实订单。MT4 快照中的 `trading_allowed=true` 是终端自动交易许可状态，不代表 OMS 实盘执行已启用。
+- 22:03 UTC 再核验时，实盘和模拟快照年龄分别约 0.6 秒和 1.0 秒，EA、券商及快照完整状态仍在线。周五外汇收市后，EURUSD、XAUUSD、USDCAD 报价约 208 秒未更新，而 BTCUSD 仍在 2 秒内更新。这是品种报价时效与桥接快照时效的区别，不是账户桥接断开。
 
 ## 自动化检查
 
@@ -26,6 +27,7 @@
 - `ruff check adapters/mt4/agent/agent.py backend/tests/test_trading_agent_recovery.py`：通过。
 - `npm run build:ui` 与 `npm run build`：通过。构建保留仓库已有的移动端 bundle 体积提示。
 - `git diff --check`：通过。
+- Web 实际提供的手机 JS 与 CSS 的 SHA-256 分别为 `2c1152df9365d7e1d0369ff14457c26691260eda9f39a3043a58de373aeb394a` 和 `6060b7b5b88617cc7f7bb1363b4c5552164a7dd81b0dc13821eb1452dd082d28`，与提交源码使用 Docker 的 `MW_BUILD_INFO={}` 构建参数生成的资源逐字节一致。镜像标签保留构建时基线 `a5c8cc4` 与 dirty 标记，制品内容已由散列核对。
 
 ## 运维边界
 
