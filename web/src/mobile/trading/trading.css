@@ -423,32 +423,35 @@
 .trading-connection-lamp[data-state="issue"] { color: var(--warning); background: currentColor; }
 @media (prefers-reduced-motion: no-preference) {
   .trading-connection-lamp::after {
-    content: ""; position: absolute; inset: -2px; border: 1px solid currentColor;
-    border-radius: 50%; pointer-events: none;
-    animation: trading-connection-breath 3.6s ease-in-out infinite;
+    content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+    box-shadow: 0 0 4px 2px currentColor;
+    animation: trading-connection-breath 8s ease-in-out infinite;
   }
   @keyframes trading-connection-breath {
-    0%, 100% { opacity: .12; transform: scale(1); }
-    50% { opacity: .42; transform: scale(1.65); }
+    0%, 100% { opacity: .08; }
+    50% { opacity: .28; }
   }
 }
 .trading-approval-account { flex: 1 1 100%; }
 .trading-account-details { flex-wrap: wrap; gap: 3px 6px; }
 .trading-account-tags { flex-wrap: wrap; min-width: 0; }
-.trading-account-login { color: var(--text); font-size: .78rem; font-weight: 650; line-height: 1.35; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.trading-account-login { color: var(--muted); font-size: .78rem; font-weight: 400; line-height: 1.35; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .trading-account-tags [data-slot="badge"] {
   border: 1px solid transparent; border-radius: 5px; height: auto; padding: 2px 5px;
   font-size: .7rem; font-weight: 600; line-height: 1.25; background: var(--surface2); color: var(--muted);
 }
-.trading-account-tags [data-kind="mode"][data-mode="demo"] { background: color-mix(in srgb,var(--warning) 12%,var(--surface)); color: var(--warning); }
-.trading-account-tags [data-kind="mode"][data-mode="live"] { --account-tag-ink: var(--accent); }
+.trading-account-tags [data-kind="mode"][data-mode="live"] { background: #f7ecd4; color: #75531b; }
+.trading-account-tags [data-kind="mode"][data-mode="demo"] { background: #e8eef4; color: #4c6075; }
+.mobile-app[data-theme="dark"] .trading-account-tags [data-kind="mode"][data-mode="live"] { background: #3a3020; color: #e8cb8d; }
+.mobile-app[data-theme="dark"] .trading-account-tags [data-kind="mode"][data-mode="demo"] { background: #293544; color: #c3d1e1; }
 .trading-account-tags [data-kind="currency"] { border-color: var(--line); background: transparent; color: var(--muted); font-weight: 550; }
-.trading-account-tags [data-kind="year"] { --account-tag-ink: #425c73; font-variant-numeric: tabular-nums; }
-.mobile-app[data-theme="dark"] .trading-account-tags [data-kind="year"] { --account-tag-ink: #adbed1; }
-.trading-account-tags :is([data-kind="mode"][data-mode="live"], [data-kind="year"]) {
+.trading-account-tags [data-kind="year"] {
+  --account-tag-ink: #425c73;
+  font-variant-numeric: tabular-nums;
   background: color-mix(in srgb, var(--account-tag-ink) 12%, var(--surface));
   color: var(--account-tag-ink);
 }
+.mobile-app[data-theme="dark"] .trading-account-tags [data-kind="year"] { --account-tag-ink: #adbed1; }
 .trading-account-tags [data-kind="archive"] { border-color: var(--line); background: var(--surface2); color: var(--muted); font-weight: 500; }
 .trading-entry-group:has(> .trading-account-list) { padding-inline: 0; overflow: hidden; }
 .trading-account-list { display: grid; gap: 0; }

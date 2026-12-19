@@ -746,14 +746,34 @@ const server = http.createServer(async (req, res) => {
    await refreshAccountRead();
    await expect(trade.locator('.trading-assets')).toHaveAttribute('data-stale','true');
    const lamp = trade.locator('.trading-account-trigger .trading-connection-lamp');
-   const checkAnimation = (state, reduced = false) => expect.poll(() => lamp.evaluate(el => ({
-    state: el.dataset.state,
-    animation: getComputedStyle(el, '::after').animationName,
-    duration: getComputedStyle(el, '::after').animationDuration,
-   }))).toEqual({state, animation: reduced ? 'none' : 'trading-connection-breath', duration: reduced ? '0s' : '3.6s'});
+   const checkAnimation = (state, reduced = false) => expect.poll(() => lamp.evaluate(el => {
+    const glow = getComputedStyle(el, '::after');
+    const animation = el.getAnimations({subtree:true}).find(item => item.animationName === glow.animationName);
+    const frames = animation?.effect.getKeyframes();
+    return {state:el.dataset.state, animation:glow.animationName, duration:glow.animationDuration,
+     transform:glow.transform, opacity:frames?.map(frame=>Number(frame.opacity)),
+     fixedGlow:frames?.every(frame=>Object.keys(frame).every(key=>['offset','easing','composite','computedOffset','opacity'].includes(key)))};
+   })).toEqual({state, animation:reduced ? 'none' : 'trading-connection-breath', duration:reduced ? '0s' : '8s',
+    transform:'none', opacity:reduced ? undefined : [.08,.28,.08], fixedGlow:reduced ? undefined : true});
+   const shotGlow = async () => {
+    const state = await lamp.getAttribute('data-state');
+    for (const [name,time] of [['low',0],['high',4000]]) {
+     await lamp.evaluate((el, ms) => {
+      const breathing = el.getAnimations({subtree:true}).find(animation=>animation.animationName === 'trading-connection-breath');
+      breathing.pause();
+      breathing.currentTime = ms;
+     }, time);
+     await expect(lamp).toBeVisible();
+     await shot(`header-${state}-${name}`);
+    }
+    await lamp.evaluate(el => el.getAnimations({subtree:true})
+     .find(animation=>animation.animationName === 'trading-connection-breath').play());
+   };
    await checkAnimation('issue');
+   await shotGlow();
    await page.emulateMedia({reducedMotion:'reduce'});
    await checkAnimation('issue',true);
+   await shot('header-issue-reduced');
    await page.emulateMedia({reducedMotion:'no-preference'});
    await shot('header-issue');
    assert(await trade.locator('.trading-assets .equity-primary strong').evaluate(el=>{
@@ -790,6 +810,7 @@ const server = http.createServer(async (req, res) => {
    await checkAnimation('waiting',true);
    await page.emulateMedia({reducedMotion:'no-preference'});
    await close();
+   await shotGlow();
    await shot('header-waiting');
    await expect(trade.getByRole('alert')).toHaveCount(0);
    await page.unroute('**'+accountsPath);
@@ -798,11 +819,30 @@ const server = http.createServer(async (req, res) => {
    await expect(trade.locator('.trading-assets')).not.toHaveAttribute('data-stale','true');
    const choose=trade.getByRole('button',{name:/选择交易账户，当前为/});
    await expect(choose).toBeVisible();
+   await shotGlow();
    await shot('header-connected');
    await choose.click();
    const connectivity=mode=>dialog().getByRole('status',{name:new RegExp(`${mode} MT4`)});
    await expect(connectivity('模拟')).toHaveText('已连接');
    await expect(connectivity('实盘')).toHaveText('已连接');
+   for (const [theme,liveColors,demoColors] of [
+    ['light',['rgb(117, 83, 27)','rgb(247, 236, 212)'],['rgb(76, 96, 117)','rgb(232, 238, 244)']],
+    ['dark',['rgb(232, 203, 141)','rgb(58, 48, 32)'],['rgb(195, 209, 225)','rgb(41, 53, 68)']],
+   ]) {
+    await page.locator('.mobile-app').evaluate((el,value)=>el.dataset.theme=value,theme);
+    for (const [mode,colors] of [['实盘',liveColors],['模拟',demoColors]]) {
+     const row = dialog().getByRole('radio',{name:new RegExp(mode)});
+     const login = row.locator('.trading-account-login');
+     const badge = row.locator('[data-kind="mode"]');
+     const currency = row.locator('[data-kind="currency"]');
+     await expect(login).toHaveCSS('font-weight','400');
+     await expect(login).toHaveCSS('color',await currency.evaluate(el=>getComputedStyle(el).color));
+     await expect(badge).toHaveCSS('color',colors[0]);
+     await expect(badge).toHaveCSS('background-color',colors[1]);
+    }
+    await shot(`picker-palette-${theme}`);
+   }
+   await page.locator('.mobile-app').evaluate(el=>el.dataset.theme='light');
    for(const width of [320,375,412]){
     await page.setViewportSize({width,height:812});
     const geometry=await dialog().getByRole('radio').evaluateAll(rows=>rows.map(row=>{
@@ -828,6 +868,11 @@ const server = http.createServer(async (req, res) => {
    await expect(choose.locator('.trading-channel')).toHaveAttribute('data-enabled','false');
    await choose.click();
    await expect(dialog().getByRole('radio',{name:/实盘/}).locator('.trading-connection-lamp')).toHaveAttribute('data-state','issue');
+   for (const theme of ['light','dark']) {
+    await page.locator('.mobile-app').evaluate((el,value)=>el.dataset.theme=value,theme);
+    await shot(`picker-live-issue-${theme}`);
+   }
+   await page.locator('.mobile-app').evaluate(el=>el.dataset.theme='light');
    live.snapshot.broker_online=true;
    await refreshAccountRead();
    await expect(connectivity('实盘')).toHaveText('连接中');
