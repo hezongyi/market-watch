@@ -593,9 +593,10 @@ const server = http.createServer(async (req, res) => {
     await expect(symbolSelect).toHaveAttribute('aria-expanded', 'false');
     await expect(symbolSelect).toBeFocused();
     await symbolSelect.press('Enter');
-    await expect(ticket.getByRole('listbox')).toBeVisible();
+    // The list can be visible before the select moves keyboard focus into it.
+    await expect(ticket.getByRole('option', {name: 'EURUSD', exact: true})).toBeFocused();
     await page.keyboard.press('End');
-    await expect(ticket.getByRole('option', {name: 'XAUUSD'})).toHaveAttribute('data-highlighted', '');
+    await expect(ticket.getByRole('option', {name: 'XAUUSD', exact: true})).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(symbolSelect).toHaveAccessibleName('交易品种 XAUUSD');
     await expect(ticket.locator('.sell .direct-quote-pips')).toHaveText('67');
