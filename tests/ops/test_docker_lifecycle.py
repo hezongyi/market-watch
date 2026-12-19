@@ -306,6 +306,42 @@ class ImageSafetyTests(unittest.TestCase):
         c["Config"]["Labels"]["com.docker.compose.project"] = "mw-test"
         self.assertEqual(self.plan([c]), [])
 
+    def test_rolling_dev_ignores_other_tasks_but_keeps_own_containers(self):
+        self.tasks["mw-test"]["project"] = "mw-dev"
+        self.image["Config"]["Labels"][m.PREFIX + "project"] = "mw-dev"
+        current = self.container(ref="mw-test:current", image="other")
+        current["Config"]["Labels"] = {
+            "com.docker.compose.project": "mw-dev",
+            m.PREFIX + "task": "mw-current",
+        }
+        self.assertEqual(len(self.plan([current])), 1)
+        self.assertEqual(self.plan([current, self.container()]), [])
+        current["Config"]["Labels"][m.PREFIX + "task"] = "mw-test"
+        self.assertEqual(self.plan([current]), [])
+
+    def test_recovery_block_keeps_image(self):
+        self.tasks["mw-test"]["retirement_blocked"] = {"reason": "restore failed"}
+        self.assertEqual(self.plan(), [])
+
+    def test_finish_rolling_dev_checks_both_task_volume_labels(self):
+        record = {"project": "mw-dev", "purpose": "development"}
+        docker = mock.Mock()
+        docker.images.return_value = [self.image]
+        current = self.container(ref="mw-test:current", image="other")
+        current["Config"]["Labels"]["com.docker.compose.project"] = "mw-dev"
+        docker.containers.return_value = [current]
+        with mock.patch.object(m, "read", return_value=record), mock.patch.object(m, "save") as save:
+            for outputs in (["owned-volume"], ["", "legacy-owned-volume"]):
+                docker.out.side_effect = outputs
+                with self.assertRaisesRegex(ValueError, "still owns volumes"):
+                    m.finish(docker, "mw-test")
+                save.assert_not_called()
+            docker.out.side_effect = ["", ""]
+            with mock.patch("builtins.print"):
+                m.finish(docker, "mw-test")
+            save.assert_called_once()
+            self.assertTrue(record["completed_at"])
+
     def test_unmanaged_protected(self):
         self.image["Config"]["Labels"].pop(m.PREFIX + "managed")
         self.assertEqual(self.plan(), [])
