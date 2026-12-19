@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { ApiError, errorMessage } from "../../api";
-import { Badge } from "../components/ui/badge";
+import { AccountIdentity, executionEnabled } from "./AccountIdentity";
+import { advanceConnectionSample, displayConnection, useConnectionClock, type ConnectionSample } from "./accountConnection";
 import {
   Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle,
 } from "../components/ui/card";
@@ -16,7 +17,6 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { useOverlayBack } from "../WatchOverlays";
 import {
-  accountMode,
   blockerLabels,
   logTradingReadFailure,
   trading,
@@ -80,6 +80,7 @@ function readRecent(key: string): string[] {
 
 export default function DirectOpenPage({
   account,
+  initialConnection,
   profileKey,
   online,
   changed,
@@ -87,6 +88,7 @@ export default function DirectOpenPage({
   viewOrder,
 }: {
   account: Account;
+  initialConnection?: ConnectionSample;
   profileKey: string;
   online: boolean;
   changed(): void;
@@ -111,6 +113,9 @@ export default function DirectOpenPage({
   const [overlayHost, setOverlayHost] = useState<HTMLDivElement | null>(null);
   const symbolPopup = useRef<HTMLDivElement>(null);
   const [snapshot, setSnapshot] = useState<DirectOpenState>();
+  const [connectionSample, setConnectionSample] = useState(initialConnection);
+  const connectionSamples = useMemo(() => ({ [account.id]: connectionSample }), [account.id, connectionSample]);
+  const connection = displayConnection(connectionSample, online, useConnectionClock(connectionSamples, online));
   const [command, setCommand] = useState<Command>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -135,7 +140,9 @@ export default function DirectOpenPage({
           AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
         );
         if (stopped || controller.signal.aborted) return;
-        setNow(Date.now());
+        const sampledAt = Date.now();
+        setNow(sampledAt);
+        setConnectionSample(previous => advanceConnectionSample(previous, sample.snapshot, sampledAt, sample.observed_at));
         setReadFailed(false);
         setSnapshot(sample);
         if (pending && sample.command) {
@@ -150,6 +157,7 @@ export default function DirectOpenPage({
         if (!stopped && !controller.signal.aborted) {
           setNow(Date.now());
           setReadFailed(true);
+          if (reason instanceof ApiError && [401, 403].includes(reason.status)) setConnectionSample(undefined);
           logTradingReadFailure("市价开仓", reason);
         }
       } finally {
@@ -421,13 +429,8 @@ export default function DirectOpenPage({
         </Button>
         <div>
           <h1 id="direct-open-title">市价开仓</h1>
-          <p>
-            {account.identity.broker} ·{" "}
-            {account.display_login ?? account.identity.login}
-            <Badge variant="outline" data-mode={account.identity.environment}>
-              {accountMode(account)}
-            </Badge>
-          </p>
+          <AccountIdentity account={account} connection={connection}
+            permission={snapshot?.enabled ?? executionEnabled(account)} />
         </div>
       </header>
 

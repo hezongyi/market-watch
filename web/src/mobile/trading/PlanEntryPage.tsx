@@ -449,7 +449,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
           : choosingTemplate && editing ? "返回新建计划" : draftRules ? "返回计划详情" : "返回计划列表"} disabled={busy} onClick={back} />
         <div className="plan-entry-heading">
           <h1 id={headingId} ref={heading} tabIndex={-1}>{pageTitle}</h1>
-          {identity}
+          {!choosingTemplate && identity}
         </div>
       </header>
       <div className="trading-full-scroll plan-entry-scroll" ref={scroll}>{content}</div>

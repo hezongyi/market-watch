@@ -163,8 +163,8 @@ const splitReasons: Record<string,string> = { SPLIT_FIRST_FAILED:"首张票失�
   entry_command_failed:"券商拒绝入场", expiry_cancellation_failed:"撤单未获确认" };
 
 type PlanPage="main"|"timeline"|"positions"|"versions";
-export default function TradingPlanSheet({ cached,online,page,navigate,currency, exitSources, openPlan, manage, editDraft, accountLabel, accountId, plan, disabled, draftDisabled, changed, updated, busyChanged, dirtyChanged, openOrder, openLogs, session }: {
-  cached?:boolean;online:boolean;page:PlanPage; navigate(page:PlanPage):void; currency:string; openPlan(id:string):void; manage?(draft:boolean,ticket?:string,join?:boolean):void; accountLabel: string; accountId: string; plan: Plan; disabled: boolean; draftDisabled: boolean; changed(): void; updated(plan: Plan): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
+export default function TradingPlanSheet({ cached,online,page,navigate,currency, exitSources, openPlan, manage, editDraft, accountIdentity, accountId, plan, disabled, draftDisabled, changed, updated, busyChanged, dirtyChanged, openOrder, openLogs, session }: {
+  cached?:boolean;online:boolean;page:PlanPage; navigate(page:PlanPage):void; currency:string; openPlan(id:string):void; manage?(draft:boolean,ticket?:string,join?:boolean):void; accountIdentity: React.ReactNode; accountId: string; plan: Plan; disabled: boolean; draftDisabled: boolean; changed(): void; updated(plan: Plan): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
   editDraft(plan: Plan): void;
   session: TradingSession;
   exitSources?:Record<string,CaptureSource>;
@@ -222,7 +222,7 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
   const canActivate = !!plan.approved_version && !approvedExpired && !terminal && !interrupted && plan.state !== "active";
   const step = (plan.approved_spec ?? plan.spec).steps.find(s => s.intent.action === "open");
   const side = step?.intent.order_type?.split("_")[0];
-  const context = [accountLabel, side === "buy" ? "做多" : side === "sell" ? "做空" : undefined, step?.condition?.capture?.timeframe].filter(Boolean).join(" · ");
+  const context = [side === "buy" ? "做多" : side === "sell" ? "做空" : undefined, step?.condition?.capture?.timeframe].filter(Boolean).join(" · ");
   const label = tone === "paused" && paused ? "已暂停新增入场" : tone === "paused" && stopped ? "已停止动态管理" : presentation.label;
   const reason = reasons[w?.waiting_for || w?.reason || ""];
   const next = presentation.detail === plan.spec.title ? undefined : presentation.detail;
@@ -248,7 +248,7 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
   }, [session, amendmentKey]);
   const pendingAmendment = session.pendingAmendments.get(amendmentKey) ?? restoredAttempt;
   if (release) return <div className="mobile-trading plan-amend holding-handoff">
-    <header><strong>解除托管 · {release.items.length} 笔</strong><p>{accountLabel} · {plan.spec.title}</p></header>
+    <header><strong>解除托管 · {release.items.length} 笔</strong><p>{plan.spec.title}</p>{accountIdentity}</header>
     <p>停止下列自动动作。持仓继续保留，现有券商止损和止盈不变。之后可重新选择管理计划。</p>
     {release.items.map(o=><section key={o.position_id}>
       <strong>{o.symbol} · #{o.ticket} · {price(o.lots)} 手</strong>
@@ -264,7 +264,7 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
     </footer>
   </div>;
   if (adjusting || pendingAmendment) return <PlanAdjustment summary={spec => <PlanSummary spec={spec} showTitle={false}/>}
-    plan={adjusting ?? plan} accountId={accountId} accountLabel={accountLabel} attempt={pendingAmendment}
+    plan={adjusting ?? plan} accountId={accountId} accountIdentity={accountIdentity} attempt={pendingAmendment}
     ruleContext={review?.orders[0] && {symbol:review.orders[0].symbol,side:review.orders[0].order_type,
       source:exitSources?.[review.orders[0].symbol],currency,
       targets:[{value:review.orders[0].ticket,label:`#${review.orders[0].ticket}`}]}}
@@ -435,6 +435,7 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
       {(editable || reviewing || (overview && manage)) && <Button disabled={disabled || busy} onClick={() => batch ? manage?.(reviewing) : setAdjusting(plan)}>
         {reviewing ? "审阅修改" : "调整计划"}
       </Button>}
+      {waitingForApproval && !reviewing && <div className="trading-approval-account">{accountIdentity}</div>}
       {waitingForApproval && !reviewing && <Button disabled={(deferredDraft ? draftDisabled : disabled) || busy || (!deferredDraft && needsCheck)} onClick={() => void act("approve", async key => {
         if (deferredDraft) {
           updated(await trading.approveEntry(accountId, plan, key));

@@ -197,7 +197,7 @@ export default function ArchivePanel({account, filters, refresh, online, active,
     </div>
     <MobileSheet title={selected?.kind === "cash" ? "资金流水详情" : "历史订单详情"} open={!!selected} close={() => select(undefined)}>
       {selected && <><ArchiveFacts order={selected} />
-        {account.archive_account_ids&&selected.account_source&&<p className="more-description">所属账户 · {selected.account_source.broker} · {selected.account_source.login}</p>}
+        {account.archive_account_ids&&selected.account_source&&<p className="more-description">{selected.account_source.broker} · {selected.account_source.login}</p>}
         {!!selected.missing_fields?.length && <p className="more-description">费用或盈亏记录不完整，净额待核对。</p>}
         {selected.position && !account.archive_account_ids && <PositionOrigin plans={account.plans} position={selected.position}
           open={id => {select(undefined); openPlan(id);}}/>}

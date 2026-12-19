@@ -65,15 +65,15 @@ def router(authenticated):
 
     @routes.get("/archive/orders")
     def archive_orders(q: s.ArchiveQuery = Depends(), account_ids: list[str] = Query(default=[]), ctx=Depends(mobile_context)):
-        return invoke(lambda db: archive_query.orders(db, service.review_archive_accounts(db,q.account_id,account_ids,ctx),q))
+        return invoke(lambda db: archive_query.orders(db, service.review_history_accounts(db,q.account_id,account_ids,ctx),q))
 
     @routes.get("/archive/pnl")
     def archive_pnl(daily: bool = False, q: s.ArchiveQuery = Depends(), account_ids: list[str] = Query(default=[]), ctx=Depends(mobile_context)):
-        return invoke(lambda db: archive_query.pnl(db, service.review_archive_accounts(db,q.account_id,account_ids,ctx),q,daily=daily))
+        return invoke(lambda db: archive_query.pnl(db, service.review_history_accounts(db,q.account_id,account_ids,ctx),q,daily=daily))
 
     @routes.get("/archive/symbols")
     def archive_symbols(q: s.ArchiveQuery = Depends(), account_ids: list[str] = Query(default=[]), ctx=Depends(mobile_context)):
-        return invoke(lambda db: archive_query.symbols(db, service.review_archive_accounts(db,q.account_id,account_ids,ctx),q))
+        return invoke(lambda db: archive_query.symbols(db, service.review_history_accounts(db,q.account_id,account_ids,ctx),q))
 
     @routes.get("/archive/detail")
     def archive_detail(q: s.ArchiveDetail = Depends(), ctx=Depends(mobile_context)):

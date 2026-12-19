@@ -745,6 +745,17 @@ const server = http.createServer(async (req, res) => {
    connectionCaptureOverride.set(account.id,Date.now()-31_000);
    await refreshAccountRead();
    await expect(trade.locator('.trading-assets')).toHaveAttribute('data-stale','true');
+   const lamp = trade.locator('.trading-account-trigger .trading-connection-lamp');
+   const checkAnimation = (state, reduced = false) => expect.poll(() => lamp.evaluate(el => ({
+    state: el.dataset.state,
+    animation: getComputedStyle(el, '::after').animationName,
+    duration: getComputedStyle(el, '::after').animationDuration,
+   }))).toEqual({state, animation: reduced ? 'none' : 'trading-connection-breath', duration: reduced ? '0s' : '3.6s'});
+   await checkAnimation('issue');
+   await page.emulateMedia({reducedMotion:'reduce'});
+   await checkAnimation('issue',true);
+   await page.emulateMedia({reducedMotion:'no-preference'});
+   await shot('header-issue');
    assert(await trade.locator('.trading-assets .equity-primary strong').evaluate(el=>{
     const sample=document.createElement('span');sample.style.color='var(--muted)';el.closest('.mobile-app').append(sample);
     const muted=getComputedStyle(sample).color;sample.remove();return getComputedStyle(el).color===muted;
@@ -757,6 +768,10 @@ const server = http.createServer(async (req, res) => {
    await statusButton.click();
    const cachedConnectivity=dialog().getByRole('status',{name:/模拟 MT4/});
    await expect(cachedConnectivity).toHaveText('已连接');
+   await checkAnimation('connected');
+   await page.emulateMedia({reducedMotion:'reduce'});
+   await checkAnimation('connected',true);
+   await page.emulateMedia({reducedMotion:'no-preference'});
    const lastKnownConnection=await cachedConnectivity.textContent();
    await close();
    await page.route('**'+accountsPath,route=>route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({detail:'temporary read failure'})}));
@@ -769,8 +784,13 @@ const server = http.createServer(async (req, res) => {
    await expect(trade.locator('.trading-assets')).toHaveAttribute('data-stale','true');
    await statusButton.click();
    await expect(cachedConnectivity).toHaveText('状态已过期');
-   await expect(cachedConnectivity).toHaveAttribute('data-state','stale');
+   await expect(cachedConnectivity).toHaveAttribute('data-state','waiting');
+   await checkAnimation('waiting');
+   await page.emulateMedia({reducedMotion:'reduce'});
+   await checkAnimation('waiting',true);
+   await page.emulateMedia({reducedMotion:'no-preference'});
    await close();
+   await shot('header-waiting');
    await expect(trade.getByRole('alert')).toHaveCount(0);
    await page.unroute('**'+accountsPath);
    await refreshAccountRead();
@@ -778,11 +798,9 @@ const server = http.createServer(async (req, res) => {
    await expect(trade.locator('.trading-assets')).not.toHaveAttribute('data-stale','true');
    const choose=trade.getByRole('button',{name:/选择交易账户，当前为/});
    await expect(choose).toBeVisible();
+   await shot('header-connected');
    await choose.click();
-   const rowChannel=mode=>dialog().getByRole('radio',{name:new RegExp(mode)}).locator('.trading-channel');
    const connectivity=mode=>dialog().getByRole('status',{name:new RegExp(`${mode} MT4`)});
-   await expect(rowChannel('模拟')).toHaveAttribute('data-state','ready');
-   await expect(rowChannel('实盘')).toHaveAttribute('data-state','closed');
    await expect(connectivity('模拟')).toHaveText('已连接');
    await expect(connectivity('实盘')).toHaveText('已连接');
    for(const width of [320,375,412]){
@@ -801,10 +819,15 @@ const server = http.createServer(async (req, res) => {
    }
    live.snapshot.broker_online=false;
    await refreshAccountRead();
-   await expect(rowChannel('实盘')).toHaveAttribute('data-state','closed');
-   await expect(connectivity('实盘')).toHaveText('连接不稳定');
+   await expect(connectivity('实盘')).toHaveText('已连接');
    await refreshAccountRead();
    await expect(connectivity('实盘')).toHaveText('连接异常');
+   await dialog().getByRole('radio',{name:/实盘/}).click();
+   await expect(choose.locator('.trading-account-login')).toHaveText(live.display_login);
+   await checkAnimation('issue');
+   await expect(choose.locator('.trading-channel')).toHaveAttribute('data-enabled','false');
+   await choose.click();
+   await expect(dialog().getByRole('radio',{name:/实盘/}).locator('.trading-connection-lamp')).toHaveAttribute('data-state','issue');
    live.snapshot.broker_online=true;
    await refreshAccountRead();
    await expect(connectivity('实盘')).toHaveText('连接中');
@@ -820,8 +843,8 @@ const server = http.createServer(async (req, res) => {
    await expect(connectivity('实盘')).toHaveText('已连接');
    await context.setOffline(true);
    await page.evaluate(()=>dispatchEvent(new Event('offline')));
-   await expect(connectivity('实盘')).toHaveText('状态已过期');
-   await expect(connectivity('实盘')).toHaveAttribute('data-state','stale');
+   await expect(connectivity('实盘')).toHaveText('网络中断，状态待确认');
+   await expect(connectivity('实盘')).toHaveAttribute('data-state','waiting');
    assert.deepEqual(errors,[]);
    console.log('MT4 connection and stale snapshot acceptance passed: stale overview dims, refresh restores values, permission stays separate, 30s offline threshold, two-snapshot recovery, connection issue and app offline');
    return;
@@ -1305,7 +1328,7 @@ const server = http.createServer(async (req, res) => {
    await trade.getByRole('tab',{name:'计划',exact:true}).click();
    await trade.getByRole('button',{name:'新建交易计划',exact:true}).click();
    await expect(dialog()).toHaveAccessibleName('新建交易计划');
-   await expect(dialog().locator('.trading-create-account .trading-channel')).toHaveCount(1);
+   await expect(dialog().locator('.trading-account-name')).toHaveCount(0);
    const entryRows = dialog().locator('.trading-entry-group > button.trading-entry-row');
    await expect(entryRows).toHaveCount(2);
    await expect(entryRows.nth(0)).toHaveCSS('border-top-width', '0px');
@@ -2024,7 +2047,7 @@ const server = http.createServer(async (req, res) => {
    await expect(group).toHaveCSS('border-top-left-radius','16px');
    await expect(group.getByRole('switch')).toHaveCount(2);
    const expand=group.getByRole('button',{name:/展开单独账户 · 2/});
-   await expect(expand).toHaveText('2 个');
+   await expect(radios.nth(2)).toContainText('2 个账户');
    await expect(expand).toHaveAttribute('aria-expanded','false');
    await shot('all-archive-account-drawer');
    await expand.click();
@@ -2047,7 +2070,7 @@ const server = http.createServer(async (req, res) => {
    await dialog().getByRole('radio',{name:/全部归档账户/}).click();
    await expect(choose.locator('.trading-account-broker')).toHaveText('全部归档账户');
    await expect(choose.locator('.trading-account-login')).toHaveText('2 个账户');
-   await expect(choose.locator('[data-kind="broker-list"]')).toHaveText('NORD · OANDA');
+   await expect(choose.locator('.trading-connection-lamp, .trading-channel')).toHaveCount(0);
    await expect(trade.getByText('2 个历史账户 · USD')).toBeVisible();
    await expect.poll(()=>requests.some(request=>request.path==='/api/trading/equity/history'&&request.query.account_ids?.length===2)).toBe(true);
    await expect.poll(()=>requests.some(request=>request.path==='/api/trading/equity/monthly'&&request.query.account_ids?.length===2)).toBe(true);
@@ -2561,16 +2584,12 @@ const server = http.createServer(async (req, res) => {
   await choose.click();
   await expect(dialog().getByRole('radio', {name:/模拟/})).toBeChecked();
   await expect(liveSwitch()).not.toBeChecked();
-  const rowChannel = mode => dialog().getByRole('radio', {name:new RegExp(mode)}).locator('.trading-channel');
   const connectivity = mode => dialog().getByRole('status', {name:new RegExp(`${mode} MT4`)});
-  await expect(rowChannel('模拟')).toHaveAttribute('data-state','ready');
-  await expect(rowChannel('实盘')).toHaveAttribute('data-state','closed');
   await expect(connectivity('模拟')).toHaveText('已连接');
   await expect(connectivity('实盘')).toHaveText('已连接');
   live.snapshot.broker_online = false;
   await refreshAccountRead();
-  await expect(rowChannel('实盘')).toHaveAttribute('data-state','closed');
-  await expect(connectivity('实盘')).toHaveText('连接不稳定');
+  await expect(connectivity('实盘')).toHaveText('已连接');
   await refreshAccountRead();
   await expect(connectivity('实盘')).toHaveText('连接异常');
   live.snapshot.broker_online = true;
@@ -2587,7 +2606,6 @@ const server = http.createServer(async (req, res) => {
   await refreshAccountRead();
   await expect(connectivity('实盘')).toHaveText('已连接');
   live.blockers = ['ACCOUNT_DISABLED'];
-  await expect(rowChannel('实盘')).toHaveAttribute('data-state','closed');
   for (const width of [320, 375, 412]) for (const font of [14, 21]) {
    await page.setViewportSize({ width, height: 812 });
    await page.evaluate(f => document.documentElement.style.fontSize = f+'px', font);
@@ -2615,7 +2633,6 @@ const server = http.createServer(async (req, res) => {
   await liveSwitch().click();
   await dialog().getByRole('button', {name:'确认启用实盘交易'}).click();
   await expect(liveSwitch()).toBeChecked();
-  await expect(rowChannel('实盘')).toHaveAttribute('data-state','ready');
   await expect(connectivity('实盘')).toHaveText('已连接');
   await expect(dialog().getByRole('radio', {name:/模拟/})).toBeChecked();
   await liveSwitch().click();

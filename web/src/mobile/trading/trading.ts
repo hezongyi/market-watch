@@ -83,7 +83,7 @@ export type EquityPeriod = "30" | "3m" | "6m" | "year";
 export type EquityHistory = { series?:string; annual?: { peak: string; peak_at: number } | null; start: number; end: number; years: number[]; items: EquityDay[] };
 type DirectEntry = { enabled: boolean; risk_usd: string; account_risk_usd: string; current_risk_usd?: string | null;
   daily_limit: number; used: number; remaining: number; reset_at?: number };
-export type Account = { capture_sources?: Record<string, CaptureSource>; exit_sources?: Record<string, CaptureSource>; generation?: number; equity_risk?: EquityRisk; id: string; display_login?: string; enabled?: boolean; archive_first_year?: number | null; archive_account_ids?: string[]; archive_brokers?: string[]; identity: { broker: string; server: string; login: string; environment: string; currency: string };
+export type Account = { capture_sources?: Record<string, CaptureSource>; exit_sources?: Record<string, CaptureSource>; generation?: number; equity_risk?: EquityRisk; id: string; display_login?: string; enabled?: boolean; archive_first_year?: number | null; archive_account_ids?: string[]; identity: { broker: string; server: string; login: string; environment: string; currency: string };
   direct_entry?: DirectEntry;
   page?: { positions_total?:number;pending_total?:number;watching_total?:number;orders_total: number; history_total: number; plans_total: number; next_order_offset: number | null; next_history_offset: number | null; next_plan_offset: number | null };
   observed_at: number | null; blockers: string[]; plans: Plan[];
@@ -96,7 +96,9 @@ export type Account = { capture_sources?: Record<string, CaptureSource>; exit_so
     orders: Order[]; history?: Order[] } };
 export type TradingEvent = { id: string; kind: string; observed_at: number; occurred_at?: number; plan_id?: string; command_id?: string; payload: Record<string, unknown> };
 export type DirectOpenState = {
-  snapshot: Pick<Account["snapshot"], "instruments" | "quotes" | "usd_chf_quote" | "free_margin">;
+  snapshot: Pick<Account["snapshot"], "instruments" | "quotes" | "usd_chf_quote" | "free_margin" | "captured_at" | "ea_online" | "broker_online">;
+  enabled?: boolean;
+  observed_at?: number | null;
   direct_entry: DirectEntry; limits: Record<string, { spread: string; deviation: string }>;
   blockers: string[]; command: Command | null; request_not_accepted?: boolean;
 };

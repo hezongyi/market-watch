@@ -34,6 +34,12 @@ def review_account(db, account_id, ctx):
     return authorized(db, db.get(m.Account, account_id), account_id, ctx, write=False, allow_unknown=False)
 
 
+def review_history_accounts(db, account_id, account_ids, ctx):
+    if account_ids:
+        return review_archive_accounts(db, account_id, account_ids, ctx)
+    return [review_account(db, account_id, ctx)]
+
+
 def review_archive_accounts(db, account_id, account_ids, ctx):
     """Authorize a bounded archive-only account scope for combined history views."""
     ids = list(dict.fromkeys(account_ids or [account_id]))
@@ -190,7 +196,11 @@ def direct_open_state(db, acct, request_key=None, *, quote_expired=False):
         blocked.append("PROTECTION_CHANGED")
     return {
         "snapshot": {"instruments": instruments, "quotes": quotes,
-                     "usd_chf_quote": snap.get("usd_chf_quote"), "free_margin": snap.get("free_margin")},
+                     "usd_chf_quote": snap.get("usd_chf_quote"), "free_margin": snap.get("free_margin"),
+                     "captured_at": snap.get("captured_at"), "ea_online": snap.get("ea_online"),
+                     "broker_online": snap.get("broker_online")},
+        "enabled": acct.enabled,
+        "observed_at": acct.observed_at,
         "direct_entry": direct_entry_info(db, acct, at, include_exposure=True),
         "limits": {symbol: {"spread": spread, "deviation": deviation}
                    for symbol, (spread, deviation) in DIRECT_LIMITS.items()},

@@ -15,21 +15,6 @@
   width: 21px;
   height: 21px;
 }
-.direct-open-header p {
-  margin: 0;
-  color: var(--muted);
-  font-size: 0.78rem;
-  line-height: 1.35;
-}
-.direct-open-header [data-slot="badge"] {
-  height: auto;
-  margin-inline-start: 6px;
-  padding: 1px 6px;
-  border: 1px solid color-mix(in srgb, var(--warning) 38%, var(--line));
-  border-radius: 5px;
-  color: var(--warning);
-  font-size: 0.72rem;
-}
 .direct-open-scroll {
   padding: 10px 18px 14px;
   display: flex;

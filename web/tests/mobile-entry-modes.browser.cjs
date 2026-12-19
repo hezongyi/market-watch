@@ -115,7 +115,7 @@ const server = http.createServer(async (req, res) => {
       [symbol, {...value, observed_at: Date.now() - quoteAge}]));
     const command = orders.get(url.searchParams.get('request_key'));
     return json({
-      snapshot: {...account.snapshot, quotes}, direct_entry: {...account.direct_entry, current_risk_usd: '24'},
+      snapshot: {...account.snapshot, captured_at: Date.now(), quotes}, enabled: account.enabled, observed_at: Date.now(), direct_entry: {...account.direct_entry, current_risk_usd: '24'},
       limits: {EURUSD: {spread: '0.00030', deviation: '0.00020'}, XAUUSD: {spread: '1.50', deviation: '1.00'}},
       request_not_accepted: dropRequest && !command && url.searchParams.has('quote_observed_at'),
       blockers: account.blockers, command: command ? {...command, state: directState,
@@ -252,10 +252,7 @@ const server = http.createServer(async (req, res) => {
     await createPlan.tap();
     const menu = dialog();
     await expect(menu).toHaveAccessibleName('新建交易计划');
-    const identity = menu.locator('.trading-create-account');
-    await expect(identity.locator('.trading-account-broker')).toHaveText('Synthetic Demo');
-    await expect(identity.locator('.trading-account-login')).toHaveText('71028456');
-    await expect(identity.locator('[data-kind="mode"]')).toHaveText('MT4 模拟');
+    await expect(menu.locator('.trading-account-name')).toHaveCount(0);
     await expect(menu).toHaveCSS('border-top-left-radius', '18px');
     await expect(menu.locator('.trading-entry-group')).toHaveCSS('border-top-left-radius', '16px');
     const buttons = menu.locator('.trading-entry-row');
@@ -272,7 +269,7 @@ const server = http.createServer(async (req, res) => {
     await expect(editor.locator('.trading-account-broker')).toHaveText('Synthetic Demo');
     await expect(editor.locator('.trading-account-login')).toHaveText('71028456');
     await expect(editor.locator('[data-kind="mode"]')).toHaveText('MT4 模拟');
-    await expect(editor.locator('[data-kind="currency"]')).toHaveText('USD');
+    await expect(editor.locator('[data-kind="currency"]')).toHaveCount(0);
     await expect(editor.getByRole('button', {name: '选择已有持仓'})).toHaveCount(0);
     const templateAction = editor.getByRole('button', {name: '套用模板'});
     await expect(templateAction).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
@@ -381,6 +378,7 @@ const server = http.createServer(async (req, res) => {
     await createPlan.tap();
     await dialog().getByRole('button', {name: /从模板创建/}).click();
     await expect(editor).toHaveAccessibleName('从模板创建');
+    await expect(editor.locator('.trading-account-name')).toHaveCount(0);
     await expect(editor).toContainText('只复制规则，不复制订单和执行记录');
     await expect(editor.getByRole('button', {name: /回落保护模板/})).toBeVisible();
     await expect(editor).toContainText('保护 · 1R 保本');
@@ -577,6 +575,9 @@ const server = http.createServer(async (req, res) => {
     const stop = ticket.getByRole('textbox', {name: '止损价', exact: true});
     const target = ticket.getByRole('textbox', {name: '止盈价', exact: true});
     await expect(ticket).toBeVisible();
+    await expect(ticket.locator('.trading-account-name')).toContainText(account.display_login);
+    await expect(ticket.locator('.trading-connection-lamp')).toHaveAttribute('data-state','connected');
+    await expect(ticket.locator('.trading-channel')).toHaveAttribute('data-enabled','true');
     await expect(page.getByRole('navigation', {name: '主导航'})).toBeHidden();
     await expect(dialog()).toHaveCount(0);
     await expect(ticket.getByLabel('允许亏损 USD')).toHaveValue('10');

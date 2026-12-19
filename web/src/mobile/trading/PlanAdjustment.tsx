@@ -10,7 +10,7 @@ import { trading, type AmendmentReview, type PendingAmendment, type Plan, type R
 import { price } from "./format";
 
 type Props = {
-  summary(spec: Spec): React.ReactNode; plan: Plan; accountId: string; accountLabel: string; disabled: boolean; done(): void;
+  summary(spec: Spec): React.ReactNode; plan: Plan; accountId: string; accountIdentity: React.ReactNode; disabled: boolean; done(): void;
   busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void;
   attempt?: PendingAmendment;
   remember(attempt?: PendingAmendment): Promise<void>;
@@ -30,7 +30,7 @@ const messages: Record<string, string> = {
   UNSUPPORTED_RULE: "此计划包含暂不支持换版的规则",
 };
 
-export default function PlanAdjustment({plan, accountId, accountLabel, disabled, done, busyChanged, dirtyChanged, summary, attempt, remember, ruleContext}: Props) {
+export default function PlanAdjustment({plan, accountId, accountIdentity, disabled, done, busyChanged, dirtyChanged, summary, attempt, remember, ruleContext}: Props) {
   const pending = plan.approved_version !== plan.version;
   const [draft, setDraft] = useState<Plan | undefined>(attempt?.draft ?? (pending ? plan : undefined));
   const [uncertain,setUncertain] = useState(!!attempt);
@@ -162,7 +162,7 @@ export default function PlanAdjustment({plan, accountId, accountLabel, disabled,
   const Icon = immediate ? TriangleAlert : BadgeCheck;
   return <div className="mobile-trading plan-amend">
     <header>{!draft && <Button variant="plain" disabled={busy} onClick={done}>返回详情</Button>}<strong>{review || draft ? "审阅修改" : "调整计划"}</strong>
-      <p>{accountLabel} · v{plan.approved_version} {draft ? "→ v"+draft.version : "· 当前版本保持生效"}</p></header>
+      {accountIdentity}<p>v{plan.approved_version} {draft ? "→ v"+draft.version : "· 当前版本保持生效"}</p></header>
     {draft ? <>
       {review && <section className="amend-banner" data-warn={!!immediate}><Icon size={20}/>
         <div><strong>{immediate ? "生效后即可执行" : "当前没有即时动作"}</strong>

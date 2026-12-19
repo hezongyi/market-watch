@@ -1,3 +1,4 @@
+import { AccountIdentity } from "./AccountIdentity";
 import ExitReceipts from "./ExitReceipts";
 import PlanTemplates from "./PlanTemplates";
 import { useRef, useState } from "react";
@@ -13,7 +14,7 @@ import PositionRules, { exitSteps, triggerNames, type Rule } from "./PositionRul
 import { PlanModule, PlanRuleModule, scaleSummary, type PlanModuleName } from "./PlanModules";
 import TradingDisclosure from "./TradingDisclosure";
 import { isUnboundManagement } from "./planPresentation";
-import { accountMode, trading, type Recipe, type Account, type AmendmentReview, type Order, type Plan, type Spec, type Step } from "./trading";
+import { trading, type Recipe, type Account, type AmendmentReview, type Order, type Plan, type Spec, type Step } from "./trading";
 
 type Start = { join?:boolean; source?:Plan; ticket?:string; draft?:Plan };
 type ManagementRules = { title:string; rules:Rule[]; hours:string; scale?:ScaleIn };
@@ -323,7 +324,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
     onSubmit={e=>{e.preventDefault();void submit();}}>
     <header>{(draft || !composer) && <strong>{draft?.spec.title??"选择持仓"}</strong>}
       {!draft && start.join && <p>{start.source?.spec.title}</p>}
-      <p>{accountMode(account)} · {account.display_login??account.identity.login} · {account.identity.broker}</p></header>
+      <AccountIdentity account={account} compact /></header>
     {!draft && <>
       <section className="holding-list">
         {!visibleOrders.length && <p>{scopeSymbol || scopeSide ? "没有符合计划范围的持仓" : "当前没有持仓"}</p>}

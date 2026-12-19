@@ -217,6 +217,11 @@ def test_direct_open_risk_and_receipt_are_account_scoped(trading_client, databas
     assert "no-store" in state.headers["Cache-Control"]
     assert state.json()["direct_entry"]["current_risk_usd"] == "0"
     assert state.json()["command"] is None
+    assert state.json()["enabled"] is True
+    assert state.json()["observed_at"] > 0
+    assert state.json()["snapshot"]["captured_at"] > 0
+    assert state.json()["snapshot"]["ea_online"] is True
+    assert state.json()["snapshot"]["broker_online"] is True
 
     body = {"account_id": aid, "idempotency_key": "ticket-risk", "symbol": "EURUSD",
             "order_type": "buy", "sl": "1.09610", "tp": "1.10810", "risk_usd": "18"}
@@ -364,6 +369,32 @@ def test_monthly_performance_is_read_only_and_account_scoped(trading_client):
         assert tool.handler(ctx,tool.input_model(account_id=aid,**args))
         with pytest.raises(CapabilityError):
             tool.handler(ctx,tool.input_model(account_id="ungranted",**args))
+
+
+@pytest.mark.parametrize("environment", ["demo", "live"])
+def test_connected_account_history_is_scoped_to_its_read_grant(trading_client, database, environment):
+    client, aid = trading_client
+    with database.begin() as db:
+        account = db.get(m.Account, aid)
+        account.identity = {**account.identity, "environment": environment}
+        account.enabled = False
+        db.get(m.Grant, ("mobile-session", aid)).write = False
+        _, evidence = Writer(db, aid).add("bridge", "closed", {
+            "ticket": "123", "kind": "closed", "symbol": "EURUSD", "opened": "2020-01-01 09:00:00",
+            "ended": "2020-01-02 09:00:00", "profit": "10", "commission": "0", "swap": "0",
+        })
+        db.add(evidence)
+    client.cookies.set("session", "browser")
+    params = {"account_id": aid, "group": "closed"}
+    orders = client.get("/api/trading/archive/orders", params=params)
+    assert orders.status_code == 200, orders.text
+    assert [item["account_id"] for item in orders.json()["items"]] == [aid]
+    assert client.get("/api/trading/archive/symbols", params=params).json()["items"] == ["EURUSD"]
+    assert client.get("/api/trading/archive/pnl", params=params).json()["total"] == "10.0000000000"
+    assert client.get("/api/trading/archive/orders", params={**params, "account_ids": aid}).status_code == 403
+    with database.begin() as db:
+        db.delete(db.get(m.Grant, ("mobile-session", aid)))
+    assert client.get("/api/trading/archive/orders", params=params).status_code == 403
 
 
 def test_combined_archive_routes_authorize_each_account_and_aggregate(trading_client, database):
