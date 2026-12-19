@@ -450,6 +450,7 @@
   color: var(--account-tag-ink);
 }
 .trading-account-tags [data-kind="archive"] { border-color: var(--line); background: var(--surface2); color: var(--muted); font-weight: 500; }
+.trading-entry-group:has(> .trading-account-list) { padding-inline: 0; overflow: hidden; }
 .trading-account-list { display: grid; gap: 0; }
 .trading-account-choice {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 6px;
@@ -468,8 +469,17 @@
 .trading-account-choice + .trading-account-choice { border-top: 1px solid var(--line); }
 .trading-account-choice[data-archive-child] { grid-template-columns: minmax(0, 1fr); container-type: inline-size; }
 .trading-account-heading { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.mobile-controls .trading-account-list .trading-account-choice[data-archive-child] [data-slot="radio-group-item"] { padding-inline-start: 22px; }
-.trading-account-choice[data-archive-child] :is(.trading-account-details, .trading-account-tags) { gap: 3px; }
+.mobile-controls .trading-account-list .trading-account-choice[data-archive-child] [data-slot="radio-group-item"] { padding-inline: 20px 10px; }
+/* Keep the archive identity on two lines, including with large system fonts. */
+.trading-account-choice[data-archive-child] :is(.trading-account-details, .trading-account-tags) {
+  flex-wrap: nowrap; gap: 2px;
+}
+.trading-account-choice[data-archive-child] .trading-account-login {
+  white-space: nowrap; font-size: min(.78rem, 5cqi);
+}
+.trading-account-choice[data-archive-child] .trading-account-tags [data-slot="badge"] {
+  font-size: min(.7rem, 4cqi); padding-inline: clamp(1px, calc(2cqi - 3px), 5px);
+}
 @media (max-width: 360px) {
   .trading-account-list .trading-account-tags [data-slot="badge"] { padding-inline: 3px; }
   .trading-account-list .trading-account-details { gap: 3px 4px; }
