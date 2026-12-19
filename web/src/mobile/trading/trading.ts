@@ -246,9 +246,9 @@ export const trading = {
     api<Plan>("/trading/approve-entry", {account_id, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key}),
   approve: (account_id: string, p: Plan, key: string,impact_digest?:string) => api<Plan>("/trading/approve", { account_id,impact_digest, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key: key }),
   submit: (account_id: string, p: Plan, step_id: string, key: string) => api<Command>("/trading/commands", { account_id, plan_id: p.id, version: p.approved_version || p.version, step_id, idempotency_key: key }),
-  control: (account_id: string, p: Plan, control: string, key: string) => api<Plan>("/trading/control", {
+  control: (account_id: string, p: Plan, control: string, key: string, archive_reason?: "reviewed" | "voided") => api<Plan>("/trading/control", {
     account_id, plan_id: p.id, version: control === "archive" ? p.approved_version ?? p.version : p.approved_version,
-    control, idempotency_key: key }),
+    control, archive_reason, idempotency_key: key }),
   state: (account_id: string, offset: string, value: number, signal?: AbortSignal) => api<Account>(`/trading/state?account_id=${encodeURIComponent(account_id)}&${offset}=${value}`, undefined, signal),
   events: (account_id: string, signal?: AbortSignal, before?: string) => api<{ items: TradingEvent[]; next_cursor: string | null }>(`/trading/events?account_id=${encodeURIComponent(account_id)}${before ? `&before=${encodeURIComponent(before)}` : ""}`, undefined, signal),
 };

@@ -754,6 +754,7 @@ class CommandQuery(AccountQuery):
 class ControlPlan(PlanQuery):
     version: int = Field(gt=0)
     control: Literal["activate", "pause_entries", "stop_management", "archive"]
+    archive_reason: Literal["reviewed", "voided"] = "reviewed"
     idempotency_key: Identifier
 
 

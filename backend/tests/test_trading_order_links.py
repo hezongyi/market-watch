@@ -162,6 +162,37 @@ def test_plan_history_keeps_archived_untriggered_plan_without_fake_pnl():
     engine.dispose()
 
 
+def test_plan_history_marks_voided_archived_plan_without_counting_pnl():
+    engine, db, account = setup_db()
+    row = plan(db, account, "plan-voided")
+    row.state = "archived"
+    db.add(m.Event(id="voided-plan", account_id=account.id, source_key="voided-plan",
+                   plan_id=row.id, kind="plan_archived", occurred_at=1770000000000,
+                   observed_at=1770000000000, payload={"version": 1, "reason": "voided"}))
+    db.flush()
+    result = history(db, account, PlanHistoryQuery(account_id=account.id))
+    item = next(item for item in result["items"] if item["plan_id"] == row.id)
+    assert item["outcome"] == "已作废" and item["traded"] is False
+    engine.dispose()
+
+
+def test_voided_plan_with_fill_evidence_is_not_relabelled_as_no_trade():
+    engine, db, account = setup_db()
+    row = plan(db, account, "plan-voided-filled")
+    row.state = "archived"
+    db.add(m.Event(id="voided-filled-plan", account_id=account.id, source_key="voided-filled-plan",
+                   plan_id=row.id, kind="plan_archived", occurred_at=1770000000000,
+                   observed_at=1770000000000, payload={"version": 1, "reason": "voided"}))
+    db.add(m.PlanOrderReference(id="voided-fill-ref", account_id=account.id, plan_id=row.id,
+        step_id="entry", ticket="90", symbol="EURUSD", order_type="buy",
+        opened="2026-02-01 10:00:00", relation="opened_by_plan", evidence_kind="command",
+        evidence_id="open-command"))
+    db.flush()
+    result = history(db, account, PlanHistoryQuery(account_id=account.id))
+    assert all(item["plan_id"] != row.id or item["traded"] for item in result["items"])
+    engine.dispose()
+
+
 def test_plan_history_with_ambiguous_plan_evidence_excludes_order_from_both():
     engine, db, account = setup_db()
     first, second = plan(db, account, "plan-a"), plan(db, account, "plan-b")

@@ -24,11 +24,17 @@ def _lifecycle(db, plan):
         m.Event.account_id == plan.account_id, m.Event.plan_id == plan.id,
         m.Event.kind.in_(("plan_completed", "plan_expired", "plan_archived")))
         .order_by(m.Event.observed_at.desc(), m.Event.id.desc())))
-    end = next((event for event in events if event.kind != "plan_archived"), events[0] if events else None)
+    archive_event = next((event for event in events if event.kind == "plan_archived"), None)
+    end = archive_event if archive_event and (archive_event.payload or {}).get("reason") == "voided" \
+        else next((event for event in events if event.kind != "plan_archived"), archive_event)
     if end is None:
-        return {"started": None, "ended": None, "outcome": "已归档", "symbol": None}
+        return None
     payload = end.payload or {}
-    if end.kind == "plan_completed":
+    if end.kind == "plan_archived" and payload.get("reason") == "voided":
+        outcome = "已作废"
+    elif end.kind == "plan_archived":
+        outcome = "已归档"
+    elif end.kind == "plan_completed":
         outcome = "已平仓"
     elif payload.get("entry_cancelled") or payload.get("reason") == "entry_expired":
         outcome = "未成交 · 挂单已撤销"
@@ -166,6 +172,19 @@ def history(db, acct, q):
         if plan.state != "archived" or plan_id in grouped:
             continue
         meta = _lifecycle(db, plan)
+        if meta is None:
+            continue
+        has_fill = db.scalar(select(m.PlanOrderReference.id).where(
+            m.PlanOrderReference.account_id == acct.id, m.PlanOrderReference.plan_id == plan.id).limit(1))
+        if not has_fill:
+            commands = db.scalars(select(m.Command).where(
+                m.Command.account_id == acct.id, m.Command.plan_id == plan.id,
+                m.Command.state == "succeeded")).all()
+            has_fill = any((command.payload or {}).get("action") == "open" and
+                           ((command.result or {}).get("order") or {}).get("status") == "position"
+                           for command in commands)
+        if has_fill:
+            continue
         if not _in_range(meta["ended"], start, end):
             continue
         if q.symbol and (meta["symbol"] or "").upper() != q.symbol.upper():

@@ -178,6 +178,7 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
   const initialReviews=useRef<Record<string,string>>({});
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [archiveConfirm, setArchiveConfirm] = useState(false);
+  const [voidConfirm, setVoidConfirm] = useState(false);
   const [quoteNotice, setQuoteNotice] = useState("");
   const keys = useRef<Record<string, string>>({});
   async function act(name: string, fn: (key: string) => Promise<unknown>, draftAction = false) {
@@ -207,7 +208,7 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
   const draftExpired = unapprovedRevision && deadline <= now;
   const expiredDraft = freshDraft && draftExpired;
   const archiveExpired = !["unknown", "waiting"].includes(tone) && canArchiveExpiredPlan(plan, now);
-  const archiveAction = freshDraft || archiveExpired ||
+  const archiveAction = freshDraft || archiveExpired || ["stopped", "completed", "expired", "transferred", "released"].includes(plan.state) ||
     (deferredArchive && (["approved", "stopped", "expired"].includes(plan.state) || w?.status === "needs_review"));
   const unbound = isUnboundManagement(plan);
   const waitingForApproval = unapprovedRevision && !draftExpired && !unbound;
@@ -464,6 +465,8 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
       }}>
         {freshDraft ? "归档草稿" : "核对后归档"}
       </Button>}
+      {archiveAction && <Button variant="ghost" disabled={((freshDraft || deferredArchive) ? draftDisabled : disabled) || busy}
+        onClick={() => setVoidConfirm(true)}>作废并归档</Button>}
       {canActivate && !filledEntry && <Button variant={waitingForApproval ? "outline" : "default"} disabled={(deferredStart ? draftDisabled : disabled) || busy} onClick={() => void act("activate", async key => {
         updated(await trading.control(accountId, plan, "activate", key));
       }, deferredStart)}>
@@ -475,6 +478,12 @@ export default function TradingPlanSheet({ cached,online,page,navigate,currency,
       actionLabel="确认归档" onClose={() => setArchiveConfirm(false)} onAccept={() => {
         setArchiveConfirm(false);
         void act("archive", key => trading.control(accountId, plan, "archive", key), true);
+      }} />}
+    {voidConfirm && <MobileConfirm title="作废并归档这份计划？"
+      description="保留计划、指令和核对记录，并从正常交易复盘中排除。"
+      actionLabel="作废并归档" onClose={() => setVoidConfirm(false)} onAccept={() => {
+        setVoidConfirm(false);
+        void act("void", key => trading.control(accountId, plan, "archive", key, "voided"), freshDraft || deferredArchive);
       }} />}
   </div>;
 }

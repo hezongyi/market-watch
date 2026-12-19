@@ -998,9 +998,12 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
     return command_view(cmd)
 
 
-def archive_plan(db, acct, row, version):
+def archive_plan(db, acct, row, version, reason="reviewed"):
     row.state = "archived"
-    event(db, acct, "plan_archived", {"version": version}, plan_id=row.id)
+    payload = {"version": version}
+    if reason == "voided":
+        payload["reason"] = reason
+    event(db, acct, "plan_archived", payload, plan_id=row.id)
     return plan_view(db, row)
 
 
@@ -1017,7 +1020,7 @@ def control_plan(db, acct, q):
             if q.control == "archive" and not db.scalar(select(m.Command.id).where(
                     m.Command.plan_id == row.id, m.Command.generation.is_not(None)).limit(1)):
                 if not db.scalar(select(m.Command.id).where(m.Command.plan_id == row.id, m.Command.state.in_(ACTIVE)).limit(1)):
-                    return archive_plan(db, acct, row, q.version)
+                    return archive_plan(db, acct, row, q.version, q.archive_reason)
     ensure_mutable(db, acct)
     if not acct.enabled and q.control in {"activate", "pause_entries"}:
         fail("ACCOUNT_DISABLED", "Trading is disabled on this account")
@@ -1032,7 +1035,7 @@ def control_plan(db, acct, q):
                 or db.scalar(select(m.Assignment.position_id).where(
                     m.Assignment.plan_id == draft.id, m.Assignment.ended_at.is_(None)).limit(1))):
                 fail("RECONCILIATION_REQUIRED", "请先核对计划的批准、指令或持仓记录")
-            return archive_plan(db, acct, draft, q.version)
+            return archive_plan(db, acct, draft, q.version, q.archive_reason)
     row, spec = approved(db, acct, q, allow_expired=q.control in {"stop_management", "archive"})
     if q.control == "archive":
         if set(blockers(acct, now_ms())) - {"ACCOUNT_DISABLED", "TRADING_ALLOWED"}:
@@ -1059,7 +1062,7 @@ def control_plan(db, acct, q):
             fail("PLAN_HAS_EXPOSURE", "Close/cancel approved exposure before archival")
         if set(facts["unmatched_tickets"]) - transferred:
             fail("RECONCILIATION_REQUIRED", "Verified close/cancel chain required; missing ticket is insufficient")
-        return archive_plan(db, acct, row, q.version)
+        return archive_plan(db, acct, row, q.version, q.archive_reason)
     if row.state in {"archived", "completed", "expired", "expiring", "transferred", "released"}:
         fail("PLAN_STOPPED", "Terminal plans cannot resume")
     if q.control == "pause_entries" and row.state == "stopped":

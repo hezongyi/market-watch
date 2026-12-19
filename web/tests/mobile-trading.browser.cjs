@@ -282,7 +282,9 @@ const server = http.createServer(async (req, res) => {
      assignments:[{plan_id:'linked-add-plan',version:1,generation:1,started_at:Date.UTC(2026,1,1,12),ended_at:null}],
      protections:[]}]});
    linkedPlan.positions[0].tickets[1].opened='2026-02-02 11:00:00';
-   return json({items:cursor?[stressPlan]:[linkedPlan],net_complete:true,net:'97.00',realized_count:3,next_cursor:cursor?null:20,coverage:{closed_orders:3,linked_orders:3,unlinked_orders:0,ambiguous_orders:0,plans_with_linked_orders:1},time_basis:'broker_native',summary_scope:'linked_orders_only'});
+   const unfilledPlan={...linkedPlan,plan_id:'unfilled-fixture',state:'archived',title:'USDJPY 未触发计划',symbol:'USDJPY',order_count:0,net:null,net_complete:false,
+    outcome:'未触发 · 到期结束',traded:false,started:'2026-02-01 10:00:00',ended:'2026-02-03 10:00:00',orders:[]};
+   return json({items:cursor?[stressPlan,unfilledPlan]:[linkedPlan],net_complete:true,net:'97.00',realized_count:3,next_cursor:cursor?null:20,coverage:{closed_orders:3,linked_orders:3,unlinked_orders:0,ambiguous_orders:0,plans_with_linked_orders:1},time_basis:'broker_native',summary_scope:'linked_orders_only'});
  }
  if (url.pathname === '/api/trading/archive/detail') {
   if(['c','d','e','9'].some(letter=>url.searchParams.get('id')===letter.repeat(64)))return json({
@@ -1584,8 +1586,8 @@ const server = http.createServer(async (req, res) => {
    account.plans=[expiredDraft,expiredStopped];
    await page.reload(); await trade.getByRole('tab',{name:'计划',exact:true}).click();
    const beforeArchive=requests.length;
-   for(const [item,label,action] of [
-    [expiredDraft,'草稿已过期','归档草稿'],[expiredStopped,'券商拒绝了入场','核对后归档'],
+   for(const [item,label,action,voided] of [
+    [expiredDraft,'草稿已过期','归档草稿',false],[expiredStopped,'券商拒绝了入场','作废并归档',true],
    ]){
     await trade.getByRole('button',{name:new RegExp(item.spec.title)}).click();
     await expect(dialog()).toContainText(label);
@@ -1594,8 +1596,10 @@ const server = http.createServer(async (req, res) => {
     await expect(archive).toBeInViewport();
     const request=page.waitForRequest(r=>r.url().endsWith('/api/trading/control'));
     await archive.click();
+    if(voided) await page.getByRole('alertdialog').getByRole('button',{name:'作废并归档',exact:true}).click();
     const body=(await request).postDataJSON();
     assert.equal(body.control,'archive'); assert.equal(body.plan_id,item.id);
+    assert.equal(body.archive_reason,voided?'voided':undefined);
     assert.equal(body.version,item.approved_version ?? item.version);
     await expect(status).toContainText('已归档');
     await close();
@@ -1625,7 +1629,10 @@ const server = http.createServer(async (req, res) => {
    await page.setViewportSize({width:375,height:812});
    const historyRequestCount=()=>requests.filter(r=>r.path==='/api/trading/history/plans').length;
    await trade.getByRole('button',{name:'更多计划历史',exact:true}).click();
-   await expect(trade.locator('.plan-history-card')).toHaveCount(2);
+   await expect(trade.locator('.plan-history-card')).toHaveCount(3);
+   const noFill=trade.locator('.plan-history-card').filter({hasText:'USDJPY 未触发计划'});
+   await expect(noFill).toContainText('未触发 · 到期结束');
+   await expect(noFill).toContainText('无成交');
    // Playwright may scroll the clipped carousel viewport as it brings the pagination button into view.
    await trade.locator('.mobile-tabs-carousel > .overflow-hidden').evaluate(el=>{el.scrollTop=0;});
    const beforeRefresh=historyRequestCount();
