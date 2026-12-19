@@ -1,8 +1,8 @@
 # 守望 Android WebView 外壳
 
-当前源码基线为 v2.0.18，壳版本为 0.1.7 / versionCode 8；源码标签与 APK 版本独立。工程最初按 v2.0.6 / A06 创建，不恢复归档 Android 精确提醒工程。当前下载链路与真机步骤见[2026-12-04 验收清单](../../docs/acceptance/mobile-current-20261204.md)。
+源码标签与 APK 版本独立。工程最初按 v2.0.6 / A06 创建，不恢复归档 Android 精确提醒工程。当前下载链路与真机步骤见[2026-12-04 验收清单](../../docs/acceptance/mobile-current-20261204.md)。
 
-- applicationId：`com.kookvv.marketwatch`，versionCode：`8`，versionName：`0.1.7`。
+- applicationId：`com.kookvv.marketwatch`，versionCode：`9`，versionName：`0.1.8`。
 - 工具链：JDK 17、Gradle 8.11.1（wrapper 固定 distribution SHA-256）、AGP 8.9.2、Kotlin 2.1.20、compile/target SDK 35、min SDK 26。
 - AndroidX Activity 1.10.1、WebKit 1.13.0。本机 SDK 35 assembleDebug/lintDebug 已通过；Find X8 待用户验收。
 - 首次输入可信 HTTPS origin，打开同源 `/m/`。禁止明文、混合内容、文件和 content 访问；主框架网络/HTTP/TLS 失败提供重试与连接设置，证书错误取消；release 禁用 WebView 调试。
@@ -49,3 +49,5 @@ python3 mobile/client/package_update.py --notes '本版更新说明'
 0.1.6 新增 `marketwatch://briefing/open?origin=<HTTPS origin>&report=<UUID>`，复用已保存服务器校验、登录后落点和脏表单保护；旧通知协议保持不变。正文仅查询已保存报告，不确认告警。
 
 0.1.7 更新 Debug 包信任的开发 CA。已安装的旧版如果因 CA 到期无法连接开发实例，请通过已信任新 CA 的电脑下载 APK，再在手机上覆盖安装。
+
+0.1.8 更新 Android 桌面和原生连接设置页的应用图标。
