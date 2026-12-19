@@ -825,9 +825,9 @@ const server = http.createServer(async (req, res) => {
    const connectivity=mode=>dialog().getByRole('status',{name:new RegExp(`${mode} MT4`)});
    await expect(connectivity('模拟')).toHaveText('已连接');
    await expect(connectivity('实盘')).toHaveText('已连接');
-   for (const [theme,liveColors,demoColors] of [
-    ['light',['rgb(117, 83, 27)','rgb(247, 236, 212)'],['rgb(76, 96, 117)','rgb(232, 238, 244)']],
-    ['dark',['rgb(232, 203, 141)','rgb(58, 48, 32)'],['rgb(195, 209, 225)','rgb(41, 53, 68)']],
+   for (const [theme,muted,liveColors,demoColors] of [
+    ['light','rgb(83, 96, 117)',['rgb(117, 83, 27)','rgb(247, 236, 212)'],['rgb(76, 96, 117)','rgb(232, 238, 244)']],
+    ['dark','rgb(161, 173, 191)',['rgb(232, 203, 141)','rgb(58, 48, 32)'],['rgb(195, 209, 225)','rgb(41, 53, 68)']],
    ]) {
     await page.locator('.mobile-app').evaluate((el,value)=>el.dataset.theme=value,theme);
     for (const [mode,colors] of [['实盘',liveColors],['模拟',demoColors]]) {
@@ -836,7 +836,8 @@ const server = http.createServer(async (req, res) => {
      const badge = row.locator('[data-kind="mode"]');
      const currency = row.locator('[data-kind="currency"]');
      await expect(login).toHaveCSS('font-weight','400');
-     await expect(login).toHaveCSS('color',await currency.evaluate(el=>getComputedStyle(el).color));
+     await expect(login).toHaveCSS('color',muted);
+     await expect(currency).toHaveCSS('color',muted);
      await expect(badge).toHaveCSS('color',colors[0]);
      await expect(badge).toHaveCSS('background-color',colors[1]);
     }
@@ -2472,12 +2473,14 @@ const server = http.createServer(async (req, res) => {
   await dialog().getByRole('button', { name:'撤单', exact:true }).click();
   await expect(dialog().getByRole('heading', { name:'风险限制' })).toBeVisible();
   await expect(dialog().getByText(/#99999999/)).toBeVisible();
+  await shot('order-cancel');
   await close();
   account.snapshot.orders.pop();
   await pull();
   await expect(pending).toHaveCount(0);
   await position.tap();
   await dialog().getByRole('button', { name: '修改', exact: true }).click();
+  await shot('order-modify');
   await dialog().getByRole('button', { name: /下一步/ }).click();
   await expect(dialog().getByRole('alert')).toContainText('至少一项修改');
   await close();
@@ -2510,6 +2513,7 @@ const server = http.createServer(async (req, res) => {
   await expect(editor).toHaveAccessibleName('审阅计划');
   const saves = requests.filter(r => r.path === '/api/trading/plans'); assert.equal(saves.length, 2); assert.deepEqual(saves[0].body, saves[1].body);
   assert.equal(requests.filter(r => ['/api/trading/approve','/api/trading/commands'].includes(r.path)).length, 0);
+  await shot('plan-approval');
   await editor.getByRole('button', { name: '批准计划', exact:true }).click();
   await expect(editor).toContainText('已批准');
   assert.equal(requests.filter(r => r.path === '/api/trading/control').length, 0);

@@ -2,7 +2,7 @@
 
 交易页左上角固定显示当前账户与 MT4 连接状态。市价开仓和实际操作界面保留核对目标账户所需的信息。历史筛选、盈亏分布和普通详情直接展示各自的内容。
 
-实施分支 `feat/mobile-trading-account-status` 基于 `main` 的 `8036a5f7`。现有交互预览与截图记录首版，本文已补入获认可的固定光晕、账号层次和标签配色，待实施后更新预览与验收截图。[交互预览](https://pages.kookvv.com:8443/p/9f25f2690317c645ce760351404649dc/) · [首版截图验收](../verification/mobile-trading-account-display-20261219/README.md)
+实施分支 `feat/mobile-trading-account-status` 基于 `main` 的 `8036a5f7`。固定光晕、灰色账号及金色／银蓝标签已在交互预览和开发实例通过验收。[交互预览](https://pages.kookvv.com:8443/p/9f25f2690317c645ce760351404649dc/) · [本次截图验收](../verification/mobile-trading-account-polish-20261219/README.md) · [首版截图验收](../verification/mobile-trading-account-display-20261219/README.md)
 
 ## 各处显示内容
 
