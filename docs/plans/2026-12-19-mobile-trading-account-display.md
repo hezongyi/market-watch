@@ -2,7 +2,7 @@
 
 交易页左上角固定显示当前账户与 MT4 连接状态。市价开仓和实际操作界面保留核对目标账户所需的信息。历史筛选、盈亏分布和普通详情直接展示各自的内容。
 
-[交互预览](https://pages.kookvv.com:8443/p/9f25f2690317c645ce760351404649dc/)已体现账户展示范围。当前已发布的预览只有绿灯会呼吸，三态动效按本方案补齐。当前参考工作树为 `market-watch-v22` 的 `feat/v23`（`01789cf2`），开工时以实际目标分支重新核对入口。
+已发布的交互预览包含账户展示范围和三态呼吸。实施分支 `feat/mobile-trading-account-status` 基于 `main` 的 `8036a5f7`。[交互预览](https://pages.kookvv.com:8443/p/9f25f2690317c645ce760351404649dc/) · [截图验收](../verification/mobile-trading-account-display-20261219/README.md)
 
 ## 各处显示内容
 
