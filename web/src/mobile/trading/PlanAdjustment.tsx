@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 import { BadgeCheck, ChevronDown, LockKeyhole, LogIn, LogOut, ShieldCheck, TriangleAlert } from "lucide-react";
 import PlanTemplates from "./PlanTemplates";
@@ -10,7 +11,9 @@ import { trading, type AmendmentReview, type PendingAmendment, type Plan, type R
 import { price } from "./format";
 
 type Props = {
-  summary(spec: Spec): React.ReactNode; plan: Plan; accountId: string; accountIdentity: React.ReactNode; disabled: boolean; done(): void;
+  footer?: HTMLDivElement | null;
+  summary(spec: Spec): React.ReactNode; plan: Plan; accountId: string; accountIdentity: React.ReactNode; disabled: boolean; done(result?: Plan): void;
+  saved(plan: Plan): void;
   busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void;
   attempt?: PendingAmendment;
   remember(attempt?: PendingAmendment): Promise<void>;
@@ -30,7 +33,7 @@ const messages: Record<string, string> = {
   UNSUPPORTED_RULE: "此计划包含暂不支持换版的规则",
 };
 
-export default function PlanAdjustment({plan, accountId, accountIdentity, disabled, done, busyChanged, dirtyChanged, summary, attempt, remember, ruleContext}: Props) {
+export default function PlanAdjustment({ footer,plan, accountId, accountIdentity, disabled, done, saved: onSaved, busyChanged, dirtyChanged, summary, attempt, remember, ruleContext}: Props) {
   const pending = plan.approved_version !== plan.version;
   const [draft, setDraft] = useState<Plan | undefined>(attempt?.draft ?? (pending ? plan : undefined));
   const [uncertain,setUncertain] = useState(!!attempt);
@@ -135,14 +138,15 @@ export default function PlanAdjustment({plan, accountId, accountIdentity, disabl
     try {
       if (action === "apply" && review && draft) {
         await remember({draft,review,key:keys.current.apply});
-        await trading.apply(accountId,draft,review.review_digest,keys.current.apply);
+        const result = await trading.apply(accountId,draft,review.review_digest,keys.current.apply);
         await remember();
-        done(); return;
+        done(result); return;
       }
       const saved = draft ?? await trading.save({account_id:accountId,plan_id:plan.id,expected_version:version,
         idempotency_key:keys.current.save,spec:request.current ??= candidate()});
       setDraft(saved); dirtyChanged?.(false);
-      if (action === "save") { done(); return; }
+      if (!draft) onSaved(saved);
+      if (action === "save") { done(saved); return; }
       const result = await trading.review(accountId,saved.id);
       if (result.version !== saved.version || result.digest !== saved.digest || result.approved_version !== saved.approved_version)
         throw new Error("计划已更新，请返回详情重新打开");
@@ -160,8 +164,14 @@ export default function PlanAdjustment({plan, accountId, accountIdentity, disabl
   const blocked = busy || disabled;
   const immediate = review?.immediate.length;
   const Icon = immediate ? TriangleAlert : BadgeCheck;
+  const actions = <footer className="trading-actions mobile-sheet-actions">
+      {draft && !uncertain && <Button disabled={busy} variant="outline" onClick={()=>editDraft(draft)}>返回调整</Button>}
+      {!draft && <Button variant="outline" disabled={blocked || !!invalid || !(guard || exit || hours || extra.length)} onClick={() => void run("save")}>保存草稿</Button>}
+      <Button disabled={blocked || (!draft && (!!invalid || !(guard || exit || hours || extra.length)))} onClick={() => void run(review ? "apply":"preview")}>
+        {uncertain ? "核对批准结果" : review ? "批准并应用" : "审阅修改"}</Button>
+    </footer>;
   return <div className="mobile-trading plan-amend">
-    <header>{!draft && <Button variant="plain" disabled={busy} onClick={done}>返回详情</Button>}<strong>{review || draft ? "审阅修改" : "调整计划"}</strong>
+    <header><strong>{review || draft ? "审阅修改" : "调整计划"}</strong>
       {accountIdentity}<p>v{plan.approved_version} {draft ? "→ v"+draft.version : "· 当前版本保持生效"}</p></header>
     {draft ? <>
       {review && <section className="amend-banner" data-warn={!!immediate}><Icon size={20}/>
@@ -214,11 +224,6 @@ export default function PlanAdjustment({plan, accountId, accountIdentity, disabl
       {invalid && <p role="alert">请检查倍数、比例和管理期限。</p>}
     </>}
     {error && <p className="mobile-inline-error" role="alert">{error}</p>}
-    <footer className="trading-actions mobile-sheet-actions">
-      {draft && !uncertain && <Button disabled={busy} variant="outline" onClick={()=>editDraft(draft)}>返回调整</Button>}
-      {!draft && <Button variant="outline" disabled={blocked || !!invalid || !(guard || exit || hours || extra.length)} onClick={() => void run("save")}>保存草稿</Button>}
-      <Button disabled={blocked || (!draft && (!!invalid || !(guard || exit || hours || extra.length)))} onClick={() => void run(review ? "apply":"preview")}>
-        {uncertain ? "核对批准结果" : review ? "批准并应用" : "审阅修改"}</Button>
-    </footer>
+    {footer ? createPortal(actions, footer) : actions}
   </div>;
 }

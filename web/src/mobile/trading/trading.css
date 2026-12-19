@@ -92,10 +92,10 @@
   height: calc(100dvh - var(--mobile-nav-height, 64px) - env(safe-area-inset-top));
   padding: 0 16px; gap: 0;
 }
-.trading-page > [data-slot="tabs"] { flex: 1; min-height: 0; gap: 0; }
+.trading-page > .trading-list-surface > [data-slot="tabs"] { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; gap: 0; }
 .trading-panel-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; margin-inline: -16px; padding: 0 16px 16px; }
 .trading-panel-scroll > .mobile-tabs-carousel { margin-top: 12px; }
-.trading-page > .mobile-title { flex: none; margin: 0; padding: 12px 0 4px; min-height: 66px; }
+.trading-page > .trading-list-surface > .mobile-title { flex: none; margin: 0; padding: 12px 0 4px; min-height: 66px; }
 .trading-page .trading-notice {
   display: flex; gap: 10px; align-items: flex-start; color: var(--warning); background: color-mix(in srgb, var(--warning) 9%, var(--bg));
   border-inline-start: 3px solid var(--warning); border-radius: 6px; padding: 10px 12px; margin: 0 0 10px;

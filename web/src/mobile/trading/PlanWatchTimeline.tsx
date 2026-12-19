@@ -1,8 +1,10 @@
-import { CircleAlert, CircleCheck } from "lucide-react";
-import { displayDecimal, price } from "./format";
+import { ChevronRight, CircleAlert, CircleCheck, Target } from "lucide-react";
+import { price } from "./format";
 import { displayTime } from "../displayTime";
 import TradingDisclosure from "./TradingDisclosure";
-import { actions, eventLabels, type Plan, type TradingEvent } from "./trading";
+import { Button } from "../components/ui/button";
+import { ruleAction, ruleCondition, ruleQuery, waitingRules } from "./PlanOverview";
+import { actions, eventLabels, phases, type Plan, type TradingEvent } from "./trading";
 
 const controls: Record<string, string> = {
   activate: "已启用值守", pause_entries: "已暂停新增入场", stop_management: "已停止动态管理",
@@ -24,19 +26,24 @@ const reasons:Record<string,string>={
 
 function protectionFacts(plan:Plan, event:TradingEvent) {
   const missing="当时未记录";
-  const step=plan.approved_spec?.steps.find(s=>s.condition?.capture);
-  const rows=plan.conditions?.filter(c=>step && c.step_id===step.id && c.version===plan.approved_version &&
+  const version = typeof event.payload.version === "number" ? event.payload.version : plan.approved_version;
+  const step = (version === plan.approved_version ? plan.approved_spec : undefined)?.steps.find(s=>s.condition?.capture);
+  const target = event.payload.target_sl ?? event.payload.sl;
+  const rows=plan.conditions?.filter(c=>step && c.step_id===step.id && c.version===version &&
     c.evidence.ticket && c.evidence.ticket===event.payload.ticket &&
-    (event.kind==="capture_protection_noop" ? c.evidence.protection_status==="no_improvement" &&
-     c.evidence.protection_sl===event.payload.target_sl : c.evidence.protection_status==="done"));
-  const evidence=rows?.length===1?rows[0].evidence:undefined;
+    typeof target === "string" && c.evidence.protection_sl && price(c.evidence.protection_sl) === price(target) &&
+    (c.evidence.breakout_bar?.end ?? Infinity) <= event.observed_at &&
+    c.evidence.protection_status === (event.kind==="capture_protection_noop" ? "no_improvement" : "done"));
+  type Evidence = NonNullable<Plan["conditions"]>[number]["evidence"];
+  const saved = event.payload.protection_evidence as Evidence | undefined;
+  const evidence = saved ?? (rows?.length === 1 ? rows[0].evidence : undefined);
   const bar=evidence?.breakout_bar;
   const confirmed=bar?.source_confirmed===true;
   const high=confirmed&&bar.high!=null?String(bar.high):missing;
   const period=confirmed&&bar.start!=null&&bar.end!=null?displayTime(bar.start,true)+" 至 "+displayTime(bar.end,true):missing;
-  const atr=evidence?.breakout_atr;
+  const atr=confirmed ? evidence?.breakout_atr : undefined;
   const items=["成交柱 "+period, "柱高 "+high+" · ATR14 "+(atr??missing)];
-  if (step && evidence?.protection_sl)
+  if ((saved || step?.intent.order_type?.startsWith("sell")) && confirmed && atr && evidence?.protection_sl)
     items.push("柱高 + 0.3 × ATR14，按最小报价单位向上取整至 "+price(evidence.protection_sl));
   if(evidence?.protection_revision!=null)items.push("保护行情修订 "+evidence.protection_revision);
   return items;
@@ -54,49 +61,92 @@ function decision(e:TradingEvent, plan:Plan){
   }
   if(e.kind==="capture_protection_noop" || e.kind==="capture_protected")
     facts.push(...protectionFacts(plan,e));
+  if(e.kind==="capture_protected" && typeof p.sl==="string") facts.push("券商已确认止损 "+price(p.sl));
   if(e.kind==="command_unknown")facts.push("等待按原指令核对，切勿重复提交。");
   return facts;
 }
 
-export default function PlanWatchTimeline({ plan,next }: { plan: Plan; next?():void }) {
-  const waiting=next?plan.rules?.find(r=>r.state==="waiting"):undefined;
-  const check = plan.supervision;
-  const events = (plan.timeline || []).filter(e => Number.isFinite(e.observed_at)).map(e => ({
-    id:e.id, facts:decision(e,plan), command:e.command_id, label: eventLabel(e, plan), at: e.observed_at, kind: e.kind,
-  })).sort((a, b) => b.at - a.at);
-  const hasChecks = check?.last_checked_at != null || check?.last_evaluated_at != null;
-  if (!events.length && !hasChecks && !waiting) return null;
+const warnings = new Set(["command_unknown", "command_rejected", "management_blocked", "protection_changed", "capture_protection_noop"]);
 
-  function history(nodes: typeof events) {
-    return <ol className="plan-watch-timeline">{nodes.map(node => {
-      const warning = ["command_unknown", "command_rejected", "management_blocked", "protection_changed"].includes(node.kind);
-      const Icon = warning ? CircleAlert : CircleCheck;
-      return <li key={node.id} data-state={warning ? "review" : "done"}>
-        <Icon aria-hidden="true" /><span>
-          {node.facts.length || node.command ? <details>
-            <summary>{node.label}</summary>
-            {node.facts.map((fact,i)=><p key={i}>{fact}</p>)}
-            {node.command&&<p className="trading-hash">指令 {node.command}</p>}
-          </details>:node.label}
-          <time>{displayTime(node.at, true)}</time>
-        </span>
-      </li>;
-    })}</ol>;
-  }
-  return <section className="plan-watch-progress" aria-label="值守记录">
-    <h3>值守记录</h3>
-    {waiting&&<button className="timeline-next" onClick={next}>
-      <small>下一步</small>
-      <b>{waiting.close_lots?"平仓 "+displayDecimal(waiting.close_lots,2)+" 手":waiting.label}</b>
-      <small>{waiting.side} {waiting.comparison} {displayDecimal(waiting.level,waiting.price_places??0)}</small>
-    </button>}
-    {!!events.length && history(events.slice(0, 3))}
-    {(events.length > 3 || hasChecks) && <TradingDisclosure title="更多值守记录">
-      {events.length > 3 && history(events.slice(3))}
-      {hasChecks && <dl className="mobile-facts">
-        {check?.last_checked_at != null && <div><dt>最近检查</dt><dd>{displayTime(check.last_checked_at, true)}</dd></div>}
-        {check?.last_evaluated_at != null && <div><dt>最近评估</dt><dd>{displayTime(check.last_evaluated_at, true)}</dd></div>}
-      </dl>}
+export default function PlanWatchTimeline({ plan, openEvent, openRule, openRules }: {
+  plan: Plan; openEvent(id: string): void; openRule(params: URLSearchParams): void; openRules(): void;
+}) {
+  const pending = waitingRules(plan);
+  const next = pending.length === 1 ? pending[0] : undefined;
+  const check = plan.supervision;
+  const events = (plan.timeline ?? []).filter(event => Number.isFinite(event.observed_at)).slice()
+    .sort((left, right) => right.observed_at - left.observed_at);
+  const hasChecks = check?.last_checked_at != null || check?.last_evaluated_at != null;
+
+  return <section className="plan-watch-progress plan-detail-card" aria-label="值守记录">
+    <h3>值守时间线</h3>
+    <ol className="plan-event-list">
+      {!!pending.length && <li><button className="plan-event-row" data-tone="next"
+        onClick={() => next ? openRule(ruleQuery(next)) : openRules()}>
+        <Target size={18} aria-hidden="true"/><span><small>{next ? "下一步" : "待执行规则"}</small>
+          <b>{next ? ruleAction(next, plan) : pending.length + " 项待满足条件"}</b>
+          {next && <small>{ruleCondition(next)}</small>}</span><ChevronRight size={16} aria-hidden="true"/>
+      </button></li>}
+      {events.map(event => {
+        const warning = warnings.has(event.kind);
+        const Icon = warning ? CircleAlert : CircleCheck;
+        const facts = decision(event, plan);
+        return <li key={event.id}><button className="plan-event-row" data-tone={warning ? "review" : "done"}
+          onClick={() => openEvent(event.id)}>
+          <Icon size={18} aria-hidden="true"/><span>
+            <time>{displayTime(event.observed_at, true)}</time><b>{eventLabel(event, plan)}</b>
+            {facts[0] && <small>{facts[0]}</small>}
+          </span><ChevronRight size={16} aria-hidden="true"/>
+        </button></li>;
+      })}
+    </ol>
+    {!events.length && !pending.length && <p className="plan-sheet-muted">暂无执行记录</p>}
+    {hasChecks && <TradingDisclosure title="值守检查">
+      <dl className="mobile-facts">
+        {check.last_checked_at != null && <div><dt>最近检查</dt><dd>{displayTime(check.last_checked_at, true)}</dd></div>}
+        {check.last_evaluated_at != null && <div><dt>最近评估</dt><dd>{displayTime(check.last_evaluated_at, true)}</dd></div>}
+      </dl>
     </TradingDisclosure>}
   </section>;
+}
+
+export function PlanEventDetail({ plan, params, openPlan }: { plan: Plan; params: URLSearchParams; openPlan(id: string): void }) {
+  const commandId = params.get("command");
+  const eventId = params.get("id");
+  const event = eventId ? plan.timeline?.find(item => item.id === eventId) :
+    commandId ? plan.timeline?.filter(item => item.command_id === commandId).sort((left, right) => right.observed_at - left.observed_at)[0] : undefined;
+  const command = plan.commands.find(item => item.id === (event?.command_id ?? commandId));
+  const linkedPlan = event && (event.kind === "position_received" || event.kind === "position_transferred") ?
+    event.payload.to_plan === plan.id ? event.payload.from_plan : event.payload.to_plan : undefined;
+  const result = command?.result;
+  const order = (result?.remaining_order ?? result?.order) as Record<string, unknown> | undefined;
+  const ticket = order?.ticket ?? result?.ticket;
+  const fillPrice = order?.close_price ?? order?.open_price ?? result?.price;
+  const facts = event ? decision(event, plan) : [];
+  if (!event && !command) return <section className="plan-detail-card" role="status">
+    <h3>未找到关联凭证</h3><p>可以返回查看计划和现有记录。</p>
+  </section>;
+  return <div className="mobile-trading plan-rule-evidence">
+    <section className="plan-detail-card">
+      <h3>{event ? eventLabel(event, plan) : "执行指令"}</h3>
+      {event && <small>{displayTime(event.observed_at, true)}</small>}
+      {facts.map(text => <p key={text}>{text}</p>)}
+      {typeof linkedPlan === "string" && linkedPlan !== plan.id &&
+        <Button variant="outline" onClick={() => openPlan(linkedPlan)}>查看关联计划</Button>}
+    </section>
+    {command && <section className="plan-detail-card">
+      <h3>原指令与回执</h3>
+      <p>{actions[command.payload.action]} · {phases[command.state] ?? command.state}</p>
+      {command.state === "unknown" && <p>等待按原指令核对，切勿重复提交。</p>}
+      <p className="trading-hash">{command.id}</p>
+      <dl className="mobile-facts">
+        <div><dt>执行步骤</dt><dd>{command.step_id}</dd></div>
+        {command.payload.ticket && <div><dt>券商票号</dt><dd>#{command.payload.ticket}</dd></div>}
+        {command.payload.sl && <div><dt>目标止损</dt><dd>{command.payload.sl}</dd></div>}
+        {typeof ticket === "string" && <div><dt>回执票号</dt><dd>#{ticket}</dd></div>}
+        {typeof fillPrice === "string" && <div><dt>回执价格</dt><dd>{fillPrice}</dd></div>}
+        {typeof order?.sl === "string" && <div><dt>回执止损</dt><dd>{price(order.sl)}</dd></div>}
+      </dl>
+    </section>}
+  </div>;
 }

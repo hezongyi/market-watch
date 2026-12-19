@@ -413,6 +413,12 @@ def _roll(db, acct, plan, spec, step, state, live, bid, at, cutoff, *, observed=
     return True
 
 
+def _protection_evidence(state):
+    bar = state.get("breakout_bar") or {}
+    return {**{key: state[key] for key in ("breakout_atr", "protection_sl", "protection_revision") if key in state},
+            "breakout_bar": {key: bar[key] for key in ("source_confirmed", "start", "end", "high") if key in bar}}
+
+
 def _protect(db, acct, plan, spec, step, state, live, at):
     ticket = live["ticket"]
     if not state.get("fill_checked"):
@@ -440,7 +446,9 @@ def _protect(db, acct, plan, spec, step, state, live, at):
         if (Decimal(live["sl"]) == Decimal(expected_sl) and
                 Decimal(live["sl"]) <= Decimal(state.get("protection_sl", "0"))):
             if state.get("protection_status") != "done":
-                event(db, acct, "capture_protected", {"ticket": ticket, "sl": live["sl"]}, plan_id=plan.id)
+                event(db, acct, "capture_protected", {"ticket": ticket, "sl": live["sl"], "step_id": step.id,
+                      "version": protection_cmd.version, "protection_evidence": _protection_evidence(state)},
+                      plan_id=plan.id, command_id=protection_cmd.id)
             state.update(protection_status="done", status="managing")
         elif acct.snapshot.get("reconcile_next_snapshot"):
             return False
@@ -467,7 +475,8 @@ def _protect(db, acct, plan, spec, step, state, live, at):
     if not tighter_short_stop(live["sl"], target):
         state.update(protection_status="no_improvement", status="managing")
         event(db, acct, "capture_protection_noop", {"ticket": ticket, "current_sl": live["sl"],
-              "target_sl": target}, plan_id=plan.id)
+              "target_sl": target, "step_id": step.id, "version": plan.approved_version,
+              "protection_evidence": _protection_evidence(state)}, plan_id=plan.id)
         return False
     payload = _action_for_ticket(acct, step, ticket, "modify", sl=target)
     cmd = _enqueue(db, acct, plan, spec, step, payload,

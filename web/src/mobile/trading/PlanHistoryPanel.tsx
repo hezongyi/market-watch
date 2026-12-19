@@ -1,9 +1,7 @@
-import {useContext, useEffect, useRef, useState} from "react";
-import {ShowLinkedOrder} from "./LinkedOrderSheet";
-import PlanReplay, { type ReplayPosition } from "./PlanReplay";
+import {useEffect, useRef, useState} from "react";
+import type { ReplayPosition } from "./PlanReplay";
 import { ChevronRight, Layers, LoaderCircle } from "lucide-react";
 import {Button} from "../components/ui/button";
-import MobileSheet from "../MobileSheet";
 import {api, errorMessage} from "../../api";
 import {money} from "./format";
 import {historyQuery, type HistoryFilters} from "./ArchiveFilters";
@@ -24,14 +22,11 @@ function dateLabel(value?:string|null) {
   return match ? `${match[1]}${match[2]?` ${match[2]}`:""}` : "时间待核对";
 }
 
-export default function PlanHistoryPanel({account,filters,active,online,refresh,openPlan}:{account:Account;filters:HistoryFilters;active:boolean;online:boolean;refresh:number;openPlan(id:string):void}) {
+export default function PlanHistoryPanel({account,filters,active,online,refresh,openPlan}:{account:Account;filters:HistoryFilters;active:boolean;online:boolean;refresh:number;openPlan(id:string, record?:PlanHistory):void}) {
   const [result,setResult]=useState<Result>();
   const [loading,setLoading]=useState(false),[error,setError]=useState("");
   const [cursor,setCursor]=useState(0),[retry,setRetry]=useState(0);
   const previousRefresh=useRef(refresh);
-  const [replay,setReplay]=useState<PlanHistory>();
-  const setDetail=useContext(ShowLinkedOrder);
-  useEffect(()=>{if(!active){setReplay(undefined);}},[active]);
   const dateQuery=historyQuery({...filters,group:"closed"});
   const serial=new URLSearchParams(dateQuery); serial.set("account_id",account.id);
   const scope=serial.toString();
@@ -39,7 +34,7 @@ export default function PlanHistoryPanel({account,filters,active,online,refresh,
   useEffect(()=>{
     if(lastScope.current===scope)return;
     lastScope.current=scope;
-    setResult(undefined);setReplay(undefined);setCursor(0);setError("");},[scope]);
+    setResult(undefined);setCursor(0);setError("");},[scope]);
   useEffect(()=>{
     if(!active||!online)return;
     if(previousRefresh.current!==refresh){
@@ -78,7 +73,7 @@ export default function PlanHistoryPanel({account,filters,active,online,refresh,
     {error&&<div className="plan-history-error" role="alert">{error}<Button variant="outline" onClick={()=>setRetry(value=>value+1)}>重试</Button></div>}
     {!loading&&!error&&!result?.items.length&&<p className="trading-empty">当前筛选条件下没有能可靠关联到计划的历史订单。</p>}
     {result?.items.map(plan=><article className="plan-history-card" key={plan.plan_id}>
-      <button className="plan-history-open" onClick={()=>setReplay(plan)}>
+      <button className="plan-history-open" onClick={()=>openPlan(plan.plan_id, plan)}>
         <Layers size={18} aria-hidden="true"/>
         <span><b>{plan.symbol||"多品种"} · {plan.title||"交易计划"}</b>
           <small>{plan.outcome || (plan.order_count ? `${plan.order_count} 次退出` : "已结束") } · {dateLabel(plan.ended)}{plan.relation==="managed"?" · 参与管理":""}</small></span>
@@ -87,13 +82,6 @@ export default function PlanHistoryPanel({account,filters,active,online,refresh,
         </strong><ChevronRight size={16} aria-hidden="true"/>
       </button>
     </article>)}
-    <MobileSheet title={replay?.title||"计划复盘"} description={(replay?.symbol??"多品种")+" · 按计划复盘"}
-      open={!!replay} close={()=>setReplay(undefined)}>
-      {replay&&<PlanReplay plan={replay} currency={account.identity.currency}
-        select={setDetail}
-        openPlan={id=>{setReplay(undefined);openPlan(id);}}/>}
-    </MobileSheet>
-
     {loading&&<div className="plan-history-loading"><LoaderCircle aria-label="正在读取计划历史"/></div>}
     {result?.next_cursor!=null&&!loading&&<Button variant="outline" onClick={()=>setCursor(result.next_cursor!)}>更多计划历史</Button>}
   </section>;

@@ -448,8 +448,23 @@ def test_approved_capture_enqueues_one_broker_stop_with_computed_risk_size(captu
         assert db.query(m.Command).count() == 5
         acct.snapshot = {**acct.snapshot, "orders": [{**protected, "sl": "1.091000"}]}
         management.tick(db, acct)
-        final_state = service.plan_view(db, db.get(m.Plan, plan["id"]))["conditions"][0]["evidence"]
+        view = service.plan_view(db, db.get(m.Plan, plan["id"]))
+        final_state = view["conditions"][0]["evidence"]
         assert final_state["reason"] == "protection_receipt_snapshot_mismatch"
+        evidence = [e for e in view["timeline"] if e["kind"] == "capture_protected"]
+        assert len(evidence) == 1
+        assert evidence[0]["command_id"] == protect.id
+        proof = evidence[0]["payload"]
+        assert proof["sl"] == protected["sl"]
+        assert proof["version"] == protect.version
+        assert proof["step_id"] == approved_revision.spec["steps"][0]["id"]
+        assert proof["protection_evidence"] == {
+            "protection_sl": protect.payload["sl"], "breakout_atr": "0.001000",
+            "protection_revision": "breakout-v1",
+            "breakout_bar": {"start": current_sample[0]["current_bar_start"],
+                             "end": current_sample[0]["current_bar_end"],
+                             "high": "1.092000", "source_confirmed": True},
+        }
         assert db.query(m.Command).count() == 5
 
 

@@ -58,6 +58,7 @@ export type RuleFact = {price_places?:number; close_lots?:string; quantity_issue
   side:string;comparison:string;level:string;quote?:string;observed_at?:number;progress_r?:string;reason?:string;command_id?:string};
 export type ManualImpact = {impact_digest?:string;manual_impacts?:{step_id:string;ticket:string;manager_title:string;version:number;skipped:{module:string}[]}[]};
 export type Plan = {
+  account_id?: string;
   entry_preparation?: { mode: "pending" | "capture" | "split"; started_at: number | null };
   split_entries?: {step_id:string; lots:string; sl:string; tp?:string; state:string; ticket?:string; reason?:string}[];
   managed_positions?:{position_id:string;ticket:string;source_plan_id:string|null;original_lots:string;
@@ -148,6 +149,7 @@ export class TradingSession {
   constructor(readonly profile?: Profile) {}
   readonly readings = new Map<string, EquityReading>();
   readonly pendingAmendments = new Map<string, PendingAmendment>();
+  readonly planDetails = new Map<string, Plan>();
 
   async recoverAmendment(key: string) {
     if (!this.profile || this.pendingAmendments.has(key)) return this.pendingAmendments.get(key);
@@ -199,7 +201,7 @@ export class TradingSession {
   }
 }
 
-export type PendingAmendment = {draft: Plan; review: AmendmentReview; key: string};
+export type PendingAmendment = {draft: Plan; review: AmendmentReview; key: string; routeKey?: string};
 
 export const trading = {
   history: (accountId: string, period: EquityPeriod, year: number, signal: AbortSignal, accountIds?: string[]) => {

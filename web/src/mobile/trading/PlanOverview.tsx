@@ -7,6 +7,7 @@ import { displayDecimal, money, price } from "./format";
 import { phases, type Plan, type RuleFact } from "./trading";
 import { pnlDecimal, summarizePnl } from "./orderPnl";
 import { triggerNames } from "./PositionRules";
+import type { PlanPage } from "./planRoute";
 import "./plan-overview.css";
 
 const modules = [
@@ -35,7 +36,35 @@ function targetR(rule:RuleFact,plan:Plan) {
   const c=plan.approved_spec?.steps.find(s=>s.id===rule.step_id)?.condition;
   return c?.source==="mt4_r_v1"&&c.kind==="at_or_above"?Number(c.threshold):0;
 }
-type Props={cached?:boolean;onAdd?():void; disabled:boolean; plan:Plan; currency:string; navigate(page:"positions"|"timeline"|"versions"):void};
+type Navigate = (page: PlanPage, query?: URLSearchParams) => void;
+type Props = { cached?: boolean; onAdd?(): void; disabled: boolean; plan: Plan; currency: string; navigate: Navigate; rulesOnly?: boolean };
+
+export function ruleQuery(rule: RuleFact) {
+  const params = new URLSearchParams({ step: rule.step_id, module: rule.module });
+  if (rule.position_id) params.set("position", rule.position_id);
+  else if (rule.ticket) params.set("ticket", rule.ticket);
+  return params;
+}
+
+export function waitingRules(plan: Plan) {
+  const pending = (plan.rules ?? []).filter(rule => rule.state === "waiting" || rule.state === "stale");
+  const identified = pending.filter(rule => plan.broker_review?.next_steps.includes(rule.step_id));
+  return identified.length ? identified : pending;
+}
+
+export function ruleCondition(rule: RuleFact) {
+  if (rule.trigger_kind) return [rule.exit_condition?.candle?.timeframe, triggerNames[rule.trigger_kind],
+    rule.level, rule.exit_condition?.execute_at && displayTime(rule.exit_condition.execute_at),
+    rule.exit_condition?.after_bars && `第 ${rule.exit_condition.after_bars} 根`].filter(Boolean).join(" · ");
+  return [rule.side, rule.comparison, displayDecimal(rule.level, rule.price_places ?? 0)].filter(Boolean).join(" ");
+}
+
+export function ruleAction(rule: RuleFact, plan: Plan) {
+  if (!rule.targets?.length) return rule.close_lots ? "平仓 " + displayDecimal(rule.close_lots, 2) + " 手" : describe(rule, plan);
+  const quantities = rule.targets.map(item => item.close_lots == null ? NaN : Number(item.close_lots));
+  return "整组平仓 · " + rule.targets.length + " 笔" +
+    (quantities.every(Number.isFinite) ? " · " + displayDecimal(quantities.reduce((sum, lots) => sum + lots, 0).toFixed(10), 2) + " 手" : "");
+}
 
 export function PlanDetailLinks({version,navigate}:{version:number;navigate:Props["navigate"]}) {
   return <section className="group" aria-label="计划详情入口">
@@ -44,19 +73,13 @@ export function PlanDetailLinks({version,navigate}:{version:number;navigate:Prop
   </section>;
 }
 
-export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabled}:Props) {
+export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabled,rulesOnly}:Props) {
   const orders=plan.broker_review!.orders;
   const [selected,select]=useState("");
-  const [expanded,expand]=useState("");
-  const rules=plan.rules??[];
-  const eligible=rules.filter(r=>r.ticket && orders.some(o=>o.ticket===r.ticket));
-  function distance(r:RuleFact) {
-    if(!r.quote||r.trigger_kind)return Infinity;
-    const diff=(Number(r.level)-Number(r.quote))*(r.comparison==="≥"?1:-1);
-    return Math.max(0,diff);
-  }
-  const next=eligible.filter(r=>r.state==="waiting").sort((a,b)=>distance(a)-distance(b))[0] ??
-    eligible.find(r=>r.state==="stale");
+  const rules = plan.rules ?? [];
+  const eligible = rules.filter(r => r.ticket && orders.some(o => o.ticket === r.ticket));
+  const pending = waitingRules(plan);
+  const next = pending.length === 1 ? pending[0] : undefined;
   const ticket=orders.find(o=>o.ticket===selected)?.ticket??next?.ticket??orders[0].ticket;
   const current=orders.find(o=>o.ticket===ticket)!;
   const rows=eligible.filter(r=>r.ticket===ticket);
@@ -68,14 +91,9 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
   const totalLots=orders.reduce((sum,o)=>sum+Number(o.lots),0);
   const pnlSummary=summarizePnl(orders);
   const pnl=pnlSummary.missing?null:Number(pnlDecimal(pnlSummary.total));
-  const reveal=(r:RuleFact)=>{select(r.ticket!);expand(r.module);};
-  const condition=(r:RuleFact)=>r.trigger_kind
-    ? [r.exit_condition?.candle?.timeframe,triggerNames[r.trigger_kind],r.level,
-      r.exit_condition?.execute_at && displayTime(r.exit_condition.execute_at),
-      r.exit_condition?.after_bars && `第 ${r.exit_condition.after_bars} 根`].filter(Boolean).join(" · ")
-    : `${r.side} ${r.comparison} ${quotePrice(r.level,r)}`;
+  const reveal=(r:RuleFact)=>navigate("rule", ruleQuery(r));
   return <div className="oms-overview">
-    <section className="hero" aria-label="计划状态">
+    {!rulesOnly && <section className="hero" aria-label="计划状态">
       {plan.state==="paused_entries" && <div className="pause-note">已暂停新增入场 · 已有持仓的管理规则继续有效</div>}
       {onAdd ? <div className="focus">
         <span className="spread"><span className="trade-gain">入场已完成</span><small>MT4 已确认</small></span>
@@ -84,10 +102,10 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
         <Button variant="outline" className="add-rules" disabled={disabled} onClick={onAdd}>添加管理规则</Button>
       </div> : next ? <button className="focus" type="button" onClick={()=>reveal(next)}>
         <span className="spread"><span className="kicker"><span className="pulse"/>
-          {cached?"上次记录":next.state==="stale"?"等待最新报价":distance(next)===0?"已到价 · 等待核对":"下一步"}{orders.length>1&&" · #"+next.ticket}</span>
+          {cached?"上次记录":next.state==="stale"?"等待最新报价":"下一步"}{orders.length>1&&" · #"+next.ticket}</span>
           {progress&&<span className="muted">{cached?"上次":"当前"} <b className="blue">{value.toFixed(2)}R</b></span>}</span>
-        <span className="focusTitle">{next.close_lots?"平仓 "+displayDecimal(next.close_lots,2)+" 手":describe(next,plan)}<ChevronRight size={19}/></span>
-        <span className="muted"><span>{condition(next)}</span>
+        <span className="focusTitle">{ruleAction(next, plan)}<ChevronRight size={19}/></span>
+        <span className="muted"><span>{ruleCondition(next)}</span>
           {next.quote&&<span>{cached?"上次":"当前"} {quotePrice(next.quote)}</span>}</span>
         {progress&&<>
           <span className="track" style={{"--progress":Math.max(0,Math.min(1,value/goal))*100+"%"} as CSSProperties}
@@ -95,48 +113,88 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
             <span className="bar"/><i className="point"/>{goal>1&&<i style={{left:100/goal+"%"}} className="tick"/>}
           </span><span className="scale"><span>入场 0R</span>{goal===2&&<span>1R{protectedNow&&next.ticket===ticket?" 已保本":""}</span>}<span>{goal}R 触发</span></span>
         </>}
-      </button>:<div className="focus"><strong>{plan.watch?.next||"查看当前持仓"}</strong></div>}
+      </button> : pending.length > 1 ? <button className="focus" onClick={() => navigate("rules")}>
+        <span className="kicker">待执行规则</span><span className="focusTitle">{pending.length} 项待满足条件<ChevronRight size={19}/></span>
+        <small>{plan.supervision?.next_action || "按持仓查看触发条件"}</small>
+      </button> : <div className="focus"><strong>{plan.supervision?.next_action || plan.watch?.next || "查看当前持仓"}</strong></div>}
       <button className="metrics" type="button" onClick={()=>navigate("positions")}>
         <span><small>管理持仓</small><strong>{orders.length} 笔 · {displayDecimal(totalLots.toFixed(10),2)} 手</strong></span>
         <span><small>{cached?"快照止损":"有效止损"}</small><strong>{orders.length>1?"逐笔查看":Number(current.sl)>0?ticketPrice(current.sl):"未设置"}</strong></span>
         <span><small>净浮盈亏 · {currency}</small><strong style={{color:pnl==null?undefined:pnl<0?"var(--down)":"var(--up)"}}>
           {pnl==null?"待核对":(pnl>0?"+":"")+money(pnl.toFixed(2))}</strong></span><ChevronRight size={15}/>
       </button>
-    </section>
+    </section>}
     <div className="spread"><strong>计划规则</strong>{orders.length>1?
-      <MobileSelect label="查看持仓规则" value={ticket} onChange={v=>{select(v);expand("");}} items={orders.map(o=>({value:o.ticket,label:"#"+o.ticket}))}/>:
+      <MobileSelect label="查看持仓规则" value={ticket} onChange={select} items={orders.map(o=>({value:o.ticket,label:"#"+o.ticket}))}/>:
       <small>当前 v{plan.approved_version}</small>}</div>
     <section className="group">
       {modules.map(([key,title,Icon])=>{
         const items=rows.filter(r=>r.module===key);
         const rule=items.find(r=>r.state==="waiting")??items[0];
         const entry=key==="entry";
+        const identity = plan.managed_positions?.find(item => item.ticket === ticket);
+        const external = identity?.source_plan_id === null;
+        const sourceLabel = external ? "已接管" : identity?.source_plan_id && identity.source_plan_id !== plan.id ? "来源计划成交" : "已成交";
+        const openRule = () => {
+          const query = new URLSearchParams({module:key});
+          if (identity?.position_id) query.set("position", identity.position_id);
+          else query.set("ticket", ticket);
+          if (items.length === 1) query.set("step", items[0].step_id);
+          navigate("rule", query);
+        };
         const hint=onAdd&&key==="protection"?"券商止损 "+ticketPrice(current.sl):entry?ticketPrice(current.open_price)+" · "+displayDecimal(current.lots,2)+" 手":key==="protection"&&protectedNow&&rule&&["succeeded","completed"].includes(rule.state)&&items.length===1?((Number(current.sl)===Number(current.open_price)?"保本":"已保护")+" · 止损 "+ticketPrice(current.sl)):items.map(r=>
-          (targetR(r,plan)?targetR(r,plan)+"R":condition(r))+" "+describe(r,plan)).join(" · ");
+          (targetR(r,plan)?targetR(r,plan)+"R":ruleCondition(r))+" "+describe(r,plan)).join(" · ");
         return <div className="rule" key={key}>
-          <button className="row" type="button" data-tone={entry||["succeeded","completed"].includes(rule?.state)?"done":rule?.state} disabled={!entry&&!rule} aria-expanded={expanded===key}
-            onClick={()=>expand(expanded===key?"":key)}>
+          <button className="row" type="button" data-tone={entry||["succeeded","completed"].includes(rule?.state)?"done":rule?.state} disabled={!entry&&!rule} onClick={openRule}>
             <Icon size={19}/><span><b>{title}</b>{hint&&<small>{hint}</small>}</span>
-            <span className="rowVal">{entry?"已成交":rule?status(rule):"未设置"}</span><ChevronRight size={16}/>
+            <span className="rowVal">{entry?sourceLabel:rule?status(rule):"未设置"}</span><ChevronRight size={16}/>
           </button>
-          {expanded===key&&<div className="proof">
-            {entry&&<p>#{ticket} · {current.symbol} · {current.order_type==="buy"?"买入":"卖出"} · 当前余量 {price(current.lots)} 手</p>}
-            {items.map(r=><div key={r.step_id}><b>{status(r)} · {describe(r,plan)}</b>
-              <p>{condition(r)}{r.quote&&" · 报价 "+quotePrice(r.quote,r)}</p>
-              {r.current_tp!=null&&<p>券商 TP {Number(r.current_tp)?price(r.current_tp):"未设"} · SL {price(current.sl)}</p>}
-              {r.trail&&<p>{r.trail.bar_end&&displayTime(r.trail.bar_end,true)+" · "}
-                {r.trail.state==="armed"?"等待下一根确认收盘":r.trail.state==="preserved"?"保留止损 "+price(r.trail.previous_sl):
-                  r.trail.state==="confirmed"?"券商止损已更新至 "+price(r.trail.stop):
-                  "目标止损 "+price(r.trail.stop)+" · "+(labels[r.trail.state]??"待核对")}</p>}
-              {r.close_lots&&<p>按当前余量预计平仓 {displayDecimal(r.close_lots,2)} 手，执行时重新核对。</p>}
-              {r.quantity_issue&&<p>减仓量或余仓不符合券商手数限制，请调整退出规则。</p>}
-              {r.initial_sl&&<p>入场 {price(r.entry)} · 风险基准止损 {price(r.initial_sl)}</p>}
-              {r.observed_at&&<p>报价时间 {displayTime(r.observed_at,true)}</p>}
-              {r.command_id&&<p>指令 {r.command_id}</p>}</div>)}
-          </div>}
         </div>;
       })}
     </section>
-    <PlanDetailLinks version={plan.version} navigate={navigate}/>
+    {!rulesOnly && <PlanDetailLinks version={plan.version} navigate={navigate}/>}
+  </div>;
+}
+
+
+export function PlanRuleDetail({ plan, params, navigate }: { plan: Plan; params: URLSearchParams; navigate: Navigate }) {
+  const positionId = params.get("position");
+  const ticket = (positionId ? plan.managed_positions?.find(item => item.position_id === positionId)?.ticket : undefined) ?? params.get("ticket");
+  const module = params.get("module");
+  const step = params.get("step");
+  const order = plan.broker_review?.orders.find(item => item.ticket === ticket);
+  const rules = (plan.rules ?? []).filter(rule =>
+    (!positionId && !ticket || rule.position_id === positionId || rule.ticket === ticket) &&
+    (!module || rule.module === module) && (!step || rule.step_id === step));
+  const matching = (plan.approved_spec ?? plan.spec).steps.filter(item => item.id === step);
+  const title = modules.find(([name]) => name === module)?.[1] ?? "计划规则";
+  const px = (value: string, rule: RuleFact) => displayDecimal(value, rule.price_places ?? 0);
+  const fact = (label: string, value?: string | null) => value ? <div><dt>{label}</dt><dd>{value}</dd></div> : null;
+  return <div className="mobile-trading plan-rule-evidence">
+    {order && <section className="plan-detail-card">
+      <h3>{title} · {order.symbol}</h3><p>#{order.ticket} · {order.order_type.startsWith("buy") ? "买入" : "卖出"} · {displayDecimal(order.lots, 2)} 手</p>
+      <dl className="mobile-facts">{fact("入场价", order.open_price)}{fact("有效止损", Number(order.sl) > 0 ? order.sl : "待核对")}</dl>
+    </section>}
+    {rules.map(rule => <section key={rule.step_id + ":" + (rule.position_id || rule.ticket)} className="plan-detail-card">
+      <h3>{ruleAction(rule, plan)}</h3><p>{status(rule)}</p>
+      <dl className="mobile-facts">
+        {fact("触发条件", ruleCondition(rule))}
+        {fact("观测报价", rule.quote && px(rule.quote, rule))}
+        {fact("报价时间", rule.observed_at ? displayTime(rule.observed_at, true) : undefined)}
+        {fact("实际入场", rule.entry && px(rule.entry, rule))}
+        {fact("风险基准止损", rule.initial_sl && px(rule.initial_sl, rule))}
+        {fact("券商止盈", rule.current_tp != null ? Number(rule.current_tp) ? px(rule.current_tp, rule) : "未设置" : undefined)}
+        {fact("保护状态", rule.trail && ({armed:"等待下一根确认收盘",preserved:"保留原止损",confirmed:"券商止损已更新"}[rule.trail.state] || labels[rule.trail.state] || "待核对"))}
+        {fact("本次保护价", rule.trail?.stop)}
+        {fact("数量", rule.quantity_issue ? "减仓量或余仓待核对" : rule.close_lots && "按当前余量预计平仓 " + displayDecimal(rule.close_lots, 2) + " 手")}
+      </dl>
+      {rule.targets?.map(target => <p key={target.ticket}>#{target.ticket} · {target.close_lots != null ? "预计平仓 " + displayDecimal(target.close_lots, 2) + " 手" : "等待核对数量"}</p>)}
+      {rule.command_id && <Button variant="outline" onClick={() => navigate("event", new URLSearchParams({command: rule.command_id!}))}>查看原指令</Button>}
+    </section>)}
+    {!rules.length && matching.map(item => <section className="plan-detail-card" key={item.id}>
+      <h3>{title}</h3><p>{item.intent.symbol} · {item.intent.action}</p>
+      <dl className="mobile-facts">{fact("参考价", item.intent.price)}{fact("计划止损", item.intent.sl)}{fact("阈值", item.condition?.threshold)}</dl>
+    </section>)}
+    {!rules.length && !matching.length && !order && <p role="status">当前没有可核实的规则详情。</p>}
   </div>;
 }
