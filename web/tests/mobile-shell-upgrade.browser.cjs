@@ -29,7 +29,7 @@ const server = http.createServer((req, res) => {
     return send(200, 'text/html', fs.readFileSync(path.join(previous,'m/index.html')));
   }
   const entry = url.pathname === '/m/' || url.pathname === '/m/more';
-  const file = entry ? path.join(previous,'m/index.html') : path.join(deployed,url.pathname);
+  const file = entry ? path.join(deployed,'m/index.html') : path.join(deployed,url.pathname);
   if (!fs.existsSync(file)) {
     missing.add(url.pathname);
     return send(404, 'text/plain', 'Not found');
@@ -52,7 +52,7 @@ const server = http.createServer((req, res) => {
     await page.goto(origin+'/m/more');
     await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
     await page.reload();
-    await expect(page.getByRole('heading',{name:'我的守望'})).toBeVisible();
+    await expect(page.getByRole('navigation',{name:'主导航'})).toBeVisible();
     deployed = current;
     await page.evaluate(() => localStorage.setItem('mw-upgrade-fixture','retained'));
     if (fs.readdirSync(path.join(current,'m')).some(name=>/^index\.[a-f0-9]+\.html$/.test(name))) {
@@ -70,14 +70,59 @@ const server = http.createServer((req, res) => {
       });
       assert.equal(state,'redundant','HTTP 200 containing the wrong HTML must not install');
       await page.reload();
-      await expect(page.getByRole('heading',{name:'我的守望'})).toBeVisible();
+      await expect(page.getByRole('navigation',{name:'主导航'})).toBeVisible();
+      const previousEntryScript = fs.readFileSync(path.join(previous,'m/index.html'),'utf8').match(/<script[^>]+src="([^"]+)"/)[1];
+      assert.equal(
+        await page.locator('script[type=module][src]').getAttribute('src'),
+        previousEntryScript,
+        'an invalid shell leaves the currently installed offline shell available',
+      );
       damageEntry = false;
+      const latestEntryScript = fs.readFileSync(path.join(current,'m/index.html'),'utf8').match(/<script[^>]+src="([^"]+)"/)[1];
+      const updateState = await page.evaluate(async () => {
+        document.body.insertAdjacentHTML('beforeend','<div data-mobile-dirty="true"></div>');
+        const registration = await navigator.serviceWorker.ready;
+        const installed = new Promise(resolve => registration.addEventListener('updatefound', () => {
+          const worker = registration.installing;
+          worker.addEventListener('statechange', () => {
+            if (worker.state === 'activated' || worker.state === 'redundant') resolve(worker.state);
+          });
+        }, {once:true}));
+        await registration.update();
+        return installed;
+      });
+      assert.equal(updateState,'activated');
+      const installedEntryScript = fs.readFileSync(path.join(previous,'m/index.html'),'utf8').match(/<script[^>]+src="([^"]+)"/)[1];
+      assert.equal(
+        await page.locator('script[type=module][src]').getAttribute('src'),
+        installedEntryScript,
+        'a dirty page keeps its current form when the shell updates',
+      );
+      await page.locator('[data-mobile-dirty="true"]').evaluate(element => element.remove());
+      await page.reload();
+      await expect.poll(
+        () => page.locator('script[type=module][src]').getAttribute('src'),
+        {timeout:15000},
+      ).toBe(latestEntryScript);
+      await expect(page.getByRole('navigation',{name:'主导航'})).toBeVisible();
+      await context.setOffline(true);
+      await page.reload();
+      await expect(page.getByRole('navigation',{name:'主导航'})).toBeVisible();
+      assert.equal(
+        await page.locator('script[type=module][src]').getAttribute('src'),
+        latestEntryScript,
+        'the activated shell remains available offline',
+      );
+      await context.setOffline(false);
+      await page.reload();
+      await expect(page.getByRole('navigation',{name:'主导航'})).toBeVisible();
+      const previousAssets = fs.readFileSync(path.join(previous,'m/index.html'),'utf8').match(/<script[^>]+src="([^"]+)"/)[1];
+      assert.equal(
+        await page.evaluate(async path => (await fetch(path)).status, previousAssets),
+        200,
+        'an open previous page can finish loading its cached shell assets after the worker updates',
+      );
     }
-    await page.getByRole('button',{name:/检查更新/}).click();
-    const dialog = page.getByRole('dialog');
-    await dialog.getByRole('button',{name:'检查更新',exact:true}).click();
-    await Promise.all([page.waitForEvent('domcontentloaded'),dialog.getByRole('button',{name:'应用网页更新'}).click()]);
-
     const entryScript = fs.readFileSync(path.join(current,'m/index.html'),'utf8').match(/<script[^>]+src="([^"]+)"/)[1];
     async function boots(p) {
       const script = await p.locator('script[type=module][src]').getAttribute('src');

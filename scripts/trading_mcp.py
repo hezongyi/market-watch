@@ -18,9 +18,10 @@ if __package__:
 else:
     from mcp_connection import open_mcp_session
 
-READ = frozenset({"trading_list_accounts", "trading_get_state", "trading_list_events", "trading_get_plan",
+READ = frozenset({"trading_list_templates", "trading_list_positions", "trading_get_group", "trading_plan_history",
+                  "trading_list_accounts", "trading_get_state", "trading_list_events", "trading_get_plan",
                   "trading_preview_plan", "trading_get_command", "trading_equity_history", "trading_monthly_pnl", "trading_monthly_orders", "trading_archive_orders", "trading_archive_detail"})
-WRITE = frozenset({"trading_save_plan", "trading_submit_command", "trading_control_plan"})
+WRITE = frozenset({"trading_save_template", "trading_save_plan", "trading_submit_command", "trading_control_plan"})
 
 
 class TradingClient:

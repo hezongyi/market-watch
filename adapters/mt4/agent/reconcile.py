@@ -115,6 +115,8 @@ def proposal(config, installation, command_id, *, at=None):
     original.update(lots=format(D(closed["lots"]) + D(remaining["lots"]), ".10f"), status="position")
     # Price/quantity strings in the EA use ten decimal places. This reconstructs
     # the original snapshot hash, proving conservation and original protection.
+    if payload.get("expected_identity"):
+        original["opened"] = closed.get("open_time")
     require(digest(original) == payload["expected_order_hash"], "Original quantity/protection hash mismatch")
     receipt = {"command_id": command_id, "state": "succeeded", "evidence": {
         "intent_hash": fingerprint, "broker_verified": True, "journal_recovered": True,

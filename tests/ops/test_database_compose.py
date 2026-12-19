@@ -114,6 +114,8 @@ class DatabaseComposeTests(unittest.TestCase):
         self.assertEqual(services['migrate']['command'], ['alembic', 'upgrade', 'head'])
         self.assertEqual(services['migrate']['depends_on']['postgres']['condition'],
                          'service_healthy')
+        self.assertEqual(services['api']['environment']['ALERTS_DATABASE_POOL_SIZE'], '4')
+        self.assertEqual(services['api']['environment']['ALERTS_DATABASE_MAX_OVERFLOW'], '2')
         for name in ('migrate', 'api', 'market-runtime', 'data-worker', 'notification-worker'):
             with self.subTest(service=name):
                 self.assertEqual(services[name]['environment']['ALERTS_DATABASE_EXPECTED_VERSION'],

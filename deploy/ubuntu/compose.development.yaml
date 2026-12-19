@@ -41,6 +41,11 @@ services:
       postgres: {condition: service_healthy}
   api:
     <<: *app
+    environment:
+      <<: *app-environment
+      ALERTS_DATABASE_APPLICATION_NAME: mw-dev-api
+      ALERTS_DATABASE_POOL_SIZE: '4'
+      ALERTS_DATABASE_MAX_OVERFLOW: '2'
     healthcheck:
       test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3)"]
       interval: 30s

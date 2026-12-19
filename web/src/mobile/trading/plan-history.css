@@ -31,3 +31,32 @@
 .mobile-trading .archive-plan-links > strong { font-size: .92rem; }
 @keyframes plan-history-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .mobile-trading .plan-history-loading svg { animation: none; } }
+.mobile-trading .plan-history-coverage header,.plan-history-open,.plan-replay .plan-history-order {
+  display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;
+}
+.mobile-trading .plan-history-card { padding:0; min-width:0; }
+.mobile-trading .plan-history-open {
+  width:100%; border:0; background:transparent; color:inherit; font:inherit;
+  text-align:start; padding:14px; min-height:60px; cursor:pointer;
+}
+.plan-history-open>span,.plan-replay .plan-history-order>span {
+  display:grid; flex:1 1 128px; min-width:0; gap:4px;
+}
+.plan-history-open svg,.plan-history-open small,.plan-replay small { color:var(--muted); }
+.plan-history-open,.plan-replay,.plan-history-coverage { font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.history-net[data-sign="1"] { color:var(--up); }
+.history-net[data-sign="-1"] { color:var(--down); }
+.mobile-trading .plan-history-coverage .history-net { font-size:1.4rem; }
+.plan-replay { display:grid; gap:14px; grid-template-columns:minmax(0,1fr); }
+.plan-replay h3 { margin:6px 0 0; font-size:1.05rem; }
+.plan-replay article,.replay-summary { background:var(--surface); border:1px solid var(--line); padding:14px; border-radius:16px; }
+.plan-replay article>:is(header,div),.replay-summary { display:grid; gap:6px; }
+.plan-replay article>:is(header,div) { padding:4px 0 14px 16px; border-inline-start:1px solid var(--line); position:relative; }
+.plan-replay article>:is(header,div)::before {
+  content:""; position:absolute; left:-5px; top:8px; width:9px; height:9px; background:var(--surface);
+  border:2px solid var(--accent); border-radius:50%;
+}
+.plan-replay .plan-history-order { padding:12px 0; min-height:52px; border-top:1px solid var(--line); font:inherit; cursor:pointer; }
+.plan-replay .plan-history-order strong { max-width:100%; }
+.replay-link { text-align:start; color:var(--accent); font:inherit; padding:4px 0; border:none; background:transparent; }
+.replay-summary strong { font-size:2rem; }

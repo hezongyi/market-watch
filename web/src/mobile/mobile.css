@@ -547,6 +547,7 @@ select:focus-visible {
   font-size: 1.4286rem;
   margin: 0;
 }
+.mobile-sheet-description { margin: 5px 0 0; color: var(--muted); font-size: .87em; line-height: 1.45; }
 .mobile-sheet > header button {
   width: 48px;
   height: 48px;

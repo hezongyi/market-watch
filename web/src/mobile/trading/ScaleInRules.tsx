@@ -1,0 +1,79 @@
+import { useState } from "react";
+import { Input } from "../components/ui/input";
+import MobileSelect from "../MobileSelect";
+import type { Order, Spec } from "./trading";
+
+type Basis=Pick<Order,"symbol"|"order_type"|"open_price"> & {ticket?:string;position?:{initial_sl?:string|null}};
+export type ScaleIn = {
+  threshold:string; unit:string; lots:string; stop:string; limit:string;
+  deadline:string; closeR:string; exitMode:string; sizing:string; protection:boolean;
+};
+export const emptyScale:ScaleIn={threshold:"", unit:"r",lots:"",stop:"",limit:"",deadline:"",
+  closeR:"",exitMode:"all",sizing:"fixed_lots_v1",protection:true};
+
+export function addScale(spec:Spec, alias:string, order:Basis, scale:ScaleIn, version:string, spread:string, deviation:string, loss:string){
+  const buy=order.order_type==="buy";
+  const threshold=scale.threshold;
+  const entry=Number(order.open_price), initial=Number(order.position?.initial_sl);
+  if((scale.unit==="r"||scale.closeR) && (!initial || (entry-initial)*(buy?1:-1)<=0))
+    throw new Error("缺少原始风险距离，请核对原仓止损");
+  const reference=scale.unit==="r"?entry+(entry-initial)*Number(threshold):Number(threshold);
+  if(!Number.isFinite(reference)||reference<=0 || (reference-Number(scale.stop))*(buy?1:-1)<=0)throw new Error("请核对加仓触发价和止损方向");
+  if(scale.closeR && (entry+(entry-initial)*Number(scale.closeR)-reference)*(buy?1:-1)<=0)
+    throw new Error("整组退出须在加仓触发之后");
+  const common={symbol:order.symbol,rule_version:version,max_spread:spread,max_deviation:deviation,max_loss_usd:loss};
+  const add=crypto.randomUUID();
+  spec.add_deadline=Math.min(spec.expires_at,Date.now()+Number(scale.deadline)*3600000);
+  spec.max_adds=1;
+  spec.group_budget_usd=scale.limit;
+  spec.steps.push({id:add, module:"add",trigger:alias,requires_break_even:scale.protection,
+    condition:{kind:buy||scale.unit==="r"?"at_or_above":"at_or_below",source:scale.unit==="r"?"mt4_r_v1":"mt4_exit_v1",threshold},
+    intent:{...common,action:"open",order_type:order.order_type,price:reference.toFixed(10),lots:scale.lots,
+      sl:scale.stop,sizing:scale.sizing}});
+  const ids=[add];
+  if(scale.closeR){
+   const flat=crypto.randomUUID();
+   spec.steps.push({id:flat,module:"exit",trigger:alias,targets:[alias,add],
+    condition:{kind:"at_or_above",source:"mt4_r_v1",threshold:scale.closeR},
+    intent:{...common,action:"close",position_step:alias,...(scale.exitMode==="half"?{original_fraction:"0.5"}:{close_remaining:true})}});
+   ids.push(flat);
+  }
+  return ids;
+}
+
+export default function ScaleInRules({order,change,disabled,valueAtStart}:{
+  valueAtStart?:ScaleIn;order:Basis;change(value:ScaleIn|undefined):void;disabled:boolean;
+}){
+  const [value,setValue]=useState(valueAtStart??emptyScale);
+  const [active,setActive]=useState(!!valueAtStart);
+  function update(patch:Partial<ScaleIn>){
+    const next={...value,...patch}; setValue(next); change(next);
+  }
+  const field=(name:"threshold"|"lots"|"stop"|"limit"|"closeR"|"deadline",label:string)=>
+    <label>{label}<Input required={name!=="closeR"} disabled={disabled} inputMode="decimal"
+      pattern={name==="deadline"?"[1-9][0-9]{0,3}":"[0-9]+([.][0-9]{1,10})?"}
+      value={value[name]} onChange={e=>update({[name]:e.target.value})}/></label>;
+  return <section className="scale-in-editor">
+    <label><input type="checkbox" disabled={disabled} checked={active}
+      onChange={e=>{setActive(e.target.checked);change(e.target.checked?value:undefined);}}/>同向加仓一次</label>
+    {active && <>
+      <p>依据{order.ticket?" #"+order.ticket:"本次入场"}，按成交时市价{order.order_type==="buy"?"买入":"卖出"}。加仓有独立止损。</p>
+      <label><input type="checkbox" checked={value.protection} disabled={disabled}
+        onChange={e=>update({protection:e.target.checked})}/>原仓已保本才加仓</label>
+      <div className="trading-field-pair">
+        <MobileSelect label="加仓条件" value={value.unit} disabled={disabled} onChange={unit=>update({unit,threshold:""})}
+          items={[{value:"r",label:"原仓盈利 ≥ R"},{value:"price",label:order.order_type==="buy"?"Bid ≥":"Ask ≤"}]}/>
+        {field("threshold","加仓触发值")}
+        <MobileSelect label="加仓数量" value={value.sizing} disabled={disabled} onChange={sizing=>update({sizing})}
+          items={[{value:"fixed_lots_v1",label:"固定手数"},{value:"risk_budget_usd_v1",label:"按风险计算"}]}/>
+        {field("lots",value.sizing==="fixed_lots_v1"?"加仓手数":"手数上限")}
+        {field("stop","加仓止损")}{field("limit","组风险上限（USD）")}
+        {field("deadline","加仓有效小时")}{field("closeR","整组退出 R（可选）")}
+      </div>
+      {value.closeR && <MobileSelect label="整组退出方式" value={value.exitMode} disabled={disabled}
+        onChange={exitMode=>update({exitMode})} items={[{value:"all",label:"平清全部余仓"},{value:"half",label:"逐笔平原仓的 50%"}]}/>}
+      <p>加仓截止不晚于管理期限。整组退出按原仓 R 触发。{value.closeR && value.exitMode==="half"?
+        "每笔按各自初始手数减半，向下取整。无法满足最小手数时不加仓。":"覆盖原仓和本次加仓的剩余手数。"}</p>
+    </>}
+  </section>;
+}

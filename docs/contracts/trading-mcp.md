@@ -2,7 +2,7 @@
 
 v2.2 候选的 `trading_get_plan` 可返回批准版本的 `supervision`。生命周期仍看 `state`。最近检查、成功判断和输入分别使用 `last_checked_at`、`last_evaluated_at`、`input_at`，均为 UTC 毫秒，缺失返回 null。`status` 为 unknown、pending、interrupted、paused、waiting、watching 或 inactive。`reason` 和 `next_action` 用于解释。结果未知时只查询原 `command_id` 并核对券商事实，禁止重发。
 
-All nine tools are registered in `alerts.trading.capabilities`. Input schemas are generated
+All 19 tools are registered in `alerts.trading.capabilities`. Input schemas are generated
 from `alerts.trading.schemas`; HTTP and MCP call the same transaction-only Interface.
 
 For the configured development Agent, official HTTPS SDK client and phone approval workflow,
@@ -11,6 +11,16 @@ see [Agent connection runbook](../runbooks/trading-mcp-agent.md).
 | Tool | Scope | Input model |
 | --- | --- | --- |
 | trading_list_accounts | trading:read | Empty |
+| trading_list_templates | trading:read | TemplateQuery |
+| trading_list_positions | trading:read | PositionQuery |
+| trading_get_group | trading:read | GroupQuery |
+| trading_archive_orders | trading:read | ArchiveQuery |
+| trading_plan_history | trading:read | PlanHistoryQuery |
+| trading_archive_detail | trading:read | ArchiveDetail |
+| trading_monthly_pnl | trading:read | MonthlyQuery |
+| trading_monthly_orders | trading:read | MonthlyOrdersQuery |
+| trading_equity_history | trading:read | EquityHistoryQuery |
+| trading_save_template | trading:write | SaveTemplate |
 | trading_get_state | trading:read | StateQuery |
 | trading_list_events | trading:read | EventQuery |
 | trading_get_plan | trading:read | PlanQuery |
@@ -176,3 +186,62 @@ until the evidence agrees. Chart period selection has no effect on the execution
 - `at_or_above` / `at_or_below` 含等号。每次取新鲜报价判断，不要求前一次位于另一侧。用 `mt4_exit_v1` 比较多单 Bid、空单 Ask，或用 `mt4_r_v1` 比较盈利倍数。分母使用首次确认的入场至初始止损距离，已有仓位使用接管时的止损。已保本的接管仓位请用价格条件。
 - 保本用 `modify` 和 `sl_policy: "entry_break_even_v1"`。部分平仓用 `close` 和 `original_fraction: "0.5"`，清余仓用 `close_remaining: true`。每条至多执行一次，多个条件同时满足时按列表顺序对账执行。规则相互独立，明确依赖用 after。
 - 计划详情返回 timeline，watch.next 为下一待办提示，只有可确定时间的事项提供 next_at。规则到期后停止自动退出，券商已有止损保留。
+
+## v2.3 单持仓换版
+
+只配置保护或平仓时，可用同一个 `trading_save_plan` 保存待加入持仓的计划。设置 `spec.schema_version=2`、`steps=[]` 和 `management_rules={symbol, side, hours, rules}`。规则的 `unit` 为 `r`、`above` 或 `below`，`action` 为 `be`、`stop`、`part` 或 `all`。阈值 `value`、保护价 `stop` 和减仓百分比 `percent` 使用字符串。此版本可读取，审阅返回 `HOLDINGS_REQUIRED`。加入持仓时仍保存到原计划 ID，为选中的持仓设置 `positions` 或 `external`，并提交具体的保护或平仓步骤以及管理截止时间。沿用逐笔审阅和手机审批流程。
+
+同一账户上，`trading_save_plan` 使用 `plan_id` 和最新 `expected_version` 保存候选修订。显式指定 `spec.schema_version=2` 及每步 `module`。原始成交步骤保持不变，`rule_id` 由服务分配。已存在的规则只有本计划可以引用。旧草稿仍使用原摘要和批准入口。
+
+`trading_preview_plan` 返回候选 `digest`、生效版 `approved_version`、持仓结构与管理代次、`steps`、`removed`、`immediate`、`issues`。可复验时返回 `review_digest`。只允许在登录手机会话通过 CSRF 校验后调用 `POST /api/trading/plans/{plan_id}/apply`。请求携带相同的 `plan_id`、`account_id`、`version`、`approved_version`、`digest`、`review_digest` 和 `idempotency_key`。同一请求重试取回原结果。版本过期或持仓、管理关系、即时动作变更时重新预览并交由用户确认。
+
+成交后可追加到价或 R 保护、减仓和退出。单仓换版要求唯一的原成交、可核实的初始保护和有效管理权。原始入场不会再次发送。捕捉计划仍沿用独立的成交柱保护逻辑。MCP 无批准工具。
+
+### 市价组合计划
+
+新建时使用 `expected_version=0` 和 `schema_version=2`。首步为立即执行、固定手数且自带止损的市价入场。明确入场和管理期限。后续保护、加仓、退出以该步或已声明的组成员为目标。手机确认时须带布尔值 `confirm_entry=true`，与审阅摘要及 `approved_version=0` 一起提交。批准和注册入场指令在同一事务内完成。批准返回命令后按 UUID 查回执，勿另调 `trading_submit_command`。网络响应丢失时在同一授权会话重试原审批请求，保持请求键和整个请求体不变。
+
+同向加仓设置 `trigger`、`requires_break_even`、独立止损、加仓截止、组与账户限额和次数上限。整组退出用 `targets` 同时列出原仓和已批准的加仓步骤，触发后逐票核对。单笔按原仓比例减仓时，详情的 `rules[].close_lots` 是按快照和合约步长计算的预计量，执行前重新核实。缺少有效报价、手数不合法或组内存在未决回执时不得假定可执行。
+
+`trading_get_plan` 的 `managed_positions` 给出当前有效管理关系的来源计划、持仓、票号、原始量和风险基准。时间线的 `current_sl` 和 `target_sl` 用于解释保留原止损的决定。历史事件缺字段时不得从现价倒推。
+
+### 逻辑持仓与交易组
+
+`trading_list_positions` 对应 `GET /api/trading/positions`。指定账户，可选计划、品种、方向、可托管状态和整数分页游标。每笔返回来源计划、现管理计划、管理代次、原始止损、基准手数、余量和历次分配。缺失的原始 R 保持为空。
+
+`trading_get_group` 对应 `GET /api/trading/groups/{group_id}`。指定账户和组，按已关联的归档事实汇总一次，数量证据完整性与费用完整性分别判断。`trading_plan_history` 按计划展示开仓与参与管理，跨计划净额读取顶层汇总，禁止将各计划参与金额相加。无唯一证据的同号记录不纳入汇总。
+
+### 批量托管与转交
+
+- `trading_list_positions` 传 `available=true` 可选未托管的外部持仓和已解除托管的逻辑持仓。前者 `position_id=null`，后者沿用原持仓编号。按游标读完全部页。
+- 新建管理计划时 `expected_version=0`。已有目标计划必须带上仍受托的全部目标及继续生效的规则。每个持仓使用不同的别名，最多 40 个字符。每条保护、退出规则的 `intent.position_step` 指向对应别名。同批限定同账户、品种及方向。
+- `spec.external[别名]` 包含 `ticket`、`symbol`、`expected_order_hash`、`lots_basis="adoption"` 和 `risk_basis`。风险基准为 `adoption`（当前止损）、`specified`（同时填写 `original_sl`）或 `unknown`（只用价格）。计算基准与券商实际止损分别保留。
+- 已有持仓传 `spec.positions[别名]=position_id`。来自其他计划时另传 `spec.takeover[别名]={plan_id,version,generation}`，与查询结果中当前管理计划、管理版本和代次对应。相同持仓和动作的原规则身份由服务核实并继承。已完成动作不能通过改名复活。
+- 审阅 `holdings` 中的余量、SL、TP、基准和原规则处置，以及 `steps` 和 `immediate`。新目标在 `apply` 请求中用 `approved_version=0` 表示尚未批准。交接成功后按账户和计划重新读取持仓及时间线。遇到冲突重新预览。
+- 登录手机会话通过 `POST /api/trading/plans/{plan_id}/release/preview` 审阅整份计划解除托管的影响。确认后 `POST /api/trading/plans/{plan_id}/release`，带账户、计划、版本、摘要、审阅摘要和请求键。保留券商持仓及 SL/TP，原管理版本终止。重新托管须以现有持仓编号另行审阅。MCP 没有解除或批准入口。
+
+### 账户内规则模板
+
+- `trading_list_templates` 对应 `GET /api/trading/templates`，指定 `account_id`，按 `next_cursor` 继续。默认只列最新未归档版本。按 `template_id` 和 `version` 可复查历史。
+- `trading_save_template` 对应 `POST /api/trading/templates`，新建传 `expected_version=0`、名称、来源 `source_plan_id`、`source_version` 和幂等键。可传 `modules` 提取模块。更新传模板 ID 和现版本。归档只传账户、模板 ID、现版本、幂等键和 `archive=true`。
+- 保存计划时传完整展开的 spec 和 `spec.template_source={template_id,version,instances}`。instances 的每个数组按模板顺序列出本批新步骤的 id，不是 rule_id。只有一批且覆盖全部步骤时可省略。每个占位符重新绑定，内部引用按新 id 重写，不能合并不同目标。来源已归档或更新时不能新套用，已保存计划保留完整独立修订。
+
+### 托管持仓的单次操作
+
+独立指定 ticket 修改或减仓时，预览会返回 manual_impacts 与 impact_digest。手机须展示当前管理计划、版本、票号和成交后停用的退出及加仓规则，并在会话批准请求中带回 impact_digest。原批准版本、管理代次、订单摘要或冲突范围改变时需重新审阅。提交与桥接派发再次核对，只有券商成功回执才消耗冲突规则。MCP 不提供批准操作。
+
+### 多笔外部持仓的首次归组
+
+`trading_save_plan` 的第二版计划可以显式设置 `spec.group_external=true`。仅对本稿 `external` 中至少两笔同账户、同品种、同方向的新接管持仓有效。缺省逐笔建组。已有 `positions` 保留原交易组，转交不会重写历史。预览返回 `group_external`，批准按同一摘要复核。归组不产生券商指令，组额度和执行规则仍须单独审阅。
+
+`trading_plan_history` 每个计划的 `positions` 提供当前页已关联持仓的开仓来源、票号链、管理代次和已确认的保护调整。管理时间与回执为 UTC 毫秒，券商时间保留原值。筛选区间只限定平仓事实与净额。多个计划参与同一持仓时，使用顶层去重汇总。
+
+### v2.3 平仓规则与分拆入场
+
+- 平仓计划继续通过 `trading_save_plan` 写入，`schema_version=2`。用 `module="exit"` 配置退出，`module="protection"` 配置券商止盈或移动保护。每个条件、持仓范围和执行动作都必须落在同一份待审阅 spec 内，MCP 可保存及调用 `trading_preview_plan`，批准和派发仍由手机完成。
+- 执行报价价位使用 `condition.kind="at_or_above"` 或 `"at_or_below"`，`source="mt4_exit_v1"` 表示多仓比较 Bid、空仓比较 Ask，含等号。R 价位使用 `source="mt4_r_v1"`，风险基准为最初确认的入场价与初始止损。平仓手数由 `intent.lots` 指定，原仓比例由 `intent.original_fraction` 指定，全部余仓由 `intent.close_remaining=true` 指定。服务端按真实合约步长预览实际执行量和余量。
+- H4/D1 已收盘条件使用 `source="managed_exit_v1"`。`close_above`、`close_below` 和 `net_profit` 携带 `managed_exit.candle` 或整组净值条件；`at_time` 携带 UTC 毫秒 `execute_at`；`after_bars` 携带 `candle` 与 `after_bars`，可选 `below_r`。趋势线使用 `line_above` 或 `line_below`，在 `managed_exit.points` 提供两个已确认 K 线锚点。图表取价产生的固定阈值仍按 `mt4_exit_v1` 执行，不会把浏览器显示价格作为券商成交价。
+- 逐笔退出将同一规则绑定到 `intent.position_step`。显式整组退出传 `trigger`、`targets` 和 `exit_scope="selected_positions"`。`targets` 是计划内获批的逻辑持仓别名，`target_lots` 可为各目标指定固定数量。触发后冻结获批名单及数量，逐笔派发、核对回执和换票后的余量。计划外持仓或新开的入场不会自动加入。
+- 券商原生止盈不是持续观察的价格条件。以 `module="protection"`、`condition.kind="immediate"` 和仅含 `intent.tp` 的 `modify` 请求设置或清除 TP。它作用于整张票的当前余量，预览确认每张目标票并保留现有 SL，直到 MT4 回执与后续快照都核实后才显示生效。仅开启一个退出执行权，切换券商 TP 与 OMS 到价平仓时重新审阅。
+- 拆分市价入场使用 `spec.split_entry="broker_tp_v1"`，需要两条连续的 `module="entry"` 即时入场步骤和共享 `entry_deadline`。两腿的账户、品种、方向、合约版本和市场参考价一致，数量与初始止损分别核算。第一腿设置独立券商 TP，第二腿的 TP 必须不同或省略。手机审批摘要显示两腿数量、总风险与保证金。服务端先派发第一腿，只有身份核对的成交事实确认后才派发第二腿；未知结果不会重复发送，第二腿被拒后第一腿仍由计划管理。挂单拆分需要当前 EA 提供 `split_pending_expiry_v1`。
+- MCP 不提供计划批准或执行权限。测试与人工操作遵循同一审批摘要、版本、幂等和账户隔离检查。

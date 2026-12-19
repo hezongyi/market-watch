@@ -60,7 +60,15 @@ def view(db, plan, spec, watch, commands):
     pending = pending or next((c for c in commands if c.state in ACTIVE), None)
     checked = data.get("last_checked_at")
     reason = data.get("reason")
-    if pending:
+    if reason == "BROKER_ACTION_BLOCKED" and (not pending or pending.state != "unknown"):
+        status = "waiting"
+    elif pending and pending.state == "accepted" and reason and pending.payload["action"] == "open":
+        from .entry_preparation import prepared
+        if prepared(db, plan):
+            status = "waiting"
+        else:
+            status, reason = "pending", pending.state
+    elif pending:
         status = "unknown" if pending.state == "unknown" else "pending"
         reason = pending.state
     elif plan.state not in {"active", "paused_entries", "expiring"}:
@@ -77,6 +85,33 @@ def view(db, plan, spec, watch, commands):
         status = "watching"
     next_action = {"unknown": "核对原指令结果", "pending": "等待券商回执",
                    "interrupted": "等待值守进程恢复"}.get(status, watch.get("next"))
+    if reason == "EXECUTION_NOT_READY":
+        next_action = "等待券商执行条件恢复"
+    elif reason == "BROKER_ACTION_BLOCKED":
+        next_action = "核对计划关联的持仓或到期待撤挂单"
     return dict(status=status, reason=reason, last_checked_at=checked,
                 last_evaluated_at=data.get("last_evaluated_at"), input_at=data.get("input_at"),
                 next_action=next_action, command_id=pending.id if pending else None)
+
+
+
+def watching_total(db, account_id):
+    """Match view's watching/waiting states across all pages, without loading plan histories."""
+    from sqlalchemy import select
+
+    from . import models as m
+    from .references import bindings
+
+    pending=select(m.Command.id).where(m.Command.account_id==account_id,
+        m.Command.plan_id==m.Plan.id,m.Command.state.in_(ACTIVE)).exists()
+    specs=db.scalars(select(m.Revision.spec).join(m.Plan,(m.Plan.id==m.Revision.plan_id)&
+        (m.Plan.approved_version==m.Revision.version)).where(m.Plan.account_id==account_id,
+        m.Plan.state.in_(("active","expiring")),~pending))
+    health={}
+    total=0
+    for spec in specs:
+        key=tuple(sorted((b["composite_id"],b["revision_id"]) for b in bindings(spec)))
+        if key not in health:
+            health[key]=unavailable(db,spec,account_id)
+        total+=health[key] is None
+    return total

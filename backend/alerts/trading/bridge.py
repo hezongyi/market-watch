@@ -1,12 +1,13 @@
 """Fenced bridge session and write-ahead dispatch. No resend of uncertain calls."""
 
 import secrets
+from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import case, select
 
 from ..storage import now_ms
 from . import models as m
-from .domain import ACTIVE, TERMINAL, check_intent, digest, fail
+from .domain import ACTIVE, FRESH_MS, TERMINAL, blockers, check_intent, digest, fail
 from .service import event
 
 
@@ -46,6 +47,11 @@ def sync(db, acct, generation, snapshot):
     if not 0 <= now_ms() - snapshot.captured_at <= 15_000:
         fail("SNAPSHOT_STALE", "Snapshot capture time must be recent UTC")
     incoming = snapshot.model_dump(mode="json", exclude_none=False)
+    # Pydantic defaults serve old UI readers, but missing fees are not zero.
+    for collection in ("orders", "history"):
+        for raw, order in zip(getattr(snapshot, collection), incoming[collection], strict=True):
+            for field in {"commission", "profit", "swap"} - raw.model_fields_set:
+                order.pop(field, None)
     minutes = incoming.pop("btc_minutes", [])
     batches = incoming.pop("mt4_minutes", {})
     if minutes:
@@ -58,10 +64,14 @@ def sync(db, acct, generation, snapshot):
                 save_minutes(db, acct.id, rows, incoming["captured_at"], symbol)
     # Floating profit changes every tick. Reconcile only structural/snapshot coverage changes.
     def inventory(snap):
-        return [(o["ticket"], o["status"], o["lots"], o["sl"], o["tp"], o["open_price"]) for o in snap.get("orders", [])]
+        return [(o["ticket"], o.get("open_time") or o["broker_time"], o.get("comment"),
+                 o["status"], o["lots"], o["sl"], o["tp"], o["open_price"], o.get("expiration"))
+                for o in snap.get("orders", [])]
 
     receipt_pending = acct.snapshot.get("reconcile_next_snapshot")
-    wait_for_fx = any(v.get("reason") == "fill_fx_unavailable" for v in acct.snapshot.get("protection_conflicts", {}).values())
+    conflict_reasons = {v.get("reason") for v in acct.snapshot.get("protection_conflicts", {}).values()}
+    wait_for_fx = "fill_fx_unavailable" in conflict_reasons
+    wait_for_contract = bool({"contract_unavailable", "fill_account_risk_unknown"} & conflict_reasons)
     if isinstance(receipt_pending, dict) and incoming["captured_at"] <= receipt_pending["at"]:
         fact = receipt_pending["order"]
         collection = "orders" if fact["status"] in {"pending", "position"} else "history"
@@ -69,15 +79,38 @@ def sync(db, acct, generation, snapshot):
 
         if not any(order_hash(o) == order_hash(fact) for o in incoming[collection] if o["ticket"] == fact["ticket"]):
             incoming["reconcile_next_snapshot"] = receipt_pending
-    if (not acct.sequence or receipt_pending or (wait_for_fx and incoming.get("usd_chf_quote") != acct.snapshot.get("usd_chf_quote")) or inventory(acct.snapshot) != inventory(incoming) or
+    if isinstance(receipt_pending, dict) and receipt_pending.get("protection_modify"):
+        from .domain import order_hash
+
+        fact = receipt_pending["order"]
+        current = next((o for o in incoming["orders"] if o["ticket"] == fact["ticket"]), None)
+        closed = any(o["ticket"] == fact["ticket"] and o.get("open_time") == fact.get("open_time")
+                     and o["symbol"] == fact["symbol"] and o["status"] == "closed"
+                     for o in incoming["history"])
+        if (not incoming["complete"] or incoming["errors"] or not incoming["broker_online"]
+                or (not closed and not current)):
+            incoming["reconcile_next_snapshot"] = receipt_pending
+        elif current and order_hash(current) == order_hash(fact) and receipt_pending.get("command_id"):
+            cmd = db.get(m.Command, receipt_pending["command_id"])
+            if cmd and cmd.account_id == acct.id and cmd.state == "succeeded":
+                cmd.result = {**cmd.result, "snapshot_confirmed_at": incoming["captured_at"]}
+    if (not acct.sequence or receipt_pending or (wait_for_fx and incoming.get("usd_chf_quote") != acct.snapshot.get("usd_chf_quote")) or
+            (wait_for_contract and incoming["instruments"] != acct.snapshot.get("instruments")) or inventory(acct.snapshot) != inventory(incoming) or
             any(acct.snapshot.get(k) != incoming.get(k) for k in ("history", "complete", "errors", "broker_online"))):
         from .reconciliation import record_snapshot
 
         record_snapshot(db, acct, incoming)
+    if not acct.snapshot.get("legacy_links_checked") or not acct.sequence:
+        from .positions import restore_missing_legacy_links
+        restore_missing_legacy_links(db,acct)
+    incoming["legacy_links_checked"]=True
     from .archive import capture
     same_coverage = acct.sequence and acct.snapshot.get("archive_started") and all(
         acct.snapshot.get(k) == incoming.get(k) for k in ("complete", "broker_online", "history_truncated", "errors"))
     capture(db, acct, incoming, acct.snapshot if same_coverage else {})
+    if acct.snapshot.get("retry_settlement") or not same_coverage or receipt_pending or inventory(acct.snapshot)!=inventory(incoming) or acct.snapshot.get("history")!=incoming["history"]:
+        from .positions import settle_broker_exits
+        settle_broker_exits(db,acct,incoming)
     incoming["archive_started"] = True if incoming["complete"] and incoming["broker_online"] else acct.snapshot.get("archive_started", False)
     incoming.setdefault("protection_conflicts", acct.snapshot.get("protection_conflicts", {}))
     from .equity import observe
@@ -92,15 +125,46 @@ def recheck_entry(db, acct, cmd, rev):
     from .schemas import PlanSpec
 
     spec = PlanSpec.model_validate(rev.spec)
+    if spec.schema_version == 2:
+        from .group_risk import check_dispatch
+        check_dispatch(db,acct,db.get(m.Plan,cmd.plan_id),cmd,spec)
+        if any(s.module == "add" and s.id == cmd.step_id for s in spec.steps):
+            return
     at = now_ms()
     if at >= (spec.entry_deadline or spec.expires_at):
         fail("PLAN_EXPIRED", "Entry deadline passed before dispatch")
+    if spec.split_entry:
+        from .entry_preparation import check_split_entry
+        check_split_entry(db, acct, db.get(m.Plan, cmd.plan_id), spec, cmd.step_id, at)
     for step in spec.steps:
         if not step.condition.capture:
             continue
         row = db.get(m.ConditionState, (cmd.plan_id, cmd.version, step.id))
-        prior = (row.evidence.get("source") if row else None) or {}
+        evidence = row.evidence if row else {}
+        prior = evidence.get("source") or {}
         sample = candle_capture_sample(db, step.condition.capture, at=at)
+        from .entry_preparation import prepared
+        preparation = prepared(db, db.get(m.Plan, cmd.plan_id))
+        if preparation and sample["observed_at"] < sample["current_bar_start"]:
+            fail("ANALYSIS_INPUT_PENDING", "等待当前周期报价")
+        if preparation and (frozen := evidence.get("frozen_trigger")):
+            if cmd.payload.get("order_type") != "sell":
+                fail("CAPTURE_TRIGGERED", "首次突破已确认，旧挂单指令不得发出")
+            quote = acct.snapshot.get("quotes", {}).get(step.intent.symbol)
+            if not quote or not 0 <= at - quote["observed_at"] <= FRESH_MS:
+                fail("QUOTE_STALE", "等待券商报价")
+            budget = Decimal(step.condition.capture.max_chase_atr) * Decimal(frozen["source"]["atr14"])
+            if abs(Decimal(quote["bid"]) - Decimal(frozen["entry"])) > budget:
+                fail("DEVIATION_LIMIT", "首次突破已超出批准追入范围")
+            if abs(Decimal(sample["quote"]) - Decimal(quote["bid"])) > Decimal(step.intent.max_deviation):
+                fail("ANALYSIS_INPUT_PENDING", "等待行情源与券商报价回到批准偏差内")
+            if abs(Decimal(quote["bid"]) - Decimal(cmd.payload["price"])) > Decimal(cmd.payload["max_deviation"]):
+                fail("CAPTURE_REQUOTE", "仍在批准追入范围内，需要更新确定未发出的执行报价")
+            return
+        if preparation and evidence.get("status") == "needs_review":
+            fail("CAPTURE_EVIDENCE_GAP", "缺少足够的连续行情来确认首次触发")
+        if preparation and Decimal(sample["quote"]) <= Decimal(cmd.payload["price"]):
+            fail("ANALYSIS_INPUT_PENDING", "等待值守线程核对首次突破")
         if any(prior.get(k) != sample.get(k) for k in
                ("reference_start", "reference_end", "entry", "initial_sl", "atr14", "revision_id")):
             fail("SOURCE_BINDING_CHANGED", "Capture reference changed before dispatch")
@@ -108,11 +172,17 @@ def recheck_entry(db, acct, cmd, rev):
 
 def dispatch(db, acct, generation):
     fence(acct, generation)
+    # A reconnect starts a new sequence. Do not evaluate queued orders using
+    # the previous executor's capabilities before this generation reports in.
+    if acct.sequence == 0:
+        return None
     if db.scalar(select(m.Command.id).where(m.Command.account_id == acct.id,
                        m.Command.state.in_({"unknown", "dispatched", "executing"}))):
         return None
     cmd = db.scalar(select(m.Command).where(m.Command.account_id == acct.id,
-                       m.Command.state == "accepted").order_by(m.Command.updated_at).limit(1))
+                       m.Command.state == "accepted").order_by(
+                           case((m.Command.payload["action"].as_string() == "open", 1), else_=0),
+                           m.Command.updated_at).limit(1))
     if not cmd:
         return None
     if cmd.expires_at <= now_ms():
@@ -120,25 +190,63 @@ def dispatch(db, acct, generation):
         cmd.updated_at = now_ms()
         return None
     plan = db.get(m.Plan, cmd.plan_id)
-    from .supervision import adds_risk, require_runtime
-    if plan.state == "stopped" or (plan.state == "paused_entries" and adds_risk(cmd.payload)):
+    from .entry_preparation import WAITABLE, prepared
+    from .supervision import adds_risk, record, require_runtime
+
+    preparation = prepared(db, plan)
+    if plan.state in {"stopped", "transferred", "released", "completed", "archived"} or (plan.state == "paused_entries" and adds_risk(cmd.payload)):
         cmd.state = "rejected"
         cmd.result = {"reason": "plan_stopped_before_dispatch"}
+        return None
+    if preparation and blockers(acct, now_ms()):
+        if cmd.payload["action"] == "open":
+            record(db, plan, reason="EXECUTION_NOT_READY")
         return None
     rev = db.get(m.Revision, (cmd.plan_id, cmd.version))
     from ..capabilities.context import CapabilityError
     try:
+        if plan.approved_version != cmd.version:
+            fail("NOT_APPROVED", "Approved version changed")
+        if cmd.payload.get("ticket") and not cmd.payload.get("expected_identity"):
+            from .commands import upgrade_target
+            cmd.payload = upgrade_target(db,acct,plan,cmd.payload)
+        if rev.spec.get("schema_version") == 2:
+            from .revisions import verify_run
+            verify_run(db, acct, cmd)
+        elif cmd.payload.get("ticket"):
+            from .manual import check_approval
+            from .schemas import PlanSpec
+            step=next((s for s in PlanSpec.model_validate(rev.spec).steps if s.id==cmd.step_id),None)
+            if step and step.intent.ticket:
+                check_approval(db,acct,plan,step)
+            else:
+                from .positions import require_unclaimed
+                require_unclaimed(db,acct,cmd.payload["ticket"],plan.id)
+        if not all(acct.snapshot.get(flag) for flag in
+                   ("ticket_identity_v1", "file_ticket_identity_v1", "pending_fill_identity_v1")):
+            # Do not consume a queued protection or cancellation during a rolling upgrade.
+            if not adds_risk(cmd.payload):
+                return None
+            fail("TERMINAL_UPGRADE_REQUIRED", "请先升级 MT4 桥和 EA，核对降风险能力")
         if adds_risk(cmd.payload):
-            if plan.approved_version != cmd.version:
-                fail("NOT_APPROVED", "Approved version changed")
             require_runtime(db, rev.spec, acct.id)
             recheck_entry(db, acct, cmd, rev)
         check_intent(acct, cmd.payload, now_ms(), risk_limit=rev.spec["max_account_risk_usd"])
     except CapabilityError as error:
+        if preparation and error.code in {"CAPTURE_TRIGGERED", "CAPTURE_REQUOTE"}:
+            cmd.state, cmd.result, cmd.updated_at = "expired", error.result(), now_ms()
+            event(db, acct, "command_expired", error.result(), command_id=cmd.id, plan_id=cmd.plan_id)
+            return None
+        if (preparation and error.code in WAITABLE | {"ANALYSIS_INPUT_PENDING", "SOURCE_NOT_READY"}
+                and cmd.payload["action"] == "open"):
+            record(db, plan, reason=error.code)
+            return None
         cmd.state = "rejected"
         cmd.result = error.result()
         event(db, acct, "command_rejected", error.result(), command_id=cmd.id, plan_id=cmd.plan_id)
         return None
+    if preparation:
+        cmd.expires_at = min(cmd.expires_at, now_ms() + 30_000)
     cmd.state, cmd.generation, cmd.updated_at = "dispatched", generation, now_ms()
     event(db, acct, "command_dispatched", {"generation": generation}, command_id=cmd.id, plan_id=cmd.plan_id)
     return {"type": "command", "command_id": cmd.id, "request_id": cmd.request_id,
@@ -157,14 +265,18 @@ def receipt(db, acct, generation, body):
     event(db, acct, "bridge_receipt", evidence, key="receipt:" + digest(evidence),
           command_id=cmd.id, plan_id=cmd.plan_id, occurred_at=body.occurred_at)
     # Late generation receipts and contradictory final results only append evidence.
+    not_sent = (body.state=="rejected" and body.evidence.get("not_submitted") is True
+                and body.evidence.get("stage") in {"file_precondition_v1", "ea_preflight_v1"}
+                and body.evidence.get("generation")==cmd.generation
+                and not body.evidence.get("order") and not body.evidence.get("broker_verified"))
     recovered = (cmd.state == "unknown" and body.evidence.get("journal_recovered") is True
-                 and body.evidence.get("broker_verified") is True
+                 and (not_sent or body.evidence.get("broker_verified") is True)
                  and body.evidence.get("intent_hash") == digest(cmd.payload))
     if (cmd.generation != generation and not recovered) or cmd.state in TERMINAL:
         return
     if cmd.state == "unknown" and body.state != "unknown":
         # Explicit result query must return durable terminal journal + broker facts.
-        if not body.evidence.get("journal_recovered") or not body.evidence.get("broker_verified"):
+        if not recovered:
             return
     if body.state == "succeeded" and not body.evidence.get("broker_verified"):
         fail("INVALID_RECEIPT", "Success requires broker-verified facts")
@@ -175,16 +287,51 @@ def receipt(db, acct, generation, body):
         if fact.symbol != cmd.payload["symbol"] or body.evidence.get("intent_hash") != digest(cmd.payload):
             fail("INVALID_RECEIPT", "Broker evidence does not match the dispatched intent")
         action = cmd.payload["action"]
+        if (action == "cancel" and not cmd.payload.get("expected_identity")
+                and body.evidence.get("reason") == "cancellation confirmed by broker history"):
+            # A legacy terminal may still replay a history-only match.
+            cmd.state = "unknown"
+            cmd.updated_at = now_ms()
+            cmd.result = {**body.evidence, "confirmation_violations": ["legacy_cancellation_identity_missing"]}
+            event(db, acct, "command_unknown", {"reason": "legacy_cancellation_identity_missing"},
+                  key=f"command:{cmd.id}:legacy-cancel", command_id=cmd.id, plan_id=cmd.plan_id)
+            return
+        if action != "open" and cmd.payload.get("expected_identity") and digest([
+                fact.ticket, fact.order_type, fact.open_time or fact.broker_time]) != cmd.payload["expected_identity"]:
+            cmd.state, cmd.updated_at = "unknown", now_ms()
+            cmd.result = {**body.evidence, "confirmation_violations": ["ticket_identity_changed"]}
+            event(db, acct, "command_unknown", {"reason": "ticket_identity_changed"},
+                  key=f"command:{cmd.id}:identity", command_id=cmd.id, plan_id=cmd.plan_id)
+            return
         if action == "cancel" and (fact.ticket != cmd.payload["ticket"] or fact.status != "cancelled"):
             cmd.state, cmd.updated_at = "unknown", now_ms()
             cmd.result = {**body.evidence, "confirmation_violations": ["cancellation_not_confirmed"]}
             event(db, acct, "command_unknown", {"reason": "cancellation_not_confirmed"},
                   key=f"command:{cmd.id}:confirmation", command_id=cmd.id, plan_id=cmd.plan_id)
             return
+        if action == "modify":
+            run = db.scalar(select(m.RuleRun).where(m.RuleRun.command_id == cmd.id))
+            expected = run.evidence.get("expected_modification") if run else None
+            if expected and (fact.ticket != expected["ticket"] or fact.status != expected["status"]
+                    or any(Decimal(getattr(fact, key)) != Decimal(expected[key])
+                           for key in ("lots", "open_price", "sl", "tp"))):
+                cmd.state, cmd.updated_at = "unknown", now_ms()
+                cmd.result = {**body.evidence, "confirmation_violations": ["protection_modification_mismatch"]}
+                event(db, acct, "command_unknown", {"reason": "protection_modification_mismatch"},
+                      key=f"command:{cmd.id}:confirmation", command_id=cmd.id, plan_id=cmd.plan_id)
+                return
         if cmd.payload["action"] == "open":
-            from decimal import Decimal
             D = Decimal
             violations = []
+            if fact.status not in {"pending", "position"}:
+                violations.append("opening_order_not_active")
+            if cmd.payload.get("pending_until") and fact.status == "pending":
+                expected_expiration = (int(cmd.payload["pending_until"]) // 1000) * 1000
+                expiry_delta = (expected_expiration - fact.expiration) if fact.expiration is not None else None
+                # Some MT4 servers store pending expiry at minute precision.
+                # Earlier expiry is safe only within that known quantization window.
+                if expiry_delta is None or not 0 <= expiry_delta < 60_000:
+                    violations.append("pending_expiration_mismatch")
             if fact.order_type != cmd.payload["order_type"] or D(fact.lots) != D(cmd.payload["lots"]):
                 violations.append("opening_quantity_or_direction_changed")
             if D(fact.sl) <= 0:
@@ -229,6 +376,12 @@ def receipt(db, acct, generation, body):
                         total += (max(D(0), (D(other["open_price"]) - D(other["sl"])) * (1 if other["order_type"].startswith("buy") else -1)) /
                                   D(contract["tick_size"]) * other_tick * D(other["lots"]))
                     revision = db.get(m.Revision, (cmd.plan_id, cmd.version))
+                    from .group_risk import verify_fill
+                    try:
+                        verify_fill(db,acct,cmd,revision.spec,fact.ticket,risk)
+                    except CapabilityError as exc:
+                        violations.append("filled_group_risk_outside_approved_limit" if exc.code=="GROUP_RISK_LIMIT"
+                                          else "filled_group_risk_unknown")
                     if total > D(revision.spec["max_account_risk_usd"]):
                         violations.append("filled_account_risk_outside_approved_limit")
             if violations:
@@ -240,12 +393,17 @@ def receipt(db, acct, generation, body):
     changed = cmd.state != body.state
     cmd.state, cmd.result, cmd.updated_at = body.state, body.evidence, now_ms()
     if changed and body.state == "succeeded" and acct.snapshot:
+        from .positions import confirmed
         from .reconciliation import record_snapshot
 
         db.flush()
+        confirmed(db, cmd)
+        from .manual import record as manual_record
+        manual_record(db,acct,cmd)
         record_snapshot(db, acct, acct.snapshot, check_protection=False)
         observed_order = body.evidence.get("remaining_order") or body.evidence["order"]
-        acct.snapshot = {**acct.snapshot, "reconcile_next_snapshot": {"at": cmd.updated_at, "order": observed_order}}
+        acct.snapshot = {**acct.snapshot, "reconcile_next_snapshot": {"at": cmd.updated_at, "order": observed_order,
+                         **({"protection_modify": True, "command_id": cmd.id} if action == "modify" and expected else {})}}
     if changed and body.state != "executing":
         event(db, acct, "command_" + body.state, {"state": body.state, "result": body.evidence},
               key=f"command:{cmd.id}:{body.state}", command_id=cmd.id, plan_id=cmd.plan_id,

@@ -27,6 +27,9 @@ def public(row, acct):
         "id": row.id,
         "account_id": acct.id,
         "currency": acct.identity.get("currency") or None,
+        "account_source": {"broker": acct.identity.get("broker") or "历史账户",
+                           "login": acct.identity.get("login") or "",
+                           "currency": acct.identity.get("currency") or None},
         "time_basis": "broker_native",
         "opened": row.opened,
         "ended": row.ended,
@@ -83,7 +86,8 @@ def query_scope(acct, q, *, include_symbol=True):
         fail("INVALID_ARGUMENT", "Invalid calendar date")
     if start and end and start >= end:
         fail("INVALID_ARGUMENT", "End must follow start")
-    base = select(r).where(r.account_id == acct.id)
+    account_ids = [item.id for item in acct] if isinstance(acct, (list, tuple)) else [acct.id]
+    base = select(r).where(r.account_id.in_(account_ids))
     if include_symbol and q.symbol:
         base = base.where(r.symbol == q.symbol.upper())
     kinds = {
@@ -125,21 +129,28 @@ def orders(db, acct, q):
     unknown = db.scalar(unknown_query) if unknown_query is not None else 0
     order = func.coalesce(r.ended, r.opened, "")
     if q.cursor:
-        point, sep, ident = q.cursor.partition("|")
-        if not sep or not re.fullmatch("[0-9a-f]{64}", ident):
+        parts = q.cursor.split("|")
+        if len(parts) not in (2, 3) or not re.fullmatch("[0-9a-f]{64}", parts[1]):
             fail("INVALID_ARGUMENT", "Invalid archive cursor")
-        base = base.where(or_(order < point, and_(order == point, r.id < ident)))
-    rows = list(db.scalars(base.order_by(order.desc(), r.id.desc()).limit(q.limit + 1)))
+        point, ident = parts[:2]
+        if len(parts) == 3:
+            base = base.where(or_(order < point, and_(order == point, or_(r.id < ident,
+                and_(r.id == ident, r.account_id < parts[2])))))
+        else:
+            base = base.where(or_(order < point, and_(order == point, r.id < ident)))
+    rows = list(db.scalars(base.order_by(order.desc(), r.id.desc(), r.account_id.desc()).limit(q.limit + 1)))
     last = rows[q.limit - 1] if len(rows) > q.limit else None
     return {
-        "items": [public(r, acct) for r in rows[: q.limit]],
+        "items": [public(r, acct if not isinstance(acct, (list, tuple)) else
+                          next(item for item in acct if item.id == r.account_id))
+                  for r in rows[: q.limit]],
         "time_basis": "broker_native",
         "unresolved_time_count": unknown,
-        "next_cursor": f"{last.ended or last.opened or ''}|{last.id}" if last else None,
+        "next_cursor": f"{last.ended or last.opened or ''}|{last.id}|{last.account_id}" if last else None,
     }
 
 
-def pnl(db, acct, q):
+def pnl(db, acct, q, *, daily=False):
     """Full-history realized P&L under the same account, date and symbol scope."""
     if q.group != "closed":
         return {"eligible": False, "group": q.group, "time_basis": "broker_native"}
@@ -152,6 +163,7 @@ def pnl(db, acct, q):
         else db.scalar(select(func.count()).select_from(base.where(r.ended.is_(None)).subquery()))
     ) or 0
     rows = db.scalars(base.where(r.ended.is_not(None)))
+    days = {}
     groups = {}
     total = gain = loss = Decimal(0)
     closed_count = unknown_count = source_pl_count = 0
@@ -165,6 +177,13 @@ def pnl(db, acct, q):
         group["closed_count"] += 1
         closed_count += 1
         value, source_pl = net(row)
+        if daily:
+            day = row.ended[:10]
+            days.setdefault(day, Decimal(0))
+            if value is None or source_pl:
+                days[day] = None
+            elif days[day] is not None:
+                days[day] += value
         if source_pl and value is not None:
             group["source_pl_count"] += 1
             source_pl_count += 1
@@ -188,6 +207,8 @@ def pnl(db, acct, q):
     for item in items:
         item["net"] = format(item["net"], ".10f")
     return {
+        **({"daily": {key: format(amount, ".10f") if amount is not None else None
+                      for key, amount in days.items()}} if daily else {}),
         "eligible": True,
         "group": q.group,
         "time_basis": "broker_native",
@@ -211,6 +232,9 @@ def detail(db, acct, q):
         .where(m.ArchiveEvidence.order_id == row.id)
         .order_by(m.ArchiveEvidence.locator)
     )
+    from .positions import describe, identity_index, match_archive
+    index = identity_index(db, acct)
+    position = match_archive(index, row)
     references = list(db.scalars(select(m.PlanOrderReference).where(
         m.PlanOrderReference.account_id == acct.id,
         m.PlanOrderReference.ticket == row.ticket,
@@ -222,6 +246,7 @@ def detail(db, acct, q):
         m.Plan.id.in_({ref.plan_id for ref in references} or {""}))) }
     return {
         **public(row, acct),
+        "position": describe(index, position) if position else None,
         "chart": chart_facts(db, acct, row) if row.kind == "closed" else None,
         "plan_references": [{"plan_id": ref.plan_id, "step_id": ref.step_id,
                              "relation": ref.relation, "evidence_kind": ref.evidence_kind,
@@ -237,9 +262,10 @@ def detail(db, acct, q):
 
 def realized_history(db, acct, q):
     days = defaultdict(Decimal)
+    account_ids = [item.id for item in acct] if isinstance(acct, (list, tuple)) else [acct.id]
     for ended, facts in db.execute(
         select(m.ArchiveOrder.ended, m.ArchiveOrder.facts).where(
-            m.ArchiveOrder.account_id == acct.id,
+            m.ArchiveOrder.account_id.in_(account_ids),
             m.ArchiveOrder.kind == "closed",
             m.ArchiveOrder.ended.is_not(None),
         )
@@ -288,7 +314,7 @@ def realized_history(db, acct, q):
         series="realized_pl",
         time_basis="broker_date",
         fees="source_pl",
-        currency=acct.identity.get("currency") or None,
+        currency="USD" if isinstance(acct, (list, tuple)) else acct.identity.get("currency") or None,
         start=day_ms(start),
         end=day_ms(end),
         years=years,

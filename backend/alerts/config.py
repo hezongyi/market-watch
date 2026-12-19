@@ -15,6 +15,10 @@ class Settings(BaseSettings):
     runtime_startup_grace_seconds: int = Field(default=60, ge=0, le=600)
     market_runtime_chart_alert_enabled: bool = True
     trading_runtime_enabled: bool = False
+    # Product-level limits for the explicit "market open" execution shortcut.
+    direct_entry_daily_limit: int = Field(default=2, ge=0, le=100)
+    direct_entry_risk_usd: str = "10"
+    direct_entry_account_risk_usd: str = "50"
     # Confirmed weekly policy: the Sunday 01:00 UTC window activates a candidate
     # the shadow report marked ready, without a per-switch approval.
     # ALERTS_SWITCH_AUTO_ACTIVATE_ENABLED (default: true).

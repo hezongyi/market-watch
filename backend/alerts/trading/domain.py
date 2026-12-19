@@ -23,9 +23,12 @@ def fail(code, message):
     raise CapabilityError(code, message)
 
 
-def order_hash(row):
+def order_hash(row, *, legacy=False):
     # Floating P&L and observation time must not invalidate a ticket edit.
-    return digest({k: row[k] for k in ("ticket", "symbol", "order_type", "lots", "open_price", "sl", "tp", "status")})
+    fields = {k: row[k] for k in ("ticket", "symbol", "order_type", "lots", "open_price", "sl", "tp", "status")}
+    if not legacy:
+        fields["opened"] = row.get("open_time") or row["broker_time"]
+    return digest(fields)
 
 
 def blockers(account, at):
@@ -47,6 +50,20 @@ def blockers(account, at):
     return result
 
 
+def check_order_grid(payload, rule):
+    tick = D(rule["tick_size"])
+    for key in ("price", "sl", "tp"):
+        value = payload.get(key)
+        if key in payload and value is None:
+            fail("INVALID_ARGUMENT", "Omit protection to preserve it; use decimal 0 to clear it")
+        if value is not None and (D(value) < 0 or D(value) % tick):
+            fail("PRICE_STEP", f"{key} violates tick size")
+    if payload.get("lots") is not None:
+        lots = D(payload["lots"])
+        if not D(rule["lot_min"]) <= lots <= D(rule["lot_max"]) or lots % D(rule["lot_step"]):
+            fail("LOT_STEP", "Quantity violates broker minimum/maximum/step")
+
+
 def check_intent(account, payload, at, *, risk_limit, preview_only=False):
     intent = Action.model_validate(payload)
     blocked = blockers(account, at)
@@ -57,9 +74,10 @@ def check_intent(account, payload, at, *, risk_limit, preview_only=False):
     if blocked:
         fail("NOT_READY", ", ".join(blocked))
     snap = account.snapshot
-    if intent.action == "open" and snap.get("reconcile_next_snapshot"):
+    from .supervision import adds_risk
+    if adds_risk(payload) and snap.get("reconcile_next_snapshot"):
         fail("DEPENDENCY_PENDING", "Waiting for a broker capture after the previous receipt")
-    if intent.action == "open" and snap.get("protection_conflicts"):
+    if adds_risk(payload) and snap.get("protection_conflicts"):
         fail("PROTECTION_CHANGED", "Broker protection differs from confirmed protection; new entries paused")
     rule = next((r for r in snap["instruments"] if r["symbol"] == intent.symbol), None)
     quote = snap["quotes"].get(intent.symbol)
@@ -81,42 +99,41 @@ def check_intent(account, payload, at, *, risk_limit, preview_only=False):
         if intent.action == "cancel" and ticket["status"] != "pending":
             fail("TICKET_CONFLICT", "Only pending orders can be cancelled")
     tick = D(rule["tick_size"])
-    for key in ("price", "sl", "tp"):
-        value = payload.get(key)
-        if key in payload and value is None:
-            fail("INVALID_ARGUMENT", "Omit protection to preserve it; use decimal 0 to clear it")
-        if value is not None and (D(value) < 0 or D(value) % tick):
-            fail("PRICE_STEP", f"{key} violates tick size")
-    if intent.lots is not None:
+    check_order_grid(payload, rule)
+    if intent.action == "close":
         lots = D(intent.lots)
-        if not D(rule["lot_min"]) <= lots <= D(rule["lot_max"]) or lots % D(rule["lot_step"]):
-            fail("LOT_STEP", "Quantity violates broker minimum/maximum/step")
-        if intent.action == "close":
-            left = D(ticket["lots"]) - lots
-            if left < 0 or (left and (left < D(rule["lot_min"]) or left % D(rule["lot_step"]))):
-                fail("LOT_REMAINDER", "Close would leave an invalid quantity")
+        left = D(ticket["lots"]) - lots
+        if left < 0 or (left and (left < D(rule["lot_min"]) or left % D(rule["lot_step"]))):
+            fail("LOT_REMAINDER", "Close would leave an invalid quantity")
     order_type = intent.order_type if intent.action == "open" else ticket["order_type"]
     buy = order_type.startswith("buy")
     market = ask if buy else bid
     price = D(intent.price) if intent.price is not None else D(ticket["open_price"])
-    reference = market if order_type in {"buy", "sell"} else price
+    reference = ((bid if buy else ask) if intent.action == "modify" else market) if order_type in {"buy", "sell"} else price
     distance = max(D(rule["stop_distance"]), D(rule["freeze_distance"]))
-    if intent.action in {"open", "modify"}:
+    tp_only = (intent.action == "modify" and intent.price is None and intent.sl is None
+               and intent.tp is not None and D(ticket["sl"]) > 0)
+    tighten_only = (intent.action == "modify" and intent.price is None and intent.tp is None
+                    and intent.sl is not None and D(ticket["sl"]) > 0
+                    and (D(intent.sl)-D(ticket["sl"])) * (1 if buy else -1) > 0)
+    if intent.action in {"open", "modify"} and not tp_only:
         tick_usd = usd_tick_value(account, rule, at)
         if intent.action == "modify":
             effective_sl = D(payload.get("sl", ticket["sl"]))
             entry = price if ticket["status"] == "pending" else D(ticket["open_price"])
             loss = max(D(0), (entry - effective_sl) * (1 if buy else -1)) / tick * tick_usd * D(ticket["lots"])
-            if effective_sl and (loss > D(intent.max_loss_usd) or loss > D(risk_limit)):
+            if effective_sl and not tighten_only and (loss > D(intent.max_loss_usd) or loss > D(risk_limit)):
                 fail("RISK_LIMIT", "Modified protection exceeds approved USD budget")
     if intent.action == "open":
         if order_type in {"buy", "sell"} and abs(price - market) > D(intent.max_deviation):
             fail("DEVIATION_LIMIT", "Execution quote moved beyond approved deviation")
-        if order_type in {"buy_limit", "sell_stop"} and market - price < distance:
+        if order_type in {"buy_limit", "sell_stop"} and (market <= price or market - price < distance):
             fail("PENDING_DISTANCE", "Pending price is too high/close")
-        if order_type in {"buy_stop", "sell_limit"} and price - market < distance:
+        if order_type in {"buy_stop", "sell_limit"} and (price <= market or price - market < distance):
             fail("PENDING_DISTANCE", "Pending price is too low/close")
     if intent.action in {"open", "modify"}:
+        if intent.action == "modify" and D(payload.get("sl", ticket["sl"])) <= 0:
+            fail("STOP_REQUIRED", "必须保留有效止损")
         for key in ("sl", "tp"):
             raw = payload.get(key, ticket[key] if ticket else "0")
             value = D(raw)
@@ -130,7 +147,7 @@ def check_intent(account, payload, at, *, risk_limit, preview_only=False):
             fail("RISK_LIMIT", "Initial risk exceeds approved USD budget")
         if D(rule["margin_per_lot"]) * D(intent.lots) > D(snap["free_margin"]):
             fail("MARGIN_LIMIT", "Insufficient observed free margin")
-    if intent.action in {"open", "modify"}:
+    if intent.action in {"open", "modify"} and not tp_only:
         from .equity import check_change
         check_change(account, intent, ticket, reference, rule, at)
         repair = (intent.action == "modify" and intent.price is None and intent.sl is not None and
@@ -147,7 +164,7 @@ def check_intent(account, payload, at, *, risk_limit, preview_only=False):
                 fail("ACCOUNT_RISK_UNKNOWN", "All active account exposure needs known protection/rules")
             total += (max(D(0), (D(row["open_price"]) - D(row["sl"])) * (1 if row["order_type"].startswith("buy") else -1)) /
                       D(contract["tick_size"]) * usd_tick_value(account, contract, at) * D(row["lots"]))
-        if total > D(risk_limit):
+        if not tighten_only and total > D(risk_limit):
             fail("ACCOUNT_RISK_LIMIT", "Cumulative protected exposure exceeds approved account limit")
     return {"symbol": intent.symbol, "quote": quote, "rule_version": rule["version"],
             "terminal_check_required": True, "account_risk_unknown": False}

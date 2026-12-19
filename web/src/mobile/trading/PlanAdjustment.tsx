@@ -1,0 +1,224 @@
+import { useEffect, useRef, useState } from "react";
+import { BadgeCheck, ChevronDown, LockKeyhole, LogIn, LogOut, ShieldCheck, TriangleAlert } from "lucide-react";
+import PlanTemplates from "./PlanTemplates";
+import PositionRules, {exitSteps, triggerNames, type Rule, type RuleContext} from "./PositionRules";
+import { ApiError, errorMessage } from "../../api";
+import { Button } from "../components/ui/button";
+import { Input } from "../components/ui/input";
+import { displayTime } from "../displayTime";
+import { trading, type AmendmentReview, type PendingAmendment, type Plan, type Recipe, type Spec, type Step } from "./trading";
+import { price } from "./format";
+
+type Props = {
+  summary(spec: Spec): React.ReactNode; plan: Plan; accountId: string; accountLabel: string; disabled: boolean; done(): void;
+  busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void;
+  attempt?: PendingAmendment;
+  remember(attempt?: PendingAmendment): Promise<void>;
+  ruleContext?:RuleContext;
+};
+
+type DraftRule = Rule & {stepId?: string; original?: Step; originalAction?: string};
+
+const messages: Record<string, string> = {
+  POSITION_CHANGED: "持仓或止损已变化，请先核对订单",
+  MANAGEMENT_CONFLICT: "持仓已交给其他计划",
+  ENTRY_LOCKED: "已成交入场不可修改",
+  QUOTE_STALE: "等待新报价后再试",
+  SHARE_UNEXECUTABLE: "平仓手数与余仓或最小手数不符",
+  PLAN_EXPIRED: "请延长管理期限",
+  RECONCILIATION_REQUIRED: "请等待上一笔指令确认",
+  UNSUPPORTED_RULE: "此计划包含暂不支持换版的规则",
+};
+
+export default function PlanAdjustment({plan, accountId, accountLabel, disabled, done, busyChanged, dirtyChanged, summary, attempt, remember, ruleContext}: Props) {
+  const pending = plan.approved_version !== plan.version;
+  const [draft, setDraft] = useState<Plan | undefined>(attempt?.draft ?? (pending ? plan : undefined));
+  const [uncertain,setUncertain] = useState(!!attempt);
+  const [version,setVersion] = useState(plan.version);
+  const [baseSpec,setBaseSpec] = useState(plan.spec);
+  const [extra,setExtra] = useState<DraftRule[]>([]);
+  const [editableIds,setEditableIds] = useState<string[]>([]);
+  const [template,setTemplate] = useState<{source: Pick<Recipe,"template_id"|"version">; count:number}>();
+  const [review, setReview] = useState<AmendmentReview | undefined>(attempt?.review);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [guard, setGuard] = useState("");
+  const [exit, setExit] = useState("");
+  const [share, setShare] = useState("50");
+  const [hours, setHours] = useState("");
+  const keys = useRef({save: crypto.randomUUID(), apply: attempt?.key ?? crypto.randomUUID()});
+  const request = useRef<Spec | undefined>(undefined);
+  useEffect(() => {
+    if (!attempt) return;
+    setDraft(attempt.draft);
+    setReview(attempt.review);
+    setUncertain(true);
+    keys.current.apply = attempt.key;
+  }, [attempt]);
+  function resetRequest() {
+    request.current=undefined;
+    keys.current={save:crypto.randomUUID(),apply:crypto.randomUUID()};
+    dirtyChanged?.(true);
+  }
+  function editDraft(saved:Plan) {
+    setVersion(saved.version);
+    if (pending && saved.version===plan.version) {
+      const approved=new Set(plan.approved_spec?.steps.map(s=>s.id));
+      const rules:DraftRule[]=[];
+      const entryId = saved.spec.steps.find(step=>step.intent.action==="open")?.id;
+      for (const s of saved.spec.steps) {
+        const i=s.intent,c=s.condition;
+        const brokerTp=i.action==="modify"&&i.tp!=null&&c?.kind==="immediate";
+        if(approved.has(s.id)||!c||(!brokerTp&&!c.managed_exit&&!["mt4_r_v1","mt4_exit_v1"].includes(c.source??""))
+          || (!brokerTp&&!c.managed_exit&&!["at_or_above","at_or_below"].includes(c.kind))||s.priority||s.targets?.length||s.trigger
+          || (c.source==="mt4_r_v1" && c.kind!=="at_or_above")
+          || !i.position_step || i.position_step!==entryId || (s.after && s.after!==entryId))continue;
+        const action=brokerTp?(Number(i.tp)?"broker_tp":"clear_tp"):i.original_fraction?"part":i.close_remaining?"all":i.action==="close"&&i.lots?"fixed":
+          i.sl_policy==="entry_break_even_v1"?"be":i.sl_policy==="confirmed_trail_v1"?"trail":i.sl?"stop":undefined;
+        if(!action)continue;
+        rules.push({stepId:s.id,value:c.threshold??"",unit:c.source==="mt4_r_v1"?"r":c.kind==="at_or_below"?"below":"above",
+          action,stop:i.sl,tp:i.tp,lots:i.lots,percent:i.original_fraction?String(Number(i.original_fraction)*100):"",afterEntry:!!s.after,
+          managed_kind:c.managed_exit?c.kind:undefined,managed_exit:c.managed_exit,retain_broker_tp:s.retain_broker_tp,
+          original:s,originalAction:action});
+      }
+      setExtra(rules);
+      setEditableIds(rules.flatMap(rule=>rule.original?[rule.original.id]:[]));
+      setBaseSpec(saved.spec);
+    }
+    resetRequest(); setDraft(undefined); setReview(undefined); setError("");
+  }
+  const entry = baseSpec.steps.find(s => s.intent.action === "open");
+  const holding = plan.broker_review?.orders.find(o => o.status === "position");
+  const invalid = [guard,exit,hours].some(v => v && (!/^\d+(\.\d{1,8})?$/.test(v) || Number(v) <= 0)) ||
+    (exit && (!/^\d+$/.test(share) || Number(share) < 1 || Number(share) > 100)) ||
+    (!hours && baseSpec.expires_at <= Date.now()) || Number(hours) > 8760;
+  function candidate(): Spec {
+    if (!entry) throw new Error("无法核对原始入场");
+    const {symbol,rule_version,max_loss_usd,max_spread,max_deviation} = entry.intent;
+    const base = {symbol,rule_version,max_loss_usd,max_spread,max_deviation,position_step:entry.id};
+    const restored = new Map<string,Step>();
+    const additions = extra.map(rule=>{
+      const original=rule.original;
+      const i=original?.intent ?? entry.intent;
+      const [change]=exitSteps([rule],{symbol:i.symbol,rule_version:i.rule_version,max_loss_usd:i.max_loss_usd,
+        max_spread:i.max_spread,max_deviation:i.max_deviation},entry.id);
+      const step:Step = {...original,...change,id:rule.stepId ?? crypto.randomUUID(),
+        module:change.intent.action==="modify"?"protection":"exit"};
+      if (original && rule.originalAction===rule.action) {
+        step.condition=change.condition;
+        step.intent={...original.intent,...change.intent};
+      }
+      if(original)restored.set(original.id,step);
+      return step;
+    });
+    const steps:Step[] = baseSpec.steps.flatMap(s => {
+      const edited=restored.get(s.id);
+      if(editableIds.includes(s.id))return edited?[edited]:[];
+      return [{...s,module:s.module ?? (s.intent.action==="modify"?"protection":s.intent.action==="close"?"exit":"entry")}];
+    });
+    const condition = (threshold:string) => ({kind:"at_or_above",source:"mt4_r_v1",threshold});
+    if (guard) steps.push({id:crypto.randomUUID(), after:entry.id, module:"protection", condition:condition(guard),
+      intent:{...base,action:"modify",sl_policy:"entry_break_even_v1"}});
+    if (exit) steps.push({id:crypto.randomUUID(), after:entry.id, module:"exit", condition:condition(exit),
+      intent:{...base,action:"close",original_fraction:String(Number(share)/100)}});
+    steps.push(...additions.filter((_,index)=>!extra[index].original));
+    const stepIds = new Set(steps.map(step=>step.id));
+    const source = baseSpec.template_source;
+    const templateSource = template ? {...template.source,instances:[additions.slice(0,template.count).map(step=>step.id)]}
+      : source?.instances?.every(group=>group.every(id=>stepIds.has(id))) ? source : undefined;
+    return {...baseSpec,schema_version:2,steps,template_source:templateSource,
+      expires_at:hours ? Date.now()+Math.round(Number(hours)*3600000) : baseSpec.expires_at};
+  }
+  async function run(action:"save"|"preview"|"apply") {
+    if (disabled || busy) return;
+    setBusy(true); busyChanged?.(true); setError("");
+    try {
+      if (action === "apply" && review && draft) {
+        await remember({draft,review,key:keys.current.apply});
+        await trading.apply(accountId,draft,review.review_digest,keys.current.apply);
+        await remember();
+        done(); return;
+      }
+      const saved = draft ?? await trading.save({account_id:accountId,plan_id:plan.id,expected_version:version,
+        idempotency_key:keys.current.save,spec:request.current ??= candidate()});
+      setDraft(saved); dirtyChanged?.(false);
+      if (action === "save") { done(); return; }
+      const result = await trading.review(accountId,saved.id);
+      if (result.version !== saved.version || result.digest !== saved.digest || result.approved_version !== saved.approved_version)
+        throw new Error("计划已更新，请返回详情重新打开");
+      if (result.issues.length) throw new Error(result.issues.map(code => messages[code] ?? code).join("、"));
+      if (!result.review_digest) throw new Error("缺少审阅依据，请刷新");
+      setReview(result);
+    } catch(e) {
+      const unknown=action==="apply" && (!(e instanceof ApiError) || e.status>=500 || e.status===408 || !!e.retryable);
+      setUncertain(unknown);
+      if(!unknown){await remember();setReview(undefined);}
+      setError(unknown?"批准结果尚未确认，请核对原请求，避免重复操作。":errorMessage(e));
+    }
+    finally { setBusy(false); busyChanged?.(false); }
+  }
+  const blocked = busy || disabled;
+  const immediate = review?.immediate.length;
+  const Icon = immediate ? TriangleAlert : BadgeCheck;
+  return <div className="mobile-trading plan-amend">
+    <header>{!draft && <Button variant="plain" disabled={busy} onClick={done}>返回详情</Button>}<strong>{review || draft ? "审阅修改" : "调整计划"}</strong>
+      <p>{accountLabel} · v{plan.approved_version} {draft ? "→ v"+draft.version : "· 当前版本保持生效"}</p></header>
+    {draft ? <>
+      {review && <section className="amend-banner" data-warn={!!immediate}><Icon size={20}/>
+        <div><strong>{immediate ? "生效后即可执行" : "当前没有即时动作"}</strong>
+        {review.steps.filter(s => s.state === "immediate").map(s =>
+          <p key={s.step_id}>{s.module === "protection" ? "收紧至 "+price(s.stop || review.entry) : "平仓 "+s.lots+" 手"}</p>)}
+        <p>#{review.ticket} · 余仓 {price(review.lots)} 手 · 已成交入场不会重复执行</p></div></section>}
+      {review && <section><strong>本次修改</strong><dl className="plan-sheet-facts">
+        {review.steps.filter(s => s.module !== "entry").map(s => <div key={s.step_id}>
+          <dt>{s.state === "preserved" ? "保留原止损" : s.state === "completed" ? "已完成" : s.change === "kept" ? "沿用" : "新增"} · {s.module === "protection" ? "保护" : "平仓"}</dt>
+          <dd>{s.tp!=null ? `TP ${price(s.current_tp)} → ${price(s.tp)} · 保留 SL ${price(s.stop)}`
+            : s.trigger_kind ? [triggerNames[s.trigger_kind],s.exit_condition?.candle?.timeframe,s.level].filter(Boolean).join(" ")
+            : `${s.side ?? ""} ${s.comparison ?? ""} ${price(s.level)}`}
+            <small>{s.module === "exit" ? `平仓 ${price(s.lots)} 手 · 预计余仓 ${price(s.remaining_lots)} 手`
+            : s.tp==null && "当前止损 "+price(s.stop || review.entry)}</small></dd>
+        </div>)}
+        {review.removed?.map(id => <div key={id}><dt>移除</dt><dd>{id}</dd></div>)}
+        <div><dt>管理至</dt><dd>{displayTime(draft.spec.expires_at)}</dd></div>
+      </dl></section>}
+      <details><summary>当前批准的规则</summary>{plan.approved_spec && summary(plan.approved_spec)}</details>
+      <details open={!review}><summary>修改后完整规则</summary>{summary(draft.spec)}</details>
+    </> : <>
+      <p>{holding?.symbol} · #{holding?.ticket} · 有效止损 {holding?.sl}</p>
+      <section className="amend-modules" onChange={resetRequest}>
+        <div><LogIn size={19}/><b>入场</b><span>已成交 · {price(holding?.lots)} 手</span><LockKeyhole size={16}/></div>
+        <details><summary><ShieldCheck size={19}/><b>保护</b><span>{guard ? guard+"R 保本" : "添加保本"}</span><ChevronDown size={16}/></summary>
+          <label>盈利达到多少 R 时移至入场价<Input inputMode="decimal" placeholder="例如 1" value={guard} onChange={e => setGuard(e.target.value)}/></label></details>
+        <details><summary><LogOut size={19}/><b>平仓</b><span>{exit ? exit+"R 平原仓 "+share+"%" : "添加减仓"}</span><ChevronDown size={16}/></summary>
+          <label>盈利达到多少 R<Input inputMode="decimal" placeholder="例如 2" value={exit} onChange={e => setExit(e.target.value)}/></label>
+          <label>平原仓比例 %<Input inputMode="numeric" value={share} onChange={e => setShare(e.target.value)}/></label></details>
+        <label>从现在起管理几小时<Input inputMode="decimal" value={hours} placeholder={"保留至 "+displayTime(baseSpec.expires_at)} onChange={e => setHours(e.target.value)}/></label>
+      </section>
+      {!template && <PlanTemplates accountId={accountId} disabled={blocked} apply={(source,rules)=>{
+        setTemplate({source:{template_id:source.template_id,version:source.version},count:rules.length});
+        setExtra(old=>[...rules,...old]);resetRequest();
+      }}/>}
+      <PositionRules fixed rules={extra} disabled={blocked} context={ruleContext} change={rules=>{
+        // Changing a template's action or membership makes the rules custom.
+        if(template && (rules.length < template.count || extra.slice(0,template.count).some((r,i)=>
+          r.unit!==rules[i]?.unit || r.action!==rules[i]?.action || r.afterEntry!==rules[i]?.afterEntry)))setTemplate(undefined);
+        const previous = new Map(extra.map(rule=>[rule.stepId,rule]));
+        setExtra((rules as DraftRule[]).map(rule=>{
+          const prior=previous.get(rule.stepId);
+          if(prior && (prior.unit!==rule.unit || prior.action!==rule.action || prior.afterEntry!==rule.afterEntry))
+            return {...rule,stepId:undefined};
+          return rule;
+        }));resetRequest();
+      }}/>
+      <p>沿用原始成交价和初始止损计算 1R。已有规则保留，留空的模块不会新增动作。</p>
+      {invalid && <p role="alert">请检查倍数、比例和管理期限。</p>}
+    </>}
+    {error && <p className="mobile-inline-error" role="alert">{error}</p>}
+    <footer className="trading-actions mobile-sheet-actions">
+      {draft && !uncertain && <Button disabled={busy} variant="outline" onClick={()=>editDraft(draft)}>返回调整</Button>}
+      {!draft && <Button variant="outline" disabled={blocked || !!invalid || !(guard || exit || hours || extra.length)} onClick={() => void run("save")}>保存草稿</Button>}
+      <Button disabled={blocked || (!draft && (!!invalid || !(guard || exit || hours || extra.length)))} onClick={() => void run(review ? "apply":"preview")}>
+        {uncertain ? "核对批准结果" : review ? "批准并应用" : "审阅修改"}</Button>
+    </footer>
+  </div>;
+}

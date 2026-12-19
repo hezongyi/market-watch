@@ -9,6 +9,9 @@ from .domain import ACTIVE, fail
 def bindings(spec):
     for step in spec["steps"]:
         condition = step.get("condition") or {}
+        candle = (condition.get("managed_exit") or {}).get("candle")
+        if candle:
+            yield candle
         for name in ("capture", "dynamic"):
             binding = condition.get(name)
             if binding and binding.get("revision_id"):

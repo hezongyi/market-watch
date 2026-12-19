@@ -17,6 +17,7 @@ export default function MobileSelect({
   items,
   disabled,
   id,
+  placeholder,
 }: {
   label: string;
   value: string;
@@ -24,6 +25,7 @@ export default function MobileSelect({
   items: { value: string; label: string }[];
   disabled?: boolean;
   id?: string;
+  placeholder?: string;
 }) {
   const host = useWatchOverlays();
   const popup = useRef<HTMLDivElement>(null);
@@ -41,7 +43,7 @@ export default function MobileSelect({
       onOpenChange={setOpen}
     >
       <SelectTrigger id={id} aria-label={label}>
-        <SelectValue>{items.find((item) => item.value === value)?.label}</SelectValue>
+        <SelectValue>{items.find((item) => item.value === value)?.label ?? placeholder}</SelectValue>
       </SelectTrigger>
       <SelectContent
         ref={popup}

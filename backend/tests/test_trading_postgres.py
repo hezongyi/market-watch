@@ -12,9 +12,9 @@ from alerts.config import settings
 from alerts.storage import Base
 from alerts.trading import bridge, service
 from alerts.trading import models as m
-from sqlalchemy import create_engine, inspect, select, text
+from sqlalchemy import create_engine, func, inspect, select, text
 from sqlalchemy.orm import sessionmaker
-from test_trading_commands import approved, snapshot
+from test_trading_commands import approved, intent, snapshot
 
 TRADING_TABLES = [t for t in Base.metadata.sorted_tables if t.name.startswith("trading_")]
 
@@ -159,6 +159,122 @@ def test_review_and_management_concurrency(pg):
             assert db.get(m.Account, ident).sequence == 31 + run * 30
 
 
+def test_mobile_state_read_does_not_wait_for_bridge_account_lock(pg, monkeypatch):
+    """The plan tab's broker snapshot read must remain available during bridge persistence."""
+    from time import perf_counter, sleep
+
+    from alerts import storage
+    from alerts.trading.api import router
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    engine, factory = pg
+    ident, _ = seed(engine, factory)
+    with factory.begin() as db:
+        db.add(m.Grant(account_id=ident, agent_id="mobile-session", write=True))
+    monkeypatch.setattr(storage, "Session", factory)
+    app = FastAPI()
+    app.include_router(router(lambda: None))
+    client = TestClient(app, base_url="https://testserver")
+
+    executor = ThreadPoolExecutor(max_workers=1)
+    try:
+        with factory.begin() as bridge_writer:
+            service.account(bridge_writer, ident)
+            start = perf_counter()
+            request = executor.submit(client.get, "/api/trading/state", params={"account_id": ident})
+            deadline = start + 0.45
+            while not request.done() and perf_counter() < deadline:
+                sleep(0.01)
+            finished_while_locked = request.done()
+            elapsed_ms = (perf_counter() - start) * 1000
+        response = request.result(timeout=1)
+        assert response.status_code == 200, response.text
+        assert finished_while_locked, "mobile state waited for the bridge's account lock"
+        assert elapsed_ms < 450
+    finally:
+        executor.shutdown(wait=True)
+
+
+def test_database_only_plan_writes_do_not_wait_for_bridge_account_lock(pg):
+    from time import perf_counter, sleep
+
+    from alerts.storage import now_ms
+    from alerts.trading import schemas as s
+
+    engine, factory = pg
+    ident, _ = seed(engine, factory)
+    spec = {"title": "Bridge-independent draft", "expires_at": now_ms() + 60_000,
+            "max_account_risk_usd": "400", "steps": [{"id": "entry", "intent": intent()}]}
+    create = s.SavePlan(account_id=ident, expected_version=0, idempotency_key="unlocked-create", spec=spec)
+    executor = ThreadPoolExecutor(max_workers=1)
+
+    def write(operation, query, name=None):
+        with factory.begin() as db:
+            acct = service.account_unlocked(db, ident, write=True, allow_unknown=True)
+            return service.idempotent(db, acct, query, operation, operation_name=name)
+
+    try:
+        with factory.begin() as bridge_writer:
+            service.account(bridge_writer, ident)
+            start = perf_counter()
+            request = executor.submit(write, service.save_plan, create, "save_plan")
+            deadline = start + 0.45
+            while not request.done() and perf_counter() < deadline:
+                sleep(0.01)
+            assert request.done(), "draft creation waited for the bridge's account lock"
+            draft = request.result(timeout=1)
+
+            update = s.SavePlan(account_id=ident, plan_id=draft["id"], expected_version=draft["version"],
+                idempotency_key="unlocked-edit", spec=spec)
+            start = perf_counter()
+            request = executor.submit(write, service.save_draft_plan, update, "save_plan")
+            deadline = start + 0.45
+            while not request.done() and perf_counter() < deadline:
+                sleep(0.01)
+            assert request.done(), "draft editing waited for the bridge's account lock"
+            edited = request.result(timeout=1)
+
+            archive = s.ControlPlan(account_id=ident, plan_id=draft["id"], version=edited["version"],
+                control="archive", idempotency_key="unlocked-archive")
+            start = perf_counter()
+            request = executor.submit(write, service.control_plan_archive, archive, "control_plan")
+            deadline = start + 0.45
+            while not request.done() and perf_counter() < deadline:
+                sleep(0.01)
+            assert request.done(), "draft archive waited for the bridge's account lock"
+            assert request.result(timeout=1)["state"] == "archived"
+    finally:
+        executor.shutdown(wait=True)
+
+
+def test_concurrent_unlocked_plan_create_is_idempotent(pg):
+    from alerts.storage import now_ms
+    from alerts.trading import schemas as s
+
+    engine, factory = pg
+    ident, _ = seed(engine, factory)
+    query = s.SavePlan(account_id=ident, expected_version=0, idempotency_key="same-draft-request",
+        spec={"title": "Concurrent draft", "expires_at": now_ms() + 60_000,
+              "max_account_risk_usd": "400", "steps": [{"id": "entry", "intent": intent()}]})
+    barrier = threading.Barrier(4)
+
+    def create(_):
+        barrier.wait(timeout=10)
+        with factory.begin() as db:
+            acct = service.account_unlocked(db, ident, write=True, allow_unknown=True)
+            return service.idempotent(db, acct, query, service.save_plan)
+
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        results = list(workers.map(create, range(4)))
+    assert all(result == results[0] for result in results)
+    with factory.begin() as db:
+        # ``seed`` creates one approved plan in addition to the single draft.
+        assert db.scalar(select(func.count()).select_from(m.Plan).where(m.Plan.account_id == ident)) == 2
+        assert db.scalar(select(func.count()).select_from(m.Request).where(
+            m.Request.account_id == ident, m.Request.key == query.idempotency_key)) == 1
+
+
 def test_terminal_millisecond_checkpoint_and_quote_with_full_display_pool(pg, monkeypatch):
     from alerts import mt4_continuation as mt
     from alerts.market_datasets import register_dataset
@@ -261,7 +377,7 @@ def test_predecessor_migration_preserves_market_and_is_repeatable(pg):
     command.upgrade(config, "head")
     command.upgrade(config, "head")
     with engine.connect() as connection:
-        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "bk66_oms_plan_history_merge"
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "bk69_oms_account_evidence"
         assert connection.scalar(text("SELECT value FROM preferences WHERE key='trading-fixture-kept'")) == {"kept": True}
         plan = connection.execute(text("SELECT enabled, next_run_at, revision FROM briefing_plans WHERE id='daily-morning'")).one()
         assert tuple(plan) == (False, None, 5)
@@ -275,3 +391,396 @@ def test_predecessor_migration_preserves_market_and_is_repeatable(pg):
     aid, _ = seed(engine, factory)
     with factory() as db:
         assert service.state(db, service.account(db, aid))["identity"]["environment"] == "demo"
+
+
+def test_concurrent_amendment_does_not_duplicate_authority(pg, tmp_path):
+    from conftest import trading_heartbeats
+    from test_trading_revisions import open_once
+
+    from adapters.mt4.agent.mock import MockTerminal
+
+    engine, factory = pg
+    Base.metadata.create_all(engine)
+    trading_heartbeats(factory)
+    snap = snapshot()
+    with factory.begin() as db:
+        acct = m.Account(identity=snap.identity.model_dump(), token_hash=bridge.digest_token("test"),
+            enabled=True, snapshot=snap.model_dump(), generation=1, observed_at=snap.captured_at, sequence=1)
+        db.add(acct)
+        db.flush()
+        aid = acct.id
+    terminal = MockTerminal(tmp_path / "demo.db", snap.model_dump())
+    q = open_once(factory, aid, terminal)
+    terminal.close()
+    barrier = threading.Barrier(4)
+
+    def apply(_):
+        barrier.wait(timeout=10)
+        with factory.begin() as db:
+            return service.idempotent(db, service.account(db, aid), q, service.apply_plan)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(apply, range(4)))
+    assert all(result == results[0] for result in results)
+    with factory.begin() as db:
+        assert db.scalar(select(m.Plan.approved_version)) == 2
+        assert list(db.scalars(select(m.Assignment.generation).where(m.Assignment.ended_at.is_(None)))) == [2]
+        assert len(list(db.scalars(select(m.Command)))) == 1
+
+
+def test_v23_upgrade_and_application_rollback_preserve_legacy_evidence(pg):
+    from alerts.trading.domain import digest, order_hash
+    from alerts.trading.schemas import PlanSpec
+    from test_trading_revisions import spec, steps
+
+    engine, factory = pg
+    config = Config("alembic.ini")
+    command.upgrade(config, "bk66_oms_plan_history_merge")
+    cases = ["instant", "rolling", "protect_pending", "break_even", "partial", "attached", "unknown", "archived"]
+    snap = snapshot()
+    with factory.begin() as db:
+        acct = m.Account(identity=snap.identity.model_dump(), token_hash=bridge.digest_token("compat"),
+            enabled=True, snapshot=snap.model_dump(), generation=1, observed_at=snap.captured_at, sequence=1)
+        db.add(acct)
+        db.flush()
+        aid = acct.id
+        for pid in cases:
+            entry, protect, _, half = steps()
+            for step in (entry, protect, half):
+                step.pop("module")
+            order = dict(ticket=pid, symbol="EURUSD", lots="0.10", order_type="sell", open_price="1.10000",
+                         sl="1.10300", tp="1.08000", broker_time="mock-native", status="position")
+            if pid in {"instant","archived"}:
+                order["broker_time"] = "2026.12.01 12:00:00"
+            body = dict(spec(), title=pid, steps=[entry])
+            evidence = {}
+            if pid in {"rolling", "protect_pending"}:
+                entry["condition"] = dict(kind="candle_capture", source="candle_capture_v1",
+                    capture=dict(composite_id="fixture", revision_id="fixture", calendar="utc",
+                                 timeframe="H4", max_chase_atr="0.1"))
+                entry["intent"].update(entry_policy="candle_capture_v1", sizing="risk_budget_usd_v1",
+                    price=None, tp=None, sl=None, order_type="sell_stop")
+                if pid == "rolling":
+                    order.update(status="pending", order_type="sell_stop")
+                evidence.update(ticket=pid, status="pending" if pid == "rolling" else "filled",
+                                filled=pid == "protect_pending", trigger_bar_start=1_800_000_000_000)
+            elif pid in {"partial", "break_even"}:
+                body["steps"].append(half if pid == "partial" else protect)
+            elif pid == "attached":
+                body["attached"] = dict(ticket=pid, symbol="EURUSD", expected_order_hash=order_hash(order))
+                protect.pop("after")
+                protect["intent"]["position_step"] = "holding"
+                body["steps"] = [protect]
+                evidence.update(anchor=order, filled=True, ticket=pid, status="managing")
+            PlanSpec.model_validate(body)
+            db.add(m.Plan(id=pid, account_id=aid, version=1, approved_version=1,
+                          state="archived" if pid == "archived" else "active"))
+            db.flush()
+            db.add(m.Revision(plan_id=pid, version=1, account_id=aid, spec=body, digest=digest(body),
+                              approved_at=snap.captured_at))
+            db.flush()
+            if evidence:
+                db.add(m.ConditionState(plan_id=pid, version=1, step_id="holding" if pid == "attached" else "entry",
+                                        evidence=evidence))
+            if pid != "attached":
+                db.add(m.Command(account_id=aid, plan_id=pid, version=1, step_id="entry", request_id=pid,
+                    state="unknown" if pid == "unknown" else "succeeded", payload=entry["intent"],
+                    intent_hash=digest(entry), expires_at=body["expires_at"],
+                    result=None if pid == "unknown" else {"order": order}))
+            if pid in {"partial", "break_even"}:
+                action = body["steps"][1]
+                result = {"order": {**order, "sl": "1.10000"}}
+                if pid == "partial":
+                    result = dict(order={**order, "lots":"0.05", "status":"closed"}, closed_lots="0.05",
+                                  remaining_order={**order, "lots":"0.05"}, remaining_ticket=pid)
+                db.add(m.Command(account_id=aid, plan_id=pid, version=1, step_id=action["id"], request_id=pid+"-2",
+                    state="succeeded", payload={**action["intent"], "ticket":pid, "lots":"0.05"},
+                    intent_hash=digest(action), expires_at=body["expires_at"], result=result))
+
+    def evidence_hash():
+        with engine.begin() as conn:
+            return {table: conn.scalar(text(f"SELECT md5(string_agg(t::text,',' ORDER BY t::text)) FROM {table} t"))
+                    for table in ("trading_accounts", "trading_plans", "trading_revisions", "trading_commands",
+                                  "trading_events", "trading_condition_states")}
+
+    original = evidence_hash()
+    command.upgrade(config, "head")
+    with factory.begin() as db:
+        acct = service.account(db, aid)
+        for pid in cases:
+            plan = service.plan(db, acct, pid)
+            view = service.plan_view(db, plan)
+            assert view["digest"] == digest(view["spec"])
+            assert view["approved_spec"] == view["spec"]
+            service.preview(db, acct, plan)
+        assert not db.scalar(select(m.RuleRun.id))
+        assert not db.scalar(select(m.Assignment.plan_id))
+    assert evidence_hash() == original
+    from scripts.oms_history_links import audit
+
+    with factory.begin() as db:
+        result = audit(db, aid)
+        assert result["plans"] == 8 and result["pending"] == 1 and len(result["candidates"]) == 2
+        assert not db.scalar(select(m.PlanOrderReference))
+    cursor = None
+    while True:
+        with factory.begin() as db:
+            cursor = audit(db, aid, after=cursor, limit=1, apply=True)["next"]
+        if not cursor:
+            break
+    with factory.begin() as db:
+        assert audit(db, aid, apply=True)["inserted"] == 0
+        assert set(db.scalars(select(m.PlanOrderReference.plan_id))) == {"instant","archived"}
+        assert not db.scalar(select(m.Assignment)) and not db.scalar(select(m.Position))
+    assert evidence_hash() == original
+    # Simulate failure before committing a new manager. Old readers retain all facts.
+    with factory() as db:
+        db.add(m.TradingGroup(account_id=aid, symbol="EURUSD", direction="sell"))
+        db.flush()
+        db.rollback()
+    with factory.begin() as db:
+        assert not db.scalar(select(m.TradingGroup.id))
+        assert len(list(db.scalars(select(m.Plan)))) == len(cases)
+    assert evidence_hash() == original
+
+    from alerts.capabilities.context import CapabilityError
+    from alerts.trading import positions
+    from alerts.trading import schemas as s
+    from conftest import trading_heartbeats
+    from test_trading_handoff import external_spec, prepare
+
+    trading_heartbeats(factory)
+    with factory.begin() as db:
+        acct = service.account(db, aid)
+        fresh = snapshot()
+        order = db.get(m.ConditionState, ("attached", 1, "holding")).evidence["anchor"]
+        acct.snapshot = {**fresh.model_dump(), "orders":[order]}
+        acct.observed_at = fresh.captured_at
+        db.scalar(select(m.Command).where(m.Command.plan_id=="unknown")).state = "rejected"
+        db.flush()
+        assert not positions.list_positions(db, acct, s.PositionQuery(account_id=aid,available=True))["items"]
+        from alerts.trading.manual import impact
+        direct = steps()[1]
+        direct.pop("after")
+        direct["intent"].pop("position_step")
+        direct["intent"].pop("sl_policy")
+        direct["intent"].update(ticket=order["ticket"],expected_order_hash=order_hash(order),sl="1.10200")
+        with pytest.raises(CapabilityError) as blocked:
+            impact(db,acct,s.Step.model_validate(direct))
+        assert blocked.value.code=="MANAGEMENT_CONFLICT"
+        spec_b = external_spec([order])
+        draft = service.save_plan(db,acct,s.SavePlan(account_id=aid,expected_version=0,
+            idempotency_key="conflict",spec=spec_b))
+        assert "MANAGEMENT_CONFLICT" in service.preview(db,acct,db.get(m.Plan,draft["id"]))["issues"]
+        def control(value):
+            return service.control_plan(db,acct,s.ControlPlan(account_id=aid,plan_id="attached",
+                version=1,control=value,idempotency_key=value))
+        control("stop_management")
+        db.flush()
+        service.apply_plan(db,acct,prepare(db,acct,spec_b))
+        with pytest.raises(CapabilityError) as conflict:
+            control("activate")
+        assert conflict.value.code=="MANAGEMENT_CONFLICT"
+
+
+def test_competing_position_transfers(pg, tmp_path, monkeypatch):
+    from alerts.capabilities.context import CapabilityError
+    from alerts.trading import positions
+    from alerts.trading.schemas import PositionQuery
+    from conftest import trading_heartbeats
+    from test_trading_handoff import handoff, prepare, transfer_spec
+
+    from adapters.mt4.agent.mock import MockTerminal
+
+    engine, factory = pg
+    Base.metadata.create_all(engine)
+    trading_heartbeats(factory)
+    snap = snapshot()
+    with factory.begin() as db:
+        acct = m.Account(identity=snap.identity.model_dump(), token_hash=bridge.digest_token("test"),
+            enabled=True, snapshot=snap.model_dump(), generation=1, observed_at=snap.captured_at, sequence=1)
+        db.add(acct)
+        db.flush()
+        aid = acct.id
+    terminal = MockTerminal(tmp_path / "demo.db", snap.model_dump())
+    first, second = handoff(factory, aid, terminal)
+    terminal.close()
+    with factory.begin() as db:
+        acct = service.account(db, aid)
+        item, = positions.list_positions(db, acct, PositionQuery(account_id=aid))["items"]
+        proposals = [prepare(db, acct, transfer_spec(item)) for _ in range(2)]
+    # Abort after the old interval was closed and flushed, before commit.
+    original_event = service.event
+
+    def interrupt(db, acct, kind, *args, **kwargs):
+        if kind == "position_transferred":
+            db.flush()
+            assert not db.scalar(select(m.Assignment).where(m.Assignment.plan_id == second.plan_id,
+                                                           m.Assignment.ended_at.is_(None)))
+            raise RuntimeError("interrupt transfer")
+        return original_event(db, acct, kind, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "event", interrupt)
+        with pytest.raises(RuntimeError, match="interrupt transfer"), factory.begin() as db:
+            service.idempotent(db, service.account(db, aid), proposals[0], service.apply_plan)
+    with factory.begin() as db:
+        owner, = db.scalars(select(m.Assignment).where(m.Assignment.ended_at.is_(None)))
+        assert owner.plan_id == second.plan_id and owner.generation == 3
+        assert db.get(m.Plan, second.plan_id).state == "active"
+    barrier = threading.Barrier(2)
+
+    def apply(q):
+        barrier.wait(timeout=10)
+        try:
+            with factory.begin() as db:
+                return service.idempotent(db, service.account(db, aid), q, service.apply_plan)["id"]
+        except CapabilityError as error:
+            assert error.code == "REVIEW_CHANGED"
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(apply, proposals))
+    assert results.count(None) == 1
+    with factory.begin() as db:
+        owner, = db.scalars(select(m.Assignment).where(m.Assignment.ended_at.is_(None)))
+        assert owner.generation == 4 and owner.plan_id in results
+        winner = next(q for q in proposals if q.plan_id == owner.plan_id)
+        replay = service.idempotent(db, service.account(db, aid), winner, service.apply_plan)
+        assert replay["id"] == owner.plan_id
+        assert len(list(db.scalars(select(m.Assignment)))) == 4
+        assert all(db.get(m.Plan, q.plan_id).state == "transferred" for q in (first, second))
+        assert len(list(db.scalars(select(m.Command)))) == 2
+
+
+def test_account_scoped_evidence_after_bk68(pg):
+    from sqlalchemy.exc import IntegrityError
+
+    engine,factory=pg
+    cfg=Config("alembic.ini")
+    command.upgrade(cfg,"bk68_oms_templates")
+    # Historical revisions use current ORM tables on a fresh install. Recreate
+    # the constraint layout of an already deployed bk68 database.
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE trading_position_orders DROP CONSTRAINT IF EXISTS fk_position_orders_command_account"))
+        conn.execute(text("ALTER TABLE trading_position_orders DROP CONSTRAINT IF EXISTS fk_position_orders_archive_account"))
+        conn.execute(text("ALTER TABLE trading_rule_runs DROP CONSTRAINT IF EXISTS fk_rule_runs_command_account"))
+        conn.execute(text("ALTER TABLE trading_commands DROP CONSTRAINT IF EXISTS uq_trading_commands_account_id"))
+        conn.execute(text("ALTER TABLE trading_archive_orders DROP CONSTRAINT IF EXISTS uq_trading_archive_orders_account_id"))
+    with factory.begin() as db:
+        for aid in ("a","b"):
+            db.add(m.Account(id=aid,identity={"login":aid},token_hash=bridge.digest_token(aid),snapshot={}))
+            db.flush()
+            db.add(m.Plan(id=aid,account_id=aid,state="active",version=1,approved_version=1))
+            db.flush()
+            db.add(m.Revision(account_id=aid,plan_id=aid,version=1,spec={},digest="a"*64))
+            db.flush()
+        db.add(m.TradingGroup(id="g",account_id="a",symbol="EURUSD",direction="sell"))
+        db.flush()
+        db.add(m.Position(id="p",account_id="a",group_id="g",ticket="1",anchor={},origin_key="o",remaining_lots="1"))
+        db.add(m.Command(id="cmd",plan_id="b",account_id="b",version=1,step_id="entry",state="succeeded",
+                         request_id="q",expires_at=0,intent_hash="a"*64,payload={}))
+        db.add(m.ArchiveOrder(id="arch",account_id="b",ticket="1",kind="closed",symbol="EURUSD",facts={}))
+    command.upgrade(cfg,"head")
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "bk69_oms_account_evidence"
+    for field,model in [
+        ("fk_position_orders_command_account",m.PositionOrder(account_id="a",position_id="p",command_id="cmd",
+            ticket="1",symbol="EURUSD",facts={})),
+        ("fk_position_orders_archive_account",m.PositionOrder(account_id="a",position_id="p",archive_id="arch",
+            ticket="1",symbol="EURUSD",facts={})),
+        ("fk_rule_runs_command_account",m.RuleRun(account_id="a",plan_id="a",version=1,original_version=1,
+            rule_id="r",target_id="a",command_id="cmd")),
+    ]:
+        with pytest.raises(IntegrityError) as exc, factory.begin() as db:
+            db.add(model)
+            db.flush()
+        assert exc.value.orig.diag.constraint_name==field
+
+
+def test_bk68_repairs_missing_pending_fill_and_remainder_links(pg):
+    from alerts.trading import positions
+    from alerts.trading.handoff import verified_order
+
+    _, factory = pg
+    cfg = Config("alembic.ini")
+    command.upgrade(cfg, "bk68_oms_templates")
+    pending = dict(ticket="1", symbol="EURUSD", order_type="sell_stop", lots="0.10",
+        open_price="1.10000", sl="1.10400", tp="0", status="pending", broker_time="2026.12.15 10:00:00")
+    fill = dict(pending, order_type="sell", status="position", broker_time="2026.12.15 10:10:00")
+    remainder = dict(fill, ticket="2", lots="0.05")
+    with factory.begin() as db:
+        acct = m.Account(id="legacy",identity={"login":"demo"},token_hash=bridge.digest_token("demo"),
+            snapshot={"orders":[remainder], "history":[]})
+        db.add(acct)
+        db.flush()
+        db.add(m.Plan(id="legacy",account_id=acct.id,state="active",version=1,approved_version=1))
+        db.flush()
+        db.add(m.Revision(account_id=acct.id,plan_id="legacy",version=1,spec={},digest="a"*64))
+        db.add(m.TradingGroup(id="old-group",account_id=acct.id,symbol="EURUSD",direction="sell"))
+        db.flush()
+        for key,action,result in [
+            ("open","open",{"order":pending}),
+            ("reduce","close",{"closed_lots":"0.05","remaining_ticket":"2","remaining_order":remainder}),
+            ("modify","modify",{"order":remainder}),
+        ]:
+            db.add(m.Command(id=key,plan_id="legacy",account_id=acct.id,version=1,step_id=key,
+                state="succeeded",request_id=key,expires_at=0,intent_hash="a"*64,
+                payload={"action":action,"ticket":"1","lots":"0.05"},result=result))
+        db.flush()
+        db.add(m.Event(account_id=acct.id,plan_id="legacy",command_id="open",source_key="fill:open",
+            kind="broker_entry_filled",payload={"order":fill}))
+        db.add(m.Position(id="old-position",account_id=acct.id,source_plan_id="legacy",group_id="old-group",
+            ticket="2",anchor=fill,origin_key="open",remaining_lots="0.05"))
+        db.flush()
+        db.add(m.PositionOrder(account_id=acct.id,position_id="old-position",command_id="modify",
+            ticket="2",symbol="EURUSD",opened=remainder["broker_time"],facts={"action":"modify","order":remainder}))
+    command.upgrade(cfg,"head")
+    with factory.begin() as db:
+        acct = db.get(m.Account, "legacy")
+        for _ in range(2):
+            positions.restore_missing_legacy_links(db,acct)
+        assert set(db.scalars(select(m.PositionOrder.command_id))) == {"open","reduce","modify"}
+        assert verified_order(db,acct,db.get(m.Position,"old-position"))["ticket"] == "2"
+
+
+def test_deferred_approval_and_worker_dispatch_are_serialized(pg):
+    from alerts.trading import management
+    from conftest import trading_heartbeats
+    from test_trading_entry_modes import pending_spec, prepare_deferred, start_deferred
+
+    engine, factory = pg
+    Base.metadata.create_all(engine)
+    trading_heartbeats(factory)
+    snap = snapshot()
+    with factory.begin() as db:
+        acct = m.Account(identity=snap.identity.model_dump(), token_hash=bridge.digest_token("prepared-fixture"),
+                         enabled=True, snapshot={**snap.model_dump(), "ea_online": False},
+                         observed_at=snap.captured_at, generation=1, sequence=1)
+        db.add(acct)
+        db.flush()
+        aid = acct.id
+        approved_plan = prepare_deferred(db, acct, pending_spec())
+    with factory.begin() as db:
+        acct = service.account(db, aid)
+        assert approved_plan["entry_preparation"]["started_at"] is None
+        assert not db.scalar(select(m.Command.id))
+        start_deferred(db, acct, approved_plan)
+        acct.snapshot = snap.model_dump()
+
+    gate = threading.Barrier(2)
+
+    def tick_and_dispatch():
+        gate.wait(timeout=10)
+        with factory.begin() as db:
+            acct = service.account(db, aid)
+            management.tick(db, acct)
+            return bridge.dispatch(db, acct, 1)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        frames = list(pool.map(lambda _: tick_and_dispatch(), range(2)))
+    assert sum(frame is not None for frame in frames) == 1
+    with factory() as db:
+        cmd, = db.scalars(select(m.Command)).all()
+        assert cmd.plan_id == approved_plan["id"] and cmd.state == "dispatched"
+        assert cmd.generation == 1

@@ -128,8 +128,8 @@ def full_legacy_upgrade(engine, monkeypatch):
             consume(db, ident, sample(i, price), detected_at=i*300_000)
         assert db.get(ChartAlert, ident).status == "completed"
         assert len(list(db.scalars(select(SignalRow).where(SignalRow.chart_alert_id == ident)))) == 3
-    # The latest additive migration protects imported broker records first.
-    with pytest.raises(RuntimeError, match="Retain imported broker records"):
+    # The latest additive migration preserves account-scoped broker evidence.
+    with pytest.raises(RuntimeError, match="Keep account-scoped evidence constraints"):
         command.downgrade(alembic, "r19_native_history_loads")
     with engine.connect() as connection:
         assert connection.scalar(text("SELECT count(*) FROM signals")) == 4

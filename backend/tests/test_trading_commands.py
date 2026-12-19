@@ -11,11 +11,14 @@ from alerts.trading import bridge, service
 from alerts.trading import models as m
 from alerts.trading import schemas as s
 from alerts.trading.domain import check_intent, digest, order_hash
+from sqlalchemy import select
 
 
 def snapshot():
     at = now_ms()
-    return s.Snapshot(broker_credit="0", closed_net="0", cash_operations=[], broker_clock=at // 1000, identity={"broker": "mock", "server": "demo", "login": "123456",
+    return s.Snapshot(ticket_identity_v1=True, file_ticket_identity_v1=True, pending_fill_identity_v1=True,
+        pending_expiry_v1=True, split_pending_expiry_v1=True, pending_expiry_receipt_v1=True,
+        broker_credit="0", closed_net="0", cash_operations=[], broker_clock=at // 1000, identity={"broker": "mock", "server": "demo", "login": "123456",
         "environment": "demo", "currency": "USD", "terminal_id": "isolated-mock"},
         sequence=1, captured_at=at, ea_online=True, broker_online=True, trading_allowed=True,
         balance="10000", equity="10000", free_margin="10000", instruments=[{
@@ -71,7 +74,38 @@ def test_unapproved_and_assistant_cannot_approve(database, account_id):
     assert not any("approv" in name for name in names)
 
 
-def test_active_plans_are_returned_before_ended_uuid_pages(database, account_id):
+@pytest.mark.parametrize("expired", [False, True])
+def test_archive_unapproved_draft_preserves_history(database, account_id, expired):
+    with database.begin() as db:
+        a = service.account(db, account_id)
+        p = draft(db, a)
+        rev = db.get(m.Revision, (p["id"], 1))
+        if expired:
+            rev.spec = {**rev.spec, "expires_at": now_ms() - 1}
+            rev.digest = digest(rev.spec)
+        q = s.ControlPlan(account_id=a.id, plan_id=p["id"], version=1,
+                          control="archive", idempotency_key="archive")
+        with pytest.raises(CapabilityError, match="版本已变更"):
+            service.idempotent(db, a, q.model_copy(update={"version": 2}), service.control_plan)
+        result = service.idempotent(db, a, q, service.control_plan)
+        assert result["state"] == "archived"
+        assert result["spec"] == rev.spec
+        assert result["approved_version"] is None and result["commands"] == []
+        assert service.idempotent(db, a, q, service.control_plan) == result
+        events = list(db.scalars(select(m.Event).where(m.Event.plan_id == p["id"], m.Event.kind == "plan_archived")))
+        assert [event.payload for event in events] == [{"version": 1}]
+        confirm = s.ApprovePlan(account_id=a.id, plan_id=p["id"], version=1,
+                               digest=rev.digest, idempotency_key="approve")
+        with pytest.raises(CapabilityError, match="计划已归档"):
+            service.approve_plan(db, a, confirm)
+        with pytest.raises(CapabilityError, match="计划已归档"):
+            service.apply_plan(db, a, s.ApplyPlan(**confirm.model_dump(), approved_version=0, review_digest="a" * 64))
+        with pytest.raises(CapabilityError, match="计划已归档"):
+            service.save_plan(db, a, s.SavePlan(account_id=a.id, plan_id=p["id"], expected_version=1,
+                spec={**p["spec"], "expires_at": now_ms() + 60_000}, idempotency_key="edit"))
+
+
+def test_archived_plans_are_left_for_history_not_daily_pages(database, account_id):
     spec = {"title": "fixture", "expires_at": now_ms() + 60_000,
             "max_account_risk_usd": "5", "steps": []}
     with database.begin() as db:
@@ -86,9 +120,32 @@ def test_active_plans_are_returned_before_ended_uuid_pages(database, account_id)
             spec=spec, digest=digest([active_id]), approved_at=now_ms()))
     with database.begin() as db:
         result = service.state(db, service.account(db, account_id))
-        assert result["page"]["plans_total"] == 22
-        assert result["page"]["next_plan_offset"] == 20
+        assert result["page"]["plans_total"] == 1
+        assert result["page"]["next_plan_offset"] is None
         assert result["plans"][0]["id"] == active_id
+
+
+def test_rejected_entry_is_returned_before_generic_active_plans(database, account_id):
+    spec = {"title": "fixture", "expires_at": now_ms() + 60_000,
+            "max_account_risk_usd": "5", "steps": []}
+    with database.begin() as db:
+        for index in range(20):
+            plan_id = f"00000000-0000-0000-0000-{index:012d}"
+            db.add(m.Plan(id=plan_id, account_id=account_id, version=1, approved_version=1, state="active"))
+            db.add(m.Revision(plan_id=plan_id, version=1, account_id=account_id,
+                spec=spec, digest=digest([plan_id])))
+        rejected_id = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+        db.add(m.Plan(id=rejected_id, account_id=account_id, version=1, approved_version=1, state="stopped"))
+        db.add(m.Revision(plan_id=rejected_id, version=1, account_id=account_id,
+            spec=spec, digest=digest([rejected_id]), approved_at=now_ms()))
+        db.add(m.Command(id="rejected-entry", account_id=account_id, request_id="rejected-entry",
+            plan_id=rejected_id, version=1, step_id="entry", intent_hash=digest("rejected-entry"),
+            payload={"action": "open", "symbol": "EURUSD", "order_type": "buy"},
+            state="rejected", generation=1, expires_at=now_ms(), result={"code": "RISK_LIMIT"}))
+    with database.begin() as db:
+        result = service.state(db, service.account(db, account_id))
+        assert result["page"]["plans_total"] == 21
+        assert rejected_id in {plan["id"] for plan in result["plans"]}
 
 
 def test_http_mcp_retry_has_one_durable_command(database, account_id):
@@ -286,3 +343,115 @@ def test_modify_checks_other_positions_and_explicit_clear_policy(database, accou
         payload['protection_policy'] = 'explicit_clear_sl_demo_v1'
         with pytest.raises(CapabilityError, match='止损'):
             check_intent(acct, payload, now_ms(), risk_limit='400')
+
+
+def test_overview_totals_are_not_first_page_counts(database,account_id,monkeypatch):
+    from alerts.trading import supervision
+    from test_trading_handoff import external_order
+
+    calls=[]
+    monkeypatch.setattr(supervision,"unavailable",lambda db,spec,account_id:calls.append(account_id))
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        acct.snapshot={**acct.snapshot,"orders":[external_order(str(i)) for i in range(201)]+[
+            dict(external_order("999"),status="pending",order_type="sell_stop")]}
+        for i in range(23):
+            p=m.Plan(id=f"p{i}",account_id=account_id,version=1,approved_version=1,state="active")
+            db.add(p)
+            db.add(m.Revision(plan_id=p.id,version=1,account_id=account_id,digest=digest([p.id]),
+                spec=dict(title="test",expires_at=now_ms()+60000,steps=[])))
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        result=service.state(db,acct,s.StateQuery(account_id=account_id,plan_offset=20,order_offset=200))
+        assert len(result["plans"])==3 and len(result["snapshot"]["orders"])==2
+        assert result["page"]["watching_total"]==23 and len(calls)==4
+        assert result["page"]["positions_total"]==201 and result["page"]["pending_total"]==1
+
+
+@pytest.mark.parametrize("mode", ["ok","reused","missing"])
+def test_legacy_ticket_approval_requires_preexisting_opening(database,account_id,mode):
+    from alerts.trading import archive
+
+    order=dict(ticket="42",symbol="EURUSD",lots="0.10",order_type="buy_limit",open_price="1.09900",
+        sl="1.09000",tp="1.12000",status="pending",broker_time="2026.12.01 10:00:00")
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        acct.snapshot={**acct.snapshot,"orders":[order]}
+        if mode!="missing":
+            archive.capture(db,acct,acct.snapshot,{})
+        cancel={k:v for k,v in intent().items() if k in
+            {"symbol","rule_version","max_loss_usd","max_spread","max_deviation"}}
+        cancel.update(action="cancel",ticket="42",expected_order_hash=order_hash(order,legacy=True))
+        body=dict(title="Legacy",expires_at=now_ms()+300000,max_account_risk_usd="400",
+            steps=[dict(id="cancel",intent=cancel)])
+        plan=m.Plan(account_id=acct.id,version=1,approved_version=1,state="approved")
+        db.add(plan)
+        db.flush()
+        rev=m.Revision(plan_id=plan.id,version=1,account_id=acct.id,spec=body,digest=digest(body),approved_at=now_ms())
+        db.add(rev)
+        db.flush()
+        q=s.SubmitCommand(account_id=acct.id,plan_id=plan.id,version=1,step_id="cancel",idempotency_key="legacy")
+        if mode=="reused":
+            acct.snapshot={**acct.snapshot,"orders":[dict(order,broker_time="2026.12.02 10:00:00")]}
+        if mode!="ok":
+            with pytest.raises(CapabilityError) as conflict:
+                service.submit_command(db,acct,q)
+            assert conflict.value.code=="TICKET_CONFLICT"
+            return
+        service.submit_command(db,acct,q)
+        frame=bridge.dispatch(db,acct,1)
+        assert frame["payload"]["expected_order_hash"]==order_hash(order)
+        assert rev.digest==digest(rev.spec) and cancel["expected_order_hash"]==order_hash(order,legacy=True)
+
+
+@pytest.mark.parametrize("capability", ["ticket_identity_v1", "pending_fill_identity_v1", "file_ticket_identity_v1"])
+def test_mixed_executor_versions_cannot_open_without_protection_capability(database,account_id,capability):
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        cmd=service.submit_command(db,acct,approved(db,acct))
+        acct.snapshot={**acct.snapshot,capability:False}
+        assert not bridge.dispatch(db,acct,1)
+        assert db.get(m.Command,cmd["id"]).state=="rejected"
+
+
+def test_reconnected_dispatch_waits_for_this_generation(database, account_id):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        command = service.submit_command(db, acct, approved(db, acct))
+        acct.observed_at = 0
+        generation = bridge.connect(db, acct, "test-token")
+        assert bridge.dispatch(db, acct, generation) is None
+        assert db.get(m.Command, command["id"]).state == "accepted"
+        bridge.sync(db, acct, generation, snapshot().model_copy(update={"ticket_identity_v1": False}))
+        assert bridge.dispatch(db, acct, generation) is None
+        assert db.get(m.Command, command["id"]).state == "rejected"
+
+
+def test_old_cancellation_history_without_opening_identity_stays_unknown(database, account_id):
+    pending = {"ticket": "42", "symbol": "EURUSD", "lots": "0.10", "order_type": "buy_limit",
+               "status": "pending", "open_price": "1.09900", "sl": "1.09000", "tp": "1.12000",
+               "broker_time": "2026.12.01 10:00:00", "open_time": "2026.12.01 10:00:00"}
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        acct.snapshot = {**acct.snapshot, "orders": [pending]}
+        request = approved(db, acct)
+        rev = db.get(m.Revision, (request.plan_id, 1))
+        cancel = {k: v for k, v in intent().items() if k in
+                  {"symbol", "rule_version", "max_loss_usd", "max_spread", "max_deviation"}}
+        cancel.update(action="cancel", ticket="42", expected_order_hash=order_hash(pending))
+        rev.spec = {**rev.spec, "steps": [{"id": "entry", "intent": cancel}]}
+        command = service.submit_command(db, acct, request)
+        assert bridge.dispatch(db, acct, 1)
+        row = db.get(m.Command, command["id"])
+        row.payload = {k: v for k, v in row.payload.items() if k != "expected_identity"}
+        acct.observed_at = 0
+        generation = bridge.connect(db, acct, "test-token")
+        for _ in range(2):
+            bridge.receipt(db, acct, generation, s.Receipt(command_id=row.id, state="succeeded", evidence={
+                "broker_verified": True, "journal_recovered": True, "intent_hash": digest(row.payload),
+                "reason": "cancellation confirmed by broker history",
+                "order": {**pending, "status": "cancelled", "broker_time": "2026.12.01 11:00:00"},
+            }))
+            assert row.state == "unknown"
+            assert row.result["confirmation_violations"] == ["legacy_cancellation_identity_missing"]
+        assert bridge.dispatch(db, acct, generation) is None

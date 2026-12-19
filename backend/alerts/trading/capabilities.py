@@ -3,7 +3,8 @@
 from ..capabilities.models import Empty, Record
 from ..capabilities.registry import Capability
 from ..storage import transaction
-from . import archive_query, equity, monthly, plan_history, service
+from . import archive_query, equity, monthly, plan_history, positions, service, templates
+from . import models as m
 from . import schemas as s
 
 
@@ -17,7 +18,19 @@ def register(registry):
     registry.register(Capability("trading_list_accounts", "List only accounts granted to this credential. "
                                  "Use the explicit account id on all plan and command calls.",
                                  Empty, Record, frozenset({"trading:read"}), "read", list_accounts))
+    def save_template(ctx, q, db=None):
+        if db is None:
+            with transaction() as session:
+                return save_template(ctx,q,session)
+        acct = service.account_unlocked(db,q.account_id,ctx,write=True)
+        return templates.save_template(db,acct,q,ctx.agent_id)
+
+    registry.register(Capability("trading_save_template","Save a reusable module or plan recipe, or archive it. No execution.",
+        s.SaveTemplate, Record, frozenset({"trading:write"}), "write", save_template))
     entries = [
+        ("trading_list_templates", s.TemplateQuery, "read", templates.list_templates),
+        ("trading_list_positions", s.PositionQuery, "read", positions.list_positions),
+        ("trading_get_group", s.GroupQuery, "read", positions.get_group),
         ("trading_archive_orders", s.ArchiveQuery, "read", archive_query.orders),
         ("trading_plan_history", s.PlanHistoryQuery, "read", plan_history.history),
         ("trading_archive_detail", s.ArchiveDetail, "read", archive_query.detail),
@@ -34,12 +47,39 @@ def register(registry):
         ("trading_control_plan", s.ControlPlan, "write", lambda db, a, q: service.idempotent(db, a, q, service.control_plan)),
     ]
     for name, model, effect, operation in entries:
-        def handler(ctx, q, db=None, *, op=operation, write=effect == "write"):
-            if op in (archive_query.orders, archive_query.detail, monthly.history, monthly.orders, equity.history, plan_history.history):
+        def handler(ctx, q, db=None, *, op=operation, write=effect == "write", capability_name=name):
+            if not write or op in (templates.list_templates, positions.list_positions, positions.get_group, archive_query.orders, archive_query.detail, monthly.history, monthly.orders, equity.history, plan_history.history):
                 if db is not None:
                     return op(db, service.review_account(db, q.account_id, ctx), q)
                 with transaction() as session:
                     return op(session, service.review_account(session, q.account_id, ctx), q)
+            if capability_name == "trading_save_plan":
+                def save_plan(session):
+                    acct = service.account_unlocked(session, q.account_id, ctx, write=True, allow_unknown=True)
+                    if service.is_unapproved_draft(session, acct, q.plan_id, q.spec):
+                        operation = service.save_plan if q.plan_id is None else service.save_draft_plan
+                        return service.idempotent(session, acct, q, operation, operation_name="save_plan")
+                    locked = service.account(session, q.account_id, ctx, write=True)
+                    return op(session, locked, q)
+
+                if db is not None:
+                    return save_plan(db)
+                with transaction() as session:
+                    return save_plan(session)
+            if capability_name == "trading_control_plan" and q.control == "archive":
+                def archive(session):
+                    acct = service.account_unlocked(session, q.account_id, ctx, write=True, allow_unknown=True)
+                    if session.get(m.Request, (acct.id, q.idempotency_key)) or service.is_database_only_archive(
+                            session, acct, q.plan_id, q.version):
+                        return service.idempotent(session, acct, q, service.control_plan_archive,
+                                                  operation_name="control_plan")
+                    locked = service.account(session, q.account_id, ctx, write=True, allow_unknown=True)
+                    return op(session, locked, q)
+
+                if db is not None:
+                    return archive(db)
+                with transaction() as session:
+                    return archive(session)
             if db is not None:
                 return op(db, service.account(db, q.account_id, ctx, write=write), q)
             with transaction() as session:

@@ -1,23 +1,51 @@
 """The transaction-only trading Interface. Never performs terminal/network IO."""
 
-from decimal import Decimal
+from datetime import datetime, time, timedelta, timezone
+from decimal import ROUND_DOWN, Decimal
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, exists, func, select
 
+from ..capabilities.context import CapabilityError
 from ..storage import now_ms, uid
 from . import models as m
-from .domain import ACTIVE, blockers, check_intent, digest, fail, order_hash
+from .domain import ACTIVE, FRESH_MS, blockers, check_intent, digest, fail, order_hash
 from .schemas import PlanSpec, StateQuery
 
 
 def account(db, account_id, ctx=None, *, write=False, allow_unknown=False):
-    # Serializes browser/MCP/worker/bridge on the same account, not on credentials.
-    row = db.scalar(select(m.Account).where(m.Account.id == account_id).with_for_update())
+    # Keep broker-coupled operations serialized without blocking plan FK checks.
+    if db.bind.dialect.name == "postgresql":
+        from sqlalchemy import text
+
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                   {"key": f"trading-account:{account_id}"})
+    row = db.scalar(select(m.Account).where(m.Account.id == account_id).with_for_update(key_share=True)
+                    .execution_options(populate_existing=True))
+    return authorized(db, row, account_id, ctx, write=write, allow_unknown=allow_unknown)
+
+
+def account_unlocked(db, account_id, ctx=None, *, write=False, allow_unknown=False):
+    """Authorize access without serializing a database-only operation with bridge snapshots."""
+    row = db.get(m.Account, account_id)
     return authorized(db, row, account_id, ctx, write=write, allow_unknown=allow_unknown)
 
 
 def review_account(db, account_id, ctx):
     return authorized(db, db.get(m.Account, account_id), account_id, ctx, write=False, allow_unknown=False)
+
+
+def review_archive_accounts(db, account_id, account_ids, ctx):
+    """Authorize a bounded archive-only account scope for combined history views."""
+    ids = list(dict.fromkeys(account_ids or [account_id]))
+    if not ids or len(ids) > 100 or account_id not in ids:
+        fail("INVALID_ARGUMENT", "Invalid archived account scope")
+    accounts = [review_account(db, ident, ctx) for ident in ids]
+    if any(acct.identity["environment"] != "archived" for acct in accounts):
+        fail("FORBIDDEN", "Combined history only supports archived accounts")
+    currencies = {acct.identity.get("currency") for acct in accounts}
+    if len(currencies) != 1:
+        fail("INVALID_ARGUMENT", "Archived accounts must use the same currency")
+    return accounts
 
 
 def authorized(db, row, account_id, ctx, *, write, allow_unknown):
@@ -53,13 +81,14 @@ def event(db, acct, kind, payload, *, plan_id=None, command_id=None, key=None, o
 
     record_event(db, acct, event_id=ident, kind=kind, payload=payload,
                  plan_id=plan_id, command_id=command_id)
-    results = {"plan_completed": "模拟计划已平仓", "broker_entry_filled": "模拟挂单已成交",
+    results = {"handoff_completed": "模拟持仓已转交", "plan_completed": "模拟计划已平仓", "broker_entry_filled": "模拟挂单已成交",
                "plan_expired": "模拟计划已到期", "capture_protected": "模拟持仓保护已确认"}
-    if kind in results or kind in {"command_succeeded", "command_rejected", "command_unknown", "management_blocked", "protection_changed"}:
+    if kind in results or kind in {"command_succeeded", "command_rejected", "command_unknown", "management_blocked", "protection_changed", "broker_action_blocked"}:
         from ..storage import Notification, Outbox
         labels = {**results, "command_succeeded": "券商已确认模拟交易", "command_rejected": "模拟交易已拒绝",
                   "command_unknown": "模拟交易结果未知，请用 MT4 核对", "management_blocked": "模拟计划管理已停止",
-                  "protection_changed": "券商保护与计划不一致，已暂停新增入场"}
+                  "protection_changed": "券商保护与计划不一致，已暂停新增入场",
+                  "broker_action_blocked": "计划的券商操作受阻，请核对持仓或挂单"}
         plan_row = db.get(m.Plan, plan_id) if plan_id else None
         revision = db.get(m.Revision, (plan_id, plan_row.approved_version)) if plan_row and plan_row.approved_version else None
         if kind == "command_succeeded" and revision and any(
@@ -94,6 +123,175 @@ def account_summary(acct):
             "identity": {**acct.identity, "login": "••••" + acct.identity["login"][-3:]}}
 
 
+DIRECT_LIMITS = {
+    "EURUSD": ("0.00030", "0.00020"),
+    "XAUUSD": ("1.50", "1.00"),
+    "USDCAD": ("0.00035", "0.00020"),
+    "BTCUSD": ("75", "50"),
+}
+
+
+def _direct_day(at):
+    current = datetime.fromtimestamp(at / 1000, timezone.utc)
+    start = datetime.combine(current.date(), time.min, timezone.utc)
+    return int(start.timestamp() * 1000), int((start + timedelta(days=1)).timestamp() * 1000)
+
+
+def direct_entry_info(db, acct, at=None, *, include_exposure=False):
+    from ..config import settings
+
+    at = at or now_ms()
+    start, end = _direct_day(at)
+    commands = list(db.scalars(select(m.Command).join(m.Plan, m.Plan.id == m.Command.plan_id)
+        .where(m.Plan.account_id == acct.id, m.Plan.state == "direct",
+               m.Command.updated_at >= start, m.Command.updated_at < end)))
+    commands = [c for c in commands if c.payload.get("action") == "open"]
+    used = len(commands)
+    limit = settings.direct_entry_daily_limit
+    current_risk = None
+    risk_known = bool(include_exposure and acct.snapshot.get("complete") and acct.snapshot.get("orders") is not None
+                      and acct.snapshot.get("instruments") and acct.observed_at
+                      and 0 <= at - acct.observed_at <= FRESH_MS
+                      and 0 <= at - acct.snapshot.get("captured_at", 0) <= FRESH_MS)
+    if risk_known:
+        try:
+            from .group_risk import exposure
+            current_risk, _ = exposure(acct, set(), at)
+        except CapabilityError:
+            risk_known = False
+    result = {"enabled": limit > 0, "risk_usd": settings.direct_entry_risk_usd,
+            "account_risk_usd": settings.direct_entry_account_risk_usd,
+            "daily_limit": limit, "used": used, "remaining": max(0, limit - used),
+            "reset_at": end}
+    if include_exposure:
+        result["current_risk_usd"] = format(current_risk, "f") if risk_known else None
+    return result
+
+
+def direct_open_state(db, acct, request_key=None, *, quote_expired=False):
+    """Read the execution snapshot and the current receipt for this opening request."""
+    from .commands import blocking
+
+    at = now_ms()
+    snap = acct.snapshot
+    instruments = [rule for rule in snap.get("instruments", []) if rule["symbol"] in DIRECT_LIMITS]
+    quotes = {symbol: quote for symbol, quote in snap.get("quotes", {}).items() if symbol in DIRECT_LIMITS}
+    command = None
+    if request_key:
+        command = db.scalar(select(m.Command).join(m.Plan, m.Plan.id == m.Command.plan_id).where(
+            m.Command.account_id == acct.id, m.Plan.state == "direct",
+            m.Command.request_id == f"direct:{digest([request_key])[:40]}"))
+    blocked = blockers(acct, at)
+    if blocking(db, acct.id):
+        blocked.append("COMMAND_PENDING")
+    if snap.get("reconcile_next_snapshot"):
+        blocked.append("DEPENDENCY_PENDING")
+    if snap.get("protection_conflicts"):
+        blocked.append("PROTECTION_CHANGED")
+    return {
+        "snapshot": {"instruments": instruments, "quotes": quotes,
+                     "usd_chf_quote": snap.get("usd_chf_quote"), "free_margin": snap.get("free_margin")},
+        "direct_entry": direct_entry_info(db, acct, at, include_exposure=True),
+        "limits": {symbol: {"spread": spread, "deviation": deviation}
+                   for symbol, (spread, deviation) in DIRECT_LIMITS.items()},
+        "blockers": blocked, "command": command_view(command) if command else None,
+        "request_not_accepted": quote_expired and command is None,
+    }
+
+
+def direct_open(db, acct, q):
+    """One market open execution with a USD risk budget and a daily cap."""
+    from ..config import settings
+    from .money import usd_tick_value
+    from .supervision import require_runtime
+
+    ensure_mutable(db, acct)
+    at = now_ms()
+    info = direct_entry_info(db, acct, at)
+    if not info["enabled"]:
+        fail("DIRECT_OPEN_DISABLED", "市价开仓入口已关闭")
+    if info["remaining"] <= 0:
+        fail("DIRECT_OPEN_LIMIT", "今日市价开仓次数已用完")
+    risk_usd = Decimal(q.risk_usd or settings.direct_entry_risk_usd)
+    account_limit = Decimal(settings.direct_entry_account_risk_usd)
+    if risk_usd <= 0 or account_limit <= 0:
+        fail("DIRECT_OPEN_DISABLED", "市价开仓风险配置无效")
+    if risk_usd > account_limit:
+        fail("RISK_LIMIT", "允许亏损不能超过账户单笔风险上限")
+    quote = acct.snapshot.get("quotes", {}).get(q.symbol)
+    rule = next((r for r in acct.snapshot.get("instruments", []) if r["symbol"] == q.symbol), None)
+    if not rule or not quote or not 0 <= at - quote.get("observed_at", 0) <= FRESH_MS:
+        fail("QUOTE_STALE", "等待最新执行报价")
+    if rule["version"] is None or not rule.get("trade_allowed"):
+        fail("INSTRUMENT_CHANGED", "交易合约不可用")
+    sign = 1 if q.order_type == "buy" else -1
+    max_spread, max_deviation = DIRECT_LIMITS[q.symbol]
+    price = Decimal(quote["ask" if sign == 1 else "bid"])
+    if q.review:
+        if not 0 <= at - q.review.observed_at < FRESH_MS:
+            fail("QUOTE_STALE", "提交时的报价已到期，请核对新报价")
+        if q.review.rule_version != rule["version"]:
+            fail("INSTRUMENT_CHANGED", "券商合约规则已更新，请重新核对")
+        reference = Decimal(q.review.price)
+        if abs(price - reference) > Decimal(max_deviation):
+            fail("DEVIATION_LIMIT", "提交时的报价偏差超限，请核对新报价")
+        price = reference
+    stop = Decimal(q.sl)
+    tp = Decimal(q.tp) if q.tp is not None else None
+    tick = Decimal(rule["tick_size"])
+    for label, value in (("sl", stop), ("tp", tp)):
+        if value is None:
+            continue
+        gap = sign * (price - value) if label == "sl" else sign * (value - price)
+        if gap <= 0:
+            fail("PROTECTION_DISTANCE", "止损止盈方向错误")
+    deviation = Decimal(max_deviation)
+    adverse = price + sign * deviation
+    distance = sign * (adverse - stop)
+    if distance <= 0:
+        fail("PROTECTION_DISTANCE", "止损价必须位于入场风险侧")
+    unit = distance / tick * usd_tick_value(acct, rule, at)
+    step = Decimal(rule["lot_step"])
+    cap = min(Decimal(rule["lot_max"]), Decimal(q.review.lots)) if q.review else Decimal(rule["lot_max"])
+    lots = (min(risk_usd / unit, cap) / step).to_integral_value(rounding=ROUND_DOWN) * step
+    if lots < Decimal(rule["lot_min"]):
+        fail("SHARE_UNEXECUTABLE", "允许亏损不足以覆盖最小手数")
+    payload = {
+        "action": "open", "symbol": q.symbol, "rule_version": rule["version"],
+        "order_type": q.order_type, "lots": format(lots, "f"),
+        "price": format(price, "f"), "sl": format(stop, "f"),
+        "max_spread": max_spread, "max_deviation": max_deviation,
+        "max_loss_usd": format(risk_usd, "f"),
+    }
+    if tp is not None:
+        payload["tp"] = format(tp, "f")
+    check_intent(acct, payload, at, risk_limit=account_limit)
+    if lots * unit > risk_usd:
+        fail("RISK_LIMIT", "市价开仓风险超过允许亏损")
+    from .group_risk import exposure
+    total, _ = exposure(acct, set(), at)
+    if total + lots * unit > account_limit:
+        fail("ACCOUNT_RISK_LIMIT", "市价开仓后累计风险超过账户上限")
+    spec_body = {
+        "title": f"市价开仓 · {q.symbol}", "expires_at": at + 60_000,
+        "max_account_risk_usd": format(account_limit, "f"),
+        "steps": [{"id": "entry", "intent": payload}],
+    }
+    spec = PlanSpec.model_validate(spec_body).model_dump(mode="json", exclude_unset=True, exclude_none=True)
+    require_runtime(db, spec, acct.id)
+    plan = m.Plan(id=uid(), account_id=acct.id, version=1, approved_version=1, state="direct")
+    db.add(plan)
+    revision = m.Revision(plan_id=plan.id, version=1, account_id=acct.id, spec=spec,
+                          digest=digest(spec), created_at=at, approved_at=at)
+    db.add(revision)
+    db.flush()
+    from .schemas import SubmitCommand
+    command = submit_command(db, acct, SubmitCommand(account_id=acct.id, plan_id=plan.id,
+        version=1, step_id="entry",
+        idempotency_key=f"direct:{digest([q.idempotency_key])[:40]}"))
+    return command_view(db.get(m.Command, command["id"]))
+
+
 def projections(db, ctx, account_id=None):
     from .equity import view
 
@@ -108,8 +306,9 @@ def projections(db, ctx, account_id=None):
     if account_id is not None:
         query = query.where(m.Account.id == account_id)
     items = []
+    rows = db.execute(query).all()
     at = now_ms()
-    for ident, identity, enabled, observed, generation, opened, uncertain, *values in db.execute(query):
+    for ident, identity, enabled, observed, generation, opened, uncertain, *values in rows:
         snap = {k: v for k, v in zip(fields, values) if v is not None}
         acct = m.Account(id=ident, identity=identity, enabled=enabled, observed_at=observed, snapshot=snap)
         item = {**account_summary(acct), "display_login": identity["login"], "generation": generation,
@@ -140,8 +339,13 @@ def set_execution(db, acct, q, *, require_ready=True):
         cmd.state, cmd.updated_at = "rejected", now_ms()
         cmd.result = {"reason": "account_execution_disabled"}
         event(db, acct, "command_rejected", cmd.result, plan_id=cmd.plan_id, command_id=cmd.id)
+    from .entry_preparation import prepared
+
     for row in db.scalars(select(m.Plan).where(m.Plan.account_id == acct.id, m.Plan.state.in_(
             {"approved", "active", "paused_entries", "expiring"}))):
+        if q.enabled and prepared(db, row) and not db.scalar(select(m.Command.id).where(
+                m.Command.plan_id == row.id).limit(1)):
+            continue
         row.state = "stopped"
         event(db, acct, "plan_control", {"control": "stop_management", "reason": "account_execution_disabled"},
               plan_id=row.id)
@@ -162,7 +366,7 @@ def check_terminal(db, acct, revision, symbol):
         fail("SOURCE_BINDING_CHANGED", "请刷新并使用执行账户的 MT4 行情")
 
 
-def capture_sources(db, symbols):
+def capture_sources(db, symbols, *, calendars=("ny17", "utc")):
     from ..storage import CompositeRevision, Instrument, MarketComposite
 
     rows = db.execute(select(Instrument.symbol, CompositeRevision).select_from(MarketComposite)
@@ -175,7 +379,7 @@ def capture_sources(db, symbols):
         target = db.get(MarketDataset, db.get(RealtimeMapping, rev.mapping_id).target_dataset_id)
         if target.identity["source"] == "mt4":
             continue
-        if key in symbols and rev.rules.get("aggregation_calendar") in {"ny17", "utc"}:
+        if key in symbols and rev.rules.get("aggregation_calendar") in calendars:
             result.setdefault(key, []).append({"composite_id": rev.composite_id, "revision_id": rev.id,
                                                "calendar": rev.rules["aggregation_calendar"]})
     return {k: v[0] for k, v in result.items() if len(v) == 1}
@@ -190,46 +394,101 @@ def state(db, acct, query=None):
     all_orders = snap.get("orders", [])
     all_history = snap.get("history", [])
     snap["orders"] = [{**o, "expected_order_hash": order_hash(o)} for o in all_orders[query.order_offset:query.order_offset + 200]]
+    from .positions import enrich_orders
+    enrich_orders(db, acct, snap["orders"])
     snap["history"] = all_history[query.history_offset:query.history_offset + 50]
-    page = {"orders_total": len(all_orders), "history_total": len(all_history),
+    page = {"orders_total": len(all_orders),
+            "positions_total":sum(o["status"]=="position" for o in all_orders),
+            "pending_total":sum(o["status"]=="pending" for o in all_orders), "history_total": len(all_history),
             "next_order_offset": query.order_offset + 200 if len(all_orders) > query.order_offset + 200 else None,
-            "next_history_offset": query.history_offset + 50 if len(all_history) > query.history_offset + 50 else None,
-            "plans_total": db.scalar(select(func.count()).select_from(m.Plan).where(m.Plan.account_id == acct.id))}
-    plan_priority = case(
-        (m.Plan.state.in_(("active", "expiring")), 0),
-        (m.Plan.state == "paused_entries", 1),
-        (m.Plan.state.in_(("approved", "draft")), 2),
-        else_=3,
-    )
-    plans = list(db.scalars(select(m.Plan).where(m.Plan.account_id == acct.id)
-        .order_by(plan_priority, m.Plan.id).offset(query.plan_offset).limit(21)))
-    page["next_plan_offset"] = query.plan_offset + 20 if len(plans) > 20 else None
+            "next_history_offset": query.history_offset + 50 if len(all_history) > query.history_offset + 50 else None}
+    plan_data = plan_page(db, acct, query.plan_offset)
+    page.update(plan_data["page"])
+    plans = plan_data["plans"]
     blocked = blockers(acct, now_ms())
     if db.scalar(select(m.Command.id).where(m.Command.account_id == acct.id, m.Command.state == "unknown")):
         blocked.append("RESULT_UNKNOWN")
     first_order = db.scalar(select(func.min(m.ArchiveOrder.opened)).where(
         m.ArchiveOrder.account_id == acct.id)) if acct.identity["environment"] == "archived" else None
-    sources = capture_sources(db, {i["symbol"] for i in snap.get("instruments", [])}) if snap.get("instruments") else {}
-    if snap.get("instruments"):
+    symbols = {i["symbol"] for i in snap.get("instruments", [])}
+    sources = capture_sources(db, symbols) if symbols else {}
+    exit_sources = capture_sources(db, symbols, calendars=("ny17", "utc0")) if symbols else {}
+    if symbols:
         from ..mt4_continuation import sources as mt4_sources
-        sources.update(mt4_sources(db, acct))
+        terminal_sources = mt4_sources(db, acct)
+        sources.update(terminal_sources)
+        exit_sources.update(terminal_sources)
     if any(i["symbol"] == "BTCUSD" and i.get("usd_contract_size") for i in snap.get("instruments", [])):
         from . import btc_feed
 
         btc = btc_feed.source(db, acct)
         if btc:
             sources["BTCUSD"] = btc
-    return {**account_summary(acct), "capture_sources": sources, "archive_first_year": int(first_order[:4]) if first_order else None,
+    return {**account_summary(acct), "capture_sources": sources, "exit_sources": exit_sources,
+            "archive_first_year": int(first_order[:4]) if first_order else None,
+            "direct_entry": direct_entry_info(db, acct),
             "observed_at": acct.observed_at,
             "blockers": blocked, "snapshot": snap, "generation": acct.generation,
-            "equity_risk": equity_view(acct, now_ms()), "page": page, "plans": [plan_view(db, p, with_broker_review=False) for p in plans[:20]]}
+            "equity_risk": equity_view(acct, now_ms()), "page": page, "plans": plans}
 
 
-def plan(db, acct, plan_id):
-    row = db.get(m.Plan, plan_id)
+def plan_page(db, acct, offset=0):
+    """Read a bounded plan page without fetching or deriving the broker snapshot."""
+    total = db.scalar(select(func.count()).select_from(m.Plan).where(
+        m.Plan.account_id == acct.id, m.Plan.state.not_in(("direct", "archived"))))
+    rejected_entry = exists(select(m.Command.id).where(
+        m.Command.plan_id == m.Plan.id,
+        m.Command.state == "rejected",
+        m.Command.payload["action"].as_string() == "open",
+    ))
+    plan_priority = case(
+        (rejected_entry, -1),
+        (m.Plan.state.in_(("active", "expiring")), 0),
+        (m.Plan.state == "paused_entries", 1),
+        (m.Plan.state.in_(("approved", "draft")), 2),
+        else_=3,
+    )
+    rows = list(db.scalars(select(m.Plan).where(m.Plan.account_id == acct.id,
+        m.Plan.state.not_in(("direct", "archived")))
+        .order_by(plan_priority, m.Plan.id).offset(offset).limit(21)))
+    next_offset = offset + 20 if len(rows) > 20 else None
+    page = {"plans_total": total, "next_plan_offset": next_offset}
+    if total > 20 or offset:
+        from .supervision import watching_total
+        page["watching_total"] = watching_total(db, acct.id)
+    return {"page": page, "plans": [plan_view(db, row, with_broker_review=False) for row in rows[:20]]}
+
+
+def plan(db, acct, plan_id, *, lock=False):
+    stmt = select(m.Plan).where(m.Plan.id == plan_id)
+    if lock:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    row = db.scalar(stmt)
     if not row or row.account_id != acct.id:
         fail("NOT_FOUND", "Unknown plan on this account")
     return row
+
+
+def is_unapproved_draft(db, acct, plan_id, spec=None):
+    if plan_id:
+        row = plan(db, acct, plan_id)
+        if row.state != "draft" or row.approved_version is not None:
+            return False
+        revision = db.get(m.Revision, (row.id, row.version))
+        current_spec = revision.spec if revision else {}
+    else:
+        current_spec = {}
+    proposed_spec = spec.model_dump(mode="python") if hasattr(spec, "model_dump") else (spec or {})
+    return not any(
+        candidate.get("attached") or candidate.get("external") or candidate.get("positions")
+        for candidate in (current_spec, proposed_spec)
+    )
+
+
+def is_database_only_archive(db, acct, plan_id, version):
+    row = plan(db, acct, plan_id)
+    return (row.approved_version is None and row.version == version
+            and row.state in {"draft", "archived"})
 
 
 def plan_view(db, row, *, with_broker_review=True):
@@ -245,40 +504,135 @@ def plan_view(db, row, *, with_broker_review=True):
     if with_broker_review:
         review["timeline"] = [{"id": e.id, "kind": e.kind, "observed_at": e.observed_at,
                                "command_id": e.command_id, "payload": {k: e.payload[k] for k in
-                               ("step_id", "ticket", "control", "reason") if k in e.payload}}
+                               ("step_id", "ticket", "control", "reason", "handoff_id", "from_plan", "to_plan", "position_id",
+                                "current_sl", "target_sl", "version") if k in e.payload}}
                               for e in db.scalars(select(m.Event).where(m.Event.plan_id == row.id,
                                   m.Event.account_id == row.account_id).order_by(m.Event.observed_at.desc(),
                                   m.Event.id.desc()))]
         steps = approved.spec["steps"] if approved else []
         submitted = {c.step_id for c in commands if c.version == row.approved_version}
         submitted.update(c.step_id for c in conditions if c.evidence.get("entry_skipped") or c.evidence.get("consumed"))
-        filled = {c.step_id for c in commands if c.version == row.approved_version and c.state == "succeeded"}
+        filled = {c.step_id for c in commands if c.version == row.approved_version and c.state == "succeeded"
+                  and (c.payload["action"] != "open"
+                       or ((c.result or {}).get("order") or {}).get("status") == "position")}
+        filled.update(c.step_id for c in conditions if c.evidence.get("confirmed"))
+        moved = {c.step_id for c in conditions if c.evidence.get("transferred_to")}
+        owned = []
+        if approved and approved.spec.get("schema_version")==2:
+            from .positions import current_openings, describe, identity_index, same_order
+            owned = db.scalars(select(m.Position).join(m.Assignment, m.Assignment.position_id == m.Position.id)
+                .where(m.Assignment.plan_id == row.id, m.Assignment.version == row.approved_version,
+                       m.Assignment.account_id == row.account_id, m.Assignment.ended_at.is_(None),
+                       m.Position.account_id == row.account_id)).all()
+            index = identity_index(db, account_row) if owned else None
+            review["managed_positions"] = []
+            for p in owned:
+                info = describe(index, p)
+                active = next((g for g in info["assignments"] if g["ended_at"] is None), None)
+                review["managed_positions"].append(dict(
+                    position_id=p.id, ticket=p.ticket, source_plan_id=p.source_plan_id,
+                    original_lots=p.anchor["lots"],
+                    initial_sl=p.anchor.get("risk_sl", p.anchor["sl"]),
+                    risk_basis=p.anchor.get("risk_basis", "entry" if p.source_plan_id else "adoption"),
+                    tickets=info["tickets"], assignments=info["assignments"],
+                    manager_plan_id=active["plan_id"] if active else None,
+                    manager_version=active["version"] if active else None,
+                    manager_generation=active["generation"] if active else None,
+                    manager_started_at=active["started_at"] if active else None))
+            openings = current_openings(db, account_row, owned)
+            by_ticket = {o["ticket"]:o for o in account_row.snapshot.get("orders", [])}
+            if owned or approved.spec.get("external") or approved.spec.get("positions"):
+                pending = [o for o in review["broker_review"]["orders"]
+                           if approved.spec.get("split_entry") and o["status"] == "pending"]
+                review["broker_review"]["orders"] = pending + [by_ticket[p.ticket] for p in owned
+                    if p.ticket in by_ticket and same_order(p, by_ticket[p.ticket], openings)]
+        if approved and approved.spec.get("split_entry"):
+            from .pending_entry import split_status
+
+            review["split_entries"] = split_status(db, row, steps, commands, conditions)
         live = bool(review["broker_review"]["orders"])
-        cutoff = approved and (approved.spec.get("entry_deadline") or approved.spec["expires_at"])
+        def deadline(step):
+            key="add_deadline" if step.get("module")=="add" else "entry_deadline"
+            return min(approved.spec.get(key) or approved.spec["expires_at"],approved.spec["expires_at"])
+
         review["broker_review"]["next_steps"] = [
             s["id"] for s in steps if row.state in {"active", "approved", "paused_entries", "expiring"}
-            and s["id"] not in submitted and (not s.get("after") or s["after"] in filled)
-            and (s["intent"]["action"] != "open" or (row.state != "paused_entries" and now_ms() < cutoff
+            and (s.get("trigger") or s["intent"].get("position_step")) not in moved and s["id"] not in submitted and (not s.get("after") or s["after"] in filled)
+            and (s["intent"]["action"] != "open" or (row.state != "paused_entries" and now_ms() < deadline(s)
                 and not account_row.snapshot.get("protection_conflicts")))
             and (not s["intent"].get("position_step") or live)]
     capture_step = next((s for s in (approved or revision).spec["steps"]
                          if (s.get("condition") or {}).get("capture")), None)
-    if capture_step or (approved or revision).spec.get("attached"):
-        step_id = capture_step["id"] if capture_step else "holding"
+    managed = next((c for c in conditions if c.evidence.get("position_id") and c.evidence.get("anchor")
+                    and not c.evidence.get("transferred_to")), None)
+    pending_entry = None
+    if approved and approved.spec.get("schema_version") == 2:
+        first = approved.spec["steps"][0]
+        if (first.get("module") == "entry" and first["intent"].get("action") == "open"
+                and first["intent"].get("order_type") not in {"buy", "sell"}
+                and not (first.get("condition") or {}).get("capture")):
+            entry_cmd = next((c for c in commands if c.version == row.approved_version
+                and c.step_id == first["id"] and c.state == "succeeded"
+                and ((c.result or {}).get("order") or {}).get("status") == "pending"), None)
+            entry_state = next((c for c in conditions if c.step_id == first["id"]), None)
+            if entry_cmd and not (entry_state and entry_state.evidence.get("anchor")):
+                pending_entry = (first, entry_cmd, entry_state.evidence if entry_state else {})
+    if capture_step or (approved or revision).spec.get("attached") or managed or pending_entry:
+        step_id = (managed.step_id if managed else pending_entry[0]["id"] if pending_entry
+                   else capture_step["id"] if capture_step else "holding")
         evidence = next((c.evidence for c in conditions if c.step_id == step_id), {})
+        if managed:
+            anchor = evidence["anchor"]
+            evidence = {**evidence, "status": "managing", "entry": anchor["open_price"],
+                        "initial_sl": anchor.get("risk_sl", anchor["sl"]), "lots": anchor["lots"]}
+            if with_broker_review:
+                from .revisions import rule_details
+                review["rules"] = rule_details(row, approved.spec, commands, conditions, owned,
+                    account_row.snapshot or {}, review["broker_review"])
+        elif pending_entry:
+            first, entry_cmd, evidence = pending_entry
+            order = entry_cmd.result["order"]
+            cancel = next((c for c in commands if c.version == row.approved_version
+                           and c.step_id == "entry-cancel"), None)
+            evidence = {**evidence, "status": "pending_entry", "entry": order["open_price"],
+                        "initial_sl": order.get("sl"), "lots": order["lots"],
+                        "ticket": order["ticket"], "filled": False,
+                        "order_type": order["order_type"],
+                        "expires_at": min(approved.spec.get("entry_deadline") or approved.spec["expires_at"],
+                                          approved.spec["expires_at"])}
+            if cancel:
+                evidence["cancel_command_id"] = cancel.id
+                evidence["cancelling"] = cancel.state in ACTIVE
+            if with_broker_review:
+                review["broker_review"]["next_steps"] = []
         review["watch"] = {k: evidence[k] for k in ("status", "entry", "initial_sl", "lots", "reference_start",
                            "trigger_bar_start", "filled", "ticket", "protection_sl", "protection_status", "native_deadline", "current_sl",
-                           "reason", "waiting_for") if k in evidence}
+                           "reason", "waiting_for", "order_type", "expires_at", "cancelling", "cancel_command_id") if k in evidence}
         if any(c.state == "unknown" for c in commands):
             review["watch"]["waiting_for"] = "RESULT_UNKNOWN"
         from .position_watch import next_action
         review["watch"].update(next_action(row, (approved or revision).spec, evidence, commands, conditions))
+        if managed and review.get("rules"):
+            waiting = next((rule for rule in review["rules"] if rule["state"] == "waiting"), None)
+            if waiting and row.state in {"active", "paused_entries"} and not any(c.state in ACTIVE for c in commands):
+                review["watch"]["next"] = (waiting["label"] if waiting.get("trigger_kind") else
+                    f"{waiting['side']} {waiting['comparison']} {waiting['level']} · {waiting['label']}")
         if row.state in {"active", "paused_entries"} and any(
                 c.state in {"rejected", "expired"} and c.step_id in {
                     s["id"] for s in approved.spec["steps"] if s["intent"].get("position_step")}
                 for c in commands if c.version == row.approved_version):
             review["watch"].update(status="needs_review", reason="management_failed", next="核对未完成的管理指令")
+    if row.state == "released":
+        review["watch"] = {"status": "released", "next": "已解除托管"}
+        review["rules"] = []
+    if row.state == "transferred":
+        review["watch"] = {"status": "transferred", "next": "已转交"}
+        review["rules"] = []
     if approved:
+        from .entry_preparation import prepared
+        preparation = prepared(db, row)
+        if preparation:
+            review["entry_preparation"] = preparation.value
         from .supervision import view
         review["supervision"] = view(db, row, approved.spec, review.get("watch", {}), commands)
     return {**review, "id": row.id, "account_id": row.account_id, "version": row.version,
@@ -290,9 +644,14 @@ def plan_view(db, row, *, with_broker_review=True):
             "commands": [command_view(c) for c in commands]}
 
 
-def idempotent(db, acct, query, operation):
+def idempotent(db, acct, query, operation, *, operation_name=None):
+    if db.bind.dialect.name == "postgresql":
+        from sqlalchemy import text
+
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                   {"key": f"trading:{acct.id}:{query.idempotency_key}"})
     body = query.model_dump(mode="json", exclude={"idempotency_key"}, exclude_unset=True)
-    intent = digest({"operation": operation.__name__, "body": body})
+    intent = digest({"operation": operation_name or operation.__name__, "body": body})
     existing = db.get(m.Request, (acct.id, query.idempotency_key))
     if existing:
         if existing.intent_hash != intent:
@@ -305,22 +664,49 @@ def idempotent(db, acct, query, operation):
 
 
 def save_plan(db, acct, q):
-    ensure_mutable(db, acct)
+    from .entry_preparation import mode
+
+    existing = plan(db, acct, q.plan_id, lock=True) if q.plan_id else None
+    isolated_draft = mode(q.spec) and (existing is None or (
+        existing.state == "draft" and existing.approved_version is None))
+    if not isolated_draft:
+        ensure_mutable(db, acct)
+    if q.spec.template_source:
+        from .templates import verify_source
+        verify_source(db,acct,q)
     if demo_only_capture(acct, q.spec):
         fail("DEMO_POLICY", "M1 回撤捕捉目前仅可用于模拟账户")
-    if q.spec.expires_at <= now_ms():
+    if q.spec.steps and q.spec.expires_at <= now_ms():
         fail("PLAN_EXPIRED", "Plan expiry must be in the future")
-    if q.plan_id:
-        row = plan(db, acct, q.plan_id)
+    if existing:
+        row = existing
+        if row.state == "archived":
+            fail("PLAN_STOPPED", "计划已归档")
     else:
         row = m.Plan(id=uid(), account_id=acct.id, version=0, state="draft")
         db.add(row)
+    if not q.spec.steps and (row.approved_version is not None or row.state != "draft"):
+        fail("PLAN_NOT_AMENDABLE", "只有未批准的草稿可以保存为待加入持仓")
     if row.version != q.expected_version:
         fail("VERSION_CONFLICT", "Reload current plan before editing")
     row.version += 1
     spec = q.spec.model_dump(mode="json", exclude_unset=True)
+    if q.spec.schema_version == 2:
+        from .revisions import identify
+        identify(db, row, spec)
     # Explicit source references also participate in normal history reclamation fences.
     for index, step in enumerate(q.spec.steps):
+        trigger = step.condition.managed_exit
+        if trigger and trigger.candle:
+            from ..history_retention import lock_reference_values
+            from ..storage import CompositeRevision
+            from .managed_exit import candles, trend_price
+
+            bars = candles(db, trigger.candle, step.intent.symbol, now_ms(), 512 if trigger.points else 1)
+            if trigger.points:
+                trend_price(bars, trigger.points)
+            check_terminal(db, acct, db.get(CompositeRevision, trigger.candle.revision_id), step.intent.symbol)
+            lock_reference_values(db, {"composite_revision_id": trigger.candle.revision_id})
         if step.condition.drawing:
             from .drawing_exit import check_binding
 
@@ -382,7 +768,32 @@ def save_plan(db, acct, q):
     return plan_view(db, row)
 
 
+def save_draft_plan(db, acct, q):
+    """Keep ordinary draft edits independent of bridge snapshots, with a state fence."""
+    if q.plan_id:
+        row = plan(db, acct, q.plan_id, lock=True)
+        if row.state != "draft" or row.approved_version is not None:
+            fail("VERSION_CONFLICT", "计划状态已变化，请重新打开后再保存")
+    return save_plan(db, acct, q)
+
+
+def apply_plan(db, acct, q):
+    from .revisions import apply
+    ensure_mutable(db, acct)
+    row = plan(db, acct, q.plan_id, lock=True)
+    if row.state == "archived":
+        fail("PLAN_STOPPED", "计划已归档")
+    return apply(db, acct, row, q)
+
+
 def preview(db, acct, row):
+    spec = db.get(m.Revision, (row.id, row.version)).spec
+    if spec.get("split_entry") and row.state == "draft":
+        from .entry_preparation import review
+        return review(db, acct, row)
+    if spec.get("schema_version") == 2:
+        from .revisions import review
+        return review(db, acct, row)
     spec = PlanSpec.model_validate(db.get(m.Revision, (row.id, row.version)).spec)
     issues = [b for b in blockers(acct, now_ms()) if b not in {"ACCOUNT_DISABLED", "TRADING_ALLOWED"}]
     if demo_only_capture(acct, spec):
@@ -392,7 +803,9 @@ def preview(db, acct, row):
     if spec.expires_at <= now_ms():
         issues.append("PLAN_EXPIRED")
     checks = []
+    impacts = []
     from ..capabilities.context import CapabilityError
+    from .manual import impact
 
     if spec.attached:
         from .position_watch import attachment
@@ -455,11 +868,17 @@ def preview(db, acct, row):
         try:
             check = check_intent(acct, step.intent.model_dump(exclude_unset=True), now_ms(),
                                  risk_limit=spec.max_account_risk_usd, preview_only=True)
+            if manual:=impact(db,acct,step):
+                impacts.append(manual)
             checks.append({"step_id": step.id, "check": check})
         except CapabilityError as error:
             checks.append({"step_id": step.id, "error": error.result()})
             issues.append(error.code)
-    return {"plan_id": row.id, "version": row.version, "issues": sorted(set(issues)), "steps": checks,
+    result={}
+    if impacts:
+        result=dict(manual_impacts=impacts,impact_digest=digest([row.id,row.version,
+            db.get(m.Revision,(row.id,row.version)).digest,impacts]))
+    return {**result,"plan_id": row.id, "version": row.version, "issues": sorted(set(issues)), "steps": checks,
             "summary": spec.model_dump(mode="json", exclude_unset=True)}
 
 
@@ -471,7 +890,9 @@ def demo_only_capture(acct, spec):
 
 def approve_plan(db, acct, q):
     ensure_mutable(db, acct)
-    row = plan(db, acct, q.plan_id)
+    row = plan(db, acct, q.plan_id, lock=True)
+    if row.state == "archived":
+        fail("PLAN_STOPPED", "计划已归档")
     rev = db.get(m.Revision, (row.id, row.version))
     if row.version != q.version or rev.digest != q.digest:
         fail("VERSION_CONFLICT", "Confirmation must match the reviewed version and digest")
@@ -479,17 +900,23 @@ def approve_plan(db, acct, q):
         return plan_view(db, row)
     if row.approved_version and row.approved_version != q.version:
         fail("APPROVAL_IN_USE", "Create a separate plan while an approved revision has exposure")
+    if rev.spec.get("schema_version") == 2:
+        fail("REVIEW_REQUIRED", "新版规则需通过差异审阅批准")
     blocked = blockers(acct, now_ms())
     if blocked:
         fail("PREVIEW_BLOCKED", ", ".join(blocked))
     check = preview(db, acct, row)
     if check["issues"]:
         fail("PREVIEW_BLOCKED", ", ".join(check["issues"]))
+    from .manual import approve
+    approve(db,acct,row,check,q)
     spec = PlanSpec.model_validate(rev.spec)
     if spec.attached:
         from .position_watch import attachment
+        from .positions import attach_external
 
         anchor = attachment(db, acct, row, spec)
+        attach_external(db, acct, row, anchor)
         db.add(m.ConditionState(plan_id=row.id, version=row.version, step_id="holding",
                evidence={"status": "managing", "ticket": anchor["ticket"], "filled": True,
                          "anchor": anchor, "lots": anchor["lots"], "entry": anchor["open_price"],
@@ -509,7 +936,7 @@ def approve_plan(db, acct, q):
 
 
 def approved(db, acct, q, *, allow_expired=False):
-    row = plan(db, acct, q.plan_id)
+    row = plan(db, acct, q.plan_id, lock=True)
     if q.version != row.approved_version:
         fail("NOT_APPROVED", "Only the immutable approved revision can execute")
     rev = db.get(m.Revision, (row.id, q.version))
@@ -536,12 +963,20 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
     step = next((s for s in spec.steps if s.id == q.step_id), None)
     if not step:
         fail("NOT_APPROVED", "Step is outside the approved plan")
+    from .entry_preparation import prepared
+    preparation = prepared(db, row)
+    if preparation and (not triggered or not preparation.value["started_at"]):
+        fail("CONDITION_REQUIRED", "该计划只允许值守按已批准的条件提交指令")
     expiry_step = step.condition.kind == "expiry" and step.intent.action == "cancel"
     if spec.expires_at <= now_ms() and not expiry_step:
         fail("PLAN_EXPIRED", "Only an approved expiry cancellation may run after expiry")
-    cutoff = spec.entry_deadline or spec.expires_at
+    cutoff = (spec.add_deadline if step.module == "add" else spec.entry_deadline) or spec.expires_at
+    if step.targets:
+        fail("CONDITION_REQUIRED", "整组退出由值守按批准目标执行")
     if step.intent.action == "open":
         condition_state = db.get(m.ConditionState, (row.id, q.version, step.id))
+        if condition_state and condition_state.evidence.get("consumed"):
+            fail("ENTRY_LOCKED", "原始入场已成交")
         if condition_state and condition_state.evidence.get("entry_skipped"):
             fail("ENTRY_SKIPPED", "Approved quantity could not support the planned exits")
     if step.intent.action == "open" and now_ms() >= cutoff:
@@ -552,7 +987,7 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
                          m.Command.version == q.version, m.Command.step_id == step.id))
     if previous:
         return command_view(previous)
-    if row.state not in {"approved", "active", "paused_entries", "expiring"}:
+    if row.state not in {"approved", "active", "paused_entries", "expiring", "direct"}:
         fail("PLAN_STOPPED", "Management is stopped")
     if row.state == "paused_entries" and step.intent.action == "open":
         fail("ENTRIES_PAUSED", "New entries are paused")
@@ -561,13 +996,26 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
     if step.after:
         dependency = db.scalar(select(m.Command).where(m.Command.plan_id == row.id,
                            m.Command.version == q.version, m.Command.step_id == step.after))
-        if not dependency or dependency.state != "succeeded":
+        inherited = db.get(m.ConditionState, (row.id, q.version, step.after))
+        if not (inherited and inherited.evidence.get("confirmed")) and (not dependency or dependency.state != "succeeded"):
             fail("DEPENDENCY_PENDING", "Previous step has not been confirmed")
-    if db.scalar(select(m.Command.id).where(m.Command.account_id == acct.id, m.Command.state.in_(ACTIVE))):
+    from .commands import blocking, register
+
+    adds_exposure = step.intent.action == "open" or (step.intent.action == "modify" and step.intent.price is not None)
+    if blocking(db, acct.id, include_waiting_entries=adds_exposure):
         fail("RECONCILIATION_REQUIRED", "An account command is pending or unknown; do not resubmit")
     from .management import resolve_position
+    from .manual import check_approval
 
+    check_approval(db,acct,row,step)
     payload = resolve_position(db, acct, row.id, q.version, step.intent)
+    if step.module == "exit":
+        from .managed_exit import check_existing_tp
+        order = next(o for o in acct.snapshot["orders"] if o["ticket"] == payload["ticket"])
+        check_existing_tp(step, order)
+    if step.condition.managed_exit and (not trigger_evidence or not
+            trigger_evidence.get("observed_at", 0) <= now_ms() < trigger_evidence.get("execution_deadline", 0)):
+        fail("EXIT_WINDOW_MISSED", "等待有效的获批退出触发或重新审阅")
     if step.condition.dynamic:
         if not trigger_evidence or not 0 <= now_ms() - trigger_evidence["observed_at"] <= 15_000:
             fail("ANALYSIS_INPUT_PENDING", "Fresh approved self-built trigger evidence required")
@@ -582,23 +1030,72 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
             payload["price"] = quote["ask"] if payload["order_type"] == "buy" else quote["bid"]
     if step.condition.capture:
         fail("CONDITION_REQUIRED", "Only the capture controller may submit dynamic entries")
-    if step.intent.sizing == "risk_budget_usd_v1":
+    prepared_entry = bool(preparation and (step.id == spec.steps[0].id or spec.split_entry and step.module == "entry"))
+    if prepared_entry and spec.split_entry:
+        from .entry_preparation import check_split_entry
+        check_split_entry(db, acct, row, spec, step.id, now_ms())
+    pending_order = payload.get("order_type") in {"buy_limit", "sell_limit", "buy_stop", "sell_stop"}
+    if spec.schema_version == 2 and pending_order:
+        payload["pending_until"] = cutoff
+    elif (payload.get("order_type") == "sell_stop" and acct.snapshot.get("pending_expiry_v1")
+            and acct.snapshot.get("pending_expiry_receipt_v1")):
+        payload["pending_until"] = cutoff
+    if step.module == "add":
+        from .group_risk import evaluate
+        payload, budget = evaluate(db, acct, row, spec, step)
+        trigger_evidence = {**(trigger_evidence or {}), "budget":budget}
+    elif step.intent.sizing == "risk_budget_usd_v1":
         from .order_target import risk_size
 
         payload["lots"] = risk_size(acct, step.intent, payload["price"], payload["sl"], now_ms())
-    from .commands import register
-
     deadline = cutoff if payload["action"] == "open" else spec.expires_at
+    if step.condition.managed_exit:
+        deadline = min(deadline, trigger_evidence["execution_deadline"])
     cmd = register(db, acct, row, spec, step, payload, at=now_ms(), request_id=q.idempotency_key,
                    command_step=step.id, intent_hash=expected, deadline=now_ms() + 30000 if expiry_step else deadline,
-                   evidence={"trigger_evidence": trigger_evidence})
+                   evidence={"trigger_evidence": trigger_evidence},
+                   wait_before_send=prepared_entry)
     return command_view(cmd)
 
 
+def archive_plan(db, acct, row, version, reason="reviewed"):
+    row.state = "archived"
+    payload = {"version": version}
+    if reason == "voided":
+        payload["reason"] = reason
+    event(db, acct, "plan_archived", payload, plan_id=row.id)
+    return plan_view(db, row)
+
+
 def control_plan(db, acct, q):
+    from .entry_preparation import prepared, start
+
+    if q.control in {"activate", "archive"}:
+        candidate = plan(db, acct, q.plan_id, lock=True)
+        if preparation := prepared(db, candidate):
+            row, spec = approved(db, acct, q, allow_expired=q.control == "archive")
+            if q.control == "activate" and row.state in {"approved", "paused_entries", "stopped", "active"}:
+                if not db.scalar(select(m.Command.id).where(m.Command.plan_id == row.id).limit(1)):
+                    return start(db, acct, row, spec, preparation)
+            if q.control == "archive" and not db.scalar(select(m.Command.id).where(
+                    m.Command.plan_id == row.id, m.Command.generation.is_not(None)).limit(1)):
+                if not db.scalar(select(m.Command.id).where(m.Command.plan_id == row.id, m.Command.state.in_(ACTIVE)).limit(1)):
+                    return archive_plan(db, acct, row, q.version, q.archive_reason)
     ensure_mutable(db, acct)
     if not acct.enabled and q.control in {"activate", "pause_entries"}:
         fail("ACCOUNT_DISABLED", "Trading is disabled on this account")
+    if q.control == "archive":
+        draft = plan(db, acct, q.plan_id, lock=True)
+        if draft.state == "draft" and draft.approved_version is None:
+            if draft.version != q.version:
+                fail("VERSION_CONFLICT", "计划版本已变更，请重新打开详情")
+            if (db.scalar(select(m.Revision.version).where(
+                    m.Revision.plan_id == draft.id, m.Revision.approved_at.is_not(None)).limit(1))
+                or db.scalar(select(m.Command.id).where(m.Command.plan_id == draft.id).limit(1))
+                or db.scalar(select(m.Assignment.position_id).where(
+                    m.Assignment.plan_id == draft.id, m.Assignment.ended_at.is_(None)).limit(1))):
+                fail("RECONCILIATION_REQUIRED", "请先核对计划的批准、指令或持仓记录")
+            return archive_plan(db, acct, draft, q.version, q.archive_reason)
     row, spec = approved(db, acct, q, allow_expired=q.control in {"stop_management", "archive"})
     if q.control == "archive":
         if set(blockers(acct, now_ms())) - {"ACCOUNT_DISABLED", "TRADING_ALLOWED"}:
@@ -609,17 +1106,54 @@ def control_plan(db, acct, q):
         facts = broker_review(acct, commands)
         if facts["unresolved_commands"]:
             fail("RECONCILIATION_REQUIRED", "Pending or unknown commands prevent archival")
-        if facts["orders"]:
+        managed = db.scalar(select(m.Assignment.position_id).where(m.Assignment.account_id == acct.id,
+            m.Assignment.plan_id == row.id, m.Assignment.ended_at.is_(None)))
+        if managed and (spec.attached or spec.positions or spec.external):
+            fail("PLAN_HAS_EXPOSURE", "先转交或结束仍在管理的持仓")
+        transferred = set()
+        if not managed and row.state in {"transferred", "released"}:
+            for evt in db.scalars(select(m.Event).where(m.Event.account_id == acct.id, m.Event.plan_id == row.id,
+                    m.Event.kind.in_({"position_transferred", "management_released"}))):
+                facts_list = evt.payload.get("items", [evt.payload])
+                for item in facts_list:
+                    if item.get("ticket") and item.get("position_id"):
+                        transferred.add(item["ticket"])
+        if any(o["ticket"] not in transferred or o["status"] != "position" for o in facts["orders"]):
             fail("PLAN_HAS_EXPOSURE", "Close/cancel approved exposure before archival")
-        if facts["unmatched_tickets"]:
+        if set(facts["unmatched_tickets"]) - transferred:
             fail("RECONCILIATION_REQUIRED", "Verified close/cancel chain required; missing ticket is insufficient")
-        row.state = "archived"
-        event(db, acct, "plan_archived", {"version": q.version}, plan_id=row.id)
-        return plan_view(db, row)
-    if row.state in {"archived", "completed", "expired", "expiring"}:
+        return archive_plan(db, acct, row, q.version, q.archive_reason)
+    if row.state in {"archived", "completed", "expired", "expiring", "transferred", "released"}:
         fail("PLAN_STOPPED", "Terminal plans cannot resume")
     if q.control == "pause_entries" and row.state == "stopped":
         fail("PLAN_STOPPED", "Reactivate the stopped plan first")
+    if q.control == "activate" and spec.schema_version == 1:
+        from .positions import legacy_tickets, require_unclaimed
+        for ticket in legacy_tickets(db,row,spec.model_dump()):
+            require_unclaimed(db,acct,ticket,row.id)
+    if q.control == "activate" and spec.schema_version == 2:
+        from .handoff import verified_order
+        from .revisions import owner
+        if blockers(acct, now_ms()) or acct.snapshot.get("reconcile_next_snapshot"):
+            fail("NOT_READY", "等待完整持仓快照")
+        current = False
+        for obs in db.scalars(select(m.ConditionState).where(m.ConditionState.plan_id == row.id,
+                m.ConditionState.version == q.version)):
+            if obs.evidence.get("exit_triggered") and obs.evidence.get("targets"):
+                fail("GROUP_EXIT_INCOMPLETE","分笔退出未完成，请审阅剩余持仓并重新交接")
+            pid = obs.evidence.get("position_id")
+            if not pid or obs.evidence.get("transferred_to"):
+                continue
+            pos = db.get(m.Position, pid)
+            if pos and pos.status == "closed":
+                continue
+            grant = owner(db, acct, pid)
+            if not grant or grant.plan_id != row.id or grant.version != q.version:
+                fail("MANAGEMENT_CONFLICT", "管理权已变更")
+            verified_order(db, acct, pos)
+            current = True
+        if not current:
+            fail("MANAGEMENT_CONFLICT", "没有仍在管理的持仓")
     if q.control == "activate":
         from .supervision import require_runtime
         require_runtime(db, spec.model_dump(), acct.id)
@@ -631,12 +1165,26 @@ def control_plan(db, acct, q):
     if q.control == "activate" and row.state == "stopped":
         for obs in db.scalars(select(m.ConditionState).where(m.ConditionState.plan_id == row.id,
                                                               m.ConditionState.version == q.version)):
-            if not (obs.evidence.get("status") or obs.evidence.get("consumed") or obs.evidence.get("entry_skipped")):
+            if not (obs.evidence.get("exit_triggered") or obs.evidence.get("status") or obs.evidence.get("consumed") or obs.evidence.get("entry_skipped")):
                 db.delete(obs)
         event(db, acct, "plan_reactivated", {"version": q.version}, plan_id=row.id)
     row.state = {"activate": "active", "pause_entries": "paused_entries", "stop_management": "stopped"}[q.control]
     event(db, acct, "plan_control", {"control": q.control, "version": q.version}, plan_id=row.id)
     return plan_view(db, row)
+
+
+def control_plan_archive(db, acct, q):
+    """Archive an unapproved draft under its plan lock without snapshot serialization."""
+    candidate = plan(db, acct, q.plan_id, lock=True)
+    if candidate.state == "archived" and candidate.approved_version is None:
+        if candidate.version != q.version:
+            fail("VERSION_CONFLICT", "计划版本已变更，请重新打开详情")
+        return plan_view(db, candidate, with_broker_review=False)
+    if candidate.state != "draft" or candidate.approved_version is not None:
+        fail("VERSION_CONFLICT", "计划状态已变化，请重新打开详情")
+    if candidate.version != q.version:
+        fail("VERSION_CONFLICT", "计划版本已变更，请重新打开详情")
+    return control_plan(db, acct, q)
 
 
 def get_command(db, acct, command_id):

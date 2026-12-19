@@ -211,6 +211,73 @@ def history(db, acct, q):
     )
 
 
+def archived_history(db, accounts, q):
+    """Combined realized P&L by the original stored broker date."""
+    account_ids = [acct.id for acct in accounts]
+    current = datetime.fromtimestamp(now_ms() / 1000, UTC)
+    amounts, counts, unknown, source_pl = {}, {}, {}, {}
+    years = set()
+    for row in db.scalars(select(m.ArchiveOrder).where(
+            m.ArchiveOrder.account_id.in_(account_ids), m.ArchiveOrder.kind == "closed")):
+        stamp = row.ended or ""
+        try:
+            year, month = int(stamp[:4]), int(stamp[5:7])
+            if not 1 <= month <= 12:
+                continue
+        except (ValueError, TypeError):
+            continue
+        years.add(year)
+        key = year, month
+        counts[key] = counts.get(key, 0) + 1
+        value, from_source_pl = net(row)
+        if from_source_pl:
+            source_pl[key] = source_pl.get(key, 0) + 1
+        if value is None:
+            unknown[key] = unknown.get(key, 0) + 1
+        else:
+            amounts[key] = amounts.get(key, Decimal(0)) + value
+    year = q.year or (max(years) if years else current.year)
+    years.add(year)
+    months = []
+    for month in range(1, 13):
+        key = year, month
+        future = key > (current.year, current.month)
+        months.append(dict(
+            month=month, future=future, equity=None,
+            realized=None if future or (unknown.get(key) and not amounts.get(key))
+                else format(amounts.get(key, Decimal(0)), ".10f"),
+            realized_known=format(amounts.get(key, Decimal(0)), ".10f"),
+            estimated=False, reason=None, source_pl=source_pl.get(key, 0) > 0,
+            count=counts.get(key, 0), unknown_count=unknown.get(key, 0), as_of=None,
+        ))
+    return dict(year=year, years=sorted(years, reverse=True),
+                currency=accounts[0].identity.get("currency") if accounts else None,
+                time_basis="broker_native", as_of=now_ms(), months=months)
+
+
+def archived_orders(db, accounts, q):
+    account_ids = [acct.id for acct in accounts]
+    start = f"{q.year:04d}-{q.month:02d}-01"
+    end = f"{q.year + (q.month == 12):04d}-{q.month % 12 + 1:02d}-01"
+    query = select(m.ArchiveOrder).where(m.ArchiveOrder.account_id.in_(account_ids))
+    if q.mode == "realized":
+        query = query.where(m.ArchiveOrder.kind == "closed", m.ArchiveOrder.ended >= start,
+                            m.ArchiveOrder.ended < end)
+    else:
+        query = query.where(m.ArchiveOrder.kind.in_(("closed", "position")),
+            m.ArchiveOrder.opened < end,
+            (m.ArchiveOrder.ended.is_(None) | (m.ArchiveOrder.ended >= start)))
+    rows = list(db.scalars(query.order_by(
+        func.coalesce(m.ArchiveOrder.ended, m.ArchiveOrder.opened, "").desc(),
+        m.ArchiveOrder.id.desc(), m.ArchiveOrder.account_id.desc()).offset(q.cursor).limit(q.limit + 1)))
+    chunk = rows[:q.limit]
+    account_map = {acct.id: acct for acct in accounts}
+    return dict(items=[{**public(row, account_map[row.account_id]), "monthly_related": True}
+                       for row in chunk],
+                next_cursor=str(q.cursor + q.limit) if len(rows) > q.limit else None,
+                time_basis="broker_native")
+
+
 def orders(db, acct, q):
     """Related orders, with UTC month membership where broker timezone is verified."""
     tz = zone(acct)

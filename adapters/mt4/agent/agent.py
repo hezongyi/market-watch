@@ -6,6 +6,7 @@ The file adapter verifies the identity of its separately bound MT4 terminal.
 import argparse
 import json
 import logging
+import ssl
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -13,7 +14,7 @@ from urllib.parse import urlparse
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidStatus
 from websockets.sync.client import connect
 
-from .files import FileTerminal
+from .files import FileTerminal, PreconditionChanged
 from .journal import Journal
 from .reconcile import recover
 
@@ -22,11 +23,13 @@ def run(config):
     parsed = urlparse(config["url"])
     if parsed.scheme != "wss" or parsed.username or parsed.password or parsed.query:
         raise ValueError("Use verified WSS without URL credentials/query")
+    tls_context = ssl.create_default_context(cafile=config.get("ca_file"))
     terminal = FileTerminal(config["terminal_files"], config["identity"])
     journal = Journal(config["journal_path"])
     while True:
         try:
-            with connect(config["url"], additional_headers={"X-Bridge-Token": config["token"]},
+            with connect(config["url"], ssl=tls_context,
+                         additional_headers={"X-Bridge-Token": config["token"]},
                          max_size=4_000_000, open_timeout=10, close_timeout=5) as ws:
                 hello = json.loads(ws.recv(timeout=10))
                 if hello.get("protocol") != "mw-mt4-v1":
@@ -51,7 +54,17 @@ def run(config):
                         fresh = journal.receive(frame)
                         if fresh:
                             # This one handoff follows the FULL SQLite commit above.
-                            terminal.execute(frame)
+                            try:
+                                terminal.execute(frame)
+                            except PreconditionChanged as error:
+                                result = {"command_id": frame["command_id"], "state": "rejected",
+                                          "evidence": {"intent_hash": frame["intent_hash"],
+                                                       "reason": str(error), "not_submitted": True,
+                                                       "stage": "file_precondition_v1", "generation": generation,
+                                                       "journal_recovered": True}}
+                                journal.save_result(frame["command_id"], result)
+                                ws.send(json.dumps({"type": "receipt", "body": result}))
+                                continue
                         # Existing uncertain handoffs are queried, never rewritten.
                         result = terminal.query(frame["command_id"]) or {
                             "command_id": frame["command_id"], "state": "executing", "evidence": {}}

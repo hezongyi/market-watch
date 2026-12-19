@@ -1,4 +1,7 @@
 """User-visible runtime push policy; clocks and transport are deterministic."""
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 import httpx
 from sqlalchemy import select
 
@@ -66,7 +69,10 @@ def test_each_system_notification_links_to_its_own_record(database, monkeypatch)
 
 def setup_runtime(monkeypatch):
     from alerts import notify, runtime_health
-    clock = [1794920400000]
+    # Keep the fixture inside the notification center's 30-day retention
+    # window while preserving the 21:00 Shanghai start used by night tests.
+    local_now = datetime.now(ZoneInfo("Asia/Shanghai"))
+    clock = [int(local_now.replace(hour=21, minute=0, second=0, microsecond=0).timestamp() * 1000)]
     runtime_scope(monkeypatch, clock)
     monkeypatch.setattr(runtime_health, "now_ms", lambda: clock[0])
     monkeypatch.setattr(notify, "now_ms", lambda: clock[0])

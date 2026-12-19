@@ -1,0 +1,228 @@
+"""Approval and explicit supervision for standalone deferred entries."""
+
+from decimal import Decimal
+
+from sqlalchemy import select
+
+from ..capabilities.context import CapabilityError
+from ..storage import Preference, now_ms
+from . import models as m
+from .domain import blockers, check_intent, fail
+from .schemas import PlanSpec
+
+WAITABLE = {
+    "NOT_READY", "QUOTE_STALE", "SPREAD_LIMIT", "PENDING_DISTANCE", "DEPENDENCY_PENDING",
+    "EQUITY_PAUSED", "EQUITY_LIMIT", "EQUITY_BASIS_PENDING", "ACCOUNT_RISK_UNKNOWN",
+    "ACCOUNT_RISK_LIMIT", "RISK_LIMIT", "MARGIN_LIMIT", "FX_QUOTE_STALE", "PROTECTION_CHANGED",
+}
+
+
+def mode(spec):
+    if not spec.steps or spec.attached or spec.external or spec.positions:
+        return None
+    first = spec.steps[0]
+    if first.intent.action != "open":
+        return None
+    if spec.split_entry:
+        return "split"
+    if spec.schema_version == 1 and first.condition.capture:
+        return "capture"
+    if (spec.schema_version == 2 and first.module == "entry" and first.condition.kind == "immediate"
+            and first.intent.order_type in {"buy_limit", "sell_limit", "buy_stop", "sell_stop"}):
+        return "pending"
+
+
+def preference_key(plan, version):
+    return f"entry-preparation:{plan.id}:{version}"
+
+
+def prepared(db, plan):
+    return db.get(Preference, preference_key(plan, plan.approved_version)) if plan.approved_version else None
+
+
+def latest(db, row):
+    revision = db.get(m.Revision, (row.id, row.version))
+    return revision, PlanSpec.model_validate(revision.spec)
+
+
+def review(db, acct, row):
+    from .initial import validate
+    from .order_target import contract
+    from .service import demo_only_capture
+
+    revision, spec = latest(db, row)
+    kind = mode(spec)
+    result = dict(plan_id=row.id, version=row.version, digest=revision.digest, issues=[], steps=[], immediate=[],
+                  summary=revision.spec)
+    try:
+        if not kind or row.state != "draft" or row.approved_version is not None:
+            fail("NOT_ENTRY_DRAFT", "请选择尚未批准的独立挂单、拆票或回撤捕捉草稿")
+        at = now_ms()
+        if at >= (spec.entry_deadline or spec.expires_at):
+            fail("ENTRY_DEADLINE", "已超过入场期限")
+        if kind in {"pending", "split"}:
+            validate(db, acct, spec, at, result, configuration_only=True)
+            if kind == "split":
+                result["split_budget"] = {"status": "awaiting_snapshot"}
+                if not set(blockers(acct, at)) - {"ACCOUNT_DISABLED", "TRADING_ALLOWED"}:
+                    try:
+                        result["split_budget"] = split_budget(acct, spec, at, execution=False)
+                    except CapabilityError as error:
+                        if error.code not in {"FX_QUOTE_STALE", "DEPENDENCY_PENDING", "ACCOUNT_RISK_UNKNOWN"}:
+                            raise
+                        result["split_budget"]["reason"] = error.code
+        else:
+            if demo_only_capture(acct, spec):
+                fail("DEMO_POLICY", "M1 回撤捕捉目前仅可用于模拟账户")
+            first = spec.steps[0]
+            rule = contract(acct, first.intent)
+            if not Decimal(rule["lot_min"]) <= Decimal(first.intent.lots) <= Decimal(rule["lot_max"]):
+                fail("LOT_STEP", "手数上限超出合约范围")
+            for step in spec.steps[1:]:
+                if (step.intent.position_step != first.id or step.intent.symbol != first.intent.symbol
+                        or step.intent.rule_version != first.intent.rule_version or step.intent.price is not None
+                        or step.intent.protection_policy != "bounded_risk_v1"
+                        or (step.intent.sl is not None and Decimal(step.intent.sl) <= 0)):
+                    fail("UNSUPPORTED_RULE", "成交后规则须绑定本次入场并保留止损")
+        from .references import check_approval
+        check_approval(db, revision.spec)
+    except CapabilityError as error:
+        result["issues"].append(error.code)
+        result["steps"].append({"step_id": spec.steps[0].id if spec.steps else "entry", "error": error.result()})
+    return result
+
+
+def split_budget(acct, spec, at, *, execution=True):
+    from .equity import check_projected_loss
+    from .group_risk import exposure
+    from .initial import entry_exposure
+    from .order_target import contract
+
+    usd = native = margin = Decimal(0)
+    for step in spec.steps[:2]:
+        intent = step.intent
+        rule = contract(acct, intent)
+        payload = intent.model_dump(exclude_unset=True)
+        if execution:
+            check_intent(acct, payload, at, risk_limit=spec.max_account_risk_usd)
+        risk, loss = entry_exposure(acct, intent, payload, rule, at)
+        if risk > Decimal(intent.max_loss_usd):
+            fail("RISK_LIMIT", f"{step.id} 含成交偏差的风险超过单笔上限")
+        usd += risk
+        native += loss
+        margin += Decimal(intent.lots) * Decimal(rule["margin_per_lot"])
+    if usd > Decimal(spec.max_account_risk_usd):
+        fail("ACCOUNT_RISK_LIMIT", "两笔入场合计风险超过账户限额")
+    if spec.group_budget_usd is not None and usd > Decimal(spec.group_budget_usd):
+        fail("GROUP_RISK_LIMIT", "两笔入场合计风险超过组限额")
+    existing, _ = exposure(acct, set(), at)
+    if usd + existing > Decimal(spec.max_account_risk_usd):
+        fail("ACCOUNT_RISK_LIMIT", "已有敞口与两笔入场的合计风险超过账户限额")
+    if margin > Decimal(acct.snapshot["free_margin"]):
+        fail("MARGIN_LIMIT", "两张票的预计保证金超过可用保证金")
+    if execution:
+        check_projected_loss(acct, native, at)
+    return {"status": "estimated", "initial_risk_usd": format(usd, "f"),
+            "account_risk_usd": format(usd + existing, "f"), "margin": format(margin, "f"),
+            "currency": acct.identity["currency"]}
+
+
+def check_split_entry(db, acct, plan, spec, step_id, at):
+    from .domain import order_hash
+    from .group_risk import exposure
+    from .handoff import verified_order
+    from .initial import entry_exposure
+    from .order_target import contract
+
+    first_step, remainder = spec.steps[:2]
+    if first_step.intent.order_type not in {"buy", "sell"} and (
+            not acct.snapshot.get("split_pending_expiry_v1")
+            or not acct.snapshot.get("pending_expiry_receipt_v1")):
+        fail("SPLIT_EXPIRY_UNAVAILABLE", "拆票挂单需要支持并核验两张票原生截止时间的 MT4 终端")
+    if step_id == first_step.id:
+        split_budget(acct, spec, at)
+    elif step_id == remainder.id:
+        first = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
+            m.Command.version == plan.approved_version, m.Command.step_id == spec.steps[0].id))
+        if not first or first.state != "succeeded" or acct.snapshot.get("reconcile_next_snapshot"):
+            fail("DEPENDENCY_PENDING", "等待券商回执以及首张票的新快照")
+        order = (first.result or {}).get("order") or {}
+        state = db.get(m.ConditionState, (plan.id, plan.approved_version, first.step_id))
+        position_id = state.evidence.get("position_id") if state else None
+        pos = db.get(m.Position, position_id) if position_id else None
+        if pos and pos.status == "open":
+            active = {verified_order(db, acct, pos)["ticket"]}
+        else:
+            current = next((o for o in acct.snapshot["orders"] if o["ticket"] == order.get("ticket")), None)
+            if not pos and current and current["status"] == "pending" and order_hash(current) == order_hash(order):
+                active = {current["ticket"]}
+            elif pos and pos.status == "closed":
+                active = set()
+            else:
+                fail("SPLIT_FIRST_UNVERIFIED", "首张票已变更或未能核实，余量不会继续入场")
+        if spec.group_budget_usd and active:
+            _, grouped = exposure(acct, active, at)
+            intent = remainder.intent
+            remaining_risk, _ = entry_exposure(acct, intent, intent.model_dump(exclude_unset=True), contract(acct, intent), at)
+            if grouped + remaining_risk > Decimal(spec.group_budget_usd):
+                fail("GROUP_RISK_LIMIT", "首张票现有风险与余量合计超过组限额")
+
+
+def approve(db, acct, q):
+    from .service import event, plan, plan_view
+
+    row = plan(db, acct, q.plan_id, lock=True)
+    revision, spec = latest(db, row)
+    if q.version != row.version or q.digest != revision.digest:
+        fail("VERSION_CONFLICT", "计划已更新，请重新审阅")
+    if row.approved_version == row.version and prepared(db, row):
+        return plan_view(db, row)
+    check = review(db, acct, row)
+    if check["issues"]:
+        error = check["steps"][-1]["error"]
+        fail(check["issues"][0], error["message"])
+    at = now_ms()
+    revision.approved_at = at
+    row.approved_version = row.version
+    row.state = "approved"
+    db.add(Preference(key=preference_key(row, row.version),
+                      value={"mode": mode(spec), "started_at": None}))
+    db.flush()
+    event(db, acct, "plan_approved", {"version": row.version, "digest": revision.digest,
+          "approved_by": "mobile-session", "approval_channel": "session_csrf"}, plan_id=row.id)
+    return plan_view(db, row)
+
+
+def start(db, acct, row, spec, preparation):
+    from .service import event, plan_view
+
+    if row.state == "active":
+        return plan_view(db, row)
+    if row.state not in {"approved", "paused_entries", "stopped"}:
+        fail("PLAN_STOPPED", "此计划无法启动值守")
+    at = now_ms()
+    if at >= (spec.entry_deadline or spec.expires_at):
+        fail("ENTRY_DEADLINE", "已超过入场期限")
+    if row.state == "stopped" and db.scalar(select(m.Command.id).where(m.Command.plan_id == row.id).limit(1)):
+        fail("RECONCILIATION_REQUIRED", "请先核对旧指令")
+    if preparation.value["started_at"] is None:
+        preparation.value = {**preparation.value, "started_at": at}
+    row.state = "active"
+    event(db, acct, "plan_control", {"control": "activate", "version": row.approved_version}, plan_id=row.id)
+    return plan_view(db, row)
+
+
+def expire_unsent(db, acct, plan, spec, at):
+    from .service import event
+
+    if at < (spec.entry_deadline or spec.expires_at):
+        return False
+    # A generation marks the irreversible boundary. Accepted commands are
+    # expired by the command clock before this check.
+    if db.scalar(select(m.Command.id).where(m.Command.plan_id == plan.id,
+            m.Command.version == plan.approved_version, m.Command.generation.is_not(None)).limit(1)):
+        return False
+    plan.state = "expired"
+    event(db, acct, "plan_expired", {"reason": "entry_deadline", "existing_positions_unchanged": True},
+          plan_id=plan.id, key=f"entry-expired:{plan.id}:{plan.approved_version}")
+    return True

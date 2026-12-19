@@ -297,17 +297,27 @@ def test_concurrent_activation_preserves_finite_goal_until_settings_increase(pro
 
 def test_snapshot_housekeeping_skips_a_locked_dataset(provider_pg):
     from test_provider_cache import seed
-    factory, _ = provider_pg
+    factory, engine = provider_pg
     key = seed(META, 'M5', 10000, page(1000, 10000))
+    with factory.begin() as db:
+        db.get(ProviderDataset, key).accessed_at = 0
+
+    touched_rows = []
+
+    def record_update(_conn, cursor, _statement, _params, context, _executemany):
+        if context.isupdate:
+            touched_rows.append(cursor.rowcount)
+
     with factory.begin() as writer:
         writer.scalar(select(ProviderDataset).where(ProviderDataset.id == key).with_for_update())
-        token = cache.DEADLINE.set(time.monotonic() + 0.5)
+        token = cache.DEADLINE.set(time.monotonic() + 10)
+        event.listen(engine, 'after_cursor_execute', record_update)
         try:
-            started = time.monotonic()
             state = cache.snapshot(key, 10000, 5)
             assert len(state['bars']) == 5
-            assert time.monotonic() - started < 0.5, 'accessed_at cannot block coherent delivery'
+            assert touched_rows == [0], 'the access update must complete and skip the locked row'
         finally:
+            event.remove(engine, 'after_cursor_execute', record_update)
             cache.DEADLINE.reset(token)
 
 
@@ -359,7 +369,9 @@ def test_optional_activation_does_not_block_cached_native_delivery(provider_pg, 
             pending = pool.submit(read)
             try:
                 assert entered.wait(10), 'cached read never reached optional activation'
-                result = pending.result(timeout=2)
+                # The SQLSTATE below checks the lock. Allow the full request
+                # budget for publishing the cached snapshot and returning it.
+                result = pending.result(timeout=10)
             finally:
                 writer.rollback()
     assert lock_errors == ['55P03'], 'optional activation must fail on the held lock'

@@ -7,7 +7,7 @@ import type { Plan } from "./trading";
 const icons = { unknown: SearchCheck, review: SearchCheck, blocked: CircleAlert, draft: FilePenLine, waiting: Clock3,
   protect: ShieldCheck, paused: CirclePause, ended: CircleCheck };
 
-export default function TradingPlanList({ plans, attentionPlanIds = new Set<string>(), open }: { plans: Plan[]; attentionPlanIds?: Set<string>; open(plan: Plan): void }) {
+export default function TradingPlanList({ plans, attentionPlanIds = new Set<string>(), countReady = true, open }: { plans: Plan[]; attentionPlanIds?: Set<string>; countReady?: boolean; open(plan: Plan): void }) {
   const rows = plans.map(plan => ({ plan, ...(attentionPlanIds.has(plan.id)
     ? {group:"attention" as const,tone:"review" as const,label:"待核对",detail:"核对券商订单和保护"}
     : planPresentation(plan)) }));
@@ -15,7 +15,10 @@ export default function TradingPlanList({ plans, attentionPlanIds = new Set<stri
     const items = rows.filter(row => row.group === group);
     if (!items.length) return null;
     const priority = (tone: string) => tone === "unknown" ? -1 : tone === "review" ? 0 : tone === "blocked" ? 1 : 2;
-    const content = items.sort((a,b) => priority(a.tone) - priority(b.tone)).map(row => {
+    const endedAt = (row: typeof items[number]) => Math.max(0, ...(row.plan.timeline || []).map(event => event.observed_at || 0));
+    const content = items.sort((a,b) => group === "ended"
+      ? endedAt(b) - endedAt(a)
+      : priority(a.tone) - priority(b.tone)).map(row => {
       const p = row.plan;
       const spec = row.tone === "draft" ? p.spec : p.approved_spec || p.spec;
       const step = spec.steps.find(s => s.intent.action === "open") || spec.steps[0];
@@ -36,16 +39,11 @@ export default function TradingPlanList({ plans, attentionPlanIds = new Set<stri
         <span className="sr-only">{p.spec.title}</span>
       </Button>;
     });
-    return group === "ended" || group === "paused"
-      ? <details className="plan-collapsible" data-trading-group={group}>
-          <summary><span>{title}</span><small>{items.length}</small><span aria-hidden="true">›</span></summary>{content}
-        </details>
-      : <section data-trading-group={group} className="plan-group"><h3>{title} <small>{items.length}</small></h3>{content}</section>;
+    return <section data-trading-group={group} className="plan-group"><h3>{title} <small>{countReady ? items.length : "…"}</small></h3>{content}</section>;
   }
   return <div className="plan-list">
     {section("attention", "需要处理")}
     {section("watch", "正在值守")}
-    {section("paused", "已暂停")}
-    {section("ended", "已结束计划")}
+    {section("ended", "已结束")}
   </div>;
 }

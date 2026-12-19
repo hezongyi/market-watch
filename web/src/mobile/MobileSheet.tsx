@@ -4,7 +4,8 @@ import { useWatchOverlays, WatchDrawer } from "./WatchOverlays";
 
 export type MobileSheetProps = {
   title: string;
-  description?: string;
+  className?: string;
+  description?: ReactNode;
   headerActions?: ReactNode;
   dirty?: boolean;
   open?: boolean;
@@ -12,6 +13,7 @@ export type MobileSheetProps = {
   retain?: boolean;
   dismissible?: boolean;
   close(): void;
+  onBack?(): void;
   onClosed?(): void;
   children: ReactNode;
 };
@@ -24,15 +26,18 @@ export default function MobileSheet(props: MobileSheetProps) {
 
 function NativeMobileSheet({
   title,
+  className,
+  description,
   dirty = false,
+  onBack,
   close,
   children,
 }: MobileSheetProps) {
   const dialog = useRef<HTMLDialogElement>(null),
     label = useId();
-  const current = useRef({ dirty, close });
+  const current = useRef({ dirty, close, onBack });
   const [discard, setDiscard] = useState(false);
-  current.current = { dirty, close };
+  current.current = { dirty, close, onBack };
   const leave = () => {
     if (current.current.dirty) setDiscard(true);
     else current.current.close();
@@ -48,7 +53,8 @@ function NativeMobileSheet({
         return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      leave();
+      if (!current.current.dirty && current.current.onBack) current.current.onBack();
+      else leave();
     };
     addEventListener("mw-mobile-back", back, true);
     return () => {
@@ -59,7 +65,7 @@ function NativeMobileSheet({
   return (
     <dialog
       ref={dialog}
-      className="mobile-sheet"
+      className={className ? `mobile-sheet ${className}` : "mobile-sheet"}
       aria-labelledby={label}
       data-mobile-dirty={dirty || undefined}
       onCancel={(event) => {
@@ -68,7 +74,10 @@ function NativeMobileSheet({
       }}
     >
       <header>
-        <h2 id={label}>{title}</h2>
+        <div>
+          <h2 id={label}>{title}</h2>
+          {description && <p className="mobile-sheet-description">{description}</p>}
+        </div>
         <button aria-label="关闭" onClick={leave}>
           <X aria-hidden="true" />
         </button>

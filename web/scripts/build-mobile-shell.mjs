@@ -56,21 +56,33 @@ self.addEventListener('install',event=>event.waitUntil((async()=>{
     await cache.addAll(FILES.map(path=>new Request(path,{cache:'reload',integrity:INTEGRITY[path]})));
   }
   catch(error){if(!existed)await caches.delete(CACHE);throw error;}
+  await self.skipWaiting();
 })()));
 self.addEventListener('message',event=>{if(event.data?.type==='activate')self.skipWaiting();});
-// Existing documents keep their controller until navigation. No clients.claim()
-// or automatic reload can destroy an in-memory form or pending local write.
+// Activate a complete update immediately. The application reloads clean
+// clients on controllerchange and keeps active forms in memory.
 self.addEventListener('activate',event=>event.waitUntil((async()=>{
-  for(const key of await caches.keys())if(key.startsWith('mw-mobile-shell-')&&key!==CACHE)await caches.delete(key);
+  await self.clients.claim();
 })()));
 self.addEventListener('fetch',event=>{
   const request=event.request,url=new URL(request.url);
   if(request.method!=='GET'||url.origin!==self.location.origin)return;
   const navigation=request.mode==='navigate'&&url.pathname.startsWith('/m/');
-  if(!navigation&&!URLS.has(url.href))return;
+  const shellAsset=URLS.has(url.href)||url.pathname.startsWith('/assets/');
+  if(!navigation&&!shellAsset)return;
   event.respondWith((async()=>{
     const cache=await caches.open(CACHE),cached=await cache.match(navigation?ENTRY:request);
-    return cached||fetch(request);
+    if(navigation){
+      try{return await fetch(request);}
+      catch{return cached||Response.error();}
+    }
+    if(cached)return cached;
+    for(const key of await caches.keys()){
+      if(!key.startsWith('mw-mobile-shell-')||key===CACHE)continue;
+      const previous=await caches.open(key),stale=await previous.match(request);
+      if(stale)return stale;
+    }
+    return fetch(request);
   })());
 });
 `;

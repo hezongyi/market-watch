@@ -402,6 +402,17 @@ def referenced(image, containers):
     return False
 
 
+def task_has_containers(task, project, containers):
+    for container in containers:
+        labels = container["Config"].get("Labels") or {}
+        if labels.get(PREFIX + "task") == task:
+            return True
+        # mw-dev serves successive build tasks within one persistent project.
+        if project != "mw-dev" and labels.get("com.docker.compose.project") == project:
+            return True
+    return False
+
+
 def candidates(images, containers, tasks, task=None, automatic=False, at=None):
     at = at or now()
     result = []
@@ -417,13 +428,10 @@ def candidates(images, containers, tasks, task=None, automatic=False, at=None):
             continue
         if record.get("project") != label.get(PREFIX + "project"):
             continue
+        if record.get("retirement_blocked") or task_has_containers(name, record["project"], containers):
+            continue
         if referenced(image, containers):
             continue  # Stopped containers protect images too.
-        if any(
-            (c["Config"].get("Labels") or {}).get("com.docker.compose.project") == record["project"]
-            for c in containers
-        ):
-            continue
         if automatic:
             try:
                 expires = dt.datetime.fromisoformat(label[PREFIX + "expires-at"])
@@ -446,15 +454,19 @@ def finish(docker, task):
     record = read(path)
     if not record:
         raise ValueError("Task not registered")
+    if record.get("retirement_blocked"):
+        raise ValueError("Task retirement is blocked by an unresolved recovery issue")
     cs = docker.containers()
     owned = [
         i for i in docker.images() if (i["Config"].get("Labels") or {}).get(PREFIX + "task") == task
     ]
-    if any(
-        (c["Config"].get("Labels") or {}).get("com.docker.compose.project") == record["project"]
-        for c in cs
-    ) or any(referenced(i, cs) for i in owned):
+    if task_has_containers(task, record["project"], cs) or any(referenced(i, cs) for i in owned):
         raise ValueError("Task still has container references; retire its exact project first")
+    if any(
+        docker.out("volume", "ls", "-q", "--filter", f"label={label}={task}")
+        for label in (PREFIX + "task", "market-watch.task")
+    ):
+        raise ValueError("Task still owns volumes; retire its exact project first")
     record["completed_at"] = stamp()
     save(path, record)
     print(json.dumps({"task": task, "completed_at": record["completed_at"]}))

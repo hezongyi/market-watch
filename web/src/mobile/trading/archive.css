@@ -21,6 +21,7 @@
   display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 8px; min-width: 0;
 }
 .archive-order-prices { overflow-wrap: anywhere; }
+.archive-order-account { color: var(--text); font-size: .8rem; }
 .archive-list-row b, .archive-list-row time { margin-inline-start: auto; }
 .archive-list-row b[data-pnl="gain"] { color: var(--up); }
 .archive-list-row b[data-pnl="loss"] { color: var(--down); }
@@ -45,3 +46,8 @@
   border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--surface);
 }
 .archive-timeline time { display: block; color: var(--text); margin-top: 3px; }
+.archive-realized,.trading-page .archive-day { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; overflow-wrap:anywhere; }
+.archive-realized { padding:14px; background:var(--surface); border:1px solid var(--line); border-radius:16px; font-variant-numeric:tabular-nums; }
+.archive-realized>span { display:grid; gap:4px; }
+.archive-realized small { color:var(--muted); }
+.archive-realized strong { font-size:1.4rem; }

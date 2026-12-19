@@ -51,21 +51,25 @@ function dateError(value: HistoryFilters) {
   return "";
 }
 
-export default function ArchiveFilters({open, accountId, value, close, apply}: {
-  open: boolean; accountId?: string; value: HistoryFilters; close(): void; apply(value: HistoryFilters): void;
+export default function ArchiveFilters({open, accountId, accountIds, value, close, apply}: {
+  open: boolean; accountId?: string; accountIds?: string[]; value: HistoryFilters; close(): void; apply(value: HistoryFilters): void;
 }) {
   const [draft, setDraft] = useState(value), [error, setError] = useState("");
   const [symbols, setSymbols] = useState<string[]>([]);
   const [symbolsLoading, setSymbolsLoading] = useState(true);
   const [symbolsError, setSymbolsError] = useState("");
   const [retry, setRetry] = useState(0);
+  const accountIdsKey=accountIds?.join(",")??"";
   const scope = dateError(draft) ? "" : historyQuery({...draft, symbol:""}).toString();
   const needsSymbols = draft.group !== "cash";
   useEffect(() => {
     if (!open || !accountId || !scope || !needsSymbols) return;
     const controller = new AbortController();
     setSymbols([]); setSymbolsLoading(true); setSymbolsError("");
-    api<{items: string[]}>("/trading/archive/symbols?" + new URLSearchParams(scope + "&" + new URLSearchParams({account_id: accountId})), undefined, controller.signal)
+    const ids=accountIdsKey?accountIdsKey.split(","):undefined;
+    const query=new URLSearchParams(scope);query.set("account_id",ids?.[0]??accountId);
+    ids?.forEach(id=>query.append("account_ids",id));
+    api<{items: string[]}>("/trading/archive/symbols?" + query, undefined, controller.signal)
       .then(result => {
         if (controller.signal.aborted) return;
         setSymbols(result.items);
@@ -74,7 +78,7 @@ export default function ArchiveFilters({open, accountId, value, close, apply}: {
       .catch(error => {if (!controller.signal.aborted) setSymbolsError(errorMessage(error));})
       .finally(() => {if (!controller.signal.aborted) setSymbolsLoading(false);});
     return () => controller.abort();
-  }, [open, accountId, scope, needsSymbols, retry]);
+  }, [open, accountId, accountIdsKey, scope, needsSymbols, retry]);
   function change(patch: Partial<HistoryFilters>) {setDraft(old => ({...old, ...patch})); setError("");}
   function submit(event: React.FormEvent) {
     event.preventDefault();

@@ -70,3 +70,40 @@ def test_conflict_and_missing_stop(watching):
     management.tick(db, acct)
     assert plan.state == "stopped"
     assert db.query(m.Command).count() == 0
+
+
+def test_external_attachment_has_owner_before_first_command(watching):
+    from alerts.capabilities.context import CapabilityError
+
+    db, acct, plan, order, _ = watching
+    state = service.state(db, acct)
+    item = state["snapshot"]["orders"][0]["position"]
+    assert item["manager_plan_id"] == plan.id and item["source_plan_id"] is None
+    assert item["generation"] == 1
+    with pytest.raises(CapabilityError) as err:
+        service.control_plan(db, acct, s.ControlPlan(account_id=acct.id, plan_id=plan.id, version=1,
+            idempotency_key="archive", control="archive"))
+    assert err.value.code == "PLAN_HAS_EXPOSURE"
+    assert db.query(m.Command).count() == 0
+
+
+@pytest.mark.parametrize("reused", [False, True])
+def test_activate_legacy_approval_uses_frozen_opening(watching, reused):
+    from alerts.capabilities.context import CapabilityError
+    from alerts.trading.domain import digest
+
+    db, acct, plan, order, _ = watching
+    plan.state = "approved"
+    revision = db.get(m.Revision, (plan.id, 1))
+    revision.spec = {**revision.spec,
+                     "attached": {**revision.spec["attached"], "expected_order_hash": order_hash(order, legacy=True)}}
+    revision.digest = digest(revision.spec)
+    if reused:
+        acct.snapshot = {**acct.snapshot, "orders":[dict(order, open_time="different-opening")]}
+    q = s.ControlPlan(account_id=acct.id, plan_id=plan.id, version=1, control="activate", idempotency_key="legacy")
+    if reused:
+        with pytest.raises(CapabilityError) as err:
+            service.control_plan(db, acct, q)
+        assert err.value.code == "TICKET_CONFLICT"
+    else:
+        assert service.control_plan(db, acct, q)["state"] == "active"

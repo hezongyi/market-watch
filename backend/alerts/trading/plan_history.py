@@ -1,7 +1,7 @@
 """History projections from explicit plan/order evidence only."""
 
 from collections import defaultdict
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -9,6 +9,57 @@ from sqlalchemy import select
 from . import models as m
 from .archive_query import net, public
 from .domain import fail
+from .positions import describe, identity_index, match_archive_detail, realized
+
+
+def _event_stamp(value):
+    if not value:
+        return None
+    return datetime.fromtimestamp(value / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _lifecycle(db, plan):
+    """Return the durable end fact for an archived plan, including no-trade plans."""
+    events = list(db.scalars(select(m.Event).where(
+        m.Event.account_id == plan.account_id, m.Event.plan_id == plan.id,
+        m.Event.kind.in_(("plan_completed", "plan_expired", "plan_archived")))
+        .order_by(m.Event.observed_at.desc(), m.Event.id.desc())))
+    archive_event = next((event for event in events if event.kind == "plan_archived"), None)
+    end = archive_event if archive_event and (archive_event.payload or {}).get("reason") == "voided" \
+        else next((event for event in events if event.kind != "plan_archived"), archive_event)
+    if end is None:
+        return None
+    payload = end.payload or {}
+    if end.kind == "plan_archived" and payload.get("reason") == "voided":
+        outcome = "已作废"
+    elif end.kind == "plan_archived":
+        outcome = "已归档"
+    elif end.kind == "plan_completed":
+        outcome = "已平仓"
+    elif payload.get("entry_cancelled") or payload.get("reason") == "entry_expired":
+        outcome = "未成交 · 挂单已撤销"
+    elif payload.get("reason") == "entry_deadline":
+        outcome = "未触发 · 到期结束"
+    elif payload.get("reason") == "verified_flat":
+        outcome = "已平仓"
+    else:
+        outcome = "已结束"
+    revision = db.get(m.Revision, (plan.id, plan.approved_version or plan.version))
+    spec = revision.spec if revision else {}
+    steps = spec.get("steps", [])
+    step = next((step for step in steps if step.get("intent", {}).get("action") == "open"),
+                steps[0] if steps else None)
+    symbol = (step or {}).get("intent", {}).get("symbol")
+    return {"started": _event_stamp(revision.created_at if revision else None),
+            "ended": _event_stamp(end.occurred_at or end.observed_at),
+            "outcome": outcome, "symbol": symbol}
+
+
+def _in_range(value, start, end):
+    if not value:
+        return not start and not end
+    day = value[:10]
+    return (not start or day >= start) and (not end or day < end)
 
 
 def history(db, acct, q):
@@ -39,6 +90,8 @@ def history(db, acct, q):
             exact[(ref.ticket, ref.symbol, ref.opened)].add(ref.plan_id)
         ticket_candidates[(ref.ticket, ref.symbol)].add(ref.plan_id)
 
+    index = identity_index(db, acct)
+    details = {}
     grouped = defaultdict(list)
     unlinked = ambiguous = linked = 0
     for row in orders:
@@ -47,6 +100,27 @@ def history(db, acct, q):
             continue
         key = (row.ticket, row.symbol, row.opened)
         matches = exact.get(key, set())
+        position, boundary_issue = match_archive_detail(index, row)
+        if boundary_issue:
+            if boundary_issue == "ambiguous_boundary":
+                ambiguous += 1
+            else:
+                unlinked += 1
+            continue
+        if position:
+            participants = {g.plan_id for g in index[2][position.id]}
+            if position.source_plan_id:
+                participants.add(position.source_plan_id)
+            if participants and matches <= participants:
+                for pid in participants:
+                    grouped[pid].append(row)
+                    details[pid, row.id] = {
+                        "position_id": position.id, "group_id": position.group_id,
+                        "source_plan_id": position.source_plan_id,
+                        "relation": "opened" if pid == position.source_plan_id else "managed",
+                    }
+                linked += 1
+                continue
         if len(matches) > 1:
             ambiguous += 1
         elif len(matches) == 1:
@@ -70,12 +144,17 @@ def history(db, acct, q):
         complete_net = all(amount is not None and not source_only for amount, source_only in amounts)
         entries.append({
             "plan_id": plan.id,
+            "relation": "opened" if any(details.get((plan.id, o.id), {}).get("relation") == "opened"
+                                        for o in rows) else "managed" if any((plan.id, o.id) in details for o in rows)
+                                        else "confirmed",
             "state": plan.state,
             "title": (db.get(m.Revision, (plan.id, plan.approved_version or plan.version)).spec or {}).get("title"),
             "approved_version": plan.approved_version,
             "started": min((row.opened for row in ordered if row.opened), default=None),
             "ended": max((row.ended for row in ordered if row.ended), default=None),
             "symbol": ordered[0].symbol if len({row.symbol for row in ordered}) == 1 else None,
+            "outcome": "已平仓",
+            "traded": True,
             "order_count": len(ordered),
             "net": format(sum((amount for amount, _ in amounts if amount is not None), Decimal(0)), ".10f") if complete_net else None,
             "net_complete": complete_net,
@@ -83,17 +162,64 @@ def history(db, acct, q):
                         "net": format(amount, ".10f") if amount is not None and not source_only else None,
                         "net_complete": amount is not None and not source_only,
                         "reported_profit": row.facts.get("profit"),
-                        "relation": "confirmed"}
+                        **details.get((plan_id, row.id), {"relation": "confirmed"})}
                        for row, (amount, source_only) in zip(ordered, amounts, strict=True)],
         })
+
+    # An archived opportunity can be a valid OMS result without a broker close.
+    # Keep it in plan history so an untriggered or cancelled watch is reviewable.
+    for plan_id, plan in plans.items():
+        if plan.state != "archived" or plan_id in grouped:
+            continue
+        meta = _lifecycle(db, plan)
+        if meta is None:
+            continue
+        has_fill = db.scalar(select(m.PlanOrderReference.id).where(
+            m.PlanOrderReference.account_id == acct.id, m.PlanOrderReference.plan_id == plan.id).limit(1))
+        if not has_fill:
+            commands = db.scalars(select(m.Command).where(
+                m.Command.account_id == acct.id, m.Command.plan_id == plan.id,
+                m.Command.state == "succeeded")).all()
+            has_fill = any((command.payload or {}).get("action") == "open" and
+                           ((command.result or {}).get("order") or {}).get("status") == "position"
+                           for command in commands)
+        if has_fill:
+            continue
+        if not _in_range(meta["ended"], start, end):
+            continue
+        if q.symbol and (meta["symbol"] or "").upper() != q.symbol.upper():
+            continue
+        entries.append({"plan_id": plan.id, "relation": "none", "state": plan.state,
+                        "title": (db.get(m.Revision, (plan.id, plan.approved_version or plan.version)).spec or {}).get("title"),
+                        "approved_version": plan.approved_version, "started": meta["started"],
+                        "ended": meta["ended"], "symbol": meta["symbol"], "order_count": 0,
+                        "net": None, "net_complete": False, "outcome": meta["outcome"],
+                        "traded": False, "orders": []})
     entries.sort(key=lambda item: (item["ended"] or item["started"] or "", item["plan_id"]), reverse=True)
     page = entries[q.cursor:q.cursor + q.limit]
+    # Attach lifecycle context only for the positions on this page. The filter and
+    # net total still apply strictly to matching broker closes, never to assignments.
+    member_ids = {o["position_id"] for p in page for o in p["orders"] if o.get("position_id")}
+    changes = defaultdict(list)
+    if member_ids:
+        query = (select(m.RuleRun.position_id, m.Command).join(m.Command, m.Command.id == m.RuleRun.command_id)
+                 .where(m.RuleRun.account_id == acct.id, m.Command.account_id == acct.id,
+                        m.RuleRun.position_id.in_(member_ids), m.Command.state == "succeeded")
+                 .order_by(m.Command.updated_at, m.Command.id))
+        for member, cmd in db.execute(query):
+            if cmd.payload["action"] == "modify" and cmd.payload.get("sl"):
+                changes[member].append(dict(command_id=cmd.id, plan_id=cmd.plan_id,
+                                            confirmed_at=cmd.updated_at, sl=cmd.payload["sl"]))
+    for item in page:
+        ids = dict.fromkeys(o["position_id"] for o in item["orders"] if o.get("position_id"))
+        item["positions"] = [dict(describe(index, index[0][pid]), protections=changes[pid]) for pid in ids]
     return {
         "items": page,
+        **realized(row for rows in grouped.values() for row in rows),
         "next_cursor": q.cursor + q.limit if len(entries) > q.cursor + q.limit else None,
         "coverage": {"closed_orders": len(orders), "linked_orders": linked,
                      "unlinked_orders": unlinked, "ambiguous_orders": ambiguous,
-                     "plans_with_linked_orders": len(entries)},
+                     "plans_with_linked_orders": sum(item["traded"] for item in entries)},
         "time_basis": "broker_native",
         "summary_scope": "linked_orders_only",
     }

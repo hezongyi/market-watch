@@ -1,10 +1,16 @@
+import { confirmInitial } from "./trading";
+import ScaleInRules, {addScale,type ScaleIn} from "./ScaleInRules";
+import PlanTemplates from "./PlanTemplates";
+import type { Spec, Recipe } from "./trading";
+import ManualReview, { requiresImpactCheck } from "./ManualReview";
+import type { ManualImpact } from "./trading";
 import { useEffect, useRef, useState } from "react";
 import { errorMessage } from "../../api";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Field, FieldGroup, FieldLabel } from "../components/ui/field";
 import { displayTime } from "../displayTime";
-import { price as formatPrice } from "./format";
+import { displayDecimal, price as formatPrice } from "./format";
 import PositionRules, { exitSteps, type Rule } from "./PositionRules";
 import MobileSelect from "../MobileSelect";
 import { PlanSummary } from "./TradingPlanSheet";
@@ -23,7 +29,7 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
     if (stage !== previousStage.current) stageTitle.current?.focus();
     previousStage.current = stage;
   }, [stage]);
-  const [type, setType] = useState(initialType || "buy"), [lots, setLots] = useState(order?.lots || "");
+  const [type, setType] = useState(initialType || "buy"), [lots, setLots] = useState(order?.lots ? displayDecimal(order.lots,2) : "");
   const [price, setPrice] = useState(""), [sl, setSl] = useState(""), [tp, setTp] = useState("");
   const [spread, setSpread] = useState(""), [deviation, setDeviation] = useState("");
   const [loss, setLoss] = useState(""), [risk, setRisk] = useState("");
@@ -32,9 +38,19 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
   const [target, setTarget] = useState<Plan["watch"]>();
   const capture = action === "open" && type === "capture";
   const [rules, setRules] = useState<Rule[]>([]);
+  const market=action==="open" && ["buy","sell"].includes(type);
+  const [expanded,setExpanded]=useState(false);
+  const [scale,setScale]=useState<ScaleIn>();
+  const [recipe,setRecipe]=useState<Recipe>();
+  const basis={symbol,order_type:type,open_price:price,position:{initial_sl:sl}};
   const [days, setDays] = useState("7");
   const source = account.capture_sources?.[symbol];
   const [minutes, setMinutes] = useState("30");
+  const [impact,setImpact]=useState<ManualImpact>();
+  const [accepted,setAccepted]=useState<string>();
+  const checked=!!impact?.impact_digest && accepted===impact.impact_digest;
+  const needsCheck=requiresImpactCheck(impact)&&!checked;
+  const initialReviews=useRef<Record<string,string>>({});
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [plan, setPlan] = useState<Plan>(), [result, setResult] = useState("");
   const request = useRef<unknown>(undefined), keys = useRef({ save: crypto.randomUUID(), approve: crypto.randomUUID(), submit: crypto.randomUUID() });
@@ -60,13 +76,24 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
         ...(action === "modify" ? { ...(sl ? { sl } : {}), ...(tp ? { tp } : {}), ...(price ? { price } : {}) } : {}),
       };
       if (capture && (!source || !(Number(chase) > 0))) throw new Error("请选择有效行情源并填写最大追入距离");
-      const timed = capture || manage;
+      const timed = capture || manage || market;
       const exits = timed ? exitSteps(rules, { symbol, rule_version: instrument.version, max_loss_usd: loss,
         max_spread: spread, max_deviation: deviation }, manage ? "holding" : "entry") : [];
       const now = Date.now(), deadline = now + Number(hours) * 3600000, until = now + Number(days) * 86400000;
-      if (exits.length && (!Number.isInteger(Number(days)) || Number(days) < 1 || (capture && until < deadline)))
+      if ((exits.length || scale) && (!Number.isInteger(Number(days)) || Number(days) < 1 || (capture && until < deadline)))
         throw new Error("管理天数须为正整数，并覆盖入场期限");
-      request.current = manage && order ? { account_id: account.id, expected_version: 0, idempotency_key: keys.current.save,
+      if(market && (exits.length||scale||recipe)){
+        const spec:Spec={schema_version:2,title:symbol+" · "+(type==="buy"?"买入":"卖出")+"与持仓管理",
+          entry_deadline:now+Math.round(Number(minutes)*60000),expires_at:until,max_account_risk_usd:risk,
+          notify_ntfy:true,steps:[{id:"entry",module:"entry",intent}]};
+        for(const row of exits)spec.steps.push({...row,module:row.intent.action==="modify"?"protection":"exit"});
+        if(scale)addScale(spec,"entry",basis,scale,instrument.version,spread,deviation,loss);
+        if(recipe){
+          const bound=recipe.body.steps[0].module==="entry"?spec.steps:exits;
+          spec.template_source={template_id:recipe.template_id,version:recipe.version,instances:[bound.map(s=>s.id)]};
+        }
+        request.current={account_id:account.id,expected_version:0,idempotency_key:keys.current.save,spec};
+      }else request.current = manage && order ? { account_id: account.id, expected_version: 0, idempotency_key: keys.current.save,
         spec: { title: `${symbol} · 持仓托管 #${order.ticket}`, expires_at: until, notify_ntfy: true,
           attached: { ticket: order.ticket, symbol, expected_order_hash: order.expected_order_hash },
           max_account_risk_usd: risk, steps: exits } } : capture ? { account_id: account.id, expected_version: 0, idempotency_key: keys.current.save,
@@ -81,6 +108,7 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
     }
     const saved = await trading.save(request.current); setPlan(saved); changed();
     const preview = await trading.preview(account.id, saved.id);
+    setAccepted(undefined);setImpact(preview);
     setTarget(preview.steps?.[0]?.check?.target);
     if (preview.issues.length) throw new Error(preview.steps?.find(s => s.error?.message)?.error?.message || preview.issues.join("、"));
   }
@@ -111,10 +139,10 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
           <div className="trading-field-pair"><Field><FieldLabel htmlFor="trade-symbol">品种</FieldLabel><MobileSelect id="trade-symbol" disabled={locked} label="交易品种" value={symbol} onChange={v => {
             if (v !== symbol) {
               edit(setSymbol, v); setPrice(""); setSl(""); setTp(""); setSpread(""); setDeviation(""); setLots("");
-              setRules([]); setChase("");
+              setRules([]);setScale(undefined);setRecipe(undefined); setChase("");
             }
           }} items={instruments.map(i => ({ value: i.symbol, label: i.symbol }))} /></Field>
-          <Field><FieldLabel htmlFor="trade-type">订单类型</FieldLabel><MobileSelect id="trade-type" disabled={locked} label="订单类型" value={type} onChange={v => edit(setType, v)} items={[...orderTypes, { value: "capture", label: "回撤做空" }]} /></Field></div>
+          <Field><FieldLabel htmlFor="trade-type">订单类型</FieldLabel><MobileSelect id="trade-type" disabled={locked} label="订单类型" value={type} onChange={v => {edit(setType, v);setRules([]);setScale(undefined);setRecipe(undefined);}} items={[...orderTypes, { value: "capture", label: "回撤做空" }]} /></Field></div>
           {capture && <>
             <div className="trading-field-pair">{[["周期", timeframe, setTimeframe, [...(account.identity.environment === "demo" ? ["M1"] : []), "H4", "D1"]], ["入场期限", hours, setHours, ["12", "24"]]].map(([label, value, setter, values]) =>
               <Field key={String(label)}><FieldLabel>{String(label)}</FieldLabel><MobileSelect label={String(label)} disabled={locked} value={String(value)}
@@ -130,7 +158,7 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
         </>}
         {(action === "open" || action === "close") && <>
           {field("trade-lots", capture ? "手数上限" : "手数", lots, setLots)}
-          {action === "close" && <p className="more-description">当前 {order?.lots} 手。填入较小的手数可部分平仓。</p>}
+          {action === "close" && <p className="more-description">当前 {order?.lots && displayDecimal(order.lots,2)} 手。填入较小的手数可部分平仓。</p>}
         </>}
         {!capture && !manage && (action === "open" || action === "modify") && <>
           {field("trade-price", action === "open" && ["buy", "sell"].includes(type) ? "市价参考" : "订单价格", price, setPrice, action === "open")}
@@ -138,9 +166,24 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
             {field("trade-tp", action === "open" ? "止盈（选填）" : "止盈", tp, setTp, false)}</div>
           {action === "modify" && <p className="more-description">留空保留原值。须保留止损，止盈填 0 可清除。</p>}
         </>}
+        {market && <details className="trading-history" open={expanded} onToggle={e=>setExpanded(e.currentTarget.open)}>
+          <summary>成交后管理（可选）</summary>
+          {!rules.length&&!scale&&!recipe&&<PlanTemplates marketSide={type} accountId={account.id} disabled={locked} apply={(t,v,a)=>{setRecipe(t);setRules(v);setScale(a);dirty.current=true;stateChanged(true,false);}}/>}
+          {recipe&&<p>{recipe.name} · v{recipe.version} · 价格、手数与额度需重新填写</p>}
+          <PositionRules fixed rules={rules} disabled={locked} change={v=>{
+            if(v.length!==rules.length||v.some((r,i)=>r.action!==rules[i].action||r.unit!==rules[i].unit))setRecipe(undefined);
+            setRules(v);dirty.current=true;stateChanged(true,false);
+          }}/>
+          <ScaleInRules key={symbol+type+String(!!scale)} order={basis} disabled={locked} valueAtStart={scale} change={v=>{
+            if(recipe?.body.steps[0]?.module==="entry" && (!v || !scale || v.unit!==scale.unit ||
+              v.protection!==scale.protection || v.sizing!==scale.sizing || v.exitMode!==scale.exitMode ||
+              !!v.closeR!==!!scale.closeR))setRecipe(undefined);
+            setScale(v);dirty.current=true;stateChanged(true,false);}}/>
+          {(!!rules.length||scale)&&field("watch-days","管理天数（从现在起）",days,setDays)}
+        </details>}
         {(manage || capture) && <>
           {manage && order && <p>{order.symbol} · {Number(order.lots)} 手 · 入场 {formatPrice(order.open_price)} · 止损 {formatPrice(order.sl)}</p>}
-          <PositionRules rules={rules} disabled={locked} change={v => { setRules(v); dirty.current = true; stateChanged(true, false); }} />
+          <PositionRules fixed rules={rules} disabled={locked} change={v => { setRules(v); dirty.current = true; stateChanged(true, false); }} />
           {!!rules.length && field("watch-days", "管理天数（从现在起）", days, setDays)}
         </>}
         <Button type="submit" disabled={busy || !online || (manage && !rules.length) || (capture && !source)}>下一步：风险限制</Button>
@@ -161,13 +204,25 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
       </FieldGroup>}
     </form> : <>
       {target && <p className="trading-review">参考入场 {target.entry} · 止损 {target.initial_sl} · {target.lots} 手</p>}
+      <ManualReview review={impact} checked={checked} acknowledge={v=>setAccepted(v?impact?.impact_digest:undefined)}
+        locked={busy||approvalDone.current} order={order} lots={action==="close"?lots:undefined}/>
       <PlanSummary spec={plan.spec} />
       <p className="more-description">{executable ? `确认后提交版本 ${plan.version}。受理后请查看券商结果。` : "草稿已保存，当前账户尚不能执行。可稍后从计划页审阅。"}</p>
-      {!result && executable && <Button disabled={busy || !online} onClick={() => void perform(async () => {
+      {!result && executable && <Button disabled={busy || !online || needsCheck} onClick={() => void perform(async () => {
+        if(plan.spec.schema_version===2){
+          const applied=await confirmInitial(account.id,plan,keys.current.approve,initialReviews.current)
+            .finally(()=>{submitAttempted.current=!!Object.keys(initialReviews.current).length;});
+          const entry=applied.commands.find(c=>c.step_id==="entry");
+          setResult("入场已受理 · "+(entry?.id??"请到计划页核对回执"));
+          dirty.current=false;stateChanged(false,false);changed();return;
+        }
         if (!approvalDone.current) {
           const preview = await trading.preview(account.id, plan.id);
           if (preview.issues.length) throw new Error(preview.steps?.find(s => s.error?.message)?.error?.message || preview.issues.join("、"));
-          await trading.approve(account.id, plan, keys.current.approve);
+          if(preview.impact_digest!==impact?.impact_digest){
+            setAccepted(undefined);setImpact(preview);throw new Error("管理范围已改变，请重新核对后确认");
+          }
+          await trading.approve(account.id, plan, keys.current.approve,impact?.impact_digest);
           approvalDone.current = true;
         }
         if (capture || manage) {

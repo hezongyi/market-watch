@@ -30,8 +30,8 @@ function useLastReading(session: TradingSession, key: string) {
   return session.readings.get(key);
 }
 
-export default function TradingOverview({ session, account, online, unavailable, active, refresh, changed, selectMonth, openPlans, openOrders, openAttention, openHistory, verifiedRead }: {
-  session: TradingSession; account: Account; online: boolean; unavailable: boolean; active: boolean; refresh: number; changed(): void; selectMonth(value:MonthlySelection):void;
+export default function TradingOverview({ session, account, online, stale, unavailable, active, refresh, changed, selectMonth, openPlans, openOrders, openAttention, openHistory, verifiedRead }: {
+  session: TradingSession; account: Account; online: boolean; stale: boolean; unavailable: boolean; active: boolean; refresh: number; changed(): void; selectMonth(value:MonthlySelection):void;
   openPlans(): void; openOrders(group: "position" | "pending"): void; openAttention(): void; openHistory(): void; verifiedRead: boolean;
 }) {
   const [details, setDetails] = useState(false);
@@ -64,29 +64,29 @@ export default function TradingOverview({ session, account, online, unavailable,
     finally { setBusy(false); }
   }
 
-  const monthly = <MonthlyPnl accountId={account.id} currency={currency} active={active && online} refresh={refresh} hour={Math.floor((snapshot.captured_at || 0) / 3600000)} select={selectMonth}/>;
+  const monthly = <MonthlyPnl accountId={account.id} accountIds={account.archive_account_ids} archived={account.identity.environment==="archived"} currency={currency} active={active && online} refresh={refresh} hour={Math.floor((snapshot.captured_at || 0) / 3600000)} select={selectMonth}/>;
   const loaded = verifiedRead;
   const count = (value: number, partial: boolean) => !loaded || !online ? "—" : `${partial ? "≥" : ""}${value}`;
-  const ordersPartial = account.page?.next_order_offset != null || !snapshot.complete;
+  const ordersPartial = (account.page?.next_order_offset != null && account.page.positions_total==null) || !snapshot.complete;
   const plansPartial = account.page?.next_plan_offset != null;
-  const partial = ordersPartial || plansPartial;
-  const status = !online ? "当前离线 · 显示上次读取的数据" : unavailable ? "数据可能已过期 · 保留上次读取的状态" : !loaded ? "正在读取账户数据" : partial ? "数据未完整 · 数量按已加载内容显示" : "";
+  const watchPartial = plansPartial && account.page?.watching_total==null;
+  const partial = ordersPartial || watchPartial;
+  const status = partial ? "数据未完整 · 数量按已加载内容显示" : "";
   const conflictedPlans = new Set(Object.keys(snapshot.protection_conflicts || {}).flatMap(ticket => plansForTicket(account.plans, ticket).map(p => p.id)));
   const attentionPlans = account.plans.filter(p => conflictedPlans.has(p.id) || ["unknown", "review", "blocked"].includes(planPresentation(p).tone));
   const watchingCount = account.plans.filter(p => ["active", "expiring"].includes(p.state) && ["watching", "waiting"].includes(p.supervision?.status || "")).length;
   if (account.identity.environment==="archived") return <>
-    {active && status && <div className="trading-overview-status" role="status">{status}</div>}
     <section className="trading-archive-overview" aria-label="归档账户">
-      <strong>账户已归档</strong>
-      <span>实时值守、持仓和挂单不可用</span>
+      <strong>{account.archive_account_ids?"全部归档账户":"账户已归档"}</strong>
+      <span>{account.archive_account_ids?`${account.archive_account_ids.length} 个历史账户 · ${currency}`:"实时值守、持仓和挂单不可用"}</span>
       <Button variant="outline" onClick={openHistory}>查看历史订单与资金流水</Button>
     </section>
-    <EquityChart archived session={session} accountId={account.id} currency={currency}
+    <EquityChart archived session={session} accountId={account.id} accountIds={account.archive_account_ids} currency={currency}
       active={active && online} year={new Date().getFullYear()} refresh={refresh} complete hour={0} />{monthly}
   </>;
   return <>
     {active && status && <div className="trading-overview-status" role="status">{status}</div>}
-    <section className="trading-assets" aria-label="账户资金">
+    <section className="trading-assets" aria-label="账户资金" data-stale={stale || undefined}>
       <button type="button" className="equity-head" onClick={() => setDetails(true)} aria-haspopup="dialog">
         <span className="equity-primary"><span className="equity-label">真实权益 <small>{currency}</small> <Info size={13} /></span>
           <strong>{value == null ? "待计算" : money(value)}</strong></span>
@@ -96,13 +96,13 @@ export default function TradingOverview({ session, account, online, unavailable,
       <dl className="equity-facts">{[["账户权益", snapshot.equity], ["余额", snapshot.balance], ["可用保证金", snapshot.free_margin]].map(([label, amount]) =>
         <div key={label}><dt>{label}</dt><dd>{amount == null ? "—" : money(amount)}</dd></div>)}</dl>
     </section>
-    <section className="trading-runtime-summary" aria-label="OMS运行摘要">
-      <button type="button" disabled={!online} onClick={openPlans}><strong>{count(watchingCount, plansPartial)}</strong><span>值守计划</span></button>
-      <button type="button" disabled={!online} onClick={() => openOrders("position")}><strong>{count(snapshot.orders.filter(o => o.status === "position").length, ordersPartial)}</strong><span>持仓</span></button>
-      <button type="button" disabled={!online} onClick={() => openOrders("pending")}><strong>{count(snapshot.orders.filter(o => o.status === "pending").length, ordersPartial)}</strong><span>挂单</span></button>
+    <section className="trading-runtime-summary" aria-label="OMS运行摘要" data-stale={stale || undefined}>
+      <button type="button" disabled={!online} onClick={openPlans}><strong>{count(account.page?.watching_total??watchingCount, watchPartial)}</strong><span>值守计划</span></button>
+      <button type="button" disabled={!online} onClick={() => openOrders("position")}><strong>{count(account.page?.positions_total??snapshot.orders.filter(o => o.status === "position").length, ordersPartial)}</strong><span>持仓</span></button>
+      <button type="button" disabled={!online} onClick={() => openOrders("pending")}><strong>{count(account.page?.pending_total??snapshot.orders.filter(o => o.status === "pending").length, ordersPartial)}</strong><span>挂单</span></button>
     </section>
     <EquityChart key={account.id} session={session} accountId={account.id} currency={currency} active={active && online} year={risk?.calendar_year ?? risk?.year ?? new Date().getFullYear()}
-      refresh={refresh} complete={!!risk?.hour_complete} hour={Math.floor((snapshot.captured_at || 0) / 3600000)} />
+      refresh={refresh} complete={!!risk?.hour_complete} hour={Math.floor((snapshot.captured_at || 0) / 3600000)} stale={stale} />
     {monthly}
     {attentionPlans.length > 0 && <button className="trading-attention-summary" type="button" disabled={!online} onClick={openAttention}>
       <strong>需要处理 {attentionPlans.length}{plansPartial ? "+" : ""} 项</strong><span>{attentionPlans.slice(0, 2).map(p => conflictedPlans.has(p.id) ? "券商保护待核对" : planPresentation(p).detail).join(" · ")}</span>

@@ -1,19 +1,82 @@
 """Register an approved action while holding the account lock."""
 from decimal import Decimal
 
-from ..storage import uid
+from sqlalchemy import String, cast, literal, select
+
+from ..storage import Preference, uid
 from . import models as m
-from .domain import check_intent, fail
+from .domain import ACTIVE, check_intent, digest, fail, order_hash
 from .exits import check_exit_sizes
 from .supervision import adds_risk, require_runtime
 
 
-def register(db, acct, plan, spec, step, payload, *, at, request_id, command_step, intent_hash, deadline, evidence):
+def blocking(db, account_id, *, include_waiting_entries=True):
+    query = select(m.Command.id).where(m.Command.account_id == account_id, m.Command.state.in_(ACTIVE))
+    if not include_waiting_entries:
+        # A definitely unsent deferred entry can wait without monopolizing
+        # the account. A command already dispatched always blocks new work.
+        key = literal("entry-preparation:") + m.Command.plan_id + ":" + cast(m.Command.version, String)
+        prepared = select(Preference.key).where(Preference.key == key).exists()
+        query = query.where(~((m.Command.state == "accepted") &
+                              (m.Command.payload["action"].as_string() == "open") & prepared))
+    return db.scalar(query.order_by((m.Command.state == "unknown").desc()).limit(1))
+
+
+def upgrade_target(db, acct, plan, payload):
+    """Only upgrade legacy authorizations with independent pre-approval evidence."""
+    from sqlalchemy import select
+
+    from .archive import stamp
+
+    if not payload.get("ticket"):
+        return payload
+    order = next((o for o in acct.snapshot["orders"] if o["ticket"]==payload["ticket"]),None)
+    if not order or payload.get("expected_order_hash") != order_hash(order,legacy=True):
+        return payload
+    rev = db.get(m.Revision,(plan.id,plan.approved_version))
+    opened = stamp(order.get("open_time") or order["broker_time"])
+    candidates = set()
+    for ev in db.scalars(select(m.ArchiveEvidence).join(m.ArchiveOrder).where(
+            m.ArchiveOrder.account_id==acct.id, m.ArchiveOrder.ticket==order["ticket"],
+            m.ArchiveOrder.kind==order["status"], m.ArchiveEvidence.source=="bridge")):
+        if not ev.locator.isdigit() or int(ev.locator)>rev.created_at:
+            continue
+        facts=ev.facts
+        if (facts.get("symbol")==order["symbol"] and facts.get("side")==order["order_type"]
+                and all(facts.get(k) is not None and Decimal(facts[k])==Decimal(order[k])
+                        for k in ("lots","open_price","sl","tp"))):
+            candidates.add(facts.get("opened"))
+    if not opened or candidates!={opened}:
+        fail("TICKET_CONFLICT","旧版授权缺少唯一开仓凭证，请从订单详情重新审阅操作")
+    return {**payload,"expected_order_hash":order_hash(order),
+            "expected_identity":digest([order["ticket"],order["order_type"],order.get("open_time") or order["broker_time"]])}
+
+
+def register(db, acct, plan, spec, step, payload, *, at, request_id, command_step, intent_hash, deadline, evidence, wait_before_send=False):
     from .service import event
 
     if not plan.approved_version or plan.account_id != acct.id:
         fail("NOT_APPROVED", "Command requires an approved version on this account")
+    if step.module == "entry" and payload["action"]=="open" and spec.group_budget_usd:
+        payload = {**payload, "max_loss_usd":str(min(Decimal(payload["max_loss_usd"]), Decimal(spec.group_budget_usd)))}
+    if spec.schema_version==1 and payload.get("ticket") and not step.intent.ticket:
+        from .positions import require_unclaimed
+        require_unclaimed(db,acct,payload["ticket"],plan.id)
+    payload = upgrade_target(db,acct,plan,payload)
     check_intent(acct, payload, at, risk_limit=spec.max_account_risk_usd)
+    if spec.schema_version == 2 and step.module == "entry":
+        from .initial import check_entry_risk
+        check_entry_risk(acct, spec, step, payload, at)
+    if payload["action"] != "open":
+        target = next(o for o in acct.snapshot["orders"] if o["ticket"] == payload["ticket"])
+        payload = {**payload, "expected_identity": digest([target["ticket"], target["order_type"],
+                   target.get("open_time") or target["broker_time"]])}
+        if payload["action"] == "modify" and spec.schema_version == 2:
+            evidence = {**evidence, "expected_modification": {
+                "ticket": target["ticket"], "status": target["status"], "lots": target["lots"],
+                "open_price": payload.get("price", target["open_price"]),
+                "sl": payload.get("sl", target["sl"]), "tp": payload.get("tp", target["tp"]),
+            }}
     if adds_risk(payload):
         if plan.state == "paused_entries":
             fail("ENTRIES_PAUSED", "New entries are paused")
@@ -24,9 +87,16 @@ def register(db, acct, plan, spec, step, payload, *, at, request_id, command_ste
     cmd = m.Command(id=uid(), account_id=acct.id, request_id=request_id,
                     plan_id=plan.id, version=plan.approved_version, step_id=command_step,
                     intent_hash=intent_hash, payload=payload, state="accepted",
-                    expires_at=min(deadline, at + 30000), updated_at=at)
+                    expires_at=deadline if wait_before_send else min(deadline, at + 30000), updated_at=at)
+    run = None
+    if spec.schema_version == 2:
+        from .revisions import bind_run
+        run = bind_run(db, acct, plan, step, cmd, evidence)
     db.add(cmd)
     db.flush()
+    if run:
+        db.add(run)
+        db.flush()
     event(db, acct, "command_accepted", {"state": "accepted", **evidence},
           plan_id=plan.id, command_id=cmd.id)
     return cmd

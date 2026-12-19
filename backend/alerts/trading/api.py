@@ -9,6 +9,7 @@ from fastapi import (
     APIRouter,
     Depends,
     HTTPException,
+    Query,
     Request,
     Response,
     WebSocket,
@@ -16,13 +17,15 @@ from fastapi import (
 )
 from pydantic import ValidationError
 from sqlalchemy import select
+from starlette.concurrency import run_in_threadpool
 from starlette.websockets import WebSocketState
 
 from ..capabilities.context import CapabilityError
-from ..storage import transaction
-from . import archive_query, bridge, equity, monthly, plan_history, service
+from ..storage import now_ms, transaction
+from . import archive_query, bridge, equity, monthly, plan_history, positions, service, templates
 from . import models as m
 from . import schemas as s
+from .domain import FRESH_MS
 
 
 def invoke(operation):
@@ -61,20 +64,29 @@ def router(authenticated):
         ]})
 
     @routes.get("/archive/orders")
-    def archive_orders(q: s.ArchiveQuery = Depends(), ctx=Depends(mobile_context)):
-        return invoke(lambda db: archive_query.orders(db, service.review_account(db,q.account_id,ctx),q))
+    def archive_orders(q: s.ArchiveQuery = Depends(), account_ids: list[str] = Query(default=[]), ctx=Depends(mobile_context)):
+        return invoke(lambda db: archive_query.orders(db, service.review_archive_accounts(db,q.account_id,account_ids,ctx),q))
 
     @routes.get("/archive/pnl")
-    def archive_pnl(q: s.ArchiveQuery = Depends(), ctx=Depends(mobile_context)):
-        return invoke(lambda db: archive_query.pnl(db, service.review_account(db,q.account_id,ctx),q))
+    def archive_pnl(daily: bool = False, q: s.ArchiveQuery = Depends(), account_ids: list[str] = Query(default=[]), ctx=Depends(mobile_context)):
+        return invoke(lambda db: archive_query.pnl(db, service.review_archive_accounts(db,q.account_id,account_ids,ctx),q,daily=daily))
 
     @routes.get("/archive/symbols")
-    def archive_symbols(q: s.ArchiveQuery = Depends(), ctx=Depends(mobile_context)):
-        return invoke(lambda db: archive_query.symbols(db, service.review_account(db,q.account_id,ctx),q))
+    def archive_symbols(q: s.ArchiveQuery = Depends(), account_ids: list[str] = Query(default=[]), ctx=Depends(mobile_context)):
+        return invoke(lambda db: archive_query.symbols(db, service.review_archive_accounts(db,q.account_id,account_ids,ctx),q))
 
     @routes.get("/archive/detail")
     def archive_detail(q: s.ArchiveDetail = Depends(), ctx=Depends(mobile_context)):
         return invoke(lambda db: archive_query.detail(db, service.review_account(db,q.account_id,ctx),q))
+
+    @routes.get("/positions")
+    def positions_view(q: s.PositionQuery = Depends(), ctx=Depends(mobile_context)):
+        return invoke(lambda db: positions.list_positions(db, service.review_account(db, q.account_id, ctx), q))
+
+    @routes.get("/groups/{group_id}")
+    def group_view(group_id: str, account_id: str, ctx=Depends(mobile_context)):
+        q = s.GroupQuery(account_id=account_id, group_id=group_id)
+        return invoke(lambda db: positions.get_group(db, service.review_account(db, account_id, ctx), q))
 
     @routes.get("/history/plans")
     def plan_history_view(response: Response, q: s.PlanHistoryQuery = Depends(), ctx=Depends(mobile_context)):
@@ -87,16 +99,19 @@ def router(authenticated):
             db, q.account_id, ctx, write=True, allow_unknown=not q.enabled), q, service.set_execution))
 
     @routes.get("/equity/monthly")
-    def monthly_history(q: s.MonthlyQuery = Depends(), ctx=Depends(mobile_context)):
-        return invoke(lambda db: monthly.history(db, service.review_account(db, q.account_id, ctx), q))
+    def monthly_history(q: s.MonthlyQuery = Depends(), account_ids: list[str] = Query(default=[]), ctx=Depends(mobile_context)):
+        return invoke(lambda db: monthly.archived_history(db, service.review_archive_accounts(db,q.account_id,account_ids,ctx),q)
+            if account_ids else monthly.history(db, service.review_account(db,q.account_id,ctx),q))
 
     @routes.get("/equity/monthly/orders")
-    def monthly_orders(q: s.MonthlyOrdersQuery = Depends(), ctx=Depends(mobile_context)):
-        return invoke(lambda db: monthly.orders(db, service.review_account(db, q.account_id, ctx), q))
+    def monthly_orders(q: s.MonthlyOrdersQuery = Depends(), account_ids: list[str] = Query(default=[]), ctx=Depends(mobile_context)):
+        return invoke(lambda db: monthly.archived_orders(db,service.review_archive_accounts(db,q.account_id,account_ids,ctx),q)
+            if account_ids else monthly.orders(db, service.review_account(db, q.account_id, ctx), q))
 
     @routes.get("/equity/history")
-    def equity_history(q: s.EquityHistoryQuery = Depends(), ctx=Depends(mobile_context)):
-        return invoke(lambda db: equity.history(db, service.review_account(db, q.account_id, ctx), q))
+    def equity_history(q: s.EquityHistoryQuery = Depends(), account_ids: list[str] = Query(default=[]), ctx=Depends(mobile_context)):
+        return invoke(lambda db: archive_query.realized_history(db, service.review_archive_accounts(db,q.account_id,account_ids,ctx),q)
+            if account_ids else equity.history(db, service.review_account(db,q.account_id,ctx),q))
 
     @routes.post("/equity/reference")
     def equity_reference(q: s.EquityReference, ctx=Depends(mobile_context)):
@@ -108,25 +123,133 @@ def router(authenticated):
 
     @routes.get("/state")
     def state(q: s.StateQuery = Depends(), ctx=Depends(mobile_context)):
-        return invoke(lambda db: service.state(db, service.account(db, q.account_id, ctx), q))
+        return invoke(lambda db: service.state(db, service.review_account(db, q.account_id, ctx), q))
+
+    @routes.get("/plans")
+    def plan_page(q: s.StateQuery = Depends(), ctx=Depends(mobile_context)):
+        def read(db):
+            acct = service.review_account(db, q.account_id, ctx)
+            return {"account_id": acct.id, **service.plan_page(db, acct, q.plan_offset)}
+
+        return invoke(read)
+
+    @routes.get("/templates")
+    def templates_view(response: Response, q: s.TemplateQuery = Depends(), ctx=Depends(mobile_context)):
+        response.headers["Cache-Control"] = "private, no-store"
+        return invoke(lambda db: templates.list_templates(db,service.review_account(db,q.account_id,ctx),q))
+
+    @routes.post("/templates")
+    def templates_save(q: s.SaveTemplate, ctx=Depends(mobile_context)):
+        return invoke(lambda db: templates.save_template(db,service.account_unlocked(
+            db,q.account_id,ctx,write=True),q,ctx.agent_id))
 
     @routes.post("/plans")
     def save(q: s.SavePlan, ctx=Depends(mobile_context)):
-        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True), q, service.save_plan))
+        from .entry_preparation import mode
+
+        def write(db):
+            unlocked = service.account_unlocked(db, q.account_id, ctx, write=True, allow_unknown=True)
+            replay = db.get(m.Request, (unlocked.id, q.idempotency_key))
+            if replay or service.is_unapproved_draft(db, unlocked, q.plan_id, q.spec):
+                operation = service.save_draft_plan if q.plan_id else service.save_plan
+                return service.idempotent(db, unlocked, q, operation, operation_name="save_plan")
+            locked = service.account(db, q.account_id, ctx, write=True,
+                                     allow_unknown=bool(mode(q.spec)))
+            return service.idempotent(db, locked, q, service.save_plan)
+
+        return invoke(write)
+
+    @routes.get("/direct-open")
+    def direct_open_state(response: Response, q: s.AccountQuery = Depends(),
+                          request_key: s.Identifier | None = None,
+                          quote_observed_at: int | None = Query(default=None, gt=0), ctx=Depends(mobile_context)):
+        response.headers["Cache-Control"] = "private, no-store"
+
+        def read(db):
+            expired = bool(request_key and quote_observed_at and now_ms() - quote_observed_at >= FRESH_MS)
+            # Once the frozen quote expires, serialize the lookup with submissions.
+            # A delayed POST with this quote can no longer enqueue a command.
+            acct = (service.account(db, q.account_id, ctx) if expired else
+                    service.review_account(db, q.account_id, ctx))
+            return service.direct_open_state(db, acct, request_key, quote_expired=expired)
+
+        return invoke(read)
+
+    @routes.post("/direct-open")
+    def direct_open(q: s.DirectOpen, ctx=Depends(mobile_context)):
+        return invoke(lambda db: service.idempotent(db, service.account(
+            db, q.account_id, ctx, write=True, allow_unknown=True), q, service.direct_open))
 
     @routes.get("/plans/{plan_id}")
     def get_plan(plan_id: str, account_id: str, ctx=Depends(mobile_context)):
-        return invoke(lambda db: service.plan_view(db, service.plan(db, service.account(db, account_id, ctx), plan_id)))
+        def read(db):
+            acct = service.review_account(db, account_id, ctx)
+            return service.plan_view(db, service.plan(db, acct, plan_id))
+
+        return invoke(read)
+
+    @routes.post("/plans/{plan_id}/refresh-entry")
+    def refresh_entry(plan_id: str, q: s.RefreshEntry, ctx=Depends(mobile_context)):
+        if plan_id != q.plan_id:
+            raise HTTPException(status_code=422, detail="Plan ID mismatch")
+        from .initial import refresh_entry_quote
+
+        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True),
+                                                    q, refresh_entry_quote))
 
     @routes.post("/preview")
     def preview(q: s.PlanQuery, ctx=Depends(mobile_context)):
-        return invoke(lambda db: service.preview(db, service.account(db, q.account_id, ctx),
-                                                service.plan(db, service.account(db, q.account_id, ctx), q.plan_id)))
+        def read(db):
+            acct = service.review_account(db, q.account_id, ctx)
+            return service.preview(db, acct, service.plan(db, acct, q.plan_id))
+
+        return invoke(read)
+
+    @routes.post("/preview-entry")
+    def preview_entry(q: s.PlanQuery, ctx=Depends(mobile_context)):
+        from .entry_preparation import review
+
+        def run(db):
+            acct = service.review_account(db, q.account_id, ctx)
+            return review(db, acct, service.plan(db, acct, q.plan_id))
+
+        return invoke(run)
+
+    @routes.post("/approve-entry")
+    def approve_entry(q: s.ApprovePlan, ctx=Depends(mobile_context)):
+        from .entry_preparation import approve
+
+        return invoke(lambda db: service.idempotent(db, service.account(
+            db, q.account_id, ctx, write=True, allow_unknown=True), q, approve))
 
     @routes.post("/approve")
     def approve(q: s.ApprovePlan, ctx=Depends(mobile_context)):
         # There is deliberately no MCP equivalent of this session-authenticated operation.
         return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True), q, service.approve_plan))
+
+    @routes.post("/plans/{plan_id}/apply")
+    def apply(plan_id: str, q: s.ApplyPlan, ctx=Depends(mobile_context)):
+        if plan_id != q.plan_id:
+            raise HTTPException(status_code=422, detail="Plan ID mismatch")
+        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True),
+                                                    q, service.apply_plan))
+
+    @routes.post("/plans/{plan_id}/release/preview")
+    def review_release(plan_id: str, q: s.PlanQuery, ctx=Depends(mobile_context)):
+        from .handoff import release_review
+
+        if plan_id != q.plan_id:
+            raise HTTPException(status_code=422, detail="Plan ID mismatch")
+        return invoke(lambda db: release_review(db, service.review_account(db, q.account_id, ctx), q))
+
+    @routes.post("/plans/{plan_id}/release")
+    def release(plan_id: str, q: s.ReleasePlan, ctx=Depends(mobile_context)):
+        from .handoff import release_batch
+
+        if plan_id != q.plan_id:
+            raise HTTPException(status_code=422, detail="Plan ID mismatch")
+        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True),
+                                                    q, release_batch))
 
     @routes.post("/commands")
     def submit(q: s.SubmitCommand, ctx=Depends(mobile_context)):
@@ -134,15 +257,29 @@ def router(authenticated):
 
     @routes.get("/commands/{command_id}")
     def command(command_id: str, account_id: str, ctx=Depends(mobile_context)):
-        return invoke(lambda db: service.get_command(db, service.account(db, account_id, ctx), command_id))
+        return invoke(lambda db: service.get_command(db, service.review_account(db, account_id, ctx), command_id))
 
     @routes.post("/control")
     def control(q: s.ControlPlan, ctx=Depends(mobile_context)):
-        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True), q, service.control_plan))
+        if q.control == "archive":
+            def archive(db):
+                acct = service.account_unlocked(db, q.account_id, ctx, write=True, allow_unknown=True)
+                if db.get(m.Request, (acct.id, q.idempotency_key)):
+                    return service.idempotent(db, acct, q, service.control_plan_archive,
+                                              operation_name="control_plan")
+                if service.is_database_only_archive(db, acct, q.plan_id, q.version):
+                    return service.idempotent(db, acct, q, service.control_plan_archive,
+                                              operation_name="control_plan")
+                locked = service.account(db, q.account_id, ctx, write=True, allow_unknown=True)
+                return service.idempotent(db, locked, q, service.control_plan)
+
+            return invoke(archive)
+        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True),
+            q, service.control_plan))
 
     @routes.get("/events")
     def events(q: s.EventQuery = Depends(), ctx=Depends(mobile_context)):
-        return invoke(lambda db: service.list_events(db, service.account(db, q.account_id, ctx), q))
+        return invoke(lambda db: service.list_events(db, service.review_account(db, q.account_id, ctx), q))
 
     return routes
 
@@ -150,12 +287,40 @@ def router(authenticated):
 def bridge_router():
     routes = APIRouter()
 
+    def connect(account_id, token):
+        with transaction() as db:
+            return bridge.connect(db, service.account(db, account_id), token)
+
+    def receive(account_id, generation, raw):
+        if len(raw) > 4_000_000:
+            raise ValueError("Bridge frame too large")
+        message = json.loads(raw)
+        if not isinstance(message, dict):
+            raise ValueError("Invalid bridge frame")
+        with transaction() as db:
+            acct = service.account(db, account_id)
+            match message.get("type"):
+                case "snapshot":
+                    bridge.sync(db, acct, generation, s.Snapshot.model_validate(message["body"]))
+                case "receipt":
+                    bridge.receipt(db, acct, generation, s.Receipt.model_validate(message["body"]))
+                case _:
+                    raise ValueError("Unknown bridge frame")
+        return message["type"]
+
+    def next_frame(account_id, generation):
+        with transaction() as db:
+            acct = service.account(db, account_id)
+            bridge.expire_commands(db, acct)
+            outgoing = bridge.dispatch(db, acct, generation)
+            uncertain = list(db.scalars(select(m.Command.id).where(m.Command.account_id == account_id,
+                                                                  m.Command.state == "unknown")))
+        return outgoing, uncertain
+
     @routes.websocket("/api/trading/bridge/{account_id}")
     async def socket(ws: WebSocket, account_id: str):
         try:
-            with transaction() as db:
-                acct = service.account(db, account_id)
-                generation = bridge.connect(db, acct, ws.headers.get("x-bridge-token", ""))
+            generation = await run_in_threadpool(connect, account_id, ws.headers.get("x-bridge-token", ""))
         except CapabilityError:
             await ws.close(code=1008)
             return
@@ -167,27 +332,11 @@ def bridge_router():
             while True:
                 done, _ = await asyncio.wait({incoming}, timeout=0.5)
                 if done:
-                    raw = incoming.result()
-                    if len(raw) > 4_000_000:
-                        raise ValueError("Bridge frame too large")
-                    message = json.loads(raw)
-                    with transaction() as db:
-                        acct = service.account(db, account_id)
-                        if message.get("type") == "snapshot":
-                            bridge.sync(db, acct, generation, s.Snapshot.model_validate(message["body"]))
-                        elif message.get("type") == "receipt":
-                            bridge.receipt(db, acct, generation, s.Receipt.model_validate(message["body"]))
-                        else:
-                            raise ValueError("Unknown bridge frame")
-                    await ws.send_json({"type": "ack", "for": message["type"]})
+                    kind = await run_in_threadpool(receive, account_id, generation, incoming.result())
+                    await ws.send_json({"type": "ack", "for": kind})
                     incoming = asyncio.create_task(ws.receive_text())
-                with transaction() as db:
-                    acct = service.account(db, account_id)
-                    bridge.expire_commands(db, acct)
-                    outgoing = bridge.dispatch(db, acct, generation)
-                    uncertain = list(db.scalars(select(m.Command.id).where(m.Command.account_id == account_id,
-                                                                          m.Command.state == "unknown")))
                 # The dispatch transaction has committed before any network send.
+                outgoing, uncertain = await run_in_threadpool(next_frame, account_id, generation)
                 if outgoing:
                     await ws.send_json(outgoing)
                 elif uncertain and time.monotonic() >= next_query:

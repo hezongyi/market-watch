@@ -142,6 +142,57 @@ def test_plan_history_links_only_exact_lifecycle_and_sums_partial_closes():
     engine.dispose()
 
 
+def test_plan_history_keeps_archived_untriggered_plan_without_fake_pnl():
+    engine, db, account = setup_db()
+    row = plan(db, account, "plan-no-fill")
+    row.state = "archived"
+    db.add(m.Event(id="expired-no-fill", account_id=account.id, source_key="expired-no-fill",
+                   plan_id=row.id, kind="plan_expired", occurred_at=1770000000000,
+                   observed_at=1770000000000,
+                   payload={"reason": "entry_deadline", "existing_positions_unchanged": True}))
+    db.flush()
+    result = history(db, account, PlanHistoryQuery(account_id=account.id,
+                                                   start="2026-01-01", end="2027-01-01"))
+    assert result["coverage"]["plans_with_linked_orders"] == 0
+    assert len(result["items"]) == 1
+    item = result["items"][0]
+    assert item["traded"] is False
+    assert item["outcome"] == "未触发 · 到期结束"
+    assert item["order_count"] == 0 and item["net"] is None and item["net_complete"] is False
+    engine.dispose()
+
+
+def test_plan_history_marks_voided_archived_plan_without_counting_pnl():
+    engine, db, account = setup_db()
+    row = plan(db, account, "plan-voided")
+    row.state = "archived"
+    db.add(m.Event(id="voided-plan", account_id=account.id, source_key="voided-plan",
+                   plan_id=row.id, kind="plan_archived", occurred_at=1770000000000,
+                   observed_at=1770000000000, payload={"version": 1, "reason": "voided"}))
+    db.flush()
+    result = history(db, account, PlanHistoryQuery(account_id=account.id))
+    item = next(item for item in result["items"] if item["plan_id"] == row.id)
+    assert item["outcome"] == "已作废" and item["traded"] is False
+    engine.dispose()
+
+
+def test_voided_plan_with_fill_evidence_is_not_relabelled_as_no_trade():
+    engine, db, account = setup_db()
+    row = plan(db, account, "plan-voided-filled")
+    row.state = "archived"
+    db.add(m.Event(id="voided-filled-plan", account_id=account.id, source_key="voided-filled-plan",
+                   plan_id=row.id, kind="plan_archived", occurred_at=1770000000000,
+                   observed_at=1770000000000, payload={"version": 1, "reason": "voided"}))
+    db.add(m.PlanOrderReference(id="voided-fill-ref", account_id=account.id, plan_id=row.id,
+        step_id="entry", ticket="90", symbol="EURUSD", order_type="buy",
+        opened="2026-02-01 10:00:00", relation="opened_by_plan", evidence_kind="command",
+        evidence_id="open-command"))
+    db.flush()
+    result = history(db, account, PlanHistoryQuery(account_id=account.id))
+    assert all(item["plan_id"] != row.id or item["traded"] for item in result["items"])
+    engine.dispose()
+
+
 def test_plan_history_with_ambiguous_plan_evidence_excludes_order_from_both():
     engine, db, account = setup_db()
     first, second = plan(db, account, "plan-a"), plan(db, account, "plan-b")
@@ -200,4 +251,110 @@ def test_migration_backfills_verified_successful_open_command():
     assert ref is not None
     assert (ref.plan_id, ref.ticket, ref.opened, ref.evidence_kind) == (
         row.id, "18", "2026-01-02 10:00:00", "command_succeeded")
+    engine.dispose()
+
+
+def test_position_identity_proves_multiple_plans_and_counts_realizations_once():
+    from alerts.trading import positions
+    from alerts.trading.schemas import GroupQuery, PositionQuery
+
+    engine, db, account = setup_db()
+    a, b = plan(db, account, "opening"), plan(db, account, "manager")
+    opened = "2026-02-01 10:00:00"
+    anchor = dict(ticket="123", symbol="EURUSD", order_type="sell", open_time=opened, open_price="1.10",
+                  lots="0.10", sl="1.103", status="position", tp="0", broker_time=opened)
+    cmd = command(db, account, a.id, "origin", {"action": "open", "symbol": "EURUSD"}, {"order": anchor})
+    positions.fill(db, cmd, anchor)
+    pos = db.scalar(select(m.Position))
+    old = db.scalar(select(m.Assignment))
+    old.ended_at = old.started_at + 5
+    db.flush()
+    db.add(m.Assignment(account_id=account.id, position_id=pos.id, plan_id=b.id, version=1,
+                        generation=2, started_at=old.ended_at))
+    pos.remaining_lots = "0.05"
+    for pid in (a.id, b.id):
+        db.add(m.PlanOrderReference(id="ref-"+pid, account_id=account.id, plan_id=pid, ticket="123",
+            symbol="EURUSD", order_type="sell", opened=opened, relation="managed_by_plan",
+            evidence_kind="attachment", evidence_id="event-"+pid))
+    db.add(m.ArchiveOrder(id="leg", account_id=account.id, ticket="123", kind="closed", symbol="EURUSD",
+        opened=opened, ended="2026-02-03 12:00:00", facts={"profit":"30","commission":"-1","swap":"0",
+            "sources":["bridge"],"side":"sell","open_price":"1.10","lots":"0.05"}))
+    db.flush()
+    result = history(db, account, PlanHistoryQuery(account_id=account.id))
+    assert result["coverage"]["linked_orders"] == 1
+    assert result["net"] == "29.0000000000"
+    assert {item["relation"] for item in result["items"]} == {"opened", "managed"}
+    group = positions.get_group(db, account, GroupQuery(account_id=account.id, group_id=pos.group_id))
+    assert group["net"] == result["net"]
+    assert group["items"][0]["manager_plan_id"] == b.id
+    assert group["items"][0]["source_plan_id"] == a.id
+    assert positions.list_positions(db, account, PositionQuery(account_id=account.id, plan_id=b.id))["items"]
+    # A second handoff must not multiply money or disappear across page boundaries.
+    c = plan(db, account, "third-manager")
+    current = db.scalar(select(m.Assignment).where(m.Assignment.ended_at.is_(None)))
+    current.ended_at = current.started_at + 1
+    db.flush()
+    db.add(m.Assignment(account_id=account.id, position_id=pos.id, plan_id=c.id, version=1,
+                        generation=3, started_at=current.ended_at))
+    incomplete = m.ArchiveOrder(id="leg2", account_id=account.id, ticket="123", kind="closed",
+        symbol="EURUSD", opened=opened, ended="2026-02-04 11:00:00",
+        facts={"profit":"2", "swap":"0", "sources":["bridge"], "side":"sell", "open_price":"1.10", "lots":"0.01"})
+    pos.remaining_lots = "0.04"
+    db.add(incomplete)
+    db.flush()
+    participants = []
+    for page in range(3):
+        response = history(db, account, PlanHistoryQuery(account_id=account.id, cursor=page, limit=1))
+        assert response["next_cursor"] == (page+1 if page<2 else None)
+        item, = response["items"]
+        participants.append(item["plan_id"])
+        assert item["net"] is None and not item["net_complete"]
+        assert response["realized_count"] == 2 and response["net"] is None
+        holding, = item["positions"]
+        assert [g["plan_id"] for g in holding["assignments"]] == [a.id, b.id, c.id]
+    assert set(participants) == {a.id, b.id, c.id}
+    prior = history(db, account, PlanHistoryQuery(account_id=account.id, end="2026-02-04"))
+    assert prior["net"] == "29.0000000000" and prior["realized_count"] == 1
+    incomplete.facts = {**incomplete.facts, "commission":"-0.5"}
+    db.flush()
+    complete = history(db, account, PlanHistoryQuery(account_id=account.id))
+    group = positions.get_group(db, account, GroupQuery(account_id=account.id, group_id=pos.group_id))
+    assert complete["net"] == group["net"] == "30.5000000000"
+    assert group["quantity_complete"] and group["realized_count"] == 2
+    engine.dispose()
+
+
+def test_read_only_inventory_then_resume_verified_history_without_authority():
+    from scripts.oms_history_links import audit
+
+    engine, db, account = setup_db()
+    row = plan(db, account, "p")
+    other = plan(db, account, "other")
+    for ident in ("a", "b", "c", "d"):
+        order = dict(ticket=ident, symbol="EURUSD", order_type="sell", status="position",
+                     broker_time="2026.01.01 10:00:00", open_price="1.1")
+        if ident == "c":
+            del order["broker_time"]
+        cmd = command(db, account, row.id, ident, {"action":"open", "symbol":"EURUSD"}, {"order":order})
+        cmd.step_id = ident
+        if ident == "d":
+            cmd.state = "unknown"
+        db.flush()
+    db.add(m.PlanOrderReference(id="old", account_id=account.id, plan_id=other.id,
+        ticket="b", symbol="EURUSD", opened="2026-01-01 10:00:00", relation="opened_by_plan",
+        evidence_kind="command_succeeded", evidence_id="old"))
+    db.commit()
+    first = audit(db, account.id, limit=1)
+    assert first["plans"] == 2 and first["pending"] == 1 and first["candidates"] == ["a"]
+    assert list(db.scalars(select(m.PlanOrderReference.id))) == ["old"]
+    assert audit(db, account.id, apply=True, limit=1)["inserted"] == 1
+    db.commit()
+    rest = audit(db, account.id, apply=True, after=first["next"])
+    assert rest["ambiguous"] == ["b"] and rest["incomplete"] == ["c"]
+    assert rest["next"] is None and rest["inserted"] == 0
+    assert audit(db, account.id, apply=True)["inserted"] == 0
+    assert len(list(db.scalars(select(m.PlanOrderReference)))) == 2
+    assert not db.scalar(select(m.Assignment)) and not db.scalar(select(m.Position))
+    assert len(list(db.scalars(select(m.Command)))) == 4
+    db.close()
     engine.dispose()

@@ -1,9 +1,9 @@
 from alerts.storage import Base
 from alerts.trading import models as m
-from alerts.trading import service
+from alerts.trading import monthly, service
 from alerts.trading.archive import Writer, number
 from alerts.trading.archive_query import orders, pnl, realized_history
-from alerts.trading.schemas import ArchiveQuery, EquityHistoryQuery
+from alerts.trading.schemas import ArchiveQuery, EquityHistoryQuery, MonthlyQuery
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
@@ -227,6 +227,12 @@ def test_archive_pnl_uses_full_filtered_closed_history_and_preserves_source_pl()
         add(db, owner, source, facts, locator)
     db.flush()
 
+    totals = pnl(db, account, ArchiveQuery(account_id=account.id, start="2026-01-01", end="2026-02-01",
+                                         limit=1), daily=True)
+    assert totals["daily"] == {"2026-01-10": "8.0000000000", "2026-01-11": None,
+                               "2026-01-12": None, "2026-01-13": None}
+    filtered = pnl(db, account, ArchiveQuery(account_id=account.id, symbol="GBPUSD"), daily=True)
+    assert filtered["daily"] == {"2026-01-12": "-3.0000000000"}
     result = pnl(
         db,
         account,
@@ -315,6 +321,50 @@ def test_archived_realized_curve_has_cumulative_history_and_native_source():
     assert result["series"] == "realized_pl"
     assert result["items"][-1]["realized_pl"] == "7"
     assert result["fees"] == "source_pl"
+    db.close()
+    engine.dispose()
+
+
+def test_combined_archive_scope_keeps_account_identity_and_sums_history():
+    engine, db, first = setup_db()
+    second = m.Account(
+        id="archive-two",
+        identity={**first.identity, "login": "34", "broker": "OANDA", "currency": "USD"},
+        token_hash="other",
+        enabled=False,
+        snapshot={"orders": []},
+    )
+    first.identity = {**first.identity, "broker": "NORD", "currency": "USD"}
+    db.add(second)
+    db.flush()
+    add(db, first, "bridge", dict(ticket="1", kind="closed", symbol="EURUSD",
+        opened="2020-01-01 09:00:00", ended="2020-01-02 09:00:00", profit="10",
+        commission="-1", swap="0"), "combined:first")
+    add(db, second, "bridge", dict(ticket="2", kind="closed", symbol="XAUUSD",
+        opened="2020-01-01 09:00:00", ended="2020-01-02 09:00:00", profit="5",
+        commission="0", swap="0"), "combined:second")
+    db.flush()
+
+    scope = [first, second]
+    query = ArchiveQuery(account_id=first.id, group="closed")
+    rows = orders(db, scope, query)["items"]
+    assert {(row["account_source"]["broker"], row["account_source"]["login"]) for row in rows} == {
+        ("OANDA", "34"), ("NORD", "12")
+    }
+    first_page = orders(db, scope, ArchiveQuery(account_id=first.id, group="closed", limit=1))
+    second_page = orders(db, scope, ArchiveQuery(account_id=first.id, group="closed", limit=1,
+        cursor=first_page["next_cursor"]))
+    assert first_page["items"][0]["account_id"] != second_page["items"][0]["account_id"]
+    total = pnl(db, scope, query, daily=True)
+    assert total["total"] == "14.0000000000"
+    assert total["daily"] == {"2020-01-02": "14.0000000000"}
+
+    curve = realized_history(db, scope, EquityHistoryQuery(account_id=first.id,
+        period="30", year=2020, granularity="day"))
+    assert curve["items"][-1]["realized_pl"] == "15"
+    monthly_result = monthly.archived_history(db, scope, MonthlyQuery(account_id=first.id, year=2020))
+    assert monthly_result["months"][0]["realized"] == "14.0000000000"
+    assert monthly_result["currency"] == "USD"
     db.close()
     engine.dispose()
 

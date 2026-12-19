@@ -5,6 +5,15 @@ from decimal import ROUND_DOWN, Decimal
 from .domain import fail
 
 
+def fixed_lots(amount, remaining, rule):
+    step, minimum = Decimal(rule["lot_step"]), Decimal(rule["lot_min"])
+    rest = remaining - amount
+    if (not minimum <= amount <= Decimal(rule["lot_max"]) or amount % step or
+            rest < 0 or (rest and (rest < minimum or rest % step))):
+        fail("SHARE_UNEXECUTABLE", "平仓数量或余仓不符合券商手数限制")
+    return amount
+
+
 def fractional_lots(original, remaining, intent, rule):
     step, minimum = Decimal(rule["lot_step"]), Decimal(rule["lot_min"])
     part = ((original * Decimal(intent.original_fraction)) / step).to_integral_value(rounding=ROUND_DOWN) * step
@@ -20,5 +29,9 @@ def check_exit_sizes(spec, entry, lots, rule):
     remaining = lots
     for step in spec.steps:
         intent = step.intent
-        if intent.position_step == entry and intent.original_fraction and remaining:
+        if intent.action != "close" or (entry not in step.targets and intent.position_step != entry):
+            continue
+        if intent.original_fraction and remaining:
             remaining -= fractional_lots(lots, remaining, intent, rule)
+        elif amount := step.target_lots.get(entry) if step.targets else intent.lots:
+            remaining -= fixed_lots(Decimal(amount), remaining, rule)
