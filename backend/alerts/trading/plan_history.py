@@ -1,7 +1,7 @@
 """History projections from explicit plan/order evidence only."""
 
 from collections import defaultdict
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -10,6 +10,50 @@ from . import models as m
 from .archive_query import net, public
 from .domain import fail
 from .positions import describe, identity_index, match_archive_detail, realized
+
+
+def _event_stamp(value):
+    if not value:
+        return None
+    return datetime.fromtimestamp(value / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _lifecycle(db, plan):
+    """Return the durable end fact for an archived plan, including no-trade plans."""
+    events = list(db.scalars(select(m.Event).where(
+        m.Event.account_id == plan.account_id, m.Event.plan_id == plan.id,
+        m.Event.kind.in_(("plan_completed", "plan_expired", "plan_archived")))
+        .order_by(m.Event.observed_at.desc(), m.Event.id.desc())))
+    end = next((event for event in events if event.kind != "plan_archived"), events[0] if events else None)
+    if end is None:
+        return {"started": None, "ended": None, "outcome": "已归档", "symbol": None}
+    payload = end.payload or {}
+    if end.kind == "plan_completed":
+        outcome = "已平仓"
+    elif payload.get("entry_cancelled") or payload.get("reason") == "entry_expired":
+        outcome = "未成交 · 挂单已撤销"
+    elif payload.get("reason") == "entry_deadline":
+        outcome = "未触发 · 到期结束"
+    elif payload.get("reason") == "verified_flat":
+        outcome = "已平仓"
+    else:
+        outcome = "已结束"
+    revision = db.get(m.Revision, (plan.id, plan.approved_version or plan.version))
+    spec = revision.spec if revision else {}
+    steps = spec.get("steps", [])
+    step = next((step for step in steps if step.get("intent", {}).get("action") == "open"),
+                steps[0] if steps else None)
+    symbol = (step or {}).get("intent", {}).get("symbol")
+    return {"started": _event_stamp(revision.created_at if revision else None),
+            "ended": _event_stamp(end.occurred_at or end.observed_at),
+            "outcome": outcome, "symbol": symbol}
+
+
+def _in_range(value, start, end):
+    if not value:
+        return not start and not end
+    day = value[:10]
+    return (not start or day >= start) and (not end or day < end)
 
 
 def history(db, acct, q):
@@ -103,6 +147,8 @@ def history(db, acct, q):
             "started": min((row.opened for row in ordered if row.opened), default=None),
             "ended": max((row.ended for row in ordered if row.ended), default=None),
             "symbol": ordered[0].symbol if len({row.symbol for row in ordered}) == 1 else None,
+            "outcome": "已平仓",
+            "traded": True,
             "order_count": len(ordered),
             "net": format(sum((amount for amount, _ in amounts if amount is not None), Decimal(0)), ".10f") if complete_net else None,
             "net_complete": complete_net,
@@ -113,6 +159,23 @@ def history(db, acct, q):
                         **details.get((plan_id, row.id), {"relation": "confirmed"})}
                        for row, (amount, source_only) in zip(ordered, amounts, strict=True)],
         })
+
+    # An archived opportunity can be a valid OMS result without a broker close.
+    # Keep it in plan history so an untriggered or cancelled watch is reviewable.
+    for plan_id, plan in plans.items():
+        if plan.state != "archived" or plan_id in grouped:
+            continue
+        meta = _lifecycle(db, plan)
+        if not _in_range(meta["ended"], start, end):
+            continue
+        if q.symbol and (meta["symbol"] or "").upper() != q.symbol.upper():
+            continue
+        entries.append({"plan_id": plan.id, "relation": "none", "state": plan.state,
+                        "title": (db.get(m.Revision, (plan.id, plan.approved_version or plan.version)).spec or {}).get("title"),
+                        "approved_version": plan.approved_version, "started": meta["started"],
+                        "ended": meta["ended"], "symbol": meta["symbol"], "order_count": 0,
+                        "net": None, "net_complete": False, "outcome": meta["outcome"],
+                        "traded": False, "orders": []})
     entries.sort(key=lambda item: (item["ended"] or item["started"] or "", item["plan_id"]), reverse=True)
     page = entries[q.cursor:q.cursor + q.limit]
     # Attach lifecycle context only for the positions on this page. The filter and
@@ -137,7 +200,7 @@ def history(db, acct, q):
         "next_cursor": q.cursor + q.limit if len(entries) > q.cursor + q.limit else None,
         "coverage": {"closed_orders": len(orders), "linked_orders": linked,
                      "unlinked_orders": unlinked, "ambiguous_orders": ambiguous,
-                     "plans_with_linked_orders": len(entries)},
+                     "plans_with_linked_orders": sum(item["traded"] for item in entries)},
         "time_basis": "broker_native",
         "summary_scope": "linked_orders_only",
     }

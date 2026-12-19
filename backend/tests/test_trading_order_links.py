@@ -142,6 +142,26 @@ def test_plan_history_links_only_exact_lifecycle_and_sums_partial_closes():
     engine.dispose()
 
 
+def test_plan_history_keeps_archived_untriggered_plan_without_fake_pnl():
+    engine, db, account = setup_db()
+    row = plan(db, account, "plan-no-fill")
+    row.state = "archived"
+    db.add(m.Event(id="expired-no-fill", account_id=account.id, source_key="expired-no-fill",
+                   plan_id=row.id, kind="plan_expired", occurred_at=1770000000000,
+                   observed_at=1770000000000,
+                   payload={"reason": "entry_deadline", "existing_positions_unchanged": True}))
+    db.flush()
+    result = history(db, account, PlanHistoryQuery(account_id=account.id,
+                                                   start="2026-01-01", end="2027-01-01"))
+    assert result["coverage"]["plans_with_linked_orders"] == 0
+    assert len(result["items"]) == 1
+    item = result["items"][0]
+    assert item["traded"] is False
+    assert item["outcome"] == "未触发 · 到期结束"
+    assert item["order_count"] == 0 and item["net"] is None and item["net_complete"] is False
+    engine.dispose()
+
+
 def test_plan_history_with_ambiguous_plan_evidence_excludes_order_from_both():
     engine, db, account = setup_db()
     first, second = plan(db, account, "plan-a"), plan(db, account, "plan-b")

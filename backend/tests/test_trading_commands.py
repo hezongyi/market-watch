@@ -105,7 +105,7 @@ def test_archive_unapproved_draft_preserves_history(database, account_id, expire
                 spec={**p["spec"], "expires_at": now_ms() + 60_000}, idempotency_key="edit"))
 
 
-def test_active_plans_are_returned_before_ended_uuid_pages(database, account_id):
+def test_archived_plans_are_left_for_history_not_daily_pages(database, account_id):
     spec = {"title": "fixture", "expires_at": now_ms() + 60_000,
             "max_account_risk_usd": "5", "steps": []}
     with database.begin() as db:
@@ -120,8 +120,8 @@ def test_active_plans_are_returned_before_ended_uuid_pages(database, account_id)
             spec=spec, digest=digest([active_id]), approved_at=now_ms()))
     with database.begin() as db:
         result = service.state(db, service.account(db, account_id))
-        assert result["page"]["plans_total"] == 22
-        assert result["page"]["next_plan_offset"] == 20
+        assert result["page"]["plans_total"] == 1
+        assert result["page"]["next_plan_offset"] is None
         assert result["plans"][0]["id"] == active_id
 
 

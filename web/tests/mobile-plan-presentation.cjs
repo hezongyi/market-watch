@@ -20,7 +20,7 @@ const review={orders:[order],complete:true,history:[]};
 const plan={state:'approved',version:1,approved_version:1,approved_spec:spec,spec,commands:[fill],broker_review:review};
 const show=patch=>api.planPresentation({...plan,...patch});
 assert.equal(show({}).single,true);
-assert.equal(show({}).group,'filled');
+assert.equal(show({}).group,'attention');
 assert.equal(show({state:'expired'}).label,'管理已到期');
 assert.equal(show({broker_review:undefined}).single,false);
 assert.equal(show({commands:[]}).label,'待启用');

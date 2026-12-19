@@ -391,7 +391,7 @@ def state(db, acct, query=None):
             "next_order_offset": query.order_offset + 200 if len(all_orders) > query.order_offset + 200 else None,
             "next_history_offset": query.history_offset + 50 if len(all_history) > query.history_offset + 50 else None,
             "plans_total": db.scalar(select(func.count()).select_from(m.Plan).where(
-                m.Plan.account_id == acct.id, m.Plan.state != "direct"))}
+                m.Plan.account_id == acct.id, m.Plan.state.not_in(("direct", "archived"))))}
     rejected_entry = exists(select(m.Command.id).where(
         m.Command.plan_id == m.Plan.id,
         m.Command.state == "rejected",
@@ -404,7 +404,8 @@ def state(db, acct, query=None):
         (m.Plan.state.in_(("approved", "draft")), 2),
         else_=3,
     )
-    plans = list(db.scalars(select(m.Plan).where(m.Plan.account_id == acct.id, m.Plan.state != "direct")
+    plans = list(db.scalars(select(m.Plan).where(m.Plan.account_id == acct.id,
+        m.Plan.state.not_in(("direct", "archived")))
         .order_by(plan_priority, m.Plan.id).offset(query.plan_offset).limit(21)))
     page["next_plan_offset"] = query.plan_offset + 20 if len(plans) > 20 else None
     if page["plans_total"]>20 or query.plan_offset:

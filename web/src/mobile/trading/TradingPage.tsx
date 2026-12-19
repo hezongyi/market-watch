@@ -56,11 +56,11 @@ function accountStatus(account: Account | undefined) {
 
 async function loadPlanPages(account: Account, signal: AbortSignal): Promise<Account> {
   if (!account.page) return account;
-  const plans = new Map(account.plans.map(plan => [plan.id, plan]));
+  const plans = new Map(account.plans.filter(plan => plan.state !== "archived").map(plan => [plan.id, plan]));
   let nextOffset = account.page.next_plan_offset;
   while (nextOffset != null) {
     const page = await trading.state(account.id, "plan_offset", nextOffset, signal);
-    for (const plan of page.plans) plans.set(plan.id, plan);
+    for (const plan of page.plans) if (plan.state !== "archived") plans.set(plan.id, plan);
     const followingOffset = page.page?.next_plan_offset;
     nextOffset = followingOffset != null && followingOffset > nextOffset ? followingOffset : null;
   }
@@ -69,8 +69,8 @@ async function loadPlanPages(account: Account, signal: AbortSignal): Promise<Acc
 
 function mergePlanPages(current: Account, cachedPlans: Plan[]): Account {
   if (!current.page) return current;
-  const plans = new Map(cachedPlans.map(plan => [plan.id, plan]));
-  for (const plan of current.plans) plans.set(plan.id, plan);
+  const plans = new Map(cachedPlans.filter(plan => plan.state !== "archived").map(plan => [plan.id, plan]));
+  for (const plan of current.plans) if (plan.state !== "archived") plans.set(plan.id, plan);
   return { ...current, plans: [...plans.values()], page: { ...current.page, next_plan_offset: null } };
 }
 

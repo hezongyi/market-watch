@@ -9,7 +9,7 @@ const reasons: Record<string, string> = {
 };
 
 type Presentation = {
-  group: "attention" | "filled" | "watch" | "paused" | "ended";
+  group: "attention" | "watch" | "ended";
   tone: "unknown" | "review" | "blocked" | "waiting" | "draft" | "protect" | "paused" | "ended";
   label: string; detail: string; single?: boolean; risk?: string; at?: number;
 };
@@ -91,9 +91,9 @@ export function planPresentation(p: Plan): Presentation {
   if (!pending && isUnapprovedDraft(p) && draftDeadline(p) <= Date.now())
     return { group: "attention", tone: "ended", label: "草稿已过期", detail: "未发单 · 可归档" };
   if (!pending && state === "stopped" && canArchiveExpiredPlan(p))
-    return { group: "attention", tone: "ended", label: "已到期", detail: "无关联持仓或挂单 · 可归档" };
+    return { group: "ended", tone: "ended", label: "已到期", detail: "无关联持仓或挂单 · 可归档" };
   if (!pending && !review && state === "stopped" && p.approved_spec && p.approved_spec.expires_at <= Date.now())
-    return { group: "attention", tone: "ended", label: "已到期", detail: "查看执行结果" };
+    return { group: "ended", tone: "ended", label: "已到期", detail: "查看执行结果" };
   if (s?.reason === "BROKER_ACTION_BLOCKED")
     return { group: "attention", tone: "review", label: "券商操作受阻", detail: "核对计划关联的持仓或到期待撤挂单" };
   if (w?.status === "needs_review" || Object.keys(review?.quantity_difference || {}).length ||
@@ -129,19 +129,25 @@ export function planPresentation(p: Plan): Presentation {
         return {group:"ended",tone:"ended",label:"入场已完成",detail:"券商已记录平仓"};
       return {group:"attention",tone:"review",label:"入场已成交",detail:"请核对当前持仓和止损"};
     }
-    return {group:"filled",tone:"protect",label:state==="expired"?"管理已到期":"入场已完成",
+    return {group:"attention",tone:"protect",label:state==="expired"?"管理已到期":"入场已完成",
       detail:review?"仅券商止损":"已成交 · 查看持仓与保护",single:!!review};
   }
   if (state==="expired" && review?.complete && review.orders.some(o=>o.status==="position"))
     return {group:"attention",tone:"review",label:"管理已到期",detail:"仍有持仓，请核对券商止损和后续管理"};
-  if (["completed", "expired"].includes(state))
-    return { group: "ended", tone: "ended", label: planPhases[state], detail: spec.title };
+  if (["completed", "expired"].includes(state)) {
+    const reason = w?.reason;
+    const notFilled = reason === "entry_cancelled" || reason === "entry_expired";
+    return { group: "ended", tone: "ended", label: notFilled ? "未成交" : planPhases[state],
+      detail: notFilled ? (reason === "entry_cancelled" ? "挂单已撤销 · 未成交" : "未触发 · 到期结束") : spec.title };
+  }
   if (state === "draft" || (p.approved_version != null && p.approved_version !== p.version))
     return { group: "attention", tone: "draft", label: "待批准", detail: reference ? "参考入场 " + reference : "审阅计划规则", risk: spec.max_account_risk_usd };
   if (state === "approved")
     return { group: "attention", tone: "draft", label: "待启用", detail: "已批准，等待启用" };
-  if (["paused_entries", "paused", "stopped"].includes(state) || status === "paused")
-    return { group: "paused", tone: "paused", label: planPhases[state] || "已暂停", detail: next || spec.title, at: w?.next_at };
+  if (state === "stopped")
+    return { group: "attention", tone: "paused", label: planPhases[state] || "已停止", detail: next || spec.title, at: w?.next_at };
+  if (["paused_entries", "paused"].includes(state) || status === "paused")
+    return { group: "watch", tone: "paused", label: planPhases[state] || "已暂停", detail: next || spec.title, at: w?.next_at };
   if (!["active", "expiring"].includes(state) || (status && !["watching", "waiting", "inactive"].includes(status)))
     return { group: "attention", tone: "blocked", label: "状态待确认", detail: next || spec.title };
   if (w?.status === "pending_entry")

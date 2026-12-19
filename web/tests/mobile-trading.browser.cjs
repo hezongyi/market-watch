@@ -1213,7 +1213,7 @@ const server = http.createServer(async (req, res) => {
    await trade.getByRole('tab',{name:'计划',exact:true}).click();
    await trade.locator('.plan-list button').first().click();
    const button = name => dialog().getByRole('button',{name,exact:true});
-   await expect(trade.locator('[data-trading-group="filled"]')).toContainText('入场已完成');
+   await expect(trade.locator('[data-trading-group="attention"]')).toContainText('入场已完成');
    await expect(dialog()).toContainText('入场已完成');
    await expect(dialog()).toContainText('仅券商止损');
    await expect(button('激活批准计划')).toHaveCount(0);
@@ -1361,8 +1361,8 @@ const server = http.createServer(async (req, res) => {
    await expect(editor).toHaveCount(0);
    await expect(trade.getByRole('heading',{name:/需要处理/})).toBeVisible();
    await expect(trade.getByRole('heading',{name:/正在值守/})).toBeVisible();
-   await expect(trade.locator('.plan-list > details').filter({has:page.locator('summary',{hasText:'已暂停'})}).locator('summary')).toContainText('1');
-   await expect(trade.locator('.plan-list > details').filter({has:page.locator('summary',{hasText:'已结束计划'})}).locator('summary')).toContainText('1');
+   await expect(trade.getByRole('heading',{name:/已结束/})).toContainText('1');
+   await expect(trade.locator('.plan-list > details')).toHaveCount(0);
    await expect(trade.locator('.plan-list > section').first().locator('.plan-status')).toHaveText(['回执待核对','值守中断','待批准']);
    await expect(trade.getByRole('button',{name:/XAUUSD/})).toContainText('H4');
    await expect(trade.getByRole('button',{name:'更多计划',exact:true})).toHaveCount(0);
@@ -1437,7 +1437,6 @@ const server = http.createServer(async (req, res) => {
    await page.evaluate(()=>dispatchEvent(new Event('mw-mobile-back',{cancelable:true})));
    await expect(status).toContainText('确认突破柱保护');
    await close();
-   await trade.locator('summary',{hasText:'已暂停'}).click();
    await trade.getByRole('button',{name:/AUDUSD/}).click();
    await expect(timeline).toHaveCount(0);
    await expect(status).toContainText('已有持仓的管理规则继续有效');
@@ -1445,7 +1444,6 @@ const server = http.createServer(async (req, res) => {
    await screens('paused');
    await expect(dialog().getByRole('button',{name:'恢复新增入场'})).toBeInViewport();
    await close();
-   await trade.locator('summary',{hasText:'已结束计划'}).click();
    await trade.getByRole('button',{name:/USDCAD/}).click();
    await expect(status).toContainText('已完成');
    await openProcess();
@@ -1527,9 +1525,9 @@ const server = http.createServer(async (req, res) => {
    const sections=trade.locator('.plan-list > section');
    await expect(sections.first().locator('.plan-status')).toHaveText(['回执待核对','待核对','状态待确认','待批准']);
    await expect(sections.first()).toContainText('仍按 v1 管理');
-   await expect(sections.last().locator('.plan-status')).toHaveText(['等待条件','等待回执']);
-   await expect(sections.last()).toContainText('等待最新报价');
-   await expect(trade.locator('.plan-collapsible summary')).toContainText('已结束计划2');
+   await expect(sections.nth(1).locator('.plan-status')).toHaveText(['等待条件','等待回执']);
+   await expect(sections.nth(1)).toContainText('等待最新报价');
+   await expect(trade.locator('.plan-collapsible')).toHaveCount(0);
    if(process.env.MOBILE_PARITY){
     await sections.last().getByRole('button',{name:/等待最新报价/}).first().click();
     await expect(dialog()).toContainText('等待');
