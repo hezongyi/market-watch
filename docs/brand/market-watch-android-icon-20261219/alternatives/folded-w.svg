@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 120 120" role="img" aria-labelledby="title description">
+<title id="title">watch</title>
+<desc id="description">归档的 Market Watch 手机应用图标候选设计</desc>
+<defs><linearGradient id="night" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#92fbd4"/><stop offset=".52" stop-color="#42edb2"/><stop offset="1" stop-color="#18cb95"/></linearGradient><linearGradient id="ribbon" x1=".2" y1=".85" x2=".45" y2=".1">
+      <stop stop-color="#06473d"/><stop offset="1" stop-color="#032c29"/>
+    </linearGradient><linearGradient id="turn" x1=".6" y1="0" x2=".4" y2=".94">
+      <stop stop-color="#148f70"/><stop offset=".68" stop-color="#087863"/><stop offset="1" stop-color="#066652"/>
+    </linearGradient><g id="watch" transform="translate(2.5 3.4) scale(.95)">
+      <path fill="var(--single,url(#turn))" d="M14 34H33L46 70L45 83H39L32.25 81.0625Q31.5 79.75 31 78ZM53.32 40L65 34H70L83 70L82 83H76L69.25 81.0625Q68.5 79.75 68 78Z"/>
+      <path fill="var(--single,url(#ribbon))" d="M31 78Q34 85 37 76L49 41Q51 34 57 34H70L54 78Q52 85 45 85H39Q33 85 31 78ZM68 78Q71 85 74 76L86 41Q88 34 94 34H107L91 78Q89 85 82 85H76Q70 85 68 78Z"/>
+    </g></defs>
+<rect width="120" height="120" rx="29" fill="url(#night)"/>
+<use xlink:href="#watch"/>
+</svg>

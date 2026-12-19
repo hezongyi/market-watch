@@ -108,7 +108,7 @@ internal class ServerSettingsView(
         column.space(36)
         val brand = ImageView(context).apply {
             setImageResource(R.drawable.ic_launcher_foreground)
-            background = rounded(context.getColor(R.color.launcher_background), radius = 17)
+            background = context.getDrawable(R.drawable.ic_app_icon_surface)
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         column.addView(brand, LinearLayout.LayoutParams(dp(60), dp(60)))

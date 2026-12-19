@@ -1,7 +1,8 @@
 <resources>
+    <string name="app_name">Market Watch</string>
     <string name="server_settings">服务器设置</string>
     <string name="server_back">返回当前服务器</string>
-    <string name="server_welcome">连接守望</string>
+    <string name="server_welcome">连接 Market Watch</string>
     <string name="server_change">更换服务器</string>
     <string name="server_description">连接后，在该服务器上登录。</string>
     <string name="server_address">服务器地址</string>

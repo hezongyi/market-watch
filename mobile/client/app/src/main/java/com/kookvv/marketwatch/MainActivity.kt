@@ -148,7 +148,7 @@ class MainActivity : ComponentActivity() {
         origin = value
         checkNotificationServer()
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            AlertDialog.Builder(this).setMessage("请更新 Android System WebView 后重新打开守望")
+            AlertDialog.Builder(this).setMessage("请更新 Android System WebView 后重新打开 Market Watch")
                 .setPositiveButton("关闭") { _, _ -> finish() }.show()
             return
         }
