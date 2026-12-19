@@ -13,8 +13,20 @@ from .schemas import PlanSpec, StateQuery
 
 
 def account(db, account_id, ctx=None, *, write=False, allow_unknown=False):
-    # Serializes browser/MCP/worker/bridge on the same account, not on credentials.
-    row = db.scalar(select(m.Account).where(m.Account.id == account_id).with_for_update())
+    # Keep broker-coupled operations serialized without blocking plan FK checks.
+    if db.bind.dialect.name == "postgresql":
+        from sqlalchemy import text
+
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                   {"key": f"trading-account:{account_id}"})
+    row = db.scalar(select(m.Account).where(m.Account.id == account_id).with_for_update(key_share=True)
+                    .execution_options(populate_existing=True))
+    return authorized(db, row, account_id, ctx, write=write, allow_unknown=allow_unknown)
+
+
+def account_unlocked(db, account_id, ctx=None, *, write=False, allow_unknown=False):
+    """Authorize access without serializing a database-only operation with bridge snapshots."""
+    row = db.get(m.Account, account_id)
     return authorized(db, row, account_id, ctx, write=write, allow_unknown=allow_unknown)
 
 
@@ -389,28 +401,10 @@ def state(db, acct, query=None):
             "positions_total":sum(o["status"]=="position" for o in all_orders),
             "pending_total":sum(o["status"]=="pending" for o in all_orders), "history_total": len(all_history),
             "next_order_offset": query.order_offset + 200 if len(all_orders) > query.order_offset + 200 else None,
-            "next_history_offset": query.history_offset + 50 if len(all_history) > query.history_offset + 50 else None,
-            "plans_total": db.scalar(select(func.count()).select_from(m.Plan).where(
-                m.Plan.account_id == acct.id, m.Plan.state.not_in(("direct", "archived"))))}
-    rejected_entry = exists(select(m.Command.id).where(
-        m.Command.plan_id == m.Plan.id,
-        m.Command.state == "rejected",
-        m.Command.payload["action"].as_string() == "open",
-    ))
-    plan_priority = case(
-        (rejected_entry, -1),
-        (m.Plan.state.in_(("active", "expiring")), 0),
-        (m.Plan.state == "paused_entries", 1),
-        (m.Plan.state.in_(("approved", "draft")), 2),
-        else_=3,
-    )
-    plans = list(db.scalars(select(m.Plan).where(m.Plan.account_id == acct.id,
-        m.Plan.state.not_in(("direct", "archived")))
-        .order_by(plan_priority, m.Plan.id).offset(query.plan_offset).limit(21)))
-    page["next_plan_offset"] = query.plan_offset + 20 if len(plans) > 20 else None
-    if page["plans_total"]>20 or query.plan_offset:
-        from .supervision import watching_total
-        page["watching_total"]=watching_total(db,acct.id)
+            "next_history_offset": query.history_offset + 50 if len(all_history) > query.history_offset + 50 else None}
+    plan_data = plan_page(db, acct, query.plan_offset)
+    page.update(plan_data["page"])
+    plans = plan_data["plans"]
     blocked = blockers(acct, now_ms())
     if db.scalar(select(m.Command.id).where(m.Command.account_id == acct.id, m.Command.state == "unknown")):
         blocked.append("RESULT_UNKNOWN")
@@ -435,14 +429,66 @@ def state(db, acct, query=None):
             "direct_entry": direct_entry_info(db, acct),
             "observed_at": acct.observed_at,
             "blockers": blocked, "snapshot": snap, "generation": acct.generation,
-            "equity_risk": equity_view(acct, now_ms()), "page": page, "plans": [plan_view(db, p, with_broker_review=False) for p in plans[:20]]}
+            "equity_risk": equity_view(acct, now_ms()), "page": page, "plans": plans}
 
 
-def plan(db, acct, plan_id):
-    row = db.get(m.Plan, plan_id)
+def plan_page(db, acct, offset=0):
+    """Read a bounded plan page without fetching or deriving the broker snapshot."""
+    total = db.scalar(select(func.count()).select_from(m.Plan).where(
+        m.Plan.account_id == acct.id, m.Plan.state.not_in(("direct", "archived"))))
+    rejected_entry = exists(select(m.Command.id).where(
+        m.Command.plan_id == m.Plan.id,
+        m.Command.state == "rejected",
+        m.Command.payload["action"].as_string() == "open",
+    ))
+    plan_priority = case(
+        (rejected_entry, -1),
+        (m.Plan.state.in_(("active", "expiring")), 0),
+        (m.Plan.state == "paused_entries", 1),
+        (m.Plan.state.in_(("approved", "draft")), 2),
+        else_=3,
+    )
+    rows = list(db.scalars(select(m.Plan).where(m.Plan.account_id == acct.id,
+        m.Plan.state.not_in(("direct", "archived")))
+        .order_by(plan_priority, m.Plan.id).offset(offset).limit(21)))
+    next_offset = offset + 20 if len(rows) > 20 else None
+    page = {"plans_total": total, "next_plan_offset": next_offset}
+    if total > 20 or offset:
+        from .supervision import watching_total
+        page["watching_total"] = watching_total(db, acct.id)
+    return {"page": page, "plans": [plan_view(db, row, with_broker_review=False) for row in rows[:20]]}
+
+
+def plan(db, acct, plan_id, *, lock=False):
+    stmt = select(m.Plan).where(m.Plan.id == plan_id)
+    if lock:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    row = db.scalar(stmt)
     if not row or row.account_id != acct.id:
         fail("NOT_FOUND", "Unknown plan on this account")
     return row
+
+
+def is_unapproved_draft(db, acct, plan_id, spec=None):
+    if plan_id:
+        row = plan(db, acct, plan_id)
+        if row.state != "draft" or row.approved_version is not None:
+            return False
+        revision = db.get(m.Revision, (row.id, row.version))
+        current_spec = revision.spec if revision else {}
+    else:
+        current_spec = {}
+    proposed_spec = spec.model_dump(mode="python") if hasattr(spec, "model_dump") else (spec or {})
+    return not any(
+        candidate.get("attached") or candidate.get("external") or candidate.get("positions")
+        for candidate in (current_spec, proposed_spec)
+    )
+
+
+def is_database_only_archive(db, acct, plan_id, version):
+    row = plan(db, acct, plan_id)
+    return (row.approved_version is None and row.version == version
+            and row.state in {"draft", "archived"})
 
 
 def plan_view(db, row, *, with_broker_review=True):
@@ -598,9 +644,14 @@ def plan_view(db, row, *, with_broker_review=True):
             "commands": [command_view(c) for c in commands]}
 
 
-def idempotent(db, acct, query, operation):
+def idempotent(db, acct, query, operation, *, operation_name=None):
+    if db.bind.dialect.name == "postgresql":
+        from sqlalchemy import text
+
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                   {"key": f"trading:{acct.id}:{query.idempotency_key}"})
     body = query.model_dump(mode="json", exclude={"idempotency_key"}, exclude_unset=True)
-    intent = digest({"operation": operation.__name__, "body": body})
+    intent = digest({"operation": operation_name or operation.__name__, "body": body})
     existing = db.get(m.Request, (acct.id, query.idempotency_key))
     if existing:
         if existing.intent_hash != intent:
@@ -615,7 +666,7 @@ def idempotent(db, acct, query, operation):
 def save_plan(db, acct, q):
     from .entry_preparation import mode
 
-    existing = plan(db, acct, q.plan_id) if q.plan_id else None
+    existing = plan(db, acct, q.plan_id, lock=True) if q.plan_id else None
     isolated_draft = mode(q.spec) and (existing is None or (
         existing.state == "draft" and existing.approved_version is None))
     if not isolated_draft:
@@ -717,10 +768,19 @@ def save_plan(db, acct, q):
     return plan_view(db, row)
 
 
+def save_draft_plan(db, acct, q):
+    """Keep ordinary draft edits independent of bridge snapshots, with a state fence."""
+    if q.plan_id:
+        row = plan(db, acct, q.plan_id, lock=True)
+        if row.state != "draft" or row.approved_version is not None:
+            fail("VERSION_CONFLICT", "计划状态已变化，请重新打开后再保存")
+    return save_plan(db, acct, q)
+
+
 def apply_plan(db, acct, q):
     from .revisions import apply
     ensure_mutable(db, acct)
-    row = plan(db, acct, q.plan_id)
+    row = plan(db, acct, q.plan_id, lock=True)
     if row.state == "archived":
         fail("PLAN_STOPPED", "计划已归档")
     return apply(db, acct, row, q)
@@ -830,7 +890,7 @@ def demo_only_capture(acct, spec):
 
 def approve_plan(db, acct, q):
     ensure_mutable(db, acct)
-    row = plan(db, acct, q.plan_id)
+    row = plan(db, acct, q.plan_id, lock=True)
     if row.state == "archived":
         fail("PLAN_STOPPED", "计划已归档")
     rev = db.get(m.Revision, (row.id, row.version))
@@ -876,7 +936,7 @@ def approve_plan(db, acct, q):
 
 
 def approved(db, acct, q, *, allow_expired=False):
-    row = plan(db, acct, q.plan_id)
+    row = plan(db, acct, q.plan_id, lock=True)
     if q.version != row.approved_version:
         fail("NOT_APPROVED", "Only the immutable approved revision can execute")
     rev = db.get(m.Revision, (row.id, q.version))
@@ -1011,7 +1071,7 @@ def control_plan(db, acct, q):
     from .entry_preparation import prepared, start
 
     if q.control in {"activate", "archive"}:
-        candidate = plan(db, acct, q.plan_id)
+        candidate = plan(db, acct, q.plan_id, lock=True)
         if preparation := prepared(db, candidate):
             row, spec = approved(db, acct, q, allow_expired=q.control == "archive")
             if q.control == "activate" and row.state in {"approved", "paused_entries", "stopped", "active"}:
@@ -1025,7 +1085,7 @@ def control_plan(db, acct, q):
     if not acct.enabled and q.control in {"activate", "pause_entries"}:
         fail("ACCOUNT_DISABLED", "Trading is disabled on this account")
     if q.control == "archive":
-        draft = plan(db, acct, q.plan_id)
+        draft = plan(db, acct, q.plan_id, lock=True)
         if draft.state == "draft" and draft.approved_version is None:
             if draft.version != q.version:
                 fail("VERSION_CONFLICT", "计划版本已变更，请重新打开详情")
@@ -1111,6 +1171,20 @@ def control_plan(db, acct, q):
     row.state = {"activate": "active", "pause_entries": "paused_entries", "stop_management": "stopped"}[q.control]
     event(db, acct, "plan_control", {"control": q.control, "version": q.version}, plan_id=row.id)
     return plan_view(db, row)
+
+
+def control_plan_archive(db, acct, q):
+    """Archive an unapproved draft under its plan lock without snapshot serialization."""
+    candidate = plan(db, acct, q.plan_id, lock=True)
+    if candidate.state == "archived" and candidate.approved_version is None:
+        if candidate.version != q.version:
+            fail("VERSION_CONFLICT", "计划版本已变更，请重新打开详情")
+        return plan_view(db, candidate, with_broker_review=False)
+    if candidate.state != "draft" or candidate.approved_version is not None:
+        fail("VERSION_CONFLICT", "计划状态已变化，请重新打开详情")
+    if candidate.version != q.version:
+        fail("VERSION_CONFLICT", "计划版本已变更，请重新打开详情")
+    return control_plan(db, acct, q)
 
 
 def get_command(db, acct, command_id):

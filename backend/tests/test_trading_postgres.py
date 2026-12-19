@@ -12,9 +12,9 @@ from alerts.config import settings
 from alerts.storage import Base
 from alerts.trading import bridge, service
 from alerts.trading import models as m
-from sqlalchemy import create_engine, inspect, select, text
+from sqlalchemy import create_engine, func, inspect, select, text
 from sqlalchemy.orm import sessionmaker
-from test_trading_commands import approved, snapshot
+from test_trading_commands import approved, intent, snapshot
 
 TRADING_TABLES = [t for t in Base.metadata.sorted_tables if t.name.startswith("trading_")]
 
@@ -157,6 +157,122 @@ def test_review_and_management_concurrency(pg):
             print("P95 ms", dict(zip(names, workers.map(exercise, names))))
         with factory.begin() as db:
             assert db.get(m.Account, ident).sequence == 31 + run * 30
+
+
+def test_mobile_state_read_does_not_wait_for_bridge_account_lock(pg, monkeypatch):
+    """The plan tab's broker snapshot read must remain available during bridge persistence."""
+    from time import perf_counter, sleep
+
+    from alerts import storage
+    from alerts.trading.api import router
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    engine, factory = pg
+    ident, _ = seed(engine, factory)
+    with factory.begin() as db:
+        db.add(m.Grant(account_id=ident, agent_id="mobile-session", write=True))
+    monkeypatch.setattr(storage, "Session", factory)
+    app = FastAPI()
+    app.include_router(router(lambda: None))
+    client = TestClient(app, base_url="https://testserver")
+
+    executor = ThreadPoolExecutor(max_workers=1)
+    try:
+        with factory.begin() as bridge_writer:
+            service.account(bridge_writer, ident)
+            start = perf_counter()
+            request = executor.submit(client.get, "/api/trading/state", params={"account_id": ident})
+            deadline = start + 0.45
+            while not request.done() and perf_counter() < deadline:
+                sleep(0.01)
+            finished_while_locked = request.done()
+            elapsed_ms = (perf_counter() - start) * 1000
+        response = request.result(timeout=1)
+        assert response.status_code == 200, response.text
+        assert finished_while_locked, "mobile state waited for the bridge's account lock"
+        assert elapsed_ms < 450
+    finally:
+        executor.shutdown(wait=True)
+
+
+def test_database_only_plan_writes_do_not_wait_for_bridge_account_lock(pg):
+    from time import perf_counter, sleep
+
+    from alerts.storage import now_ms
+    from alerts.trading import schemas as s
+
+    engine, factory = pg
+    ident, _ = seed(engine, factory)
+    spec = {"title": "Bridge-independent draft", "expires_at": now_ms() + 60_000,
+            "max_account_risk_usd": "400", "steps": [{"id": "entry", "intent": intent()}]}
+    create = s.SavePlan(account_id=ident, expected_version=0, idempotency_key="unlocked-create", spec=spec)
+    executor = ThreadPoolExecutor(max_workers=1)
+
+    def write(operation, query, name=None):
+        with factory.begin() as db:
+            acct = service.account_unlocked(db, ident, write=True, allow_unknown=True)
+            return service.idempotent(db, acct, query, operation, operation_name=name)
+
+    try:
+        with factory.begin() as bridge_writer:
+            service.account(bridge_writer, ident)
+            start = perf_counter()
+            request = executor.submit(write, service.save_plan, create, "save_plan")
+            deadline = start + 0.45
+            while not request.done() and perf_counter() < deadline:
+                sleep(0.01)
+            assert request.done(), "draft creation waited for the bridge's account lock"
+            draft = request.result(timeout=1)
+
+            update = s.SavePlan(account_id=ident, plan_id=draft["id"], expected_version=draft["version"],
+                idempotency_key="unlocked-edit", spec=spec)
+            start = perf_counter()
+            request = executor.submit(write, service.save_draft_plan, update, "save_plan")
+            deadline = start + 0.45
+            while not request.done() and perf_counter() < deadline:
+                sleep(0.01)
+            assert request.done(), "draft editing waited for the bridge's account lock"
+            edited = request.result(timeout=1)
+
+            archive = s.ControlPlan(account_id=ident, plan_id=draft["id"], version=edited["version"],
+                control="archive", idempotency_key="unlocked-archive")
+            start = perf_counter()
+            request = executor.submit(write, service.control_plan_archive, archive, "control_plan")
+            deadline = start + 0.45
+            while not request.done() and perf_counter() < deadline:
+                sleep(0.01)
+            assert request.done(), "draft archive waited for the bridge's account lock"
+            assert request.result(timeout=1)["state"] == "archived"
+    finally:
+        executor.shutdown(wait=True)
+
+
+def test_concurrent_unlocked_plan_create_is_idempotent(pg):
+    from alerts.storage import now_ms
+    from alerts.trading import schemas as s
+
+    engine, factory = pg
+    ident, _ = seed(engine, factory)
+    query = s.SavePlan(account_id=ident, expected_version=0, idempotency_key="same-draft-request",
+        spec={"title": "Concurrent draft", "expires_at": now_ms() + 60_000,
+              "max_account_risk_usd": "400", "steps": [{"id": "entry", "intent": intent()}]})
+    barrier = threading.Barrier(4)
+
+    def create(_):
+        barrier.wait(timeout=10)
+        with factory.begin() as db:
+            acct = service.account_unlocked(db, ident, write=True, allow_unknown=True)
+            return service.idempotent(db, acct, query, service.save_plan)
+
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        results = list(workers.map(create, range(4)))
+    assert all(result == results[0] for result in results)
+    with factory.begin() as db:
+        # ``seed`` creates one approved plan in addition to the single draft.
+        assert db.scalar(select(func.count()).select_from(m.Plan).where(m.Plan.account_id == ident)) == 2
+        assert db.scalar(select(func.count()).select_from(m.Request).where(
+            m.Request.account_id == ident, m.Request.key == query.idempotency_key)) == 1
 
 
 def test_terminal_millisecond_checkpoint_and_quote_with_full_display_pool(pg, monkeypatch):

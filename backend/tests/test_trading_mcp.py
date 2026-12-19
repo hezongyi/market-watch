@@ -84,6 +84,116 @@ def test_session_csrf_account_grant_and_mcp_cannot_self_approve(trading_client, 
         write_operation(ctx, save, save.input_model.model_validate({**query, "idempotency_key": "other"}))
 
 
+def test_state_read_uses_unlocked_account_authorization(trading_client, monkeypatch):
+    from alerts.storage import now_ms
+    from alerts.trading import service
+
+    client, aid = trading_client
+    client.cookies.set("session", "browser")
+    created = client.post("/api/trading/plans", headers={"X-CSRF-Token": "csrf"}, json={
+        "account_id": aid, "expected_version": 0, "idempotency_key": "unlocked-read-plan",
+        "spec": {"title": "Read fixture", "expires_at": now_ms() + 60_000,
+                 "max_account_risk_usd": "400", "steps": [{"id": "entry", "intent": intent()}]},
+    })
+    assert created.status_code == 200, created.text
+    original = service.account
+
+    def reject_locked_read(db, account_id, ctx=None, *, write=False, allow_unknown=False):
+        if not write:
+            raise AssertionError("read-only state must not acquire the bridge account lock")
+        return original(db, account_id, ctx, write=write, allow_unknown=allow_unknown)
+
+    monkeypatch.setattr(service, "account", reject_locked_read)
+    response = client.get("/api/trading/state", params={"account_id": aid})
+    assert response.status_code == 200, response.text
+    plans = client.get("/api/trading/plans", params={"account_id": aid, "plan_offset": 0})
+    assert plans.status_code == 200, plans.text
+    detail = client.get(f"/api/trading/plans/{created.json()['id']}", params={"account_id": aid})
+    assert detail.status_code == 200, detail.text
+
+
+def test_plan_page_new_draft_and_draft_archive_avoid_account_lock(trading_client, monkeypatch):
+    from alerts.storage import now_ms
+    from alerts.trading import service
+
+    client, aid = trading_client
+    client.cookies.set("session", "browser")
+    headers = {"X-CSRF-Token": "csrf"}
+
+    def reject_account_lock(*args, **kwargs):
+        raise AssertionError("database-only plan operation must not lock the broker account row")
+
+    monkeypatch.setattr(service, "account", reject_account_lock)
+    spec = {"title": "Draft-only fixture", "expires_at": now_ms() + 60_000,
+            "max_account_risk_usd": "400", "steps": [{"id": "entry", "intent": intent()}]}
+    response = client.post("/api/trading/plans", headers=headers, json={
+        "account_id": aid, "expected_version": 0, "idempotency_key": "unlocked-draft", "spec": spec,
+    })
+    assert response.status_code == 200, response.text
+    draft = response.json()
+    edited = client.post("/api/trading/plans", headers=headers, json={
+        "account_id": aid, "plan_id": draft["id"], "expected_version": draft["version"],
+        "idempotency_key": "unlocked-draft-edit", "spec": spec,
+    })
+    assert edited.status_code == 200, edited.text
+    draft = edited.json()
+    page = client.get("/api/trading/plans", params={"account_id": aid, "plan_offset": 0})
+    assert page.status_code == 200, page.text
+    assert [plan["id"] for plan in page.json()["plans"]] == [draft["id"]]
+
+    archived = client.post("/api/trading/control", headers=headers, json={
+        "account_id": aid, "plan_id": draft["id"], "version": draft["version"],
+        "control": "archive", "idempotency_key": "unlocked-archive",
+    })
+    assert archived.status_code == 200, archived.text
+    assert archived.json()["state"] == "archived"
+    repeated = client.post("/api/trading/control", headers=headers, json={
+        "account_id": aid, "plan_id": draft["id"], "version": draft["version"],
+        "control": "archive", "idempotency_key": "unlocked-archive",
+    })
+    assert repeated.status_code == 200, repeated.text
+    assert repeated.json() == archived.json()
+    duplicate_page = client.post("/api/trading/control", headers=headers, json={
+        "account_id": aid, "plan_id": draft["id"], "version": draft["version"],
+        "control": "archive", "idempotency_key": "unlocked-archive-from-second-page",
+    })
+    assert duplicate_page.status_code == 200, duplicate_page.text
+    assert duplicate_page.json()["state"] == "archived"
+
+
+def test_mcp_draft_create_and_archive_use_unlocked_account_authorization(trading_client, monkeypatch):
+    from alerts.trading import service
+
+    _, aid = trading_client
+    ctx = CallContext("test-assistant", digest("assistant"),
+                      frozenset({"trading:read", "trading:write"}), "test", time.monotonic() + 60)
+    registry = build_registry()
+
+    def reject_account_lock(*args, **kwargs):
+        raise AssertionError("database-only MCP plan operation must not lock the broker account row")
+
+    monkeypatch.setattr(service, "account", reject_account_lock)
+    save = registry.resolve("trading_save_plan", ctx.scopes)
+    draft = write_operation(ctx, save, save.input_model.model_validate({
+        "account_id": aid, "expected_version": 0, "idempotency_key": "mcp-unlocked-draft",
+        "spec": {"title": "MCP draft-only fixture", "expires_at": now_ms() + 60_000,
+                 "max_account_risk_usd": "400", "steps": [{"id": "entry", "intent": intent()}]},
+    }))
+    edited = write_operation(ctx, save, save.input_model.model_validate({
+        "account_id": aid, "plan_id": draft["id"], "expected_version": draft["version"],
+        "idempotency_key": "mcp-unlocked-draft-edit", "spec": {"title": "MCP draft-only fixture",
+        "expires_at": now_ms() + 60_000, "max_account_risk_usd": "400",
+        "steps": [{"id": "entry", "intent": intent()}]},
+    }))
+    draft = edited
+    archive = registry.resolve("trading_control_plan", ctx.scopes)
+    query = archive.input_model.model_validate({"account_id": aid, "plan_id": draft["id"],
+        "version": draft["version"], "control": "archive", "idempotency_key": "mcp-unlocked-archive"})
+    result = write_operation(ctx, archive, query)
+    assert result["state"] == "archived"
+    assert write_operation(ctx, archive, query) == result
+
+
 def test_installed_application_exposes_trading_routes(trading_client):
     from alerts.api import app
 

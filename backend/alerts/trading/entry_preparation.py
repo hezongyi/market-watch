@@ -171,7 +171,7 @@ def check_split_entry(db, acct, plan, spec, step_id, at):
 def approve(db, acct, q):
     from .service import event, plan, plan_view
 
-    row = plan(db, acct, q.plan_id)
+    row = plan(db, acct, q.plan_id, lock=True)
     revision, spec = latest(db, row)
     if q.version != row.version or q.digest != revision.digest:
         fail("VERSION_CONFLICT", "计划已更新，请重新审阅")

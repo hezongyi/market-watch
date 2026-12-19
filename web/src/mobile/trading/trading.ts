@@ -250,6 +250,9 @@ export const trading = {
     account_id, plan_id: p.id, version: control === "archive" ? p.approved_version ?? p.version : p.approved_version,
     control, archive_reason, idempotency_key: key }),
   state: (account_id: string, offset: string, value: number, signal?: AbortSignal) => api<Account>(`/trading/state?account_id=${encodeURIComponent(account_id)}&${offset}=${value}`, undefined, signal),
+  planPage: (account_id: string, offset: number, signal?: AbortSignal) =>
+    api<{account_id: string; plans: Plan[]; page: Pick<NonNullable<Account["page"]>, "plans_total" | "next_plan_offset" | "watching_total">}>(
+      `/trading/plans?account_id=${encodeURIComponent(account_id)}&plan_offset=${offset}`, undefined, signal),
   events: (account_id: string, signal?: AbortSignal, before?: string) => api<{ items: TradingEvent[]; next_cursor: string | null }>(`/trading/events?account_id=${encodeURIComponent(account_id)}${before ? `&before=${encodeURIComponent(before)}` : ""}`, undefined, signal),
 };
 

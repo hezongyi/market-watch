@@ -54,10 +54,6 @@ def write_operation(ctx, capability, body):
         try:
             with transaction() as db:
                 reauthorize(db, ctx, capability)
-                if capability.name.startswith("trading_"):
-                    # Replays must also honor a revoked account grant.
-                    from ..trading.service import account
-                    account(db, body.account_id, ctx, write=True)
                 existing = db.scalar(
                     select(AgentOperation).where(
                         AgentOperation.agent_id == ctx.agent_id,
@@ -65,6 +61,27 @@ def write_operation(ctx, capability, body):
                         AgentOperation.key == body.idempotency_key,
                     )
                 )
+                if capability.name.startswith("trading_"):
+                    from ..trading import service
+                    from ..trading.service import account, account_unlocked
+
+                    # Replays still verify the account grant but need no bridge lock.
+                    unlocked = account_unlocked(db, body.account_id, ctx, write=True,
+                                                allow_unknown=True)
+                    if existing is None:
+                        database_only = capability.name == "trading_save_template"
+                        if capability.name == "trading_save_plan":
+                            database_only = service.is_unapproved_draft(
+                                db, unlocked, body.plan_id, body.spec
+                            )
+                        elif capability.name == "trading_control_plan" and body.control == "archive":
+                            database_only = service.is_database_only_archive(
+                                db, unlocked, body.plan_id, body.version
+                            )
+                        if not database_only:
+                            account(db, body.account_id, ctx, write=True,
+                                    allow_unknown=capability.name == "trading_control_plan"
+                                    and body.control == "archive")
                 if existing:
                     if existing.intent_hash != intent:
                         raise CapabilityError(

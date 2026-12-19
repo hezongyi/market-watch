@@ -155,6 +155,14 @@ const server = http.createServer(async (req, res) => {
  if (url.pathname.startsWith('/api/')) requests.push({ path: url.pathname, query: {...Object.fromEntries(url.searchParams), account_ids:url.searchParams.getAll('account_ids')}, method: req.method, body: raw ? JSON.parse(raw) : undefined });
  if (url.pathname === '/api/session') return json({ csrf: 'test', subject: 'admin' });
  if (url.pathname === '/api/health') return json({ version: 'fixture', ntfy_configured: false, delivery_enabled: false });
+ if (process.env.MOBILE_PLAN_UI_ONLY && url.pathname === '/api/trading/plans' && req.method === 'GET') {
+  const offset=Number(url.searchParams.get('plan_offset')||0);
+  const plans=offset===0 ? account.plans.slice(0,20) : account.plans.slice(offset);
+  if(offset===20&&account.page?.next_plan_offset!=null){
+   plans.push({...account.plans[0],id:'later',spec:{...spec,title:'第二页'}});
+  }
+  return json({account_id:account.id,plans,page:{...account.page,next_plan_offset:offset===0?account.page?.next_plan_offset:null}});
+ }
  if (process.env.MOBILE_PLAN_UI_ONLY && url.pathname === '/api/trading/state' && url.searchParams.get('plan_offset')==='20')
   return json({...account,plans:[account.plans[0],{...account.plans[0],id:'later',spec:{...spec,title:'第二页'}}],page:{...account.page,next_plan_offset:null}});
  if (projected && [accountsPath, '/api/trading/overview', '/api/trading/state'].includes(url.pathname) && !(pnlPaged && url.pathname.endsWith('/state'))) {
@@ -1487,7 +1495,7 @@ const server = http.createServer(async (req, res) => {
    await expect(trade.getByRole('button',{name:'更多计划',exact:true})).toHaveCount(0);
    await expect(trade.getByRole('button',{name:/第二页/})).toBeVisible();
    await expect(trade.getByText(/自动刷新已暂停/)).toHaveCount(0);
-   await expect.poll(()=>requests.filter(r=>r.path==='/api/trading/state'&&r.query.plan_offset==='20').length,
+   await expect.poll(()=>requests.filter(r=>r.path==='/api/trading/plans'&&r.query.plan_offset==='20').length,
     {timeout:20_000}).toBeGreaterThanOrEqual(1);
    await expect(trade.getByRole('button',{name:/第二页/})).toHaveCount(1);
    assert(!requests.some(r=>r.path==='/api/trading/commands'));

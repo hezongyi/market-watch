@@ -123,7 +123,15 @@ def router(authenticated):
 
     @routes.get("/state")
     def state(q: s.StateQuery = Depends(), ctx=Depends(mobile_context)):
-        return invoke(lambda db: service.state(db, service.account(db, q.account_id, ctx), q))
+        return invoke(lambda db: service.state(db, service.review_account(db, q.account_id, ctx), q))
+
+    @routes.get("/plans")
+    def plan_page(q: s.StateQuery = Depends(), ctx=Depends(mobile_context)):
+        def read(db):
+            acct = service.review_account(db, q.account_id, ctx)
+            return {"account_id": acct.id, **service.plan_page(db, acct, q.plan_offset)}
+
+        return invoke(read)
 
     @routes.get("/templates")
     def templates_view(response: Response, q: s.TemplateQuery = Depends(), ctx=Depends(mobile_context)):
@@ -132,14 +140,24 @@ def router(authenticated):
 
     @routes.post("/templates")
     def templates_save(q: s.SaveTemplate, ctx=Depends(mobile_context)):
-        return invoke(lambda db: templates.save_template(db,service.account(db,q.account_id,ctx,write=True),q,ctx.agent_id))
+        return invoke(lambda db: templates.save_template(db,service.account_unlocked(
+            db,q.account_id,ctx,write=True),q,ctx.agent_id))
 
     @routes.post("/plans")
     def save(q: s.SavePlan, ctx=Depends(mobile_context)):
         from .entry_preparation import mode
 
-        return invoke(lambda db: service.idempotent(db, service.account(
-            db, q.account_id, ctx, write=True, allow_unknown=bool(mode(q.spec))), q, service.save_plan))
+        def write(db):
+            unlocked = service.account_unlocked(db, q.account_id, ctx, write=True, allow_unknown=True)
+            replay = db.get(m.Request, (unlocked.id, q.idempotency_key))
+            if replay or service.is_unapproved_draft(db, unlocked, q.plan_id, q.spec):
+                operation = service.save_draft_plan if q.plan_id else service.save_plan
+                return service.idempotent(db, unlocked, q, operation, operation_name="save_plan")
+            locked = service.account(db, q.account_id, ctx, write=True,
+                                     allow_unknown=bool(mode(q.spec)))
+            return service.idempotent(db, locked, q, service.save_plan)
+
+        return invoke(write)
 
     @routes.get("/direct-open")
     def direct_open_state(response: Response, q: s.AccountQuery = Depends(),
@@ -164,7 +182,11 @@ def router(authenticated):
 
     @routes.get("/plans/{plan_id}")
     def get_plan(plan_id: str, account_id: str, ctx=Depends(mobile_context)):
-        return invoke(lambda db: service.plan_view(db, service.plan(db, service.account(db, account_id, ctx), plan_id)))
+        def read(db):
+            acct = service.review_account(db, account_id, ctx)
+            return service.plan_view(db, service.plan(db, acct, plan_id))
+
+        return invoke(read)
 
     @routes.post("/plans/{plan_id}/refresh-entry")
     def refresh_entry(plan_id: str, q: s.RefreshEntry, ctx=Depends(mobile_context)):
@@ -177,8 +199,11 @@ def router(authenticated):
 
     @routes.post("/preview")
     def preview(q: s.PlanQuery, ctx=Depends(mobile_context)):
-        return invoke(lambda db: service.preview(db, service.account(db, q.account_id, ctx),
-                                                service.plan(db, service.account(db, q.account_id, ctx), q.plan_id)))
+        def read(db):
+            acct = service.review_account(db, q.account_id, ctx)
+            return service.preview(db, acct, service.plan(db, acct, q.plan_id))
+
+        return invoke(read)
 
     @routes.post("/preview-entry")
     def preview_entry(q: s.PlanQuery, ctx=Depends(mobile_context)):
@@ -215,7 +240,7 @@ def router(authenticated):
 
         if plan_id != q.plan_id:
             raise HTTPException(status_code=422, detail="Plan ID mismatch")
-        return invoke(lambda db: release_review(db, service.account(db, q.account_id, ctx, write=True), q))
+        return invoke(lambda db: release_review(db, service.review_account(db, q.account_id, ctx), q))
 
     @routes.post("/plans/{plan_id}/release")
     def release(plan_id: str, q: s.ReleasePlan, ctx=Depends(mobile_context)):
@@ -232,16 +257,29 @@ def router(authenticated):
 
     @routes.get("/commands/{command_id}")
     def command(command_id: str, account_id: str, ctx=Depends(mobile_context)):
-        return invoke(lambda db: service.get_command(db, service.account(db, account_id, ctx), command_id))
+        return invoke(lambda db: service.get_command(db, service.review_account(db, account_id, ctx), command_id))
 
     @routes.post("/control")
     def control(q: s.ControlPlan, ctx=Depends(mobile_context)):
-        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True,
-            allow_unknown=q.control in {"activate", "archive"}), q, service.control_plan))
+        if q.control == "archive":
+            def archive(db):
+                acct = service.account_unlocked(db, q.account_id, ctx, write=True, allow_unknown=True)
+                if db.get(m.Request, (acct.id, q.idempotency_key)):
+                    return service.idempotent(db, acct, q, service.control_plan_archive,
+                                              operation_name="control_plan")
+                if service.is_database_only_archive(db, acct, q.plan_id, q.version):
+                    return service.idempotent(db, acct, q, service.control_plan_archive,
+                                              operation_name="control_plan")
+                locked = service.account(db, q.account_id, ctx, write=True, allow_unknown=True)
+                return service.idempotent(db, locked, q, service.control_plan)
+
+            return invoke(archive)
+        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True),
+            q, service.control_plan))
 
     @routes.get("/events")
     def events(q: s.EventQuery = Depends(), ctx=Depends(mobile_context)):
-        return invoke(lambda db: service.list_events(db, service.account(db, q.account_id, ctx), q))
+        return invoke(lambda db: service.list_events(db, service.review_account(db, q.account_id, ctx), q))
 
     return routes
 
