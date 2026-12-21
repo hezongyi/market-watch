@@ -4,6 +4,10 @@ Use one portable MT4 installation, terminal ID, Windows task, bridge token and p
 per broker account. Each installation runs only its own Market Watch EA. Leave the source terminal intact.
 Existing demo bindings retain their account ID and credentials. USD and CHF are supported.
 
+For end-to-end setup and permission checks for a newly added account, follow
+[MT4 account onboarding](ACCOUNT-ONBOARDING.md). It covers binding, isolated bridge setup,
+snapshot verification and the independent terminal, EA and backend execution switches.
+
 Use `python -m alerts.trading.admin bind-demo` or `bind-live` with `--identity-file <private.json>
 --token-output <new-private.json>` to pair the exact broker, server, login, currency, environment and terminal ID.
 Binding creates a mobile grant and starts with backend execution disabled. For MCP use

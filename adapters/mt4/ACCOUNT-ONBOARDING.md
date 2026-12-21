@@ -1,0 +1,78 @@
+# MT4 账户接入操作指南
+
+本指南用于把一个新的 Dukascopy MT4 模拟或实盘账户接入 Market Watch。每个券商账户使用独立的 MT4 portable 安装、终端任务、EA 绑定、桥接令牌和执行 journal。模拟与实盘隔离。实盘查看连接可以先完成，交易许可保持关闭。
+
+## 接入顺序
+
+### 1. 核对账户身份
+
+从券商提供的信息确认环境、券商、服务器、完整登录号和账户币种。核对 MT4 登录后显示的账户与预期一致。账户密码只写入该账户的私有配置，不放在命令行、仓库、聊天记录或日志中。
+
+同一券商账户不得重复绑定。新增账户应使用独立终端安装目录和独立配置，不要复用另一账户的 `bridge.json`、token 或执行 journal。
+
+### 2. 建立后端绑定
+
+在 API 容器中用私有 identity 文件建立绑定。命令仅引用文件路径，避免输出私密配置：
+
+```bash
+docker exec -it mw-dev-api-1 python -m alerts.trading.admin bind-demo \
+  --identity-file /private/demo-identity.json \
+  --token-output /private/demo-token.json
+```
+
+实盘只读接入使用 `bind-live`。绑定后端默认 `enabled=false`，实盘也保持关闭。新建绑定时记录返回的 account ID，并将对应 token 安全地写入该终端的私有桥接配置。
+
+### 3. 配置并启动独立桥接
+
+按 [README](README.md) 中的隔离安装说明配置 `BoundEnvironment`、`BoundBroker`、`BoundServer`、`BoundCurrency`、`TerminalId` 和对应登录号。EA 与 agent 必须指向同一 account ID 和绑定身份。
+
+先保持 EA 的 `PermitDemoTrades` 或 `PermitLiveTrades` 为 `false`。启动该账户的 MT4 和桥接 agent 后，确认 EA 在线、券商在线、快照序号持续递增。不要通过删除 journal、重置 generation 或重复执行命令来恢复连接。
+
+### 4. 验收账户数据
+
+启用交易前核对：
+
+- 后端绑定的 environment、broker、server、currency、登录号与当前 MT4 完全一致。
+- 快照时间新鲜，sequence 前进，`complete=true`，错误列表为空。
+- `ea_online=true` 且 `broker_online=true`。
+- 余额、权益、保证金、订单与 MT4 当前账户相符。账户已有持仓时逐笔核对，不要求订单数必须为零。
+- bridge agent 单实例持有该终端 lease，没有未决或 unknown 的券商命令。
+
+任何身份不符、数据过期、快照不完整或命令结果未知时，保持后端交易许可关闭并先排查原因。
+
+### 5. 核对三层交易许可
+
+MT4 快照中的 `trading_allowed` 只有在下列条件都满足时才会为真：
+
+1. MT4 工具栏的全局 AutoTrading 已开启。
+2. 该图表 EA 属性允许实时自动交易，且对应环境参数 `PermitDemoTrades` 或 `PermitLiveTrades` 已开启。
+3. 后端该账户的执行开关已启用。
+
+这些开关互相独立。排查 `trading_allowed=false` 时逐项检查，不通过猜测或修改 MT4 二进制配置来试开。AutoTrading 是该终端的全局开关，因此先确认该安装中只运行预期账户的 EA。若 Windows 桌面处于断开会话且不能可靠确认按钮状态，不要盲按快捷键或反复切换开关。
+
+模拟账户在用户授权启用后，可使用：
+
+```bash
+docker exec -it mw-dev-api-1 python -m alerts.trading.admin enable-demo \
+  --account-id <demo-account-id>
+```
+
+实盘接入可以先维持只读连接。打开实盘 EA 和后端交易许可需要对应的明确授权。不要把连接成功或账户接入当作开仓授权。
+
+启用后重新读取新鲜快照，并确认身份仍匹配、三个许可都有效、`trading_allowed=true`。这一步不提交订单。交易验收订单需另行授权并按 [ACCEPTANCE](ACCEPTANCE.md) 执行。
+
+## 故障定位
+
+| 现象 | 检查顺序 |
+| --- | --- |
+| MT4 在线但 `trading_allowed=false` | 全局 AutoTrading、图表“允许实时自动交易”、EA 对应环境参数。后端开关不能代替终端许可。 |
+| 快照不更新 | 检查 MT4 EA 是否挂在目标图表、账户是否登录、bridge agent 是否在线及是否只有一个 writer。不要删 journal。 |
+| broker/server/currency/login 不符 | 立即停止启用流程，核对终端登录与绑定 identity。禁止用另一个账户的 token 试连。 |
+| Windows GUI 状态无法确认 | 保持后端执行许可关闭，恢复可交互的控制台会话后核验。不要盲目发送鼠标或键盘事件。 |
+| 实盘只查看 | 维持 `PermitLiveTrades=false` 和后端执行关闭，只验收账户数据及桥接状态。 |
+
+## 收尾记录
+
+记录 account ID、环境、脱敏后的账户尾号、币种、服务器、终端目录、bridge agent 状态、快照采样时间和三层许可状态。不要记录密码、完整 token、完整登录号或原始私有配置。
+
+如果本次只做连接验收，确认没有下单，并记录后端执行许可最终状态。模拟交易权限启用与实际提交模拟订单是两项不同操作。

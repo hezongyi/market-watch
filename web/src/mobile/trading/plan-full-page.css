@@ -33,6 +33,7 @@
 .trading-plan-footer .oms-actions [data-variant="outline"]:not(:disabled) { background: var(--selected); color: var(--accent); }
 .trading-plan-footer .oms-actions [data-variant="default"]:not(:disabled) { background: var(--accent); color: var(--accent-contrast, #fff); }
 .trading-plan-page .plan-sheet { min-width: 0; overflow-wrap: anywhere; }
+.trading-plan-page .plan-process { container-type: inline-size; }
 .trading-plan-page .plan-watch-progress { margin: 0; }
 .plan-watch-section { display: grid; gap: 8px; }
 .plan-watch-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 0 2px; line-height: 1.35; }
@@ -85,7 +86,7 @@
   width: 100%;
   display: grid;
   grid-template-columns: 1.3fr 1fr 1fr auto;
-  align-items: center;
+  align-items: stretch;
   gap: 6px;
   justify-content: stretch;
   min-height: 0;
@@ -115,7 +116,7 @@
   white-space: nowrap;
 }
 .plan-process .plan-holdings-summary > span:nth-child(3) { text-align: right; }
-.plan-process button.plan-holdings-summary > svg { color: var(--muted); justify-self: end; }
+.plan-process button.plan-holdings-summary > svg { color: var(--muted); justify-self: end; align-self: center; }
 .plan-process button.plan-event-row:not([data-slot]) {
   display: grid;
   justify-content: stretch;
@@ -126,7 +127,7 @@
   color: var(--text);
 }
 .plan-process .plan-event-row[data-tone="next"] b { color: var(--accent); }
-@media (max-width: 360px) {
+@container (max-width: 20em) {
   .plan-process button.plan-holdings-summary:not([data-slot]) {
     grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) auto;
     gap: 10px;
