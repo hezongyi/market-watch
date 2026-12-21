@@ -24,25 +24,45 @@
 .trading-plan-footer .oms-actions [data-variant="default"]:not(:disabled) { background: var(--accent); color: var(--accent-contrast, #fff); }
 .trading-plan-page .plan-sheet { min-width: 0; overflow-wrap: anywhere; }
 .trading-plan-page .plan-watch-progress { margin: 0; }
+.plan-watch-section { display: grid; gap: 8px; }
+.plan-watch-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 2px; }
+.plan-watch-heading h3 { margin: 0; font-size: 1rem; }
+.plan-watch-heading > small { color: var(--muted); }
+.plan-watch-progress.plan-detail-card { padding: 2px 14px; }
 .plan-source-heading { margin: 0 2px; color: var(--muted); font-size: .88rem; }
 .plan-event-list { list-style: none; padding: 0; margin: 0; }
-.plan-event-list > li + li { border-top: 1px solid var(--line); }
+.plan-event-list > li { position: relative; }
+.plan-event-list > li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  z-index: 0;
+  left: 11px;
+  top: 21px;
+  bottom: -21px;
+  width: 1px;
+  background: var(--line);
+}
 .plan-event-row {
   display: grid;
   width: 100%;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
   align-items: start;
-  gap: 10px;
-  padding: 13px 0;
+  gap: 12px;
+  padding: 12px 0;
   text-align: start;
 }
-.plan-event-row > svg { margin-top: 3px; color: var(--muted); }
+.plan-event-row > svg { position: relative; z-index: 1; margin-top: 2px; padding: 1px; color: var(--muted); background: var(--surface); }
 .plan-event-row[data-tone="done"] > svg:first-child { color: var(--up); }
 .plan-event-row[data-tone="review"] > svg:first-child { color: var(--warning); }
 .plan-event-row[data-tone="next"] > svg:first-child { color: var(--accent); }
-.plan-event-row span { display: grid; gap: 3px; min-width: 0; }
+.plan-event-row > span { display: grid; gap: 4px; min-width: 0; }
 .plan-event-row small, .plan-event-row time { color: var(--muted); }
 .plan-event-row b { font-size: .98rem; }
+.plan-event-row[data-tone="next"] b { color: var(--accent); }
+.plan-watch-checks { display: grid; gap: 2px; margin-top: 3px; }
+.plan-watch-checks small { font-size: .78rem; line-height: 1.35; }
+.plan-watch-checks small { color: var(--muted); }
+.plan-watch-progress > .plan-watch-checks { padding: 8px 0 12px 36px; }
 .plan-rule-evidence { display: grid; gap: 12px; }
 .plan-rule-evidence dl { margin: 0; }
 .trading-list-surface { display: contents; }
@@ -51,8 +71,10 @@
 .plan-process button.oms-metrics-link:not([data-slot]) {
   width: 100%;
   display: grid;
-  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, .95fr) minmax(0, 1.15fr) auto;
   justify-content: stretch;
+  align-items: center;
+  gap: 8px;
   padding: 12px 14px;
   background: var(--surface);
   border: 1px solid var(--line);
@@ -61,7 +83,9 @@
   font-size: .86em;
 }
 .plan-process .oms-metrics-link b { font-size: 1em; }
-.plan-process .oms-metrics-link b { white-space: nowrap; }
+.plan-process .oms-metrics-link > span { min-width: 0; white-space: nowrap; }
+.plan-process .oms-metrics-link > span small { display: block; white-space: nowrap; font-size: .82em; }
+.plan-process .oms-metrics-link > span b { display: block; white-space: nowrap; font-size: .94em; }
 .plan-process button.plan-event-row:not([data-slot]) {
   display: grid;
   justify-content: stretch;
@@ -73,9 +97,13 @@
 }
 .plan-process .plan-event-row[data-tone="next"] b { color: var(--accent); }
 @media (max-width: 360px) {
-  .plan-process button.oms-metrics-link:not([data-slot]) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
-  .plan-process .oms-metrics-link > span:nth-child(3) { grid-column: 1 / 3; }
-  .plan-process .oms-metrics-link > svg { grid-column: 3; grid-row: 1 / 3; }
+  .plan-process button.oms-metrics-link:not([data-slot]) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, .9fr) minmax(0, 1.1fr) auto;
+    gap: 5px;
+    padding-inline: 10px;
+  }
+  .plan-process .oms-metrics-link > span small { font-size: .75em; }
+  .plan-process .oms-metrics-link > span b { font-size: .86em; }
 }
 .plan-control-list { display: grid; gap: 10px; }
 .plan-control-list button { min-height: 44px; }

@@ -110,6 +110,18 @@ if (process.env.MOBILE_PLAN_UI_ONLY) {
  protectedPlan.watch.protection_status='done';
  protectedPlan.timeline.push({id:'confirmed',kind:'capture_protected',observed_at:at+100,payload:{ticket:'12345678',sl:'1.09400',version:1}});
  protectedPlan.broker_review.orders=[account.snapshot.orders[0]];
+ const watchingExit = {
+  id:'watch-exit-a', module:'exit', condition:{kind:'at_or_below',source:'mt4_r_v1',threshold:'1.04000'},
+  intent:{...intent,action:'close',lots:undefined,position_step:'entry',close_remaining:true}
+ };
+ const watchingExit2={...watchingExit,id:'watch-exit-b'};
+ watching.spec={...watching.spec,steps:[...watching.spec.steps.filter(step=>step.id!=='exit'),watchingExit,watchingExit2]};
+ watching.approved_spec=watching.spec;
+ watching.rules=[
+  {step_id:'watch-exit-a',position_id:'watch-position-a',ticket:'7001',module:'exit',label:'平仓',entry:'1.10000',level:'1.04000',side:'Ask',comparison:'≤',state:'waiting',close_lots:'0.04',price_places:5},
+  {step_id:'watch-exit-b',position_id:'watch-position-b',ticket:'7002',module:'exit',label:'平仓',entry:'1.10100',level:'1.04000',side:'Ask',comparison:'≤',state:'waiting',close_lots:'0.03',price_places:5}
+ ];
+ watching.broker_review.next_steps=['watch-exit-a','watch-exit-b'];
  paused.broker_review.orders=[{...account.snapshot.orders[0],ticket:'3456',symbol:'AUDUSD',lots:'0.12',profit:'18.00'}];
  paused.rules=[{ticket:'3456',step_id:'exit',module:'exit',label:'减仓',level:'1.12000',side:'Bid',
    comparison:'≥',state:'waiting',quote:'1.11500',close_lots:'0.06',price_places:5}];
@@ -1523,11 +1535,12 @@ const server = http.createServer(async (req, res) => {
    const timeline=dialog().locator('.plan-watch-progress');
    await expect(timeline.locator('li')).toHaveCount(2);
    await expect(timeline.locator('li').first()).toContainText('交易结果未知');
-   await expect(timeline.getByText('最近检查',{exact:true})).toBeHidden();
-   await timeline.locator('summary').filter({hasText:'值守检查'}).click();
-   await expect(timeline).toContainText('计划已批准');
-   await expect(timeline).toContainText(/最近检查/);
-   await expect(timeline).toContainText(/最近评估/);
+   await expect(timeline).toContainText(/最近检查与评估|最近检查/);
+   await expect(timeline).toContainText('核对当前指令后继续检查');
+   await expect(dialog().getByText('券商对账',{exact:true})).toHaveCount(0);
+   await expect(dialog().getByText('执行记录',{exact:true})).toHaveCount(0);
+   await expect(dialog().locator('.plan-process-links > .group')).toHaveCount(2);
+   await shot('plan-watch-events-timeline');
    await planBack();
    for(const theme of ['light','dark']) for(const width of [320,375,412]) for(const font of [14,21]) {
     await page.setViewportSize({width,height:812});
@@ -1536,6 +1549,28 @@ const server = http.createServer(async (req, res) => {
     await shot('plan-detail-'+theme+'-'+width+'-'+font);
    }
    await close();
+   const groupedPlan=account.plans.find(p=>p.id==='watching-fixture');
+   groupedPlan.broker_review.orders=[{...account.snapshot.orders[0],ticket:'7001',symbol:'EURUSD',order_type:'sell',lots:'0.10',open_price:'1.10000',sl:'1.10300',profit:'45.00',commission:'0',swap:'0',status:'position'}];
+   await trade.getByRole('button',{name:/XAUUSD/}).click();
+   await dialog().getByRole('button',{name:/过程记录/}).click();
+   const groupedTimeline=dialog().locator('.plan-watch-progress');
+   await expect(groupedTimeline.locator('li').first()).toHaveCount(1);
+   await expect(groupedTimeline.locator('li').first()).toContainText('平仓 0.07 手 · 2 笔');
+   await expect(groupedTimeline.locator('li').first()).toContainText('Ask ≤ 1.04000');
+   await expect(groupedTimeline.locator('li').first()).toContainText(/最近检查/);
+   await expect(groupedTimeline.locator('li').first()).toContainText(/最近评估/);
+   await expect(groupedTimeline.locator('li').first()).toContainText('持续监控，行情或计划事件到达后检查');
+   await page.setViewportSize({width:375,height:812});
+   await page.evaluate(()=>{document.querySelector('.mobile-app').dataset.theme='light';document.documentElement.style.fontSize='14px';});
+   await shot('plan-watch-group-timeline');
+   await groupedTimeline.locator('li').first().getByRole('button').click();
+   await expect(page).toHaveURL(/\/rules$/);
+   await expect(dialog()).toContainText('watch-exit-a');
+   await expect(dialog()).toContainText('watch-exit-b');
+   await close();
+   await close();
+   await close();
+   groupedPlan.broker_review.orders=[];
    const protection=account.plans.find(p=>p.id==='protect-fixture');
    const confirmed=protection.timeline.pop();
    protection.watch.protection_status='sent';

@@ -1,10 +1,9 @@
 import { ChevronRight, CircleAlert, CircleCheck, Target } from "lucide-react";
-import { price } from "./format";
-import { displayTime } from "../displayTime";
-import TradingDisclosure from "./TradingDisclosure";
+import { displayLocalTime, displayOffset, displayTime } from "../displayTime";
+import { displayDecimal, price } from "./format";
 import { Button } from "../components/ui/button";
 import { ruleAction, ruleCondition, ruleQuery, waitingRules } from "./PlanOverview";
-import { actions, eventLabels, phases, type Plan, type TradingEvent } from "./trading";
+import { actions, eventLabels, phases, type Plan, type RuleFact, type Step, type TradingEvent } from "./trading";
 
 const controls: Record<string, string> = {
   activate: "已启用值守", pause_entries: "已暂停新增入场", stop_management: "已停止动态管理",
@@ -68,25 +67,92 @@ function decision(e:TradingEvent, plan:Plan){
 
 const warnings = new Set(["command_unknown", "command_rejected", "management_blocked", "protection_changed", "capture_protection_noop"]);
 
+type PendingGroup = { rules: RuleFact[]; step?: Step };
+
+function pendingGroups(pending: RuleFact[], plan: Plan): PendingGroup[] {
+  const spec = plan.approved_spec ?? plan.spec;
+  const groups = new Map<string, PendingGroup>();
+  for (const rule of pending) {
+    const step = spec.steps.find(item => item.id === rule.step_id);
+    const key = JSON.stringify({
+      module: step?.module ?? rule.module,
+      condition: step?.condition ?? [rule.side, rule.comparison, rule.level, rule.trigger_kind, rule.exit_condition],
+      action: step?.intent.action,
+      sl_policy: step?.intent.sl_policy,
+      original_fraction: step?.intent.original_fraction,
+      close_remaining: step?.intent.close_remaining,
+    });
+    const group = groups.get(key);
+    if (group) group.rules.push(rule);
+    else groups.set(key, { rules: [rule], step });
+  }
+  return [...groups.values()];
+}
+
+function groupAction(group: PendingGroup, plan: Plan): string {
+  if (group.rules.length === 1) return ruleAction(group.rules[0], plan);
+  const positions = new Set(group.rules.map(rule => rule.position_id || rule.ticket).filter(Boolean));
+  const count = positions.size || group.rules.length;
+  const action = group.step?.intent.action;
+  if (action === "close") {
+    const lots = group.rules.map(rule => Number(rule.close_lots));
+    if (lots.every(Number.isFinite))
+      return `平仓 ${displayDecimal(lots.reduce((sum, value) => sum + value, 0).toFixed(10), 2)} 手 · ${count} 笔`;
+    return `平掉 ${count} 笔余仓`;
+  }
+  if (action === "modify") return `调整 ${count} 笔持仓保护`;
+  if (action === "cancel") return `撤销 ${count} 笔挂单`;
+  if (action === "open") return `${group.step?.module === "add" ? "加仓" : "入场"} · ${count} 笔`;
+  return `按共同条件处理 ${count} 笔持仓`;
+}
+
+function checkSummary(plan: Plan): string | undefined {
+  const status = plan.supervision?.status;
+  if (status === "watching" || status === "waiting")
+    return "持续监控，行情或计划事件到达后检查";
+  if (status === "interrupted") return "值守恢复后继续检查";
+  if (status === "unknown" || status === "pending") return "核对当前指令后继续检查";
+  return undefined;
+}
+
+function CheckTimes({ plan }: { plan: Plan }) {
+  const check = plan.supervision;
+  if (!check) return null;
+  const next = checkSummary(plan);
+  if (check.last_checked_at == null && check.last_evaluated_at == null && !next) return null;
+  const sameTime = check.last_checked_at != null && check.last_checked_at === check.last_evaluated_at;
+  return <span className="plan-watch-checks">
+    {sameTime && <small>最近检查与评估 {displayLocalTime(check.last_checked_at!)}</small>}
+    {!sameTime && check.last_checked_at != null && <small>最近检查 {displayLocalTime(check.last_checked_at)}</small>}
+    {!sameTime && check.last_evaluated_at != null && <small>最近评估 {displayLocalTime(check.last_evaluated_at)}</small>}
+    {next && <small>{next}</small>}
+  </span>;
+}
+
 export default function PlanWatchTimeline({ plan, openEvent, openRule, openRules }: {
   plan: Plan; openEvent(id: string): void; openRule(params: URLSearchParams): void; openRules(): void;
 }) {
   const pending = waitingRules(plan);
-  const next = pending.length === 1 ? pending[0] : undefined;
-  const check = plan.supervision;
+  const groups = pendingGroups(pending, plan);
   const events = (plan.timeline ?? []).filter(event => Number.isFinite(event.observed_at)).slice()
     .sort((left, right) => right.observed_at - left.observed_at);
-  const hasChecks = check?.last_checked_at != null || check?.last_evaluated_at != null;
+  const hasCheckTimes = plan.supervision?.last_checked_at != null || plan.supervision?.last_evaluated_at != null;
 
-  return <section className="plan-watch-progress plan-detail-card" aria-label="值守记录">
-    <h3>值守时间线</h3>
-    <ol className="plan-event-list">
-      {!!pending.length && <li><button className="plan-event-row" data-tone="next"
-        onClick={() => next ? openRule(ruleQuery(next)) : openRules()}>
-        <Target size={18} aria-hidden="true"/><span><small>{next ? "下一步" : "待执行规则"}</small>
-          <b>{next ? ruleAction(next, plan) : pending.length + " 项待满足条件"}</b>
-          {next && <small>{ruleCondition(next)}</small>}</span><ChevronRight size={16} aria-hidden="true"/>
-      </button></li>}
+  return <section className="plan-watch-section" aria-label="值守记录">
+    <header className="plan-watch-heading"><h3>值守时间线</h3><small>{displayOffset()}</small></header>
+    <div className="plan-watch-progress plan-detail-card">
+      <ol className="plan-event-list">
+      {groups.map((group, index) => <li key={group.rules.map(rule => rule.step_id + ":" + (rule.position_id || rule.ticket)).join("|")}>
+        <button className="plan-event-row" data-tone="next"
+          onClick={() => group.rules.length === 1 ? openRule(ruleQuery(group.rules[0])) : openRules()}>
+          <Target size={18} aria-hidden="true"/><span>
+            <small>{index === 0 ? "下一步" : "另一项待执行条件"}</small>
+            <b>{groupAction(group, plan)}</b>
+            <small>{ruleCondition(group.rules[0])}</small>
+            {index === 0 && <CheckTimes plan={plan} />}
+          </span><ChevronRight size={16} aria-hidden="true"/>
+        </button>
+      </li>)}
       {events.map(event => {
         const warning = warnings.has(event.kind);
         const Icon = warning ? CircleAlert : CircleCheck;
@@ -94,19 +160,15 @@ export default function PlanWatchTimeline({ plan, openEvent, openRule, openRules
         return <li key={event.id}><button className="plan-event-row" data-tone={warning ? "review" : "done"}
           onClick={() => openEvent(event.id)}>
           <Icon size={18} aria-hidden="true"/><span>
-            <time>{displayTime(event.observed_at, true)}</time><b>{eventLabel(event, plan)}</b>
+            <time>{displayLocalTime(event.observed_at)}</time><b>{eventLabel(event, plan)}</b>
             {facts[0] && <small>{facts[0]}</small>}
           </span><ChevronRight size={16} aria-hidden="true"/>
         </button></li>;
       })}
-    </ol>
-    {!events.length && !pending.length && <p className="plan-sheet-muted">暂无执行记录</p>}
-    {hasChecks && <TradingDisclosure title="值守检查">
-      <dl className="mobile-facts">
-        {check.last_checked_at != null && <div><dt>最近检查</dt><dd>{displayTime(check.last_checked_at, true)}</dd></div>}
-        {check.last_evaluated_at != null && <div><dt>最近评估</dt><dd>{displayTime(check.last_evaluated_at, true)}</dd></div>}
-      </dl>
-    </TradingDisclosure>}
+      </ol>
+      {!events.length && !groups.length && <p className="plan-sheet-muted">暂无执行记录</p>}
+      {!groups.length && hasCheckTimes && <CheckTimes plan={plan} />}
+    </div>
   </section>;
 }
 

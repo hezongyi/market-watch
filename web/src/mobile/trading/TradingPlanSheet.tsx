@@ -10,7 +10,7 @@ import PlanTemplates from "./PlanTemplates";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { PlanPage } from "./planRoute";
-import { ChevronRight } from "lucide-react";
+import { BookOpen, ChevronRight, ListChecks } from "lucide-react";
 import { ApiError, errorMessage } from "../../api";
 import { Button } from "../components/ui/button";
 import { MobileConfirm } from "../WatchOverlays";
@@ -325,25 +325,13 @@ export default function TradingPlanSheet({ cached,online,page,params,footer,sour
     </>}
     <PlanWatchTimeline plan={plan} openEvent={id => navigate("event", new URLSearchParams({id}))}
       openRule={query => navigate("rule", query)} openRules={() => navigate("rules")} />
-    <div className="oms-overview"><section className="group">
-      <button className="row" onClick={() => navigate("rules")}><span><b>全部计划规则</b></span><small>按持仓查看</small><ChevronRight size={16}/></button>
-      <button className="row" onClick={() => navigate("versions")}><span><b>交易思路与版本</b></span><small>v{plan.version}</small><ChevronRight size={16}/></button>
-    </section></div>
-    <div className="plan-sheet-disclosures">
-      {review && <TradingDisclosure title="券商对账" meta={review.complete ? undefined : "快照不完整"}>
-        <p>{displayTime(review.observed_at ?? undefined)} · {review.complete ? "完整快照" : "快照不完整"}</p>
-        {review.history_truncated && <p>券商仅返回部分历史</p>}
-        {review.history.map((o, i) => <p key={i}>#{o.ticket} · {o.lots} 手 · {o.status === "cancelled" ? "已撤单" : `平仓价 ${price(o.close_price ?? undefined)}`} · {o.broker_time}</p>)}
-      </TradingDisclosure>}
-      <TradingDisclosure title="执行记录" meta={plan.commands.length ? `${plan.commands.length} 条指令` : undefined}>
-        {w?.reference_start && <p>参考柱 · {displayTime(w.reference_start)}</p>}
-        {w?.filled && w.initial_sl && <p>计划初始止损 · {price(w.initial_sl)}</p>}
-        {review && !w && !!review.next_steps.length && <p>待执行步骤 · {review.next_steps.join("、")}</p>}
-        {!w && plan.conditions?.filter(c => c.evidence.reason || c.evidence.source).map(c => <section className="trading-step" key={c.step_id}><strong>{c.step_id} · 条件观测</strong><p>{c.evidence.reason || `${c.evidence.source} · 阈值 ${c.evidence.threshold}`}</p><small>{displayTime(c.evidence.unavailable_at || c.evidence.observed_at)}</small></section>)}
-        {plan.commands.map(cmd => <section className="trading-step" key={cmd.id}><strong>{cmd.step_id} · {phases[cmd.state] || cmd.state}</strong>
-          <p className="trading-hash">{cmd.id}</p></section>)}
-        <details><summary>版本内容摘要</summary><p className="trading-hash">{plan.digest}</p></details>
-      </TradingDisclosure>
+    <div className="oms-overview plan-process-links">
+      <section className="group">
+        <button className="row" onClick={() => navigate("rules")}><ListChecks size={19}/><span><b>全部计划规则</b></span><small>按持仓查看</small><ChevronRight size={16}/></button>
+      </section>
+      <section className="group">
+        <button className="row" onClick={() => navigate("versions")}><BookOpen size={19}/><span><b>交易思路与版本</b></span><small>v{plan.version}</small><ChevronRight size={16}/></button>
+      </section>
     </div>
   </div>;
 
