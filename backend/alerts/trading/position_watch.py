@@ -165,7 +165,11 @@ def next_action(plan, spec, state, commands, conditions):
             return {"next": f"等待提交突破挂单 · {intent['price']}"}
         comparison = "高于" if signal["direction"] == "above" else "低于"
         action = "买入" if intent["order_type"] == "buy" else "卖出"
-        return {"next": f"等待 {signal['timeframe']} 收盘{comparison} {intent['price']} 后市价{action}",
+        target = intent['price']
+        if signal.get("basis") in {"trend", "sma20_v1"}:
+            comparison = "上穿" if signal["direction"] == "above" else "下穿"
+            target = "趋势线" if signal["basis"] == "trend" else "SMA20"
+        return {"next": f"等待 {signal['timeframe']} 收盘{comparison} {target} 后市价{action}",
                 "next_at": min(period(now_ms(), signal["timeframe"], signal["calendar"])[1], cutoff)}
     if (first and first.get("module") == "entry"
             and first.get("intent", {}).get("action") == "open"

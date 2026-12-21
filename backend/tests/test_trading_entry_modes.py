@@ -615,6 +615,8 @@ def test_close_signal_once(database, account_id, monkeypatch):
     monkeypatch.setattr(entry_signal, "bind", lambda *args: None)
     monkeypatch.setattr(entry_signal, "verify_source", lambda *args: {})
     times = []
+    # Match the synthetic one-millisecond bars used by this replay.
+    monkeypatch.setattr("alerts.trading.candle_capture.capture_period", lambda at, *_: (at, at+1))
     monkeypatch.setattr(entry_signal, "periods", lambda *args: iter(times))
     monkeypatch.setattr(inputs, "candle_capture_bar", lambda db, source, left, at: {
         "bar": dict(start=left, end=left+1, close="1.09990", source_confirmed=True, complete=True),

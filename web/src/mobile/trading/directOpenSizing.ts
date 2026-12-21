@@ -150,7 +150,7 @@ export function sizeOrder({
   const used = state.direct_entry.current_risk_usd;
   const available = used == null ? Number(risk) : Math.min(Number(risk), Number(state.direct_entry.account_risk_usd) - Number(used));
   const reference = state.snapshot.references?.[symbol];
-  const basis = reference && fresh(reference, now) ? Number(side === "buy" ? reference.ask : reference.bid) : undefined;
+  const basis = reference ? Number(side === "buy" ? reference.ask : reference.bid) : undefined;
   const steps = Math.floor(
     Math.min(available / unitRisk, lotMax) / lotStep + 1e-9,
   );

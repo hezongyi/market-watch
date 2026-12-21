@@ -144,7 +144,13 @@ export default function DirectOpenPage({
         setNow(sampledAt);
         setConnectionSample(previous => advanceConnectionSample(previous, sample.snapshot, sampledAt, sample.observed_at));
         setReadFailed(false);
-        setSnapshot(sample);
+        setSnapshot(previous => ({
+          ...sample,
+          snapshot: {
+            ...sample.snapshot,
+            references: {...previous?.snapshot.references, ...sample.snapshot.references},
+          },
+        }));
         if (pending && sample.command) {
           const alreadyFilled = restoredKey.current === pending.key && sample.command.state === "succeeded";
           restoredKey.current = undefined;
@@ -235,6 +241,8 @@ export default function DirectOpenPage({
               ? "当前账户没有可用的交易品种"
               : !quoteFresh
                 ? "等待最新 MT4 报价"
+                : preset && !fresh(snapshot.snapshot.references?.[symbol], now)
+                  ? "等待最新自建行情"
                 : quote &&
                     Number(quote.ask) - Number(quote.bid) > spreadLimit + 1e-10
                   ? "当前点差超限"
@@ -284,13 +292,13 @@ export default function DirectOpenPage({
     if (side === next) return;
     setSide(next);
     setError("");
-    if (preset && rule?.tick_size && reference && fresh(reference, Date.now()))
+    if (preset && rule?.tick_size && reference)
       setPrices(protectionPrices(rule, reference, next, preset));
     else if (side) setPrices({sl:"",tp:""});
   }
 
   function fillPreset(next: typeof defaultPreset) {
-    if (!side || !rule?.tick_size || !reference || !fresh(reference, Date.now())) return;
+    if (!side || !rule?.tick_size || !reference) return;
     setPrices(protectionPrices(rule, reference, side, next));
     setPreset(next);
     setError("");
@@ -330,7 +338,7 @@ export default function DirectOpenPage({
       !rule ||
       !quote ||
       blockedReason ||
-      !fresh(quote, Date.now())
+      !fresh(quote, Date.now()) || (preset && !fresh(snapshot?.snapshot.references?.[symbol], Date.now()))
     )
       return;
     const saved = readPending(requestStorage);
@@ -551,7 +559,7 @@ export default function DirectOpenPage({
             aria-label="止损止盈快捷值"
             variant="outline"
             value={side && preset ? [`${preset.stop}-${preset.reward}`] : []}
-            disabled={!side || !rule?.tick_size || !fresh(reference, now) || locked}
+            disabled={!side || !rule?.tick_size || !reference || locked}
           >
             {presets.map((item) => (
               <ToggleGroupItem

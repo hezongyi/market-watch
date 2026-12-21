@@ -20,6 +20,7 @@ from adapters.mt4.agent.mock import MockTerminal
     ("scheduled_open", True), ("scheduled_open", False), ("unknown", False), ("closed", True),
 ])
 def test_existing_self_built_owner_and_frozen_h4_atr(database, monkeypatch, session, verified):
+    from alerts.capabilities.context import CapabilityError
     from alerts.composite_series import period
 
     composite, revision_id, _ = populated(database, monkeypatch)
@@ -34,7 +35,6 @@ def test_existing_self_built_owner_and_frozen_h4_atr(database, monkeypatch, sess
         start, end = period(at, 'H4', binding.calendar)
         previous = {'frozen_atr': {'h4_start': start, 'h4_end': end, 'atr': '0.01', 'run_id': 'simulation-fixed-origin'}}
         if session != "scheduled_open" or not verified:
-            from alerts.capabilities.context import CapabilityError
             with pytest.raises((ValueError, CapabilityError)):
                 inputs.composite_sample(db, binding, previous, at=at)
             return
@@ -45,8 +45,9 @@ def test_existing_self_built_owner_and_frozen_h4_atr(database, monkeypatch, sess
         assert current['source'] == 'composite_atr03_h4_v1'
         # A frozen H4 ATR is reused, but a dead owner is still rejected.
         db.get(LiveState, db.get(RealtimeMapping, revision.mapping_id).target_dataset_id).connection = 'disconnected'
-        with pytest.raises(ValueError, match='价格基准'):
+        with pytest.raises(CapabilityError, match='价格基准') as rejected:
             inputs.composite_sample(db, binding, previous, at=at)
+        assert rejected.value.code == 'ANALYSIS_INPUT_PENDING'
 
 
 def test_dynamic_worker_freezes_observed_root_sizes_and_keeps_execution_quote(database, monkeypatch, tmp_path):

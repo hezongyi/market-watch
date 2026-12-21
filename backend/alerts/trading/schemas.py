@@ -295,6 +295,8 @@ class PriceSignal(Input):
 
     @model_validator(mode="after")
     def positive(self):
+        if self.reference and self.multiplier is None:
+            raise ValueError("Only ATR offsets allow a frozen reference")
         if (self.basis == "price") != (self.base is not None) or (self.basis != "price" and self.multiplier):
             raise ValueError("Only fixed prices allow a base and ATR offset")
         if (self.basis == "trend") != bool(self.points) or (self.points and (len(self.points) != 2

@@ -114,10 +114,20 @@ def indicator_admission(db, acct, revision_id, symbol, timeframe, *, acceptance=
 
 
 def indicators(db, acct, selected):
-    return {symbol: [frame for frame in ["M1", "H1", "H4", "D1"]
-                     if (frame != "M1" or acct.identity["environment"] == "demo")
-                     and indicator_admission(db, acct, binding["revision_id"], symbol, frame)]
+    from sqlalchemy import select
+
+    from ..storage import Preference
+
+    keys = {symbol: {frame: f"entry-indicator:sma20_v1:{acct.id}:{binding['revision_id']}:{symbol}:{frame}"
+                     for frame in ["M1", "H1", "H4", "D1"]
+                     if frame != "M1" or acct.identity["environment"] == "demo"}
             for symbol, binding in selected.items() if symbol != "BTCUSD"}
+    if not keys:
+        return {}
+    rows = db.scalars(select(Preference).where(Preference.key.in_(
+        [key for frames in keys.values() for key in frames.values()])))
+    verified = {r.key for r in rows if r.value.get("verified") and r.value.get("receipt") and r.value.get("replay")}
+    return {symbol: [frame for frame, key in frames.items() if key in verified] for symbol, frames in keys.items()}
 
 
 def bind(db, acct, step, body, at):
@@ -217,8 +227,9 @@ def observe(db, acct, plan, spec, step, started, at):
         except CapabilityError as error:
             _state(db, plan, step, {"cursor": cursor, "input_waiting": error.code, "next_check": at + 5000})
             return
+        from .candle_capture import capture_period
         _state(db, plan, step, {"cursor": cursor, "input_waiting": None, "frozen_trigger": signal,
-                                 "next_check": at + 1000})
+                                 "next_check": capture_period(at, source.timeframe, source.calendar)[1]})
         db.flush()
     if signal and at >= signal["execution_deadline"]:
         plan.state = "expired"
@@ -327,7 +338,7 @@ def curve(db, source, symbol, at):
     from .managed_exit import candles, candles_covering, trend_price
 
     bars = (candles_covering(db, source, symbol, at, source.points[0].start) if source.points
-            else candles(db, source, symbol, at, 21))
+            else candles(db, source, symbol, at, 22)[-21:])
     if len(bars) < 2 or any(not b.get("complete") or not b.get("source_confirmed")
             or b.get("session_conflict") for b in bars):
         fail("ANALYSIS_INPUT_PENDING", "等待完整连续的确认行情")
