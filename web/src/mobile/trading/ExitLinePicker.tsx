@@ -16,6 +16,9 @@ export default function ExitLinePicker({ symbol, side, candle, value, single=fal
   const [error, setError] = useState("");
   const [anchor,setAnchor]=useState<0|1>(0);
   const repeat=useRef<number|undefined>(undefined);
+  const repeated=useRef(false);
+  const [loading,setLoading]=useState(false);
+  const [notice,setNotice]=useState("");
   const stop=()=>window.clearInterval(repeat.current);
   useEffect(()=>stop,[]);
   const [selected, setSelected] = useState(0);
@@ -48,6 +51,24 @@ export default function ExitLinePicker({ symbol, side, candle, value, single=fal
     return () => abort.abort();
   }, [candle.composite_id, candle.revision_id, candle.timeframe]);
 
+  async function older() {
+    if(loading || !bars.length)return;
+    setLoading(true);
+    const before=bars[0].start;
+    const query=new URLSearchParams({timeframe:candle.timeframe, revision_id:candle.revision_id,
+      count:"512",before:String(before)});
+    try {
+      const page=await api<{bars:Bar[]}>(`/market-data/composites/${encodeURIComponent(candle.composite_id)}/chart?${query}`);
+      const earlier=page.bars.filter(b=>b.source_confirmed && b.complete!==false && b.end<=before);
+      if(!earlier.length){setNotice("已到最早确认柱");return;}
+      setBars([...earlier,...bars]);
+      setSelected(i=>i+earlier.length);
+      setNotice("");
+    } catch(reason){setNotice(errorMessage(reason));}
+    finally {setLoading(false);}
+  }
+  const [a,b]=points.map(point=>bars.findIndex(row=>row.start===point.start));
+  const line=a>=0 && b>a ? +points[0].price + (+points[1].price - +points[0].price)*(bars.length-1-a)/(b-a) : undefined;
   function move(delta:number) {
     setSelected(i=>Math.max(0,Math.min(i+delta,bars.length-1)));
   }
@@ -72,15 +93,17 @@ export default function ExitLinePicker({ symbol, side, candle, value, single=fal
   return <MobileSheet title={`${symbol} · ${candle.timeframe} ${single ? "图表取价" : "趋势线"}`} className="exit-line-picker" fullHeight close={close}>
       <div className="exit-line-controls">
         {error ? <p role="alert">{error}</p> : !bar ? <p>读取确认行情…</p> : <>
-          <PlanCandleChart symbol={symbol} timeframe={candle.timeframe} bars={bars} selected={selected} points={points}/>
+          <PlanCandleChart key={bars[0].start} symbol={symbol} timeframe={candle.timeframe} bars={bars} selected={selected} points={points}/>
           {!single && <div className="trading-field-pair">{([0,1] as const).map(i=>
             <Button key={i} variant={anchor===i?"default":"outline"} disabled={i===1&&!points[0]} onClick={()=>choose(i)}>锚点 {i+1}</Button>)}</div>}
           <div className="trading-field-pair">{[-1,1].map(delta=>
             <Button key={delta} type="button" variant="outline" disabled={!bars[selected+delta]}
-              onPointerDown={event=>{stop();event.currentTarget.setPointerCapture(event.pointerId);
-                repeat.current=window.setInterval(()=>move(delta),240);}}
+              onPointerDown={event=>{stop();repeated.current=false;event.currentTarget.setPointerCapture(event.pointerId);
+                repeat.current=window.setInterval(()=>{repeated.current=true;move(delta);},240);}}
               onPointerCancel={stop} onPointerUp={stop} onLostPointerCapture={stop}
-              onClick={()=>move(delta)}>{delta<0?"上一根":"下一根"}</Button>)}</div>
+              onClick={event=>{if(!event.detail || !repeated.current)move(delta);}}>{delta<0?"上一根":"下一根"}</Button>)}</div>
+          {selected===0 && <Button variant="outline" disabled={loading} onClick={()=>void older()}>{loading?"正在读取…":"加载更早 K 线"}</Button>}
+          {notice && <small>{notice}</small>}
           <Input aria-label="选中 K 线" type="range" min={0} max={bars.length-1} value={selected}
             onChange={event=>setSelected(+event.target.value)} />
           <p>{displayTime(bar.start)} · 开 {bar.open} · 高 {bar.high} · 低 {bar.low} · 收 {bar.close}</p>
@@ -91,13 +114,14 @@ export default function ExitLinePicker({ symbol, side, candle, value, single=fal
           <Button type="button" variant="outline" disabled={!(Number(pointPrice)>0) ||
             (anchor===1? !points[0] || bar.start<=points[0].start : !!points[1] && bar.start>=points[1].start)}
             onClick={()=>setPoint(anchor)}>确认锚点 {anchor+1}</Button>
+          {line!==undefined && <small>最新收盘线值 · {Number(line.toFixed(8))}</small>}
           {points.map((point,index)=><small key={index}>{index ? "终点" : "起点"} · {displayTime(point.start)} · {point.price}</small>)}
           </>}
         </>}
       </div>
       <div className="trading-field-pair mobile-sheet-actions">
         <Button type="button" variant="outline" onClick={close}>返回</Button>
-        <Button type="button" disabled={single ? !bar || !(Number(pointPrice) > 0) || !!error : points.length !== 2 || !!error}
+        <Button type="button" disabled={single ? !bar || !(Number(pointPrice) > 0) || !!error : line===undefined || line<=0 || !!error}
           onClick={()=>single ? apply([{start:bar!.start,field,price:pointPrice!}])
             : apply([...points].sort((a,b)=>a.start-b.start))}>{single ? "使用此价格" : "使用这条线"}</Button>
       </div>

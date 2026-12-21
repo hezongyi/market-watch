@@ -141,7 +141,7 @@ export function planPresentation(p: Plan): Presentation {
       detail: notFilled ? (reason === "entry_cancelled" ? "挂单已撤销 · 未成交" : "未触发 · 到期结束") : spec.title };
   }
   if (state === "draft" || (p.approved_version != null && p.approved_version !== p.version))
-    return { group: "attention", tone: "draft", label: "待批准", detail: reference ? "参考入场 " + reference : "审阅计划规则", risk: spec.max_account_risk_usd };
+    return { group: "attention", tone: "draft", label: "待批准", detail: p.entry_summary?.text ?? (reference ? "参考入场 " + reference : "审阅计划规则"), risk: spec.max_account_risk_usd };
   if (state === "approved")
     return { group: "attention", tone: "draft", label: "待启用", detail: "已批准，等待启用" };
   if (state === "stopped")

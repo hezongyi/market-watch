@@ -58,7 +58,10 @@ export type RuleFact = {price_places?:number; close_lots?:string; quantity_issue
   targets?:ExitProgress[]; trail?:{state:string;bar_end?:number;stop?:string;previous_sl?:string;reason?:string};
   side:string;comparison:string;level:string;quote?:string;observed_at?:number;progress_r?:string;reason?:string;command_id?:string};
 export type ManualImpact = {impact_digest?:string;manual_impacts?:{step_id:string;ticket:string;manager_title:string;version:number;skipped:{module:string}[]}[]};
+type EntrySummary = {text:string; basis:string; side:string; symbol:string; timeframe?:string|null; trigger:string; deadline?:number|null};
 export type Plan = {
+  entry_summary?:EntrySummary|null;
+  approved_entry_summary?:EntrySummary|null;
   account_id?: string;
   entry_preparation?: { mode: "pending" | "capture" | "split" | "signal"; started_at: number | null };
   split_entries?: {step_id:string; lots:string; sl:string; tp?:string; state:string; ticket?:string; reason?:string}[];

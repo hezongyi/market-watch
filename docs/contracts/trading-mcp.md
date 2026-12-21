@@ -172,6 +172,16 @@ history, the reference and automatic latch wait for settlement. New risk remains
 until the evidence agrees. Chart period selection has no effect on the execution reference.
 
 
+### 单票入场规则
+
+新计划使用 `schema_version=2`。首仓是第一步，指定 `module=entry`、`action=open`、绝对毫秒截止 `entry_deadline` 和覆盖管理期的 `expires_at`。加仓另列。普通挂单选买卖方向与 stop 或 limit。分批退出由 OMS 管理。固定手数仍受单步和账户风险限制，`risk_budget_usd_v1` 下 lots 是上限。入场和成交必须有止损。
+
+- 指定价格收盘、趋势线与均线使用 `condition.kind=price_signal`、`source=price_signal_v1` 和 `signal`。绑定当前账户返回的 composite_id、revision_id、calendar 和指定 timeframe。收盘市价单用 buy 或 sell，方向独立选 above 或 below。默认 5 分钟窗口，最大追入 0.3 ATR14。以首次满足的收盘为准。
+- `basis=price` 指定 base，可选 multiplier。偏移盘中挂单只能 buy_stop 向上或 sell_stop 向下。由服务端冻结参考柱和目标价。等值不算收盘突破。
+- `basis=trend` 提交按时间递增的两个 points，每点包含 start、field、price。按交易柱序号延长。`basis=sma20_v1` 仅使用账户状态 entry_indicators 中已验收的品种和周期。两者要求上根与本根分别对照各自线值形成穿越，禁止另配偏移。
+- 回撤使用 `intent.entry_policy=candle_capture_v2`，方向为 buy_stop 或 sell_stop。沿用 candle_capture_v1 条件来源。capture.trigger 为 intrabar 或 close，protect_fill 明确授权成交柱收盘后仅收紧一次。输入绑定从 capture_sources 获取。M1 仅限模拟。
+- 计划视图 entry_summary 和 approved_entry_summary 分别描述当前版本与已批准版本，未批准时后者为空。以 watch 和 conditions 核对下一步、冻结依据与时间。动态信号及回撤规则不得降级为普通挂单模板。MCP 仅保存草稿，审批与启动留在手机。
+
 ### 动态值守查询
 
 账户状态的 `capture_sources` 只列出可唯一绑定的活跃自建行情。计划视图的 `watch` 给出已批准版本的入场参考、止损、手数、关联 ticket、成交标记、保护状态和需要核对的原因。具体字段随阶段出现。未启用的草稿可以为空对象。MCP 保存草稿后由用户在手机上批准。动态入场仅由后台执行，勿手动提交入场步骤。
@@ -236,12 +246,12 @@ until the evidence agrees. Chart period selection has no effect on the execution
 
 `trading_plan_history` 每个计划的 `positions` 提供当前页已关联持仓的开仓来源、票号链、管理代次和已确认的保护调整。管理时间与回执为 UTC 毫秒，券商时间保留原值。筛选区间只限定平仓事实与净额。多个计划参与同一持仓时，使用顶层去重汇总。
 
-### v2.3 平仓规则与分拆入场
+### v2.3 平仓规则与历史分拆入场
 
 - 平仓计划继续通过 `trading_save_plan` 写入，`schema_version=2`。用 `module="exit"` 配置退出，`module="protection"` 配置券商止盈或移动保护。每个条件、持仓范围和执行动作都必须落在同一份待审阅 spec 内，MCP 可保存及调用 `trading_preview_plan`，批准和派发仍由手机完成。
 - 执行报价价位使用 `condition.kind="at_or_above"` 或 `"at_or_below"`，`source="mt4_exit_v1"` 表示多仓比较 Bid、空仓比较 Ask，含等号。R 价位使用 `source="mt4_r_v1"`，风险基准为最初确认的入场价与初始止损。平仓手数由 `intent.lots` 指定，原仓比例由 `intent.original_fraction` 指定，全部余仓由 `intent.close_remaining=true` 指定。服务端按真实合约步长预览实际执行量和余量。
 - H4/D1 已收盘条件使用 `source="managed_exit_v1"`。`close_above`、`close_below` 和 `net_profit` 携带 `managed_exit.candle` 或整组净值条件；`at_time` 携带 UTC 毫秒 `execute_at`；`after_bars` 携带 `candle` 与 `after_bars`，可选 `below_r`。趋势线使用 `line_above` 或 `line_below`，在 `managed_exit.points` 提供两个已确认 K 线锚点。图表取价产生的固定阈值仍按 `mt4_exit_v1` 执行，不会把浏览器显示价格作为券商成交价。
 - 逐笔退出将同一规则绑定到 `intent.position_step`。显式整组退出传 `trigger`、`targets` 和 `exit_scope="selected_positions"`。`targets` 是计划内获批的逻辑持仓别名，`target_lots` 可为各目标指定固定数量。触发后冻结获批名单及数量，逐笔派发、核对回执和换票后的余量。计划外持仓或新开的入场不会自动加入。
 - 券商原生止盈不是持续观察的价格条件。以 `module="protection"`、`condition.kind="immediate"` 和仅含 `intent.tp` 的 `modify` 请求设置或清除 TP。它作用于整张票的当前余量，预览确认每张目标票并保留现有 SL，直到 MT4 回执与后续快照都核实后才显示生效。仅开启一个退出执行权，切换券商 TP 与 OMS 到价平仓时重新审阅。
-- 拆分市价入场使用 `spec.split_entry="broker_tp_v1"`，需要两条连续的 `module="entry"` 即时入场步骤和共享 `entry_deadline`。两腿的账户、品种、方向、合约版本和市场参考价一致，数量与初始止损分别核算。第一腿设置独立券商 TP，第二腿的 TP 必须不同或省略。手机审批摘要显示两腿数量、总风险与保证金。服务端先派发第一腿，只有身份核对的成交事实确认后才派发第二腿；未知结果不会重复发送，第二腿被拒后第一腿仍由计划管理。挂单拆分需要当前 EA 提供 `split_pending_expiry_v1`。
+- 仅用于解释历史记录。新草稿、换版和模板禁止拆票及多个首仓。旧拆分市价入场使用 `spec.split_entry="broker_tp_v1"`，需要两条连续的 `module="entry"` 即时入场步骤和共享 `entry_deadline`。两腿的账户、品种、方向、合约版本和市场参考价一致，数量与初始止损分别核算。第一腿设置独立券商 TP，第二腿的 TP 必须不同或省略。手机审批摘要显示两腿数量、总风险与保证金。服务端先派发第一腿，只有身份核对的成交事实确认后才派发第二腿；未知结果不会重复发送，第二腿被拒后第一腿仍由计划管理。挂单拆分需要当前 EA 提供 `split_pending_expiry_v1`。
 - MCP 不提供计划批准或执行权限。测试与人工操作遵循同一审批摘要、版本、幂等和账户隔离检查。

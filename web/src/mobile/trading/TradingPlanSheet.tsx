@@ -36,6 +36,14 @@ const reasons: Record<string, string> = {
 };
 function conditionText(step: Spec["steps"][number]) {
   const c = step.condition;
+  if (c?.signal) {
+    const {basis,timeframe,direction,multiplier}=c.signal;
+    const above=direction==="above";
+    if (basis==="trend" || basis==="sma20_v1")
+      return `${timeframe} 收盘${above?"上穿":"下穿"}${basis==="trend"?"趋势线":"SMA20"}`;
+    if (step.intent.order_type?.endsWith("_stop"))return `${timeframe} 偏移 ${multiplier} ATR14 后挂单`;
+    return `${timeframe} 收盘${above?"高于":"低于"} ${step.intent.price}`;
+  }
   if (c?.managed_exit) {
     const {candle,execute_at,after_bars,below_r,window_minutes}=c.managed_exit;
     return [candle?.timeframe,triggerNames[c.kind],c.threshold,execute_at && displayTime(execute_at),
@@ -108,7 +116,7 @@ export function PlanSummary({ spec, showTitle = true }: { spec: Spec; showTitle?
         </> : !step.intent.position_step && <div><dt>止损 / 止盈</dt><dd>{step.intent.sl === "0" ? "清除" : step.intent.sl ?? "保持"} / {step.intent.tp === "0" ? "清除" : step.intent.tp ?? (step.intent.action === "open" ? "未设置" : "保持")}</dd></div>}
 
         <div><dt>单步风险上限</dt><dd>{step.intent.max_loss_usd} USD</dd></div>
-        {!step.condition?.capture && <div><dt>触发</dt><dd>{conditionText(step)}</dd></div>}
+        {!step.condition?.capture && !step.condition?.signal && <div><dt>触发</dt><dd>{conditionText(step)}</dd></div>}
         {step.after && <div><dt>前置步骤</dt><dd>{step.after}</dd></div>}
         {step.condition?.dynamic && <>
           <div><dt>自建来源 / 修订</dt><dd>{step.condition.dynamic.composite_id} / {step.condition.dynamic.revision_id}</dd></div>
@@ -142,7 +150,7 @@ function PlanReviewFacts({ spec }: { spec: Spec }) {
   const management = [...new Set(spec.steps.filter(step => step.intent.action !== "open").map(step => stepActionText(step.intent)))];
   if (capture && (spec.schema_version!==2 || capture.protect_fill)) management.unshift("成交柱收盘后检查一次保护止损");
   return <dl className="plan-sheet-facts">
-    {entry && intent && <div><dt>入场条件</dt><dd>{capture ? `${capture.timeframe} ${intent.order_type==="buy_stop"?"前高 +":"前低 −"} 0.3 × ATR14` :
+    {entry && intent && <div><dt>入场条件</dt><dd>{capture ? `${capture.timeframe} ${intent.order_type==="buy_stop"?"前高 +":"前低 −"} 0.3 × ATR14 · ${capture.trigger==="close"?"收盘确认后市价执行":"滚动挂单"}` :
       [type, conditionText(entry), intent.price && `参考价 ${price(intent.price)}`].filter(Boolean).join(" · ")}</dd></div>}
     {spec.attached && <div><dt>接管持仓</dt><dd>{spec.attached.symbol} · #{spec.attached.ticket}</dd></div>}
     {intent && (capture || intent.sl) && <div><dt>初始止损</dt><dd>{capture ? (intent.order_type==="buy_stop"?"前低 − 0.3 × ATR14":"前高 + 0.3 × ATR14") : price(intent.sl)}</dd></div>}
@@ -234,7 +242,7 @@ export default function TradingPlanSheet({ cached,online,page,params,footer,sour
   const canActivate = !!plan.approved_version && !approvedExpired && !terminal && !interrupted && plan.state !== "active";
   const step = (plan.approved_spec ?? plan.spec).steps.find(s => s.intent.action === "open");
   const side = step?.intent.order_type?.split("_")[0];
-  const context = [accountLabel, side === "buy" ? "做多" : side === "sell" ? "做空" : undefined, step?.condition?.capture?.timeframe].filter(Boolean).join(" · ");
+  const context = [accountLabel, side === "buy" ? "做多" : side === "sell" ? "做空" : undefined, step?.condition?.capture?.timeframe ?? step?.condition?.signal?.timeframe].filter(Boolean).join(" · ");
   const label = tone === "paused" && paused ? "已暂停新增入场" : tone === "paused" && stopped ? "已停止动态管理" : presentation.label;
   const reason = reasons[w?.waiting_for || w?.reason || ""];
   const next = presentation.detail === plan.spec.title ? undefined : presentation.detail;
@@ -419,6 +427,7 @@ export default function TradingPlanSheet({ cached,online,page,params,footer,sour
     {waitingForApproval && <ManualReview review={impact} checked={checked} acknowledge={v=>setAccepted(v?impact?.impact_digest:undefined)}
         locked={busy}/>}
     {waitingForApproval && <section className="plan-detail-card" aria-label="待批准规则">
+      {plan.entry_summary && <p>{plan.entry_summary.text}</p>}
       {initial || plan.spec.split_entry?<PlanSummary spec={plan.spec} showTitle={false}/>:<PlanReviewFacts spec={plan.spec} />}
     </section>}
     {!overview && review && !!review.orders.length && <PlanBrokerOrders review={review} openOrder={openOrder} />}

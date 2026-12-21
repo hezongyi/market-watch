@@ -353,3 +353,55 @@ def curve(db, source, symbol, at):
     else:
         previous, value = sma_pair(bars)
     return bars[-2], bars[-1], previous, value
+
+
+def summary(spec):
+    """Project the saved rule without consulting a quote or changing its digest."""
+    if spec.get("schema_version") != 2 or spec.get("split_entry") or not spec.get("steps"):
+        return None
+    step = spec["steps"][0]
+    intent = step["intent"]
+    if step.get("module") != "entry" or intent["action"] != "open":
+        return None
+    condition = step.get("condition") or {}
+    capture, signal = condition.get("capture"), condition.get("signal")
+    kind = intent["order_type"]
+    side = kind.split("_")[0]
+    action = "买入" if side == "buy" else "卖出"
+    source = capture or signal or {}
+    frame = source.get("timeframe")
+    basis = "capture" if capture else source.get("basis", "price")
+    close = capture.get("trigger") == "close" if capture else bool(signal and kind in {"buy", "sell"})
+    if capture:
+        level = "前高 + 0.3 ATR14" if side == "buy" else "前低 − 0.3 ATR14"
+        trigger = ("收盘高于" if side == "buy" else "收盘低于") if close else "滚动挂单"
+    elif close:
+        above = signal["direction"] == "above"
+        if basis == "price":
+            level = intent["price"]
+            trigger = "收盘高于" if above else "收盘低于"
+        else:
+            level = "趋势线" if basis == "trend" else "SMA20"
+            trigger = "收盘上穿" if above else "收盘下穿"
+    elif kind in {"buy_limit", "buy_stop", "sell_limit", "sell_stop"}:
+        level = intent["price"]
+        trigger = {"buy_limit": "回落至", "buy_stop": "突破至", "sell_limit": "反弹至", "sell_stop": "跌破至"}[kind]
+    else:
+        return None
+    execution = "市价" if close else "券商触价"
+    return dict(basis=basis, side=side, symbol=intent["symbol"], timeframe=frame,
+                trigger="close" if close else "intrabar", deadline=spec.get("entry_deadline"),
+                text=f"{frame+' ' if frame else ''}{trigger} {level} · {execution}{action}")
+
+
+def check_pending_side(payload, quote, at):
+    from .domain import FRESH_MS
+
+    kind = payload["order_type"]
+    if not quote or not 0 <= at - quote["observed_at"] <= FRESH_MS:
+        fail("QUOTE_STALE", "等待券商报价")
+    market = Decimal(quote["ask" if kind.startswith("buy") else "bid"])
+    target = Decimal(payload["price"])
+    if ((kind in {"buy_limit", "sell_stop"} and market <= target)
+            or (kind in {"buy_stop", "sell_limit"} and market >= target)):
+        fail("ENTRY_LEVEL_PASSED", "报价已到达或越过挂单价，请重新审阅")

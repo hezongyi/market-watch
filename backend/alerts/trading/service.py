@@ -508,6 +508,7 @@ def is_database_only_archive(db, acct, plan_id, version):
 
 
 def plan_view(db, row, *, with_broker_review=True):
+    from .entry_signal import summary
     from .reconciliation import broker_review
 
     revision = db.get(m.Revision, (row.id, row.version))
@@ -654,6 +655,8 @@ def plan_view(db, row, *, with_broker_review=True):
     return {**review, "id": row.id, "account_id": row.account_id, "version": row.version,
             "approved_version": row.approved_version, "state": row.state,
             "spec": revision.spec, "digest": revision.digest,
+            "entry_summary": summary(revision.spec),
+            "approved_entry_summary": summary(approved.spec) if approved else None,
             "approved_spec": approved.spec if approved else None,
             "conditions": [{"step_id": c.step_id, "version": c.version, "evidence": c.evidence}
                            for c in conditions],
@@ -1083,6 +1086,9 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
         check_split_entry(db, acct, row, spec, step.id, now_ms())
     pending_order = payload.get("order_type") in {"buy_limit", "sell_limit", "buy_stop", "sell_stop"}
     if spec.schema_version == 2 and pending_order:
+        if prepared_entry and not spec.split_entry:
+            from .entry_signal import check_pending_side
+            check_pending_side(payload, acct.snapshot["quotes"].get(step.intent.symbol), now_ms())
         payload["pending_until"] = cutoff
     elif (payload.get("order_type") == "sell_stop" and acct.snapshot.get("pending_expiry_v1")
             and acct.snapshot.get("pending_expiry_receipt_v1")):

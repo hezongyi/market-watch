@@ -71,3 +71,16 @@ def test_curve_cross_uses_separate_prior_threshold(monkeypatch):
     prior, current, baseline, level = curve(None, source, "EURUSD", 4)
     assert baseline == Decimal("1.02") and level == Decimal("1.03")
     assert confirmed(current["close"], level, "above", previous=prior["close"], prior_level=baseline)
+
+
+@pytest.mark.parametrize("kind,market,sign", [
+    ("buy_limit", 12, -1), ("buy_stop", 12, 1), ("sell_limit", 10, 1), ("sell_stop", 10, -1)])
+def test_pending_equal_and_passed_require_review(kind, market, sign):
+    from alerts.trading.entry_signal import check_pending_side
+
+    quote = dict(bid="10", ask="12", observed_at=100)
+    check_pending_side(dict(order_type=kind, price=str(market+sign)), quote, 101)
+    for price in (market, market-sign):
+        with pytest.raises(CapabilityError) as error:
+            check_pending_side(dict(order_type=kind, price=str(price)), quote, 101)
+        assert error.value.code == "ENTRY_LEVEL_PASSED"

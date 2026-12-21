@@ -2697,16 +2697,18 @@ const server = http.createServer(async (req, res) => {
   await editor.getByRole('combobox',{name:'持仓方向'}).click();
   await page.getByRole('option',{name:'多仓',exact:true}).click();
   await editor.locator('[data-module="entry"] .plan-editor-trigger').click();
-  await editor.getByText('风险限制',{exact:true}).click();
+  await editor.getByText('执行限制',{exact:true}).click();
   await expect(editor.getByLabel('最大点差')).toBeVisible();
   await shot('order-entry');
+  await editor.getByRole('combobox',{name:'手数方式'}).click();
+  await page.getByRole('option',{name:'固定手数'}).click();
   await editor.getByLabel('手数', { exact: true }).fill('0.10');
   await page.evaluate(() => dispatchEvent(new Event('mw-mobile-back', { cancelable: true })));
   await expect(page.getByRole('alertdialog')).toBeVisible();
   await page.getByRole('alertdialog').getByRole('button', { name: /继续编辑|取消/ }).click();
   await expect(editor.getByLabel('手数', { exact: true })).toHaveValue('0.10');
   for (const [label, value] of [['挂单目标价', '1.09800'], ['初始止损（必填）', '1.09000'], ['止盈（选填）', '1.12000'],
-    ['最大点差', '0.00030'], ['最大成交偏离', '0.00020'], ['单步风险上限 USD', '200'], ['账户累计风险上限 USD', '400']])
+    ['最大点差', '0.00030'], ['最大成交偏离', '0.00020'], ['允许亏损 USD', '200'], ['账户累计风险上限 USD', '400']])
     await editor.getByLabel(label, { exact: true }).fill(value);
   await editor.getByRole('combobox',{name:'挂单方式'}).click();
   await page.getByRole('option',{name:'回落买入'}).click();

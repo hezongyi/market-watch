@@ -489,15 +489,21 @@ def _protect(db, acct, plan, spec, step, state, live, at):
     expected_sl = (state.get("protection_sl") if state.get("protection_status") == "done" else
                    state.get("initial_sl"))
     expected_sl = state.get("confirmed_sl", expected_sl)
+    def at_least_as_tight(reference):
+        current, baseline = Decimal(live["sl"]), Decimal(reference)
+        return current >= baseline if _side(step) == "buy" else current <= baseline
+
     if (expected_sl and (not protection_cmd or protection_cmd.state != "succeeded") and
-            Decimal(live["sl"]) != Decimal(expected_sl)):
+            Decimal(live["sl"]) != Decimal(expected_sl) and
+            not (spec.schema_version == 2 and at_least_as_tight(expected_sl))):
         if acct.snapshot.get("reconcile_next_snapshot"):
             return False
         state.update(status="needs_review", reason="manual_position_protection_conflict")
         return False
     if protection_cmd and protection_cmd.state == "succeeded":
-        if (Decimal(live["sl"]) == Decimal(expected_sl) and
-                Decimal(live["sl"]) <= Decimal(state.get("protection_sl", "0"))):
+        if (state.get("protection_sl") and at_least_as_tight(state["protection_sl"]) and
+                (Decimal(live["sl"]) == Decimal(expected_sl) or
+                 (spec.schema_version == 2 and at_least_as_tight(expected_sl)))):
             if state.get("protection_status") != "done":
                 event(db, acct, "capture_protected", {"ticket": ticket, "sl": live["sl"], "step_id": step.id,
                       "version": protection_cmd.version, "protection_evidence": _protection_evidence(state)},
@@ -538,6 +544,6 @@ def _protect(db, acct, plan, spec, step, state, live, at):
     payload = _action_for_ticket(acct, step, ticket, "modify", sl=target)
     cmd = _enqueue(db, acct, plan, spec, step, payload,
                    f"protection:{state['trigger_bar_start']}:{target}",
-                   expires_at=max(spec.expires_at, at + 30_000))
+                   expires_at=spec.expires_at if spec.schema_version == 2 else max(spec.expires_at, at + 30_000))
     state.update(protection_status="sent", protection_command_id=cmd.id, status="managing")
     return True

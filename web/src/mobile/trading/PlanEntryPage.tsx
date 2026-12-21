@@ -167,6 +167,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   const capture = mode === "capture";
   const curve = mode === "trend" || mode === "sma20_v1";
   const hasRecentQuote = !!quote && Date.now() >= quote.observed_at && Date.now() - quote.observed_at <= 15_000;
+  const smaFrames=account.entry_indicators?.[symbol] ?? [];
   const signalSource = account.exit_sources?.[symbol] ?? captureSource;
   useEffect(()=>{setPoints([]);setPicking(false);},[symbol,side,timeframe,mode,signalSource?.revision_id]);
   const direction = compare || (side === "buy" ? "above" : "below");
@@ -523,6 +524,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
 
   if (stage === "review" && plan) {
     return layout(<div className="mobile-trading">
+      {plan.entry_summary && <p>{plan.entry_summary.text}</p>}
       {estimate && <p>{estimate}</p>}
       <PlanSummary spec={plan.spec} />
       {!result && <p className="more-description">
@@ -586,13 +588,14 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
                   setError("请先移除加仓规则，再改为回撤捕捉");
                   return;
                 }
+                if(v==="sma20_v1" && !smaFrames.includes(timeframe))setTimeframe(smaFrames[0]);
                 editEntry(setMode, v as EntryMode);
                 setOffset(false); setProtectFill(false); setOnClose(v==="trend" || v==="sma20_v1");
                 setStage("form");
               }} items={[{ value: "pending", label: "指定价格" },
                 { value: "capture", label: "回撤捕捉" },
                 ...(signalSource && !signalSource.composite_id.startsWith("mt4-btc:") ? [{value:"trend",label:"趋势线"}]:[]),
-                ...(account.entry_indicators?.[symbol]?.includes(timeframe) ? [{value:"sma20_v1",label:"均线 SMA20"}]:[])]} /></Field>
+                ...(smaFrames.length ? [{value:"sma20_v1",label:"均线 SMA20"}]:[])]} /></Field>
           {capture ? <>
             <div className="trading-field-pair">
               <Field><FieldLabel htmlFor="plan-timeframe">周期</FieldLabel><MobileSelect id="plan-timeframe" disabled={busy}
@@ -620,7 +623,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
             {(onClose || offset) && <div className="trading-field-pair">
               <Field><FieldLabel>参考周期</FieldLabel><MobileSelect label="参考周期" disabled={busy} value={timeframe}
                 onChange={v=>editEntry(setTimeframe,v)}
-                items={[...(account.identity.environment==="demo"?["M1"]:[]),"H1","H4","D1"].map(value=>({value,label:value}))} /></Field>
+                items={(mode==="sma20_v1"?smaFrames:[...(account.identity.environment==="demo"?["M1"]:[]),"H1","H4","D1"]).map(value=>({value,label:value}))} /></Field>
               {offset && field("plan-offset","ATR 倍数",multiplier,setMultiplier)}
               {onClose && <Field><FieldLabel>收盘条件</FieldLabel><MobileSelect label="收盘条件" disabled={busy}
                 value={direction} onChange={v=>editEntry(setCompare,v)}

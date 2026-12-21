@@ -23,7 +23,7 @@ export default function TradingPlanList({ plans, attentionPlanIds = new Set<stri
       const spec = row.tone === "draft" ? p.spec : p.approved_spec || p.spec;
       const step = spec.steps.find(s => s.intent.action === "open") || spec.steps[0];
       const side = step?.intent.order_type?.split("_")[0];
-      const frame = step?.condition?.capture?.timeframe;
+      const frame = step?.condition?.capture?.timeframe ?? step?.condition?.signal?.timeframe;
       const Icon = icons[row.tone];
       return <Button variant="ghost" key={p.id} className="trading-plan-row" onClick={() => open(p)}>
         <span className="plan-line">

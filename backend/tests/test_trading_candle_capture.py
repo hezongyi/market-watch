@@ -785,3 +785,27 @@ def test_v2_capture_order(capture_setup, monkeypatch, side, trigger):
     assert cmd.payload["order_type"] == (side if trigger == "close" else side+"_stop")
     assert (Decimal(cmd.payload["sl"]) < Decimal(cmd.payload["price"])) == (side == "buy")
     assert bridge.dispatch(db, acct, 1)["command_id"] == cmd.id
+
+
+@pytest.mark.parametrize("side,initial,target,better", [
+    ("buy", "1.01", "1.02", "1.03"), ("sell", "1.03", "1.02", "1.01")])
+def test_once_protection_preserves_tighter_stop_and_confirms_receipt(monkeypatch, side, initial, target, better):
+    from types import SimpleNamespace as NS
+
+    from alerts.trading import capture_management as cm
+
+    emitted = []
+    monkeypatch.setattr(cm, "event", lambda *args, **kw: emitted.append(args[2]))
+    step = NS(id="entry", intent=NS(order_type=side+"_stop"), condition=NS(capture=NS()))
+    args = (NS(get=lambda *_: NS(state="succeeded", version=1, id="cmd")), NS(snapshot={}),
+            NS(id="p", approved_version=1), NS(schema_version=2), step)
+    state = dict(fill_checked=True, initial_sl=initial, protection_sl=target)
+    assert not cm._protect(*args, state, dict(ticket="t", sl=better), 10)
+    assert state["protection_status"] == "no_improvement"
+    state.update(protection_command_id="cmd", protection_status="sent", confirmed_sl=target)
+    for sl in (target, better):
+        assert not cm._protect(*args, state, dict(ticket="t", sl=sl), 11)
+        assert state["protection_status"] == "done"
+    assert emitted == ["capture_protection_noop", "capture_protected"]
+    assert not cm._protect(*args, state, dict(ticket="t", sl=initial), 12)
+    assert state["status"] == "needs_review"

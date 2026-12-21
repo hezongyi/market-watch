@@ -131,6 +131,11 @@ def recheck_entry(db, acct, cmd, rev):
         if any(s.module == "add" and s.id == cmd.step_id for s in spec.steps):
             return
     at = now_ms()
+    if (spec.schema_version == 2 and not spec.split_entry and spec.steps and spec.steps[0].module == "entry"
+            and not spec.steps[0].condition.capture and cmd.step_id == spec.steps[0].id
+            and cmd.payload.get("order_type") in {"buy_limit", "buy_stop", "sell_limit", "sell_stop"}):
+        from .entry_signal import check_pending_side
+        check_pending_side(cmd.payload, acct.snapshot["quotes"].get(cmd.payload["symbol"]), at)
     if at >= (spec.entry_deadline or spec.expires_at):
         fail("PLAN_EXPIRED", "Entry deadline passed before dispatch")
     if spec.split_entry:

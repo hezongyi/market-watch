@@ -510,7 +510,7 @@ def test_offline_draft_approval_and_start_wait_for_execution(database, account_i
     with database.begin() as db:
         acct = service.account(db, account_id)
         acct.snapshot = {**acct.snapshot, "ea_online": True}
-        quote(acct, "1.10300")
+        quote(acct, "1.10205")  # Bid remains below the target but inside stop distance.
         management.tick(db, acct)
         assert not db.scalar(select(m.Command))
         quote(acct, "1.10000")
@@ -519,7 +519,7 @@ def test_offline_draft_approval_and_start_wait_for_execution(database, account_i
         assert command and command.state == "accepted"
         # Broker moves between registration and dispatch. Preserve the same
         # definitely unsent command and execute only when the fixed price fits.
-        quote(acct, "1.10300")
+        quote(acct, "1.10205")  # Bid remains below the target but inside stop distance.
         assert bridge.dispatch(db, acct, 1) is None
         assert command.state == "accepted" and command.generation is None
         quote(acct, "1.10000")
@@ -568,7 +568,7 @@ def test_waiting_deferred_entry_does_not_block_expiry_cancel(database, account_i
         management.tick(db, acct)
         waiting = db.scalar(select(m.Command).where(m.Command.plan_id == next_plan["id"]))
         assert waiting.state == "accepted"
-        quote(acct, "1.10300")
+        quote(acct, "1.10205")  # Bid remains below the target but inside stop distance.
         assert bridge.dispatch(db, acct, 1) is None
         monkeypatch.setattr(management, "now_ms", lambda: body["entry_deadline"] + 1)
         management.tick(db, acct)
@@ -647,3 +647,24 @@ def test_close_signal_once(database, account_id, monkeypatch):
         assert cmd.payload["sl"] == "1.10400"
         assert db.get(m.ConditionState, (plan.id, 1, "entry")).evidence["frozen_trigger"]["start"] == start
         assert bridge.dispatch(db, acct, 1)
+
+
+@pytest.mark.parametrize("registered", [False, True])
+def test_pending_crossed_must_not_retry_on_retrace(database, account_id, registered):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        draft = prepare_deferred(db, acct, pending_spec())
+        start_deferred(db, acct, draft)
+        if registered:
+            management.tick(db, acct)
+        quote(acct, "1.10300")
+        management.tick(db, acct)
+        assert bridge.dispatch(db, acct, 1) is None
+        quote(acct, "1.10000")
+        management.tick(db, acct)
+        assert bridge.dispatch(db, acct, 1) is None
+        cmd = db.scalar(select(m.Command))
+        if registered:
+            assert cmd.state == "rejected" and cmd.result["code"] == "ENTRY_LEVEL_PASSED"
+        else:
+            assert not cmd and db.get(m.Plan, draft["id"]).state == "stopped"

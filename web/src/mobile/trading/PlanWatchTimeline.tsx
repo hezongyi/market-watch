@@ -52,6 +52,8 @@ function decision(e:TradingEvent, plan:Plan){
   const p=e.payload??{};
   const facts:string[]=[];
   if(typeof p.version==="number") facts.push("版本 "+p.version);
+  if(e.kind==="plan_control" && p.control==="activate" && p.version===plan.approved_version &&
+    plan.approved_entry_summary) facts.push(plan.approved_entry_summary.text);
   if(typeof p.ticket==="string") facts.push("#"+p.ticket);
   if(typeof p.reason==="string" && reasons[p.reason])facts.push(reasons[p.reason]);
   if(e.kind==="capture_protection_noop" && typeof p.current_sl==="string" && typeof p.target_sl==="string"){
