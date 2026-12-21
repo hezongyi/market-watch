@@ -320,15 +320,17 @@
 .trading-order-list, .position-summary { margin-inline: -16px; padding-inline: 16px; }
 .trading-order-list { background: var(--surface); }
 .position-summary { padding-block: 8px; font-variant-numeric: tabular-nums; }
-.position-summary-open[data-slot="button"] { display: block; width: 100%; min-height: 0; height: auto; padding: 14px; border: 1px solid var(--line); border-radius: 16px; background: transparent; color: var(--text); text-align: start; white-space: normal; }
-.position-summary-open:hover, .position-summary-open:active { background: transparent; }
+.position-summary-open[data-slot="button"] { display: block; width: 100%; min-height: 0; height: auto; padding: 14px; border: 1px solid var(--line); border-radius: 16px; background: #fff; color: #20252d; text-align: start; white-space: normal; }
+.position-summary-open:hover, .position-summary-open:active { background: #fff; }
 .position-total, .position-breakdown {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
-  gap: 4px 10px; color: var(--muted); font-size: .88rem;
+  gap: 4px 10px; color: #53606d; font-size: .88rem;
 }
-.position-total strong { color: var(--text); font-size: 1.72rem; letter-spacing: -.03em; }
+.position-total strong { color: #20252d; font-size: 1.72rem; letter-spacing: -.03em; }
 .position-breakdown { font-size: .84rem; }
-.position-summary small { display: block; margin-top: 6px; color: var(--muted); }
+.position-summary small { display: block; margin-top: 6px; color: #53606d; }
+.position-summary-open .trade-gain { color: #087a58; }
+.position-summary-open .trade-loss { color: #b42333; }
 .trading-plan-empty { padding: 42px 8px; }
 .position-ratio { height: 5px; margin: 10px 0; border-radius: 6px; overflow: hidden; background: var(--down); }
 .position-ratio i { display: block; height: 100%; background: var(--up); }

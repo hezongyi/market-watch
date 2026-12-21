@@ -2109,10 +2109,13 @@ const server = http.createServer(async (req, res) => {
    await expect(trade.locator('.position-summary small')).toContainText('1 笔盈亏未知');
    await expect(trade.locator('.position-ratio')).toHaveCount(0);
    const heat=trade.locator('.position-summary-open');
-   const cardStyles=await heat.evaluate(el=>({radius:getComputedStyle(el).borderTopLeftRadius,background:getComputedStyle(el).backgroundColor,wrapperBackground:getComputedStyle(el.parentElement).backgroundColor}));
+   const cardStyles=await heat.evaluate(el=>({radius:getComputedStyle(el).borderTopLeftRadius,background:getComputedStyle(el).backgroundColor,wrapperBackground:getComputedStyle(el.parentElement).backgroundColor,text:getComputedStyle(el).color,total:getComputedStyle(el.querySelector('.position-total strong')).color}));
    assert.equal(cardStyles.radius,'16px','position P&L card uses the standard 16px corner radius');
-   assert.equal(cardStyles.background,'rgba(0, 0, 0, 0)','position P&L card has no fill');
+   assert.equal(cardStyles.background,'rgb(255, 255, 255)','position P&L card has a white fill');
    assert.equal(cardStyles.wrapperBackground,'rgba(0, 0, 0, 0)','position P&L card wrapper has no fill');
+   assert.equal(cardStyles.text,'rgb(32, 37, 45)','position P&L card text is readable on white');
+   assert.equal(cardStyles.total,'rgb(32, 37, 45)','position P&L total is readable on white');
+   await shot('position-summary-white');
    const marketOpen=trade.getByRole('button',{name:'市价开仓',exact:true});
    await expect(marketOpen).toBeVisible();
    await marketOpen.click();
