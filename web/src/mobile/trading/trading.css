@@ -317,10 +317,11 @@
 .order-count, .trading-order-heading small, .order-identity small, .order-secondary, .order-prices, .trading-context small { color: var(--muted); font-size: .84rem; font-weight: 400; }
 .trading-page .trading-order-heading { margin: 18px 0 8px; font-size: .95rem; }
 .trading-orders-panel > section:first-child .trading-order-heading { margin-top: 4px; }
-.trading-order-list, .position-summary { background: var(--surface); margin-inline: -16px; padding-inline: 16px; }
+.trading-order-list, .position-summary { margin-inline: -16px; padding-inline: 16px; }
+.trading-order-list { background: var(--surface); }
 .position-summary { padding-block: 8px; font-variant-numeric: tabular-nums; }
-.position-summary-open { display: block; width: 100%; min-height: 0; height: auto; padding: 14px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); color: var(--text); text-align: start; white-space: normal; }
-.position-summary-open:hover { background: var(--surface); }
+.position-summary-open[data-slot="button"] { display: block; width: 100%; min-height: 0; height: auto; padding: 14px; border: 1px solid var(--line); border-radius: 16px; background: transparent; color: var(--text); text-align: start; white-space: normal; }
+.position-summary-open:hover, .position-summary-open:active { background: transparent; }
 .position-total, .position-breakdown {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
   gap: 4px 10px; color: var(--muted); font-size: .88rem;
