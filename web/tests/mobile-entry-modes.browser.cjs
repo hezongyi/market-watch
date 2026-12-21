@@ -195,6 +195,39 @@ const server = http.createServer(async (req, res) => {
       console.log('single entry mobile review, approval and explicit supervision passed');
       return;
     }
+    if (process.env.MOBILE_SMA_ENTRY_ONLY === '1') {
+      account.exit_sources = {EURUSD:{composite_id:'sma-fixture',revision_id:'verified-v1',calendar:'ny17'}};
+      for (const allowed of [false,true]) {
+        account.entry_indicators = {EURUSD:allowed?['H1']:[]};
+        await page.goto(`http://127.0.0.1:${server.address().port}/m/trading`);
+        await plansTab.tap();
+        await createPlan.tap();
+        await dialog().getByRole('button', {name:/^新建计划/}).click();
+        await pick(symbolPicker,'EURUSD');
+        await pick(sidePicker,'空仓');
+        await moduleTrigger('entry').click();
+        await editor.getByRole('combobox',{name:'入场方式'}).click();
+        const option=page.getByRole('option',{name:'均线 SMA20'});
+        if(!allowed){
+          await expect(page.getByRole('option',{name:'趋势线'})).toBeVisible();
+          await expect(option).toHaveCount(0);
+          await page.keyboard.press('Escape');
+          continue;
+        }
+        await option.click();
+        await expect(editor.getByRole('combobox',{name:'参考周期'})).toContainText('H1');
+        await editor.getByLabel('初始止损（必填）').fill('1.10700');
+        await reviewPlan().click();
+        await expect(editor).toHaveAccessibleName('审阅计划');
+        const entry=savedPlan.spec.steps[0];
+        assert.equal(entry.condition.signal.basis,'sma20_v1');
+        assert.equal(entry.condition.signal.timeframe,'H1');
+        assert.equal(entry.condition.signal.direction,'below');
+        assert.equal(entry.intent.order_type,'sell');
+      }
+      console.log('verified-only indicator menu and SMA20 review passed');
+      return;
+    }
     if (process.env.MOBILE_MANAGED_EXIT_ONLY === '1') {
       account.exit_sources = {EURUSD: {composite_id:'exit-fixture', revision_id:'confirmed-v1', calendar:'ny17'}};
       for (const [width, scheme] of [[320,'dark'],[375,'light'], [412,'dark']]) {

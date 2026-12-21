@@ -270,6 +270,8 @@ def verify_source(db, acct, step, at, signal=None):
         if Decimal(check["atr"]) != Decimal(old.atr) or str(check["history_revision"]) != old.history_revision:
             fail("SOURCE_BINDING_CHANGED", "已冻结 ATR 依据发生变化")
     if signal:
+        if step.condition.capture and source.trigger == "close":
+            verify_capture_reference(db, source, signal, at)
         if getattr(source, "basis", "price") != "price":
             prior, _, baseline, level = curve(db, source, step.intent.symbol, signal["observed_at"])
             if str(level) != signal["threshold"] or str(baseline) != signal["prior_level"] or str(prior["close"]) != signal["previous"]:
@@ -405,3 +407,16 @@ def check_pending_side(payload, quote, at):
     if ((kind in {"buy_limit", "sell_stop"} and market <= target)
             or (kind in {"buy_stop", "sell_limit"} and market >= target)):
         fail("ENTRY_LEVEL_PASSED", "报价已到达或越过挂单价，请重新审阅")
+
+
+def verify_capture_reference(db, source, signal, at):
+    """A corrected A can invalidate the approved entry and SL even if C did not change."""
+    from .inputs import candle_capture_bar
+
+    reference = signal["source"]
+    bar = reference["bar"]
+    current = candle_capture_bar(db, source, bar["start"], at=at)
+    if (current["history_revision"] != reference["history_revision"]
+            or Decimal(current["atr"]) != Decimal(reference["atr"])
+            or any(Decimal(str(current["bar"][k])) != Decimal(str(bar[k])) for k in ("low", "high"))):
+        fail("SOURCE_BINDING_CHANGED", "回撤参考柱已修订，请重新审阅入场和止损")

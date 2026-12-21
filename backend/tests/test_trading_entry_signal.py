@@ -84,3 +84,72 @@ def test_pending_equal_and_passed_require_review(kind, market, sign):
         with pytest.raises(CapabilityError) as error:
             check_pending_side(dict(order_type=kind, price=str(price)), quote, 101)
         assert error.value.code == "ENTRY_LEVEL_PASSED"
+
+
+def test_sma_allowlist_requires_matching_receipt_replay_account_and_revision(database, monkeypatch):
+    from alerts import storage
+    from alerts.trading.entry_signal import indicator_admission, indicators
+
+    monkeypatch.setattr(storage, "now_ms", lambda: 100)
+    demo = SimpleNamespace(id="demo", identity={"environment": "demo"})
+    live = SimpleNamespace(id="live", identity={"environment": "live"})
+    selected = {"USDCAD": {"revision_id": "rev"}}
+    with database.begin() as db:
+        key = "entry-indicator:sma20_v1:demo:rev:USDCAD:M1"
+        row = storage.Preference(key=key, value={"replay": {"bars": 101}, "acceptance_until": 101})
+        db.add(row)
+        db.flush()
+        assert indicators(db, demo, selected) == {"USDCAD": []}
+        assert indicator_admission(db, demo, "rev", "USDCAD", "M1", acceptance=True)
+        assert not indicator_admission(db, live, "rev", "USDCAD", "M1", acceptance=True)
+        monkeypatch.setattr(storage, "now_ms", lambda: 101)
+        assert not indicator_admission(db, demo, "rev", "USDCAD", "M1", acceptance=True)
+        row.value = {**row.value, "verified": True}
+        db.flush()
+        assert not indicator_admission(db, demo, "rev", "USDCAD", "M1")
+        row.value = {**row.value, "receipt": {"ticket": "fixture"}}
+        db.flush()
+        assert indicators(db, demo, selected) == {"USDCAD": ["M1"]}
+        assert indicators(db, live, selected) == {"USDCAD": []}
+        assert not indicator_admission(db, demo, "changed", "USDCAD", "M1")
+        assert not indicator_admission(db, demo, "rev", "USDCAD", "H4")
+
+
+@pytest.mark.parametrize("side,field,market", [("buy", "bid", "1.12"), ("sell", "ask", "1.08")])
+def test_bound_r_uses_approved_source_without_fallback(monkeypatch, side, field, market):
+    from alerts.trading import market_basis
+    from alerts.trading.position_watch import level_observation
+    from alerts.trading.schemas import MarketBinding
+
+    order = dict(order_type=side, open_price="1.10", sl="1.10", risk_sl="1.09" if side == "buy" else "1.11")
+    legacy = {field: "1.10", "observed_at": 100}
+    c = SimpleNamespace(market=None, kind="at_or_above", source="mt4_r_v1", threshold="2")
+    step = SimpleNamespace(condition=c, intent=SimpleNamespace(symbol="EURUSD"))
+    assert not level_observation(order, market_basis.level_quote(None, None, step, legacy, 100), c)
+    c.market = MarketBinding(composite_id="c", revision_id="rev", calendar="ny17", history_version_id="h")
+    monkeypatch.setattr(market_basis, "reference_quote", lambda *_: {
+        field: market, "observed_at": 100, "revision_id": "rev"})
+    result = level_observation(order, market_basis.level_quote(None, None, step, legacy, 100), c)
+    assert result["price"] == "2" and result["quote_side"] == field and result["revision_id"] == "rev"
+
+    def unavailable(*args):
+        raise CapabilityError("ANALYSIS_INPUT_PENDING", "waiting")
+
+    monkeypatch.setattr(market_basis, "reference_quote", unavailable)
+    with pytest.raises(CapabilityError) as blocked:
+        market_basis.level_quote(None, None, step, legacy, 100)
+    assert blocked.value.code == "QUOTE_STALE"
+
+
+def test_capture_rechecks_both_sides_of_reference_when_close_is_unchanged(monkeypatch):
+    from alerts.trading import inputs
+    from alerts.trading.entry_signal import verify_capture_reference
+
+    reference = dict(history_revision=7, atr="0.001", bar=dict(start=1, low="1.07", high="1.08"))
+    current = dict(reference, bar=dict(reference["bar"], high="1.0800"))
+    monkeypatch.setattr(inputs, "candle_capture_bar", lambda *args, **kwargs: current)
+    verify_capture_reference(None, None, {"source": reference}, 100)
+    current["bar"]["high"] = "1.09"
+    with pytest.raises(CapabilityError) as error:
+        verify_capture_reference(None, None, {"source": reference}, 100)
+    assert error.value.code == "SOURCE_BINDING_CHANGED"

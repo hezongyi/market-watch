@@ -602,7 +602,8 @@ def test_pending_budget_submission(database, account_id):
         assert bridge.dispatch(db, acct, 1)
 
 
-def test_close_signal_once(database, account_id, monkeypatch):
+@pytest.mark.parametrize("basis", ["price", "sma20_v1"])
+def test_close_signal_once(database, account_id, monkeypatch, tmp_path, basis):
     from alerts.trading import entry_signal, inputs
 
     body = pending_spec()
@@ -612,6 +613,18 @@ def test_close_signal_once(database, account_id, monkeypatch):
     first["condition"] = dict(kind="price_signal", source="price_signal_v1",
         signal=dict(direction="below", base="1.10000", timeframe="H4", composite_id="test",
                     revision_id="test", calendar="ny17"))
+    if basis == "sma20_v1":
+        from alerts.trading import managed_exit
+
+        signal = first["condition"]["signal"]
+        signal.pop("base")
+        signal.update(basis=basis)
+
+        def chart(db, source, symbol, end, count):
+            return [dict(start=i, end=i+1, open="1.10010", high="1.10010", low="1.09990",
+                         close="1.09990" if i == end-1 else "1.10010", source_confirmed=True, complete=True)
+                    for i in range(end-count, end)]
+        monkeypatch.setattr(managed_exit, "candles", chart)
     monkeypatch.setattr(entry_signal, "bind", lambda *args: None)
     monkeypatch.setattr(entry_signal, "verify_source", lambda *args: {})
     times = []
@@ -646,7 +659,19 @@ def test_close_signal_once(database, account_id, monkeypatch):
         assert cmd.payload["price"] == acct.snapshot["quotes"]["EURUSD"]["bid"]
         assert cmd.payload["sl"] == "1.10400"
         assert db.get(m.ConditionState, (plan.id, 1, "entry")).evidence["frozen_trigger"]["start"] == start
-        assert bridge.dispatch(db, acct, 1)
+        assert service.plan_view(db, plan)["approved_entry_summary"]["basis"] == basis
+    terminal = MockTerminal(tmp_path / "signal.db", snapshot().model_dump())
+    try:
+        frame, receipt = roundtrip(database, account_id, terminal)
+        assert receipt["state"] == "succeeded"
+        assert receipt["evidence"]["order"]["sl"] == frame["payload"]["sl"]
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            management.tick(db, acct)
+            assert bridge.dispatch(db, acct, 1) is None
+            assert len(acct.snapshot["orders"]) == 1
+    finally:
+        terminal.close()
 
 
 @pytest.mark.parametrize("registered", [False, True])
@@ -668,3 +693,19 @@ def test_pending_crossed_must_not_retry_on_retrace(database, account_id, registe
             assert cmd.state == "rejected" and cmd.result["code"] == "ENTRY_LEVEL_PASSED"
         else:
             assert not cmd and db.get(m.Plan, draft["id"]).state == "stopped"
+
+
+def test_legacy_pending_approval_preserves_wait_on_retrace(database, account_id):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        draft = prepare_deferred(db, acct, pending_spec())
+        plan = db.get(m.Plan, draft["id"])
+        approval = entry_preparation.prepared(db, plan)
+        approval.value = {"mode": "pending", "started_at": None}
+        start_deferred(db, acct, draft)
+        quote(acct, "1.10300")
+        management.tick(db, acct)
+        assert plan.state == "active" and not db.scalar(select(m.Command))
+        quote(acct, "1.10000")
+        management.tick(db, acct)
+        assert bridge.dispatch(db, acct, 1)

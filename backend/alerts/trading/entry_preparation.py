@@ -203,7 +203,7 @@ def approve(db, acct, q):
     row.approved_version = row.version
     row.state = "approved"
     db.add(Preference(key=preference_key(row, row.version),
-                      value={"mode": mode(spec), "started_at": None}))
+                      value={"mode": mode(spec), "started_at": None, "pending_policy": "review_on_touch_v1"}))
     db.flush()
     event(db, acct, "plan_approved", {"version": row.version, "digest": revision.digest,
           "approved_by": "mobile-session", "approval_channel": "session_csrf"}, plan_id=row.id)

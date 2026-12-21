@@ -1086,7 +1086,7 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
         check_split_entry(db, acct, row, spec, step.id, now_ms())
     pending_order = payload.get("order_type") in {"buy_limit", "sell_limit", "buy_stop", "sell_stop"}
     if spec.schema_version == 2 and pending_order:
-        if prepared_entry and not spec.split_entry:
+        if prepared_entry and not spec.split_entry and preparation.value.get("pending_policy") == "review_on_touch_v1":
             from .entry_signal import check_pending_side
             check_pending_side(payload, acct.snapshot["quotes"].get(step.intent.symbol), now_ms())
         payload["pending_until"] = cutoff
