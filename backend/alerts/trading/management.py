@@ -11,6 +11,7 @@ from . import models as m
 from .conditions import crossing
 from .domain import blockers, fail, order_hash
 from .exits import fractional_lots
+from .market_basis import level_quote
 from .order_target import entry_command
 from .schemas import PlanSpec, SubmitCommand
 from .service import event
@@ -504,8 +505,11 @@ def tick(db, acct):
                         continue
                     original = position_origin(db, acct, plan.id, plan.approved_version,
                         step.trigger if step.module == "add" else step.intent.position_step)
-                    current = level_observation(original, quote, step.condition)
+                    current = level_observation(original, level_quote(db, acct, step, quote, at), step.condition)
                 except CapabilityError as error:
+                    if error.code == "QUOTE_STALE":
+                        waiting = error.code
+                        continue
                     if error.code != "DEPENDENCY_PENDING":
                         plan.state = "stopped"
                         event(db, acct, "management_blocked", error.result(), plan_id=plan.id)

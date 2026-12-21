@@ -66,7 +66,10 @@ def attachment(db, acct, plan, spec):
 
 def level_observation(order, quote, condition):
     sign = 1 if order["order_type"] == "buy" else -1
-    value = Decimal(quote["bid" if sign == 1 else "ask"])
+    side = "bid" if sign == 1 else "ask"
+    if not quote.get(side):
+        fail("QUOTE_STALE", "等待获批报价侧")
+    value = Decimal(quote[side])
     if condition.source == "mt4_r_v1":
         stop = order.get("risk_sl", order["sl"])
         if stop is None:
@@ -79,7 +82,8 @@ def level_observation(order, quote, condition):
     hit = value >= limit if condition.kind == "at_or_above" else value <= limit
     if hit:
         return {"price": str(value), "observed_at": quote["observed_at"],
-                "threshold": condition.threshold, "source": condition.source}
+                "threshold": condition.threshold, "source": condition.source,
+                **({"revision_id": quote["revision_id"], "quote_side": side} if quote.get("revision_id") else {})}
     return None
 
 

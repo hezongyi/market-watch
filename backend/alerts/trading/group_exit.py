@@ -9,6 +9,7 @@ from . import models as m
 from .domain import digest, fail
 from .exits import fixed_lots, fractional_lots
 from .managed_exit import check_existing_tp, evaluate
+from .market_basis import level_quote
 from .order_target import contract
 from .position_watch import level_observation
 from .revisions import level_details, owner
@@ -102,7 +103,7 @@ def preview(db, acct, spec, step, anchors, orders, at):
     if step.condition.managed_exit:
         hit = evaluate(db, acct, step, anchors[alias], at, orders=[orders[k] for k in step.targets if k in orders])
     else:
-        hit = level_observation(anchors[alias],quote,step.condition)
+        hit = level_observation(anchors[alias], level_quote(db, acct, step, quote, at), step.condition)
     return dict(step_id=step.id, rule_id=step.rule_id, module=step.module, alias=alias,
         group_id=reference.group_id if reference and not step.exit_scope else None,
         state="immediate" if hit and not any(d.get("requires_broker_tp_clear") for d in details) else "waiting",
@@ -173,7 +174,7 @@ def freeze(db,acct,plan,spec,step,observation=None):
         quote = acct.snapshot["quotes"].get(step.intent.symbol)
         if not quote or not 0 <= now_ms()-quote["observed_at"] <= 15000:
             return None
-        observation = level_observation(pos.anchor,quote,step.condition)
+        observation = level_observation(pos.anchor, level_quote(db, acct, step, quote, now_ms()), step.condition)
     if not observation:
         return None
     if pos.status != "closed":

@@ -305,7 +305,16 @@ class PriceSignal(Input):
         return self
 
 
+class MarketBinding(Input):
+    composite_id: Identifier
+    revision_id: Identifier
+    calendar: Literal["utc", "utc0", "ny17"]
+    history_version_id: Identifier
+    mapping_id: Identifier | None = None
+
+
 class Condition(Input):
+    market: MarketBinding | None = None
     signal: PriceSignal | None = None
     kind: Literal["price_signal", "at_or_above", "at_or_below", "immediate", "cross_above", "cross_below", "expiry", "drawing_cross", "candle_capture",
                   "close_above", "close_below", "at_time", "after_bars", "line_above", "line_below", "net_profit", "trail_after_r"] = "immediate"
@@ -320,6 +329,8 @@ class Condition(Input):
 
     @model_validator(mode="after")
     def threshold_required(self):
+        if self.market and self.kind not in {"at_or_above", "at_or_below", "trail_after_r"}:
+            raise ValueError("Unexpected market binding")
         if (self.kind == "price_signal") != bool(self.signal) or (self.source == "price_signal_v1") != bool(self.signal):
             raise ValueError("Expected versioned price signal")
         if self.signal and self.threshold is not None:

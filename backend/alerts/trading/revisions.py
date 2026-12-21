@@ -7,6 +7,7 @@ from ..capabilities.context import CapabilityError
 from ..storage import now_ms, uid
 from . import models as m
 from .domain import ACTIVE, blockers, digest, fail, order_hash
+from .market_basis import level_quote
 from .order_target import contract
 from .position_watch import level_observation
 from .schemas import PlanSpec
@@ -14,6 +15,8 @@ from .schemas import PlanSpec
 
 def signature(step):
     body = step.model_dump(exclude={"rule_id", "id", "priority"})
+    if not step.condition.market:
+        body["condition"].pop("market", None)
     if not step.condition.signal:
         body["condition"].pop("signal", None)
     body["module"] = step.module or {"open": "entry", "modify": "protection",
@@ -29,6 +32,8 @@ def signature(step):
 def logical_signature(step, aliases):
     """Rule semantics with dependency aliases resolved to stable rule identities."""
     body = step.model_dump(exclude={"rule_id", "id", "priority"})
+    if not step.condition.market:
+        body["condition"].pop("market", None)
     if not step.condition.signal:
         body["condition"].pop("signal", None)
     body["module"] = step.module or {"open": "entry", "modify": "protection",
@@ -255,7 +260,7 @@ def check_action(acct, at, anchor, order, step, remaining, completed, check, res
             check["trigger_evidence"] = evidence
         hit = bool(evidence and not evidence.get("consume"))
     else:
-        hit = broker_tp or level_observation(anchor, quote, step.condition)
+        hit = broker_tp or level_observation(anchor, level_quote(db, acct, step, quote, at), step.condition)
     check["state"] = "waiting"
     if hit and (not step.after or step.after in completed):
         if preserve:

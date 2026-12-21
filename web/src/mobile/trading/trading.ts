@@ -98,7 +98,7 @@ export type Account = { entry_indicators?:Record<string,string[]>; capture_sourc
     orders: Order[]; history?: Order[] } };
 export type TradingEvent = { id: string; kind: string; observed_at: number; occurred_at?: number; plan_id?: string; command_id?: string; payload: Record<string, unknown> };
 export type DirectOpenState = {
-  snapshot: Pick<Account["snapshot"], "instruments" | "quotes" | "usd_chf_quote" | "free_margin" | "captured_at" | "ea_online" | "broker_online">;
+  snapshot: {references?: Account["snapshot"]["quotes"]} & Pick<Account["snapshot"], "instruments" | "quotes" | "usd_chf_quote" | "free_margin" | "captured_at" | "ea_online" | "broker_online">;
   enabled?: boolean;
   observed_at?: number | null;
   direct_entry: DirectEntry; limits: Record<string, { spread: string; deviation: string }>;

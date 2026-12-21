@@ -8,6 +8,7 @@ from ..storage import now_ms
 from . import models as m
 from .domain import FRESH_MS, check_intent, fail
 from .handoff import verified_order
+from .market_basis import level_quote
 from .money import usd_tick_value
 from .order_target import contract
 from .position_watch import level_observation
@@ -90,7 +91,7 @@ def evaluate(db, acct, plan, spec, step, *, preview=False, dispatched=None):
         fail("QUOTE_STALE","等待最新执行报价")
     sign = 1 if group.direction == "buy" else -1
     protected = sign * (D(ticket["sl"]) - D(pos.anchor["open_price"])) >= 0
-    hit = bool(level_observation(pos.anchor,quote,step.condition)) and (protected or not step.requires_break_even)
+    hit = bool(level_observation(pos.anchor, level_quote(db, acct, step, quote, at), step.condition)) and (protected or not step.requires_break_even)
     if not hit and not preview:
         fail("CONDITION_REQUIRED", "加仓触发条件或保本前置条件未满足")
     total, grouped = exposure(acct,{p.ticket for p in members},at)

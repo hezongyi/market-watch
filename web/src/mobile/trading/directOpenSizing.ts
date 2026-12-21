@@ -147,8 +147,12 @@ export function sizeOrder({
   if (!(tickUsd > 0)) return { error: "暂无法计算品种的美元风险" };
 
   const unitRisk = ((stopDistance + Number(limit.deviation)) / tick) * tickUsd;
+  const used = state.direct_entry.current_risk_usd;
+  const available = used == null ? Number(risk) : Math.min(Number(risk), Number(state.direct_entry.account_risk_usd) - Number(used));
+  const reference = state.snapshot.references?.[symbol];
+  const basis = reference && fresh(reference, now) ? Number(side === "buy" ? reference.ask : reference.bid) : undefined;
   const steps = Math.floor(
-    Math.min(Number(risk) / unitRisk, lotMax) / lotStep + 1e-9,
+    Math.min(available / unitRisk, lotMax) / lotStep + 1e-9,
   );
   const lots = steps * lotStep;
   if (lots + lotStep * 1e-7 < Number(rule.lot_min))
@@ -157,8 +161,8 @@ export function sizeOrder({
     estimate: {
       lots: lots.toFixed(decimalPlaces(rule.lot_step)),
       risk: lots * unitRisk,
-      stop: stopDistance / distanceSize(symbol),
-      target: tp ? targetDistance / distanceSize(symbol) : undefined,
+      stop: basis == null ? undefined : direction * (basis - Number(sl)) / distanceSize(symbol),
+      target: tp && basis != null ? direction * (Number(tp) - basis) / distanceSize(symbol) : undefined,
       profit: tp ? (targetDistance / tick) * tickUsd * lots : undefined,
       rewardR: tp ? ((targetDistance / tick) * tickUsd) / unitRisk : undefined,
       marginBlocked:

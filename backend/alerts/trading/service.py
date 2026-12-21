@@ -181,7 +181,9 @@ def direct_open_state(db, acct, request_key=None, *, quote_expired=False):
     at = now_ms()
     snap = acct.snapshot
     instruments = [rule for rule in snap.get("instruments", []) if rule["symbol"] in DIRECT_LIMITS]
+    from .market_basis import shortcuts
     quotes = {symbol: quote for symbol, quote in snap.get("quotes", {}).items() if symbol in DIRECT_LIMITS}
+    references = shortcuts(db, acct, set(quotes), at)
     command = None
     if request_key:
         command = db.scalar(select(m.Command).join(m.Plan, m.Plan.id == m.Command.plan_id).where(
@@ -195,7 +197,7 @@ def direct_open_state(db, acct, request_key=None, *, quote_expired=False):
     if snap.get("protection_conflicts"):
         blocked.append("PROTECTION_CHANGED")
     return {
-        "snapshot": {"instruments": instruments, "quotes": quotes,
+        "snapshot": {"instruments": instruments, "quotes": quotes, "references": references,
                      "usd_chf_quote": snap.get("usd_chf_quote"), "free_margin": snap.get("free_margin"),
                      "captured_at": snap.get("captured_at"), "ea_online": snap.get("ea_online"),
                      "broker_online": snap.get("broker_online")},
@@ -263,7 +265,12 @@ def direct_open(db, acct, q):
     unit = distance / tick * usd_tick_value(acct, rule, at)
     step = Decimal(rule["lot_step"])
     cap = min(Decimal(rule["lot_max"]), Decimal(q.review.lots)) if q.review else Decimal(rule["lot_max"])
-    lots = (min(risk_usd / unit, cap) / step).to_integral_value(rounding=ROUND_DOWN) * step
+    from .group_risk import exposure
+    total, _ = exposure(acct, set(), at)
+    available = min(risk_usd, account_limit - total)
+    if available < unit * Decimal(rule["lot_min"]) and available < risk_usd:
+        fail("ACCOUNT_RISK_LIMIT", "剩余风险额度不足最小手数")
+    lots = (min(available / unit, cap) / step).to_integral_value(rounding=ROUND_DOWN) * step
     if lots < Decimal(rule["lot_min"]):
         fail("SHARE_UNEXECUTABLE", "允许亏损不足以覆盖最小手数")
     payload = {
@@ -278,8 +285,6 @@ def direct_open(db, acct, q):
     check_intent(acct, payload, at, risk_limit=account_limit)
     if lots * unit > risk_usd:
         fail("RISK_LIMIT", "市价开仓风险超过允许亏损")
-    from .group_risk import exposure
-    total, _ = exposure(acct, set(), at)
     if total + lots * unit > account_limit:
         fail("ACCOUNT_RISK_LIMIT", "市价开仓后累计风险超过账户上限")
     spec_body = {
@@ -434,7 +439,8 @@ def state(db, acct, query=None):
         btc = btc_feed.source(db, acct)
         if btc:
             sources["BTCUSD"] = btc
-    return {**account_summary(acct), "capture_sources": sources, "exit_sources": exit_sources,
+    from .entry_signal import indicators
+    return {**account_summary(acct), "entry_indicators": indicators(db, acct, exit_sources), "capture_sources": sources, "exit_sources": exit_sources,
             "archive_first_year": int(first_order[:4]) if first_order else None,
             "direct_entry": direct_entry_info(db, acct),
             "observed_at": acct.observed_at,
@@ -703,6 +709,10 @@ def save_plan(db, acct, q):
         fail("VERSION_CONFLICT", "Reload current plan before editing")
     row.version += 1
     spec = q.spec.model_dump(mode="json", exclude_unset=True)
+    if q.spec.schema_version == 2:
+        from ..config import settings
+        from .market_basis import bind_levels
+        bind_levels(db, acct, spec, required=settings.trading_runtime_enabled)
     if q.spec.steps and q.spec.steps[0].condition.signal:
         from .entry_signal import bind
         bind(db, acct, q.spec.steps[0], spec["steps"][0], now_ms())

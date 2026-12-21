@@ -7,6 +7,7 @@ from sqlalchemy import select
 from ..capabilities.context import CapabilityError
 from ..storage import CompositePreparation, CompositeRevision, Instrument, MarketComposite
 from .domain import FRESH_MS, fail
+from .market_basis import level_quote
 
 LEVELS = {"at_or_above", "at_or_below"}
 
@@ -242,7 +243,7 @@ def trail_candidate(db, acct, plan, step, at):
     armed = db.scalar(select(m.Event).where(m.Event.account_id == acct.id, m.Event.source_key == arm_key))
     if not armed:
         r = Condition(kind="at_or_above", source="mt4_r_v1", threshold=step.condition.threshold)
-        hit = level_observation(pos.anchor, quote, r)
+        hit = level_observation(pos.anchor, level_quote(db, acct, step, quote, at), r)
         if not hit:
             return None
         event(db, acct, "trail_armed", {"step_id": step.id, **hit}, key=arm_key, plan_id=plan.id)

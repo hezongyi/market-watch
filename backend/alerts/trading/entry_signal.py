@@ -99,7 +99,25 @@ def next_close(db, step, at, cutoff):
 
 
 # Production admission is per verified combination. Demo acceptance is isolated.
-INDICATOR_ADMISSION = frozenset()
+def indicator_admission(db, acct, revision_id, symbol, timeframe, *, acceptance=False):
+    from ..storage import Preference
+
+    key = f"entry-indicator:sma20_v1:{acct.id}:{revision_id}:{symbol}:{timeframe}"
+    row = db.get(Preference, key)
+    if not row:
+        return False
+    if row.value.get("verified") and row.value.get("receipt") and row.value.get("replay"):
+        return True
+    from ..storage import now_ms
+    return bool(acceptance and acct.identity["environment"] == "demo" and timeframe == "M1"
+                and row.value.get("replay") and now_ms() < row.value.get("acceptance_until", 0))
+
+
+def indicators(db, acct, selected):
+    return {symbol: [frame for frame in ["M1", "H1", "H4", "D1"]
+                     if (frame != "M1" or acct.identity["environment"] == "demo")
+                     and indicator_admission(db, acct, binding["revision_id"], symbol, frame)]
+            for symbol, binding in selected.items() if symbol != "BTCUSD"}
 
 
 def bind(db, acct, step, body, at):
@@ -114,7 +132,7 @@ def bind(db, acct, step, body, at):
 
     source = step.condition.signal
     symbol = step.intent.symbol
-    if source.basis == "sma20_v1" and (source.revision_id, symbol, source.timeframe) not in INDICATOR_ADMISSION:
+    if source.basis == "sma20_v1" and not indicator_admission(db, acct, source.revision_id, symbol, source.timeframe, acceptance=True):
         fail("INDICATOR_UNVERIFIED", "该行情版本和周期尚未通过 SMA20 交易验收")
     if source.timeframe == "M1" and acct.identity["environment"] != "demo":
         fail("DEMO_POLICY", "M1 仅供模拟账户验收")

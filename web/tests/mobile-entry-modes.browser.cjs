@@ -115,7 +115,7 @@ const server = http.createServer(async (req, res) => {
       [symbol, {...value, observed_at: Date.now() - quoteAge}]));
     const command = orders.get(url.searchParams.get('request_key'));
     return json({
-      snapshot: {...account.snapshot, captured_at: Date.now(), quotes}, enabled: account.enabled, observed_at: Date.now(), direct_entry: {...account.direct_entry, current_risk_usd: '24'},
+      snapshot: {...account.snapshot, captured_at: Date.now(), quotes, references: quotes}, enabled: account.enabled, observed_at: Date.now(), direct_entry: {...account.direct_entry, current_risk_usd: '24'},
       limits: {EURUSD: {spread: '0.00030', deviation: '0.00020'}, XAUUSD: {spread: '1.50', deviation: '1.00'}},
       request_not_accepted: dropRequest && !command && url.searchParams.has('quote_observed_at'),
       blockers: account.blockers, command: command ? {...command, state: directState,
@@ -672,8 +672,8 @@ const server = http.createServer(async (req, res) => {
     await expect(size).not.toContainText('预计盈利');
     await target.fill('1.10210');
     await ticket.getByLabel('允许亏损 USD').fill('49');
-    await expect(submit).toBeDisabled();
-    await expect(ticket.getByRole('status')).toContainText('超过账户风险上限');
+    await expect(size).toContainText('0.21');
+    await expect(submit).toBeEnabled();
     await ticket.getByLabel('允许亏损 USD').fill('8.00');
     failQuoteRead = true;
     await expect(submit).toBeDisabled();

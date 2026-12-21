@@ -191,6 +191,7 @@ export default function DirectOpenPage({
   const symbol = selected || recentAvailable[0] || available[0] || "";
   const rule = instruments.find((item) => item.symbol === symbol);
   const quote = snapshot?.snapshot.quotes?.[symbol];
+  const reference = snapshot?.snapshot.references?.[symbol];
   const quoteFresh = fresh(quote, now) && online && !readFailed;
   const quoteOutdated = !quote || !online || now - quote.observed_at >= QUOTE_DISPLAY_STALE_MS;
   const unit = distanceUnit(symbol);
@@ -283,13 +284,14 @@ export default function DirectOpenPage({
     if (side === next) return;
     setSide(next);
     setError("");
-    if (preset && rule?.tick_size && quote)
-      setPrices(protectionPrices(rule, quote, next, preset));
+    if (preset && rule?.tick_size && reference && fresh(reference, Date.now()))
+      setPrices(protectionPrices(rule, reference, next, preset));
+    else if (side) setPrices({sl:"",tp:""});
   }
 
   function fillPreset(next: typeof defaultPreset) {
-    if (!side || !rule?.tick_size || !quote) return;
-    setPrices(protectionPrices(rule, quote, side, next));
+    if (!side || !rule?.tick_size || !reference || !fresh(reference, Date.now())) return;
+    setPrices(protectionPrices(rule, reference, side, next));
     setPreset(next);
     setError("");
   }
@@ -549,7 +551,7 @@ export default function DirectOpenPage({
             aria-label="止损止盈快捷值"
             variant="outline"
             value={side && preset ? [`${preset.stop}-${preset.reward}`] : []}
-            disabled={!side || !rule?.tick_size || !quote || locked}
+            disabled={!side || !rule?.tick_size || !fresh(reference, now) || locked}
           >
             {presets.map((item) => (
               <ToggleGroupItem
