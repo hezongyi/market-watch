@@ -62,6 +62,14 @@ if(process.env.MOBILE_MULTI){
 if (process.env.MOBILE_HANDOFF_ONLY) {
  account.snapshot.orders.push({...account.snapshot.orders[0],ticket:"12345679",lots:"0.10",expected_order_hash:"c".repeat(64)});
 }
+if(process.env.MOBILE_PLAN_LAYOUT_ONLY){
+ Object.assign(account.snapshot.orders[0],{profit:'45.00',commission:'0',swap:'0',
+  position:{position_id:'p1',manager_plan_id:plan.id,managed_version:1,source_plan_id:plan.id,
+   initial_sl:'1.10300',original_lots:'0.10',generation:1}});
+ Object.assign(plan,{approved_version:1,state:'active',approved_spec:spec,managed_positions:[
+  {ticket:'12345678',source_plan_id:plan.id,position_id:'p1',initial_sl:'1.10300',risk_basis:'entry',original_lots:'0.10'}],
+  broker_review:{...review,complete:true,orders:account.snapshot.orders},watch:{status:'managing',filled:true}});
+}
 if (process.env.MOBILE_AMENDMENT_ONLY) {
  account.snapshot.orders[0].lots='0.120000000';
  const original={...spec,steps:[spec.steps[0]]};
@@ -759,6 +767,42 @@ const server = http.createServer(async (req, res) => {
   },appearance);
  }
  try {
+  if(process.env.MOBILE_ACCOUNT_PICKER_ONLY){
+   dual=true;account.enabled=true;
+   await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+   const choose=trade.getByRole('button',{name:/选择交易账户，当前为/});
+   await choose.click();
+   const rows=dialog().locator('.trading-account-choice');
+   const selectedMode=async mode=>{
+    const values=await rows.evaluateAll(items=>items.map(row=>({
+     mode:row.querySelector('[data-kind="mode"]').textContent,
+     checked:row.querySelector('[role="radio"]').getAttribute('aria-checked')==='true',
+     background:getComputedStyle(row).backgroundColor,
+    })));
+    assert.equal(values.filter(item=>item.checked).length,1,'only one radio is selected');
+    const selected=values.find(item=>item.checked);
+    assert.match(selected.mode,new RegExp(mode));
+    assert.notEqual(selected.background,'rgba(0, 0, 0, 0)','selected account has a highlight');
+    assert(values.filter(item=>!item.checked).every(item=>item.background==='rgba(0, 0, 0, 0)'),
+     'enabled execution permission does not highlight the demo account');
+   };
+   await expect(dialog().getByRole('radio',{name:/模拟/})).toBeChecked();
+   await expect(dialog().getByRole('switch',{name:/模拟.*交易许可/})).toBeChecked();
+   await selectedMode('模拟');
+   await expect(dialog().getByText(/^(已连接|已断开|连接异常|状态已过期)$/)).toHaveCount(0);
+   await shot('picker-demo-selected');
+   await dialog().getByRole('radio',{name:/实盘/}).click();
+   await expect(choose.locator('.trading-account-login')).toHaveText(live.display_login);
+   await choose.click();
+   await expect(dialog().getByRole('radio',{name:/实盘/})).toBeChecked();
+   await selectedMode('实盘');
+   await shot('picker-live-selected');
+   await dialog().getByRole('radio',{name:/模拟/}).click();
+   await expect(choose.locator('.trading-account-login')).toHaveText(account.display_login);
+   assert.deepEqual(errors,[]);
+   console.log('Account picker selected highlight follows only the selected account; connection status remains icon-only.');
+   return;
+  }
   if(process.env.MOBILE_CONNECTION_ONLY){
    dual=true;account.enabled=true;
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
@@ -814,24 +858,24 @@ const server = http.createServer(async (req, res) => {
    await expect(trade.locator('.trading-assets')).not.toHaveAttribute('data-stale','true');
    const statusButton=trade.getByRole('button',{name:/选择交易账户，当前为/});
    await statusButton.click();
-   const cachedConnectivity=dialog().getByRole('status',{name:/模拟 MT4/});
-   await expect(cachedConnectivity).toHaveText('已连接');
+   const cachedConnectivity=dialog().getByRole('radio',{name:/模拟/}).locator('.trading-connection-lamp');
+   await expect(cachedConnectivity).toHaveAttribute('aria-label','MT4 已连接');
    await checkAnimation('connected');
    await page.emulateMedia({reducedMotion:'reduce'});
    await checkAnimation('connected',true);
    await page.emulateMedia({reducedMotion:'no-preference'});
-   const lastKnownConnection=await cachedConnectivity.textContent();
+   const lastKnownConnection=await cachedConnectivity.getAttribute('aria-label');
    await close();
    await page.route('**'+accountsPath,route=>route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({detail:'temporary read failure'})}));
    const failedRead=page.waitForResponse(r=>new URL(r.url()).pathname===accountsPath&&r.status()===503);
    await pull();await failedRead;
    await statusButton.click();
-   await expect(cachedConnectivity).toHaveText(lastKnownConnection);
+   await expect(cachedConnectivity).toHaveAttribute('aria-label',lastKnownConnection);
    await close();
    await page.waitForTimeout(16_000);
    await expect(trade.locator('.trading-assets')).toHaveAttribute('data-stale','true');
    await statusButton.click();
-   await expect(cachedConnectivity).toHaveText('状态已过期');
+   await expect(cachedConnectivity).toHaveAttribute('aria-label','MT4 状态已过期');
    await expect(cachedConnectivity).toHaveAttribute('data-state','waiting');
    await checkAnimation('waiting');
    await page.emulateMedia({reducedMotion:'reduce'});
@@ -850,9 +894,22 @@ const server = http.createServer(async (req, res) => {
    await shotGlow();
    await shot('header-connected');
    await choose.click();
-   const connectivity=mode=>dialog().getByRole('status',{name:new RegExp(`${mode} MT4`)});
-   await expect(connectivity('模拟')).toHaveText('已连接');
-   await expect(connectivity('实盘')).toHaveText('已连接');
+   const expectSelectedRow = async mode => {
+    const rows = dialog().locator('.trading-account-choice');
+    await expect(dialog().getByRole('radio',{name:new RegExp(mode)})).toBeChecked();
+    const selection = await rows.evaluateAll(items => items.map(row => ({
+     checked: row.querySelector('[role=radio]').getAttribute('aria-checked') === 'true',
+     background: getComputedStyle(row).backgroundColor,
+    })));
+    assert.equal(selection.filter(row=>row.checked).length,1,'exactly one account row is selected');
+    assert.notEqual(selection.find(row=>row.checked).background,'rgba(0, 0, 0, 0)','the selected account row is highlighted');
+    assert(selection.filter(row=>!row.checked).every(row=>row.background==='rgba(0, 0, 0, 0)'),
+     'trade-permission switches do not highlight unselected account rows');
+   };
+   await expectSelectedRow('模拟');
+   const connectivity = mode => dialog().getByRole('radio',{name:new RegExp(mode)}).locator('.trading-connection-lamp');
+   await expect(connectivity('模拟')).toHaveAttribute('aria-label','MT4 已连接');
+   await expect(connectivity('实盘')).toHaveAttribute('aria-label','MT4 已连接');
    for (const [theme,muted,liveColors,demoColors] of [
     ['light','rgb(83, 96, 117)',['rgb(117, 83, 27)','rgb(247, 236, 212)'],['rgb(76, 96, 117)','rgb(232, 238, 244)']],
     ['dark','rgb(161, 173, 191)',['rgb(232, 203, 141)','rgb(58, 48, 32)'],['rgb(195, 209, 225)','rgb(41, 53, 68)']],
@@ -878,24 +935,27 @@ const server = http.createServer(async (req, res) => {
      const broker=row.querySelector('.trading-account-broker').getBoundingClientRect();
      const login=row.querySelector('.trading-account-login').getBoundingClientRect();
      const tags=row.querySelector('.trading-account-details .trading-account-tags').getBoundingClientRect();
-     const connection=row.parentElement.querySelector('.trading-account-connectivity').getBoundingClientRect();
+     const permission=row.parentElement.querySelector('[role=switch]').getBoundingClientRect();
      const right=row.parentElement.getBoundingClientRect().right;
      return {twoLines:broker.bottom<=login.top+1 && tags.top<login.bottom && tags.bottom>login.top,
-      visible:tags.right<=right+1 && connection.right<=right+1};
+      visible:tags.right<=right+1 && permission.right<=right+1};
     }));
     assert(geometry.every(row=>row.twoLines&&row.visible),`account rows fit at ${width}px: ${JSON.stringify(geometry)}`);
     await shot(`connection-${width}`);
    }
    live.snapshot.broker_online=false;
    await refreshAccountRead();
-   await expect(connectivity('实盘')).toHaveText('已连接');
+   await expect(connectivity('实盘')).toHaveAttribute('aria-label','MT4 已连接');
    await refreshAccountRead();
-   await expect(connectivity('实盘')).toHaveText('连接异常');
+   await expect(connectivity('实盘')).toHaveAttribute('aria-label','MT4 连接异常');
    await dialog().getByRole('radio',{name:/实盘/}).click();
    await expect(choose.locator('.trading-account-login')).toHaveText(live.display_login);
    await checkAnimation('issue');
    await expect(choose.locator('.trading-channel')).toHaveAttribute('data-enabled','false');
    await choose.click();
+   await expect(dialog().getByRole('switch',{name:/模拟.*交易许可/})).toBeChecked();
+   await expectSelectedRow('实盘');
+   await expect(dialog().getByText(/^(已连接|已断开|连接异常|状态已过期)$/)).toHaveCount(0);
    await expect(dialog().getByRole('radio',{name:/实盘/}).locator('.trading-connection-lamp')).toHaveAttribute('data-state','issue');
    for (const theme of ['light','dark']) {
     await page.locator('.mobile-app').evaluate((el,value)=>el.dataset.theme=value,theme);
@@ -904,20 +964,20 @@ const server = http.createServer(async (req, res) => {
    await page.locator('.mobile-app').evaluate(el=>el.dataset.theme='light');
    live.snapshot.broker_online=true;
    await refreshAccountRead();
-   await expect(connectivity('实盘')).toHaveText('连接中');
+   await expect(connectivity('实盘')).toHaveAttribute('aria-label','MT4 连接中');
    await refreshAccountRead();
-   await expect(connectivity('实盘')).toHaveText('已连接');
+   await expect(connectivity('实盘')).toHaveAttribute('aria-label','MT4 已连接');
    connectionCaptureOverride.set(live.id,Date.now()-31_000);
    await refreshAccountRead();
-   await expect(connectivity('实盘')).toHaveText('已断开');
+   await expect(connectivity('实盘')).toHaveAttribute('aria-label','MT4 已断开');
    connectionCaptureOverride.delete(live.id);
    await refreshAccountRead();
-   await expect(connectivity('实盘')).toHaveText('连接中');
+   await expect(connectivity('实盘')).toHaveAttribute('aria-label','MT4 连接中');
    await refreshAccountRead();
-   await expect(connectivity('实盘')).toHaveText('已连接');
+   await expect(connectivity('实盘')).toHaveAttribute('aria-label','MT4 已连接');
    await context.setOffline(true);
    await page.evaluate(()=>dispatchEvent(new Event('offline')));
-   await expect(connectivity('实盘')).toHaveText('网络中断，状态待确认');
+   await expect(connectivity('实盘')).toHaveAttribute('aria-label','MT4 网络中断，状态待确认');
    await expect(connectivity('实盘')).toHaveAttribute('data-state','waiting');
    assert.deepEqual(errors,[]);
    console.log('MT4 connection and stale snapshot acceptance passed: stale overview dims, refresh restores values, permission stays separate, 30s offline threshold, two-snapshot recovery, connection issue and app offline');
@@ -1004,13 +1064,47 @@ const server = http.createServer(async (req, res) => {
    console.log('Mobile release passed');
    return;
   }
-  if ((process.env.MOBILE_TRANSFER_ONLY || process.env.MOBILE_SCALE_ONLY)) {
+  if ((process.env.MOBILE_TRANSFER_ONLY || process.env.MOBILE_SCALE_ONLY || process.env.MOBILE_PLAN_LAYOUT_ONLY)) {
    page.setDefaultTimeout(7000);
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
    await trade.getByRole('tab',{name:'计划',exact:true}).click();
    await screens('list');
    await trade.locator('.plan-list button').first().click();
    const button=name=>dialog().getByRole('button',{name});
+   if(process.env.MOBILE_PLAN_LAYOUT_ONLY){
+    const identity=planPage.locator('.trading-plan-subtitle .trading-account-name');
+    await expect(identity.locator('.trading-account-broker')).toHaveText(account.identity.broker);
+    await expect(identity.locator('.trading-account-login')).toHaveText(account.display_login);
+    await expect(identity.locator('[data-kind=mode]')).toContainText('模拟');
+    await expect(identity.locator('.trading-channel')).toHaveAttribute('data-enabled','true');
+    const assertIdentityLines=async()=>{
+     const geometry=await identity.evaluate(el=>{
+      const broker=el.querySelector('.trading-account-heading').getBoundingClientRect();
+      const details=el.querySelector('.trading-account-details').getBoundingClientRect();
+      return {separate:broker.bottom<=details.top+1,overflow:el.scrollWidth<=el.clientWidth+1};
+     });
+     assert(geometry.separate&&geometry.overflow,'account identity stays on two lines: '+JSON.stringify(geometry));
+    };
+    await assertIdentityLines();
+    await shot('plan-header-identity');
+    await button('管理持仓').click();
+    const holdings=dialog().getByRole('region',{name:'关联券商订单'});
+    await expect(holdings.locator('.holding-total')).toContainText('+45.00');
+    await expect(holdings.locator('.holding-total')).toContainText('1 笔 · 0.20 手');
+    await expect(button('批量转交')).toHaveCount(0);
+    await shot('plan-positions-layout');
+    for(const [width,font,theme] of [[320,14,'light'],[375,14,'light'],[412,14,'dark'],[375,21,'dark']]){
+     await page.setViewportSize({width,height:width===320?640:width===412?915:812});
+     await page.evaluate(({font,theme})=>{document.querySelector('.mobile-app').dataset.theme=theme;document.documentElement.style.fontSize=font+'px';},{font,theme});
+     const subtitle=planPage.locator('.trading-plan-subtitle > span:last-child:not(.trading-account-name)');
+     assert.equal(await subtitle.evaluate(el=>getComputedStyle(el).whiteSpace),'nowrap',
+      'secondary plan pages keep the heading explanation on one line');
+     await shot('plan-positions-'+width+'-'+font+'-'+theme);
+    }
+    assert.deepEqual(errors,[]);
+    console.log('Plan identity and holdings layout passed at 320/375/412px, light/dark and 150% text.');
+    return;
+   }
    if(process.env.MOBILE_OVERVIEW_ONLY){
     if(process.env.MOBILE_PAGED_PLAN){
      await button(/管理持仓.*有效止损/).click();
@@ -1039,6 +1133,15 @@ const server = http.createServer(async (req, res) => {
     }
     await expect(dialog()).toContainText('平原仓 50%');
     await expect(dialog()).toContainText('平仓 0.05 手');
+    const identity = planPage.locator('.trading-plan-subtitle .trading-account-name');
+    await expect(identity.locator('.trading-account-broker')).toHaveText(account.identity.broker);
+    await expect(identity.locator('.trading-account-login')).toHaveText(account.display_login);
+    await expect(identity.locator('[data-kind=currency]')).toBeVisible();
+    assert(await identity.evaluate(el => {
+     const broker = el.querySelector('.trading-account-heading').getBoundingClientRect();
+     const details = el.querySelector('.trading-account-details').getBoundingClientRect();
+     return broker.bottom <= details.top && details.right <= el.parentElement.getBoundingClientRect().right + 1;
+    }), 'the plan title is followed by a two-line account identity');
     await screens('main');
     await context.setOffline(true);await page.evaluate(()=>dispatchEvent(new Event('offline')));
     await expect(dialog()).toContainText('上次记录');
@@ -1083,6 +1186,8 @@ const server = http.createServer(async (req, res) => {
     await button(/管理持仓.*有效止损/).click();
     await expect(dialog().getByRole('region',{name:'关联券商订单'})).toBeVisible();
     await expect(dialog()).toContainText('0.00300');
+    await expect(button('批量转交')).toHaveCount(0);
+    await shot('positions-review');
     await screens('positions');
     await dialog().getByRole('region',{name:'关联券商订单'}).getByRole('button').first().click();
     await expect(dialog()).toContainText('修改');
@@ -1135,7 +1240,7 @@ const server = http.createServer(async (req, res) => {
     return;
    }
    await button('管理持仓').click();
-   await button('批量转交').click();
+   await button('转交管理').click();
    if(process.env.MOBILE_SCALE_ONLY){
     await dialog().getByLabel('同向加仓一次').check();
     for(const [label,value] of [['加仓触发值','1.3'],['加仓手数','0.05'],['加仓止损','1.102'],['组风险上限','80'],
@@ -2730,27 +2835,27 @@ const server = http.createServer(async (req, res) => {
   await choose.click();
   await expect(dialog().getByRole('radio', {name:/模拟/})).toBeChecked();
   await expect(liveSwitch()).not.toBeChecked();
-  const connectivity = mode => dialog().getByRole('status', {name:new RegExp(`${mode} MT4`)});
-  await expect(connectivity('模拟')).toHaveText('已连接');
-  await expect(connectivity('实盘')).toHaveText('已连接');
+  const connectivity = mode => dialog().getByRole('radio',{name:new RegExp(mode)}).locator('.trading-connection-lamp');
+  await expect(connectivity('模拟')).toHaveAttribute('aria-label','MT4 已连接');
+  await expect(connectivity('实盘')).toHaveAttribute('aria-label','MT4 已连接');
   live.snapshot.broker_online = false;
   await refreshAccountRead();
-  await expect(connectivity('实盘')).toHaveText('已连接');
+  await expect(connectivity('实盘')).toHaveAttribute('aria-label','MT4 已连接');
   await refreshAccountRead();
-  await expect(connectivity('实盘')).toHaveText('连接异常');
+  await expect(connectivity('实盘')).toHaveAttribute('aria-label','MT4 连接异常');
   live.snapshot.broker_online = true;
   await refreshAccountRead();
-  await expect(connectivity('实盘')).toHaveText('连接中');
+  await expect(connectivity('实盘')).toHaveAttribute('aria-label','MT4 连接中');
   await refreshAccountRead();
-  await expect(connectivity('实盘')).toHaveText('已连接');
+  await expect(connectivity('实盘')).toHaveAttribute('aria-label','MT4 已连接');
   connectionCaptureOverride.set(live.id, Date.now() - 31_000);
   await refreshAccountRead();
-  await expect(connectivity('实盘')).toHaveText('已断开');
+  await expect(connectivity('实盘')).toHaveAttribute('aria-label','MT4 已断开');
   connectionCaptureOverride.delete(live.id);
   await refreshAccountRead();
-  await expect(connectivity('实盘')).toHaveText('连接中');
+  await expect(connectivity('实盘')).toHaveAttribute('aria-label','MT4 连接中');
   await refreshAccountRead();
-  await expect(connectivity('实盘')).toHaveText('已连接');
+  await expect(connectivity('实盘')).toHaveAttribute('aria-label','MT4 已连接');
   live.blockers = ['ACCOUNT_DISABLED'];
   for (const width of [320, 375, 412]) for (const font of [14, 21]) {
    await page.setViewportSize({ width, height: 812 });
@@ -2779,7 +2884,7 @@ const server = http.createServer(async (req, res) => {
   await liveSwitch().click();
   await dialog().getByRole('button', {name:'确认启用实盘交易'}).click();
   await expect(liveSwitch()).toBeChecked();
-  await expect(connectivity('实盘')).toHaveText('已连接');
+  await expect(connectivity('实盘')).toHaveAttribute('aria-label','MT4 已连接');
   await expect(dialog().getByRole('radio', {name:/模拟/})).toBeChecked();
   await liveSwitch().click();
   await dialog().getByRole('button', {name:'确认关闭实盘交易'}).click();

@@ -11,16 +11,15 @@
 .trading-plan-heading h1 { overflow-wrap: anywhere; }
 .trading-plan-heading h1:focus { outline: none; }
 .trading-plan-subtitle { color: var(--muted); font-size: .84rem; overflow-wrap: anywhere; }
-.trading-plan-heading .trading-account-name { gap: 2px; }
+.trading-plan-heading .trading-account-name { display: inline-grid; max-width: 100%; gap: 2px; }
 .trading-plan-heading .trading-account-broker { font-size: .86rem; }
-.trading-plan-heading .trading-account-name { display: inline-flex; align-items: baseline; flex-wrap: nowrap; min-width: 0; max-width: 100%; gap: 2px; white-space: nowrap; overflow: hidden; }
-.trading-plan-heading .trading-account-heading,
-.trading-plan-heading .trading-account-details { display: inline-flex; align-items: center; flex-wrap: nowrap; min-width: 0; flex-shrink: 0; }
-.trading-plan-heading .trading-account-heading { flex-shrink: 0; }
-.trading-plan-heading .trading-account-broker,
-.trading-plan-heading .trading-account-login { white-space: nowrap; }
-.trading-plan-heading .trading-account-tags [data-kind="currency"] { display: none; }
-.trading-plan-heading .trading-plan-subtitle > span:last-child:not(.trading-account-name) { display: inline; }
+.trading-plan-heading .trading-plan-subtitle > span:last-child:not(.trading-account-name) {
+  display: block;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .trading-plan-scroll { padding-block: 14px max(18px, env(safe-area-inset-bottom)); }
 .trading-plan-footer { flex: none; background: var(--bg); }
 .trading-plan-footer:not(:empty) {

@@ -686,10 +686,6 @@ export default function TradingPage({ online, target, session, openChart }: { on
                 onCheckedChange={next => {
                   setSwitchError(""); setSwitchRequest({ accountId: a.id, enabled: next, key: crypto.randomUUID() });
                 }} />
-              <span className="trading-account-connectivity" data-state={rowConnection.state}
-                role="status" aria-label={`${accountMode(a)} ${rowConnection.label}`}>
-                {rowConnection.label.replace(/^MT4 /, "")}
-              </span>
             </label>}
           </div>;
         })}

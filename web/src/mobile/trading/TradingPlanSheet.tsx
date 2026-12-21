@@ -286,13 +286,12 @@ export default function TradingPlanSheet({ cached,online,page,params,footer,sour
   const positions = review?.orders.filter(order => order.status === "position") ?? [];
   const canTransfer = !!(manage && !terminal && plan.state !== "archived" && !unapprovedRevision);
   if(page === "positions")return <div className="mobile-trading plan-sheet">
-    {!!positions.length ? <>
+    {positions.length > 0 ?
       <PlanHoldings cached={cached} plan={plan} currency={currency} orders={positions} sourceNames={sourceNames}
       expansion={holdingExpansion} entryKey={holdingKey}
       disabled={disabled||busy} openOrder={openOrder} openPlan={openPlan}
       transfer={canTransfer?(ticket)=>manage!(ticket ? "transfer" : "join",ticket):undefined} history={()=>navigate("timeline")}/>
-      {canTransfer && <Button variant="outline" disabled={disabled||busy} onClick={()=>manage!("transfer")}>批量转交</Button>}
-    </> : <p role="status" className="plan-sheet-muted">当前没有可核实的托管持仓，请返回计划详情查看状态。</p>}
+    : <p role="status" className="plan-sheet-muted">当前没有可核实的托管持仓，请返回计划详情查看状态。</p>}
   </div>;
 
   if(page === "versions")return <div className="mobile-trading plan-sheet plan-sheet-subpage">

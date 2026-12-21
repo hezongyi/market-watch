@@ -9,10 +9,11 @@
 }
 .oms-holdings {
   display:grid; grid-template-columns:minmax(0,1fr); gap:14px;
-  .holding-total { padding:16px; }
+  .holding-total { padding:17px; }
   .holding-total div,header,dl div { display:flex; justify-content:space-between; align-items:center; gap:4px; flex-wrap:wrap; }
-  .holding-total strong { font-size:2.12em; }
-  .holding-total div { margin:6px 0; }
+  .holding-total strong { font-size:2.15em; line-height:1.25; letter-spacing:-.03em; }
+  .holding-total div { margin-block:10px; column-gap:12px; }
+  .holding-total div > span { margin-inline-start:auto; }
   small,dt { display:block; font-size:.9em; color:var(--muted); }
   header { margin:0 2px -8px; }
   summary { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:12px 0; cursor:pointer; }
