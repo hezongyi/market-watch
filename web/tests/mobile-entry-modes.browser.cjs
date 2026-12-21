@@ -178,7 +178,7 @@ const server = http.createServer(async (req, res) => {
       await editor.getByLabel('挂单目标价', {exact:true}).fill('1.09900');
       await editor.getByLabel('初始止损（必填）').fill('1.09800');
       await editor.getByLabel('止盈（选填）').fill('1.10500');
-      await editor.getByLabel('手数', {exact:true}).fill('0.05');
+      await editor.getByLabel('手数上限', {exact:true}).fill('0.05');
       await expect(editor.getByText(/止盈手数|市价拆票/)).toHaveCount(0);
       await reviewPlan().click();
       await expect(editor).toHaveAccessibleName('审阅计划');
@@ -222,7 +222,7 @@ const server = http.createServer(async (req, res) => {
         await picker.getByRole('button', {name:'使用这条线'}).click();
         await expect(editor.getByRole('button', {name:'查看或修改趋势线'})).toBeVisible();
         await editor.getByRole('button', {name:'保存计划',exact:true}).click();
-        await expect(dialog().getByText('待加入持仓', {exact:true})).toBeVisible();
+        await expect(page.getByRole('region',{name:'计划状态'}).getByText('待加入持仓', {exact:true})).toBeVisible();
         const [rule] = savedPlan.spec.management_rules.rules;
         assert.equal(rule.managed_kind, 'line_above');
         assert.equal(rule.managed_exit.candle.revision_id, 'confirmed-v1');
@@ -301,6 +301,7 @@ const server = http.createServer(async (req, res) => {
     await moduleTrigger('entry').click();
     await editor.getByLabel('挂单目标价', {exact: true}).fill('1.09800');
     await editor.getByLabel('初始止损（必填）', {exact: true}).fill('1.09500');
+    await pick(editor.getByRole('combobox', {name:'手数方式'}), '固定手数');
     await editor.getByLabel('手数', {exact: true}).fill('0.02');
     await expect(editor).toContainText('价格回落到 1.09800 时买入');
     await templateAction.click();
@@ -473,29 +474,29 @@ const server = http.createServer(async (req, res) => {
         }
         await pick(sidePicker, exitOnly ? '空仓' : '多仓');
         await saveManagement.click();
-        await expect(dialog().getByText('待加入持仓', {exact: true})).toBeVisible();
+        await expect(page.getByRole('region',{name:'计划状态'}).getByText('待加入持仓', {exact: true})).toBeVisible();
         assert.equal(savedPlan.spec.steps.length, 0);
         assert.equal(savedPlan.spec.management_rules.rules.length, included.length);
         assert.equal(savedPlan.spec.management_rules.side, exitOnly ? 'sell' : 'buy');
         assert(!requests.some(r => r.path.endsWith('/preview') || r.path.endsWith('/apply')));
-        await expect(dialog().getByRole('button', {name: /批准|启用/})).toHaveCount(0);
+        await expect(page.getByRole('button', {name: /批准|启用/})).toHaveCount(0);
         if (exitOnly) {
-          await dialog().getByRole('button', {name: '关闭', exact: true}).click();
+          await page.getByRole('button', {name: '返回', exact: true}).click();
           account.snapshot.orders = [holding, {...holding, ticket: 'wrong-side', order_type: 'sell', sl: '1.10200'},
             {...holding, ticket: 'wrong-symbol', symbol: 'XAUUSD'}];
           account.page.orders_total = account.snapshot.orders.length;
           await page.reload();
           await plansTab.tap();
           await page.getByRole('button', {name: /待加入持仓/}).click();
-          await expect(dialog().getByText('待加入持仓', {exact: true})).toBeVisible();
-          await dialog().getByRole('button', {name: '编辑草稿'}).click();
+          await expect(page.getByRole('region',{name:'计划状态'}).getByText('待加入持仓', {exact: true})).toBeVisible();
+          await page.getByRole('button', {name: '编辑草稿'}).click();
           await expect(editor).toHaveAccessibleName('编辑计划');
           await expect(symbolPicker.locator('[data-slot="select-value"]')).toHaveText('XAUUSD');
           await expect(sidePicker.locator('[data-slot="select-value"]')).toHaveText('空仓');
           await pick(symbolPicker, 'EURUSD');
           await pick(sidePicker, '多仓');
           await saveManagement.click();
-          await expect(dialog().getByText('待加入持仓', {exact: true})).toBeVisible();
+          await expect(page.getByRole('region',{name:'计划状态'}).getByText('待加入持仓', {exact: true})).toBeVisible();
           assert.equal(savedPlan.spec.management_rules.side, 'buy');
           assert.equal(savedPlan.spec.management_rules.rules[0].value, '2');
           assert.equal(savedPlan.spec.title, 'EURUSD · 多头退出');
@@ -503,26 +504,26 @@ const server = http.createServer(async (req, res) => {
           assert.equal(update.body.plan_id, 'plan-entry');
           assert.equal(update.body.expected_version, 1);
         }
-        await dialog().getByRole('button', {name: '加入持仓', exact: true}).click();
+        await page.getByRole('button', {name: '加入持仓', exact: true}).click();
       }
-      await expect(dialog().getByText('选择持仓', {exact: true})).toBeVisible();
+      await expect(page.getByText('选择持仓', {exact: true})).toBeVisible();
       assert.equal(requests.filter(r => r.path === '/api/trading/plans' && r.method === 'POST').length,
         included.includes('add') ? 0 : exitOnly ? 2 : 1);
       if (exitOnly) {
-        await expect(dialog().getByRole('button', {name: /wrong-side|wrong-symbol/})).toHaveCount(0);
+        await expect(page.getByRole('button', {name: /wrong-side|wrong-symbol/})).toHaveCount(0);
       }
-      await dialog().getByRole('button', {name: /fixture-holding/}).click();
+      await page.getByRole('button', {name: /fixture-holding/}).click();
       if (included.includes('add')) {
-        await dialog().getByLabel('同向加仓一次').check();
-        await fillScale(dialog());
+        await page.getByLabel('同向加仓一次').check();
+        await fillScale(page);
         for (const [label, value] of [['最大点差', '0.00030'], ['最大偏差', '0.00020'],
           ['账户风险上限（USD）', '50'], ['单笔风险上限（USD）', '10']]) {
-          await dialog().getByLabel(label, {exact: true}).fill(value);
+          await page.getByLabel(label, {exact: true}).fill(value);
         }
       }
-      if (included.includes('add')) await reviewPlan(dialog()).click();
-      else await dialog().getByRole('button', {name: /审阅加入.*1 笔/}).click();
-      await expect(dialog().getByRole('button', {name: '批准并启用管理'})).toBeVisible();
+      if (included.includes('add')) await reviewPlan(page).click();
+      else await page.getByRole('button', {name: /审阅加入.*1 笔/}).click();
+      await expect(page.getByRole('button', {name: '批准并启用管理'})).toBeVisible();
       if (!included.includes('add')) {
         const writes = requests.filter(r => r.path === '/api/trading/plans' && r.method === 'POST');
         assert.equal(writes.at(-1).body.plan_id, 'plan-entry');
@@ -532,9 +533,9 @@ const server = http.createServer(async (req, res) => {
       assert(included.includes('add') ? Object.values(savedPlan.spec.positions).includes('fixture-position') :
         Object.values(savedPlan.spec.external).some(position => position.ticket === holding.ticket));
       assert(!requests.some(r => r.path.endsWith('/approve-entry') || r.path.endsWith('/apply') || r.path.endsWith('/commands')));
-      await dialog().getByRole('button', {name: '查看草稿', exact: true}).click();
+      await page.getByRole('button', {name: '查看草稿', exact: true}).click();
       await expect(editor).toHaveCount(0);
-      await dialog().getByRole('button', {name: '关闭', exact: true}).click();
+      await page.getByRole('button', {name: '返回', exact: true}).click();
       await expect(dialog()).toHaveCount(0);
       if (exitOnly) {
         account.snapshot.orders = [holding];
