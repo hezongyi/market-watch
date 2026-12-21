@@ -55,13 +55,13 @@ export default function PlanHoldings({cached,plan,currency,timeline,disabled,ord
     return origin === null ? "外部持仓" : "来源待核对";
   }
   const metrics = <>
-    <span><small>管理持仓</small><b>{qty}</b></span>
-    <span><small>{cached?"快照止损":"有效止损"}</small><b>{orders.length===1?facts[0].sl:"逐笔查看"}</b></span>
+    <span><small>管理持仓</small><strong>{qty}</strong></span>
+    <span><small>{cached?"快照止损":"有效止损"}</small><strong>{orders.length===1?facts[0].sl:"逐笔查看"}</strong></span>
     <span><small>净浮盈亏 · {currency}</small>{pnl}</span>
   </>;
   if(timeline) return openHoldings
-    ? <button className="oms-metrics oms-metrics-link" onClick={openHoldings}>{metrics}<ChevronRight size={16}/></button>
-    : <div className="oms-metrics">{metrics}</div>;
+    ? <button className="metrics plan-holdings-summary" onClick={openHoldings}>{metrics}<ChevronRight size={16}/></button>
+    : <div className="metrics plan-holdings-summary">{metrics}</div>;
   return <section className="oms-holdings" aria-label="关联券商订单">
     <div className="holding-total">
       <small>持仓净浮盈亏 · {currency}</small><div>{pnl}<span>{qty}</span></div>
