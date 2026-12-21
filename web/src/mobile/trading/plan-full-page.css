@@ -66,7 +66,7 @@
 .plan-event-row[data-tone="done"] > svg:first-child { color: var(--up); }
 .plan-event-row[data-tone="review"] > svg:first-child { color: var(--warning); }
 .plan-event-row[data-tone="next"] > svg:first-child { color: var(--accent); }
-.plan-event-row > span { display: grid; gap: 4px; min-width: 0; transform: translateY(4px); }
+.plan-event-row > span { display: grid; gap: 4px; min-width: 0; transform: translateY(6px); }
 .plan-event-row small, .plan-event-row time { color: var(--muted); }
 .plan-watch-progress .plan-event-row time { margin-inline-start: 0; font-size: .84rem; line-height: 1.35; font-variant-numeric: tabular-nums; }
 .plan-event-row small { font-size: .84rem; line-height: 1.4; }
