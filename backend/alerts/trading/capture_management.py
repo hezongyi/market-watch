@@ -278,8 +278,11 @@ def _advance(db, acct, plan, spec, step, state, at):
             return _cancel(db, acct, plan, spec, step, state, live, "expiry" if at >= cutoff else "pause")
         if at >= cutoff:
             plan.state = "expired"
+            newly_expired = state.get("status") != "expired"
             state.update(status="expired", reason="entry_deadline")
-            event(db, acct, "plan_expired", {"existing_positions_unchanged": True}, plan_id=plan.id)
+            if newly_expired:
+                event(db, acct, "plan_expired", {"existing_positions_unchanged": True}, plan_id=plan.id,
+                      key=f"capture-entry-expired:{plan.id}:{plan.approved_version}:{step.id}")
         elif state.get("triggered"):
             state.update(status="needs_review", reason="triggered_while_paused")
         else:

@@ -353,6 +353,34 @@ def test_new_reference_before_dispatch_rejects_stale_entry(capture_setup):
     assert command.state == "rejected"
 
 
+def test_expired_capture_records_one_event_and_notification_across_worker_ticks(capture_setup, monkeypatch):
+    from alerts.storage import Notification
+
+    db, acct, plan, command, _current_sample, observed = capture_setup
+    cutoff = observed - 1
+    revision = db.get(m.Revision, (plan["id"], 1))
+    revision.spec = {**revision.spec, "entry_deadline": cutoff, "expires_at": cutoff}
+    row = db.get(m.Plan, plan["id"])
+    row.state = "expired"
+    command.state = "rejected"
+    monkeypatch.setattr(management, "now_ms", lambda: cutoff + 1)
+
+    management.tick(db, acct)
+    management.tick(db, acct)
+
+    events = db.scalars(select(m.Event).where(
+        m.Event.account_id == acct.id,
+        m.Event.plan_id == row.id,
+        m.Event.kind == "plan_expired",
+    )).all()
+    assert len(events) == 1
+    assert events[0].source_key == f"capture-entry-expired:{row.id}:1:entry"
+    notices = db.scalars(select(Notification).where(
+        Notification.payload["context"]["trading_event_id"].as_string() == events[0].id,
+    )).all()
+    assert len(notices) == 1
+
+
 def test_approved_capture_enqueues_one_broker_stop_with_computed_risk_size(capture_setup, monkeypatch):
     from alerts.storage import now_ms
     from alerts.trading import inputs
