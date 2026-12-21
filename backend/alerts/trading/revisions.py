@@ -355,6 +355,8 @@ def apply(db, acct, plan, q):
         fail("VERSION_CONFLICT", "计划版本已变更，请重新审阅")
     if plan.approved_version == plan.version:
         fail("PLAN_NOT_AMENDABLE", "当前版本已经生效，请保存新草稿后再应用")
+    from .entry_preparation import require_single_entry
+    require_single_entry(PlanSpec.model_validate(revision.spec))
     check = review(db, acct, plan)
     if check["issues"] or check.get("review_digest") != q.review_digest:
         fail("REVIEW_CHANGED", "请重新预览 " + ", ".join(check["issues"] or ["即时执行条件或持仓已变化"]))

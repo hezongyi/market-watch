@@ -17,6 +17,14 @@ WAITABLE = {
 }
 
 
+def require_single_entry(spec: PlanSpec):
+    """Admission only. Previously approved revisions keep their execution contract."""
+    if spec.split_entry or sum(
+        step.intent.action == "open" and step.module != "add" for step in spec.steps
+    ) > 1:
+        fail("SINGLE_ENTRY_REQUIRED", "拆票入场已关闭，请另建单票计划，分批退出可使用平仓规则")
+
+
 def mode(spec):
     if not spec.steps or spec.attached or spec.external or spec.positions:
         return None
@@ -177,6 +185,7 @@ def approve(db, acct, q):
         fail("VERSION_CONFLICT", "计划已更新，请重新审阅")
     if row.approved_version == row.version and prepared(db, row):
         return plan_view(db, row)
+    require_single_entry(spec)
     check = review(db, acct, row)
     if check["issues"]:
         error = check["steps"][-1]["error"]

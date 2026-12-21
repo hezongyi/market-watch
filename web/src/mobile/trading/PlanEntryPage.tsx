@@ -9,7 +9,6 @@ import MobileSelect from "../MobileSelect";
 import MobileSheet from "../MobileSheet";
 import { MobileConfirm, useOverlayBack } from "../WatchOverlays";
 import { displayTime } from "../displayTime";
-import { decimalPlaces } from "./directOpenSizing";
 import { price as formatPrice } from "./format";
 import { PlanSummary } from "./TradingPlanSheet";
 import { exitSteps, type Rule } from "./PositionRules";
@@ -19,9 +18,9 @@ import { EntryCheck, EntryGroup, EntryRow, EntrySectionHead } from "./EntryRows"
 import { PlanModule, PlanRuleModule, scaleSummary, type PlanModuleName } from "./PlanModules";
 import TradingDisclosure from "./TradingDisclosure";
 import type { ManagementPlanDraft } from "./HoldingHandoff";
-import { trading, type Account, type Plan, type Recipe, type Spec, type SplitBudget, type Step } from "./trading";
+import { trading, type Account, type Plan, type Recipe, type Spec, type Step } from "./trading";
 
-type EntryMode = "pending" | "capture" | "split_market";
+type EntryMode = "pending" | "capture";
 
 const symbols = ["EURUSD", "XAUUSD", "USDCAD", "BTCUSD"];
 const defaults: Record<string, { spread: string; deviation: string }> = {
@@ -128,8 +127,6 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   const [pendingKind, setPendingKind] = useState("auto");
   const [sl, setSl] = useState("");
   const [tp, setTp] = useState("");
-  const [tpLots, setTpLots] = useState("");
-  const [splitBudget, setSplitBudget] = useState<SplitBudget>();
   const [lots, setLots] = useState("");
   const [hours, setHours] = useState("24");
   const [days, setDays] = useState("7");
@@ -156,9 +153,8 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   const instrument = instruments.find(i => i.symbol === symbol);
   const captureSource = account.capture_sources?.[symbol];
   const capture = mode === "capture";
-  const splitMarket = mode === "split_market";
   const hasRecentQuote = !!quote && Date.now() >= quote.observed_at && Date.now() - quote.observed_at <= 15_000;
-  const derived = !side ? "" : splitMarket ? side : pendingKind === "auto" ? pendingType(side, target, hasRecentQuote ? quote : undefined)
+  const derived = !side ? "" : pendingKind === "auto" ? pendingType(side, target, hasRecentQuote ? quote : undefined)
     : `${side}_${pendingKind}`;
   const phrase = pendingPhrase(derived, target);
   const selectedTemplate = templates?.find(item => item.template_id === pickedTemplate);
@@ -222,7 +218,6 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
     setTarget("");
     setSl("");
     setTp("");
-    setTpLots("");
     setLots("");
     setRules(rules.map(rule => ({ ...rule, value: rule.unit === "r" ? rule.value : "",
       ...(rule.action === "stop" ? { stop: "" } : {}) })));
@@ -270,7 +265,6 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
       setTemplateMessage(bound);
       return;
     }
-    setTpLots("");
     setTemplateMessage("");
     setSide(nextSide);
     setRecipe(item);
@@ -308,7 +302,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
       if (!captureSource) throw new Error("此品种没有唯一可用的自建行情源");
       if (!(Number(chase) > 0)) throw new Error("请填写最大追入距离（ATR 倍数）");
     } else {
-      if (!splitMarket && !(Number(target) > 0)) throw new Error("请填写挂单目标价");
+      if (!(Number(target) > 0)) throw new Error("请填写挂单目标价");
       if (!(Number(sl) > 0)) throw new Error("请填写初始止损");
     }
     if (!capture && !derived) throw new Error("请选择挂单方式");
@@ -341,38 +335,19 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
       };
     } else {
       if (until <= deadline) throw new Error("管理天数须覆盖入场有效期");
-      const entryPrice = splitMarket ? (hasRecentQuote ? quote?.[side === "buy" ? "ask" : "bid"] : undefined) : target;
-      if (!entryPrice) throw new Error("等待券商最新市价，收到后可保存参考价");
-      const split = splitMarket || !!tpLots.trim();
-      if (split && recipe) throw new Error("请先清除模板，再设置拆票入场");
-      const openingAlias = split ? "entry-remainder" : "entry";
       const intent = { action: "open" as const, symbol, rule_version: instrument.version, order_type: derived,
-        lots, price: entryPrice, sl, max_spread: spread, max_deviation: deviation, max_loss_usd: loss };
+        lots, price: target, sl, max_spread: spread, max_deviation: deviation, max_loss_usd: loss };
       const opening: Step[] = [{ id: "entry", module: "entry", intent: {...intent, ...(tp ? {tp} : {})} }];
-      if (split) {
-        if (!(Number(tp) > 0)) throw new Error("请填写第一张票的券商止盈价");
-        const lotStep = Number(instrument.lot_step);
-        const total = Number(lots) / lotStep, first = Number(tpLots) / lotStep;
-        if (!(Number(tpLots) >= Number(instrument.lot_min)) || !(first < total)
-          || Math.abs(total - Math.round(total)) > 1e-6 || Math.abs(first - Math.round(first)) > 1e-6) {
-          throw new Error("止盈手数须小于总手数，两者都要符合券商步长");
-        }
-        const remainder = ((Math.round(total) - Math.round(first)) * lotStep).toFixed(decimalPlaces(instrument.lot_step));
-        if (Number(remainder) < Number(instrument.lot_min)) throw new Error("余量小于券商最小手数");
-        opening[0].intent.lots = tpLots;
-        opening.push({id: openingAlias, module: "entry", intent: {...intent, lots: remainder}});
-      }
       const exits = exitSteps(rules, { symbol, rule_version: instrument.version, max_spread: spread,
-        max_deviation: deviation, max_loss_usd: loss }, openingAlias);
+        max_deviation: deviation, max_loss_usd: loss }, "entry");
       spec = {
         schema_version: 2,
-        ...(split ? {split_entry: "broker_tp_v1" as const} : {}),
-        title: title.trim() || (recipe ? `${symbol} · ${recipe.name}` : `${symbol} · ${side === "buy" ? "买入" : "卖出"}${splitMarket ? "市价拆票" : split ? "拆票挂单" : "挂单"}`),
+        title: title.trim() || (recipe ? `${symbol} · ${recipe.name}` : `${symbol} · ${side === "buy" ? "买入" : "卖出"}挂单`),
         entry_deadline: deadline, expires_at: until, max_account_risk_usd: risk, notify_ntfy: true,
         steps: opening,
       };
       for (const row of exits) spec.steps.push({ ...row, module: row.intent.action === "modify" ? "protection" : "exit" });
-      if (scale) addScale(spec, openingAlias, { symbol, order_type: side, open_price: entryPrice, position: { initial_sl: sl } },
+      if (scale) addScale(spec, "entry", { symbol, order_type: side, open_price: target, position: { initial_sl: sl } },
         scale, instrument.version, spread, deviation, loss);
       if (recipe) {
         const bound = recipe.body.steps[0]?.module === "entry" ? spec.steps : exits;
@@ -408,7 +383,6 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
     if (preview.issues.length) {
       throw new Error(preview.steps?.find(s => s.error?.message)?.error?.message || preview.issues.join("、"));
     }
-    setSplitBudget(preview.split_budget);
     setStage("review");
   }
 
@@ -516,12 +490,6 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   if (stage === "review" && plan) {
     return layout(<div className="mobile-trading">
       <PlanSummary spec={plan.spec} />
-      {splitBudget?.status === "estimated" && <dl className="mobile-facts" aria-label="拆票风险核算">
-        <div><dt>两笔初始风险</dt><dd>{formatPrice(splitBudget.initial_risk_usd)} USD</dd></div>
-        <div><dt>含现有敞口的账户风险</dt><dd>{formatPrice(splitBudget.account_risk_usd)} USD</dd></div>
-        <div><dt>预计保证金</dt><dd>{formatPrice(splitBudget.margin)} {splitBudget.currency}</dd></div>
-      </dl>}
-      {splitBudget?.status === "awaiting_snapshot" && <p className="more-description">等待最新券商快照，发送首张票前核算两笔合计风险和保证金。</p>}
       {!result && <p className="more-description">
         {plan.approved_version ? "已批准。启动值守后，OMS 会按批准的规则等待执行条件。"
           : "批准后锁定本版规则。可稍后在计划页启动值守。"}
@@ -536,7 +504,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   const hasRules = entryEnabled || rules.length > 0 || !!scale;
   const scopeReady = !!symbol && !!side;
   const entrySummary = entryEnabled ? [
-    capture ? `${timeframe} 回撤做空` : splitMarket ? "市价拆票" : phrase || "挂单入场",
+    capture ? `${timeframe} 回撤做空` : phrase || "挂单入场",
     lots && `${lots} 手`,
   ].filter(Boolean).join(" · ") : undefined;
   function submit(review: boolean) {
@@ -585,9 +553,8 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
                 }
                 editEntry(setMode, v as EntryMode);
                 if (v === "capture") setSide("sell");
-                if (v === "split_market") setHours("1");
                 setStage("form");
-              }} items={[{ value: "pending", label: "挂单入场" }, { value: "split_market", label: "市价拆票" },
+              }} items={[{ value: "pending", label: "挂单入场" },
                 { value: "capture", label: "条件值守 · 回撤做空" }]} /></Field>
           {capture ? <>
             <div className="trading-field-pair">
@@ -598,7 +565,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
             </div>
             {field("plan-lots", "手数上限", lots, setLots)}
           </> : <>
-            {!splitMarket && <>{field("plan-target", "挂单目标价", target, setTarget)}
+            {field("plan-target", "挂单目标价", target, setTarget)}
             <Field><FieldLabel htmlFor="plan-pending-kind">挂单方式</FieldLabel>
               <MobileSelect id="plan-pending-kind" label="挂单方式" disabled={busy || !side} value={pendingKind}
                 onChange={v => editEntry(setPendingKind, v)} items={[
@@ -606,27 +573,24 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
                   ...(side ? [{ value: "limit", label: pendingSide[`${side}_limit`] },
                     { value: "stop", label: pendingSide[`${side}_stop`] }] : []),
                 ]} />
-            </Field></>}
+            </Field>
             <div className="trading-field-pair">
               {field("plan-sl", "初始止损（必填）", sl, setSl)}
-              {field("plan-tp", splitMarket ? "券商止盈价" : "止盈（选填）", tp, setTp, splitMarket)}
+              {field("plan-tp", "止盈（选填）", tp, setTp, false)}
             </div>
             <div className="trading-field-pair">
               {field("plan-lots", "手数", lots, setLots)}
-              {(splitMarket || tp && !recipe) && field("plan-tp-lots", splitMarket ? "止盈手数" : "止盈手数（选填）", tpLots, setTpLots, splitMarket)}
             </div>
-            {(splitMarket || tp && tpLots) && <p className="more-description">拆成两张票。第一张由券商止盈，余量使用计划里的保护、加仓和平仓规则。</p>}
           </>}
           <div className="plan-entry-callout" aria-live="polite">
-            <strong>{capture ? `条件值守 · ${timeframe} 前低下方自动挂空` : splitMarket ? "市价参考" : "挂单方式"}</strong>
+            <strong>{capture ? `条件值守 · ${timeframe} 前低下方自动挂空` : "挂单方式"}</strong>
             {capture ? <p>前一根收盘低点下方挂空，高点上方止损，两侧各留 0.3 × ATR14。
               {timeframe === "M1" && " M1 仅用于模拟账户快速验收。"} {!captureSource && " 此品种没有唯一可用的自建行情源。"}</p>
-              : splitMarket ? <p>保存草稿时锁定参考价，两张票均须满足批准的成交偏差。</p>
               : <p>{phrase || (hasRecentQuote ? "填写方向与目标价，或手动选择挂单方式。" : "暂无最新报价，请手动选择挂单方式。")}</p>}
             {hasRecentQuote && quote && <small>Bid {formatPrice(quote.bid)} · Ask {formatPrice(quote.ask)} · {quote.observed_at ? displayTime(quote.observed_at, true) : "时间未知"}</small>}
           </div>
           <div className="trading-field-pair">
-            <Field><FieldLabel htmlFor="plan-hours">{splitMarket ? "入场有效（小时）" : "挂单有效（小时）"}</FieldLabel><MobileSelect id="plan-hours" disabled={busy} label={splitMarket ? "入场有效小时" : "挂单有效小时"}
+            <Field><FieldLabel htmlFor="plan-hours">挂单有效（小时）</FieldLabel><MobileSelect id="plan-hours" disabled={busy} label="挂单有效小时"
               value={hours} onChange={v => editEntry(setHours, v)} items={hoursOptions.map(v => ({ value: v, label: v + " 小时" }))} /></Field>
             <Field><FieldLabel htmlFor="plan-days">成交后管理天数</FieldLabel><MobileSelect id="plan-days" disabled={busy} label="成交后管理天数"
               value={days} onChange={v => edit(setDays, v)} items={dayOptions.map(v => ({ value: v, label: v + " 天" }))} /></Field>
@@ -657,7 +621,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
             选择原仓并设置加仓
           </Button> : capture ? <p className="more-description">回撤捕捉成交后，可为持仓另设加仓规则。</p> : !side ?
             <p className="more-description">请先选择持仓方向。</p> :
-            <ScaleInRules key={symbol + side + String(!!scale)} order={{ symbol, order_type: side, open_price: splitMarket && quote ? quote[side === "buy" ? "ask" : "bid"] : target, position: { initial_sl: sl } }}
+            <ScaleInRules key={symbol + side + String(!!scale)} order={{ symbol, order_type: side, open_price: target, position: { initial_sl: sl } }}
               disabled={busy} valueAtStart={scale} change={editScale} />}
         </PlanModule>
         <PlanRuleModule name="exit" rules={rules} change={editRules}

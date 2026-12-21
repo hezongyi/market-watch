@@ -674,7 +674,9 @@ def idempotent(db, acct, query, operation, *, operation_name=None):
 
 
 def save_plan(db, acct, q):
-    from .entry_preparation import mode
+    from .entry_preparation import mode, require_single_entry
+
+    require_single_entry(q.spec)
 
     existing = plan(db, acct, q.plan_id, lock=True) if q.plan_id else None
     isolated_draft = mode(q.spec) and (existing is None or (
@@ -908,6 +910,8 @@ def approve_plan(db, acct, q):
         fail("VERSION_CONFLICT", "Confirmation must match the reviewed version and digest")
     if row.approved_version == q.version:
         return plan_view(db, row)
+    from .entry_preparation import require_single_entry
+    require_single_entry(PlanSpec.model_validate(rev.spec))
     if row.approved_version and row.approved_version != q.version:
         fail("APPROVAL_IN_USE", "Create a separate plan while an approved revision has exposure")
     if rev.spec.get("schema_version") == 2:

@@ -439,7 +439,8 @@ export default function TradingPlanSheet({ cached,online,page,params,footer,sour
         onClick={() => batch ? manage?.(reviewing || pendingAmendment ? "review" : "edit") : navigate("edit")}>
         {pendingAmendment ? "核对批准结果" : reviewing ? "审阅修改" : "调整计划"}
       </Button>}
-      {waitingForApproval && !reviewing && <Button disabled={(deferredDraft ? draftDisabled : disabled) || busy || (!deferredDraft && needsCheck)} onClick={() => void act("approve", async key => {
+      {waitingForApproval && plan.spec.split_entry && <p>拆票入场已关闭，请归档后另建单票计划。</p>}
+      {waitingForApproval && !plan.spec.split_entry && !reviewing && <Button disabled={(deferredDraft ? draftDisabled : disabled) || busy || (!deferredDraft && needsCheck)} onClick={() => void act("approve", async key => {
         if (deferredDraft) {
           updated(await trading.approveEntry(accountId, plan, key));
           return;

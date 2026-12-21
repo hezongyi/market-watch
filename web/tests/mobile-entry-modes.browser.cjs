@@ -175,25 +175,16 @@ const server = http.createServer(async (req, res) => {
       await pick(symbolPicker, 'EURUSD');
       await pick(sidePicker, '多仓');
       await moduleTrigger('entry').click();
-      await pick(editor.getByRole('combobox', {name:'入场方式'}), '市价拆票');
+      await editor.getByLabel('挂单目标价', {exact:true}).fill('1.09900');
       await editor.getByLabel('初始止损（必填）').fill('1.09800');
-      await editor.getByLabel('券商止盈价').fill('1.10500');
+      await editor.getByLabel('止盈（选填）').fill('1.10500');
       await editor.getByLabel('手数', {exact:true}).fill('0.05');
-      await editor.getByLabel('止盈手数', {exact:true}).fill('0.05');
-      await reviewPlan().click();
-      await expect(editor.getByRole('alert')).toContainText('止盈手数须小于总手数');
-      await editor.getByLabel('止盈手数', {exact:true}).fill('0.02');
+      await expect(editor.getByText(/止盈手数|市价拆票/)).toHaveCount(0);
       await reviewPlan().click();
       await expect(editor).toHaveAccessibleName('审阅计划');
-      await expect(editor.getByRole('heading', {name:/券商止盈票 · EURUSD/})).toBeVisible();
-      await expect(editor.getByRole('heading', {name:/余量票 · EURUSD/})).toBeVisible();
-      await expect(editor.locator('[aria-label="拆票风险核算"]')).toContainText('50 USD');
-      const [tp,remainder] = savedPlan.spec.steps;
-      assert.equal(tp.intent.lots, '0.02');
-      assert.equal(tp.intent.tp, '1.10500');
-      assert.equal(remainder.intent.lots, '0.03');
-      assert.equal(remainder.intent.tp, undefined);
-      assert.equal(tp.intent.sl, remainder.intent.sl);
+      assert.equal(savedPlan.spec.steps.length, 1);
+      assert.equal(savedPlan.spec.steps[0].intent.tp, '1.10500');
+      assert.equal(savedPlan.spec.steps[0].intent.lots, '0.05');
       await editor.getByRole('button', {name:'批准计划',exact:true}).click();
       await expect(editor.getByRole('button', {name:'启动值守'})).toBeVisible();
       assert(!requests.some(r => r.path === '/api/trading/control' || r.path === '/api/trading/commands'));
@@ -201,7 +192,7 @@ const server = http.createServer(async (req, res) => {
       await expect(editor.getByRole('status')).toContainText('已启动');
       assert.equal(requests.filter(r => r.path === '/api/trading/control').length, 1);
       assert.deepEqual(errors, []);
-      console.log('split entry mobile review, approval and explicit supervision passed');
+      console.log('single entry mobile review, approval and explicit supervision passed');
       return;
     }
     if (process.env.MOBILE_MANAGED_EXIT_ONLY === '1') {

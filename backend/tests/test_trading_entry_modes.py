@@ -69,13 +69,39 @@ def split_spec(*, pending=False):
                        dict(id="remainder", module="entry", intent=remainder)])
 
 
+@pytest.mark.parametrize("pending", [True, False])
+def test_split_admission_closed(database, account_id, pending):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        body = split_spec(pending=pending)
+        with pytest.raises(CapabilityError) as exc:
+            service.save_plan(db, acct, s.SavePlan(account_id=acct.id, expected_version=0,
+                idempotency_key="new-split", spec=body))
+        assert exc.value.code == "SINGLE_ENTRY_REQUIRED"
+        draft = prepare_split(db, acct, body)
+        with pytest.raises(CapabilityError) as exc:
+            entry_preparation.approve(db, acct, s.ApprovePlan(account_id=acct.id, plan_id=draft["id"],
+                version=1, digest=draft["digest"], idempotency_key="old-split"))
+        assert exc.value.code == "SINGLE_ENTRY_REQUIRED"
+        assert not db.scalar(select(m.Command))
+
+
 def prepare_split(db, acct, body):
+    # Emulate a persisted draft from before single-entry admission.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(entry_preparation, "require_single_entry", lambda spec: None)
+        return legacy_save(db, acct, body)
+
+
+def legacy_save(db, acct, body):
     return service.save_plan(db, acct, s.SavePlan(account_id=acct.id, expected_version=0,
         idempotency_key="split-draft", spec=body))
 
 
 def start_split(db, acct, draft):
-    approved = entry_preparation.approve(db, acct, s.ApprovePlan(account_id=acct.id, plan_id=draft["id"],
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(entry_preparation, "require_single_entry", lambda spec: None)
+        approved = entry_preparation.approve(db, acct, s.ApprovePlan(account_id=acct.id, plan_id=draft["id"],
         version=draft["version"], digest=draft["digest"], idempotency_key="split-approve"))
     assert approved["entry_preparation"]["mode"] == "split"
     management.tick(db, acct)
