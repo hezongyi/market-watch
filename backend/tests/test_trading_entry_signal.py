@@ -44,3 +44,30 @@ def test_deadlines_and_chase():
         terms("1.07350", 201)
     with pytest.raises(CapabilityError):
         terms("1.07400", 300200)
+
+
+def test_sma_needs_two_shared_values_and_rejects_gaps():
+    from alerts.trading.entry_signal import sma_pair
+
+    bars = [dict(BAR, start=i, end=i+1, open=i+1, high=i+1, low=i+1, close=i+1) for i in range(21)]
+    with pytest.raises(CapabilityError):
+        sma_pair(bars[:20])
+    assert sma_pair(bars) == (Decimal("10.5"), Decimal("11.5"))
+    bars[-1]["gap_before"] = True
+    with pytest.raises(CapabilityError):
+        sma_pair(bars)
+
+
+def test_curve_cross_uses_separate_prior_threshold(monkeypatch):
+    from alerts.trading import managed_exit
+    from alerts.trading.entry_signal import curve
+    from alerts.trading.schemas import PriceSignal
+
+    source = PriceSignal(basis="trend", timeframe="H4", direction="above", composite_id="c",
+                         revision_id="rev", calendar="ny17", points=[
+                             dict(start=1, field="price", price="1.01"), dict(start=2, field="price", price="1.02")])
+    bars = [dict(BAR, start=i, end=i+1, close="1.02" if i == 2 else "1.04") for i in range(1, 4)]
+    monkeypatch.setattr(managed_exit, "candles_covering", lambda *args: bars)
+    prior, current, baseline, level = curve(None, source, "EURUSD", 4)
+    assert baseline == Decimal("1.02") and level == Decimal("1.03")
+    assert confirmed(current["close"], level, "above", previous=prior["close"], prior_level=baseline)

@@ -20,7 +20,9 @@ import TradingDisclosure from "./TradingDisclosure";
 import type { ManagementPlanDraft } from "./HoldingHandoff";
 import { trading, type Account, type Plan, type Recipe, type Spec, type Step } from "./trading";
 
-type EntryMode = "pending" | "capture";
+import ExitLinePicker from "./ExitLinePicker";
+import type {ExitLinePoint} from "./trading";
+type EntryMode = "pending" | "capture" | "trend" | "sma20_v1";
 
 const symbols = ["EURUSD", "XAUUSD", "USDCAD", "BTCUSD"];
 const defaults: Record<string, { spread: string; deviation: string }> = {
@@ -123,6 +125,8 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   const [symbol, setSymbol] = useState(draftRules?.symbol ?? (instruments.length === 1 ? instruments[0].symbol : ""));
   const [mode, setMode] = useState<EntryMode>("pending");
   const [side, setSide] = useState<"buy" | "sell" | "">(draftRules?.side ?? "");
+  const [points,setPoints]=useState<ExitLinePoint[]>([]);
+  const [picking,setPicking]=useState(false);
   const [target, setTarget] = useState("");
   const [protectFill, setProtectFill] = useState(false);
   const [onClose, setOnClose] = useState(false);
@@ -161,12 +165,14 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   const instrument = instruments.find(i => i.symbol === symbol);
   const captureSource = account.capture_sources?.[symbol] ?? account.exit_sources?.[symbol];
   const capture = mode === "capture";
+  const curve = mode === "trend" || mode === "sma20_v1";
   const hasRecentQuote = !!quote && Date.now() >= quote.observed_at && Date.now() - quote.observed_at <= 15_000;
   const signalSource = account.exit_sources?.[symbol] ?? captureSource;
+  useEffect(()=>{setPoints([]);setPicking(false);},[symbol,side,timeframe,mode,signalSource?.revision_id]);
   const direction = compare || (side === "buy" ? "above" : "below");
   const derived = !side ? "" : onClose ? side : offset ? side + "_stop" : pendingKind === "auto" ? pendingType(side, target, hasRecentQuote ? quote : undefined)
     : `${side}_${pendingKind}`;
-  const phrase = onClose ? `${timeframe} 收盘${direction === "above" ? "高于" : "低于"}门槛后市价${side === "buy" ? "买入" : "卖出"}`
+  const phrase = curve ? `${timeframe} 收盘${direction==="above"?"上穿":"下穿"}${mode==="trend"?"趋势线":"SMA20"}后市价${side==="buy"?"买入":"卖出"}` : onClose ? `${timeframe} 收盘${direction === "above" ? "高于" : "低于"}门槛后市价${side === "buy" ? "买入" : "卖出"}`
     : offset ? "在基准价向突破方向偏移 ATR 后挂单" : pendingPhrase(derived, target);
   const selectedTemplate = templates?.find(item => item.template_id === pickedTemplate);
   const pageTitle = choosingTemplate ? (editing ? "套用模板" : "从模板创建")
@@ -316,7 +322,8 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
       if (!captureSource) throw new Error("此品种没有唯一可用的自建行情源");
       if (!(Number(chase) > 0)) throw new Error("请填写最大追入距离（ATR 倍数）");
     } else {
-      if (!(Number(target) > 0)) throw new Error("请填写挂单目标价");
+      if (mode === "trend" && points.length!==2) throw new Error("请确认两个趋势线锚点");
+      if (!curve && !(Number(target) > 0)) throw new Error("请填写挂单目标价");
       if (!(Number(sl) > 0)) throw new Error("请填写初始止损");
     }
     if (onClose && !(Number(chase) > 0)) throw new Error("请填写最大追入距离");
@@ -350,12 +357,12 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
     } else {
       if (until <= deadline) throw new Error("管理天数须覆盖入场有效期");
       const intent = { action: "open" as const, symbol, rule_version: instrument.version, order_type: derived,
-        lots, ...(budget ? {sizing: "risk_budget_usd_v1"} : {}), price: target, sl, max_spread: spread, max_deviation: deviation, max_loss_usd: loss };
+        lots, ...(budget ? {sizing: "risk_budget_usd_v1"} : {}), price: curve ? (points[1]?.price ?? quote?.bid ?? "") : target, sl, max_spread: spread, max_deviation: deviation, max_loss_usd: loss };
       const opening: Step[] = [{ id: "entry", module: "entry", intent: {...intent, ...(tp ? {tp} : {})} }];
       if (onClose || offset) {
         if (!signalSource) throw new Error("此品种没有唯一可用的自建行情源");
         opening[0].condition = {kind:"price_signal", source:"price_signal_v1", signal:{
-          ...signalSource, timeframe, base:target, direction:onClose ? direction : side === "buy" ? "above" : "below",
+          ...signalSource, timeframe, ...(curve ? {basis:mode,points} : {base:target}), direction:onClose ? direction : side === "buy" ? "above" : "below",
           ...(offset ? {multiplier} : {}), max_chase_atr:chase, window_minutes:5}};
       }
       const exits = exitSteps(rules, { symbol, rule_version: instrument.version, max_spread: spread,
@@ -580,10 +587,12 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
                   return;
                 }
                 editEntry(setMode, v as EntryMode);
-                setOffset(false); setProtectFill(false);
+                setOffset(false); setProtectFill(false); setOnClose(v==="trend" || v==="sma20_v1");
                 setStage("form");
               }} items={[{ value: "pending", label: "指定价格" },
-                { value: "capture", label: "回撤捕捉" }]} /></Field>
+                { value: "capture", label: "回撤捕捉" },
+                ...(signalSource && !signalSource.composite_id.startsWith("mt4-btc:") ? [{value:"trend",label:"趋势线"}]:[]),
+                ...(account.entry_indicators?.[symbol]?.includes(timeframe) ? [{value:"sma20_v1",label:"均线 SMA20"}]:[])]} /></Field>
           {capture ? <>
             <div className="trading-field-pair">
               <Field><FieldLabel htmlFor="plan-timeframe">周期</FieldLabel><MobileSelect id="plan-timeframe" disabled={busy}
@@ -600,7 +609,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
                 items={[{value:"off",label:"不调整"},{value:"once",label:"仅收紧一次"}]} /></Field>
             </div>
           </> : <>
-            {!recipe && <div className="trading-field-pair">
+            {!recipe && !curve && <div className="trading-field-pair">
               <Field><FieldLabel>触发方式</FieldLabel><MobileSelect label="触发方式" disabled={busy}
                 value={onClose?"close":"touch"} onChange={v=>editEntry(setOnClose,v==="close")}
                 items={[{value:"touch",label:"盘中触发"},{value:"close",label:"收盘确认"}]} /></Field>
@@ -615,10 +624,16 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
               {offset && field("plan-offset","ATR 倍数",multiplier,setMultiplier)}
               {onClose && <Field><FieldLabel>收盘条件</FieldLabel><MobileSelect label="收盘条件" disabled={busy}
                 value={direction} onChange={v=>editEntry(setCompare,v)}
-                items={[{value:"above",label:"高于"},{value:"below",label:"低于"}]} /></Field>}
+                items={[{value:"above",label:curve?"上穿":"高于"},{value:"below",label:curve?"下穿":"低于"}]} /></Field>}
               {onClose && field("plan-chase","最大追入距离（ATR 倍数）",chase,setChase)}
             </div>}
-            {field("plan-target", offset || onClose ? "基准价" : "挂单目标价", target, setTarget)}
+            {mode==="trend" && signalSource && <>
+              <Button type="button" variant="outline" disabled={!side||busy} onClick={()=>setPicking(true)}>
+                {points.length===2?"查看或修改趋势线":"选择趋势线锚点"}</Button>
+              {picking&&<ExitLinePicker symbol={symbol} side={side} candle={{...signalSource,timeframe}} value={points}
+                close={()=>setPicking(false)} apply={value=>{editEntry(setPoints,value);setPicking(false);}}/>}
+            </>}
+            {!curve && field("plan-target", offset || onClose ? "基准价" : "挂单目标价", target, setTarget)}
             {!onClose && !offset && <>
             <Field><FieldLabel htmlFor="plan-pending-kind">挂单方式</FieldLabel>
               <MobileSelect id="plan-pending-kind" label="挂单方式" disabled={busy || !side} value={pendingKind}

@@ -98,7 +98,7 @@ def refresh_entry_quote(db, acct, q):
 
 
 def validate(db,acct,spec,at,result, *, configuration_only=False):
-    from .managed_exit import candles, supported, trend_price
+    from .managed_exit import candles, candles_covering, supported, trend_price
     first=spec.steps[0]
     order=first.intent
     if (spec.attached or first.module!="entry" or (first.condition.kind!="immediate" and not (configuration_only and first.condition.signal)) or
@@ -186,7 +186,8 @@ def validate(db,acct,spec,at,result, *, configuration_only=False):
             fail("PRICE_STEP","止盈价不符合合约精度")
         if trigger := step.condition.managed_exit:
             if trigger.candle:
-                bars = candles(db, trigger.candle, intent.symbol, at, 512 if trigger.points else 1)
+                bars = (candles_covering(db, trigger.candle, intent.symbol, at, trigger.points[0].start)
+                    if trigger.points else candles(db, trigger.candle, intent.symbol, at, 1))
                 if trigger.points:
                     trend_price(bars, trigger.points)
             if trigger.execute_at and not at < trigger.execute_at < spec.expires_at:

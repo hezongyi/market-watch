@@ -98,6 +98,10 @@ def next_close(db, step, at, cutoff):
     return next_bar[1]
 
 
+# Production admission is per verified combination. Demo acceptance is isolated.
+INDICATOR_ADMISSION = frozenset()
+
+
 def bind(db, acct, step, body, at):
     from ..history_retention import lock_reference_values
     from ..mt4_continuation import sources
@@ -110,6 +114,8 @@ def bind(db, acct, step, body, at):
 
     source = step.condition.signal
     symbol = step.intent.symbol
+    if source.basis == "sma20_v1" and (source.revision_id, symbol, source.timeframe) not in INDICATOR_ADMISSION:
+        fail("INDICATOR_UNVERIFIED", "该行情版本和周期尚未通过 SMA20 交易验收")
     if source.timeframe == "M1" and acct.identity["environment"] != "demo":
         fail("DEMO_POLICY", "M1 仅供模拟账户验收")
     btc = source.composite_id.startswith(btc_feed.PREFIX)
@@ -129,6 +135,13 @@ def bind(db, acct, step, body, at):
         fail("SOURCE_BINDING_CHANGED", "自建行情版本不匹配")
     source = source.model_copy(update={"history_version_id": history, "mapping_id": mapping})
     body["condition"]["signal"] = source.model_dump(exclude={"reference"})
+    if source.basis != "price":
+        if btc:
+            fail("SOURCE_BINDING_CHANGED", "该行情源暂不支持趋势线与指标")
+        _, bar, _, level = curve(db, source, symbol, at)
+        latest_complete_bar(db, source, [bar], at)
+        body["intent"]["price"] = price(level, contract(acct, step.intent), up=source.direction == "above")
+        return
     atr = None
     if source.multiplier:
         if btc:
@@ -171,11 +184,17 @@ def observe(db, acct, plan, spec, step, started, at):
                 sample = candle_capture_bar(db, source, left, at=at)
                 if sample["bar"]["end"] != end:
                     fail("ANALYSIS_INPUT_PENDING", "等待正确周期收盘")
-                signal = freeze(sample["bar"], step.intent.price, source.direction, sample["atr"],
+                level, cross = step.intent.price, {}
+                if source.basis != "price":
+                    prior, current, baseline, level = curve(db, source, step.intent.symbol, end)
+                    if baseline is None or current["start"] != left or current["close"] != sample["bar"]["close"]:
+                        fail("ANALYSIS_INPUT_PENDING", "等待一致的穿越前值")
+                    cross = {"previous": str(prior["close"]), "prior_level": str(baseline)}
+                signal = freeze(sample["bar"], level, source.direction, sample["atr"], **cross,
                                 started=started, cutoff=spec.entry_deadline, window_ms=source.window_minutes * 60000)
                 cursor = end
                 if signal:
-                    signal.update(revision_id=source.revision_id, history_revision=sample["history_revision"])
+                    signal.update(revision_id=source.revision_id, history_revision=sample["history_revision"], **cross)
                     break
         except CapabilityError as error:
             _state(db, plan, step, {"cursor": cursor, "input_waiting": error.code, "next_check": at + 5000})
@@ -222,6 +241,10 @@ def verify_source(db, acct, step, at, signal=None):
         if Decimal(check["atr"]) != Decimal(old.atr) or str(check["history_revision"]) != old.history_revision:
             fail("SOURCE_BINDING_CHANGED", "已冻结 ATR 依据发生变化")
     if signal:
+        if getattr(source, "basis", "price") != "price":
+            prior, _, baseline, level = curve(db, source, step.intent.symbol, signal["observed_at"])
+            if str(level) != signal["threshold"] or str(baseline) != signal["prior_level"] or str(prior["close"]) != signal["previous"]:
+                fail("SOURCE_BINDING_CHANGED", "穿越依据已变更")
         check = candle_capture_bar(db, source, signal["start"], at=at)
         if (check["history_revision"] != signal["history_revision"] or Decimal(check["atr"]) != Decimal(signal["atr14"])
                 or Decimal(str(check["bar"]["close"])) != Decimal(signal["close"])):
@@ -269,3 +292,35 @@ def observe_capture_close(db, acct, plan, spec, step, started, at, state):
             break
     state.pop("input_waiting", None)
     state["next_check"] = capture_period(at, source.timeframe, source.calendar)[1]
+
+
+def sma_pair(bars):
+    from ..chart_indicators import calculate
+
+    if len(bars) < 21:
+        fail("ANALYSIS_INPUT_PENDING", "等待 SMA20 连续两个有效值")
+    outputs = calculate(bars[-21:], {"name": "SMA", "params": {"period": 20}})["series"][0]["values"]
+    if any(row["value"] is None for row in outputs[-2:]):
+        fail("ANALYSIS_INPUT_PENDING", "均线输入不连续")
+    return tuple(Decimal(str(row["value"])) for row in outputs[-2:])
+
+
+def curve(db, source, symbol, at):
+    from .managed_exit import candles, candles_covering, trend_price
+
+    bars = (candles_covering(db, source, symbol, at, source.points[0].start) if source.points
+            else candles(db, source, symbol, at, 21))
+    if len(bars) < 2 or any(not b.get("complete") or not b.get("source_confirmed")
+            or b.get("session_conflict") for b in bars):
+        fail("ANALYSIS_INPUT_PENDING", "等待完整连续的确认行情")
+    if source.points:
+        bars = [b for b in bars if b["start"] >= source.points[0].start]
+    if len(bars) < 2 or any(a["end"] != b["start"] and next(periods(db, source, a["end"], b["start"]), None)
+                             for a, b in zip(bars, bars[1:])):
+        fail("ANALYSIS_INPUT_PENDING", "趋势线或指标区间缺柱")
+    if source.points:
+        value = trend_price(bars, source.points)
+        previous = trend_price(bars[:-1], source.points) if bars[-2]["start"] >= source.points[1].start else None
+    else:
+        previous, value = sma_pair(bars)
+    return bars[-2], bars[-1], previous, value

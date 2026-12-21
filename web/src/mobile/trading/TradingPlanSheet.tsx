@@ -78,9 +78,11 @@ export function PlanSummary({ spec, showTitle = true }: { spec: Spec; showTitle?
         ? (index === 0 ? "券商止盈票" : "余量票") : stepActionText(step.intent)} · {step.intent.symbol}</h4>}
       <dl className="mobile-facts">
         {step.condition?.signal && <>
-          <div><dt>入场依据</dt><dd>{step.condition.signal.timeframe} · 自建行情 · 基准价 {step.condition.signal.base}</dd></div>
+          <div><dt>入场依据</dt><dd>{step.condition.signal.timeframe} · 自建行情 · {step.condition.signal.basis==="trend"?"趋势线":step.condition.signal.basis==="sma20_v1"?"SMA20":"基准价 "+step.condition.signal.base}</dd></div>
           {step.condition.signal.multiplier && <div><dt>价格偏移</dt><dd>{step.condition.signal.multiplier} × ATR14 · {step.condition.signal.reference?.atr}</dd></div>}
           <div><dt>执行条件</dt><dd>{step.intent.order_type?.endsWith("_stop") ? "券商触价" :
+            step.condition.signal.basis && step.condition.signal.basis!=="price" ?
+            `收盘${step.condition.signal.direction==="above"?"上穿":"下穿"}后市价执行 · ${step.condition.signal.window_minutes} 分钟内` :
             `收盘${step.condition.signal.direction==="above"?"高于":"低于"} ${step.intent.price} 后市价执行 · ${step.condition.signal.window_minutes} 分钟内 · 最多追入 ${step.condition.signal.max_chase_atr} ATR`}</dd></div>
         </>}
         {step.module==="add"&&<div><dt>同向加仓</dt><dd>{step.requires_break_even?"仅原仓保本后":"无需保本"} · {step.intent.sizing==="risk_budget_usd_v1"?"按风险计算，上限见数量":"固定手数"}</dd></div>}

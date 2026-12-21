@@ -197,27 +197,45 @@ const server = http.createServer(async (req, res) => {
     }
     if (process.env.MOBILE_MANAGED_EXIT_ONLY === '1') {
       account.exit_sources = {EURUSD: {composite_id:'exit-fixture', revision_id:'confirmed-v1', calendar:'ny17'}};
-      for (const [width, scheme] of [[375,'light'], [412,'dark']]) {
+      for (const [width, scheme] of [[320,'dark'],[375,'light'], [412,'dark']]) {
         await page.setViewportSize({width,height:812});
         await page.emulateMedia({colorScheme:scheme});
         account.plans = [];
-        await page.reload();
+        await page.goto(`http://127.0.0.1:${server.address().port}/m/trading`);
         await plansTab.tap();
         await createPlan.tap();
         await dialog().getByRole('button', {name:/^新建计划/}).click();
         await pick(symbolPicker, 'EURUSD');
         await pick(sidePicker, '空仓');
+        if(width===320){
+          await moduleTrigger('entry').click();
+          await pick(editor.getByRole('combobox',{name:'入场方式'}),'趋势线');
+          await editor.getByRole('button',{name:'选择趋势线锚点'}).click();
+          const line=dialog();
+          await expect(line.locator('.plan-candle-chart [data-ready="true"]')).toBeVisible({timeout:15000});
+          await line.getByRole('button',{name:'确认锚点 1'}).click();
+          await line.getByRole('button',{name:'确认锚点 2'}).click();
+          await line.getByRole('button',{name:'使用这条线'}).click();
+          await editor.getByLabel('初始止损（必填）').fill('1.10700');
+          await reviewPlan().click();
+          await expect(editor).toHaveAccessibleName('审阅计划');
+          const entry=savedPlan.spec.steps[0];
+          assert.equal(entry.condition.signal.basis,'trend');
+          assert.equal(entry.condition.signal.points.length,2);
+          assert.equal(entry.intent.order_type,'sell');
+          continue;
+        }
         await moduleTrigger('exit').click();
         await editor.getByRole('button', {name:'添加平仓规则'}).click();
         await pick(editor.getByRole('combobox', {name:'触发条件'}), '收盘在线上方');
         await editor.getByRole('button', {name:'在图表上画'}).click();
         const picker = dialog();
-        const chart = picker.locator('canvas');
-        await expect(chart).toBeVisible();
-        await chart.tap({position:{x:Math.round((await chart.boundingBox()).width*.38),y:55}});
-        await picker.getByRole('button', {name:'设为起点'}).click();
-        await chart.tap({position:{x:Math.round((await chart.boundingBox()).width*.72),y:55}});
-        await picker.getByRole('button', {name:'设为终点'}).click();
+        const chart = picker.locator('.plan-candle-chart [data-ready="true"]');
+        await expect(chart).toBeVisible({timeout:15000});
+        await picker.getByRole('button', {name:'上一根'}).click();
+        await picker.getByRole('button', {name:'确认锚点 1'}).click();
+        await picker.getByRole('button', {name:'下一根'}).click();
+        await picker.getByRole('button', {name:'确认锚点 2'}).click();
         await expect(picker.getByText(/终点 · .*1.10500/)).toBeVisible();
         await picker.getByRole('button', {name:'使用这条线'}).click();
         await expect(editor.getByRole('button', {name:'查看或修改趋势线'})).toBeVisible();

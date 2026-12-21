@@ -788,12 +788,12 @@
   overflow: auto;
 }
 
-.exit-line-controls canvas {
+.exit-line-controls .plan-candle-chart {
   width: 100%;
   height: clamp(148px, 35dvh, 380px);
   border-radius: 16px;
   background: var(--muted);
-  touch-action: pan-y;
+  overflow: hidden;
 }
 
 .exit-line-controls p,

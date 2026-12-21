@@ -278,6 +278,8 @@ class FrozenOffset(Input):
 
 
 class PriceSignal(Input):
+    basis: Literal["price", "trend", "sma20_v1"] = "price"
+    points: list[ExitLinePoint] = Field(default_factory=list, max_length=2)
     reference: FrozenOffset | None = None
     composite_id: Identifier
     revision_id: Identifier
@@ -289,11 +291,16 @@ class PriceSignal(Input):
     max_chase_atr: Price = "0.3"
     window_minutes: int = Field(default=5, ge=1, le=60)
     multiplier: Price | None = None
-    base: Price
+    base: Price | None = None
 
     @model_validator(mode="after")
     def positive(self):
-        if any(Decimal(x) <= 0 for x in (self.base, self.max_chase_atr, self.multiplier or "1")):
+        if (self.basis == "price") != (self.base is not None) or (self.basis != "price" and self.multiplier):
+            raise ValueError("Only fixed prices allow a base and ATR offset")
+        if (self.basis == "trend") != bool(self.points) or (self.points and (len(self.points) != 2
+                or self.points[0].start >= self.points[1].start or any(Decimal(p.price) <= 0 for p in self.points))):
+            raise ValueError("Expected two ordered trend anchors")
+        if any(Decimal(x) <= 0 for x in (self.base or "1", self.max_chase_atr, self.multiplier or "1")):
             raise ValueError("Price, chase and offset must be positive")
         return self
 

@@ -715,9 +715,10 @@ def save_plan(db, acct, q):
         if trigger and trigger.candle:
             from ..history_retention import lock_reference_values
             from ..storage import CompositeRevision
-            from .managed_exit import candles, trend_price
+            from .managed_exit import candles, candles_covering, trend_price
 
-            bars = candles(db, trigger.candle, step.intent.symbol, now_ms(), 512 if trigger.points else 1)
+            bars = (candles_covering(db, trigger.candle, step.intent.symbol, now_ms(), trigger.points[0].start)
+                    if trigger.points else candles(db, trigger.candle, step.intent.symbol, now_ms(), 1))
             if trigger.points:
                 trend_price(bars, trigger.points)
             check_terminal(db, acct, db.get(CompositeRevision, trigger.candle.revision_id), step.intent.symbol)
