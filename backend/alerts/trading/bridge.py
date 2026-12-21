@@ -137,6 +137,14 @@ def recheck_entry(db, acct, cmd, rev):
         from .entry_preparation import check_split_entry
         check_split_entry(db, acct, db.get(m.Plan, cmd.plan_id), spec, cmd.step_id, at)
     for step in spec.steps:
+        if step.condition.signal and step.id == cmd.step_id:
+            from .entry_signal import verify_source
+            row = db.get(m.ConditionState, (cmd.plan_id, cmd.version, step.id))
+            frozen = row.evidence.get("frozen_trigger") if row else None
+            if step.intent.order_type in {"buy", "sell"} and (not frozen or not
+                    frozen["observed_at"] <= at < frozen["execution_deadline"]):
+                fail("ENTRY_WINDOW_MISSED", "无有效收盘信号")
+            verify_source(db, acct, step, at, frozen)
         if not step.condition.capture:
             continue
         row = db.get(m.ConditionState, (cmd.plan_id, cmd.version, step.id))

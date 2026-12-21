@@ -309,9 +309,9 @@ const server = http.createServer(async (req, res) => {
     await back();
     await expect(editor.getByLabel('挂单目标价', {exact: true})).toHaveValue('1.09800');
     await editor.getByRole('combobox', {name: '入场方式'}).click();
-    await expect(page.getByRole('option', {name: '挂单入场'})).toBeVisible();
+    await expect(page.getByRole('option', {name: '指定价格'})).toBeVisible();
     await back();
-    await expect(page.getByRole('option', {name: '挂单入场'})).toHaveCount(0);
+    await expect(page.getByRole('option', {name: '指定价格'})).toHaveCount(0);
     await back();
     await page.getByRole('alertdialog').getByRole('button', {name: '继续编辑'}).click();
     await expect(editor.getByLabel('手数', {exact: true})).toHaveValue('0.02');

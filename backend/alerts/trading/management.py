@@ -267,6 +267,9 @@ def tick(db, acct):
         if expire_unsent(db, acct, plan, spec, at) or plan.state == "approved":
             continue
         first = spec.steps[0]
+        if first.condition.signal and preparation.value["started_at"] is not None:
+            from .entry_signal import observe
+            observe(db, acct, plan, spec, first, preparation.value["started_at"], at)
         if first.condition.capture and preparation.value["started_at"] is not None:
             observe_prepared(db, acct, plan, spec, first, preparation.value["started_at"], at)
         if not (execution_blocked or unknown):
@@ -417,6 +420,13 @@ def tick(db, acct):
             current = None
             if row and (row.evidence.get("consumed") or row.evidence.get("entry_skipped")):
                 continue
+            if step.condition.signal:
+                if not preparation:
+                    continue
+                if step.intent.order_type in {"buy", "sell"}:
+                    current = row.evidence.get("frozen_trigger") if row else None
+                    if not current or at >= current["execution_deadline"]:
+                        continue
             trigger = step.condition.managed_exit
             if trigger and trigger.candle and not (row and row.evidence.get("exit_triggered")):
                 prior = row.evidence if row else {}
@@ -700,7 +710,7 @@ def tick(db, acct):
             return
         except CapabilityError as error:
             if (plan.id in preparations and (step.id == spec.steps[0].id or spec.split_entry and step.module == "entry") and
-                    error.code in WAITABLE | {"PROTECTION_DISTANCE"}):
+                    error.code in WAITABLE | {"PROTECTION_DISTANCE", "ANALYSIS_INPUT_PENDING", "SOURCE_NOT_READY"}):
                 record(db, plan, reason=error.code)
                 continue
             if spec.split_entry and step.id == spec.steps[1].id:

@@ -124,6 +124,11 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   const [mode, setMode] = useState<EntryMode>("pending");
   const [side, setSide] = useState<"buy" | "sell" | "">(draftRules?.side ?? "");
   const [target, setTarget] = useState("");
+  const [onClose, setOnClose] = useState(false);
+  const [offset, setOffset] = useState(false);
+  const [multiplier, setMultiplier] = useState("0.3");
+  const [compare, setCompare] = useState("");
+  const [estimate, setEstimate] = useState("");
   const [pendingKind, setPendingKind] = useState("auto");
   const [sl, setSl] = useState("");
   const [tp, setTp] = useState("");
@@ -133,7 +138,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   const [hours, setHours] = useState("24");
   const [days, setDays] = useState("7");
   const [timeframe, setTimeframe] = useState("H4");
-  const [chase, setChase] = useState("");
+  const [chase, setChase] = useState("0.3");
   const [loss, setLoss] = useState("10");
   const [risk, setRisk] = useState("50");
   const [spread, setSpread] = useState(defaults[symbol]?.spread || "");
@@ -156,9 +161,12 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   const captureSource = account.capture_sources?.[symbol];
   const capture = mode === "capture";
   const hasRecentQuote = !!quote && Date.now() >= quote.observed_at && Date.now() - quote.observed_at <= 15_000;
-  const derived = !side ? "" : pendingKind === "auto" ? pendingType(side, target, hasRecentQuote ? quote : undefined)
+  const signalSource = account.exit_sources?.[symbol] ?? captureSource;
+  const direction = compare || (side === "buy" ? "above" : "below");
+  const derived = !side ? "" : onClose ? side : offset ? side + "_stop" : pendingKind === "auto" ? pendingType(side, target, hasRecentQuote ? quote : undefined)
     : `${side}_${pendingKind}`;
-  const phrase = pendingPhrase(derived, target);
+  const phrase = onClose ? `${timeframe} 收盘${direction === "above" ? "高于" : "低于"}门槛后市价${side === "buy" ? "买入" : "卖出"}`
+    : offset ? "在基准价向突破方向偏移 ATR 后挂单" : pendingPhrase(derived, target);
   const selectedTemplate = templates?.find(item => item.template_id === pickedTemplate);
   const pageTitle = choosingTemplate ? (editing ? "套用模板" : "从模板创建")
     : stage === "review" ? "审阅计划" : draftRules ? "编辑计划" : "新建计划";
@@ -228,6 +236,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
 
   function selectSide(value: string) {
     if (value !== "buy" && value !== "sell") return;
+    setCompare("");
     edit(setSide, value);
     if (!side) return;
     setSl("");
@@ -271,6 +280,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
     setSide(nextSide);
     setRecipe(item);
     setEntryEnabled(true);
+    setOnClose(false); setOffset(false);
     setMode("pending");
     setBudget(item.body.steps.find(step => step.module === "entry")?.intent.sizing === "risk_budget_usd_v1");
     setRules(bound.rules);
@@ -308,6 +318,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
       if (!(Number(target) > 0)) throw new Error("请填写挂单目标价");
       if (!(Number(sl) > 0)) throw new Error("请填写初始止损");
     }
+    if (onClose && !(Number(chase) > 0)) throw new Error("请填写最大追入距离");
     if (!capture && !derived) throw new Error("请选择挂单方式");
     for (const [label, value] of [["单步风险上限", loss], ["账户累计风险上限", risk], ["最大点差", spread], ["最大成交偏离", deviation]])
       if (!(Number(value) > 0)) throw new Error(label + "须大于 0");
@@ -341,11 +352,17 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
       const intent = { action: "open" as const, symbol, rule_version: instrument.version, order_type: derived,
         lots, ...(budget ? {sizing: "risk_budget_usd_v1"} : {}), price: target, sl, max_spread: spread, max_deviation: deviation, max_loss_usd: loss };
       const opening: Step[] = [{ id: "entry", module: "entry", intent: {...intent, ...(tp ? {tp} : {})} }];
+      if (onClose || offset) {
+        if (!signalSource) throw new Error("此品种没有唯一可用的自建行情源");
+        opening[0].condition = {kind:"price_signal", source:"price_signal_v1", signal:{
+          ...signalSource, timeframe, base:target, direction:onClose ? direction : side === "buy" ? "above" : "below",
+          ...(offset ? {multiplier} : {}), max_chase_atr:chase, window_minutes:5}};
+      }
       const exits = exitSteps(rules, { symbol, rule_version: instrument.version, max_spread: spread,
         max_deviation: deviation, max_loss_usd: loss }, "entry");
       spec = {
         schema_version: 2,
-        title: title.trim() || (recipe ? `${symbol} · ${recipe.name}` : `${symbol} · ${side === "buy" ? "买入" : "卖出"}挂单`),
+        title: title.trim() || (recipe ? `${symbol} · ${recipe.name}` : `${symbol} · ${side === "buy" ? "买入" : "卖出"}${onClose ? "收盘确认" : "挂单"}`),
         entry_deadline: deadline, expires_at: until, max_account_risk_usd: risk, notify_ntfy: true,
         steps: opening,
       };
@@ -390,6 +407,9 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
     if (preview.issues.length) {
       throw new Error(preview.steps?.find(s => s.error?.message)?.error?.message || preview.issues.join("、"));
     }
+    const first = preview.steps?.[0];
+    setEstimate([first?.worst_risk && `预计 ${first.lots} 手 · 风险 ${first.worst_risk} USD`,
+      preview.next_close && `首次收盘 ${displayTime(preview.next_close, true)}`].filter(Boolean).join(" · "));
     setStage("review");
   }
 
@@ -496,6 +516,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
 
   if (stage === "review" && plan) {
     return layout(<div className="mobile-trading">
+      {estimate && <p>{estimate}</p>}
       <PlanSummary spec={plan.spec} />
       {!result && <p className="more-description">
         {plan.approved_version ? "已批准。启动值守后，OMS 会按批准的规则等待执行条件。"
@@ -559,9 +580,9 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
                   return;
                 }
                 editEntry(setMode, v as EntryMode);
-                if (v === "capture") setSide("sell");
+                if (v === "capture") { setSide("sell"); setOnClose(false); setOffset(false); if (timeframe === "H1") setTimeframe("H4"); }
                 setStage("form");
-              }} items={[{ value: "pending", label: "挂单入场" },
+              }} items={[{ value: "pending", label: "指定价格" },
                 { value: "capture", label: "条件值守 · 回撤做空" }]} /></Field>
           {capture ? <>
             <div className="trading-field-pair">
@@ -572,7 +593,26 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
             </div>
             {field("plan-lots", "手数上限", lots, setLots)}
           </> : <>
-            {field("plan-target", "挂单目标价", target, setTarget)}
+            {!recipe && <div className="trading-field-pair">
+              <Field><FieldLabel>触发方式</FieldLabel><MobileSelect label="触发方式" disabled={busy}
+                value={onClose?"close":"touch"} onChange={v=>editEntry(setOnClose,v==="close")}
+                items={[{value:"touch",label:"盘中触发"},{value:"close",label:"收盘确认"}]} /></Field>
+              <Field><FieldLabel>价格偏移</FieldLabel><MobileSelect label="价格偏移" disabled={busy}
+                value={offset?"atr":"none"} onChange={v=>editEntry(setOffset,v==="atr")}
+                items={[{value:"none",label:"无"},{value:"atr",label:"ATR14"}]} /></Field>
+            </div>}
+            {(onClose || offset) && <div className="trading-field-pair">
+              <Field><FieldLabel>参考周期</FieldLabel><MobileSelect label="参考周期" disabled={busy} value={timeframe}
+                onChange={v=>editEntry(setTimeframe,v)}
+                items={[...(account.identity.environment==="demo"?["M1"]:[]),"H1","H4","D1"].map(value=>({value,label:value}))} /></Field>
+              {offset && field("plan-offset","ATR 倍数",multiplier,setMultiplier)}
+              {onClose && <Field><FieldLabel>收盘条件</FieldLabel><MobileSelect label="收盘条件" disabled={busy}
+                value={direction} onChange={v=>editEntry(setCompare,v)}
+                items={[{value:"above",label:"高于"},{value:"below",label:"低于"}]} /></Field>}
+              {onClose && field("plan-chase","最大追入距离（ATR 倍数）",chase,setChase)}
+            </div>}
+            {field("plan-target", offset || onClose ? "基准价" : "挂单目标价", target, setTarget)}
+            {!onClose && !offset && <>
             <Field><FieldLabel htmlFor="plan-pending-kind">挂单方式</FieldLabel>
               <MobileSelect id="plan-pending-kind" label="挂单方式" disabled={busy || !side} value={pendingKind}
                 onChange={v => editEntry(setPendingKind, v)} items={[
@@ -580,7 +620,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
                   ...(side ? [{ value: "limit", label: pendingSide[`${side}_limit`] },
                     { value: "stop", label: pendingSide[`${side}_stop`] }] : []),
                 ]} />
-            </Field>
+            </Field></>}
             <div className="trading-field-pair">
               {field("plan-sl", "初始止损（必填）", sl, setSl)}
               {field("plan-tp", "止盈（选填）", tp, setTp, false)}
@@ -595,14 +635,14 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
             </div>
           </>}
           <div className="plan-entry-callout" aria-live="polite">
-            <strong>{capture ? `条件值守 · ${timeframe} 前低下方自动挂空` : "挂单方式"}</strong>
+            <strong>{capture ? `条件值守 · ${timeframe} 前低下方自动挂空` : onClose ? "收盘确认" : "挂单方式"}</strong>
             {capture ? <p>前一根收盘低点下方挂空，高点上方止损，两侧各留 0.3 × ATR14。
               {timeframe === "M1" && " M1 仅用于模拟账户快速验收。"} {!captureSource && " 此品种没有唯一可用的自建行情源。"}</p>
               : <p>{phrase || (hasRecentQuote ? "填写方向与目标价，或手动选择挂单方式。" : "暂无最新报价，请手动选择挂单方式。")}</p>}
             {hasRecentQuote && quote && <small>Bid {formatPrice(quote.bid)} · Ask {formatPrice(quote.ask)} · {quote.observed_at ? displayTime(quote.observed_at, true) : "时间未知"}</small>}
           </div>
           <div className="trading-field-pair">
-            <Field><FieldLabel htmlFor="plan-hours">挂单有效（小时）</FieldLabel><MobileSelect id="plan-hours" disabled={busy} label="挂单有效小时"
+            <Field><FieldLabel htmlFor="plan-hours">入场有效（小时）</FieldLabel><MobileSelect id="plan-hours" disabled={busy} label="挂单有效小时"
               value={hours} onChange={v => { deadlines.current.entry = undefined; editEntry(setHours, v); }} items={hoursOptions.map(v => ({ value: v, label: v + " 小时" }))} /></Field>
             <Field><FieldLabel htmlFor="plan-days">管理有效天数</FieldLabel><MobileSelect id="plan-days" disabled={busy} label="管理有效天数"
               value={days} onChange={v => { deadlines.current.management = undefined; edit(setDays, v); }} items={dayOptions.map(v => ({ value: v, label: v + " 天" }))} /></Field>

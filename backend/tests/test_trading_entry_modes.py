@@ -600,3 +600,48 @@ def test_pending_budget_submission(database, account_id):
         cmd = db.scalar(select(m.Command))
         assert cmd and cmd.payload["lots"] == "0.02"
         assert bridge.dispatch(db, acct, 1)
+
+
+def test_close_signal_once(database, account_id, monkeypatch):
+    from alerts.trading import entry_signal, inputs
+
+    body = pending_spec()
+    first = body["steps"][0]
+    first["intent"].update(order_type="sell", price="1.10000", sizing="risk_budget_usd_v1",
+                           lots="0.10", max_loss_usd="10")
+    first["condition"] = dict(kind="price_signal", source="price_signal_v1",
+        signal=dict(direction="below", base="1.10000", timeframe="H4", composite_id="test",
+                    revision_id="test", calendar="ny17"))
+    monkeypatch.setattr(entry_signal, "bind", lambda *args: None)
+    monkeypatch.setattr(entry_signal, "verify_source", lambda *args: {})
+    times = []
+    monkeypatch.setattr(entry_signal, "periods", lambda *args: iter(times))
+    monkeypatch.setattr(inputs, "candle_capture_bar", lambda db, source, left, at: {
+        "bar": dict(start=left, end=left+1, close="1.09990", source_confirmed=True, complete=True),
+        "atr": "0.002", "history_revision": 1})
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        draft = service.save_plan(db, acct, s.SavePlan(account_id=acct.id, expected_version=0,
+            idempotency_key="close-draft", spec=body))
+        plan = service.plan(db, acct, draft["id"])
+        assert service.preview(db, acct, plan)["issues"] == ["NO_ENTRY_CLOSE"]
+        times.append((now_ms()+1000, now_ms()+1001))
+        assert not service.preview(db, acct, plan)["issues"]
+        entry_preparation.approve(db, acct, s.ApprovePlan(account_id=acct.id, plan_id=draft["id"],
+            version=1, digest=draft["digest"], idempotency_key="close-approve"))
+        service.control_plan(db, acct, s.ControlPlan(account_id=acct.id, plan_id=draft["id"], version=1,
+            control="activate", idempotency_key="close-start"))
+        start = entry_preparation.prepared(db, plan).value["started_at"]
+        times.clear()
+        management.tick(db, acct)
+        assert not db.scalar(select(m.Command))
+        times.extend([(start, start+1), (start+1, start+2)])
+        monkeypatch.setattr(management, "now_ms", lambda: start + 2000)
+        management.tick(db, acct)
+        management.tick(db, acct)
+        cmd, = db.scalars(select(m.Command))
+        assert cmd.payload["order_type"] == "sell"
+        assert cmd.payload["price"] == acct.snapshot["quotes"]["EURUSD"]["bid"]
+        assert cmd.payload["sl"] == "1.10400"
+        assert db.get(m.ConditionState, (plan.id, 1, "entry")).evidence["frozen_trigger"]["start"] == start
+        assert bridge.dispatch(db, acct, 1)

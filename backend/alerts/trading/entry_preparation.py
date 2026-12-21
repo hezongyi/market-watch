@@ -31,6 +31,8 @@ def mode(spec):
     first = spec.steps[0]
     if first.intent.action != "open":
         return None
+    if first.condition.signal:
+        return "signal"
     if spec.split_entry:
         return "split"
     if spec.schema_version == 1 and first.condition.capture:
@@ -68,7 +70,10 @@ def review(db, acct, row):
         at = now_ms()
         if at >= (spec.entry_deadline or spec.expires_at):
             fail("ENTRY_DEADLINE", "已超过入场期限")
-        if kind in {"pending", "split"}:
+        if kind in {"pending", "split", "signal"}:
+            if kind == "signal":
+                from .entry_signal import next_close
+                result["next_close"] = next_close(db, spec.steps[0], at, spec.entry_deadline)
             validate(db, acct, spec, at, result, configuration_only=True)
             if kind == "split":
                 result["split_budget"] = {"status": "awaiting_snapshot"}
@@ -215,6 +220,8 @@ def start(db, acct, row, spec, preparation):
     if row.state == "stopped" and db.scalar(select(m.Command.id).where(m.Command.plan_id == row.id).limit(1)):
         fail("RECONCILIATION_REQUIRED", "请先核对旧指令")
     if preparation.value["started_at"] is None:
+        from .entry_signal import next_close
+        next_close(db, spec.steps[0], at, spec.entry_deadline)
         preparation.value = {**preparation.value, "started_at": at}
     row.state = "active"
     event(db, acct, "plan_control", {"control": "activate", "version": row.approved_version}, plan_id=row.id)

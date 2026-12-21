@@ -39,7 +39,8 @@ type Watch = { next?: string; next_at?: number; current_sl?: string; status?: st
 export type Step = { priority?:number; targets?:string[]; trigger?:string; exit_scope?:"selected_positions";
   target_lots?:Record<string,string>; retain_broker_tp?:boolean;
   requires_break_even?:boolean; rule_id?: string; module?: "entry" | "protection" | "add" | "exit"; id: string; after?: string;
-  condition?: { capture?: CaptureSource & { timeframe: string; max_chase_atr: string }; kind: string; source?: string; threshold?: string;
+  condition?: { signal?: CaptureSource & { timeframe: string; direction: string; base: string; multiplier?: string;
+    max_chase_atr: string; window_minutes: number; reference?: {atr:string;start:number} }; capture?: CaptureSource & { timeframe: string; max_chase_atr: string }; kind: string; source?: string; threshold?: string;
     managed_exit?:ManagedExitTrigger; drawing?: {alert_id: string; version: number; mode: string};
     dynamic?: {stop_buffer?: string; composite_id: string; revision_id: string; calendar: string; boundary: string; direction: string; root_policy: string } }; intent: Intent };
 export type Recipe = {template_id:string; version:number; name:string; body:{slots:string[]; steps:(Step & {dependency?:string;priority?:number})[]}};
@@ -59,7 +60,7 @@ export type RuleFact = {price_places?:number; close_lots?:string; quantity_issue
 export type ManualImpact = {impact_digest?:string;manual_impacts?:{step_id:string;ticket:string;manager_title:string;version:number;skipped:{module:string}[]}[]};
 export type Plan = {
   account_id?: string;
-  entry_preparation?: { mode: "pending" | "capture" | "split"; started_at: number | null };
+  entry_preparation?: { mode: "pending" | "capture" | "split" | "signal"; started_at: number | null };
   split_entries?: {step_id:string; lots:string; sl:string; tp?:string; state:string; ticket?:string; reason?:string}[];
   managed_positions?:{position_id:string;ticket:string;source_plan_id:string|null;original_lots:string;
     initial_sl?:string|null;risk_basis:string;
@@ -245,7 +246,7 @@ export const trading = {
     api<Plan>(`/trading/plans/${encodeURIComponent(p.id)}/apply`, { account_id, plan_id: p.id, version: p.version,
       confirm_entry,approved_version: p.approved_version ?? 0, digest: p.digest, review_digest, idempotency_key: key }),
   previewEntry: (account_id: string, plan_id: string) =>
-    api<{version: number; digest: string; issues: string[]; split_budget?:SplitBudget; steps?: {error?: {message: string}}[]}>("/trading/preview-entry", {account_id, plan_id}),
+    api<{version: number; digest: string; issues: string[]; next_close?: number; split_budget?:SplitBudget; steps?: {lots?:string; worst_risk?:string; error?: {message: string}}[]}>("/trading/preview-entry", {account_id, plan_id}),
   approveEntry: (account_id: string, p: Plan, idempotency_key: string) =>
     api<Plan>("/trading/approve-entry", {account_id, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key}),
   approve: (account_id: string, p: Plan, key: string,impact_digest?:string) => api<Plan>("/trading/approve", { account_id,impact_digest, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key: key }),

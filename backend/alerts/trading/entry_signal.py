@@ -1,0 +1,228 @@
+"""Pure decisions shared by review, replay and the supervised entry worker."""
+
+from decimal import ROUND_FLOOR, Decimal
+
+from .domain import fail
+from .order_target import price
+
+
+def threshold(base, direction, rule, *, atr=None, multiplier=None):
+    value = Decimal(base)
+    if multiplier is None:
+        if value % Decimal(rule["tick_size"]):
+            fail("PRICE_STEP", "目标价不符合合约精度")
+    else:
+        if atr is None or Decimal(atr) <= 0 or Decimal(multiplier) <= 0:
+            fail("ANALYSIS_INPUT_PENDING", "等待已确认的 ATR14")
+        offset = Decimal(atr) * Decimal(multiplier)
+        value += offset if direction == "above" else -offset
+    result = price(value, rule, up=direction == "above")
+    if Decimal(result) <= 0:
+        fail("PRICE_STEP", "偏移后的价格必须大于零")
+    return result
+
+
+def capture_levels(bar, atr, side, rule):
+    if (bar.get("source_confirmed") is not True or not bar.get("complete")
+            or bar.get("session_conflict") or Decimal(str(bar["low"])) > Decimal(str(bar["high"]))):
+        fail("ANALYSIS_INPUT_PENDING", "等待参考柱确认")
+    high = threshold(str(bar["high"]), "above", rule, atr=atr, multiplier="0.3")
+    low = threshold(str(bar["low"]), "below", rule, atr=atr, multiplier="0.3")
+    entry, stop = (high, low) if side == "buy" else (low, high)
+    return {"entry": entry, "initial_sl": stop}
+
+
+def confirmed(close, level, direction, *, previous=None, prior_level=None):
+    sign = 1 if direction == "above" else -1
+    if sign * (Decimal(str(close)) - Decimal(level)) <= 0:
+        return False
+    if previous is None and prior_level is None:
+        return True
+    if previous is None or prior_level is None:
+        fail("ANALYSIS_INPUT_PENDING", "等待穿越前值")
+    return sign * (Decimal(str(previous)) - Decimal(prior_level)) <= 0
+
+
+def freeze(close_bar, level, direction, atr, *, started, cutoff, window_ms, **cross):
+    end = close_bar["end"]
+    if not started < end < cutoff:
+        return None
+    if (not close_bar.get("complete") or close_bar.get("source_confirmed") is not True
+            or close_bar.get("session_conflict") or Decimal(atr) <= 0):
+        fail("ANALYSIS_INPUT_PENDING", "等待信号柱和 ATR 确认")
+    if not confirmed(close_bar["close"], level, direction, **cross):
+        return None
+    return {"threshold": str(level), "close": str(close_bar["close"]), "atr14": str(atr),
+            "start": close_bar["start"], "observed_at": end, "direction": direction,
+            "execution_deadline": min(cutoff, end + window_ms)}
+
+
+def market_terms(signal, quote, rule, intent, chase, at):
+    """Constrain both edges of the broker's symmetric slippage allowance."""
+    if not signal["observed_at"] <= at < signal["execution_deadline"]:
+        fail("ENTRY_WINDOW_MISSED", "收盘信号已过期")
+    reference = quote["ask" if intent.order_type == "buy" else "bid"]
+    distance = abs(Decimal(reference) - Decimal(signal["close"]))
+    room = Decimal(chase) * Decimal(signal["atr14"]) - distance
+    tick = Decimal(rule["tick_size"])
+    ticks = (min(room, Decimal(intent.max_deviation)) / tick).to_integral_value(rounding=ROUND_FLOOR)
+    if ticks < 1:
+        fail("CHASE_LIMIT", "当前报价及允许偏离超出获批追入范围")
+    return {"price": reference, "max_deviation": format(ticks * tick, "f")}
+
+
+def periods(db, source, start, end):
+    from .btc_feed import PREFIX
+    from .candle_capture import capture_period
+    from .managed_exit import scheduled_bars
+
+    if not source.composite_id.startswith(PREFIX):
+        yield from scheduled_bars(db, source, start, end)
+        return
+    while start < end:
+        left, right = capture_period(start, source.timeframe, source.calendar)
+        if right > end:
+            break
+        yield left, right
+        start = right
+
+
+def next_close(db, step, at, cutoff):
+    source = step.condition.signal
+    if not source or step.intent.order_type.endswith("_stop"):
+        return None
+    next_bar = next(periods(db, source, at, at + 14 * 86400000), None)
+    if not next_bar or next_bar[1] >= cutoff:
+        fail("NO_ENTRY_CLOSE", "有效期内没有可用收盘，请延长入场期限")
+    return next_bar[1]
+
+
+def bind(db, acct, step, body, at):
+    from ..history_retention import lock_reference_values
+    from ..mt4_continuation import sources
+    from ..storage import CompositeRevision
+    from . import btc_feed
+    from .inputs import candle_capture_bar
+    from .managed_exit import candles, latest_complete_bar
+    from .order_target import contract
+    from .service import capture_sources, check_terminal
+
+    source = step.condition.signal
+    symbol = step.intent.symbol
+    if source.timeframe == "M1" and acct.identity["environment"] != "demo":
+        fail("DEMO_POLICY", "M1 仅供模拟账户验收")
+    btc = source.composite_id.startswith(btc_feed.PREFIX)
+    selected = (btc_feed.source(db, acct) if btc and symbol == "BTCUSD" else
+                sources(db, acct).get(symbol) or capture_sources(db, {symbol}, calendars=("utc0", "ny17")).get(symbol))
+    if not selected or any(selected[k] != getattr(source, k) for k in ("composite_id", "revision_id", "calendar")):
+        fail("SOURCE_BINDING_CHANGED", "请选择当前账户唯一匹配的自建行情")
+    if btc:
+        history, mapping = source.revision_id, None
+        lock_reference_values(db, {"history_version_id": history})
+    else:
+        revision = db.get(CompositeRevision, source.revision_id)
+        check_terminal(db, acct, revision, symbol)
+        history, mapping = revision.history_version_id, revision.mapping_id
+        lock_reference_values(db, {"composite_revision_id": source.revision_id})
+    if source.history_version_id not in (None, history) or source.mapping_id not in (None, mapping):
+        fail("SOURCE_BINDING_CHANGED", "自建行情版本不匹配")
+    source = source.model_copy(update={"history_version_id": history, "mapping_id": mapping})
+    body["condition"]["signal"] = source.model_dump(exclude={"reference"})
+    atr = None
+    if source.multiplier:
+        if btc:
+            from .candle_capture import capture_period
+            end = capture_period(at, source.timeframe, source.calendar)[0]
+            bar = btc_feed.bars(db, source, end)[-1]
+        else:
+            bar = latest_complete_bar(db, source, candles(db, source, symbol, at, 2), at)
+        reference = candle_capture_bar(db, source, bar["start"], at=at)
+        atr = reference["atr"]
+        body["condition"]["signal"]["reference"] = {
+            "start": bar["start"], "atr": str(atr), "history_revision": str(reference["history_revision"])}
+    body["intent"]["price"] = threshold(source.base, source.direction, contract(acct, step.intent),
+                                          atr=atr, multiplier=source.multiplier)
+
+
+def observe(db, acct, plan, spec, step, started, at):
+    from sqlalchemy import select
+
+    from ..capabilities.context import CapabilityError
+    from . import models as m
+    from .inputs import candle_capture_bar
+    from .pending_entry import _state
+    from .service import event
+
+    if step.intent.order_type.endswith("_stop") or db.scalar(select(m.Command.id).where(
+            m.Command.plan_id == plan.id, m.Command.version == plan.approved_version,
+            m.Command.step_id == step.id)):
+        return
+    row = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
+    evidence = row.evidence if row else {}
+    source = step.condition.signal
+    signal = evidence.get("frozen_trigger")
+    if not signal:
+        cursor = evidence.get("cursor", started)
+        if at < evidence.get("next_check", 0):
+            return
+        try:
+            for left, end in periods(db, source, cursor, at):
+                sample = candle_capture_bar(db, source, left, at=at)
+                if sample["bar"]["end"] != end:
+                    fail("ANALYSIS_INPUT_PENDING", "等待正确周期收盘")
+                signal = freeze(sample["bar"], step.intent.price, source.direction, sample["atr"],
+                                started=started, cutoff=spec.entry_deadline, window_ms=source.window_minutes * 60000)
+                cursor = end
+                if signal:
+                    signal.update(revision_id=source.revision_id, history_revision=sample["history_revision"])
+                    break
+        except CapabilityError as error:
+            _state(db, plan, step, {"cursor": cursor, "input_waiting": error.code, "next_check": at + 5000})
+            return
+        _state(db, plan, step, {"cursor": cursor, "input_waiting": None, "frozen_trigger": signal,
+                                 "next_check": at + 1000})
+        db.flush()
+    if signal and at >= signal["execution_deadline"]:
+        plan.state = "expired"
+        event(db, acct, "plan_expired", {"reason": "ENTRY_WINDOW_MISSED"}, plan_id=plan.id,
+              key=f"signal-expired:{plan.id}:{plan.approved_version}")
+
+
+def verify_source(db, acct, step, at, signal=None):
+    """Check Bid against Bid even for buys. Execution uses the actual Ask separately."""
+    from ..composite_quotes import sampled_observation
+    from ..storage import CompositeRevision
+    from . import btc_feed
+    from .inputs import candle_capture_bar, observation
+
+    source = step.condition.signal
+    quote = acct.snapshot.get("quotes", {}).get(step.intent.symbol)
+    if not quote or not 0 <= at - quote["observed_at"] <= 15000:
+        fail("QUOTE_STALE", "等待执行报价")
+    if source.composite_id.startswith(btc_feed.PREFIX):
+        if source.composite_id != btc_feed.PREFIX + acct.id:
+            fail("SOURCE_BINDING_CHANGED", "行情账户不一致")
+        sample = btc_feed.sample(db, source, at)
+        bid = sample["quote"]
+    else:
+        revision = db.get(CompositeRevision, source.revision_id)
+        if not revision or revision.mapping_id != source.mapping_id or revision.history_version_id != source.history_version_id:
+            fail("SOURCE_BINDING_CHANGED", "行情绑定已变更")
+        live, _ = observation(db, revision, at)
+        sample = sampled_observation(live)
+        if not sample or not live.get("confirmed_tail_ready") or not 0 <= at - sample["observed_at"] <= 15000:
+            fail("ANALYSIS_INPUT_PENDING", "等待自建行情")
+        bid = str(sample["value"])
+    if abs(Decimal(bid) - Decimal(quote["bid"])) > Decimal(step.intent.max_deviation):
+        fail("SOURCE_NOT_READY", "自建与执行报价偏差过大")
+    if source.reference:
+        old = source.reference
+        check = candle_capture_bar(db, source, old.start, at=at)
+        if Decimal(check["atr"]) != Decimal(old.atr) or str(check["history_revision"]) != old.history_revision:
+            fail("SOURCE_BINDING_CHANGED", "已冻结 ATR 依据发生变化")
+    if signal:
+        check = candle_capture_bar(db, source, signal["start"], at=at)
+        if (check["history_revision"] != signal["history_revision"] or Decimal(check["atr"]) != Decimal(signal["atr14"])
+                or Decimal(str(check["bar"]["close"])) != Decimal(signal["close"])):
+            fail("SOURCE_BINDING_CHANGED", "已确认信号依据发生变化")
+    return {"source_bid": bid, "broker_bid": quote["bid"], "observed_at": sample["observed_at"]}

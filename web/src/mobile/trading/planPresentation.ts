@@ -52,7 +52,7 @@ export function isDeferredEntryDraft(p: Plan) {
       Object.keys(p.spec.external ?? {}).length) return false;
   const first = p.spec.steps[0];
   if (first?.intent.action !== "open") return false;
-  if (p.spec.split_entry) return true;
+  if (p.spec.split_entry || first.condition?.signal) return true;
   return p.spec.schema_version !== 2 ? !!first.condition?.capture :
     first.module === "entry" && (!first.condition || first.condition.kind === "immediate") &&
     /^(buy|sell)_(limit|stop)$/.test(first.intent.order_type ?? "");

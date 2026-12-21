@@ -149,6 +149,20 @@ def next_action(plan, spec, state, commands, conditions):
         return {"next": "等待恢复后重新核对"}
     cutoff = spec.get("entry_deadline") or spec["expires_at"]
     first = spec.get("steps", [None])[0]
+    signal = (first.get("condition") or {}).get("signal") if first else None
+    if signal and not state.get("anchor") and not any(c.step_id == first["id"] for c in commands):
+        if plan.state == "paused_entries":
+            return {"next": "已暂停入场"}
+        frozen = state.get("frozen_trigger")
+        if frozen:
+            return {"next": f"收盘已确认 {frozen['close']} · 等待可执行报价", "next_at": frozen["execution_deadline"]}
+        intent = first["intent"]
+        if intent["order_type"].endswith("_stop"):
+            return {"next": f"等待提交突破挂单 · {intent['price']}"}
+        comparison = "高于" if signal["direction"] == "above" else "低于"
+        action = "买入" if intent["order_type"] == "buy" else "卖出"
+        return {"next": f"等待 {signal['timeframe']} 收盘{comparison} {intent['price']} 后市价{action}",
+                "next_at": min(period(now_ms(), signal["timeframe"], signal["calendar"])[1], cutoff)}
     if (first and first.get("module") == "entry"
             and first.get("intent", {}).get("action") == "open"
             and first["intent"].get("order_type") not in {"buy", "sell"}

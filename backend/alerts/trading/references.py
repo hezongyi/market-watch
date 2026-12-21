@@ -12,7 +12,7 @@ def bindings(spec):
         candle = (condition.get("managed_exit") or {}).get("candle")
         if candle:
             yield candle
-        for name in ("capture", "dynamic"):
+        for name in ("capture", "dynamic", "signal"):
             binding = condition.get(name)
             if binding and binding.get("revision_id"):
                 yield binding

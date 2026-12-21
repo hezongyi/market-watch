@@ -14,6 +14,8 @@ from .schemas import PlanSpec
 
 def signature(step):
     body = step.model_dump(exclude={"rule_id", "id", "priority"})
+    if not step.condition.signal:
+        body["condition"].pop("signal", None)
     body["module"] = step.module or {"open": "entry", "modify": "protection",
                                      "close": "exit", "cancel": "entry"}[step.intent.action]
     for fields in [body["intent"], body["condition"]]:
@@ -27,6 +29,8 @@ def signature(step):
 def logical_signature(step, aliases):
     """Rule semantics with dependency aliases resolved to stable rule identities."""
     body = step.model_dump(exclude={"rule_id", "id", "priority"})
+    if not step.condition.signal:
+        body["condition"].pop("signal", None)
     body["module"] = step.module or {"open": "entry", "modify": "protection",
                                      "close": "exit", "cancel": "entry"}[step.intent.action]
 
@@ -274,6 +278,9 @@ def review(db, acct, plan):
                   summary=revision.spec)
     if not candidate.steps:
         result["issues"] = ["HOLDINGS_REQUIRED"]
+        return result
+    if candidate.steps[0].condition.signal and not plan.approved_version:
+        result["issues"] = ["SIGNAL_REQUIRES_PREPARATION"]
         return result
     if candidate.split_entry:
         result["issues"] = ["SPLIT_ENTRY_REQUIRES_PREPARATION"]

@@ -572,7 +572,7 @@ def plan_view(db, row, *, with_broker_review=True):
                 and not account_row.snapshot.get("protection_conflicts")))
             and (not s["intent"].get("position_step") or live)]
     capture_step = next((s for s in (approved or revision).spec["steps"]
-                         if (s.get("condition") or {}).get("capture")), None)
+                         if (s.get("condition") or {}).get("capture") or (s.get("condition") or {}).get("signal")), None)
     managed = next((c for c in conditions if c.evidence.get("position_id") and c.evidence.get("anchor")
                     and not c.evidence.get("transferred_to")), None)
     pending_entry = None
@@ -703,6 +703,9 @@ def save_plan(db, acct, q):
         fail("VERSION_CONFLICT", "Reload current plan before editing")
     row.version += 1
     spec = q.spec.model_dump(mode="json", exclude_unset=True)
+    if q.spec.steps and q.spec.steps[0].condition.signal:
+        from .entry_signal import bind
+        bind(db, acct, q.spec.steps[0], spec["steps"][0], now_ms())
     if q.spec.schema_version == 2:
         from .revisions import identify
         identify(db, row, spec)
@@ -800,7 +803,9 @@ def apply_plan(db, acct, q):
 
 def preview(db, acct, row):
     spec = db.get(m.Revision, (row.id, row.version)).spec
-    if spec.get("split_entry") and row.state == "draft":
+    first = (spec.get("steps") or [{}])[0]
+    if row.state == "draft" and (spec.get("split_entry") or (first.get("condition") or {}).get("signal")
+            or (first.get("module") == "entry" and first["intent"].get("sizing") == "risk_budget_usd_v1")):
         from .entry_preparation import review
         return review(db, acct, row)
     if spec.get("schema_version") == 2:
@@ -1045,6 +1050,23 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
     if step.condition.capture:
         fail("CONDITION_REQUIRED", "Only the capture controller may submit dynamic entries")
     prepared_entry = bool(preparation and (step.id == spec.steps[0].id or spec.split_entry and step.module == "entry"))
+    if step.condition.signal:
+        from .entry_signal import market_terms, verify_source
+        from .order_target import contract
+        if not prepared_entry:
+            fail("CONDITION_REQUIRED", "请先批准并启动值守")
+        comparison = verify_source(db, acct, step, now_ms(), trigger_evidence)
+        if step.intent.order_type in {"buy", "sell"}:
+            frozen = condition_state.evidence.get("frozen_trigger") if condition_state else None
+            if not frozen or frozen != trigger_evidence:
+                fail("CONDITION_REQUIRED", "等待收盘确认")
+            quote = acct.snapshot["quotes"].get(step.intent.symbol)
+            if not quote or not 0 <= now_ms() - quote["observed_at"] <= 15000:
+                fail("QUOTE_STALE", "等待券商报价")
+            payload.update(market_terms(frozen, quote, contract(acct, step.intent), step.intent,
+                                        step.condition.signal.max_chase_atr, now_ms()))
+            cutoff = min(cutoff, frozen["execution_deadline"])
+        trigger_evidence = {**(trigger_evidence or {}), "comparison": comparison}
     if prepared_entry and spec.split_entry:
         from .entry_preparation import check_split_entry
         check_split_entry(db, acct, row, spec, step.id, now_ms())

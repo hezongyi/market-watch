@@ -266,11 +266,39 @@ class ManagedExitTrigger(Input):
     window_minutes: int = Field(default=30, ge=1, le=1440)
 
 
+class FrozenOffset(Input):
+    start: int = Field(ge=0)
+    atr: str = Field(max_length=64)
+    history_revision: str = Field(max_length=128)
+
+
+class PriceSignal(Input):
+    reference: FrozenOffset | None = None
+    composite_id: Identifier
+    revision_id: Identifier
+    history_version_id: Identifier | None = None
+    mapping_id: Identifier | None = None
+    timeframe: Literal["M1", "H1", "H4", "D1"]
+    calendar: Literal["utc0", "ny17", "utc"]
+    direction: Literal["above", "below"]
+    max_chase_atr: Price = "0.3"
+    window_minutes: int = Field(default=5, ge=1, le=60)
+    multiplier: Price | None = None
+    base: Price
+
+    @model_validator(mode="after")
+    def positive(self):
+        if any(Decimal(x) <= 0 for x in (self.base, self.max_chase_atr, self.multiplier or "1")):
+            raise ValueError("Price, chase and offset must be positive")
+        return self
+
+
 class Condition(Input):
-    kind: Literal["at_or_above", "at_or_below", "immediate", "cross_above", "cross_below", "expiry", "drawing_cross", "candle_capture",
+    signal: PriceSignal | None = None
+    kind: Literal["price_signal", "at_or_above", "at_or_below", "immediate", "cross_above", "cross_below", "expiry", "drawing_cross", "candle_capture",
                   "close_above", "close_below", "at_time", "after_bars", "line_above", "line_below", "net_profit", "trail_after_r"] = "immediate"
     # Execution quotes are a distinct, explicitly approved rule version.
-    source: Literal["mt4_exit_v1", "mt4_bid_v1", "mt4_r_v1", "composite_atr03_h4_v1", "chart_alert_v1", "candle_capture_v1",
+    source: Literal["price_signal_v1", "mt4_exit_v1", "mt4_bid_v1", "mt4_r_v1", "composite_atr03_h4_v1", "chart_alert_v1", "candle_capture_v1",
                     "managed_exit_v1"] = "mt4_bid_v1"
     drawing: DrawingExit | None = None
     dynamic: CompositeATR | None = None
@@ -280,6 +308,10 @@ class Condition(Input):
 
     @model_validator(mode="after")
     def threshold_required(self):
+        if (self.kind == "price_signal") != bool(self.signal) or (self.source == "price_signal_v1") != bool(self.signal):
+            raise ValueError("Expected versioned price signal")
+        if self.signal and self.threshold is not None:
+            raise ValueError("Signal threshold is calculated by the server")
         managed = self.kind in {"close_above", "close_below", "at_time", "after_bars", "line_above", "line_below", "net_profit", "trail_after_r"}
         if managed != (self.source == "managed_exit_v1") or managed != (self.managed_exit is not None):
             raise ValueError("Managed exits require an explicit versioned trigger")
@@ -439,6 +471,15 @@ class PlanSpec(Input):
 
     @model_validator(mode="after")
     def ordered_steps(self):
+        for step in self.steps:
+            signal = step.condition.signal
+            if signal and (self.schema_version != 2 or self.steps[0] is not step or self.split_entry
+                    or self.positions or self.external or self.attached or self.template_source or not self.entry_deadline
+                    or step.module != "entry" or step.after or step.intent.action != "open"
+                    or step.intent.order_type not in {"buy", "sell", "buy_stop", "sell_stop"}
+                    or (step.intent.order_type.endswith("_stop") and (not signal.multiplier
+                        or (signal.direction == "above") != (step.intent.order_type == "buy_stop")))):
+                raise ValueError("Invalid supervised price entry")
         if self.split_entry:
             opening = [step for step in self.steps if step.module == "entry"]
             if (self.schema_version != 2 or self.attached or self.external or self.positions or self.management_rules

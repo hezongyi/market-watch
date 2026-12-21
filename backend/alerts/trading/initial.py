@@ -101,10 +101,10 @@ def validate(db,acct,spec,at,result, *, configuration_only=False):
     from .managed_exit import candles, supported, trend_price
     first=spec.steps[0]
     order=first.intent
-    if (spec.attached or first.module!="entry" or first.condition.kind!="immediate" or
+    if (spec.attached or first.module!="entry" or (first.condition.kind!="immediate" and not (configuration_only and first.condition.signal)) or
             order.action!="open" or order.order_type not in {"buy","sell","buy_limit","sell_limit","buy_stop","sell_stop"}
             or (order.sizing!="fixed_lots_v1" and (not configuration_only or not spec.entry_deadline
-                or order.order_type in {"buy", "sell"}))
+                or (order.order_type in {"buy", "sell"} and not first.condition.signal)))
             or first.trigger or first.targets or order.position_step):
         fail("ENTRY_REQUIRED","请选择一笔带止损的市价或挂单入场，或绑定已有持仓")
     if at>=min(spec.entry_deadline or spec.expires_at,spec.expires_at):
