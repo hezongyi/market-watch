@@ -47,8 +47,8 @@
   position: absolute;
   z-index: 0;
   left: 12px;
-  top: 23px;
-  bottom: -23px;
+  top: 25px;
+  bottom: -25px;
   width: 1px;
   background: var(--line);
 }
@@ -61,12 +61,12 @@
   padding: 14px 0;
   text-align: start;
 }
-.plan-event-row > svg:first-child { position: relative; z-index: 1; justify-self: center; margin-top: 3px; color: var(--muted); background: var(--surface); }
+.plan-event-row > svg:first-child { position: relative; z-index: 1; justify-self: center; margin-top: 5px; color: var(--muted); background: var(--surface); }
 .plan-event-row > svg:last-child { justify-self: end; align-self: center; color: var(--muted); }
 .plan-event-row[data-tone="done"] > svg:first-child { color: var(--up); }
 .plan-event-row[data-tone="review"] > svg:first-child { color: var(--warning); }
 .plan-event-row[data-tone="next"] > svg:first-child { color: var(--accent); }
-.plan-event-row > span { display: grid; gap: 4px; min-width: 0; transform: translateY(2px); }
+.plan-event-row > span { display: grid; gap: 4px; min-width: 0; transform: translateY(4px); }
 .plan-event-row small, .plan-event-row time { color: var(--muted); }
 .plan-watch-progress .plan-event-row time { margin-inline-start: 0; font-size: .84rem; line-height: 1.35; font-variant-numeric: tabular-nums; }
 .plan-event-row small { font-size: .84rem; line-height: 1.4; }
