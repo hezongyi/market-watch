@@ -60,18 +60,22 @@ def test_approved_plan_lifecycle_with_lost_receipt_and_restart(tmp_path, monkeyp
             db.add(acct)
             db.flush()
             aid = acct.id
-            p = service.save_plan(db, acct, s.SavePlan(account_id=aid, expected_version=0, idempotency_key="save",
-                spec=dict(title="Synthetic full lifecycle", expires_at=expiry, max_account_risk_usd="400", steps=[
-                    dict(id="entry", condition=dict(kind="cross_above", threshold="1.10005"), intent=intent()),
-                    dict(id="protect", after="entry", condition=condition("1"), intent=protect),
-                    dict(id="half", after="protect", condition=condition("1.5"), intent=close),
-                    dict(id="rest", after="half", condition=condition("2"), intent=close),
-                    dict(id="pending", after="rest", intent=intent(order_type="buy_limit", price="1.09900")),
-                    dict(id="expiry", after="pending", condition=dict(kind="expiry"),
-                         intent=dict(common, action="cancel", position_step="pending")),
-                ])))
-            service.approve_plan(db, acct, s.ApprovePlan(account_id=aid, plan_id=p["id"], version=1,
-                digest=p["digest"], idempotency_key="approve"))
+            # This v1 revision predates single-entry admission. Restore that policy only for seeding.
+            from alerts.trading import entry_preparation
+            with monkeypatch.context() as legacy:
+                legacy.setattr(entry_preparation, "require_single_entry", lambda spec: None)
+                p = service.save_plan(db, acct, s.SavePlan(account_id=aid, expected_version=0, idempotency_key="save",
+                    spec=dict(title="Synthetic full lifecycle", expires_at=expiry, max_account_risk_usd="400", steps=[
+                        dict(id="entry", condition=dict(kind="cross_above", threshold="1.10005"), intent=intent()),
+                        dict(id="protect", after="entry", condition=condition("1"), intent=protect),
+                        dict(id="half", after="protect", condition=condition("1.5"), intent=close),
+                        dict(id="rest", after="half", condition=condition("2"), intent=close),
+                        dict(id="pending", after="rest", intent=intent(order_type="buy_limit", price="1.09900")),
+                        dict(id="expiry", after="pending", condition=dict(kind="expiry"),
+                             intent=dict(common, action="cancel", position_step="pending")),
+                    ])))
+                service.approve_plan(db, acct, s.ApprovePlan(account_id=aid, plan_id=p["id"], version=1,
+                    digest=p["digest"], idempotency_key="approve"))
             service.control_plan(db, acct, s.ControlPlan(account_id=aid, plan_id=p["id"], version=1,
                 control="activate", idempotency_key="activate"))
         trace.append("one immutable plan approved and activated")
