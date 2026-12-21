@@ -17,7 +17,7 @@ def check_entry_risk(acct, spec, step, payload, at=None):
     """Worst executable price under the approved deviation must fit every budget."""
     if (step.module != "entry" or step.intent.action != "open"
             or step.intent.entry_policy == "candle_capture_v1"
-            or step.intent.sizing != "fixed_lots_v1"):
+            or (step.intent.sizing != "fixed_lots_v1" and spec.schema_version != 2)):
         return
     intent = step.intent
     rule = contract(acct, intent)
@@ -103,7 +103,8 @@ def validate(db,acct,spec,at,result, *, configuration_only=False):
     order=first.intent
     if (spec.attached or first.module!="entry" or first.condition.kind!="immediate" or
             order.action!="open" or order.order_type not in {"buy","sell","buy_limit","sell_limit","buy_stop","sell_stop"}
-            or order.sizing!="fixed_lots_v1"
+            or (order.sizing!="fixed_lots_v1" and (not configuration_only or not spec.entry_deadline
+                or order.order_type in {"buy", "sell"}))
             or first.trigger or first.targets or order.position_step):
         fail("ENTRY_REQUIRED","请选择一笔带止损的市价或挂单入场，或绑定已有持仓")
     if at>=min(spec.entry_deadline or spec.expires_at,spec.expires_at):
@@ -135,10 +136,15 @@ def validate(db,acct,spec,at,result, *, configuration_only=False):
             if (price - stop) * sign <= 0 or (intent.tp is not None and Decimal(intent.tp) != 0
                     and (Decimal(intent.tp) - price) * sign <= 0):
                 fail("PROTECTION_DISTANCE", "止损和止盈须位于入场价的正确一侧")
-        check_exit_sizes(spec,entry.id,Decimal(intent.lots),rule)
+        estimate = {"lots": intent.lots}
+        if intent.sizing == "risk_budget_usd_v1":
+            from .order_target import budget_entry
+            estimate = budget_entry(acct, spec, entry, intent.model_dump(), at)
+        else:
+            check_exit_sizes(spec,entry.id,Decimal(intent.lots),rule)
         result["immediate"].append(entry.id)
         result["steps"].append(dict(step_id=entry.id,module="entry",state="pending" if pending_entry else "immediate",
-            lots=intent.lots,stop=intent.sl,tp=intent.tp,price=intent.price,order_type=intent.order_type))
+            stop=intent.sl,tp=intent.tp,price=intent.price,order_type=intent.order_type,**estimate))
     entry_ids = {step.id for step in opening}
     adds={s.id for s in spec.steps if s.module=="add"}
     if adds:

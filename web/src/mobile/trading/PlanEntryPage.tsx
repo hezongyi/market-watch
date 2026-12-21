@@ -127,7 +127,9 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   const [pendingKind, setPendingKind] = useState("auto");
   const [sl, setSl] = useState("");
   const [tp, setTp] = useState("");
-  const [lots, setLots] = useState("");
+  const [lots, setLots] = useState("0.1");
+  const [budget, setBudget] = useState(true);
+  const deadlines = useRef<{entry?: number; management?: number}>({});
   const [hours, setHours] = useState("24");
   const [days, setDays] = useState("7");
   const [timeframe, setTimeframe] = useState("H4");
@@ -218,7 +220,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
     setTarget("");
     setSl("");
     setTp("");
-    setLots("");
+    setLots("0.1");
     setRules(rules.map(rule => ({ ...rule, value: rule.unit === "r" ? rule.value : "",
       ...(rule.action === "stop" ? { stop: "" } : {}) })));
     if (scale) setScale({ ...scale, stop: "", threshold: scale.unit === "r" ? scale.threshold : "" });
@@ -270,6 +272,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
     setRecipe(item);
     setEntryEnabled(true);
     setMode("pending");
+    setBudget(item.body.steps.find(step => step.module === "entry")?.intent.sizing === "risk_budget_usd_v1");
     setRules(bound.rules);
     setScale(bound.scale);
     setEditing(true);
@@ -310,8 +313,8 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
       if (!(Number(value) > 0)) throw new Error(label + "须大于 0");
     if (!(Number(hours) > 0) || !(Number(days) > 0)) throw new Error("有效期须大于 0");
     const now = Date.now();
-    const deadline = now + Number(hours) * 3600000;
-    const until = now + Number(days) * 86400000;
+    const deadline = deadlines.current.entry ?? now + Number(hours) * 3600000;
+    const until = deadlines.current.management ?? now + Number(days) * 86400000;
     let spec: Spec;
     if (capture) {
       if (until <= deadline && rules.length) throw new Error("管理天数须覆盖挂单有效期");
@@ -336,7 +339,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
     } else {
       if (until <= deadline) throw new Error("管理天数须覆盖入场有效期");
       const intent = { action: "open" as const, symbol, rule_version: instrument.version, order_type: derived,
-        lots, price: target, sl, max_spread: spread, max_deviation: deviation, max_loss_usd: loss };
+        lots, ...(budget ? {sizing: "risk_budget_usd_v1"} : {}), price: target, sl, max_spread: spread, max_deviation: deviation, max_loss_usd: loss };
       const opening: Step[] = [{ id: "entry", module: "entry", intent: {...intent, ...(tp ? {tp} : {})} }];
       const exits = exitSteps(rules, { symbol, rule_version: instrument.version, max_spread: spread,
         max_deviation: deviation, max_loss_usd: loss }, "entry");
@@ -367,6 +370,10 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
         idempotency_key: keys.current.save, spec };
     }
     const saved = await trading.save(keys.current.request);
+    if (saved.spec.steps.length) {
+      deadlines.current = {entry: saved.spec.entry_deadline ?? saved.spec.expires_at,
+        management: saved.spec.entry_deadline ? saved.spec.expires_at : undefined};
+    }
     setPlan(saved);
     savedEdit.current = keys.current.version;
     setDirty(false);
@@ -505,7 +512,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   const scopeReady = !!symbol && !!side;
   const entrySummary = entryEnabled ? [
     capture ? `${timeframe} 回撤做空` : phrase || "挂单入场",
-    lots && `${lots} 手`,
+    lots && `${capture || budget ? "上限 " : ""}${lots} 手`,
   ].filter(Boolean).join(" · ") : undefined;
   function submit(review: boolean) {
     if (!hasRules || !online || busy || (!scopeReady && (entryEnabled || !scale))) return;
@@ -579,7 +586,12 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
               {field("plan-tp", "止盈（选填）", tp, setTp, false)}
             </div>
             <div className="trading-field-pair">
-              {field("plan-lots", "手数", lots, setLots)}
+              <Field><FieldLabel htmlFor="plan-sizing">手数方式</FieldLabel>
+                <MobileSelect id="plan-sizing" label="手数方式" disabled={busy || !!recipe}
+                  value={budget ? "risk" : "fixed"} onChange={v => editEntry(setBudget, v === "risk")}
+                  items={[{value:"risk", label:"按允许亏损"}, {value:"fixed", label:"固定手数"}]} />
+              </Field>
+              {field("plan-lots", budget ? "手数上限" : "手数", lots, setLots)}
             </div>
           </>}
           <div className="plan-entry-callout" aria-live="polite">
@@ -591,14 +603,14 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
           </div>
           <div className="trading-field-pair">
             <Field><FieldLabel htmlFor="plan-hours">挂单有效（小时）</FieldLabel><MobileSelect id="plan-hours" disabled={busy} label="挂单有效小时"
-              value={hours} onChange={v => editEntry(setHours, v)} items={hoursOptions.map(v => ({ value: v, label: v + " 小时" }))} /></Field>
-            <Field><FieldLabel htmlFor="plan-days">成交后管理天数</FieldLabel><MobileSelect id="plan-days" disabled={busy} label="成交后管理天数"
-              value={days} onChange={v => edit(setDays, v)} items={dayOptions.map(v => ({ value: v, label: v + " 天" }))} /></Field>
+              value={hours} onChange={v => { deadlines.current.entry = undefined; editEntry(setHours, v); }} items={hoursOptions.map(v => ({ value: v, label: v + " 小时" }))} /></Field>
+            <Field><FieldLabel htmlFor="plan-days">管理有效天数</FieldLabel><MobileSelect id="plan-days" disabled={busy} label="管理有效天数"
+              value={days} onChange={v => { deadlines.current.management = undefined; edit(setDays, v); }} items={dayOptions.map(v => ({ value: v, label: v + " 天" }))} /></Field>
           </div>
-          <TradingDisclosure title="风险限制" meta={`${loss || "—"} USD`}>
+          {field("plan-loss", "允许亏损 USD", loss, setLoss)}
+          <TradingDisclosure title="执行限制" meta={`${loss || "—"} USD`}>
             {account.identity.currency === "CHF" && symbol !== "BTCUSD" && <p className="more-description">风险上限以 USD 填写，按券商 USDCHF Bid 换算。</p>}
             <div className="trading-field-pair">
-              {field("plan-loss", "单步风险上限 USD", loss, setLoss)}
               {field("plan-risk", "账户累计风险上限 USD", risk, setRisk)}
             </div>
             <div className="trading-field-pair">

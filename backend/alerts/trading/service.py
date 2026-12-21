@@ -1058,6 +1058,11 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
         from .group_risk import evaluate
         payload, budget = evaluate(db, acct, row, spec, step)
         trigger_evidence = {**(trigger_evidence or {}), "budget":budget}
+    elif prepared_entry and spec.schema_version == 2 and step.intent.sizing == "risk_budget_usd_v1":
+        from .order_target import budget_entry
+        budget = budget_entry(acct, spec, step, payload, now_ms())
+        payload["lots"] = budget["lots"]
+        trigger_evidence = {**(trigger_evidence or {}), "budget": budget}
     elif step.intent.sizing == "risk_budget_usd_v1":
         from .order_target import risk_size
 

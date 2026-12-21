@@ -577,3 +577,26 @@ def test_waiting_deferred_entry_does_not_block_expiry_cancel(database, account_i
         assert cmd.plan_id == first["id"] and cmd.payload["action"] == "cancel"
         assert waiting.state == "accepted" and waiting.generation is None
     terminal.close()
+
+
+def test_pending_budget_submission(database, account_id):
+    body = pending_spec()
+    body["steps"][0]["intent"].update(sizing="risk_budget_usd_v1", lots="0.10", max_loss_usd="10",
+                                      price="1.10200", sl="1.10620")
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        acct.snapshot = {**acct.snapshot, "split_pending_expiry_v1": True, "pending_expiry_receipt_v1": True}
+        draft = service.save_plan(db, acct, s.SavePlan(account_id=acct.id, expected_version=0,
+            idempotency_key="budget-draft", spec=body))
+        review = entry_preparation.review(db, acct, service.plan(db, acct, draft["id"]))
+        assert not review["issues"], review
+        assert review["steps"][0]["lots"] == "0.02"
+        entry_preparation.approve(db, acct, s.ApprovePlan(account_id=acct.id, plan_id=draft["id"],
+            version=1, digest=draft["digest"], idempotency_key="budget-approve"))
+        assert not db.scalar(select(m.Command))
+        service.control_plan(db, acct, s.ControlPlan(account_id=acct.id, plan_id=draft["id"], version=1,
+            control="activate", idempotency_key="budget-start"))
+        management.tick(db, acct)
+        cmd = db.scalar(select(m.Command))
+        assert cmd and cmd.payload["lots"] == "0.02"
+        assert bridge.dispatch(db, acct, 1)
