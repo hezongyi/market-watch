@@ -784,7 +784,8 @@ def note_blocked_exposure(db, acct, plan, at, *, reason="EXECUTION_NOT_READY"):
             binding = step.condition.capture
             start = state.get("trigger_bar_start")
             if (state.get("filled") and start is not None and state.get("status") != "completed"
-                    and state.get("protection_status") not in {"done", "no_improvement"}
+                    and (spec.schema_version == 1 or binding.protect_fill)
+                    and state.get("protection_status") not in {"done", "no_improvement", "disabled"}
                     and capture_period(at, binding.timeframe, binding.calendar)[0] > start):
                 action = "protect"
             elif state.get("ticket") and not state.get("filled") and (

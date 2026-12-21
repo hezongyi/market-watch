@@ -97,10 +97,10 @@ export function PlanSummary({ spec, showTitle = true }: { spec: Spec; showTitle?
               "持仓 "+(Object.keys(spec.positions).indexOf(step.intent.position_step)+1) : `跟踪入场步骤 ${step.intent.position_step}` : step.intent.ticket}</dd></div>}
         {step.intent.price != null && <div><dt>价格 / 市价参考</dt><dd>{step.intent.price}</dd></div>}
         {step.condition?.capture ? <>
-          <div><dt>滚动挂空</dt><dd>{step.condition.capture.timeframe} 前低 − 0.3 ATR14</dd></div>
-          <div><dt>初始止损</dt><dd>前高 + 0.3 × ATR14</dd></div>
+          <div><dt>{step.condition.capture.trigger==="close"?"收盘确认":"滚动挂单"}</dt><dd>{step.condition.capture.timeframe} {step.intent.order_type==="buy_stop"?"前高 +":"前低 −"} 0.3 ATR14</dd></div>
+          <div><dt>初始止损</dt><dd>{step.intent.order_type==="buy_stop"?"前低 −":"前高 +"} 0.3 × ATR14</dd></div>
           <div><dt>最大追入</dt><dd>{step.condition.capture.max_chase_atr} × ATR14</dd></div>
-          <div><dt>保护一次</dt><dd>突破柱高点 + 0.3 ATR14（只收紧）</dd></div>
+          <div><dt>保护一次</dt><dd>{spec.schema_version===2 && !step.condition.capture.protect_fill?"未启用":step.intent.order_type==="buy_stop"?"成交柱低点 − 0.3 ATR14（只收紧）":"成交柱高点 + 0.3 ATR14（只收紧）"}</dd></div>
           <div><dt>止盈</dt><dd>{step.intent.tp || "未设置"}</dd></div>
           <div><dt>日界线</dt><dd>{step.condition.capture.calendar === "ny17" ? "纽约 17:00" : "UTC 00:00"}</dd></div>
         </> : !step.intent.position_step && <div><dt>止损 / 止盈</dt><dd>{step.intent.sl === "0" ? "清除" : step.intent.sl ?? "保持"} / {step.intent.tp === "0" ? "清除" : step.intent.tp ?? (step.intent.action === "open" ? "未设置" : "保持")}</dd></div>}
@@ -138,12 +138,12 @@ function PlanReviewFacts({ spec }: { spec: Spec }) {
     sell_limit: "反弹卖出", sell_stop: "跌破卖出" };
   const type = (entry?.module === "entry" && plain[intent?.order_type || ""]) || orderTypes.find(t => t.value === intent?.order_type)?.label;
   const management = [...new Set(spec.steps.filter(step => step.intent.action !== "open").map(step => stepActionText(step.intent)))];
-  if (capture) management.unshift("突破柱收盘后检查一次保护止损");
+  if (capture && (spec.schema_version!==2 || capture.protect_fill)) management.unshift("成交柱收盘后检查一次保护止损");
   return <dl className="plan-sheet-facts">
-    {entry && intent && <div><dt>入场条件</dt><dd>{capture ? `${capture.timeframe} 前低 − 0.3 × ATR14` :
+    {entry && intent && <div><dt>入场条件</dt><dd>{capture ? `${capture.timeframe} ${intent.order_type==="buy_stop"?"前高 +":"前低 −"} 0.3 × ATR14` :
       [type, conditionText(entry), intent.price && `参考价 ${price(intent.price)}`].filter(Boolean).join(" · ")}</dd></div>}
     {spec.attached && <div><dt>接管持仓</dt><dd>{spec.attached.symbol} · #{spec.attached.ticket}</dd></div>}
-    {intent && (capture || intent.sl) && <div><dt>初始止损</dt><dd>{capture ? "前高 + 0.3 × ATR14" : price(intent.sl)}</dd></div>}
+    {intent && (capture || intent.sl) && <div><dt>初始止损</dt><dd>{capture ? (intent.order_type==="buy_stop"?"前低 − 0.3 × ATR14":"前高 + 0.3 × ATR14") : price(intent.sl)}</dd></div>}
     {!!management.length && <div><dt>管理动作</dt><dd>{management.join(" · ")}</dd></div>}
     <div><dt>风险上限</dt><dd>{price(spec.max_account_risk_usd)} USD</dd></div>
     <div><dt>{capture || spec.entry_deadline ? "停止新入场" : "有效至"}</dt><dd>{displayTime(spec.entry_deadline || spec.expires_at)}</dd></div>

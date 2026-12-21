@@ -1,4 +1,4 @@
-"""Single-entry rolling sell-stop lifecycle for approved candle-capture plans."""
+"""Single-entry rolling stop lifecycle for approved candle-capture plans."""
 
 import hashlib
 from decimal import Decimal
@@ -21,6 +21,14 @@ from .order_target import (
 )
 from .schemas import Action
 from .service import event
+
+
+def _side(step):
+    return step.intent.order_type.split("_")[0]
+
+
+def _reached(step, value, target):
+    return value >= Decimal(target) if _side(step) == "buy" else value <= Decimal(target)
 
 
 def _state(db, plan, step):
@@ -55,7 +63,7 @@ def _enqueue(db, acct, plan, spec, step, payload, key, *, expires_at, first=Fals
     return register(db, acct, plan, spec, step, normalized, at=now_ms(), request_id=request_id,
                     command_step=command_step, intent_hash=expected, deadline=expires_at,
                     evidence={"capture_key": key},
-                    wait_before_send=bool(prepared(db, plan) and normalized.get("order_type") == "sell"))
+                    wait_before_send=bool(prepared(db, plan) and normalized.get("order_type") in {"buy", "sell"}))
 
 
 def _intent_base(step):
@@ -66,7 +74,7 @@ def _intent_base(step):
 def _market_payload(acct, step, stop, lots):
     quote = acct.snapshot["quotes"][step.intent.symbol]
     payload = _intent_base(step)
-    payload.update(action="open", order_type="sell", price=quote["bid"], sl=stop,
+    payload.update(action="open", order_type=_side(step), price=quote["ask" if _side(step) == "buy" else "bid"], sl=stop,
                    lots=lots)
     return payload
 
@@ -98,7 +106,12 @@ def observe_prepared(db, acct, plan, spec, step, started_at, at):
         return
     binding = step.condition.capture
     try:
-        sample = candle_capture_sample(db, binding, at=at)
+        from .entry_signal import capture_sample, observe_capture_close
+        if binding.trigger == "close":
+            observe_capture_close(db, acct, plan, spec, step, started_at, at, state)
+            row.evidence = state
+            return
+        sample = capture_sample(step, contract(acct, step.intent), candle_capture_sample(db, binding, at=at))
         seen_at = sample["observed_at"]
         prior = state.get("observed_source")
         if sample["reference_end"] != sample["current_bar_start"]:
@@ -117,10 +130,10 @@ def observe_prepared(db, acct, plan, spec, step, started_at, at):
         # reference so a boundary update cannot erase an observed first crossing.
         bid = Decimal(sample["quote"])
         for reference in (prior, sample):
-            if not reference or bid > Decimal(price(reference["entry"], rule, up=False)):
+            if not reference or not _reached(step, bid, price(reference["entry"], rule, up=_side(step) == "buy")):
                 continue
-            entry = price(reference["entry"], rule, up=False)
-            stop = price(reference["initial_sl"], rule, up=True)
+            entry = price(reference["entry"], rule, up=_side(step) == "buy")
+            stop = price(reference["initial_sl"], rule, up=_side(step) == "sell")
             state.update(frozen_trigger={"source": reference, "entry": entry, "initial_sl": stop,
                          "observed_at": seen_at, "quote": sample["quote"], "bar_start": sample["current_bar_start"]})
             break
@@ -142,6 +155,8 @@ def observe_prepared(db, acct, plan, spec, step, started_at, at):
 def process(db, acct, plan, spec, step):
     row = _state(db, plan, step)
     state = dict(row.evidence)
+    if state.get("transferred_to"):
+        return False
     at = now_ms()
     state.pop("waiting_for", None)
     try:
@@ -228,14 +243,14 @@ def _advance(db, acct, plan, spec, step, state, at):
         if not live:
             if (closed and order and
                     sum(Decimal(o["lots"]) for o in closed) == (Decimal(order["lots"]) if ticket == order["ticket"] else qty) and
-                    all(o["symbol"] == step.intent.symbol and o["order_type"] == "sell" for o in closed)):
+                    all(o["symbol"] == step.intent.symbol and o["order_type"] == _side(step) for o in closed)):
                 plan.state = "completed"
                 state.update(status="completed", completed_at=at)
                 event(db, acct, "plan_completed", {"ticket": ticket}, plan_id=plan.id)
                 return False
             fail("POSITION_UNVERIFIED", "Waiting for a verified close or live position")
         if (live["status"] != "position" or not order or live["symbol"] != step.intent.symbol or
-                live["order_type"] != "sell" or Decimal(live["lots"]) != qty or Decimal(live["sl"]) <= 0):
+                live["order_type"] != _side(step) or Decimal(live["lots"]) != qty or Decimal(live["sl"]) <= 0):
             fail("MANUAL_POSITION_CONFLICT", "Position identity or quantity changed")
         if state.get("status") == "needs_review" and state.get("reason") not in {"POSITION_UNVERIFIED", "pending_cancel_failed", "CAPTURE_EVIDENCE_GAP"}:
             return False
@@ -251,6 +266,9 @@ def _advance(db, acct, plan, spec, step, state, at):
                 state["confirmed_sl"] = confirmed.result["order"]["sl"]
             if confirmed.result.get("remaining_ticket") == ticket:
                 state["confirmed_sl"] = confirmed.result["remaining_order"]["sl"]
+        if spec.schema_version == 2 and (not step.condition.capture.protect_fill or at >= spec.expires_at):
+            state.update(status="managing", protection_status="disabled")
+            return False
         return _protect(db, acct, plan, spec, step, state, live, at)
     cancel = db.get(m.Command, state["cancel_command_id"]) if state.get("cancel_command_id") else None
     if cancel:
@@ -269,7 +287,7 @@ def _advance(db, acct, plan, spec, step, state, at):
         else:
             fail("pending_order_missing", "Broker order is missing without approved cancellation")
     if stopped:
-        if live and (not order or live["symbol"] != step.intent.symbol or live["order_type"] != "sell_stop"
+        if live and (not order or live["symbol"] != step.intent.symbol or live["order_type"] != step.intent.order_type
                      or Decimal(live["lots"]) != Decimal(order["lots"])):
             fail("TICKET_CONFLICT", "Cannot cancel an unrelated order")
         if live:
@@ -291,7 +309,7 @@ def _advance(db, acct, plan, spec, step, state, at):
     if state["status"] == "needs_review" and state.get("reason") != "pending_order_missing":
         return False
     if live:
-        if (not order or live["symbol"] != step.intent.symbol or live["order_type"] != "sell_stop"
+        if (not order or live["symbol"] != step.intent.symbol or live["order_type"] != step.intent.order_type
                 or Decimal(live["lots"]) != Decimal(order["lots"]) or
                 Decimal(live["open_price"]) != Decimal(state["entry"]) or
                 Decimal(live["sl"]) != Decimal(state["initial_sl"]) or Decimal(live["tp"]) != Decimal(order["tp"])):
@@ -302,7 +320,28 @@ def _advance(db, acct, plan, spec, step, state, at):
     if not quote or not 0 <= at - quote["observed_at"] <= 15000:
         state["waiting_for"] = "QUOTE_STALE"
         return False
-    bid = Decimal(quote["bid"])
+    bid = Decimal(quote["ask" if _side(step) == "buy" else "bid"])
+    if step.condition.capture.trigger == "close":
+        from .entry_signal import market_terms, verify_source
+        from .order_target import budget_entry
+        signal = state.get("frozen_trigger")
+        if not signal:
+            return False
+        if at >= signal["execution_deadline"]:
+            plan.state = "expired"
+            state.update(status="expired", reason="ENTRY_WINDOW_MISSED")
+            event(db, acct, "plan_expired", {"reason": "ENTRY_WINDOW_MISSED"}, plan_id=plan.id,
+                  key=f"signal-expired:{plan.id}:{plan.approved_version}")
+            return False
+        state["comparison"] = verify_source(db, acct, step, at, signal)
+        terms = market_terms(signal, quote, contract(acct, step.intent), step.intent,
+                             step.condition.capture.max_chase_atr, at)
+        payload = {**_market_payload(acct, step, signal["initial_sl"], step.intent.lots), **terms}
+        payload["lots"] = budget_entry(acct, spec, step, payload, at)["lots"]
+        cmd = _enqueue(db, acct, plan, spec, step, payload, "confirmed-close", expires_at=signal["execution_deadline"], first=True)
+        state.update(status="entry_sent", entry_command_id=cmd.id, entry_type=_side(step),
+                     lots=payload["lots"], broker_offset=broker_offset(snap), submitted_at=at)
+        return True
     if state.get("triggered"):
         return _catchup(db, acct, plan, spec, step, state, bid, at, cutoff)
     from .entry_preparation import prepared
@@ -352,13 +391,18 @@ def _catchup(db, acct, plan, spec, step, state, bid, at, cutoff):
         Decimal("0.0000000001"), rounding="ROUND_DOWN")
     if bid - deviation <= 0:
         fail("DEVIATION_LIMIT", "Price is outside the approved catch-up band")
-    lots = risk_size(acct, step.intent, bid - deviation, state["initial_sl"], at)
+    if spec.schema_version == 2:
+        from .order_target import budget_entry
+        terms = {"price": str(bid), "sl": state["initial_sl"], "order_type": _side(step), "max_deviation": str(deviation)}
+        lots = budget_entry(acct, spec, step, terms, at)["lots"]
+    else:
+        lots = risk_size(acct, step.intent, bid - deviation, state["initial_sl"], at)
     payload = _market_payload(acct, step, state["initial_sl"], lots)
     payload["max_deviation"] = format(deviation, "f")
     cmd = _enqueue(db, acct, plan, spec, step, payload,
                    f"market:{state['trigger_bar_start']}:{state['trigger_entry']}:{state.get('retired_id', 'first')}",
                    expires_at=cutoff)
-    state.update(status="entry_sent", entry_command_id=cmd.id, entry_type="sell", lots=lots,
+    state.update(status="entry_sent", entry_command_id=cmd.id, entry_type=_side(step), lots=lots,
                  broker_offset=broker_offset(acct.snapshot), submitted_at=at)
     return True
 
@@ -368,20 +412,26 @@ def _roll(db, acct, plan, spec, step, state, live, bid, at, cutoff, *, observed=
 
     binding = step.condition.capture
     raw = observed if observed is not None else candle_capture_sample(db, binding, at=at)
-    if abs(Decimal(raw["quote"]) - bid) > Decimal(step.intent.max_deviation):
+    if abs(Decimal(raw["quote"]) - Decimal(acct.snapshot["quotes"][step.intent.symbol]["bid"])) > Decimal(step.intent.max_deviation):
         fail("capture_quote_mapping_deviation", "Broker quote differs from approved source")
     if live and state["reference_start"] > raw["reference_start"]:
         fail("SOURCE_BINDING_CHANGED", "Reference regressed")
     same = live and state["reference_start"] == raw["reference_start"]
-    if live and (same or bid <= Decimal(state["entry"])):
+    if live and (same or _reached(step, bid, state["entry"])):
         target = state
     else:
-        target = short_target(acct, step.intent, raw, at)
+        if spec.schema_version == 2:
+            from .order_target import budget_entry
+            payload = {"price": raw["entry"], "sl": raw["initial_sl"]}
+            lots = budget_entry(acct, spec, step, payload, at, replacing=live)["lots"]
+            target = {**raw, "lots": lots}
+        else:
+            target = short_target(acct, step.intent, raw, at)
     data = {k: target[k] for k in ("entry", "initial_sl", "atr14", "reference_start")}
     data["lots"] = target.get("lots") or live["lots"]
-    if observed is not None and bid <= Decimal(target["entry"]):
+    if observed is not None and _reached(step, bid, target["entry"]):
         fail("PENDING_DISTANCE", "券商报价已到挂单价，等待批准来源确认")
-    if bid <= Decimal(target["entry"]):
+    if _reached(step, bid, target["entry"]):
         state.update(triggered=True, trigger_entry=target["entry"], trigger_bar_start=raw["current_bar_start"],
                      status="market_catchup", **data)
         if target is not state:
@@ -396,13 +446,13 @@ def _roll(db, acct, plan, spec, step, state, live, bid, at, cutoff, *, observed=
     if not live:
         payload = _intent_base(step)
         payload.update(price=data["entry"], sl=data["initial_sl"], lots=data["lots"])
-        if (not acct.snapshot.get("pending_expiry_v1")
+        if (not acct.snapshot.get("split_pending_expiry_v1" if _side(step) == "buy" else "pending_expiry_v1")
                 or not acct.snapshot.get("pending_expiry_receipt_v1")):
             fail("PENDING_EXPIRY_UNVERIFIED", "当前 MT4 桥接尚不能核验券商原生挂单到期时间")
         payload["pending_until"] = cutoff
         cmd = _enqueue(db, acct, plan, spec, step, payload, f"entry:{state.get('retired_id', 'first')}",
                        expires_at=cutoff, first=not state.get("retired_id"))
-        state.update(status="entry_sent", entry_command_id=cmd.id, entry_type="sell_stop",
+        state.update(status="entry_sent", entry_command_id=cmd.id, entry_type=step.intent.order_type,
                      broker_offset=broker_offset(acct.snapshot), submitted_at=at, native_deadline=payload.get("pending_until"))
     else:
         if all(Decimal(live[k]) == Decimal(data[v]) for k, v in (("open_price", "entry"), ("sl", "initial_sl"))):
@@ -426,7 +476,7 @@ def _protect(db, acct, plan, spec, step, state, live, at):
     ticket = live["ticket"]
     if not state.get("fill_checked"):
         start = fill_bar(acct.snapshot, live, step.condition.capture, state)
-        if start is None and not live.get("open_time"):
+        if start is None and spec.schema_version == 1 and not live.get("open_time"):
             start = state.get("trigger_bar_start")
         if start is None:
             fail("trigger_candle_unavailable", "Fill time cannot be assigned to a candle")
@@ -472,10 +522,14 @@ def _protect(db, acct, plan, spec, step, state, live, at):
         if active_start <= state["trigger_bar_start"]:
             return False
         result = candle_capture_bar(db, frozen, state["trigger_bar_start"], at=at)
-        target = price(protection_level(result["bar"], result["atr"]), contract(acct, step.intent), up=True)
+        if spec.schema_version == 2:
+            from .entry_signal import capture_levels
+            target = capture_levels(result["bar"], result["atr"], _side(step), contract(acct, step.intent))["initial_sl"]
+        else:
+            target = price(protection_level(result["bar"], result["atr"]), contract(acct, step.intent), up=True)
         state.update(breakout_bar=result["bar"], breakout_atr=result["atr"], protection_sl=target,
                      protection_revision=result["history_revision"])
-    if not tighter_short_stop(live["sl"], target):
+    if not (Decimal(target) > Decimal(live["sl"]) if _side(step) == "buy" else tighter_short_stop(live["sl"], target)):
         state.update(protection_status="no_improvement", status="managing")
         event(db, acct, "capture_protection_noop", {"ticket": ticket, "current_sl": live["sl"],
               "target_sl": target, "step_id": step.id, "version": plan.approved_version,

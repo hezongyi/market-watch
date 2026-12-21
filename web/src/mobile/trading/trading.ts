@@ -40,7 +40,7 @@ export type Step = { priority?:number; targets?:string[]; trigger?:string; exit_
   target_lots?:Record<string,string>; retain_broker_tp?:boolean;
   requires_break_even?:boolean; rule_id?: string; module?: "entry" | "protection" | "add" | "exit"; id: string; after?: string;
   condition?: { signal?: CaptureSource & { timeframe: string; direction: string; base: string; multiplier?: string;
-    max_chase_atr: string; window_minutes: number; reference?: {atr:string;start:number} }; capture?: CaptureSource & { timeframe: string; max_chase_atr: string }; kind: string; source?: string; threshold?: string;
+    max_chase_atr: string; window_minutes: number; reference?: {atr:string;start:number} }; capture?: CaptureSource & { trigger?:string; protect_fill?:boolean; timeframe: string; max_chase_atr: string }; kind: string; source?: string; threshold?: string;
     managed_exit?:ManagedExitTrigger; drawing?: {alert_id: string; version: number; mode: string};
     dynamic?: {stop_buffer?: string; composite_id: string; revision_id: string; calendar: string; boundary: string; direction: string; root_policy: string } }; intent: Intent };
 export type Recipe = {template_id:string; version:number; name:string; body:{slots:string[]; steps:(Step & {dependency?:string;priority?:number})[]}};

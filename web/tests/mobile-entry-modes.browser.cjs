@@ -406,9 +406,9 @@ const server = http.createServer(async (req, res) => {
     await dialog().getByRole('button', {name: /^新建计划/}).click();
     await moduleTrigger('entry').click();
     await editor.getByRole('combobox', {name: '入场方式'}).click();
-    await page.getByRole('option', {name: '条件值守 · 回撤做空'}).click();
-    await expect(sidePicker.locator('[data-slot="select-value"]')).toHaveText('空仓');
-    await expect(sidePicker).toBeDisabled();
+    await page.getByRole('option', {name: '回撤捕捉'}).click();
+    await pick(sidePicker, '空仓');
+    await expect(sidePicker).toBeEnabled();
     await editor.getByLabel('最大追入距离（ATR 倍数）').fill('0.1');
     await editor.getByLabel('手数上限', {exact: true}).fill('0.1');
     await reviewPlan().click();

@@ -35,7 +35,7 @@ def mode(spec):
         return "signal"
     if spec.split_entry:
         return "split"
-    if spec.schema_version == 1 and first.condition.capture:
+    if first.condition.capture:
         return "capture"
     if (spec.schema_version == 2 and first.module == "entry" and first.condition.kind == "immediate"
             and first.intent.order_type in {"buy_limit", "sell_limit", "buy_stop", "sell_stop"}):
@@ -88,6 +88,9 @@ def review(db, acct, row):
             if demo_only_capture(acct, spec):
                 fail("DEMO_POLICY", "M1 回撤捕捉目前仅可用于模拟账户")
             first = spec.steps[0]
+            if first.condition.capture.trigger == "close":
+                from .entry_signal import next_close
+                result["next_close"] = next_close(db, first, at, spec.entry_deadline)
             rule = contract(acct, first.intent)
             if not Decimal(rule["lot_min"]) <= Decimal(first.intent.lots) <= Decimal(rule["lot_max"]):
                 fail("LOT_STEP", "手数上限超出合约范围")

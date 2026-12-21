@@ -61,7 +61,7 @@ def market_terms(signal, quote, rule, intent, chase, at):
     """Constrain both edges of the broker's symmetric slippage allowance."""
     if not signal["observed_at"] <= at < signal["execution_deadline"]:
         fail("ENTRY_WINDOW_MISSED", "收盘信号已过期")
-    reference = quote["ask" if intent.order_type == "buy" else "bid"]
+    reference = quote["ask" if intent.order_type.startswith("buy") else "bid"]
     distance = abs(Decimal(reference) - Decimal(signal["close"]))
     room = Decimal(chase) * Decimal(signal["atr14"]) - distance
     tick = Decimal(rule["tick_size"])
@@ -88,8 +88,9 @@ def periods(db, source, start, end):
 
 
 def next_close(db, step, at, cutoff):
-    source = step.condition.signal
-    if not source or step.intent.order_type.endswith("_stop"):
+    source = step.condition.signal or step.condition.capture
+    if not source or (step.condition.capture and source.trigger != "close") or (
+            step.condition.signal and step.intent.order_type.endswith("_stop")):
         return None
     next_bar = next(periods(db, source, at, at + 14 * 86400000), None)
     if not next_bar or next_bar[1] >= cutoff:
@@ -195,7 +196,7 @@ def verify_source(db, acct, step, at, signal=None):
     from . import btc_feed
     from .inputs import candle_capture_bar, observation
 
-    source = step.condition.signal
+    source = step.condition.signal or step.condition.capture
     quote = acct.snapshot.get("quotes", {}).get(step.intent.symbol)
     if not quote or not 0 <= at - quote["observed_at"] <= 15000:
         fail("QUOTE_STALE", "等待执行报价")
@@ -215,7 +216,7 @@ def verify_source(db, acct, step, at, signal=None):
         bid = str(sample["value"])
     if abs(Decimal(bid) - Decimal(quote["bid"])) > Decimal(step.intent.max_deviation):
         fail("SOURCE_NOT_READY", "自建与执行报价偏差过大")
-    if source.reference:
+    if getattr(source, "reference", None):
         old = source.reference
         check = candle_capture_bar(db, source, old.start, at=at)
         if Decimal(check["atr"]) != Decimal(old.atr) or str(check["history_revision"]) != old.history_revision:
@@ -226,3 +227,45 @@ def verify_source(db, acct, step, at, signal=None):
                 or Decimal(str(check["bar"]["close"])) != Decimal(signal["close"])):
             fail("SOURCE_BINDING_CHANGED", "已确认信号依据发生变化")
     return {"source_bid": bid, "broker_bid": quote["bid"], "observed_at": sample["observed_at"]}
+
+
+def capture_sample(step, rule, sample):
+    if step.intent.entry_policy != "candle_capture_v2":
+        return sample
+    side = step.intent.order_type.split("_")[0]
+    return {**sample, **capture_levels(sample["reference_bar"], sample["atr14"], side, rule)}
+
+
+def observe_capture_close(db, acct, plan, spec, step, started, at, state):
+    from .candle_capture import capture_period
+    from .inputs import candle_capture_bar
+    from .order_target import contract
+
+    source = step.condition.capture
+    side = step.intent.order_type.split("_")[0]
+    direction = "above" if side == "buy" else "below"
+    rule = contract(acct, step.intent)
+    if at < state.get("next_check", 0):
+        return
+    cursor = state.get("cursor", started)
+    for left, end in periods(db, source, cursor, at):
+        prior = state.get("reference")
+        if not prior:
+            boundary = capture_period(left, source.timeframe, source.calendar)[0]
+            recent = list(periods(db, source, boundary - 10 * 86400000, boundary))
+            if not recent:
+                fail("ANALYSIS_INPUT_PENDING", "等待前一根已确认柱")
+            prior = candle_capture_bar(db, source, recent[-1][0], at=at)
+        levels = capture_levels(prior["bar"], prior["atr"], side, rule)
+        sample = candle_capture_bar(db, source, left, at=at)
+        signal = freeze(sample["bar"], levels["entry"], direction, sample["atr"],
+                        started=started, cutoff=spec.entry_deadline, window_ms=300000)
+        state.update(cursor=end, reference=sample)
+        if signal:
+            signal.update(history_revision=sample["history_revision"], revision_id=source.revision_id,
+                          source=prior, **levels)
+            state.update(frozen_trigger=signal, status="confirmed_close", initial_sl=levels["initial_sl"],
+                         entry=levels["entry"], reference_start=prior["bar"]["start"])
+            break
+    state.pop("input_waiting", None)
+    state["next_check"] = capture_period(at, source.timeframe, source.calendar)[1]

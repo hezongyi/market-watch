@@ -150,28 +150,39 @@ def recheck_entry(db, acct, cmd, rev):
         row = db.get(m.ConditionState, (cmd.plan_id, cmd.version, step.id))
         evidence = row.evidence if row else {}
         prior = evidence.get("source") or {}
-        sample = candle_capture_sample(db, step.condition.capture, at=at)
+        from .entry_signal import capture_sample, verify_source
+        from .order_target import contract
+        if step.condition.capture.trigger == "close":
+            frozen = evidence.get("frozen_trigger")
+            if not frozen or not frozen["observed_at"] <= at < frozen["execution_deadline"]:
+                fail("ENTRY_WINDOW_MISSED", "等待获批收盘信号")
+            verify_source(db, acct, step, at, frozen)
+            return
+        sample = capture_sample(step, contract(acct, step.intent), candle_capture_sample(db, step.condition.capture, at=at))
+        side = step.intent.order_type.split("_")[0]
         from .entry_preparation import prepared
         preparation = prepared(db, db.get(m.Plan, cmd.plan_id))
         if preparation and sample["observed_at"] < sample["current_bar_start"]:
             fail("ANALYSIS_INPUT_PENDING", "等待当前周期报价")
         if preparation and (frozen := evidence.get("frozen_trigger")):
-            if cmd.payload.get("order_type") != "sell":
+            if cmd.payload.get("order_type") != side:
                 fail("CAPTURE_TRIGGERED", "首次突破已确认，旧挂单指令不得发出")
             quote = acct.snapshot.get("quotes", {}).get(step.intent.symbol)
             if not quote or not 0 <= at - quote["observed_at"] <= FRESH_MS:
                 fail("QUOTE_STALE", "等待券商报价")
             budget = Decimal(step.condition.capture.max_chase_atr) * Decimal(frozen["source"]["atr14"])
-            if abs(Decimal(quote["bid"]) - Decimal(frozen["entry"])) > budget:
+            execution = Decimal(quote["ask" if side == "buy" else "bid"])
+            if abs(execution - Decimal(frozen["entry"])) > budget:
                 fail("DEVIATION_LIMIT", "首次突破已超出批准追入范围")
             if abs(Decimal(sample["quote"]) - Decimal(quote["bid"])) > Decimal(step.intent.max_deviation):
                 fail("ANALYSIS_INPUT_PENDING", "等待行情源与券商报价回到批准偏差内")
-            if abs(Decimal(quote["bid"]) - Decimal(cmd.payload["price"])) > Decimal(cmd.payload["max_deviation"]):
+            if abs(execution - Decimal(cmd.payload["price"])) > Decimal(cmd.payload["max_deviation"]):
                 fail("CAPTURE_REQUOTE", "仍在批准追入范围内，需要更新确定未发出的执行报价")
             return
         if preparation and evidence.get("status") == "needs_review":
             fail("CAPTURE_EVIDENCE_GAP", "缺少足够的连续行情来确认首次触发")
-        if preparation and Decimal(sample["quote"]) <= Decimal(cmd.payload["price"]):
+        from .capture_management import _reached
+        if preparation and _reached(step, Decimal(sample["quote"]), cmd.payload["price"]):
             fail("ANALYSIS_INPUT_PENDING", "等待值守线程核对首次突破")
         if any(prior.get(k) != sample.get(k) for k in
                ("reference_start", "reference_end", "entry", "initial_sl", "atr14", "revision_id")):

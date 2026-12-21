@@ -122,6 +122,15 @@ def evaluate(db, acct, plan, spec, step, *, preview=False, dispatched=None):
 
 
 def check_dispatch(db, acct, plan, cmd, spec):
+    if spec.steps and spec.steps[0].condition.capture and cmd.payload.get("action") in {"open", "modify"}:
+        from .order_target import budget_entry
+        live = next((o for o in acct.snapshot["orders"] if o["ticket"] == cmd.payload.get("ticket")), None)
+        if cmd.payload["action"] == "modify" and not live:
+            fail("POSITION_CHANGED", "等待挂单核对")
+        available = budget_entry(acct, spec, spec.steps[0], cmd.payload, now_ms(), replacing=live)
+        if D(available["lots"]) < D(live["lots"] if live else cmd.payload["lots"]):
+            fail("ACCOUNT_RISK_LIMIT", "可用额度不足")
+        return
     step = next((s for s in spec.steps if s.id==cmd.step_id and s.module=="add"),None)
     if step:
         evaluate(db,acct,plan,spec,step,dispatched=cmd.payload)

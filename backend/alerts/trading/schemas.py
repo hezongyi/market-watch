@@ -157,7 +157,7 @@ class Action(Input):
     tp: Price | None = None
     sizing: Literal["fixed_lots_v1", "risk_budget_usd_v1"] = "fixed_lots_v1"
     pending_until: int | None = Field(default=None, gt=0)
-    entry_policy: Literal["fixed_v1", "candle_capture_v1"] = "fixed_v1"
+    entry_policy: Literal["fixed_v1", "candle_capture_v1", "candle_capture_v2"] = "fixed_v1"
     protection_policy: Literal["bounded_risk_v1", "explicit_clear_sl_demo_v1"] = "bounded_risk_v1"
     sl_policy: Literal["fixed_v1", "entry_break_even_v1", "confirmed_trail_v1"] = "fixed_v1"
     max_spread: Price
@@ -174,7 +174,10 @@ class Action(Input):
         if self.action == "open":
             if not self.order_type or self.ticket or self.lots is None:
                 raise ValueError("Opening needs an order type and quantity limit")
-            if self.entry_policy == "candle_capture_v1":
+            if self.entry_policy == "candle_capture_v2":
+                if self.order_type not in {"sell_stop", "buy_stop"} or self.price is not None or self.sl is not None:
+                    raise ValueError("Dynamic capture requires a computed protected target")
+            elif self.entry_policy == "candle_capture_v1":
                 if (self.order_type != "sell_stop" or self.price is not None or self.sl is not None or
                         self.sizing != "risk_budget_usd_v1"):
                     raise ValueError("Candle capture requires a risk-sized sell stop with computed prices")
@@ -221,12 +224,14 @@ class CompositeATR(Input):
 
 
 class CandleCapture(Input):
+    trigger: Literal["intrabar", "close"] = "intrabar"
+    protect_fill: bool = Field(default=False, strict=True)
     composite_id: Identifier
     revision_id: Identifier
     history_version_id: Identifier | None = None
     mapping_id: Identifier | None = None
-    calendar: Literal["utc", "ny17"]
-    timeframe: Literal["M1", "H4", "D1"]
+    calendar: Literal["utc", "utc0", "ny17"]
+    timeframe: Literal["M1", "H1", "H4", "D1"]
     period: Literal[14] = 14
     multiplier: Literal["0.3"] = "0.3"
     max_chase_atr: Price
@@ -597,10 +602,17 @@ class PlanSpec(Input):
                 raise ValueError("Native deadlines are derived from the approved plan")
             if step.condition.capture:
                 capture_steps.append(step)
-                if (step.after or step.intent.tp is not None or step.intent.action != "open" or step.intent.entry_policy != "candle_capture_v1" or
+                if step.intent.entry_policy == "candle_capture_v2":
+                    if (self.schema_version != 2 or self.steps[0] is not step or step.module != "entry"
+                            or not self.entry_deadline or self.external or self.positions or self.attached
+                            or step.after or step.trigger or step.targets or step.intent.action != "open"
+                            or step.intent.tp is not None or step.intent.position_step):
+                        raise ValueError("Expected an independent capture entry")
+                elif (step.condition.capture.trigger != "intrabar" or step.condition.capture.protect_fill
+                        or step.after or step.intent.tp is not None or step.intent.action != "open" or step.intent.entry_policy != "candle_capture_v1" or
                         step.intent.order_type != "sell_stop" or step.intent.position_step):
                     raise ValueError("Candle capture requires one standalone dynamic short entry")
-            elif step.intent.entry_policy == "candle_capture_v1":
+            elif step.intent.entry_policy in {"candle_capture_v1", "candle_capture_v2"}:
                 raise ValueError("Candle capture entry policy requires a versioned candle capture condition")
             if step.condition.kind == "expiry" and step.intent.action != "cancel":
                 raise ValueError("Expiry steps may only cancel an unfilled pending order")

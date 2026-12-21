@@ -279,7 +279,7 @@ def review(db, acct, plan):
     if not candidate.steps:
         result["issues"] = ["HOLDINGS_REQUIRED"]
         return result
-    if candidate.steps[0].condition.signal and not plan.approved_version:
+    if (candidate.steps[0].condition.signal or candidate.steps[0].condition.capture) and not plan.approved_version:
         result["issues"] = ["SIGNAL_REQUIRES_PREPARATION"]
         return result
     if candidate.split_entry:
@@ -429,7 +429,13 @@ def apply(db, acct, plan, q):
 
 def bind_run(db, acct, plan, step, cmd, evidence):
     if step.module=="entry":
-        return m.RuleRun(account_id=acct.id,plan_id=plan.id,rule_id=step.rule_id,command_id=cmd.id,
+        ordinal = 1
+        if step.condition.capture:
+            from sqlalchemy import func
+            ordinal += db.scalar(select(func.max(m.RuleRun.ordinal)).where(m.RuleRun.account_id == acct.id,
+                m.RuleRun.rule_id == step.rule_id, m.RuleRun.target_id == plan.id)) or 0
+            evidence = {**evidence, "capture_parent": step.id}
+        return m.RuleRun(ordinal=ordinal,account_id=acct.id,plan_id=plan.id,rule_id=step.rule_id,command_id=cmd.id,
             target_id=plan.id,evidence=evidence,original_version=cmd.version,version=cmd.version)
     alias = step.trigger if step.module == "add" else step.intent.position_step
     anchor = db.get(m.ConditionState, (plan.id, plan.approved_version, alias))
@@ -464,6 +470,16 @@ def verify_run(db, acct, cmd):
         fail("MANAGEMENT_CONFLICT", "该指令没有对应的已批准规则")
     if (run and not run.position_id and run.target_id==cmd.plan_id and run.plan_id==cmd.plan_id
             and run.version==cmd.version and cmd.payload["action"]=="open"):
+        return
+    if parent := run.evidence.get("capture_parent"):
+        state = db.get(m.ConditionState, (cmd.plan_id, cmd.version, parent))
+        if (not state or run.plan_id != cmd.plan_id or run.version != cmd.version
+                or state.evidence.get("ticket") != cmd.payload.get("ticket")):
+            fail("MANAGEMENT_CONFLICT", "回撤指令与当前托管单不一致")
+        if state.evidence.get("position_id"):
+            grant = owner(db, acct, state.evidence["position_id"])
+            if not grant or grant.plan_id != cmd.plan_id or grant.version != cmd.version:
+                fail("MANAGEMENT_CONFLICT", "持仓已转交")
         return
     grant = owner(db, acct, run.position_id) if run else None
     if not grant or grant.generation != run.generation or grant.plan_id != cmd.plan_id or grant.version != cmd.version:

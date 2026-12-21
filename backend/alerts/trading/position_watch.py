@@ -194,6 +194,13 @@ def next_action(plan, spec, state, commands, conditions):
         if start is not None and state.get("filled") and not state.get("protection_status"):
             return {"next": "确认突破柱保护", "next_at": period(start, capture["timeframe"], capture["calendar"])[1]}
         if not state.get("filled"):
+            if capture.get("trigger") == "close":
+                frozen = state.get("frozen_trigger")
+                if frozen:
+                    return {"next": "收盘突破已确认，等待市价执行", "next_at": frozen["execution_deadline"]}
+                action = "上破前高后买入" if first["intent"]["order_type"] == "buy_stop" else "下破前低后卖出"
+                return {"next": f"等待 {capture['timeframe']} 收盘{action} · 含 0.3 ATR",
+                        "next_at": min(period(now_ms(), capture["timeframe"], capture["calendar"])[1], cutoff)}
             if state.get("triggered"):
                 return {"next": "核对补入条件"}
             end = period(now_ms(), capture["timeframe"], capture["calendar"])[1]

@@ -91,7 +91,7 @@ def verified_fill_time(snapshot, order, *, since):
     return utc if since - 15000 <= utc <= snapshot["captured_at"] + 15000 else None
 
 
-def budget_entry(acct, spec, step, payload, at):
+def budget_entry(acct, spec, step, payload, at, *, replacing=None):
     """Resolve the approved cap against the current portfolio and worst fill."""
     from .exits import check_exit_sizes
     from .group_risk import exposure, size
@@ -99,7 +99,8 @@ def budget_entry(acct, spec, step, payload, at):
 
     intent = step.intent
     rule = contract(acct, intent)
-    total, _ = exposure(acct, set(), at)
+    total, replaced = exposure(acct, {replacing["ticket"]} if replacing else set(), at)
+    total -= replaced
     available = min(Decimal(intent.max_loss_usd), Decimal(spec.max_account_risk_usd) - total)
     if spec.group_budget_usd:
         available = min(available, Decimal(spec.group_budget_usd))

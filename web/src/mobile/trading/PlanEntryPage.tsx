@@ -124,6 +124,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   const [mode, setMode] = useState<EntryMode>("pending");
   const [side, setSide] = useState<"buy" | "sell" | "">(draftRules?.side ?? "");
   const [target, setTarget] = useState("");
+  const [protectFill, setProtectFill] = useState(false);
   const [onClose, setOnClose] = useState(false);
   const [offset, setOffset] = useState(false);
   const [multiplier, setMultiplier] = useState("0.3");
@@ -158,7 +159,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   const [dirty, setDirty] = useState(false);
   const quote = account.snapshot.quotes?.[symbol];
   const instrument = instruments.find(i => i.symbol === symbol);
-  const captureSource = account.capture_sources?.[symbol];
+  const captureSource = account.capture_sources?.[symbol] ?? account.exit_sources?.[symbol];
   const capture = mode === "capture";
   const hasRecentQuote = !!quote && Date.now() >= quote.observed_at && Date.now() - quote.observed_at <= 15_000;
   const signalSource = account.exit_sources?.[symbol] ?? captureSource;
@@ -328,24 +329,23 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
     const until = deadlines.current.management ?? now + Number(days) * 86400000;
     let spec: Spec;
     if (capture) {
-      if (until <= deadline && rules.length) throw new Error("管理天数须覆盖挂单有效期");
+      if (until <= deadline) throw new Error("管理天数须覆盖挂单有效期");
       if (rules.some(rule => rule.managed_kind || ["broker_tp", "clear_tp"].includes(rule.action)))
         throw new Error("回撤捕捉目前支持盘中价格和 R 规则。请调整规则，或在成交后给持仓设置这条规则。");
       const exits = exitSteps(rules, { symbol, rule_version: instrument.version, max_spread: spread,
         max_deviation: deviation, max_loss_usd: loss }, "entry");
       spec = {
-        title: title.trim() || `${symbol} · ${timeframe} 回撤做空`,
-        expires_at: exits.length ? until : deadline,
-        ...(exits.length ? { entry_deadline: deadline } : {}),
+        title: title.trim() || `${symbol} · ${timeframe} 回撤做${side==="buy"?"多":"空"}`,
+        schema_version: 2, expires_at: until, entry_deadline: deadline,
         max_account_risk_usd: risk, notify_ntfy: true,
         steps: [{
-          id: "entry",
+          id: "entry", module:"entry",
           condition: { kind: "candle_capture", source: "candle_capture_v1",
-            capture: { ...captureSource!, timeframe, max_chase_atr: chase } },
+            capture: { ...captureSource!, timeframe, max_chase_atr: chase, trigger:onClose?"close":"intrabar", protect_fill:protectFill } },
           intent: { action: "open", symbol, rule_version: instrument.version, max_spread: spread,
-            max_deviation: deviation, max_loss_usd: loss, order_type: "sell_stop", lots,
-            sizing: "risk_budget_usd_v1", entry_policy: "candle_capture_v1" },
-        }, ...exits],
+            max_deviation: deviation, max_loss_usd: loss, order_type: side + "_stop", lots,
+            sizing: budget?"risk_budget_usd_v1":"fixed_lots_v1", entry_policy: "candle_capture_v2" },
+        }, ...exits.map((step): Step => ({...step, module:step.intent.action==="modify"?"protection":"exit"}))],
       };
     } else {
       if (until <= deadline) throw new Error("管理天数须覆盖入场有效期");
@@ -532,8 +532,8 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   const hasRules = entryEnabled || rules.length > 0 || !!scale;
   const scopeReady = !!symbol && !!side;
   const entrySummary = entryEnabled ? [
-    capture ? `${timeframe} 回撤做空` : phrase || "挂单入场",
-    lots && `${capture || budget ? "上限 " : ""}${lots} 手`,
+    capture ? `${timeframe} 回撤做${side==="buy"?"多":"空"}` : phrase || "挂单入场",
+    lots && `${budget ? "上限 " : ""}${lots} 手`,
   ].filter(Boolean).join(" · ") : undefined;
   function submit(review: boolean) {
     if (!hasRules || !online || busy || (!scopeReady && (entryEnabled || !scale))) return;
@@ -560,7 +560,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
         <Field><FieldLabel htmlFor="plan-symbol">品种</FieldLabel><MobileSelect id="plan-symbol" label="品种" placeholder="选择品种"
           disabled={busy} value={symbol} onChange={selectSymbol} items={symbols.map(value => ({ value, label: value }))} /></Field>
         <Field><FieldLabel htmlFor="plan-side">持仓方向</FieldLabel><MobileSelect id="plan-side" label="持仓方向" placeholder="选择方向"
-          disabled={busy || (entryEnabled && capture)} value={side} onChange={selectSide} items={holdingSides} /></Field>
+          disabled={busy} value={side} onChange={selectSide} items={holdingSides} /></Field>
       </div>
       {(draftRules || (!entryEnabled && rules.length > 0 && !scale)) && <Field className="plan-editor-name">
         <FieldLabel htmlFor="management-title">计划名称</FieldLabel><Input id="management-title" maxLength={120}
@@ -580,18 +580,25 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
                   return;
                 }
                 editEntry(setMode, v as EntryMode);
-                if (v === "capture") { setSide("sell"); setOnClose(false); setOffset(false); if (timeframe === "H1") setTimeframe("H4"); }
+                setOffset(false); setProtectFill(false);
                 setStage("form");
               }} items={[{ value: "pending", label: "指定价格" },
-                { value: "capture", label: "条件值守 · 回撤做空" }]} /></Field>
+                { value: "capture", label: "回撤捕捉" }]} /></Field>
           {capture ? <>
             <div className="trading-field-pair">
               <Field><FieldLabel htmlFor="plan-timeframe">周期</FieldLabel><MobileSelect id="plan-timeframe" disabled={busy}
                 label="回撤周期" value={timeframe} onChange={v => editEntry(setTimeframe, v)}
-                items={[...(account.identity.environment === "demo" ? ["M1"] : []), "H4", "D1"].map(v => ({ value: v, label: v }))} /></Field>
+                items={[...(account.identity.environment === "demo" ? ["M1"] : []), "H1", "H4", "D1"].map(v => ({ value: v, label: v }))} /></Field>
               {field("plan-chase", "最大追入距离（ATR 倍数）", chase, setChase)}
             </div>
-            {field("plan-lots", "手数上限", lots, setLots)}
+            <div className="trading-field-pair">
+              <Field><FieldLabel>触发方式</FieldLabel><MobileSelect label="触发方式" disabled={busy}
+                value={onClose?"close":"touch"} onChange={v=>editEntry(setOnClose,v==="close")}
+                items={[{value:"touch",label:"盘中触发"},{value:"close",label:"收盘确认"}]} /></Field>
+              <Field><FieldLabel>成交柱保护</FieldLabel><MobileSelect label="成交柱保护" disabled={busy}
+                value={protectFill?"once":"off"} onChange={v=>editEntry(setProtectFill,v==="once")}
+                items={[{value:"off",label:"不调整"},{value:"once",label:"仅收紧一次"}]} /></Field>
+            </div>
           </> : <>
             {!recipe && <div className="trading-field-pair">
               <Field><FieldLabel>触发方式</FieldLabel><MobileSelect label="触发方式" disabled={busy}
@@ -625,6 +632,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
               {field("plan-sl", "初始止损（必填）", sl, setSl)}
               {field("plan-tp", "止盈（选填）", tp, setTp, false)}
             </div>
+          </>}
             <div className="trading-field-pair">
               <Field><FieldLabel htmlFor="plan-sizing">手数方式</FieldLabel>
                 <MobileSelect id="plan-sizing" label="手数方式" disabled={busy || !!recipe}
@@ -633,10 +641,9 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
               </Field>
               {field("plan-lots", budget ? "手数上限" : "手数", lots, setLots)}
             </div>
-          </>}
           <div className="plan-entry-callout" aria-live="polite">
-            <strong>{capture ? `条件值守 · ${timeframe} 前低下方自动挂空` : onClose ? "收盘确认" : "挂单方式"}</strong>
-            {capture ? <p>前一根收盘低点下方挂空，高点上方止损，两侧各留 0.3 × ATR14。
+            <strong>{capture ? `${timeframe} · ${onClose?"收盘确认后市价入场":"滚动挂单"}` : onClose ? "收盘确认" : "挂单方式"}</strong>
+            {capture ? <p>{side==="buy"?"前高上方买入，前低下方止损":"前低下方卖出，前高上方止损"}，两侧各留 0.3 × ATR14。
               {timeframe === "M1" && " M1 仅用于模拟账户快速验收。"} {!captureSource && " 此品种没有唯一可用的自建行情源。"}</p>
               : <p>{phrase || (hasRecentQuote ? "填写方向与目标价，或手动选择挂单方式。" : "暂无最新报价，请手动选择挂单方式。")}</p>}
             {hasRecentQuote && quote && <small>Bid {formatPrice(quote.bid)} · Ask {formatPrice(quote.ask)} · {quote.observed_at ? displayTime(quote.observed_at, true) : "时间未知"}</small>}

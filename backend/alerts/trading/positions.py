@@ -70,11 +70,12 @@ def fill(db, cmd, order, *, snapshot=None):
             group.budget=dict(max_adds=revision.spec["max_adds"],group_budget_usd=revision.spec["group_budget_usd"])
         evidence=dict(consumed=True,confirmed=True,filled=True,anchor=order,command_id=cmd.id,
                       position_id=pos.id,ticket=pos.ticket)
-        state=db.get(m.ConditionState,(cmd.plan_id,cmd.version,cmd.step_id))
+        alias = run.evidence.get("capture_parent", cmd.step_id)
+        state=db.get(m.ConditionState,(cmd.plan_id,cmd.version,alias))
         if state:
             state.evidence={**state.evidence,**evidence}
         else:
-            db.add(m.ConditionState(plan_id=cmd.plan_id,version=cmd.version,step_id=cmd.step_id,
+            db.add(m.ConditionState(plan_id=cmd.plan_id,version=cmd.version,step_id=alias,
                                     evidence=evidence))
     link(db, cmd, pos, order)
     db.flush()

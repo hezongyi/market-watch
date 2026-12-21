@@ -736,3 +736,52 @@ def test_deferred_capture_freezes_first_source_signal_during_terminal_outage(cap
     frame = bridge.dispatch(db, acct, 1)
     assert frame["command_id"] == new_command.id
     assert bridge.dispatch(db, acct, 1) is None
+
+
+@pytest.mark.parametrize("side", ["buy", "sell"])
+@pytest.mark.parametrize("trigger", ["intrabar", "close"])
+def test_v2_capture_order(capture_setup, monkeypatch, side, trigger):
+    from alerts.trading import capture_management, entry_preparation, entry_signal, inputs
+    from alerts.trading.candle_capture import capture_period
+    from test_trading_entry_modes import prepare_deferred, start_deferred
+
+    db, acct, prior, old, samples, _ = capture_setup
+    old.state = "expired"
+    db.get(m.Plan, prior["id"]).state = "archived"
+    db.flush()
+    at = now_ms()
+    start, end = capture_period(at, "H4", "ny17")
+    for module in (management, capture_management, entry_preparation):
+        monkeypatch.setattr(module, "now_ms", lambda: at)
+    body = deepcopy(prior["spec"])
+    body["schema_version"] = 2
+    step = body["steps"][0]
+    step["module"] = "entry"
+    step["intent"].update(order_type=side+"_stop", entry_policy="candle_capture_v2")
+    step["condition"]["capture"].update(trigger=trigger, max_chase_atr="0.3", protect_fill=False)
+    sample = samples[0]
+    sample.update(observed_at=at, reference_start=start-14_400_000, reference_end=start,
+                  current_bar_start=start, current_bar_end=end)
+    sample["reference_bar"].update(complete=True)
+    acct.snapshot = {**acct.snapshot, "split_pending_expiry_v1": True}
+    if trigger == "close":
+        monkeypatch.setattr(entry_signal, "verify_source", lambda *args: {})
+        monkeypatch.setattr(entry_signal, "periods", lambda db, src, left, right: iter(
+            [(start-14400000, start)] if right == start else [(start, at+1)]))
+        def read_bar(db, source, left, **kwargs):
+            bar = dict(start=left, end=start if left != start else at+1, complete=True,
+                       source_confirmed=True, high="1.09900" if side == "buy" else "1.10500",
+                       low="1.09800" if side == "buy" else "1.10100", close="1.10000")
+            return {"bar": bar, "atr": "0.00100", "history_revision": 1}
+        monkeypatch.setattr(inputs, "candle_capture_bar", read_bar)
+    approved = prepare_deferred(db, acct, body)
+    start_deferred(db, acct, approved)
+    monkeypatch.setattr(management, "now_ms", lambda: at+1000)
+    monkeypatch.setattr(capture_management, "now_ms", lambda: at+1000)
+    management.tick(db, acct)
+    state = db.get(m.ConditionState, (approved["id"], 1, "entry"))
+    cmd = db.scalar(select(m.Command).where(m.Command.plan_id == approved["id"]))
+    assert cmd, state.evidence
+    assert cmd.payload["order_type"] == (side if trigger == "close" else side+"_stop")
+    assert (Decimal(cmd.payload["sl"]) < Decimal(cmd.payload["price"])) == (side == "buy")
+    assert bridge.dispatch(db, acct, 1)["command_id"] == cmd.id

@@ -16,7 +16,7 @@ from .supervision import require_runtime
 def check_entry_risk(acct, spec, step, payload, at=None):
     """Worst executable price under the approved deviation must fit every budget."""
     if (step.module != "entry" or step.intent.action != "open"
-            or step.intent.entry_policy == "candle_capture_v1"
+            or step.intent.entry_policy in {"candle_capture_v1", "candle_capture_v2"}
             or (step.intent.sizing != "fixed_lots_v1" and spec.schema_version != 2)):
         return
     intent = step.intent
@@ -39,7 +39,7 @@ def entry_exposure(acct, intent, payload, rule, at):
     deviation = Decimal(payload.get("max_deviation", intent.max_deviation))
     stop = Decimal(payload.get("sl", intent.sl))
     lots = Decimal(payload.get("lots", intent.lots))
-    pending = intent.order_type not in {"buy", "sell"}
+    pending = payload.get("order_type", intent.order_type) not in {"buy", "sell"}
     adverse = price if pending else price + sign * deviation
     distance = sign * (adverse - stop)
     if distance <= 0:
