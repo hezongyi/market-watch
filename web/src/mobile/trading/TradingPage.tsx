@@ -529,8 +529,8 @@ export default function TradingPage({ online, target, session, openChart }: { on
     {route && <PlanFullPage entryKey={location.key} positions={planScroll.current} back={backFromPlan} busy={busy} dirty={dirty} allowNavigation={allowPlanNavigation}
       title={planPageTitles[route.page] || (plan && allowedToView ? plan.spec.title : "计划详情")}
       subtitle={account && allowedToView ? <div className="trading-plan-subtitle">
-        {route.page === "main" ? <AccountIdentity account={account} connection={connection} permission={enabled} /> : plan?.spec.title}
-        {plan && <span> v{plan.version} · {planPresentation(plan).label}</span>}
+        {route.page === "main" ? <AccountIdentity account={account} connection={connection} permission={enabled} /> :
+          plan && <span>{plan.spec.title} · v{plan.version} · {planPresentation(plan).label}</span>}
       </div> : undefined}
       manage={plan && route.page === "main" && plan.state !== "archived" && plan.approved_version && allowedToView
         ? () => pushPlan(plan.id, "manage") : undefined}>
