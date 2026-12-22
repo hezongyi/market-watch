@@ -104,7 +104,9 @@ const server = http.createServer(async (req, res) => {
     return json(savedPlanBody());
   }
   if (url.pathname === '/api/trading/scale/estimate') {
-    return json({as_of:now, distance:'0.003', assumed:true, atr:'0.003', bar_end:now-60000,
+    return json({replay:body.replay_days ? {rows:[{day:now-86400000,index:1,target:{price:'1.0944'},
+      reason:'ASSUMED_FILL_SL'},{day:now,index:2,reason:'ORDER_UNKNOWN',possible_lots:['0','0.02']}]} : undefined,
+      as_of:now, distance:'0.003', assumed:true, atr:'0.003', bar_end:now-60000,
       timeframe:body.mode==='daily'?'D1':'H4',bid:'1.09800',ask:'1.09810',pending_risk:'0',available_risk:'25',
       current:{floating:'0', stopped:'-5',risk:'5'},allocation:{reachable:'0.03',paths:[{count:2,lots:'0.03',includes_once:false}]},
       rows:[{lots:'0.02',price:'1.101',sl:'1.098',before:{giveback:'6'},after:{giveback:'12',risk:'11',after:'-6',stopped:'-11'},remaining:'19'}]});
@@ -673,6 +675,11 @@ const server = http.createServer(async (req, res) => {
         await expect(editor).toContainText('回吐 6.00 → 12.00 USD');
         const request=requests.filter(r=>r.path==='/api/trading/scale/estimate').at(-1).body;
         assert.equal(request.mode,mode);
+        if (mode==='daily') {
+          await editor.getByText('逐日回放 · 假设成交').click();
+          await expect(editor.getByText(/分钟线复核 · 假设成交后止损/)).toBeVisible();
+          await expect(editor.getByText(/顺序或报价侧未知/)).toContainText('0 或 0.02');
+        }
         assert.equal(request.atr_multiple,'1');
         assert.equal(request.entry,'1.09800');
         assert(request.add_deadline>now);

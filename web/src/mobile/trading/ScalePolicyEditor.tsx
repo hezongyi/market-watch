@@ -518,6 +518,7 @@ function reason(code: string) {
     NO_MORE_SESSIONS: "已到加仓期限内最后一个交易日",
     ORDER_UNKNOWN: "顺序或报价侧未知",
     ASSUMED_FILL: "假设成交",
+    ASSUMED_FILL_SL: "分钟线复核 · 假设成交后止损",
     NOT_TOUCHED: "未触价",
     SCALE_LIMIT: "到达停止边界",
     SCALE_GAP: "间距不足",
@@ -605,7 +606,7 @@ function ScaleReport({
       {data.replay && (
         <details>
           <summary>逐日回放 · 假设成交</summary>
-          <small>按已确认日线估算，无法确认触价顺序时停止推演。</small>
+          <small>按已确认日线估算，必要时复核分钟线。报价侧或顺序不明时停止推演。</small>
           {data.replay.rows.map((r) => (
             <p key={r.day}>
               {new Date(r.day).toLocaleDateString()} · 第 {r.index} 档 ·{" "}

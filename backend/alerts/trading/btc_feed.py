@@ -85,12 +85,12 @@ def save_minutes(db, account_id, minutes, stamp, symbol="BTCUSD"):
         db.add(Preference(key=key, value=value))
 
 
-def bars(db, binding, end):
+def bars(db, binding, end, *, limit=600):
     version = history(db, binding.revision_id)
     if not version or version.id != binding.history_version_id or binding.calendar != "utc":
         fail("SOURCE_BINDING_CHANGED", "BTCUSD 历史版本已变化")
     width = {"M1": MINUTE, "H1": 3600000, "H4": 14400000, "D1": 86400000}[binding.timeframe]
-    fixed = read_artifact(db, version.id, binding.timeframe, end=end, limit=600, newest_first=True)
+    fixed = read_artifact(db, version.id, binding.timeframe, end=end, limit=limit, newest_first=True)
     result = {b["start"]: dict(b) for b in fixed if b["start"] < end and b["end"] <= end}
     if end > version.end:
         tail = db.get(Preference, binding.composite_id)

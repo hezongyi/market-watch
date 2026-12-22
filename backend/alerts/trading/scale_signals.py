@@ -3,7 +3,7 @@
 from decimal import Decimal as D
 
 from .domain import fail
-from .scale_math import levels
+from .scale_math import fmt, levels
 
 
 def held_price(quote, d):
@@ -243,6 +243,8 @@ def describe(step, state):
             code = result.get("broker_error")
             detail = f"（MT4 错误 {code}）" if code else ""
             return prefix + f"加仓被拒{detail}，本次不再重试"
+        if state["stopped"]["reason"] == "ADD_LIMIT" and result.get("reason") == "FILLED":
+            return prefix + f"已加仓 {state['count']} 次，共 {fmt(D(state['used_lots']))} 手，已达上限"
         why = {
             "STOP_PRICE": "已触及 " + str(policy.stop_at),
             "ADD_LIMIT": "无剩余加仓空间",
@@ -251,7 +253,7 @@ def describe(step, state):
         }.get(state["stopped"]["reason"], "原仓不再可用")
         return prefix + why + "，停止加仓"
     if pending := state.get("pending"):
-        return prefix + f"已挂 {pending['lots']} 手，等待 {pending['price']}"
+        return prefix + f"已挂 {fmt(D(pending['lots']))} 手，等待 {fmt(D(pending['price']))}"
     if state.get("paused"):
         return prefix + "已暂停加仓"
     if state.get("status") == "waiting_break_even":

@@ -1073,3 +1073,64 @@ def test_dukascopy_full_minute_early_receipt_is_demo_only():
     assert not minute_early({**demo,"environment":"live"}, 660000, 600000)
     assert not minute_early(demo, 660000, 599000)
     assert not minute_early(demo, 660000, 661000)
+
+
+@pytest.mark.parametrize("case", ["later", "same", "earlier", "missing", "conflict", "revised", "stop"])
+def test_replay_uses_pinned_minutes_for_sell_stop(monkeypatch, case):
+    from types import SimpleNamespace
+
+    from alerts import composite_series
+    from alerts.trading.scale_replay import confirmed_minutes, walk
+
+    source = SimpleNamespace(composite_id="test", revision_id="rev1")
+    first = dict(bar(60000), low="1.093")
+    second = dict(bar(120000), high="1.100")
+    if case == "same":
+        first.update(high="1.100")
+    if case == "earlier":
+        first.update(low="1.095", high="1.100")
+        second.update(low="1.093", high="1.099")
+    if case == "conflict":
+        second.update(session_conflict=True)
+    today = dict(bar(60000), end=180000, observed_minutes=2, low="1.093", high="1.100")
+    if case == "revised":
+        today.update(high="1.101")
+    days = [dict(bar=bar(), atr="0.002"), dict(bar=today, atr="0.002", input_revision=33)]
+    reads = []
+
+    def read(db, composite, frame, start, end, **kwargs):
+        reads.append((composite, frame, start, end, kwargs))
+        return {"bars": [first] if case == "missing" else [first, second]}
+
+    monkeypatch.setattr(composite_series, "read_window", read)
+    p = s.ScalePolicy(**policy(stop_at="1.09350" if case == "stop" else "1.07"))
+    row, = walk(p, -1, D(".00001"), D("1.10"), D(".005"), D(".32"), p.ladder, days,
+                minutes=lambda sample: confirmed_minutes(None, source, sample, 200000))
+    if case != "stop":
+        assert reads == [("test", "M1", 60000, 180000, dict(revision_id="rev1", input_revision=33, now=200000))]
+    if case == "later":
+        assert row["reason"] == "ASSUMED_FILL_SL"
+        assert row["entry_minute"] == 60000 and row["sl_confirmed_by"] == 120000
+    else:
+        assert row["reason"] == "ORDER_UNKNOWN" and row["possible_lots"] == ["0", "0.10"]
+
+
+def test_replay_buy_stop_not_excluded_by_bid_high():
+    from alerts.trading.scale_replay import walk
+
+    p = s.ScalePolicy(**policy(stop_at="1.13"))
+    days = [dict(bar=bar(), atr="0.002"), dict(bar=bar(60000), atr="0.002")]
+    row, = walk(p, 1, D(".00001"), D("1.09"), D(".005"), D(".32"), p.ladder, days)
+    assert D(row["target"]["price"]) > D(days[-1]["bar"]["high"])
+    assert row["reason"] == "ORDER_UNKNOWN"
+
+
+def test_scale_watch_uses_filled_volume_and_compact_broker_decimals():
+    from alerts.trading.scale_signals import describe
+
+    rule = s.Step.model_validate(step())
+    pending = dict(lots="0.0100000000", price="1.4365900000")
+    assert describe(rule, dict(pending=pending)) == "EURUSD 空 · 已挂 0.01 手，等待 1.43659"
+    filled = dict(count=1, used_lots="0.0100000000", stopped={"reason": "ADD_LIMIT"},
+                  last_result={"reason": "FILLED"})
+    assert describe(rule, filled) == "EURUSD 空 · 已加仓 1 次，共 0.01 手，已达上限"

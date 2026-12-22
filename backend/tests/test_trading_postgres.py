@@ -1014,10 +1014,10 @@ def test_scale_workers_share_one_opportunity(pg,tmp_path,monkeypatch,groups,snap
         terminal=MockTerminal(tmp_path/"workers.db",snap.model_dump())
         plans=[arm(factory,aid,terminal)]
     else:
+        from alerts.trading.domain import order_hash
         from test_trading_handoff import prepare
         from test_trading_managed_exit import position
         from test_trading_scale import step
-        from alerts.trading.domain import order_hash
 
         plans = []
         with factory.begin() as db:
