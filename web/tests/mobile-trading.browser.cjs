@@ -234,7 +234,7 @@ const server = http.createServer(async (req, res) => {
   return json({...account,observed_at:newer?(account.observed_at??0)+1:account.observed_at,generation:pnlMismatch&&offset?2:1,
     snapshot:{...account.snapshot,orders:account.snapshot.orders.slice(offset,offset+200)},page:{orders_total:201,next_order_offset:offset?null:200}});
  }
- if (url.pathname === '/api/trading/accounts' && pnlPaged) return json({items:[{...account,generation:1,snapshot:{...account.snapshot,captured_at:connectionCaptureOverride.get(account.id) ?? Date.now(),orders:account.snapshot.orders.slice(0,200)},page:{orders_total:201,next_order_offset:200}},live]});
+ if (url.pathname === '/api/trading/accounts' && pnlPaged) return json({items:[{...account,generation:1,snapshot:{...account.snapshot,captured_at:connectionCaptureOverride.get(account.id) ?? account.snapshot.captured_at ?? Date.now(),orders:account.snapshot.orders.slice(0,200)},page:{orders_total:201,next_order_offset:200}},live]});
  if (url.pathname === '/api/trading/accounts') return json({ items: [{ ...account, observed_at:connectionCaptureOverride.get(account.id) ?? Date.now(), snapshot:{...account.snapshot,captured_at:connectionCaptureOverride.get(account.id) ?? Date.now(),quotes:Object.fromEntries(Object.entries(account.snapshot.quotes).map(([symbol,quote])=>[symbol,{...quote,observed_at:Date.now()}]))}, plans: account.plans.filter(p => !hideLinkedPlan || p.id !== plan.id).map(({broker_review, ...row}) => row) }, ...(dual ? [{...live,observed_at:connectionCaptureOverride.get(live.id) ?? Date.now(),snapshot:{...live.snapshot,captured_at:connectionCaptureOverride.get(live.id) ?? Date.now(),quotes:Object.fromEntries(Object.entries(live.snapshot.quotes).map(([symbol,quote])=>[symbol,{...quote,observed_at:Date.now()}]))}}] : []), ...(archivedVisible ? [archived, archivedRecent] : [])] });
  if (url.pathname === '/api/trading/equity/monthly') {
   if(monthlyFail)return json({detail:'test failure'},503);
@@ -2048,7 +2048,7 @@ const server = http.createServer(async (req, res) => {
    assert(historyRequestCount()>beforeRefresh,'pull refresh reloads plan history');
    assert.equal(requests.filter(r=>r.path==='/api/trading/history/plans')[beforeRefresh].query.cursor,'0','refresh returns to first plan-history page');
    await expect(trade.locator('.plan-history-card')).toHaveCount(3);
-   assert.deepEqual(requests.filter(r=>r.path==='/api/trading/history/plans').slice(beforeRefresh).map(r=>r.query.cursor),['0','20']);
+   await expect.poll(()=>requests.filter(r=>r.path==='/api/trading/history/plans').slice(beforeRefresh).map(r=>r.query.cursor)).toEqual(['0','20']);
    await context.setOffline(true); await page.evaluate(()=>dispatchEvent(new Event('offline')));
    const offlineRequestCount=historyRequestCount(); await settle();
    assert.equal(historyRequestCount(),offlineRequestCount,'offline transition does not request plan history');
@@ -2327,11 +2327,14 @@ const server = http.createServer(async (req, res) => {
    }
    await closeIfOpen();await page.evaluate(()=>document.documentElement.style.fontSize='14px');
    // The final page contributes to totals and selection; mismatched snapshots cannot be summed.
-   pnlPaged=true;pnlMismatch=true;account.observed_at=2;
+   pnlPaged=true;pnlMismatch=true;account.observed_at=2;account.snapshot.captured_at=Date.now();
    account.snapshot.orders=Array.from({length:201},(_,i)=>({...base,ticket:'page-'+i,symbol:i===200?'GBPUSD':'EURUSD',profit:i===200?'2':'1'}));
    await page.reload();await trade.getByRole('tab',{name:'订单',exact:true}).click();await heat.click();
    await expect(dialog().getByRole('status').filter({hasText:'账户正在更新'})).toBeVisible();await expect(total()).not.toHaveText('+202.00');
+   await expect(trade.locator('.trading-order-row')).toHaveCount(200);
    pnlMismatch=false;await dialog().getByRole('button',{name:'重试',exact:true}).click();await expect(total()).toHaveText('+202.00');
+   await expect(trade.locator('.trading-order-row')).toHaveCount(201);
+   await expect(trade.getByRole('button',{name:'更多订单'})).toHaveCount(0);
    await dialog().getByRole('button',{name:'筛选 GBPUSD 的持仓和挂单',exact:true}).click();await expect(dialog()).toHaveCount(0);
    await expect(trade.locator('.trading-order-row')).toHaveCount(1);await expect(trade.locator('.trading-order-row')).toContainText('GBPUSD');
    assert.deepEqual(errors,[]);assert.equal(requests.filter(r=>r.method!=='GET').length,0);

@@ -930,8 +930,4 @@
 .trading-page .equity-history header { min-height:46px; }
 .order-pnl-heading { row-gap:4px; align-items:center; }
 .order-pnl-heading > span { font-weight:600; }
-.mobile-app[data-theme="dark"] .position-summary-open[data-slot="button"] { background:var(--surface); color:var(--text); }
-.mobile-app[data-theme="dark"] .position-summary-open :is(.position-total,.position-breakdown,small) { color:var(--muted); }
-.mobile-app[data-theme="dark"] .position-summary-open strong { color:var(--text); }
-.mobile-app[data-theme="dark"] .position-summary-open .trade-gain { color:var(--up); }
-.mobile-app[data-theme="dark"] .position-summary-open .trade-loss { color:var(--down); }
+.order-page-progress { display:grid; place-items:center; min-height:48px; color:var(--muted); font-size:.9rem; }

@@ -26,6 +26,8 @@ export function usePnlOrders(account: Account | undefined, active: boolean) {
           if (following != null && following <= offset) throw new Error("订单分页未能继续，请重试");
           offset = following;
         }
+        if (new Set(orders.map(order=>order.ticket)).size!==orders.length)
+          throw new Error("订单分页重复，请重试");
         if (first.page && orders.length !== first.page.orders_total) throw new Error("订单尚未读取完整，请重试");
         if (!controller.signal.aborted) setSaved({...first, snapshot: {...first.snapshot, orders}});
       } catch (e) {if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "未能读取全部订单");}
