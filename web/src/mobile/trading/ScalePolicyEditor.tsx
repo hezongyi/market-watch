@@ -1,4 +1,6 @@
-import { useState } from "react";
+import "./scale-risk.css";
+import { ScaleBasis, scaleUnit, type ScaleTarget } from "./scaleDisplay";
+import { useState, useEffect } from "react";
 import { api } from "../../api";
 import { Input } from "../components/ui/input";
 import { Button } from "../components/ui/button";
@@ -30,6 +32,7 @@ export type Policy = {
   flatten?: string[];
 };
 export type Limits = {
+  tick?: string;
   account: string;
   version: string;
   spread: string;
@@ -133,6 +136,7 @@ function usd(value: string) {
     : "—";
 }
 type Result = {
+  reference?: ScaleTarget;
   as_of: number;
   distance: string;
   assumed: boolean;
@@ -157,7 +161,7 @@ type Result = {
       day: number;
       reason: string;
       index: number;
-      target?: { price: string };
+      target?: ScaleTarget;
       possible_lots?: string[];
     }[];
   };
@@ -171,14 +175,61 @@ type Result = {
   reason?: string;
   source_issue?: string;
   rows: {
+    assumed?: boolean;
     price: string;
     sl: string;
     lots: string;
     before: { giveback: string };
-    after: { giveback: string; risk: string; after: string; stopped: string };
+    after: {
+      lots: string;
+      average: string;
+      giveback: string;
+      risk: string;
+      after: string;
+      stopped: string;
+    };
     remaining: string;
   }[];
 };
+// Preserve an unfinished decimal (e.g. "0.") while editing in pip units.
+function PipInput({
+  label,
+  value,
+  factor,
+  disabled,
+  apply,
+}: {
+  label: string;
+  value?: string;
+  factor: number;
+  disabled: boolean;
+  apply: (v: string) => void;
+}) {
+  const [draft, setDraft] = useState<{ raw: string; converted: string }>();
+  const display = value
+    ? String(Number((Number(value) * factor).toFixed(10)))
+    : "";
+  return (
+    <label>
+      {label}
+      <Input
+        inputMode="decimal"
+        disabled={disabled}
+        value={draft && draft.converted === value ? draft.raw : display}
+        onBlur={() => setDraft(undefined)}
+        onChange={(e) => {
+          const raw = e.target.value;
+          if (!/^\d{0,10}(?:\.\d{0,6})?$/.test(raw)) return;
+          const converted =
+            raw && raw !== "." ? (Number(raw) / factor).toFixed(10) : "";
+          setDraft({ raw, converted });
+          apply(converted);
+        }}
+      />
+    </label>
+  );
+}
+
 export default function ScalePolicyEditor({
   v,
   order,
@@ -205,13 +256,15 @@ export default function ScalePolicyEditor({
     data?: Result;
     message?: string;
   }>();
-  const fx = ["EURUSD", "USDCAD"].includes(order.symbol);
-  const unit = fx ? "pip" : "价差";
+  const { fx, unit, factor } = scaleUnit(order.symbol, limits?.tick);
   const key = JSON.stringify([
     v,
     limits,
     order.ticket,
     order.open_price,
+    order.position?.initial_sl,
+    order.symbol,
+    order.order_type,
     atr,
     replay,
     distance,
@@ -286,7 +339,7 @@ export default function ScalePolicyEditor({
         max_account_risk_usd: limits.risk,
         group_budget_usd: v.limit,
         atr_multiple: atr || undefined,
-        distance: fx ? (Number(distance) / 10000).toFixed(8) : distance,
+        distance: fx ? (Number(distance) / factor).toFixed(8) : distance,
       });
       setResult({ key, data });
     } catch (e) {
@@ -339,18 +392,18 @@ export default function ScalePolicyEditor({
                 { value: "price", label: unit },
               ]}
             />
-            {field(
-              "启动距离",
-              once.unit === "price" && fx && once.distance
-                ? String(Number(once.distance) * 10000)
-                : once.distance,
-              (s) =>
-                change({
-                  distance:
-                    once.unit === "price" && fx && s
-                      ? (Number(s) / 10000).toFixed(8)
-                      : s,
-                }),
+            {once.unit === "price" && fx ? (
+              <PipInput
+                label="启动距离"
+                value={once.distance}
+                disabled={disabled}
+                factor={factor}
+                apply={(distance) => change({ distance })}
+              />
+            ) : (
+              field("启动距离", once.distance, (distance) =>
+                change({ distance }),
+              )
             )}
             {field("首仓比例 ×", once.ratio, (ratio) => change({ ratio }))}
           </div>
@@ -463,13 +516,18 @@ export default function ScalePolicyEditor({
       <div className="trading-field-pair">
         {(p.daily || p.repeat) && (
           <>
-            {field(
-              "最小间距 " + unit,
-              fx && p.spacing ? String(Number(p.spacing) * 10000) : p.spacing,
-              (s) =>
-                patch({
-                  spacing: fx && s ? (Number(s) / 10000).toFixed(8) : s,
-                }),
+            {fx ? (
+              <PipInput
+                label="最小间距 pip"
+                value={p.spacing}
+                disabled={disabled}
+                factor={factor}
+                apply={(spacing) => patch({ spacing })}
+              />
+            ) : (
+              field("最小间距 " + unit, p.spacing, (spacing) =>
+                patch({ spacing }),
+              )
             )}
             {field("停止加仓价", p.stop_at, (stop_at) => patch({ stop_at }))}
           </>
@@ -513,8 +571,22 @@ export default function ScalePolicyEditor({
   );
 }
 
-function reason(code: string) {
+export function scaleReason(code: string) {
   const labels: Record<string, string> = {
+    REJECTED: "券商已拒绝",
+    LOT_STEP: "手数不符合步长",
+    COVERAGE_UNKNOWN: "行情覆盖待核对",
+    DAY_ROLLOVER_PENDING: "跨日待核对",
+    FILLED: "已成交",
+    DAY_ROLLOVER: "进入下一交易日",
+    ENTRY_LEVEL_PASSED: "目标价已触及",
+    DAY_COVERAGE_UNKNOWN: "当日行情不完整",
+    PENDING_WINDOW_SHORT: "挂单剩余期限不足",
+    EXPIRED: "已到期",
+    WINDOW_MISSED: "已过追入窗口",
+    REDUCTION: "优先减仓",
+    STOP_PRICE: "已触及停止价",
+    PROTECTION_DISTANCE: "止损距离不足",
     NO_MORE_SESSIONS: "已到加仓期限内最后一个交易日",
     ORDER_UNKNOWN: "顺序或报价侧未知",
     ASSUMED_FILL: "假设成交",
@@ -535,19 +607,42 @@ function reason(code: string) {
 }
 
 function ScaleReport({
+  stale = false,
   data,
   order,
   p,
 }: {
+  stale?: boolean;
   data: Result;
   order: Pick<Step["intent"], "symbol" | "order_type">;
   p: Policy;
 }) {
+  const next = data.rows[0];
+  const { factor, unit } = scaleUnit(order.symbol);
+  const blocked = (i: number) =>
+    Number(data.rows[i].remaining) < 0 ||
+    (i === data.rows.length - 1 && data.reason === "RISK_LIMIT");
   return (
-    <div aria-live="polite">
+    <div aria-live="polite" className="scale-report">
+      <strong>
+        {stale ? "上次快照" : data.assumed ? "假设首仓" : "当前"}全部触损{" "}
+        {usd(data.current.stopped)} USD
+      </strong>
+      {next && (
+        <p>
+          {blocked(0) ? "超限不可执行" : next.assumed ? "假设下一档" : "下一档"}{" "}
+          {next.lots} 手 · 成交前后
+          <br />
+          回吐 {usd(next.before.giveback)} → {usd(next.after.giveback)} USD
+          <br />
+          成交后全部触损 {usd(next.after.stopped)} USD
+        </p>
+      )}
+      <ScaleBasis target={data.reference} label="试算参考价" />
       <small>
-        {data.assumed ? "假设首仓" : "已核实持仓"} ·{" "}
-        {new Date(data.as_of).toLocaleString()} · 反向价差 {data.distance}
+        {stale ? "上次试算" : data.assumed ? "假设首仓" : "已核实持仓"} ·{" "}
+        {new Date(data.as_of).toLocaleString("zh-CN", { hour12: false })} · 反向{" "}
+        {Number((Number(data.distance) * factor).toPrecision(6))} {unit}
       </small>
       {data.reservation && (
         <p>
@@ -559,8 +654,8 @@ function ScaleReport({
         {order.symbol} · {order.order_type === "buy" ? "多" : "空"} · {data.bid}{" "}
         / {data.ask}
         <br />
-        当前浮盈 {usd(data.current.floating)} · 全部触损{" "}
-        {usd(data.current.stopped)} USD
+        当前浮盈 {usd(data.current.floating)} · 回吐{" "}
+        {usd(data.current.giveback)} USD
         <br />
         持仓风险 {usd(data.current.risk)} · 挂单 {usd(data.pending_risk)} · 可用{" "}
         {usd(data.available_risk)} USD
@@ -568,10 +663,16 @@ function ScaleReport({
       {data.daily_opens && data.add_deadline && (
         <p>
           {data.daily_opens.length
-            ? "首次可挂 " + new Date(data.daily_opens[0]).toLocaleString()
+            ? "首次可挂 " +
+              new Date(data.daily_opens[0]).toLocaleString("zh-CN", {
+                hour12: false,
+              })
             : "期限内没有新的交易日"}
           <br />
-          加仓截止 {new Date(data.add_deadline).toLocaleString()}
+          加仓截止{" "}
+          {new Date(data.add_deadline).toLocaleString("zh-CN", {
+            hour12: false,
+          })}
         </p>
       )}
       {data.allocation.paths?.map((path) => (
@@ -588,54 +689,74 @@ function ScaleReport({
       {data.atr && data.bar_end && (
         <small>
           {data.timeframe} ATR14 {Number(data.atr).toPrecision(5)} ·{" "}
-          {new Date(data.bar_end).toLocaleString()}
+          {new Date(data.bar_end).toLocaleString("zh-CN", { hour12: false })}
         </small>
       )}
-      <p>以下按逐档成交后回撤试算，未来档位按最小间距推演。</p>
-      {data.rows.map((r, i) => (
-        <p key={i}>
-          {i + 1} · {r.lots} 手 @ {r.price} · SL {r.sl}
-          <br />
-          回吐 {usd(r.before.giveback)} → {usd(r.after.giveback)} USD
-          <br />
-          止损风险 {usd(r.after.risk)} · 可用 {usd(r.remaining)} USD
-          <br />
-          回撤后 {usd(r.after.after)} · 全部触损 {usd(r.after.stopped)} USD
-        </p>
-      ))}
+      {!!data.rows.length && (
+        <details>
+          <summary>逐档推演 · {data.rows.length} 档</summary>
+          <p>
+            逐档假设成交后再回撤。未来档位按最小间距推演，动态止损沿用参考价与止损的距离。
+          </p>
+          {data.rows.map((r, i) => (
+            <p key={i}>
+              {i + 1} ·{" "}
+              {blocked(i) ? "超限不可执行 · " : r.assumed ? "假设 · " : ""}
+              {r.lots} 手 @ {r.price} · SL {r.sl}
+              <br />
+              合计 {r.after.lots} 手 · 均价{" "}
+              {Number(Number(r.after.average).toFixed(8))}
+              <br />
+              回吐 {usd(r.before.giveback)} → {usd(r.after.giveback)} USD
+              <br />
+              止损风险 {usd(r.after.risk)} · 可用 {usd(r.remaining)} USD
+              <br />
+              回撤后 {usd(r.after.after)} · 全部触损 {usd(r.after.stopped)} USD
+            </p>
+          ))}
+        </details>
+      )}
       {data.replay && (
         <details>
           <summary>逐日回放 · 假设成交</summary>
-          <small>按已确认日线估算，必要时复核分钟线。报价侧或顺序不明时停止推演。</small>
+          <small>
+            按已确认日线估算，必要时复核分钟线。报价侧或顺序不明时停止推演。
+          </small>
           {data.replay.rows.map((r) => (
-            <p key={r.day}>
+            <div key={r.day}>
               {new Date(r.day).toLocaleDateString()} · 第 {r.index} 档 ·{" "}
-              {r.target?.price} · {reason(r.reason)}{" "}
-              {r.possible_lots?.join(" 或 ")}
-            </p>
+              {scaleReason(r.reason)} {r.possible_lots?.join(" 或 ")}
+              <ScaleBasis target={r.target} label="参考价" />
+            </div>
           ))}
           {data.replay.missing_at && (
             <p>
               缺少完整参考柱 ·{" "}
-              {new Date(data.replay.missing_at).toLocaleString()}
+              {new Date(data.replay.missing_at).toLocaleString("zh-CN", {
+                hour12: false,
+              })}
             </p>
           )}
-          {data.replay.reason && reason(data.replay.reason)}
+          {data.replay.reason && scaleReason(data.replay.reason)}
         </details>
       )}
       {(data.reason || data.source_issue) && (
-        <small>试算停止 · {reason(data.reason || data.source_issue!)}</small>
+        <small>
+          试算停止 · {scaleReason(data.reason || data.source_issue!)}
+        </small>
       )}
     </div>
   );
 }
 
 export function ScaleReview({
+  tick,
   accountId,
   spec,
   step,
   ticket,
 }: {
+  tick?: string;
   accountId: string;
   spec: Spec;
   step: Step;
@@ -650,37 +771,130 @@ export function ScaleReview({
   const entry = spec.steps.find(
     (s) => s.id === step.trigger && s.module === "entry",
   )?.intent;
-  const key = JSON.stringify([accountId, spec, step.id, ticket]);
+  const { fx, unit, factor } = scaleUnit(step.intent.symbol, tick);
+  const [scenario, setScenario] = useState("1");
+  const [custom, setCustom] = useState("");
+  const [selection, selectMode] = useState({ mode: "", refresh: 0 });
+  const selectedMode =
+    selection.mode && policy?.[selection.mode as "daily" | "repeat" | "once"]
+      ? selection.mode
+      : policy?.once
+        ? "once"
+        : policy?.daily
+          ? "daily"
+          : "repeat";
+  const ready =
+    !!policy && !!(ticket || (entry?.price && entry.sl && entry.lots));
+  const distance =
+    scenario === "custom"
+      ? /^\d*\.?\d+$/.test(custom)
+        ? Number(custom) / factor
+        : 0
+      : scenario === "30"
+        ? 30 / factor
+        : 1;
+  const payload = JSON.stringify({
+    account_id: accountId,
+    step,
+    mode: selectedMode,
+    ...(ticket
+      ? { ticket }
+      : { entry: entry?.price, sl: entry?.sl, lots: entry?.lots }),
+    max_adds: spec.max_adds,
+    group_budget_usd: spec.group_budget_usd,
+    max_account_risk_usd: spec.max_account_risk_usd,
+    add_deadline: spec.add_deadline,
+    distance: distance.toFixed(10),
+    atr_multiple: scenario === "1" || scenario === "0.5" ? scenario : undefined,
+    replay_days: 0,
+  });
+  const valid =
+    ready && Number.isFinite(distance) && Number(distance.toFixed(10)) > 0;
+  const key = JSON.stringify([payload, selection.refresh, valid]);
   const current = result?.key === key ? result : undefined;
-  if (!policy) return null;
-  if (!ticket && !(entry?.price && entry.sl && entry.lots))
-    return <small>核实首仓价格、手数和止损后可试算。</small>;
-  async function estimate(mode: string) {
-    setResult({ key, message: "正在试算…" });
-    try {
-      const data = await api<Result>("/trading/scale/estimate", {
-        account_id: accountId,
-        step,
-        mode,
-        ...(ticket
-          ? { ticket }
-          : { entry: entry?.price, sl: entry?.sl, lots: entry?.lots }),
-        max_adds: spec.max_adds,
-        group_budget_usd: spec.group_budget_usd,
-        max_account_risk_usd: spec.max_account_risk_usd,
-        add_deadline: spec.add_deadline,
-        distance: "1",
-        atr_multiple: "1",
-        replay_days: mode === "daily" ? 8 : 0,
-      });
-      setResult({ key, data });
-    } catch {
-      setResult({ key, message: "行情或持仓暂未核实，请稍后再试。" });
+  useEffect(() => {
+    if (!valid) {
+      setResult(undefined);
+      return;
     }
-  }
+    let cancelled = false;
+    let timer: number;
+    async function refresh(first = false) {
+      if (!document.hidden) {
+        const body = JSON.parse(payload);
+        if (first && selection.refresh && selectedMode === "daily")
+          body.replay_days = 8;
+        try {
+          const data = await api<Result>("/trading/scale/estimate", body);
+          if (!cancelled)
+            setResult((prev) => ({
+              key,
+              data: {
+                ...data,
+                replay:
+                  data.replay ??
+                  (prev?.key === key ? prev.data?.replay : undefined),
+              },
+            }));
+        } catch {
+          if (!cancelled)
+            setResult((prev) => ({
+              key,
+              data: prev?.key === key ? prev.data : undefined,
+              message: "行情或持仓暂未核实",
+            }));
+        }
+      }
+      if (!cancelled) timer = window.setTimeout(refresh, 30000);
+    }
+    timer = window.setTimeout(
+      () => refresh(true),
+      scenario === "custom" ? 400 : 0,
+    );
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [key, valid, payload, selectedMode, selection.refresh, scenario]);
+  if (!policy) return null;
+  if (!ready) return <small>核实首仓价格、手数和止损后可试算。</small>;
   return (
-    <section className="trading-summary">
-      <strong>加仓风险 · 回撤 1 ATR14</strong>
+    <section className="trading-summary scale-risk">
+      <strong>
+        加仓风险 ·{" "}
+        {selectedMode === "daily"
+          ? "每日挂单"
+          : selectedMode === "once"
+            ? "首仓回撤"
+            : "周期反转"}
+      </strong>
+      <MobileSelect
+        label="回撤距离"
+        value={scenario}
+        onChange={(value) => {
+          selectMode({ mode: selectedMode, refresh: 0 });
+          setScenario(value);
+        }}
+        items={[
+          { label: "1 ATR", value: "1" },
+          { label: "0.5 ATR", value: "0.5" },
+          ...(fx ? [{ label: "30 pip", value: "30" }] : []),
+          { label: "自定距离", value: "custom" },
+        ]}
+      />
+      {scenario === "custom" && (
+        <label>
+          反向 {unit}
+          <Input
+            inputMode="decimal"
+            value={custom}
+            onChange={(e) => {
+              selectMode({ mode: selectedMode, refresh: 0 });
+              setCustom(e.target.value);
+            }}
+          />
+        </label>
+      )}
       <div className="trading-field-pair">
         {(
           [
@@ -695,17 +909,28 @@ export function ScaleReview({
                 key={mode}
                 type="button"
                 variant="outline"
-                disabled={current?.message === "正在试算…"}
-                onClick={() => void estimate(mode)}
+                aria-pressed={mode === selectedMode}
+                onClick={() =>
+                  selectMode((prev) => ({ mode, refresh: prev.refresh + 1 }))
+                }
               >
                 {label}试算
               </Button>
             ),
         )}
       </div>
+      {scenario === "custom" && !valid && <small>请输入大于零的回撤距离</small>}
+      {!current && valid && <small>正在试算…</small>}
       {current?.message && <small role="status">{current.message}</small>}
       {current?.data && (
-        <ScaleReport data={current.data} order={step.intent} p={policy} />
+        <div style={{ opacity: current.message ? 0.55 : 1 }}>
+          <ScaleReport
+            stale={!!current.message}
+            data={current.data}
+            order={step.intent}
+            p={policy}
+          />
+        </div>
       )}
     </section>
   );

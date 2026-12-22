@@ -591,7 +591,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
       <ExitQueueReview queue={queue}/>
       <PlanSummary spec={plan.spec} remaining={remaining} />
       {plan.spec.steps.filter(s=>s.condition?.scale).map(s=>
-        <ScaleReview key={s.id} accountId={account.id} spec={plan.spec} step={s}/>)}
+        <ScaleReview tick={account.snapshot.instruments?.find(i=>i.symbol===s.intent.symbol)?.tick_size} key={s.id} accountId={account.id} spec={plan.spec} step={s}/>)}
       {!result && <p className="more-description">
         {plan.approved_version ? "已批准。启动值守后，OMS 会按批准的规则等待执行条件。"
           : "批准后锁定本版规则。可稍后在计划页启动值守。"}
@@ -766,7 +766,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
           </Button>}
           {!side ?
             <p className="more-description">请先选择持仓方向。</p> :
-            <ScaleInRules limits={{account:account.id,version:instrument?.version??"",spread,deviation,loss,risk,lots}} source={signalSource} key={symbol + side + String(!!scale)} order={{ symbol, order_type: side, open_price: target, position: { initial_sl: sl } }}
+            <ScaleInRules limits={{account:account.id,tick:instrument?.tick_size,version:instrument?.version??"",spread,deviation,loss,risk,lots}} source={signalSource} key={symbol + side + String(!!scale)} order={{ symbol, order_type: side, open_price: target, position: { initial_sl: sl } }}
               disabled={busy} valueAtStart={scale} change={editScale} />}
         </PlanModule>
         <PlanRuleModule name="exit" rules={rules} change={editRules}

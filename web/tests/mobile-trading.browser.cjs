@@ -128,6 +128,14 @@ if (process.env.MOBILE_PLAN_UI_ONLY) {
  };
  const watchingExit2={...watchingExit,id:'watch-exit-b'};
  watching.spec={...watching.spec,steps:[...watching.spec.steps.filter(step=>step.id!=='exit'),watchingExit,watchingExit2]};
+ if(process.env.MOBILE_SCALE_DETAIL){
+   watching.spec.max_adds=2;
+   watching.spec.steps.push({id:'scale',module:'add',trigger:'entry',intent:{...intent,symbol:'XAUUSD',order_type:'sell'},
+     condition:{scale:{daily:'breakout',offset:'0.3',spacing:'2',stop_at:'2000',total_lots:'0.03',ladder:['0.02','0.01']}}});
+   watching.managed_positions=[{position_id:'ref',ticket:'7001',manager_plan_id:watching.id}];
+   watching.conditions=[{step_id:'scale',version:1,evidence:{reference:'ref',count:0,used_lots:'0',
+     last_result:{reason:'SCALE_GAP',at,target:{price:'2350',sl:'2355',atr:'5',end:at,shape:{body:'1',upper:'2',lower:'3',span:'6',rising:false}}}}}];
+ }
  watching.approved_spec=watching.spec;
  watching.rules=[
   {step_id:'watch-exit-a',position_id:'watch-position-a',ticket:'7001',module:'exit',label:'平仓',entry:'1.10000',level:'1.04000',side:'Ask',comparison:'≤',state:'waiting',close_lots:'0.04',price_places:5},
@@ -178,6 +186,10 @@ const server = http.createServer(async (req, res) => {
  const url = new URL(req.url, 'http://localhost'); let raw = ''; for await (const c of req) raw += c;
  const json = (v, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)); };
  if (url.pathname.startsWith('/api/')) requests.push({ path: url.pathname, query: {...Object.fromEntries(url.searchParams), account_ids:url.searchParams.getAll('account_ids')}, method: req.method, body: raw ? JSON.parse(raw) : undefined });
+ if(process.env.MOBILE_SCALE_DETAIL && url.pathname==='/api/trading/scale/estimate')
+   return json({as_of:Date.now(),assumed:false,distance:'5',bid:'2352',ask:'2352.2',atr:'5',timeframe:'D1',bar_end:Date.now()-86400000,
+    pending_risk:'0',available_risk:'8',allocation:{reachable:'0.03'},current:{floating:'12',stopped:'-10',risk:'10',giveback:'7'},reason:'GROUP_RISK_LIMIT',
+    rows:[{price:'2350',sl:'2355',lots:'0.02',before:{giveback:'7'},after:{lots:'0.12',average:'2351',giveback:'17',risk:'20',after:'-5',stopped:'-20'},remaining:'-2'}]});
  if (url.pathname === '/api/session') return json({ csrf: 'test', subject: 'admin' });
  if (url.pathname === '/api/health') return json({ version: 'fixture', ntfy_configured: false, delivery_enabled: false });
  if (process.env.MOBILE_PLAN_UI_ONLY && url.pathname === '/api/trading/plans' && req.method === 'GET') {
@@ -1664,6 +1676,18 @@ const server = http.createServer(async (req, res) => {
    const groupedPlan=account.plans.find(p=>p.id==='watching-fixture');
    groupedPlan.broker_review.orders=[{...account.snapshot.orders[0],ticket:'7001',symbol:'EURUSD',order_type:'sell',lots:'0.10',open_price:'1.10000',sl:'1.10300',profit:'45.00',commission:'0',swap:'0',status:'position'}];
    await trade.getByRole('button',{name:/XAUUSD/}).click();
+   if(process.env.MOBILE_SCALE_DETAIL){
+     await expect(dialog()).toContainText('超限不可执行');
+     assert.equal(requests.filter(r=>r.path==='/api/trading/scale/estimate').at(-1).body.ticket,'7001');
+     await dialog().getByText(/加仓 0 \/ 2 次/).click();
+     await expect(dialog()).toContainText('#7001 · 参考仓');
+     await dialog().getByText(/上次参考价/).click();
+     await expect(dialog()).toContainText('阴线 · 实体 1');
+     await dialog().getByText(/上次参考价/).evaluate(el=>el.scrollIntoView({block:'center'}));
+     await shot('scale-active');
+     console.log('active scale review passed');
+     return;
+   }
    await dialog().getByRole('button',{name:/过程记录/}).click();
    const groupedTimeline=dialog().locator('.plan-watch-progress');
    await expect(groupedTimeline.locator('li').first()).toHaveCount(1);

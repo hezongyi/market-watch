@@ -88,6 +88,8 @@ export type Plan = {
     history_truncated: boolean; quantity_difference: Record<string, string>; protection_conflicts: Record<string, unknown>;
     unmatched_tickets?: string[]; unresolved_commands: string[]; next_steps: string[] };
   spec: Spec; conditions?: { step_id: string; version: number; evidence: {
+    daily?:{target?:import("./scaleDisplay").ScaleTarget};once?:{target?:import("./scaleDisplay").ScaleTarget};repeat?:{target?:import("./scaleDisplay").ScaleTarget};
+    last_result?:{reason:string;at:number;target?:import("./scaleDisplay").ScaleTarget};
     reference?:string; count?:number; used_lots?:string; reservation?:{lots:string;risk?:string;count:number}; partial?:{remaining:string}; command?:string; request?:{lots:string;risk:string};
     pending?:{ticket:string;price:string}; last_fill?:{ticket:string;price:string;lots:string};
     ticket?:string; protection_status?:string; protection_sl?:string; breakout_atr?:string;

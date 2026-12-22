@@ -197,8 +197,8 @@ const splitReasons: Record<string,string> = { SPLIT_FIRST_FAILED:"首张票失�
   DEVIATION_LIMIT:"报价超出批准偏差", MARGIN_LIMIT:"可用保证金不足", ACCOUNT_RISK_LIMIT:"超过账户风险限额",
   entry_command_failed:"券商拒绝入场", expiry_cancellation_failed:"撤单未获确认" };
 
-export default function TradingPlanSheet({ cached,online,page,params,footer,sourceNames,replay,holdingExpansion,holdingKey,back,navigate,currency, exitSources, openPlan, manage, editDraft, accountLabel, accountIdentity, accountId, plan, disabled, draftDisabled, changed, updated, busyChanged, dirtyChanged, openOrder, openLogs, session }: {
-  cached?:boolean;online:boolean;page:PlanPage; params: URLSearchParams; sourceNames: Record<string, string>; footer: HTMLDivElement | null; back():void; navigate(page:PlanPage, params?: URLSearchParams):void; currency:string; openPlan(id:string):void; manage?(action:"edit"|"review"|"join"|"transfer",ticket?:string):void; accountLabel: string; accountIdentity: React.ReactNode; accountId: string; plan: Plan; disabled: boolean; draftDisabled: boolean; changed(): void; updated(plan: Plan): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
+export default function TradingPlanSheet({ instruments, cached,online,page,params,footer,sourceNames,replay,holdingExpansion,holdingKey,back,navigate,currency, exitSources, openPlan, manage, editDraft, accountLabel, accountIdentity, accountId, plan, disabled, draftDisabled, changed, updated, busyChanged, dirtyChanged, openOrder, openLogs, session }: {
+  instruments?:{symbol:string;tick_size?:string}[];cached?:boolean;online:boolean;page:PlanPage; params: URLSearchParams; sourceNames: Record<string, string>; footer: HTMLDivElement | null; back():void; navigate(page:PlanPage, params?: URLSearchParams):void; currency:string; openPlan(id:string):void; manage?(action:"edit"|"review"|"join"|"transfer",ticket?:string):void; accountLabel: string; accountIdentity: React.ReactNode; accountId: string; plan: Plan; disabled: boolean; draftDisabled: boolean; changed(): void; updated(plan: Plan): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
   editDraft(plan: Plan): void;
   replay?: PlanHistory;
   holdingExpansion: Map<string, boolean>;
@@ -463,7 +463,7 @@ export default function TradingPlanSheet({ cached,online,page,params,footer,sour
       const alias = s.trigger ?? "";
       const id = current.positions?.[alias] ?? plan.conditions?.find(r=>r.step_id===s.id && r.version===plan.approved_version)?.evidence.reference;
       const ticket = plan.managed_positions?.find(pos=>pos.position_id===id)?.ticket ?? current.external?.[alias]?.ticket ?? current.attached?.ticket;
-      return <ScaleReview key={s.id} accountId={accountId} spec={current} step={s} ticket={ticket}/>;
+      return <ScaleReview tick={instruments?.find(i=>i.symbol===s.intent.symbol)?.tick_size} key={s.id} accountId={accountId} spec={current} step={s} ticket={ticket}/>;
     })}
     <ScaleSummary step={plan.spec.pending_scale}/>
     {!overview && <AllocationSummary plan={plan}/>}

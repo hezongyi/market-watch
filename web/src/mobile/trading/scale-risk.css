@@ -1,0 +1,21 @@
+.scale-risk, .scale-report {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .65rem;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.scale-risk {
+  padding: .875rem;
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  border-radius: 1rem;
+}
+.scale-risk label { display: grid; gap: .35rem; }
+.scale-report > p { margin: 0; }
+.scale-report > details, .scale-report > strong:not(:first-child) {
+  padding-top: .6rem;
+  border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+.scale-report summary { cursor: pointer; }
+.scale-report small { display: block; opacity: .8; }
+.scale-risk button[aria-pressed=true] { border-color: currentColor; }

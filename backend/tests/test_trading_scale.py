@@ -1329,3 +1329,13 @@ def test_quote_history_before_break_even(
             )
         assert len(list(db.scalars(select(m.Command)))) == 2
     terminal.close()
+
+
+def test_scale_gap_units():
+    from alerts.trading.scale_signals import daily_skip
+
+    result = dict(reason="SCALE_GAP", last="150", gap="0.5", target=dict(price="149.75"))
+    assert daily_skip("USDJPY.m", result) == "相隔 25 pip，至少需要 50 pip"
+    assert daily_skip("GBPUSD", result) == "相隔 2500 pip，至少需要 5000 pip"
+    for symbol in ("XAUUSD", "BTCUSD"):
+        assert daily_skip(symbol, result) == "相隔 0.25 价差，至少需要 0.5 价差"

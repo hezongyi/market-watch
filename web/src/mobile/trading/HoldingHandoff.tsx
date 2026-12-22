@@ -449,7 +449,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
   }
   const scaleEditor = scaleOrder &&
     (composer ? selected.length===1 || !!scaleTarget : !!scale || selected.length===1) &&
-    <ScaleInRules limits={{account:account.id,version:account.snapshot.instruments?.find(i=>i.symbol===scaleOrder.symbol)?.version??"",spread,deviation,loss,risk:budget}} source={ruleContext.source} key={`${scaleOrder.ticket}:${scaleVersion}`} order={scaleOrder} disabled={blocked}
+    <ScaleInRules limits={{account:account.id,tick:account.snapshot.instruments?.find(i=>i.symbol===scaleOrder.symbol)?.tick_size,version:account.snapshot.instruments?.find(i=>i.symbol===scaleOrder.symbol)?.version??"",spread,deviation,loss,risk:budget}} source={ruleContext.source} key={`${scaleOrder.ticket}:${scaleVersion}`} order={scaleOrder} disabled={blocked}
       valueAtStart={scale} change={v=>{
         touch();
         if(recipe && (!v || !scale || v.unit!==scale.unit || v.protection!==scale.protection ||
@@ -588,7 +588,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
           <ExitReceipts items={p.targets??[]}/></div>)}
         {h.prior.filter(p=>p.state==="removed").map(p=><p key={p.step_id} role="alert">将停用 · {p.group_exit?"整组退出":p.module==="add"?"同向加仓":p.module==="protection"?"持仓保护":p.module==="exit"?"逐笔平仓":"原规则"}</p>)}
         {draft && draft.spec.steps.filter(s=>s.trigger===alias && s.condition?.scale).map(s=>
-          <ScaleReview key={s.id} accountId={account.id} spec={draft.spec} step={s} ticket={h.ticket}/>)}
+          <ScaleReview tick={account.snapshot.instruments?.find(i=>i.symbol===s.intent.symbol)?.tick_size} key={s.id} accountId={account.id} spec={draft.spec} step={s} ticket={h.ticket}/>)}
         {review.steps.filter(s=>s.alias===alias).map(s=>draft?.spec.steps.some(item=>item.id===s.step_id&&item.condition?.scale)?<ScaleSummary key={s.step_id} step={draft.spec.steps.find(item=>item.id===s.step_id)}/>:<div key={s.step_id}><p>
           {s.state==="completed"?"已完成":s.state==="immediate"?"立即执行":s.state==="preserved"?"保留保护":s.change==="kept"?"沿用":"新增"}
           {" · "}{s.tp!=null ? `券商 TP ${price(s.current_tp)} → ${Number(s.tp) ? price(s.tp) : "清除"} · 保留 SL ${price(s.stop)}` :

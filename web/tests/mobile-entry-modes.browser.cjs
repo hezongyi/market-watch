@@ -108,8 +108,9 @@ const server = http.createServer(async (req, res) => {
       reason:'ASSUMED_FILL_SL'},{day:now,index:2,reason:'ORDER_UNKNOWN',possible_lots:['0','0.02']}]} : undefined,
       as_of:now, distance:'0.003', assumed:true, atr:'0.003', bar_end:now-60000,
       timeframe:body.mode==='daily'?'D1':'H4',bid:'1.09800',ask:'1.09810',pending_risk:'0',available_risk:'25',
-      current:{floating:'0', stopped:'-5',risk:'5'},allocation:{reachable:'0.03',paths:[{count:2,lots:'0.03',includes_once:false}]},
-      rows:[{lots:'0.02',price:'1.101',sl:'1.098',before:{giveback:'6'},after:{giveback:'12',risk:'11',after:'-6',stopped:'-11'},remaining:'19'}]});
+      reference:{price:'1.101',sl:'1.098',end:now-60000,atr:'0.003',shape:{body:'0.001',upper:'0.002',lower:'0.001',span:'0.004',rising:true}},
+      current:{giveback:'6',floating:'0', stopped:'-5',risk:'5'},allocation:{reachable:'0.03',paths:[{count:2,lots:'0.03',includes_once:false}]},
+      rows:[{lots:'0.02',price:'1.101',sl:'1.098',before:{giveback:'6'},after:{average:'1.100',lots:'0.03',giveback:'12',risk:'11',after:'-6',stopped:'-11'},remaining:'19'}]});
   }
   if (url.pathname === '/api/trading/preview-entry') {
     if (savedPlan.spec.split_entry) return json({issues: [], version:1, digest:'a'.repeat(64),
@@ -650,6 +651,20 @@ const server = http.createServer(async (req, res) => {
     await editor.getByLabel('逐档手数 · 逗号分隔').fill('0.02,0.01');
     await editor.getByLabel('累计手数上限').fill('0.03');
     await editor.getByLabel('组风险上限 USD').fill('30');
+    await editor.getByLabel('最小间距 pip').fill('');
+    await editor.getByLabel('最小间距 pip').pressSequentially('1.5');
+    await expect(editor.getByLabel('最小间距 pip')).toHaveValue('1.5');
+    await editor.getByLabel('停止加仓价').fill('1.15000');
+    await editor.getByRole('button',{name:'风险试算',exact:true}).click();
+    await expect(editor).toContainText('假设首仓全部触损');
+    assert.equal(Number(requests.filter(r=>r.path==='/api/trading/scale/estimate').at(-1).body.step.condition.scale.spacing),0.00015);
+    await moduleTrigger('entry').click();
+    await editor.getByLabel('初始止损（必填）',{exact:true}).fill('1.09400');
+    await moduleTrigger('add').click();
+    await expect(editor).not.toContainText('假设首仓全部触损');
+    await moduleTrigger('entry').click();
+    await editor.getByLabel('初始止损（必填）',{exact:true}).fill('1.09500');
+    await moduleTrigger('add').click();
     await editor.getByLabel('最小间距 pip').fill('20');
     await editor.getByLabel('停止加仓价').fill('1.15000');
     await expect(editor.getByLabel('最多次数')).toHaveValue('2');
@@ -670,6 +685,8 @@ const server = http.createServer(async (req, res) => {
     if (process.env.MOBILE_SCALE_REVIEW==='1') {
       await reviewPlan().click();
       await expect(editor).toHaveAccessibleName('审阅计划');
+      await expect(editor).toContainText('下一档 0.02 手');
+      assert.equal(requests.filter(r=>r.path==='/api/trading/scale/estimate').at(-1).body.replay_days,0);
       for(const [label,mode] of [['每日挂单试算','daily'],['周期反转试算','repeat']]){
         await editor.getByRole('button',{name:label}).click();
         await expect(editor).toContainText('回吐 6.00 → 12.00 USD');
@@ -685,6 +702,25 @@ const server = http.createServer(async (req, res) => {
         assert(request.add_deadline>now);
       }
       assert(!requests.some(r=>r.path.endsWith('/apply')||r.path.endsWith('/approve-entry')));
+      const scenario=editor.getByRole('combobox',{name:'回撤距离'});
+      for(const [name,distance,atr] of [['0.5 ATR','1.0000000000','0.5'],['30 pip','0.0030000000'],['自定距离','0.0045000000']]){
+        await pick(scenario,name);
+        if(name==='自定距离') await editor.getByLabel('反向 pip').fill('45');
+        await expect.poll(()=>requests.filter(r=>r.path==='/api/trading/scale/estimate').at(-1).body.distance).toBe(distance);
+        await expect(editor).toContainText('假设首仓全部触损');
+        assert.equal(requests.filter(r=>r.path==='/api/trading/scale/estimate').at(-1).body.atr_multiple,atr);
+      }
+      await editor.getByText(/试算参考价/).click();
+      await expect(editor.getByText(/上影 0.002/)).toBeVisible();
+      await editor.getByText(/逐档推演/).click();
+      await expect(editor.getByText(/合计 0.03 手/)).toBeVisible();
+      for(const [width,theme,font] of [[375,'light',16],[320,'dark',21],[412,'dark',16]]){
+        await page.setViewportSize({width,height:812});
+        await page.evaluate(({theme,font})=>{document.querySelector('.mobile-app').dataset.theme=theme;document.documentElement.style.fontSize=font+'px'}, {theme,font});
+        await editor.getByText(/试算参考价/).evaluate(e=>e.scrollIntoView({block:'center'}));
+        assert(await editor.evaluate(el=>el.scrollWidth<=el.clientWidth));
+        if(process.env.MOBILE_TRADING_OUTPUT)await page.screenshot({path:path.join(process.env.MOBILE_TRADING_OUTPUT,'risk-'+width+'.png')});
+      }
       console.log('mobile scale review passed');
       return;
     }

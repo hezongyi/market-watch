@@ -228,13 +228,20 @@ def choose(state, step, at, until):
     return winner
 
 
+_CURRENCIES = frozenset(
+    "USD EUR GBP JPY CHF CAD AUD NZD SEK NOK DKK SGD HKD CNH CNY MXN ZAR TRY PLN CZK HUF THB INR ILS RUB BRL".split()
+)
+
+
 def daily_skip(symbol, result):
     if result.get("reason") == "SCALE_GAP" and result.get("gap") and result.get("target"):
         distance = abs(D(result["target"]["price"]) - D(result["last"]))
         gap = D(result["gap"])
         unit = " 价差"
-        if symbol in {"EURUSD", "USDCAD"}:
-            distance, gap, unit = distance * 10000, gap * 10000, " pip"
+        pair = symbol.upper().replace("_", ".").replace("-", ".").split(".")[0]
+        if pair[:3] in _CURRENCIES and pair[3:] in _CURRENCIES:
+            factor = 100 if pair[3:] == "JPY" else 10000
+            distance, gap, unit = distance * factor, gap * factor, " pip"
         return f"相隔 {fmt(distance)}{unit}，至少需要 {fmt(gap)}{unit}"
     return {
         "SCALE_LIMIT": "目标达到停止边界",

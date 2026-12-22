@@ -1,8 +1,11 @@
+import { ScaleBasis, scaleUnit } from "./scaleDisplay";
+import { scaleReason } from "./ScalePolicyEditor";
 import { price } from "./format";
 import type { Plan, Step } from "./trading";
 export function ScaleSummary({ step }: { step?: Step }) {
   const p = step?.condition?.scale;
   if (!p || !step) return null;
+  const { unit, display } = scaleUnit(step.intent.symbol);
   return (
     <div className="trading-summary">
       <strong>
@@ -11,8 +14,9 @@ export function ScaleSummary({ step }: { step?: Step }) {
       </strong>
       {p.once && (
         <p>
-          首仓走出 {p.once.distance}
-          {p.once.unit === "r" ? "R" : " 价差"} · {p.once.timeframe} 回撤后
+          首仓走出{" "}
+          {p.once.unit === "r" ? p.once.distance : display(p.once.distance)}
+          {p.once.unit === "r" ? "R" : " " + unit} · {p.once.timeframe} 回撤后
           {p.once.confirmation === "close" ? "收盘确认市价" : "突破挂单"} · 首仓
           × {p.once.ratio}
           {p.once.catch_up && " · 允许补入"}
@@ -31,7 +35,8 @@ export function ScaleSummary({ step }: { step?: Step }) {
       {p.ladder?.length > 0 && (
         <p>
           逐档 {p.ladder.join(" / ")} 手<br />
-          间距 ≥ {p.spacing} · 触及 {p.stop_at} 停止
+          间距 ≥ {p.spacing && display(p.spacing)} {unit} · 触及 {p.stop_at}{" "}
+          停止
         </p>
       )}
       <p>
@@ -65,39 +70,91 @@ export function ScaleProgress({ plan }: { plan: Plan }) {
           const reservation = e?.reservation ?? e?.request;
           const reserved = e?.command ? Number(reservation?.lots) : 0;
           const used = Number(e?.used_lots ?? 0);
-          const remaining = Number(step.condition?.scale?.total_lots) - used - reserved;
-          const count = Number(spec.max_adds) - (e?.count ?? 0) - (e?.reservation?.count ?? Number(!!e?.command));
+          const remaining =
+            Number(step.condition?.scale?.total_lots) - used - reserved;
+          const count =
+            Number(spec.max_adds) -
+            (e?.count ?? 0) -
+            (e?.reservation?.count ?? Number(!!e?.command));
           return (
             <details key={step.id} className="oms-allocation">
               <summary>
                 加仓 {e?.count ?? 0} / {spec.max_adds} 次 · 已成交{" "}
                 {e?.used_lots ?? 0} 手 · 预占{" "}
-                {e?.command ? (reservation?.lots ? price(reservation.lots) : "待核对") : "0"} 手
+                {e?.command
+                  ? reservation?.lots
+                    ? price(reservation.lots)
+                    : "待核对"
+                  : "0"}{" "}
+                手
               </summary>
               {e && (
                 <p>
                   累计额度剩余 {Math.max(0, count)} 次 ·{" "}
-                  {Number.isFinite(remaining) ? Number(Math.max(0, remaining).toFixed(8)) + " 手" : "待核对"}
+                  {Number.isFinite(remaining)
+                    ? Number(Math.max(0, remaining).toFixed(8)) + " 手"
+                    : "待核对"}
                   {(remaining < -1e-9 || count < 0) && (
-                    <> · 已超额{count < 0 ? " " + -count + " 次" : ""}
-                      {remaining < -1e-9 ? " " + Number((-remaining).toFixed(8)) + " 手" : ""}，请核对</>
+                    <>
+                      {" "}
+                      · 已超额{count < 0 ? " " + -count + " 次" : ""}
+                      {remaining < -1e-9
+                        ? " " + Number((-remaining).toFixed(8)) + " 手"
+                        : ""}
+                      ，请核对
+                    </>
                   )}
                 </p>
               )}
               {e?.command && (
                 <p>
-                  预占 {reservation?.risk ? price(reservation.risk) : "待核对"} USD ·{" "}
+                  预占 {reservation?.risk ? price(reservation.risk) : "待核对"}{" "}
+                  USD ·{" "}
                   {e.pending
-                    ? "挂单 #" + e.pending.ticket + " @ " + price(e.pending.price)
-                    : e.partial ? "已部分成交，余量待核对" : "等券商核实"}
+                    ? "挂单 #" +
+                      e.pending.ticket +
+                      " @ " +
+                      price(e.pending.price)
+                    : e.partial
+                      ? "已部分成交，余量待核对"
+                      : "等券商核实"}
                 </p>
               )}
               {e?.last_fill && (
                 <p>
-                  最近成交 #{e.last_fill.ticket} · {price(e.last_fill.lots)} 手 @{" "}
-                  {price(e.last_fill.price)}
+                  最近成交 #{e.last_fill.ticket} · {price(e.last_fill.lots)} 手
+                  @ {price(e.last_fill.price)}
                 </p>
               )}
+              <ScaleBasis target={e?.daily?.target} label="今日挂价" />
+              <ScaleBasis target={e?.once?.target} label="首仓回撤" />
+              <ScaleBasis target={e?.repeat?.target} label="周期反转" />
+              {e?.last_result && (
+                <>
+                  <p>
+                    上次处理 ·{" "}
+                    {new Date(e.last_result.at).toLocaleString("zh-CN", {
+                      hour12: false,
+                    })}{" "}
+                    · {scaleReason(e.last_result.reason)}
+                  </p>
+                  <ScaleBasis
+                    target={e.last_result.target}
+                    label="上次参考价"
+                  />
+                </>
+              )}
+              {plan.managed_positions
+                ?.filter((pos) => pos.manager_plan_id === plan.id)
+                .map((pos) => (
+                  <p key={pos.position_id}>
+                    #{pos.ticket} ·{" "}
+                    {pos.position_id === e?.reference ? "参考仓" : "本计划托管"}
+                    {pos.source_plan_id && pos.source_plan_id !== plan.id
+                      ? " · 转入"
+                      : ""}
+                  </p>
+                ))}
               <ScaleSummary step={step} />
             </details>
           );
