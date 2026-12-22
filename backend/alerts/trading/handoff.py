@@ -27,6 +27,12 @@ def verified_order(db, acct, pos):
     order = live(acct, pos.ticket)
     if not positions.same_order(pos, order, positions.current_openings(db, acct, [pos])):
         fail("POSITION_CHANGED", "持仓身份或余量已变化")
+    if order_hash(order) != order_hash(expected_position(db, acct, pos)):
+        fail("MANUAL_POSITION_CONFLICT", "保护或余量与券商回执不符")
+    return order
+
+
+def expected_position(db, acct, pos):
     # Only confirmed commands from the actual assignment intervals count.
     expected = pos.anchor
     managed = (select(m.Command.id).join(m.Assignment,
@@ -40,14 +46,18 @@ def verified_order(db, acct, pos):
         if cmd.payload.get("ticket") != expected["ticket"]:
             continue
         if cmd.payload["action"] == "modify":
-            expected = cmd.result["order"]
+            receipt = cmd.result["order"]
+            if receipt.get("status") == "pending":
+                continue  # An amendment before activation is not the live position.
+            expected = receipt
+            if (pos.anchor.get("scale_extended") and expected["ticket"] == pos.anchor["ticket"]
+                    and Decimal(pos.remaining_lots) == Decimal(pos.anchor["lots"])):
+                expected = {**expected, "lots": pos.anchor["lots"]}
         elif cmd.payload["action"] == "close":
             expected = cmd.result.get("remaining_order")
             if not expected:
                 fail("POSITION_CLOSED", "持仓已平仓")
-    if order_hash(order) != order_hash(expected):
-        fail("MANUAL_POSITION_CONFLICT", "保护或余量与券商回执不符")
-    return order
+    return expected
 
 
 def external_anchor(order, ref):

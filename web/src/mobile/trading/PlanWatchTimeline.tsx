@@ -9,7 +9,31 @@ const controls: Record<string, string> = {
   activate: "已启用值守", pause_entries: "已暂停新增入场", stop_management: "已停止动态管理",
 };
 
+const scaleStates: Record<string, string> = {
+  pending: "加仓挂单已确认", canceling: "正在撤销加仓挂单", paused: "已暂停加仓",
+  stopped: "已停止新增仓位", skipped: "本次加仓已跳过", needs_review: "加仓待核对",
+  waiting_break_even: "等待原仓保本",
+};
+const scaleReasons: Record<string, string> = {
+  PARTIAL_FILL: "加仓部分成交，余量待核对", FILLED: "加仓已成交", REJECTED: "加仓被拒", EXPIRED: "加仓挂单已到期",
+  SCALE_GAP: "间距不足，跳过本次加仓", SCALE_LIMIT: "目标超过停止边界",
+  GROUP_RISK_LIMIT: "风险额度不足", ENTRY_LEVEL_PASSED: "目标价已触及",
+  PENDING_CHANGED: "加仓挂单参数已变动", FILL_REVIEW: "加仓成交待核对",
+  COVERAGE_UNKNOWN: "行情覆盖不足，暂停加仓", REDUCTION: "减仓优先，跳过本次加仓",
+  FLATTEN: "全平优先，停止加仓", DAY_COVERAGE_UNKNOWN: "今日行情不完整，跳过加仓",
+  CHASE_LIMIT: "超出追入范围", WINDOW_MISSED: "加仓窗口已结束", NO_CATCH_UP: "已突破，不再补入",
+  DAILY_LIMIT: "今日已加仓", GROUP_RESERVED: "本组已有加仓占用",
+};
+
+function scaleLabel(event: TradingEvent) {
+  const p = event.payload;
+  const reason = String(p.reason ?? "");
+  const status = String(p.status ?? "");
+  return scaleReasons[reason] || scaleStates[status];
+}
+
 function eventLabel(event: TradingEvent, plan: Plan) {
+  if (event.kind === "scale_updated") return scaleLabel(event) || "加仓状态更新";
   const control = event.kind === "plan_control" && controls[String(event.payload?.control)];
   const command = event.command_id && plan.commands.find(c => c.id === event.command_id);
   const action = command && actions[command.payload.action];
@@ -51,6 +75,14 @@ function protectionFacts(plan:Plan, event:TradingEvent) {
 function decision(e:TradingEvent, plan:Plan){
   const p=e.payload??{};
   const facts:string[]=[];
+  if (e.kind === "scale_updated") {
+    const order = p.scale_order as {ticket?:string; lots?:string; price?:string; sl?:string} | undefined;
+    const target = p.scale_target as {price?:string; sl?:string; atr?:string} | undefined;
+    if (order?.ticket && order.lots && order.price)
+      facts.push("#" + order.ticket + " · " + price(order.lots) + " 手 @ " + price(order.price));
+    if (target?.price) facts.push("参考价 " + price(target.price) + (target.sl ? " · SL " + price(target.sl) : ""));
+    if (typeof p.used_lots === "string") facts.push("累计加仓 " + price(p.used_lots) + " 手");
+  }
   if(typeof p.version==="number") facts.push("版本 "+p.version);
   if(e.kind==="plan_control" && p.control==="activate" && p.version===plan.approved_version &&
     plan.approved_entry_summary) facts.push(plan.approved_entry_summary.text);
@@ -136,7 +168,8 @@ export default function PlanWatchTimeline({ plan, openEvent, openRule, openRules
 }) {
   const pending = waitingRules(plan);
   const groups = pendingGroups(pending, plan);
-  const events = (plan.timeline ?? []).filter(event => Number.isFinite(event.observed_at)).slice()
+  const events = (plan.timeline ?? []).filter(event => Number.isFinite(event.observed_at) &&
+    (event.kind !== "scale_updated" || scaleLabel(event))).slice()
     .sort((left, right) => right.observed_at - left.observed_at);
   const hasCheckTimes = plan.supervision?.last_checked_at != null || plan.supervision?.last_evaluated_at != null;
 
@@ -156,7 +189,8 @@ export default function PlanWatchTimeline({ plan, openEvent, openRule, openRules
         </button>
       </li>)}
       {events.map(event => {
-        const warning = warnings.has(event.kind);
+        const warning = warnings.has(event.kind) || (event.kind === "scale_updated" &&
+          (event.payload.status === "needs_review" || ["PARTIAL_FILL", "FILL_REVIEW", "REJECTED", "COVERAGE_UNKNOWN"].includes(String(event.payload.reason))));
         const Icon = warning ? CircleAlert : CircleCheck;
         const facts = decision(event, plan);
         return <li key={event.id}><button className="plan-event-row" data-tone={warning ? "review" : "done"}

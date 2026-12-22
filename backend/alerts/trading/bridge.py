@@ -313,6 +313,9 @@ def dispatch(db, acct, generation):
                 return None
             fail("TERMINAL_UPGRADE_REQUIRED", "请先升级 MT4 桥和 EA，核对降风险能力")
         if adds_risk(cmd.payload):
+            from .scale_engine import unresolved_quantity
+            if unresolved_quantity(db, acct):
+                fail("RECONCILIATION_REQUIRED", "账户有加仓余量待核对，暂停新增风险")
             require_runtime(db, rev.spec, acct.id)
             recheck_entry(db, acct, cmd, rev)
         check_intent(acct, cmd.payload, now_ms(), risk_limit=rev.spec["max_account_risk_usd"])

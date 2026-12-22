@@ -572,6 +572,8 @@ def settle_broker_exits(db, acct, snapshot):
                 continue
             exits = {key:f for key,f in exits.items() if f["ended"] > boundary}
         original=Decimal(leg.facts["order"]["lots"])
+        if pos.anchor.get("scale_extended") and pos.ticket == pos.anchor["ticket"] and leg.command_id == pos.origin_key:
+            original = Decimal(pos.anchor["lots"])
         for key in leg.facts.get("prior_exits",[]):
             exits.pop(key,None)
         amounts=[Decimal(f["lots"]) for f in exits.values() if f["ticket"]==pos.ticket and f["opened"]==stamp(leg.opened)]

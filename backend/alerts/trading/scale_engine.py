@@ -61,7 +61,9 @@ def store(db, acct, plan, step, state):
     if not row:
         row = m.ConditionState(plan_id=plan.id, version=plan.approved_version, step_id=step.id)
         db.add(row)
-    if request := state.get("request"):
+    if partial := state.get("partial"):
+        state["reservation"] = dict(lots=partial["remaining"], risk=partial["risk"], count=0)
+    elif request := state.get("request"):
         state["reservation"] = dict(lots=request["lots"], risk=request.get("risk"), count=1)
     else:
         state.pop("reservation", None)
@@ -77,7 +79,15 @@ def store(db, acct, plan, step, state):
             dict(
                 step_id=step.id,
                 status=state.get("status"),
-                reason=state.get("reason") or (state.get("last_result") or {}).get("reason"),
+                reason=state.get("reason") or (
+                    (state.get("last_result") or {}).get("reason")
+                    if old.get("last_result") != state.get("last_result") else None
+                ),
+                scale_order=state.get("last_fill") if old.get("last_fill") != state.get("last_fill")
+                else state.get("pending"),
+                scale_target=(state.get("last_result") or {}).get("target")
+                if old.get("last_result") != state.get("last_result") else None,
+                version=plan.approved_version,
                 group_id=state.get("group"),
                 used_lots=state.get("used_lots"),
             ),
@@ -327,6 +337,94 @@ def verified_expiration(snapshot, order, original, approved):
     return prior if actual == prior else None
 
 
+def unresolved_quantity(db, acct):
+    """Bridge sync and management tick are separate transactions. Check both."""
+    from .reconciliation import matches
+
+    active = select(m.ConditionState).join(m.Plan, m.Plan.id == m.ConditionState.plan_id).where(
+        m.Plan.account_id == acct.id, m.Plan.approved_version == m.ConditionState.version,
+        m.ConditionState.evidence["opening"].as_string().is_not(None))
+    for row in db.scalars(active):
+        state = row.evidence
+        if state.get("partial"):
+            return True
+        opening = db.get(m.Command, state["opening"])
+        if not opening or opening.account_id != acct.id:
+            return True
+        if opening.state != "succeeded":
+            continue
+        original = opening.result["order"]
+        current = [o for o in acct.snapshot["orders"] if o["ticket"] == original["ticket"]]
+        if (len(current) != 1 or not matches(original, current[0], command_id=opening.id)
+                or D(current[0]["lots"]) != D(state["request"]["lots"])
+                or any(o["ticket"] == original["ticket"] for o in acct.snapshot.get("history", []))):
+            return True
+    return False
+
+
+def remainder_cancelled(anchor, order, history, remainder):
+    """Balance the issued quantity with an exact residual cancellation and live or closed fill."""
+    from .reconciliation import same_opening
+
+    cancelled = [o for o in history if o["status"] == "cancelled"]
+    closed = [o for o in history if o["status"] == "closed"]
+    if len(cancelled) != 1 or D(cancelled[0]["lots"]) != remainder or len(history) != 1 + len(closed):
+        return False
+    if order and closed:
+        return False
+    facts = [order] if order else closed
+    return (len(facts) == 1 and same_opening(anchor, facts[0])
+            and facts[0]["order_type"] == anchor["order_type"]
+            and D(facts[0]["open_price"]) == D(anchor["open_price"])
+            and D(facts[0]["lots"]) == D(anchor["lots"]) and (not order or D(order["sl"]) > 0))
+
+
+def partial_facts(db, acct, plan, state, opening, pos, order, history):
+    """A cumulative fill can extend only the very same untouched MT4 ticket."""
+    from .reconciliation import same_opening
+
+    expected = D(state["request"]["lots"])
+    anchor = pos.anchor
+    known = D(anchor["lots"])
+    if known >= expected:
+        return
+    if not order or pos.status != "open":
+        return
+    from .handoff import expected_position
+
+    current = D(order["lots"])
+    grant = owner(db, acct, pos.id)
+    if (not grant or grant.plan_id != plan.id or grant.version != plan.approved_version
+            or pos.ticket != order["ticket"] or not same_opening(anchor, order)
+            or order["status"] != "position" or order["order_type"] != anchor["order_type"]
+            or D(order["open_price"]) != D(anchor["open_price"])
+            or D(order["sl"]) <= 0 or D(pos.remaining_lots) != known
+            or not known < current <= expected
+            or (history and not remainder_cancelled(order, order, history, expected - current))
+            or not state.get("partial") or acct.snapshot.get("history_truncated")
+            or db.scalar(select(m.Command.id).where(
+                m.Command.account_id == acct.id, m.Command.state.in_(ACTIVE | {"succeeded"}),
+                m.Command.payload["action"].as_string() == "close",
+                m.Command.payload["ticket"].as_string() == pos.ticket).limit(1))):
+        return
+    protection = expected_position(db, acct, pos)
+    if any(D(order[k]) != D(protection[k]) for k in ("sl", "tp")):
+        return
+    # The original receipt and PositionOrder remain immutable. Count the
+    # cumulative volume once without creating a second assignment or tier.
+    from .service import event
+    child = fact(db, plan, opening.step_id)
+    if not child or child.evidence.get("position_id") != pos.id:
+        return
+    event(db, acct, "scale_fill_extended", dict(ticket=pos.ticket, previous_lots=fmt(known),
+          used_lots=fmt(current), version=plan.approved_version), plan_id=plan.id,
+          command_id=opening.id, key=f"scale-fill:{opening.id}:{fmt(current)}")
+    pos.anchor = {**anchor, "lots": order["lots"], "scale_extended": True}
+    pos.remaining_lots = order["lots"]
+    child.evidence = {**child.evidence, "anchor": pos.anchor}
+    db.flush()
+
+
 def settle(db, acct, plan, step, state, at):
     """A missing pending ticket is not cancellation evidence."""
     if not state.get("command"):
@@ -373,6 +471,8 @@ def settle(db, acct, plan, step, state, at):
     if order and not matches(original, order, command_id=opening.id):
         fail("TICKET_CONFLICT", "加仓票据身份待核对")
     if order and order["status"] == "pending":
+        if state.get("partial"):
+            fail("RECONCILIATION_REQUIRED", "部分成交后同票状态异常")
         if at >= request["deadline"]:
             state["cancel"] = "EXPIRED"
         if action == "cancel":
@@ -405,8 +505,12 @@ def settle(db, acct, plan, step, state, at):
         from .positions import fill
         from .reconciliation import inventory
 
-        if ticket not in inventory([opening], snap)[3] and len(history) == 1:
-            closed = history[0]
+        closed = next(o for o in history if o["status"] == "closed")
+        remainder = D(request["lots"]) - D(closed["lots"])
+        split_history = (0 < remainder < D(request["lots"]) and not snap.get("history_truncated")
+                         and closed.get("open_time") and closed["order_type"] in {"buy", "sell"}
+                         and remainder_cancelled(closed, None, history, remainder))
+        if ticket not in inventory([opening], snap)[3] and (len(history) == 1 or split_history):
             fill(db, opening, {**closed, "status": "position"}, snapshot=snap)
             pos = db.scalar(
                 select(m.Position).where(
@@ -422,7 +526,28 @@ def settle(db, acct, plan, step, state, at):
     if pos:
         if not order and pos.status != "closed":
             fail("DEPENDENCY_PENDING", "等待加仓成交快照")
+        partial_facts(db, acct, plan, state, opening, pos, order, history)
         anchor = pos.anchor
+        remainder = D(request["lots"]) - D(anchor["lots"])
+        if remainder > 0:
+            # A pending order may have become a smaller position. Its unused
+            # volume stays reserved until the original ticket balances.
+            cancelled = (not snap.get("history_truncated")
+                         and remainder_cancelled(anchor, order, history, remainder))
+            if not cancelled:
+                state.pop("pending", None)
+                state.pop("cancel", None)
+                state.update(partial=dict(remaining=fmt(remainder),
+                             risk=fmt(D(request["risk"]) * remainder / D(request["lots"]))),
+                             interrupted=True, reason="PARTIAL_FILL", status="needs_review")
+                if plan.state == "active":
+                    plan.state = "paused_entries"
+                if state.get("last_fill", {}).get("lots") == anchor["lots"]:
+                    return
+            else:
+                state.pop("partial", None)
+        else:
+            state.pop("partial", None)
         when = anchor.get("filled_at_utc")
         if when is not None:
             state["filled_day"] = capture_period(when, "D1", step.condition.market.calendar)[0]
@@ -441,8 +566,9 @@ def settle(db, acct, plan, step, state, at):
             or ticket in snap.get("protection_conflicts", {})
         ):
             state["interrupted"] = True
-            state["reason"] = violation or "FILL_REVIEW"
-            plan.state = "paused_entries"
+            state["reason"] = "PARTIAL_FILL" if state.get("partial") else violation or "FILL_REVIEW"
+            if plan.state == "active":
+                plan.state = "paused_entries"
         # Even when cancellation lost a race, the fill consumes the approved
         # allocation. Observation may remain paused until a human reviews it.
         ref = db.get(m.Position, state["reference"])
@@ -461,6 +587,8 @@ def settle(db, acct, plan, step, state, at):
             lots=anchor["lots"],
             price=anchor["open_price"],
         )
+        if state.get("partial"):
+            return
     elif not order:
         cancelled = (cmd.result or {}).get("order") if action == "cancel" else None
         if not cancelled and len(history) == 1:
@@ -725,7 +853,7 @@ def collect(db, acct, plans, at):
             reason = conflict(db, plan, spec, step)
             if reason == "FLATTEN" or at >= spec.add_deadline:
                 sig.stop(state, reason or "ADD_EXPIRED", at)
-            if state.get("command") and (reason or paused or state.get("stopped")):
+            if state.get("command") and not state.get("partial") and (reason or paused or state.get("stopped")):
                 state.setdefault("cancel", reason or "STOPPED")
             try:
                 if state.get("command"):

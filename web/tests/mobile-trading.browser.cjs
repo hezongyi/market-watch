@@ -87,7 +87,11 @@ if (process.env.MOBILE_PLAN_UI_ONLY) {
  const unknown = clean({...plan,id:'unknown-fixture',state:'active',approved_version:1,approved_spec:unknownSpec,spec:unknownSpec,
   supervision:{status:'unknown',reason:'unknown',last_checked_at:at-30000,last_evaluated_at:at-45000,next_action:'核对原指令结果'},
   commands:[{id:'command-unknown',step_id:'entry',state:'unknown',payload:{...intent,symbol:'USDJPY'}}],
-  timeline:[{id:'event-approved',kind:'plan_approved',observed_at:at-90000,payload:{}},{id:'event-unknown',kind:'command_unknown',observed_at:at-45000,command_id:'command-unknown',payload:{}}]});
+  timeline:[
+   {id:'scale-wait',kind:'scale_updated',observed_at:at-57000,payload:{status:'waiting',reason:'ANALYSIS_INPUT_PENDING'}},
+   {id:'scale-fill',kind:'scale_updated',observed_at:at-55000,payload:{status:'stopped',reason:'FILLED',used_lots:'0.0100000000',
+    scale_order:{ticket:'34709701',price:'1.4365900000',lots:'0.0100000000'}}},
+   {id:'event-approved',kind:'plan_approved',observed_at:at-90000,payload:{}},{id:'event-unknown',kind:'command_unknown',observed_at:at-45000,command_id:'command-unknown',payload:{}}]});
  const watching = clean({...plan,id:'watching-fixture',state:'active',approved_version:1,approved_spec:spec,spec:{...spec,title:'XAUUSD 值守计划',steps:spec.steps.map(s=>({...s,intent:{...s.intent,symbol:'XAUUSD'}}))},
   supervision:{status:'watching',reason:null,last_checked_at:at-120000,last_evaluated_at:at-90000,next_action:'收盘更新挂单',input_at:at-130000,command_id:null},
   watch:{status:'pending',next:'收盘更新挂单',next_at:at+3600000}});
@@ -1600,7 +1604,7 @@ const server = http.createServer(async (req, res) => {
    await expect(editor).toHaveAccessibleName('新建计划');
    await editor.locator('[data-module="entry"] .plan-editor-trigger').click();
    await editor.getByRole('combobox',{name:'入场方式'}).click();
-   await page.getByRole('option',{name:'条件值守 · 回撤做空'}).click();
+   await page.getByRole('option',{name:'回撤捕捉'}).click();
    await editor.getByRole('combobox',{name:'周期'}).click();
    await page.getByRole('option',{name:'M1',exact:true}).click();
    await expect(editor).toContainText('M1 仅用于模拟账户快速验收');
@@ -1638,7 +1642,10 @@ const server = http.createServer(async (req, res) => {
    await expect(dialog()).toHaveAccessibleName('过程记录');
    await expect(dialog().getByRole('heading',{name:'值守时间线'})).toBeVisible();
    const timeline=dialog().locator('.plan-watch-progress');
-   await expect(timeline.locator('li')).toHaveCount(2);
+   await expect(timeline.locator('li')).toHaveCount(3);
+   await expect(timeline).toContainText('加仓已成交');
+   await expect(timeline).toContainText('#34709701 · 0.01 手 @ 1.43659');
+   await expect(timeline).not.toContainText('scale_updated');
    await expect(timeline.locator('li').first()).toContainText('交易结果未知');
    await expect(timeline).toContainText(/最近检查与评估|最近检查/);
    await expect(timeline).toContainText('核对当前指令后继续检查');

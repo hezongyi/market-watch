@@ -185,7 +185,7 @@ def test_scale_review_and_estimate(database, account_id, tmp_path, market, monke
     terminal.close()
 
 
-@pytest.mark.parametrize("termination", ["stop", "closed", "pause", "gap", "budget", "race", "missing", "expired", "conflicting", "rewritten"])
+@pytest.mark.parametrize("termination", ["stop", "closed", "pause", "gap", "budget", "race", "partial", "partial_cancel", "partial_closed", "partial_both", "partial_protected", "partial_offline", "missing", "expired", "conflicting", "rewritten"])
 def test_daily_roundtrip(database, account_id, tmp_path, market, monkeypatch, termination):
     from alerts.trading import management
     from alerts.trading import scale_engine as engine
@@ -243,7 +243,7 @@ def test_daily_roundtrip(database, account_id, tmp_path, market, monkeypatch, te
             assert estimate["allocation"]["available_lots"] == "0.22"
             assert D(estimate["pending_risk"]) == D(52)
             assert estimate["rows"][0]["after"]["risk"] == "52"
-        if termination in {"race", "missing", "expired", "conflicting", "rewritten"}:
+        if termination in {"race", "partial", "partial_cancel", "partial_closed", "partial_both", "partial_protected", "partial_offline", "missing", "expired", "conflicting", "rewritten"}:
             from alerts.trading import bridge
 
             opening = row.evidence["opening"]
@@ -261,11 +261,21 @@ def test_daily_roundtrip(database, account_id, tmp_path, market, monkeypatch, te
                 ))
             snap = terminal.snapshot()
             order = next(o for o in snap["orders"] if o["ticket"] == opening)
-            if termination == "race":
+            if termination in {"race", "partial", "partial_cancel", "partial_closed", "partial_both", "partial_protected", "partial_offline"}:
+                if termination.startswith("partial"):
+                    pending_order = dict(order)
+                    order["open_time"] = order["broker_time"] = "2026.12.22 11:43:31"
+                    order["lots"] = "0.04"
                 monkeypatch.setattr("alerts.trading.order_target.verified_fill_time",
                                     lambda *a, **kw: now_ms())
                 order.update(status="position", order_type="sell")
                 order.pop("expiration")
+                if termination == "partial_offline":
+                    snap["orders"].remove(order)
+                    snap["history_truncated"] = True
+                    snap["history"].extend([dict(pending_order, status="cancelled", lots="0.06"),
+                                            dict(order, status="closed", close_time="2026.12.22 11:45:00",
+                                                 close_price="1.09440")])
             else:
                 snap["orders"].remove(order)
                 if termination in {"expired", "conflicting", "rewritten"}:
@@ -274,11 +284,115 @@ def test_daily_roundtrip(database, account_id, tmp_path, market, monkeypatch, te
                         snap["history"].append(dict(order, status="closed", order_type="sell"))
                         if termination == "rewritten":
                             snap["history"][-1]["comment"] = "broker close"
-            for _ in range(3):
+            for n in range(3):
                 snap.update(sequence=acct.sequence + 1, captured_at=now_ms())
                 bridge.sync(db, acct, 1, s.Snapshot.model_validate(snap))
+                if termination == "partial_offline":
+                    if n == 0:
+                        management.tick(db, acct)
+                        assert row.evidence.get("command") and engine.unresolved_quantity(db, acct)
+                        snap["history_truncated"] = False
+                        continue
+                    management.tick(db, acct)
+                    assert not engine.unresolved_quantity(db, acct)
+                    assert row.evidence["count"] == 1 and D(row.evidence["used_lots"]) == D(".04")
+                    assert not row.evidence.get("reservation")
+                    assert db.get(m.Position, row.evidence["last_fill"]["id"]).status == "closed"
+                    continue
+                if n == 0 and termination.startswith("partial"):
+                    from test_trading_commands import approved
+
+                    quote(acct, "1.10000")
+                    another = service.submit_command(db, acct, approved(db, acct))
+                    assert bridge.dispatch(db, acct, 1) is None
+                    blocked = db.get(m.Command, another["id"])
+                    assert blocked.state == "rejected" and blocked.result["code"] == "RECONCILIATION_REQUIRED"
+
                 management.tick(db, acct)
-            if termination == "race":
+            if termination == "partial_offline":
+                terminal.close()
+                return
+            if termination.startswith("partial"):
+                assert plan.state == "paused_entries"
+                assert row.evidence["count"] == 1 and D(row.evidence["used_lots"]) == D(".04")
+                assert D(row.evidence["reservation"]["lots"]) == D(".06")
+                assert row.evidence["reservation"]["count"] == 0
+                assert D(row.evidence["reservation"]["risk"]) == D("31.2")
+                assert not row.evidence.get("pending") and not row.evidence.get("cancel")
+                assert not bridge.dispatch(db, acct, 1)
+                def refresh():
+                    snap.update(sequence=acct.sequence + 1, captured_at=now_ms())
+                    bridge.sync(db, acct, 1, s.Snapshot.model_validate(snap))
+                    management.tick(db, acct)
+                    assert not bridge.dispatch(db, acct, 1)
+
+                if termination == "partial_closed":
+                    snap["orders"].remove(order)
+                    snap["history_truncated"] = False
+                    snap["history"].append(dict(order, status="closed", open_time=order.get("open_time") or order["broker_time"],
+                                                close_time=order["broker_time"], close_price="1.09440"))
+                    refresh()
+                    assert row.evidence.get("partial")
+                    snap["history"].append(dict(pending_order, status="cancelled", lots="0.06"))
+                    refresh()
+                    assert not row.evidence.get("command") and not row.evidence.get("reservation"), row.evidence
+                    assert not engine.unresolved_quantity(db, acct)
+                    terminal.close()
+                    return
+                if termination == "partial_both":
+                    snap["history_truncated"] = False
+                    order["lots"] = "0.07"
+                    snap["history"].append(dict(pending_order, status="cancelled", lots="0.03"))
+                    refresh()
+                    assert not row.evidence.get("command") and not row.evidence.get("reservation")
+                    assert row.evidence["count"] == 1 and D(row.evidence["used_lots"]) == D(".07")
+                    assert not engine.unresolved_quantity(db, acct)
+                    terminal.close()
+                    return
+                if termination == "partial_protected":
+                    order["sl"] = "1.09800"
+                    db.add(m.Command(account_id=acct.id, plan_id=plan.id, version=plan.approved_version,
+                                     request_id="protected-child", step_id="guard-child", intent_hash="test",
+                                     payload={"action":"modify", "ticket":opening, "sl":order["sl"]},
+                                     state="succeeded", expires_at=now_ms()+60000, result={"order":dict(order)}))
+                    db.flush()
+                if termination == "partial_cancel":
+                    snap["history"].append(dict(pending_order, status="cancelled", lots="0.06"))
+                    snap["history_truncated"] = True
+                    refresh()
+                    assert row.evidence["reservation"]["count"] == 0
+                    snap["history_truncated"] = False
+                    refresh()
+                    assert not row.evidence.get("command") and not row.evidence.get("reservation")
+                    assert D(row.evidence["used_lots"]) == D(".04") and row.evidence["count"] == 1
+                    assert plan.state == "paused_entries"
+                    terminal.close()
+                    return
+                snap["history_truncated"] = False
+                order.update(lots="0.07", open_price="1.09300")
+                refresh()
+                assert D(row.evidence["reservation"]["lots"]) == D(".06")
+                order["open_price"] = pending_order["open_price"]
+                for cumulative in ("0.07", "0.07", "0.10"):
+                    order["lots"] = cumulative
+                    snap.update(sequence=acct.sequence + 1, captured_at=now_ms())
+                    bridge.sync(db, acct, 1, s.Snapshot.model_validate(snap))
+                    management.tick(db, acct)
+                    assert row.evidence["count"] == row.evidence["index"] == 1
+                    assert D(row.evidence["used_lots"]) == D(cumulative)
+                    assert plan.state == "paused_entries"
+                    assert not bridge.dispatch(db, acct, 1)
+                assert not row.evidence.get("reservation")
+                assert not row.evidence.get("command")
+                assert not engine.unresolved_quantity(db, acct)
+                pos = db.get(m.Position, row.evidence["last_fill"]["id"])
+                assert D(engine.verified_order(db, acct, pos)["lots"]) == D(".10")
+                snap["orders"].remove(order)
+                snap["history"].append(dict(order, status="closed", close_time="2026.12.22 11:45:00",
+                                            close_price="1.09440"))
+                refresh()
+                assert pos.status == "closed" and D(pos.remaining_lots) == 0
+            elif termination == "race":
                 assert plan.state == "paused_entries"
                 assert row.evidence["last_fill"]["ticket"] == opening
                 assert row.evidence["count"] == 1 and D(row.evidence["used_lots"]) == D(".10")
@@ -567,6 +681,10 @@ def test_close_market_execution(database, account_id, market, tmp_path, monkeypa
         management.tick(db, acct)
         state = engine.fact(db, plan, "pyramid").evidence
         assert state["last_result"]["reason"] == "FILLED" and state["count"] == 1, state
+        fills = [e["payload"] for e in service.plan_view(db, plan)["timeline"]
+                 if e["kind"] == "scale_updated" and e["payload"].get("reason") == "FILLED"]
+        assert len(fills) == 1 and fills[0]["scale_order"]["ticket"] == state["last_fill"]["ticket"]
+        assert fills[0]["used_lots"] == state["used_lots"]
         assert len(list(db.scalars(select(m.Position)))) == 2
         assert plan.state == "active"
         spec = s.PlanSpec.model_validate(db.get(m.Revision, (plan.id, plan.version)).spec)
@@ -1130,7 +1248,24 @@ def test_scale_watch_uses_filled_volume_and_compact_broker_decimals():
 
     rule = s.Step.model_validate(step())
     pending = dict(lots="0.0100000000", price="1.4365900000")
-    assert describe(rule, dict(pending=pending)) == "EURUSD 空 · 已挂 0.01 手，等待 1.43659"
+    assert describe(rule, dict(pending=pending)) == "EURUSD 空 · 已挂卖出 0.01 手，等待 1.43659"
     filled = dict(count=1, used_lots="0.0100000000", stopped={"reason": "ADD_LIMIT"},
                   last_result={"reason": "FILLED"})
     assert describe(rule, filled) == "EURUSD 空 · 已加仓 1 次，共 0.01 手，已达上限"
+
+
+def test_scale_watch_explains_tier_skip_and_close_direction():
+    from alerts.trading.scale_signals import describe, finish
+
+    rule = s.Step.model_validate(step())
+    state = dict(day=10, index=1, last="1.10000", sizes=dict(next_lots="0.1", gap="0.005"),
+                 daily=dict(day=10, target=dict(price="1.09650")))
+    finish(state, "daily", 11, "SCALE_GAP")
+    assert describe(rule, state) == "EURUSD 空 · 今日跳过 · 相隔 35 pip，至少需要 50 pip · 下个交易日破位 · 第 2 档 0.1 手"
+    state["pending"] = dict(mode="daily", price="1.0944000000", lots="0.1000000000")
+    assert describe(rule, state) == "EURUSD 空 · 第 2/5 档 · 已挂卖出 0.1 手，等待 1.0944"
+    for side, comparison in (("sell", "低于"), ("buy", "高于")):
+        raw = step(once={"distance": "1", "ratio": "0.5"})
+        raw["intent"]["order_type"] = side
+        desc = describe(s.Step.model_validate(raw), dict(started=10, once=dict(target={"price": "1.09"})))
+        assert f"等 H4 收盘{comparison} 1.09 · 按首仓 50% 加仓" in desc

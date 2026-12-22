@@ -1,3 +1,4 @@
+import { price } from "./format";
 import type { Plan, Step } from "./trading";
 export function ScaleSummary({ step }: { step?: Step }) {
   const p = step?.condition?.scale;
@@ -61,36 +62,40 @@ export function ScaleProgress({ plan }: { plan: Plan }) {
           const e = plan.conditions?.find(
             (r) => r.step_id === step.id && r.version === plan.approved_version,
           )?.evidence;
-          const reserved = e?.command ? Number(e.request?.lots) : 0;
+          const reservation = e?.reservation ?? e?.request;
+          const reserved = e?.command ? Number(reservation?.lots) : 0;
           const used = Number(e?.used_lots ?? 0);
           const remaining = Number(step.condition?.scale?.total_lots) - used - reserved;
-          const count = Number(spec.max_adds) - (e?.count ?? 0) - Number(!!e?.command);
+          const count = Number(spec.max_adds) - (e?.count ?? 0) - (e?.reservation?.count ?? Number(!!e?.command));
           return (
             <details key={step.id} className="oms-allocation">
               <summary>
                 加仓 {e?.count ?? 0} / {spec.max_adds} 次 · 已成交{" "}
                 {e?.used_lots ?? 0} 手 · 预占{" "}
-                {e?.command ? (e.request?.lots ?? "待核对") : "0"} 手
+                {e?.command ? (reservation?.lots ? price(reservation.lots) : "待核对") : "0"} 手
               </summary>
               {e && (
                 <p>
                   累计额度剩余 {Math.max(0, count)} 次 ·{" "}
                   {Number.isFinite(remaining) ? Number(Math.max(0, remaining).toFixed(8)) + " 手" : "待核对"}
-                  {(remaining < -1e-9 || count < 0) && " · 已超额，请核对"}
+                  {(remaining < -1e-9 || count < 0) && (
+                    <> · 已超额{count < 0 ? " " + -count + " 次" : ""}
+                      {remaining < -1e-9 ? " " + Number((-remaining).toFixed(8)) + " 手" : ""}，请核对</>
+                  )}
                 </p>
               )}
               {e?.command && (
                 <p>
-                  预占 {e.request?.risk} USD ·{" "}
+                  预占 {reservation?.risk ? price(reservation.risk) : "待核对"} USD ·{" "}
                   {e.pending
-                    ? "挂单 #" + e.pending.ticket + " @ " + e.pending.price
-                    : "等券商核实"}
+                    ? "挂单 #" + e.pending.ticket + " @ " + price(e.pending.price)
+                    : e.partial ? "已部分成交，余量待核对" : "等券商核实"}
                 </p>
               )}
               {e?.last_fill && (
                 <p>
-                  最近成交 #{e.last_fill.ticket} · {e.last_fill.lots} 手 @{" "}
-                  {e.last_fill.price}
+                  最近成交 #{e.last_fill.ticket} · {price(e.last_fill.lots)} 手 @{" "}
+                  {price(e.last_fill.price)}
                 </p>
               )}
               <ScaleSummary step={step} />

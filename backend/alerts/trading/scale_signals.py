@@ -33,7 +33,12 @@ def finish(state, mode, at, reason):
         state["repeat_from"] = at
     if (state.get("candidate") or {}).get("mode") == mode:
         state.pop("candidate")
-    state["last_result"] = dict(mode=mode, at=at, reason=reason)
+    result = dict(mode=mode, at=at, reason=reason)
+    if mode == "daily" and slot.get("target"):
+        result.update(day=slot.get("day"), target=slot["target"])
+        if reason == "SCALE_GAP" and state.get("last") and state.get("sizes"):
+            result.update(last=state["last"], gap=state["sizes"]["gap"])
+    state["last_result"] = result
 
 
 def rollover_allowed(state, step, request, at):
@@ -223,10 +228,32 @@ def choose(state, step, at, until):
     return winner
 
 
+def daily_skip(symbol, result):
+    if result.get("reason") == "SCALE_GAP" and result.get("gap") and result.get("target"):
+        distance = abs(D(result["target"]["price"]) - D(result["last"]))
+        gap = D(result["gap"])
+        unit = " 价差"
+        if symbol in {"EURUSD", "USDCAD"}:
+            distance, gap, unit = distance * 10000, gap * 10000, " pip"
+        return f"相隔 {fmt(distance)}{unit}，至少需要 {fmt(gap)}{unit}"
+    return {
+        "SCALE_LIMIT": "目标达到停止边界",
+        "ENTRY_LEVEL_PASSED": "目标价已触及",
+        "DAY_COVERAGE_UNKNOWN": "当日行情不完整",
+        "PENDING_WINDOW_SHORT": "挂单剩余期限不足",
+        "GROUP_RISK_LIMIT": "风险额度不足",
+        "EMPTY_BODY": "上一日无实体",
+        "REDUCTION": "优先减仓",
+        "EXPIRED": "挂单已到期",
+    }.get(result.get("reason"), "")
+
+
 def describe(step, state):
     policy = step.condition.scale
     d = direction(step)
     prefix = step.intent.symbol + (" 多 · " if d > 0 else " 空 · ")
+    if state.get("partial"):
+        return prefix + f"已部分成交，余下 {state['partial']['remaining']} 手待核对，暂停加仓"
     if state.get("cancel"):
         return prefix + "核对加仓撤单，确认前不再挂单"
     if state.get("gap_since"):
@@ -243,7 +270,8 @@ def describe(step, state):
             code = result.get("broker_error")
             detail = f"（MT4 错误 {code}）" if code else ""
             return prefix + f"加仓被拒{detail}，本次不再重试"
-        if state["stopped"]["reason"] == "ADD_LIMIT" and result.get("reason") == "FILLED":
+        if (state["stopped"]["reason"] == "ADD_LIMIT" and result.get("reason") == "FILLED"
+                and state.get("count") and state.get("used_lots")):
             return prefix + f"已加仓 {state['count']} 次，共 {fmt(D(state['used_lots']))} 手，已达上限"
         why = {
             "STOP_PRICE": "已触及 " + str(policy.stop_at),
@@ -253,7 +281,11 @@ def describe(step, state):
         }.get(state["stopped"]["reason"], "原仓不再可用")
         return prefix + why + "，停止加仓"
     if pending := state.get("pending"):
-        return prefix + f"已挂 {fmt(D(pending['lots']))} 手，等待 {fmt(D(pending['price']))}"
+        tier = ""
+        if pending.get("mode") in {"daily", "repeat"} and policy.ladder:
+            tier = f"第 {state.get('index', 0) + 1}/{len(policy.ladder)} 档 · "
+        side = "买入" if d > 0 else "卖出"
+        return prefix + tier + f"已挂{side} {fmt(D(pending['lots']))} 手，等待 {fmt(D(pending['price']))}"
     if state.get("paused"):
         return prefix + "已暂停加仓"
     if state.get("status") == "waiting_break_even":
@@ -270,19 +302,25 @@ def describe(step, state):
                 + f" 后等待 {once.timeframe} 回撤"
             )
         target = state.get("once", {}).get("target")
-        return (
-            prefix
-            + (f"等待突破 {target['price']}" if target else f"等待 {once.timeframe} 回撤")
-            + f" · 首仓 × {once.ratio}"
-        )
+        wait = f"等待 {once.timeframe} 回撤"
+        if target:
+            side = "高于" if d > 0 else "低于"
+            if once.confirmation == "close":
+                wait = f"等 {once.timeframe} 收盘{side} {target['price']}"
+            else:
+                wait = f"等待突破 {target['price']}"
+        return prefix + wait + f" · 按首仓 {fmt(D(once.ratio)*100)}% 加仓"
     size = state.get("sizes", {}).get("next_lots")
+    tier = f"第 {state.get('index', 0) + 1} 档 {size} 手" if size else "等待核对可加手数"
     if policy.daily:
-        text = "今日已跳过，" if state.get("closed_day") == state.get("day") else ""
-        return (
-            prefix
-            + text
-            + "等待下个交易日"
-            + ("破位" if policy.daily == "breakout" else "回撤")
-            + f" · 下一档 {size} 手"
-        )
-    return prefix + f"等待 {policy.repeat} 回撤反转 · 下一档 {size} 手"
+        text = ""
+        if state.get("closed_day") is not None and state["closed_day"] == state.get("day"):
+            result = state.get("last_result", {})
+            if state.get("filled_day") == state["day"]:
+                text = "今日已加仓 · "
+            else:
+                detail = daily_skip(step.intent.symbol, result) if result.get("mode") == "daily" else ""
+                text = "今日跳过" + (f" · {detail}" if detail else "") + " · "
+        action = "破位" if policy.daily == "breakout" else "回撤"
+        return prefix + text + f"下个交易日{action} · {tier}"
+    return prefix + f"等待 {policy.repeat} 回撤反转 · {tier}"
