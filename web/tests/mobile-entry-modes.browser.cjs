@@ -69,6 +69,15 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/market-data/composites/exit-fixture/chart') {
     const step = 4 * 3600000;
     const boundary = Math.floor(now / step) * step;
+    if (process.env.MOBILE_LONG_LINE_ONLY === '1') {
+      const before = Number(url.searchParams.get('before'));
+      const bars=Array.from({length:520},(_,i)=>{
+        const start=boundary-(520-i+(i<8?12:0))*step;
+        return {start,end:start+step,open:'1.09900',high:(1.09981+i/100000).toFixed(5),
+          low:'1.09600',close:'1.09950',source_confirmed:true,complete:true};
+      });
+      return json({bars:bars.filter(row=>row.end<=before).slice(-512)});
+    }
     return json({bars:Array.from({length:36}, (_, index) => ({
       start:boundary - (36-index)*step, end:boundary - (35-index)*step,
       open:'1.09900', high:'1.10500', low:'1.09600', close:'1.10200', source_confirmed:true,
@@ -228,7 +237,7 @@ const server = http.createServer(async (req, res) => {
       console.log('verified-only indicator menu and SMA20 review passed');
       return;
     }
-    if (process.env.MOBILE_MANAGED_EXIT_ONLY === '1') {
+    if (process.env.MOBILE_MANAGED_EXIT_ONLY === '1' || process.env.MOBILE_LONG_LINE_ONLY === '1') {
       account.exit_sources = {EURUSD: {composite_id:'exit-fixture', revision_id:'confirmed-v1', calendar:'ny17'}};
       for (const [width, scheme] of [[320,'dark'],[375,'light'], [412,'dark']]) {
         await page.setViewportSize({width,height:812});
@@ -246,15 +255,49 @@ const server = http.createServer(async (req, res) => {
           await editor.getByRole('button',{name:'选择趋势线锚点'}).click();
           const line=dialog();
           await expect(line.locator('.plan-candle-chart [data-ready="true"]')).toBeVisible({timeout:15000});
+          const longLine=process.env.MOBILE_LONG_LINE_ONLY==='1';
+          const slider=line.getByLabel('选中 K 线');
+          if(longLine){
+            await page.evaluate(()=>{document.documentElement.style.fontSize='21px';});
+            await slider.press('Home');
+            await line.getByRole('button',{name:'加载更早 K 线'}).click();
+            await expect(slider).toHaveAttribute('max','519');
+            await slider.press('Home');
+            await expect(line.locator('.plan-candle-chart [data-ready="true"]')).toBeVisible();
+          }
           await line.getByRole('button',{name:'确认锚点 1'}).click();
+          if(longLine){
+            await slider.press('End');
+            for(let i=0;i<10;i++) await slider.press('ArrowLeft');
+          }
           await line.getByRole('button',{name:'确认锚点 2'}).click();
+          if(longLine){
+            await expect(line.getByText('最新收盘线值 · 1.105')).toBeVisible();
+            assert(await line.evaluate(el=>el.scrollWidth<=el.clientWidth+1 && el.clientHeight>=innerHeight-1));
+            await expect(line.locator('.plan-candle-chart')).toBeInViewport({ratio:0.98});
+            await expect(line.getByRole('button',{name:'使用这条线'})).toBeInViewport({ratio:0.98});
+            await page.screenshot({path:'/tmp/mw-long-line-320.png'});
+          }
           await line.getByRole('button',{name:'使用这条线'}).click();
+          if(longLine){
+            await editor.getByRole('button',{name:'查看或修改趋势线'}).click();
+            await expect(slider).toHaveAttribute('max','519');
+            await line.getByRole('button',{name:'下一根'}).click();
+            await line.getByRole('button',{name:'确认锚点 1'}).click();
+            await back();
+            await expect(slider).toHaveCount(0);
+          }
           await editor.getByLabel('初始止损（必填）').fill('1.10700');
           await reviewPlan().click();
           await expect(editor).toHaveAccessibleName('审阅计划');
           const entry=savedPlan.spec.steps[0];
           assert.equal(entry.condition.signal.basis,'trend');
           assert.equal(entry.condition.signal.points.length,2);
+          if(longLine){
+            assert.deepEqual(entry.condition.signal.points.map(p=>p.price),['1.09981','1.10490']);
+            console.log('520-bar trend, weekend gap, large font and cancel edit passed');
+            return;
+          }
           assert.equal(entry.intent.order_type,'sell');
           continue;
         }

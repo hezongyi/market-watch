@@ -241,3 +241,9 @@ Web 在 web 下运行 `npm run build`、`node tests/mobile-trading.browser.cjs`�
 开发 API 与交易 worker 已切换到 `3762c572`，Web 仍为 `ed1d0e8e`，两版本之间 Web 无差异。扩展回归 500 项通过，另在 PostgreSQL 14.24 隔离跑完 15 项并发测试。重启时遇到桥接未恢复及快照过期，等待恢复后才开始测试。
 
 开发模拟账户 USDCAD 尝试 5 分钟有效期时 MT4 返回错误 3，未生成挂单。保持相同价格和 0.01 手，另建 30 分钟有效期的 Sell Limit 计划，券商确认挂单 `34707186`。暂停后同票撤销成功，开单和撤单回执均有券商确认，历史显示 cancelled。两个验收计划均已归档。前次拒绝无法单凭错误码推定券商的最低挂单时长。
+
+### 7.2 长跨度与放大字号补验
+
+在 web 下运行 `MOBILE_LONG_LINE_ONLY=1 node tests/mobile-entry-modes.browser.cjs`。320 × 812 px、21 px 根字号，分页读入 520 根 H4 测试柱，中间跨过 12 个休市时段。选第 1、510 根，锚点为 1.09981 和 1.10490，末柱延伸值为 1.10500。重选首锚点后触发系统返回事件，提交的草稿仍保留原锚点。后端 test_long_trend_uses_trading_bar_indices_across_weekend 对相同序列验证线值，并将相同缺口改判为应交易时段，确认阻断。该测试模拟交易日历，未代替真机。
+
+[320 px 放大字号截图](../verification/oms-entry-rules/long-line-320.png)。选点器单独覆盖通用抽屉的 84% 高度限制，图表和操作区保持可见，参数区独立滚动。375 px 浅色和 412 px 深色平仓选点复验通过。

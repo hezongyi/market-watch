@@ -153,3 +153,33 @@ def test_capture_rechecks_both_sides_of_reference_when_close_is_unchanged(monkey
     with pytest.raises(CapabilityError) as error:
         verify_capture_reference(None, None, {"source": reference}, 100)
     assert error.value.code == "SOURCE_BINDING_CHANGED"
+
+
+def test_long_trend_uses_trading_bar_indices_across_weekend(monkeypatch):
+    from alerts.trading import entry_signal, managed_exit
+    from alerts.trading.schemas import PriceSignal
+
+    step = 4 * 3600000
+    bars = []
+    for index in range(520):
+        start = (index + 1 + (12 if index >= 8 else 0)) * step
+        bars.append(dict(BAR, start=start, end=start+step, high=str(Decimal("1.09981")+index*Decimal("0.00001"))))
+    source = PriceSignal(basis="trend", timeframe="H4", direction="above", composite_id="c",
+                         revision_id="rev", calendar="ny17", points=[
+                             dict(start=bars[i]["start"], field="high", price=bars[i]["high"]) for i in (0, 509)])
+    pages = []
+
+    def candles(db, source, symbol, at, count, *, before=None):
+        pages.append(before)
+        return [b for b in bars if b["end"] <= (before or at)][-count:]
+
+    monkeypatch.setattr(managed_exit, "candles", candles)
+    monkeypatch.setattr(entry_signal, "periods", lambda *_: iter(()))
+    _, _, prior, current = entry_signal.curve(None, source, "EURUSD", bars[-1]["end"])
+    assert pages == [None, bars[8]["start"]]
+    assert prior.quantize(Decimal("0.00001")) == Decimal("1.10499")
+    assert current.quantize(Decimal("0.00001")) == Decimal("1.10500")
+    monkeypatch.setattr(entry_signal, "periods", lambda *_: iter([(9*step, 10*step)]))
+    with pytest.raises(CapabilityError) as missing:
+        entry_signal.curve(None, source, "EURUSD", bars[-1]["end"])
+    assert missing.value.code == "ANALYSIS_INPUT_PENDING"

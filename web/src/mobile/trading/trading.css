@@ -771,24 +771,55 @@
 .trading-detail-actions.mobile-sheet-actions button { flex:1 1 72px; white-space:normal; min-width:0; height:auto; padding:10px 5px; }
 .trading-detail-actions.mobile-sheet-actions button:last-child { background:color-mix(in srgb,var(--down) 9%,var(--surface)); color:var(--down); }
 .position-origin>button[data-variant] { background:transparent; }
-.exit-line-picker[data-slot="drawer-popup"] {
-  --drawer-content-height: 100dvh;
-  --drawer-content-max-height: 100dvh;
+.mobile-controls .exit-line-picker.mobile-control-drawer[data-full-height] {
+  height: 100dvh;
+  max-height: 100dvh;
+  border: 0;
   border-radius: 0;
   padding-top: env(safe-area-inset-top);
-  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.exit-line-picker.mobile-control-drawer [data-slot="drawer-swipe-handle"] {
+  display: none;
+}
+
+.mobile-controls .exit-line-picker .mobile-drawer-header {
+  padding-block: 10px;
+}
+
+.mobile-controls .exit-line-picker .mobile-drawer-header h2 {
+  font-size: 1rem;
+  text-wrap: balance;
+}
+
+.mobile-controls .exit-line-picker .mobile-drawer-scroll {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.mobile-controls .exit-line-picker .mobile-drawer-scroll .mobile-sheet-actions {
+  flex: none;
+  position: static;
+  margin: 0;
+  padding-bottom: 0;
 }
 
 .exit-line-controls {
+  flex: 1;
+  overscroll-behavior: contain;
   display: grid;
   align-content: start;
   gap: 12px;
-  padding: 16px;
+  padding: 12px 0;
   min-height: 0;
   overflow: auto;
 }
 
-.exit-line-controls .plan-candle-chart {
+.exit-line-picker .plan-candle-chart {
+  flex: none;
+  max-height: 40%;
   width: 100%;
   height: clamp(148px, 35dvh, 380px);
   border-radius: 16px;

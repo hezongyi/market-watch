@@ -91,9 +91,9 @@ export default function ExitLinePicker({ symbol, side, candle, value, single=fal
   }
 
   return <MobileSheet title={`${symbol} · ${candle.timeframe} ${single ? "图表取价" : "趋势线"}`} className="exit-line-picker" fullHeight close={close}>
+      {bar && !error && <PlanCandleChart key={bars[0].start} symbol={symbol} timeframe={candle.timeframe} bars={bars} selected={selected} points={points}/>}
       <div className="exit-line-controls">
         {error ? <p role="alert">{error}</p> : !bar ? <p>读取确认行情…</p> : <>
-          <PlanCandleChart key={bars[0].start} symbol={symbol} timeframe={candle.timeframe} bars={bars} selected={selected} points={points}/>
           {!single && <div className="trading-field-pair">{([0,1] as const).map(i=>
             <Button key={i} variant={anchor===i?"default":"outline"} disabled={i===1&&!points[0]} onClick={()=>choose(i)}>锚点 {i+1}</Button>)}</div>}
           <div className="trading-field-pair">{[-1,1].map(delta=>
