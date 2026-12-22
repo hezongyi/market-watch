@@ -118,6 +118,42 @@ def sync(db, acct, generation, snapshot):
     acct.snapshot = incoming
     acct.sequence = snapshot.sequence
     acct.observed_at = now_ms()
+    if any(o["status"] == "pending" for o in incoming["orders"]):
+        for cmd in db.scalars(select(m.Command).where(
+            m.Command.account_id == acct.id, m.Command.state == "unknown"
+        )):
+            verify_pending_expiry(db, acct, cmd)
+
+
+def verify_pending_expiry(db, acct, cmd):
+    """Recheck a one-second MT4 clock discrepancy against a newer exact broker snapshot."""
+    from .schemas import Receipt
+
+    snap = acct.snapshot
+    prior = cmd.result or {}
+    original = prior.get("order") or {}
+    expected = cmd.payload.get("pending_until")
+    if (cmd.account_id != acct.id or cmd.state != "unknown" or cmd.payload.get("action") != "open"
+            or prior.get("protection_violations") != ["pending_expiration_mismatch"]
+            or prior.get("broker_verified") is not True or prior.get("journal_recovered") is not True
+            or prior.get("intent_hash") != digest(cmd.payload) or original.get("status") != "pending"
+            or not expected or original.get("expiration") != expected + 1000
+            or not snap.get("complete") or snap.get("errors") or not snap.get("broker_online")
+            or snap.get("reconcile_next_snapshot") or snap.get("captured_at", 0) <= cmd.updated_at
+            or not 0 <= now_ms() - snap["captured_at"] <= FRESH_MS or expected <= now_ms()):
+        return
+    orders = [o for o in snap["orders"] if o["ticket"] == original["ticket"]]
+    if len(orders) != 1 or orders[0].get("expiration") != expected:
+        return
+    current = orders[0]
+    if not original.get("open_time") or any(
+        current.get(k) != original.get(k)
+        for k in ("symbol", "order_type", "open_time", "comment", "status", "lots", "open_price", "sl", "tp")
+    ):
+        return
+    evidence = {k: v for k, v in prior.items() if k != "protection_violations"}
+    evidence.update(order=current, journal_order=original, expiry_verified_at=snap["captured_at"])
+    receipt(db, acct, acct.generation, Receipt(command_id=cmd.id, state="succeeded", evidence=evidence))
 
 
 def recheck_entry(db, acct, cmd, rev):

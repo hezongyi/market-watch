@@ -839,3 +839,35 @@ def test_trend_recipe_requires_new_anchors_and_preserves_signal_shape():
     spec.steps[0].condition.signal.direction = "above"
     with pytest.raises(CapabilityError):
         templates.verify_instance(recipe, spec.steps)
+
+
+def test_expiry_recheck_requires_exact_newer_same_pending_ticket(database, account_id, tmp_path):
+    from copy import deepcopy
+
+    terminal = MockTerminal(tmp_path / "expiry-clock.db", snapshot().model_dump())
+    body = pending_spec()
+    body["entry_deadline"] = body["entry_deadline"] // 60000 * 60000
+    plan = activate_pending(database, account_id, terminal, body)
+    with database.begin() as db:
+        frame = bridge.dispatch(db, service.account(db, account_id), 1)
+    response = terminal.execute(frame)
+    original = deepcopy(response["evidence"]["order"])
+    original["expiration"] = body["entry_deadline"]
+    original["open_time"] = "2026.12.22 10:16:10"
+    response["evidence"].update(order=dict(original, expiration=body["entry_deadline"] + 1000),
+                                journal_recovered=True)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        bridge.receipt(db, acct, 1, s.Receipt.model_validate(response))
+        cmd = db.scalar(select(m.Command).where(m.Command.plan_id == plan["id"], m.Command.step_id == "entry"))
+        assert cmd.state == "unknown"
+        cmd.updated_at = now_ms() - 100
+        for change in ({"expiration": body["entry_deadline"] + 1000}, {"lots": "0.5"}, {"open_time": "other"}):
+            acct.snapshot = dict(acct.snapshot, orders=[dict(original, **change)], captured_at=now_ms())
+            bridge.verify_pending_expiry(db, acct, cmd)
+            assert cmd.state == "unknown"
+        acct.snapshot = dict(acct.snapshot, orders=[original], captured_at=now_ms())
+        bridge.verify_pending_expiry(db, acct, cmd)
+        assert cmd.state == "succeeded", (cmd.result.get("protection_violations"), acct.snapshot.get("reconcile_next_snapshot"))
+        assert cmd.result["journal_order"]["expiration"] == body["entry_deadline"] + 1000
+    terminal.close()

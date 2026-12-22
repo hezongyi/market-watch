@@ -39,6 +39,7 @@ LIMITS = {
     "SCALE_LIMIT",
     "EMPTY_BODY",
     "PENDING_DISTANCE",
+    "PENDING_WINDOW_SHORT",
     "ENTRY_LEVEL_PASSED",
     "PROTECTION_DISTANCE",
     "ADD_LIMIT",
@@ -454,10 +455,24 @@ def base(step):
     )
 
 
+def check_pending_window(identity, payload, at):
+    # Dukascopy MT4 Demo rejected expirations below ten minutes (error 3).
+    # Never extend the approved window or substitute a market order.
+    if (
+        payload.get("action") == "open"
+        and payload.get("pending_until")
+        and identity["environment"] == "demo"
+        and "dukascopy" in identity["broker"].lower()
+        and payload["pending_until"] - at <= 600_000
+    ):
+        fail("PENDING_WINDOW_SHORT", "模拟挂单剩余时间不足，请留出十分钟以上")
+
+
 def validate(db, acct, plan, spec, step, state, request, payload, at):
     from .references import check_approval
 
     check_approval(db, spec.model_dump())
+    check_pending_window(acct.identity, payload, at)
     if plan.state != "active" or state.get("stopped") or state.get("paused") or state.get("cancel"):
         fail("ENTRIES_PAUSED", "加仓已停止")
     if at >= min(spec.add_deadline, request["deadline"]):

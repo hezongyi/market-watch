@@ -712,3 +712,18 @@ def test_rejected_once_is_not_presented_as_consumed_volume():
         "last_result": {"mode": "once", "reason": "REJECTED", "broker_error": "3"},
     }
     assert "加仓被拒（MT4 错误 3）" in describe(rule, state)
+
+
+def test_demo_expiry_minimum_never_extends_approved_window():
+    from alerts.capabilities.context import CapabilityError
+    from alerts.trading.scale_engine import check_pending_window
+
+    identity = dict(broker="Dukascopy Bank SA", environment="demo")
+    payload = dict(action="open", pending_until=660000)
+    check_pending_window(identity, payload, 1000)
+    with pytest.raises(CapabilityError) as exc:
+        check_pending_window(identity, payload, 61000)
+    assert exc.value.code == "PENDING_WINDOW_SHORT"
+    assert payload["pending_until"] == 660000
+    check_pending_window(identity, dict(action="cancel"), 61000)
+    check_pending_window(identity, dict(action="open"), 61000)

@@ -220,6 +220,8 @@ def describe(step, state):
         return prefix + "加仓暂停，请核对行情和订单"
     if state.get("stopped"):
         result = state.get("last_result", {})
+        if result.get("reason") == "PENDING_WINDOW_SHORT":
+            return prefix + "模拟挂单期限不足十分钟，已跳过本次加仓"
         if state["stopped"]["reason"] == "ADD_LIMIT" and result.get("reason") == "REJECTED":
             code = result.get("broker_error")
             detail = f"（MT4 错误 {code}）" if code else ""
