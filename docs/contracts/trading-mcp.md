@@ -278,3 +278,10 @@ also depends on available sessions, confirmed prices, risk checks, and
 broker evidence. Estimates never create orders, reserve capacity or confer
 approval. Check approved plan condition evidence for actual fills and
 outstanding reservations.
+
+Pass optional `add_deadline` in UTC milliseconds for the daily opening
+schedule. `daily_opens` includes eligible new sessions up to `max_adds`,
+excluding the cutoff itself. Standalone daily estimates without an
+outstanding reservation cap the projected ladder at those openings.
+A replay may return a valid prefix and `missing_at` when the next candle
+cannot be verified.

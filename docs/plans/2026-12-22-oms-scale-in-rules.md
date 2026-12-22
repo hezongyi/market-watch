@@ -1,6 +1,6 @@
 # OMS 加仓规则设计与实施方案
 
-2026-12-22 · 平仓完成后修订 · 加仓待实施 · `feat/oms-scale-in-rules` · 实施基线 `fa3a50fe`
+2026-12-22 · 平仓完成后修订 · [加仓验收记录](2026-12-22-oms-scale-in-acceptance.md) · `feat/oms-scale-in-rules` · 实施基线 `fa3a50fe`
 
 交易者确定交易机会、方向和投入规模。OMS 按批准版本等待、挂撤单、核实际成交、管理风险。延续 [v2.3 计划管理](2026-12-15-oms-v23.md)、[入场规则](2026-12-21-oms-entry-rules.md)、[保护与共享分批](2026-12-21-oms-protection-rules.md)、[平仓规则修订版](2026-12-22-oms-exit-rules-followup.md)和 [MCP 交易契约](../contracts/trading-mcp.md)。下文是目标行为，第 8 节核对代码基线。示例价格、仓量和风险额度只用于复算。
 
