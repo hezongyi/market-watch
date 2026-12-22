@@ -203,8 +203,8 @@ def observe(db, acct, plan, spec, step, state, at, cache):
     if quote["observed_at"] < max(state["since"], state.get("observed", 0)):
         fail("QUOTE_STALE", "等待新报价")
     day, end = capture_period(at, "D1", step.condition.market.calendar)
-    if state.get("pending") and state["request"]["deadline"]<=at:
-        state["cancel"]="EXPIRED"
+    if state.get("pending") and state["request"]["deadline"] <= at:
+        state["cancel"] = "EXPIRED"
         return
     if day != state.get("day"):
         state.update(day=day, day_end=end)
@@ -636,11 +636,13 @@ def collect(db, acct, plans, at):
             if state.get("command") and (reason or paused or state.get("stopped")):
                 state.setdefault("cancel", reason or "STOPPED")
             try:
-                if step.condition.scale.stop_at and state.get("command"):
+                if state.get("command"):
                     try:
                         live = market(db, acct, step, at)
                         d = sig.direction(step)
-                        if d * (sig.held_price(live, d) - D(step.condition.scale.stop_at)) >= 0:
+                        if step.condition.scale.stop_at and d * (
+                            sig.held_price(live, d) - D(step.condition.scale.stop_at)
+                        ) >= 0:
                             sig.stop(state, "STOP_PRICE", at)
                             state["cancel"] = "STOP_PRICE"
                     except CapabilityError as exc:

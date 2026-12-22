@@ -667,9 +667,9 @@ def test_shared_portion_http_and_mcp_agree(trading_client, database, monkeypatch
 
 
 def test_scale_http_and_agent_read_only(trading_client,database,monkeypatch):
-    from alerts.trading import scale_review,market_basis
-    from test_trading_scale import step,bar
+    from alerts.trading import market_basis, scale_review
     from sqlalchemy import select
+    from test_trading_scale import bar, step
     client,aid=trading_client
     client.cookies.set("session","browser")
     monkeypatch.setattr(market_basis,"sources",lambda *a:{"EURUSD":dict(

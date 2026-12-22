@@ -214,7 +214,9 @@ def describe(step, state):
     prefix = step.intent.symbol + (" 多 · " if d > 0 else " 空 · ")
     if state.get("cancel"):
         return prefix + "核对加仓撤单，确认前不再挂单"
-    if state.get("interrupted") or state.get("gap_since"):
+    if state.get("gap_since"):
+        return prefix + "行情观察中断，请调整并重新审阅加仓授权"
+    if state.get("interrupted"):
         return prefix + "加仓暂停，请核对行情和订单"
     if state.get("stopped"):
         why = {

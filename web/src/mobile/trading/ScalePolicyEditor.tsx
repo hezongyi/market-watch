@@ -99,7 +99,7 @@ export function bindScope(spec: Spec, v: ScaleIn) {
   const p = add?.condition?.scale;
   if (!add || !p) return;
   const rules = spec.steps.filter((s) =>
-    (s.targets ?? [s.intent.position_step]).includes(add.trigger),
+    (s.targets?.length ? s.targets : [s.intent.position_step]).includes(add.trigger),
   );
   p.protect = v.coverStops
     ? rules
@@ -125,6 +125,9 @@ export const maxAdds = (v: ScaleIn) =>
       (v.policy?.daily || v.policy?.repeat ? v.policy.ladder.length : 0) +
         Number(!!v.policy?.once),
   );
+function usd(value: string) {
+  return value && Number.isFinite(Number(value)) ? Number(value).toFixed(2) : "—";
+}
 type Result = {
   current: {
     floating: string;
@@ -484,20 +487,20 @@ export default function ScalePolicyEditor({
           )}
           {data && (
             <div aria-live="polite">
-              <strong>最多可加 {data.allocation.reachable} 手</strong>
+              <strong>按手数与间距最多可加 {data.allocation.reachable} 手</strong>
               <p>
                 {order.symbol} · {order.order_type === "buy" ? "多" : "空"} ·{" "}
                 {data.bid} / {data.ask}
                 <br />
-                当前浮盈 {data.current.floating} · 全部触损{" "}
-                {data.current.stopped} USD
+                当前浮盈 {usd(data.current.floating)} · 全部触损{" "}
+                {usd(data.current.stopped)} USD
                 <br />
-                持仓风险 {data.current.risk} · 挂单 {data.pending_risk} · 可用{" "}
-                {data.available_risk} USD
+                持仓风险 {usd(data.current.risk)} · 挂单 {usd(data.pending_risk)} · 可用{" "}
+                {usd(data.available_risk)} USD
               </p>
               {data.atr && data.bar_end && (
                 <small>
-                  {data.timeframe} ATR14 {data.atr} ·{" "}
+                  {data.timeframe} ATR14 {Number(data.atr).toPrecision(5)} ·{" "}
                   {new Date(data.bar_end).toLocaleString()}
                 </small>
               )}
@@ -506,11 +509,11 @@ export default function ScalePolicyEditor({
                 <p key={i}>
                   {i + 1} · {r.lots} 手 @ {r.price} · SL {r.sl}
                   <br />
-                  回吐 {r.before.giveback} → {r.after.giveback} USD
+                  回吐 {usd(r.before.giveback)} → {usd(r.after.giveback)} USD
                   <br />
-                  止损风险 {r.after.risk} · 可用 {r.remaining} USD
+                  止损风险 {usd(r.after.risk)} · 可用 {usd(r.remaining)} USD
                   <br />
-                  回撤后 {r.after.after} · 全部触损 {r.after.stopped} USD
+                  回撤后 {usd(r.after.after)} · 全部触损 {usd(r.after.stopped)} USD
                 </p>
               ))}
               {data.replay && (

@@ -280,8 +280,8 @@ def tick(db, acct):
         evidence = state.evidence if state else {}
         reason = evidence.get("input_waiting") or "EXECUTION_NOT_READY"
         record(db, plan, reason=reason)
-    from .scale_engine import expand
     from .portions import collect, next_reserved, suspend
+    from .scale_engine import expand
     quotes = {}
     for plan in plans:
         if plan.state not in {"active", "paused_entries"}:

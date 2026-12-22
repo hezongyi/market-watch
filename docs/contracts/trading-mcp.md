@@ -261,3 +261,20 @@ until the evidence agrees. Chart period selection has no effect on the execution
 支持新规则的手机 Web 客户端在交易请求携带 `X-OMS-Entry: 2`。涉及 price_signal 或 candle_capture_v2 的保存、审批、应用版本及启动操作在缺少该标记时返回 CLIENT_UPDATE_REQUIRED。该标记仅表示客户端能力，账户授权、会话、CSRF、版本与摘要校验仍照常执行。保留读取、暂停、停止、归档与已完成请求的同键重放。MCP 不能代替手机批准。
 
 动态入场模板只保存信号结构，重新套用时需绑定行情、风险、价格与锚点。编辑已保存的模板草稿会生成独立修订，保留原版本和模板记录。SMA20 限时模拟准入在保存、审批、启动与派发时核验，不撤销既有持仓的退出管理。
+
+### Scale-in scenarios
+
+`trading_estimate_scale` uses read scope and shares the calculator with
+`POST /api/trading/scale/estimate`. Pass `account_id`, an add `step` with
+`condition.scale.version = scale_v1`, `max_adds`, `max_account_risk_usd`,
+`group_budget_usd`, and positive price `distance`. Supply either a live
+`ticket` or hypothetical `entry`, `lots`, and `sl`. Optional `mode` selects
+`once`, `daily`, or `repeat`. For daily scenarios `replay_days` ranges from
+0 to 20. Missing confirmed market inputs may yield `source_issue`. A replay
+row with `ORDER_UNKNOWN` cannot establish intrabar execution order.
+
+Treat `allocation` as capacity under quantity and spacing limits. Execution
+also depends on available sessions, confirmed prices, risk checks, and
+broker evidence. Estimates never create orders, reserve capacity or confer
+approval. Check approved plan condition evidence for actual fills and
+outstanding reservations.

@@ -987,13 +987,15 @@ def test_concurrent_portion_reapproval(pg,monkeypatch,tmp_path):
 
 
 def test_scale_workers_share_one_opportunity(pg,tmp_path,monkeypatch):
-    from conftest import trading_heartbeats
-    from test_trading_scale import arm,bar
-    from alerts.trading import management,scale_engine as engine,market_basis
     from alerts import history_retention
     from alerts.storage import now_ms
-    from adapters.mt4.agent.mock import MockTerminal
+    from alerts.trading import management, market_basis
+    from alerts.trading import scale_engine as engine
+    from conftest import trading_heartbeats
     from test_trading_revisions import quote
+    from test_trading_scale import arm, bar
+
+    from adapters.mt4.agent.mock import MockTerminal
     db_engine,factory=pg
     Base.metadata.create_all(db_engine)
     trading_heartbeats(factory)

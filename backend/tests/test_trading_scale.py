@@ -379,7 +379,7 @@ def test_control_boundary(database, account_id, market, tmp_path):
     terminal.close()
 
 
-@pytest.mark.parametrize("mode", ["once", "repeat"])
+@pytest.mark.parametrize("mode", ["once", "repeat", "intrabar"])
 def test_close_market_execution(database, account_id, market, tmp_path, monkeypatch, mode):
     from alerts.trading import management
     from alerts.trading import scale_engine as engine
@@ -397,6 +397,8 @@ def test_close_market_execution(database, account_id, market, tmp_path, monkeypa
             "once": {"timeframe": "M1", "distance": "1", "ratio": "0.5"},
         }
     )
+    if mode == "intrabar":
+        options["once"]["confirmation"] = "intrabar"
     from test_trading_revisions import steps
 
     _, target = handoff(database, account_id, terminal)
@@ -421,7 +423,7 @@ def test_close_market_execution(database, account_id, market, tmp_path, monkeypa
         body["steps"].extend([guard, close])
         q = prepare(db, acct, body, pid=target.plan_id, version=1)
         service.apply_plan(db, acct, q)
-    start = now_ms() - 120500
+    start = now_ms() - (60500 if mode == "intrabar" else 120500)
     monkeypatch.setattr(engine, "market", lambda db, acct, *a: acct.snapshot["quotes"]["EURUSD"])
     monkeypatch.setattr(engine, "prior", lambda db, b, left: left - 60000)
     monkeypatch.setattr(
@@ -457,13 +459,28 @@ def test_close_market_execution(database, account_id, market, tmp_path, monkeypa
             )
         )
         db.flush()
-        quote(acct, "1.09340")
+        quote(acct, "1.09600" if mode == "intrabar" else "1.09340")
         management.tick(db, acct)
         state = engine.fact(db, plan, "pyramid").evidence
         assert state["status"] == "submitted", state
     frame, _ = roundtrip(database, account_id, terminal)
     assert frame["payload"]["sl"] == "1.0976"
-    assert D(frame["payload"]["lots"]) == D("0.05" if mode == "once" else "0.1")
+    assert D(frame["payload"]["lots"]) == D("0.1" if mode == "repeat" else "0.05")
+    if mode == "intrabar":
+        assert frame["payload"]["order_type"] == "sell_stop"
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            plan = db.get(m.Plan, q.plan_id)
+            row = engine.fact(db, plan, "pyramid")
+            row.evidence = {**row.evidence, "observed": now_ms() - 60000}
+            monkeypatch.setattr(engine, "market", lambda *a: engine.fail("QUOTE_STALE", "断流"))
+            management.tick(db, acct)
+            assert plan.state == "paused_entries"
+            assert row.evidence["cancel"] == "COVERAGE_UNKNOWN"
+        frame, _ = roundtrip(database, account_id, terminal)
+        assert frame["payload"]["action"] == "cancel"
+        terminal.close()
+        return
     with database.begin() as db:
         acct = service.account(db, account_id)
         plan = db.get(m.Plan, q.plan_id)
