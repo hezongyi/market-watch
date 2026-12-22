@@ -343,11 +343,11 @@ def review_batch(db, acct, plan, spec, at, result):
         for step in spec.steps:
             if step.targets:
                 from .group_exit import preview
-                check = preview(db,acct,spec,step,anchors,orders,at)
-                if step.portions:
-                    from .portions import changed_scope
-                    if change := changed_scope(db,acct,spec,step):
-                        check["allocation_change"] = change
+                from .portions import changed_scope
+                change = changed_scope(db,acct,spec,step) if step.portions else None
+                check = preview(db,acct,spec,step,anchors,orders,at, reset_scope=bool(change))
+                if change:
+                    check["allocation_change"] = change
                 if step.exit_scope and (step.exit_window_seconds or (spec.management_rules and any(
                         rule.group_key == step.id for rule in spec.management_rules.rules))):
                     change = scope_change(db, plan, step, selected)

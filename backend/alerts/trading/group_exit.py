@@ -80,7 +80,7 @@ def awaiting_tp_clearance(db, acct, plan, spec, step):
     return False
 
 
-def preview(db, acct, spec, step, anchors, orders, at):
+def preview(db, acct, spec, step, anchors, orders, at, *, reset_scope=False):
     alias = step.trigger
     if (step.module != "exit" or not (step.portions or step.intent.close_remaining or step.intent.original_fraction or step.target_lots) or not step.targets or
             len(set(step.targets)) != len(step.targets) or alias not in anchors
@@ -120,7 +120,7 @@ def preview(db, acct, spec, step, anchors, orders, at):
                 item["requires_broker_tp_clear"] = clearances[key]
             if step.portions:
                 from .portions import preview_schedule
-                schedule, reset = preview_schedule(db, acct, spec, step, key, order, rule)
+                schedule, reset = preview_schedule(db, acct, spec, step, key, order, rule, reset_scope=reset_scope)
                 if reset:
                     item["reset"] = reset
                 item["schedule"] = [str(n) for n in schedule]

@@ -373,7 +373,11 @@ def settle(db, acct, plan, step, state, at):
             m.Position.account_id == acct.id, m.Position.origin_key == opening.id
         )
     )
-    history = [o for o in snap.get("history", []) if matches(original, o, command_id=opening.id)]
+    # An unrecognized same-ticket record is conflicting evidence, never
+    # proof that the recognized cancellation is the only outcome.
+    history = [o for o in snap.get("history", []) if o["ticket"] == ticket]
+    if any(not matches(original, o, command_id=opening.id) for o in history):
+        fail("RECONCILIATION_REQUIRED", "同票历史身份冲突，保留加仓预占")
     if not pos and not order and any(o["status"] == "closed" for o in history):
         from .positions import fill
         from .reconciliation import inventory

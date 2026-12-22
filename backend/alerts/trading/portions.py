@@ -497,8 +497,8 @@ def changed_scope(db, acct, spec, step):
     return dict(retired=sorted(retired), aliases=step.targets, count=step.portions)
 
 
-def preview_schedule(db, acct, spec, step, alias, order, rule):
-    """Only an explicitly reviewed change of count starts a new allocation."""
+def preview_schedule(db, acct, spec, step, alias, order, rule, *, reset_scope=False):
+    """Repartition verified remainders when approval starts a new scope epoch."""
     lots = Decimal(order["lots"])
     positions = {name:spec.positions.get(name) for name in step.targets}
     if not all(positions.values()):
@@ -535,7 +535,7 @@ def preview_schedule(db, acct, spec, step, alias, order, rule):
             fail("RECONCILIATION_REQUIRED", "分批账面余量与实际持仓不一致")
         interrupted = True
     count = entries[0]["count"]
-    if count == step.portions and not interrupted:
+    if count == step.portions and not interrupted and not reset_scope:
         if len(entries) >= count:
             fail("RULE_CONSUMED", "原分批份额已用尽，请核对余仓")
         return quantities(base, count, rule)[len(entries):], None

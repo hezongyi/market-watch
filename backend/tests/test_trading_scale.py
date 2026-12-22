@@ -185,7 +185,7 @@ def test_scale_review_and_estimate(database, account_id, tmp_path, market, monke
     terminal.close()
 
 
-@pytest.mark.parametrize("termination", ["stop", "closed", "pause", "gap", "budget", "race", "missing", "expired", "conflicting"])
+@pytest.mark.parametrize("termination", ["stop", "closed", "pause", "gap", "budget", "race", "missing", "expired", "conflicting", "rewritten"])
 def test_daily_roundtrip(database, account_id, tmp_path, market, monkeypatch, termination):
     from alerts.trading import management
     from alerts.trading import scale_engine as engine
@@ -243,7 +243,7 @@ def test_daily_roundtrip(database, account_id, tmp_path, market, monkeypatch, te
             assert estimate["allocation"]["available_lots"] == "0.22"
             assert D(estimate["pending_risk"]) == D(52)
             assert estimate["rows"][0]["after"]["risk"] == "52"
-        if termination in {"race", "missing", "expired", "conflicting"}:
+        if termination in {"race", "missing", "expired", "conflicting", "rewritten"}:
             from alerts.trading import bridge
 
             opening = row.evidence["opening"]
@@ -268,10 +268,12 @@ def test_daily_roundtrip(database, account_id, tmp_path, market, monkeypatch, te
                 order.pop("expiration")
             else:
                 snap["orders"].remove(order)
-                if termination == "expired":
+                if termination in {"expired", "conflicting", "rewritten"}:
                     snap["history"].append(dict(order, status="cancelled"))
-                    if termination == "conflicting":
+                    if termination in {"conflicting", "rewritten"}:
                         snap["history"].append(dict(order, status="closed", order_type="sell"))
+                        if termination == "rewritten":
+                            snap["history"][-1]["comment"] = "broker close"
             for _ in range(3):
                 snap.update(sequence=acct.sequence + 1, captured_at=now_ms())
                 bridge.sync(db, acct, 1, s.Snapshot.model_validate(snap))
@@ -282,7 +284,7 @@ def test_daily_roundtrip(database, account_id, tmp_path, market, monkeypatch, te
                 assert row.evidence["count"] == 1 and D(row.evidence["used_lots"]) == D(".10")
                 assert not row.evidence.get("command")
                 assert len(list(db.scalars(select(m.Position)))) == 2
-            elif termination in {"missing", "conflicting"}:
+            elif termination in {"missing", "conflicting", "rewritten"}:
                 assert row.evidence["command"] == opening
                 assert row.evidence["reservation"]["count"] == 1
             else:
@@ -894,7 +896,7 @@ def test_expand_portion_scope_after_first_close(database, account_id, market, tm
     terminal.close()
 
 
-@pytest.mark.parametrize("expand", [False, True])
+@pytest.mark.parametrize("expand", [False, True, "restore"])
 def test_three_ticket_allocation(database, account_id, market, tmp_path, monkeypatch, expand):
     from alerts.trading import bridge, management
     from alerts.trading import scale_engine as engine
@@ -978,6 +980,22 @@ def test_three_ticket_allocation(database, account_id, market, tmp_path, monkeyp
             q = prepare(db, acct, revised, pid=old.plan_id, version=2)
             service.apply_plan(db, acct, q)
             assert db.get(m.ConditionState, (old.plan_id, 3, "pyramid")).evidence["index"] == 1
+    if expand == "restore":
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            guard = dict(id="guard", module="protection",
+                condition=dict(kind="at_or_above", source="mt4_r_v1", threshold="5"),
+                intent=action("p2", action="modify", sl_policy="entry_break_even_v1"))
+            revised.update(steps=[add, guard] + [part(n, target) for n in range(2, 6)])
+            q = prepare(db, acct, revised, pid=old.plan_id, version=3)
+            reviewed = service.preview(db, acct, db.get(m.Plan, old.plan_id))
+            first = next(item for item in reviewed["steps"] if item["step_id"] == "part2")
+            assert sum(D(t["lots"]) for t in first["targets"]) == D(".15")
+            service.apply_plan(db, acct, q)
+        tick("1.09390")
+        assert close_batch(2) == D(".15")
+        terminal.close()
+        return
     tick("1.09390")
     assert close_batch(3 if expand else 2) == D(".26" if expand else ".23")
     tick("1.09090")
