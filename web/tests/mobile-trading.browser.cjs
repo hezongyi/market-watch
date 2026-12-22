@@ -1423,13 +1423,18 @@ const server = http.createServer(async (req, res) => {
      await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
      await trade.getByRole('tab',{name:'计划',exact:true}).click();
      await trade.getByRole('button',{name:/原计划 A/}).first().click();
-     await dialog().getByRole('button',{name:/管理持仓/}).first().click();
+     await dialog().getByRole('button',{name:'计划管理',exact:true}).click();
+     await dialog().getByRole('button',{name:/转交管理/}).click();
+     await dialog().locator('.transfer-options summary').click();
      await dialog().getByRole('button',{name:'从我的模板添加'}).click();
      await dialog().getByRole('button',{name:/跨目标示例/}).click();
      await expect(dialog().getByRole('combobox',{name:'绑定模板目标 holding1'})).toContainText('12345678');
      await expect(dialog().getByRole('combobox',{name:'绑定模板目标 holding2'})).toContainText('12345679');
      await dialog().getByRole('button',{name:'绑定并套用模板'}).click();
-     await dialog().getByLabel('触发值').nth(1).fill('1.09');
+     await dialog().getByRole('button',{name:/盘中价格 ≤/}).click();
+     const exitEditor=page.getByRole('region',{name:'编辑平仓规则'});
+     await exitEditor.getByLabel('触发值').fill('1.09');
+     await exitEditor.getByRole('button',{name:'完成',exact:true}).click();
      await dialog().getByRole('button',{name:/审阅交接 · 2 笔/}).click();
      await expect(dialog()).toContainText('交接时不发券商指令');
      await expect(dialog()).toContainText('沿用');
@@ -1453,7 +1458,9 @@ const server = http.createServer(async (req, res) => {
      await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
      await trade.getByRole('tab',{name:'计划',exact:true}).click();
      await trade.getByRole('button',{name:/原计划 A/}).first().click();
-     await dialog().getByRole('button',{name:/管理持仓/}).first().click();
+     await dialog().getByRole('button',{name:'计划管理',exact:true}).click();
+     await dialog().getByRole('button',{name:/转交管理/}).click();
+     await dialog().locator('.transfer-options summary').click();
      await dialog().getByRole('button',{name:'从我的模板添加'}).click();
      await dialog().getByRole('button',{name:/加仓示例/}).click();
      await expect(dialog().getByRole('combobox',{name:'绑定模板目标 holding1'})).toContainText('12345678');
@@ -2216,7 +2223,8 @@ const server = http.createServer(async (req, res) => {
    await trade.getByRole('button',{name:/选择交易账户/}).click();await dialog().getByRole('radio',{name:/实盘/}).click();
    await expect(card.locator('.monthly-total')).toHaveText('−120.00');
    await trade.getByRole('button',{name:/选择交易账户/}).click();await dialog().getByRole('button',{name:/展开单独账户/}).click();await dialog().getByRole('radio',{name:/2012 年起，已归档/}).click();
-   await expect(card.locator('.monthly-total')).toHaveText('待统计');await card.getByRole('button',{name:'已实现',exact:true}).click();
+   await expect(card.locator('.monthly-total')).toHaveText('+2,204.00');
+   await expect(card.locator('.monthly-modes')).toHaveCount(0);
    await expect(card.locator('.monthly-caption')).toContainText('原表 PL');
    await trade.getByRole('button',{name:/选择交易账户/}).click();await dialog().getByRole('radio',{name:/模拟/}).click();
    for(const theme of ['light','dark'])for(const width of [375,412])for(const font of [14,21]){
