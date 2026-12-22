@@ -357,6 +357,7 @@ def summary(db, acct, plan, steps, conditions, owned, review):
     totals = dict(baseline=Decimal(0),confirmed=Decimal(0),pending=Decimal(0),
                   remaining=Decimal(0),other_closed=Decimal(0))
     orders = {o["ticket"]:o for o in review["orders"]}
+    live_tickets = {o["ticket"] for o in (acct.snapshot or {}).get("orders",[])}
     contract = next((r for r in (acct.snapshot or {}).get("instruments",[])
                      if r["symbol"]==first["intent"]["symbol"] and r["version"]==first["intent"]["rule_version"]),None)
     complete = set()
@@ -383,7 +384,7 @@ def summary(db, acct, plan, steps, conditions, owned, review):
         remaining = Decimal(position.remaining_lots)
         reconciled = review["complete"] and not (acct.snapshot or {}).get("reconcile_next_snapshot")
         verified = reconciled and (
-            (position.status=="closed" and not remaining and not order) or
+            (position.status=="closed" and not remaining and position.ticket not in live_tickets) or
             (pid in current and position.status=="open" and order and Decimal(order["lots"])==remaining))
         other = baseline-confirmed-remaining
         amounts = dict(baseline=baseline, confirmed=confirmed, pending=pending,remaining=remaining,other_closed=other)
