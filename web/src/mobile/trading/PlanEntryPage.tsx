@@ -1,4 +1,4 @@
-import { rebindRules } from "./recipeBinding";
+import { rebindRules, rebindScale } from "./recipeBinding";
 import { entryEstimate, useEntryRemaining } from "./entryReview";
 import { restoreEntry } from "./entryDraft";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
@@ -254,17 +254,21 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
     const source=account.exit_sources?.[value];
     if (!symbol) {
       setRules(rebindRules(rules,source));
+      setScale(rebindScale(scale,source));
       return;
     }
     setTarget("");
+    setPoints([]);
     setSl("");
     setTp("");
     setLots("0.1");
     setRules(rules.map(rule => ({ ...rule, value: rule.unit === "r" || rule.managed_exit?.protection?.start==="r" ? rule.value : "",
-      ...(rule.managed_exit?.candle?{managed_exit:{...rule.managed_exit,points:undefined,candle:source?
+      ...(rule.managed_exit?.candle?{managed_exit:{...rule.managed_exit,points:undefined,
+        boundary:rule.managed_exit.boundary?{...rule.managed_exit.boundary,price:undefined,
+          target:rule.managed_exit.boundary.stop==="fixed"?undefined:rule.managed_exit.boundary.target}:undefined,candle:source?
         {...source,timeframe:rule.managed_exit.candle.timeframe}:undefined}}:{}),
       ...(rule.action === "stop" ? { stop: "" } : {}) })));
-    if (scale) setScale({ ...scale, stop: "", threshold: scale.unit === "r" ? scale.threshold : "" });
+    if (scale) setScale(rebindScale({ ...scale, stop: "", threshold: scale.unit === "r" ? scale.threshold : "" }, source));
   }
 
   function selectSide(value: string) {
@@ -279,7 +283,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
       setRules([]);
       setScale(undefined);
     } else if (scale) {
-      setScale({ ...scale, stop: "" });
+      setScale(scale.unit==="trend"?undefined:{ ...scale, stop: "" });
     }
   }
 
@@ -328,7 +332,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
     deadlines.current={}; setHours("24"); setDays("7");
     setBudget(item.body.steps.find(step => step.module === "entry")?.intent.sizing === "risk_budget_usd_v1");
     setRules(rebindRules(bound.rules,account.exit_sources?.[symbol]));
-    setScale(bound.scale);
+    setScale(rebindScale(bound.scale,account.exit_sources?.[symbol]));
     setEditing(true);
     setChoosingTemplate(false);
     touch();

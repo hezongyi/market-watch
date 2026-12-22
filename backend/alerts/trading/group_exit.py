@@ -87,8 +87,11 @@ def preview(db, acct, spec, step, anchors, orders, at):
             if key in clearances and Decimal(order["tp"]) > 0:
                 item["requires_broker_tp_clear"] = clearances[key]
             if step.portions:
-                from .portions import quantities
-                item["schedule"] = [str(n) for n in quantities(Decimal(order["lots"]), step.portions, rule)]
+                from .portions import preview_schedule
+                schedule, reset = preview_schedule(db, acct, spec, step, key, order, rule)
+                if reset:
+                    item["reset"] = reset
+                item["schedule"] = [str(n) for n in schedule]
                 item["lots"] = item["schedule"][0]
             elif step.intent.original_fraction:
                 item["lots"]=str(fractional_lots(Decimal(anchors[key]["lots"]),Decimal(item["lots"]),step.intent,rule))

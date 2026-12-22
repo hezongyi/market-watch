@@ -135,11 +135,26 @@ export default function PositionRules({rules, change, disabled, fixed=false, mod
           group:value==="net_profit" ? true : value==="after_bars" ? false : r.group});
       };
       const triggerChoices = [{value:"r",label:"盈利达到 R"},{value:"above",label:"盘中价格 ≥"},{value:"below",label:"盘中价格 ≤"},
-        ...(exit?boundaries:[]),
+        ...(exit && module!=="protection"?boundaries.filter(o=>o.value!=="sma9_v1" ||
+          context?.indicators?.some(v=>v.includes(":exit:"))):[]),
         ...(exit && managed ? [{value:"at_time",label:triggerNames.at_time},
           ...(source ? candleKinds.filter(k=>k!=="trail_after_r").map(value=>({value,label:triggerNames[value]})) : []),
           ...(targets.length>1 ? [{value:"net_profit",label:triggerNames.net_profit}] : [])] : [])];
+      const grouped = module==="protection" && source && kind!=="trail_after_r";
+      const b = trigger.boundary;
+      const tracking = trigger.protection?.mode;
+      const category = b?.basis==="price"?"level":b?.basis??(tracking==="distance"||tracking==="candle"?tracking:"level");
+      const admitted = (use:string) => context?.indicators?.some(v=>v.includes(":"+use+":"));
+      const exitOptions = actions.filter(o=>["portion","third","part","fixed","all"].includes(o.value));
       const useAction = (action:string) => {
+        if(grouped && b && (action==="tighten" || exitOptions.some(o=>o.value===action))){
+          const tighten=action==="tighten";
+          update({action:tighten?"trail":action, defensive:tighten?undefined:true,
+            portions:action==="portion"?rules.find(item=>item.portions)?.portions??3:undefined,
+            group:!tighten && action==="portion" && targets.length>1,
+            managed_exit:{...trigger,boundary:{...b,stop:tighten?"entry":undefined,target:undefined}}});
+          return;
+        }
         if (boundary(action,true)) return;
         if (["all","part","fixed","portion","third"].includes(action)) {
           update({action,defensive:module==="protection"?true:undefined,
@@ -160,7 +175,7 @@ export default function PositionRules({rules, change, disabled, fixed=false, mod
         } else if (["all","part","fixed","portion","third"].includes(action) && exit) {
           update({action});
         } else {
-          update({action, defensive:undefined,portions:undefined,group:false, managed_kind:undefined, managed_exit:undefined, unit:r.unit ?? "r", value:""});
+          update({action, defensive:undefined,portions:undefined,group:false, managed_kind:undefined, managed_exit:undefined, unit:r.unit ?? "r", value:r.value || "1"});
         }
       };
       return <section className="trading-step" key={i}>
@@ -169,14 +184,37 @@ export default function PositionRules({rules, change, disabled, fixed=false, mod
           <Button type="button" variant="ghost" disabled={disabled} aria-label={`删除规则 ${i+1}`} onClick={() => change(rules.filter((_,j) => j !== i))}><X /></Button>
         </div>
         <div className="trading-field-pair">
-          <MobileSelect label="执行动作" disabled={disabled} value={trigger.boundary?.stop?trigger.boundary.basis:trigger.protection?.mode??r.action} onChange={useAction} items={actions} />
+          {grouped ? <>
+            <MobileSelect label="保护类型" disabled={disabled} value={category}
+              items={[{value:"level",label:"价格 / R 保护"},{value:"distance",label:"固定距离跟踪"},
+                {value:"candle",label:"K 线保护"},{value:"trend",label:"趋势线保护"},
+                ...(admitted("protection")||admitted("defensive")?[{value:"sma9_v1",label:"指标保护 · SMA9"}]:[])]}
+              onChange={v=>{
+                if(v==="level")useAction("be");
+                else if(v==="sma9_v1"&&!admitted("protection")){
+                  const match=context?.indicators?.find(x=>x.includes(":defensive:"))!;
+                  update({action:"all",defensive:true,group:false,portions:undefined,managed_kind:"boundary_v1",
+                    managed_exit:{candle:{...source,timeframe:match.startsWith("D1:")?"D1":"H4"},
+                      boundary:{basis:"sma9_v1",direction:context?.side==="sell"?"above":"below",
+                        confirmation:match.endsWith(":touch")?"touch":"close"}}});
+                } else useAction(v);
+              }}/>
+            {b && b.basis!=="price" ? <MobileSelect label="执行动作" disabled={disabled}
+              value={b.stop?"tighten":r.action} onChange={useAction}
+              items={[...(b.basis!=="sma9_v1" || context?.indicators?.includes(candle?.timeframe+":protection:"+b.confirmation)
+                ?[{value:"tighten",label:"收紧止损"}]:[]),
+                ...(b.basis!=="sma9_v1" || context?.indicators?.includes(candle?.timeframe+":defensive:"+b.confirmation)
+                  ?exitOptions:[])]}/>
+              : category==="level" && <MobileSelect label="执行动作" disabled={disabled} onChange={useAction}
+                  value={b?.basis??tracking??r.action} items={actions.filter(o=>!["trend","distance","candle","sma9_v1","trail"].includes(o.value))}/>}
+          </> : <MobileSelect label="执行动作" disabled={disabled} value={b?.stop?b.basis:tracking??r.action} onChange={useAction} items={actions} />}
           {r.action==="portion" && <MobileSelect label="共分几份" value={String(r.portions??3)} disabled={disabled}
             items={Array.from({length:9},(_,n)=>({label:`分 ${n+2} 份`,value:String(n+2)}))}
             onChange={value=>change(rules.map(old=>old.action==="portion"?{...old,portions:+value}:old))}/>}
           {trigger.boundary && <BoundaryFields rule={r} update={update} disabled={disabled} draw={()=>setDrawing(i)} approved={context?.indicators}/>}
           {trigger.protection && <StopFields rule={r} update={update} disabled={disabled} symbol={context?.symbol}/>}
           {usesCondition && <>
-            {r.action !== "trail" && <MobileSelect label="触发条件" disabled={disabled} value={trigger.boundary?.basis ?? kind ?? r.unit ?? "r"}
+            {r.action !== "trail" && !(grouped && b) && <MobileSelect label="触发条件" disabled={disabled} value={trigger.boundary?.basis ?? kind ?? r.unit ?? "r"}
               onChange={selectKind} items={triggerChoices} />}
             {usesLevel(kind) && <Input aria-label="触发值" placeholder={r.unit === "r" || r.action === "trail" ? "R 倍数"
               : kind === "net_profit" ? `净浮盈（${context?.currency || "账户币种"}）` : "触发价格"} required inputMode="decimal" disabled={disabled}
@@ -184,7 +222,8 @@ export default function PositionRules({rules, change, disabled, fixed=false, mod
             }
           </>}
           {candle && <MobileSelect label="确认 K 线周期" disabled={disabled} value={candle.timeframe}
-            items={[{value:"H4",label:"H4"},{value:"D1",label:"D1"}]}
+            items={[{value:"H4",label:"H4"},{value:"D1",label:"D1"}].filter(o=>b?.basis!=="sma9_v1" ||
+              context?.indicators?.includes(o.value+":"+(b.stop?"protection":r.defensive?"defensive":"exit")+":"+b.confirmation))}
             onChange={value=>update({managed_exit:{...trigger,candle:{...candle,timeframe:value as "H4" | "D1"},points:undefined}})}/>}
           {kind==="at_time" && <label>退出时间（{displayZone()}）<Input type="datetime-local" aria-label="退出时间" required disabled={disabled}
             value={dateTimeInput(trigger.execute_at ?? null,displayZone())}

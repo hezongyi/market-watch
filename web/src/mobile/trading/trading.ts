@@ -310,7 +310,7 @@ export type AmendmentReview = {
   ticket: string; lots: string; entry: string; initial_sl: string; immediate: string[];
   removed?: string[];
   steps: {alias?:string;worst_risk?:string;group_risk?:string;account_risk?:string;available?:string;
-    requires_break_even?:boolean;original_fraction?:string;targets?:{alias:string;future?:boolean;ticket?:string;lots?:string; remaining_lots?:string; entry?:string; stop?:string; current_tp?:string;requires_broker_tp_clear?:string}[];
+    requires_break_even?:boolean;original_fraction?:string;targets?:{alias:string;schedule?:string[];reset?:{previous:number;count:number;closed:string;remaining:string};future?:boolean;ticket?:string;lots?:string; remaining_lots?:string; entry?:string; stop?:string; current_tp?:string;requires_broker_tp_clear?:string}[];
     step_id: string; state: string; module: string; lots?: string; side?: string; comparison?: string; level?: string; stop?: string; change?: string;
     tp?:string;current_tp?:string;remaining_lots?:string;trigger_kind?:string;exit_condition?:ManagedExitTrigger}[];
 };

@@ -58,7 +58,8 @@ export function PlanRuleModule({ name, rules, change, open, onToggle, disabled, 
       change={next => {
         let index = 0;
         const updated = rules.flatMap(rule => matches(rule) ? next.slice(index, ++index) : [rule]);
-        const count = next.find(r=>r.portions)?.portions;
+        const count = (!sectionRules.some(r=>r.portions) && rules.find(r=>r.portions)?.portions)
+          || next.find(r=>r.portions)?.portions;
         change([...updated, ...next.slice(index)].map(r=>r.action==="portion" && count?{...r,portions:count}:r));
       }} />
   </PlanModule>;

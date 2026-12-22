@@ -75,10 +75,10 @@ def reserve(db, acct, plan, spec, hits, at):
     members = sorted(positions.values())
     if len(set(members)) != len(members):
         fail("MANAGEMENT_CONFLICT", "重复分批持仓")
-    scope = digest(members)
+    root = digest(members)
+    epoch, existing, retired = history(db, acct, root)
+    scope = digest([root, epoch]) if epoch else root
     prefix = "portion:" + scope + ":"
-    existing = [e.payload for e in db.scalars(select(m.Event).where(
-        m.Event.account_id == acct.id, m.Event.source_key.startswith(prefix)))]
     used = {item["signal_key"] for item in existing}
     if existing and existing[0]["count"] != first.portions:
         fail("SHARE_UNEXECUTABLE", "已有分批进度，须核对余仓后再调整")
@@ -99,14 +99,14 @@ def reserve(db, acct, plan, spec, hits, at):
         if len(used) >= step.portions:
             break
         key = signal_key(step, positions)
-        if key in used:
+        if key in used or key in retired:
             continue
         stamp = hit["observed_at"]
         deadline = min(spec.expires_at, hit.get("execution_deadline", stamp + 30000))
         if not stamp <= at < deadline:
             continue
         number = len(used) + 1
-        ticket = dict(scope=scope, count=step.portions, number=number, signal_key=key, baseline=baseline,
+        ticket = dict(scope=scope, epoch=epoch, count=step.portions, number=number, signal_key=key, baseline=baseline,
                       amounts={pid: str(parts[number-1]) for pid, parts in schedule.items()},
                       expected={pid: str(sum(parts[number-1:])) for pid, parts in schedule.items()},
                       verified_at=at, trigger={**hit, "execution_deadline":deadline}, rule_id=step.rule_id)
@@ -217,3 +217,52 @@ def progress(part, targets, commands):
         totals[bucket] += Decimal(target["close_lots"])
     totals["unsent"] = sum(map(Decimal, part["amounts"].values())) - sum(totals.values())
     return {key:format(value,"f") for key,value in totals.items()}
+
+def history(db, acct, root):
+    resets = [e.payload for e in db.scalars(select(m.Event).where(
+        m.Event.account_id == acct.id, m.Event.source_key.startswith("portion-reset:"+root+":")))]
+    epoch = max((item["epoch"] for item in resets), default=0)
+    scope = digest([root, epoch]) if epoch else root
+    entries = [e.payload for e in db.scalars(select(m.Event).where(
+        m.Event.account_id == acct.id, m.Event.source_key.startswith("portion:"+scope+":"))
+        .order_by(m.Event.source_key))]
+    return epoch, entries, {key for item in resets for key in item["retired"]}
+
+
+def preview_schedule(db, acct, spec, step, alias, order, rule):
+    """Only an explicitly reviewed change of count starts a new allocation."""
+    lots = Decimal(order["lots"])
+    positions = {name:spec.positions.get(name) for name in step.targets}
+    if not all(positions.values()):
+        return quantities(lots, step.portions, rule), None
+    root = digest(sorted(positions.values()))
+    epoch, entries, retired = history(db, acct, root)
+    used = {item["signal_key"] for item in entries}
+    if signal_key(step, positions) in retired | used:
+        fail("RULE_CONSUMED", "请移除已触发的分批条件")
+    if not entries:
+        return quantities(lots, step.portions, rule), None
+    pid = positions[alias]
+    base = Decimal(entries[0]["baseline"][pid])
+    exited = sum(Decimal(item["amounts"][pid]) for item in entries)
+    if base != exited + lots:
+        fail("RECONCILIATION_REQUIRED", "分批账面余量与实际持仓不一致")
+    count = entries[0]["count"]
+    if count == step.portions:
+        return quantities(base, count, rule)[len(entries):], None
+    return quantities(lots, step.portions, rule), dict(root=root, epoch=epoch+1, previous=count,
+        count=step.portions, retired=sorted(used), closed=str(exited), remaining=str(lots))
+
+
+def approve_reset(db, acct, plan, check):
+    from .service import event
+
+    for step in check["steps"]:
+        resets = [target["reset"] for target in step.get("targets", []) if target.get("reset")]
+        if resets:
+            reset = resets[0]
+            key = f"portion-reset:{reset['root']}:{reset['epoch']}"
+            event(db, acct, "portion_reset", {**reset, "version":plan.version, "members":resets},
+                  plan_id=plan.id, key=key)
+            db.flush()
+            return

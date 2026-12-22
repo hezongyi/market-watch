@@ -1,4 +1,4 @@
-import { rebindRules } from "./recipeBinding";
+import { rebindRules, rebindScale } from "./recipeBinding";
 import ExitReceipts from "./ExitReceipts";
 import PlanTemplates from "./PlanTemplates";
 import { useEffect, useId, useRef, useState } from "react";
@@ -100,7 +100,8 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
   const [recovering,setRecovering]=useState(!!attemptKey);
   const [uncertain,setUncertain]=useState(false);
   const [acknowledged,setAcknowledged]=useState(false);
-  const needsConfirmation=Object.values(review?.holdings??{}).some(h=>h.prior.some(p=>p.state==="removed"));
+  const resets=review?.steps.some(s=>s.targets?.some(t=>t.reset));
+  const needsConfirmation=resets || Object.values(review?.holdings??{}).some(h=>h.prior.some(p=>p.state==="removed"));
   const [busy,setBusy]=useState(false),[error,setError]=useState("");
   const [conflict,setConflict]=useState(false);
   const request=useRef<unknown>(undefined);
@@ -180,7 +181,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
       throw new Error("请单独选择一笔已托管的原仓");
     if (scale && [spread, deviation, loss, spec.max_account_risk_usd].some(field => !(Number(field) > 0)))
       throw new Error("最大点差、最大偏差和风险上限须大于 0");
-    if (scale && [scale.threshold, scale.lots, scale.stop, scale.limit, scale.deadline].some(value => !(Number(value) > 0)))
+    if (scale && [...(scale.unit==="trend"?[]:[scale.threshold]), scale.lots, scale.stop, scale.limit, scale.deadline].some(value => !(Number(value) > 0)))
       throw new Error("请补齐加仓触发值、手数、止损、组风险上限和期限");
     if(host && !isUnboundManagement(host)){
       const existing=pool.filter(o=>o.position?.manager_plan_id===host.id);
@@ -418,7 +419,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
             apply={(t,v,sc,binding)=>{
               touch();setRecipe(t);
               if(sc){
-                setRules([]);setScale(sc);
+                setRules([]);setScale(rebindScale(sc,ruleContext.source));
                 setScaleTarget(binding?.addTarget??binding?.slots?.[t.body.slots[0]]??selected[0]?.ticket);
                 setScaleVersion(v=>v+1);
               }else{setRules(rebindRules(v,ruleContext.source));setScale(undefined);setScaleTarget(undefined);}
@@ -478,7 +479,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
           {s.state==="completed"?"已完成":s.state==="immediate"?"立即执行":s.state==="preserved"?"保留保护":s.change==="kept"?"沿用":"新增"}
           {" · "}{s.tp!=null ? `券商 TP ${price(s.current_tp)} → ${Number(s.tp) ? price(s.tp) : "清除"} · 保留 SL ${price(s.stop)}` :
             <>{s.trigger_kind ? [triggerNames[s.trigger_kind],s.exit_condition?.candle?.timeframe,s.level].filter(Boolean).join(" ") : `${s.side ?? ""} ${s.comparison ?? ""} ${price(s.level)}`}
-            {" · "}{s.module==="add"?"同向加仓 "+price(s.lots)+" 手":s.targets?(s.original_fraction==="1/3"?"逐笔平原仓 1/3":s.original_fraction?"逐笔平原仓 "+Number(s.original_fraction)*100+"%":"整组平仓"):s.module==="protection"?"保护至 "+price(s.stop??h.entry):"平仓 "+(s.lots?price(s.lots)+" 手":"已确认")}</>}</p>
+            {" · "}{s.module==="add"?"同向加仓 "+price(s.lots)+" 手":s.targets?.[0]?.schedule?"平 1 份":s.targets?(s.original_fraction==="1/3"?"逐笔平原仓 1/3":s.original_fraction?"逐笔平原仓 "+Number(s.original_fraction)*100+"%":"整组平仓"):s.module==="protection"?"保护至 "+price(s.stop??h.entry):"平仓 "+(s.lots?price(s.lots)+" 手":"已确认")}</>}</p>
           {s.remaining_lots!=null && <p>预计余仓 {price(s.remaining_lots)} 手</p>}
           {s.module==="add" && <>
             <p>{s.requires_break_even?"要求原仓已保本":"无需原仓保本"} · 独立止损 {price(s.stop)}</p>
@@ -486,12 +487,14 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
             <p>当前组风险 {price(s.group_risk)} / {draft?.spec.group_budget_usd} USD · 账户风险 {price(s.account_risk)} USD</p>
           </>}
           {s.targets?.map(t=><p key={t.alias}>{t.future?"本次加仓":`#${t.ticket} · 入场 ${price(t.entry)} · 平 ${price(t.lots)} 手 · 余 ${price(t.remaining_lots)} 手 · SL ${price(t.stop)} · TP ${Number(t.current_tp)?price(t.current_tp):"未设"}`}
+            {t.reset && <><br/>原分 {t.reset.previous} 份，已平 {price(t.reset.closed)} 手。余仓 {price(t.reset.remaining)} 手重新分 {t.reset.count} 份。</>}
+            {t.schedule && <><br/>余下各份手数 · {t.schedule.map(v=>price(v)).join(" / ")}</>}
             {t.requires_broker_tp_clear&&" · 先核对止盈已清除"}</p>)}
         </div>)}
       </section>)}
     </>}
     {needsConfirmation && <label className="handoff-check"><input type="checkbox" disabled={blocked} checked={acknowledged}
-      onChange={e=>setAcknowledged(e.target.checked)}/>我已核对并同意停用上述规则</label>}
+      onChange={e=>setAcknowledged(e.target.checked)}/>{resets?"我已核对已平手数，同意结束原安排并按余仓重新分批":"我已核对并同意停用上述规则"}</label>}
     {conflict ? <section className="manual-review">
       <div role="alert" className="manual-notice"><strong>交接冲突 · 未变更管理权</strong>
         <p>{error}</p><p>请核对最新持仓与管理者。已完成的动作不会重复执行。</p></div>

@@ -33,6 +33,11 @@ export function bindRecipe(item:Recipe, marketSide?:string, slotTargets:Record<s
       const scale:ScaleIn={...emptyScale,threshold:add.condition?.threshold??"",
         unit:add.condition?.source==="mt4_r_v1"?"r":"price",protection:!!add.requires_break_even,
         sizing:add.intent.sizing??"fixed_lots_v1"};
+      if(add.condition?.protection_shape?.boundary?.basis==="trend"){
+        scale.unit="trend";
+        scale.templateFrame=add.condition.protection_shape.timeframe;
+        scale.curve={boundary:add.condition.protection_shape.boundary};
+      }
       const exit=others[0];
       if(exit){
         if(exit.condition?.source!=="mt4_r_v1" || exit.condition?.kind!=="at_or_above") return "请重新绑定整组退出";
@@ -65,6 +70,11 @@ export function bindRecipe(item:Recipe, marketSide?:string, slotTargets:Record<s
         (unit!=="r" && unit!==(marketSide==="buy"?"above":"below")))return "请单独绑定加仓目标";
       scale={...emptyScale,threshold:c.threshold??"",unit:unit==="r"?"r":"price",
         protection:!!s.requires_break_even,sizing:i.sizing??"fixed_lots_v1"};
+      if(c.protection_shape?.boundary?.basis==="trend"){
+        scale.unit="trend";
+        scale.templateFrame=c.protection_shape.timeframe;
+        scale.curve={boundary:c.protection_shape.boundary};
+      }
       addId=s.id;
       if(targetTicket)stepTargets.set(s.id,targetTicket);
       continue;
@@ -72,7 +82,7 @@ export function bindRecipe(item:Recipe, marketSide?:string, slotTargets:Record<s
     if(i.position_step!==root || i.small_share_policy==="close_remaining") {
       if(entry) return "请核对退出范围与最小手数";
     }
-    if (s.portions || c.protection_shape) {
+    if (s.portions || s.defensive || c.protection_shape) {
       const shape=c.protection_shape;
       const action=s.portions?"portion":i.action==="modify"?"trail":i.close_remaining?"all":
         i.original_fraction==="1/3"?"third":i.original_fraction?"part":"fixed";
@@ -109,4 +119,11 @@ export function rebindRules(rules: Rule[], source?:CaptureSource) {
     if (!templateFrame || !source) return r;
     return {...rule,managed_exit:{...rule.managed_exit,candle:{...source,timeframe:templateFrame}}};
   });
+}
+
+export function rebindScale(scale?:ScaleIn, source?:CaptureSource):ScaleIn|undefined {
+  if(scale?.unit!=="trend")return scale;
+  const timeframe=scale.templateFrame??scale.curve?.candle?.timeframe??"H4";
+  return {...scale,templateFrame:source?undefined:timeframe,curve:{boundary:scale.curve?.boundary,
+    candle:source?{...source,timeframe}:undefined}};
 }

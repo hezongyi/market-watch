@@ -397,6 +397,8 @@ def accept_batch(db, acct, plan, revision, check):
     sources = set()
     origins = set()
     spec = PlanSpec.model_validate(revision.spec)
+    from .portions import approve_reset
+    approve_reset(db, acct, plan, check)
     new_group = None
     for alias, item in check["holdings"].items():
         order = live(acct, item["ticket"])

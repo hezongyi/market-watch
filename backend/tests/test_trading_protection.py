@@ -275,3 +275,68 @@ def test_expired_reservation_keeps_independent_protection(database, account_id, 
         quote(acct,"1.09400")
         management.tick(db,acct)
         assert bridge.dispatch(db,acct,1)["payload"]["action"] == "modify"
+
+
+def test_sma_reference_change_does_not_create_touch():
+    from alerts.trading.boundaries import advance
+    from alerts.trading.schemas import Boundary
+
+    policy = Boundary(basis="sma9_v1",direction="below",confirmation="touch",stop="entry")
+
+    def observe(state, stamp, price, level, at):
+        return advance(policy, state, started=0, bar=dict(end=stamp), prior={}, level=Decimal(level),
+                       live_level=Decimal(level),previous=None,quote=dict(observed_at=at,bid=price),
+                       side="bid",elapsed=0)
+    state, hit = observe({},100,"1.20","1.10",101)
+    assert not hit
+    state, hit = observe(state,200,"1.15","1.17",201)
+    assert not hit
+    state, hit = observe(state,200,"1.20","1.17",202)
+    assert not hit
+    state, hit = observe(state,200,"1.17","1.17",203)
+    assert hit["price"] == "1.17"
+
+
+@pytest.mark.parametrize("count", [2,3])
+def test_approved_reallocation(database,account_id,tmp_path,monkeypatch,count):
+    from alerts import history_retention
+    from alerts.trading import models as m
+    from alerts.trading import positions, schemas
+    from sqlalchemy import select
+    from test_trading_handoff import prepare, transfer_spec
+    from test_trading_management import roundtrip
+
+    from adapters.mt4.agent.mock import MockTerminal
+
+    monkeypatch.setattr(history_retention, "lock_reference_values", lambda *a, **k: None)
+    monkeypatch.setattr(market_basis, "sources", lambda db, acct, symbols: {
+        "EURUSD": dict(composite_id="mt4-btc:test", revision_id="rev", calendar="utc0")})
+    monkeypatch.setattr(market_basis, "reference_quote", lambda db, acct, sym, binding, at: acct.snapshot["quotes"][sym])
+
+    def step(alias, n, threshold):
+        return dict(id="exit"+str(threshold), module="exit", portions=n, trigger=alias, targets=[alias],
+                    exit_scope="selected_positions", condition=dict(kind="at_or_above",source="mt4_r_v1",
+                    threshold=str(threshold)),intent=action(alias,action="close"))
+    with database.begin() as db:
+        acct = service.account(db,account_id)
+        initial,_ = install(db,acct,[position("10","0.32")],[step("p0",3,1)])
+        quote(acct,"1.09400")
+        management.tick(db,acct)
+    terminal = MockTerminal(tmp_path/"reset.db", initial)
+    frame,_ = roundtrip(database,account_id,terminal)
+    terminal.close()
+    assert Decimal(frame["payload"]["lots"])==Decimal(".10")
+    with database.begin() as db:
+        acct = service.account(db,account_id)
+        management.tick(db,acct)
+        item, = positions.list_positions(db,acct,schemas.PositionQuery(account_id=account_id))["items"]
+        body=transfer_spec(item)
+        body["steps"]=[step("p1",count,3)]
+        q=prepare(db,acct,body)
+        assert not db.scalar(select(m.Event).where(m.Event.kind=="portion_reset"))
+        service.apply_plan(db,acct,q)
+        assert bool(db.scalar(select(m.Event).where(m.Event.kind=="portion_reset"))) == (count==2)
+        quote(acct,"1.09000")
+        management.tick(db,acct)
+        frame=bridge.dispatch(db,acct,1)
+        assert Decimal(frame["payload"]["lots"])==Decimal(".11" if count==2 else ".10")

@@ -6,7 +6,7 @@ import type { Order, Spec, CaptureSource, ManagedExitTrigger } from "./trading";
 
 type Basis=Pick<Order,"symbol"|"order_type"|"open_price"> & {ticket?:string;position?:{initial_sl?:string|null}};
 export type ScaleIn = {
-  curve?:ManagedExitTrigger; threshold:string; unit:string; lots:string; stop:string; limit:string;
+  templateFrame?:"H4"|"D1"; curve?:ManagedExitTrigger; threshold:string; unit:string; lots:string; stop:string; limit:string;
   until?:number; deadline:string; closeR:string; exitMode:string; sizing:string; protection:boolean;
 };
 export const emptyScale:ScaleIn={threshold:"", unit:"r",lots:"",stop:"",limit:"",deadline:"",

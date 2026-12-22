@@ -201,7 +201,8 @@ const server = http.createServer(async (req, res) => {
           await editor.getByLabel('触发 R',{exact:true}).fill('2');
           await expect(editor.getByLabel('锁定盈利 R',{exact:true})).toHaveValue('0.5');
           await editor.getByRole('button',{name:'添加保护规则'}).click();
-          await pick(action,'K 线保护');
+          const category=editor.getByRole('combobox',{name:'保护类型'}).last();
+          await pick(category,'K 线保护');
           await pick(editor.getByRole('combobox',{name:'确认 K 线周期'}),'D1');
           await editor.getByLabel('ATR14 缓冲').check();
           await expect(editor.getByLabel('ATR14 倍数')).toHaveValue('0.3');
@@ -212,13 +213,14 @@ const server = http.createServer(async (req, res) => {
           assert(await editor.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
           if(out) await page.screenshot({path:path.join(out,`stop-${width}-${scheme}.png`),animations:'disabled'});
           await editor.getByRole('button',{name:'添加保护规则'}).click();
-          await pick(action,'趋势线');
+          await pick(category,'趋势线保护');
           await pick(editor.getByRole('combobox',{name:'确认方式'}),'收盘穿越后回踩');
           await editor.getByRole('button',{name:'在图表上画'}).click();
           await expect(dialog().locator('.plan-candle-chart [data-ready="true"]')).toBeVisible({timeout:15000});
           await back();
           await expect(editor.getByLabel('等待回踩根数')).toHaveValue('3');
           await pick(action,'平 1 份');
+          await expect(editor.getByLabel('等待回踩根数')).toHaveValue('3');
           await expect(editor.getByRole('combobox',{name:'共分几份'})).toHaveText(/分 3 份/);
         }
       }
@@ -241,6 +243,33 @@ const server = http.createServer(async (req, res) => {
             sizing:'risk_budget_usd_v1'},condition:{kind:'price_signal',source:'price_signal_v1',
               signal:{...source,basis:'trend',points,timeframe:'H4',direction:'below',window_minutes:5,max_chase_atr:'0.3'}}
         }]}};
+      const split=process.env.MOBILE_PROTECTION_REOPEN;
+      const capture=split==='capture';
+      const protectionPoints=points.map((p,i)=>({...p,start:now-(4-i)*86400000,field:'high',price:'1.10700'}));
+      if(capture){
+        const first=savedPlan.spec.steps[0];
+        first.intent={...first.intent,order_type:'sell_stop',entry_policy:'candle_capture_v2'};
+        delete first.intent.price;
+        delete first.intent.sl;
+        first.condition={kind:'candle_capture',source:'candle_capture_v1',capture:{...source,timeframe:'H4',
+          max_chase_atr:'0.3',trigger:'intrabar',protect_fill:true}};
+        account.capture_sources=account.exit_sources;
+      }
+      if(split){
+        savedPlan.spec.steps.push({id:'protect',module:'protection',
+          condition:{kind:'protection_v1',source:'managed_exit_v1',managed_exit:{candle:{...source,timeframe:'D1'},
+            protection:{mode:'candle',start:'immediate',offset:2,atr:'0.3'}}},
+          intent:{action:'modify',position_step:'entry',symbol:'EURUSD',rule_version:'v1',sl_policy:'confirmed_trail_v1'}},
+          {id:'reduce',module:'exit',condition:{kind:'at_or_above',source:'mt4_r_v1',threshold:'2'},
+          ...(split!=='third'?{portions:3,targets:['entry'],trigger:'entry',exit_scope:'selected_positions'}:{}),
+          intent:{action:'close',position_step:'entry',symbol:'EURUSD',rule_version:'v1',
+            ...(split==='third'?{original_fraction:'1/3'}:{})}});
+      }
+      if(split==='lines'){
+        savedPlan.spec.steps[1].condition={kind:'boundary_v1',source:'managed_exit_v1',managed_exit:{
+          candle:{...source,timeframe:'D1'},points:protectionPoints,
+          boundary:{basis:'trend',direction:'above',confirmation:'close',stop:'entry'}}};
+      }
       account.plans=[savedPlanBody()];
       await page.reload();
       await plansTab.tap();
@@ -257,16 +286,33 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       await expect(page.getByText('剩余 24 小时',{exact:false})).toBeVisible();
-      await page.getByText('执行细节',{exact:true}).click();
-      await expect(page.getByText('最大点差 / 偏离')).toBeVisible();
+      await page.getByText('执行细节',{exact:true}).first().click();
+      await expect(page.getByText('最大点差 / 偏离').first()).toBeVisible();
       await page.getByRole('button',{name:'编辑草稿'}).click();
-      await expect(editor.getByText('查看或修改趋势线')).toBeVisible();
-      await editor.getByLabel('初始止损（必填）').fill('1.10800');
+      if(capture)await editor.getByLabel('最大追入距离（ATR 倍数）').fill('0.2');
+      else {
+        await expect(editor.getByText('查看或修改趋势线')).toBeVisible();
+        await editor.getByLabel('初始止损（必填）').fill('1.10800');
+      }
       await saveDraft().click();
       await expect(editor.getByRole('status')).toContainText('草稿已保存');
       assert.equal(savedPlan.spec.entry_deadline,entry_deadline);
-      assert.deepEqual(savedPlan.spec.steps[0].condition.signal.points,points);
-      assert.equal(savedPlan.spec.steps[0].intent.sl,'1.10800');
+      if(capture){
+        assert.equal(savedPlan.spec.steps[0].condition.capture.timeframe,'H4');
+        assert.equal(savedPlan.spec.steps[0].condition.capture.protect_fill,true);
+      } else {
+        assert.deepEqual(savedPlan.spec.steps[0].condition.signal.points,points);
+        assert.equal(savedPlan.spec.steps[0].intent.sl,'1.10800');
+      }
+      if(split){
+        const protection=savedPlan.spec.steps.find(s=>s.module==='protection');
+        const exit=savedPlan.spec.steps.find(s=>s.module==='exit');
+        assert.equal(protection.condition.managed_exit.candle.timeframe,'D1');
+        if(split==='lines')assert.deepEqual(protection.condition.managed_exit.points,protectionPoints);
+        else assert.equal(protection.condition.managed_exit.protection.offset,2);
+        assert.equal(exit.portions,split!=='third'?3:undefined);
+        assert.equal(exit.intent.original_fraction,split==='third'?'1/3':undefined);
+      }
       const write=requests.filter(r=>r.path==='/api/trading/plans' && r.method==='POST').at(-1);
       assert.equal(write.body.plan_id,'plan-entry');
       assert.equal(write.body.expected_version,1);

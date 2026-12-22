@@ -611,3 +611,42 @@ def test_offline_entry_approval_requires_csrf_and_never_enqueues(trading_client,
         **query, "version": draft["version"], "step_id": "entry", "idempotency_key": "bypass-worker",
     })
     assert submit.status_code == 409 and submit.json()["detail"]["code"] == "CONDITION_REQUIRED"
+
+
+def test_shared_portion_http_and_mcp_agree(trading_client, database, monkeypatch):
+    from alerts import history_retention
+    from alerts.trading import management, market_basis, service
+    from test_trading_managed_exit import action, install, position, quote
+
+    client, aid = trading_client
+    client.cookies.set("session", "browser")
+    monkeypatch.setattr(history_retention, "lock_reference_values", lambda *a, **k: None)
+    monkeypatch.setattr(market_basis, "sources", lambda db, acct, symbols: {
+        "EURUSD": dict(composite_id="mt4-btc:test", revision_id="rev", calendar="utc0")})
+    monkeypatch.setattr(market_basis, "reference_quote", lambda db, acct, sym, binding, at: acct.snapshot["quotes"][sym])
+    steps = [dict(id=f"exit{i}", module="exit", portions=3, trigger="p0", targets=["p0"], defensive=i==2 or None,
+                  exit_scope="selected_positions", condition=dict(kind="at_or_above",source="mt4_r_v1",threshold=str(i)),
+                  intent=action("p0",action="close")) for i in range(2,7)]
+    with database.begin() as db:
+        acct = service.account(db, aid)
+        _, query = install(db,acct,[position("10","0.30")],steps)
+        from alerts.trading.schemas import PlanSpec
+        from alerts.trading.templates import recipe, verify_instance
+        spec = PlanSpec.model_validate(db.get(m.Revision,(query.plan_id,1)).spec)
+        saved = recipe(spec, ["protection"])
+        rule, = saved["steps"]
+        assert rule["defensive"] and rule["portions"] == 3
+        assert "position_id" not in rule and "portion" not in rule and "rule_id" not in rule
+        verify_instance(saved,[spec.steps[0].model_copy(update={"rule_id":None})])
+        quote(acct,"1.0907")
+        management.tick(db,acct)
+    ctx = CallContext("test-assistant", digest("assistant"), frozenset({"trading:read"}),
+                      "test", time.monotonic()+60)
+    get = build_registry().resolve("trading_get_plan",ctx.scopes)
+    mcp = get.handler(ctx,get.input_model(account_id=aid, plan_id=query.plan_id))
+    http = client.get(f"/api/trading/plans/{query.plan_id}", params={"account_id":aid})
+    assert http.status_code == 200
+    rules = http.json()["rules"]
+    assert rules == mcp["rules"]
+    assert rules[0]["defensive"] and rules[0]["portion"]["number"] == 1
+    assert rules[1]["state"] == "queued" and rules[1]["portion"]["number"] == 2
