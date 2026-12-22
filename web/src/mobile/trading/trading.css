@@ -916,3 +916,22 @@
 .holding-handoff > .handoff-check:has(:checked), .manual-review > label:has(:checked) {
   border-color:var(--accent); background:var(--selected);
 }
+
+.trading-page .trading-plan-empty {
+  display:grid; justify-items:center; align-content:center; gap:12px; text-align:center;
+  min-height: min(36dvh, 280px); padding:24px 12px;
+}
+.trading-plan-empty svg { color:var(--up); }
+.trading-plan-empty h3 { margin:0; font-size:1.04rem; }
+.trading-page .order-identity { min-width:0; }
+.trading-page .order-plan-link { overflow-wrap:anywhere; max-width:100%; }
+.trading-page .order-line > b { font-variant-numeric:tabular-nums; }
+.trading-page .equity-history header h2 { font-size:1.04rem; line-height:1.45; }
+.trading-page .equity-history header { min-height:46px; }
+.order-pnl-heading { row-gap:4px; align-items:center; }
+.order-pnl-heading > span { font-weight:600; }
+.mobile-app[data-theme="dark"] .position-summary-open[data-slot="button"] { background:var(--surface); color:var(--text); }
+.mobile-app[data-theme="dark"] .position-summary-open :is(.position-total,.position-breakdown,small) { color:var(--muted); }
+.mobile-app[data-theme="dark"] .position-summary-open strong { color:var(--text); }
+.mobile-app[data-theme="dark"] .position-summary-open .trade-gain { color:var(--up); }
+.mobile-app[data-theme="dark"] .position-summary-open .trade-loss { color:var(--down); }

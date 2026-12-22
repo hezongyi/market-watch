@@ -1109,7 +1109,7 @@ const server = http.createServer(async (req, res) => {
    await dialog().getByRole('button',{name:'解除托管',exact:true}).click();
    await expect(dialog()).toContainText('停止退出');
    await expect(dialog()).toContainText('SL 1.1001');
-   await shot('release');
+   await shot('release'); await screens('release');
    await dialog().getByRole('button',{name:'确认解除托管'}).click();
    await expect.poll(()=>plan.state).toBe('released');
    assert.equal(requests.filter(r=>r.path==='/api/trading/commands').length,0);
@@ -1346,7 +1346,7 @@ const server = http.createServer(async (req, res) => {
     for(const [label,value] of [['加仓触发值','1.3'],['加仓手数','0.05'],['加仓止损','1.102'],['组风险上限','80'],
         ['加仓有效小时','10'],['整组退出 R','3'],['最大点差','0.0003'],['最大偏差','0.0002'],['单笔风险','100'],['账户风险','400']])
       await dialog().getByLabel(label).fill(value);
-    await shot('scale-editor');
+    await shot('scale-editor'); await screens('scale-editor');
    }
    if(!process.env.MOBILE_SCALE_ONLY){
     await expect(dialog().getByLabel('最大点差')).toHaveCount(0);
@@ -1361,7 +1361,7 @@ const server = http.createServer(async (req, res) => {
     await expect(dialog()).toContainText('同向加仓 0.05 手');
     await expect(dialog()).toContainText('预计最大新增风险 57 USD');
     await expect(dialog()).toContainText('整组平仓');
-    await shot('scale-review');
+    await shot('scale-review'); await screens('scale-review');
    }else {
     await expect(dialog()).toContainText('将停用 · 整组退出');
     await expect(button('批准并启用管理')).toBeDisabled();
@@ -2035,19 +2035,20 @@ const server = http.createServer(async (req, res) => {
    }
    await page.setViewportSize({width:375,height:812});
    const historyRequestCount=()=>requests.filter(r=>r.path==='/api/trading/history/plans').length;
-   await trade.getByRole('button',{name:'更多计划历史',exact:true}).click();
+   await expect(trade.getByRole('button',{name:'更多计划历史',exact:true})).toHaveCount(0);
    await expect(trade.locator('.plan-history-card')).toHaveCount(3);
    const noFill=trade.locator('.plan-history-card').filter({hasText:'USDJPY 未触发计划'});
    await expect(noFill).toContainText('未触发 · 到期结束');
    await expect(noFill).toContainText('无成交');
-   // Playwright may scroll the clipped carousel viewport as it brings the pagination button into view.
+   // Return to the top before testing pull-to-refresh.
    await trade.locator('.mobile-tabs-carousel > .overflow-hidden').evaluate(el=>{el.scrollTop=0;});
    const beforeRefresh=historyRequestCount();
    const refreshResponse=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/trading/history/plans'&&r.ok());
    await pull(); await refreshResponse;
    assert(historyRequestCount()>beforeRefresh,'pull refresh reloads plan history');
-   assert.equal(requests.filter(r=>r.path==='/api/trading/history/plans').at(-1).query.cursor,'0','refresh returns to first plan-history page');
-   await expect(trade.locator('.plan-history-card')).toHaveCount(1);
+   assert.equal(requests.filter(r=>r.path==='/api/trading/history/plans')[beforeRefresh].query.cursor,'0','refresh returns to first plan-history page');
+   await expect(trade.locator('.plan-history-card')).toHaveCount(3);
+   assert.deepEqual(requests.filter(r=>r.path==='/api/trading/history/plans').slice(beforeRefresh).map(r=>r.query.cursor),['0','20']);
    await context.setOffline(true); await page.evaluate(()=>dispatchEvent(new Event('offline')));
    const offlineRequestCount=historyRequestCount(); await settle();
    assert.equal(historyRequestCount(),offlineRequestCount,'offline transition does not request plan history');
@@ -2192,7 +2193,7 @@ const server = http.createServer(async (req, res) => {
    await card.getByRole('button',{name:'权益盈亏',exact:true}).click();
    await card.locator('.monthly-cell').first().click();
    await expect(trade.locator('.archive-list-row')).toContainText(['EURUSD','EURUSD']);
-   await expect(trade.locator('.archive-day')).toHaveText(['2026-03-01','2026-02-18']);
+   await expect(trade.locator('.archive-day')).toHaveText(['2026年3月1日','2026年2月18日']);
    await expect(trade.locator('.archive-list-row time').first()).toContainText('23:57');
    await expect(trade.getByRole('button',{name:'清除月份筛选'})).toContainText('2026年1月');
    assert(requests.some(r=>r.path==='/api/trading/equity/monthly/orders'&&r.query.mode==='equity'&&r.query.month==='1'));
@@ -2843,14 +2844,14 @@ const server = http.createServer(async (req, res) => {
   await dialog().getByRole('button', { name:'撤单', exact:true }).click();
   await expect(dialog().getByRole('heading', { name:'风险限制' })).toBeVisible();
   await expect(dialog().getByText(/#99999999/)).toBeVisible();
-  await shot('order-cancel');
+  await shot('order-cancel'); await screens('order-cancel');
   await close();
   account.snapshot.orders.pop();
   await pull();
   await expect(pending).toHaveCount(0);
   await position.tap();
   await dialog().getByRole('button', { name: '修改', exact: true }).click();
-  await shot('order-modify');
+  await shot('order-modify'); await screens('order-modify');
   await dialog().getByRole('button', { name: /下一步/ }).click();
   await expect(dialog().getByRole('alert')).toContainText('至少一项修改');
   await close();
@@ -2885,7 +2886,7 @@ const server = http.createServer(async (req, res) => {
   await expect(editor).toHaveAccessibleName('审阅计划');
   const saves = requests.filter(r => r.path === '/api/trading/plans'); assert.equal(saves.length, 2); assert.deepEqual(saves[0].body, saves[1].body);
   assert.equal(requests.filter(r => ['/api/trading/approve','/api/trading/commands'].includes(r.path)).length, 0);
-  await shot('plan-approval');
+  await shot('plan-approval'); await screens('plan-approval');
   await editor.getByRole('button', { name: '批准计划', exact:true }).click();
   await expect(editor).toContainText('已批准');
   assert.equal(requests.filter(r => r.path === '/api/trading/control').length, 0);
@@ -2918,6 +2919,8 @@ const server = http.createServer(async (req, res) => {
   await closedRow.tap();
   await expect(dialog()).toHaveAccessibleName('历史订单详情');
   await expect(dialog().getByText('EURUSD',{exact:true})).toBeVisible();
+  await expect(dialog().locator('.archive-amount')).toContainText('+12.14');
+  await screens('closed-detail');
   await expect(dialog().getByText('closed-fixture',{exact:true})).toBeVisible();
   await expect(dialog().locator('.archive-timeline time')).toHaveText(['2026-12-08 10:00:00','2026-12-08 10:30:00']);
   await expect(dialog().getByRole('button',{name:'平仓',exact:true})).toHaveCount(0);
@@ -2941,7 +2944,7 @@ const server = http.createServer(async (req, res) => {
   await expect(trade.locator('.archive-list-row')).toHaveCount(50);
   await trade.getByRole('button',{name:'加载失败，点此重试'}).click();
   await expect(trade.locator('.archive-list-row')).toHaveCount(84);
-  await expect(trade.locator('.archive-day')).toHaveText(['2026-12-08']);
+  await expect(trade.locator('.archive-day')).toHaveText(['2026年12月8日']);
   await expect(trade.getByText('已显示全部记录',{exact:true})).toBeVisible();
   await expect(trade.getByRole('button',{name:'更早记录'})).toHaveCount(0);
   await trade.getByRole('button',{name:'筛选历史记录'}).click();
@@ -3159,7 +3162,7 @@ const server = http.createServer(async (req, res) => {
   await shot('archive-history-375');
   await trade.getByText('EURUSD',{exact:true}).click();
   await expect(dialog().getByText(/券商时区待核实/)).toBeVisible();
-  await shot('archive-order-detail-375');
+  await shot('archive-order-detail-375'); await screens('archive-order-detail-375');
   await close();
   validArchiveChart=true;
   await trade.getByText('EURUSD',{exact:true}).click();

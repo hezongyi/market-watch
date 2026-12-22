@@ -5,7 +5,7 @@ import {LoaderCircle, X} from "lucide-react";
 import {Button} from "../components/ui/button";
 import MobileSheet from "../MobileSheet";
 import {api, errorMessage} from "../../api";
-import {decimalPlaces, displayDecimal, money} from "./format";
+import {brokerDay, decimalPlaces, displayDecimal, money} from "./format";
 import {historyQuery, type HistoryFilters} from "./ArchiveFilters";
 import { Profit } from "./TradingOrderList";
 import "./archive.css";
@@ -189,7 +189,7 @@ export default function ArchivePanel({account, filters, refresh, online, active,
       const { day } = brokerStamp(order);
       const newDay = index === 0 || brokerStamp(page.items[index - 1]).day !== day;
       return <Fragment key={`${order.account_id}:${order.id}`}>
-        {newDay && <h3 className="archive-day">{day}
+        {newDay && <h3 className="archive-day">{brokerDay(day)}
           {totals?.daily[day]!=null&&<Profit value={totals.daily[day]}/>}</h3>}
         <ArchiveRow order={order} showAccountSource={!!account.archive_account_ids} open={() => {setDetailError(""); select(order);}} />
       </Fragment>;
