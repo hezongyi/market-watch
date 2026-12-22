@@ -1015,3 +1015,20 @@ def test_rollover_only_reuses_untriggered_authorized_opportunity():
     for extra in (dict(paused=True), dict(cancel="REDUCTION"), dict(stopped={"reason":"STOP_PRICE"}),
                   dict(once={"start":60000,"frozen":{"at":86399000}}), dict(day_end=86400001)):
         assert not sig.rollover_allowed({**state, **extra}, rule, request, 86400000)
+
+
+@pytest.mark.parametrize("lag", [0, 1, 2, 15])
+def test_native_expiry_drift_only_with_server_clock_evidence(lag):
+    from alerts.trading.scale_engine import verified_expiration
+
+    expiry = 1797931860000
+    stamp = 1797930313
+    snap = {"captured_at": stamp * 1000, "broker_clock": stamp + 7200 - lag}
+    expected = {"expiration": expiry}
+    observed = {"expiration": expiry + lag * 1000}
+    assert verified_expiration(snap, observed, expected, expiry) == expiry
+    assert not verified_expiration(snap, dict(expiration=expiry + lag * 1000 + 1000), expected, expiry)
+    assert not verified_expiration(snap, dict(expiration=expiry + lag * 1000 + 60000), expected, expiry)
+    if lag:
+        assert not verified_expiration({}, observed, expected, expiry)
+    assert verified_expiration(snap, observed, dict(expiration=expiry + 1000), expiry + 60000) == expiry

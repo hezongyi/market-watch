@@ -303,6 +303,26 @@ def observe(db, acct, plan, spec, step, state, at, cache):
         state["cancel"] = "OPPORTUNITY_ENDED"
 
 
+def verified_expiration(snapshot, order, original, approved):
+    """Invert EA UtcExpirationMillis using the same snapshot's server clock."""
+    from .order_target import broker_offset
+
+    actual = order.get("expiration")
+    prior = original.get("expiration")
+    if not actual or not prior or not approved or not 0 <= approved - prior < 60000:
+        return None
+    offset = broker_offset(snapshot)
+    if offset is None:
+        return prior if actual == prior else None
+    lag = snapshot["captured_at"] // 1000 + offset - snapshot["broker_clock"]
+    # MT4 stores an integral minute. Never round a changed ticket down:
+    # the recovered native minute must equal the one in the opening receipt.
+    native = actual - lag * 1000
+    if 0 <= lag <= 15 and native == prior // 60000 * 60000 and native <= approved:
+        return native
+    return prior if actual == prior else None
+
+
 def settle(db, acct, plan, step, state, at):
     """A missing pending ticket is not cancellation evidence."""
     if not state.get("command"):
@@ -354,17 +374,16 @@ def settle(db, acct, plan, step, state, at):
         if action == "cancel":
             fail("DEPENDENCY_PENDING", "等待撤单后快照")
         expected = cmd.result["order"]
+        expiry = verified_expiration(snap, order, original, opening.payload.get("pending_until"))
         state["pending"] = dict(
             mode=mode,
             ticket=ticket,
             lots=order["lots"],
             price=order["open_price"],
             sl=order["sl"],
-            deadline=order.get("expiration"),
+            deadline=expiry,
         )
-        if order_hash(order) != order_hash(expected) or order.get("expiration") != original.get(
-            "expiration"
-        ):
+        if order_hash(order) != order_hash(expected) or expiry is None:
             state["cancel"] = "PENDING_CHANGED"
             fail("PROTECTION_CHANGED", "加仓挂单已变动")
         return
@@ -564,6 +583,12 @@ def validate(db, acct, plan, spec, step, state, request, payload, at):
         old = next((o for o in acct.snapshot["orders"] if o["ticket"] == replacing["ticket"]), None)
         if not old or old["status"] != "pending" or payload.get("ticket") != old["ticket"]:
             fail("POSITION_CHANGED", "旧挂单状态已改变")
+        opening = db.get(m.Command, state["opening"])
+        expiration = verified_expiration(
+            acct.snapshot, old, opening.result["order"], opening.payload.get("pending_until")
+        )
+        if not expiration or expiration != replacing["deadline"] or at >= expiration:
+            fail("PROTECTION_CHANGED", "原挂单期限待核实")
         total -= exposure(acct, {old["ticket"]}, at)[1]
     lots = D(request["lots"])
     stats = progress(db, acct, group, {**pos.anchor, "position_id": pos.id}, d)
