@@ -5,7 +5,7 @@ import MobileSheet from "../MobileSheet";
 import { HeaderIconButton } from "../components/HeaderIconButton";
 import { Button } from "../components/ui/button";
 import { Profit } from "./TradingOrderList";
-import { historyQuery, type HistoryFilters } from "./ArchiveFilters";
+import { rangeLabel, historyQuery, type HistoryFilters } from "./ArchiveFilters";
 import type { Account } from "./trading";
 
 type Group = {
@@ -39,6 +39,7 @@ export default function ArchivePnlSheet({
   filters,
   select,
   changeGroup,
+  plans,
 }: {
   open: boolean;
   close(): void;
@@ -46,6 +47,7 @@ export default function ArchivePnlSheet({
   filters: HistoryFilters;
   select(symbol: string): void;
   changeGroup(): void;
+  plans: boolean;
 }) {
   const [result, setResult] = useState<{ serial: string; summary: Summary }>();
   const [loading, setLoading] = useState(false),
@@ -90,19 +92,7 @@ export default function ArchivePnlSheet({
     1,
     ...groups.map((group) => Math.abs(Number(group.net))),
   );
-  const range =
-    filters.range === "custom"
-      ? `${filters.start} — ${filters.end}`
-      : filters.range === "year"
-        ? `${filters.year}年`
-        : ((
-            {
-              all: "全部时间",
-              "30": "近30天",
-              "3m": "近3月",
-              "6m": "近6月",
-            } as Record<string, string>
-          )[filters.range] ?? filters.range);
+  const range = rangeLabel(filters);
   const kind =
     filters.group === "closed"
       ? "已平仓"
@@ -139,7 +129,7 @@ export default function ArchivePnlSheet({
     >
       <div className="order-pnl archive-pnl">
         <p className="archive-pnl-scope">
-          {kind} · {range}
+          {plans ? "全部已平仓订单（含未关联）" : kind} · {range}
           {filters.symbol ? ` · ${filters.symbol}` : " · 全部品种"}
         </p>
         {help && (

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FieldGroup, FieldDescription } from "../components/ui/field";
+import { FieldDescription } from "../components/ui/field";
 import { Button } from "../components/ui/button";
 import { DataInput, DataSelect } from "../DataFormParts";
 import MobileSheet from "../MobileSheet";
@@ -11,7 +11,21 @@ export type HistoryFilters = {
 };
 export const historyDefaults = (): HistoryFilters => ({group: "closed", range: "all", year: String(new Date().getFullYear()), start: "", end: "", symbol: ""});
 const types = [{value: "closed", label: "已平仓"}, {value: "pending_history", label: "历史挂单"}, {value: "cash", label: "资金流水"}];
-const ranges = [{value: "all", label: "全部时间"}, {value: "30", label: "近30天"}, {value: "3m", label: "近3月"}, {value: "6m", label: "近6月"}, {value: "year", label: "指定年度"}, {value: "custom", label: "自定义日期"}];
+const ranges = [{value:"7",label:"近7天"},{value:"30",label:"近30天"},{value:"90",label:"近90天"},
+  {value:"thisYear",label:"今年"},{value:"all",label:"全部时间"}];
+const moreRanges = [{value:"3m",label:"近3月"},{value:"6m",label:"近6月"},{value:"year",label:"指定年度"},{value:"custom",label:"自定义日期"}];
+export function HistoryChoice({label,items,value,change}:{
+  label:string;items:{value:string;label:string}[];value:string;change(next:string):void;
+}) {
+  return <div role="group" aria-label={label} className="history-choice" data-count={items.length}>
+    {items.map(item=><button type="button" key={item.value} aria-pressed={value===item.value}
+      onClick={()=>change(item.value)}>{item.label}</button>)}
+  </div>;
+}
+export function rangeLabel(value:HistoryFilters) {
+  return value.range==="year" ? value.year+"年" : value.range==="custom" ? value.start+" — "+value.end :
+    [...ranges,...moreRanges].find(item=>item.value===value.range)?.label ?? "";
+}
 const calendarDay = (date: Date) => date.toISOString().slice(0, 10);
 const nextDay = (date: string) => calendarDay(new Date(Date.parse(date) + 86400000));
 
@@ -20,7 +34,7 @@ export function historyFiltered(value: HistoryFilters) {
 }
 export function historySummary(value: HistoryFilters) {
   return [types.find(type => type.value === value.group)?.label,
-    value.range === "year" ? `${value.year}年` : value.range === "custom" ? `${value.start} — ${value.end}` : ranges.find(range => range.value === value.range)?.label,
+    rangeLabel(value),
     value.symbol].filter(Boolean).join(" · ");
 }
 /** Date fields are inclusive for the user; the archive API's end is exclusive. */
@@ -33,7 +47,8 @@ export function historyQuery(value: HistoryFilters, now = new Date()) {
     query.set("start", value.start); query.set("end", nextDay(value.end));
   } else if (value.range !== "all") {
     const end = calendarDay(now), start = new Date(end);
-    if (value.range === "30") start.setUTCDate(start.getUTCDate() - 29);
+    if (value.range === "thisYear") start.setUTCMonth(0,1);
+    else if (["7","30","90"].includes(value.range)) start.setUTCDate(start.getUTCDate() - Number(value.range) + 1);
     else {
       const day = start.getUTCDate(); start.setUTCDate(1);
       start.setUTCMonth(start.getUTCMonth() - Number(value.range.slice(0, -1)));
@@ -51,10 +66,11 @@ function dateError(value: HistoryFilters) {
   return "";
 }
 
-export default function ArchiveFilters({open, accountId, accountIds, value, close, apply}: {
-  open: boolean; accountId?: string; accountIds?: string[]; value: HistoryFilters; close(): void; apply(value: HistoryFilters): void;
+export default function ArchiveFilters({open, plans, accountId, accountIds, value, close, apply}: {
+  open: boolean; plans:boolean; accountId?: string; accountIds?: string[]; value: HistoryFilters; close(): void; apply(value: HistoryFilters): void;
 }) {
   const [draft, setDraft] = useState(value), [error, setError] = useState("");
+  const [more,setMore]=useState(moreRanges.some(item=>item.value===value.range));
   const [symbols, setSymbols] = useState<string[]>([]);
   const [symbolsLoading, setSymbolsLoading] = useState(true);
   const [symbolsError, setSymbolsError] = useState("");
@@ -79,6 +95,29 @@ export default function ArchiveFilters({open, accountId, accountIds, value, clos
       .finally(() => {if (!controller.signal.aborted) setSymbolsLoading(false);});
     return () => controller.abort();
   }, [open, accountId, accountIdsKey, scope, needsSymbols, retry]);
+  const planScope = plans && draft.group==="closed";
+  const countKey = JSON.stringify([accountId,accountIdsKey,scope,draft.symbol,planScope]);
+  const [preview,setPreview]=useState<{key:string;count:number}>();
+  useEffect(()=>{
+    setPreview(undefined);
+    if(!open || !accountId || !scope || (needsSymbols && (symbolsLoading || symbolsError)))return;
+    const controller=new AbortController();
+    const timer=setTimeout(()=>{
+      const query=new URLSearchParams(scope);
+      query.set("account_id",accountId);
+      if(needsSymbols && draft.symbol)query.set("symbol",draft.symbol);
+      if(planScope)query.delete("group");
+      else if(accountIdsKey)accountIdsKey.split(",").forEach(id=>query.append("account_ids",id));
+      query.set("limit",planScope?"1":"100");
+      const endpoint=planScope?"/trading/history/plans?":"/trading/archive/orders?";
+      void api<{items:unknown[];next_cursor:string|number|null;coverage?:{linked_orders:number}}>(endpoint+query,undefined,controller.signal)
+        .then(data=>{
+          const count=planScope?data.coverage?.linked_orders:data.next_cursor==null?data.items.length:undefined;
+          if(!controller.signal.aborted && count!=null)setPreview({key:countKey,count});
+        }).catch(()=>{ /* The optional count must not block applying filters. */ });
+    },250);
+    return ()=>{clearTimeout(timer);controller.abort();};
+  },[open,accountId,scope,needsSymbols,symbolsLoading,symbolsError,draft.symbol,planScope,accountIdsKey,countKey]);
   function change(patch: Partial<HistoryFilters>) {setDraft(old => ({...old, ...patch})); setError("");}
   function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -87,12 +126,21 @@ export default function ArchiveFilters({open, accountId, accountIds, value, clos
     if (needsSymbols && (symbolsLoading || symbolsError)) return;
     apply({...draft, symbol: draft.group === "cash" ? "" : draft.symbol});
   }
-  return <MobileSheet title="筛选历史记录" open={open} close={close}>
+  return <MobileSheet className="history-filter-sheet" title="筛选历史记录"
+    description={(plans && draft.group==="closed"?"已关联计划":"全部记录")+" · 按券商日期"} open={open} close={close}>
     <form className="archive-filter-form" onSubmit={submit}>
-      <FieldGroup>
-        <DataSelect label="记录类型" items={types} value={draft.group} onChange={group => change({group: group as HistoryFilters["group"]})} />
+      <div className="history-filter-fields">
+        <section><h3>记录类型</h3><HistoryChoice label="记录类型" items={types} value={draft.group} change={group => change({group: group as HistoryFilters["group"]})} /></section>
         {draft.group === "pending_history" && <FieldDescription>已撤销或已结束的挂单；当前有效挂单在「订单」中查看。</FieldDescription>}
-        <DataSelect label="时间范围" items={ranges} value={draft.range} onChange={range => change({range})} />
+        <section>
+          <div className="history-range-heading"><h3>时间范围</h3>
+            <button type="button" aria-expanded={more} onClick={()=>setMore(!more)}>
+              {more?"收起":moreRanges.find(item=>item.value===draft.range)?.label ?? "更多日期"}
+            </button>
+          </div>
+          <HistoryChoice label="时间范围" items={ranges} value={draft.range} change={range=>{change({range});setMore(false);}}/>
+          {more && <HistoryChoice label="更多日期" items={moreRanges} value={draft.range} change={range=>change({range})}/>}
+        </section>
         {draft.range === "year" && <DataInput label="年度" type="number" min="1900" max="9998" required inputMode="numeric" value={draft.year} onChange={event => change({year: event.target.value})} />}
         {draft.range === "custom" && <div className="archive-date-fields">
           <DataInput label="开始日期" type="date" required value={draft.start} max={draft.end || "9998-12-31"} onChange={event => change({start: event.target.value})} />
@@ -106,11 +154,11 @@ export default function ArchiveFilters({open, accountId, accountIds, value, clos
           {scope && !symbolsLoading && !symbolsError && !symbols.length && <FieldDescription>当前类型和时间范围内暂无交易品种。</FieldDescription>}
           {symbolsError && <FieldDescription role="alert">品种读取失败。<Button type="button" variant="ghost" onClick={() => setRetry(value => value + 1)}>重试</Button></FieldDescription>}
         </>}
-      </FieldGroup>
+      </div>
       {error && <p className="mobile-inline-error" role="alert">{error}</p>}
       <div className="archive-filter-actions">
-        <Button type="button" variant="outline" onClick={() => {setDraft(historyDefaults()); setError("");}}>重置</Button>
-        <Button type="submit" disabled={!!scope && needsSymbols && (symbolsLoading || !!symbolsError)}>应用</Button>
+        <Button type="button" variant="outline" onClick={() => {setDraft(historyDefaults()); setMore(false); setError("");}}>重置</Button>
+        <Button type="submit" aria-label="应用" disabled={!!scope && needsSymbols && (symbolsLoading || !!symbolsError)}>应用{preview?.key===countKey && " · "+preview.count+" 笔"}</Button>
       </div>
     </form>
   </MobileSheet>;

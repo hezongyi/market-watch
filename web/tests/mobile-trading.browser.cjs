@@ -701,8 +701,7 @@ const server = http.createServer(async (req, res) => {
  const settle = () => page.waitForTimeout(850);
  const filterHistory = async (kind) => {
   await trade.getByRole('button',{name:'筛选历史记录',exact:true}).click();
-  await dialog().getByRole('combobox',{name:'记录类型',exact:true}).click();
-  await page.getByRole('option',{name:kind,exact:true}).click();
+  await dialog().getByRole('button',{name:kind,exact:true}).click();
   await dialog().getByRole('button',{name:'应用',exact:true}).click();
   await expect(dialog()).toHaveCount(0);
  };
@@ -1981,7 +1980,7 @@ const server = http.createServer(async (req, res) => {
    await page.reload(); await trade.getByRole('tab',{name:'历史',exact:true}).click();
    const writesBeforeHistory=requests.filter(r=>r.method==='POST'&&r.path.startsWith('/api/trading/')).length;
    await trade.getByRole('button',{name:'按计划',exact:true}).click();
-   await expect(trade.getByText('3/3 笔历史订单已关联')).toBeVisible();
+   await expect(trade.getByText('1 个计划 · 3 笔')).toBeVisible();
    await expect(trade.getByText(/笔未关联/)).toHaveCount(0);
    await expect(trade.locator('.plan-history-card').first()).toContainText('EURUSD 审批计划');
    await screens('plans');
@@ -2307,6 +2306,35 @@ const server = http.createServer(async (req, res) => {
    ];
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
    await trade.getByRole('tab',{name:'历史',exact:true}).click();
+   if(process.env.MOBILE_HISTORY_LAYOUT){
+    await expect(trade.getByRole("button",{name:"按订单"})).toHaveAttribute("aria-pressed","true");
+    await trade.locator(".archive-filter-summary").click();
+    await dialog().getByRole("button",{name:"近30天"}).click();
+    await expect(dialog().getByRole("button",{name:"应用"})).toContainText("3 笔");
+    await dialog().getByRole("button",{name:"应用"}).click();
+    await expect(trade.locator(".archive-list-row")).toHaveCount(3);
+    await screens("history-orders");
+    await trade.getByRole("button",{name:"按计划"}).click();
+    await expect(trade.locator(".plan-history-card").first()).toBeVisible();
+    await screens("history-plans");
+    await trade.locator(".archive-filter-summary").click();
+    await expect(dialog().getByRole("button",{name:"应用"})).toContainText("3 笔");
+    await screens("history-choices");
+    for(const [label,days] of [["近7天",7],["近90天",90],["今年",0]]){
+     await dialog().getByRole("button",{name:label,exact:true}).click();
+     await dialog().getByRole("button",{name:"应用",exact:true}).click();
+     await expect(dialog()).toHaveCount(0);
+     await expect.poll(()=>{
+      const q=requests.filter(r=>r.path==="/api/trading/history/plans" && !r.query.limit).at(-1)?.query;
+      return days ? (Date.parse(q.end)-Date.parse(q.start))/86400000 : q.start.slice(5);
+     }).toBe(days||"01-01");
+     await trade.locator(".archive-filter-summary").click();
+    }
+    await close();
+    assert.deepEqual(errors,[]);
+    console.log("History layout and ranges passed");
+    return;
+   }
    await trade.getByRole('button',{name:'查看历史盈亏分布',exact:true}).click();
    await expect(dialog().locator('.archive-pnl-scope')).toContainText('全部时间');
    await expect(dialog().locator('.order-pnl-total > strong')).toHaveText('+573.00');
@@ -2316,8 +2344,7 @@ const server = http.createServer(async (req, res) => {
    await close();
    await filterHistory('已平仓');
    await trade.getByRole('button',{name:'筛选历史记录',exact:true}).click();
-   await dialog().getByRole('combobox',{name:'时间范围',exact:true}).click();
-   await page.getByRole('option',{name:'近30天',exact:true}).click();
+   await dialog().getByRole('button',{name:'近30天',exact:true}).click();
    await dialog().getByRole('button',{name:'应用',exact:true}).click();
    await expect(dialog()).toHaveCount(0);
    const summaryRequest=()=>requests.filter(request=>request.path==='/api/trading/archive/pnl').at(-1);
@@ -2333,26 +2360,26 @@ const server = http.createServer(async (req, res) => {
    await expect(trade.locator('.archive-list-row')).toContainText(['EURUSD','EURUSD']);
    await trade.getByRole('button',{name:'清除 EURUSD 品种筛选'}).click();
    await trade.getByRole('button',{name:'筛选历史记录',exact:true}).click();
-   await dialog().getByRole('combobox',{name:'时间范围',exact:true}).click();
-   await page.getByRole('option',{name:'自定义日期',exact:true}).click();
+   await dialog().getByRole("button",{name:"更多日期"}).click();
+   await dialog().getByRole('button',{name:'自定义日期',exact:true}).click();
    await dialog().getByLabel('开始日期').fill('2026-01-01');await dialog().getByLabel('结束日期').fill('2026-01-31');
    await dialog().getByRole('button',{name:'应用',exact:true}).click();
    await trade.getByRole('button',{name:'查看历史盈亏分布',exact:true}).click();
    const custom=summaryRequest();assert.equal(custom.query.start,'2026-01-01');assert.equal(custom.query.end,'2026-02-01');
    await close();
    await trade.getByRole('button',{name:'筛选历史记录',exact:true}).click();
-   await dialog().getByRole('combobox',{name:'记录类型',exact:true}).click();await page.getByRole('option',{name:'资金流水',exact:true}).click();
+   await dialog().getByRole('button',{name:'资金流水',exact:true}).click();
    await dialog().getByRole('button',{name:'应用',exact:true}).click();
    await trade.getByRole('button',{name:'查看历史盈亏分布',exact:true}).click();
    await expect(dialog()).toContainText('资金流水没有交易盈亏');await expect(dialog().getByRole('button',{name:'查看已平仓盈亏'})).toBeVisible();await close();
    await trade.getByRole('button',{name:'筛选历史记录',exact:true}).click();
-   await dialog().getByRole('combobox',{name:'记录类型',exact:true}).click();await page.getByRole('option',{name:'历史挂单',exact:true}).click();
+   await dialog().getByRole('button',{name:'历史挂单',exact:true}).click();
    await dialog().getByRole('button',{name:'应用',exact:true}).click();
    await trade.getByRole('button',{name:'查看历史盈亏分布',exact:true}).click();
    await expect(dialog()).toContainText('历史挂单没有已实现盈亏');await close();
    await trade.getByRole('button',{name:'筛选历史记录',exact:true}).click();
-   await dialog().getByRole('combobox',{name:'记录类型',exact:true}).click();await page.getByRole('option',{name:'已平仓',exact:true}).click();
-   await dialog().getByRole('combobox',{name:'时间范围',exact:true}).click();await page.getByRole('option',{name:'全部时间',exact:true}).click();
+   await dialog().getByRole('button',{name:'已平仓',exact:true}).click();
+   await dialog().getByRole('button',{name:'全部时间',exact:true}).click();
    await dialog().getByRole('button',{name:'应用',exact:true}).click();
    await trade.getByRole('button',{name:'查看历史盈亏分布',exact:true}).click();
    for(const theme of ['light','dark'])for(const width of [375,412])for(const font of [14,21])for(const layout of ['grid','area']){
@@ -2874,8 +2901,8 @@ const server = http.createServer(async (req, res) => {
   await expect(trade.getByText('已显示全部记录',{exact:true})).toBeVisible();
   await expect(trade.getByRole('button',{name:'更早记录'})).toHaveCount(0);
   await trade.getByRole('button',{name:'筛选历史记录'}).click();
-  await dialog().getByRole('combobox',{name:'时间范围'}).click();
-  await page.getByRole('option',{name:'指定年度',exact:true}).click();
+  await dialog().getByRole("button",{name:"更多日期"}).click();
+   await dialog().getByRole('button',{name:'指定年度',exact:true}).click();
   await dialog().getByLabel('年度',{exact:true}).fill('2026');
   await dialog().getByRole('combobox',{name:'交易品种',exact:true}).click();
   await expect(page.getByRole('option',{name:'全部品种',exact:true})).toBeVisible();
@@ -2888,8 +2915,7 @@ const server = http.createServer(async (req, res) => {
   await expect(trade.locator('.archive-filter-summary')).toHaveText('已平仓 · 2026年');
   await expect(trade.locator('.archive-symbol-chip')).toHaveText('EURUSD');
   await trade.getByRole('button',{name:'筛选历史记录'}).click();
-  await dialog().getByRole('combobox',{name:'记录类型',exact:true}).click();
-  await page.getByRole('option',{name:'历史挂单',exact:true}).click();
+  await dialog().getByRole('button',{name:'历史挂单',exact:true}).click();
   const symbolSelect=dialog().getByRole('combobox',{name:'交易品种',exact:true});
   await expect(symbolSelect).toBeEnabled(); await expect(symbolSelect).toContainText('全部品种');
   await symbolSelect.click();

@@ -5,7 +5,7 @@ import {Button} from "../components/ui/button";
 import MobileSheet from "../MobileSheet";
 import {api, errorMessage} from "../../api";
 import {decimalPlaces, displayDecimal, money} from "./format";
-import {historyQuery, historySummary, type HistoryFilters} from "./ArchiveFilters";
+import {historyQuery, type HistoryFilters} from "./ArchiveFilters";
 import { Profit } from "./TradingOrderList";
 import "./archive.css";
 import {PositionOrigin, type PositionInfo} from "./PositionOrigin";
@@ -94,8 +94,8 @@ export function ArchiveFacts({ order }: { order: ArchivedTrade }) {
   </div>;
 }
 
-export default function ArchivePanel({account, filters, refresh, online, active, surface, openChart, openPlan, monthly, clearMonth, clearSymbol}:{
-  monthly?:MonthlySelection; clearMonth():void; clearSymbol():void; account:Account; filters:HistoryFilters; refresh:number; online:boolean; active:boolean;
+export default function ArchivePanel({account, filters, refresh, online, active, surface, openChart, openPlan, monthly, clearMonth}:{
+  monthly?:MonthlySelection; clearMonth():void; account:Account; filters:HistoryFilters; refresh:number; online:boolean; active:boolean;
   surface:RefObject<HTMLDivElement|null>; openChart(t:ArchivedTrade):void; openPlan(id:string):void;
 }) {
   const query = monthly ? new URLSearchParams({year:String(monthly.year),month:String(monthly.month),mode:monthly.mode}) : historyQuery(filters);
@@ -168,13 +168,8 @@ export default function ArchivePanel({account, filters, refresh, online, active,
   }, [account.id, selected?.id, selected?.account_id, online, active]);
   return <section className="archive-panel" aria-label="历史记录">
     {monthly && <><Button variant="outline" onClick={clearMonth} aria-label="清除月份筛选">{monthly.year}年{monthly.month}月 · {monthly.mode==="equity"?"当月相关订单":"当月已平仓"}<X data-icon="inline-end"/></Button>{monthly.mode==="equity"&&<p className="monthly-related-note">列表金额为整笔已实现盈亏，并非当月贡献。</p>}</>}
-    {!monthly && <div className="archive-filter-summary-row">
-      <p className="archive-filter-summary" title={historySummary({...filters,symbol:""})}>{historySummary({...filters,symbol:""})}</p>
-      {!filters.symbol && <small>券商时间</small>}
-      {filters.symbol&&<Button variant="outline" className="archive-symbol-chip" onClick={clearSymbol} aria-label={`清除 ${filters.symbol} 品种筛选`}>{filters.symbol}<X data-icon="inline-end" aria-hidden="true"/></Button>}
-    </div>}
     {!!totals?.closed_count && page.loaded && <div className="archive-realized">
-      <span><b>{totals.unknown_count?"已知盈亏":totals.source_pl_count?"已实现盈亏":"已实现净盈亏"}</b>
+      <span><b>{totals.unknown_count?"已知盈亏":totals.source_pl_count?"已实现盈亏":"本期净盈亏"}</b>
         <small>{totals.closed_count} 笔{totals.unknown_count>0&&" · "+totals.unknown_count+" 笔金额待核对"}
           {totals.source_pl_count>0&&" · 含来源盈亏"}{totals.unresolved_time_count>0&&" · 未计时间不明记录"}</small></span>
       <strong>{totals.unknown_count===totals.closed_count?"待核对":<Profit value={totals.total}/>}</strong>

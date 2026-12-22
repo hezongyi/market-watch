@@ -95,6 +95,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const [accounts, setAccounts] = useState<Account[]>(session.accounts), [accountId, setAccountId] = useState(session.selected);
   const preferredAccount = useRef(session.selected);
   const [monthlySelection, setMonthlySelection] = useState<MonthlySelection>();
+  const [historyPlans,setHistoryPlans] = useState(false);
   const [historyFilters, setHistoryFilters] = useState<HistoryFilters>(historyDefaults);
   const [archivePnlOpen, setArchivePnlOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false), [filterOpening, setFilterOpening] = useState(0);
@@ -178,7 +179,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
     setAccountId(id); setPnlOpen(false); setArchivePnlOpen(false); setOrderSymbol(""); setSheetOpen(false); setSheet(undefined); closeAccounts();
     setDirectAccountId("");
     setPlanEditor(undefined); planListScroll.current = undefined;
-    setMonthlySelection(undefined); setHistoryFilters(historyDefaults()); setFiltersOpen(false); setTab("overview"); setExpanded(false);
+    setMonthlySelection(undefined); setHistoryPlans(false); setHistoryFilters(historyDefaults()); setFiltersOpen(false); setTab("overview"); setExpanded(false);
   }
   useEffect(() => { if (surface.current) surface.current.scrollTop = 0; }, [accountId, tab]);
   useLayoutEffect(() => {
@@ -514,7 +515,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
           {!orderSymbol && account.page?.next_order_offset != null && <Button variant="outline" disabled={snapshotPageBusy || !online} onClick={() => void moreOrders(account.page?.next_order_offset)}>更多订单</Button>}
         </TabsContent>
         <TabsContent value="events">
-          <TradingHistoryPanel key={account.id} account={account} filters={historyFilters} monthly={monthlySelection} clearMonth={() => setMonthlySelection(undefined)} clearSymbol={()=>setHistoryFilters(old=>({...old,symbol:""}))} active={!route && tab === "events" && !filtersOpen && !accountsOpen && !archivePnlOpen} surface={surface} refresh={refresh} online={online} openPlan={openPlanHistory} openChart={trade => {
+          <TradingHistoryPanel plans={historyPlans} setPlans={setHistoryPlans} openFilters={openFilters} key={account.id} account={account} filters={historyFilters} monthly={monthlySelection} clearMonth={() => setMonthlySelection(undefined)} clearSymbol={()=>setHistoryFilters(old=>({...old,symbol:""}))} active={!route && tab === "events" && !filtersOpen && !accountsOpen && !archivePnlOpen} surface={surface} refresh={refresh} online={online} openPlan={openPlanHistory} openChart={trade => {
             historyReturnScroll.current = surface.current?.scrollTop ?? 0;
             openChart(trade);
           }}/>
@@ -525,10 +526,10 @@ export default function TradingPage({ online, target, session, openChart }: { on
       </Tabs>
     </div>
     {account && !archived && <OrderPnlSheet key={account.id} open={pnlOpen} close={() => setPnlOpen(false)} orders={pnl.orders} complete={pnl.complete} snapshotComplete={pnl.snapshotComplete && !expanded} outdated={pnl.outdated || !online || stale || account.blockers.some(blocker => ["SNAPSHOT_STALE", "BRIDGE_OFFLINE"].includes(blocker))} observedAt={pnl.observedAt} error={pnl.error} retry={pnl.retry} currency={account.identity.currency} selected={orderSymbol} select={symbol => {setOrderSymbol(symbol); setPnlOpen(false); if (surface.current) surface.current.scrollTop = 0;}} />}
-    {account&&<ArchivePnlSheet key={account.id} open={archivePnlOpen} close={()=>setArchivePnlOpen(false)} account={account} filters={historyFilters}
+    {account&&<ArchivePnlSheet plans={historyPlans && historyFilters.group==="closed" && !account.archive_account_ids} key={account.id} open={archivePnlOpen} close={()=>setArchivePnlOpen(false)} account={account} filters={historyFilters}
       select={symbol=>{setHistoryFilters(old=>({...old,symbol}));setArchivePnlOpen(false);if(surface.current)surface.current.scrollTop=0;}}
       changeGroup={()=>setHistoryFilters(old=>({...old,group:"closed"}))}/>}
-    <ArchiveFilters accountId={account?.archive_account_ids?.[0] ?? account?.id} accountIds={account?.archive_account_ids} key={filterOpening} open={filtersOpen} value={historyFilters} close={() => setFiltersOpen(false)} apply={value => {setMonthlySelection(undefined); setHistoryFilters(value); setFiltersOpen(false); if (surface.current) surface.current.scrollTop = 0;}} />
+    <ArchiveFilters plans={historyPlans && !monthlySelection && !account?.archive_account_ids} accountId={account?.archive_account_ids?.[0] ?? account?.id} accountIds={account?.archive_account_ids} key={filterOpening} open={filtersOpen} value={historyFilters} close={() => setFiltersOpen(false)} apply={value => {setMonthlySelection(undefined); if(value.group!=="closed" || monthlySelection)setHistoryPlans(false); setHistoryFilters(value); setFiltersOpen(false); if (surface.current) surface.current.scrollTop = 0;}} />
     {route && <PlanFullPage entryKey={location.key} positions={planScroll.current} back={backFromPlan} busy={busy} dirty={dirty} allowNavigation={allowPlanNavigation}
       title={ruleHeader?.title && allowedToView ? ruleHeader.title+"规则" : (route.page === "manage" ? undefined : planPageTitles[route.page]) || (plan && allowedToView ? plan.spec.title : "计划详情")}
       subtitle={account && allowedToView ? <div className="trading-plan-subtitle">

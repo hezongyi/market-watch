@@ -28,6 +28,7 @@ export default function PlanHistoryPanel({account,filters,active,online,refresh,
   const [cursor,setCursor]=useState(0),[retry,setRetry]=useState(0);
   const previousRefresh=useRef(refresh);
   const dateQuery=historyQuery({...filters,group:"closed"});
+  dateQuery.delete("group");
   const serial=new URLSearchParams(dateQuery); serial.set("account_id",account.id);
   const scope=serial.toString();
   const lastScope=useRef(scope);
@@ -57,19 +58,17 @@ export default function PlanHistoryPanel({account,filters,active,online,refresh,
   },[active,online,refresh,account.id,serial.toString(),cursor,retry]);
   const coverage=result?.coverage;
   return <section className="plan-history-panel" aria-label="按计划查看历史">
-    {coverage&&<div className="plan-history-coverage" role="status">
-      <header><strong>已关联净盈亏 · {account.identity.currency}</strong>
+    {coverage&&<>
+      <div className="archive-realized" role="status">
+        <span><b>已关联净盈亏</b><small>{coverage.plans_with_linked_orders} 个计划 · {coverage.linked_orders} 笔</small></span>
         <strong className="history-net" data-sign={result?.net_complete&&result.net?Math.sign(Number(result.net)):0}>
           {result?.net_complete&&result.net?(Number(result.net)>0?"+":"")+money(result.net):"净额待核对"}
-        </strong></header>
-      <span>{coverage.linked_orders}/{coverage.closed_orders} 笔历史订单已关联</span>
-      {(coverage.unlinked_orders>0||coverage.ambiguous_orders>0)&&<small>
-        {coverage.unlinked_orders>0&&`${coverage.unlinked_orders} 笔未关联`}
-        {coverage.unlinked_orders>0&&coverage.ambiguous_orders>0&&" · "}
-        {coverage.ambiguous_orders>0&&`${coverage.ambiguous_orders} 笔归属不明确，未计入计划`}
+        </strong>
+      </div>
+      {(coverage.unlinked_orders>0||coverage.ambiguous_orders>0)&&<small className="plan-history-note">
+        {[coverage.unlinked_orders>0 && coverage.unlinked_orders+" 笔未关联",coverage.ambiguous_orders>0 && coverage.ambiguous_orders+" 笔归属不明确"].filter(Boolean).join(" · ")}，未计入计划净额。
       </small>}
-      <small>按平仓明细去重。转交后的同一笔交易可出现在多个计划中。</small>
-    </div>}
+    </>}
     {error&&<div className="plan-history-error" role="alert">{error}<Button variant="outline" onClick={()=>setRetry(value=>value+1)}>重试</Button></div>}
     {!loading&&!error&&!result?.items.length&&<p className="trading-empty">当前筛选条件下没有能可靠关联到计划的历史订单。</p>}
     {result?.items.map(plan=><article className="plan-history-card" key={plan.plan_id}>
@@ -83,6 +82,7 @@ export default function PlanHistoryPanel({account,filters,active,online,refresh,
       </button>
     </article>)}
     {loading&&<div className="plan-history-loading"><LoaderCircle aria-label="正在读取计划历史"/></div>}
+    {!!result?.items.length && result.next_cursor==null && <small className="history-end">已显示全部记录</small>}
     {result?.next_cursor!=null&&!loading&&<Button variant="outline" onClick={()=>setCursor(result.next_cursor!)}>更多计划历史</Button>}
   </section>;
 }
