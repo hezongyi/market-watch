@@ -65,7 +65,10 @@ export type RuleFact = {defensive?:boolean;portion?:{number:number;count:number;
   side:string;comparison:string;level:string;quote?:string;observed_at?:number;progress_r?:string;reason?:string;command_id?:string};
 export type ManualImpact = {impact_digest?:string;manual_impacts?:{step_id:string;ticket:string;manager_title:string;version:number;skipped:{module:string}[]}[]};
 type EntrySummary = {text:string; basis:string; side:string; symbol:string; timeframe?:string|null; trigger:string; deadline?:number|null};
+type AllocationAmounts = { baseline:string; confirmed:string; pending:string; remaining:string; other_closed:string; verified:boolean };
 export type Plan = {
+  allocation?:AllocationAmounts & { count:number; completed:number; reserved:number; conditions:number;
+    members:(AllocationAmounts & {ticket:string;position_id:string;sl?:string|null;schedule:string[]})[] };
   entry_summary?:EntrySummary|null;
   approved_entry_summary?:EntrySummary|null;
   account_id?: string;

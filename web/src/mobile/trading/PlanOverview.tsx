@@ -88,6 +88,30 @@ function portionSummary(rule:RuleFact) {
     .map(k=>names[k]+" "+displayDecimal(progress[k],2)+" 手").join(" · ");
 }
 
+export function AllocationSummary({plan}:{plan:Plan}) {
+  const a=plan.allocation;
+  if(!a)return null;
+  const lots=(value:string)=>displayDecimal(value,2);
+  const amounts=(item:typeof a | (typeof a.members)[number])=>[
+    "基准 "+lots(item.baseline),"已平 "+lots(item.confirmed),
+    item.verified && Number(item.other_closed)>0 && "其他退出 "+lots(item.other_closed),
+    Number(item.pending)>0 && "待核对 "+lots(item.pending),
+    item.verified ? "剩余 "+lots(item.remaining) : "余量待核对",
+  ].filter(Boolean).join(" · ");
+  return <details className="oms-allocation" aria-label="分批退出汇总">
+    <summary>
+      <span><strong>分批退出 · {a.completed}/{a.count} 份已完成</strong><ChevronRight size={18} aria-hidden="true"/></span>
+      <small>{amounts(a)}（手）</small>
+    </summary>
+    <small>{a.conditions} 条条件 · 已预留 {a.reserved} 份</small>
+    {a.members.map(item=><div key={item.position_id}>
+      <strong>#{item.ticket}</strong>{item.sl && <small> · 止损 {price(item.sl)}</small>}
+      <small>{amounts(item)}（手）</small>
+      {!!item.schedule.length && <small>各份手数 · {item.schedule.map(lots).join(" / ")}</small>}
+    </div>)}
+  </details>;
+}
+
 export function PortionList({plan,navigate}:Pick<Props,"plan"|"navigate">) {
   const allocations=(plan.rules??[]).filter(r=>r.portion).sort((a,b)=>a.portion!.number-b.portion!.number);
   if(!allocations.length)return null;
@@ -156,6 +180,7 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
           {pnl==null?"待核对":(pnl>0?"+":"")+money(pnl.toFixed(2))}</strong></span><ChevronRight size={15}/>
       </button>
     </section>}
+    <AllocationSummary plan={plan}/>
     <div className="spread"><strong>计划规则</strong>{orders.length>1?
       <MobileSelect label="查看持仓规则" value={ticket} onChange={select} items={orders.map(o=>({value:o.ticket,label:"#"+o.ticket}))}/>:
       <small>当前 v{plan.approved_version}</small>}</div>

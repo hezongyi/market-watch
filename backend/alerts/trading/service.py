@@ -564,6 +564,10 @@ def plan_view(db, row, *, with_broker_review=True):
                            if approved.spec.get("split_entry") and o["status"] == "pending"]
                 review["broker_review"]["orders"] = pending + [by_ticket[p.ticket] for p in owned
                     if p.ticket in by_ticket and same_order(p, by_ticket[p.ticket], openings)]
+        if approved and any(s.get("portions") for s in steps):
+            from .portions import summary as portion_summary
+            if allocation := portion_summary(db,account_row,row,steps,conditions,owned,review["broker_review"]):
+                review["allocation"] = allocation
         if approved and approved.spec.get("split_entry"):
             from .pending_entry import split_status
 

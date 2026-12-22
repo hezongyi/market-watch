@@ -7,7 +7,7 @@ import PlanHoldings from "./PlanHoldings";
 import { confirmInitial } from "./trading";
 import ManualReview, { requiresImpactCheck } from "./ManualReview";
 import type { ManualImpact, PendingAmendment, TradingSession } from "./trading";
-import PlanOverview, { PlanDetailLinks, PlanRuleDetail, PortionList } from "./PlanOverview";
+import PlanOverview, { AllocationSummary, PlanDetailLinks, PlanRuleDetail, PortionList } from "./PlanOverview";
 import ExitReceipts from "./ExitReceipts";
 import PlanTemplates from "./PlanTemplates";
 import { useEffect, useRef, useState } from "react";
@@ -429,6 +429,7 @@ export default function TradingPlanSheet({ cached,online,page,params,footer,sour
       </div>
     </section>}
 
+    {!overview && <AllocationSummary plan={plan}/>}
     {review && !unbound && <div className="trading-review plan-sheet-review">
       {Object.entries(review.quantity_difference).map(([ticket, lots]) => <p role="alert" key={ticket}>#{ticket} 数量待核对，差额 {lots} 手</p>)}
       {Object.keys(review.protection_conflicts).map(ticket => <p role="alert" key={ticket}>#{ticket} 保护与确认值不一致</p>)}

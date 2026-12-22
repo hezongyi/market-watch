@@ -318,3 +318,87 @@ def settled(db, row):
                 or Decimal(cmd.payload["lots"]) != Decimal(item["close_lots"])):
             return False
     return True
+
+
+def summary(db, acct, plan, steps, conditions, owned, review):
+    """Read account-scoped fill links once per logical holding, including prior versions."""
+    from ..capabilities.context import CapabilityError
+
+    candidates = [s for s in steps if s.get("portions")]
+    if not candidates:
+        return None
+    first = candidates[0]
+    states = {row.step_id:row.evidence for row in conditions}
+    bindings = [states.get(alias,{}) for alias in first["targets"]]
+    if any(not row.get("position_id") for row in bindings):
+        return None
+    members = {row["position_id"]:row for row in bindings}
+    root = digest(sorted(members))
+    count = first["portions"]
+    current = {p.id:p for p in owned}
+    moved = any(row.get("transferred_to") for row in bindings)
+    if moved or plan.state in {"transferred","released"} or (plan.state=="archived" and
+            db.scalar(select(m.Event.id).where(m.Event.account_id==acct.id,m.Event.plan_id==plan.id,
+                m.Event.kind.in_({"position_transferred","management_released"})).limit(1))):
+        # A previous owner must not expose later managers' orders.
+        return None
+    _, parts, _ = history(db,acct,root)
+    if parts and parts[0]["count"] != count:
+        return None
+    commands = {}
+    if parts:
+        requests = {"batch:"+digest([acct.id,part["scope"],part["number"],pid]):(part["number"],pid)
+                    for part in parts for pid in members}
+        for cmd,linked in db.execute(select(m.Command,m.PositionOrder.position_id).outerjoin(m.PositionOrder,
+                (m.PositionOrder.command_id==m.Command.id) & (m.PositionOrder.account_id==acct.id))
+                .where(m.Command.account_id==acct.id,m.Command.request_id.in_(requests))):
+            number,pid = requests[cmd.request_id]
+            commands[number,pid] = (cmd,linked)
+    totals = dict(baseline=Decimal(0),confirmed=Decimal(0),pending=Decimal(0),
+                  remaining=Decimal(0),other_closed=Decimal(0))
+    orders = {o["ticket"]:o for o in review["orders"]}
+    contract = next((r for r in (acct.snapshot or {}).get("instruments",[])
+                     if r["symbol"]==first["intent"]["symbol"] and r["version"]==first["intent"]["rule_version"]),None)
+    complete = set()
+    details = []
+    for pid,binding in members.items():
+        position = current.get(pid) or db.get(m.Position,pid)
+        if not position or position.account_id != acct.id:
+            return None
+        baseline = Decimal(parts[0]["baseline"][pid] if parts else
+                           binding.get("portion_basis") or binding["anchor"]["lots"])
+        confirmed = pending = Decimal(0)
+        for part in parts:
+            index = part["number"],pid
+            if index not in commands:
+                continue
+            cmd,linked = commands[index]
+            amount = Decimal(cmd.payload["lots"])
+            if cmd.state=="succeeded" and linked==pid and amount==Decimal(part["amounts"][pid]):
+                confirmed += amount
+                complete.add(index)
+            elif cmd.state not in {"expired","rejected"}:
+                pending += amount
+        order = orders.get(position.ticket)
+        remaining = Decimal(position.remaining_lots)
+        reconciled = review["complete"] and not (acct.snapshot or {}).get("reconcile_next_snapshot")
+        verified = reconciled and (
+            (position.status=="closed" and not remaining and not order) or
+            (pid in current and position.status=="open" and order and Decimal(order["lots"])==remaining))
+        other = baseline-confirmed-remaining
+        amounts = dict(baseline=baseline, confirmed=confirmed, pending=pending,remaining=remaining,other_closed=other)
+        for key,value in amounts.items():
+            totals[key] += value
+        schedule = []
+        if contract:
+            try:
+                schedule = [str(value) for value in quantities(baseline,count,contract)]
+            except CapabilityError:
+                pass
+        details.append(dict(ticket=position.ticket,position_id=pid,sl=order["sl"] if order and verified else None,
+                            verified=bool(verified and other>=0 and not pending),schedule=schedule,
+                            **{k:str(v) for k,v in amounts.items()}))
+    finished = sum(all((part["number"],pid) in complete for pid in members) for part in parts)
+    return dict(count=count,conditions=len(candidates),reserved=len(parts),completed=finished,
+                verified=all(item["verified"] for item in details),members=details,
+                **{k:str(v) for k,v in totals.items()})
