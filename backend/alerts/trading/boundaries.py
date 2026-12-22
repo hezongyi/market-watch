@@ -134,6 +134,8 @@ def observe(db, acct, plan, step, anchor, at):
                        live_level=live_level, previous=previous, quote=quote, elapsed=elapsed,
                        side="bid" if anchor["order_type"]=="buy" else "ask")
     if hit:
+        if step.module=="add":
+            hit["execution_deadline"] = hit["observed_at"] + 300000
         hit.update(source="boundary_v1", basis=policy.basis, confirmation=policy.confirmation,
                    revision_id=source.revision_id, timeframe=source.timeframe, bar_end=bar["end"])
         new["hit"] = hit

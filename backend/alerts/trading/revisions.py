@@ -365,6 +365,11 @@ def review(db, acct, plan):
                 if step.module == "exit":
                     check["lots"] = cmd.payload["lots"]
                 continue
+            if step.portions:
+                from .portions import quantities
+                amounts = quantities(remaining, step.portions, contract(acct,step.intent))
+                check.update(state="waiting", lots=str(amounts[0]), schedule=[str(v) for v in amounts])
+                continue
             remaining = check_action(acct, at, anchor, order, step, remaining, completed, check, result, db=db)
     except CapabilityError as err:
         issues.append(err.code)
@@ -438,6 +443,8 @@ def apply(db, acct, plan, q):
                 target_id=pos.group_id if item["module"] == "entry" else pos.id,
                 position_id=pos.id, generation=1, original_version=source.version,
                 version=plan.version, command_id=item["command_id"], evidence=evidence))
+    from .protection import inherit_progress
+    inherit_progress(db, plan, spec, (plan.id, plan.approved_version))
     revision.approved_at = at
     plan.approved_version = plan.version
     if plan.state != "paused_entries":

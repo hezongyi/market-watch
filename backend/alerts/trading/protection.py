@@ -85,6 +85,8 @@ def review(db, acct, step, anchor, order, rule, at, check):
     policy = c.managed_exit.protection
     if not c.market:
         fail("SOURCE_BINDING_CHANGED", "保护缺少自建行情")
+    if (policy.start=="r" or policy.mode=="lock") and anchor.get("risk_basis")=="unknown":
+        fail("ORIGINAL_R_UNKNOWN","保护需要原始风险")
     check.update(state="waiting", stop=order["sl"], current_tp=order["tp"],
                  protection=policy.model_dump(exclude_none=True))
     if policy.once_at and nth_close(db, acct, c.managed_exit.candle, anchor, policy.once_at, at):
@@ -112,6 +114,8 @@ def candidate(db, acct, plan, step, pos, order, rule, identity, at):
     if not c.market:
         fail("SOURCE_BINDING_CHANGED", "缺少获批行情")
     sign = side(pos.anchor)
+    if (policy.start=="r" or policy.mode=="lock") and pos.anchor.get("risk_basis")=="unknown":
+        fail("ORIGINAL_R_UNKNOWN","保护需要原始风险")
     once = bool(policy.once_at or policy.mode in {"lock", "cost"})
     key = "protection:" + identity
     def read(name):
@@ -125,7 +129,8 @@ def candidate(db, acct, plan, step, pos, order, rule, identity, at):
         if at >= result["execution_deadline"]:
             fail("EXIT_WINDOW_MISSED", "一次保护已超过执行期限")
     else:
-        start = db.get(m.Revision, (plan.id, plan.approved_version)).approved_at
+        start = max(db.get(m.Revision, (plan.id, plan.approved_version)).approved_at,
+                    pos.anchor.get("filled_at_utc") or 0)
         facts = {"revision_id": c.market.revision_id, "mode": policy.mode}
         args = {}
         if policy.mode != "candle" or policy.start != "immediate":
@@ -234,3 +239,38 @@ def observe_inflight(db, acct, plans, at):
             except CapabilityError:
                 # Dispatch rechecks all inputs and reports a blocked action after reconciliation.
                 continue
+
+
+def inherit_progress(db, plan, spec, previous):
+    """An unchanged rule on the same holding keeps its sample and execution state."""
+    if not previous:
+        return
+    prior = db.get(m.Revision, previous)
+    from .schemas import PlanSpec
+
+    by_id = {s.rule_id:s for s in PlanSpec.model_validate(prior.spec).steps if s.rule_id}
+    db.flush()
+    for step in spec.steps:
+        old = by_id.get(step.rule_id)
+        if not old or not (step.portions or step.condition.kind in {"protection_v1","boundary_v1"}):
+            continue
+        row = db.get(m.ConditionState, (*previous, old.id))
+        if not row:
+            continue
+        prior_binding = db.get(m.ConditionState, (*previous, old.trigger or old.intent.position_step))
+        current = db.get(m.ConditionState, (plan.id, plan.version, step.trigger or step.intent.position_step))
+        if not prior_binding or not current or not current.evidence.get("position_id") or (
+                prior_binding.evidence.get("position_id")!=current.evidence["position_id"]):
+            continue
+        data = row.evidence
+        if data.get("portion") and not data.get("consumed"):
+            fail("RECONCILIATION_REQUIRED","分批退出仍待核实")
+        fields = {k:data[k] for k in ("extreme","trail","boundary","consumed","confirmed","portion","targets",
+                                      "command_id","reason") if k in data}
+        if not fields:
+            continue
+        dest = db.get(m.ConditionState,(plan.id,plan.version,step.id))
+        if dest:
+            dest.evidence = {**fields, **dest.evidence}
+        else:
+            db.add(m.ConditionState(plan_id=plan.id,version=plan.version,step_id=step.id,evidence=fields))

@@ -395,6 +395,7 @@ def accept_batch(db, acct, plan, revision, check):
 
     at, batch = now_ms(), uid()
     sources = set()
+    origins = set()
     spec = PlanSpec.model_validate(revision.spec)
     new_group = None
     for alias, item in check["holdings"].items():
@@ -402,6 +403,7 @@ def accept_batch(db, acct, plan, revision, check):
         if item["position_id"]:
             pos = db.get(m.Position, item["position_id"])
             prior = db.get(m.Assignment, (acct.id, pos.id, item["generation"]))
+            origins.add((prior.plan_id, prior.version))
             released = prior.ended_at is not None
             if not released:
                 prior.ended_at = at
@@ -435,6 +437,9 @@ def accept_batch(db, acct, plan, revision, check):
             db.add(m.ConditionState(plan_id=plan.id, version=plan.version, step_id=action["step_id"],
                 evidence=dict(confirmed=True, consumed=True, command_id=action.get("command_id"), handoff_id=batch)))
     db.flush()
+    from .protection import inherit_progress
+    for origin in origins:
+        inherit_progress(db, plan, spec, origin)
     for pid in sorted(sources):
         if not db.scalar(select(m.Assignment.position_id).where(m.Assignment.plan_id == pid,
                 m.Assignment.account_id == acct.id, m.Assignment.ended_at.is_(None))):

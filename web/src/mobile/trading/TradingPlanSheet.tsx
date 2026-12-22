@@ -1,3 +1,4 @@
+import { stopSummary } from "./StopFields";
 import { entryEstimate, useEntryRemaining } from "./entryReview";
 import { restoreEntry } from "./entryDraft";
 import CompletedPlan from "./CompletedPlan";
@@ -48,6 +49,13 @@ function conditionText(step: Spec["steps"][number]) {
   }
   if (c?.managed_exit) {
     const {candle,execute_at,after_bars,below_r,window_minutes}=c.managed_exit;
+    const p=c.managed_exit.protection,b=c.managed_exit.boundary;
+    if (p) return [candle?.timeframe,p.start==="immediate"?"立即启动":p.start==="r"?`盈利达到 ${c.threshold}R`:
+      `价格 ${p.start==="above"?"≥":"≤"} ${c.threshold}`,stopSummary(p),candle?"30 分钟内":"30 秒内"].filter(Boolean).join(" · ");
+    if (b) return [candle?.timeframe,b.basis==="trend"?"趋势线":b.basis==="price"?b.price:"SMA9",
+      b.direction==="above"?"向上":"向下",{touch:"触线",cross:"盘中穿越",close:"收盘确认",retest:`确认后 ${b.retest_bars??3} 根内回踩`}[b.confirmation],
+      b.stop==="entry"?"移至入场价":b.stop==="fixed"?"收紧至 "+b.target:b.stop==="lock"?`锁定 ${b.target}R`:
+        step.module==="add"?"市价加仓":"市价退出",b.confirmation==="close"?step.module==="add"?"5 分钟内":"30 分钟内":"30 秒内"].filter(Boolean).join(" · ");
     return [candle?.timeframe,triggerNames[c.kind],c.threshold,execute_at && displayTime(execute_at),
       after_bars && `第 ${after_bars} 根`,below_r && `低于 ${below_r}R`,
       `窗口 ${window_minutes ?? 30} 分钟`].filter(Boolean).join(" · ");
@@ -98,7 +106,7 @@ export function PlanSummary({ spec, remaining, showTitle = true }: { spec: Spec;
         {step.module==="add"&&<div><dt>同向加仓</dt><dd>{step.requires_break_even?"仅原仓保本后":"无需保本"} · {step.intent.sizing==="risk_budget_usd_v1"?"按风险计算，上限见数量":"固定手数"}</dd></div>}
         {!!step.targets?.length&&<div><dt>退出范围</dt><dd>整组 · 最多 {step.targets.length} 笔</dd></div>}
         {!step.condition?.capture && step.intent.order_type && <div><dt>方向</dt><dd>{entryTypeLabel(step)}</dd></div>}
-        <div><dt>{step.intent.sizing === "risk_budget_usd_v1" ? "手数上限" : "数量"}</dt><dd>{step.intent.close_remaining ? "全部已核实余仓" : step.intent.original_fraction ? `原始仓位的 ${Number(step.intent.original_fraction) * 100}%（按最小步长向下取整）` : step.intent.lots ? `${step.intent.lots} 手` : "保持原数量"}</dd></div>
+        <div><dt>{step.intent.sizing === "risk_budget_usd_v1" ? "手数上限" : "数量"}</dt><dd>{step.portions?`平 1 份 · 共 ${step.portions} 份 · 末份清余量`:step.intent.original_fraction?.includes("/")?"原仓 "+step.intent.original_fraction:step.intent.close_remaining ? "全部已核实余仓" : step.intent.original_fraction ? `原始仓位的 ${Number(step.intent.original_fraction) * 100}%（按最小步长向下取整）` : step.intent.lots ? `${step.intent.lots} 手` : "保持原数量"}</dd></div>
         {step.module === "protection" && step.intent.tp != null && <div><dt>券商止盈</dt><dd>{Number(step.intent.tp) ? `${step.intent.tp} · 整张票全部余仓` : "清除"} · 保留现有止损</dd></div>}
         {step.retain_broker_tp && <div><dt>券商止盈</dt><dd>保留已有 TP</dd></div>}
         {step.target_lots && <div><dt>每笔手数</dt><dd>{Object.values(step.target_lots).map(v=>`${price(v)} 手`).join(" / ")}</dd></div>}

@@ -88,7 +88,7 @@ function addSummary(recipe?: Recipe) {
 function exitSummary(recipe?: Recipe) {
   const steps = recipe?.body.steps.filter(s => s.module === "exit" && s.intent.action === "close") ?? [];
   if (!steps.length) return "未设置";
-  return steps.map(step => step.intent.close_remaining
+  return steps.map(step => step.portions?`平 1 份 · 共 ${step.portions} 份`:step.intent.original_fraction==="1/3"?"平原仓 1/3":step.intent.close_remaining
     ? `${templateThreshold(step)} 平清余仓`
     : `${templateThreshold(step)} 平原仓 ${Math.round(Number(step.intent.original_fraction || 0) * 100)}%`).join(" · ");
 }
@@ -251,12 +251,18 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
     edit(setSymbol, value);
     setSpread(defaults[value]?.spread || "");
     setDeviation(defaults[value]?.deviation || "");
-    if (!symbol) return;
+    const source=account.exit_sources?.[value];
+    if (!symbol) {
+      setRules(rebindRules(rules,source));
+      return;
+    }
     setTarget("");
     setSl("");
     setTp("");
     setLots("0.1");
-    setRules(rules.map(rule => ({ ...rule, value: rule.unit === "r" ? rule.value : "",
+    setRules(rules.map(rule => ({ ...rule, value: rule.unit === "r" || rule.managed_exit?.protection?.start==="r" ? rule.value : "",
+      ...(rule.managed_exit?.candle?{managed_exit:{...rule.managed_exit,points:undefined,candle:source?
+        {...source,timeframe:rule.managed_exit.candle.timeframe}:undefined}}:{}),
       ...(rule.action === "stop" ? { stop: "" } : {}) })));
     if (scale) setScale({ ...scale, stop: "", threshold: scale.unit === "r" ? scale.threshold : "" });
   }
@@ -736,7 +742,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
             选择原仓并设置加仓
           </Button> : capture ? <p className="more-description">回撤捕捉成交后，可为持仓另设加仓规则。</p> : !side ?
             <p className="more-description">请先选择持仓方向。</p> :
-            <ScaleInRules key={symbol + side + String(!!scale)} order={{ symbol, order_type: side, open_price: target, position: { initial_sl: sl } }}
+            <ScaleInRules source={signalSource} key={symbol + side + String(!!scale)} order={{ symbol, order_type: side, open_price: target, position: { initial_sl: sl } }}
               disabled={busy} valueAtStart={scale} change={editScale} />}
         </PlanModule>
         <PlanRuleModule name="exit" rules={rules} change={editRules}

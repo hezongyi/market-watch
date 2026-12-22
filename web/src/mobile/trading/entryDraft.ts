@@ -13,8 +13,8 @@ export function restoreEntry(plan?:Plan) {
   let scale:ScaleIn|undefined;
   if (add) {
     if (!spec.add_deadline || !spec.group_budget_usd || add.trigger!==entry.id ||
-        !add.condition?.threshold || !add.intent.sl || !add.intent.lots || add.after) return;
-    scale={threshold:add.condition.threshold, unit:add.condition.source==="mt4_r_v1"?"r":"price",
+        (!add.condition?.threshold && add.condition?.kind!=="boundary_v1") || !add.intent.sl || !add.intent.lots || add.after) return;
+    scale={threshold:add.condition?.threshold??"", curve:add.condition?.managed_exit, unit:add.condition?.managed_exit?"trend":add.condition?.source==="mt4_r_v1"?"r":"price",
       lots:add.intent.lots, stop:add.intent.sl, limit:spec.group_budget_usd, deadline:"",
       until:spec.add_deadline, closeR:"", exitMode:"all", sizing:add.intent.sizing??"fixed_lots_v1",
       protection:!!add.requires_break_even};

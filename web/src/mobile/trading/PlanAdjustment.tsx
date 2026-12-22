@@ -74,14 +74,14 @@ export default function PlanAdjustment({ footer,plan, accountId, accountIdentity
         const i=s.intent,c=s.condition;
         const brokerTp=i.action==="modify"&&i.tp!=null&&c?.kind==="immediate";
         if(approved.has(s.id)||!c||(!brokerTp&&!c.managed_exit&&!["mt4_r_v1","mt4_exit_v1"].includes(c.source??""))
-          || (!brokerTp&&!c.managed_exit&&!["at_or_above","at_or_below"].includes(c.kind))||s.priority||s.targets?.length||s.trigger
+          || (!brokerTp&&!c.managed_exit&&!["at_or_above","at_or_below"].includes(c.kind))||s.priority||(!s.portions && (s.targets?.length||s.trigger))
           || (c.source==="mt4_r_v1" && c.kind!=="at_or_above")
           || !i.position_step || i.position_step!==entryId || (s.after && s.after!==entryId))continue;
-        const action=brokerTp?(Number(i.tp)?"broker_tp":"clear_tp"):i.original_fraction?"part":i.close_remaining?"all":i.action==="close"&&i.lots?"fixed":
+        const action=brokerTp?(Number(i.tp)?"broker_tp":"clear_tp"):s.portions?"portion":i.original_fraction==="1/3"?"third":i.original_fraction?"part":i.close_remaining?"all":i.action==="close"&&i.lots?"fixed":
           i.sl_policy==="entry_break_even_v1"?"be":i.sl_policy==="confirmed_trail_v1"?"trail":i.sl?"stop":undefined;
         if(!action)continue;
         rules.push({stepId:s.id,value:c.threshold??"",unit:c.source==="mt4_r_v1"?"r":c.kind==="at_or_below"?"below":"above",
-          action,stop:i.sl,tp:i.tp,lots:i.lots,percent:i.original_fraction?String(Number(i.original_fraction)*100):"",afterEntry:!!s.after,
+          action,portions:s.portions,defensive:s.defensive,stop:i.sl,tp:i.tp,lots:i.lots,percent:action==="part"?String(Number(i.original_fraction)*100):"",afterEntry:!!s.after,
           managed_kind:c.managed_exit?c.kind:undefined,managed_exit:c.managed_exit,retain_broker_tp:s.retain_broker_tp,
           original:s,originalAction:action});
       }

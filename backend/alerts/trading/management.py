@@ -403,6 +403,9 @@ def tick(db, acct):
                     pos = db.get(m.Position, binding.evidence["position_id"])
                     if pos.status == "closed" and (not step.exit_scope or step.condition.source == "mt4_r_v1"):
                         continue
+            if step.condition.kind in {"protection_v1","boundary_v1"} and alias and (
+                    not binding or not binding.evidence.get("position_id")):
+                continue
             if step.condition.kind == "expiry" and step not in pending_expiry:
                 continue
             if ended and step.condition.kind != "expiry":
@@ -465,7 +468,7 @@ def tick(db, acct):
                 except CapabilityError as error:
                     waiting = error.code
                     rule_checks.setdefault(step.id, {"checked_at": at})["waiting_reason"] = waiting
-                    if error.code in {"POSITION_CHANGED", "MANUAL_POSITION_CONFLICT",
+                    if error.code in {"EXIT_WINDOW_MISSED","POSITION_CHANGED", "MANUAL_POSITION_CONFLICT",
                                       "MANAGEMENT_CONFLICT", "SOURCE_BINDING_CHANGED", "STOP_REQUIRED"}:
                         plan.state = "stopped"
                         event(db, acct, "management_blocked", {"step_id": step.id, **error.result()}, plan_id=plan.id)
@@ -485,7 +488,7 @@ def tick(db, acct):
                 current = {"observed_at": quote["observed_at"], "source": "broker_protection"}
             elif step.condition.managed_exit and not (row and row.evidence.get("exit_triggered")):
                 try:
-                    original = position_origin(db, acct, plan.id, plan.approved_version, step.intent.position_step)
+                    original = position_origin(db, acct, plan.id, plan.approved_version, step.trigger or step.intent.position_step)
                     orders = []
                     if step.condition.kind == "net_profit":
                         from .handoff import verified_order
@@ -712,6 +715,10 @@ def tick(db, acct):
             tier = -1 if step.targets else 0
         else:
             tier = {"protection": 1, "exit": 2, "add": 3}.get(step.module, 4)
+        if step.portions:
+            queue = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
+            if queue and queue.evidence.get("tightened_first"):
+                tier = 0.5
         alias = step.trigger or step.intent.position_step
         binding = db.get(m.ConditionState, (plan.id, plan.approved_version, alias)) if alias else None
         position_id = (binding.evidence.get("position_id") if binding else None) or \
@@ -742,6 +749,9 @@ def tick(db, acct):
         try:
             if step.intent.sl_policy == "confirmed_trail_v1":
                 if submit_trail(db, acct, plan, spec, step, current, now_ms()):
+                    if queued := next_reserved(db, plan, spec):
+                        queue = db.get(m.ConditionState,(plan.id, plan.approved_version, queued[0].id))
+                        queue.evidence = {**queue.evidence, "tightened_first": True}
                     return
                 continue
             command = submit_command(db, acct, SubmitCommand(account_id=acct.id, plan_id=plan.id,

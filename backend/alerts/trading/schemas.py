@@ -678,7 +678,11 @@ class PlanSpec(Input):
                 raise ValueError("Trailing protection requires a versioned rule and confirmation source")
             if trail and (step.module != "protection" or step.intent.tp is not None or step.intent.price is not None):
                 raise ValueError("Trailing protection only tightens a managed stop")
-            if step.condition.managed_exit and (step.module != ("protection" if trail else "exit") or not step.intent.position_step
+            if step.module=="add" and boundary:
+                if (boundary.basis!="trend" or boundary.confirmation!="close" or not step.trigger
+                        or step.after or step.targets or step.intent.position_step or not step.requires_break_even):
+                    raise ValueError("Scale-in requires confirmed trend crossing and protected original position")
+            elif step.condition.managed_exit and (step.module != ("protection" if trail else "exit") or not step.intent.position_step
                     or (step.condition.kind == "net_profit" and not step.exit_scope)
                     or (step.condition.kind == "after_bars" and step.targets)):
                 raise ValueError("Managed exit requires an approved compatible position scope")
@@ -727,7 +731,7 @@ class PlanSpec(Input):
                     raise ValueError("Position reference must name an earlier approved opening step")
                 if entries[ref] != step.intent.symbol:
                     raise ValueError("Exit symbol must match its opening step")
-            if step.defensive and (step.module != "exit" or step.intent.action != "close"):
+            if step.defensive and (self.schema_version!=2 or step.module != "exit" or step.intent.action != "close"):
                 raise ValueError("Defensive exits must use an authorized close")
             if step.intent.action == "close" and not (step.portions or
                     (step.intent.lots is not None and Decimal(step.intent.lots) > 0) or

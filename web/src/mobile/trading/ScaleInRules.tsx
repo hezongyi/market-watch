@@ -1,11 +1,12 @@
+import ExitLinePicker from "./ExitLinePicker";
 import { useState } from "react";
 import { Input } from "../components/ui/input";
 import MobileSelect from "../MobileSelect";
-import type { Order, Spec } from "./trading";
+import type { Order, Spec, CaptureSource, ManagedExitTrigger } from "./trading";
 
 type Basis=Pick<Order,"symbol"|"order_type"|"open_price"> & {ticket?:string;position?:{initial_sl?:string|null}};
 export type ScaleIn = {
-  threshold:string; unit:string; lots:string; stop:string; limit:string;
+  curve?:ManagedExitTrigger; threshold:string; unit:string; lots:string; stop:string; limit:string;
   until?:number; deadline:string; closeR:string; exitMode:string; sizing:string; protection:boolean;
 };
 export const emptyScale:ScaleIn={threshold:"", unit:"r",lots:"",stop:"",limit:"",deadline:"",
@@ -17,7 +18,10 @@ export function addScale(spec:Spec, alias:string, order:Basis, scale:ScaleIn, ve
   const entry=Number(order.open_price), initial=Number(order.position?.initial_sl);
   if((scale.unit==="r"||scale.closeR) && (!initial || (entry-initial)*(buy?1:-1)<=0))
     throw new Error("缺少原始风险距离，请核对原仓止损");
-  const reference=scale.unit==="r"?entry+(entry-initial)*Number(threshold):Number(threshold);
+  const line=scale.unit==="trend";
+  if(line && (scale.curve?.points?.length!==2 || !scale.curve.candle || !scale.protection))
+    throw new Error("请确认加仓趋势线和保本前置条件");
+  const reference=line?Number(scale.curve?.points?.[1].price):scale.unit==="r"?entry+(entry-initial)*Number(threshold):Number(threshold);
   if(!Number.isFinite(reference)||reference<=0 || (reference-Number(scale.stop))*(buy?1:-1)<=0)throw new Error("请核对加仓触发价和止损方向");
   if(scale.closeR && (entry+(entry-initial)*Number(scale.closeR)-reference)*(buy?1:-1)<=0)
     throw new Error("整组退出须在加仓触发之后");
@@ -27,7 +31,7 @@ export function addScale(spec:Spec, alias:string, order:Basis, scale:ScaleIn, ve
   spec.max_adds=1;
   spec.group_budget_usd=scale.limit;
   spec.steps.push({id:add, module:"add",trigger:alias,requires_break_even:scale.protection,
-    condition:{kind:buy||scale.unit==="r"?"at_or_above":"at_or_below",source:scale.unit==="r"?"mt4_r_v1":"mt4_exit_v1",threshold},
+    condition:line?{kind:"boundary_v1",source:"managed_exit_v1",managed_exit:scale.curve}:{kind:buy||scale.unit==="r"?"at_or_above":"at_or_below",source:scale.unit==="r"?"mt4_r_v1":"mt4_exit_v1",threshold},
     intent:{...common,action:"open",order_type:order.order_type,price:reference.toFixed(10),lots:scale.lots,
       sl:scale.stop,sizing:scale.sizing}});
   const ids=[add];
@@ -41,10 +45,12 @@ export function addScale(spec:Spec, alias:string, order:Basis, scale:ScaleIn, ve
   return ids;
 }
 
-export default function ScaleInRules({order,change,disabled,valueAtStart}:{
+export default function ScaleInRules({order,change,disabled,valueAtStart,source}:{
+  source?:CaptureSource;
   valueAtStart?:ScaleIn;order:Basis;change(value:ScaleIn|undefined):void;disabled:boolean;
 }){
   const [value,setValue]=useState(valueAtStart??emptyScale);
+  const [drawing,setDrawing]=useState(false);
   const [active,setActive]=useState(!!valueAtStart);
   function update(patch:Partial<ScaleIn>){
     const next={...value,...patch,...(patch.deadline!==undefined?{until:undefined}:{})}; setValue(next); change(next);
@@ -58,12 +64,23 @@ export default function ScaleInRules({order,change,disabled,valueAtStart}:{
       onChange={e=>{setActive(e.target.checked);change(e.target.checked?value:undefined);}}/>同向加仓一次</label>
     {active && <>
       <p>依据{order.ticket?" #"+order.ticket:"本次入场"}，按成交时市价{order.order_type==="buy"?"买入":"卖出"}。加仓有独立止损。</p>
-      <label><input type="checkbox" checked={value.protection} disabled={disabled}
+      <label><input type="checkbox" checked={value.protection} disabled={disabled||value.unit==="trend"}
         onChange={e=>update({protection:e.target.checked})}/>原仓已保本才加仓</label>
       <div className="trading-field-pair">
-        <MobileSelect label="加仓条件" value={value.unit} disabled={disabled} onChange={unit=>update({unit,threshold:""})}
-          items={[{value:"r",label:"原仓盈利 ≥ R"},{value:"price",label:order.order_type==="buy"?"Bid ≥":"Ask ≤"}]}/>
-        {field("threshold","加仓触发值")}
+        <MobileSelect label="加仓条件" value={value.unit} disabled={disabled} onChange={unit=>update({unit,threshold:"",
+          protection:unit==="trend"||value.protection,curve:unit==="trend"&&source?{candle:{...source,timeframe:"H4"},
+            boundary:{basis:"trend",confirmation:"close",direction:order.order_type==="buy"?"above":"below"}}:undefined})}
+          items={[{value:"r",label:"原仓盈利 ≥ R"},{value:"price",label:order.order_type==="buy"?"Bid ≥":"Ask ≤"},...(source?[{value:"trend",label:"趋势线收盘穿越"}]:[])]}/>
+        {value.curve?.candle ? <>
+          <MobileSelect label="加仓周期" disabled={disabled} value={value.curve.candle.timeframe}
+            items={["H4","D1"].map(v=>({label:v,value:v}))}
+            onChange={v=>update({curve:{...value.curve,candle:{...value.curve!.candle!,timeframe:v as "H4"|"D1"},points:undefined}})}/>
+          <button type="button" disabled={disabled} onClick={()=>setDrawing(true)}>选择趋势线锚点</button>
+          {drawing && <ExitLinePicker symbol={order.symbol} side={order.order_type} candle={value.curve.candle}
+            value={value.curve.points??[]} close={()=>setDrawing(false)}
+            apply={points=>{update({curve:{...value.curve,points}});setDrawing(false);}}/>}
+          <small>收盘{order.order_type==="buy"?"上":"下"}穿后 5 分钟内按市价加仓，须已保本。</small>
+        </>:field("threshold","加仓触发值")}
         <MobileSelect label="加仓数量" value={value.sizing} disabled={disabled} onChange={sizing=>update({sizing})}
           items={[{value:"fixed_lots_v1",label:"固定手数"},{value:"risk_budget_usd_v1",label:"按风险计算"}]}/>
         {field("lots",value.sizing==="fixed_lots_v1"?"加仓手数":"手数上限")}

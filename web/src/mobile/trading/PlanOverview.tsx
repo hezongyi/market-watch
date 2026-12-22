@@ -27,6 +27,7 @@ function describe(rule:RuleFact,plan:Plan) {
   const step=plan.approved_spec?.steps.find(s=>s.id===rule.step_id);
   if(!step)return rule.label;
   const i=step.intent;
+  if(i.original_fraction?.includes("/"))return "平原仓 "+i.original_fraction;
   if(i.original_fraction)return (step.targets?.length?"逐笔":"")+"平原仓 "+Number(i.original_fraction)*100+"%";
   if(i.action==="open")return (i.sizing==="risk_budget_usd_v1"?"加仓上限 ":"加仓 ")+price(i.lots)+" 手";
   if(i.sl_policy==="entry_break_even_v1")return "移至保本";

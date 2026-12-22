@@ -106,7 +106,7 @@ export function bindRecipe(item:Recipe, marketSide?:string, slotTargets:Record<s
 export function rebindRules(rules: Rule[], source?:CaptureSource) {
   return rules.map(r=>{
     const {templateFrame,...rule}=r;
-    if (!templateFrame || !source) return rule;
+    if (!templateFrame || !source) return r;
     return {...rule,managed_exit:{...rule.managed_exit,candle:{...source,timeframe:templateFrame}}};
   });
 }

@@ -366,7 +366,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
   }
   const scaleEditor = scaleOrder?.position?.manager_plan_id &&
     (composer ? selected.length===1 || !!scaleTarget : !!scale || selected.length===1) &&
-    <ScaleInRules key={`${scaleOrder.ticket}:${scaleVersion}`} order={scaleOrder} disabled={blocked}
+    <ScaleInRules source={ruleContext.source} key={`${scaleOrder.ticket}:${scaleVersion}`} order={scaleOrder} disabled={blocked}
       valueAtStart={scale} change={v=>{
         touch();
         if(recipe && (!v || !scale || v.unit!==scale.unit || v.protection!==scale.protection ||
@@ -478,7 +478,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
           {s.state==="completed"?"已完成":s.state==="immediate"?"立即执行":s.state==="preserved"?"保留保护":s.change==="kept"?"沿用":"新增"}
           {" · "}{s.tp!=null ? `券商 TP ${price(s.current_tp)} → ${Number(s.tp) ? price(s.tp) : "清除"} · 保留 SL ${price(s.stop)}` :
             <>{s.trigger_kind ? [triggerNames[s.trigger_kind],s.exit_condition?.candle?.timeframe,s.level].filter(Boolean).join(" ") : `${s.side ?? ""} ${s.comparison ?? ""} ${price(s.level)}`}
-            {" · "}{s.module==="add"?"同向加仓 "+price(s.lots)+" 手":s.targets?(s.original_fraction?"逐笔平原仓 "+Number(s.original_fraction)*100+"%":"整组平仓"):s.module==="protection"?"保护至 "+price(s.stop??h.entry):"平仓 "+(s.lots?price(s.lots)+" 手":"已确认")}</>}</p>
+            {" · "}{s.module==="add"?"同向加仓 "+price(s.lots)+" 手":s.targets?(s.original_fraction==="1/3"?"逐笔平原仓 1/3":s.original_fraction?"逐笔平原仓 "+Number(s.original_fraction)*100+"%":"整组平仓"):s.module==="protection"?"保护至 "+price(s.stop??h.entry):"平仓 "+(s.lots?price(s.lots)+" 手":"已确认")}</>}</p>
           {s.remaining_lots!=null && <p>预计余仓 {price(s.remaining_lots)} 手</p>}
           {s.module==="add" && <>
             <p>{s.requires_break_even?"要求原仓已保本":"无需原仓保本"} · 独立止损 {price(s.stop)}</p>
