@@ -1,3 +1,4 @@
+import ExitQueueReview, { type ExitQueue } from "./ExitQueueReview";
 import { rebindRules, rebindScale } from "./recipeBinding";
 import { entryEstimate, useEntryRemaining } from "./entryReview";
 import { restoreEntry } from "./entryDraft";
@@ -140,6 +141,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   const [offset, setOffset] = useState(!!signal?.multiplier);
   const [multiplier, setMultiplier] = useState((signal?.multiplier) ?? ("0.3"));
   const [compare, setCompare] = useState((signal?.direction) ?? (""));
+  const [queue,setQueue] = useState<ExitQueue>();
   const [estimate, setEstimate] = useState("");
   const [pendingKind, setPendingKind] = useState((original?.order_type?.split("_")[1]) ?? ("auto"));
   const [sl, setSl] = useState((original?.sl) ?? (""));
@@ -468,6 +470,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
     if (preview.issues.length) {
       throw new Error(preview.steps?.find(s => s.error?.message)?.error?.message || preview.issues.join("、"));
     }
+    setQueue(preview.exit_queue);
     setEstimate(entryEstimate(preview));
     setStage("review");
   }
@@ -577,6 +580,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
     return layout(<div className="mobile-trading">
       {plan.entry_summary && <p>{plan.entry_summary.text}</p>}
       {estimate && <p>{estimate}</p>}
+      <ExitQueueReview queue={queue}/>
       <PlanSummary spec={plan.spec} remaining={remaining} />
       {!result && <p className="more-description">
         {plan.approved_version ? "已批准。启动值守后，OMS 会按批准的规则等待执行条件。"

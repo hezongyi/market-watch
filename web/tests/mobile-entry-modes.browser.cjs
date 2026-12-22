@@ -66,6 +66,8 @@ const server = http.createServer(async (req, res) => {
   if (freshHoldings && url.pathname.startsWith('/api/trading/')) {
     account.observed_at = account.snapshot.captured_at = Date.now();
   }
+  if (url.pathname === '/api/settings/mobile-display' && process.env.MOBILE_EXIT_FOLLOWUP==='1')
+    return json({timezone:'America/New_York'});
   if (url.pathname === '/api/session') return json({csrf: 'test', subject: 'admin'});
   if (url.pathname === '/api/health') return json({version: 'fixture', ntfy_configured: false, delivery_enabled: false});
   if (url.pathname === '/api/settings/notifications') return json({system_quiet_enabled: true, quiet_start: '23:00', quiet_end: '07:00', timezone: 'Asia/Shanghai'});
@@ -105,6 +107,9 @@ const server = http.createServer(async (req, res) => {
     if (savedPlan.spec.split_entry) return json({issues: [], version:1, digest:'a'.repeat(64),
       split_budget:{status:'estimated', initial_risk_usd:'11.50', account_risk_usd:'25.50', margin:'50', currency:'USD'}});
     return json({plan_id:'plan-entry', issues: [], version: 1, approved_version: null, digest: 'a'.repeat(64),
+      ...(process.env.MOBILE_PROTECTION_REOPEN==='shared'?{exit_queue:{maximum:2,remaining_portions:2,
+        rules:[{step_id:'profit',targets:1,ahead:1,commands:1,seconds:30,default_seconds:30,
+          suggested_seconds:30,source:'composite',max_spread:'0.1',max_deviation:'0.2'}]}}:{}),
       review_digest: 'd'.repeat(64), immediate: ['entry'], ticket: '', lots: '', entry: '', initial_sl: '',
       steps: [{step_id: 'entry', state: 'pending', module: 'entry', ...(savedPlan.spec.steps[0].condition?.capture ?
         {estimated_at:now, reference_end:now-3600000, lots:'0.020000000', worst_risk:'9.72500'}:{})}]});
@@ -308,6 +313,10 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       await expect(page.getByText('剩余 24 小时',{exact:false})).toBeVisible();
+      if(split==='shared'){
+        await page.getByText(/同轮最多 2 条平仓指令/).click();
+        await expect(page.getByText(/前序最多 1 条/)).toBeVisible();
+      }
       await page.getByText('执行细节',{exact:true}).first().click();
       await expect(page.getByText('最大点差 / 偏离').first()).toBeVisible();
       await page.getByRole('button',{name:'编辑草稿'}).click();
@@ -438,6 +447,13 @@ const server = http.createServer(async (req, res) => {
           await form.locator('summary').click();
           await expect(form.getByLabel('执行窗口（秒）')).toHaveValue('60');
           await pick(form.getByRole('combobox',{name:'平仓类型'}),'时间');
+          const exitTime=form.getByLabel('退出时间',{exact:true});
+          await exitTime.fill('2027-03-14T02:30');
+          await expect(form.getByText(/没有这个当地时刻/)).toBeVisible();
+          await exitTime.fill('2027-11-07T01:30');
+          await expect(form.getByRole('radio')).toHaveCount(2);
+          await form.getByRole('radio',{name:/UTC-5/}).check();
+          await expect(form.getByRole('radio',{name:/UTC-5/})).toBeChecked();
           await pick(form.getByRole('combobox',{name:'触发条件'}),'成交后第 N 根收盘');
           await form.getByLabel('成交后收盘根数').fill('5');
           await form.getByLabel('仅当低于指定 R').fill('0.5');

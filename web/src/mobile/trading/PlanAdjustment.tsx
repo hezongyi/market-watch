@@ -1,3 +1,4 @@
+import ExitQueueReview from "./ExitQueueReview";
 import { rebindRules } from "./recipeBinding";
 import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
@@ -180,6 +181,7 @@ export default function PlanAdjustment({ footer,plan, accountId, accountIdentity
         {review.steps.filter(s => s.state === "immediate").map(s =>
           <p key={s.step_id}>{s.module === "protection" ? "收紧至 "+price(s.stop || review.entry) : "平仓 "+s.lots+" 手"}</p>)}
         <p>#{review.ticket} · 余仓 {price(review.lots)} 手 · 已成交入场不会重复执行</p></div></section>}
+      <ExitQueueReview queue={review?.exit_queue}/>
       {review && <section><strong>本次修改</strong><dl className="plan-sheet-facts">
         {review.steps.filter(s => s.module !== "entry").map(s => <div key={s.step_id}>
           <dt>{s.state === "preserved" ? "保留原止损" : s.state === "completed" ? "已完成" : s.change === "kept" ? "沿用" : "新增"} · {s.module === "protection" ? "保护" : "平仓"}</dt>

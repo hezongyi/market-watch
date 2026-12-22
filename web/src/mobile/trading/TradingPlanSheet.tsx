@@ -1,3 +1,4 @@
+import ExitQueueReview, { type ExitQueue } from "./ExitQueueReview";
 import { stopSummary } from "./StopFields";
 import { entryEstimate, useEntryRemaining } from "./entryReview";
 import { restoreEntry } from "./entryDraft";
@@ -273,24 +274,24 @@ export default function TradingPlanSheet({ cached,online,page,params,footer,sour
     ["active", "paused_entries", "approved", "expired"].includes(plan.state) &&
     review?.orders.filter(o => o.status === "position").length === 1;
   const reviewKey = JSON.stringify([accountId, plan.id, plan.version, plan.digest]);
-  const [entryReview,setEntryReview] = useState<{key:string; message:string; valid:boolean}>();
+  const [entryReview,setEntryReview] = useState<{key:string; message:string; valid:boolean;queue?:ExitQueue}>();
   const currentReview = entryReview?.key === reviewKey ? entryReview : undefined;
   useEffect(() => {
     setEntryReview(undefined);
-    if (!deferredDraft || !waitingForApproval || !online) return;
+    if (!waitingForApproval || !online || (!deferredDraft && !(initial && plan.spec.steps.some(s=>s.exit_window_seconds)))) return;
     let active = true;
-    void trading.previewEntry(accountId,plan.id).then(preview => {
+    void (deferredDraft ? trading.previewEntry(accountId,plan.id) : trading.review(accountId,plan.id).then(r=>({...r,plan_id:plan.id,steps:undefined}))).then(preview => {
       if (!active) return;
       if (preview.plan_id !== plan.id || preview.version !== plan.version || preview.digest !== plan.digest)
         throw new Error("计划版本已变化，请刷新后重新审阅");
-      const message = preview.issues.length ? preview.steps?.find(s=>s.error)?.error?.message || preview.issues.join("、") :
+      const message = !deferredDraft ? "" : preview.issues.length ? preview.steps?.find(s=>s.error)?.error?.message || preview.issues.join("、") :
         entryEstimate(preview);
-      setEntryReview({key:reviewKey,message,valid:!preview.issues.length});
+      setEntryReview({key:reviewKey,message,queue:preview.exit_queue,valid:!preview.issues.length});
     }).catch(error => {
       if (active) setEntryReview({key:reviewKey,message:errorMessage(error),valid:false});
     });
     return () => {active=false;};
-  },[accountId,plan.id,plan.version,plan.digest,reviewKey,deferredDraft,waitingForApproval,online]);
+  },[accountId,plan.id,plan.version,plan.digest,reviewKey,deferredDraft,initial,waitingForApproval,online]);
   const amendmentKey = JSON.stringify([accountId, plan.id]);
   const [restoredAttempt, setRestoredAttempt] = useState<PendingAmendment>();
   useEffect(() => {
@@ -487,6 +488,7 @@ export default function TradingPlanSheet({ cached,online,page,params,footer,sour
     {waitingForApproval && <section className="plan-detail-card" aria-label="待批准规则">
       {plan.entry_summary && <p>{plan.entry_summary.text}</p>}
       {deferredDraft && <p role="status">{currentReview ? currentReview.message : "正在核对入场条件…"}</p>}
+      <ExitQueueReview queue={currentReview?.queue}/>
       {initial || deferredDraft || plan.spec.split_entry?<PlanSummary spec={plan.spec} remaining={remaining} showTitle={false}/>:<PlanReviewFacts spec={plan.spec} />}
     </section>}
     {!overview && review && !!review.orders.length && <PlanBrokerOrders review={review} openOrder={openOrder} />}

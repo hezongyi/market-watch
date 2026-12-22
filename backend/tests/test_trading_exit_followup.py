@@ -89,7 +89,7 @@ def market(monkeypatch):
     monkeypatch.setattr(market_basis, "reference_quote", lambda db, acct, sym, binding, at: acct.snapshot["quotes"][sym])
 
 
-@pytest.mark.parametrize("kind", ["all", "fixed", "part", "portion", "group", "expired"])
+@pytest.mark.parametrize("kind", ["all", "fixed", "part", "portion", "group", "expired", "protected"])
 def test_latched_drawdown_during_outage(database, account_id, market, kind, monkeypatch):
     from test_trading_managed_exit import install
 
@@ -111,7 +111,13 @@ def test_latched_drawdown_during_outage(database, account_id, market, kind, monk
     orders = [position("10","0.30"), position("20","0.40")] if grouped else [position("10","0.30")]
     with database.begin() as db:
         acct = service.account(db, account_id)
-        _, request = install(db, acct, orders, [step])
+        steps=[step]
+        if kind=="protected":
+            steps.append(dict(id="protect",module="protection",
+                         condition=dict(kind="protection_v1",source="managed_exit_v1",threshold="2",
+                            managed_exit=dict(protection=dict(mode="lock",start="r",lock_r="0.5"))),
+                         intent=action("p0",action="modify",sl_policy="confirmed_trail_v1")))
+        _, request = install(db, acct, orders, steps)
         key = (request.plan_id, 1, "profit")
         assert not db.get(m.ConditionState, key)
         acct.snapshot = {**acct.snapshot,"broker_online":False}
@@ -144,12 +150,12 @@ def test_latched_drawdown_during_outage(database, account_id, market, kind, monk
         frame = bridge.dispatch(db, acct, 1)
         assert frame and frame["payload"]["action"] == "close"
         if not grouped:
-            expected = {"fixed":"0.20", "part":"0.15", "all":"0.30"}
+            expected = {"fixed":"0.20", "part":"0.15", "all":"0.30","protected":"0.30"}
             assert Decimal(frame["payload"]["lots"]) == Decimal(expected[kind])
         management.tick(db, acct)
         assert len(list(db.scalars(select(m.Command)))) == 1
 
-@pytest.mark.parametrize("mode",["reject","deviation","unsent","second","external"])
+@pytest.mark.parametrize("mode",["reject","deviation","unsent","second","external","manual","transfer","reallocated"])
 def test_retry_only_failed_leg(database,account_id,market,tmp_path,mode,monkeypatch):
     from alerts.trading import portion_retry
     from test_trading_managed_exit import install
@@ -202,6 +208,24 @@ def test_retry_only_failed_leg(database,account_id,market,tmp_path,mode,monkeypa
         reviewed=portion_retry.review(db,acct,req)
         approval=s.RetryApproval(**req.model_dump(),idempotency_key="retry-test",
                                  **{k:reviewed[k] for k in ("price","deadline","digest")})
+        if mode in {"manual","transfer","reallocated"}:
+            from alerts.capabilities.context import CapabilityError
+            from alerts.trading.revisions import owner
+            state=db.get(m.ConditionState,(q.plan_id,1,"part"))
+            pid=next(t["position_id"] for t in state.evidence["targets"] if not t.get("confirmed"))
+            if mode=="manual":
+                db.get(m.Position,pid).remaining_lots="0.01"
+            elif mode=="transfer":
+                owner(db,acct,pid).generation+=1
+            else:
+                db.get(m.Plan,q.plan_id).version+=1
+            db.flush()
+            with pytest.raises(CapabilityError) as error:
+                portion_retry.approve_retry(db,acct,approval)
+            assert error.value.code in {"MANAGEMENT_CONFLICT","VERSION_CONFLICT"}
+            assert len(list(db.scalars(select(m.Command))))==2
+            terminal.close()
+            return
         result=service.idempotent(db,acct,approval,portion_retry.approve_retry)
         assert result==service.idempotent(db,acct,approval,portion_retry.approve_retry)
     if mode=="deviation":
@@ -284,6 +308,23 @@ def test_queue_cap_and_template_rebinding():
             managed_exit=dict(drawdown_r="1")),intent=action("a",action="close")) for n in range(2,7)]
     plan=s.PlanSpec.model_validate(body)
     assert portions.queue_review(plan)["exit_queue"]["maximum"]==6
+    last=portions.queue_review(plan,[{"targets":[{"schedule":["0.10"]}]}])["exit_queue"]
+    assert last["maximum"]==2 and last["remaining_portions"]==1
+    assert [r["commands"] for r in last["rules"]]==[2,0,0,0,0]
+    step=plan.steps[0]
+    mapping={"a":"logical-a","b":"logical-b"}
+    market=s.MarketBinding(composite_id="data",revision_id="r1",calendar="utc0",history_version_id="v1")
+    step=step.model_copy(deep=True)
+    step.condition.market=market
+    keys={portions.signal_key(step,mapping)}
+    legacy={portions.digest(portions._legacy_body(step,mapping))}
+    step.exit_window_seconds=90
+    step.condition.threshold="2.00"
+    assert portions.consumed(step,mapping,keys)
+    assert not portions.consumed(step,{**mapping,"a":"other"},keys)
+    step.condition.market=market.model_copy(update={"revision_id":"r2"})
+    assert not portions.consumed(step,mapping,keys)
+    assert portions.consumed(step,mapping,legacy)
     recipe=templates.recipe(plan,[])
     assert len(recipe["slots"])==2
     assert "ticket" not in str(recipe) and "peak_r" not in str(recipe)
@@ -370,3 +411,37 @@ def test_close_replay_waits_for_gap_then_uses_first_match(monkeypatch):
     bars.insert(1,missing)
     assert exits.closed_signal(None,None,step,1,51,0)["observed_at"]==20
     assert exits.closed_signal(None,None,step,20,51,0)["observed_at"]==50
+
+
+def test_legacy_portion_keys_rebuilt_from_approved_revision(database, account_id):
+    from alerts.trading import portions
+
+    candle=dict(composite_id="data",revision_id="r1",calendar="utc0",timeframe="H4")
+    old=s.Step(id="historic",module="exit",trigger="p0",targets=["p0"],portions=3,
+               exit_scope="selected_positions",intent=action("p0",action="close"),
+               condition=dict(kind="close_above",source="managed_exit_v1",threshold="1.10",
+                              managed_exit=dict(candle=candle,window_minutes=5)))
+    key=portions.digest(portions._legacy_body(old,{}))
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        plan=m.Plan(account_id=account_id,approved_version=1,version=1)
+        db.add(plan)
+        db.flush()
+        db.add(m.Revision(account_id=account_id,plan_id=plan.id,version=1,approved_at=1,
+                          spec={"steps":[old.model_dump(exclude_none=True)]},digest="d"*64))
+        db.flush()
+        db.add(m.ConditionState(plan_id=plan.id,version=1,step_id=old.id,evidence={"portion":{"signal_key":key}}))
+        db.flush()
+        aliases=portions._legacy_aliases(db,acct,{key})
+        old.condition.managed_exit.window_minutes=30
+        old.condition.threshold="1.100"
+        assert portions.signal_key(old,{}) in aliases
+        canonical=portions.signal_key(old,{})
+        old.condition.threshold="1.11"
+        assert portions.signal_key(old,{}) not in aliases
+    old.condition=s.Condition(kind="boundary_v1",source="managed_exit_v1",managed_exit=dict(candle=candle,
+        boundary=dict(basis="price",confirmation="close",direction="above",price="1.10")))
+    before=portions.signal_key(old,{})
+    assert before==canonical
+    old.condition.managed_exit.boundary.price="1.100"
+    assert portions.signal_key(old,{})==before

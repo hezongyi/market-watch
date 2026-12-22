@@ -430,6 +430,8 @@ def review_batch(db, acct, plan, spec, at, result):
     except CapabilityError as err:
         issues.append(err.code)
         return result
+    from .portions import queue_review
+    result.update(queue_review(spec, result["steps"]))
     result["review_digest"] = digest(result)
     return result
 

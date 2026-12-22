@@ -261,7 +261,7 @@ export const trading = {
     api<Plan>(`/trading/plans/${encodeURIComponent(p.id)}/apply`, { account_id, plan_id: p.id, version: p.version,
       confirm_entry,approved_version: p.approved_version ?? 0, digest: p.digest, review_digest, idempotency_key: key }),
   previewEntry: (account_id: string, plan_id: string) =>
-    api<{plan_id: string; version: number; digest: string; issues: string[]; next_close?: number; split_budget?:SplitBudget; steps?: {lots?:string; worst_risk?:string; estimated_at?:number; reference_end?:number; estimate_unavailable?:string; error?: {message: string}}[]}>("/trading/preview-entry", {account_id, plan_id}),
+    api<{exit_queue?:AmendmentReview["exit_queue"];plan_id: string; version: number; digest: string; issues: string[]; next_close?: number; split_budget?:SplitBudget; steps?: {lots?:string; worst_risk?:string; estimated_at?:number; reference_end?:number; estimate_unavailable?:string; error?: {message: string}}[]}>("/trading/preview-entry", {account_id, plan_id}),
   approveEntry: (account_id: string, p: Plan, idempotency_key: string) =>
     api<Plan>("/trading/approve-entry", {account_id, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key}),
   reviewPortion:(account_id:string,p:Plan,step_id:string,command_id:string)=>api<PortionReview>("/trading/portion-review",
@@ -313,7 +313,7 @@ export type SplitBudget = { status:"estimated" | "awaiting_snapshot"; initial_ri
   account_risk_usd?:string; margin?:string; currency?:string };
 
 export type AmendmentReview = {
-  exit_queue?:{maximum:number;rules:{step_id:string;targets:number;ahead:number;commands:number;seconds:number;default_seconds:number;suggested_seconds:number;
+  exit_queue?:{remaining_portions?:number|null;maximum:number;rules:{step_id:string;targets:number;ahead:number;commands:number;seconds:number;default_seconds:number;suggested_seconds:number;
     source:string;max_spread:string;max_deviation:string}[]};
   group_external?:boolean;
   issues: string[]; digest: string; review_digest: string; version: number; approved_version: number|null;

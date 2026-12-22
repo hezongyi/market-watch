@@ -3,9 +3,9 @@ import StopFields from "./StopFields";
 import { ArrowLeft, Plus, X } from "lucide-react";
 import { HeaderIconButton } from "../components/HeaderIconButton";
 import { useOverlayBack } from "../WatchOverlays";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { dateTimeInput, wallTimeCandidates } from "../../time/chartTime";
-import { displayZone } from "../displayTime";
+import { displayOffset, displayZone } from "../displayTime";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import MobileSelect from "../MobileSelect";
@@ -111,6 +111,30 @@ export function exitSettings(r:Rule) {
   if (isProtectionRule(r) || ["broker_tp","clear_tp"].includes(r.action)) return {};
   return {exit_window_seconds:r.exit_window_seconds,
     exit_offset:r.exit_offset?{...r.exit_offset,base:r.value??""}:undefined};
+}
+
+function ExitTime({value,disabled,change}:{value?:number;disabled:boolean;change:(at?:number)=>void}) {
+  const name=useId();
+  const [pending,setPending]=useState("");
+  const zone=displayZone();
+  const text=value==null ? pending : dateTimeInput(value,zone);
+  const candidates=wallTimeCandidates(text,zone);
+  return <>
+    <label>退出时间（{zone}）<Input type="datetime-local" aria-label="退出时间" required disabled={disabled}
+      value={text} onChange={e=>{
+        const raw=e.target.value;
+        const times=wallTimeCandidates(raw,zone);
+        setPending(raw);
+        change(times.length===1 ? times[0] : undefined);
+      }}/></label>
+    {text && !candidates.length && <p role="alert">该时区没有这个当地时刻，请另选时间</p>}
+    {candidates.length>1 && <fieldset disabled={disabled}><legend>该时刻出现两次，请选择</legend>
+      {candidates.map((at,index)=><label className="handoff-check" key={at}>
+        <input type="radio" name={name} required checked={at===value} onChange={()=>change(at)}/>
+        第 {index+1} 次 · {displayOffset(at)}
+      </label>)}
+    </fieldset>}
+  </>;
 }
 
 export default function PositionRules({rules, change, disabled, fixed=false, module, context}: {
@@ -300,13 +324,8 @@ export default function PositionRules({rules, change, disabled, fixed=false, mod
             items={[{value:"H4",label:"H4"},{value:"D1",label:"D1"}].filter(o=>b?.basis!=="sma9_v1" ||
               context?.indicators?.includes(o.value+":"+(b.stop?"protection":r.defensive?"defensive":"exit")+":"+b.confirmation))}
             onChange={value=>update({managed_exit:{...trigger,candle:{...candle,timeframe:value as "H4" | "D1"},points:undefined}})}/>}
-          {kind==="at_time" && <label>退出时间（{displayZone()}）<Input type="datetime-local" aria-label="退出时间" required disabled={disabled}
-            value={dateTimeInput(trigger.execute_at ?? null,displayZone())}
-            onChange={e=>{
-              const candidates = wallTimeCandidates(e.target.value,displayZone());
-              e.target.setCustomValidity(e.target.value && candidates.length!==1 ? "该时间在当前时区无法唯一确定" : "");
-              update({managed_exit:{...trigger,execute_at:candidates.length===1 ? candidates[0] : undefined}});
-            }} /></label>}
+          {kind==="at_time" && <ExitTime value={trigger.execute_at} disabled={disabled}
+            change={execute_at=>update({managed_exit:{...trigger,execute_at}})}/>}
           {kind==="after_bars" && <>
             <Input type="number" min={1} max={120} required aria-label="成交后收盘根数" placeholder="第几根收盘" disabled={disabled}
               value={trigger.after_bars ?? ""} onChange={e=>update({managed_exit:{...trigger,after_bars:e.target.value ? +e.target.value : undefined}})} />

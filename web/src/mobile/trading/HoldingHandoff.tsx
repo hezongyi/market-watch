@@ -1,3 +1,4 @@
+import ExitQueueReview from "./ExitQueueReview";
 import { rebindRules, rebindScale } from "./recipeBinding";
 import ExitReceipts from "./ExitReceipts";
 import PlanTemplates from "./PlanTemplates";
@@ -566,11 +567,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
         <strong>{review.immediate.length?"生效后可立即执行 "+review.immediate.length+" 项":"交接时不发券商指令"}</strong></div>
       {Object.keys(draft?.spec.external??{}).length>1 && <p>{review.group_external?
         "新接管持仓归入同一交易组，共用组风险额度":"新接管持仓逐笔建组"}。已有持仓保留原组。</p>}
-      {review.exit_queue && <details><summary>同轮最多 {review.exit_queue.maximum} 条平仓指令 · 排队可能超窗</summary>
-        {review.exit_queue.rules.map((r,i)=><p key={r.step_id}>规则 {i+1} · {r.source==="clock"?"指定时间":r.source==="broker_snapshot"?"券商快照":"自建行情"}
-          {" · "+r.targets+" 笔 · 前序最多 "+r.ahead+" 条 · 窗口 "+r.seconds+" 秒（默认 "+r.default_seconds+" 秒）"}
-          {r.seconds<r.suggested_seconds && <><br/>建议审阅 {r.suggested_seconds} 秒窗口，当前授权不会自动延长</>}
-          <br/>最大点差 {r.max_spread} · 允许偏离 {r.max_deviation}</p>)}</details>}
+      <ExitQueueReview queue={review.exit_queue}/>
       {review.steps.map(step=>step.scope_change && <p key={step.step_id}>
         整组退出 · {step.scope_change.previous_count} 笔 → {step.scope_change.count} 笔 · {price(step.scope_change.previous_lots)} → {price(step.scope_change.lots)} 手
         {!!step.scope_change.added.length && <><br/>新增 #{step.scope_change.added.join("、#")}</>}

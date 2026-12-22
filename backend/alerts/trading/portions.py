@@ -8,7 +8,7 @@ from .domain import digest, fail
 from .exits import fixed_lots
 
 
-def queue_review(spec):
+def queue_review(spec, checks=()):
     """Upper bound for simultaneous exits. Never turn an estimate into extra authorization."""
     exits = [s for s in spec.steps if s.module=="exit"]
     if not any(s.exit_window_seconds for s in exits):
@@ -16,6 +16,9 @@ def queue_review(spec):
     rows = []
     covered = set()
     ahead = 0
+    # All shared conditions use the same approved per-ticket schedule.
+    remaining = min((len(target["schedule"]) for check in checks
+                     for target in check.get("targets", []) if "schedule" in target), default=None)
     reserved = 0
     for step in sorted(exits,key=lambda s:(not s.intent.close_remaining,s.priority)):
         targets = set(step.targets or [step.intent.position_step])
@@ -23,7 +26,7 @@ def queue_review(spec):
         if step.intent.close_remaining:
             covered.update(targets)
         if step.portions:
-            if targets & covered or reserved >= step.portions:
+            if targets & covered or reserved >= (remaining if remaining is not None else step.portions):
                 count = 0
             elif count:
                 reserved += 1
@@ -38,7 +41,7 @@ def queue_review(spec):
                              source={"net_profit":"broker_snapshot","at_time":"clock"}.get(step.condition.kind,"composite"),
                              max_spread=step.intent.max_spread,max_deviation=step.intent.max_deviation))
         ahead += count
-    return {"exit_queue":{"maximum":ahead,"rules":rows}}
+    return {"exit_queue":{"maximum":ahead,"rules":rows,"remaining_portions":remaining}}
 
 
 def quantities(lots, count, rule):
@@ -53,7 +56,7 @@ def quantities(lots, count, rule):
     return amounts
 
 
-def signal_key(step, positions):
+def _legacy_body(step, positions):
     body = step.condition.model_dump(exclude_none=True, exclude={"market"})
     if trigger := body.get("managed_exit"):
         for name in ("drawdown_r","below_r"):
@@ -63,7 +66,74 @@ def signal_key(step, positions):
         body["threshold"] = format(Decimal(step.condition.threshold).normalize(), "f")
     if step.condition.source == "mt4_r_v1" or step.condition.kind in {"after_bars", "drawdown_r"}:
         body["reference"] = positions.get(step.trigger, step.trigger)
-    return digest(body)
+    return body
+
+
+def signal_key(step, positions):
+    body = _legacy_body(step, positions)
+    if step.condition.market:
+        body["market"] = step.condition.market.model_dump(exclude_none=True)
+    if trigger := body.get("managed_exit"):
+        trigger.pop("window_minutes", None)
+        if boundary := trigger.get("boundary"):
+            if boundary.get("price"):
+                boundary["price"] = format(Decimal(boundary["price"]).normalize(), "f")
+            if boundary["confirmation"] != "retest":
+                boundary.pop("retest_bars", None)
+            if boundary["basis"] == "price" and boundary["confirmation"] == "close":
+                # Protection and ordinary price exits both use the same inclusive candle close.
+                body["kind"] = "close_" + boundary["direction"]
+                body["threshold"] = boundary["price"]
+                trigger.pop("boundary")
+                body.pop("market", None)  # the confirmed candle already pins the revision
+        for point in trigger.get("points", []):
+            if "price" in point:
+                point["price"] = format(Decimal(point["price"]).normalize(), "f")
+    return "v2:" + digest(body)
+
+
+def _legacy_aliases(db, acct, keys):
+    """Reconstruct pre-v2 keys from approved steps, without rewriting reservation events."""
+    from .schemas import Step
+
+    legacy = {k for k in keys if not k.startswith("v2:")}
+    if not legacy:
+        return set()
+    aliases = set()
+    rows = db.scalars(select(m.ConditionState).join(m.Plan, m.Plan.id == m.ConditionState.plan_id)
+        .where(m.Plan.account_id == acct.id,
+               m.ConditionState.evidence["portion"]["signal_key"].as_string().in_(legacy)))
+    for row in rows:
+        rev = db.get(m.Revision,(row.plan_id,row.version))
+        original = next((s for s in rev.spec["steps"] if s["id"]==row.step_id),None)
+        if not rev.approved_at or not original or not original.get("portions"):
+            continue
+        step = Step.model_validate(original)
+        anchor = db.get(m.ConditionState,(row.plan_id,row.version,step.trigger))
+        positions = {step.trigger:anchor.evidence.get("position_id")} if anchor else {}
+        old = digest(_legacy_body(step,positions))
+        if old != row.evidence["portion"]["signal_key"]:
+            continue
+        aliases.add(signal_key(step,positions))
+        legacy.discard(old)
+    if legacy:
+        fail("RECONCILIATION_REQUIRED", "无法核实旧分批条件，请核对原批准版本")
+    return aliases
+
+
+def consumed(step, positions, keys):
+    # Historical reservations did not bind market revisions. Fail closed for those keys.
+    if signal_key(step, positions) in keys:
+        return True
+    if not any(not key.startswith("v2:") for key in keys):
+        return False
+    body = _legacy_body(step, positions)
+    if digest(body) in keys:
+        return True
+    if trigger := body.get("managed_exit"):
+        trigger["window_minutes"] = 30
+        return digest(body) in keys
+    return False
 
 
 def validate(spec):
@@ -117,6 +187,7 @@ def reserve(db, acct, plan, spec, hits, at):
     scope = digest([root, epoch]) if epoch else root
     prefix = "portion:" + scope + ":"
     used = {item["signal_key"] for item in existing}
+    aliases = _legacy_aliases(db, acct, used | retired)
     if existing and existing[0]["count"] != first.portions:
         fail("SHARE_UNEXECUTABLE", "已有分批进度，须核对余仓后再调整")
     if len(existing) >= first.portions:
@@ -136,7 +207,7 @@ def reserve(db, acct, plan, spec, hits, at):
         if len(used) >= step.portions:
             break
         key = signal_key(step, positions)
-        if key in used or key in retired:
+        if consumed(step, positions, used | retired | aliases):
             continue
         stamp = hit["observed_at"]
         deadline = min(spec.expires_at, hit.get("execution_deadline", stamp + 30000))
@@ -407,7 +478,7 @@ def changed_scope(db, acct, spec, step):
         retired.update(part["signal_key"] for part in used)
     if not retired:
         return None
-    if signal_key(step,selected) in retired:
+    if consumed(step, selected, retired | _legacy_aliases(db,acct,retired)):
         fail("RULE_CONSUMED","该条件已在原范围使用，请移除后重新审阅")
     return dict(retired=sorted(retired), aliases=step.targets, count=step.portions)
 
@@ -421,7 +492,7 @@ def preview_schedule(db, acct, spec, step, alias, order, rule):
     root = digest(sorted(positions.values()))
     epoch, entries, retired = history(db, acct, root)
     used = {item["signal_key"] for item in entries}
-    if signal_key(step, positions) in retired | used:
+    if consumed(step, positions, retired | used | _legacy_aliases(db,acct,retired | used)):
         fail("RULE_CONSUMED", "请移除已触发的分批条件")
     if not entries:
         return quantities(lots, step.portions, rule), None
@@ -451,6 +522,8 @@ def preview_schedule(db, acct, spec, step, alias, order, rule):
         interrupted = True
     count = entries[0]["count"]
     if count == step.portions and not interrupted:
+        if len(entries) >= count:
+            fail("RULE_CONSUMED", "原分批份额已用尽，请核对余仓")
         return quantities(base, count, rule)[len(entries):], None
     return quantities(lots, step.portions, rule), dict(root=root, epoch=epoch+1, previous=count,
         count=step.portions, retired=sorted(used), closed=str(exited), other_closed=str(other), remaining=str(lots))
