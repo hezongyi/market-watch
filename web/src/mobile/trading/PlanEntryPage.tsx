@@ -16,7 +16,8 @@ import { displayTime } from "../displayTime";
 import { price as formatPrice } from "./format";
 import { PlanSummary } from "./TradingPlanSheet";
 import { exitSettings, exitSteps, type Rule } from "./PositionRules";
-import ScaleInRules, { addScale, type ScaleIn } from "./ScaleInRules";
+import {bindScope} from "./ScalePolicyEditor";
+import ScaleInRules, { pendingScale, addScale, type ScaleIn } from "./ScaleInRules";
 import { bindRecipe, templateNeedsBinding } from "./recipeBinding";
 import { EntryCheck, EntryGroup, EntryRow, EntrySectionHead } from "./EntryRows";
 import { PlanModule, PlanRuleModule, scaleSummary, type PlanModuleName } from "./PlanModules";
@@ -108,7 +109,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
 }) {
   const instruments = (account.snapshot.instruments || []).filter(i => symbols.includes(i.symbol));
   const restored = restoreEntry(initialDraft);
-  const original = restored?.intent, signal = restored?.signal, captureRule = restored?.capture;
+  const original = restored?.intent??initialDraft?.spec.pending_scale?.intent, signal = restored?.signal, captureRule = restored?.capture;
   const draftRules = initialDraft?.spec.management_rules;
   const page = useRef<HTMLElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
@@ -154,11 +155,11 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   const [timeframe, setTimeframe] = useState((captureRule?.timeframe ?? signal?.timeframe) ?? ("H4"));
   const [chase, setChase] = useState((signal?.max_chase_atr ?? captureRule?.max_chase_atr) ?? ("0.3"));
   const [loss, setLoss] = useState((original?.max_loss_usd) ?? ("10"));
-  const [risk, setRisk] = useState((restored?.spec.max_account_risk_usd) ?? ("50"));
+  const [risk, setRisk] = useState((initialDraft?.spec.max_account_risk_usd) ?? ("50"));
   const [spread, setSpread] = useState((original?.max_spread) ?? (defaults[symbol]?.spread || ""));
   const [deviation, setDeviation] = useState((original?.max_deviation) ?? (defaults[symbol]?.deviation || ""));
   const [rules, setRules] = useState<Rule[]>(restored?.rules ?? draftRules?.rules ?? []);
-  const [scale, setScale] = useState<ScaleIn | undefined>(restored?.scale);
+  const [scale, setScale] = useState<ScaleIn | undefined>(restored?.scale??pendingScale(initialDraft?.spec));
   const [stage, setStage] = useState<"form" | "review">("form");
   const [plan, setPlan] = useState(initialDraft);
   const remaining = useEntryRemaining(stage==="review" && plan ? plan.spec.entry_deadline : undefined);
@@ -344,6 +345,11 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
     if (plan && savedEdit.current === editVersion.current) return plan;
     if (!symbol || !side) throw new Error("请选择品种和持仓方向");
     if (!entryEnabled) {
+      if(scale?.policy&&!rules.length&&instrument){
+        const spec:Spec={schema_version:2,title:title.trim()||symbol+" · 待加入持仓",steps:[],expires_at:Date.now()+Number(days)*86400000,max_account_risk_usd:risk};
+        addScale(spec,"",{symbol,order_type:side,open_price:""},scale,instrument.version,spread,deviation,loss);
+        return persist(spec);
+      }
       const duration = Number(managementHours ?? Number(days) * 24);
       exitSteps(rules, {symbol, rule_version: "", max_spread: "", max_deviation: "", max_loss_usd: ""}, "");
       return persist({
@@ -430,6 +436,8 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
         spec.template_source = { template_id: recipe.template_id, version: recipe.version, instances: [bound.map(s => s.id)] };
       }
     }
+    if (capture && scale) addScale(spec,"entry",{symbol,order_type:side,open_price:target},scale,instrument.version,spread,deviation,loss);
+    if(scale?.policy)bindScope(spec,scale);
     if (capture && recipe) {
       spec.template_source = {template_id:recipe.template_id, version:recipe.version, instances:[spec.steps.map(s=>s.id)]};
     }
@@ -602,7 +610,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   function submit(review: boolean) {
     if (!hasRules || !online || busy || (!scopeReady && (entryEnabled || !scale))) return;
     if (!entryEnabled) {
-      if (scale) {
+      if (scale && (!scale.policy||rules.length||review)) {
         setManagement(true);
         return;
       }
@@ -640,7 +648,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
             value={title} placeholder="选填" onChange={e => edit(setTitle, e.target.value)} /></Field>
           <Field><FieldLabel htmlFor="plan-mode">入场方式</FieldLabel><MobileSelect id="plan-mode" disabled={busy || !!recipe}
               label="入场方式" value={mode} onChange={v => {
-                if (v === "capture" && scale) {
+                if (v === "capture" && scale && !scale.policy) {
                   setError("请先移除加仓规则，再改为回撤捕捉");
                   return;
                 }
@@ -751,11 +759,12 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
           open={openModule === "protection"} onToggle={moduleToggle("protection")} disabled={busy} />
         {rules.some(r=>r.portions) && <p className="more-description">{rules.filter(r=>r.portions).length} 条条件 · 先触发的 {rules.find(r=>r.portions)?.portions} 条各平 1 份</p>}
         <PlanModule name="add" summary={scaleSummary(scale)} open={openModule === "add"} onToggle={moduleToggle("add")} disabled={busy || !!draftRules}>
-          {!entryEnabled ? <Button type="button" variant="outline" disabled={!online || busy} onClick={() => setManagement(true)}>
+          {!entryEnabled && <Button type="button" variant="outline" disabled={!online || busy} onClick={() => setManagement(true)}>
             选择原仓并设置加仓
-          </Button> : capture ? <p className="more-description">回撤捕捉成交后，可为持仓另设加仓规则。</p> : !side ?
+          </Button>}
+          {!side ?
             <p className="more-description">请先选择持仓方向。</p> :
-            <ScaleInRules source={signalSource} key={symbol + side + String(!!scale)} order={{ symbol, order_type: side, open_price: target, position: { initial_sl: sl } }}
+            <ScaleInRules limits={{account:account.id,version:instrument?.version??"",spread,deviation,loss,risk,lots}} source={signalSource} key={symbol + side + String(!!scale)} order={{ symbol, order_type: side, open_price: target, position: { initial_sl: sl } }}
               disabled={busy} valueAtStart={scale} change={editScale} />}
         </PlanModule>
         <PlanRuleModule name="exit" rules={rules} change={editRules}

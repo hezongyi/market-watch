@@ -280,6 +280,7 @@ def tick(db, acct):
         evidence = state.evidence if state else {}
         reason = evidence.get("input_waiting") or "EXECUTION_NOT_READY"
         record(db, plan, reason=reason)
+    from .scale_engine import expand
     from .portions import collect, next_reserved, suspend
     quotes = {}
     for plan in plans:
@@ -291,7 +292,7 @@ def tick(db, acct):
         try:
             spec = PlanSpec.model_validate(revision.spec)
             if at < spec.expires_at:
-                collect(db, acct, plan, spec, at, quotes)
+                collect(db, acct, plan, expand(db,acct,plan,spec), at, quotes)
         except CapabilityError as error:
             shared = next((s for s in spec.steps if s.portions), None)
             if shared:
@@ -302,6 +303,8 @@ def tick(db, acct):
             plan.state = "stopped"
             event(db, acct, "management_blocked", {"reason":"invalid_approved_version"},
                   plan_id=plan.id)
+    from . import scale_engine
+    additions=scale_engine.collect(db,acct,plans,at)
     if blocked:
         if inflight_id and not execution_blocked and not unknown:
             from .protection import observe_inflight
@@ -329,6 +332,7 @@ def tick(db, acct):
             event(db, acct, "management_blocked", {"reason": "invalid_approved_version"}, plan_id=plan.id)
             continue
         if spec.schema_version == 2:
+            spec=expand(db,acct,plan,spec)
             from .pending_entry import manage as manage_pending_entry
             from .pending_entry import manage_split, unresolved_split
             from .positions import finish_flat
@@ -373,6 +377,11 @@ def tick(db, acct):
             if not reconcile_holding(db, acct, plan):
                 continue
         capture = next((s for s in spec.steps if s.condition.capture), None)
+        if capture and any(s.condition.scale for s in spec.steps):
+            anchor = db.get(m.ConditionState,(plan.id,plan.approved_version,capture.id))
+            if anchor and (pid:=anchor.evidence.get("position_id")) and db.get(m.Position,pid).status=="closed":
+                # An independently managed scale-in can outlive its opening reference.
+                capture=None
         if capture:
             if preparation and not db.scalar(select(m.Command.id).where(m.Command.plan_id == plan.id,
                     m.Command.generation.is_not(None)).limit(1)):
@@ -397,7 +406,7 @@ def tick(db, acct):
         waiting, observed = None, None
         rule_checks = {}
         for step in spec.steps:
-            if step.portions or step.condition.capture or (step.targets and (ended or plan.state not in {"active","paused_entries"})):
+            if step.condition.scale or step.portions or step.condition.capture or (step.targets and (ended or plan.state not in {"active","paused_entries"})):
                 continue
             key = (plan.id, plan.approved_version, step.id)
             row = db.get(m.ConditionState, key)
@@ -842,6 +851,8 @@ def tick(db, acct):
             continue
 
     if blocking(db, acct.id):
+        return
+    if scale_engine.send(db, acct, additions):
         return
     for plan, spec, capture in new_captures:
         sent, _ = check_capture(db, acct, plan, spec, capture)

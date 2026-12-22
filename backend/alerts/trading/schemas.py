@@ -385,13 +385,81 @@ class MarketBinding(Input):
     mapping_id: Identifier | None = None
 
 
+class ScaleReversal(Input):
+    timeframe: Literal["M1", "H1", "H4", "D1"] = "H4"
+    confirmation: Literal["intrabar", "close"] = "close"
+    catch_up: bool = Field(default=False, strict=True)
+    distance: Price
+    unit: Literal["r", "price"] = "r"
+    ratio: Price
+
+    @model_validator(mode="after")
+    def check(self):
+        if min(Decimal(self.distance), Decimal(self.ratio)) <= 0 or self.catch_up and self.confirmation != "intrabar":
+            raise ValueError("请设置正启动距离、首仓比例，只有盘中突破可补入")
+        return self
+
+
+class ScalePolicy(Input):
+    version: Literal["scale_v1"]
+    once: ScaleReversal | None = None
+    daily: Literal["breakout", "limit"] | None = None
+    offset: Price = "0.3"
+    fraction: Price = "0.5"
+    repeat: Literal["M1", "H1", "H4", "D1"] | None = None
+    ladder: list[Price] = Field(default_factory=list, max_length=29)
+    spacing: Price | None = None
+    stop_at: Price | None = None
+    total_lots: Price
+    fixed_sl: Price | None = None
+    cancellation: Literal[True]
+    protect: list[Identifier] = Field(default_factory=list, max_length=20)
+    flatten: list[Identifier] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def check(self):
+        long_term = bool(self.daily or self.repeat)
+        if not long_term and not self.once:
+            raise ValueError("请选择加仓方式")
+        if long_term != bool(self.ladder) or long_term != bool(self.spacing and self.stop_at):
+            raise ValueError("长期加仓需要档位、最小间距和停止价")
+        if not long_term and (self.spacing or self.stop_at):
+            raise ValueError("仅长期加仓使用间距和停止价")
+        if (Decimal(self.offset) < 0 or not 0 <= Decimal(self.fraction) <= 1
+                or any(Decimal(v) <= 0 for v in [self.total_lots, *self.ladder, self.spacing,
+                                                self.stop_at, self.fixed_sl] if v is not None)):
+            raise ValueError("请核对加仓手数、价格和回撤比例")
+        if len(set(self.protect+self.flatten)) != len(self.protect+self.flatten):
+            raise ValueError("请勿重复授权同一规则")
+        return self
+
+
+class ScaleIntent(Action):
+    """An approved formula, never accepted by the direct order API."""
+    entry_policy: Literal["scale_v1"]
+    action: Literal["open"]
+    order_type: Literal["buy", "sell"]
+
+    @model_validator(mode="after")
+    def shape(self):
+        if self.model_fields_set - {"entry_policy","action","order_type","symbol","rule_version",
+                                    "max_spread","max_deviation","max_loss_usd"} and any(
+                getattr(self, name) != field.default for name, field in type(self).model_fields.items()
+                if not field.is_required()):
+            raise ValueError("加仓价格、数量和初始止损只能由已批准的公式提供")
+        if any(Decimal(v) <= 0 for v in (self.max_spread,self.max_deviation,self.max_loss_usd)):
+            raise ValueError("请设置加仓执行限制")
+        return self
+
+
 class Condition(Input):
+    scale: ScalePolicy | None = Field(default=None, exclude_if=lambda v: v is None)
     market: MarketBinding | None = None
     signal: PriceSignal | None = None
-    kind: Literal["price_signal", "at_or_above", "at_or_below", "immediate", "cross_above", "cross_below", "expiry", "drawing_cross", "candle_capture",
+    kind: Literal["scale_v1", "price_signal", "at_or_above", "at_or_below", "immediate", "cross_above", "cross_below", "expiry", "drawing_cross", "candle_capture",
                   "close_above", "close_below", "at_time", "after_bars", "line_above", "line_below", "net_profit", "drawdown_r", "trail_after_r", "protection_v1", "boundary_v1"] = "immediate"
     # Execution quotes are a distinct, explicitly approved rule version.
-    source: Literal["price_signal_v1", "mt4_exit_v1", "mt4_bid_v1", "mt4_r_v1", "composite_atr03_h4_v1", "chart_alert_v1", "candle_capture_v1",
+    source: Literal["scale_v1", "price_signal_v1", "mt4_exit_v1", "mt4_bid_v1", "mt4_r_v1", "composite_atr03_h4_v1", "chart_alert_v1", "candle_capture_v1",
                     "managed_exit_v1"] = "mt4_bid_v1"
     drawing: DrawingExit | None = None
     dynamic: CompositeATR | None = None
@@ -401,7 +469,11 @@ class Condition(Input):
 
     @model_validator(mode="after")
     def threshold_required(self):
-        if self.market and self.kind not in {"drawdown_r", "boundary_v1", "protection_v1", "at_or_above", "at_or_below", "trail_after_r"}:
+        if (self.kind == "scale_v1") != bool(self.scale) or (self.source == "scale_v1") != bool(self.scale):
+            raise ValueError("Expected a versioned scale-in formula")
+        if self.scale and self.threshold is not None:
+            raise ValueError("加仓触发价由自建行情计算")
+        if self.market and self.kind not in {"scale_v1", "drawdown_r", "boundary_v1", "protection_v1", "at_or_above", "at_or_below", "trail_after_r"}:
             raise ValueError("Unexpected market binding")
         if (self.kind == "price_signal") != bool(self.signal) or (self.source == "price_signal_v1") != bool(self.signal):
             raise ValueError("Expected versioned price signal")
@@ -491,7 +563,16 @@ class Step(Input):
     id: str = Field(min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_-]+$")
     after: str | None = None
     condition: Condition = Field(default_factory=Condition)
-    intent: Action
+    intent: Action | ScaleIntent
+
+    @model_validator(mode="after")
+    def scale_step(self):
+        if bool(self.condition.scale) != isinstance(self.intent, ScaleIntent):
+            raise ValueError("加仓公式和操作不匹配")
+        if self.condition.scale and (self.module != "add" or self.targets or self.after
+                                     or self.portions or self.exit_scope or self.exit_window_seconds):
+            raise ValueError("新版加仓只适用于独立加仓规则")
+        return self
 
 
 class PositionBinding(Input):
@@ -589,6 +670,7 @@ class ManagementRules(Input):
 
 
 class PlanSpec(Input):
+    pending_scale: Step | None = Field(default=None, exclude_if=lambda v:v is None)
     management_rules: ManagementRules | None = None
     split_entry: Literal["broker_tp_v1"] | None = None
     template_source: TemplateSource | None = None
@@ -634,6 +716,43 @@ class PlanSpec(Input):
                     or first.tp is None or Decimal(first.tp) <= 0
                     or (remainder.tp is not None and Decimal(remainder.tp) == Decimal(first.tp))):
                 raise ValueError("Split entries require the same contract, side and entry price, with a distinct first-ticket TP")
+        scales = [step for step in self.steps if step.condition.scale]
+        if self.pending_scale:
+            if (self.steps or self.pending_scale.trigger or not self.pending_scale.condition.scale
+                    or self.positions or self.external or self.attached or self.schema_version != 2):
+                raise ValueError("未绑定加仓只能保存为待加入持仓的草稿")
+        if scales or self.pending_scale:
+            if (self.schema_version != 2 or self.split_entry or self.attached or not self.max_adds
+                    or not self.add_deadline or not self.group_budget_usd
+                    or any(s.module=="add" and not s.condition.scale for s in self.steps)):
+                raise ValueError("请指定加仓期限、次数和组预算，不能与旧单次加仓混用")
+            by_id = {s.id:s for s in self.steps}
+            references = set()
+            if len(self.positions)+len(self.external)+len([s for s in self.steps if s.module=="entry"])+len(scales)*self.max_adds > 30:
+                raise ValueError("预期持仓超过 30 笔")
+            for step in scales:
+                policy = step.condition.scale
+                ref = by_id.get(step.trigger)
+                if not step.trigger or step.trigger in references or (
+                        step.trigger not in self.positions and step.trigger not in self.external
+                        and (not ref or ref.module!="entry" or ref.intent.action!="open"
+                             or ref.intent.order_type.split("_")[0]!=step.intent.order_type
+                             or ref.intent.symbol != step.intent.symbol
+                             or ref.intent.rule_version != step.intent.rule_version)):
+                    raise ValueError("请选择唯一的同向参考仓")
+                references.add(step.trigger)
+                for name in policy.flatten:
+                    rule = by_id.get(name)
+                    if not rule or not rule.exit_window_seconds or not rule.intent.close_remaining or (
+                            step.trigger not in (rule.targets or [rule.intent.position_step])):
+                        raise ValueError("只可预授权覆盖原仓的 OMS 全平规则")
+                for name in policy.protect:
+                    rule = by_id.get(name)
+                    if (not rule or rule.module != "protection" or rule.intent.position_step != step.trigger
+                            or rule.intent.tp is not None or rule.after):
+                        raise ValueError("请选择参考仓的独立保护规则")
+                if any(step.id in [*other.targets,other.trigger,other.intent.position_step,other.after] for other in self.steps):
+                    raise ValueError("请通过加仓授权绑定未来持仓")
         groups = {}
         if self.management_rules:
             groups = {rule.group_key: rule for rule in self.management_rules.rules if rule.group}
@@ -641,12 +760,12 @@ class PlanSpec(Input):
                 if step.id in groups and not step.exit_scope:
                     raise ValueError("A unified rule must keep its explicit position scope")
             if (self.schema_version != 2 or self.attached or self.entry_deadline
-                    or any(step.module not in {"protection", "exit"} or
-                           ((step.targets or step.trigger) and not step.exit_scope) for step in self.steps)
+                    or any((step.module not in {"protection", "exit"} or
+                           ((step.targets or step.trigger) and not step.exit_scope)) for step in self.steps if not step.condition.scale)
                     or (bool(self.steps) != bool(self.positions or self.external))
                     or any(step.intent.symbol != self.management_rules.symbol for step in self.steps)):
                 raise ValueError("Management rules require an unbound draft or a matching management-only plan")
-        elif not self.steps:
+        elif not self.steps and not self.pending_scale:
             raise ValueError("A plan needs executable steps or unbound management rules")
         if self.entry_deadline and self.entry_deadline > self.expires_at:
             raise ValueError("Entry deadline must not exceed management expiry")
@@ -769,7 +888,7 @@ class PlanSpec(Input):
                 raise ValueError("Candle capture entry policy requires a versioned candle capture condition")
             if step.condition.kind == "expiry" and step.intent.action != "cancel":
                 raise ValueError("Expiry steps may only cancel an unfilled pending order")
-            if step.intent.action == "open":
+            if step.intent.action == "open" and not step.condition.scale:
                 entries[step.id] = step.intent.symbol
             if step.intent.position_step:
                 ref = step.intent.position_step
@@ -1055,3 +1174,28 @@ class PositionQuery(AccountQuery):
 
 class GroupQuery(AccountQuery):
     group_id: Identifier
+
+
+class ScaleEstimate(AccountQuery):
+    replay_days: int = Field(default=0,ge=0,le=20,strict=True)
+    step: Step
+    ticket: Identifier | None = None
+    entry: Price | None = None
+    lots: Price | None = None
+    sl: Price | None = None
+    max_adds: int = Field(ge=1, le=29)
+    max_account_risk_usd: Price
+    group_budget_usd: Price
+    distance: Price
+    stop_distance: Price | None = None
+    atr_multiple: Literal["0.5", "1"] | None = None
+    mode: Literal["once","daily","repeat"] | None = None
+
+    @model_validator(mode="after")
+    def reference(self):
+        if not self.step.condition.scale or (not self.ticket and not (self.entry and self.lots and self.sl)):
+            raise ValueError("请选择参考仓或提供完整入场估算")
+        if any(Decimal(x)<=0 for x in [self.max_account_risk_usd,self.group_budget_usd,self.distance,
+                                        self.entry,self.sl,self.lots,self.stop_distance] if x is not None):
+            raise ValueError("试算参数应为正数")
+        return self

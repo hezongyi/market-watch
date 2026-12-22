@@ -126,6 +126,9 @@ def recheck_entry(db, acct, cmd, rev):
 
     spec = PlanSpec.model_validate(rev.spec)
     if spec.schema_version == 2:
+        from .scale_engine import dispatch as dispatch_scale
+        if dispatch_scale(db,acct,cmd,spec):
+            return
         from .group_risk import check_dispatch
         check_dispatch(db,acct,db.get(m.Plan,cmd.plan_id),cmd,spec)
         if any(s.module == "add" and s.id == cmd.step_id for s in spec.steps):

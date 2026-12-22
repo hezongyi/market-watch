@@ -33,6 +33,7 @@ export function bindRecipe(item:Recipe, marketSide?:string, slotTargets:Record<s
       const scale:ScaleIn={...emptyScale,threshold:add.condition?.threshold??"",
         unit:add.condition?.source==="mt4_r_v1"?"r":"price",protection:!!add.requires_break_even,
         sizing:add.intent.sizing??"fixed_lots_v1"};
+      if(add.condition?.scale)scale.policy={...add.condition.scale,total_lots:"",ladder:[]};
       if(add.condition?.protection_shape?.boundary?.basis==="trend"){
         scale.unit="trend";
         scale.templateFrame=add.condition.protection_shape.timeframe;
@@ -55,7 +56,7 @@ export function bindRecipe(item:Recipe, marketSide?:string, slotTargets:Record<s
   let scale:ScaleIn|undefined,addId:string|undefined;
   for(const s of steps.slice(entry?1:0)){
     const {intent:i,condition:c}=s;
-    if(!c || (!c.exit_shape && !c.protection_shape && (!["at_or_above","at_or_below"].includes(c.kind) ||
+    if(!c || (!c.scale && !c.exit_shape && !c.protection_shape && (!["at_or_above","at_or_below"].includes(c.kind) ||
        !["mt4_r_v1","mt4_exit_v1"].includes(c.source??"")))) return "请重新绑定行情或画线";
     const targetRef=s.intent.position_step ?? s.trigger ?? s.dependency ?? (entry?root:slots[0]);
     const targetTicket=stepTargets.get(targetRef) ??
@@ -67,9 +68,10 @@ export function bindRecipe(item:Recipe, marketSide?:string, slotTargets:Record<s
     if(unit==="r" && c.kind!=="at_or_above")return "请核对 R 条件";
     if(s.module==="add"){
       if(!entry || scale || s.after || s.trigger!==root || i.order_type!==marketSide ||
-        (unit!=="r" && unit!==(marketSide==="buy"?"above":"below")))return "请单独绑定加仓目标";
+        (!c.scale && unit!=="r" && unit!==(marketSide==="buy"?"above":"below")))return "请单独绑定加仓目标";
       scale={...emptyScale,threshold:c.threshold??"",unit:unit==="r"?"r":"price",
         protection:!!s.requires_break_even,sizing:i.sizing??"fixed_lots_v1"};
+      if(c.scale)scale.policy={...c.scale,total_lots:"",ladder:[]};
       if(c.protection_shape?.boundary?.basis==="trend"){
         scale.unit="trend";
         scale.templateFrame=c.protection_shape.timeframe;

@@ -8,10 +8,15 @@ export function restoreEntry(plan?:Plan) {
   const entry=spec?.steps[0];
   if (!spec || spec.schema_version!==2 || !spec.entry_deadline || spec.split_entry ||
       entry?.id!=="entry" || entry.module!=="entry" || entry.intent.entry_policy==="candle_capture_v1" ||
-      spec.max_adds && spec.max_adds!==1) return;
+      spec.max_adds && spec.max_adds!==1 && !spec.steps.some(s=>s.condition?.scale)) return;
   const add=spec.steps.find(step=>step.module==="add");
   let scale:ScaleIn|undefined;
-  if (add) {
+  if(add?.condition?.scale && spec.add_deadline && spec.group_budget_usd){
+    const p=add.condition.scale;
+    scale={policy:p,maximum:String(spec.max_adds),coverStops:!!p.protect?.length,coverAll:!!p.flatten?.length,
+      protection:!!add.requires_break_even,limit:spec.group_budget_usd,until:spec.add_deadline,deadline:String(Math.max(1,Math.ceil((spec.add_deadline-Date.now())/3600000))),
+      threshold:"",lots:"",stop:"",unit:"r",closeR:"",exitMode:"all",sizing:"fixed_lots_v1"};
+  }else if (add) {
     if (!spec.add_deadline || !spec.group_budget_usd || add.trigger!==entry.id ||
         (!add.condition?.threshold && add.condition?.kind!=="boundary_v1") || !add.intent.sl || !add.intent.lots || add.after) return;
     scale={threshold:add.condition?.threshold??"", curve:add.condition?.managed_exit, unit:add.condition?.managed_exit?"trend":add.condition?.source==="mt4_r_v1"?"r":"price",

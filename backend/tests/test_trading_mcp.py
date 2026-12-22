@@ -664,3 +664,34 @@ def test_shared_portion_http_and_mcp_agree(trading_client, database, monkeypatch
     assert float(summary["confirmed"]) == 0 and float(summary["pending"]) == .1
     assert rules[0]["defensive"] and rules[0]["portion"]["number"] == 1
     assert rules[1]["state"] == "queued" and rules[1]["portion"]["number"] == 2
+
+
+def test_scale_http_and_agent_read_only(trading_client,database,monkeypatch):
+    from alerts.trading import scale_review,market_basis
+    from test_trading_scale import step,bar
+    from sqlalchemy import select
+    client,aid=trading_client
+    client.cookies.set("session","browser")
+    monkeypatch.setattr(market_basis,"sources",lambda *a:{"EURUSD":dict(
+        composite_id="mt4-btc:test",revision_id="rev",calendar="utc0")})
+    monkeypatch.setattr(scale_review,"sample",lambda *a:dict(atr14="0.002",reference_end=60000,reference_bar=bar()))
+    q=dict(account_id=aid,step=step(),entry="1.1",lots="0.1",sl="1.1",distance="0.003",
+           max_account_risk_usd="400",group_budget_usd="180",max_adds=5)
+    headers={"X-CSRF-Token":"csrf","X-OMS-Entry":"2","X-OMS-Exit":"2"}
+    response=client.post("/api/trading/scale/estimate",json=q,headers=headers)
+    assert response.status_code==200,response.text
+    ctx=CallContext("test-assistant",digest("assistant"),frozenset({"trading:read"}),"test",time.monotonic()+60)
+    cap=build_registry().resolve("trading_estimate_scale",ctx.scopes)
+    assert response.json()==cap.handler(ctx,cap.input_model.model_validate(q))
+    formula=step()
+    formula.pop("trigger")
+    draft=dict(account_id=aid,expected_version=0,idempotency_key="scale-demo",spec=dict(
+        schema_version=2,title="scale",steps=[],pending_scale=formula,max_account_risk_usd="400",
+        group_budget_usd="180",max_adds=5,expires_at=now_ms()+900000,add_deadline=now_ms()+450000))
+    r=client.post("/api/trading/plans",json=draft,headers=headers)
+    assert r.status_code==409 and "CLIENT_UPDATE_REQUIRED" in r.text
+    r=client.post("/api/trading/plans",json=draft,headers={**headers,"X-OMS-Scale":"1"})
+    assert r.status_code==200,r.text
+    with database.begin() as db:
+        assert not db.scalar(select(m.Command.id))
+        assert not db.scalar(select(m.RuleRun.id))

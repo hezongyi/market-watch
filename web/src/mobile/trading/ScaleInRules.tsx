@@ -4,8 +4,9 @@ import { Input } from "../components/ui/input";
 import MobileSelect from "../MobileSelect";
 import type { Order, Spec, CaptureSource, ManagedExitTrigger } from "./trading";
 
-type Basis=Pick<Order,"symbol"|"order_type"|"open_price"> & {ticket?:string;position?:{initial_sl?:string|null}};
-export type ScaleIn = {
+import ScalePolicyEditor,{maxAdds,scaleStep,preset,type Limits,type Policy} from "./ScalePolicyEditor";
+export type Basis=Pick<Order,"symbol"|"order_type"|"open_price"> & {ticket?:string;position?:{initial_sl?:string|null}};
+export type ScaleIn = { policy?:Policy; maximum?:string;coverStops?:boolean;coverAll?:boolean;
   templateFrame?:"H4"|"D1"; curve?:ManagedExitTrigger; threshold:string; unit:string; lots:string; stop:string; limit:string;
   until?:number; deadline:string; closeR:string; exitMode:string; sizing:string; protection:boolean;
 };
@@ -13,6 +14,20 @@ export const emptyScale:ScaleIn={threshold:"", unit:"r",lots:"",stop:"",limit:""
   closeR:"",exitMode:"all",sizing:"fixed_lots_v1",protection:true};
 
 export function addScale(spec:Spec, alias:string, order:Basis, scale:ScaleIn, version:string, spread:string, deviation:string, loss:string){
+  if(scale.policy){
+    const step=scaleStep(alias,order,scale,{version,spread,deviation,loss});
+    const p=step.condition!.scale!;
+    if(!p.daily&&!p.repeat&&!p.once)throw Error("请选择加仓方式");
+    if(!(Number(scale.limit)>0&&Number(p.total_lots)>0&&maxAdds(scale)>0&&Number(scale.deadline)>0))
+      throw Error("请填写手数、次数、组风险和有效小时");
+    if((p.daily||p.repeat)&&(!p.ladder.length||p.ladder.some(x=>!(Number(x)>0))||!Number(p.stop_at)||!Number(p.spacing)))
+      throw Error("请填写档位、停止价和间距");
+    spec.max_adds=maxAdds(scale);
+    spec.group_budget_usd=scale.limit;
+    spec.add_deadline=Math.min(spec.expires_at,scale.until??Date.now()+Number(scale.deadline)*3600000);
+    if(alias)spec.steps.push(step);else spec.pending_scale=step;
+    return [step.id];
+  }
   const buy=order.order_type==="buy";
   const threshold=scale.threshold;
   const entry=Number(order.open_price), initial=Number(order.position?.initial_sl);
@@ -45,7 +60,7 @@ export function addScale(spec:Spec, alias:string, order:Basis, scale:ScaleIn, ve
   return ids;
 }
 
-export default function ScaleInRules({order,change,disabled,valueAtStart,source}:{
+export default function ScaleInRules({order,change,disabled,valueAtStart,source,limits}:{limits?:Limits;
   source?:CaptureSource;
   valueAtStart?:ScaleIn;order:Basis;change(value:ScaleIn|undefined):void;disabled:boolean;
 }){
@@ -60,6 +75,10 @@ export default function ScaleInRules({order,change,disabled,valueAtStart,source}
       pattern={name==="deadline"?"[1-9][0-9]{0,3}":"[0-9]+([.][0-9]{1,10})?"}
       value={value[name]} onChange={e=>update({[name]:e.target.value})}/></label>;
   return <section className="scale-in-editor">
+    {!active&&<div className="trading-field-pair">{["回撤反转","每日挂单"].map((label,i)=>
+      <button type="button" disabled={disabled} key={label} onClick={()=>{setActive(true);update({policy:preset(!!i,!!order.ticket),deadline:"168"});}}>{label}</button>)}</div>}
+    {active&&value.policy?<><ScalePolicyEditor v={value} order={order} update={update} limits={limits} disabled={disabled}/>
+     <button type="button" disabled={disabled} onClick={()=>{setActive(false);setValue(emptyScale);change(undefined);}}>移除加仓</button></>:<>
     <label><input type="checkbox" disabled={disabled} checked={active}
       onChange={e=>{setActive(e.target.checked);change(e.target.checked?value:undefined);}}/>同向加仓一次</label>
     {active && <>
@@ -92,5 +111,13 @@ export default function ScaleInRules({order,change,disabled,valueAtStart,source}
       <p>加仓截止不晚于管理期限。整组退出按原仓 R 触发。{value.closeR && value.exitMode==="half"?
         "每笔按各自初始手数减半，向下取整。无法满足最小手数时不加仓。":"覆盖原仓和本次加仓的剩余手数。"}</p>
     </>}
-  </section>;
+  </>}</section>;
+}
+
+export function pendingScale(spec?:Spec):ScaleIn|undefined{
+ const step=spec?.pending_scale;
+ if(!step?.condition?.scale||!spec?.add_deadline)return;
+ return {...emptyScale,policy:step.condition.scale,until:spec.add_deadline,
+   deadline:String(Math.max(1,Math.ceil((spec.add_deadline-Date.now())/3600000))),
+   maximum:String(spec.max_adds),limit:spec.group_budget_usd??"",protection:!!step.requires_break_even};
 }

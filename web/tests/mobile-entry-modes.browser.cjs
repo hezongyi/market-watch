@@ -638,6 +638,28 @@ const server = http.createServer(async (req, res) => {
     await editor.getByRole('button', {name: '添加保护规则'}).click();
     await editor.getByLabel('触发值', {exact: true}).fill('1');
     await moduleTrigger('add').click();
+    await editor.getByRole('button',{name:'每日挂单',exact:true}).click();
+    await editor.getByLabel('逐档手数 · 逗号分隔').fill('0.02,0.01');
+    await editor.getByLabel('累计手数上限').fill('0.03');
+    await editor.getByLabel('组风险上限 USD').fill('30');
+    await editor.getByLabel('最小间距 pip').fill('20');
+    await editor.getByLabel('停止加仓价').fill('1.15000');
+    await expect(editor.getByLabel('最多次数')).toHaveValue('2');
+    await editor.getByLabel('周期回撤反转').check();
+    await expect(editor).toContainText('全组每日最多成交一次');
+    for(const [width,theme,font] of [[320,'light',21],[375,'light',14],[412,'dark',21]]) {
+      await page.setViewportSize({width,height:812});
+      await page.evaluate(({theme,font})=>{
+        document.querySelector('.mobile-app').dataset.theme=theme;
+        document.documentElement.style.fontSize=font+'px';
+      },{theme,font});
+      await editor.getByLabel('累计手数上限').scrollIntoViewIfNeeded();
+      assert(await editor.evaluate(el=>el.scrollWidth<=el.clientWidth));
+      if(process.env.MOBILE_TRADING_OUTPUT)await page.screenshot({path:path.join(process.env.MOBILE_TRADING_OUTPUT,'scale-'+width+'.png')});
+    }
+    await page.setViewportSize({width:375,height:812});
+    await page.evaluate(()=>{ document.querySelector('.mobile-app').dataset.theme='light';document.documentElement.style.fontSize=''; });
+    await editor.getByRole('button',{name:'移除加仓'}).click();
     await editor.getByLabel('同向加仓一次').check();
     const fillScale = async (view = editor) => {
       for (const [label, value] of [['加仓触发值', '1.5'], ['加仓手数', '0.01'], ['加仓止损', '1.10000'],

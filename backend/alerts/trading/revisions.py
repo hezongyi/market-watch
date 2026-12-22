@@ -475,13 +475,21 @@ def bind_run(db, acct, plan, step, cmd, evidence):
     anchor = db.get(m.ConditionState, (plan.id, plan.approved_version, alias))
     position_id = anchor.evidence.get("position_id") if anchor else None
     grant = owner(db, acct, position_id)
-    if not grant or grant.plan_id != plan.id or grant.version != plan.approved_version:
+    if step.condition.scale and cmd.payload["action"]=="cancel" and evidence.get("scale"):
+        state=db.get(m.ConditionState,(plan.id,cmd.version,step.id))
+        opening=db.get(m.Command,state.evidence["opening"])
+        source=db.scalar(select(m.RuleRun).where(m.RuleRun.command_id==opening.id,m.RuleRun.account_id==acct.id))
+        if (not source or source.plan_id!=plan.id or source.version!=cmd.version or source.position_id!=position_id
+                or source.rule_id!=step.rule_id or opening.result["order"]["ticket"]!=cmd.payload["ticket"]):
+            fail("MANAGEMENT_CONFLICT","未核实可撤销的原加仓单")
+        grant=source
+    elif not grant or grant.plan_id != plan.id or grant.version != plan.approved_version:
         fail("MANAGEMENT_CONFLICT", "持仓管理权限已变更")
     target_id = db.get(m.Position,position_id).group_id if step.module == "add" else position_id
     prior = db.scalar(select(m.RuleRun).where(m.RuleRun.account_id == acct.id,
             m.RuleRun.rule_id == step.rule_id, m.RuleRun.target_id == target_id)
             .order_by(m.RuleRun.ordinal.desc()).limit(1))
-    if prior and not (step.portions and prior.command_id == evidence.get("retry_of")
+    if prior and not (step.condition.scale and evidence.get('scale')) and not (step.portions and prior.command_id == evidence.get("retry_of")
                       and prior.plan_id == plan.id and prior.version == plan.approved_version
                       and db.get(m.Command, prior.command_id).state in {"rejected","expired"}):
         fail("RULE_CONSUMED", "该规则已执行")
@@ -506,6 +514,11 @@ def verify_run(db, acct, cmd):
                         and ((entry.result or {}).get("order") or {}).get("ticket") == cmd.payload.get("ticket")):
                     return
         fail("MANAGEMENT_CONFLICT", "该指令没有对应的已批准规则")
+    if run.evidence.get("scale"):
+        from .scale_engine import verify
+        verify(db,acct,cmd,run)
+        if cmd.payload["action"]=="cancel":
+            return
     if reviewed := run.evidence.get("review_price"):
         order = next((o for o in acct.snapshot["orders"] if o["ticket"]==cmd.payload["ticket"]), None)
         quote = acct.snapshot.get("quotes",{}).get(cmd.payload["symbol"],{})
@@ -528,7 +541,7 @@ def verify_run(db, acct, cmd):
     grant = owner(db, acct, run.position_id) if run else None
     if not grant or grant.generation != run.generation or grant.plan_id != cmd.plan_id or grant.version != cmd.version:
         fail("MANAGEMENT_CONFLICT", "该指令的持仓授权已经失效")
-    if cmd.payload.get("ticket"):
+    if cmd.payload.get("ticket") and not run.evidence.get("scale"):
         from .handoff import verified_order
         if verified_order(db,acct,db.get(m.Position,run.position_id))["ticket"]!=cmd.payload["ticket"]:
             fail("POSITION_CHANGED","指令目标已变更")

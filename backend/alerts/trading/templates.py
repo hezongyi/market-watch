@@ -86,6 +86,9 @@ def recipe(spec, modules):
             if getattr(intent,field) is not None:
                 fields.add(field)
         signal = {"kind":condition.kind,"source":condition.source}
+        if condition.scale:
+            signal["scale"]=condition.scale.model_dump(exclude_none=True,exclude={"fixed_sl","stop_at","protect","flatten","ladder","total_lots","spacing"})
+            fields.update({"market_revision","total_lots","ladder","spacing","stop_at","coverage"})
         if shape := exit_shape(step):
             signal["exit_shape"] = shape
             if condition.kind == "at_time":
@@ -227,6 +230,9 @@ def verify_instance(body,steps):
         if (step.portions != rule.get("portions") or step.defensive != rule.get("defensive")
                 or protection_shape(step.condition) != signal.get("protection_shape")):
             fail("TEMPLATE_INCOMPLETE","保护条件或分批份数与模板不一致")
+        if step.condition.scale and step.condition.scale.model_dump(exclude_none=True,
+                exclude={"fixed_sl","stop_at","protect","flatten","ladder","total_lots","spacing"})!=signal.get("scale"):
+            fail("TEMPLATE_INCOMPLETE","加仓公式与模板不一致")
         if exit_shape(step) != signal.get("exit_shape"):
             fail("TEMPLATE_INCOMPLETE","平仓窗口、范围或参数与模板不一致")
         if entry_shape(step.condition) != signal.get("entry_shape"):

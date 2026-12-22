@@ -8,6 +8,7 @@ import PlanHoldings from "./PlanHoldings";
 import { confirmInitial } from "./trading";
 import ManualReview, { requiresImpactCheck } from "./ManualReview";
 import type { ManualImpact, PendingAmendment, TradingSession } from "./trading";
+import {ScaleSummary,ScaleProgress} from "./ScaleSummary";
 import PlanOverview, { AllocationSummary, PlanDetailLinks, PlanRuleDetail, PortionList } from "./PlanOverview";
 import ExitReceipts from "./ExitReceipts";
 import PlanTemplates from "./PlanTemplates";
@@ -93,7 +94,7 @@ export function PlanSummary({ spec, remaining, showTitle = true }: { spec: Spec;
       <div><dt>账户累计风险上限</dt><dd>{spec.max_account_risk_usd} USD</dd></div></dl>
     {spec.add_deadline && <p>加仓截止 {displayTime(spec.add_deadline)} · 最多 {spec.max_adds} 次 · 组上限 {spec.group_budget_usd} USD</p>}
     {spec.steps.filter(step => step.intent.action === "close").length > 1 && <p>退出同时触发时按下列顺序，以上一步券商确认后的余量为准。</p>}
-    {spec.steps.map((step, index) => <section className="trading-step" key={step.id}>
+    {spec.steps.map((step, index) => step.condition?.scale?<ScaleSummary step={step} key={step.id}/>:<section className="trading-step" key={step.id}>
       {step.intent.protection_policy === "explicit_clear_sl_demo_v1" && <p role="alert">此旧计划要求清除止损，已禁止执行。</p>}
       {!step.condition?.capture && <h4><span>{index + 1}</span>{spec.split_entry && index < 2
         ? (index === 0 ? "券商止盈票" : "余量票") : stepActionText(step.intent)} · {step.intent.symbol}</h4>}
@@ -455,6 +456,8 @@ export default function TradingPlanSheet({ cached,online,page,params,footer,sour
       </div>
     </section>}
 
+    <ScaleProgress plan={plan}/>
+    <ScaleSummary step={plan.spec.pending_scale}/>
     {!overview && <AllocationSummary plan={plan}/>}
     {review && !unbound && <div className="trading-review plan-sheet-review">
       {Object.entries(review.quantity_difference).map(([ticket, lots]) => <p role="alert" key={ticket}>#{ticket} 数量待核对，差额 {lots} 手</p>)}

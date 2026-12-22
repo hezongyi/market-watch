@@ -45,7 +45,7 @@ def compatible_entry(ctx, operation):
 
     @wraps(operation)
     def checked(db, acct, q):
-        if not ctx.entry_v2 or not getattr(ctx,"exit_v2",False):
+        if not ctx.entry_v2 or not getattr(ctx,"exit_v2",False) or not getattr(ctx,"scale_v1",False):
             specs = []
             if getattr(q, "spec", None):
                 specs.append(q.spec.model_dump())
@@ -53,6 +53,9 @@ def compatible_entry(ctx, operation):
                 plan = service.plan(db, acct, q.plan_id)
                 for version in {plan.version, plan.approved_version} - {None}:
                     specs.append(db.get(m.Revision, (plan.id, version)).spec)
+            if not getattr(ctx,"scale_v1",False) and any(spec.get("pending_scale") or any(
+                    (s.get("condition") or {}).get("scale") for s in spec["steps"]) for spec in specs):
+                fail("CLIENT_UPDATE_REQUIRED","请更新应用后再操作此加仓规则")
             if not getattr(ctx,"exit_v2",False) and any(
                     step.get("exit_window_seconds") or step.get("group_key")
                     for spec in specs for step in [*spec["steps"], *((spec.get("management_rules") or {}).get("rules") or [])]):
@@ -70,7 +73,8 @@ def router(authenticated):
         # The personal app has one authenticated subject; its explicit Grant is
         # still required per bound demo account and is created by the operator CLI.
         return SimpleNamespace(agent_id="mobile-session", entry_v2=request.headers.get("X-OMS-Entry") == "2",
-                               exit_v2=request.headers.get("X-OMS-Exit") == "2")
+                               exit_v2=request.headers.get("X-OMS-Exit") == "2",
+                               scale_v1=request.headers.get("X-OMS-Scale") == "1")
 
     routes = APIRouter(prefix="/api/trading", dependencies=[Depends(authenticated)])
 
@@ -107,6 +111,12 @@ def router(authenticated):
     @routes.get("/archive/detail")
     def archive_detail(q: s.ArchiveDetail = Depends(), ctx=Depends(mobile_context)):
         return invoke(lambda db: archive_query.detail(db, service.review_account(db,q.account_id,ctx),q))
+
+    @routes.post("/scale/estimate")
+    def estimate_scale(q: s.ScaleEstimate, ctx=Depends(mobile_context)):
+        from .scale_review import estimate
+
+        return invoke(lambda db: estimate(db, service.review_account(db, q.account_id, ctx), q))
 
     @routes.get("/positions")
     def positions_view(q: s.PositionQuery = Depends(), ctx=Depends(mobile_context)):

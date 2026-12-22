@@ -283,7 +283,7 @@ def freeze(db,acct,plan,spec,step,observation=None):
         return None
     members.sort(key=lambda item:item["position_id"])
     for other in spec.steps:
-        if other.id == step.id:
+        if other.id == step.id or other.condition.scale:
             continue
         other_targets = set(other.targets or [other.trigger or other.intent.position_step])
         if step.intent.close_remaining and other.module!="protection" and other_targets <= set(step.targets):

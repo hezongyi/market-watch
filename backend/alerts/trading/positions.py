@@ -74,6 +74,9 @@ def fill(db, cmd, order, *, snapshot=None):
         revision=db.get(m.Revision,(cmd.plan_id,cmd.version))
         if revision.spec.get("group_budget_usd") and revision.spec.get("max_adds"):
             group.budget=dict(max_adds=revision.spec["max_adds"],group_budget_usd=revision.spec["group_budget_usd"])
+            for step in revision.spec["steps"]:
+                if policy := (step.get("condition") or {}).get("scale"):
+                    group.budget = {**group.budget, "total_lots":policy["total_lots"]}
         evidence=dict(consumed=True,confirmed=True,filled=True,anchor=order,command_id=cmd.id,
                       portion_basis=order["lots"],position_id=pos.id,ticket=pos.ticket)
         alias = run.evidence.get("capture_parent", cmd.step_id)
@@ -143,6 +146,10 @@ def finish_flat(db, acct, plan):
         (m.Assignment.account_id == m.Position.account_id) & (m.Assignment.position_id == m.Position.id))
         .where(m.Assignment.account_id == acct.id, m.Assignment.plan_id == plan.id,
                m.Assignment.version == plan.approved_version)))
+    if any(row.evidence.get("opening") and row.evidence.get("command") for row in db.scalars(
+            select(m.ConditionState).where(m.ConditionState.plan_id==plan.id,
+                                          m.ConditionState.version==plan.approved_version))):
+        return False
     moved = {c.evidence["position_id"] for c in db.scalars(select(m.ConditionState).where(
         m.ConditionState.plan_id == plan.id, m.ConditionState.version == plan.approved_version))
         if c.evidence.get("transferred_to") and c.evidence.get("position_id")}

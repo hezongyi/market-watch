@@ -18,7 +18,8 @@ def blocking(db, account_id, *, include_waiting_entries=True):
         key = literal("entry-preparation:") + m.Command.plan_id + ":" + cast(m.Command.version, String)
         prepared = select(Preference.key).where(Preference.key == key).exists()
         query = query.where(~((m.Command.state == "accepted") &
-                              (m.Command.payload["action"].as_string() == "open") & prepared))
+                              (m.Command.payload["action"].as_string() == "open") & prepared &
+                              ~m.Command.step_id.startswith("si_", autoescape=True)))
     return db.scalar(query.order_by((m.Command.state == "unknown").desc()).limit(1))
 
 

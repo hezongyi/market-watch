@@ -561,7 +561,7 @@ def plan_view(db, row, *, with_broker_review=True):
             by_ticket = {o["ticket"]:o for o in account_row.snapshot.get("orders", [])}
             if owned or approved.spec.get("external") or approved.spec.get("positions"):
                 pending = [o for o in review["broker_review"]["orders"]
-                           if approved.spec.get("split_entry") and o["status"] == "pending"]
+                           if (approved.spec.get("split_entry") or any((s.get("condition") or {}).get("scale") for s in steps)) and o["status"] == "pending"]
                 review["broker_review"]["orders"] = pending + [by_ticket[p.ticket] for p in owned
                     if p.ticket in by_ticket and same_order(p, by_ticket[p.ticket], openings)]
         if approved and any(s.get("portions") for s in steps):
@@ -638,6 +638,14 @@ def plan_view(db, row, *, with_broker_review=True):
             review["watch"]["waiting_for"] = "RESULT_UNKNOWN"
         from .position_watch import next_action
         review["watch"].update(next_action(row, (approved or revision).spec, evidence, commands, conditions))
+        if managed and row.state in {"active","paused_entries"} and not any(c.state in ACTIVE for c in commands):
+            from .scale_signals import describe as describe_scale
+            for item in approved.spec["steps"]:
+                if (item.get("condition") or {}).get("scale"):
+                    progress=next((c.evidence for c in conditions if c.step_id==item["id"]),{})
+                    if progress.get("group"):
+                        review["watch"]["next"]=describe_scale(PlanSpec.model_validate(approved.spec).steps[approved.spec["steps"].index(item)],progress)
+                        break
         if managed and review.get("rules"):
             waiting = next((rule for rule in review["rules"] if rule["state"] == "waiting"), None)
             if waiting and row.state in {"active", "paused_entries"} and not any(c.state in ACTIVE for c in commands):
@@ -957,7 +965,10 @@ def preview(db, acct, row):
 def demo_only_capture(acct, spec):
     """M1 capture is an accelerated demo acceptance mode, never a live plan."""
     return acct.identity.get("environment") == "live" and any(
-        step.condition.capture and step.condition.capture.timeframe == "M1" for step in spec.steps)
+        (step.condition.capture and step.condition.capture.timeframe == "M1") or
+        (step.condition.scale and (step.condition.scale.repeat == "M1" or
+                                   step.condition.scale.once and step.condition.scale.once.timeframe=="M1"))
+        for step in spec.steps)
 
 
 def approve_plan(db, acct, q):
@@ -1034,7 +1045,12 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
     if not acct.enabled:
         fail("ACCOUNT_DISABLED", "Trading is disabled on this account")
     row, spec = approved(db, acct, q, allow_expired=triggered)
+    if triggered:
+        from .scale_engine import expand
+        spec=expand(db,acct,row,spec)
     step = next((s for s in spec.steps if s.id == q.step_id), None)
+    if step and step.condition.scale:
+        fail("CONDITION_REQUIRED", "仅可由加仓值守生成具体指令")
     if not step:
         fail("NOT_APPROVED", "Step is outside the approved plan")
     from .entry_preparation import prepared
@@ -1267,6 +1283,8 @@ def control_plan(db, acct, q):
             if not (obs.evidence.get("exit_triggered") or obs.evidence.get("status") or obs.evidence.get("consumed") or obs.evidence.get("entry_skipped")):
                 db.delete(obs)
         event(db, acct, "plan_reactivated", {"version": q.version}, plan_id=row.id)
+    from .scale_engine import control as scale_control
+    scale_control(db,acct,row,spec,q.control,now_ms())
     row.state = {"activate": "active", "pause_entries": "paused_entries", "stop_management": "stopped"}[q.control]
     event(db, acct, "plan_control", {"control": q.control, "version": q.version}, plan_id=row.id)
     return plan_view(db, row)

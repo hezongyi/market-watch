@@ -149,7 +149,7 @@ def validate(db,acct,spec,at,result, *, configuration_only=False):
         result["steps"].append(dict(step_id=entry.id,module="entry",state="pending" if pending_entry else "immediate",
             stop=intent.sl,tp=intent.tp,price=intent.price,order_type=intent.order_type,**estimate))
     entry_ids = {step.id for step in opening}
-    adds={s.id for s in spec.steps if s.module=="add"}
+    adds={s.id for s in spec.steps if s.module=="add" and not s.condition.scale}
     if adds:
         if not spec.group_budget_usd or not spec.max_adds:
             fail("ADD_CONFIGURATION","请设置加仓次数与组风险限额")
@@ -159,6 +159,10 @@ def validate(db,acct,spec,at,result, *, configuration_only=False):
             if worst>Decimal(spec.group_budget_usd):
                 fail("GROUP_RISK_LIMIT","含最大偏差的初始风险超过组限额")
     for step in spec.steps[len(opening):]:
+        if step.condition.scale:
+            from .scale_review import review as scale_review
+            result["steps"].append(scale_review(db,acct,spec,step,at))
+            continue
         intent=step.intent
         if (step.module=="entry" or not supported(step)
                 or intent.symbol!=order.symbol or intent.rule_version!=order.rule_version):

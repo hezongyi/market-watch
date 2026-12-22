@@ -67,6 +67,7 @@ export function PlanRuleModule({ name, rules, change, open, onToggle, disabled, 
 
 export function scaleSummary(scale?: ScaleIn) {
   if (!scale) return undefined;
+  if(scale.policy)return [scale.policy.once&&"首仓后一次",scale.policy.daily&&(scale.policy.daily==="limit"?"每日回撤":"每日破位"),scale.policy.repeat&&scale.policy.repeat+" 反转",scale.policy.total_lots&&"上限 "+scale.policy.total_lots+" 手"].filter(Boolean).join(" · ");
   const condition = scale.threshold && (scale.unit === "r" ? `${scale.threshold}R` : scale.threshold);
   return [condition, scale.lots ? `加 ${scale.lots} 手` : "同向加仓一次"].filter(Boolean).join(" · ");
 }

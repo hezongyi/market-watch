@@ -121,6 +121,10 @@ def review(db, acct, row, *, estimate=True):
             if estimate and spec.schema_version == 2:
                 result["steps"].append(capture_estimate(db, acct, spec, first, at))
             for step in spec.steps[1:]:
+                if step.condition.scale:
+                    from .scale_review import review as scale_review
+                    result["steps"].append(scale_review(db,acct,spec,step,at))
+                    continue
                 from .boundaries import require
                 require(db, acct, step)
                 if trigger := step.condition.managed_exit:

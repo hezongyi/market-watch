@@ -23,7 +23,7 @@ def bind_levels(db, acct, body, *, required):
 
     steps = [s for s in body["steps"] if (s.get("exit_window_seconds") and
         ((s.get("condition") or {}).get("managed_exit") or {}).get("candle")) or (s.get("condition") or {}).get("kind") in {
-        "drawdown_r", "at_or_above", "at_or_below", "trail_after_r", "protection_v1", "boundary_v1"}]
+        "scale_v1", "drawdown_r", "at_or_above", "at_or_below", "trail_after_r", "protection_v1", "boundary_v1"}]
     if not steps:
         return
     choices = sources(db, acct, {s["intent"]["symbol"] for s in steps})
@@ -32,7 +32,7 @@ def bind_levels(db, acct, body, *, required):
         condition = step["condition"]
         selected = choices.get(symbol)
         if not selected:
-            if required or step.get("exit_window_seconds") or step.get("portions") or condition.get("market") or condition["kind"] in {"protection_v1","boundary_v1"}:
+            if required or step.get("exit_window_seconds") or step.get("portions") or condition.get("market") or condition["kind"] in {"scale_v1","protection_v1","boundary_v1"}:
                 fail("SOURCE_BINDING_CHANGED", "缺少唯一可用的自建行情，请检查品种绑定")
             continue
         if selected["composite_id"].startswith(PREFIX):

@@ -59,7 +59,7 @@ export function isDeferredEntryDraft(p: Plan) {
 }
 
 export function isUnboundManagement(p: Plan) {
-  return isUnapprovedDraft(p) && !!p.spec.management_rules && !p.spec.steps.length;
+  return isUnapprovedDraft(p) && !!(p.spec.management_rules||p.spec.pending_scale) && !p.spec.steps.length;
 }
 
 export function draftDeadline(p: Plan) {

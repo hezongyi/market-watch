@@ -125,7 +125,7 @@ export async function api<T = any>(path: string, body?: unknown, signal?: AbortS
     method: body === undefined ? "GET" : "POST",
     signal,
     credentials: "same-origin",
-    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf, ...(path.startsWith("/trading/") ? {"X-OMS-Entry": "2", "X-OMS-Exit": "2"} : {}) },
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf, ...(path.startsWith("/trading/") ? {"X-OMS-Entry": "2", "X-OMS-Exit": "2", "X-OMS-Scale":"1"} : {}) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   }, signal);
   let result;

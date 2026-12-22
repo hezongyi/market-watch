@@ -984,3 +984,49 @@ def test_concurrent_portion_reapproval(pg,monkeypatch,tmp_path):
         assert Decimal(summary["remaining"])==Decimal(".47")
         assert db.scalar(select(func.count()).select_from(m.Command))==3
         assert not bridge.dispatch(db,acct,1)
+
+
+def test_scale_workers_share_one_opportunity(pg,tmp_path,monkeypatch):
+    from conftest import trading_heartbeats
+    from test_trading_scale import arm,bar
+    from alerts.trading import management,scale_engine as engine,market_basis
+    from alerts import history_retention
+    from alerts.storage import now_ms
+    from adapters.mt4.agent.mock import MockTerminal
+    from test_trading_revisions import quote
+    db_engine,factory=pg
+    Base.metadata.create_all(db_engine)
+    trading_heartbeats(factory)
+    monkeypatch.setattr(history_retention,"lock_reference_values",lambda *a,**k:None)
+    monkeypatch.setattr(market_basis,"sources",lambda *a:{"EURUSD":dict(composite_id="mt4-btc:test",revision_id="rev",calendar="utc0")})
+    monkeypatch.setattr(market_basis,"reference_quote",lambda db,acct,*a:acct.snapshot["quotes"]["EURUSD"])
+    snap=snapshot()
+    with factory.begin() as db:
+        acct=m.Account(identity=snap.identity.model_dump(),token_hash=bridge.digest_token("test-token"),enabled=True,
+                       snapshot=snap.model_dump(),observed_at=now_ms(),generation=1,sequence=1)
+        db.add(acct)
+        db.flush()
+        aid=acct.id
+    terminal=MockTerminal(tmp_path/"workers.db",snap.model_dump())
+    q=arm(factory,aid,terminal)
+    day=now_ms()-300
+    monkeypatch.setattr(engine,"capture_period",lambda *a:(day,day+86400000))
+    monkeypatch.setattr(engine,"prior",lambda *a:day-60000)
+    monkeypatch.setattr(engine,"candle_capture_bar",lambda *a,**kw:dict(bar=bar(day-60000),atr="0.002"))
+    with factory.begin() as db:
+        db.add(m.ConditionState(plan_id=q.plan_id,version=q.version,step_id="pyramid",evidence={"since":day-1}))
+    gate=threading.Barrier(2)
+    def worker():
+        gate.wait(timeout=5)
+        with factory.begin() as db:
+            acct=service.account(db,aid)
+            quote(acct,"1.09700")
+            management.tick(db,acct)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures=[pool.submit(worker) for _ in range(2)]
+        for future in futures:
+            future.result(timeout=10)
+    with factory.begin() as db:
+        assert len(list(db.scalars(select(m.Command).where(m.Command.plan_id==q.plan_id))))==1
+        assert len(list(db.scalars(select(m.RuleRun).where(m.RuleRun.plan_id==q.plan_id))))==1
+    terminal.close()

@@ -15,13 +15,21 @@ def queue_review(spec, checks=()):
         return {}
     rows = []
     covered = set()
-    ahead = 0
+    parents=[s for s in spec.steps if s.condition.scale]
+    ahead = sum(1 for s in parents if s.condition.scale.daily or
+                s.condition.scale.once and s.condition.scale.once.confirmation=="intrabar")
     # All shared conditions use the same approved per-ticket schedule.
     remaining = min((len(target["schedule"]) for check in checks
                      for target in check.get("targets", []) if "schedule" in target), default=None)
     reserved = 0
     for step in sorted(exits,key=lambda s:(not s.intent.close_remaining,s.priority)):
         targets = set(step.targets or [step.intent.position_step])
+        for parent in parents:
+            if step.id in parent.condition.scale.flatten:
+                check=next((c for c in checks if c.get("step_id")==parent.id),{})
+                policy=parent.condition.scale
+                count=min(spec.max_adds-check.get("adds",0),len(policy.ladder)+int(bool(policy.once)))
+                targets.update((parent.id,i) for i in range(count))
         count = len(targets-covered)
         if step.intent.close_remaining:
             covered.update(targets)
@@ -379,7 +387,11 @@ def collect(db, acct, plan, spec, at, quotes=None):
             if step.portions:
                 hits.append((step, hit))
             elif step.exit_window_seconds:
-                remember(db, plan, step, exit_signal=hit, waiting_reason=None)
+                scope={}
+                if any(s.condition.scale and step.id in s.condition.scale.flatten for s in spec.steps):
+                    from .scale_engine import freeze_scope
+                    scope["scale_scope"]=freeze_scope(db,acct,plan,step,hit)
+                remember(db, plan, step, exit_signal=hit, waiting_reason=None, **scope)
             else:
                 remember(db, plan, step, flat_signal=hit)
         except CapabilityError as error:

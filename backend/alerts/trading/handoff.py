@@ -155,6 +155,14 @@ def prior_rules(db, acct, pos, grant, selected=None, *, for_management_rules=Fal
         m.Command.version == grant.version, m.Command.state == "succeeded")))
     interrupted = set()
     steps_by_id = {step.id: step for step in spec.steps}
+    for step in spec.steps:
+        if step.condition.scale and states.get(step.id,{}).get("command"):
+            fail("RECONCILIATION_REQUIRED","请先暂停新增并核实加仓挂单及在途指令")
+        if step.condition.scale and states.get(step.id,{}).get("group")==pos.group_id:
+            members=set(db.scalars(select(m.Position.id).where(m.Position.group_id==pos.group_id,
+                m.Position.account_id==acct.id,m.Position.status!="closed")))
+            if members-set(selected or ()):
+                fail("SHARED_DEPENDENCY","请一起审阅加仓交易组")
     for key,e in states.items():
         if (e.get("flat_signal") or e.get("exit_signal")) and not e.get("consumed") and not e.get("exit_triggered") and not e.get("window_missed"):
             fail("RECONCILIATION_REQUIRED", "平仓信号已命中，请先核对执行结果")
@@ -330,7 +338,7 @@ def review_batch(db, acct, plan, spec, at, result):
             issues.append(err.code)
     if issues:
         return result
-    completed, seen = set(), set()
+    completed, seen, scale_groups = set(), set(), set()
     try:
         for step in spec.steps:
             if step.targets:
@@ -367,6 +375,19 @@ def review_batch(db, acct, plan, spec, at, result):
                 if check["state"] == "immediate":
                     result["immediate"].append(step.id)
                 seen.update((a,step.rule_id) for a in step.targets if a in orders)
+                continue
+            if step.condition.scale:
+                from .scale_review import review as scale_review
+                check = scale_review(db,acct,spec,step,at,anchor=anchors[step.trigger])
+                key = check["group_id"] or ("external" if spec.group_external else step.trigger)
+                if key in scale_groups:
+                    fail("ADD_CONFIGURATION","同一交易组共用一套加仓规则")
+                scale_groups.add(key)
+                old = previous.get(step.trigger,{}).get(same_action(step))
+                if old:
+                    old["state"]="kept"
+                seen.add((step.trigger,step.rule_id))
+                result["steps"].append(check)
                 continue
             if step.module == "add":
                 from .group_risk import evaluate
@@ -454,6 +475,7 @@ def accept_batch(db, acct, plan, revision, check):
                     event(db,acct,"allocation_at_handoff",{**snapshot,"historical":True},
                           plan_id=source.id,key=f"allocation-at-handoff:{source.id}:{source.approved_version}")
     new_group = None
+    groups = {}
     for alias, item in check["holdings"].items():
         order = live(acct, item["ticket"])
         if item["position_id"]:
@@ -484,15 +506,18 @@ def accept_batch(db, acct, plan, revision, check):
         db.add(m.ConditionState(plan_id=plan.id, version=plan.version, step_id=alias,
             evidence=dict(anchor=pos.anchor, portion_basis=pos.remaining_lots, position_id=pos.id, ticket=pos.ticket, filled=True,
                           confirmed=True, consumed=True, handoff_id=batch)))
+        groups[alias] = pos.group_id
         event(db, acct, "position_received", dict(handoff_id=batch, from_plan=item["from_plan"],
             position_id=pos.id, ticket=pos.ticket), plan_id=plan.id)
     for action in check["steps"]:
         if action["module"] == "add":
-            db.get(m.TradingGroup, action["group_id"]).budget = action["budget"]
+            db.get(m.TradingGroup, action["group_id"] or groups[action["alias"]]).budget = action["budget"]
         if action["state"] in {"completed","preserved"}:
             db.add(m.ConditionState(plan_id=plan.id, version=plan.version, step_id=action["step_id"],
                 evidence=dict(confirmed=True, consumed=True, command_id=action.get("command_id"), handoff_id=batch)))
     db.flush()
+    from .scale_engine import inherit
+    inherit(db,plan,spec,origins)
     approve_reset(db, acct, plan, check)
     from .protection import inherit_progress
     for origin in origins:
