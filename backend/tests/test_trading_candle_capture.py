@@ -755,7 +755,8 @@ def test_deferred_capture_freezes_first_source_signal_during_terminal_outage(cap
 
 @pytest.mark.parametrize("side", ["buy", "sell"])
 @pytest.mark.parametrize("trigger", ["intrabar", "close"])
-def test_v2_capture_order(capture_setup, monkeypatch, side, trigger):
+@pytest.mark.parametrize("protect_fill", [False, True])
+def test_v2_capture_order(capture_setup, monkeypatch, side, trigger, protect_fill):
     from alerts.trading import capture_management, entry_preparation, entry_signal, inputs
     from alerts.trading.candle_capture import capture_period
     from test_trading_entry_modes import start_deferred
@@ -773,7 +774,7 @@ def test_v2_capture_order(capture_setup, monkeypatch, side, trigger):
     step = body["steps"][0]
     step["module"] = "entry"
     step["intent"].update(order_type=side+"_stop", entry_policy="candle_capture_v2")
-    step["condition"]["capture"].update(trigger=trigger, max_chase_atr="0.3", protect_fill=False)
+    step["condition"]["capture"].update(trigger=trigger, max_chase_atr="0.3", protect_fill=protect_fill)
     sample = samples[0]
     sample.update(observed_at=at, reference_start=start-14_400_000, reference_end=start,
                   current_bar_start=start, current_bar_end=end)

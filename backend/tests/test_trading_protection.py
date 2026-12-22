@@ -297,8 +297,8 @@ def test_sma_reference_change_does_not_create_touch():
     assert hit["price"] == "1.17"
 
 
-@pytest.mark.parametrize("count,expire", [(2,False),(3,False),(2,True)])
-def test_approved_reallocation(database,account_id,tmp_path,monkeypatch,count,expire):
+@pytest.mark.parametrize("count,failure", [(2,None),(3,None),(2,"expired"),(3,"rejected")])
+def test_approved_reallocation(database,account_id,tmp_path,monkeypatch,count,failure):
     from alerts import history_retention
     from alerts.trading import models as m
     from alerts.trading import positions, schemas
@@ -322,11 +322,15 @@ def test_approved_reallocation(database,account_id,tmp_path,monkeypatch,count,ex
         initial,_ = install(db,acct,[position("10","0.32")],[step("p0",3,1)])
         quote(acct,"1.09400")
         management.tick(db,acct)
-    if expire:
+    if failure:
         with database.begin() as db:
             cmd=db.scalar(select(m.Command))
-            cmd.state="expired"
-            cmd.result={"not_submitted":True}
+            cmd.state=failure
+            if failure=="rejected":
+                cmd.generation=1
+                cmd.result={"reason":"broker_rejected"}
+            else:
+                cmd.result={"not_submitted":True}
     else:
         terminal = MockTerminal(tmp_path/"reset.db", initial)
         frame,_ = roundtrip(database,account_id,terminal)
@@ -341,11 +345,11 @@ def test_approved_reallocation(database,account_id,tmp_path,monkeypatch,count,ex
         q=prepare(db,acct,body)
         assert not db.scalar(select(m.Event).where(m.Event.kind=="portion_reset"))
         service.apply_plan(db,acct,q)
-        assert bool(db.scalar(select(m.Event).where(m.Event.kind=="portion_reset"))) == (count==2)
+        assert bool(db.scalar(select(m.Event).where(m.Event.kind=="portion_reset"))) == (count==2 or bool(failure))
         quote(acct,"1.09000")
         management.tick(db,acct)
         frame=bridge.dispatch(db,acct,1)
-        assert Decimal(frame["payload"]["lots"])==Decimal(".16" if expire else ".11" if count==2 else ".10")
+        assert Decimal(frame["payload"]["lots"])==Decimal(".16" if failure and count==2 else ".11" if count==2 else ".10")
 
 def test_boundary_lock_rejects_unknown_original_r():
     with pytest.raises(CapabilityError) as err:
@@ -425,3 +429,47 @@ def test_net_profit_portion_waits_for_post_receipt_snapshot(database,account_id,
         acct.snapshot={**snap,"captured_at":now_ms(),"orders":[{**o,"profit":"300"} for o in snap["orders"]]}
         management.tick(db,acct)
         assert bridge.dispatch(db,acct,1)["payload"]["action"]=="close"
+
+
+def test_pending_stop_remembers_best_price_after_restart(database,account_id,monkeypatch):
+    from alerts import history_retention
+    from alerts.trading import models as m
+
+    monkeypatch.setattr(history_retention, "lock_reference_values", lambda *a, **k: None)
+    monkeypatch.setattr(market_basis, "sources", lambda db, acct, symbols: {
+        "EURUSD": dict(composite_id="mt4-btc:test", revision_id="rev", calendar="utc0")})
+    monkeypatch.setattr(market_basis, "reference_quote", lambda db, acct, sym, binding, at: acct.snapshot["quotes"][sym])
+    steps = [dict(id="protect", module="protection",
+                  condition=dict(kind="protection_v1", source="managed_exit_v1",
+                                 managed_exit=dict(protection=dict(mode="distance",distance="0.00200"))),
+                  intent=action("p0", action="modify", sl_policy="confirmed_trail_v1"))]
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        _,q=install(db,acct,[position("10","0.30")],steps)
+        quote(acct,"1.09400")
+        management.tick(db,acct)
+        assert bridge.dispatch(db,acct,1)
+    for price in ("1.09300","1.09350"):
+        with database.begin() as db:
+            acct=service.account(db,account_id)
+            quote(acct,price)
+            management.tick(db,acct)
+            assert not bridge.dispatch(db,acct,1)
+            row=db.get(m.ConditionState,(q.plan_id,1,"protect"))
+            assert Decimal(row.evidence["extreme"]["price"])==Decimal("1.09300")
+
+
+def test_unknown_r_at_boundary_review(database, account_id):
+    from alerts.trading import revisions
+    from alerts.trading.schemas import Step
+
+    step = Step(id="lock",module="protection",condition=dict(kind="boundary_v1",source="managed_exit_v1",
+        managed_exit=dict(candle=dict(composite_id="eur",revision_id="v1",calendar="ny17",timeframe="H4"),
+            boundary=dict(basis="price",price="1.09",direction="below",confirmation="close",stop="lock",target="1"))),
+        intent=action("p0",action="modify",sl_policy="confirmed_trail_v1"))
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        with pytest.raises(CapabilityError) as error:
+            revisions.check_action(acct,0,dict(SHORT,risk_sl=None,risk_basis="unknown"),SHORT,step,
+                                   Decimal(".30"),set(),{}, {},db=db)
+        assert error.value.code=="ORIGINAL_R_UNKNOWN"
