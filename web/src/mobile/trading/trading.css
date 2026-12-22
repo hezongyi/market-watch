@@ -749,7 +749,7 @@
 .manual-notice { border-radius:15px; background:color-mix(in srgb,var(--warning) 8%,var(--surface)); padding:14px; }
 .manual-notice strong { display:flex; gap:8px; align-items:center; color:var(--warning); }
 .manual-notice p { line-height:1.6; margin:6px 0 0; }
-.manual-review dl,.manual-review label { margin:0; padding:12px 14px; background:var(--surface); border:1px solid var(--line); border-radius:14px; }
+.manual-review dl,.manual-review label { margin:0; padding:12px 14px; background:var(--surface); border:1px solid var(--line); border-radius:16px; }
 .manual-review dl div,.manual-review label { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
 .manual-review dl div+div { margin-top:10px; }
 .manual-review dt { color:var(--muted); }
@@ -871,12 +871,12 @@
 .trading-card > small { color: var(--muted); line-height: 1.5; }
 .trading-entry-copy strong { overflow-wrap: anywhere; }
 .trading-entry-group > .trading-entry-row + .trading-entry-row { border-top: 1px solid var(--line); }
-.trading-plan-footer > .trading-actions.mobile-sheet-actions {
+.trading-plan-footer > .trading-actions.mobile-sheet-actions:not(.plan-actions) {
   display: flex;
   gap: 10px;
   flex-wrap: wrap;
 }
-.trading-plan-footer > .trading-actions.mobile-sheet-actions > button {
+.trading-plan-footer > .trading-actions.mobile-sheet-actions:not(.plan-actions) > button {
   flex: 1 1 8rem;
   min-width: 0;
   border-radius: 12px;
@@ -905,3 +905,14 @@
   padding:0 14px 14px; border-radius:16px; border:1px solid var(--line); background:var(--surface);
 }
 .order-operation .trading-form button[type="submit"] { min-height:46px; border-radius:12px; }
+
+.handoff-review-item { line-height:1.5; font-variant-numeric:tabular-nums; }
+.handoff-review-item .handoff-impact { margin-top:12px; padding-top:8px; border-top:1px solid var(--line); }
+.handoff-review-item .handoff-impact > p:first-child { color:var(--text); font-weight:550; }
+.handoff-review-item p[role="alert"] { color:var(--down); }
+.holding-handoff > .handoff-check, .manual-review > label {
+  min-height:46px; padding:12px 14px; border-radius:16px; border:1px solid var(--line); background:var(--surface);
+}
+.holding-handoff > .handoff-check:has(:checked), .manual-review > label:has(:checked) {
+  border-color:var(--accent); background:var(--selected);
+}

@@ -316,15 +316,15 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
   const pendingAmendment = session.pendingAmendments.get(amendmentKey) ?? restoredAttempt;
   if (page === "edit" && plan.state === "archived") return <p role="status">此计划只可查看。</p>;
   if (page === "release" && release) return <div className="mobile-trading plan-amend holding-handoff">
-    <header><strong>解除托管 · {release.items.length} 笔</strong>{accountIdentity}<p>{plan.spec.title}</p></header>
+    <header>{accountIdentity}<p>{plan.spec.title} · 解除托管 {release.items.length} 笔</p></header>
     <p>停止下列自动动作。持仓继续保留，现有券商止损和止盈不变。之后可重新选择管理计划。</p>
-    {release.items.map(o=><section key={o.position_id}>
+    {release.items.map(o=><section className="handoff-review-item" key={o.position_id}>
       <strong>{o.symbol} · #{o.ticket} · {price(o.lots)} 手</strong>
       <p>SL {price(o.sl)} · TP {Number(o.tp)?price(o.tp):"未设"}</p>
       {o.rules.map(r=><p key={r.step_id}>停止{r.module==="protection"?"保护":"退出"} · {r.side} {r.comparison} {price(r.level)}</p>)}
     </section>)}
     {error && <p role="alert">{error}</p>}
-    {footer && createPortal(<footer className="mobile-sheet-actions">
+    {footer && createPortal(<footer className="mobile-sheet-actions trading-actions oms-actions">
       <Button variant="outline" disabled={busy} onClick={()=>{setRelease(undefined);setError("");back();}}>返回详情</Button>
       <Button disabled={busy||disabled||plan.digest!==release.digest||plan.version!==release.version} onClick={()=>void act("release",async key=>{
         await trading.release(accountId,plan,release.review_digest,key);setRelease(undefined);back();

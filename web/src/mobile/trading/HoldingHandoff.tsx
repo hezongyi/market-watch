@@ -544,7 +544,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
           <label>单笔风险上限（USD）<Input required inputMode="decimal" pattern="[0-9]+([.][0-9]{1,10})?" value={loss} onChange={e=>setLoss(e.target.value)}/></label>
         </>}
   </>;
-  const actions = <footer className={picker && !draft ? "mobile-sheet-actions oms-actions transfer-footer" : "mobile-sheet-actions"}>
+  const actions = <footer className={picker && !draft ? "mobile-sheet-actions oms-actions transfer-footer" : "mobile-sheet-actions trading-actions oms-actions"}>
       {draft && <Button type="button" variant="outline" disabled={busy} onClick={()=>done(draft)}>查看草稿</Button>}
       {composer && !draft && <Button type="button" variant="outline" disabled={blocked || !selected.length || (!rules.length && !scale)}
         onClick={event=>{if((document.getElementById(formId) as HTMLFormElement | null)?.reportValidity())void submit(true);}}>保存草稿</Button>}
@@ -602,7 +602,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
         {step.allocation_change && <><br/>按实际余量重分 {step.allocation_change.count} 份 · 原 {step.allocation_change.retired.length} 条已用条件不会重复执行</>}
         {step.scope_change.reference && <> · 参考 #{step.scope_change.reference}</>}
       </p>)}
-      {Object.entries(review.holdings!).map(([alias,h])=><section key={alias}>
+      {Object.entries(review.holdings!).map(([alias,h])=><section className="handoff-review-item" key={alias}>
         <strong>#{h.ticket} · {price(h.lots)} 手</strong>
         <p>{h.from_plan===draft?.id?"当前计划持仓 · 规则沿用":label(h.from_plan)+" → "+draft?.spec.title}</p>
         <p>SL {price(h.sl)} · TP {Number(h.tp)?price(h.tp):"未设"}</p>
@@ -612,7 +612,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
         {h.prior.filter(p=>p.state==="removed").map(p=><p key={p.step_id} role="alert">将停用 · {p.group_exit?"整组退出":p.module==="add"?"同向加仓":p.module==="protection"?"持仓保护":p.module==="exit"?"逐笔平仓":"原规则"}</p>)}
         {draft && draft.spec.steps.filter(s=>s.trigger===alias && s.condition?.scale).map(s=>
           <ScaleReview tick={account.snapshot.instruments?.find(i=>i.symbol===s.intent.symbol)?.tick_size} key={s.id} accountId={account.id} spec={draft.spec} step={s} ticket={h.ticket}/>)}
-        {review.steps.filter(s=>s.alias===alias).map(s=>draft?.spec.steps.some(item=>item.id===s.step_id&&item.condition?.scale)?<ScaleSummary key={s.step_id} step={draft.spec.steps.find(item=>item.id===s.step_id)}/>:<div key={s.step_id}><p>
+        {review.steps.filter(s=>s.alias===alias).map(s=>draft?.spec.steps.some(item=>item.id===s.step_id&&item.condition?.scale)?<ScaleSummary key={s.step_id} step={draft.spec.steps.find(item=>item.id===s.step_id)}/>:<div className="handoff-impact" key={s.step_id}><p>
           {s.state==="completed"?"已完成":s.state==="immediate"?"立即执行":s.state==="preserved"?"保留保护":s.change==="kept"?"沿用":"新增"}
           {" · "}{s.tp!=null ? `券商 TP ${price(s.current_tp)} → ${Number(s.tp) ? price(s.tp) : "清除"} · 保留 SL ${price(s.stop)}` :
             <>{s.trigger_kind ? [triggerNames[s.trigger_kind],s.exit_condition?.candle?.timeframe,s.level].filter(Boolean).join(" ") : `${s.side ?? ""} ${s.comparison ?? ""} ${price(s.level)}`}
