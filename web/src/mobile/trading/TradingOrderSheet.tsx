@@ -1,3 +1,4 @@
+import { TradingCard } from "./EntryRows";
 import { AccountIdentity } from "./AccountIdentity";
 import { confirmInitial } from "./trading";
 import ScaleInRules, {addScale,type ScaleIn} from "./ScaleInRules";
@@ -120,10 +121,16 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
     return <Field><FieldLabel htmlFor={id}>{label}</FieldLabel><Input id={id} inputMode="decimal"
       autoComplete="off" pattern="[0-9]{1,18}(\.[0-9]{1,10})?" title="请输入十进制数，最多 10 位小数" required={required} value={value} disabled={locked} onChange={e => edit(setter, e.target.value)} /></Field>;
   }
-  return <div className="mobile-trading">
-    <div className="trading-context"><strong>{manage ? "持仓托管" : actions[action]}{order && ` · ${order.symbol}`}</strong>
-      {order && <small>#{order.ticket}</small>}</div>
+  const remaining = order && action==="close" && Number(lots)>0 ? Number(order.lots)-Number(lots) : NaN;
+  const level = (value:string) => Number(value)===0 ? "未设" : formatPrice(value);
+  return <div className="mobile-trading order-operation">
     <AccountIdentity account={account} compact />
+    {order && <TradingCard title={order.symbol+" · "+(orderTypes.find(t=>t.value===order.order_type)?.label ?? order.order_type)+" "+displayDecimal(order.lots,2)+" 手"}>
+      <small>#{order.ticket} · {order.status==="pending"?"挂单":"入场"} {formatPrice(order.open_price)}</small>
+      {action==="modify" && <small>当前止损 {level(order.sl)} · 止盈 {level(order.tp)}</small>}
+      {action==="cancel" && <small>撤销这笔挂单，结果以券商回执为准。</small>}
+      {remaining>=0 && <small aria-live="polite">本次平仓 {lots} 手 · 预计剩余 {displayDecimal(remaining.toFixed(10),2)} 手</small>}
+    </TradingCard>}
     {!plan ? <form className="trading-form" onSubmit={e => {
       e.preventDefault();
       if (stage === "order") {
@@ -184,7 +191,7 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
           {(!!rules.length||scale)&&field("watch-days","管理天数（从现在起）",days,setDays)}
         </details>}
         {(manage || capture) && <>
-          {manage && order && <p>{order.symbol} · {Number(order.lots)} 手 · 入场 {formatPrice(order.open_price)} · 止损 {formatPrice(order.sl)}</p>}
+
           <PositionRules fixed rules={rules} disabled={locked} change={v => { setRules(v); dirty.current = true; stateChanged(true, false); }} />
           {!!rules.length && field("watch-days", "管理天数（从现在起）", days, setDays)}
         </>}

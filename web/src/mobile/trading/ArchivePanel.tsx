@@ -1,3 +1,4 @@
+import { TradingCard } from "./EntryRows";
 import type {MonthlySelection} from "./MonthlyPnl";
 import {Fragment, useCallback, useEffect, useRef, useState, type RefObject} from "react";
 import {LoaderCircle, X} from "lucide-react";
@@ -79,18 +80,27 @@ export function ArchiveFacts({ order }: { order: ArchivedTrade }) {
       <strong>{order.symbol || labels[order.kind]}</strong>
       {!cash && <span>{order.side?.replaceAll("_", " ")} {order.lots != null && displayDecimal(order.lots, 2)} · {labels[order.kind]}</span>}
     </div>
-    {events.length > 0 && <ol className="archive-timeline">
-      {events.map(([label, at, value]) => <li key={label}>
-        <span>{label}{at && <time>{at}</time>}</span>
-        {value != null && <strong>{displayDecimal(value, digits)}</strong>}
-      </li>)}
-    </ol>}
+    {(cash || order.kind==="closed") && <TradingCard>
+      <small>{cash ? "资金金额" : "已实现净盈亏"} {order.currency}</small>
+      <strong className="archive-amount">{cash ? (order.amount!=null ? money(order.amount) : "待核对")
+        : order.net!=null && !order.missing_fields?.length ? <Profit value={order.net}/> : "净额待核对"}</strong>
+      {!cash && order.open_price!=null && order.close_price!=null &&
+        <span>{displayDecimal(order.open_price,digits)} → {displayDecimal(order.close_price,digits)}</span>}
+    </TradingCard>}
+    {events.length > 0 && <TradingCard title={cash?"流水信息":"交易信息"}>
+      <ol className="archive-timeline">
+        {events.map(([label, at, value]) => <li key={label}>
+          <span>{label}{at && <time>{at}</time>}</span>
+          {value != null && <strong>{displayDecimal(value, digits)}</strong>}
+        </li>)}
+      </ol>
+    </TradingCard>}
+    <TradingCard title={cash?"来源":"费用与来源"}>
     <dl className="mobile-facts">
-      {order.net != null && <div className="order-net"><dt>已实现净盈亏</dt><dd><Profit value={order.net} /></dd></div>}
-      {order.amount != null && <div className="order-net"><dt>资金金额</dt><dd>{money(order.amount)}</dd></div>}
       {facts.filter(([,value]) => value != null).map(([label,value]) =>
         <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
     </dl>
+    </TradingCard>
   </div>;
 }
 

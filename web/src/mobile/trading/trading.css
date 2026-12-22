@@ -898,3 +898,10 @@
 .mobile-trading .plan-templates .trading-entry-row { width:100%; padding-block:14px; }
 .plan-templates .recipe-modules { border-radius:12px; padding:4px; background:var(--selected); }
 .plan-templates .recipe-modules button { flex:1 1 3.5rem; border-radius:9px; padding-inline:6px; }
+
+.order-operation .trading-card { gap:5px; }
+.order-operation .trading-form > h3 { margin:4px 0; font-size:1rem; }
+.order-operation .trading-form > [data-slot="field-group"] {
+  padding:0 14px 14px; border-radius:16px; border:1px solid var(--line); background:var(--surface);
+}
+.order-operation .trading-form button[type="submit"] { min-height:46px; border-radius:12px; }
