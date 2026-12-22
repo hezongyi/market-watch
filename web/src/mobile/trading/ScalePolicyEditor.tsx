@@ -353,14 +353,7 @@ export default function ScalePolicyEditor({
   return (
     <fieldset
       disabled={disabled}
-      style={{
-        border: 0,
-        padding: 0,
-        minWidth: 0,
-        display: "grid",
-        gap: 12,
-        margin: 0,
-      }}
+      className="scale-policy-fields"
     >
       <strong>何时加</strong>
       {check("首仓后一次", !!once, (b) =>

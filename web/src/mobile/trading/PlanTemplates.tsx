@@ -1,3 +1,6 @@
+import { LayoutTemplate } from "lucide-react";
+import { EntryGroup, EntryRow, TradingCard } from "./EntryRows";
+import { templateHint } from "./TemplateLibrary";
 import { bindRecipe, templateNeedsBinding, type RecipeBinding } from "./recipeBinding";
 import type { ScaleIn } from "./ScaleInRules";
 import { useRef, useState } from "react";
@@ -52,8 +55,8 @@ export default function PlanTemplates({accountId,disabled,plan,apply,marketSide,
     await load();
   }
   return <div className="plan-templates">
-    {!items ? <Button type="button" variant="outline" disabled={blocked} onClick={()=>void run(()=>load())}>
-      {busy?"读取中…":plan?"保存或管理模板":"从我的模板添加"}</Button> : plan ? <>
+    {!items ? <EntryGroup><EntryRow icon={LayoutTemplate} disabled={blocked} onClick={()=>void run(()=>load())} title=
+      {busy?"读取中…":plan?"保存或管理模板":"从我的模板添加"}/></EntryGroup> : plan ? <TradingCard title="保存规则模板">
       <MobileSelect label="保存方式" value={selected} disabled={blocked}
         items={[{value:"",label:"另存为新模板"},...items.map(t=>({value:t.template_id,label:t.name+" · v"+t.version}))]}
         onChange={id=>{setSelected(id);setArchive(false);setMessage("");setName(items.find(t=>t.template_id===id)?.name??"");}}/>
@@ -66,21 +69,21 @@ export default function PlanTemplates({accountId,disabled,plan,apply,marketSide,
         <Button type="button" variant="plain" disabled={blocked} onClick={()=>setArchive(false)}>取消</Button>
         <Button type="button" variant="outline" disabled={blocked} onClick={()=>void run(()=>save(true))}>确认归档</Button></div> :
         <Button type="button" variant="plain" disabled={blocked} onClick={()=>setArchive(true)}>归档模板</Button>)}
-    </> : <>
+    </TradingCard> : <>
       {!items.length && <small>暂无模板，可从计划详情保存。</small>}
       {items.map(t=>{
         const needs=templateNeedsBinding(t);
         const bound=needs?undefined:bindRecipe(t,marketSide);
         const title=needs?(targets?.length?t.body.steps.length+" 条规则 · 绑定目标":"请先选择持仓"):typeof bound==="string"?bound:t.body.steps.length+" 条规则";
         return <div className="plan-template-choice" key={t.template_id}>
-          <Button type="button" variant="outline" disabled={blocked||(needs?!targets?.length:typeof bound==="string")}
+          <EntryGroup><EntryRow icon={LayoutTemplate} title={t.name+" · v"+t.version+" · "+title} hint={templateHint(t)} disabled={blocked||(needs?!targets?.length:typeof bound==="string")}
             onClick={()=>{
               if(needs){
                 const initial:Record<string,string>={};
                 t.body.slots.forEach((slot,index)=>{initial[slot]=targets?.[index]?.value??"";});
                 setBinding({item:t,slots:initial});setMessage("");
               } else if(bound && typeof bound!=="string") apply?.(t,bound.rules,bound.scale,bound);
-            }}>{t.name} · v{t.version} · {title}</Button>
+            }}/></EntryGroup>
           {binding?.item.template_id===t.template_id && <section className="manual-review">
             {t.body.slots.map(slot=><MobileSelect key={slot} label={`绑定模板目标 ${slot}`} value={binding.slots[slot]??""} disabled={blocked}
               items={[{value:"",label:"请选择目标持仓"},...(targets??[])]}

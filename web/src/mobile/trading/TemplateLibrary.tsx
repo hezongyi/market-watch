@@ -26,7 +26,7 @@ function summaries(item:Recipe) {
     .filter(step=>(step.defensive?"protection":step.module)===key).map(describe).join(" · "));
 }
 
-function hint(item:Recipe) {
+export function templateHint(item:Recipe) {
   const shape=item.body.steps[0]?.condition?.entry_shape;
   const label=shape && (shape.basis==="trend"?"趋势线":shape.basis==="sma20_v1"?"SMA20":shape.basis?"指定价格":"回撤捕捉");
   return [shape && [label,shape.timeframe].filter(Boolean).join(" "),...summaries(item),
@@ -43,9 +43,9 @@ export function TemplateList({items,selected,manage,select,open,manual}:{
         <Button type="button" variant="plain" onClick={()=>open()}>管理模板</Button>}/>
       <EntryGroup>
         {items?.map(item=>manage ?
-          <EntryRow key={item.template_id} title={item.name} hint={hint(item)}
+          <EntryRow key={item.template_id} title={item.name} hint={templateHint(item)}
             end={<span className="template-edit">编辑 <ChevronRight size={16}/></span>} onClick={()=>open(item)}/> :
-          <EntryRow key={item.template_id} icon={LayoutTemplate} title={item.name} hint={hint(item)}
+          <EntryRow key={item.template_id} icon={LayoutTemplate} title={item.name} hint={templateHint(item)}
             selected={selected===item} end={<EntryCheck on={selected===item}/>} onClick={()=>select(item)}/>)}
         {items?.length===0 && <EntryRow icon={LayoutTemplate} title="暂无可用模板" hint="可从已有计划保存规则"/>}
       </EntryGroup>
@@ -93,7 +93,7 @@ export function TemplateEditor({account,item,online,busy,setBusy,done,back}:{
         items={plans.map(p=>({value:p.id,label:(p.approved_spec?.title??p.spec.title)+" · v"+p.approved_version}))}
         value={source} onChange={setSource}/></label>
       <p>{plans.length?"保存所选版本的全部规则，不复制订单、绝对价格或风险额度。":"当前没有可用的已批准计划。"}</p>
-      {item && <p>原模板 v{item.version} · {hint(item)}</p>}
+      {item && <p>原模板 v{item.version} · {templateHint(item)}</p>}
     </EntryGroup>
     {item && !archive && <Button variant="plain" disabled={busy} onClick={()=>setArchive(true)}>归档此模板</Button>}
     {archive && <p>确认归档「{item?.name}」？已创建的计划不受影响。</p>}

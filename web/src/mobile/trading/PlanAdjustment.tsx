@@ -2,7 +2,9 @@ import ExitQueueReview from "./ExitQueueReview";
 import { rebindRules } from "./recipeBinding";
 import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
-import { BadgeCheck, ChevronDown, LockKeyhole, LogIn, LogOut, ShieldCheck, TriangleAlert } from "lucide-react";
+import { BadgeCheck, LockKeyhole, LogIn, TriangleAlert } from "lucide-react";
+import { PlanModule } from "./PlanModules";
+import { TradingCard, EntryGroup, EntryRow } from "./EntryRows";
 import PlanTemplates from "./PlanTemplates";
 import PositionRules, {exitSteps, triggerNames, type Rule, type RuleContext} from "./PositionRules";
 import { ApiError, errorMessage } from "../../api";
@@ -167,15 +169,20 @@ export default function PlanAdjustment({ focusModule, footer,plan, accountId, ac
   const blocked = busy || disabled;
   const immediate = review?.immediate.length;
   const Icon = immediate ? TriangleAlert : BadgeCheck;
-  const actions = <footer className="trading-actions mobile-sheet-actions">
+  const [showProtection,setShowProtection] = useState(focusModule==="protection");
+  const [showExit,setShowExit] = useState(focusModule==="exit");
+  const actions = <footer className="trading-actions mobile-sheet-actions oms-actions">
       {draft && !uncertain && <Button disabled={busy} variant="outline" onClick={()=>editDraft(draft)}>返回调整</Button>}
       {!draft && <Button variant="outline" disabled={blocked || !!invalid || !(guard || exit || hours || extra.length)} onClick={() => void run("save")}>保存草稿</Button>}
       <Button disabled={blocked || (!draft && (!!invalid || !(guard || exit || hours || extra.length)))} onClick={() => void run(review ? "apply":"preview")}>
         {uncertain ? "核对批准结果" : review ? "批准并应用" : "审阅修改"}</Button>
     </footer>;
   return <div className="mobile-trading plan-amend">
-    <header><strong>{review || draft ? "审阅修改" : "调整计划"}</strong>
-      {accountIdentity}<p>v{plan.approved_version} {draft ? "→ v"+draft.version : "· 当前版本保持生效"}</p></header>
+    <TradingCard>
+      {accountIdentity}
+      <small>{draft ? "审阅修改 · " : ""}v{plan.approved_version} {draft ? "→ v"+draft.version : "· 当前版本保持生效"}</small>
+      {!draft && <strong>{holding?.symbol} · #{holding?.ticket} · 有效止损 {holding?.sl}</strong>}
+    </TradingCard>
     {draft ? <>
       {review && <section className="amend-banner" data-warn={!!immediate}><Icon size={20}/>
         <div><strong>{immediate ? "生效后即可执行" : "当前没有即时动作"}</strong>
@@ -198,14 +205,15 @@ export default function PlanAdjustment({ focusModule, footer,plan, accountId, ac
       <details><summary>当前批准的规则</summary>{plan.approved_spec && summary(plan.approved_spec)}</details>
       <details open={!review}><summary>修改后完整规则</summary>{summary(draft.spec)}</details>
     </> : <>
-      <p>{holding?.symbol} · #{holding?.ticket} · 有效止损 {holding?.sl}</p>
-      <section className="amend-modules" onChange={resetRequest}>
-        <div><LogIn size={19}/><b>入场</b><span>已成交 · {price(holding?.lots)} 手</span><LockKeyhole size={16}/></div>
-        <details open={focusModule==="protection"}><summary><ShieldCheck size={19}/><b>保护</b><span>{guard ? guard+"R 保本" : "添加保本"}</span><ChevronDown size={16}/></summary>
-          <label>盈利达到多少 R 时移至入场价<Input inputMode="decimal" placeholder="例如 1" value={guard} onChange={e => setGuard(e.target.value)}/></label></details>
-        <details open={focusModule==="exit"}><summary><LogOut size={19}/><b>平仓</b><span>{exit ? exit+"R 平原仓 "+share+"%" : "添加减仓"}</span><ChevronDown size={16}/></summary>
+      <section className="amend-modules plan-editor-modules" onChange={resetRequest}>
+        <EntryGroup><EntryRow icon={LogIn} title="入场" hint={`已成交 · ${price(holding?.lots)} 手`} end={<LockKeyhole size={16} aria-label="已锁定"/>}/></EntryGroup>
+        <PlanModule name="protection" open={showProtection} onToggle={setShowProtection} summary={guard ? guard+"R 保本" : undefined}>
+          <label>盈利达到多少 R 时移至入场价<Input inputMode="decimal" placeholder="例如 1" value={guard} onChange={e => setGuard(e.target.value)}/></label>
+        </PlanModule>
+        <PlanModule name="exit" open={showExit} onToggle={setShowExit} summary={exit ? exit+"R 平原仓 "+share+"%" : undefined}>
           <label>盈利达到多少 R<Input inputMode="decimal" placeholder="例如 2" value={exit} onChange={e => setExit(e.target.value)}/></label>
-          <label>平原仓比例 %<Input inputMode="numeric" value={share} onChange={e => setShare(e.target.value)}/></label></details>
+          <label>平原仓比例 %<Input inputMode="numeric" value={share} onChange={e => setShare(e.target.value)}/></label>
+        </PlanModule>
         <label>从现在起管理几小时<Input inputMode="decimal" value={hours} placeholder={"保留至 "+displayTime(baseSpec.expires_at)} onChange={e => setHours(e.target.value)}/></label>
       </section>
       {!template && <PlanTemplates accountId={accountId} disabled={blocked} apply={(source,rules)=>{

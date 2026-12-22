@@ -1580,7 +1580,8 @@ const server = http.createServer(async (req, res) => {
    await expect(page.getByRole('alertdialog')).toContainText('放弃未保存的修改');
    await page.getByRole('alertdialog').getByRole('button',{name:'继续编辑'}).click();
    await expect(dialog().getByLabel('保护止损价',{exact:true})).toHaveValue('1.10020');
-   await dialog().locator('summary').filter({hasText:'平仓'}).click();
+   await expect(dialog().locator('.amend-modules .plan-editor-trigger')).toHaveCount(2);
+   await dialog().locator('[data-module="exit"] .plan-editor-trigger').click();
    await dialog().getByPlaceholder('例如 2').fill('2');
    await shot('amend');
    await screens('editRules');
