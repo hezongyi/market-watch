@@ -47,9 +47,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
-    # The full PostgreSQL suite already takes about 28 minutes on main.
-    # Reserve time for setup, compatibility checks and hosted-runner variance.
-    timeout-minutes: 45
+    # The full PostgreSQL suite grows with the scale-in regression matrix and
+    # now needs more than the previous 45-minute ceiling on hosted runners.
+    # Keep room for dependency setup, compatibility checks and runner variance.
+    timeout-minutes: 60
     env:
       TEST_POSTGRES_URL: postgresql+psycopg://ci:ci@127.0.0.1:5432/ci
       CHART_ALERT_TEST_DATABASE_URL: postgresql+psycopg://ci:ci@127.0.0.1:5432/ci
