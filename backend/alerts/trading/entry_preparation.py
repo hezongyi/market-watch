@@ -226,6 +226,20 @@ def start(db, acct, row, spec, preparation):
         from .entry_signal import next_close
         next_close(db, spec.steps[0], at, spec.entry_deadline)
         preparation.value = {**preparation.value, "started_at": at}
+    elif row.state in {"paused_entries", "stopped"}:
+        from .entry_signal import next_close
+
+        first = spec.steps[0]
+        state = db.get(m.ConditionState, (row.id, row.approved_version, first.id))
+        if state:
+            evidence = state.evidence
+            if (evidence.get("status") == "needs_review" or any(evidence.get(key) for key in
+                    ("frozen_trigger", "triggered", "consumed", "filled", "ticket", "entry_skipped"))):
+                fail("RECONCILIATION_REQUIRED", "已有信号或执行记录，请先核对，不能重新触发")
+        next_close(db, first, at, spec.entry_deadline)
+        if state and (first.condition.signal or first.condition.capture):
+            state.evidence = {"status": "waiting", "cursor": at}
+        preparation.value = {**preparation.value, "resumed_at": at}
     row.state = "active"
     event(db, acct, "plan_control", {"control": "activate", "version": row.approved_version}, plan_id=row.id)
     return plan_view(db, row)

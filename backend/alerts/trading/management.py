@@ -268,11 +268,12 @@ def tick(db, acct):
         if expire_unsent(db, acct, plan, spec, at) or plan.state == "approved":
             continue
         first = spec.steps[0]
-        if first.condition.signal and preparation.value["started_at"] is not None:
+        baseline = preparation.value.get("resumed_at") or preparation.value["started_at"]
+        if first.condition.signal and baseline is not None and plan.state == "active":
             from .entry_signal import observe
-            observe(db, acct, plan, spec, first, preparation.value["started_at"], at)
-        if first.condition.capture and preparation.value["started_at"] is not None:
-            observe_prepared(db, acct, plan, spec, first, preparation.value["started_at"], at)
+            observe(db, acct, plan, spec, first, baseline, at)
+        if first.condition.capture and baseline is not None:
+            observe_prepared(db, acct, plan, spec, first, baseline, at)
         if not (execution_blocked or unknown):
             continue
         state = db.get(m.ConditionState, (plan.id, plan.approved_version, first.id))
@@ -746,6 +747,9 @@ def tick(db, acct):
             if error.code in {"NOT_READY", "DEPENDENCY_PENDING", "ENTRIES_PAUSED", "POSITION_CLOSED", "EQUITY_PAUSED",
                                "EQUITY_LIMIT", "EQUITY_BASIS_PENDING", "ACCOUNT_RISK_UNKNOWN"}:
                 continue
+            if error.code == "ENTRY_LEVEL_PASSED":
+                from .pending_entry import _state
+                _state(db, plan, step, {"status": "needs_review", "reason": error.code})
             plan.state = "stopped"
             event(db, acct, "management_blocked", error.result(), plan_id=plan.id)
             continue

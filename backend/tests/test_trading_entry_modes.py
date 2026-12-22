@@ -693,6 +693,9 @@ def test_pending_crossed_must_not_retry_on_retrace(database, account_id, registe
             assert cmd.state == "rejected" and cmd.result["code"] == "ENTRY_LEVEL_PASSED"
         else:
             assert not cmd and db.get(m.Plan, draft["id"]).state == "stopped"
+            with pytest.raises(CapabilityError) as blocked:
+                start_deferred(db, acct, draft)
+            assert blocked.value.code == "RECONCILIATION_REQUIRED"
 
 
 def test_legacy_pending_approval_preserves_wait_on_retrace(database, account_id):
@@ -709,3 +712,83 @@ def test_legacy_pending_approval_preserves_wait_on_retrace(database, account_id)
         quote(acct, "1.10000")
         management.tick(db, acct)
         assert bridge.dispatch(db, acct, 1)
+
+
+def test_pause_cancels_resting_entry_before_deadline(database, account_id, tmp_path):
+    terminal = MockTerminal(tmp_path / "pause-pending.db", snapshot().model_dump())
+    try:
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            draft = prepare_deferred(db, acct, pending_spec())
+            start_deferred(db, acct, draft)
+            management.tick(db, acct)
+        _, receipt = roundtrip(database, account_id, terminal)
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            service.control_plan(db, acct, s.ControlPlan(account_id=acct.id, plan_id=draft["id"], version=1,
+                control="pause_entries", idempotency_key="pause-pending"))
+            management.tick(db, acct)
+            management.tick(db, acct)
+        frame, cancelled = roundtrip(database, account_id, terminal)
+        assert frame["payload"]["action"] == "cancel"
+        assert frame["payload"]["ticket"] == receipt["evidence"]["order"]["ticket"]
+        assert cancelled["state"] == "succeeded"
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            management.tick(db, acct)
+            management.tick(db, acct)
+            assert not acct.snapshot["orders"] and not bridge.dispatch(db, acct, 1)
+            assert db.get(m.ConditionState, (draft["id"], 1, "entry")).evidence["reason"] == "entry_cancelled"
+    finally:
+        terminal.close()
+
+
+def test_pause_ignores_closed_bars_and_resume_keeps_original_deadline(database, account_id, monkeypatch):
+    from alerts.trading import entry_signal
+
+    body = pending_spec()
+    first = body["steps"][0]
+    first["intent"].update(order_type="sell", price="1.10000")
+    first["condition"] = dict(kind="price_signal", source="price_signal_v1",
+        signal=dict(direction="below", base="1.10000", timeframe="H4", composite_id="test",
+                    revision_id="test", calendar="ny17"))
+    monkeypatch.setattr(entry_signal, "bind", lambda *args: None)
+    times = []
+
+    def schedule(db, source, left, right):
+        if right-left > 86400000:
+            yield left, left+1000
+        else:
+            times.append(left)
+
+    monkeypatch.setattr(entry_signal, "periods", schedule)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        draft = prepare_deferred(db, acct, body)
+        start_deferred(db, acct, draft)
+        plan = db.get(m.Plan, draft["id"])
+        prep = entry_preparation.prepared(db, plan)
+        started = prep.value["started_at"]
+        management.tick(db, acct)
+        assert times == [started]
+        state = db.get(m.ConditionState, (plan.id, 1, "entry"))
+        state.evidence = {"cursor": started+100, "next_check": 0}
+        db.flush()
+        service.control_plan(db, acct, s.ControlPlan(account_id=acct.id, plan_id=plan.id, version=1,
+            control="pause_entries", idempotency_key="pause-signal"))
+        management.tick(db, acct)
+        assert times == [started]
+        resumed = started + 10000
+        monkeypatch.setattr(entry_preparation, "now_ms", lambda: resumed)
+        monkeypatch.setattr(management, "now_ms", lambda: resumed+1)
+        start_deferred(db, acct, draft)
+        management.tick(db, acct)
+        assert times == [started, resumed]
+        assert prep.value["started_at"] == started
+        assert service.plan_view(db, plan)["entry_summary"]["deadline"] == body["entry_deadline"]
+        state.evidence = {"frozen_trigger": {"close": "1.09900", "execution_deadline": resumed+5000}}
+        db.flush()
+        plan.state = "paused_entries"
+        with pytest.raises(CapabilityError) as blocked:
+            start_deferred(db, acct, draft)
+        assert blocked.value.code == "RECONCILIATION_REQUIRED"

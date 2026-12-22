@@ -84,7 +84,8 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
             event(db, acct, "management_blocked", {"reason": "TICKET_CONFLICT", "ticket": ticket},
                   plan_id=plan.id, key=f"entry-ticket-conflict:{cmd.id}")
             return "stop"
-        if at < cutoff and not cancel_due:
+        paused = plan.state == "paused_entries" and leg is None and at < cutoff
+        if at < cutoff and not cancel_due and not paused:
             _state(db, plan, entry, dict(status="pending_entry", ticket=ticket,
                 order_type=order.get("order_type"), entry=order.get("open_price"),
                 initial_sl=order.get("sl"), lots=order.get("lots"), filled=False,
@@ -113,7 +114,8 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
         _state(db, plan, entry, dict(status="pending_entry", ticket=ticket,
             order_type=order.get("order_type"), entry=order.get("open_price"),
             initial_sl=order.get("sl"), lots=order.get("lots"), filled=False,
-            cancelling=True, expires_at=cutoff, reason="GROUP_EXIT_PRIORITY" if cancel_due else "ENTRY_EXPIRED"))
+            cancelling=True, expires_at=cutoff,
+            reason="ENTRY_PAUSED" if paused else "GROUP_EXIT_PRIORITY" if cancel_due else "ENTRY_EXPIRED"))
         event(db, acct, "command_accepted", {"state": "accepted", "step_id": cancel_step},
               plan_id=plan.id, command_id=cancel.id)
         return "wait"
@@ -151,9 +153,12 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
 
 def _finish_cancel(db, acct, plan, spec, entry, cancel, ticket, *, individual=False):
     cutoff = min(spec.entry_deadline or spec.expires_at, spec.expires_at)
+    row = db.get(m.ConditionState, (plan.id, plan.approved_version, entry.id))
+    paused = row and row.evidence.get("reason") == "ENTRY_PAUSED"
     if not individual:
         plan.state = "expired"
-    _state(db, plan, entry, dict(status="completed", reason="entry_expired", ticket=ticket,
+    _state(db, plan, entry, dict(status="completed", reason="entry_cancelled" if paused else "entry_expired",
+        cancelling=False, ticket=ticket,
         consumed=True, confirmed=True, filled=False, expires_at=cutoff, command_id=cancel.id))
     event(db, acct, "plan_expired", {"existing_positions_unchanged": True,
           "entry_cancelled": True, "ticket": ticket}, plan_id=plan.id,
