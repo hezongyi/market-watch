@@ -207,6 +207,7 @@ def estimate(db, acct, q):
     value = usd_tick_value(acct, rule, at) / D(rule["tick_size"])
     total, grouped = exposure(acct, {o["ticket"] for o in orders if o.get("ticket")}, at)
     reserved = None
+    filled_day = None
     if group:
         for row in db.scalars(
             select(m.ConditionState)
@@ -217,11 +218,16 @@ def estimate(db, acct, q):
                 m.ConditionState.evidence["group"].as_string() == group.id,
             )
         ):
+            if row.evidence.get("filled_day") is not None:
+                filled_day = max(filled_day or 0, row.evidence["filled_day"])
             if row.evidence.get("command"):
                 reserved = row.evidence
-                break
     pending = reserved.get("pending") if reserved else None
     reserved_loss = D(0)
+    if reserved and not pending:
+        # No verified ticket yet: the broker snapshot cannot establish which
+        # part of this reservation is already included in aggregate exposure.
+        fail("RECONCILIATION_REQUIRED", "加仓指令仍在核对，暂不估算剩余额度")
     if pending:
         actual = next(
             (
@@ -231,7 +237,10 @@ def estimate(db, acct, q):
             ),
             None,
         )
-        if not actual:
+        if not actual or any(
+            D(actual[key]) != D(pending[field])
+            for key, field in (("lots", "lots"), ("open_price", "price"), ("sl", "sl"))
+        ):
             fail("RECONCILIATION_REQUIRED", "等待核实原预占")
         reserved_loss = exposure(acct, {actual["ticket"]}, at)[1]
     budget = min(D(q.group_budget_usd), D(q.max_account_risk_usd) - total + grouped + reserved_loss)
@@ -287,11 +296,23 @@ def estimate(db, acct, q):
                 fail("ADD_CONFIGURATION", "请缩短试算期限")
             windows = daily_windows(db, source(step, "D1"), at, q.add_deadline, q.max_adds)
             result.update(daily_opens=windows, add_deadline=q.add_deadline)
-            if not policy.repeat and not policy.once and not reserved:
+            from .candle_capture import capture_period
+            from .scale_calendar import periods
+
+            left, right = capture_period(at, "D1", step.condition.market.calendar)
+            today = bool(
+                left < at < q.add_deadline
+                and filled_day != left
+                and (policy.repeat or policy.once)
+                and next(periods(db, source(step, "D1"), left, right), None)
+            )
+            if not reserved:
                 sizes = allocation(
-                    policy, rule, D(ref["lots"]), q.max_adds, d, days=len(windows), **stats
+                    policy, rule, D(ref["lots"]), q.max_adds, d,
+                    days=len(windows), today=today, **stats
                 )
                 result["allocation"] = sizes
+            result["today_available"] = today and not reserved
         data = sample(db, step, timeframe, at)
         bar = data["reference_bar"]
         if not bar.get("source_confirmed") or not bar.get("complete") or bar.get("session_conflict"):
@@ -310,6 +331,20 @@ def estimate(db, acct, q):
         result["reference"] = target
     except CapabilityError as exc:
         result["source_issue"] = exc.code
+    if pending:
+        after = dict(stats)
+        after["last"] = D(pending["price"])
+        after["count"] += 1
+        after["used"] += D(pending["lots"])
+        if pending["mode"] == "once":
+            after["once_used"] = True
+        else:
+            after["index"] += 1
+        result["allocation"] = allocation(
+            policy, rule, D(ref["lots"]), q.max_adds, d,
+            days=len(result["daily_opens"]) if "daily_opens" in result else None,
+            **after,
+        )
     if q.replay_days and policy.daily and step.condition.market:
         from .scale_replay import replay
 
@@ -343,9 +378,11 @@ def estimate(db, acct, q):
     amounts = [sizes["once"]] if scenario == "once" else policy.ladder[stats["index"] :]
     used = stats["used"]
     for n, lots in enumerate(amounts):
-        if scenario == "daily" and "daily_opens" in result and n >= len(result["daily_opens"]) + int(bool(pending)):
-            result["reason"] = "NO_MORE_SESSIONS"
-            break
+        if "daily_opens" in result:
+            today = scenario != "daily" and result.get("today_available")
+            if n >= len(result["daily_opens"]) + int(bool(pending or today)):
+                result["reason"] = "NO_MORE_SESSIONS"
+                break
         if not D(lots) or n >= sizes["available_count"] or used + D(lots) > D(policy.total_lots):
             result["reason"] = "ADD_LIMIT"
             break

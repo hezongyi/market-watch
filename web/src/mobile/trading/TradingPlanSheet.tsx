@@ -1,3 +1,4 @@
+import {ScaleReview} from "./ScalePolicyEditor";
 import ExitQueueReview, { type ExitQueue } from "./ExitQueueReview";
 import { stopSummary } from "./StopFields";
 import { entryEstimate, useEntryRemaining } from "./entryReview";
@@ -457,6 +458,13 @@ export default function TradingPlanSheet({ cached,online,page,params,footer,sour
     </section>}
 
     <ScaleProgress plan={plan}/>
+    {!terminal && (waitingForApproval ? plan.spec : plan.approved_spec)?.steps.filter(s=>s.condition?.scale).map(s=>{
+      const current = waitingForApproval ? plan.spec : plan.approved_spec!;
+      const alias = s.trigger ?? "";
+      const id = current.positions?.[alias] ?? plan.conditions?.find(r=>r.step_id===s.id && r.version===plan.approved_version)?.evidence.reference;
+      const ticket = plan.managed_positions?.find(pos=>pos.position_id===id)?.ticket ?? current.external?.[alias]?.ticket ?? current.attached?.ticket;
+      return <ScaleReview key={s.id} accountId={accountId} spec={current} step={s} ticket={ticket}/>;
+    })}
     <ScaleSummary step={plan.spec.pending_scale}/>
     {!overview && <AllocationSummary plan={plan}/>}
     {review && !unbound && <div className="trading-review plan-sheet-review">

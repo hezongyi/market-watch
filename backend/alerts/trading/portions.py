@@ -480,7 +480,9 @@ def changed_scope(db, acct, spec, step):
         members = {state.evidence.get("position_id") for state in db.scalars(select(m.ConditionState).where(
             m.ConditionState.plan_id==grant.plan_id,m.ConditionState.version==grant.version,
             m.ConditionState.step_id.in_(shared.targets)))}
-        if pid not in members or (members==existing and None not in selected.values()):
+        # A newly added position may be visited before an original member
+        # from the same plan. Compare the complete selection once per owner.
+        if not members.intersection(existing) or (members==existing and None not in selected.values()):
             continue
         if None in members:
             fail("RECONCILIATION_REQUIRED","原分批持仓身份尚未核实")

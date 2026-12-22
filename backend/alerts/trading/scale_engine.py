@@ -416,6 +416,15 @@ def settle(db, acct, plan, step, state, at):
             state["interrupted"] = True
             state["reason"] = violation or "FILL_REVIEW"
             plan.state = "paused_entries"
+        # Even when cancellation lost a race, the fill consumes the approved
+        # allocation. Observation may remain paused until a human reviews it.
+        ref = db.get(m.Position, state["reference"])
+        if not ref or ref.account_id != acct.id or ref.group_id != pos.group_id:
+            fail("RECONCILIATION_REQUIRED", "加仓参考持仓和成交归属待核对")
+        stats = progress(db, acct, db.get(m.TradingGroup, pos.group_id),
+                         {**ref.anchor, "position_id": ref.id}, d)
+        state.update(count=stats["count"], used_lots=fmt(stats["used"]),
+                     index=stats["index"], last=fmt(stats["last"]))
         sig.finish(state, mode, at, "FILLED")
         state["last_fill"] = dict(
             id=pos.id,
@@ -425,17 +434,25 @@ def settle(db, acct, plan, step, state, at):
             lots=anchor["lots"],
             price=anchor["open_price"],
         )
-    elif not order and (
-        action == "cancel"
-        and (cmd.result or {}).get("order", {}).get("status") == "cancelled"
-        or any(o["status"] == "cancelled" and D(o["lots"]) == D(original["lots"]) for o in history)
-    ):
+    elif not order:
+        cancelled = (cmd.result or {}).get("order") if action == "cancel" else None
+        if not cancelled and len(history) == 1:
+            cancelled = history[0]
+        if (
+            not cancelled or cancelled["status"] != "cancelled"
+            or not matches(original, cancelled, command_id=opening.id)
+            or D(cancelled["lots"]) != D(original["lots"])
+            or any(o["status"] != "cancelled" or D(o["lots"]) != D(original["lots"]) for o in history)
+        ):
+            fail("RECONCILIATION_REQUIRED", "加仓撤单身份或数量待核对")
         if (
             state.get("cancel") == "PAUSED"
             and mode == "once"
             and not state.get("once", {}).get("frozen")
         ):
             state.pop("once", None)
+        elif sig.rollover_allowed(state, step, request, at):
+            state["last_result"] = dict(mode=mode, at=at, reason="DAY_ROLLOVER")
         elif state.get("cancel") not in {"CATCH_UP", "RESIZE"}:
             sig.finish(state, mode, at, state.get("cancel", "EXPIRED"))
     else:
@@ -606,9 +623,29 @@ def validate(db, acct, plan, spec, step, state, request, payload, at):
 
 
 def conflict(db, plan, spec, step):
+    reduction = False
+    scope = {step.trigger}
+    if spec.positions and (pid := spec.positions.get(step.trigger)):
+        ref = db.get(m.Position, pid)
+        if ref and ref.account_id == plan.account_id:
+            # Reassigned scale fills have explicit aliases in a later revision.
+            added = set(db.scalars(
+                select(m.Position.id)
+                .join(m.RuleRun, m.RuleRun.command_id == m.Position.origin_key)
+                .where(
+                    m.Position.id.in_(list(spec.positions.values())),
+                    m.Position.group_id == ref.group_id,
+                    m.Position.account_id == plan.account_id,
+                    m.RuleRun.account_id == plan.account_id,
+                    m.RuleRun.target_id == ref.group_id,
+                    m.RuleRun.position_id != m.Position.id,
+                )
+            ))
+            scope.update(alias for alias, key in spec.positions.items() if key in added)
     for other in spec.steps:
-        if other.module != "exit" or step.trigger not in (
-            other.targets or [other.intent.position_step]
+        targets = other.targets or [other.intent.position_step]
+        if other.module != "exit" or not (
+            scope.intersection(targets) or other.id in step.condition.scale.flatten
         ):
             continue
         row = fact(db, plan, other.id)
@@ -619,8 +656,8 @@ def conflict(db, plan, spec, step):
             if full:
                 return "FLATTEN"
             if not e.get("consumed"):
-                return "REDUCTION"
-    return None
+                reduction = True
+    return "REDUCTION" if reduction else None
 
 
 def collect(db, acct, plans, at):
@@ -758,6 +795,9 @@ def issue(db, acct, plan, spec, step, state, at):
         if pending:
             if D(price) == D(pending["price"]) and D(sl) == D(pending["sl"]):
                 return
+            # MT4 keeps the original expiration on a price amendment.
+            deadline = min(deadline, state["request"]["deadline"], pending["deadline"])
+            request["deadline"] = deadline
             payload.update(action="modify", price=price, sl=sl)
         else:
             order_type = step.intent.order_type

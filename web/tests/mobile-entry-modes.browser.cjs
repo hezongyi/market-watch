@@ -103,6 +103,12 @@ const server = http.createServer(async (req, res) => {
     if (body.spec.management_rules) account.plans = [savedPlanBody()];
     return json(savedPlanBody());
   }
+  if (url.pathname === '/api/trading/scale/estimate') {
+    return json({as_of:now, distance:'0.003', assumed:true, atr:'0.003', bar_end:now-60000,
+      timeframe:body.mode==='daily'?'D1':'H4',bid:'1.09800',ask:'1.09810',pending_risk:'0',available_risk:'25',
+      current:{floating:'0', stopped:'-5',risk:'5'},allocation:{reachable:'0.03',paths:[{count:2,lots:'0.03',includes_once:false}]},
+      rows:[{lots:'0.02',price:'1.101',sl:'1.098',before:{giveback:'6'},after:{giveback:'12',risk:'11',after:'-6',stopped:'-11'},remaining:'19'}]});
+  }
   if (url.pathname === '/api/trading/preview-entry') {
     if (savedPlan.spec.split_entry) return json({issues: [], version:1, digest:'a'.repeat(64),
       split_budget:{status:'estimated', initial_risk_usd:'11.50', account_risk_usd:'25.50', margin:'50', currency:'USD'}});
@@ -659,6 +665,22 @@ const server = http.createServer(async (req, res) => {
     }
     await page.setViewportSize({width:375,height:812});
     await page.evaluate(()=>{ document.querySelector('.mobile-app').dataset.theme='light';document.documentElement.style.fontSize=''; });
+    if (process.env.MOBILE_SCALE_REVIEW==='1') {
+      await reviewPlan().click();
+      await expect(editor).toHaveAccessibleName('审阅计划');
+      for(const [label,mode] of [['每日挂单试算','daily'],['周期反转试算','repeat']]){
+        await editor.getByRole('button',{name:label}).click();
+        await expect(editor).toContainText('回吐 6.00 → 12.00 USD');
+        const request=requests.filter(r=>r.path==='/api/trading/scale/estimate').at(-1).body;
+        assert.equal(request.mode,mode);
+        assert.equal(request.atr_multiple,'1');
+        assert.equal(request.entry,'1.09800');
+        assert(request.add_deadline>now);
+      }
+      assert(!requests.some(r=>r.path.endsWith('/apply')||r.path.endsWith('/approve-entry')));
+      console.log('mobile scale review passed');
+      return;
+    }
     await editor.getByRole('button',{name:'移除加仓'}).click();
     await editor.getByLabel('同向加仓一次').check();
     const fillScale = async (view = editor) => {

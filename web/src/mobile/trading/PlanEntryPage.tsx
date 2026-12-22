@@ -16,7 +16,7 @@ import { displayTime } from "../displayTime";
 import { price as formatPrice } from "./format";
 import { PlanSummary } from "./TradingPlanSheet";
 import { exitSettings, exitSteps, type Rule } from "./PositionRules";
-import {bindScope} from "./ScalePolicyEditor";
+import {bindScope,ScaleReview} from "./ScalePolicyEditor";
 import ScaleInRules, { pendingScale, addScale, type ScaleIn } from "./ScaleInRules";
 import { bindRecipe, templateNeedsBinding } from "./recipeBinding";
 import { EntryCheck, EntryGroup, EntryRow, EntrySectionHead } from "./EntryRows";
@@ -590,6 +590,8 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
       {estimate && <p>{estimate}</p>}
       <ExitQueueReview queue={queue}/>
       <PlanSummary spec={plan.spec} remaining={remaining} />
+      {plan.spec.steps.filter(s=>s.condition?.scale).map(s=>
+        <ScaleReview key={s.id} accountId={account.id} spec={plan.spec} step={s}/>)}
       {!result && <p className="more-description">
         {plan.approved_version ? "已批准。启动值守后，OMS 会按批准的规则等待执行条件。"
           : "批准后锁定本版规则。可稍后在计划页启动值守。"}

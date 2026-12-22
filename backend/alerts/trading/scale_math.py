@@ -78,6 +78,7 @@ def allocation(
     index=0,
     once_used=False,
     days=None,
+    today=False,
 ):
     step = D(rule["lot_step"])
     ladder = [D(v) for v in policy.ladder]
@@ -99,13 +100,18 @@ def allocation(
     spaces = capacity(d, last, gap, stop) if gap else 1
     times = min(spaces, max(0, maximum - count))
     if days is not None and policy.daily:
-        times = min(times, max(0, days))
+        times = min(times, max(0, days) + int(today))
     available = max(D(0), D(policy.total_lots) - used)
     options = []
     for extra in [D(0), once] if once and times and once <= available else [D(0)]:
         total, n = extra, int(bool(extra))
+        # A once-only reversal can use today's remaining slot, but a new
+        # daily ladder cannot start until the next complete session.
+        limit = times
+        if days is not None and policy.daily and not policy.repeat and not extra:
+            limit = min(limit, days)
         for lots in ladder[index:]:
-            if n >= times or total + lots > available:
+            if n >= limit or total + lots > available:
                 break
             total += lots
             n += 1

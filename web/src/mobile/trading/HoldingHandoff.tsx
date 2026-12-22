@@ -12,7 +12,7 @@ import { Input } from "../components/ui/input";
 import { displayTime } from "../displayTime";
 import { price } from "./format";
 import {ScaleSummary} from "./ScaleSummary";
-import {bindScope} from "./ScalePolicyEditor";
+import {bindScope,ScaleReview} from "./ScalePolicyEditor";
 import ScaleInRules, { pendingScale, addScale, type ScaleIn } from "./ScaleInRules";
 import PositionRules, { exitSteps, referencesHolding, triggerNames, type Rule } from "./PositionRules";
 import { PlanModule, PlanRuleModule, scaleSummary, type PlanModuleName } from "./PlanModules";
@@ -587,6 +587,8 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
         {h.prior.filter(p=>p.state==="interrupted").map(p=><div key={p.step_id}><p>原分批退出已中断，本次不会重发。</p>
           <ExitReceipts items={p.targets??[]}/></div>)}
         {h.prior.filter(p=>p.state==="removed").map(p=><p key={p.step_id} role="alert">将停用 · {p.group_exit?"整组退出":p.module==="add"?"同向加仓":p.module==="protection"?"持仓保护":p.module==="exit"?"逐笔平仓":"原规则"}</p>)}
+        {draft && draft.spec.steps.filter(s=>s.trigger===alias && s.condition?.scale).map(s=>
+          <ScaleReview key={s.id} accountId={account.id} spec={draft.spec} step={s} ticket={h.ticket}/>)}
         {review.steps.filter(s=>s.alias===alias).map(s=>draft?.spec.steps.some(item=>item.id===s.step_id&&item.condition?.scale)?<ScaleSummary key={s.step_id} step={draft.spec.steps.find(item=>item.id===s.step_id)}/>:<div key={s.step_id}><p>
           {s.state==="completed"?"已完成":s.state==="immediate"?"立即执行":s.state==="preserved"?"保留保护":s.change==="kept"?"沿用":"新增"}
           {" · "}{s.tp!=null ? `券商 TP ${price(s.current_tp)} → ${Number(s.tp) ? price(s.tp) : "清除"} · 保留 SL ${price(s.stop)}` :

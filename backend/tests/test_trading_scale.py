@@ -185,7 +185,7 @@ def test_scale_review_and_estimate(database, account_id, tmp_path, market, monke
     terminal.close()
 
 
-@pytest.mark.parametrize("termination", ["stop", "closed", "pause", "gap", "budget"])
+@pytest.mark.parametrize("termination", ["stop", "closed", "pause", "gap", "budget", "race", "missing", "expired", "conflicting"])
 def test_daily_roundtrip(database, account_id, tmp_path, market, monkeypatch, termination):
     from alerts.trading import management
     from alerts.trading import scale_engine as engine
@@ -230,6 +230,66 @@ def test_daily_roundtrip(database, account_id, tmp_path, market, monkeypatch, te
         acct = service.account(db, account_id)
         plan = db.get(m.Plan, q.plan_id)
         row = engine.fact(db, plan, "pyramid")
+        if termination == "stop":
+            monkeypatch.setattr(scale_review, "sample", lambda *a: dict(
+                atr14="0.002", reference_end=60000, reference_bar=bar()
+            ))
+            estimate = scale_review.estimate(db, acct, s.ScaleEstimate(
+                account_id=acct.id, ticket=db.scalar(select(m.Position)).ticket,
+                step=step(), distance="0.003", max_account_risk_usd="400",
+                group_budget_usd="180", max_adds=5, add_deadline=now_ms()+864000000,
+            ))
+            assert estimate["allocation"]["available_count"] == 4
+            assert estimate["allocation"]["available_lots"] == "0.22"
+            assert D(estimate["pending_risk"]) == D(52)
+            assert estimate["rows"][0]["after"]["risk"] == "52"
+        if termination in {"race", "missing", "expired", "conflicting"}:
+            from alerts.trading import bridge
+
+            opening = row.evidence["opening"]
+            if termination == "race":
+                service.control_plan(db, acct, s.ControlPlan(
+                    account_id=acct.id, plan_id=plan.id, version=plan.approved_version,
+                    idempotency_key="pause", control="pause_entries",
+                ))
+                management.tick(db, acct)
+                cancel = bridge.dispatch(db, acct, 1)
+                assert cancel["payload"]["action"] == "cancel"
+                bridge.receipt(db, acct, 1, s.Receipt(
+                    command_id=cancel["command_id"], state="rejected",
+                    evidence={"reason": "pending already filled"},
+                ))
+            snap = terminal.snapshot()
+            order = next(o for o in snap["orders"] if o["ticket"] == opening)
+            if termination == "race":
+                monkeypatch.setattr("alerts.trading.order_target.verified_fill_time",
+                                    lambda *a, **kw: now_ms())
+                order.update(status="position", order_type="sell")
+                order.pop("expiration")
+            else:
+                snap["orders"].remove(order)
+                if termination == "expired":
+                    snap["history"].append(dict(order, status="cancelled"))
+                    if termination == "conflicting":
+                        snap["history"].append(dict(order, status="closed", order_type="sell"))
+            for _ in range(3):
+                snap.update(sequence=acct.sequence + 1, captured_at=now_ms())
+                bridge.sync(db, acct, 1, s.Snapshot.model_validate(snap))
+                management.tick(db, acct)
+            if termination == "race":
+                assert plan.state == "paused_entries"
+                assert row.evidence["last_fill"]["ticket"] == opening
+                assert row.evidence["count"] == 1 and D(row.evidence["used_lots"]) == D(".10")
+                assert not row.evidence.get("command")
+                assert len(list(db.scalars(select(m.Position)))) == 2
+            elif termination in {"missing", "conflicting"}:
+                assert row.evidence["command"] == opening
+                assert row.evidence["reservation"]["count"] == 1
+            else:
+                assert not row.evidence.get("command")
+                assert row.evidence["count"] == 0
+            terminal.close()
+            return
         if termination == "closed":
             pos = db.scalar(select(m.Position))
             pos.status = "closed"
@@ -423,13 +483,14 @@ def test_close_market_execution(database, account_id, market, tmp_path, monkeypa
         body["steps"].extend([guard, close])
         q = prepare(db, acct, body, pid=target.plan_id, version=1)
         service.apply_plan(db, acct, q)
-    start = now_ms() - (60500 if mode == "intrabar" else 120500)
+    start = now_ms() - 120500
+    visible = start + 60000 if mode == "intrabar" else start + 120000
     monkeypatch.setattr(engine, "market", lambda db, acct, *a: acct.snapshot["quotes"]["EURUSD"])
     monkeypatch.setattr(engine, "prior", lambda db, b, left: left - 60000)
     monkeypatch.setattr(
         engine,
         "periods",
-        lambda db, b, left, t: ((x, x + 60000) for x in range(left, t - 59999, 60000)),
+        lambda db, b, left, t: ((x, x + 60000) for x in range(left, min(visible, t) - 59999, 60000)),
     )
 
     def sample(db, b, left, at):
@@ -468,6 +529,23 @@ def test_close_market_execution(database, account_id, market, tmp_path, monkeypa
     assert D(frame["payload"]["lots"]) == D("0.1" if mode == "repeat" else "0.05")
     if mode == "intrabar":
         assert frame["payload"]["order_type"] == "sell_stop"
+        opening = frame["command_id"]
+        expiry = frame["payload"]["pending_until"]
+        visible += 60000
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            plan = db.get(m.Plan, q.plan_id)
+            row = engine.fact(db, plan, "pyramid")
+            row.evidence = {**row.evidence, "once": {**row.evidence["once"], "next_check": 0}}
+            quote(acct, "1.09600")
+            management.tick(db, acct)
+            assert row.evidence["opening"] == opening
+            assert row.evidence["command"] != opening, row.evidence
+        frame, amended = roundtrip(database, account_id, terminal)
+        assert frame["payload"]["action"] == "modify"
+        assert frame["payload"]["ticket"] == opening
+        assert D(frame["payload"]["price"]) == D("1.0924")
+        assert amended["evidence"]["order"]["expiration"] == expiry
         with database.begin() as db:
             acct = service.account(db, account_id)
             plan = db.get(m.Plan, q.plan_id)
@@ -493,6 +571,29 @@ def test_close_market_execution(database, account_id, market, tmp_path, monkeypa
         materialized = engine.expand(db, acct, plan, spec)
         assert len(materialized.steps) == 4 and not spec.steps[2].targets
         assert len(materialized.steps[2].targets) == 2
+        # A subsequent review may select only the added position for an exit.
+        # A simultaneous ordinary reduction must never hide a full exit.
+        scoped = materialized.model_copy(deep=True)
+        parent = scoped.steps[0]
+        parent.condition.scale.flatten = []
+        added = scoped.steps[2].targets[-1]
+        scoped.steps[2].targets = [added]
+        scoped.steps[2].id = "flat_added"
+        partial = scoped.steps[2].model_copy(deep=True)
+        partial.id = "partial"
+        partial.intent.close_remaining = False
+        scoped.steps.insert(2, partial)
+        for name, expected in (("partial", "REDUCTION"), ("flat_added", "FLATTEN")):
+            hit = m.ConditionState(plan_id=plan.id, version=plan.version, step_id=name,
+                                   evidence={"exit_signal": {"at": now_ms()}})
+            db.add(hit)
+            db.flush()
+            assert engine.conflict(db, plan, scoped, parent) == expected
+            if name == "partial":
+                first_hit = hit
+        db.delete(first_hit)
+        db.delete(hit)
+        db.flush()
         quote(acct, "1.07990")
         management.tick(db, acct)
         e = engine.fact(db, plan, "flat").evidence
@@ -727,3 +828,172 @@ def test_demo_expiry_minimum_never_extends_approved_window():
     assert payload["pending_until"] == 660000
     check_pending_window(identity, dict(action="cancel"), 61000)
     check_pending_window(identity, dict(action="open"), 61000)
+
+
+@pytest.mark.parametrize("repeat, today, expected", [
+    (None, True, ["0.1", "0.15"]),
+    (None, False, ["0.1", "0.05"]),
+    ("H4", True, ["0.2", "0.15"]),
+    ("H4", False, ["0.1", "0.05"]),
+])
+def test_shared_daily_capacity(repeat, today, expected):
+    proposal = s.ScalePolicy(**policy(once={"distance": "1", "ratio": "0.5"}, repeat=repeat))
+    cap = calc.allocation(proposal, snapshot().instruments[0].model_dump(),
+                          D(".10"), 6, -1, D("1.10"), days=1, today=today)
+    assert [path["lots"] for path in cap["paths"]] == expected
+
+
+def test_expand_portion_scope_after_first_close(database, account_id, market, tmp_path):
+    from alerts.trading import management
+    from test_trading_managed_exit import action, install, position, quote
+    from test_trading_management import roundtrip
+
+    def portion(targets, threshold):
+        return dict(id="part" + threshold, module="exit", portions=3, trigger="p0",
+                    targets=targets, exit_scope="selected_positions",
+                    condition=dict(kind="at_or_above", source="mt4_r_v1", threshold=threshold),
+                    intent=action("p0", action="close"))
+
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        initial, old = install(
+            db, acct, [position("10", "0.32"), position("11", "0.09")],
+            [portion(["p0"], "1"), dict(id="guard", module="protection",
+                condition=dict(kind="at_or_above", source="mt4_r_v1", threshold="5"),
+                intent=action("p1", action="modify", sl_policy="entry_break_even_v1"))],
+        )
+        quote(acct, "1.09400")
+        management.tick(db, acct)
+    terminal = MockTerminal(tmp_path / "expand.db", initial)
+    frame, _ = roundtrip(database, account_id, terminal)
+    assert D(frame["payload"]["lots"]) == D(".10")
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        management.tick(db, acct)
+        ids = {a: db.get(m.ConditionState, (old.plan_id, 1, a)).evidence["position_id"]
+               for a in ("p1", "p0")}
+        revised = dict(spec(), schema_version=2, positions=ids,
+                       steps=[portion(["p0", "p1"], "3")])
+        q = prepare(db, acct, revised, pid=old.plan_id, version=1)
+        assert not db.scalar(select(m.Event).where(m.Event.kind == "portion_reset"))
+        service.apply_plan(db, acct, q)
+        change = db.scalar(select(m.Event).where(m.Event.kind == "portion_reset"))
+        assert change and set(change.payload["members"]) == set(ids.values())
+        assert len(change.payload["retired"]) == 1
+        quote(acct, "1.09000")
+        management.tick(db, acct)
+    amounts = []
+    for _ in range(2):
+        frame, _ = roundtrip(database, account_id, terminal)
+        amounts.append(D(frame["payload"]["lots"]))
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            quote(acct, "1.09")
+            management.tick(db, acct)
+    assert sorted(amounts) == [D(".03"), D(".07")]
+    terminal.close()
+
+
+@pytest.mark.parametrize("expand", [False, True])
+def test_three_ticket_allocation(database, account_id, market, tmp_path, monkeypatch, expand):
+    from alerts.trading import bridge, management
+    from alerts.trading import scale_engine as engine
+    from test_trading_managed_exit import action, install, position, quote
+    from test_trading_management import roundtrip
+
+    def part(n, targets, count=3):
+        return dict(id="part" + str(n), module="exit", portions=count, trigger="p0",
+                    targets=targets, exit_scope="selected_positions",
+                    condition=dict(kind="at_or_above", source="mt4_r_v1", threshold=str(n)),
+                    intent=action("p0", action="close"))
+
+    def tick(price):
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            quote(acct, price)
+            management.tick(db, acct)
+
+    def close_batch(n):
+        total = D(0)
+        for _ in range(n):
+            frame, _ = roundtrip(database, account_id, terminal)
+            assert frame["payload"]["action"] == "close"
+            total += D(frame["payload"]["lots"])
+            tick("1.09650")
+        return total
+
+    target = ["p0", "p1"]
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        initial, old = install(db, acct, [position("10", "0.30"), position("11", "0.40")],
+                               [part(n, target) for n in range(1, 6)])
+    terminal = MockTerminal(tmp_path / "three.db", initial)
+    tick("1.09650")
+    assert close_batch(2) == D("0.23")
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        ids = {a: db.get(m.ConditionState, (old.plan_id, 1, a)).evidence["position_id"]
+               for a in target}
+        first = db.get(m.Position, ids["p0"])
+        revised = rules(first, ladder=["0.06", "0.04"], total_lots="0.10")
+        add = revised["steps"][0]
+        add.update(trigger="p0", requires_break_even=False)
+        revised.update(positions=ids, steps=[add] + [part(n, target) for n in range(2, 6)])
+        q = prepare(db, acct, revised, pid=old.plan_id, version=1)
+        service.apply_plan(db, acct, q)
+    day = now_ms() - 500
+    monkeypatch.setattr(engine, "capture_period", lambda *a: (day, day + 86400000))
+    monkeypatch.setattr(engine, "prior", lambda *a: day - 60000)
+    monkeypatch.setattr(engine, "candle_capture_bar", lambda *a, **kw: dict(bar=bar(day-60000), atr="0.002"))
+    monkeypatch.setattr(engine, "market", lambda db, acct, *a: acct.snapshot["quotes"]["EURUSD"])
+    monkeypatch.setattr("alerts.trading.order_target.verified_fill_time", lambda *a, **kw: now_ms())
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        db.add(m.ConditionState(plan_id=old.plan_id, version=2, step_id="pyramid",
+                               evidence={"since": day - 100}))
+        db.flush()
+        quote(acct, "1.09650")
+        management.tick(db, acct)
+    opening, _ = roundtrip(database, account_id, terminal)
+    assert opening["payload"]["order_type"] == "sell_stop"
+    with database.begin() as db:
+        from adapters.mt4.agent.journal import canonical
+
+        acct = service.account(db, account_id)
+        snap = terminal.snapshot()
+        new = next(o for o in snap["orders"] if o["ticket"] == opening["command_id"])
+        new.update(status="position", order_type="sell")
+        new.pop("expiration")
+        snap.update(sequence=acct.sequence + 1, captured_at=now_ms())
+        with terminal.db:
+            terminal.db.execute("UPDATE facts SET body=? WHERE key='snapshot'", (canonical(snap),))
+        bridge.sync(db, acct, 1, s.Snapshot.model_validate(snap))
+        quote(acct, "1.09550")
+        management.tick(db, acct)
+        state = db.get(m.ConditionState, (old.plan_id, 2, "pyramid")).evidence
+        assert D(state["used_lots"]) == D(".06")
+        if expand:
+            ids["p2"] = state["last_fill"]["id"]
+            revised.update(positions=ids, steps=[add] + [part(n, list(ids), 2) for n in range(2, 6)])
+            q = prepare(db, acct, revised, pid=old.plan_id, version=2)
+            service.apply_plan(db, acct, q)
+            assert db.get(m.ConditionState, (old.plan_id, 3, "pyramid")).evidence["index"] == 1
+    tick("1.09390")
+    assert close_batch(3 if expand else 2) == D(".26" if expand else ".23")
+    tick("1.09090")
+    assert close_batch(3 if expand else 2) == D(".27" if expand else ".24")
+    assert [D(o["lots"]) for o in terminal.snapshot()["orders"]] == ([] if expand else [D(".06")])
+    terminal.close()
+
+
+def test_rollover_only_reuses_untriggered_authorized_opportunity():
+    from alerts.trading import scale_signals as sig
+
+    rule = s.Step.model_validate(step(once={"confirmation":"intrabar","distance":"1","ratio":"1"}))
+    state = dict(day_end=86400000, once={"start":60000})
+    request = dict(mode="once", kind="stop", opportunity=60000, deadline=86400000)
+    assert sig.rollover_allowed(state, rule, request, 86400000)
+    assert not sig.rollover_allowed(state, rule, request, 86399999)
+    for extra in (dict(paused=True), dict(cancel="REDUCTION"), dict(stopped={"reason":"STOP_PRICE"}),
+                  dict(once={"start":60000,"frozen":{"at":86399000}}), dict(day_end=86400001)):
+        assert not sig.rollover_allowed({**state, **extra}, rule, request, 86400000)

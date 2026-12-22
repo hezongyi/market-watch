@@ -99,7 +99,9 @@ export function bindScope(spec: Spec, v: ScaleIn) {
   const p = add?.condition?.scale;
   if (!add || !p) return;
   const rules = spec.steps.filter((s) =>
-    (s.targets?.length ? s.targets : [s.intent.position_step]).includes(add.trigger),
+    (s.targets?.length ? s.targets : [s.intent.position_step]).includes(
+      add.trigger,
+    ),
   );
   p.protect = v.coverStops
     ? rules
@@ -126,9 +128,15 @@ export const maxAdds = (v: ScaleIn) =>
         Number(!!v.policy?.once),
   );
 function usd(value: string) {
-  return value && Number.isFinite(Number(value)) ? Number(value).toFixed(2) : "—";
+  return value && Number.isFinite(Number(value))
+    ? Number(value).toFixed(2)
+    : "—";
 }
 type Result = {
+  as_of: number;
+  distance: string;
+  assumed: boolean;
+  reservation?: { lots: string; risk: string };
   current: {
     floating: string;
     risk: string;
@@ -155,7 +163,11 @@ type Result = {
   };
   daily_opens?: number[];
   add_deadline?: number;
-  allocation: { spaces?: number; reachable: string; paths?: {count:number;lots:string;includes_once:boolean}[] };
+  allocation: {
+    spaces?: number;
+    reachable: string;
+    paths?: { count: number; lots: string; includes_once: boolean }[];
+  };
   reason?: string;
   source_issue?: string;
   rows: {
@@ -256,7 +268,12 @@ export default function ScalePolicyEditor({
       const data = await api<Result>("/trading/scale/estimate", {
         account_id: limits.account,
         replay_days: replay && p.daily ? 8 : 0,
-        add_deadline: p.daily ? (v.until ?? (Number(v.deadline) > 0 ? Date.now() + Number(v.deadline) * 3600000 : undefined)) : undefined,
+        add_deadline: p.daily
+          ? (v.until ??
+            (Number(v.deadline) > 0
+              ? Date.now() + Number(v.deadline) * 3600000
+              : undefined))
+          : undefined,
         step: scaleStep("ref", order, v, limits),
         ...(order.ticket
           ? { ticket: order.ticket }
@@ -489,75 +506,7 @@ export default function ScalePolicyEditor({
           {result?.key === key && result.message && (
             <small>{result.message}</small>
           )}
-          {data && (
-            <div aria-live="polite">
-              <strong>按手数与间距最多可加 {data.allocation.reachable} 手</strong>
-              <p>
-                {order.symbol} · {order.order_type === "buy" ? "多" : "空"} ·{" "}
-                {data.bid} / {data.ask}
-                <br />
-                当前浮盈 {usd(data.current.floating)} · 全部触损{" "}
-                {usd(data.current.stopped)} USD
-                <br />
-                持仓风险 {usd(data.current.risk)} · 挂单 {usd(data.pending_risk)} · 可用{" "}
-                {usd(data.available_risk)} USD
-              </p>
-              {data.daily_opens && data.add_deadline && (
-                <p>
-                  {data.daily_opens.length
-                    ? "首次可挂 " + new Date(data.daily_opens[0]).toLocaleString()
-                    : "期限内没有新的交易日"}
-                  <br />加仓截止 {new Date(data.add_deadline).toLocaleString()}
-                </p>
-              )}
-              {data.allocation.paths?.map((path) => (
-                <small key={String(path.includes_once)}>
-                  {p.once ? (path.includes_once ? "含首仓比例单" : "不含首仓比例单") : "长期档位"}
-                  {" · "}{path.count} 次 · {path.lots} 手<br />
-                </small>
-              ))}
-              {data.atr && data.bar_end && (
-                <small>
-                  {data.timeframe} ATR14 {Number(data.atr).toPrecision(5)} ·{" "}
-                  {new Date(data.bar_end).toLocaleString()}
-                </small>
-              )}
-              <p>以下按逐档成交后回撤试算，未来档位按最小间距推演。</p>
-              {data.rows.map((r, i) => (
-                <p key={i}>
-                  {i + 1} · {r.lots} 手 @ {r.price} · SL {r.sl}
-                  <br />
-                  回吐 {usd(r.before.giveback)} → {usd(r.after.giveback)} USD
-                  <br />
-                  止损风险 {usd(r.after.risk)} · 可用 {usd(r.remaining)} USD
-                  <br />
-                  回撤后 {usd(r.after.after)} · 全部触损 {usd(r.after.stopped)} USD
-                </p>
-              ))}
-              {data.replay && (
-                <details>
-                  <summary>逐日回放 · 假设成交</summary>
-                  <small>按已确认日线估算，无法确认触价顺序时停止推演。</small>
-                  {data.replay.rows.map((r) => (
-                    <p key={r.day}>
-                      {new Date(r.day).toLocaleDateString()} · 第 {r.index} 档 ·{" "}
-                      {r.target?.price} · {reason(r.reason)}{" "}
-                      {r.possible_lots?.join(" 或 ")}
-                    </p>
-                  ))}
-                  {data.replay.missing_at && (
-                    <p>缺少完整参考柱 · {new Date(data.replay.missing_at).toLocaleString()}</p>
-                  )}
-                  {data.replay.reason && reason(data.replay.reason)}
-                </details>
-              )}
-              {(data.reason || data.source_issue) && (
-                <small>
-                  试算停止 · {reason(data.reason || data.source_issue!)}
-                </small>
-              )}
-            </div>
-          )}
+          {data && <ScaleReport data={data} order={order} p={p} />}
         </>
       )}
     </fieldset>
@@ -582,4 +531,181 @@ function reason(code: string) {
     SOURCE_BINDING_CHANGED: "请核对自建行情绑定",
   };
   return labels[code] ?? code;
+}
+
+function ScaleReport({
+  data,
+  order,
+  p,
+}: {
+  data: Result;
+  order: Pick<Step["intent"], "symbol" | "order_type">;
+  p: Policy;
+}) {
+  return (
+    <div aria-live="polite">
+      <small>
+        {data.assumed ? "假设首仓" : "已核实持仓"} ·{" "}
+        {new Date(data.as_of).toLocaleString()} · 反向价差 {data.distance}
+      </small>
+      {data.reservation && (
+        <p>
+          预占 {data.reservation.lots} 手 · {usd(data.reservation.risk)} USD
+        </p>
+      )}
+      <strong>按手数与间距最多可加 {data.allocation.reachable} 手</strong>
+      <p>
+        {order.symbol} · {order.order_type === "buy" ? "多" : "空"} · {data.bid}{" "}
+        / {data.ask}
+        <br />
+        当前浮盈 {usd(data.current.floating)} · 全部触损{" "}
+        {usd(data.current.stopped)} USD
+        <br />
+        持仓风险 {usd(data.current.risk)} · 挂单 {usd(data.pending_risk)} · 可用{" "}
+        {usd(data.available_risk)} USD
+      </p>
+      {data.daily_opens && data.add_deadline && (
+        <p>
+          {data.daily_opens.length
+            ? "首次可挂 " + new Date(data.daily_opens[0]).toLocaleString()
+            : "期限内没有新的交易日"}
+          <br />
+          加仓截止 {new Date(data.add_deadline).toLocaleString()}
+        </p>
+      )}
+      {data.allocation.paths?.map((path) => (
+        <small key={String(path.includes_once)}>
+          {p.once
+            ? path.includes_once
+              ? "含首仓比例单"
+              : "不含首仓比例单"
+            : "长期档位"}
+          {" · "}
+          {path.count} 次 · {path.lots} 手<br />
+        </small>
+      ))}
+      {data.atr && data.bar_end && (
+        <small>
+          {data.timeframe} ATR14 {Number(data.atr).toPrecision(5)} ·{" "}
+          {new Date(data.bar_end).toLocaleString()}
+        </small>
+      )}
+      <p>以下按逐档成交后回撤试算，未来档位按最小间距推演。</p>
+      {data.rows.map((r, i) => (
+        <p key={i}>
+          {i + 1} · {r.lots} 手 @ {r.price} · SL {r.sl}
+          <br />
+          回吐 {usd(r.before.giveback)} → {usd(r.after.giveback)} USD
+          <br />
+          止损风险 {usd(r.after.risk)} · 可用 {usd(r.remaining)} USD
+          <br />
+          回撤后 {usd(r.after.after)} · 全部触损 {usd(r.after.stopped)} USD
+        </p>
+      ))}
+      {data.replay && (
+        <details>
+          <summary>逐日回放 · 假设成交</summary>
+          <small>按已确认日线估算，无法确认触价顺序时停止推演。</small>
+          {data.replay.rows.map((r) => (
+            <p key={r.day}>
+              {new Date(r.day).toLocaleDateString()} · 第 {r.index} 档 ·{" "}
+              {r.target?.price} · {reason(r.reason)}{" "}
+              {r.possible_lots?.join(" 或 ")}
+            </p>
+          ))}
+          {data.replay.missing_at && (
+            <p>
+              缺少完整参考柱 ·{" "}
+              {new Date(data.replay.missing_at).toLocaleString()}
+            </p>
+          )}
+          {data.replay.reason && reason(data.replay.reason)}
+        </details>
+      )}
+      {(data.reason || data.source_issue) && (
+        <small>试算停止 · {reason(data.reason || data.source_issue!)}</small>
+      )}
+    </div>
+  );
+}
+
+export function ScaleReview({
+  accountId,
+  spec,
+  step,
+  ticket,
+}: {
+  accountId: string;
+  spec: Spec;
+  step: Step;
+  ticket?: string;
+}) {
+  const [result, setResult] = useState<{
+    key: string;
+    data?: Result;
+    message?: string;
+  }>();
+  const policy = step.condition?.scale;
+  const entry = spec.steps.find(
+    (s) => s.id === step.trigger && s.module === "entry",
+  )?.intent;
+  const key = JSON.stringify([accountId, spec, step.id, ticket]);
+  const current = result?.key === key ? result : undefined;
+  if (!policy) return null;
+  if (!ticket && !(entry?.price && entry.sl && entry.lots))
+    return <small>核实首仓价格、手数和止损后可试算。</small>;
+  async function estimate(mode: string) {
+    setResult({ key, message: "正在试算…" });
+    try {
+      const data = await api<Result>("/trading/scale/estimate", {
+        account_id: accountId,
+        step,
+        mode,
+        ...(ticket
+          ? { ticket }
+          : { entry: entry?.price, sl: entry?.sl, lots: entry?.lots }),
+        max_adds: spec.max_adds,
+        group_budget_usd: spec.group_budget_usd,
+        max_account_risk_usd: spec.max_account_risk_usd,
+        add_deadline: spec.add_deadline,
+        distance: "1",
+        atr_multiple: "1",
+        replay_days: mode === "daily" ? 8 : 0,
+      });
+      setResult({ key, data });
+    } catch {
+      setResult({ key, message: "行情或持仓暂未核实，请稍后再试。" });
+    }
+  }
+  return (
+    <section className="trading-summary">
+      <strong>加仓风险 · 回撤 1 ATR14</strong>
+      <div className="trading-field-pair">
+        {(
+          [
+            ["once", "首仓回撤"],
+            ["daily", "每日挂单"],
+            ["repeat", "周期反转"],
+          ] as const
+        ).map(
+          ([mode, label]) =>
+            policy[mode] && (
+              <Button
+                key={mode}
+                type="button"
+                variant="outline"
+                disabled={current?.message === "正在试算…"}
+                onClick={() => void estimate(mode)}
+              >
+                {label}试算
+              </Button>
+            ),
+        )}
+      </div>
+      {current?.message && <small role="status">{current.message}</small>}
+      {current?.data && (
+        <ScaleReport data={current.data} order={step.intent} p={policy} />
+      )}
+    </section>
+  );
 }

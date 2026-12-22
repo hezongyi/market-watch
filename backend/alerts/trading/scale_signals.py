@@ -36,6 +36,21 @@ def finish(state, mode, at, reason):
     state["last_result"] = dict(mode=mode, at=at, reason=reason)
 
 
+def rollover_allowed(state, step, request, at):
+    """Called only after positive evidence of cancellation without a fill."""
+    return (
+        request["mode"] == "once"
+        and bool(step.condition.scale.daily)
+        and request["kind"] == "stop"
+        and request["deadline"] == state.get("day_end")
+        and at >= request["deadline"]
+        and state.get("cancel") in {None, "EXPIRED"}
+        and state.get("once", {}).get("start") == request["opportunity"]
+        and not state["once"].get("frozen")
+        and not any(state.get(k) for k in ("stopped", "gap_since", "paused", "interrupted", "once_done"))
+    )
+
+
 def resume(state, at):
     for mode in ("once", "repeat", "daily"):
         slot = state.get(mode, {})
