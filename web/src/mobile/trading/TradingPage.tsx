@@ -537,6 +537,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
               JSON.stringify([account.id, plan.id, route.page, routeParams.get("ticket")])}
             disabled={!canReadCurrent || disabled || !detail.fresh || needsOrderRead}
             start={route.page === "review" ? {draft: plan} : {source: plan, join: route.page === "join",
+              focusAdd: route.page==="transfer" && routeParams.get("module")==="add",
               edit: editingBatch, ticket: routeParams.get("ticket") ?? undefined}}
             stateChanged={(d, b) => {setDirty(d); setBusy(b);}}
             done={result => {

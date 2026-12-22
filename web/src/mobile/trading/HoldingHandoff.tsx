@@ -22,7 +22,7 @@ import { isUnboundManagement } from "./planPresentation";
 import { AccountIdentity } from "./AccountIdentity";
 import { trading, type Recipe, type Account, type AmendmentReview, type Order, type PendingAmendment, type Plan, type Spec, type Step, type TradingSession } from "./trading";
 
-type Start = { manualOnly?:boolean; join?:boolean; edit?:boolean; source?:Plan; ticket?:string; draft?:Plan };
+type Start = { focusAdd?:boolean; manualOnly?:boolean; join?:boolean; edit?:boolean; source?:Plan; ticket?:string; draft?:Plan };
 type ManagementRules = { title:string; rules:Rule[]; hours:string; scale?:ScaleIn };
 export type ManagementPlanDraft = ManagementRules & {
   module?:PlanModuleName;
@@ -88,6 +88,14 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
   const sourceId=!composer && !start.edit && !start.join && !start.draft ?
     start.source?.id ?? pool.find(o=>o.ticket===start.ticket)?.position?.manager_plan_id : undefined;
   const picker=!!sourceId || !!start.manualOnly;
+  const transferOptions=useRef<HTMLDetailsElement>(null);
+  useEffect(()=>{
+    if(!start.focusAdd || !transferOptions.current)return;
+    const options=transferOptions.current;
+    options.open=true;
+    const frame=requestAnimationFrame(()=>options.querySelector(".scale-in-editor")?.scrollIntoView({block:"center"}));
+    return ()=>cancelAnimationFrame(frame);
+  },[start.focusAdd]);
   const [manualScope,setManualScope]=useState("");
   const scopeOf=(o:Order)=>o.symbol+" "+(o.order_type==="buy"?"多":"空");
   const scopes=start.manualOnly ? [...new Set(pool.filter(o=>!o.position?.manager_plan_id).map(scopeOf))] : [];
@@ -582,7 +590,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
           onChange={v=>{
             touch();setTarget(v);setRecipe(undefined);setRules([]);setScale(undefined);setScaleTarget(undefined);
           }}/>}
-        {picker && !savedRules ? <details className="transfer-options">
+        {picker && !savedRules ? <details className="transfer-options" ref={transferOptions}>
           <summary>{start.manualOnly && !rules.length && !scale ? "设置持仓规则" : "计划设置与持仓规则"}</summary>{options}
         </details> : options}
       </>}

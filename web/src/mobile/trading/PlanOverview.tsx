@@ -349,7 +349,7 @@ export function PlanRuleDetail({ plan, params, navigate, footer, openOrder, disa
     </dl></section>}
     {footer && order && openOrder && createPortal(<Button className="rule-detail-action"
       disabled={!viewOnly && disabled} onClick={()=>viewOnly ? openOrder(order) : needsHandoff ?
-        navigate("transfer",new URLSearchParams({ticket:order.ticket})) :
+        navigate("transfer",new URLSearchParams({ticket:order.ticket,module:"add"})) :
         navigate("edit",new URLSearchParams({module:module??"",ticket:order.ticket}))}>
       {viewOnly?"查看关联订单":needsHandoff?"转交并添加加仓规则":(configured?"调整":"添加")+title+"规则"}
     </Button>,footer)}
