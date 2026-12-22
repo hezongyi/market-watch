@@ -94,6 +94,10 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/trading/plans/fixture-manager') return json(account.plans[0]);
   if (url.pathname === '/api/trading/plans/plan-entry') return json(savedPlanBody());
   if (url.pathname === '/api/trading/templates') {
+    if(process.env.MOBILE_LIBRARY_ONLY && req.method==='POST'){
+      return json({...templates[0],name:body.name??templates[0].name,template_id:body.template_id||'new-id',
+        version:body.expected_version+1,archived:!!body.archive});
+    }
     const cursor = Number(url.searchParams.get('cursor') || 0);
     return json({items: cursor ? [] : templates, next_cursor: null});
   }
@@ -198,6 +202,46 @@ const server = http.createServer(async (req, res) => {
     const overviewTab = page.getByRole('tab', {name: '概览', exact: true});
     const plansTab = page.getByRole('tab', {name: '计划', exact: true});
     const createPlan = page.getByRole('button', {name: '新建交易计划', exact: true});
+    if(process.env.MOBILE_LIBRARY_ONLY){
+      const spec={title:'示例计划',steps:templates[0].body.steps,expires_at:now+600000};
+      account.plans=[{...savedPlanBody(),spec,approved_spec:spec,approved_version:1,state:'active'}];
+      const sample=structuredClone(templates[0]);
+      sample.body.steps.push({module:'exit',intent:{action:'close',original_fraction:'0.5'},condition:{source:'mt4_r_v1',threshold:'2'}});
+      templates.push({...sample,name:'保本后减半',template_id:'second'});
+      await page.reload();
+      await plansTab.tap();await createPlan.tap();
+      await dialog().getByRole('button',{name:/从模板创建/}).click();
+      const btn=name=>editor.getByRole('button',{name});
+      await btn(/保本后减半/).click();
+      await expect(btn(/保本后减半/)).toHaveAttribute('aria-pressed','true');
+      await expect(editor).toContainText('平仓 · 2R 平原仓 50%');
+      const out=process.env.MOBILE_TRADING_OUTPUT;
+      for(const width of [320,375,412])for(const theme of ['light','dark'])for(const font of [14,21]){
+        await page.setViewportSize({width,height:812});
+        await page.evaluate(({theme,font})=>{document.querySelector('.mobile-app').dataset.theme=theme;document.documentElement.style.fontSize=font+'px';},{theme,font});
+        assert(await editor.locator('.plan-entry-scroll').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+        if(out)await page.screenshot({animations:'disabled',path:path.join(out,'library-'+[width,theme,font].join('-')+'.png')});
+      }
+      await btn('管理模板').click();
+      await btn('新建模板').click();
+      await editor.getByLabel('模板名称').fill('新模板');
+      await pick(editor.getByRole('combobox',{name:'规则来源'}),'示例计划 · v1');
+      await btn('保存模板').click();
+      await btn(/新模板.*编辑/).click();
+      await pick(editor.getByRole('combobox',{name:'规则来源'}),'示例计划 · v1');
+      await btn('保存为新版本').click();
+      await btn(/新模板.*编辑/).click();
+      await btn('归档此模板').click();
+      await btn('确认归档').click();
+      await expect(editor).toHaveAccessibleName('管理模板');
+      await back();await expect(editor).toHaveAccessibleName('从模板创建');
+      const writes=requests.filter(r=>r.path.startsWith('/api/trading/')&&r.method==='POST');
+      assert.deepEqual(writes.map(r=>[r.path,r.body.expected_version]),[0,1,2].map(v=>['/api/trading/templates',v]));
+      assert.equal(writes[2].body.archive,true);
+      assert.deepEqual(errors,[]);
+      console.log('Template library layout, selection, create, version, archive and back passed');
+      return;
+    }
     if (process.env.MOBILE_PROTECTION_ONLY === '1') {
       account.exit_sources = {EURUSD:{composite_id:'exit-fixture',revision_id:'confirmed-v1',calendar:'ny17'}};
       account.stop_indicators = {EURUSD:['H4:protection:close']};

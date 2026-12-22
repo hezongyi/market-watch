@@ -24,7 +24,7 @@ export function EntryRow({icon: Icon, title, hint, end, onClick, disabled, selec
     </span>
     {end ?? (onClick && <ChevronRight className="trading-entry-chevron" size={16} aria-hidden="true" />)}
   </>;
-  if (onClick) return <button type="button" className="trading-entry-row" data-selected={selected || undefined}
+  if (onClick) return <button type="button" className="trading-entry-row" aria-pressed={selected} data-selected={selected || undefined}
     disabled={disabled} onClick={onClick}>{content}</button>;
   return <div className="trading-entry-row" data-selected={selected || undefined}>{content}</div>;
 }

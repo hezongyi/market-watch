@@ -1,0 +1,31 @@
+.plan-entry-page[data-library] .plan-entry-heading small {display:block;font-size:.9rem;line-height:1.45;color:var(--muted)}
+.plan-entry-page[data-library] .plan-entry-heading h1 {font-size:1.28rem}
+.plan-entry-page[data-library] .plan-entry-scroll {padding:8px max(15px,calc((100% - 570px)/2)) 18px}
+.template-library {overflow-wrap:anywhere}
+.template-library .trading-entry-section-head {margin:0 2px 10px}
+.template-library .trading-entry-section-head h3 {font-size:1.07rem}
+.template-library button[data-variant=plain] {background:transparent;border:none;color:var(--accent);padding-inline:0;font-size:.96rem;box-shadow:none}
+.template-library .trading-entry-section-head button {min-height:36px}
+.plan-entry-page .template-library .trading-entry-group .trading-entry-row {display:flex;align-items:center;gap:16px;padding:10px 0;min-height:63px}
+.template-library .trading-entry-group .trading-entry-row+.trading-entry-row,.template-fact {border-top:1px solid var(--line)}
+.template-library .trading-entry-glyph {width:19px;flex:none}
+.template-library .trading-entry-copy {flex:1}
+.plan-entry-page .template-library .trading-entry-row .trading-entry-copy strong {font-size:1.06rem;font-weight:540;line-height:1.4;color:var(--text)}
+.template-library .trading-entry-copy small {display:block;margin-top:3px;font-size:.9rem;line-height:1.45}
+.template-library .trading-entry-check {flex:none;border-color:var(--muted)}
+.template-library .trading-entry-check.checked {color:white;background:var(--accent);border-color:var(--accent)}
+.template-library .trading-entry-row:active {background:var(--selected)}
+.template-fact {min-height:56px;padding:16px 0;font-size:1.04rem;line-height:1.55}
+.template-fact strong {font-weight:600}
+.template-edit {display:inline-flex;align-items:center;gap:8px;color:var(--muted);font-size:.9rem;flex:none}
+.template-editor .trading-entry-group {display:grid;grid-template-columns:minmax(0,1fr);gap:14px;padding-block:14px}
+.template-editor label {display:grid;gap:6px;min-width:0}
+.template-editor label,.template-editor p {color:var(--muted);font-size:.94rem}
+.template-editor label [data-slot] {max-width:100%}
+.template-editor label :is(input,button) {width:100%;min-height:48px;background:var(--bg);color:var(--text);border-radius:9px}
+.template-editor .plan-entry-actions {position:sticky;bottom:0}
+.template-library .trading-entry-section + .trading-entry-section .trading-entry-section-head {margin-bottom:4px}
+.plan-entry-page[data-library=edit] .plan-entry-scroll {padding-bottom:0}
+.template-editor {display:flex;flex-direction:column;min-height:100%;gap:14px}
+.template-editor .plan-entry-actions {margin-top:auto;gap:10px}
+.template-editor > button {align-self:flex-start}

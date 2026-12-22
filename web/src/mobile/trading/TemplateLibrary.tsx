@@ -1,0 +1,107 @@
+import { useRef, useState } from "react";
+import { ArrowDownToLine, LayoutTemplate, ChevronRight } from "lucide-react";
+import { errorMessage } from "../../api";
+import MobileSelect from "../MobileSelect";
+import { Button } from "../components/ui/button";
+import { Input } from "../components/ui/input";
+import { EntryCheck, EntryGroup, EntryRow, EntrySectionHead } from "./EntryRows";
+import { templateNeedsBinding } from "./recipeBinding";
+import { triggerNames } from "./PositionRules";
+import { trading, type Account, type Recipe, type Step } from "./trading";
+import "./template-library.css";
+
+function describe(step:Step) {
+  const {intent:i,condition:c}=step;
+  const trigger=c?.source==="mt4_r_v1" && c.threshold ? c.threshold+"R" :
+    (c && triggerNames[c.kind]) || (c?.scale?"按加仓策略":c?"指定价格":"");
+  const action=step.portions?"平 1 份 · 共 "+step.portions+" 份":
+    step.module==="add"?"加仓":i.sl_policy==="entry_break_even_v1"?"保本":
+    i.action==="modify"?"调整保护":i.close_remaining?"平清余仓":
+    i.original_fraction==="1/3"?"平原仓 1/3":i.original_fraction?"平原仓 "+Number(i.original_fraction)*100+"%":"按手数平仓";
+  return [trigger,action].filter(Boolean).join(" ");
+}
+
+function summaries(item:Recipe) {
+  return (["protection","add","exit"] as const).map(key=>item.body.steps
+    .filter(step=>(step.defensive?"protection":step.module)===key).map(describe).join(" · "));
+}
+
+function hint(item:Recipe) {
+  const shape=item.body.steps[0]?.condition?.entry_shape;
+  const label=shape && (shape.basis==="trend"?"趋势线":shape.basis==="sma20_v1"?"SMA20":shape.basis?"指定价格":"回撤捕捉");
+  return [shape && [label,shape.timeframe].filter(Boolean).join(" "),...summaries(item),
+    templateNeedsBinding(item) && "需绑定已有持仓"].filter(Boolean).join(" · ") || "新入场";
+}
+
+export function TemplateList({items,selected,manage,select,open,manual}:{
+  items?:Recipe[]; selected?:Recipe; manage:boolean; select(item:Recipe):void;
+  open(item?:Recipe):void; manual():void;
+}) {
+  return <>
+    <section className="trading-entry-section">
+      <EntrySectionHead title={manage?"可用模板":"我的模板"} action={!manage &&
+        <Button type="button" variant="plain" onClick={()=>open()}>管理模板</Button>}/>
+      <EntryGroup>
+        {items?.map(item=>manage ?
+          <EntryRow key={item.template_id} title={item.name} hint={hint(item)}
+            end={<span className="template-edit">编辑 <ChevronRight size={16}/></span>} onClick={()=>open(item)}/> :
+          <EntryRow key={item.template_id} icon={LayoutTemplate} title={item.name} hint={hint(item)}
+            selected={selected===item} end={<EntryCheck on={selected===item}/>} onClick={()=>select(item)}/>)}
+        {items?.length===0 && <EntryRow icon={LayoutTemplate} title="暂无可用模板" hint="可从已有计划保存规则"/>}
+      </EntryGroup>
+      {!manage && items?.length===0 && <Button variant="plain" onClick={manual}>手填新计划</Button>}
+    </section>
+    {!manage && selected && <section className="trading-entry-section">
+      <EntrySectionHead title="将创建"/>
+      <EntryGroup>
+        {templateNeedsBinding(selected) ?
+          <EntryRow icon={ArrowDownToLine} title="管理已有持仓" hint="请从已有持仓选择订单，再绑定模板"/> :
+          <EntryRow icon={ArrowDownToLine} title="新入场" hint="重新核对本次的方向、价格和风险"/>}
+        {summaries(selected).map((text,index)=><div key={index} className="template-fact">
+          {["保护","加仓","平仓"][index]} · <strong>{text || "未设置"}</strong></div>)}
+      </EntryGroup>
+    </section>}
+  </>;
+}
+
+export function TemplateEditor({account,item,online,busy,setBusy,done,back}:{
+  account:Account; item?:Recipe; online:boolean; busy:boolean; setBusy(value:boolean):void;
+  done(saved:Recipe,archive:boolean):void; back():void;
+}) {
+  const [name,setName]=useState(item?.name??"");
+  const [source,setSource]=useState("");
+  const [archive,setArchive]=useState(false);
+  const [error,setError]=useState("");
+  const attempt=useRef({body:"",key:""});
+  const plans=account.plans.filter(p=>p.approved_version && p.state!=="archived");
+  const plan=plans.find(p=>p.id===source);
+  async function save(remove:boolean) {
+    if(busy || !online || (remove?!item:!plan || !name.trim()))return;
+    const payload={account_id:account.id,template_id:item?.template_id,expected_version:item?.version??0,
+      ...remove?{archive:true}:{name:name.trim(),source_plan_id:plan!.id,source_version:plan!.approved_version,modules:[]}};
+    const body=JSON.stringify(payload);
+    if(attempt.current.body!==body)attempt.current={body,key:crypto.randomUUID()};
+    setBusy(true);setError("");
+    try {done(await trading.saveTemplate({...payload,idempotency_key:attempt.current.key}),remove);}
+    catch(e){setError(errorMessage(e));}
+    finally{setBusy(false);}
+  }
+  return <>
+    <EntryGroup>
+      <label>模板名称<Input value={name} maxLength={100} disabled={busy||archive} onChange={e=>setName(e.target.value)}/></label>
+      <label>规则来源<MobileSelect label="规则来源" placeholder="选择已批准计划" disabled={busy||archive||!plans.length}
+        items={plans.map(p=>({value:p.id,label:(p.approved_spec?.title??p.spec.title)+" · v"+p.approved_version}))}
+        value={source} onChange={setSource}/></label>
+      <p>{plans.length?"保存所选版本的全部规则，不复制订单、绝对价格或风险额度。":"当前没有可用的已批准计划。"}</p>
+      {item && <p>原模板 v{item.version} · {hint(item)}</p>}
+    </EntryGroup>
+    {item && !archive && <Button variant="plain" disabled={busy} onClick={()=>setArchive(true)}>归档此模板</Button>}
+    {archive && <p>确认归档「{item?.name}」？已创建的计划不受影响。</p>}
+    {error && <p role="alert">{error}</p>}
+    <footer className="plan-entry-actions">
+      <Button variant="outline" disabled={busy} onClick={()=>archive?setArchive(false):back()}>取消</Button>
+      <Button disabled={busy||!online||(!archive&&(!plan||!name.trim()))} onClick={()=>void save(archive)}>
+        {busy?"处理中…":archive?"确认归档":item?"保存为新版本":"保存模板"}</Button>
+    </footer>
+  </>;
+}
