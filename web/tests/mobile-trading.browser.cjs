@@ -1335,6 +1335,12 @@ const server = http.createServer(async (req, res) => {
    await button('计划管理').click();
    await button('管理持仓').click();
    await button('转交管理').click();
+   await expect(dialog().getByText('交给谁管理')).toBeVisible();
+   await button('取消全选').click();
+   await expect(button(/审阅交接 · 0 笔/)).toBeDisabled();
+   await button('全选').click();
+   await screens('transfer-picker');
+   await dialog().getByText('计划设置与持仓规则').click();
    if(process.env.MOBILE_SCALE_ONLY){
     await dialog().getByLabel('同向加仓一次').check();
     for(const [label,value] of [['加仓触发值','1.3'],['加仓手数','0.05'],['加仓止损','1.102'],['组风险上限','80'],
@@ -1505,9 +1511,10 @@ const server = http.createServer(async (req, res) => {
      await page.reload();
      await trade.getByRole('tab',{name:'计划',exact:true}).click();
      await trade.getByRole('button',{name:/原计划 A/}).first().click();
-     await dialog().getByRole('button',{name:/管理持仓/}).first().click();
-     await dialog().getByRole('combobox',{name:'交给'}).click();
-     await page.getByRole('option',{name:/目标计划 B/}).click();
+     await dialog().getByRole("button",{name:/#12345678/}).first().click();
+     await dialog().getByRole('button',{name:'转交管理'}).first().click();
+     await dialog().getByRole('button',{name:/目标计划 B/}).click();
+     await screens("transfer-existing");
      await dialog().getByRole('button',{name:/审阅交接/}).click();
      await expect(dialog()).toContainText('交接时不发券商指令');
      await expect(dialog()).toContainText(/原计划 A[\s\S]*目标计划 B/);

@@ -1,3 +1,4 @@
+import TransferPicker from "./TransferPicker";
 import ExitQueueReview from "./ExitQueueReview";
 import { rebindRules, rebindScale } from "./recipeBinding";
 import ExitReceipts from "./ExitReceipts";
@@ -84,8 +85,11 @@ function managedLimits(plan: Plan | undefined, order: Order) {
 export default function HoldingHandoff({account,orders,start,disabled,done,stateChanged,composer,footer,session,attemptKey}:Props) {
   const formId = useId();
   const [pool]=useState(()=>orders.filter(o=>o.status==="position"));
-  const [selected,setSelected]=useState(()=>pool.filter(o=>start.ticket ? o.ticket===start.ticket :
-    !start.join && !!start.source && o.position?.manager_plan_id===start.source.id));
+  const sourceId=!composer && !start.edit && !start.join && !start.draft ?
+    start.source?.id ?? pool.find(o=>o.ticket===start.ticket)?.position?.manager_plan_id : undefined;
+  const [selected,setSelected]=useState(()=>pool.filter(o=>sourceId ?
+    o.position?.manager_plan_id===sourceId && (!start.ticket || o.ticket===start.ticket) && Number(o.sl)>0 :
+    start.ticket ? o.ticket===start.ticket : !start.join && !!start.source && o.position?.manager_plan_id===start.source.id));
   const [target,setTarget]=useState(start.join || start.edit ? start.source?.id ?? "" : "");
   const pending=start.join?start.source?.spec.pending_scale:undefined;
   const [scale,setScale]=useState<ScaleIn | undefined>(composer?.scale??(pending?pendingScale(start.source?.spec):undefined));
@@ -456,40 +460,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
           v.sizing!==scale.sizing || v.exitMode!==scale.exitMode || !!v.closeR!==!!scale.closeR)) setRecipe(undefined);
         setScale(v);
       }}/>;
-  const actions = <footer className="mobile-sheet-actions">
-      {draft && <Button type="button" variant="outline" disabled={busy} onClick={()=>done(draft)}>查看草稿</Button>}
-      {composer && !draft && <Button type="button" variant="outline" disabled={blocked || !selected.length || (!rules.length && !scale)}
-        onClick={event=>{if((document.getElementById(formId) as HTMLFormElement | null)?.reportValidity())void submit(true);}}>保存草稿</Button>}
-      <Button type="submit" form={formId} disabled={blocked||(needsConfirmation&&!acknowledged)||(!draft&&(!selected.length || (!!composer&&!rules.length&&!scale) || (!!target && !eligible.some(p=>p.id===target))))}>
-        {busy?"处理中…":uncertain?"核对批准结果":review?"批准并启用管理":draft?"重新审阅":composer?"审阅计划":(start.join?"审阅加入 · ":renewing?"审阅修改 · ":"审阅交接 · ")+selected.length+" 笔"}
-      </Button>
-    </footer>;
-  return <form id={formId} className="mobile-trading plan-amend holding-handoff" onChange={touch}
-    onSubmit={e=>{e.preventDefault();void submit();}}>
-    <header>{(draft || !composer) && <strong>{draft?.spec.title??"选择持仓"}</strong>}
-      {!draft && start.join && <p>{start.source?.spec.title}</p>}
-      <AccountIdentity account={account} compact /></header>
-    {!draft && <>
-      <section className="holding-list">
-        {!visibleOrders.length && <p>{scopeSymbol || scopeSide ? "没有符合计划范围的持仓" : "当前没有持仓"}</p>}
-        {visibleOrders.map(o=>{
-          const active=selected.includes(o);
-          const reason=start.join && o.position?.manager_plan_id===start.source?.id?"已在计划内":Number(o.sl)<=0?"未设止损":!compatible(o)?"品种或方向不同":"";
-          const Icon=active?CheckCircle2:Circle;
-          return <Button variant="plain" key={o.ticket} type="button" aria-pressed={active}
-            disabled={blocked||!!reason} onClick={()=>{touch();setTarget((start.join||start.edit)?start.source?.id??"":"");if(!composer&&!pending)setScale(undefined);setScaleTarget(undefined);setCombine(false);setSelected(active?selected.filter(x=>x!==o):[...selected,o]);}}>
-            <Icon size={18}/><span><strong>{o.symbol} · {o.order_type==="buy"?"多":"空"} {price(o.lots)} 手</strong>
-              <small>#{o.ticket} · {reason||(o.position && !o.position.manager_plan_id?"已解除托管":label(o.position?.manager_plan_id??null))}</small></span>
-            <span>{price(o.open_price)}<small>SL {price(o.sl)}</small></span></Button>;
-        })}
-      </section>
-      {!!selected.length && <>
-        {manual.length>1 && <label className="handoff-check"><input type="checkbox" checked={combine} disabled={blocked}
-          onChange={e=>setCombine(e.target.checked)}/>将这 {manual.length} 笔新接管持仓归为同一次交易机会</label>}
-        {!composer && !start.join && !start.edit && <MobileSelect label="交给" value={target} disabled={blocked} items={[{value:"",label:"新建管理计划"},...eligible.map(p=>({value:p.id,label:(p.id===start.source?.id?"保留原计划 · ":"")+p.spec.title}))]}
-          onChange={v=>{
-            touch();setTarget(v);setRecipe(undefined);setRules([]);setScale(undefined);setScaleTarget(undefined);
-          }}/>}
+  const options = first && <>
         {!host && <div className="trading-field-pair">
           <label>计划名称<Input maxLength={120} value={title} placeholder={first.symbol+" 持仓管理"} onChange={e=>setTitle(e.target.value)}/></label>
           <label>管理时长（小时）<Input type="number" min={1} max={8760} required value={hours} onChange={e=>setHours(e.target.value)}/></label></div>}
@@ -562,6 +533,48 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
           {!host && <label>账户风险上限（USD）<Input required inputMode="decimal" pattern="[0-9]+([.][0-9]{1,10})?" value={budget} onChange={e=>setBudget(e.target.value)}/></label>}
           <label>单笔风险上限（USD）<Input required inputMode="decimal" pattern="[0-9]+([.][0-9]{1,10})?" value={loss} onChange={e=>setLoss(e.target.value)}/></label>
         </>}
+  </>;
+  const actions = <footer className={sourceId && !draft ? "mobile-sheet-actions oms-actions transfer-footer" : "mobile-sheet-actions"}>
+      {draft && <Button type="button" variant="outline" disabled={busy} onClick={()=>done(draft)}>查看草稿</Button>}
+      {composer && !draft && <Button type="button" variant="outline" disabled={blocked || !selected.length || (!rules.length && !scale)}
+        onClick={event=>{if((document.getElementById(formId) as HTMLFormElement | null)?.reportValidity())void submit(true);}}>保存草稿</Button>}
+      <Button type="submit" form={formId} disabled={blocked||(needsConfirmation&&!acknowledged)||(!draft&&(!selected.length || (!!composer&&!rules.length&&!scale) || (!!target && !eligible.some(p=>p.id===target))))}>
+        {busy?"处理中…":uncertain?"核对批准结果":review?"批准并启用管理":draft?"重新审阅":composer?"审阅计划":(start.join?"审阅加入 · ":renewing?"审阅修改 · ":"审阅交接 · ")+selected.length+" 笔"}
+      </Button>
+    </footer>;
+  return <form id={formId} className="mobile-trading plan-amend holding-handoff" onChange={touch}
+    onSubmit={e=>{e.preventDefault();void submit();}}>
+    {(!sourceId || draft) && <header>{(draft || !composer) && <strong>{draft?.spec.title??"选择持仓"}</strong>}
+      {!draft && start.join && <p>{start.source?.spec.title}</p>}
+      <AccountIdentity account={account} compact /></header>}
+    {!draft && <>
+      {sourceId ? <TransferPicker account={account} source={sourceId} pool={pool} selected={selected}
+        targets={eligible.filter(p=>p.id!==sourceId)} target={target} disabled={blocked}
+        select={next=>{touch();setSelected(next);setTarget("");setScale(undefined);setScaleTarget(undefined);setRecipe(undefined);setRules([]);setBindings({});}}
+        choose={id=>{touch();setTarget(id);setRecipe(undefined);setRules([]);setScale(undefined);setScaleTarget(undefined);setBindings({});}}/> :
+      <section className="holding-list">
+        {!visibleOrders.length && <p>{scopeSymbol || scopeSide ? "没有符合计划范围的持仓" : "当前没有持仓"}</p>}
+        {visibleOrders.map(o=>{
+          const active=selected.includes(o);
+          const reason=start.join && o.position?.manager_plan_id===start.source?.id?"已在计划内":Number(o.sl)<=0?"未设止损":!compatible(o)?"品种或方向不同":"";
+          const Icon=active?CheckCircle2:Circle;
+          return <Button variant="plain" key={o.ticket} type="button" aria-pressed={active}
+            disabled={blocked||!!reason} onClick={()=>{touch();setTarget((start.join||start.edit)?start.source?.id??"":"");if(!composer&&!pending)setScale(undefined);setScaleTarget(undefined);setCombine(false);setSelected(active?selected.filter(x=>x!==o):[...selected,o]);}}>
+            <Icon size={18}/><span><strong>{o.symbol} · {o.order_type==="buy"?"多":"空"} {price(o.lots)} 手</strong>
+              <small>#{o.ticket} · {reason||(o.position && !o.position.manager_plan_id?"已解除托管":label(o.position?.manager_plan_id??null))}</small></span>
+            <span>{price(o.open_price)}<small>SL {price(o.sl)}</small></span></Button>;
+        })}
+      </section>}
+      {!!selected.length && <>
+        {manual.length>1 && <label className="handoff-check"><input type="checkbox" checked={combine} disabled={blocked}
+          onChange={e=>setCombine(e.target.checked)}/>将这 {manual.length} 笔新接管持仓归为同一次交易机会</label>}
+        {!sourceId && !composer && !start.join && !start.edit && <MobileSelect label="交给" value={target} disabled={blocked} items={[{value:"",label:"新建管理计划"},...eligible.map(p=>({value:p.id,label:(p.id===start.source?.id?"保留原计划 · ":"")+p.spec.title}))]}
+          onChange={v=>{
+            touch();setTarget(v);setRecipe(undefined);setRules([]);setScale(undefined);setScaleTarget(undefined);
+          }}/>}
+        {sourceId && !savedRules ? <details className="transfer-options">
+          <summary>计划设置与持仓规则</summary>{options}
+        </details> : options}
       </>}
     </>}
     {draft && <p>{start.edit || draft.approved_version ? `当前生效 v${draft.approved_version ?? "—"} → 待批准 v${draft.version} · ` : ""}管理至 {displayTime(draft.spec.expires_at)}

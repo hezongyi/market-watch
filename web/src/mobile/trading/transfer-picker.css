@@ -1,0 +1,31 @@
+.holding-handoff .transfer-picker {display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+.transfer-heading {display:flex;align-items:center;justify-content:space-between;gap:8px}
+.transfer-heading button {color:var(--accent);flex:none;padding:0 2px;font-size:.96rem}
+.transfer-picker strong {font-size:1.07rem;padding-inline:2px}
+.transfer-picker .holding-list,.transfer-picker .transfer-targets {border-radius:16px;background:var(--surface);border:1px solid var(--line);padding:0 14px;overflow:hidden}
+.transfer-picker .holding-list {margin-bottom:8px}
+.holding-handoff .transfer-picker :is(.holding-list,.transfer-targets) button {display:flex;align-items:center;justify-content:start;gap:16px;padding:10px 0;width:100%;min-height:63px;height:auto;border-radius:0;text-align:left;white-space:normal;font-size:1.06rem;line-height:1.4;font-weight:500}
+.transfer-picker button+button {border-top:1px solid var(--line)}
+.transfer-picker button>span:first-of-type {flex:1;min-width:0;overflow-wrap:anywhere}
+.transfer-picker .holding-list button>span:first-child {font-weight:650}
+.transfer-picker small,.transfer-picker p {display:block;color:var(--muted);font-size:.91rem;line-height:1.5;margin:3px 0 0;font-weight:400}
+.transfer-picker .transfer-mark {border-radius:6px;width:20px;height:20px;border:1px solid var(--muted);display:grid;place-items:center;flex:none}
+.transfer-targets .transfer-mark {border-radius:50%}
+.transfer-targets button>svg {color:var(--muted);flex:none}
+.transfer-picker [aria-pressed=true] .transfer-mark {background:var(--accent);border-color:var(--accent)}
+.transfer-picker button[aria-pressed=true] .transfer-mark svg {color:white}
+.transfer-options {display:grid;gap:16px;min-width:0}
+.transfer-options[hidden] {display:none}
+.mobile-trading.holding-handoff .transfer-picker button[data-slot] {background:transparent;border:0;box-shadow:none;color:inherit}
+.mobile-trading.holding-handoff .transfer-picker button[data-slot]+button {border-top:1px solid var(--line)}
+.mobile-trading.holding-handoff .transfer-picker button[data-slot]:active {background:var(--selected)}
+.mobile-trading.holding-handoff .transfer-heading button[data-slot] {color:var(--accent);padding:0 2px;min-height:36px;height:auto}
+.mobile-trading.holding-handoff .transfer-picker .holding-list button {font-size:1.02rem}
+.mobile-trading.holding-handoff .transfer-footer button:not(:disabled) {background:var(--accent);border:0;border-radius:12px;color:var(--accent-contrast,#fff)}
+.transfer-options summary {color:var(--muted);cursor:pointer;padding:8px 0;font-size:.94rem}
+.transfer-options[open] > *+* {margin-top:14px}
+.mobile-controls .mobile-sheet:has(.transfer-picker) .mobile-drawer-header {border-bottom:0}
+.mobile-controls .mobile-sheet:has(.transfer-picker) .mobile-drawer-scroll {padding:4px 14px 16px}
+.mobile-controls .mobile-sheet .holding-handoff .transfer-picker :is(.holding-list,.transfer-targets) button[data-slot] {padding:10px 0;border-radius:0;gap:16px}
+.mobile-controls .mobile-sheet .holding-handoff .transfer-picker .transfer-heading button[data-slot] {padding:0 2px;height:36px}
+.mobile-controls .mobile-sheet .holding-handoff .transfer-picker p {margin:0;line-height:1.5}

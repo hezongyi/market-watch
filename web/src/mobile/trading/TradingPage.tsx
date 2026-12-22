@@ -434,7 +434,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const verifiedTicket = !!currentOrder && !cached && !!orderSnapshot?.complete && orderSnapshot.ea_online && orderSnapshot.broker_online;
   const managerId = currentOrder?.position?.manager_plan_id;
   let sheetTitle = "审阅交易计划";
-  if (sheet?.kind === "handoff") sheetTitle = sheet.draft ? "审阅交接" : "管理持仓";
+  if (sheet?.kind === "handoff") sheetTitle = sheet.draft ? "审阅交接" : verifiedOrders.some(o=>o.ticket===sheet.ticket && o.position?.manager_plan_id) ? "转交管理" : "管理持仓";
   if (ticket) sheetTitle = historical ? "历史订单详情" : orderHeading(ticket,ticketStep);
   if (sheet?.kind === "order") sheetTitle = sheet.manage ? "持仓托管" : sheet.action === "open" ? "新建交易计划" : actions[sheet.action];
   const canDraft = !!account && !archived && !expanded && online;
@@ -539,6 +539,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
       title={ruleHeader?.title && allowedToView ? ruleHeader.title+"规则" : (route.page === "manage" ? undefined : planPageTitles[route.page]) || (plan && allowedToView ? plan.spec.title : "计划详情")}
       subtitle={account && allowedToView ? <div className="trading-plan-subtitle">
         {route.page === "main" || route.page === "manage" ? <AccountIdentity account={account} connection={connection} permission={enabled} /> :
+          route.page === "transfer" ? <span>{accountMode(account)} · {account.display_login}</span> :
           plan && route.page === "versions" ? <span>{plan.spec.title} · {accountMode(account)}账户</span> :
           plan && ruleHeader?.order ? <span>{ruleHeader.order.symbol} · #{ruleHeader.order.ticket} · v{plan.approved_version ?? plan.version}</span> : plan && <span>{plan.spec.title} · v{plan.version} · {planPresentation(plan).label}</span>}
       </div> : undefined}
@@ -592,7 +593,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
       </div>}
     </PlanFullPage>}
     <MobileSheet className={ticket && !historical ? "trading-sheet ticket-sheet" : "trading-sheet"} title={sheetTitle}
-      description={ticket && !historical ? (ticket.status==="pending"?"挂单":"持仓")+" · #"+ticket.ticket+" · "+(verifiedTicket?"MT4 已核对":"快照待核对") : undefined}
+      description={sheet?.kind==="handoff" && sheetTitle==="转交管理" && account ? accountMode(account)+" · "+account.display_login : ticket && !historical ? (ticket.status==="pending"?"挂单":"持仓")+" · #"+ticket.ticket+" · "+(verifiedTicket?"MT4 已核对":"快照待核对") : undefined}
       open={sheetOpen && !!account && sheetAccountId.current === account.id} dirty={dirty} dismissible={!busy}
       close={() => setSheetOpen(false)} onClosed={() => {
         setDirty(false); setSheet(undefined);
