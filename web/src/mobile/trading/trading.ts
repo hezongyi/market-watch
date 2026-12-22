@@ -32,7 +32,9 @@ export type CaptureSource = { composite_id: string; revision_id: string; calenda
 export type ExitLinePoint = { start: number; field: "open" | "high" | "low" | "close" | "price"; price: string };
 export type StopPolicy = {mode:"lock"|"cost"|"distance"|"candle"; start:"immediate"|"above"|"below"|"r";
   lock_r?:string; distance?:string; once_at?:number; offset?:number; atr?:string};
-export type ManagedExitTrigger = { protection?:StopPolicy; candle?: CaptureSource & { timeframe: "H4" | "D1" }; execute_at?: number;
+export type Boundary = {basis:"trend"|"price"|"sma9_v1";direction:"above"|"below";confirmation:"touch"|"cross"|"close"|"retest";
+  retest_bars?:number;price?:string;stop?:"entry"|"fixed"|"lock";target?:string};
+export type ManagedExitTrigger = { boundary?:Boundary; protection?:StopPolicy; candle?: CaptureSource & { timeframe: "H4" | "D1" }; execute_at?: number;
   after_bars?: number; below_r?: string; points?: ExitLinePoint[]; window_minutes?: number };
 type Watch = { next?: string; next_at?: number; current_sl?: string; status?: string; entry?: string; initial_sl?: string; lots?: string; reference_start?: number;
   trigger_bar_start?: number; ticket?: string; filled?: boolean; reason?: string; waiting_for?: string;
@@ -41,7 +43,7 @@ type Watch = { next?: string; next_at?: number; current_sl?: string; status?: st
 export type Step = { portions?:number; defensive?:true; priority?:number; targets?:string[]; trigger?:string; exit_scope?:"selected_positions";
   target_lots?:Record<string,string>; retain_broker_tp?:boolean;
   requires_break_even?:boolean; rule_id?: string; module?: "entry" | "protection" | "add" | "exit"; id: string; after?: string;
-  condition?: { entry_shape?: {basis?:"price"|"trend"|"sma20_v1"; direction?:string; trigger?:string;
+  condition?: { protection_shape?:{protection?:StopPolicy;boundary?:Boundary;timeframe?:"H4"|"D1"}; entry_shape?: {basis?:"price"|"trend"|"sma20_v1"; direction?:string; trigger?:string;
     protect_fill?:boolean; timeframe:string; multiplier?:string; max_chase_atr:string; window_minutes?:number}; signal?: CaptureSource & { timeframe: string; direction: string; basis?: string; points?:ExitLinePoint[]; base?: string; multiplier?: string;
     max_chase_atr: string; window_minutes: number; reference?: {atr:string;start:number} }; capture?: CaptureSource & { trigger?:string; protect_fill?:boolean; timeframe: string; max_chase_atr: string }; kind: string; source?: string; threshold?: string;
     managed_exit?:ManagedExitTrigger; drawing?: {alert_id: string; version: number; mode: string};
@@ -91,7 +93,7 @@ export type EquityPeriod = "30" | "3m" | "6m" | "year";
 export type EquityHistory = { series?:string; annual?: { peak: string; peak_at: number } | null; start: number; end: number; years: number[]; items: EquityDay[] };
 type DirectEntry = { enabled: boolean; risk_usd: string; account_risk_usd: string; current_risk_usd?: string | null;
   daily_limit: number; used: number; remaining: number; reset_at?: number };
-export type Account = { entry_indicators?:Record<string,string[]>; capture_sources?: Record<string, CaptureSource>; exit_sources?: Record<string, CaptureSource>; generation?: number; equity_risk?: EquityRisk; id: string; display_login?: string; enabled?: boolean; archive_first_year?: number | null; archive_account_ids?: string[]; identity: { broker: string; server: string; login: string; environment: string; currency: string };
+export type Account = { stop_indicators?:Record<string,string[]>; entry_indicators?:Record<string,string[]>; capture_sources?: Record<string, CaptureSource>; exit_sources?: Record<string, CaptureSource>; generation?: number; equity_risk?: EquityRisk; id: string; display_login?: string; enabled?: boolean; archive_first_year?: number | null; archive_account_ids?: string[]; identity: { broker: string; server: string; login: string; environment: string; currency: string };
   direct_entry?: DirectEntry;
   page?: { positions_total?:number;pending_total?:number;watching_total?:number;orders_total: number; history_total: number; plans_total: number; next_order_offset: number | null; next_history_offset: number | null; next_plan_offset: number | null };
   observed_at: number | null; blockers: string[]; plans: Plan[];

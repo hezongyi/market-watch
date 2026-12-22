@@ -1,3 +1,4 @@
+import { rebindRules } from "./recipeBinding";
 import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 import { BadgeCheck, ChevronDown, LockKeyhole, LogIn, LogOut, ShieldCheck, TriangleAlert } from "lucide-react";
@@ -206,7 +207,7 @@ export default function PlanAdjustment({ footer,plan, accountId, accountIdentity
       </section>
       {!template && <PlanTemplates accountId={accountId} disabled={blocked} apply={(source,rules)=>{
         setTemplate({source:{template_id:source.template_id,version:source.version},count:rules.length});
-        setExtra(old=>[...rules,...old]);resetRequest();
+        setExtra(old=>[...rebindRules(rules,ruleContext?.source),...old]);resetRequest();
       }}/>}
       <PositionRules fixed rules={extra} disabled={blocked} context={ruleContext} change={rules=>{
         // Changing a template's action or membership makes the rules custom.

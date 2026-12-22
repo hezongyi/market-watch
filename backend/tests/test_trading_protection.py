@@ -175,3 +175,35 @@ def test_exact_third():
         return fractional_lots(Decimal(".30"),Decimal(".30"),SimpleNamespace(original_fraction=fraction),rule)
     assert amount("1/3")==Decimal(".10")
     assert amount("0.33")==Decimal(".09")
+
+
+def test_all_first_three_permutations(database, account_id, monkeypatch):
+    from itertools import permutations
+
+    from alerts import history_retention
+    from alerts.trading import models as m
+    from alerts.trading import portions
+    from alerts.trading.schemas import PlanSpec
+    from sqlalchemy import select
+
+    monkeypatch.setattr(history_retention, "lock_reference_values", lambda *a, **k: None)
+    monkeypatch.setattr(market_basis, "sources", lambda db, acct, symbols: {
+        "EURUSD": dict(composite_id="mt4-btc:test", revision_id="rev", calendar="utc0")})
+    monkeypatch.setattr(market_basis, "reference_quote", lambda db, acct, sym, binding, at: acct.snapshot["quotes"][sym])
+    steps = [dict(id=f"exit{i}", module="exit", portions=3, trigger="p0", targets=["p0"],
+                  exit_scope="selected_positions", condition=dict(kind="at_or_above",source="mt4_r_v1",threshold=str(i)),
+                  intent=action("p0",action="close")) for i in range(1,6)]
+    with database.begin() as db:
+        acct = service.account(db,account_id)
+        _, query = install(db, acct, [position("10","0.30")], steps)
+        plan = service.plan(db,acct,query.plan_id)
+        rev = db.get(m.Revision,(plan.id,1))
+        spec = PlanSpec.model_validate(rev.spec)
+        at = rev.approved_at
+        for seq in permutations(spec.steps,3):
+            with db.begin_nested() as savepoint:
+                for s in [seq[0], *seq, *spec.steps]:
+                    portions.reserve(db,acct,plan,spec,[(s,{"observed_at":at})],at)
+                events = db.scalars(select(m.Event).where(m.Event.kind=="portion_reserved").order_by(m.Event.source_key))
+                assert [e.payload["rule_id"] for e in events] == [s.rule_id for s in seq]
+                savepoint.rollback()

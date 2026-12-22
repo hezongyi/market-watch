@@ -1,3 +1,4 @@
+import { rebindRules } from "./recipeBinding";
 import { entryEstimate, useEntryRemaining } from "./entryReview";
 import { restoreEntry } from "./entryDraft";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
@@ -320,7 +321,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
     setPoints([]); setTarget(""); setSl(""); setTp(""); setPendingKind("auto");
     deadlines.current={}; setHours("24"); setDays("7");
     setBudget(item.body.steps.find(step => step.module === "entry")?.intent.sizing === "risk_budget_usd_v1");
-    setRules(bound.rules);
+    setRules(rebindRules(bound.rules,account.exit_sources?.[symbol]));
     setScale(bound.scale);
     setEditing(true);
     setChoosingTemplate(false);
@@ -368,7 +369,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
     let spec: Spec;
     if (capture) {
       if (until <= deadline) throw new Error("管理天数须覆盖挂单有效期");
-      if (rules.some(rule => (rule.managed_kind && rule.managed_kind!=="protection_v1") || ["broker_tp", "clear_tp"].includes(rule.action)))
+      if (rules.some(rule => (rule.managed_kind && !["protection_v1","boundary_v1"].includes(rule.managed_kind)) || ["broker_tp", "clear_tp"].includes(rule.action)))
         throw new Error("回撤捕捉支持盘中价格、R 和止损保护规则。请调整规则，或在成交后给持仓设置这条规则。");
       const exits = exitSteps(rules, { symbol, rule_version: instrument.version, max_spread: spread,
         max_deviation: deviation, max_loss_usd: loss }, "entry");
@@ -727,7 +728,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
           }}>移除入场</Button>}
         </PlanModule>
         <PlanRuleModule name="protection" rules={rules} change={editRules}
-          context={{symbol,side,source:account.exit_sources?.[symbol],currency:account.identity.currency,legacyCapture:entryEnabled && capture}}
+          context={{symbol,side,indicators:account.stop_indicators?.[symbol],source:account.exit_sources?.[symbol],currency:account.identity.currency,legacyCapture:entryEnabled && capture}}
           open={openModule === "protection"} onToggle={moduleToggle("protection")} disabled={busy} />
         {rules.some(r=>r.portions) && <p className="more-description">{rules.filter(r=>r.portions).length} 条条件 · 先触发的 {rules.find(r=>r.portions)?.portions} 条各平 1 份</p>}
         <PlanModule name="add" summary={scaleSummary(scale)} open={openModule === "add"} onToggle={moduleToggle("add")} disabled={busy || !!draftRules}>
@@ -739,7 +740,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
               disabled={busy} valueAtStart={scale} change={editScale} />}
         </PlanModule>
         <PlanRuleModule name="exit" rules={rules} change={editRules}
-          context={{symbol,side,source:account.exit_sources?.[symbol],currency:account.identity.currency,legacyCapture:entryEnabled && capture}}
+          context={{symbol,side,indicators:account.stop_indicators?.[symbol],source:account.exit_sources?.[symbol],currency:account.identity.currency,legacyCapture:entryEnabled && capture}}
           open={openModule === "exit"} onToggle={moduleToggle("exit")} disabled={busy} />
       </div>
       {draftSaved && <p role="status" className="more-description">草稿已保存</p>}

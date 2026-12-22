@@ -439,8 +439,8 @@ def state(db, acct, query=None):
         btc = btc_feed.source(db, acct)
         if btc:
             sources["BTCUSD"] = btc
-    from .entry_signal import indicators
     from .boundaries import catalog
+    from .entry_signal import indicators
     return {**account_summary(acct), "stop_indicators":catalog(db,acct,exit_sources), "entry_indicators": indicators(db, acct, exit_sources), "capture_sources": sources, "exit_sources": exit_sources,
             "archive_first_year": int(first_order[:4]) if first_order else None,
             "direct_entry": direct_entry_info(db, acct),

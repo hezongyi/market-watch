@@ -784,3 +784,48 @@ def test_deferred_approval_and_worker_dispatch_are_serialized(pg):
         cmd, = db.scalars(select(m.Command)).all()
         assert cmd.plan_id == approved_plan["id"] and cmd.state == "dispatched"
         assert cmd.generation == 1
+
+
+def test_two_workers_compete_for_last_portion(pg, monkeypatch):
+    from alerts import history_retention
+    from alerts.trading import market_basis, portions
+    from alerts.trading.schemas import PlanSpec
+    from conftest import trading_heartbeats
+    from test_trading_managed_exit import action, install, position
+
+    engine, factory = pg
+    Base.metadata.create_all(engine)
+    trading_heartbeats(factory)
+    monkeypatch.setattr(history_retention, "lock_reference_values", lambda *a, **k: None)
+    monkeypatch.setattr(market_basis, "sources", lambda db, acct, symbols: {
+        "EURUSD": dict(composite_id="mt4-btc:test", revision_id="rev", calendar="utc0")})
+    monkeypatch.setattr(market_basis, "reference_quote", lambda db, acct, sym, binding, at: acct.snapshot["quotes"][sym])
+    steps = [dict(id=f"exit{i}", module="exit", portions=3, trigger="p0", targets=["p0"],
+                  exit_scope="selected_positions", condition=dict(kind="at_or_above",source="mt4_r_v1",threshold=str(i)),
+                  intent=action("p0",action="close")) for i in range(1,6)]
+    snap = snapshot()
+    with factory.begin() as db:
+        acct = m.Account(identity=snap.identity.model_dump(), token_hash=bridge.digest_token("fixture"),
+                         enabled=True, snapshot=snap.model_dump(), observed_at=snap.captured_at,
+                         generation=1, sequence=1)
+        db.add(acct)
+        db.flush()
+        aid = acct.id
+        _, query = install(db, acct, [position("10","0.30")], steps)
+        plan = service.plan(db,acct,query.plan_id)
+        rev = db.get(m.Revision,(plan.id,1))
+        spec = PlanSpec.model_validate(rev.spec)
+        at = rev.approved_at
+        portions.reserve(db,acct,plan,spec,[(s,{"observed_at":at}) for s in spec.steps[:2]],at)
+    barrier = threading.Barrier(2)
+    def compete(index):
+        with factory.begin() as db:
+            barrier.wait(timeout=10)
+            acct = service.account(db,aid)
+            plan = service.plan(db,acct,query.plan_id)
+            portions.reserve(db,acct,plan,spec,[(spec.steps[index],{"observed_at":at})],at)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(compete,[2,3]))
+    with factory.begin() as db:
+        assert sorted(e.payload["number"] for e in db.scalars(select(m.Event).where(
+            m.Event.kind=="portion_reserved"))) == [1,2,3]

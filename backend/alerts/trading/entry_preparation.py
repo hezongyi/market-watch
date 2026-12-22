@@ -120,6 +120,16 @@ def review(db, acct, row, *, estimate=True):
             if estimate and spec.schema_version == 2:
                 result["steps"].append(capture_estimate(db, acct, spec, first, at))
             for step in spec.steps[1:]:
+                from .boundaries import require
+                require(db, acct, step)
+                if trigger := step.condition.managed_exit:
+                    result["steps"].append(dict(step_id=step.id, module=step.module, state="deferred",
+                        trigger_kind=step.condition.kind, exit_condition=trigger.model_dump(exclude_none=True)))
+                    if (trigger.protection and trigger.protection.once_at == 1 and not trigger.protection.offset
+                            and trigger.protection.atr and Decimal(trigger.protection.atr)==Decimal("0.3")
+                            and first.condition.capture.protect_fill
+                            and first.condition.capture.timeframe==trigger.candle.timeframe):
+                        fail("DUPLICATE_PROTECTION","成交柱一次保护已在入场规则启用")
                 if (step.intent.position_step != first.id or step.intent.symbol != first.intent.symbol
                         or step.intent.rule_version != first.intent.rule_version or step.intent.price is not None
                         or step.intent.protection_policy != "bounded_risk_v1"

@@ -23,12 +23,27 @@ def entry_shape(condition):
     return None
 
 
+def protection_shape(condition):
+    trigger = condition.managed_exit
+    if not trigger or not (trigger.boundary or trigger.protection):
+        return None
+    shape = trigger.model_dump(include={"boundary","protection"}, exclude_none=True)
+    if trigger.candle:
+        shape["timeframe"] = trigger.candle.timeframe
+    if trigger.boundary:
+        shape["boundary"].pop("price",None)
+        if trigger.boundary.stop == "fixed":
+            shape["boundary"].pop("target",None)
+    return shape
+
+
 def recipe(spec, modules):
     chosen = [s for s in spec.steps if not modules or module_of(s) in modules]
     if not chosen or set(modules) - {module_of(s) for s in chosen}:
         fail("EMPTY_TEMPLATE","请选择计划中已有的模块")
     if (spec.split_entry and any(step.module == "entry" for step in chosen)) or any(
-           step.intent.entry_policy == "candle_capture_v1" or step.condition.managed_exit or step.exit_scope or step.retain_broker_tp
+           step.intent.entry_policy == "candle_capture_v1" or (step.condition.managed_exit and not protection_shape(step.condition))
+           or (step.exit_scope and (not step.portions or len(step.targets)>1)) or step.retain_broker_tp
            or (step.intent.action == "modify" and step.intent.tp is not None) for step in chosen):
         fail("UNSUPPORTED_TEMPLATE_RULE", "含绑定行情、券商止盈或指定持仓范围的规则，请在计划中配置")
     aliases = {s.id:"rule"+str(i+1) for i,s in enumerate(chosen)}
@@ -52,7 +67,12 @@ def recipe(spec, modules):
             if getattr(intent,field) is not None:
                 fields.add(field)
         signal = {"kind":condition.kind,"source":condition.source}
-        if condition.source=="mt4_r_v1":
+        if protection := protection_shape(condition):
+            signal["protection_shape"] = protection
+            fields.add("market_revision")
+            if condition.managed_exit.points:
+                fields.add("points")
+        if condition.source=="mt4_r_v1" or (protection and protection.get("protection",{}).get("start")=="r"):
             signal["threshold"] = condition.threshold
         elif condition.threshold is not None:
             fields.add("threshold")
@@ -67,6 +87,10 @@ def recipe(spec, modules):
             fields.add("drawing")
         rule = dict(id=aliases[step.id],module=module_of(step),intent=action,condition=signal,
                     requires_break_even=step.requires_break_even,priority=step.priority)
+        if step.portions:
+            rule["portions"] = step.portions
+        if step.defensive:
+            rule["defensive"] = True
         if step.trigger:
             rule["trigger"] = ref(step.trigger)
         if step.targets:
@@ -171,6 +195,9 @@ def verify_instance(body,steps):
     for rule,step in zip(rules,steps,strict=True):
         intent=rule["intent"]
         signal=rule["condition"]
+        if (step.portions != rule.get("portions") or step.defensive != rule.get("defensive")
+                or protection_shape(step.condition) != signal.get("protection_shape")):
+            fail("TEMPLATE_INCOMPLETE","保护条件或分批份数与模板不一致")
         if entry_shape(step.condition) != signal.get("entry_shape"):
             fail("TEMPLATE_INCOMPLETE", "入场信号与模板不一致，请重新绑定")
         same_order_type=step.intent.order_type==intent.get("order_type")

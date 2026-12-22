@@ -178,6 +178,54 @@ const server = http.createServer(async (req, res) => {
     const overviewTab = page.getByRole('tab', {name: '概览', exact: true});
     const plansTab = page.getByRole('tab', {name: '计划', exact: true});
     const createPlan = page.getByRole('button', {name: '新建交易计划', exact: true});
+    if (process.env.MOBILE_PROTECTION_ONLY === '1') {
+      account.exit_sources = {EURUSD:{composite_id:'exit-fixture',revision_id:'confirmed-v1',calendar:'ny17'}};
+      account.stop_indicators = {EURUSD:['H4:protection:close']};
+      const out=process.env.MOBILE_TRADING_OUTPUT;
+      if(out)fs.mkdirSync(out,{recursive:true});
+      for(const width of [320,375,412]){
+        for(const scheme of ['light','dark']){
+          await page.setViewportSize({width,height:812});
+          await page.emulateMedia({colorScheme:scheme});
+          account.plans=[];
+          await page.goto(`http://127.0.0.1:${server.address().port}/m/trading`);
+          await plansTab.tap();
+          await createPlan.tap();
+          await dialog().getByRole('button',{name:/^新建计划/}).click();
+          await pick(symbolPicker,'EURUSD');
+          await pick(sidePicker,'空仓');
+          await moduleTrigger('protection').click();
+          await editor.getByRole('button',{name:'添加保护规则'}).click();
+          const action=editor.getByRole('combobox',{name:'执行动作'}).last();
+          await pick(action,'锁定盈利 R');
+          await editor.getByLabel('触发 R',{exact:true}).fill('2');
+          await expect(editor.getByLabel('锁定盈利 R',{exact:true})).toHaveValue('0.5');
+          await editor.getByRole('button',{name:'添加保护规则'}).click();
+          await pick(action,'K 线保护');
+          await pick(editor.getByRole('combobox',{name:'确认 K 线周期'}),'D1');
+          await editor.getByLabel('ATR14 缓冲').check();
+          await expect(editor.getByLabel('ATR14 倍数')).toHaveValue('0.3');
+          await page.evaluate(theme=>{
+            document.querySelector('.mobile-app').dataset.theme=theme;
+            document.documentElement.style.fontSize=innerWidth===320?'21px':'16px';
+          },scheme);
+          assert(await editor.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+          if(out) await page.screenshot({path:path.join(out,`stop-${width}-${scheme}.png`),animations:'disabled'});
+          await editor.getByRole('button',{name:'添加保护规则'}).click();
+          await pick(action,'趋势线');
+          await pick(editor.getByRole('combobox',{name:'确认方式'}),'收盘穿越后回踩');
+          await editor.getByRole('button',{name:'在图表上画'}).click();
+          await expect(dialog().locator('.plan-candle-chart [data-ready="true"]')).toBeVisible({timeout:15000});
+          await back();
+          await expect(editor.getByLabel('等待回踩根数')).toHaveValue('3');
+          await pick(action,'平 1 份');
+          await expect(editor.getByRole('combobox',{name:'共分几份'})).toHaveText(/分 3 份/);
+        }
+      }
+      assert.deepEqual(errors,[]);
+      console.log('protection editor light/dark 320,375,412 and back passed');
+      return;
+    }
     if (process.env.MOBILE_REOPEN_ENTRY_ONLY === '1') {
       freshHoldings=true;
       const source={composite_id:'exit-fixture',revision_id:'test',calendar:'ny17'};

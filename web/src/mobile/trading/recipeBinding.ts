@@ -1,6 +1,6 @@
 import type { Rule } from "./PositionRules";
 import { emptyScale, type ScaleIn } from "./ScaleInRules";
-import type { Recipe } from "./trading";
+import type { CaptureSource, Recipe } from "./trading";
 
 export type RecipeBinding = {rules:Rule[];scale?:ScaleIn;entry:boolean;slots:Record<string,string>;addTarget?:string};
 
@@ -50,8 +50,8 @@ export function bindRecipe(item:Recipe, marketSide?:string, slotTargets:Record<s
   let scale:ScaleIn|undefined,addId:string|undefined;
   for(const s of steps.slice(entry?1:0)){
     const {intent:i,condition:c}=s;
-    if(!c || !["at_or_above","at_or_below"].includes(c.kind) ||
-       !["mt4_r_v1","mt4_exit_v1"].includes(c.source??"")) return "请重新绑定行情或画线";
+    if(!c || (!c.protection_shape && (!["at_or_above","at_or_below"].includes(c.kind) ||
+       !["mt4_r_v1","mt4_exit_v1"].includes(c.source??"")))) return "请重新绑定行情或画线";
     const targetRef=s.intent.position_step ?? s.trigger ?? s.dependency ?? (entry?root:slots[0]);
     const targetTicket=stepTargets.get(targetRef) ??
       (slotTargets[targetRef] ?? (entry?undefined:(slots.length===1?slotTargets[slots[0]]:undefined)));
@@ -72,6 +72,17 @@ export function bindRecipe(item:Recipe, marketSide?:string, slotTargets:Record<s
     if(i.position_step!==root || i.small_share_policy==="close_remaining") {
       if(entry) return "请核对退出范围与最小手数";
     }
+    if (s.portions || c.protection_shape) {
+      const shape=c.protection_shape;
+      const action=s.portions?"portion":i.action==="modify"?"trail":i.close_remaining?"all":
+        i.original_fraction==="1/3"?"third":i.original_fraction?"part":"fixed";
+      rules.push({unit:shape?undefined:unit,action,defensive:s.defensive,portions:s.portions,
+        percent:action==="part"?String(Number(i.original_fraction)*100):"",value:c.threshold??"",
+        targetTicket,afterEntry:!!s.after,managed_kind:shape?c.kind:undefined,
+        managed_exit:shape?{protection:shape.protection,boundary:shape.boundary}:undefined,
+        templateFrame:shape?.timeframe});
+      continue;
+    }
     if(s.targets?.length){
       if(!scale || !addId || scale.closeR || s.trigger!==root || s.after || unit!=="r" ||
         s.targets.join()!==[root,addId].join() || (!i.close_remaining && Number(i.original_fraction)!==0.5))
@@ -82,7 +93,7 @@ export function bindRecipe(item:Recipe, marketSide?:string, slotTargets:Record<s
     }
     if(scale || s.trigger || rules.length>=10)return "请核对执行顺序";
     const action=i.sl_policy==="entry_break_even_v1"?"be":i.action==="modify"?"stop":
-      i.close_remaining?"all":i.original_fraction?"part":"";
+      i.close_remaining?"all":i.original_fraction==="1/3"?"third":i.original_fraction?"part":"";
     const percent=Math.round(Number(i.original_fraction)*100);
     if(!action || (action==="part" && percent/100!==Number(i.original_fraction)))return "请核对管理动作";
     rules.push({unit,action,percent:action==="part"?String(percent):"",value:c.threshold??"",afterEntry:!!s.after,
@@ -90,4 +101,12 @@ export function bindRecipe(item:Recipe, marketSide?:string, slotTargets:Record<s
     if(targetTicket)stepTargets.set(s.id,targetTicket);
   }
   return {rules,scale,entry:!!entry,slots:{...slotTargets}};
+}
+
+export function rebindRules(rules: Rule[], source?:CaptureSource) {
+  return rules.map(r=>{
+    const {templateFrame,...rule}=r;
+    if (!templateFrame || !source) return rule;
+    return {...rule,managed_exit:{...rule.managed_exit,candle:{...source,timeframe:templateFrame}}};
+  });
 }

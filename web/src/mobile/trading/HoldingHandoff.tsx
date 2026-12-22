@@ -1,3 +1,4 @@
+import { rebindRules } from "./recipeBinding";
 import ExitReceipts from "./ExitReceipts";
 import PlanTemplates from "./PlanTemplates";
 import { useEffect, useId, useRef, useState } from "react";
@@ -140,9 +141,10 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
       (p.spec.external || p.spec.positions) && (p.id===start.source?.id || !selected.some(o=>o.position?.manager_plan_id===p.id)) &&
       pool.some(o=>o.position?.manager_plan_id===p.id && compatible(o));
   });
-  const newRules=savedRules?.rules ?? rules;
+  const newRules=(savedRules?.rules ?? rules).map(r=>r.portions && selected.length>1?{...r,group:true}:r);
   const needsRisk=(rule:Rule)=>rule.unit==="r" || rule.action==="trail" || rule.managed_exit?.below_r!=null;
   const ruleContext={symbol:first?.symbol,side:first?.order_type,currency:account.identity.currency,
+    indicators:first ? account.stop_indicators?.[first.symbol]:undefined,
     source:first ? account.exit_sources?.[first.symbol] : undefined,
     targets:selected.map(order=>({value:order.ticket,label:`#${order.ticket} · ${price(order.lots)} 手`}))};
   const manual=selected.filter(o=>!o.position?.position_id);
@@ -419,7 +421,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
                 setRules([]);setScale(sc);
                 setScaleTarget(binding?.addTarget??binding?.slots?.[t.body.slots[0]]??selected[0]?.ticket);
                 setScaleVersion(v=>v+1);
-              }else{setRules(v);setScale(undefined);setScaleTarget(undefined);}
+              }else{setRules(rebindRules(v,ruleContext.source));setScale(undefined);setScaleTarget(undefined);}
             }}/>}
           {recipe && <p>{recipe.name} · v{recipe.version} · 按本次持仓重新计算</p>}
           {savedRules ? <p>对新加入的持仓应用「{host?.spec.title}」的规则。已有持仓继续沿用原规则。</p> :
