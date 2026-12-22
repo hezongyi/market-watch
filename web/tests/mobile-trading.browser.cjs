@@ -50,6 +50,12 @@ if(process.env.MOBILE_OVERVIEW_ONLY){
    comparison:'≤',state:i?'waiting':'completed',quote:'1.09550',observed_at:Date.now(),progress_r:'1.5'}));
  plan.timeline=[{id:'noop',kind:'capture_protection_noop',payload:{ticket:'12345678',current_sl:'1.10300',target_sl:'1.10400'},observed_at:Date.now()},{id:'receipt',kind:'command_succeeded',payload:{},observed_at:Date.now()}];
 }
+if(process.env.MOBILE_VERSIONS_ONLY){
+ plan.spec.idea="回撤后再破前低，捕捉第一次突破。先保护本金，延续到 2R 时平一半。";
+ plan.timeline.push(...["plan_saved","plan_approved"].map((kind,i)=>({
+  id:"revision-"+i,kind,observed_at:Date.now()-60000+i*1000,payload:{version:1}
+ })));
+}
 if(process.env.MOBILE_MULTI){
  const first=account.snapshot.orders[0];
  for(const [i,origin] of ['other',null].entries()){
@@ -1158,6 +1164,20 @@ const server = http.createServer(async (req, res) => {
      assert.deepEqual(errors,[]);
      return;
     }
+    if(process.env.MOBILE_VERSIONS_ONLY){
+     await button(/交易思路与版本/).click();
+     await expect(dialog().locator(".version-idea")).toHaveText(plan.spec.idea);
+     await expect(dialog().locator(".version-card > button")).toHaveCount(1);
+     await screens("version-history");
+     await dialog().locator(".version-card > button").click();
+     await expect(page).toHaveURL(/event.*revision-1/);
+     await close();
+     await dialog().locator(".version-card > details > summary").first().click();
+     await expect(dialog().locator("summary").filter({hasText:"规则模板"})).toBeVisible();
+     assert.deepEqual(errors,[]);
+     console.log("Version history passed");
+     return;
+    }
     if(process.env.MOBILE_RULE_DETAILS){
      for(const name of ["入场","保护","加仓","平仓"]){
       await dialog().locator(".rule button").filter({hasText:name}).first().click();
@@ -1255,6 +1275,10 @@ const server = http.createServer(async (req, res) => {
     await expect(dialog().getByRole('region',{name:'关联券商订单'})).toBeVisible();
     await close();
     await button(/交易思路与版本/).click();
+    await expect(dialog().getByRole('heading',{name:'交易思路',exact:true})).toBeVisible();
+    await expect(dialog().getByRole('heading',{name:'版本记录'})).toBeVisible();
+    await shot('versions');
+    await screens('versions');
     await expect(dialog()).toContainText('保存或管理模板');
     if(process.env.MOBILE_PARITY){
      await back();
@@ -2560,7 +2584,7 @@ const server = http.createServer(async (req, res) => {
    await expect(dialog()).toHaveAccessibleName(spec.title);
    await expect(dialog().getByText(/数量待核对，差额 0.01 手/)).toBeVisible();
    await dialog().getByRole('button',{name:/交易思路与版本/}).click();
-   await dialog().locator('summary').filter({hasText:'本版计划规则'}).click();
+   await dialog().locator('.version-card > details > summary').first().click();
    await expect(dialog().getByText(/原始仓位的 50%/)).toBeVisible();
    await expect(dialog().getByText('完整快照', {exact: true})).toBeHidden();
    await shot(`plan-${theme}-${width}-${font}`);

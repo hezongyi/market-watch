@@ -1,3 +1,4 @@
+import PlanVersions from "./PlanVersions";
 import {ScaleReview} from "./ScalePolicyEditor";
 import ExitQueueReview, { type ExitQueue } from "./ExitQueueReview";
 import { stopSummary } from "./StopFields";
@@ -356,21 +357,13 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
     : <p role="status" className="plan-sheet-muted">当前没有可核实的托管持仓，请返回计划详情查看状态。</p>}
   </div>;
 
-  if(page === "versions")return <div className="mobile-trading plan-sheet plan-sheet-subpage">
-    {plan.spec.idea && <section className="plan-detail-card"><h3>交易思路</h3><p>{plan.spec.idea}</p></section>}
-    <div className="plan-sheet-disclosures">
-      <TradingDisclosure title={waitingForApproval ? "本版计划规则" : "计划规则"} meta={`v${plan.version}`}>
-        <PlanSummary spec={plan.spec} showTitle={false} />
-        {waitingForApproval && <p className="more-description">批准适用于当前账户、版本和列出的动作。Windows 离线时动态管理暂停，券商已有止损、止盈和挂单继续有效。</p>}
-      </TradingDisclosure>
-      {hasApprovedRevision && plan.approved_spec && <TradingDisclosure title="当前批准的规则" meta={`v${plan.approved_version}`}>
-        <PlanSummary spec={plan.approved_spec} showTitle={false} />
-      </TradingDisclosure>}
-      {!unbound && <TradingDisclosure title="规则模板" meta={plan.spec.template_source ? "源版本 v"+plan.spec.template_source.version : undefined}>
-        <PlanTemplates key={plan.id+plan.version} accountId={accountId} plan={plan} disabled={disabled||busy}/>
-      </TradingDisclosure>}
-    </div>
-  </div>;
+  if (page === "versions") return <PlanVersions key={plan.id+":"+plan.version}
+    plan={plan} waiting={waitingForApproval} expired={draftExpired} unbound={unbound}
+    eventDetail={id=>navigate("event", new URLSearchParams({id}))}
+    summary={spec=><PlanSummary spec={spec} showTitle={false}/>}
+    templates={!unbound && <TradingDisclosure title="规则模板" meta={plan.spec.template_source ? "源版本 v"+plan.spec.template_source.version : undefined}>
+      <PlanTemplates accountId={accountId} plan={plan} disabled={disabled||busy}/>
+    </TradingDisclosure>}/>;
 
   if (page === "rule") return <PlanRuleDetail plan={plan} params={params} navigate={navigate} footer={footer} openOrder={openOrder} openPlan={openPlan} batch={batch} disabled={disabled || busy || terminal || unapprovedRevision} />;
   if (page === "event") return <PlanEventDetail plan={plan} params={params} openPlan={openPlan} />;

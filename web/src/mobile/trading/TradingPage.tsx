@@ -533,6 +533,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
       title={ruleHeader?.title && allowedToView ? ruleHeader.title+"规则" : (route.page === "manage" ? undefined : planPageTitles[route.page]) || (plan && allowedToView ? plan.spec.title : "计划详情")}
       subtitle={account && allowedToView ? <div className="trading-plan-subtitle">
         {route.page === "main" || route.page === "manage" ? <AccountIdentity account={account} connection={connection} permission={enabled} /> :
+          plan && route.page === "versions" ? <span>{plan.spec.title} · {accountMode(account)}账户</span> :
           plan && ruleHeader?.order ? <span>{ruleHeader.order.symbol} · #{ruleHeader.order.ticket} · v{plan.approved_version ?? plan.version}</span> : plan && <span>{plan.spec.title} · v{plan.version} · {planPresentation(plan).label}</span>}
       </div> : undefined}
       manage={plan && route.page === "main" && plan.state !== "archived" && plan.approved_version && allowedToView

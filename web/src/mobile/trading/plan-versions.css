@@ -1,0 +1,24 @@
+.trading-plan-page .plan-versions { display: grid; gap: 20px; }
+.plan-versions > section { min-width: 0; }
+.plan-versions > section > h3 { margin: 0 2px 10px; font-size: 1.02rem; line-height: 1.4; font-weight: 670; }
+.plan-versions .version-card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 0 14px; }
+.plan-versions .version-idea { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding-block: 13px; line-height: 1.55; }
+.plan-versions .version-card > * + * { border-top: 1px solid var(--line); }
+.plan-versions .version-card > button,
+.plan-versions .version-card > details > summary {
+  display: flex; gap: 9px; align-items: center; width: 100%; min-height: 56px;
+  padding: 11px 0; text-align: left; border-radius: 0; background: transparent;
+  font: inherit; line-height: 1.4; color: var(--text); cursor: pointer;
+}
+.plan-versions .version-card > button { border-inline: 0; border-bottom: 0; }
+.version-card > details > summary::-webkit-details-marker { display: none; }
+.version-card > button > span,
+.version-card > details > summary > span { flex: 1; min-width: 0; }
+.version-card > button > svg, .version-card > details > summary > svg { color: var(--muted); flex: none; }
+.version-card > button > svg:first-child, .version-card > details > summary > svg:first-child { margin-inline: 4px; }
+.version-card > details[open] > summary > svg:last-child { transform: rotate(90deg); }
+.version-card > button > span > small, .version-card > details > summary > span > small {
+  display: block; font-size: .88rem; line-height: 1.48; margin-top: 3px; color: var(--muted);
+}
+.plan-versions .version-content { padding: 0 0 12px; min-width: 0; }
+.plan-versions .version-note { color: var(--muted); padding: 13px 2px; font-size: .93rem; line-height: 1.55; margin: 0; }
