@@ -297,8 +297,8 @@ def test_sma_reference_change_does_not_create_touch():
     assert hit["price"] == "1.17"
 
 
-@pytest.mark.parametrize("count", [2,3])
-def test_approved_reallocation(database,account_id,tmp_path,monkeypatch,count):
+@pytest.mark.parametrize("count,expire", [(2,False),(3,False),(2,True)])
+def test_approved_reallocation(database,account_id,tmp_path,monkeypatch,count,expire):
     from alerts import history_retention
     from alerts.trading import models as m
     from alerts.trading import positions, schemas
@@ -322,10 +322,16 @@ def test_approved_reallocation(database,account_id,tmp_path,monkeypatch,count):
         initial,_ = install(db,acct,[position("10","0.32")],[step("p0",3,1)])
         quote(acct,"1.09400")
         management.tick(db,acct)
-    terminal = MockTerminal(tmp_path/"reset.db", initial)
-    frame,_ = roundtrip(database,account_id,terminal)
-    terminal.close()
-    assert Decimal(frame["payload"]["lots"])==Decimal(".10")
+    if expire:
+        with database.begin() as db:
+            cmd=db.scalar(select(m.Command))
+            cmd.state="expired"
+            cmd.result={"not_submitted":True}
+    else:
+        terminal = MockTerminal(tmp_path/"reset.db", initial)
+        frame,_ = roundtrip(database,account_id,terminal)
+        terminal.close()
+        assert Decimal(frame["payload"]["lots"])==Decimal(".10")
     with database.begin() as db:
         acct = service.account(db,account_id)
         management.tick(db,acct)
@@ -339,4 +345,83 @@ def test_approved_reallocation(database,account_id,tmp_path,monkeypatch,count):
         quote(acct,"1.09000")
         management.tick(db,acct)
         frame=bridge.dispatch(db,acct,1)
-        assert Decimal(frame["payload"]["lots"])==Decimal(".11" if count==2 else ".10")
+        assert Decimal(frame["payload"]["lots"])==Decimal(".16" if expire else ".11" if count==2 else ".10")
+
+def test_boundary_lock_rejects_unknown_original_r():
+    with pytest.raises(CapabilityError) as err:
+        stop_price(StopProtection(mode="lock",start="r",lock_r="1"),
+                   dict(SHORT,risk_sl=None,risk_basis="unknown"),SHORT,RULE)
+    assert err.value.code=="ORIGINAL_R_UNKNOWN"
+
+
+@pytest.mark.parametrize("early",[True,False])
+def test_full_exit_preempts_second_portion_ticket(database,account_id,monkeypatch,tmp_path,early):
+    from alerts import history_retention
+    from alerts.trading import models as m
+    from test_trading_management import roundtrip
+
+    from adapters.mt4.agent.mock import MockTerminal
+
+    monkeypatch.setattr(history_retention, "lock_reference_values", lambda *a, **k: None)
+    monkeypatch.setattr(market_basis, "sources", lambda db, acct, symbols: {
+        "EURUSD": dict(composite_id="mt4-btc:test", revision_id="rev", calendar="utc0")})
+    monkeypatch.setattr(market_basis, "reference_quote", lambda db, acct, sym, binding, at: acct.snapshot["quotes"][sym])
+    common = dict(module="exit",trigger="p0",targets=["p0","p1"],exit_scope="selected_positions")
+    steps = [dict(common,id="part",portions=3,condition=dict(kind="at_or_above",source="mt4_r_v1",threshold="1"),
+                  intent=action("p0",action="close")),
+             dict(common,id="flat",condition=dict(kind="at_or_above",source="mt4_r_v1",threshold="3"),
+                  intent=action("p0",action="close",close_remaining=True))]
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        initial,q=install(db,acct,[position("10","0.30"),position("20","0.30")],steps)
+        from alerts.storage import now_ms
+        quote(acct,"1.09000")
+        old = acct.snapshot["quotes"]["EURUSD"]["observed_at"]
+        binding = db.get(m.ConditionState,(q.plan_id,1,"p1"))
+        binding.evidence = {**binding.evidence, "anchor":{**binding.evidence["anchor"],"filled_at_utc":old+1}}
+        management.tick(db,acct)
+        assert not db.get(m.ConditionState,(q.plan_id,1,"flat"))
+        assert not db.get(m.ConditionState,(q.plan_id,1,"part"))
+        assert not bridge.dispatch(db,acct,1)
+        assert now_ms() >= old+1
+        quote(acct,"1.09400")
+        management.tick(db,acct)
+    if early:
+        with database.begin() as db:
+            acct=service.account(db,account_id)
+            quote(acct,"1.09000")
+            management.tick(db,acct)
+            assert db.get(m.ConditionState,(q.plan_id,1,"flat")).evidence["flat_signal"]
+    terminal=MockTerminal(tmp_path/"priority.db",initial)
+    frame,_=roundtrip(database,account_id,terminal)
+    assert Decimal(frame["payload"]["lots"])==Decimal(".10")
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        quote(acct,"1.09400" if early else "1.09000")
+        management.tick(db,acct)
+        row=db.get(m.ConditionState,(q.plan_id,1,"part"))
+        assert row.evidence["consumed"] and row.evidence["targets"][0]["confirmed"]
+    frame,_=roundtrip(database,account_id,terminal)
+    assert Decimal(frame["payload"]["lots"]) in {Decimal(".20"),Decimal(".30")}
+    terminal.close()
+
+
+def test_net_profit_portion_waits_for_post_receipt_snapshot(database,account_id,monkeypatch):
+    from alerts import history_retention
+    from alerts.trading import models as m
+
+    monkeypatch.setattr(history_retention, "lock_reference_values", lambda *a, **k: None)
+    steps = [dict(id="net",module="exit",trigger="p0",targets=["p0","p1"],exit_scope="selected_positions",
+                  portions=3,condition=dict(kind="net_profit",source="managed_exit_v1",threshold="500",managed_exit={}),
+                  intent=action("p0",action="close"))]
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        _,q=install(db,acct,[position("10","0.30"),position("20","0.30")],steps)
+        snap=acct.snapshot
+        acct.snapshot={**snap,"reconcile_next_snapshot":{"at":acct.observed_at,"order":snap["orders"][0]}}
+        management.tick(db,acct)
+        assert db.get(m.Plan,q.plan_id).state=="active"
+        from alerts.storage import now_ms
+        acct.snapshot={**snap,"captured_at":now_ms(),"orders":[{**o,"profit":"300"} for o in snap["orders"]]}
+        management.tick(db,acct)
+        assert bridge.dispatch(db,acct,1)["payload"]["action"]=="close"

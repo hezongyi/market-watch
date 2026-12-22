@@ -141,19 +141,25 @@ def collect(db, acct, plan, spec, at):
     from .market_basis import level_quote
     from .position_watch import level_observation
 
-    if blocked(db, plan, spec):
-        return
+    suspended = blocked(db, plan, spec)
     hits = []
     revision = db.get(m.Revision, (plan.id, plan.approved_version))
     for step in spec.steps:
-        if not step.portions:
+        full = (step.intent.close_remaining and step.targets and not step.after
+                and (step.condition.market or step.condition.managed_exit))
+        if not full and (not step.portions or suspended):
             continue
         row = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
-        if row and (row.evidence.get("portion") or row.evidence.get("consumed")):
+        if row and any(row.evidence.get(k) for k in ("portion","consumed","exit_triggered","flat_signal")):
             continue
         anchor = db.get(m.ConditionState, (plan.id, plan.approved_version, step.trigger))
         if not anchor or not anchor.evidence.get("anchor") or anchor.evidence.get("transferred_to"):
             continue
+        since = revision.approved_at
+        for alias in step.targets:
+            member = db.get(m.ConditionState, (plan.id, plan.approved_version, alias))
+            if member and member.evidence.get("anchor"):
+                since = max(since, member.evidence["anchor"].get("filled_at_utc") or member.evidence["anchor"].get("observation_floor") or 0)
         if awaiting_tp_clearance(db, acct, plan, spec, step):
             continue
         try:
@@ -170,16 +176,27 @@ def collect(db, acct, plan, spec, at):
                             orders.append(verified_order(db, acct, db.get(m.Position, ref.evidence["position_id"])))
                     if len(orders) != len(step.targets):
                         continue
-                hit = evaluate(db, acct, step, anchor.evidence["anchor"], at, orders=orders, since=revision.approved_at)
+                hit = evaluate(db, acct, step, anchor.evidence["anchor"], at, orders=orders, since=since)
             else:
                 if not step.condition.market:
                     fail("SOURCE_BINDING_CHANGED", "分批缺少获批自建行情")
                 quote = level_quote(db, acct, step, None, at)
                 hit = level_observation(anchor.evidence["anchor"], quote, step.condition)
-            if hit and not hit.get("consume") and hit["observed_at"] >= revision.approved_at:
-                hits.append((step, hit))
+            if hit and not hit.get("consume") and since <= hit["observed_at"] <= at:
+                if full:
+                    deadline = min(spec.expires_at, hit.get("execution_deadline",hit["observed_at"]+30000))
+                    if at < deadline:
+                        row = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
+                        if not row:
+                            row = m.ConditionState(plan_id=plan.id, version=plan.approved_version,
+                                                   step_id=step.id, evidence={})
+                            db.add(row)
+                        row.evidence = {**row.evidence, "flat_signal":{**hit, "execution_deadline":deadline}}
+                        db.flush()
+                else:
+                    hits.append((step, hit))
         except CapabilityError as error:
-            if error.code not in {"QUOTE_STALE", "SOURCE_NOT_READY", "ANALYSIS_INPUT_PENDING", "EXIT_WINDOW_MISSED"}:
+            if error.code not in {"QUOTE_STALE", "DEPENDENCY_PENDING", "SOURCE_NOT_READY", "ANALYSIS_INPUT_PENDING", "EXIT_WINDOW_MISSED"}:
                 raise
     reserve(db, acct, plan, spec, hits, at)
 
@@ -197,6 +214,11 @@ def suspend(db, acct, plan, step, reason):
         row = m.ConditionState(plan_id=plan.id, version=plan.approved_version, step_id=step.id, evidence={})
         db.add(row)
     row.evidence = {**row.evidence, "portion_blocked": True, "reason": reason}
+    for candidate in db.scalars(select(m.ConditionState).where(m.ConditionState.plan_id == plan.id,
+            m.ConditionState.version == plan.approved_version)):
+        prior = candidate.evidence
+        if prior.get("portion") and not prior.get("consumed") and settled(db, candidate):
+            candidate.evidence = {**prior, "portion_blocked":True, "reason":reason, "exit_triggered":False}
     if plan.state == "active":
         plan.state = "paused_entries"
     event(db, acct, "portion_blocked", {"reason": reason, "step_id": step.id}, plan_id=plan.id,
@@ -244,11 +266,24 @@ def preview_schedule(db, acct, spec, step, alias, order, rule):
         return quantities(lots, step.portions, rule), None
     pid = positions[alias]
     base = Decimal(entries[0]["baseline"][pid])
-    exited = sum(Decimal(item["amounts"][pid]) for item in entries)
+    exited = Decimal(0)
+    interrupted = False
+    for item in entries:
+        record = db.scalar(select(m.Event).where(m.Event.account_id == acct.id,
+            m.Event.source_key == f"portion:{item['scope']}:{item['number']}"))
+        rows = db.scalars(select(m.ConditionState).where(m.ConditionState.plan_id == record.plan_id)
+                          .order_by(m.ConditionState.version.desc()))
+        row = next((r for r in rows if (r.evidence.get("portion") or {}).get("signal_key")==item["signal_key"]
+                    and r.evidence["portion"].get("scope")==item["scope"]), None)
+        if not row or not settled(db, row) or not (row.evidence.get("consumed") or row.evidence.get("portion_blocked")):
+            fail("RECONCILIATION_REQUIRED","尚有未核对的分批指令")
+        interrupted |= not row.evidence.get("confirmed")
+        exited += sum(Decimal(t["close_lots"]) for t in row.evidence.get("targets", [])
+                      if t["position_id"] == pid and t.get("confirmed"))
     if base != exited + lots:
         fail("RECONCILIATION_REQUIRED", "分批账面余量与实际持仓不一致")
     count = entries[0]["count"]
-    if count == step.portions:
+    if count == step.portions and not interrupted:
         return quantities(base, count, rule)[len(entries):], None
     return quantities(lots, step.portions, rule), dict(root=root, epoch=epoch+1, previous=count,
         count=step.portions, retired=sorted(used), closed=str(exited), remaining=str(lots))
@@ -266,3 +301,20 @@ def approve_reset(db, acct, plan, check):
                   plan_id=plan.id, key=key)
             db.flush()
             return
+
+def settled(db, row):
+    """An unsent or definitively failed leg never counts as a fill."""
+    from .triggers import command_outcome
+
+    for item in row.evidence.get("targets", []):
+        if not item.get("command_id"):
+            if item.get("confirmed") or item.get("state") not in {"unsent", "closed"}:
+                return False
+            continue
+        cmd = db.get(m.Command, item["command_id"])
+        if (not cmd or cmd.plan_id != row.plan_id or cmd.state != item.get("state")
+                or command_outcome(cmd) not in {"confirmed","not_sent","rejected"}
+                or (cmd.state=="succeeded") != bool(item.get("confirmed"))
+                or Decimal(cmd.payload["lots"]) != Decimal(item["close_lots"])):
+            return False
+    return True

@@ -215,6 +215,11 @@ def check_action(acct, at, anchor, order, step, remaining, completed, check, res
     if step.condition.kind == "boundary_v1" and step.intent.action=="modify":
         from .boundaries import require
         require(db,acct,step)
+        boundary = step.condition.managed_exit.boundary
+        if boundary.stop == "lock":
+            from .protection import stop_price
+            from .schemas import StopProtection
+            stop_price(StopProtection(mode="lock",start="r",lock_r=boundary.target),anchor,order,rule)
         check.update(state="waiting", stop=order["sl"], current_tp=order["tp"])
         return remaining
     if step.condition.kind == "protection_v1":

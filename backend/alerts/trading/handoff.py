@@ -157,7 +157,12 @@ def prior_rules(db, acct, pos, grant, selected=None, *, for_management_rules=Fal
     steps_by_id = {step.id: step for step in spec.steps}
     for key,e in states.items():
         if e.get("portion") and not e.get("consumed"):
-            fail("RECONCILIATION_REQUIRED", "分批尚有未核对的份额")
+            from .portions import settled as portion_settled
+            row = db.get(m.ConditionState,(grant.plan_id,grant.version,key))
+            if not e.get("portion_blocked") or not portion_settled(db,row):
+                fail("RECONCILIATION_REQUIRED", "分批尚有未核对的份额")
+            interrupted.add(key)
+            continue
         if not e.get("exit_triggered") or e.get("consumed") or key in settled:
             continue
         step = steps_by_id.get(key)
@@ -235,7 +240,7 @@ def prior_rules(db, acct, pos, grant, selected=None, *, for_management_rules=Fal
     for step in spec.steps:
         if step.id in interrupted:
             rules[same_action(step, for_management_rules=for_management_rules, positions=mapped)] = dict(step_id=step.id,rule_id=step.rule_id,module=step.module,
-                state="interrupted",targets=states[step.id]["targets"])
+                state="interrupted",targets=states[step.id].get("targets",[]))
             continue
         if (step.trigger or step.intent.position_step) not in aliases:
             continue

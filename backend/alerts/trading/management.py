@@ -450,6 +450,19 @@ def tick(db, acct):
             current = None
             if row and (row.evidence.get("consumed") or row.evidence.get("entry_skipped")):
                 continue
+            if step.targets and step.intent.close_remaining and row and row.evidence.get("flat_signal"):
+                signal = row.evidence["flat_signal"]
+                if at >= signal["execution_deadline"]:
+                    suspend(db, acct, plan, next(s for s in spec.steps if s.portions), "EXIT_WINDOW_MISSED")
+                    row.evidence = {**row.evidence, "consumed":True, "reason":"EXIT_WINDOW_MISSED"}
+                else:
+                    ready.append((step, signal))
+                continue
+            if (step.targets and step.intent.close_remaining and not step.after
+                    and (step.condition.market or step.condition.managed_exit)
+                    and any(s.portions for s in spec.steps)):
+                # collect already evaluated this scope against all members' fill times.
+                continue
             if step.condition.signal:
                 if not preparation:
                     continue
@@ -540,6 +553,8 @@ def tick(db, acct):
                     original = position_origin(db, acct, plan.id, plan.approved_version,
                         step.trigger if step.module == "add" else step.intent.position_step)
                     current = level_observation(original, level_quote(db, acct, step, quote, at), step.condition)
+                    if current and step.condition.market and current["observed_at"] < (original.get("filled_at_utc") or original.get("observation_floor") or 0):
+                        continue
                 except CapabilityError as error:
                     if error.code == "QUOTE_STALE":
                         waiting = error.code

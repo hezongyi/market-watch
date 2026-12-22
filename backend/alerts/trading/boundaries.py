@@ -102,7 +102,7 @@ def observe(db, acct, plan, step, anchor, at):
             fail("EXIT_WINDOW_MISSED", "触发已超出授权窗口")
         return state["hit"]
     started = db.get(m.Revision, (plan.id, plan.approved_version)).approved_at
-    started = max(started, anchor.get("filled_at_utc") or 0)
+    started = max(started, anchor.get("filled_at_utc") or anchor.get("observation_floor") or 0)
     bars = (exits.candles_covering(db, source, step.intent.symbol, at, trigger.points[0].start)
             if trigger.points else exits.candles(db, source, step.intent.symbol, at, 12))
     bar = exits.latest_complete_bar(db, source, bars, at)

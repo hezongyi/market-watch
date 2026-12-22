@@ -22,6 +22,8 @@ def stop_price(policy, anchor, order, rule, *, bar=None, atr=None, extreme=None)
     tick = Decimal(rule["tick_size"])
     entry = Decimal(anchor["open_price"])
     if policy.mode == "lock":
+        if anchor.get("risk_basis") == "unknown" or not anchor.get("risk_sl", anchor.get("sl")):
+            fail("ORIGINAL_R_UNKNOWN", "锁盈需要已核实的原始止损")
         risk = sign * (entry - Decimal(anchor.get("risk_sl") or anchor["sl"] or "0"))
         if risk <= 0 or entry - sign * risk <= 0:
             fail("ORIGINAL_R_UNKNOWN", "锁盈需要原始风险")
@@ -130,7 +132,7 @@ def candidate(db, acct, plan, step, pos, order, rule, identity, at):
             fail("EXIT_WINDOW_MISSED", "一次保护已超过执行期限")
     else:
         start = max(db.get(m.Revision, (plan.id, plan.approved_version)).approved_at,
-                    pos.anchor.get("filled_at_utc") or 0)
+                    pos.anchor.get("filled_at_utc") or pos.anchor.get("observation_floor") or 0)
         facts = {"revision_id": c.market.revision_id, "mode": policy.mode}
         args = {}
         if policy.mode != "candle" or policy.start != "immediate":

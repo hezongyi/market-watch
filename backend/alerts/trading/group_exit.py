@@ -128,7 +128,7 @@ def consume(db,acct,plan,step,reason):
     if not row:
         row = m.ConditionState(plan_id=plan.id,version=plan.approved_version,step_id=step.id)
         db.add(row)
-    row.evidence = {"consumed":True,"reason":reason,"observed_at":now_ms()}
+    row.evidence = {**(row.evidence or {}), "consumed":True,"exit_triggered":False,"reason":reason,"observed_at":now_ms()}
     if step.module=="add":
         trigger = db.get(m.ConditionState,(plan.id,plan.approved_version,step.trigger))
         pid = trigger.evidence.get("position_id") if trigger else None
@@ -187,6 +187,10 @@ def freeze(db,acct,plan,spec,step,observation=None):
         observation = portion["trigger"]
         if now_ms() >= observation["execution_deadline"]:
             fail("EXIT_WINDOW_MISSED", "本份已过执行窗口")
+    elif step.intent.close_remaining and binding(step.id) and binding(step.id).evidence.get("flat_signal"):
+        observation = binding(step.id).evidence["flat_signal"]
+        if now_ms() >= observation["execution_deadline"]:
+            fail("EXIT_WINDOW_MISSED","全平信号已超窗")
     elif not step.condition.managed_exit:
         quote = acct.snapshot["quotes"].get(step.intent.symbol)
         if not quote or not 0 <= now_ms()-quote["observed_at"] <= 15000:
@@ -263,7 +267,7 @@ def freeze(db,acct,plan,spec,step,observation=None):
     return row
 
 
-def advance(db,acct,plan,spec,step,row):
+def advance(db,acct,plan,spec,step,row, *, reconcile_only=False):
     from .commands import register
     from .management import resolve_position
 
@@ -331,6 +335,8 @@ def advance(db,acct,plan,spec,step,row):
             continue
         if now_ms() >= deadline:
             fail("EXIT_WINDOW_MISSED", "整组退出仍有未发送目标，请重新审阅余仓")
+        if reconcile_only:
+            return False
         grant = owner(db,acct,pid)
         if (not grant or grant.plan_id!=plan.id or grant.version!=plan.approved_version or
                 grant.generation!=item["generation"] or pos.ticket!=item["ticket"] or
@@ -366,7 +372,7 @@ def process(db,acct,plan,spec, *, selected=None, observation=None):
             continue
         if step.portions:
             from .portions import blocked
-            if blocked(db, plan, spec):
+            if (selected and selected != step) or blocked(db, plan, spec):
                 continue
         if step != selected and not (row and row.evidence.get("exit_triggered")):
             continue
@@ -375,7 +381,7 @@ def process(db,acct,plan,spec, *, selected=None, observation=None):
                 if awaiting_tp_clearance(db, acct, plan, spec, step):
                     continue
                 row = freeze(db,acct,plan,spec,step,observation)
-            if row and advance(db,acct,plan,spec,step,row):
+            if row and advance(db,acct,plan,spec,step,row, reconcile_only=bool(step.portions and not selected)):
                 return True
         except CapabilityError as error:
             if row and error.code == "EXIT_WINDOW_MISSED":
