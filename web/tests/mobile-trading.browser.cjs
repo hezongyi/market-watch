@@ -1069,6 +1069,13 @@ const server = http.createServer(async (req, res) => {
    await trade.getByRole('tab',{name:'计划',exact:true}).click();
    await trade.locator('.plan-list button').first().click();
    await dialog().getByRole('button',{name:'计划管理',exact:true}).click();
+   await expect(dialog().getByRole("button",{name:"过程记录"})).toBeVisible();
+   await screens("plan-management");
+   await shot("plan-management");
+   await dialog().getByRole("button",{name:"交易思路与版本"}).click();
+   await expect(dialog().locator("h1")).toContainText("交易思路");
+   await close();
+   await expect(dialog().getByRole("button",{name:"解除托管",exact:true})).toBeVisible();
    await dialog().getByRole('button',{name:'解除托管',exact:true}).click();
    await expect(dialog()).toContainText('停止退出');
    await expect(dialog()).toContainText('SL 1.1001');

@@ -141,5 +141,38 @@
     align-self: center;
   }
 }
-.plan-control-list { display: grid; gap: 10px; }
-.plan-control-list button { min-height: 44px; }
+
+.mobile-controls .mobile-control-drawer.plan-management-menu .plan-management-groups { display: grid; gap: 16px; padding-bottom: 12px; }
+.mobile-controls .mobile-control-drawer.plan-management-menu .plan-management-groups section {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 0 14px;
+}
+.mobile-controls .mobile-control-drawer.plan-management-menu .plan-management-groups button {
+  border-radius: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 56px;
+  padding: 11px 0;
+  text-align: left;
+  font: inherit;
+  font-weight: 590;
+  line-height: 1.4;
+  color: var(--text);
+  border: 0;
+  background: transparent;
+}
+.mobile-controls .mobile-control-drawer.plan-management-menu .plan-management-groups button + button { border-top: 1px solid var(--line); }
+.mobile-controls .mobile-control-drawer.plan-management-menu .plan-management-groups button:active { background: var(--selected); }
+.mobile-controls .mobile-control-drawer.plan-management-menu .plan-management-groups button:disabled { opacity: .48; }
+.mobile-controls .mobile-control-drawer.plan-management-menu .plan-management-groups button span { flex: 1; min-width: 0; }
+.mobile-controls .mobile-control-drawer.plan-management-menu .plan-management-groups svg { flex: none; color: var(--muted); }
+.mobile-controls .mobile-control-drawer.plan-management-menu .plan-management-groups svg:first-child { margin-inline: 4px; }
+.mobile-controls .mobile-control-drawer.plan-management-menu .plan-management-groups svg:last-child { opacity: .72; }
+.mobile-controls .mobile-control-drawer.plan-management-menu .plan-management-groups small { display: block; margin-top: 3px; font-weight: 400; line-height: 1.48; color: var(--muted); }
+.mobile-controls .mobile-control-drawer.plan-management-menu .plan-management-groups button[data-danger="true"],
+.mobile-controls .mobile-control-drawer.plan-management-menu .plan-management-groups button[data-danger="true"] svg:first-child { color: var(--down); }
+.mobile-controls .plan-management-menu .mobile-drawer-header { border-bottom: 0; }
