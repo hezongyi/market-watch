@@ -156,6 +156,8 @@ def prior_rules(db, acct, pos, grant, selected=None, *, for_management_rules=Fal
     interrupted = set()
     steps_by_id = {step.id: step for step in spec.steps}
     for key,e in states.items():
+        if e.get("flat_signal") and not e.get("consumed") and not e.get("exit_triggered") and not e.get("window_missed"):
+            fail("RECONCILIATION_REQUIRED", "全平信号已命中，请先核对执行结果")
         if e.get("portion") and not e.get("consumed"):
             from .portions import settled as portion_settled
             row = db.get(m.ConditionState,(grant.plan_id,grant.version,key))
@@ -261,6 +263,30 @@ def prior_rules(db, acct, pos, grant, selected=None, *, for_management_rules=Fal
     return rules
 
 
+def scope_change(db, plan, step, selected):
+    """Bind the amendment digest to the previous group and its actual holdings."""
+    old_members = set()
+    if plan.approved_version:
+        revision = db.get(m.Revision, (plan.id, plan.approved_version))
+        old_step = next((s for s in revision.spec["steps"] if s["id"] == step.id), None)
+        if old_step:
+            for alias in old_step.get("targets", []):
+                state = db.get(m.ConditionState, (plan.id, plan.approved_version, alias))
+                if state and state.evidence.get("position_id"):
+                    old_members.add(state.evidence["position_id"])
+            prior = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
+            if prior and prior.evidence.get("consumed"):
+                fail("RULE_CONSUMED", "已结束的整组条件不能随新增持仓重新启用")
+    before = [h for h in selected.values() if h["position_id"] in old_members]
+    after = [selected[alias] for alias in step.targets]
+    return dict(previous_count=len(before), count=len(after),
+                previous_lots=str(sum(Decimal(h["lots"]) for h in before)),
+                lots=str(sum(Decimal(h["lots"]) for h in after)),
+                added=[h["ticket"] for h in after if h["position_id"] not in old_members],
+                reference=selected[step.trigger]["ticket"] if step.condition.source == "mt4_r_v1"
+                or step.condition.kind == "after_bars" else None)
+
+
 def review_batch(db, acct, plan, spec, at, result):
     issues = result["issues"]
     result["group_external"] = spec.group_external
@@ -310,6 +336,14 @@ def review_batch(db, acct, plan, spec, at, result):
             if step.targets:
                 from .group_exit import preview
                 check = preview(db,acct,spec,step,anchors,orders,at)
+                if spec.management_rules and any(rule.group_key == step.id for rule in spec.management_rules.rules):
+                    change = scope_change(db, plan, step, selected)
+                    check["scope_change"] = change
+                    if change["previous_count"] and change["added"]:
+                        for rules in previous.values():
+                            for entry in rules.values():
+                                if entry["step_id"] == step.id and entry["state"] == "removed":
+                                    entry["state"] = "expanded"
                 if step.intent.original_fraction or step.target_lots:
                     for item in check["targets"]:
                         if item.get("future"):

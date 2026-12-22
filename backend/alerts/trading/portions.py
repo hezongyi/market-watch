@@ -24,7 +24,7 @@ def signal_key(step, positions):
     body = step.condition.model_dump(exclude_none=True, exclude={"market"})
     if step.condition.threshold:
         body["threshold"] = format(Decimal(step.condition.threshold).normalize(), "f")
-    if step.condition.source == "mt4_r_v1":
+    if step.condition.source == "mt4_r_v1" or step.condition.kind == "after_bars":
         body["reference"] = positions.get(step.trigger, step.trigger)
     return digest(body)
 
@@ -42,7 +42,7 @@ def validate(spec):
                     or step.intent.original_fraction or step.target_lots or step.portions != shared[0].portions
                     or set(step.targets) != scope or step.condition.kind not in {
                         "at_or_above", "at_or_below", "close_above", "close_below", "line_above", "line_below",
-                        "at_time", "net_profit", "boundary_v1"}):
+                        "at_time", "after_bars", "net_profit", "boundary_v1"}):
                 raise ValueError("One explicit shared scope and quantity policy required")
             key = signal_key(step, {})
             if key in keys:

@@ -16,6 +16,36 @@ from .revisions import level_details, owner
 from .service import event
 
 
+def next_exit(db, plan, spec, conditions):
+    """One user-facing action per unified price rule, including the compact plan list."""
+    states = {item.step_id: item.evidence for item in conditions}
+    for step in spec["steps"]:
+        intent = step["intent"]
+        signal = step.get("condition") or {}
+        target = states.get(step["id"], {})
+        if (not step.get("exit_scope") or not intent.get("close_remaining")
+                or signal.get("source") != "mt4_exit_v1" or target.get("consumed")):
+            continue
+        if target.get("exit_triggered"):
+            targets = target["targets"]
+            count = sum(bool(item.get("confirmed")) for item in targets)
+            return f"整组平仓 · 已确认 {count}/{len(targets)} 笔"
+        members = [states.get(alias, {}) for alias in step["targets"]]
+        if any(item.get("transferred_to") or not item.get("position_id") for item in members):
+            continue
+        lots = list(db.scalars(select(m.Position.remaining_lots).join(m.Assignment,
+            m.Assignment.position_id == m.Position.id).where(m.Assignment.account_id == plan.account_id,
+            m.Assignment.plan_id == plan.id, m.Assignment.version == plan.approved_version,
+            m.Assignment.ended_at.is_(None), m.Position.status == "open",
+            m.Position.id.in_([item["position_id"] for item in members]))))
+        if not lots:
+            continue
+        side = "Bid" if members[0]["anchor"]["order_type"] == "buy" else "Ask"
+        sign = "≥" if signal["kind"] == "at_or_above" else "≤"
+        return f"{side} {sign} {signal['threshold']} 时平清 {len(lots)} 笔，共 {sum(map(Decimal, lots)):f} 手"
+    return None
+
+
 def tp_clearances(spec, step):
     if not step.exit_scope or step.retain_broker_tp or step.condition.source != "mt4_exit_v1":
         return {}

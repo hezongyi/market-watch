@@ -497,6 +497,9 @@ class TemplateSource(Input):
 
 
 class ManagementRule(Input):
+    # Absence preserves legacy per-holding drafts. The key links one group to its executable step.
+    group: bool | None = Field(default=None, strict=True, exclude_if=lambda v: v is None)
+    group_key: str | None = Field(default=None, max_length=40, pattern=r"^[A-Za-z0-9_-]+$", exclude_if=lambda v: v is None)
     portions: int | None = Field(default=None, ge=2, le=10, exclude_if=lambda v:v is None)
     defensive: Literal[True] | None = Field(default=None, exclude_if=lambda v:v is None)
     unit: Literal["r", "above", "below"] | None = None
@@ -511,6 +514,12 @@ class ManagementRule(Input):
 
     @model_validator(mode="after")
     def valid_action(self):
+        if bool(self.group) != bool(self.group_key):
+            raise ValueError("A shared management rule requires its own group key")
+        if self.group and self.action not in {"part", "fixed", "all", "portion", "third"}:
+            raise ValueError("Group scope requires an exit")
+        if self.group is False and (self.portions or self.managed_kind == "net_profit"):
+            raise ValueError("Shared portions and net profit require a group")
         if (self.managed_kind or self.managed_exit):
             stop = bool(self.managed_exit and self.managed_exit.boundary and self.managed_exit.boundary.stop)
             if (self.action == "trail") != (self.managed_kind in {"trail_after_r", "protection_v1"} or stop) or self.action not in {"part", "fixed", "all", "trail", "portion", "third"}:
@@ -540,6 +549,9 @@ class ManagementRules(Input):
 
     @model_validator(mode="after")
     def valid_exits(self):
+        keys = [rule.group_key for rule in self.rules if rule.group]
+        if len(keys) != len(set(keys)):
+            raise ValueError("Group rule keys must be unique")
         exits = [rule for rule in self.rules if rule.action in {"part", "fixed", "all"}]
         if sum(int(rule.percent) for rule in exits if rule.action == "part") > 100:
             raise ValueError("Partial exits cannot exceed 100 percent of the original position")
@@ -592,7 +604,12 @@ class PlanSpec(Input):
                     or first.tp is None or Decimal(first.tp) <= 0
                     or (remainder.tp is not None and Decimal(remainder.tp) == Decimal(first.tp))):
                 raise ValueError("Split entries require the same contract, side and entry price, with a distinct first-ticket TP")
+        groups = {}
         if self.management_rules:
+            groups = {rule.group_key: rule for rule in self.management_rules.rules if rule.group}
+            for step in self.steps:
+                if step.id in groups and not step.exit_scope:
+                    raise ValueError("A unified rule must keep its explicit position scope")
             if (self.schema_version != 2 or self.attached or self.entry_deadline
                     or any(step.module not in {"protection", "exit"} or
                            ((step.targets or step.trigger) and not step.exit_scope) for step in self.steps)
@@ -632,7 +649,8 @@ class PlanSpec(Input):
                     raise ValueError("A protection prerequisite only applies to scale-ins")
                 if step.module == "add" and step.intent.order_type not in {"buy", "sell"}:
                     raise ValueError("Adds require a protected market order")
-                if step.exit_scope and (step.module != "exit" or len(set(step.targets)) < (1 if step.portions else 2)):
+                if step.exit_scope and (step.module != "exit" or len(set(step.targets)) < (
+                        1 if step.portions or step.id in groups or step.condition.kind == "net_profit" else 2)):
                     raise ValueError("Selected-position exits need at least two distinct targets")
                 if step.target_lots and (not step.exit_scope or
                         set(step.target_lots) != set(step.targets) or
@@ -684,7 +702,7 @@ class PlanSpec(Input):
                     raise ValueError("Scale-in requires confirmed trend crossing and protected original position")
             elif step.condition.managed_exit and (step.module != ("protection" if trail else "exit") or not step.intent.position_step
                     or (step.condition.kind == "net_profit" and not step.exit_scope)
-                    or (step.condition.kind == "after_bars" and step.targets)):
+                    or (step.condition.kind == "after_bars" and step.targets and not step.exit_scope)):
                 raise ValueError("Managed exit requires an approved compatible position scope")
             if (step.condition.managed_exit and step.condition.managed_exit.execute_at is not None
                     and step.condition.managed_exit.execute_at >= self.expires_at):

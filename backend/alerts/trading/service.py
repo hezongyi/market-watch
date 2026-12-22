@@ -643,6 +643,10 @@ def plan_view(db, row, *, with_broker_review=True):
             if waiting and row.state in {"active", "paused_entries"} and not any(c.state in ACTIVE for c in commands):
                 review["watch"]["next"] = (waiting["label"] if waiting.get("trigger_kind") else
                     f"{waiting['side']} {waiting['comparison']} {waiting['level']} · {waiting['label']}")
+        if managed and row.state in {"active","paused_entries"} and not any(c.state in ACTIVE for c in commands):
+            from .group_exit import next_exit
+            if summary_text := next_exit(db, row, approved.spec, conditions):
+                review["watch"]["next"] = summary_text
         if row.state in {"active", "paused_entries"} and any(
                 c.state in {"rejected", "expired"} and c.step_id in {
                     s["id"] for s in approved.spec["steps"] if s["intent"].get("position_step")}
