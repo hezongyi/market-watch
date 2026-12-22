@@ -1,3 +1,4 @@
+import { displayDecimal, money } from "./format";
 import { useEffect, useState } from "react";
 import { displayTime } from "../displayTime";
 import type { trading } from "./trading";
@@ -6,9 +7,8 @@ export function entryEstimate(preview: Awaited<ReturnType<typeof trading.preview
   const first = preview.steps?.[0];
   const dynamic = first?.estimated_at;
   const unavailable = first?.estimate_unavailable;
-  const risk = first?.worst_risk && Number(first.worst_risk);
   return [
-    first?.worst_risk && `预计 ${first.lots} 手 · 风险 ${Number(risk).toFixed(2)} USD`,
+    first?.lots && first.worst_risk && `预计 ${displayDecimal(first.lots, 2)} 手 · 风险 ${money(first.worst_risk)} USD`,
     dynamic && first.reference_end && `参考柱收盘 ${displayTime(first.reference_end,true)}`,
     dynamic && first.worst_risk && `按触发价估算于 ${displayTime(dynamic,true)}，执行时重算`,
     unavailable && (["GROUP_RISK_LIMIT","RISK_LIMIT","ACCOUNT_RISK_LIMIT"].includes(unavailable)

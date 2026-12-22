@@ -101,7 +101,7 @@ const server = http.createServer(async (req, res) => {
     return json({plan_id:'plan-entry', issues: [], version: 1, approved_version: null, digest: 'a'.repeat(64),
       review_digest: 'd'.repeat(64), immediate: ['entry'], ticket: '', lots: '', entry: '', initial_sl: '',
       steps: [{step_id: 'entry', state: 'pending', module: 'entry', ...(savedPlan.spec.steps[0].condition?.capture ?
-        {estimated_at:now, reference_end:now-3600000, lots:'0.02', worst_risk:'9.72600'}:{})}]});
+        {estimated_at:now, reference_end:now-3600000, lots:'0.020000000', worst_risk:'9.72500'}:{})}]});
   }
   if (url.pathname === '/api/trading/preview') {
     const spec = savedPlan.spec;
