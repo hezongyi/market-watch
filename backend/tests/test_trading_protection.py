@@ -65,3 +65,113 @@ def test_dispatch(database, account_id, monkeypatch, policy, expected):
         frame = bridge.dispatch(db, acct, 1)
         assert Decimal(frame["payload"]["sl"]) == Decimal(expected)
         assert not bridge.dispatch(db, acct, 1)
+
+
+def test_portions():
+    from alerts.trading.portions import quantities
+    rule = dict(lot_step="0.01", lot_min="0.01", lot_max="100")
+    def parts(lots):
+        return quantities(Decimal(lots), 3, rule)
+    assert list(map(sum, zip(parts(".30"), parts(".40"), strict=True))) == list(map(Decimal, [".23",".23",".24"]))
+    assert parts(".05") == list(map(Decimal, [".01",".01",".03"]))
+    with pytest.raises(CapabilityError):
+        parts(".02")
+
+
+def test_portion_execution(database, account_id, monkeypatch, tmp_path):
+    from alerts import history_retention
+    from alerts.trading import models as m
+    from sqlalchemy import select
+    from test_trading_management import roundtrip
+
+    from adapters.mt4.agent.mock import MockTerminal
+
+    monkeypatch.setattr(history_retention, "lock_reference_values", lambda *a, **k: None)
+    monkeypatch.setattr(market_basis, "sources", lambda db, acct, symbols: {
+        "EURUSD": dict(composite_id="mt4-btc:test", revision_id="rev", calendar="utc0")})
+    monkeypatch.setattr(market_basis, "reference_quote", lambda db, acct, sym, binding, at: acct.snapshot["quotes"][sym])
+    steps = [dict(id=f"exit{i}", module="exit", portions=3, trigger="p0", targets=["p0","p1"],
+                  exit_scope="selected_positions", condition=dict(kind="at_or_above",source="mt4_r_v1",threshold=str(i)),
+                  intent=action("p0",action="close")) for i in range(2,7)]
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        initial, plan = install(db, acct, [position("10","0.30"),position("20","0.40")], steps)
+    totals = []
+    for i in range(6):
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            quote(acct,"1.0907" if i==0 else "1.0800" if i==1 else "1.1000")
+            management.tick(db, acct)
+            assert len(list(db.scalars(select(m.Event).where(m.Event.kind=="portion_reserved")))) == (2 if i==0 else 3)
+        terminal = MockTerminal(tmp_path/"batch.db", initial)
+        frame, _ = roundtrip(database, account_id, terminal)
+        totals.append(Decimal(frame["payload"]["lots"]))
+        terminal.close()
+    assert [sum(totals[i:i+2]) for i in (0,2,4)] == list(map(Decimal, [".23",".23",".24"]))
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        management.tick(db, acct)
+        assert not bridge.dispatch(db, acct, 1)
+        assert not [p for p in db.scalars(select(m.Position)) if p.status!="closed"]
+
+
+def test_sma9_admission(database,account_id):
+    from types import SimpleNamespace
+
+    from alerts.storage import Preference
+    from alerts.trading.boundaries import admission_key, require
+    from alerts.trading.entry_signal import sma_pair
+    from alerts.trading.schemas import Condition
+    from test_trading_entry_signal import BAR
+    bars = [dict(BAR,start=i,end=i+1,open=i+1,high=i+1,low=i+1,close=i+1) for i in range(10)]
+    with pytest.raises(CapabilityError):
+        sma_pair(bars[:9],9)
+    assert sma_pair(bars,9)==(5,6)
+    with database.begin() as db:
+        acct = service.account(db,account_id)
+        step = SimpleNamespace(condition=Condition(kind="boundary_v1",source="managed_exit_v1",
+            managed_exit=dict(candle=dict(composite_id="eur",revision_id="v1",calendar="ny17",timeframe="H4"),
+                boundary=dict(basis="sma9_v1",direction="below",confirmation="touch",stop="entry"))),
+            module="protection",intent=SimpleNamespace(symbol="EURUSD"),defensive=None)
+        evidence = dict(verified=True,receipt="demo",replay=True)
+        db.add(Preference(key=f"entry-indicator:sma20_v1:{acct.id}:v1:EURUSD:H4",value=evidence))
+        with pytest.raises(CapabilityError):
+            require(db,acct,step)
+        db.add(Preference(key=admission_key(acct,"v1","EURUSD","H4","protection","touch"),value=evidence))
+        db.flush()
+        require(db,acct,step)
+        step.condition.managed_exit.boundary.confirmation="close"
+        with pytest.raises(CapabilityError):
+            require(db,acct,step)
+
+
+def test_retest_restart():
+    from json import dumps, loads
+
+    from alerts.trading.boundaries import advance, crossing
+    from alerts.trading.schemas import Boundary
+    assert crossing("touch",-1,0) and not crossing("cross",-1,0)
+    assert crossing("cross",0,1) and not crossing("touch",0,1)
+    policy = Boundary(basis="trend",direction="above",confirmation="retest")
+    def run(state, at, price, elapsed=0):
+        return advance(policy, state, started=0, bar=dict(end=100,close="2"), prior=dict(close="1"),
+                       level=Decimal("1.5"),live_level=Decimal("1.5"),previous=Decimal("1.5"),
+                       quote=dict(observed_at=at,bid=price),side="bid",elapsed=elapsed)
+    state, hit = run({},100,"1.4")
+    assert not hit and state["armed"]==100
+    state,hit = run(loads(dumps(state)),200,"1.6")
+    assert not hit
+    assert run(state,300,"1.5")[1]
+    assert not run(state,300,"1.5",3)[1]
+    assert not run(state,100000,"1.4")[1]
+
+
+def test_exact_third():
+    from types import SimpleNamespace
+
+    from alerts.trading.exits import fractional_lots
+    rule = dict(lot_step="0.01",lot_min="0.01")
+    def amount(fraction):
+        return fractional_lots(Decimal(".30"),Decimal(".30"),SimpleNamespace(original_fraction=fraction),rule)
+    assert amount("1/3")==Decimal(".10")
+    assert amount("0.33")==Decimal(".09")

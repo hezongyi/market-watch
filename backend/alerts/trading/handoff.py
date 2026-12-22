@@ -156,6 +156,8 @@ def prior_rules(db, acct, pos, grant, selected=None, *, for_management_rules=Fal
     interrupted = set()
     steps_by_id = {step.id: step for step in spec.steps}
     for key,e in states.items():
+        if e.get("portion") and not e.get("consumed"):
+            fail("RECONCILIATION_REQUIRED", "分批尚有未核对的份额")
         if not e.get("exit_triggered") or e.get("consumed") or key in settled:
             continue
         step = steps_by_id.get(key)

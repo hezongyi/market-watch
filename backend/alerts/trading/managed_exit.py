@@ -120,6 +120,10 @@ def evaluate(db, acct, step, anchor, at, *, orders=(), since=None):
     condition, trigger = step.condition, step.condition.managed_exit
     kind = condition.kind
     evidence = {"source": "managed_exit_v1", "kind": kind}
+    if kind == "boundary_v1":
+        from .boundaries import require
+        require(db, acct, step)
+        return None  # Preview cannot consume or arm an approved crossing.
     if kind == "net_profit":
         if not orders:
             return None
@@ -239,6 +243,9 @@ def trail_candidate(db, acct, plan, step, at):
     if not quote or not 0 <= at - quote["observed_at"] <= FRESH_MS:
         fail("QUOTE_STALE", "等待新鲜券商报价")
     identity = digest([step.rule_id, pos.id])
+    if step.condition.kind == "boundary_v1":
+        from .boundaries import tighten
+        return tighten(db, acct, plan, step, pos, order, contract(acct, step.intent), identity, at)
     if step.condition.kind == "protection_v1":
         from .protection import candidate
         return candidate(db, acct, plan, step, pos, order, contract(acct, step.intent), identity, at)
@@ -294,7 +301,7 @@ def submit_trail(db, acct, plan, spec, step, evidence, at):
     except CapabilityError as error:
         if error.code not in {"PROTECTION_DISTANCE", "ALREADY_PROTECTED"}:
             raise
-        if step.condition.kind == "protection_v1" and error.code == "PROTECTION_DISTANCE":
+        if step.condition.kind in {"protection_v1","boundary_v1"} and error.code == "PROTECTION_DISTANCE":
             remember_trail(db, plan, step, {**evidence, "state": "waiting", "reason": error.code})
             return None
         event(db, acct, "trail_preserved", {**evidence, "reason": error.code}, key=key, plan_id=plan.id)

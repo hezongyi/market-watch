@@ -2,6 +2,7 @@
 
 import re
 from decimal import Decimal
+from fractions import Fraction
 from typing import Annotated, Literal
 
 from pydantic import BeforeValidator, Field, model_validator
@@ -148,7 +149,7 @@ class Action(Input):
     expected_identity: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     expected_order_hash: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     position_step: str | None = Field(default=None, max_length=40)
-    original_fraction: Price | None = None
+    original_fraction: Price | Literal["1/3", "2/3"] | None = None
     close_remaining: bool = False
     small_share_policy: Literal["skip_entry", "close_remaining"] = "skip_entry"
     lots: Price | None = None
@@ -188,7 +189,7 @@ class Action(Input):
         if self.position_step and (self.ticket or self.expected_order_hash or self.action not in {"close", "modify", "cancel"}):
             raise ValueError("Managed position references cannot supply a ticket or open/cancel action")
         if self.original_fraction is not None and (self.action != "close" or not self.position_step or
-                                                   not 0 < Decimal(self.original_fraction) <= 1):
+                                                   not 0 < Fraction(self.original_fraction) <= 1):
             raise ValueError("Original fraction is only valid for a managed close, in (0,1]")
         if self.small_share_policy != "skip_entry" and self.original_fraction is None:
             raise ValueError("A fallback applies only to a fractional exit")
@@ -287,7 +288,30 @@ class StopProtection(Input):
         return self
 
 
+class Boundary(Input):
+    basis: Literal["trend", "sma9_v1", "price"]
+    direction: Literal["above", "below"]
+    confirmation: Literal["touch", "cross", "close", "retest"]
+    price: Price | None = None
+    retest_bars: int = Field(default=3, ge=1, le=12)
+    stop: Literal["entry", "fixed", "lock"] | None = None
+    target: Price | None = None
+
+    @model_validator(mode="after")
+    def valid(self):
+        if (self.basis == "price") != (self.price is not None) or (self.price and Decimal(self.price)<=0):
+            raise ValueError("Only price boundaries accept a positive price")
+        if (self.stop in {"fixed","lock"}) != (self.target is not None) or (self.target and Decimal(self.target)<=0):
+            raise ValueError("Expected positive stop target")
+        if self.basis == "sma9_v1" and self.confirmation not in {"touch","close"}:
+            raise ValueError("Unsupported indicator purpose")
+        if self.basis == "price" and self.confirmation != "close":
+            raise ValueError("Only confirmed prices require a candle")
+        return self
+
+
 class ManagedExitTrigger(Input):
+    boundary: Boundary | None = Field(default=None, exclude_if=lambda v:v is None)
     protection: StopProtection | None = Field(default=None, exclude_if=lambda v: v is None)
     candle: ExitCandleSource | None = None
     execute_at: int | None = Field(default=None, gt=0)
@@ -345,7 +369,7 @@ class Condition(Input):
     market: MarketBinding | None = None
     signal: PriceSignal | None = None
     kind: Literal["price_signal", "at_or_above", "at_or_below", "immediate", "cross_above", "cross_below", "expiry", "drawing_cross", "candle_capture",
-                  "close_above", "close_below", "at_time", "after_bars", "line_above", "line_below", "net_profit", "trail_after_r", "protection_v1"] = "immediate"
+                  "close_above", "close_below", "at_time", "after_bars", "line_above", "line_below", "net_profit", "trail_after_r", "protection_v1", "boundary_v1"] = "immediate"
     # Execution quotes are a distinct, explicitly approved rule version.
     source: Literal["price_signal_v1", "mt4_exit_v1", "mt4_bid_v1", "mt4_r_v1", "composite_atr03_h4_v1", "chart_alert_v1", "candle_capture_v1",
                     "managed_exit_v1"] = "mt4_bid_v1"
@@ -357,17 +381,21 @@ class Condition(Input):
 
     @model_validator(mode="after")
     def threshold_required(self):
-        if self.market and self.kind not in {"protection_v1", "at_or_above", "at_or_below", "trail_after_r"}:
+        if self.market and self.kind not in {"boundary_v1", "protection_v1", "at_or_above", "at_or_below", "trail_after_r"}:
             raise ValueError("Unexpected market binding")
         if (self.kind == "price_signal") != bool(self.signal) or (self.source == "price_signal_v1") != bool(self.signal):
             raise ValueError("Expected versioned price signal")
         if self.signal and self.threshold is not None:
             raise ValueError("Signal threshold is calculated by the server")
-        managed = self.kind in {"close_above", "close_below", "at_time", "after_bars", "line_above", "line_below", "net_profit", "trail_after_r", "protection_v1"}
+        managed = self.kind in {"close_above", "close_below", "at_time", "after_bars", "line_above", "line_below", "net_profit", "trail_after_r", "protection_v1", "boundary_v1"}
         if managed != (self.source == "managed_exit_v1") or managed != (self.managed_exit is not None):
             raise ValueError("Managed exits require an explicit versioned trigger")
         if self.managed_exit:
             trigger = self.managed_exit
+            if (self.kind == "boundary_v1") != bool(trigger.boundary):
+                raise ValueError("Expected explicit boundary")
+            if trigger.boundary and trigger.window_minutes != 30:
+                raise ValueError("Boundary execution window is fixed")
             policy = trigger.protection
             if (self.kind == "protection_v1") != bool(policy):
                 raise ValueError("Protection requires its versioned policy")
@@ -385,7 +413,7 @@ class Condition(Input):
                     or bool(trigger.after_bars) != (self.kind == "after_bars")
                     or (trigger.below_r is not None and self.kind != "after_bars")):
                 raise ValueError("Trigger fields must match the managed exit condition")
-            line = self.kind in {"line_above", "line_below"}
+            line = self.kind in {"line_above", "line_below"} or bool(trigger.boundary and trigger.boundary.basis=="trend")
             if line != bool(trigger.points) or (line and (len(trigger.points) != 2
                     or trigger.points[0].start >= trigger.points[1].start
                     or any(Decimal(p.price) <= 0 for p in trigger.points))):
@@ -420,6 +448,8 @@ class Condition(Input):
 
 
 class Step(Input):
+    portions: int | None = Field(default=None, ge=2, le=10, exclude_if=lambda v: v is None)
+    defensive: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
     requires_break_even: bool = False
     module: Literal["entry", "protection", "add", "exit"] | None = None
     rule_id: Identifier | None = None
@@ -467,25 +497,30 @@ class TemplateSource(Input):
 
 
 class ManagementRule(Input):
+    portions: int | None = Field(default=None, ge=2, le=10, exclude_if=lambda v:v is None)
+    defensive: Literal[True] | None = Field(default=None, exclude_if=lambda v:v is None)
     unit: Literal["r", "above", "below"] | None = None
     value: Price | None = None
-    action: Literal["be", "stop", "part", "fixed", "all", "broker_tp", "trail"]
+    action: Literal["be", "stop", "part", "fixed", "all", "broker_tp", "trail", "portion", "third"]
     percent: str = ""
     stop: Price | None = None
     tp: Price | None = None
     lots: Price | None = None
-    managed_kind: Literal["close_above", "close_below", "at_time", "after_bars", "line_above", "line_below", "net_profit", "trail_after_r", "protection_v1"] | None = None
+    managed_kind: Literal["close_above", "close_below", "at_time", "after_bars", "line_above", "line_below", "net_profit", "trail_after_r", "protection_v1", "boundary_v1"] | None = None
     managed_exit: ManagedExitTrigger | None = None
 
     @model_validator(mode="after")
     def valid_action(self):
         if (self.managed_kind or self.managed_exit):
-            if (self.action == "trail") != (self.managed_kind in {"trail_after_r", "protection_v1"}) or self.action not in {"part", "fixed", "all", "trail"}:
+            stop = bool(self.managed_exit and self.managed_exit.boundary and self.managed_exit.boundary.stop)
+            if (self.action == "trail") != (self.managed_kind in {"trail_after_r", "protection_v1"} or stop) or self.action not in {"part", "fixed", "all", "trail", "portion", "third"}:
                 raise ValueError("Managed exit conditions require a close action")
             Condition(kind=self.managed_kind, source="managed_exit_v1", managed_exit=self.managed_exit,
                       threshold=self.value)
         elif self.action != "broker_tp" and (not self.unit or self.value is None or Decimal(self.value) <= 0):
             raise ValueError("Management threshold must be positive")
+        if (self.action == "portion") != bool(self.portions):
+            raise ValueError("Expected shared count")
         if self.action == "stop" and (self.stop is None or Decimal(self.stop) <= 0):
             raise ValueError("Protective stop must be positive")
         if self.action == "broker_tp" and (self.tp is None or Decimal(self.tp) <= 0):
@@ -597,7 +632,7 @@ class PlanSpec(Input):
                     raise ValueError("A protection prerequisite only applies to scale-ins")
                 if step.module == "add" and step.intent.order_type not in {"buy", "sell"}:
                     raise ValueError("Adds require a protected market order")
-                if step.exit_scope and (step.module != "exit" or len(set(step.targets)) < 2):
+                if step.exit_scope and (step.module != "exit" or len(set(step.targets)) < (1 if step.portions else 2)):
                     raise ValueError("Selected-position exits need at least two distinct targets")
                 if step.target_lots and (not step.exit_scope or
                         set(step.target_lots) != set(step.targets) or
@@ -630,7 +665,12 @@ class PlanSpec(Input):
                         or Decimal(step.intent.tp) < 0 or step.intent.position_step in broker_tp_targets):
                     raise ValueError("Broker TP requires one immediate TP-only action per approved position")
                 broker_tp_targets.add(step.intent.position_step)
-            trail = step.condition.kind in {"trail_after_r", "protection_v1"}
+            boundary = step.condition.managed_exit.boundary if step.condition.managed_exit else None
+            trail = step.condition.kind in {"trail_after_r", "protection_v1"} or bool(boundary and boundary.stop)
+            if boundary and (step.intent.action=="modify") != bool(boundary.stop):
+                raise ValueError("Boundary must identify its authorized action")
+            if boundary and boundary.stop and step.intent.sl is not None:
+                raise ValueError("Stop comes from the approved boundary")
             if step.condition.kind == "protection_v1" and (self.schema_version != 2 or step.intent.sl is not None
                     or step.intent.action != "modify" or step.targets):
                 raise ValueError("Protection computes the stop for one managed position")
@@ -687,7 +727,9 @@ class PlanSpec(Input):
                     raise ValueError("Position reference must name an earlier approved opening step")
                 if entries[ref] != step.intent.symbol:
                     raise ValueError("Exit symbol must match its opening step")
-            if step.intent.action == "close" and not (
+            if step.defensive and (step.module != "exit" or step.intent.action != "close"):
+                raise ValueError("Defensive exits must use an authorized close")
+            if step.intent.action == "close" and not (step.portions or
                     (step.intent.lots is not None and Decimal(step.intent.lots) > 0) or
                     step.intent.original_fraction or step.intent.close_remaining or step.target_lots):
                 raise ValueError("Closing needs an approved quantity")
@@ -708,13 +750,15 @@ class PlanSpec(Input):
                     raise ValueError("Choose per-target fixed quantities or a shared fraction/remainder")
             if step.intent.original_fraction is not None:
                 for target in step.targets or [step.intent.position_step]:
-                    fractions[target] = fractions.get(target, Decimal(0)) + Decimal(step.intent.original_fraction)
+                    fractions[target] = fractions.get(target, Fraction(0)) + Fraction(step.intent.original_fraction)
                     if fractions[target] > 1:
                         raise ValueError("Original-position exit responsibilities cannot exceed one")
             if step.intent.lots is not None and step.intent.original_fraction is not None:
                 raise ValueError("Choose an explicit quantity or original fraction")
             if step.retain_broker_tp and step.module != "exit":
                 raise ValueError("Only an exit can explicitly keep existing broker TP")
+        from .portions import validate
+        validate(self)
         broker_levels = {step.intent.position_step: Decimal(step.intent.tp) for step in self.steps
                          if step.intent.position_step in broker_tp_targets and step.intent.tp is not None}
         entry_levels = {step.id: Decimal(step.intent.tp) for step in self.steps

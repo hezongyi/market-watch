@@ -38,7 +38,7 @@ type Watch = { next?: string; next_at?: number; current_sl?: string; status?: st
   trigger_bar_start?: number; ticket?: string; filled?: boolean; reason?: string; waiting_for?: string;
   protection_sl?: string; protection_status?: string; order_type?: string; expires_at?: number;
   cancelling?: boolean; cancel_command_id?: string };
-export type Step = { priority?:number; targets?:string[]; trigger?:string; exit_scope?:"selected_positions";
+export type Step = { portions?:number; defensive?:true; priority?:number; targets?:string[]; trigger?:string; exit_scope?:"selected_positions";
   target_lots?:Record<string,string>; retain_broker_tp?:boolean;
   requires_break_even?:boolean; rule_id?: string; module?: "entry" | "protection" | "add" | "exit"; id: string; after?: string;
   condition?: { entry_shape?: {basis?:"price"|"trend"|"sma20_v1"; direction?:string; trigger?:string;

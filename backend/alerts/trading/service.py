@@ -440,7 +440,8 @@ def state(db, acct, query=None):
         if btc:
             sources["BTCUSD"] = btc
     from .entry_signal import indicators
-    return {**account_summary(acct), "entry_indicators": indicators(db, acct, exit_sources), "capture_sources": sources, "exit_sources": exit_sources,
+    from .boundaries import catalog
+    return {**account_summary(acct), "stop_indicators":catalog(db,acct,exit_sources), "entry_indicators": indicators(db, acct, exit_sources), "capture_sources": sources, "exit_sources": exit_sources,
             "archive_first_year": int(first_order[:4]) if first_order else None,
             "direct_entry": direct_entry_info(db, acct),
             "observed_at": acct.observed_at,
@@ -724,6 +725,8 @@ def save_plan(db, acct, q):
         identify(db, row, spec)
     # Explicit source references also participate in normal history reclamation fences.
     for index, step in enumerate(q.spec.steps):
+        from .boundaries import require
+        require(db, acct, step)
         trigger = step.condition.managed_exit
         if trigger and trigger.candle:
             from ..history_retention import lock_reference_values

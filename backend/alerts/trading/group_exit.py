@@ -50,7 +50,7 @@ def awaiting_tp_clearance(db, acct, plan, spec, step):
 
 def preview(db, acct, spec, step, anchors, orders, at):
     alias = step.trigger
-    if (step.module != "exit" or not (step.intent.close_remaining or step.intent.original_fraction or step.target_lots) or not step.targets or
+    if (step.module != "exit" or not (step.portions or step.intent.close_remaining or step.intent.original_fraction or step.target_lots) or not step.targets or
             len(set(step.targets)) != len(step.targets) or alias not in anchors
             or step.intent.position_step != alias or alias not in step.targets
             or (step.condition.kind not in {"at_or_above","at_or_below"} and not step.condition.managed_exit) or step.after):
@@ -86,7 +86,11 @@ def preview(db, acct, spec, step, anchors, orders, at):
                         entry=anchors[key]["open_price"], current_tp=order["tp"], stop=order["sl"])
             if key in clearances and Decimal(order["tp"]) > 0:
                 item["requires_broker_tp_clear"] = clearances[key]
-            if step.intent.original_fraction:
+            if step.portions:
+                from .portions import quantities
+                item["schedule"] = [str(n) for n in quantities(Decimal(order["lots"]), step.portions, rule)]
+                item["lots"] = item["schedule"][0]
+            elif step.intent.original_fraction:
                 item["lots"]=str(fractional_lots(Decimal(anchors[key]["lots"]),Decimal(item["lots"]),step.intent,rule))
             elif key in step.target_lots:
                 item["lots"] = str(fixed_lots(Decimal(step.target_lots[key]), Decimal(item["lots"]), rule))
@@ -170,7 +174,17 @@ def freeze(db,acct,plan,spec,step,observation=None):
     pos = db.get(m.Position,anchor.evidence["position_id"])
     if pos.status=="closed" and (not step.exit_scope or step.condition.source=="mt4_r_v1"):
         return None
-    if not step.condition.managed_exit:
+    portion = None
+    if step.portions:
+        from .portions import next_reserved
+        queued = next_reserved(db, plan, spec)
+        if not queued or queued[0].id != step.id:
+            fail("SHARE_UNEXECUTABLE", "尚未预留本份")
+        portion = binding(step.id).evidence["portion"]
+        observation = portion["trigger"]
+        if now_ms() >= observation["execution_deadline"]:
+            fail("EXIT_WINDOW_MISSED", "本份已过执行窗口")
+    elif not step.condition.managed_exit:
         quote = acct.snapshot["quotes"].get(step.intent.symbol)
         if not quote or not 0 <= now_ms()-quote["observed_at"] <= 15000:
             return None
@@ -211,12 +225,18 @@ def freeze(db,acct,plan,spec,step,observation=None):
             fail("MANAGEMENT_CONFLICT","持仓组管理权已变化")
         check_existing_tp(step, verified_order(db,acct,member))
         quantity=Decimal(member.remaining_lots)
-        if step.intent.original_fraction:
+        if portion:
+            if quantity != Decimal(portion["expected"][member.id]):
+                fail("POSITION_CHANGED", "分批余量已改变")
+            quantity = fixed_lots(Decimal(portion["amounts"][member.id]), quantity, contract(acct, step.intent))
+        elif step.intent.original_fraction:
             quantity=fractional_lots(Decimal(member.anchor["lots"]),quantity,step.intent,contract(acct,step.intent))
         elif alias in step.target_lots:
             quantity = fixed_lots(Decimal(step.target_lots[alias]), quantity, contract(acct, step.intent))
         members.append(dict(close_lots=str(quantity),alias=alias,position_id=member.id,ticket=member.ticket,
                             lots=member.remaining_lots,generation=grant.generation,state="unsent"))
+    if portion and len(members) != len(portion["amounts"]):
+        fail("POSITION_CHANGED", "缺少分批持仓")
     if not (members or pending_entries):
         return None
     members.sort(key=lambda item:item["position_id"])
@@ -231,6 +251,8 @@ def freeze(db,acct,plan,spec,step,observation=None):
         row = m.ConditionState(plan_id=plan.id,version=plan.approved_version,step_id=step.id)
         db.add(row)
     row.evidence = dict(trigger=observation,targets=members,exit_triggered=True)
+    if portion:
+        row.evidence = {**row.evidence, "portion": portion}
     if pending_entries:
         row.evidence = {**row.evidence, "pending_entries": pending_entries}
     event(db,acct,"group_exit_started",{"step_id":step.id,**row.evidence},plan_id=plan.id)
@@ -280,6 +302,9 @@ def advance(db,acct,plan,spec,step,row):
     for item in items:
         pid = item["position_id"]
         key = digest([plan.id,plan.approved_version,step.rule_id,pid])
+        if step.portions:
+            part = row.evidence["portion"]
+            key = digest([acct.id, part["scope"], part["number"], pid])
         child = "flat_"+key[:32]
         cmd = db.scalar(select(m.Command).where(m.Command.plan_id==plan.id,
             m.Command.version==plan.approved_version,m.Command.step_id==child))
@@ -309,7 +334,9 @@ def advance(db,acct,plan,spec,step,row):
                 Decimal(pos.remaining_lots)!=Decimal(item["lots"])):
             fail("MANAGEMENT_CONFLICT","逐笔退出范围已变化")
         updates = {"position_step": item["alias"]}
-        if step.target_lots:
+        if step.portions:
+            updates["lots"] = item["close_lots"]
+        elif step.target_lots:
             updates["lots"] = step.target_lots[item["alias"]]
         intent = step.intent.model_copy(update=updates)
         payload = resolve_position(db,acct,plan.id,plan.approved_version,intent)

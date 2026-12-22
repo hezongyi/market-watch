@@ -165,9 +165,9 @@ def validate(db,acct,spec,at,result, *, configuration_only=False):
             fail("UNSUPPORTED_RULE","入场后的规则须绑定同一合约和明确到价条件")
         if step.targets:
             if (step.module!="exit" or step.trigger not in entry_ids or step.intent.position_step!=step.trigger
-                    or step.after or (not spec.split_entry and set(step.targets)!=(entry_ids | adds))
+                    or step.after or (not spec.split_entry and not step.portions and set(step.targets)!=(entry_ids | adds))
                     or (spec.split_entry and (not step.exit_scope or not set(step.targets) <= entry_ids | adds))
-                    or not (intent.original_fraction or intent.close_remaining or step.target_lots)):
+                    or not (step.portions or intent.original_fraction or intent.close_remaining or step.target_lots)):
                 fail("GROUP_SCOPE","请明确本次入场及加仓的全部退出目标")
         elif step.module=="add":
             if (step.trigger not in entry_ids or intent.position_step or intent.order_type!=entry_side or not spec.add_deadline

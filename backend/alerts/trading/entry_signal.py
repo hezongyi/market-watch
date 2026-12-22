@@ -332,17 +332,17 @@ def observe_capture_close(db, acct, plan, spec, step, started, at, state):
     state["next_check"] = capture_period(at, source.timeframe, source.calendar)[1]
 
 
-def sma_pair(bars):
+def sma_pair(bars, period=20):
     from ..chart_indicators import calculate
 
-    if len(bars) < 21:
-        fail("ANALYSIS_INPUT_PENDING", "等待 SMA20 连续两个有效值")
-    outputs = calculate(bars[-21:], {"name": "SMA", "params": {"period": 20}})["series"][0]["values"]
+    if len(bars) < period+1:
+        fail("ANALYSIS_INPUT_PENDING", f"等待 SMA{period} 连续两个有效值")
+    outputs = calculate(bars[-period-1:], {"name": "SMA", "params": {"period": period}})["series"][0]["values"]
     if any(row["value"] is None for row in outputs[-2:]):
         fail("ANALYSIS_INPUT_PENDING", "均线输入不连续")
     # Preserve shared indicator gap checks, but compare exact decimal prices.
-    closes = [Decimal(str(bar["close"])) for bar in bars[-21:]]
-    return sum(closes[:-1]) / 20, sum(closes[1:]) / 20
+    closes = [Decimal(str(bar["close"])) for bar in bars[-period-1:]]
+    return sum(closes[:-1]) / period, sum(closes[1:]) / period
 
 
 def curve(db, source, symbol, at):

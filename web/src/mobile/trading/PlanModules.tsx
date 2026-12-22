@@ -48,6 +48,7 @@ export function PlanRuleModule({ name, rules, change, open, onToggle, disabled, 
   const action = first && (first.action === "be" ? "保本" : first.action === "stop" ? "收紧止损"
     : first.managed_exit?.protection ? stopSummary(first.managed_exit.protection) : first.action === "trail" ? "移动保护" : first.action === "broker_tp" ? `券商止盈 ${first.tp ?? ""}`
     : first.action === "clear_tp" ? "清除券商止盈" : first.action === "fixed" ? `平 ${first.lots ?? "指定"} 手`
+    : first.action === "portion" ? `平 1 份 · 共 ${first.portions} 份` : first.action==="third"?"平原仓 1/3"
     : first.action === "part" ? `平原仓 ${first.percent || "…"}%` : "平清余仓");
   const condition = first?.managed_kind ? [triggerNames[first.managed_kind],first.managed_exit?.candle?.timeframe,first.value].filter(Boolean).join(" ")
     : first?.value && (first.unit === "r" ? `${first.value}R` : `${first.unit === "below" ? "≤" : "≥"} ${first.value}`);
@@ -57,7 +58,8 @@ export function PlanRuleModule({ name, rules, change, open, onToggle, disabled, 
       change={next => {
         let index = 0;
         const updated = rules.flatMap(rule => matches(rule) ? next.slice(index, ++index) : [rule]);
-        change([...updated, ...next.slice(index)]);
+        const count = next.find(r=>r.portions)?.portions;
+        change([...updated, ...next.slice(index)].map(r=>r.action==="portion" && count?{...r,portions:count}:r));
       }} />
   </PlanModule>;
 }

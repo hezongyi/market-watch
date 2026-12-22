@@ -31,16 +31,16 @@ export function restoreEntry(plan?:Plan) {
       scale.exitMode=i.close_remaining?"all":"half";
       continue;
     }
-    if (!c || step.targets?.length || step.trigger || step.priority || i.position_step!==entry.id ||
+    if (!c || (!step.portions && (step.targets?.length || step.trigger)) || step.priority || i.position_step!==entry.id ||
         (step.after && step.after!==entry.id) || (!c.managed_exit &&
         !["mt4_r_v1","mt4_exit_v1"].includes(c.source??"") && c.kind!=="immediate")) return;
     const action=i.action==="modify" && i.tp!=null && c.kind==="immediate" ? (Number(i.tp)?"broker_tp":"clear_tp")
-      : i.original_fraction?"part":i.close_remaining?"all":i.action==="close" && i.lots?"fixed":
+      : step.portions?"portion":i.original_fraction==="1/3"?"third":i.original_fraction?"part":i.close_remaining?"all":i.action==="close" && i.lots?"fixed":
       i.sl_policy==="entry_break_even_v1"?"be":i.sl_policy==="confirmed_trail_v1"?"trail":i.sl?"stop":undefined;
     if (!action) return;
-    rules.push({action,unit:c.source==="mt4_r_v1"?"r":c.kind==="at_or_below"?"below":"above",
+    rules.push({action,portions:step.portions,defensive:step.defensive,unit:c.source==="mt4_r_v1"?"r":c.kind==="at_or_below"?"below":"above",
       value:c.threshold,stop:i.sl,tp:i.tp,lots:i.lots,afterEntry:!!step.after,
-      percent:i.original_fraction?String(Math.round(Number(i.original_fraction)*100)):"",
+      percent:action==="part"?String(Number(i.original_fraction)*100):"",
       managed_kind:c.managed_exit?c.kind:undefined, managed_exit:c.managed_exit,retain_broker_tp:step.retain_broker_tp});
   }
   return {spec, scale, intent:entry.intent, signal:entry.condition?.signal, capture:entry.condition?.capture, rules};

@@ -9,10 +9,10 @@ import MobileSelect from "../MobileSelect";
 import ExitLinePicker from "./ExitLinePicker";
 import type { CaptureSource, Intent, ManagedExitTrigger, Step } from "./trading";
 
-export type Rule = { unit?: string; value?: string; action: string; percent: string; stop?:string; tp?:string; lots?:string; afterEntry?:boolean;
+export type Rule = { portions?:number; defensive?:true; unit?: string; value?: string; action: string; percent: string; stop?:string; tp?:string; lots?:string; afterEntry?:boolean;
   managed_kind?:string; managed_exit?:ManagedExitTrigger; retain_broker_tp?:boolean;
   targetTicket?:string; targetLabel?:string; group?:boolean; triggerTicket?:string; groupTickets?:string[]; targetLots?:Record<string,string> };
-export const isProtectionRule = (rule: Rule) => ["be","stop","trail"].includes(rule.action);
+export const isProtectionRule = (rule: Rule) => !!rule.defensive || ["be","stop","trail"].includes(rule.action);
 export type RuleContext = { source?:CaptureSource; symbol?:string; side?:string; currency?:string; legacyCapture?:boolean;
   targets?: {value:string;label:string}[] };
 
@@ -52,6 +52,8 @@ export function exitSteps(rules: Rule[], base: Pick<Intent, "symbol" | "rule_ver
       if (r.managed_kind === "at_time" && !trigger?.execute_at) throw new Error("请选择退出时间");
     }
     return { id: "manage_" + (i+1),
+      ...(r.defensive?{defensive:true as const}:{}),
+      ...(r.action==="portion"?{portions:r.portions??3,trigger:position_step,targets:[position_step],exit_scope:"selected_positions" as const}:{}),
       ...(r.afterEntry?{after:position_step}:{}),
       ...(r.retain_broker_tp ? {retain_broker_tp:true} : {}),
       condition: r.managed_kind ? {kind:r.managed_kind, source:"managed_exit_v1",
@@ -61,6 +63,8 @@ export function exitSteps(rules: Rule[], base: Pick<Intent, "symbol" | "rule_ver
       intent: r.action === "be" ? { ...shared, action: "modify", sl_policy: "entry_break_even_v1" }
         : r.action === "stop" ? { ...shared, action:"modify", sl:r.stop }
         : r.action === "trail" ? { ...shared, action:"modify", sl_policy:"confirmed_trail_v1" }
+        : r.action === "portion" ? {...shared, action:"close"}
+        : r.action === "third" ? {...shared, action:"close",original_fraction:"1/3"}
         : r.action === "all" ? { ...shared, action: "close", close_remaining: true }
         : r.action === "fixed" ? { ...shared, action: "close", ...(r.group ? {} : {lots:r.lots}) }
         : { ...shared, action: "close", original_fraction: String(Number(r.percent) / 100) } };
@@ -79,6 +83,8 @@ export default function PositionRules({rules, change, disabled, fixed=false, mod
       ...(source ? [{value:"lock",label:"锁定盈利 R"},{value:"cost",label:"覆盖已知费用"},
         {value:"distance",label:"固定距离跟踪"},{value:"candle",label:"K 线保护"}] : []),
       ...(rules.some(r=>r.managed_kind==="trail_after_r") ? [{value:"trail",label:"移动保护"}] : [])] : []),
+    ...(source ? [{value:"portion",label:"平 1 份"},{value:"third",label:"平原仓 1/3"}] : []),
+    ...(module==="protection" && source ? [{value:"part",label:"按原仓比例减仓"},{value:"fixed",label:"固定手数减仓"},{value:"all",label:"市价平余仓"}]:[]),
     ...(module !== "protection" ? [{value:"part",label:"按原仓比例平仓"}, {value:"fixed",label:"固定手数平仓"}, {value:"all",label:"平全部余仓"},
       ...(managed ? [{value:"broker_tp",label:"设置券商止盈"},
         ...(targets.length ? [{value:"clear_tp",label:"清除券商止盈"}] : [])] : [])] : []),
@@ -96,7 +102,7 @@ export default function PositionRules({rules, change, disabled, fixed=false, mod
       const trigger = r.managed_exit ?? {};
       const kind = r.managed_kind;
       const candle = trigger.candle;
-      const exit = ["all","part","fixed"].includes(r.action);
+      const exit = ["all","part","fixed","portion","third"].includes(r.action);
       const groupTargets = targets.filter(target => !r.groupTickets || r.groupTickets.includes(target.value));
       const usesCondition = !trigger.protection && !["broker_tp","clear_tp"].includes(r.action);
       const selectKind = (value:string) => {
@@ -110,19 +116,26 @@ export default function PositionRules({rules, change, disabled, fixed=false, mod
           ...(source ? candleKinds.filter(k=>k!=="trail_after_r").map(value=>({value,label:triggerNames[value]})) : []),
           ...(targets.length>1 ? [{value:"net_profit",label:triggerNames.net_profit}] : [])] : [])];
       const useAction = (action:string) => {
+        if (["all","part","fixed","portion","third"].includes(action)) {
+          update({action,defensive:module==="protection"?true:undefined,
+            portions:action==="portion"?rules.find(item=>item.portions)?.portions??3:undefined,
+            group:action==="portion" && targets.length>1?true:exit?r.group:false,
+            ...(!exit?{managed_kind:undefined,managed_exit:undefined,unit:"r",value:"1"}:{})});
+          return;
+        }
         if (source && (action==="lock" || action==="cost" || action==="distance" || action==="candle")) {
           const immediate = action==="distance" || action==="candle";
-          update({action:"trail",group:false,unit:undefined,value:immediate?"":"1",managed_kind:"protection_v1",
+          update({action:"trail",defensive:undefined,portions:undefined,group:false,unit:undefined,value:immediate?"":"1",managed_kind:"protection_v1",
             managed_exit:{...(action==="candle"?{candle:{...source,timeframe:"H4" as const}}:{}),
               protection:{mode:action,start:immediate?"immediate":"r",...(action==="lock"?{lock_r:"0.5"}:{}),
                 ...(action==="distance" && ["EURUSD","USDCAD"].includes(context?.symbol??"")?{distance:"0.00200"}:{})}}});
         } else if (action === "trail" && source) {
-          update({action, group:false, unit:undefined, value:"", managed_kind:"trail_after_r",
+          update({action, defensive:undefined,portions:undefined,group:false, unit:undefined, value:"", managed_kind:"trail_after_r",
             managed_exit:{candle:{...source,timeframe:"H4"}}});
-        } else if (["all","part","fixed"].includes(action) && exit) {
+        } else if (["all","part","fixed","portion","third"].includes(action) && exit) {
           update({action});
         } else {
-          update({action, group:false, managed_kind:undefined, managed_exit:undefined, unit:r.unit ?? "r", value:""});
+          update({action, defensive:undefined,portions:undefined,group:false, managed_kind:undefined, managed_exit:undefined, unit:r.unit ?? "r", value:""});
         }
       };
       return <section className="trading-step" key={i}>
@@ -132,6 +145,9 @@ export default function PositionRules({rules, change, disabled, fixed=false, mod
         </div>
         <div className="trading-field-pair">
           <MobileSelect label="执行动作" disabled={disabled} value={trigger.protection?.mode??r.action} onChange={useAction} items={actions} />
+          {r.action==="portion" && <MobileSelect label="共分几份" value={String(r.portions??3)} disabled={disabled}
+            items={Array.from({length:9},(_,n)=>({label:`分 ${n+2} 份`,value:String(n+2)}))}
+            onChange={value=>change(rules.map(old=>old.action==="portion"?{...old,portions:+value}:old))}/>}
           {trigger.protection && <StopFields rule={r} update={update} disabled={disabled} symbol={context?.symbol}/>}
           {usesCondition && <>
             {r.action !== "trail" && <MobileSelect label="触发条件" disabled={disabled} value={kind ?? r.unit ?? "r"}
@@ -171,7 +187,7 @@ export default function PositionRules({rules, change, disabled, fixed=false, mod
             pattern="[0-9]+([.][0-9]{1,10})?" value={r.lots??""} onChange={e=>update({lots:e.target.value})}/>}
           {r.action === "part" && <Input aria-label="原仓百分比" required placeholder="原仓 %" inputMode="numeric" pattern="[1-9][0-9]?" disabled={disabled}
             value={r.percent} onChange={e => update({percent:e.target.value})} />}
-          {exit && targets.length>1 && kind!=="after_bars" && <MobileSelect label="退出范围" value={r.group?"group":"individual"}
+          {exit && r.action!=="portion" && targets.length>1 && kind!=="after_bars" && <MobileSelect label="退出范围" value={r.group?"group":"individual"}
             items={[{value:"individual",label:"逐笔判断"},{value:"group",label:`整组 · 所选 ${groupTargets.length} 笔`}]}
             onChange={value=>update({group:value==="group"})} disabled={disabled||kind==="net_profit"} />}
           {exit && targets.length>0 && !kind && r.unit!=="r" && <label className="handoff-check">

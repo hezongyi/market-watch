@@ -1,0 +1,178 @@
+"""One reservation per confirmed condition, shared across defensive and target exits."""
+from decimal import Decimal
+
+from sqlalchemy import select
+
+from . import models as m
+from .domain import digest, fail
+from .exits import fixed_lots
+
+
+def quantities(lots, count, rule):
+    step = Decimal(rule["lot_step"])
+    unit = (lots // step // count) * step
+    remaining = lots
+    amounts = []
+    for i in range(count):
+        amount = fixed_lots(remaining if i == count - 1 else unit, remaining, rule)
+        amounts.append(amount)
+        remaining -= amount
+    return amounts
+
+
+def signal_key(step, positions):
+    body = step.condition.model_dump(exclude_none=True, exclude={"market"})
+    if step.condition.threshold:
+        body["threshold"] = format(Decimal(step.condition.threshold).normalize(), "f")
+    if step.condition.source == "mt4_r_v1":
+        body["reference"] = positions.get(step.trigger, step.trigger)
+    return digest(body)
+
+
+def validate(spec):
+    shared = [s for s in spec.steps if s.portions]
+    if not shared:
+        return
+    scope = set(shared[0].targets)
+    keys = set()
+    for step in spec.steps:
+        if step.portions:
+            if (spec.schema_version != 2 or not step.exit_scope or step.after or spec.split_entry
+                    or step.intent.action != "close" or step.intent.lots is not None or step.intent.close_remaining
+                    or step.intent.original_fraction or step.target_lots or step.portions != shared[0].portions
+                    or set(step.targets) != scope or step.condition.kind not in {
+                        "at_or_above", "at_or_below", "close_above", "close_below", "line_above", "line_below",
+                        "at_time", "net_profit", "boundary_v1"}):
+                raise ValueError("One explicit shared scope and quantity policy required")
+            key = signal_key(step, {})
+            if key in keys:
+                raise ValueError("Duplicate shared exit condition")
+            keys.add(key)
+        elif step.intent.action == "close" and not step.intent.close_remaining and (
+                scope.intersection(step.targets or [step.intent.position_step])):
+            raise ValueError("Shared portions overlap an independent partial close")
+        elif step.module == "add" and step.id in scope:
+            raise ValueError("Add new holdings only after approval of their actual quantity")
+
+
+def reserve(db, acct, plan, spec, hits, at):
+    """Caller holds the account transaction lock. Unique event keys fence concurrent workers."""
+    from .order_target import contract
+    from .revisions import owner
+    from .service import event
+
+    if not hits:
+        return
+    first = hits[0][0]
+    positions = {}
+    for alias in first.targets:
+        state = db.get(m.ConditionState, (plan.id, plan.approved_version, alias))
+        if not state or not state.evidence.get("position_id") or state.evidence.get("transferred_to"):
+            return
+        positions[alias] = state.evidence["position_id"]
+    members = sorted(positions.values())
+    if len(set(members)) != len(members):
+        fail("MANAGEMENT_CONFLICT", "重复分批持仓")
+    scope = digest(members)
+    prefix = "portion:" + scope + ":"
+    existing = [e.payload for e in db.scalars(select(m.Event).where(
+        m.Event.account_id == acct.id, m.Event.source_key.startswith(prefix)))]
+    used = {item["signal_key"] for item in existing}
+    if existing and existing[0]["count"] != first.portions:
+        fail("SHARE_UNEXECUTABLE", "已有分批进度，须核对余仓后再调整")
+    if len(existing) >= first.portions:
+        return
+    rule = contract(acct, first.intent)
+    baseline = existing[0]["baseline"] if existing else {}
+    for pid in members:
+        grant = owner(db, acct, pid)
+        pos = db.get(m.Position, pid)
+        if not grant or grant.plan_id != plan.id or grant.version != plan.approved_version or pos.status == "closed":
+            fail("MANAGEMENT_CONFLICT", "须核实分批范围和管理权")
+        baseline.setdefault(pid, pos.remaining_lots)
+    schedule = {pid: quantities(Decimal(lots), first.portions, rule) for pid, lots in baseline.items()}
+    index = {s.id: i for i, s in enumerate(spec.steps)}
+    for step, hit in sorted(hits, key=lambda pair: (
+            pair[1]["observed_at"], index[pair[0].id], pair[0].rule_id)):
+        if len(used) >= step.portions:
+            break
+        key = signal_key(step, positions)
+        if key in used:
+            continue
+        stamp = hit["observed_at"]
+        deadline = min(spec.expires_at, hit.get("execution_deadline", stamp + 30000))
+        if not stamp <= at < deadline:
+            continue
+        number = len(used) + 1
+        ticket = dict(scope=scope, count=step.portions, number=number, signal_key=key, baseline=baseline,
+                      amounts={pid: str(parts[number-1]) for pid, parts in schedule.items()},
+                      expected={pid: str(sum(parts[number-1:])) for pid, parts in schedule.items()},
+                      verified_at=at, trigger={**hit, "execution_deadline":deadline}, rule_id=step.rule_id)
+        event(db, acct, "portion_reserved", ticket, key=prefix+str(number), plan_id=plan.id)
+        row = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
+        if not row:
+            row = m.ConditionState(plan_id=plan.id, version=plan.approved_version, step_id=step.id, evidence={})
+            db.add(row)
+        row.evidence = {**row.evidence, "portion":ticket}
+        used.add(key)
+        db.flush()
+
+
+def next_reserved(db, plan, spec):
+    pending = []
+    for step in spec.steps:
+        if not step.portions:
+            continue
+        row = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
+        if row and not row.evidence.get("consumed") and (part := row.evidence.get("portion")):
+            pending.append((part["number"], step, part["trigger"]))
+    return min(pending, key=lambda p:p[0])[1:] if pending else None
+
+
+def collect(db, acct, plan, spec, at):
+    """Latch independent signals even while another portion awaits a broker reply."""
+    from ..capabilities.context import CapabilityError
+    from .group_exit import awaiting_tp_clearance
+    from .managed_exit import evaluate
+    from .market_basis import level_quote
+    from .position_watch import level_observation
+
+    hits = []
+    revision = db.get(m.Revision, (plan.id, plan.approved_version))
+    for step in spec.steps:
+        if not step.portions:
+            continue
+        row = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
+        if row and (row.evidence.get("portion") or row.evidence.get("consumed")):
+            continue
+        anchor = db.get(m.ConditionState, (plan.id, plan.approved_version, step.trigger))
+        if not anchor or not anchor.evidence.get("anchor") or anchor.evidence.get("transferred_to"):
+            continue
+        if awaiting_tp_clearance(db, acct, plan, spec, step):
+            continue
+        try:
+            if step.condition.kind == "boundary_v1":
+                from .boundaries import observe
+                hit = observe(db, acct, plan, step, anchor.evidence["anchor"], at)
+            elif step.condition.managed_exit:
+                orders = []
+                if step.condition.kind == "net_profit":
+                    from .handoff import verified_order
+                    for alias in step.targets:
+                        ref = db.get(m.ConditionState, (plan.id, plan.approved_version, alias))
+                        if ref and ref.evidence.get("position_id"):
+                            orders.append(verified_order(db, acct, db.get(m.Position, ref.evidence["position_id"])))
+                    if len(orders) != len(step.targets):
+                        continue
+                hit = evaluate(db, acct, step, anchor.evidence["anchor"], at, orders=orders, since=revision.approved_at)
+            else:
+                if not step.condition.market:
+                    fail("SOURCE_BINDING_CHANGED", "分批缺少获批自建行情")
+                quote = level_quote(db, acct, step, None, at)
+                hit = level_observation(anchor.evidence["anchor"], quote, step.condition)
+            if hit and not hit.get("consume") and hit["observed_at"] >= revision.approved_at:
+                hits.append((step, hit))
+        except CapabilityError as error:
+            if error.code not in {"QUOTE_STALE", "SOURCE_NOT_READY", "ANALYSIS_INPUT_PENDING", "EXIT_WINDOW_MISSED"}:
+                raise
+    reserve(db, acct, plan, spec, hits, at)

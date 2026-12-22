@@ -280,6 +280,21 @@ def tick(db, acct):
         evidence = state.evidence if state else {}
         reason = evidence.get("input_waiting") or "EXECUTION_NOT_READY"
         record(db, plan, reason=reason)
+    from .portions import collect, next_reserved
+    for plan in plans:
+        if plan.state not in {"active", "paused_entries"}:
+            continue
+        revision = db.get(m.Revision, (plan.id, plan.approved_version))
+        if not revision or not any(s.get("portions") for s in revision.spec["steps"]):
+            continue
+        try:
+            spec = PlanSpec.model_validate(revision.spec)
+            if at < spec.expires_at:
+                collect(db, acct, plan, spec, at)
+        except (ValidationError, CapabilityError) as error:
+            plan.state = "stopped"
+            event(db, acct, "management_blocked", {"reason":getattr(error,"code","invalid_approved_version")},
+                  plan_id=plan.id)
     if blocked:
         if inflight_id and not execution_blocked and not unknown:
             from .protection import observe_inflight
@@ -294,7 +309,7 @@ def tick(db, acct):
     new_captures = []
     waiting_entry = blocking(db, acct.id)
     for plan in plans:
-        if plan.state == "approved":
+        if plan.state in {"approved","stopped"}:
             continue
         preparation = preparations.get(plan.id)
         if plan.state == "expired" and preparation and not db.scalar(select(m.Command.id).where(
@@ -356,7 +371,7 @@ def tick(db, acct):
                     m.Command.generation.is_not(None)).limit(1)):
                 new_captures.append((plan, spec, capture))
                 continue
-            coordinated = any(s.condition.kind == "protection_v1" for s in spec.steps)
+            coordinated = any(s.condition.kind in {"protection_v1","boundary_v1"} or s.portions for s in spec.steps)
             sent, state = check_capture(db, acct, plan, spec, capture, defer_stop=coordinated)
             if sent:
                 return
@@ -368,12 +383,14 @@ def tick(db, acct):
         if pending_expiry is None:
             continue
         ready = []
+        if not ended and plan.state in {"active","paused_entries"} and (queued := next_reserved(db, plan, spec)):
+            ready.append(queued)
         if capture and coordinated and state.get("protection_status") == "candidate" and not state.get("waiting_for"):
             ready.append((capture, {"stop": state["protection_sl"]}))
         waiting, observed = None, None
         rule_checks = {}
         for step in spec.steps:
-            if step.condition.capture or (step.targets and (ended or plan.state not in {"active","paused_entries"})):
+            if step.portions or step.condition.capture or (step.targets and (ended or plan.state not in {"active","paused_entries"})):
                 continue
             key = (plan.id, plan.approved_version, step.id)
             row = db.get(m.ConditionState, key)
@@ -436,13 +453,13 @@ def tick(db, acct):
                     if not current or at >= current["execution_deadline"]:
                         continue
             trigger = step.condition.managed_exit
-            if trigger and trigger.candle and not (row and row.evidence.get("exit_triggered")):
+            if trigger and trigger.candle and not trigger.boundary and not (row and row.evidence.get("exit_triggered")):
                 prior = row.evidence if row else {}
                 if 0 <= at - prior.get("checked_at", 0) < 5_000:
                     waiting = prior.get("waiting_reason") or waiting
                     continue
                 rule_checks[step.id] = {"checked_at": at, "waiting_reason": None}
-            if step.condition.kind in {"trail_after_r", "protection_v1"}:
+            if step.intent.sl_policy == "confirmed_trail_v1":
                 try:
                     current = trail_candidate(db, acct, plan, step, at)
                 except CapabilityError as error:
@@ -485,7 +502,12 @@ def tick(db, acct):
                                     fail("MANAGEMENT_CONFLICT", "持仓管理权已变化")
                                 orders.append(verified_order(db, acct, pos))
                     revision = db.get(m.Revision, (plan.id, plan.approved_version))
-                    current = evaluate(db, acct, step, original, at, orders=orders, since=revision.approved_at)
+                    if step.condition.kind == "boundary_v1":
+                        from .boundaries import observe
+                        current = observe(db, acct, plan, step, original, at)
+                        row = db.get(m.ConditionState, key)
+                    else:
+                        current = evaluate(db, acct, step, original, at, orders=orders, since=revision.approved_at)
                 except CapabilityError as error:
                     waiting = error.code
                     if step.id in rule_checks:
@@ -718,7 +740,7 @@ def tick(db, acct):
                 return
             continue
         try:
-            if step.condition.kind in {"trail_after_r", "protection_v1"}:
+            if step.intent.sl_policy == "confirmed_trail_v1":
                 if submit_trail(db, acct, plan, spec, step, current, now_ms()):
                     return
                 continue

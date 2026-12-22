@@ -27,7 +27,7 @@ def signature(step):
     for fields in [body["intent"], body["condition"]]:
         for key in ("threshold", "lots", "price", "sl", "tp", "max_spread", "max_deviation",
                     "max_loss_usd", "original_fraction"):
-            if fields.get(key) is not None:
+            if fields.get(key) is not None and "/" not in fields[key]:
                 fields[key] = format(Decimal(fields[key]).normalize(), "f")
     return digest(body)
 
@@ -64,7 +64,7 @@ def logical_signature(step, aliases):
     for fields in [body["intent"], body["condition"]]:
         for key in ("threshold", "lots", "price", "sl", "tp", "max_spread", "max_deviation",
                     "max_loss_usd", "original_fraction"):
-            if fields.get(key) is not None:
+            if fields.get(key) is not None and "/" not in fields[key]:
                 fields[key] = format(Decimal(fields[key]).normalize(), "f")
     return digest(body)
 
@@ -212,6 +212,11 @@ def check_action(acct, at, anchor, order, step, remaining, completed, check, res
     rule = contract(acct, step.intent)
     preserve = False
     broker_tp = step.intent.action == "modify" and step.intent.tp is not None
+    if step.condition.kind == "boundary_v1" and step.intent.action=="modify":
+        from .boundaries import require
+        require(db,acct,step)
+        check.update(state="waiting", stop=order["sl"], current_tp=order["tp"])
+        return remaining
     if step.condition.kind == "protection_v1":
         from .protection import review
         review(db, acct, step, anchor, order, rule, at, check)
@@ -578,6 +583,20 @@ def rule_details(plan, spec, commands, conditions, owned, snapshot, review):
         else:
             label = ("整组" if step.targets else "")+("平余仓" if step.intent.close_remaining else "减仓")
         fields = level_details(reference,step)
+        if step.condition.kind == "boundary_v1":
+            policy = step.condition.managed_exit.boundary
+            fields["boundary"] = fact.get("boundary",{})
+            label = {"trend":"趋势线", "price":"收盘价","sma9_v1":"SMA9"}[policy.basis] + (
+                "收紧止损" if policy.stop else label)
+        if step.portions:
+            label = f"平 1 份 · 共 {step.portions} 份"
+            if part := fact.get("portion"):
+                fields["portion"] = part
+                label = f"第 {part['number']}/{part['count']} 份"
+                if not fact.get("consumed"):
+                    state = "executing"
+        if step.defensive:
+            fields["defensive"] = True
         if fact.get("trail"):
             trail = dict(fact["trail"])
             modification = by_id.get(trail.get("command_id"))

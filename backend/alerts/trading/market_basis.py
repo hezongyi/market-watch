@@ -22,7 +22,7 @@ def bind_levels(db, acct, body, *, required):
     from .service import check_terminal
 
     steps = [s for s in body["steps"] if (s.get("condition") or {}).get("kind") in {
-        "at_or_above", "at_or_below", "trail_after_r", "protection_v1"}]
+        "at_or_above", "at_or_below", "trail_after_r", "protection_v1", "boundary_v1"}]
     if not steps:
         return
     choices = sources(db, acct, {s["intent"]["symbol"] for s in steps})
@@ -31,7 +31,7 @@ def bind_levels(db, acct, body, *, required):
         condition = step["condition"]
         selected = choices.get(symbol)
         if not selected:
-            if required or condition.get("market") or condition["kind"] == "protection_v1":
+            if required or step.get("portions") or condition.get("market") or condition["kind"] in {"protection_v1","boundary_v1"}:
                 fail("SOURCE_BINDING_CHANGED", "缺少唯一可用的自建行情，请检查品种绑定")
             continue
         if selected["composite_id"].startswith(PREFIX):
@@ -45,7 +45,7 @@ def bind_levels(db, acct, body, *, required):
         if condition.get("market") and condition["market"] != binding:
             fail("SOURCE_BINDING_CHANGED", "已选自建行情版本不匹配")
         candle = (condition.get("managed_exit") or {}).get("candle")
-        if condition["kind"] == "protection_v1" and candle and any(
+        if condition["kind"] in {"protection_v1","boundary_v1"} and candle and any(
                 candle[k] != binding[k] for k in ("revision_id", "calendar", "composite_id")):
             fail("SOURCE_BINDING_CHANGED", "保护周期与自建行情不一致")
         condition["market"] = binding
