@@ -3,8 +3,8 @@
 from decimal import Decimal as D
 
 from ..capabilities.context import CapabilityError
-from .entry_signal import periods
 from .inputs import candle_capture_bar
+from .scale_calendar import periods
 from .scale_math import boundary, fmt, levels
 from .scale_review import source
 
@@ -63,8 +63,15 @@ def replay(db, step, at, count, tick, last, gap, remaining, amounts):
     binding = source(step, "D1")
     dates = list(periods(db, binding, at - (count * 2 + 10) * 86400000, at))[-count - 1 :]
     samples = []
+    missing = None
     for left, right in dates:
-        sample = candle_capture_bar(db, binding, left, at=at)
+        try:
+            sample = candle_capture_bar(db, binding, left, at=at)
+        except CapabilityError as error:
+            if error.code != "ANALYSIS_INPUT_PENDING":
+                raise
+            missing = left
+            break
         bar = sample["bar"]
         if (
             bar["end"] != right
@@ -72,7 +79,8 @@ def replay(db, step, at, count, tick, last, gap, remaining, amounts):
             or not bar.get("complete")
             or bar.get("session_conflict")
         ):
-            return {"reason": "ANALYSIS_INPUT_PENDING", "rows": []}
+            missing = left
+            break
         samples.append(sample)
     rows = walk(
         step.condition.scale,
@@ -84,4 +92,7 @@ def replay(db, step, at, count, tick, last, gap, remaining, amounts):
         amounts,
         samples,
     )
-    return dict(assumed=True, revision_id=binding.revision_id, calendar=binding.calendar, rows=rows)
+    result = dict(assumed=True, revision_id=binding.revision_id, calendar=binding.calendar, rows=rows)
+    if missing is not None or len(dates) < count + 1:
+        result.update(reason="ANALYSIS_INPUT_PENDING", missing_at=missing)
+    return result

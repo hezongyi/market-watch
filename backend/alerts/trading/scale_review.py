@@ -281,6 +281,9 @@ def estimate(db, acct, q):
                 }
             )
         data = sample(db, step, timeframe, at)
+        bar = data["reference_bar"]
+        if not bar.get("source_confirmed") or not bar.get("complete") or bar.get("session_conflict"):
+            fail("ANALYSIS_INPUT_PENDING", "等待完整参考柱")
         result.update(atr=data["atr14"], bar_end=data["reference_end"])
         target = levels(
             data["reference_bar"],

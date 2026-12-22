@@ -668,3 +668,22 @@ def test_replay_and_body_orientation():
     ]
     result = walk(p, -1, D(".00001"), D("1.10"), D(".005"), D(".32"), p.ladder, days)
     assert result[0]["possible_lots"] == ["0", "0.10"]
+
+
+@pytest.mark.parametrize("friday", ["2026-12-11T22:00:00+00:00", "2026-07-10T21:00:00+00:00"])
+def test_scale_weekend_calendar(monkeypatch, friday):
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    from alerts.trading import scale_calendar as calendar
+
+    start = int(datetime.fromisoformat(friday).timestamp() * 1000)
+    day = 86400000
+    windows = [(start + i * day, start + (i + 1) * day) for i in range(-1, 3)]
+    monkeypatch.setattr(calendar, "source_periods", lambda *a: windows)
+    source = SimpleNamespace(calendar="ny17", composite_id="fx")
+    assert list(calendar.periods(None, source, start - day, start + 3 * day)) == [
+        windows[0], windows[3]
+    ]
+    source.calendar = "utc0"
+    assert list(calendar.periods(None, source, start - day, start + 3 * day)) == windows

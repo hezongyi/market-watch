@@ -143,6 +143,7 @@ type Result = {
   timeframe: string;
   bar_end?: number;
   replay?: {
+    missing_at?: number;
     reason?: string;
     rows: {
       day: number;
@@ -527,6 +528,9 @@ export default function ScalePolicyEditor({
                       {r.possible_lots?.join(" 或 ")}
                     </p>
                   ))}
+                  {data.replay.missing_at && (
+                    <p>缺少完整参考柱 · {new Date(data.replay.missing_at).toLocaleString()}</p>
+                  )}
                   {data.replay.reason && reason(data.replay.reason)}
                 </details>
               )}

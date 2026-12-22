@@ -11,7 +11,6 @@ from . import models as m
 from . import scale_signals as sig
 from .candle_capture import capture_period
 from .domain import ACTIVE, FRESH_MS, digest, fail, order_hash
-from .entry_signal import periods
 from .group_risk import exposure
 from .handoff import verified_order
 from .inputs import candle_capture_bar
@@ -19,6 +18,7 @@ from .market_basis import level_quote
 from .money import usd_tick_value
 from .order_target import contract
 from .revisions import owner
+from .scale_calendar import periods
 from .scale_math import allocation, boundary, fmt
 from .scale_review import progress, source
 
@@ -134,7 +134,10 @@ def bars(db, step, mode, timeframe, state, at, tick, cache):
             fail("ANALYSIS_INPUT_PENDING", "正在按顺序补查已确认柱")
         if "close" not in mode_state:
             previous = prior(db, binding, left)
-            mode_state["close"] = str(read(previous)["bar"]["close"])
+            prev = read(previous)["bar"]
+            if not prev.get("complete") or not prev.get("source_confirmed") or prev.get("session_conflict"):
+                fail("ANALYSIS_INPUT_PENDING", "等待完整前序柱")
+            mode_state["close"] = str(prev["close"])
         sample = read(left)
         if sample["bar"]["end"] != end:
             fail("ANALYSIS_INPUT_PENDING", "确认柱时间不一致")
