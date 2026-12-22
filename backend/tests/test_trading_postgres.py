@@ -986,7 +986,8 @@ def test_concurrent_portion_reapproval(pg,monkeypatch,tmp_path):
         assert not bridge.dispatch(db,acct,1)
 
 
-def test_scale_workers_share_one_opportunity(pg,tmp_path,monkeypatch):
+@pytest.mark.parametrize("groups,snapshot_first", [(1, False), (2, False), (2, True)])
+def test_scale_workers_share_one_opportunity(pg,tmp_path,monkeypatch,groups,snapshot_first):
     from alerts import history_retention
     from alerts.storage import now_ms
     from alerts.trading import management, market_basis
@@ -1009,14 +1010,37 @@ def test_scale_workers_share_one_opportunity(pg,tmp_path,monkeypatch):
         db.add(acct)
         db.flush()
         aid=acct.id
-    terminal=MockTerminal(tmp_path/"workers.db",snap.model_dump())
-    q=arm(factory,aid,terminal)
+    if groups == 1:
+        terminal=MockTerminal(tmp_path/"workers.db",snap.model_dump())
+        plans=[arm(factory,aid,terminal)]
+    else:
+        from test_trading_handoff import prepare
+        from test_trading_managed_exit import position
+        from test_trading_scale import step
+        from alerts.trading.domain import order_hash
+
+        plans = []
+        with factory.begin() as db:
+            acct = service.account(db, aid)
+            orders = [position(str(ticket), "0.01") for ticket in (10, 11)]
+            acct.snapshot = dict(acct.snapshot, orders=orders)
+            for order in orders:
+                external = dict(ticket=order["ticket"], symbol="EURUSD", expected_order_hash=order_hash(order),
+                                lots_basis="adoption", risk_basis="adoption")
+                body = dict(title="Two groups", schema_version=2, external={"p1": external}, steps=[dict(step(), requires_break_even=False)],
+                            max_account_risk_usd="86", group_budget_usd="80", max_adds=5,
+                            expires_at=now_ms()+20*86400000, add_deadline=now_ms()+18*86400000)
+                target = prepare(db, acct, body)
+                service.apply_plan(db, acct, target)
+                plans.append(target)
+            terminal = MockTerminal(tmp_path/"workers.db", acct.snapshot)
     day=now_ms()-300
     monkeypatch.setattr(engine,"capture_period",lambda *a:(day,day+86400000))
     monkeypatch.setattr(engine,"prior",lambda *a:day-60000)
     monkeypatch.setattr(engine,"candle_capture_bar",lambda *a,**kw:dict(bar=bar(day-60000),atr="0.002"))
     with factory.begin() as db:
-        db.add(m.ConditionState(plan_id=q.plan_id,version=q.version,step_id="pyramid",evidence={"since":day-1}))
+        for q in plans:
+            db.add(m.ConditionState(plan_id=q.plan_id,version=q.version,step_id="pyramid",evidence={"since":day-1}))
     gate=threading.Barrier(2)
     def worker():
         gate.wait(timeout=5)
@@ -1029,6 +1053,42 @@ def test_scale_workers_share_one_opportunity(pg,tmp_path,monkeypatch):
         for future in futures:
             future.result(timeout=10)
     with factory.begin() as db:
-        assert len(list(db.scalars(select(m.Command).where(m.Command.plan_id==q.plan_id))))==1
-        assert len(list(db.scalars(select(m.RuleRun).where(m.RuleRun.plan_id==q.plan_id))))==1
+        ids = [q.plan_id for q in plans]
+        assert len(list(db.scalars(select(m.Command).where(m.Command.plan_id.in_(ids))))) == 1
+        assert len(list(db.scalars(select(m.RuleRun).where(m.RuleRun.plan_id.in_(ids))))) == 1
+    if groups == 2:
+        from alerts.trading import schemas as s
+        from alerts.trading.group_risk import exposure
+
+        with factory.begin() as db:
+            acct = service.account(db, aid)
+            assert exposure(acct, set(), now_ms())[0] == 6  # 86 - 6 = 80 USD available
+            frame = bridge.dispatch(db, acct, 1)
+        assert frame["payload"]["order_type"] == "sell_stop"
+        receipt = s.Receipt.model_validate(terminal.execute(frame))
+
+        def sync(db, acct):
+            snap = terminal.snapshot()
+            snap["sequence"] = acct.sequence + 1
+            bridge.sync(db, acct, 1, s.Snapshot.model_validate(snap))
+
+        reasons = set()
+        for is_snapshot in (snapshot_first, not snapshot_first, True):
+            with factory.begin() as db:
+                acct = service.account(db, aid)
+                if is_snapshot:
+                    sync(db, acct)
+                else:
+                    bridge.receipt(db, acct, 1, receipt)
+                quote(acct, "1.09700")
+                management.tick(db, acct)
+                assert len(list(db.scalars(select(m.Command)))) == 1
+                reasons.update(engine.fact(db, db.get(m.Plan, pid), "pyramid").evidence.get("reason") for pid in ids)
+        with factory.begin() as db:
+            acct = service.account(db, aid)
+            quote(acct, "1.09700")
+            management.tick(db, acct)
+            assert exposure(acct, set(), now_ms())[0] == 58  # one 52 USD pending order
+            assert "GROUP_RISK_LIMIT" in reasons, reasons
+            assert len(list(db.scalars(select(m.Command)))) == 1
     terminal.close()

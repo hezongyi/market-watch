@@ -605,7 +605,7 @@ def test_close_market_execution(database, account_id, market, tmp_path, monkeypa
         assert frame["payload"]["action"] == "close"
         with database.begin() as db:
             acct = service.account(db, account_id)
-            quote(acct, "1.07990")
+            quote(acct, "1.08100" if mode == "repeat" else "1.07990")
             management.tick(db, acct)
     assert not terminal.snapshot()["orders"]
     terminal.close()
@@ -896,7 +896,7 @@ def test_expand_portion_scope_after_first_close(database, account_id, market, tm
     terminal.close()
 
 
-@pytest.mark.parametrize("expand", [False, True, "restore"])
+@pytest.mark.parametrize("expand", [False, True, "restore", "flat_original", "flat_all", "flat_race"])
 def test_three_ticket_allocation(database, account_id, market, tmp_path, monkeypatch, expand):
     from alerts.trading import bridge, management
     from alerts.trading import scale_engine as engine
@@ -941,6 +941,15 @@ def test_three_ticket_allocation(database, account_id, market, tmp_path, monkeyp
         add = revised["steps"][0]
         add.update(trigger="p0", requires_break_even=False)
         revised.update(positions=ids, steps=[add] + [part(n, target) for n in range(2, 6)])
+        if expand in ("flat_original", "flat_all", "flat_race"):
+            # Approve the scope before the new ticket exists.
+            flat = part(2, target)
+            flat.pop("portions")
+            flat.update(id="flat", exit_window_seconds=300)
+            flat["intent"].update(close_remaining=True)
+            if expand in ("flat_all", "flat_race"):
+                add["condition"]["scale"]["flatten"] = ["flat"]
+            revised.update(steps=[add, flat])
         q = prepare(db, acct, revised, pid=old.plan_id, version=1)
         service.apply_plan(db, acct, q)
     day = now_ms() - 500
@@ -958,6 +967,11 @@ def test_three_ticket_allocation(database, account_id, market, tmp_path, monkeyp
         management.tick(db, acct)
     opening, _ = roundtrip(database, account_id, terminal)
     assert opening["payload"]["order_type"] == "sell_stop"
+    if expand == "flat_race":
+        tick("1.09390")
+        with database.begin() as db:
+            hit = db.get(m.ConditionState, (old.plan_id, 2, "flat")).evidence
+            assert set(hit["scale_scope"]) == {"p0", "p1"}, hit
     with database.begin() as db:
         from adapters.mt4.agent.journal import canonical
 
@@ -974,12 +988,26 @@ def test_three_ticket_allocation(database, account_id, market, tmp_path, monkeyp
         management.tick(db, acct)
         state = db.get(m.ConditionState, (old.plan_id, 2, "pyramid")).evidence
         assert D(state["used_lots"]) == D(".06")
-        if expand:
+        if expand in (True, "restore"):
             ids["p2"] = state["last_fill"]["id"]
             revised.update(positions=ids, steps=[add] + [part(n, list(ids), 2) for n in range(2, 6)])
             q = prepare(db, acct, revised, pid=old.plan_id, version=2)
             service.apply_plan(db, acct, q)
             assert db.get(m.ConditionState, (old.plan_id, 3, "pyramid")).evidence["index"] == 1
+    if expand in ("flat_original", "flat_all", "flat_race"):
+        tick("1.09650" if expand == "flat_race" else "1.09390")
+        include = expand == "flat_all"
+        assert close_batch(3 if include else 2) == D(".53" if include else ".47")
+        remaining = terminal.snapshot()["orders"]
+        if include:
+            assert not remaining
+        else:
+            survivor, = remaining
+            assert survivor["ticket"] == opening["command_id"]
+            assert D(survivor["lots"]) == D(".06")
+            assert D(survivor["sl"]) == D(opening["payload"]["sl"])
+        terminal.close()
+        return
     if expand == "restore":
         with database.begin() as db:
             acct = service.account(db, account_id)
