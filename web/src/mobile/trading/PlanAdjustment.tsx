@@ -80,7 +80,7 @@ export default function PlanAdjustment({ footer,plan, accountId, accountIdentity
         const action=brokerTp?(Number(i.tp)?"broker_tp":"clear_tp"):s.portions?"portion":i.original_fraction==="1/3"?"third":i.original_fraction?"part":i.close_remaining?"all":i.action==="close"&&i.lots?"fixed":
           i.sl_policy==="entry_break_even_v1"?"be":i.sl_policy==="confirmed_trail_v1"?"trail":i.sl?"stop":undefined;
         if(!action)continue;
-        rules.push({stepId:s.id,value:c.threshold??"",unit:c.source==="mt4_r_v1"?"r":c.kind==="at_or_below"?"below":"above",
+        rules.push({stepId:s.id,exit_window_seconds:s.exit_window_seconds,exit_offset:s.exit_offset,value:s.exit_offset?.base??c.threshold??"",unit:c.source==="mt4_r_v1"?"r":c.kind==="at_or_below"?"below":"above",
           action,portions:s.portions,defensive:s.defensive,stop:i.sl,tp:i.tp,lots:i.lots,percent:action==="part"?String(Number(i.original_fraction)*100):"",afterEntry:!!s.after,
           managed_kind:c.managed_exit?c.kind:undefined,managed_exit:c.managed_exit,retain_broker_tp:s.retain_broker_tp,
           original:s,originalAction:action});

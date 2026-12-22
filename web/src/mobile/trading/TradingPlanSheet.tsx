@@ -50,19 +50,21 @@ function conditionText(step: Spec["steps"][number]) {
   if (c?.managed_exit) {
     const {candle,execute_at,after_bars,below_r,window_minutes}=c.managed_exit;
     const p=c.managed_exit.protection,b=c.managed_exit.boundary;
+    const duration=step.exit_window_seconds ? "窗口 "+step.exit_window_seconds+" 秒":undefined;
+    if(c.managed_exit.drawdown_r)return c.threshold+"R 启动 · 回撤 "+c.managed_exit.drawdown_r+"R · "+duration;
     if (p) return [candle?.timeframe,p.start==="immediate"?"立即启动":p.start==="r"?`盈利达到 ${c.threshold}R`:
       `价格 ${p.start==="above"?"≥":"≤"} ${c.threshold}`,stopSummary(p),candle?"30 分钟内":"30 秒内"].filter(Boolean).join(" · ");
     if (b) return [candle?.timeframe,b.basis==="trend"?"趋势线":b.basis==="price"?b.price:"SMA9",
       b.direction==="above"?"向上":"向下",{touch:"触线",cross:"盘中穿越",close:"收盘确认",retest:`确认后 ${b.retest_bars??3} 根内回踩`}[b.confirmation],
       b.stop==="entry"?"移至入场价":b.stop==="fixed"?"收紧至 "+b.target:b.stop==="lock"?`锁定 ${b.target}R`:
-        step.module==="add"?"市价加仓":"市价退出",b.confirmation==="close"?step.module==="add"?"5 分钟内":"30 分钟内":"30 秒内"].filter(Boolean).join(" · ");
+        step.module==="add"?"市价加仓":"市价退出",duration??(b.confirmation==="close"?step.module==="add"?"5 分钟内":"30 分钟内":"30 秒内")].filter(Boolean).join(" · ");
     return [candle?.timeframe,triggerNames[c.kind],c.threshold,execute_at && displayTime(execute_at),
       after_bars && `第 ${after_bars} 根`,below_r && `低于 ${below_r}R`,
-      `窗口 ${window_minutes ?? 30} 分钟`].filter(Boolean).join(" · ");
+      duration??`窗口 ${window_minutes ?? 30} 分钟`].filter(Boolean).join(" · ");
   }
   if (c && ["at_or_above","at_or_below"].includes(c.kind)) {
     const r = c.source === "mt4_r_v1";
-    return `${r ? "盈利" : "平仓侧价格"} ${c.kind === "at_or_above" ? "≥" : "≤"} ${c.threshold}${r ? "R" : ""}`;
+    return `${r ? "盈利" : "平仓侧价格"} ${c.kind === "at_or_above" ? "≥" : "≤"} ${c.threshold}${r ? "R" : ""}`+(step.exit_window_seconds?" · 窗口 "+step.exit_window_seconds+" 秒":"");
   }
   return [triggers[c?.kind || "immediate"] || c?.kind, c?.threshold, c && c.kind !== "immediate" && c.source].filter(Boolean).join(" ");
 }
@@ -127,6 +129,7 @@ export function PlanSummary({ spec, remaining, showTitle = true }: { spec: Spec;
 
         <div><dt>单步风险上限</dt><dd>{step.intent.max_loss_usd} USD</dd></div>
         {!step.condition?.capture && !step.condition?.signal && <div><dt>触发</dt><dd>{conditionText(step)}</dd></div>}
+        {step.exit_offset && <div><dt>冻结门槛</dt><dd>{step.exit_offset.base} {step.condition?.kind.endsWith("above")?"+":"−"} {step.exit_offset.multiplier} × {step.exit_offset.timeframe} ATR14（{step.exit_offset.reference?.atr}）→ {step.condition?.threshold}</dd></div>}
         {step.after && <div><dt>前置步骤</dt><dd>{step.after}</dd></div>}
         {step.condition?.dynamic && <>
           <div><dt>自建来源 / 修订</dt><dd>{step.condition.dynamic.composite_id} / {step.condition.dynamic.revision_id}</dd></div>
@@ -200,6 +203,7 @@ export default function TradingPlanSheet({ cached,online,page,params,footer,sour
   session: TradingSession;
   exitSources?:Record<string,CaptureSource>;
 }) {
+  const [retry,setRetry]=useState<Awaited<ReturnType<typeof trading.reviewPortion>>>();
   const [release,setRelease]=useState<ReleaseReview>();
   const [impact,setImpact]=useState<ManualImpact>();
   const [accepted,setAccepted]=useState<string>();
@@ -373,6 +377,27 @@ export default function TradingPlanSheet({ cached,online,page,params,footer,sour
       openRule={query => navigate("rule", query)} openRules={() => navigate("rules")} />
     <div className="oms-overview plan-process-links">
       <PortionList plan={plan} navigate={navigate}/>
+      {plan.rules?.map(rule=>{
+        if(!rule.portion || rule.state!=="interrupted")return null;
+        const pending=rule.targets?.filter(t=>!t.confirmed);
+        const target=pending?.length===1?pending[0]:undefined;
+        if(!target || !["expired","rejected","unsent"].includes(target.state??""))return null;
+        const id=target.command_id??"unsent";
+        return <section key={id} className="group">
+          <Button variant="outline" disabled={disabled||busy} onClick={()=>void act("review-"+id,async()=>{
+            setRetry(await trading.reviewPortion(accountId,plan,rule.step_id,id));
+          })}>仅处理 #{target.ticket} · {target.close_lots} 手</Button>
+          {retry?.command_id===id && retry.step_id===rule.step_id && retry.version===plan.version && <>
+            <p>第 {retry.number} 份 · {displayTime(retry.trigger.observed_at,true)} 触发 · {retry.reason}</p>
+            <p>当前价 {retry.price} · 最大点差 {retry.max_spread} · 允许偏离 {retry.max_deviation}</p>
+            <p>派发截止 {displayTime(retry.deadline,true)}</p>
+            <Button disabled={disabled||busy||Date.now()>=retry.deadline} onClick={()=>void act("retry-"+retry.digest,async key=>{
+              await trading.retryPortion(accountId,retry,key);setRetry(undefined);
+            })}>批准市价平仓 {retry.lots} 手</Button>
+          </>}
+          {manage && <Button variant="ghost" disabled={disabled||busy} onClick={()=>manage("edit")}>按余仓重分</Button>}
+        </section>;
+      })}
       <section className="group">
         <button className="row" onClick={() => navigate("rules")}><ListChecks size={19}/><span><b>全部计划规则</b></span><small>按持仓查看</small><ChevronRight size={16}/></button>
       </section>

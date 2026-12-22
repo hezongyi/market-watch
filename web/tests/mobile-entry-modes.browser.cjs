@@ -414,6 +414,44 @@ const server = http.createServer(async (req, res) => {
         await dialog().getByRole('button', {name:/^新建计划/}).click();
         await pick(symbolPicker, 'EURUSD');
         await pick(sidePicker, '空仓');
+        if(process.env.MOBILE_EXIT_FOLLOWUP==='1'){
+          await page.evaluate(theme=>{document.querySelector('.mobile-app').dataset.theme=theme;},scheme);
+          if(width===320)await page.evaluate(()=>{document.documentElement.style.fontSize="21px";});
+          await moduleTrigger('exit').click();
+          await editor.getByRole('button',{name:'添加平仓规则'}).click();
+          const form=page.getByRole('region',{name:'编辑平仓规则'});
+          await pick(form.getByRole('combobox',{name:'触发条件'}),'盈利回撤');
+          await expect(form.getByLabel('触发值')).toHaveValue('3');
+          await expect(form.getByLabel('回撤幅度（R）')).toHaveValue('1');
+          await form.locator('summary').click();
+          await expect(form.getByLabel('执行窗口（秒）')).toHaveValue('30');
+          await form.getByLabel('执行窗口（秒）').fill('60');
+          await expect(form.getByRole('button',{name:'完成'})).toBeInViewport();
+          assert(await form.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+          await page.screenshot({path:'/shots/profit-'+width+'.png'});
+          await back();
+          await expect(form).toHaveCount(0);
+          await editor.getByRole('button',{name:/^盈利回撤 3/}).click();
+          await form.locator('summary').click();
+          await expect(form.getByLabel('执行窗口（秒）')).toHaveValue('60');
+          await pick(form.getByRole('combobox',{name:'平仓类型'}),'时间');
+          await pick(form.getByRole('combobox',{name:'触发条件'}),'成交后第 N 根收盘');
+          await form.getByLabel('成交后收盘根数').fill('5');
+          await form.getByLabel('仅当低于指定 R').fill('0.5');
+          await expect(form.getByLabel('执行窗口（秒）')).toHaveValue('1800');
+          await pick(form.getByRole('combobox',{name:'平仓类型'}),'价格');
+          await form.getByLabel('触发值').fill('1.07500');
+          await form.getByLabel('ATR14 偏移').check();
+          await expect(form.getByLabel('ATR 倍数')).toHaveValue('0.3');
+          await form.getByRole('button',{name:'完成'}).click();
+          await editor.getByRole('button',{name:'保存计划',exact:true}).click();
+          await expect(page.getByRole('region',{name:'计划状态'}).getByText('待加入持仓',{exact:true})).toBeVisible();
+          const rule=savedPlan.spec.management_rules.rules[0];
+          assert.equal(rule.exit_offset.base,'1.07500');
+          assert.equal(rule.exit_window_seconds,30);
+          assert.equal(rule.group,true);
+          continue;
+        }
         if(width===320){
           await moduleTrigger('entry').click();
           await pick(editor.getByRole('combobox',{name:'入场方式'}),'趋势线');
@@ -468,6 +506,7 @@ const server = http.createServer(async (req, res) => {
         }
         await moduleTrigger('exit').click();
         await editor.getByRole('button', {name:'添加平仓规则'}).click();
+        await pick(editor.getByRole('combobox', {name:'平仓类型'}), '价格');
         await pick(editor.getByRole('combobox', {name:'触发条件'}), '收盘在线上方');
         await editor.getByRole('button', {name:'在图表上画'}).click();
         const picker = dialog();
@@ -480,6 +519,7 @@ const server = http.createServer(async (req, res) => {
         await expect(picker.getByText(/终点 · .*1.10500/)).toBeVisible();
         await picker.getByRole('button', {name:'使用这条线'}).click();
         await expect(editor.getByRole('button', {name:'查看或修改趋势线'})).toBeVisible();
+        await editor.getByRole('button',{name:'完成',exact:true}).click();
         await editor.getByRole('button', {name:'保存计划',exact:true}).click();
         await expect(page.getByRole('region',{name:'计划状态'}).getByText('待加入持仓', {exact:true})).toBeVisible();
         const [rule] = savedPlan.spec.management_rules.rules;
@@ -590,6 +630,7 @@ const server = http.createServer(async (req, res) => {
     await moduleTrigger('exit').click();
     await editor.getByRole('button', {name: '添加平仓规则'}).click();
     await editor.getByLabel('触发值', {exact: true}).fill('3');
+    await editor.getByRole('button',{name:'完成',exact:true}).click();
     await moduleTrigger('entry').click();
     await expect(editor.getByLabel('挂单目标价', {exact: true})).toHaveValue('1.09800');
     assert(!requests.some(r => r.path === '/api/trading/plans' && r.method === 'POST'));
@@ -726,6 +767,7 @@ const server = http.createServer(async (req, res) => {
           await moduleTrigger(name).click();
           await editor.getByRole('button', {name: name === 'protection' ? '添加保护规则' : '添加平仓规则'}).click();
           await editor.getByLabel('触发值', {exact: true}).fill(name === 'protection' ? '1' : '2');
+          if(name==='exit') await editor.getByRole('button',{name:'完成',exact:true}).click();
         }
         const saveManagement = editor.getByRole('button', {name: '保存计划', exact: true});
         await expect(saveManagement).toBeDisabled();

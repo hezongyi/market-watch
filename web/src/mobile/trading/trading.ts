@@ -34,16 +34,16 @@ export type StopPolicy = {mode:"lock"|"cost"|"distance"|"candle"; start:"immedia
   lock_r?:string; distance?:string; once_at?:number; offset?:number; atr?:string};
 export type Boundary = {basis:"trend"|"price"|"sma9_v1";direction:"above"|"below";confirmation:"touch"|"cross"|"close"|"retest";
   retest_bars?:number;price?:string;stop?:"entry"|"fixed"|"lock";target?:string};
-export type ManagedExitTrigger = { boundary?:Boundary; protection?:StopPolicy; candle?: CaptureSource & { timeframe: "H4" | "D1" }; execute_at?: number;
+export type ManagedExitTrigger = { drawdown_r?:string; boundary?:Boundary; protection?:StopPolicy; candle?: CaptureSource & { timeframe: "H4" | "D1" }; execute_at?: number;
   after_bars?: number; below_r?: string; points?: ExitLinePoint[]; window_minutes?: number };
 type Watch = { next?: string; next_at?: number; current_sl?: string; status?: string; entry?: string; initial_sl?: string; lots?: string; reference_start?: number;
   trigger_bar_start?: number; ticket?: string; filled?: boolean; reason?: string; waiting_for?: string;
   protection_sl?: string; protection_status?: string; order_type?: string; expires_at?: number;
   cancelling?: boolean; cancel_command_id?: string };
-export type Step = { portions?:number; defensive?:true; priority?:number; targets?:string[]; trigger?:string; exit_scope?:"selected_positions";
+export type Step = { exit_window_seconds?:number; exit_offset?:{base:string;multiplier:string;timeframe:"H4"|"D1";reference?:{atr:string;start:number;history_revision:string}}; portions?:number; defensive?:true; priority?:number; targets?:string[]; trigger?:string; exit_scope?:"selected_positions";
   target_lots?:Record<string,string>; retain_broker_tp?:boolean;
   requires_break_even?:boolean; rule_id?: string; module?: "entry" | "protection" | "add" | "exit"; id: string; after?: string;
-  condition?: { protection_shape?:{protection?:StopPolicy;boundary?:Boundary;timeframe?:"H4"|"D1"}; entry_shape?: {basis?:"price"|"trend"|"sma20_v1"; direction?:string; trigger?:string;
+  condition?: { exit_shape?:{seconds:number;scope?:"selected_positions";offset?:{multiplier:string;timeframe:"H4"|"D1"};timeframe?:"H4"|"D1";drawdown_r?:string;after_bars?:number;below_r?:string}; protection_shape?:{protection?:StopPolicy;boundary?:Boundary;timeframe?:"H4"|"D1"}; entry_shape?: {basis?:"price"|"trend"|"sma20_v1"; direction?:string; trigger?:string;
     protect_fill?:boolean; timeframe:string; multiplier?:string; max_chase_atr:string; window_minutes?:number}; signal?: CaptureSource & { timeframe: string; direction: string; basis?: string; points?:ExitLinePoint[]; base?: string; multiplier?: string;
     max_chase_atr: string; window_minutes: number; reference?: {atr:string;start:number} }; capture?: CaptureSource & { trigger?:string; protect_fill?:boolean; timeframe: string; max_chase_atr: string }; kind: string; source?: string; threshold?: string;
     managed_exit?:ManagedExitTrigger; drawing?: {alert_id: string; version: number; mode: string};
@@ -58,7 +58,10 @@ export type Spec = { management_rules?:ManagementRules; idea?:string; group_exte
   schema_version?: number; attached?: {ticket:string; symbol:string}; title: string; entry_deadline?: number | null; expires_at: number; max_account_risk_usd: string; notify_ntfy?: boolean; steps: Step[] };
 export type Command = { id: string; step_id: string; state: string; result?: Record<string, unknown> | null; payload: Intent };
 export type ExitProgress = {ticket:string;state?:string;lots:string;close_lots?:string;confirmed?:boolean;command_id?:string};
-export type RuleFact = {defensive?:boolean;portion?:{number:number;count:number;verified_at:number;progress?:Record<"confirmed"|"pending"|"failed"|"unsent",string>};boundary?:{armed?:number;expired?:boolean};
+export type PortionReview = {step_id:string;command_id:string;plan_id:string;version:number;ticket:string;lots:string;price:string;deadline:number;
+  max_spread:string;max_deviation:string;digest:string;number:number;reason:string;trigger:{observed_at:number}};
+export type RuleFact = {exit_window_seconds?:number;exit_offset?:Step["exit_offset"];exit_signal?:{execution_deadline?:number};
+  drawdown?:{peak_r?:string;exit_r?:string};defensive?:boolean;portion?:{number:number;count:number;verified_at:number;progress?:Record<"confirmed"|"pending"|"failed"|"unsent",string>};boundary?:{armed?:number;expired?:boolean};
   price_places?:number; close_lots?:string; quantity_issue?:string; step_id:string;ticket?:string;position_id:string;module:string;state:string;label:string;entry:string;initial_sl?:string;
   trigger_kind?:string; exit_condition?:ManagedExitTrigger; current_tp?:string;
   targets?:ExitProgress[]; trail?:{state:string;bar_end?:number;stop?:string;previous_sl?:string;reason?:string};
@@ -261,6 +264,10 @@ export const trading = {
     api<{plan_id: string; version: number; digest: string; issues: string[]; next_close?: number; split_budget?:SplitBudget; steps?: {lots?:string; worst_risk?:string; estimated_at?:number; reference_end?:number; estimate_unavailable?:string; error?: {message: string}}[]}>("/trading/preview-entry", {account_id, plan_id}),
   approveEntry: (account_id: string, p: Plan, idempotency_key: string) =>
     api<Plan>("/trading/approve-entry", {account_id, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key}),
+  reviewPortion:(account_id:string,p:Plan,step_id:string,command_id:string)=>api<PortionReview>("/trading/portion-review",
+    {account_id,plan_id:p.id,version:p.version,step_id,command_id}),
+  retryPortion:(account_id:string,{plan_id,version,step_id,command_id,deadline,price,digest}:PortionReview,idempotency_key:string)=>
+    api<{command_id:string}>("/trading/portion-retry",{account_id,plan_id,version,step_id,command_id,deadline,price,digest,idempotency_key}),
   approve: (account_id: string, p: Plan, key: string,impact_digest?:string) => api<Plan>("/trading/approve", { account_id,impact_digest, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key: key }),
   submit: (account_id: string, p: Plan, step_id: string, key: string) => api<Command>("/trading/commands", { account_id, plan_id: p.id, version: p.approved_version || p.version, step_id, idempotency_key: key }),
   control: (account_id: string, p: Plan, control: string, key: string, archive_reason?: "reviewed" | "voided") => api<Plan>("/trading/control", {
@@ -306,13 +313,15 @@ export type SplitBudget = { status:"estimated" | "awaiting_snapshot"; initial_ri
   account_risk_usd?:string; margin?:string; currency?:string };
 
 export type AmendmentReview = {
+  exit_queue?:{maximum:number;rules:{step_id:string;targets:number;ahead:number;commands:number;seconds:number;default_seconds:number;
+    source:string;max_spread:string;max_deviation:string}[]};
   group_external?:boolean;
   issues: string[]; digest: string; review_digest: string; version: number; approved_version: number|null;
   holdings?: Record<string,{ticket:string;lots:string;sl:string;tp:string;entry:string;basis:string;initial_sl:string|null;
     from_plan:string|null;prior:{step_id:string;state:string;module?:string;group_exit?:boolean;targets?:ExitProgress[]}[];issue?:string}>;
   ticket: string; lots: string; entry: string; initial_sl: string; immediate: string[];
   removed?: string[];
-  steps: {scope_change?:{previous_count:number;count:number;previous_lots:string;lots:string;added:string[];reference?:string};
+  steps: {allocation_change?:{count:number;retired:string[]};scope_change?:{previous_count:number;count:number;previous_lots:string;lots:string;added:string[];reference?:string};
     alias?:string;worst_risk?:string;group_risk?:string;account_risk?:string;available?:string;
     requires_break_even?:boolean;original_fraction?:string;targets?:{alias:string;schedule?:string[];reset?:{previous:number;count:number;closed:string;remaining:string};future?:boolean;ticket?:string;lots?:string; remaining_lots?:string; entry?:string; stop?:string; current_tp?:string;requires_broker_tp_clear?:string}[];
     step_id: string; state: string; module: string; lots?: string; side?: string; comparison?: string; level?: string; stop?: string; change?: string;

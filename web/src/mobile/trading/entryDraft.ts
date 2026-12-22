@@ -38,8 +38,8 @@ export function restoreEntry(plan?:Plan) {
       : step.portions?"portion":i.original_fraction==="1/3"?"third":i.original_fraction?"part":i.close_remaining?"all":i.action==="close" && i.lots?"fixed":
       i.sl_policy==="entry_break_even_v1"?"be":i.sl_policy==="confirmed_trail_v1"?"trail":i.sl?"stop":undefined;
     if (!action) return;
-    rules.push({action,portions:step.portions,defensive:step.defensive,unit:c.source==="mt4_r_v1"?"r":c.kind==="at_or_below"?"below":"above",
-      value:c.threshold,stop:i.sl,tp:i.tp,lots:i.lots,afterEntry:!!step.after,
+    rules.push({action,exit_offset:step.exit_offset,exit_window_seconds:step.exit_window_seconds,portions:step.portions,defensive:step.defensive,unit:c.source==="mt4_r_v1"?"r":c.kind==="at_or_below"?"below":"above",
+      value:step.exit_offset?.base??c.threshold,stop:i.sl,tp:i.tp,lots:i.lots,afterEntry:!!step.after,
       percent:action==="part"?String(Number(i.original_fraction)*100):"",
       managed_kind:c.managed_exit?c.kind:undefined, managed_exit:c.managed_exit,retain_broker_tp:step.retain_broker_tp});
   }

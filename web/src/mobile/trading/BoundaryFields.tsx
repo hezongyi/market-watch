@@ -10,7 +10,8 @@ export default function BoundaryFields({rule, update, disabled, draw, approved}:
   const trigger=rule.managed_exit!;
   const b=trigger.boundary!;
   function patch(next:Partial<Boundary>){
-    update({managed_exit:{...trigger,boundary:{...b,...next}}});
+    update({...(next.confirmation && rule.exit_window_seconds && rule.exit_window_seconds===(b.confirmation==="close"?1800:30)
+      ? {exit_window_seconds:next.confirmation==="close"?1800:30}:{}),managed_exit:{...trigger,boundary:{...b,...next}}});
   }
   const use=b.stop?"protection":rule.defensive?"defensive":"exit";
   const options=[

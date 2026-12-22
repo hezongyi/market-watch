@@ -19,6 +19,7 @@ function status(rule:RuleFact) {
   if(rule.quantity_issue)return "手数待核对";
   if(rule.reason==="MANUAL_REDUCTION")return "手工减仓已停用";
   if(rule.reason==="ALREADY_PROTECTED")return rule.trigger_kind==="broker_tp"?"保留券商止盈":"保留原止损";
+  if(rule.reason==="NO_POSITION_AT_TIME")return "到时无持仓";
   if(rule.reason==="TIME_R_NOT_MET")return "未满足退出条件";
   if(rule.reason==="REDUCTION_PRIORITY"||rule.reason==="CLOSE_PRIORITY"||rule.reason==="GROUP_EXIT_PRIORITY")return "已跳过";
   return labels[rule.state]??"待核对";
@@ -55,6 +56,9 @@ export function waitingRules(plan: Plan) {
 
 export function ruleCondition(rule: RuleFact) {
   const config = rule.exit_condition;
+  if(config?.drawdown_r) return rule.drawdown?.peak_r
+    ? "最高 "+displayDecimal(rule.drawdown.peak_r,2)+"R · 回落至 "+displayDecimal(rule.drawdown.exit_r??"",2)+"R"
+    : rule.level+"R 启动 · 回撤 "+config.drawdown_r+"R";
   const boundary = config?.boundary;
   if (boundary) {
     const basis = {trend:"趋势线",price:boundary.price,sma9_v1:"SMA9"}[boundary.basis];
@@ -236,6 +240,9 @@ export function PlanRuleDetail({ plan, params, navigate }: { plan: Plan; params:
       <h3>{ruleAction(rule, plan)}</h3><p>{status(rule)}</p>
       <dl className="mobile-facts">
         {fact("触发条件", ruleCondition(rule))}
+        {rule.exit_offset && fact("价格偏移",rule.exit_offset.base+" · "+rule.exit_offset.multiplier+" × "+rule.exit_offset.timeframe+" ATR14")}
+        {rule.exit_window_seconds && fact("执行窗口",rule.exit_window_seconds+" 秒")}
+        {rule.exit_signal?.execution_deadline && fact("派发截止",displayTime(rule.exit_signal.execution_deadline,true))}
         {fact("核实时间", rule.portion && displayTime(rule.portion.verified_at))}
         {fact("分批进度", portionSummary(rule))}
         {fact("观测报价", rule.quote && px(rule.quote, rule))}

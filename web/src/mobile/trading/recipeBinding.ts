@@ -55,7 +55,7 @@ export function bindRecipe(item:Recipe, marketSide?:string, slotTargets:Record<s
   let scale:ScaleIn|undefined,addId:string|undefined;
   for(const s of steps.slice(entry?1:0)){
     const {intent:i,condition:c}=s;
-    if(!c || (!c.protection_shape && (!["at_or_above","at_or_below"].includes(c.kind) ||
+    if(!c || (!c.exit_shape && !c.protection_shape && (!["at_or_above","at_or_below"].includes(c.kind) ||
        !["mt4_r_v1","mt4_exit_v1"].includes(c.source??"")))) return "请重新绑定行情或画线";
     const targetRef=s.intent.position_step ?? s.trigger ?? s.dependency ?? (entry?root:slots[0]);
     const targetTicket=stepTargets.get(targetRef) ??
@@ -82,15 +82,22 @@ export function bindRecipe(item:Recipe, marketSide?:string, slotTargets:Record<s
     if(i.position_step!==root || i.small_share_policy==="close_remaining") {
       if(entry) return "请核对退出范围与最小手数";
     }
-    if (s.portions || s.defensive || c.protection_shape) {
+    if (c.exit_shape || s.portions || s.defensive || c.protection_shape) {
+      const x=c.exit_shape;
+      const scoped=x?.scope && !entry && !!s.targets?.length && slots.length>=1;
+      const tickets=scoped?s.targets!.map(slot=>slotTargets[slot]).filter(Boolean):undefined;
+      if(tickets && slots.length>1 && (!tickets.every(Boolean) || new Set(tickets).size!==tickets.length))return "请为每个位置绑定不同的持仓";
+      const managed=!!c.protection_shape || c.source==="managed_exit_v1";
       const shape=c.protection_shape;
       const action=s.portions?"portion":i.action==="modify"?"trail":i.close_remaining?"all":
         i.original_fraction==="1/3"?"third":i.original_fraction?"part":"fixed";
-      rules.push({unit:shape?undefined:unit,action,defensive:s.defensive,portions:s.portions,
+      rules.push({unit:managed?undefined:unit,action,exit_window_seconds:x?.seconds,
+        exit_offset:x?.offset?{...x.offset,base:""}:undefined,
+        group:!!scoped,groupTickets:tickets?.length?tickets:undefined,triggerTicket:scoped?targetTicket:undefined,defensive:s.defensive,portions:s.portions,
         percent:action==="part"?String(Number(i.original_fraction)*100):"",value:c.threshold??"",
-        targetTicket,afterEntry:!!s.after,managed_kind:shape?c.kind:undefined,
-        managed_exit:shape?{protection:shape.protection,boundary:shape.boundary}:undefined,
-        templateFrame:shape?.timeframe});
+        targetTicket,afterEntry:!!s.after,managed_kind:managed?c.kind:undefined,
+        managed_exit:managed?{protection:shape?.protection,boundary:shape?.boundary,drawdown_r:x?.drawdown_r,after_bars:x?.after_bars,below_r:x?.below_r}:undefined,
+        templateFrame:shape?.timeframe??x?.timeframe});
       continue;
     }
     if(s.targets?.length){

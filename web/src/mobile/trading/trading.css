@@ -831,3 +831,13 @@
 .exit-line-controls small {
   font-variant-numeric: tabular-nums;
 }
+
+.exit-editor.trading-full-page { z-index: 35; isolation:isolate; }
+.exit-editor .trading-step .trading-field-pair { grid-template-columns:minmax(0,1fr); gap:14px; }
+.exit-editor .trading-field-pair > [data-slot="field"] { margin:0; }
+.exit-editor .trading-field-pair label:not(.handoff-check) { display:grid; gap:6px; }
+.exit-editor .trading-field-pair details { border-block:1px solid var(--line); padding-block:12px; }
+.exit-editor details[open] summary { margin-bottom:12px; }
+.exit-editor .plan-entry-actions { align-items:center; justify-content:space-between; gap:12px; }
+.exit-editor .plan-entry-actions > span { flex:1; font-variant-numeric:tabular-nums; }
+.exit-editor .plan-entry-actions > button { flex:0 0 auto; min-width:5rem; }
