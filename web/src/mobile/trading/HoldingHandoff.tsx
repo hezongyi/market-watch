@@ -85,6 +85,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
     !start.join && !!start.source && o.position?.manager_plan_id===start.source.id));
   const [target,setTarget]=useState(start.join || start.edit ? start.source?.id ?? "" : "");
   const [scale,setScale]=useState<ScaleIn | undefined>(composer?.scale);
+  const [replacePortions,setReplacePortions]=useState(false);
   const [combine,setCombine]=useState(false);
   const [hours,setHours]=useState(composer?.hours ?? "24");
   const [title,setTitle]=useState(composer?.title ?? "");
@@ -227,6 +228,18 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
       if(!host.approved_spec || !existing.length) throw new Error("无法核实目标计划，请刷新持仓");
       const aliases=new Set(Object.keys(spec.positions!));
       if (start.edit) {
+        if (replacePortions) {
+          if (!newRules.some(rule=>rule.action==="portion"))
+            throw new Error("请添加新的平 1 份规则，再审阅余仓分配");
+          const removed = new Set(spec.steps.filter(s=>s.portions).map(s=>s.id));
+          spec.steps = spec.steps.filter(s=>!removed.has(s.id));
+          if (spec.template_source?.instances?.some(group=>group.some(id=>removed.has(id)))) delete spec.template_source;
+          if (spec.management_rules) {
+            const keep=spec.management_rules.rules.filter(rule=>rule.action!=="portion");
+            if (keep.length) spec.management_rules={...spec.management_rules,rules:keep};
+            else delete spec.management_rules;
+          }
+        }
         const opening = spec.steps.filter(step => step.module === "entry" && step.intent.action === "open");
         if (opening.length && opening.every(step => aliases.has(step.id) && !step.condition?.capture)) {
           const openingIds = new Set(opening.map(step => step.id));
@@ -328,7 +341,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
       const ticket = rule.triggerTicket ?? members[0].ticket;
       const alias = aliasByTicket.get(ticket);
       if (!alias || !members.some(order=>order.ticket===ticket)) throw new Error("请重新选择触发依据");
-      const [step] = exitSteps([rule], {symbol:first.symbol,rule_version:contract.version,...limitsByTicket.get(ticket)!}, alias);
+      const [step] = exitSteps([rule], {symbol:first.symbol,rule_version:contract.version,...limitsByTicket.get(ticket)!}, alias, true);
       const targetLots = rule.action==="fixed" ? Object.fromEntries(members.map(order=>{
         const lots = rule.targetLots?.[order.ticket] ?? saved?.previous?.target_lots?.[aliasByTicket.get(order.ticket)!] ?? rule.lots;
         if (!(Number(lots)>0)) throw new Error(`请填写 #${order.ticket} 的平仓手数`);
@@ -475,7 +488,11 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
           <label>计划名称<Input maxLength={120} value={title} placeholder={first.symbol+" 持仓管理"} onChange={e=>setTitle(e.target.value)}/></label>
           <label>管理时长（小时）<Input type="number" min={1} max={8760} required value={hours} onChange={e=>setHours(e.target.value)}/></label></div>}
         <section><strong>持仓规则</strong>
-          <p>{start.edit ? "已有规则和管理权保留。新增规则在批准新版本后生效。" :
+          {start.edit && host?.approved_spec?.steps.some(s=>s.portions) && <label className="handoff-check">
+            <input type="checkbox" checked={replacePortions} disabled={blocked}
+              onChange={e=>{touch();setReplacePortions(e.target.checked);}}/>按余仓重分，替换原分批条件
+          </label>}
+          <p>{replacePortions ? "请添加新的平 1 份规则。批准后停用原分批条件，已成交记录和独立保护保留。" : start.edit ? "已有规则和管理权保留。新增规则在批准新版本后生效。" :
             "沿用逐笔保护和平仓规则。转出时请核对加仓和整组退出是否停用。券商止损保持不变。"}</p>
           {!savedRules && !rules.length && !scale && <PlanTemplates accountId={account.id} disabled={blocked}
             targets={selected.map(o=>({value:o.ticket,label:`#${o.ticket} · ${o.symbol}`}))}

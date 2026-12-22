@@ -49,14 +49,14 @@ export const triggerNames:Record<string,string> = {
 };
 const usesLevel = (kind?:string) => !kind || ["close_above","close_below","net_profit","drawdown_r","trail_after_r"].includes(kind);
 
-export function exitSteps(rules: Rule[], base: Pick<Intent, "symbol" | "rule_version" | "max_loss_usd" | "max_spread" | "max_deviation">, position_step: string): Step[] {
+export function exitSteps(rules: Rule[], base: Pick<Intent, "symbol" | "rule_version" | "max_loss_usd" | "max_spread" | "max_deviation">, position_step: string, groupedTarget=false): Step[] {
   return rules.map((r, i) => {
     if (r.action === "broker_tp" || r.action === "clear_tp") {
       if (r.action === "broker_tp" && !(Number(r.tp) > 0)) throw new Error("请填写券商止盈价");
       return { id: "manage_" + (i+1), module: "protection", condition: {kind:"immediate"},
         intent: {...base, position_step, action:"modify", tp:r.action==="clear_tp"?"0":r.tp} };
     }
-    if (r.action === "fixed" && (!r.group || position_step==="entry") && !(Number(r.lots) > 0)) throw new Error("请填写本次平仓手数");
+    if (r.action === "fixed" && !groupedTarget && !(Number(r.lots) > 0)) throw new Error("请填写本次平仓手数");
     if (usesLevel(r.managed_kind) && !(Number(r.value) > 0)) throw new Error("触发值须大于零");
     if (r.action==="stop" && !(Number(r.stop)>0)) throw new Error("请重新填写保护止损");
     if (r.action==="part" && !/^[1-9][0-9]?$/.test(r.percent)) throw new Error("部分平仓须填写 1–99% 的原仓比例");
@@ -102,7 +102,7 @@ export function exitSteps(rules: Rule[], base: Pick<Intent, "symbol" | "rule_ver
         : r.action === "portion" ? {...shared, action:"close"}
         : r.action === "third" ? {...shared, action:"close",original_fraction:"1/3"}
         : r.action === "all" ? { ...shared, action: "close", close_remaining: true }
-        : r.action === "fixed" ? { ...shared, action: "close", ...(r.group && position_step!=="entry" ? {} : {lots:r.lots}) }
+        : r.action === "fixed" ? { ...shared, action: "close", ...(groupedTarget ? {} : {lots:r.lots}) }
         : { ...shared, action: "close", original_fraction: String(Number(r.percent) / 100) } };
   });
 }
