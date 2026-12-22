@@ -1654,7 +1654,9 @@ const server = http.createServer(async (req, res) => {
    await expect(dialog()).toHaveAccessibleName('新建交易计划');
    await expect(dialog().locator('.trading-account-name')).toHaveCount(0);
    const entryRows = dialog().locator('.trading-entry-group > button.trading-entry-row');
-   await expect(entryRows).toHaveCount(2);
+   await expect(entryRows).toHaveCount(3);
+   await expect(dialog()).toContainText('模拟 · 71028456');
+   await expect(entryRows.nth(2)).toHaveCSS('border-top-width', '1px');
    await expect(entryRows.nth(0)).toHaveCSS('border-top-width', '0px');
    await expect(entryRows.nth(1)).toHaveCSS('border-top-width', '1px');
    await expect(entryRows.nth(1)).toHaveCSS('border-top-style', 'solid');
@@ -1676,11 +1678,22 @@ const server = http.createServer(async (req, res) => {
    }
    const editor = page.locator('.plan-entry-page');
    await screens('new');
+   await dialog().getByRole('button',{name:/^已有持仓/}).click();
+   await expect(dialog()).toHaveAccessibleName('托管已有持仓');
+   await expect(dialog().getByRole('combobox',{name:'品种与方向'})).toContainText('EURUSD 多');
+   await expect(dialog().locator('.holding-list')).toContainText('#12345678');
+   await screens('new-holdings');
+   await expect(dialog().locator('.holding-list')).toBeVisible();
+   await expect(dialog().getByRole('button',{name:/审阅交接 · 0 笔/})).toBeDisabled();
+   await close();
+   await trade.getByRole('button',{name:'新建交易计划',exact:true}).click();
    await dialog().getByRole('button',{name:/^新建计划/}).click();
    await expect(editor).toHaveAccessibleName('新建计划');
    if (process.env.MOBILE_EXIT_PICKER_ONLY) {
     await editor.locator('[data-module="exit"] .plan-editor-trigger').click();
     await editor.getByRole('button',{name:'添加平仓规则'}).click();
+    await page.getByRole("combobox",{name:"平仓类型"}).click();
+    await page.getByRole("option",{name:"价格",exact:true}).click();
     await editor.getByRole('combobox',{name:'触发条件'}).click();
     await page.getByRole('option',{name:'盘中价格 ≥',exact:true}).click();
     await editor.getByRole('button',{name:'从图表取价'}).click();
@@ -1697,6 +1710,7 @@ const server = http.createServer(async (req, res) => {
    }
    await expect(editor.locator('.plan-editor-trigger[aria-expanded="false"]')).toHaveCount(4);
    await shot('plan-composer');
+   await screens('plan-composer');
    await editor.locator('[data-module="entry"] .plan-editor-trigger').click();
    await expect(editor.getByLabel('挂单目标价')).toBeVisible();
    await screens('editEntry');

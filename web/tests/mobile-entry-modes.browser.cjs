@@ -574,7 +574,8 @@ const server = http.createServer(async (req, res) => {
     await expect(menu).toHaveCSS('border-top-left-radius', '18px');
     await expect(menu.locator('.trading-entry-group')).toHaveCSS('border-top-left-radius', '16px');
     const buttons = menu.locator('.trading-entry-row');
-    await expect(buttons).toHaveCount(2);
+    await expect(buttons).toHaveCount(3);
+    await expect(buttons.nth(1)).toContainText('已有持仓');
     await expect(menu).toContainText('新建计划');
     await expect(menu).toContainText('从模板创建');
     await expect(menu).not.toContainText('持仓托管');
@@ -615,7 +616,7 @@ const server = http.createServer(async (req, res) => {
         }, {theme, font});
         await expect(sidePicker).toBeInViewport();
         assert.equal(await editor.evaluate(el => el.scrollWidth <= el.clientWidth), true);
-        await expect(sidePicker).toHaveCSS('min-height', '44px');
+        await expect(sidePicker).toHaveCSS('min-height', '48px');
         await page.screenshot({animations: 'disabled', path: path.join(process.env.MOBILE_TRADING_OUTPUT, `scope-${theme}-${width}-${font}.png`)});
       }
       await page.setViewportSize({width: 375, height: 812});

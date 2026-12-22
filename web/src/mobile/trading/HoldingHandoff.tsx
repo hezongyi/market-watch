@@ -22,7 +22,7 @@ import { isUnboundManagement } from "./planPresentation";
 import { AccountIdentity } from "./AccountIdentity";
 import { trading, type Recipe, type Account, type AmendmentReview, type Order, type PendingAmendment, type Plan, type Spec, type Step, type TradingSession } from "./trading";
 
-type Start = { join?:boolean; edit?:boolean; source?:Plan; ticket?:string; draft?:Plan };
+type Start = { manualOnly?:boolean; join?:boolean; edit?:boolean; source?:Plan; ticket?:string; draft?:Plan };
 type ManagementRules = { title:string; rules:Rule[]; hours:string; scale?:ScaleIn };
 export type ManagementPlanDraft = ManagementRules & {
   module?:PlanModuleName;
@@ -87,6 +87,11 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
   const [pool]=useState(()=>orders.filter(o=>o.status==="position"));
   const sourceId=!composer && !start.edit && !start.join && !start.draft ?
     start.source?.id ?? pool.find(o=>o.ticket===start.ticket)?.position?.manager_plan_id : undefined;
+  const picker=!!sourceId || !!start.manualOnly;
+  const [manualScope,setManualScope]=useState("");
+  const scopeOf=(o:Order)=>o.symbol+" "+(o.order_type==="buy"?"多":"空");
+  const scopes=start.manualOnly ? [...new Set(pool.filter(o=>!o.position?.manager_plan_id).map(scopeOf))] : [];
+  const activeScope=manualScope || scopes[0];
   const [selected,setSelected]=useState(()=>pool.filter(o=>sourceId ?
     o.position?.manager_plan_id===sourceId && (!start.ticket || o.ticket===start.ticket) && Number(o.sl)>0 :
     start.ticket ? o.ticket===start.ticket : !start.join && !!start.source && o.position?.manager_plan_id===start.source.id));
@@ -150,12 +155,17 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
   const scopeSide=pending?.intent.order_type||savedRules?.side || composer?.side || (start.join ? pool.find(o => o.position?.manager_plan_id === start.source?.id)?.order_type : undefined);
   const inScope=(o:Order)=>(!scopeSymbol || o.symbol===scopeSymbol) && (!scopeSide || o.order_type===scopeSide);
   const visibleOrders=start.edit ? pool.filter(order => order.position?.manager_plan_id === start.source?.id) : (start.join || composer) ? pool.filter(inScope) : pool;
-  const compatible=(o:Order)=>inScope(o) && (!first || (o.symbol===first.symbol && o.order_type===first.order_type));
+  const compatible=(o:Order)=>inScope(o) && (!start.manualOnly || scopeOf(o)===activeScope) && (!first || (o.symbol===first.symbol && o.order_type===first.order_type));
   const renewing=!!start.source && target===start.source.id;
   const candidates = start.source ? [...account.plans.filter(p => p.id !== start.source?.id), start.source] : account.plans;
   const eligible=candidates.filter(p=>{
     const management=p.spec.management_rules;
     if (start.edit && p.id !== start.source?.id) return false;
+    if (isUnboundManagement(p) && start.manualOnly && !first) {
+      const sym=management?.symbol??p.spec.pending_scale?.intent.symbol;
+      const direction=management?.side??p.spec.pending_scale?.intent.order_type;
+      return !!direction && sym+" "+(direction==="buy"?"多":"空")===activeScope;
+    }
     if (isUnboundManagement(p))
       return !first || first.symbol===(management?.symbol??p.spec.pending_scale?.intent.symbol) && first.order_type===(management?.side??p.spec.pending_scale?.intent.order_type);
     return p.version===p.approved_version && ["active","paused_entries"].includes(p.state) &&
@@ -534,7 +544,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
           <label>单笔风险上限（USD）<Input required inputMode="decimal" pattern="[0-9]+([.][0-9]{1,10})?" value={loss} onChange={e=>setLoss(e.target.value)}/></label>
         </>}
   </>;
-  const actions = <footer className={sourceId && !draft ? "mobile-sheet-actions oms-actions transfer-footer" : "mobile-sheet-actions"}>
+  const actions = <footer className={picker && !draft ? "mobile-sheet-actions oms-actions transfer-footer" : "mobile-sheet-actions"}>
       {draft && <Button type="button" variant="outline" disabled={busy} onClick={()=>done(draft)}>查看草稿</Button>}
       {composer && !draft && <Button type="button" variant="outline" disabled={blocked || !selected.length || (!rules.length && !scale)}
         onClick={event=>{if((document.getElementById(formId) as HTMLFormElement | null)?.reportValidity())void submit(true);}}>保存草稿</Button>}
@@ -544,13 +554,13 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
     </footer>;
   return <form id={formId} className="mobile-trading plan-amend holding-handoff" onChange={touch}
     onSubmit={e=>{e.preventDefault();void submit();}}>
-    {(!sourceId || draft) && <header>{(draft || !composer) && <strong>{draft?.spec.title??"选择持仓"}</strong>}
+    {(!picker || draft) && <header>{(draft || !composer) && <strong>{draft?.spec.title??"选择持仓"}</strong>}
       {!draft && start.join && <p>{start.source?.spec.title}</p>}
       <AccountIdentity account={account} compact /></header>}
     {!draft && <>
-      {sourceId ? <TransferPicker account={account} source={sourceId} pool={pool} selected={selected}
+      {picker ? <TransferPicker account={account} source={sourceId || undefined} scopes={scopes} scope={activeScope} changeScope={setManualScope} pool={pool} selected={selected}
         targets={eligible.filter(p=>p.id!==sourceId)} target={target} disabled={blocked}
-        select={next=>{touch();setSelected(next);setTarget("");setScale(undefined);setScaleTarget(undefined);setRecipe(undefined);setRules([]);setBindings({});}}
+        select={next=>{touch();setCombine(false);setSelected(next);setTarget("");setScale(undefined);setScaleTarget(undefined);setRecipe(undefined);setRules([]);setBindings({});}}
         choose={id=>{touch();setTarget(id);setRecipe(undefined);setRules([]);setScale(undefined);setScaleTarget(undefined);setBindings({});}}/> :
       <section className="holding-list">
         {!visibleOrders.length && <p>{scopeSymbol || scopeSide ? "没有符合计划范围的持仓" : "当前没有持仓"}</p>}
@@ -568,12 +578,12 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
       {!!selected.length && <>
         {manual.length>1 && <label className="handoff-check"><input type="checkbox" checked={combine} disabled={blocked}
           onChange={e=>setCombine(e.target.checked)}/>将这 {manual.length} 笔新接管持仓归为同一次交易机会</label>}
-        {!sourceId && !composer && !start.join && !start.edit && <MobileSelect label="交给" value={target} disabled={blocked} items={[{value:"",label:"新建管理计划"},...eligible.map(p=>({value:p.id,label:(p.id===start.source?.id?"保留原计划 · ":"")+p.spec.title}))]}
+        {!picker && !composer && !start.join && !start.edit && <MobileSelect label="交给" value={target} disabled={blocked} items={[{value:"",label:"新建管理计划"},...eligible.map(p=>({value:p.id,label:(p.id===start.source?.id?"保留原计划 · ":"")+p.spec.title}))]}
           onChange={v=>{
             touch();setTarget(v);setRecipe(undefined);setRules([]);setScale(undefined);setScaleTarget(undefined);
           }}/>}
-        {sourceId && !savedRules ? <details className="transfer-options">
-          <summary>计划设置与持仓规则</summary>{options}
+        {picker && !savedRules ? <details className="transfer-options">
+          <summary>{start.manualOnly && !rules.length && !scale ? "设置持仓规则" : "计划设置与持仓规则"}</summary>{options}
         </details> : options}
       </>}
     </>}

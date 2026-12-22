@@ -841,3 +841,21 @@
 .exit-editor .plan-entry-actions { align-items:center; justify-content:space-between; gap:12px; }
 .exit-editor .plan-entry-actions > span { flex:1; font-variant-numeric:tabular-nums; }
 .exit-editor .plan-entry-actions > button { flex:0 0 auto; min-width:5rem; }
+
+/* New plan chooser and full-page editor */
+.mobile-controls .create-plan-menu .mobile-drawer-header { border-bottom:0; }
+.mobile-controls .create-plan-menu .mobile-drawer-scroll { padding:4px 14px max(20px, env(safe-area-inset-bottom)); }
+.mobile-controls .create-plan-menu button.trading-entry-row { min-height:63px; padding:10px 0; grid-template-columns:19px minmax(0,1fr) auto; gap:16px; }
+.create-plan-menu .trading-entry-glyph { width:19px; }
+.create-plan-menu .trading-entry-copy strong { font-weight:550; font-size:1.06rem; line-height:1.4; }
+.create-plan-menu .trading-entry-copy small { margin-top:3px; font-size:.89rem; }
+.create-plan-menu .trading-entry-row:active .trading-entry-copy strong { color:var(--accent); }
+.plan-entry-page:not(.exit-editor) .trading-full-header { border-bottom:0; }
+.plan-entry-page:not(.exit-editor) .plan-editor-top strong { min-width:0; overflow-wrap:anywhere; font-size:1.06rem; }
+.plan-entry-page:not(.exit-editor) .plan-editor-top .plan-template-action { flex:none; font-size:1rem; font-weight:500; }
+.plan-entry-page:not(.exit-editor) .plan-editor :is([data-slot="input"],[data-slot="select-trigger"]) { min-height:48px; border-radius:9px; padding-inline:12px; font-size:1.06rem; }
+.plan-entry-page:not(.exit-editor) .plan-editor-scope [data-slot="select-trigger"] { background:var(--surface); }
+.plan-entry-page:not(.exit-editor) .plan-entry-actions { background:var(--surface); padding-block:10px max(10px, env(safe-area-inset-bottom)); }
+.plan-entry-page:not(.exit-editor) .plan-entry-actions > button { min-height:48px; border-radius:12px; font-size:1rem; border:0; }
+.plan-entry-page:not(.exit-editor) .plan-entry-actions > button[data-variant="outline"] { background:var(--selected); color:var(--accent); }
+.plan-entry-page:not(.exit-editor) .plan-entry-actions > button[data-variant="default"] { flex-grow:1.25; }

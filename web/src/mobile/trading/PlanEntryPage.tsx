@@ -625,7 +625,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   return layout(<div className="mobile-trading">
     <form id={formId} className="trading-form plan-editor" noValidate onSubmit={e => { e.preventDefault(); submit(true); }}>
       <div className="plan-editor-top">
-        <strong>计划范围</strong>
+        <strong>{scopeReady ? symbol+" · "+(side==="buy"?"多仓":"空仓") : "计划范围"}</strong>
         {!initialDraft && <Button type="button" variant="plain" className="plan-template-action" disabled={busy} onClick={() => setChoosingTemplate(true)}>
           <LayoutTemplate size={16} aria-hidden="true" />套用模板
         </Button>}

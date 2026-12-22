@@ -29,3 +29,5 @@
 .mobile-controls .mobile-sheet .holding-handoff .transfer-picker :is(.holding-list,.transfer-targets) button[data-slot] {padding:10px 0;border-radius:0;gap:16px}
 .mobile-controls .mobile-sheet .holding-handoff .transfer-picker .transfer-heading button[data-slot] {padding:0 2px;height:36px}
 .mobile-controls .mobile-sheet .holding-handoff .transfer-picker p {margin:0;line-height:1.5}
+.transfer-scope {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:8px 14px;margin-bottom:8px}
+.mobile-controls .mobile-sheet .transfer-picker .transfer-scope button[data-slot="select-trigger"] {width:min(100%,10.7rem);min-height:48px;background:var(--selected);border:1px solid var(--line);border-radius:9px}
