@@ -34,3 +34,11 @@ export function EntryCheck({on}:{on:boolean}) {
     {on && <Check size={14} strokeWidth={3} />}
   </span>;
 }
+
+// The same inset surface is used inside sheets and full-page flows.
+export function TradingCard({children, title}:{children:ReactNode; title?:string}) {
+  return <section className="trading-card">
+    {title && <h3>{title}</h3>}
+    {children}
+  </section>;
+}
