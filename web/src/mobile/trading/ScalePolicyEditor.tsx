@@ -153,7 +153,9 @@ type Result = {
       possible_lots?: string[];
     }[];
   };
-  allocation: { spaces?: number; reachable: string };
+  daily_opens?: number[];
+  add_deadline?: number;
+  allocation: { spaces?: number; reachable: string; paths?: {count:number;lots:string;includes_once:boolean}[] };
   reason?: string;
   source_issue?: string;
   rows: {
@@ -254,6 +256,7 @@ export default function ScalePolicyEditor({
       const data = await api<Result>("/trading/scale/estimate", {
         account_id: limits.account,
         replay_days: replay && p.daily ? 8 : 0,
+        add_deadline: p.daily ? (v.until ?? (Number(v.deadline) > 0 ? Date.now() + Number(v.deadline) * 3600000 : undefined)) : undefined,
         step: scaleStep("ref", order, v, limits),
         ...(order.ticket
           ? { ticket: order.ticket }
@@ -499,6 +502,20 @@ export default function ScalePolicyEditor({
                 持仓风险 {usd(data.current.risk)} · 挂单 {usd(data.pending_risk)} · 可用{" "}
                 {usd(data.available_risk)} USD
               </p>
+              {data.daily_opens && data.add_deadline && (
+                <p>
+                  {data.daily_opens.length
+                    ? "首次可挂 " + new Date(data.daily_opens[0]).toLocaleString()
+                    : "期限内没有新的交易日"}
+                  <br />加仓截止 {new Date(data.add_deadline).toLocaleString()}
+                </p>
+              )}
+              {data.allocation.paths?.map((path) => (
+                <small key={String(path.includes_once)}>
+                  {p.once ? (path.includes_once ? "含首仓比例单" : "不含首仓比例单") : "长期档位"}
+                  {" · "}{path.count} 次 · {path.lots} 手<br />
+                </small>
+              ))}
               {data.atr && data.bar_end && (
                 <small>
                   {data.timeframe} ATR14 {Number(data.atr).toPrecision(5)} ·{" "}
@@ -549,6 +566,7 @@ export default function ScalePolicyEditor({
 
 function reason(code: string) {
   const labels: Record<string, string> = {
+    NO_MORE_SESSIONS: "已到加仓期限内最后一个交易日",
     ORDER_UNKNOWN: "顺序或报价侧未知",
     ASSUMED_FILL: "假设成交",
     NOT_TOUCHED: "未触价",

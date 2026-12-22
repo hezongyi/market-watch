@@ -1177,6 +1177,7 @@ class GroupQuery(AccountQuery):
 
 
 class ScaleEstimate(AccountQuery):
+    add_deadline: int | None = Field(default=None, strict=True, gt=0)
     replay_days: int = Field(default=0,ge=0,le=20,strict=True)
     step: Step
     ticket: Identifier | None = None

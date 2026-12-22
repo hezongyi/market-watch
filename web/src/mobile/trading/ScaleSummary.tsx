@@ -61,6 +61,10 @@ export function ScaleProgress({ plan }: { plan: Plan }) {
           const e = plan.conditions?.find(
             (r) => r.step_id === step.id && r.version === plan.approved_version,
           )?.evidence;
+          const reserved = e?.command ? Number(e.request?.lots) : 0;
+          const used = Number(e?.used_lots ?? 0);
+          const remaining = Number(step.condition?.scale?.total_lots) - used - reserved;
+          const count = Number(spec.max_adds) - (e?.count ?? 0) - Number(!!e?.command);
           return (
             <details key={step.id} className="oms-allocation">
               <summary>
@@ -68,6 +72,13 @@ export function ScaleProgress({ plan }: { plan: Plan }) {
                 {e?.used_lots ?? 0} 手 · 预占{" "}
                 {e?.command ? (e.request?.lots ?? "待核对") : "0"} 手
               </summary>
+              {e && (
+                <p>
+                  累计额度剩余 {Math.max(0, count)} 次 ·{" "}
+                  {Number.isFinite(remaining) ? Number(Math.max(0, remaining).toFixed(8)) + " 手" : "待核对"}
+                  {(remaining < -1e-9 || count < 0) && " · 已超额，请核对"}
+                </p>
+              )}
               {e?.command && (
                 <p>
                   预占 {e.request?.risk} USD ·{" "}

@@ -280,6 +280,18 @@ def estimate(db, acct, q):
                     "mapping_id": rev.mapping_id if rev else None,
                 }
             )
+        if policy.daily and q.add_deadline is not None:
+            from .scale_calendar import daily_windows
+
+            if q.add_deadline > at + 10000 * 3600000:
+                fail("ADD_CONFIGURATION", "请缩短试算期限")
+            windows = daily_windows(db, source(step, "D1"), at, q.add_deadline, q.max_adds)
+            result.update(daily_opens=windows, add_deadline=q.add_deadline)
+            if not policy.repeat and not policy.once and not reserved:
+                sizes = allocation(
+                    policy, rule, D(ref["lots"]), q.max_adds, d, days=len(windows), **stats
+                )
+                result["allocation"] = sizes
         data = sample(db, step, timeframe, at)
         bar = data["reference_bar"]
         if not bar.get("source_confirmed") or not bar.get("complete") or bar.get("session_conflict"):
@@ -331,6 +343,9 @@ def estimate(db, acct, q):
     amounts = [sizes["once"]] if scenario == "once" else policy.ladder[stats["index"] :]
     used = stats["used"]
     for n, lots in enumerate(amounts):
+        if scenario == "daily" and "daily_opens" in result and n >= len(result["daily_opens"]) + int(bool(pending)):
+            result["reason"] = "NO_MORE_SESSIONS"
+            break
         if not D(lots) or n >= sizes["available_count"] or used + D(lots) > D(policy.total_lots):
             result["reason"] = "ADD_LIMIT"
             break

@@ -219,6 +219,11 @@ def describe(step, state):
     if state.get("interrupted"):
         return prefix + "加仓暂停，请核对行情和订单"
     if state.get("stopped"):
+        result = state.get("last_result", {})
+        if state["stopped"]["reason"] == "ADD_LIMIT" and result.get("reason") == "REJECTED":
+            code = result.get("broker_error")
+            detail = f"（MT4 错误 {code}）" if code else ""
+            return prefix + f"加仓被拒{detail}，本次不再重试"
         why = {
             "STOP_PRICE": "已触及 " + str(policy.stop_at),
             "ADD_LIMIT": "无剩余加仓空间",

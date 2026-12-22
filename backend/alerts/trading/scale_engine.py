@@ -323,6 +323,10 @@ def settle(db, acct, plan, step, state, at):
             plan.state = "paused_entries"
             fail("RECONCILIATION_REQUIRED", "原挂单待核实")
         sig.finish(state, mode, at, "REJECTED" if cmd.state == "rejected" else "EXPIRED")
+        if cmd.state == "rejected":
+            reason = (cmd.result or {}).get("reason", "")
+            if reason.startswith("MT4 error ") and reason[10:].isdigit():
+                state["last_result"]["broker_error"] = reason[10:]
         state.pop("request", None)
         state.pop("opening", None)
         state.pop("cancel", None)

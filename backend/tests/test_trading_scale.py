@@ -687,3 +687,28 @@ def test_scale_weekend_calendar(monkeypatch, friday):
     ]
     source.calendar = "utc0"
     assert list(calendar.periods(None, source, start - day, start + 3 * day)) == windows
+
+
+def test_first_daily_open_and_exclusive_cutoff(monkeypatch):
+    from types import SimpleNamespace
+
+    from alerts.trading import scale_calendar as calendar
+
+    day = 86400000
+    windows = [(i * day, (i + 1) * day) for i in range(6)]
+    monkeypatch.setattr(calendar, "periods", lambda *a: windows)
+    src = SimpleNamespace(calendar="utc0")
+    assert calendar.daily_windows(None, src, day, 2 * day, 3) == [day]
+    assert calendar.daily_windows(None, src, day + 1, 2 * day, 3) == []
+    assert calendar.daily_windows(None, src, day + 1, 4 * day, 1) == [2 * day]
+
+
+def test_rejected_once_is_not_presented_as_consumed_volume():
+    from alerts.trading.scale_signals import describe
+
+    rule = s.Step.model_validate(step(once={"distance": "1", "ratio": "0.5"}))
+    state = {
+        "stopped": {"reason": "ADD_LIMIT"},
+        "last_result": {"mode": "once", "reason": "REJECTED", "broker_error": "3"},
+    }
+    assert "加仓被拒（MT4 错误 3）" in describe(rule, state)

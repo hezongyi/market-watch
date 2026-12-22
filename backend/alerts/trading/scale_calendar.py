@@ -14,3 +14,16 @@ def periods(db, binding, start, end):
         if fx and not scheduled_open(instant(left), Calendar.NY17):
             continue
         yield left, right
+
+
+def daily_windows(db, binding, at, deadline, limit):
+    """Only future opens before the deadline, bounded by the approved count."""
+    from itertools import islice
+
+    from .candle_capture import capture_period
+
+    if deadline <= at:
+        return []
+    end = capture_period(deadline - 1, "D1", binding.calendar)[1]
+    starts = (left for left, _ in periods(db, binding, at, end) if at <= left < deadline)
+    return list(islice(starts, limit))
