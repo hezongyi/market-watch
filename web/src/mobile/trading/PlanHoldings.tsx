@@ -1,4 +1,4 @@
-import { ChevronRight, History, Plus } from "lucide-react";
+import { ChevronRight, Plus } from "lucide-react";
 import { singleEntryReceipt } from "./planPresentation";
 import { displayDecimal, money } from "./format";
 import { displayTime } from "../displayTime";
@@ -8,10 +8,10 @@ import { ruleAction, ruleCondition, waitingRules } from "./PlanOverview";
 import "./plan-holdings.css";
 
 type Props={cached?:boolean;plan:Plan; currency:string; timeline?:boolean; disabled:boolean; orders:Order[];
-  openPlan(id:string):void; openOrder(order:Order):void; transfer?(ticket?:string):void; history():void;
+  openPlan(id:string):void; openOrder(order:Order):void; transfer?(ticket?:string):void;
   openHoldings?():void; sourceNames?: Record<string, string>; expansion?: Map<string, boolean>; entryKey?: string};
 
-export default function PlanHoldings({cached,plan,currency,timeline,disabled,orders,openOrder,openPlan,transfer,history,openHoldings,sourceNames,expansion,entryKey}:Props){
+export default function PlanHoldings({cached,plan,currency,timeline,disabled,orders,openOrder,openPlan,transfer,openHoldings,sourceNames,expansion,entryKey}:Props){
   const pnlSummary=summarizePnl(orders);
   const total=pnlSummary.missing?null:Number(pnlDecimal(pnlSummary.total));
   const quantity=orders.reduce((sum,o)=>sum+Number(o.lots),0);
@@ -94,6 +94,5 @@ export default function PlanHoldings({cached,plan,currency,timeline,disabled,ord
         </footer>
       </article>)}
     </section>)}
-    <button className="holding-records" onClick={history}><History size={18}/>过程记录<ChevronRight size={16}/></button>
   </section>;
 }

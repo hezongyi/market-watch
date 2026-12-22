@@ -353,7 +353,7 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
       <PlanHoldings cached={cached} plan={plan} currency={currency} orders={positions} sourceNames={sourceNames}
       expansion={holdingExpansion} entryKey={holdingKey}
       disabled={disabled||busy} openOrder={openOrder} openPlan={openPlan}
-      transfer={canTransfer?(ticket)=>manage!(ticket ? "transfer" : "join",ticket):undefined} history={()=>navigate("timeline")}/>
+      transfer={canTransfer?(ticket)=>manage!(ticket ? "transfer" : "join",ticket):undefined}/>
     : <p role="status" className="plan-sheet-muted">当前没有可核实的托管持仓，请返回计划详情查看状态。</p>}
   </div>;
 
@@ -376,7 +376,7 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
   if(page === "timeline")return <div className="mobile-trading plan-sheet plan-sheet-subpage plan-process">
     {!!positions.length && <>
       <PlanHoldings cached={cached} plan={plan} currency={currency} orders={positions} sourceNames={sourceNames} timeline openHoldings={() => navigate("positions")}
-        disabled={disabled||busy} openOrder={openOrder} openPlan={openPlan} history={()=>navigate("timeline")}/>
+        disabled={disabled||busy} openOrder={openOrder} openPlan={openPlan}/>
     </>}
     <PlanWatchTimeline plan={plan} openEvent={id => navigate("event", new URLSearchParams({id}))}
       openRule={query => navigate("rule", query)} openRules={() => navigate("rules")} />

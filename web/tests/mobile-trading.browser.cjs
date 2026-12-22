@@ -1254,6 +1254,7 @@ const server = http.createServer(async (req, res) => {
     await expect(dialog().getByRole('region',{name:'关联券商订单'})).toBeVisible();
     await expect(dialog()).toContainText('0.00300');
     await expect(button('批量转交')).toHaveCount(0);
+    await expect(dialog().getByRole('button',{name:'过程记录',exact:true})).toHaveCount(0);
     await shot('positions-review');
     await screens('positions');
     await dialog().getByRole('region',{name:'关联券商订单'}).getByRole('button').first().click();
