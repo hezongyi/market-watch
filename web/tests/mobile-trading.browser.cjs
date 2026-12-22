@@ -1069,12 +1069,15 @@ const server = http.createServer(async (req, res) => {
    await trade.getByRole('tab',{name:'计划',exact:true}).click();
    await trade.locator('.plan-list button').first().click();
    await dialog().getByRole('button',{name:'计划管理',exact:true}).click();
-   await expect(dialog().getByRole("button",{name:"过程记录"})).toBeVisible();
+   await expect(dialog().getByRole("button",{name:"管理持仓",exact:true})).toBeVisible();
+   await expect(dialog().getByRole("button",{name:/过程记录|交易思路与版本/})).toHaveCount(0);
+   await expect(dialog().locator(".plan-management-groups button").nth(1)).toHaveText("调整计划");
    await screens("plan-management");
    await shot("plan-management");
-   await dialog().getByRole("button",{name:"交易思路与版本"}).click();
-   await expect(dialog().locator("h1")).toContainText("交易思路");
+   await dialog().getByRole("button",{name:"管理持仓",exact:true}).click();
+   await expect(dialog().locator("h1")).toContainText("管理持仓");
    await close();
+   await dialog().getByRole("button",{name:"计划管理",exact:true}).click();
    await expect(dialog().getByRole("button",{name:"解除托管",exact:true})).toBeVisible();
    await dialog().getByRole('button',{name:'解除托管',exact:true}).click();
    await expect(dialog()).toContainText('停止退出');
@@ -1110,6 +1113,7 @@ const server = http.createServer(async (req, res) => {
     };
     await assertIdentityLines();
     await shot('plan-header-identity');
+    await button('计划管理').click();
     await button('管理持仓').click();
     const holdings=dialog().getByRole('region',{name:'关联券商订单'});
     await expect(holdings.locator('.holding-total')).toContainText('+45.00');
@@ -1262,6 +1266,7 @@ const server = http.createServer(async (req, res) => {
     console.log('Plan overview passed');
     return;
    }
+   await button('计划管理').click();
    await button('管理持仓').click();
    await button('转交管理').click();
    if(process.env.MOBILE_SCALE_ONLY){
@@ -1486,12 +1491,14 @@ const server = http.createServer(async (req, res) => {
    await expect(dialog()).toContainText('入场已完成');
    await expect(dialog()).toContainText('仅券商止损');
    await expect(button('激活批准计划')).toHaveCount(0);
-   await expect(button('调整计划')).toBeVisible();
    await screens('solo');
+   await expect(button('调整计划')).toHaveCount(0);
+   await button('计划管理').click();
    await button('管理持仓').click();
    await expect(dialog()).not.toContainText('来源待核对');
    await close();
-   await button('添加管理规则').click();
+   await button("计划管理").click();
+   await button('调整计划').click();
    await button('从我的模板添加').click();
    await dialog().getByRole('button',{name:/保本示例/}).click();
    await dialog().getByLabel('触发值',{exact:true}).fill('1.10750');
@@ -1513,11 +1520,15 @@ const server = http.createServer(async (req, res) => {
    const protectionRule=dialog().locator('.trading-step').filter({has:page.getByLabel('保护止损价',{exact:true})});
    await expect(protectionRule.getByLabel('触发值',{exact:true})).toHaveValue('1.10750');
    await protectionRule.getByLabel('触发值',{exact:true}).fill('1.10900');
+   await button("盈利达到 R 2 · 按原仓比例平仓").click();
    await exitRule.getByLabel('触发值',{exact:true}).fill('2.5');
+   await button("完成").click();
    await button('审阅修改').click();
    await expect(dialog()).toContainText('生效后即可执行');
    await button('返回调整').click();
+   await button('盈利达到 R 2.5 · 按原仓比例平仓').click();
    await expect(exitRule.getByLabel('触发值',{exact:true})).toHaveValue('2.5');
+   await button("完成").click();
    await button('审阅修改').click();
    await shot('review');
    await screens('reviewRules');

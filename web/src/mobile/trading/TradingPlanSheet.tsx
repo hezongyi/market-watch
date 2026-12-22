@@ -17,7 +17,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { PlanPage } from "./planRoute";
 import MobileSheet from "../MobileSheet";
-import { Archive, ArrowRightLeft, BookOpen, ChevronRight, History, ListChecks, Pause, Play, TriangleAlert, Unlink, type LucideIcon } from "lucide-react";
+import { Archive, ArrowRightLeft, BookOpen, ChevronRight, Layers, Pencil, ListChecks, Pause, Play, TriangleAlert, Unlink, type LucideIcon } from "lucide-react";
 import { ApiError, errorMessage } from "../../api";
 import { Button } from "../components/ui/button";
 import { MobileConfirm } from "../WatchOverlays";
@@ -431,8 +431,8 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
       className="plan-management-menu" close={back} dismissible={!busy}>
       <div className="plan-management-groups">
         <section>
-          <ManagementRow icon={History} title="过程记录" disabled={busy} onClick={() => navigate("timeline")}/>
-          <ManagementRow icon={BookOpen} title="交易思路与版本" disabled={busy} onClick={() => navigate("versions")}/>
+          <ManagementRow icon={Layers} title="管理持仓" disabled={busy} onClick={() => navigate("positions")}/>
+          <ManagementRow icon={Pencil} title="调整计划" disabled={disabled || busy} onClick={() => navigate("edit")}/>
           {canTransfer && !stopped && positions.length > 0 &&
             <ManagementRow icon={ArrowRightLeft} title="转交管理" disabled={disabled || busy} onClick={() => manage!("transfer")}/>}
         </section>
@@ -547,20 +547,18 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
     {review && !review.orders.length && review.complete && !waitingForApproval && group === "watch" &&
       <p className="plan-sheet-muted plan-sheet-empty">最近券商快照中没有可确认的关联持仓或挂单。</p>}
 
-    {!overview && !!positions.length && <Button variant="outline" onClick={() => navigate("positions")}>管理持仓</Button>}
     {!overview && <div className="oms-overview">
       <PlanDetailLinks version={plan.version} navigate={navigate}/>
     </div>}
-    {plan.state !== "archived" && (unbound || overview || editable || (batch && canTransfer) || pendingAmendment || waitingForApproval || (canActivate && !filledEntry) || archiveAction || error) && footer && createPortal(
+    {plan.state !== "archived" && (unbound || pendingAmendment || waitingForApproval || (canActivate && !filledEntry) || archiveAction || error || quoteNotice) && footer && createPortal(
     <div className="trading-actions mobile-sheet-actions plan-actions oms-actions" data-market-draft={marketDraft && !draftExpired}>
       {unbound && manage && <Button disabled={disabled || busy} onClick={() => manage("join")}>加入持仓</Button>}
       {(unbound || (deferredDraft && restoreEntry(plan))) && <Button variant="outline" disabled={draftDisabled || busy} onClick={() => editDraft(plan)}>编辑草稿</Button>}
       {error && <p role="alert" className="mobile-inline-error">{error}</p>}
       {quoteNotice && <p role="status" className="plan-sheet-muted draft-quote-notice">{quoteNotice}</p>}
-      {overview && <Button variant="outline" onClick={()=>navigate("positions")}>管理持仓</Button>}
-      {(editable || reviewing || pendingAmendment || (batch && canTransfer)) && <Button disabled={disabled || busy}
-        onClick={() => batch ? manage?.(reviewing || pendingAmendment ? "review" : "edit") : navigate("edit")}>
-        {pendingAmendment ? "核对批准结果" : reviewing ? "审阅修改" : "调整计划"}
+      {(reviewing || pendingAmendment) && <Button disabled={disabled || busy}
+        onClick={() => batch ? manage?.("review") : navigate("edit")}>
+        {pendingAmendment ? "核对批准结果" : "审阅修改"}
       </Button>}
       {waitingForApproval && plan.spec.split_entry && <p>拆票入场已关闭，请归档后另建单票计划。</p>}
       {waitingForApproval && !plan.spec.split_entry && !reviewing && <Button disabled={(deferredDraft ? draftDisabled || !currentReview?.valid : disabled) || busy || (!deferredDraft && needsCheck)} onClick={() => void act("approve", async key => {

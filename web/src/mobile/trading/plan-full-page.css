@@ -176,3 +176,7 @@
 .mobile-controls .mobile-control-drawer.plan-management-menu .plan-management-groups button[data-danger="true"],
 .mobile-controls .mobile-control-drawer.plan-management-menu .plan-management-groups button[data-danger="true"] svg:first-child { color: var(--down); }
 .mobile-controls .plan-management-menu .mobile-drawer-header { border-bottom: 0; }
+
+/* Plan details have no separator above the fixed actions. */
+.trading-plan-footer:has(> .oms-actions),
+.trading-plan-footer > .mobile-sheet-actions.oms-actions { border-top: 0; }

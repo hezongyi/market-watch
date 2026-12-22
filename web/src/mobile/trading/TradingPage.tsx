@@ -382,6 +382,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
   function pushPlan(id: string, page: PlanPage = "main", query?: URLSearchParams, summary?: Plan, replace = false, replay?: PlanHistory) {
     if (busy || dirty) return;
     if (!account) return;
+    if (route?.page === "manage" && route.planId === id) replace = true;
     if (!route) listScroll.current = surface.current?.scrollTop ?? listScroll.current;
     if (summary) {
       const key = planCacheKey(account.id, id);
