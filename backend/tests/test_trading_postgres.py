@@ -829,3 +829,89 @@ def test_two_workers_compete_for_last_portion(pg, monkeypatch):
     with factory.begin() as db:
         assert sorted(e.payload["number"] for e in db.scalars(select(m.Event).where(
             m.Event.kind=="portion_reserved"))) == [1,2,3]
+
+
+def test_shared_portion_restart_and_journal_recovery(pg,monkeypatch,tmp_path):
+    from decimal import Decimal
+
+    from alerts import history_retention
+    from alerts.trading import management, market_basis, portions
+    from alerts.trading.schemas import PlanSpec, Receipt, Snapshot
+    from conftest import trading_heartbeats
+    from test_trading_managed_exit import action, install, position, quote
+
+    from adapters.mt4.agent.mock import MockTerminal
+
+    engine, factory = pg
+    Base.metadata.create_all(engine)
+    trading_heartbeats(factory)
+    monkeypatch.setattr(history_retention, "lock_reference_values", lambda *a, **k: None)
+    monkeypatch.setattr(market_basis, "sources", lambda db, acct, symbols: {
+        "EURUSD": dict(composite_id="mt4-btc:test", revision_id="rev", calendar="utc0")})
+    monkeypatch.setattr(market_basis, "reference_quote", lambda db, acct, sym, binding, at: acct.snapshot["quotes"][sym])
+    steps = [dict(id=f"exit{i}",module="exit",portions=3,trigger="p0",targets=["p0","p1"],
+                  exit_scope="selected_positions",condition=dict(kind="at_or_above",source="mt4_r_v1",threshold=str(i)),
+                  intent=action("p0",action="close")) for i in range(1,6)]
+    snap=snapshot()
+    with factory.begin() as db:
+        acct=m.Account(identity=snap.identity.model_dump(), token_hash=bridge.digest_token("fixture"),
+                       enabled=True,snapshot=snap.model_dump(),observed_at=snap.captured_at,generation=1,sequence=1)
+        db.add(acct)
+        db.flush()
+        aid=acct.id
+        initial,q=install(db,acct,[position("10","0.30"),position("20","0.40")],steps)
+        plan=db.get(m.Plan,q.plan_id)
+        spec=PlanSpec.model_validate(db.get(m.Revision,(plan.id,1)).spec)
+        quote(acct,"1.09000")
+        portions.collect(db,acct,plan,spec,acct.snapshot["quotes"]["EURUSD"]["observed_at"])
+        assert db.scalar(select(func.count()).select_from(m.Event).where(m.Event.kind=="portion_reserved"))==3
+        assert not db.scalar(select(m.Command.id))
+    sent=set()
+    terminal_path=tmp_path/"journal.db"
+    for index in range(6):
+        engine.dispose()
+        with factory.begin() as db:
+            acct=service.account(db,aid)
+            management.tick(db,acct)
+        engine.dispose()
+        with factory.begin() as db:
+            acct=service.account(db,aid)
+            management.tick(db,acct)
+            frame=bridge.dispatch(db,acct,1)
+            assert frame and frame["command_id"] not in sent
+            sent.add(frame["command_id"])
+        terminal=MockTerminal(terminal_path,initial)
+        terminal.execute(frame)
+        terminal.close()
+        engine.dispose()
+        with factory.begin() as db:
+            acct=service.account(db,aid)
+            if index==1:
+                bridge.receipt(db,acct,1,Receipt(command_id=frame["command_id"],state="unknown",evidence={}))
+            management.tick(db,acct)
+            assert not bridge.dispatch(db,acct,1)
+        terminal=MockTerminal(terminal_path,initial)
+        receipt=Receipt.model_validate(terminal.query(frame["command_id"]))
+        with factory.begin() as db:
+            acct=service.account(db,aid)
+            bridge.receipt(db,acct,1,receipt)
+        engine.dispose()
+        with factory.begin() as db:
+            acct=service.account(db,aid)
+            bridge.receipt(db,acct,1,receipt)
+            management.tick(db,acct)
+            assert not bridge.dispatch(db,acct,1)
+            fresh=terminal.snapshot()
+            fresh["sequence"]=acct.sequence+1
+            bridge.sync(db,acct,1,Snapshot.model_validate(fresh))
+        terminal.close()
+    engine.dispose()
+    with factory.begin() as db:
+        acct=service.account(db,aid)
+        management.tick(db,acct)
+        assert not bridge.dispatch(db,acct,1)
+        assert set(db.scalars(select(m.Command.id)))==sent
+        rules=service.plan_view(db,db.get(m.Plan,q.plan_id))["rules"]
+        assert [r["state"] for r in rules]==["completed"]*3+["skipped"]*2
+        assert [Decimal(r["portion"]["progress"]["confirmed"]) for r in rules[:3]]==[
+            Decimal(".23"),Decimal(".23"),Decimal(".24")]

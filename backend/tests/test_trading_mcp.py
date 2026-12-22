@@ -648,5 +648,9 @@ def test_shared_portion_http_and_mcp_agree(trading_client, database, monkeypatch
     assert http.status_code == 200
     rules = http.json()["rules"]
     assert rules == mcp["rules"]
+    summary = http.json()["allocation"]
+    assert summary == mcp["allocation"]
+    assert summary["completed"] == 0 and summary["reserved"] == 2
+    assert float(summary["confirmed"]) == 0 and float(summary["pending"]) == .1
     assert rules[0]["defensive"] and rules[0]["portion"]["number"] == 1
     assert rules[1]["state"] == "queued" and rules[1]["portion"]["number"] == 2

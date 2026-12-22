@@ -44,6 +44,12 @@ let savedVersion = 1;
 const savedPlanBody = () => ({
   id: 'plan-entry', version: savedVersion, approved_version: null, digest: 'a'.repeat(64),
   state: 'draft', commands: [], timeline: [], conditions: [], spec: savedPlan?.spec,
+  ...(process.env.MOBILE_ALLOCATION_ONLY ? {allocation:{count:3,completed:1,reserved:1,conditions:5,
+    baseline:'0.70',confirmed:'0.23',pending:'0',remaining:'0.47',other_closed:'0',verified:true,
+    members:[{ticket:'10',position_id:'a',baseline:'0.30',confirmed:'0.10',remaining:'0.20',pending:'0',
+      verified:true,other_closed:'0',sl:'1.08',schedule:['0.10','0.10','0.10']},
+      {ticket:'20',position_id:'b',baseline:'0.40',confirmed:'0.13',remaining:'0.27',pending:'0',
+      verified:true,other_closed:'0',sl:'1.09',schedule:['0.13','0.13','0.14']}]}}:{}),
   approved_spec: null, broker_review: {orders: [], history: [], next_steps: [], protection_conflicts: {},
     unresolved_commands: [], quantity_difference: {}},
 });
@@ -275,6 +281,22 @@ const server = http.createServer(async (req, res) => {
       await plansTab.tap();
       await page.getByRole('button',{name:/待批准/}).click();
       await expect(page.getByRole('button',{name:'批准计划',exact:true})).toBeEnabled();
+      if(process.env.MOBILE_ALLOCATION_ONLY){
+        const summary=page.getByLabel('分批退出汇总');
+        await expect(summary).toContainText('基准 0.70 · 已平 0.23 · 剩余 0.47');
+        await summary.locator('summary').click();
+        await expect(summary.getByText('各份手数 · 0.13 / 0.13 / 0.14')).toBeVisible();
+        for(const width of [320,375,412]){
+          await page.setViewportSize({width,height:812});
+          await page.evaluate(()=>{document.documentElement.style.fontSize='21px';});
+          assert(await summary.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+        }
+        await back();
+        await expect(summary).toHaveCount(0);
+        assert.deepEqual(errors,[]);
+        console.log('allocation totals, individual rounding, large font and back passed');
+        return;
+      }
       if (countdown) {
         await expect(page.getByText('剩余 2 分钟',{exact:false})).toBeVisible();
         await page.clock.fastForward(65000);

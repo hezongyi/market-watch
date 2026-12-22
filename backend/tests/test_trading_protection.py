@@ -129,7 +129,19 @@ def test_portion_execution(database, account_id, monkeypatch, tmp_path, loss):
         management.tick(db, acct)
         assert not bridge.dispatch(db, acct, 1)
         assert not [p for p in db.scalars(select(m.Position)) if p.status!="closed"]
-        rules = service.plan_view(db, db.scalar(select(m.Plan)))["rules"]
+        view = service.plan_view(db, db.scalar(select(m.Plan)))
+        summary = view["allocation"]
+        assert summary["completed"] == 3 and summary["conditions"] == 5 and summary["verified"]
+        assert Decimal(summary["baseline"]) == Decimal(summary["confirmed"]) == Decimal("0.70")
+        assert Decimal(summary["remaining"]) == Decimal(summary["pending"]) == 0
+        acct.snapshot = {**acct.snapshot, "reconcile_next_snapshot": True}
+        assert not service.plan_view(db, db.scalar(select(m.Plan)))["allocation"]["verified"]
+        plan = db.scalar(select(m.Plan))
+        plan.state = "archived"
+        service.event(db, acct, "management_released", {}, plan_id=plan.id)
+        db.flush()
+        assert "allocation" not in service.plan_view(db, plan)
+        rules = view["rules"]
         assert [r["state"] for r in rules] == ["completed"]*3 + ["skipped"]*2
         assert all(r["reason"] == "POSITION_CLOSED" for r in rules[3:])
         assert [Decimal(r["portion"]["progress"]["confirmed"]) for r in rules[:3]] == [
@@ -473,3 +485,21 @@ def test_unknown_r_at_boundary_review(database, account_id):
             revisions.check_action(acct,0,dict(SHORT,risk_sl=None,risk_basis="unknown"),SHORT,step,
                                    Decimal(".30"),set(),{}, {},db=db)
         assert error.value.code=="ORIGINAL_R_UNKNOWN"
+
+
+def test_sma_replay_rejects_gaps_and_counts_strict_crossings():
+    from test_trading_entry_signal import BAR
+
+    from scripts.oms_sma9_replay import compare
+
+    bars = [dict(BAR,start=i,end=i+1,close=str(price)) for i,price in enumerate([1]*9+[2,1])]
+    result=compare(bars, lambda left,right: True)
+    assert result["latest_ready"] and result["comparable"]==2
+    assert result["above"]==result["below"]==1
+    bars[-1]["start"]+=1
+    bars[-1]["end"]+=1
+    result=compare(bars,lambda left,right: True)
+    assert not result["latest_ready"] and result["missing_period"]==1
+    assert compare(bars,lambda left,right: False)["latest_ready"]
+    bars[2]["complete"]=False
+    assert compare(bars,lambda left,right: False)["incomplete"]==2
