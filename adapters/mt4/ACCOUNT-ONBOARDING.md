@@ -24,6 +24,18 @@ docker exec -it mw-dev-api-1 python -m alerts.trading.admin bind-demo \
 
 ### 3. 配置并启动独立桥接
 
+每个账户固定使用独立的 Python `3.13.17` runtime。不要把 Demo 和实盘指向同一个
+`python.exe`、venv 或桥接目录。启动前在 Windows 私有终端核对：
+
+```powershell
+& 'C:\App\MarketWatch-MT4-Demo\Bridge\runtime-3.13.17\python.exe' -c 'import platform; print(platform.python_version())'
+Get-ScheduledTask -TaskName 'MarketWatch-MT4-Bridge-<account>' | Select-Object State,Actions,Settings
+```
+
+版本输出必须是 `3.13.17`。任务 action 必须指向该账户的 `agent/run.ps1`、同一 runtime
+和同一私有配置。任务失败后以一分钟间隔自动重启，保留高重试上限（例如 999），并
+使用 `MultipleInstances=IgnoreNew`。启动包装器会再次拒绝错误的 Python 版本。
+
 按 [README](README.md) 中的隔离安装说明配置 `BoundEnvironment`、`BoundBroker`、`BoundServer`、`BoundCurrency`、`TerminalId` 和对应登录号。EA 与 agent 必须指向同一 account ID 和绑定身份。
 
 先保持 EA 的 `PermitDemoTrades` 或 `PermitLiveTrades` 为 `false`。启动该账户的 MT4 和桥接 agent 后，确认 EA 在线、券商在线、快照序号持续递增。不要通过删除 journal、重置 generation 或重复执行命令来恢复连接。
@@ -37,6 +49,11 @@ docker exec -it mw-dev-api-1 python -m alerts.trading.admin bind-demo \
 - `ea_online=true` 且 `broker_online=true`。
 - 余额、权益、保证金、订单与 MT4 当前账户相符。账户已有持仓时逐笔核对，不要求订单数必须为零。
 - bridge agent 单实例持有该终端 lease，没有未决或 unknown 的券商命令。
+
+最终健康判据是任务处于 `Running`、只有一个 bridge executor、快照 sequence 持续前进，且
+`complete=true`、`broker_online=true`、`ea_online=true`、`errors=[]`。不要仅凭
+Windows `LastTaskResult` 判断连接。`0x800710e0` 在任务已运行时可能只是重复启动被
+`MultipleInstances=IgnoreNew` 忽略，需结合上述运行态判据判断。
 
 任何身份不符、数据过期、快照不完整或命令结果未知时，保持后端交易许可关闭并先排查原因。
 
@@ -70,6 +87,7 @@ docker exec -it mw-dev-api-1 python -m alerts.trading.admin enable-demo \
 | broker/server/currency/login 不符 | 立即停止启用流程，核对终端登录与绑定 identity。禁止用另一个账户的 token 试连。 |
 | Windows GUI 状态无法确认 | 保持后端执行许可关闭，恢复可交互的控制台会话后核验。不要盲目发送鼠标或键盘事件。 |
 | 实盘只查看 | 维持 `PermitLiveTrades=false` 和后端执行关闭，只验收账户数据及桥接状态。 |
+| 任务反复停止 | 查看 WER/Event Viewer 是否为 `python.exe` 或 `libssl-3.dll` 崩溃，核对任务 action 和 3.13.17 runtime，使用控制器 `Restart`；不要删除 journal 或启动第二个 agent。 |
 
 ## 收尾记录
 
