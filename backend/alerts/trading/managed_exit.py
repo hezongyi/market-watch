@@ -239,6 +239,9 @@ def trail_candidate(db, acct, plan, step, at):
     if not quote or not 0 <= at - quote["observed_at"] <= FRESH_MS:
         fail("QUOTE_STALE", "等待新鲜券商报价")
     identity = digest([step.rule_id, pos.id])
+    if step.condition.kind == "protection_v1":
+        from .protection import candidate
+        return candidate(db, acct, plan, step, pos, order, contract(acct, step.intent), identity, at)
     arm_key = "trail-armed:" + identity
     armed = db.scalar(select(m.Event).where(m.Event.account_id == acct.id, m.Event.source_key == arm_key))
     if not armed:
@@ -291,6 +294,9 @@ def submit_trail(db, acct, plan, spec, step, evidence, at):
     except CapabilityError as error:
         if error.code not in {"PROTECTION_DISTANCE", "ALREADY_PROTECTED"}:
             raise
+        if step.condition.kind == "protection_v1" and error.code == "PROTECTION_DISTANCE":
+            remember_trail(db, plan, step, {**evidence, "state": "waiting", "reason": error.code})
+            return None
         event(db, acct, "trail_preserved", {**evidence, "reason": error.code}, key=key, plan_id=plan.id)
         remember_trail(db, plan, step, {**evidence, "state": "preserved", "reason": error.code})
         return None

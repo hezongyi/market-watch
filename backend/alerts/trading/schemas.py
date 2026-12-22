@@ -262,7 +262,33 @@ class ExitLinePoint(Input):
     price: Price
 
 
+class StopProtection(Input):
+    mode: Literal["lock", "cost", "candle", "distance"]
+    start: Literal["immediate", "r", "above", "below"] = "immediate"
+    lock_r: Price | None = None
+    distance: Price | None = None
+    offset: int = Field(default=0, ge=0, le=3)
+    atr: Price | None = None
+    once_at: int | None = Field(default=None, ge=1, le=120)
+
+    @model_validator(mode="after")
+    def compatible(self):
+        for mode, amount in (("lock", self.lock_r), ("distance", self.distance)):
+            if (self.mode == mode) != (amount is not None) or amount is not None and Decimal(amount) <= 0:
+                raise ValueError("Expected one positive stop parameter")
+        if self.mode != "candle" and (self.offset or self.atr is not None or self.once_at):
+            raise ValueError("Reference bars require candle protection")
+        if self.atr is not None and Decimal(self.atr) <= 0:
+            raise ValueError("ATR buffer must be positive")
+        if self.mode in {"lock", "cost"} and self.start == "immediate":
+            raise ValueError("Choose a price or R threshold")
+        if self.once_at and self.start != "immediate":
+            raise ValueError("Count closes from the actual fill")
+        return self
+
+
 class ManagedExitTrigger(Input):
+    protection: StopProtection | None = Field(default=None, exclude_if=lambda v: v is None)
     candle: ExitCandleSource | None = None
     execute_at: int | None = Field(default=None, gt=0)
     after_bars: int | None = Field(default=None, ge=1, le=120)
@@ -319,7 +345,7 @@ class Condition(Input):
     market: MarketBinding | None = None
     signal: PriceSignal | None = None
     kind: Literal["price_signal", "at_or_above", "at_or_below", "immediate", "cross_above", "cross_below", "expiry", "drawing_cross", "candle_capture",
-                  "close_above", "close_below", "at_time", "after_bars", "line_above", "line_below", "net_profit", "trail_after_r"] = "immediate"
+                  "close_above", "close_below", "at_time", "after_bars", "line_above", "line_below", "net_profit", "trail_after_r", "protection_v1"] = "immediate"
     # Execution quotes are a distinct, explicitly approved rule version.
     source: Literal["price_signal_v1", "mt4_exit_v1", "mt4_bid_v1", "mt4_r_v1", "composite_atr03_h4_v1", "chart_alert_v1", "candle_capture_v1",
                     "managed_exit_v1"] = "mt4_bid_v1"
@@ -331,18 +357,30 @@ class Condition(Input):
 
     @model_validator(mode="after")
     def threshold_required(self):
-        if self.market and self.kind not in {"at_or_above", "at_or_below", "trail_after_r"}:
+        if self.market and self.kind not in {"protection_v1", "at_or_above", "at_or_below", "trail_after_r"}:
             raise ValueError("Unexpected market binding")
         if (self.kind == "price_signal") != bool(self.signal) or (self.source == "price_signal_v1") != bool(self.signal):
             raise ValueError("Expected versioned price signal")
         if self.signal and self.threshold is not None:
             raise ValueError("Signal threshold is calculated by the server")
-        managed = self.kind in {"close_above", "close_below", "at_time", "after_bars", "line_above", "line_below", "net_profit", "trail_after_r"}
+        managed = self.kind in {"close_above", "close_below", "at_time", "after_bars", "line_above", "line_below", "net_profit", "trail_after_r", "protection_v1"}
         if managed != (self.source == "managed_exit_v1") or managed != (self.managed_exit is not None):
             raise ValueError("Managed exits require an explicit versioned trigger")
         if self.managed_exit:
             trigger = self.managed_exit
-            if (bool(trigger.candle) != (self.kind not in {"at_time", "net_profit"})
+            policy = trigger.protection
+            if (self.kind == "protection_v1") != bool(policy):
+                raise ValueError("Protection requires its versioned policy")
+            if policy:
+                if (bool(trigger.candle) != (policy.mode == "candle") or trigger.points or trigger.execute_at
+                        or trigger.after_bars or trigger.below_r is not None or trigger.window_minutes != 30):
+                    raise ValueError("Invalid stop trigger")
+                if (policy.start == "immediate") != (self.threshold is None) or (
+                        self.threshold is not None and Decimal(self.threshold) <= 0):
+                    raise ValueError("Invalid protection threshold")
+                if policy.lock_r and policy.start == "r" and Decimal(policy.lock_r) >= Decimal(self.threshold):
+                    raise ValueError("Lock must be below activation R")
+            elif (bool(trigger.candle) != (self.kind not in {"at_time", "net_profit"})
                     or bool(trigger.execute_at) != (self.kind == "at_time")
                     or bool(trigger.after_bars) != (self.kind == "after_bars")
                     or (trigger.below_r is not None and self.kind != "after_bars")):
@@ -352,7 +390,7 @@ class Condition(Input):
                     or trigger.points[0].start >= trigger.points[1].start
                     or any(Decimal(p.price) <= 0 for p in trigger.points))):
                 raise ValueError("A trend line requires two ordered, distinct, positive-price anchors")
-            level = self.kind in {"close_above", "close_below", "net_profit", "trail_after_r"}
+            level = bool(policy and policy.start != "immediate") or self.kind in {"close_above", "close_below", "net_profit", "trail_after_r"}
             if level != (self.threshold is not None) or (level and Decimal(self.threshold) <= 0):
                 raise ValueError("A positive threshold is required for a close level or net profit")
         if self.kind in {"at_or_above", "at_or_below"}:
@@ -436,13 +474,13 @@ class ManagementRule(Input):
     stop: Price | None = None
     tp: Price | None = None
     lots: Price | None = None
-    managed_kind: Literal["close_above", "close_below", "at_time", "after_bars", "line_above", "line_below", "net_profit", "trail_after_r"] | None = None
+    managed_kind: Literal["close_above", "close_below", "at_time", "after_bars", "line_above", "line_below", "net_profit", "trail_after_r", "protection_v1"] | None = None
     managed_exit: ManagedExitTrigger | None = None
 
     @model_validator(mode="after")
     def valid_action(self):
         if (self.managed_kind or self.managed_exit):
-            if (self.action == "trail") != (self.managed_kind == "trail_after_r") or self.action not in {"part", "fixed", "all", "trail"}:
+            if (self.action == "trail") != (self.managed_kind in {"trail_after_r", "protection_v1"}) or self.action not in {"part", "fixed", "all", "trail"}:
                 raise ValueError("Managed exit conditions require a close action")
             Condition(kind=self.managed_kind, source="managed_exit_v1", managed_exit=self.managed_exit,
                       threshold=self.value)
@@ -592,7 +630,10 @@ class PlanSpec(Input):
                         or Decimal(step.intent.tp) < 0 or step.intent.position_step in broker_tp_targets):
                     raise ValueError("Broker TP requires one immediate TP-only action per approved position")
                 broker_tp_targets.add(step.intent.position_step)
-            trail = step.condition.kind == "trail_after_r"
+            trail = step.condition.kind in {"trail_after_r", "protection_v1"}
+            if step.condition.kind == "protection_v1" and (self.schema_version != 2 or step.intent.sl is not None
+                    or step.intent.action != "modify" or step.targets):
+                raise ValueError("Protection computes the stop for one managed position")
             if trail != (step.intent.sl_policy == "confirmed_trail_v1"):
                 raise ValueError("Trailing protection requires a versioned rule and confirmation source")
             if trail and (step.module != "protection" or step.intent.tp is not None or step.intent.price is not None):

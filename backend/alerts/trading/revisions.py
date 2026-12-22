@@ -212,6 +212,10 @@ def check_action(acct, at, anchor, order, step, remaining, completed, check, res
     rule = contract(acct, step.intent)
     preserve = False
     broker_tp = step.intent.action == "modify" and step.intent.tp is not None
+    if step.condition.kind == "protection_v1":
+        from .protection import review
+        review(db, acct, step, anchor, order, rule, at, check)
+        return remaining
     if step.condition.kind == "trail_after_r":
         stop = anchor.get("risk_sl", anchor["sl"])
         if not stop or (Decimal(anchor["open_price"]) - Decimal(stop)) * (1 if order["order_type"] == "buy" else -1) <= 0:
@@ -554,7 +558,11 @@ def rule_details(plan, spec, commands, conditions, owned, snapshot, review):
             elif step.id not in review["next_steps"]:
                 state="deferred"
         if step.module == "protection":
-            if step.condition.kind == "trail_after_r":
+            if step.condition.kind == "protection_v1":
+                policy = step.condition.managed_exit.protection
+                label = {"lock": f"锁定盈利 {policy.lock_r}R", "cost": "覆盖已知成本",
+                         "candle": "K 线保护", "distance": f"跟踪价差 {policy.distance}"}[policy.mode]
+            elif step.condition.kind == "trail_after_r":
                 label = "移动保护"
             elif step.intent.tp is not None:
                 label = "清除券商止盈" if not Decimal(step.intent.tp) else "设置券商止盈"

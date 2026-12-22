@@ -152,7 +152,7 @@ def observe_prepared(db, acct, plan, spec, step, started_at, at):
         row.evidence = state
 
 
-def process(db, acct, plan, spec, step):
+def process(db, acct, plan, spec, step, *, defer_stop=False):
     row = _state(db, plan, step)
     state = dict(row.evidence)
     if state.get("transferred_to"):
@@ -160,7 +160,7 @@ def process(db, acct, plan, spec, step):
     at = now_ms()
     state.pop("waiting_for", None)
     try:
-        sent = _advance(db, acct, plan, spec, step, state, at)
+        sent = _advance(db, acct, plan, spec, step, state, at, defer_stop)
     except CapabilityError as error:
         from .entry_preparation import WAITABLE, prepared
 
@@ -179,7 +179,7 @@ def process(db, acct, plan, spec, step):
     return sent
 
 
-def _advance(db, acct, plan, spec, step, state, at):
+def _advance(db, acct, plan, spec, step, state, at, defer_stop=False):
     cutoff = spec.entry_deadline or spec.expires_at
     stopped = at >= cutoff or plan.state != "active"
     cmd = entry_command(db, plan.id, plan.approved_version, step.id)
@@ -281,7 +281,7 @@ def _advance(db, acct, plan, spec, step, state, at):
         if spec.schema_version == 2 and (not step.condition.capture.protect_fill or at >= spec.expires_at):
             state.update(status="managing", protection_status="disabled")
             return False
-        return _protect(db, acct, plan, spec, step, state, live, at)
+        return _protect(db, acct, plan, spec, step, state, live, at, defer_stop)
     cancel = db.get(m.Command, state["cancel_command_id"]) if state.get("cancel_command_id") else None
     if cancel:
         if cancel.state in {"rejected", "expired"}:
@@ -501,7 +501,7 @@ def _protection_evidence(state):
             "breakout_bar": {key: bar[key] for key in ("source_confirmed", "start", "end", "high") if key in bar}}
 
 
-def _protect(db, acct, plan, spec, step, state, live, at):
+def _protect(db, acct, plan, spec, step, state, live, at, defer_stop=False):
     ticket = live["ticket"]
     if not state.get("fill_checked"):
         start = fill_bar(acct.snapshot, live, step.condition.capture, state)
@@ -574,6 +574,9 @@ def _protect(db, acct, plan, spec, step, state, live, at):
         event(db, acct, "capture_protection_noop", {"ticket": ticket, "current_sl": live["sl"],
               "target_sl": target, "step_id": step.id, "version": plan.approved_version,
               "protection_evidence": _protection_evidence(state)}, plan_id=plan.id)
+        return False
+    if defer_stop:
+        state.update(protection_status="candidate")
         return False
     payload = _action_for_ticket(acct, step, ticket, "modify", sl=target)
     cmd = _enqueue(db, acct, plan, spec, step, payload,

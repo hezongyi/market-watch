@@ -368,8 +368,8 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
     let spec: Spec;
     if (capture) {
       if (until <= deadline) throw new Error("管理天数须覆盖挂单有效期");
-      if (rules.some(rule => rule.managed_kind || ["broker_tp", "clear_tp"].includes(rule.action)))
-        throw new Error("回撤捕捉目前支持盘中价格和 R 规则。请调整规则，或在成交后给持仓设置这条规则。");
+      if (rules.some(rule => (rule.managed_kind && rule.managed_kind!=="protection_v1") || ["broker_tp", "clear_tp"].includes(rule.action)))
+        throw new Error("回撤捕捉支持盘中价格、R 和止损保护规则。请调整规则，或在成交后给持仓设置这条规则。");
       const exits = exitSteps(rules, { symbol, rule_version: instrument.version, max_spread: spread,
         max_deviation: deviation, max_loss_usd: loss }, "entry");
       spec = {

@@ -30,7 +30,9 @@ export type Intent = { action: "open" | "modify" | "cancel" | "close"; symbol: s
   max_deviation: string; max_loss_usd: string };
 export type CaptureSource = { composite_id: string; revision_id: string; calendar: string };
 export type ExitLinePoint = { start: number; field: "open" | "high" | "low" | "close" | "price"; price: string };
-export type ManagedExitTrigger = { candle?: CaptureSource & { timeframe: "H4" | "D1" }; execute_at?: number;
+export type StopPolicy = {mode:"lock"|"cost"|"distance"|"candle"; start:"immediate"|"above"|"below"|"r";
+  lock_r?:string; distance?:string; once_at?:number; offset?:number; atr?:string};
+export type ManagedExitTrigger = { protection?:StopPolicy; candle?: CaptureSource & { timeframe: "H4" | "D1" }; execute_at?: number;
   after_bars?: number; below_r?: string; points?: ExitLinePoint[]; window_minutes?: number };
 type Watch = { next?: string; next_at?: number; current_sl?: string; status?: string; entry?: string; initial_sl?: string; lots?: string; reference_start?: number;
   trigger_bar_start?: number; ticket?: string; filled?: boolean; reason?: string; waiting_for?: string;

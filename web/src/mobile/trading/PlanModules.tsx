@@ -1,3 +1,4 @@
+import { stopSummary } from "./StopFields";
 import type { ReactNode } from "react";
 import { ChevronDown, Layers, LogIn, LogOut, ShieldCheck } from "lucide-react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../components/ui/collapsible";
@@ -45,7 +46,7 @@ export function PlanRuleModule({ name, rules, change, open, onToggle, disabled, 
   const sectionRules = rules.filter(matches);
   const first = sectionRules[0];
   const action = first && (first.action === "be" ? "保本" : first.action === "stop" ? "收紧止损"
-    : first.action === "trail" ? "移动保护" : first.action === "broker_tp" ? `券商止盈 ${first.tp ?? ""}`
+    : first.managed_exit?.protection ? stopSummary(first.managed_exit.protection) : first.action === "trail" ? "移动保护" : first.action === "broker_tp" ? `券商止盈 ${first.tp ?? ""}`
     : first.action === "clear_tp" ? "清除券商止盈" : first.action === "fixed" ? `平 ${first.lots ?? "指定"} 手`
     : first.action === "part" ? `平原仓 ${first.percent || "…"}%` : "平清余仓");
   const condition = first?.managed_kind ? [triggerNames[first.managed_kind],first.managed_exit?.candle?.timeframe,first.value].filter(Boolean).join(" ")

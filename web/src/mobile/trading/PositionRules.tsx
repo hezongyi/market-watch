@@ -1,3 +1,4 @@
+import StopFields from "./StopFields";
 import { Plus, X } from "lucide-react";
 import { useState } from "react";
 import { dateTimeInput, wallTimeCandidates } from "../../time/chartTime";
@@ -19,7 +20,7 @@ const candleKinds = ["close_above","close_below","after_bars","line_above","line
 export const triggerNames:Record<string,string> = {
   close_above:"收盘价 ≥", close_below:"收盘价 ≤", at_time:"指定时间",
   after_bars:"成交后第 N 根收盘", line_above:"收盘在线上方", line_below:"收盘在线下方",
-  net_profit:"整组净浮盈 ≥", trail_after_r:"达到 R 后移动保护", broker_tp:"券商止盈",
+  protection_v1:"止损保护", net_profit:"整组净浮盈 ≥", trail_after_r:"达到 R 后移动保护", broker_tp:"券商止盈",
 };
 const usesLevel = (kind?:string) => !kind || ["close_above","close_below","net_profit","trail_after_r"].includes(kind);
 
@@ -36,6 +37,14 @@ export function exitSteps(rules: Rule[], base: Pick<Intent, "symbol" | "rule_ver
     if (r.action==="part" && !/^[1-9][0-9]?$/.test(r.percent)) throw new Error("部分平仓须填写 1–99% 的原仓比例");
     const shared = { ...base, position_step };
     const trigger = r.managed_exit;
+    if (trigger?.protection) {
+      const p = trigger.protection;
+      if (p.mode==="candle" && !trigger.candle) throw new Error("请选择保护周期");
+      if (p.start!=="immediate" && !(Number(r.value)>0)) throw new Error("请填写启动条件");
+      if (p.mode==="lock" && (!(Number(p.lock_r)>0) || (p.start==="r" && Number(p.lock_r)>=Number(r.value))))
+        throw new Error("锁定盈利须为正数且低于触发 R");
+      if (p.mode==="distance" && !(Number(p.distance)>0)) throw new Error("请填写跟踪价差");
+    }
     if (r.managed_kind) {
       if (candleKinds.includes(r.managed_kind) && !trigger?.candle) throw new Error("请选择确认行情和周期");
       if (r.managed_kind.startsWith("line_") && trigger?.points?.length !== 2) throw new Error("请在图表上设置两个锚点");
@@ -46,7 +55,7 @@ export function exitSteps(rules: Rule[], base: Pick<Intent, "symbol" | "rule_ver
       ...(r.afterEntry?{after:position_step}:{}),
       ...(r.retain_broker_tp ? {retain_broker_tp:true} : {}),
       condition: r.managed_kind ? {kind:r.managed_kind, source:"managed_exit_v1",
-        managed_exit:trigger ?? {}, ...(usesLevel(r.managed_kind)?{threshold:r.value}:{})} :
+        managed_exit:trigger ?? {}, ...(usesLevel(r.managed_kind) || (trigger?.protection && trigger.protection.start!=="immediate")?{threshold:r.value}:{})} :
         { kind: r.unit === "below" ? "at_or_below" : "at_or_above",
         source: r.unit === "r" ? "mt4_r_v1" : "mt4_exit_v1", threshold: r.value },
       intent: r.action === "be" ? { ...shared, action: "modify", sl_policy: "entry_break_even_v1" }
@@ -67,7 +76,9 @@ export default function PositionRules({rules, change, disabled, fixed=false, mod
   const targets = context?.targets ?? [];
   const actions = [
     ...(module !== "exit" ? [{value:"be",label:"移至保本"}, ...(fixed ? [{value:"stop",label:"收紧至指定价"}] : []),
-      ...(managed && source ? [{value:"trail",label:"移动保护"}] : [])] : []),
+      ...(source ? [{value:"lock",label:"锁定盈利 R"},{value:"cost",label:"覆盖已知费用"},
+        {value:"distance",label:"固定距离跟踪"},{value:"candle",label:"K 线保护"}] : []),
+      ...(rules.some(r=>r.managed_kind==="trail_after_r") ? [{value:"trail",label:"移动保护"}] : [])] : []),
     ...(module !== "protection" ? [{value:"part",label:"按原仓比例平仓"}, {value:"fixed",label:"固定手数平仓"}, {value:"all",label:"平全部余仓"},
       ...(managed ? [{value:"broker_tp",label:"设置券商止盈"},
         ...(targets.length ? [{value:"clear_tp",label:"清除券商止盈"}] : [])] : [])] : []),
@@ -87,7 +98,7 @@ export default function PositionRules({rules, change, disabled, fixed=false, mod
       const candle = trigger.candle;
       const exit = ["all","part","fixed"].includes(r.action);
       const groupTargets = targets.filter(target => !r.groupTickets || r.groupTickets.includes(target.value));
-      const usesCondition = !["broker_tp","clear_tp"].includes(r.action);
+      const usesCondition = !trigger.protection && !["broker_tp","clear_tp"].includes(r.action);
       const selectKind = (value:string) => {
         const managed = !!triggerNames[value];
         update({unit:managed ? undefined : value, managed_kind:managed ? value : undefined, value:"",
@@ -99,7 +110,13 @@ export default function PositionRules({rules, change, disabled, fixed=false, mod
           ...(source ? candleKinds.filter(k=>k!=="trail_after_r").map(value=>({value,label:triggerNames[value]})) : []),
           ...(targets.length>1 ? [{value:"net_profit",label:triggerNames.net_profit}] : [])] : [])];
       const useAction = (action:string) => {
-        if (action === "trail" && source) {
+        if (source && (action==="lock" || action==="cost" || action==="distance" || action==="candle")) {
+          const immediate = action==="distance" || action==="candle";
+          update({action:"trail",group:false,unit:undefined,value:immediate?"":"1",managed_kind:"protection_v1",
+            managed_exit:{...(action==="candle"?{candle:{...source,timeframe:"H4" as const}}:{}),
+              protection:{mode:action,start:immediate?"immediate":"r",...(action==="lock"?{lock_r:"0.5"}:{}),
+                ...(action==="distance" && ["EURUSD","USDCAD"].includes(context?.symbol??"")?{distance:"0.00200"}:{})}}});
+        } else if (action === "trail" && source) {
           update({action, group:false, unit:undefined, value:"", managed_kind:"trail_after_r",
             managed_exit:{candle:{...source,timeframe:"H4"}}});
         } else if (["all","part","fixed"].includes(action) && exit) {
@@ -114,7 +131,8 @@ export default function PositionRules({rules, change, disabled, fixed=false, mod
           <Button type="button" variant="ghost" disabled={disabled} aria-label={`删除规则 ${i+1}`} onClick={() => change(rules.filter((_,j) => j !== i))}><X /></Button>
         </div>
         <div className="trading-field-pair">
-          <MobileSelect label="执行动作" disabled={disabled} value={r.action} onChange={useAction} items={actions} />
+          <MobileSelect label="执行动作" disabled={disabled} value={trigger.protection?.mode??r.action} onChange={useAction} items={actions} />
+          {trigger.protection && <StopFields rule={r} update={update} disabled={disabled} symbol={context?.symbol}/>}
           {usesCondition && <>
             {r.action !== "trail" && <MobileSelect label="触发条件" disabled={disabled} value={kind ?? r.unit ?? "r"}
               onChange={selectKind} items={triggerChoices} />}
@@ -139,7 +157,7 @@ export default function PositionRules({rules, change, disabled, fixed=false, mod
             <Input inputMode="decimal" aria-label="仅当低于指定 R" placeholder="低于 R 时才平仓（可选）" disabled={disabled}
               value={trigger.below_r ?? ""} onChange={e=>update({managed_exit:{...trigger,below_r:e.target.value || undefined}})} />
           </>}
-          {kind && kind!=="net_profit" && <label>执行窗口（分钟）<Input type="number" min={1} max={1440} required disabled={disabled}
+          {kind && !trigger.protection && kind!=="net_profit" && <label>执行窗口（分钟）<Input type="number" min={1} max={1440} required disabled={disabled}
             value={trigger.window_minutes ?? 30} onChange={e=>update({managed_exit:{...trigger,window_minutes:+e.target.value}})}/></label>}
           {kind?.startsWith("line_") && candle && <Button type="button" variant="outline" disabled={disabled}
             onClick={()=>setDrawing(i)}>{trigger.points?.length===2?"查看或修改趋势线":"在图表上画"}</Button>}
@@ -182,7 +200,7 @@ export default function PositionRules({rules, change, disabled, fixed=false, mod
       </section>;
     })}
     {rules.length < 10 && <Button type="button" variant="outline" disabled={disabled}
-      onClick={() => change([...rules, {unit:"r", value:"", action:module === "exit" ? "all" : "be", percent:""}])}>
+      onClick={() => change([...rules, {unit:"r", value:module==="protection"?"1":"", action:module === "exit" ? "all" : "be", percent:""}])}>
       <Plus />{module === "protection" ? "添加保护规则" : module === "exit" ? "添加平仓规则" : "添加持仓规则"}
     </Button>}
   </div>;

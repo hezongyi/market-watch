@@ -281,6 +281,9 @@ def tick(db, acct):
         reason = evidence.get("input_waiting") or "EXECUTION_NOT_READY"
         record(db, plan, reason=reason)
     if blocked:
+        if inflight_id and not execution_blocked and not unknown:
+            from .protection import observe_inflight
+            observe_inflight(db, acct, plans, at)
         if execution_blocked or unknown:
             for plan in plans:
                 if plan.state in {"active", "paused_entries", "expiring"}:
@@ -353,7 +356,8 @@ def tick(db, acct):
                     m.Command.generation.is_not(None)).limit(1)):
                 new_captures.append((plan, spec, capture))
                 continue
-            sent, state = check_capture(db, acct, plan, spec, capture)
+            coordinated = any(s.condition.kind == "protection_v1" for s in spec.steps)
+            sent, state = check_capture(db, acct, plan, spec, capture, defer_stop=coordinated)
             if sent:
                 return
             if ended or not state.get("filled") or state["status"] in {"needs_review", "completed"}:
@@ -364,6 +368,8 @@ def tick(db, acct):
         if pending_expiry is None:
             continue
         ready = []
+        if capture and coordinated and state.get("protection_status") == "candidate" and not state.get("waiting_for"):
+            ready.append((capture, {"stop": state["protection_sl"]}))
         waiting, observed = None, None
         rule_checks = {}
         for step in spec.steps:
@@ -436,12 +442,12 @@ def tick(db, acct):
                     waiting = prior.get("waiting_reason") or waiting
                     continue
                 rule_checks[step.id] = {"checked_at": at, "waiting_reason": None}
-            if step.condition.kind == "trail_after_r":
+            if step.condition.kind in {"trail_after_r", "protection_v1"}:
                 try:
                     current = trail_candidate(db, acct, plan, step, at)
                 except CapabilityError as error:
                     waiting = error.code
-                    rule_checks[step.id]["waiting_reason"] = waiting
+                    rule_checks.setdefault(step.id, {"checked_at": at})["waiting_reason"] = waiting
                     if error.code in {"POSITION_CHANGED", "MANUAL_POSITION_CONFLICT",
                                       "MANAGEMENT_CONFLICT", "SOURCE_BINDING_CHANGED", "STOP_REQUIRED"}:
                         plan.state = "stopped"
@@ -677,6 +683,9 @@ def tick(db, acct):
         plan, spec, step = item["plan"], item["spec"], item["step"]
         if spec.schema_version != 2:
             return (0, item["index"])
+        if step.condition.capture:
+            sign = -1 if step.intent.order_type.startswith("buy") else 1
+            return (1, 1, sign * Decimal(item["current"]["stop"]), 0, step.priority, "", step.id, plan.id)
         if step.intent.close_remaining:
             tier = -1 if step.targets else 0
         else:
@@ -699,12 +708,17 @@ def tick(db, acct):
         plan, spec, step, current = item["plan"], item["spec"], item["step"], item["current"]
         if plan.state == "stopped":
             continue
+        if step.condition.capture:
+            sent, _ = check_capture(db, acct, plan, spec, step)
+            if sent:
+                return
+            continue
         if step.targets:
             if process_group(db, acct, plan, spec, selected=step, observation=current):
                 return
             continue
         try:
-            if step.condition.kind == "trail_after_r":
+            if step.condition.kind in {"trail_after_r", "protection_v1"}:
                 if submit_trail(db, acct, plan, spec, step, current, now_ms()):
                     return
                 continue
@@ -762,10 +776,10 @@ def tick(db, acct):
             return
 
 
-def check_capture(db, acct, plan, spec, capture):
+def check_capture(db, acct, plan, spec, capture, *, defer_stop=False):
     from .capture_management import process
 
-    sent = process(db, acct, plan, spec, capture)
+    sent = process(db, acct, plan, spec, capture, defer_stop=defer_stop)
     state = db.get(m.ConditionState, (plan.id, plan.approved_version, capture.id)).evidence
     if not sent and state.get("waiting_for") and (state.get("filled") or state.get("ticket")):
         if note_blocked_exposure(db, acct, plan, now_ms(), reason=state["waiting_for"]):
