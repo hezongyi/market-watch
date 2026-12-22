@@ -250,7 +250,7 @@ export const trading = {
     api<Plan>(`/trading/plans/${encodeURIComponent(p.id)}/apply`, { account_id, plan_id: p.id, version: p.version,
       confirm_entry,approved_version: p.approved_version ?? 0, digest: p.digest, review_digest, idempotency_key: key }),
   previewEntry: (account_id: string, plan_id: string) =>
-    api<{plan_id: string; version: number; digest: string; issues: string[]; next_close?: number; split_budget?:SplitBudget; steps?: {lots?:string; worst_risk?:string; error?: {message: string}}[]}>("/trading/preview-entry", {account_id, plan_id}),
+    api<{plan_id: string; version: number; digest: string; issues: string[]; next_close?: number; split_budget?:SplitBudget; steps?: {lots?:string; worst_risk?:string; estimated_at?:number; reference_end?:number; estimate_unavailable?:string; error?: {message: string}}[]}>("/trading/preview-entry", {account_id, plan_id}),
   approveEntry: (account_id: string, p: Plan, idempotency_key: string) =>
     api<Plan>("/trading/approve-entry", {account_id, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key}),
   approve: (account_id: string, p: Plan, key: string,impact_digest?:string) => api<Plan>("/trading/approve", { account_id,impact_digest, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key: key }),

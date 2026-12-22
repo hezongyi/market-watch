@@ -1,3 +1,4 @@
+import { entryEstimate, useEntryRemaining } from "./entryReview";
 import { restoreEntry } from "./entryDraft";
 import CompletedPlan from "./CompletedPlan";
 import type { PlanHistory } from "./PlanHistoryPanel";
@@ -69,7 +70,7 @@ function stepActionText(intent: Spec["steps"][number]["intent"]) {
   return actions[intent.action];
 }
 
-export function PlanSummary({ spec, showTitle = true }: { spec: Spec; showTitle?: boolean }) {
+export function PlanSummary({ spec, remaining, showTitle = true }: { spec: Spec; remaining?:string; showTitle?: boolean }) {
   const entryTypeLabel = (step: Step) => {
     const pending: Record<string, string> = { buy_limit: "回落买入", buy_stop: "突破买入",
       sell_limit: "反弹卖出", sell_stop: "跌破卖出" };
@@ -77,7 +78,7 @@ export function PlanSummary({ spec, showTitle = true }: { spec: Spec; showTitle?
   };
   return <section className="trading-summary">
     {showTitle && <h3>{spec.title}</h3>}
-    <dl className="mobile-facts">{spec.entry_deadline && <div><dt>停止新入场</dt><dd>{displayTime(spec.entry_deadline)}</dd></div>}<div><dt>{spec.entry_deadline ? "持仓管理截止" : spec.steps.some(s => s.condition?.capture) ? "停止新入场" : "有效至"}</dt><dd>{displayTime(spec.expires_at)}</dd></div>
+    <dl className="mobile-facts">{spec.entry_deadline && <div><dt>停止新入场</dt><dd>{displayTime(spec.entry_deadline)}{remaining && <><br/>{remaining}</>}</dd></div>}<div><dt>{spec.entry_deadline ? "持仓管理截止" : spec.steps.some(s => s.condition?.capture) ? "停止新入场" : "有效至"}</dt><dd>{displayTime(spec.expires_at)}</dd></div>
       <div><dt>账户累计风险上限</dt><dd>{spec.max_account_risk_usd} USD</dd></div></dl>
     {spec.add_deadline && <p>加仓截止 {displayTime(spec.add_deadline)} · 最多 {spec.max_adds} 次 · 组上限 {spec.group_budget_usd} USD</p>}
     {spec.steps.filter(step => step.intent.action === "close").length > 1 && <p>退出同时触发时按下列顺序，以上一步券商确认后的余量为准。</p>}
@@ -218,6 +219,7 @@ export default function TradingPlanSheet({ cached,online,page,params,footer,sour
   const { watch: w, broker_review: review } = plan;
   const presentation = planPresentation(plan);
   const { tone, group } = presentation;
+  const remaining = useEntryRemaining(plan.spec.entry_deadline);
   const now = Date.now();
   const unapprovedRevision = plan.approved_version !== plan.version && plan.state !== "archived";
   const freshDraft = isUnapprovedDraft(plan);
@@ -269,10 +271,8 @@ export default function TradingPlanSheet({ cached,online,page,params,footer,sour
       if (!active) return;
       if (preview.plan_id !== plan.id || preview.version !== plan.version || preview.digest !== plan.digest)
         throw new Error("计划版本已变化，请刷新后重新审阅");
-      const first = preview.steps?.[0];
       const message = preview.issues.length ? preview.steps?.find(s=>s.error)?.error?.message || preview.issues.join("、") :
-        [first?.worst_risk && `预计 ${first.lots} 手 · 风险 ${first.worst_risk} USD`,
-          preview.next_close && `首次收盘 ${displayTime(preview.next_close,true)}`].filter(Boolean).join(" · ");
+        entryEstimate(preview);
       setEntryReview({key:reviewKey,message,valid:!preview.issues.length});
     }).catch(error => {
       if (active) setEntryReview({key:reviewKey,message:errorMessage(error),valid:false});
@@ -451,7 +451,7 @@ export default function TradingPlanSheet({ cached,online,page,params,footer,sour
     {waitingForApproval && <section className="plan-detail-card" aria-label="待批准规则">
       {plan.entry_summary && <p>{plan.entry_summary.text}</p>}
       {deferredDraft && <p role="status">{currentReview ? currentReview.message : "正在核对入场条件…"}</p>}
-      {initial || deferredDraft || plan.spec.split_entry?<PlanSummary spec={plan.spec} showTitle={false}/>:<PlanReviewFacts spec={plan.spec} />}
+      {initial || deferredDraft || plan.spec.split_entry?<PlanSummary spec={plan.spec} remaining={remaining} showTitle={false}/>:<PlanReviewFacts spec={plan.spec} />}
     </section>}
     {!overview && review && !!review.orders.length && <PlanBrokerOrders review={review} openOrder={openOrder} />}
     {showWatchPrices && <dl className="plan-sheet-facts">

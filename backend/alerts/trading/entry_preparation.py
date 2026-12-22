@@ -55,7 +55,29 @@ def latest(db, row):
     return revision, PlanSpec.model_validate(revision.spec)
 
 
-def review(db, acct, row):
+def capture_estimate(db, acct, spec, step, at):
+    """Illustrate the current trigger without freezing a future signal or sizing."""
+    from .entry_signal import capture_sample
+    from .inputs import candle_capture_sample
+    from .order_target import budget_entry, contract
+
+    source = step.condition.capture
+    result = dict(step_id=step.id, module="entry", state="estimate", estimated_at=at)
+    try:
+        sample = capture_sample(step, contract(acct, step.intent), candle_capture_sample(db, source, at=at))
+        if sample["reference_end"] != sample["current_bar_start"]:
+            fail("ANALYSIS_INPUT_PENDING", "等待最新参考柱确认")
+        payload = {"price": sample["entry"], "sl": sample["initial_sl"]}
+        if source.trigger == "close":
+            payload["order_type"] = step.intent.order_type.split("_")[0]
+        result.update(reference_end=sample["reference_end"], price=payload["price"], stop=payload["sl"])
+        result.update(budget_entry(acct, spec, step, payload, at))
+    except CapabilityError as error:
+        result["estimate_unavailable"] = error.code
+    return result
+
+
+def review(db, acct, row, *, estimate=True):
     from .initial import validate
     from .order_target import contract
     from .service import demo_only_capture
@@ -95,6 +117,8 @@ def review(db, acct, row):
             rule = contract(acct, first.intent)
             if not Decimal(rule["lot_min"]) <= Decimal(first.intent.lots) <= Decimal(rule["lot_max"]):
                 fail("LOT_STEP", "手数上限超出合约范围")
+            if estimate and spec.schema_version == 2:
+                result["steps"].append(capture_estimate(db, acct, spec, first, at))
             for step in spec.steps[1:]:
                 if (step.intent.position_step != first.id or step.intent.symbol != first.intent.symbol
                         or step.intent.rule_version != first.intent.rule_version or step.intent.price is not None
@@ -195,7 +219,7 @@ def approve(db, acct, q):
     if row.approved_version == row.version and prepared(db, row):
         return plan_view(db, row)
     require_single_entry(spec)
-    check = review(db, acct, row)
+    check = review(db, acct, row, estimate=False)
     if check["issues"]:
         error = check["steps"][-1]["error"]
         fail(check["issues"][0], error["message"])

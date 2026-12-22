@@ -758,7 +758,7 @@ def test_deferred_capture_freezes_first_source_signal_during_terminal_outage(cap
 def test_v2_capture_order(capture_setup, monkeypatch, side, trigger):
     from alerts.trading import capture_management, entry_preparation, entry_signal, inputs
     from alerts.trading.candle_capture import capture_period
-    from test_trading_entry_modes import prepare_deferred, start_deferred
+    from test_trading_entry_modes import start_deferred
 
     db, acct, prior, old, samples, _ = capture_setup
     old.state = "expired"
@@ -789,7 +789,23 @@ def test_v2_capture_order(capture_setup, monkeypatch, side, trigger):
                        low="1.09800" if side == "buy" else "1.10100", close="1.10000")
             return {"bar": bar, "atr": "0.00100", "history_revision": 1}
         monkeypatch.setattr(inputs, "candle_capture_bar", read_bar)
-    approved = prepare_deferred(db, acct, body)
+    draft = service.save_plan(db, acct, SavePlan(account_id=acct.id, expected_version=0,
+        idempotency_key="preview-capture", spec=body))
+    plan = db.get(m.Plan, draft["id"])
+    preview = service.preview(db, acct, plan)
+    assert not preview["issues"]
+    estimate = preview["steps"][0]
+    assert estimate["estimated_at"] == at and estimate["reference_end"] == start
+    assert Decimal(estimate["lots"]) == Decimal("0.04")
+    assert Decimal(estimate["worst_risk"]) == Decimal("47.2" if trigger == "close" else "46.4")
+    sample["reference_end"] -= 1
+    waiting = entry_preparation.review(db, acct, plan)
+    assert not waiting["issues"] and waiting["steps"][0]["estimate_unavailable"] == "ANALYSIS_INPUT_PENDING"
+    assert waiting["digest"] == preview["digest"] == draft["digest"]
+    assert not db.scalar(select(m.Command).where(m.Command.plan_id == plan.id))
+    approved = entry_preparation.approve(db, acct, ApprovePlan(account_id=acct.id, plan_id=plan.id,
+        version=1, digest=draft["digest"], idempotency_key="approve-capture-preview"))
+    sample["reference_end"] = start
     start_deferred(db, acct, approved)
     monkeypatch.setattr(management, "now_ms", lambda: at+1000)
     monkeypatch.setattr(capture_management, "now_ms", lambda: at+1000)

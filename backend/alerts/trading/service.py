@@ -819,6 +819,7 @@ def preview(db, acct, row):
     spec = db.get(m.Revision, (row.id, row.version)).spec
     first = (spec.get("steps") or [{}])[0]
     if row.state == "draft" and (spec.get("split_entry") or (first.get("condition") or {}).get("signal")
+            or first.get("intent", {}).get("entry_policy") == "candle_capture_v2"
             or (first.get("module") == "entry" and first["intent"].get("sizing") == "risk_budget_usd_v1")):
         from .entry_preparation import review
         return review(db, acct, row)

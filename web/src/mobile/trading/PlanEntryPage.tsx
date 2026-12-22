@@ -1,3 +1,4 @@
+import { entryEstimate, useEntryRemaining } from "./entryReview";
 import { restoreEntry } from "./entryDraft";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ArrowDownToLine, LayoutTemplate } from "lucide-react";
@@ -157,6 +158,8 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   const [scale, setScale] = useState<ScaleIn | undefined>(restored?.scale);
   const [stage, setStage] = useState<"form" | "review">("form");
   const [plan, setPlan] = useState(initialDraft);
+  const remaining = useEntryRemaining(stage==="review" && plan ? plan.spec.entry_deadline : undefined);
+  const expired = !!plan?.spec.entry_deadline && plan.spec.entry_deadline <= Date.now();
   const [result, setResult] = useState("");
   const [draftSaved, setDraftSaved] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -449,9 +452,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
     if (preview.issues.length) {
       throw new Error(preview.steps?.find(s => s.error?.message)?.error?.message || preview.issues.join("、"));
     }
-    const first = preview.steps?.[0];
-    setEstimate([first?.worst_risk && `预计 ${first.lots} 手 · 风险 ${first.worst_risk} USD`,
-      preview.next_close && `首次收盘 ${displayTime(preview.next_close, true)}`].filter(Boolean).join(" · "));
+    setEstimate(entryEstimate(preview));
     setStage("review");
   }
 
@@ -560,7 +561,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
     return layout(<div className="mobile-trading">
       {plan.entry_summary && <p>{plan.entry_summary.text}</p>}
       {estimate && <p>{estimate}</p>}
-      <PlanSummary spec={plan.spec} />
+      <PlanSummary spec={plan.spec} remaining={remaining} />
       {!result && <p className="more-description">
         {plan.approved_version ? "已批准。启动值守后，OMS 会按批准的规则等待执行条件。"
           : "批准后锁定本版规则。可稍后在计划页启动值守。"}
@@ -568,8 +569,8 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
       {result && <p role="status">{result}</p>}
       {error && <p role="alert" className="mobile-inline-error">{error}</p>}
     </div>, result ? undefined : plan.approved_version
-      ? <Button disabled={busy || !online} onClick={() => void perform(enable)}>启动值守</Button>
-      : <Button disabled={busy || !online} onClick={() => void perform(approve)}>批准计划</Button>);
+      ? <Button disabled={expired || busy || !online} onClick={() => void perform(enable)}>启动值守</Button>
+      : <Button disabled={expired || busy || !online} onClick={() => void perform(approve)}>批准计划</Button>);
   }
 
   const hasRules = entryEnabled || rules.length > 0 || !!scale;

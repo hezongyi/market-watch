@@ -100,7 +100,8 @@ const server = http.createServer(async (req, res) => {
       split_budget:{status:'estimated', initial_risk_usd:'11.50', account_risk_usd:'25.50', margin:'50', currency:'USD'}});
     return json({plan_id:'plan-entry', issues: [], version: 1, approved_version: null, digest: 'a'.repeat(64),
       review_digest: 'd'.repeat(64), immediate: ['entry'], ticket: '', lots: '', entry: '', initial_sl: '',
-      steps: [{step_id: 'entry', state: 'pending', module: 'entry'}]});
+      steps: [{step_id: 'entry', state: 'pending', module: 'entry', ...(savedPlan.spec.steps[0].condition?.capture ?
+        {estimated_at:now, reference_end:now-3600000, lots:'0.02', worst_risk:'9.72600'}:{})}]});
   }
   if (url.pathname === '/api/trading/preview') {
     const spec = savedPlan.spec;
@@ -182,7 +183,9 @@ const server = http.createServer(async (req, res) => {
       const source={composite_id:'exit-fixture',revision_id:'test',calendar:'ny17'};
       account.exit_sources={EURUSD:source};
       const points=[1,2].map(i=>({start:now-(4-i)*14400000,field:'low',price:'1.09900'}));
-      const entry_deadline=now+86400000;
+      const countdown=process.env.MOBILE_COUNTDOWN_ONLY==='1';
+      if(countdown) await page.clock.install({time:now});
+      const entry_deadline=now+(countdown?120000:86400000);
       savedPlan={spec:{title:'折返测试',schema_version:2,entry_deadline,expires_at:now+604800000,
         max_account_risk_usd:'50',template_source:{template_id:'test',version:1},steps:[{
           id:'entry',module:'entry',intent:{action:'open',symbol:'EURUSD',rule_version:'v1',order_type:'sell',
@@ -195,6 +198,17 @@ const server = http.createServer(async (req, res) => {
       await plansTab.tap();
       await page.getByRole('button',{name:/待批准/}).click();
       await expect(page.getByRole('button',{name:'批准计划',exact:true})).toBeEnabled();
+      if (countdown) {
+        await expect(page.getByText('剩余 2 分钟',{exact:false})).toBeVisible();
+        await page.clock.fastForward(65000);
+        await expect(page.getByText(/剩余 \d+ 秒/)).toBeVisible();
+        await page.clock.fastForward(60000);
+        await expect(page.getByRole('button',{name:'批准计划',exact:true})).toHaveCount(0);
+        assert(!requests.some(r=>r.path==='/api/trading/approve-entry'));
+        console.log('entry countdown minute, second and expiry passed');
+        return;
+      }
+      await expect(page.getByText('剩余 24 小时',{exact:false})).toBeVisible();
       await page.getByText('执行细节',{exact:true}).click();
       await expect(page.getByText('最大点差 / 偏离')).toBeVisible();
       await page.getByRole('button',{name:'编辑草稿'}).click();
@@ -542,6 +556,9 @@ const server = http.createServer(async (req, res) => {
     await editor.getByLabel('手数上限', {exact: true}).fill('0.1');
     await reviewPlan().click();
     await expect(editor).toHaveAccessibleName('审阅计划');
+    await expect(editor).toContainText('预计 0.02 手 · 风险 9.73 USD');
+    await expect(editor).toContainText('参考柱收盘');
+    await expect(editor).toContainText('剩余 24 小时');
     assert.equal(savedPlan.spec.steps[0].condition.capture.revision_id, 'approved-source');
     await editor.getByRole('button', {name: '批准计划', exact: true}).click();
     await editor.getByRole('button', {name: '启动值守', exact: true}).click();
