@@ -580,7 +580,7 @@ const server = http.createServer(async (req, res) => {
    return json(plan);
  }
  }
- if (url.pathname === '/api/trading/preview-entry') return json({version: saved.version, digest: saved.digest, issues: [], steps: []});
+ if (url.pathname === '/api/trading/preview-entry') return json({plan_id:saved.id, version: saved.version, digest: saved.digest, issues: [], steps: []});
  if (url.pathname === '/api/trading/approve-entry') {
   Object.assign(saved, {approved_version: 1, approved_spec: saved.spec, state:'approved',
    entry_preparation:{mode:'pending',started_at:null}});

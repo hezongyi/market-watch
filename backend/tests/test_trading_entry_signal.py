@@ -183,3 +183,13 @@ def test_long_trend_uses_trading_bar_indices_across_weekend(monkeypatch):
     with pytest.raises(CapabilityError) as missing:
         entry_signal.curve(None, source, "EURUSD", bars[-1]["end"])
     assert missing.value.code == "ANALYSIS_INPUT_PENDING"
+
+
+def test_sma_equal_close_does_not_cross_by_float_noise():
+    from alerts.trading.entry_signal import sma_pair
+
+    bars = [dict(BAR, start=i, end=i+1, open=1, high=1.002, low=.999, close=1 if i else 1.001)
+            for i in range(21)]
+    previous, current = sma_pair(bars)
+    assert current == 1
+    assert not confirmed("1", current, "above", previous="1", prior_level=previous)

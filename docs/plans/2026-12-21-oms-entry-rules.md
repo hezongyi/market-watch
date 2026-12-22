@@ -247,3 +247,10 @@ Web 在 web 下运行 `npm run build`、`node tests/mobile-trading.browser.cjs`�
 在 web 下运行 `MOBILE_LONG_LINE_ONLY=1 node tests/mobile-entry-modes.browser.cjs`。320 × 812 px、21 px 根字号，分页读入 520 根 H4 测试柱，中间跨过 12 个休市时段。选第 1、510 根，锚点为 1.09981 和 1.10490，末柱延伸值为 1.10500。重选首锚点后触发系统返回事件，提交的草稿仍保留原锚点。后端 test_long_trend_uses_trading_bar_indices_across_weekend 对相同序列验证线值，并将相同缺口改判为应交易时段，确认阻断。该测试模拟交易日历，未代替真机。
 
 [320 px 放大字号截图](../verification/oms-entry-rules/long-line-320.png)。选点器单独覆盖通用抽屉的 84% 高度限制，图表和操作区保持可见，参数区独立滚动。375 px 浅色和 412 px 深色平仓选点复验通过。
+
+### 7.3 独立审查后的回归
+
+- 分开记录券商生效价与待改目标。覆盖改价失效或拒绝时先撤原票、参考柱修订后禁止追入、未派发保护距离不足后沿用原候选。确认成交优先于撤换。
+- 固定手数重新校验单笔风险。SMA20 使用十进制窗口判等，保留共享指标的缺口检查。BTCUSD 的价格信号和回撤都保护历史接缝。
+- 手机端分别验证自建报价与执行报价。重开草稿时核对计划、版本、摘要和风险，保留绝对期限和趋势线锚点。用 MOBILE_REOPEN_ENTRY_ONLY=1 运行 mobile-entry-modes.browser.cjs 可回放模板草稿重新审阅、编辑与原计划修订。该场景未发批准指令。
+- 扩展回归 509 项通过，跳过的 15 项 PostgreSQL 专项另在 14.24 隔离实例中全部通过。随后补测改价先被拒绝的路径，两种撤旧票场景均通过。以上浏览器和模拟测试不代表 Android 真机已验收。

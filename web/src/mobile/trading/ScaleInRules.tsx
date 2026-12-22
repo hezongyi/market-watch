@@ -6,7 +6,7 @@ import type { Order, Spec } from "./trading";
 type Basis=Pick<Order,"symbol"|"order_type"|"open_price"> & {ticket?:string;position?:{initial_sl?:string|null}};
 export type ScaleIn = {
   threshold:string; unit:string; lots:string; stop:string; limit:string;
-  deadline:string; closeR:string; exitMode:string; sizing:string; protection:boolean;
+  until?:number; deadline:string; closeR:string; exitMode:string; sizing:string; protection:boolean;
 };
 export const emptyScale:ScaleIn={threshold:"", unit:"r",lots:"",stop:"",limit:"",deadline:"",
   closeR:"",exitMode:"all",sizing:"fixed_lots_v1",protection:true};
@@ -23,7 +23,7 @@ export function addScale(spec:Spec, alias:string, order:Basis, scale:ScaleIn, ve
     throw new Error("整组退出须在加仓触发之后");
   const common={symbol:order.symbol,rule_version:version,max_spread:spread,max_deviation:deviation,max_loss_usd:loss};
   const add=crypto.randomUUID();
-  spec.add_deadline=Math.min(spec.expires_at,Date.now()+Number(scale.deadline)*3600000);
+  spec.add_deadline=Math.min(spec.expires_at,scale.until ?? Date.now()+Number(scale.deadline)*3600000);
   spec.max_adds=1;
   spec.group_budget_usd=scale.limit;
   spec.steps.push({id:add, module:"add",trigger:alias,requires_break_even:scale.protection,
@@ -47,10 +47,10 @@ export default function ScaleInRules({order,change,disabled,valueAtStart}:{
   const [value,setValue]=useState(valueAtStart??emptyScale);
   const [active,setActive]=useState(!!valueAtStart);
   function update(patch:Partial<ScaleIn>){
-    const next={...value,...patch}; setValue(next); change(next);
+    const next={...value,...patch,...(patch.deadline!==undefined?{until:undefined}:{})}; setValue(next); change(next);
   }
   const field=(name:"threshold"|"lots"|"stop"|"limit"|"closeR"|"deadline",label:string)=>
-    <label>{label}<Input required={name!=="closeR"} disabled={disabled} inputMode="decimal"
+    <label>{label}<Input placeholder={name==="deadline" && value.until ? new Date(value.until).toLocaleString() : undefined} required={name!=="closeR" && !(name==="deadline" && value.until)} disabled={disabled} inputMode="decimal"
       pattern={name==="deadline"?"[1-9][0-9]{0,3}":"[0-9]+([.][0-9]{1,10})?"}
       value={value[name]} onChange={e=>update({[name]:e.target.value})}/></label>;
   return <section className="scale-in-editor">

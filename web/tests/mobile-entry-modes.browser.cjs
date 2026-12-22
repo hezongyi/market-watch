@@ -37,7 +37,7 @@ const templates = [{
 }];
 const requests = [];
 const orders = new Map();
-let directState = 'accepted', quoteAge = 0, failQuoteRead = false, loseReceipt = false, dropRequest = false, rejectRequest = false;
+let directState = 'accepted', quoteAge = 0, referenceAge = 0, failQuoteRead = false, loseReceipt = false, dropRequest = false, rejectRequest = false;
 let freshHoldings = false;
 let savedPlan;
 let savedVersion = 1;
@@ -98,7 +98,7 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/trading/preview-entry') {
     if (savedPlan.spec.split_entry) return json({issues: [], version:1, digest:'a'.repeat(64),
       split_budget:{status:'estimated', initial_risk_usd:'11.50', account_risk_usd:'25.50', margin:'50', currency:'USD'}});
-    return json({issues: [], version: 1, approved_version: null, digest: 'a'.repeat(64),
+    return json({plan_id:'plan-entry', issues: [], version: 1, approved_version: null, digest: 'a'.repeat(64),
       review_digest: 'd'.repeat(64), immediate: ['entry'], ticket: '', lots: '', entry: '', initial_sl: '',
       steps: [{step_id: 'entry', state: 'pending', module: 'entry'}]});
   }
@@ -124,7 +124,7 @@ const server = http.createServer(async (req, res) => {
       [symbol, {...value, observed_at: Date.now() - quoteAge}]));
     const command = orders.get(url.searchParams.get('request_key'));
     return json({
-      snapshot: {...account.snapshot, captured_at: Date.now(), quotes, references: quotes}, enabled: account.enabled, observed_at: Date.now(), direct_entry: {...account.direct_entry, current_risk_usd: '24'},
+      snapshot: {...account.snapshot, captured_at: Date.now(), quotes, references: Object.fromEntries(Object.entries(quotes).map(([sym,q])=>[sym,{...q, observed_at: Date.now()-referenceAge}]))}, enabled: account.enabled, observed_at: Date.now(), direct_entry: {...account.direct_entry, current_risk_usd: '24'},
       limits: {EURUSD: {spread: '0.00030', deviation: '0.00020'}, XAUUSD: {spread: '1.50', deviation: '1.00'}},
       request_not_accepted: dropRequest && !command && url.searchParams.has('quote_observed_at'),
       blockers: account.blockers, command: command ? {...command, state: directState,
@@ -177,6 +177,41 @@ const server = http.createServer(async (req, res) => {
     const overviewTab = page.getByRole('tab', {name: '概览', exact: true});
     const plansTab = page.getByRole('tab', {name: '计划', exact: true});
     const createPlan = page.getByRole('button', {name: '新建交易计划', exact: true});
+    if (process.env.MOBILE_REOPEN_ENTRY_ONLY === '1') {
+      freshHoldings=true;
+      const source={composite_id:'exit-fixture',revision_id:'test',calendar:'ny17'};
+      account.exit_sources={EURUSD:source};
+      const points=[1,2].map(i=>({start:now-(4-i)*14400000,field:'low',price:'1.09900'}));
+      const entry_deadline=now+86400000;
+      savedPlan={spec:{title:'折返测试',schema_version:2,entry_deadline,expires_at:now+604800000,
+        max_account_risk_usd:'50',template_source:{template_id:'test',version:1},steps:[{
+          id:'entry',module:'entry',intent:{action:'open',symbol:'EURUSD',rule_version:'v1',order_type:'sell',
+            sl:'1.10700',price:'1.09900',lots:'0.03',max_loss_usd:'10',max_spread:'0.00030',max_deviation:'0.00020',
+            sizing:'risk_budget_usd_v1'},condition:{kind:'price_signal',source:'price_signal_v1',
+              signal:{...source,basis:'trend',points,timeframe:'H4',direction:'below',window_minutes:5,max_chase_atr:'0.3'}}
+        }]}};
+      account.plans=[savedPlanBody()];
+      await page.reload();
+      await plansTab.tap();
+      await page.getByRole('button',{name:/待批准/}).click();
+      await expect(page.getByRole('button',{name:'批准计划',exact:true})).toBeEnabled();
+      await page.getByText('执行细节',{exact:true}).click();
+      await expect(page.getByText('最大点差 / 偏离')).toBeVisible();
+      await page.getByRole('button',{name:'编辑草稿'}).click();
+      await expect(editor.getByText('查看或修改趋势线')).toBeVisible();
+      await editor.getByLabel('初始止损（必填）').fill('1.10800');
+      await saveDraft().click();
+      await expect(editor.getByRole('status')).toContainText('草稿已保存');
+      assert.equal(savedPlan.spec.entry_deadline,entry_deadline);
+      assert.deepEqual(savedPlan.spec.steps[0].condition.signal.points,points);
+      assert.equal(savedPlan.spec.steps[0].intent.sl,'1.10800');
+      const write=requests.filter(r=>r.path==='/api/trading/plans' && r.method==='POST').at(-1);
+      assert.equal(write.body.plan_id,'plan-entry');
+      assert.equal(write.body.expected_version,1);
+      assert(!requests.some(r=>r.path==='/api/trading/approve-entry'));
+      console.log('reopened trend template draft review, edit and version passed');
+      return;
+    }
     if (process.env.MOBILE_SPLIT_ENTRY_ONLY === '1') {
       await plansTab.tap();
       await createPlan.tap();
@@ -777,6 +812,13 @@ const server = http.createServer(async (req, res) => {
     await expect(stop).toHaveValue('1.09912');
     await expect(target).toHaveValue('1.10212');
     quoteAge = 0;
+    referenceAge = 40000;
+    await expect(ticket.getByRole('button', {name:'10 pip · 2R'})).toBeDisabled();
+    await target.fill('1.10222');
+    await expect(submit).toBeDisabled();
+    await target.fill('1.10212');
+    await expect(submit).toBeDisabled();
+    referenceAge = 0;
     await expect(submit).toHaveText('买入 0.06 手');
     await expect(submit).toBeEnabled();
     await expect(stop).toBeEnabled();

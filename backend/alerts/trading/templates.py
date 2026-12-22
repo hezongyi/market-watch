@@ -13,12 +13,22 @@ def module_of(step):
     return step.module or {"open":"entry","cancel":"entry","modify":"protection","close":"exit"}[step.intent.action]
 
 
+def entry_shape(condition):
+    if condition.signal:
+        return condition.signal.model_dump(include={
+            "basis", "direction", "timeframe", "multiplier", "max_chase_atr", "window_minutes"
+        }, exclude_none=True)
+    if condition.capture:
+        return condition.capture.model_dump(include={"trigger", "timeframe", "protect_fill", "max_chase_atr"})
+    return None
+
+
 def recipe(spec, modules):
     chosen = [s for s in spec.steps if not modules or module_of(s) in modules]
     if not chosen or set(modules) - {module_of(s) for s in chosen}:
         fail("EMPTY_TEMPLATE","请选择计划中已有的模块")
     if (spec.split_entry and any(step.module == "entry" for step in chosen)) or any(
-           step.condition.signal or step.condition.capture or step.condition.managed_exit or step.exit_scope or step.retain_broker_tp
+           step.intent.entry_policy == "candle_capture_v1" or step.condition.managed_exit or step.exit_scope or step.retain_broker_tp
            or (step.intent.action == "modify" and step.intent.tp is not None) for step in chosen):
         fail("UNSUPPORTED_TEMPLATE_RULE", "含绑定行情、券商止盈或指定持仓范围的规则，请在计划中配置")
     aliases = {s.id:"rule"+str(i+1) for i,s in enumerate(chosen)}
@@ -46,9 +56,11 @@ def recipe(spec, modules):
             signal["threshold"] = condition.threshold
         elif condition.threshold is not None:
             fields.add("threshold")
-        if condition.capture:
-            signal["timeframe"] = condition.capture.timeframe
-            fields.update({"capture","market_revision"})
+        if shape := entry_shape(condition):
+            signal["entry_shape"] = shape
+            fields.update({"market_revision", "entry_deadline"})
+            if shape.get("basis") == "trend":
+                fields.add("points")
         if condition.dynamic:
             fields.update({"dynamic","market_revision"})
         if condition.drawing:
@@ -159,6 +171,8 @@ def verify_instance(body,steps):
     for rule,step in zip(rules,steps,strict=True):
         intent=rule["intent"]
         signal=rule["condition"]
+        if entry_shape(step.condition) != signal.get("entry_shape"):
+            fail("TEMPLATE_INCOMPLETE", "入场信号与模板不一致，请重新绑定")
         same_order_type=step.intent.order_type==intent.get("order_type")
         if (rule["module"]=="entry" and intent["action"]=="open" and signal["kind"]=="immediate"):
             # A plan entry template records direction/order shape, while the new

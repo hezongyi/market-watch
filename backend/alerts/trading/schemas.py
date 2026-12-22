@@ -499,7 +499,7 @@ class PlanSpec(Input):
         for step in self.steps:
             signal = step.condition.signal
             if signal and (self.schema_version != 2 or self.steps[0] is not step or self.split_entry
-                    or self.positions or self.external or self.attached or self.template_source or not self.entry_deadline
+                    or self.positions or self.external or self.attached or not self.entry_deadline
                     or step.module != "entry" or step.after or step.intent.action != "open"
                     or step.intent.order_type not in {"buy", "sell", "buy_stop", "sell_stop"}
                     or (step.intent.order_type.endswith("_stop") and (not signal.multiplier

@@ -105,6 +105,8 @@ export default function DirectOpenPage({
   const [selected, setSymbol] = useState("");
   const [side, setSide] = useState<Side>();
   const [prices, setPrices] = useState({ sl: "", tp: "" });
+  const [derivedFields, setDerivedFields] = useState({sl:false, tp:false});
+  const usesReference = derivedFields.sl || derivedFields.tp;
   const [preset, setPreset] = useState<typeof defaultPreset | null>(
     defaultPreset,
   );
@@ -144,13 +146,7 @@ export default function DirectOpenPage({
         setNow(sampledAt);
         setConnectionSample(previous => advanceConnectionSample(previous, sample.snapshot, sampledAt, sample.observed_at));
         setReadFailed(false);
-        setSnapshot(previous => ({
-          ...sample,
-          snapshot: {
-            ...sample.snapshot,
-            references: {...previous?.snapshot.references, ...sample.snapshot.references},
-          },
-        }));
+        setSnapshot(sample);
         if (pending && sample.command) {
           const alreadyFilled = restoredKey.current === pending.key && sample.command.state === "succeeded";
           restoredKey.current = undefined;
@@ -197,7 +193,8 @@ export default function DirectOpenPage({
   const symbol = selected || recentAvailable[0] || available[0] || "";
   const rule = instruments.find((item) => item.symbol === symbol);
   const quote = snapshot?.snapshot.quotes?.[symbol];
-  const reference = snapshot?.snapshot.references?.[symbol];
+  const sampleReference = snapshot?.snapshot.references?.[symbol];
+  const reference = fresh(sampleReference, now) && online && !readFailed ? sampleReference : undefined;
   const quoteFresh = fresh(quote, now) && online && !readFailed;
   const quoteOutdated = !quote || !online || now - quote.observed_at >= QUOTE_DISPLAY_STALE_MS;
   const unit = distanceUnit(symbol);
@@ -241,7 +238,7 @@ export default function DirectOpenPage({
               ? "当前账户没有可用的交易品种"
               : !quoteFresh
                 ? "等待最新 MT4 报价"
-                : preset && !fresh(snapshot.snapshot.references?.[symbol], now)
+                : usesReference && !fresh(snapshot.snapshot.references?.[symbol], now)
                   ? "等待最新自建行情"
                 : quote &&
                     Number(quote.ask) - Number(quote.bid) > spreadLimit + 1e-10
@@ -284,6 +281,7 @@ export default function DirectOpenPage({
     setSymbol(next);
     setSide(undefined);
     setPrices({ sl: "", tp: "" });
+    setDerivedFields({sl:false,tp:false});
     setPreset(defaultPreset);
     setError("");
   }
@@ -292,13 +290,16 @@ export default function DirectOpenPage({
     if (side === next) return;
     setSide(next);
     setError("");
-    if (preset && rule?.tick_size && reference)
+    const automatic = !!(preset && rule?.tick_size && reference && fresh(reference, Date.now()));
+    setDerivedFields({sl:automatic,tp:automatic});
+    if (automatic && preset && rule && reference)
       setPrices(protectionPrices(rule, reference, next, preset));
     else if (side) setPrices({sl:"",tp:""});
   }
 
   function fillPreset(next: typeof defaultPreset) {
-    if (!side || !rule?.tick_size || !reference) return;
+    if (!side || !rule?.tick_size || !reference || !fresh(reference, Date.now())) return;
+    setDerivedFields({sl:true,tp:true});
     setPrices(protectionPrices(rule, reference, side, next));
     setPreset(next);
     setError("");
@@ -306,6 +307,7 @@ export default function DirectOpenPage({
 
   function updatePrice(field: "sl" | "tp", value: string) {
     setPrices((previous) => ({ ...previous, [field]: value }));
+    setDerivedFields(previous => ({...previous, [field]:false}));
     setPreset(null);
     setError("");
   }
@@ -338,7 +340,7 @@ export default function DirectOpenPage({
       !rule ||
       !quote ||
       blockedReason ||
-      !fresh(quote, Date.now()) || (preset && !fresh(snapshot?.snapshot.references?.[symbol], Date.now()))
+      !fresh(quote, Date.now()) || (usesReference && !fresh(snapshot?.snapshot.references?.[symbol], Date.now()))
     )
       return;
     const saved = readPending(requestStorage);
@@ -393,6 +395,7 @@ export default function DirectOpenPage({
     setCommand(undefined);
     setSide(undefined);
     setPrices({ sl: "", tp: "" });
+    setDerivedFields({sl:false,tp:false});
     setPreset(defaultPreset);
     setRisk(undefined);
     setError("");

@@ -158,6 +158,8 @@ def recheck_entry(db, acct, cmd, rev):
         row = db.get(m.ConditionState, (cmd.plan_id, cmd.version, step.id))
         evidence = row.evidence if row else {}
         prior = evidence.get("source") or {}
+        if cmd.id == evidence.get("update_command_id") and evidence.get("pending_update"):
+            prior = evidence["pending_update"]["source"]
         from .entry_signal import capture_sample, verify_source
         from .order_target import contract
         if step.condition.capture.trigger == "close":
@@ -178,6 +180,8 @@ def recheck_entry(db, acct, cmd, rev):
             quote = acct.snapshot.get("quotes", {}).get(step.intent.symbol)
             if not quote or not 0 <= at - quote["observed_at"] <= FRESH_MS:
                 fail("QUOTE_STALE", "等待券商报价")
+            from .capture_management import verify_breakout
+            verify_breakout(db, step, frozen, at)
             budget = Decimal(step.condition.capture.max_chase_atr) * Decimal(frozen["source"]["atr14"])
             execution = Decimal(quote["ask" if side == "buy" else "bid"])
             if abs(execution - Decimal(frozen["entry"])) > budget:

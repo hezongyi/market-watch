@@ -137,7 +137,10 @@ def validate(db,acct,spec,at,result, *, configuration_only=False):
                     and (Decimal(intent.tp) - price) * sign <= 0):
                 fail("PROTECTION_DISTANCE", "止损和止盈须位于入场价的正确一侧")
         estimate = {"lots": intent.lots}
-        if intent.sizing == "risk_budget_usd_v1":
+        fixed_review = configuration_only and spec.schema_version == 2 and not spec.split_entry and intent.sizing == "fixed_lots_v1"
+        if fixed_review:
+            check_entry_risk(acct, spec, entry, intent.model_dump(), at)
+        if fixed_review or intent.sizing == "risk_budget_usd_v1":
             from .order_target import budget_entry
             estimate = budget_entry(acct, spec, entry, intent.model_dump(), at)
         else:

@@ -219,6 +219,18 @@ def _advance(db, acct, plan, spec, step, state, at):
     closed = [o for o in history if o["status"] == "closed"]
     if closed or (live and live["status"] == "position") or (order and order["status"] == "position"):
         state.update(filled=True, triggered=True, consumed=True)
+    pending = state.get("pending_update")
+    if pending:
+        update = db.get(m.Command, state["update_command_id"])
+        if update and update.state == "succeeded":
+            state.update(pending)
+        elif not state.get("filled"):
+            if not update or update.payload.get("ticket") != ticket:
+                fail("TICKET_CONFLICT", "挂单改价指令与原票不一致")
+            if update.state not in {"expired", "rejected"}:
+                return False
+            state["replace_after_rejection"] = True
+        state.pop("pending_update")
     if state.get("filled"):
         from .management import remaining_position
 
@@ -314,6 +326,8 @@ def _advance(db, acct, plan, spec, step, state, at):
                 Decimal(live["open_price"]) != Decimal(state["entry"]) or
                 Decimal(live["sl"]) != Decimal(state["initial_sl"]) or Decimal(live["tp"]) != Decimal(order["tp"])):
             fail("manual_pending_order_conflict", "Pending order differs from target")
+        if state.get("replace_after_rejection"):
+            return _cancel(db, acct, plan, spec, step, state, live, "replace")
         state.update(status="pending")
         state.pop("reason", None)
     quote = snap.get("quotes", {}).get(step.intent.symbol)
@@ -368,7 +382,7 @@ def _advance(db, acct, plan, spec, step, state, at):
 
 def _retire(state, cmd):
     state.update(retired_id=cmd.id, status="waiting")
-    for key in ("ticket", "entry_command_id", "cancel_command_id", "update_command_id", "reason"):
+    for key in ("ticket", "entry_command_id", "cancel_command_id", "update_command_id", "pending_update", "replace_after_rejection", "reason"):
         state.pop(key, None)
 
 
@@ -379,7 +393,21 @@ def _cancel(db, acct, plan, spec, step, state, live, purpose):
     state.update(status="canceling", cancel_command_id=cmd.id, cancel_reason=purpose)
     return True
 
+def verify_breakout(db, step, frozen, at):
+    from .inputs import candle_capture_bar
+
+    prior = frozen["source"]
+    current = candle_capture_bar(db, step.condition.capture, prior["reference_start"], at=at)
+    if (current["history_revision"] != prior.get("history_revision")
+            or Decimal(current["atr"]) != Decimal(prior["atr14"])
+            or any(Decimal(str(current["bar"][k])) != Decimal(str(prior["reference_bar"][k]))
+                   for k in ("high", "low"))):
+        fail("SOURCE_BINDING_CHANGED", "突破参考柱已修订，停止补入")
+
+
 def _catchup(db, acct, plan, spec, step, state, bid, at, cutoff):
+    if state.get("frozen_trigger"):
+        verify_breakout(db, step, state["frozen_trigger"], at)
     max_chase = Decimal(step.condition.capture.max_chase_atr) * Decimal(state["atr14"])
     remaining = max_chase - abs(bid - Decimal(state["trigger_entry"]))
     if remaining < 0:
@@ -461,7 +489,8 @@ def _roll(db, acct, plan, spec, step, state, live, bid, at, cutoff, *, observed=
         payload = _action_for_ticket(acct, step, live["ticket"], "modify", price=data["entry"], sl=data["initial_sl"])
         cmd = _enqueue(db, acct, plan, spec, step, payload,
                        f"roll:{live['ticket']}:{data['reference_start']}", expires_at=cutoff)
-        state.update(status="updating", update_command_id=cmd.id)
+        state.update(status="updating", update_command_id=cmd.id, pending_update=dict(source=raw, **data))
+        return True
     state.update(source=raw, **data)
     return True
 
@@ -483,6 +512,11 @@ def _protect(db, acct, plan, spec, step, state, live, at):
         state.update(trigger_bar_start=start, trigger_entry=state["entry"], fill_checked=True)
     state.update(status="protection_pending")
     protection_cmd = db.get(m.Command, state.get("protection_command_id")) if state.get("protection_command_id") else None
+    if (protection_cmd and protection_cmd.state == "rejected" and protection_cmd.generation is None
+            and (protection_cmd.result or {}).get("code") == "PROTECTION_DISTANCE"):
+        state.update(protection_retry=protection_cmd.id, protection_status="waiting")
+        state.pop("protection_command_id")
+        protection_cmd = None
     if protection_cmd and protection_cmd.state in {"rejected", "expired"}:
         state.update(protection_status="failed", status="needs_review", reason="protection_modify_failed")
         return False
@@ -543,7 +577,7 @@ def _protect(db, acct, plan, spec, step, state, live, at):
         return False
     payload = _action_for_ticket(acct, step, ticket, "modify", sl=target)
     cmd = _enqueue(db, acct, plan, spec, step, payload,
-                   f"protection:{state['trigger_bar_start']}:{target}",
+                   f"protection:{state['trigger_bar_start']}:{target}:{state.get('protection_retry', 'first')}",
                    expires_at=spec.expires_at if spec.schema_version == 2 else max(spec.expires_at, at + 30_000))
     state.update(protection_status="sent", protection_command_id=cmd.id, status="managing")
     return True

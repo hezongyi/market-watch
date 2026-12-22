@@ -614,6 +614,7 @@ def test_close_signal_once(database, account_id, monkeypatch, tmp_path, basis):
         signal=dict(direction="below", base="1.10000", timeframe="H4", composite_id="test",
                     revision_id="test", calendar="ny17"))
     if basis == "sma20_v1":
+        monkeypatch.setattr(entry_signal, "indicator_admission", lambda *a, **kw: True)
         from alerts.trading import managed_exit
 
         signal = first["condition"]["signal"]
@@ -639,6 +640,18 @@ def test_close_signal_once(database, account_id, monkeypatch, tmp_path, basis):
         draft = service.save_plan(db, acct, s.SavePlan(account_id=acct.id, expected_version=0,
             idempotency_key="close-draft", spec=body))
         plan = service.plan(db, acct, draft["id"])
+        from types import SimpleNamespace
+
+        from alerts.trading.api import compatible_entry
+        request = s.ApprovePlan(account_id=acct.id, plan_id=draft["id"], version=1,
+                                digest=draft["digest"], idempotency_key="legacy-approve")
+        with pytest.raises(CapabilityError) as denied:
+            compatible_entry(SimpleNamespace(entry_v2=False), entry_preparation.approve)(db, acct, request)
+        assert denied.value.code == "CLIENT_UPDATE_REQUIRED"
+        if basis == "sma20_v1":
+            with monkeypatch.context() as patch:
+                patch.setattr(entry_signal, "indicator_admission", lambda *a, **kw: False)
+                assert service.preview(db, acct, plan)["issues"] == ["INDICATOR_UNVERIFIED"]
         assert service.preview(db, acct, plan)["issues"] == ["NO_ENTRY_CLOSE"]
         times.append((now_ms()+1000, now_ms()+1001))
         assert not service.preview(db, acct, plan)["issues"]
@@ -792,3 +805,37 @@ def test_pause_ignores_closed_bars_and_resume_keeps_original_deadline(database, 
         with pytest.raises(CapabilityError) as blocked:
             start_deferred(db, acct, draft)
         assert blocked.value.code == "RECONCILIATION_REQUIRED"
+
+
+@pytest.mark.parametrize("lots,issues", [("0.03", ["RISK_LIMIT"]), ("0.02", [])])
+def test_fixed_lot_review_checks_cap_before_approval(database, account_id, lots, issues):
+    body = pending_spec()
+    body["steps"][0]["intent"].update(lots=lots, max_loss_usd="10", price="1.10200", sl="1.10620")
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        acct.snapshot = {**acct.snapshot, "split_pending_expiry_v1": True, "pending_expiry_receipt_v1": True}
+        draft = service.save_plan(db, acct, s.SavePlan(account_id=acct.id, expected_version=0,
+            idempotency_key="fixed-draft", spec=body))
+        review = entry_preparation.review(db, acct, service.plan(db, acct, draft["id"]))
+        assert review["issues"] == issues
+        if not issues:
+            assert float(review["steps"][0]["worst_risk"]) == 8.4
+        assert not db.scalar(select(m.Command))
+
+
+def test_trend_recipe_requires_new_anchors_and_preserves_signal_shape():
+    body = pending_spec()
+    first = body["steps"][0]
+    first["intent"].update(order_type="sell")
+    first["condition"] = dict(kind="price_signal", source="price_signal_v1",
+        signal=dict(direction="below", basis="trend", timeframe="H4", composite_id="previous",
+                    points=[dict(start=i, field="price", price="1.10000") for i in (1000, 2000)],
+                    revision_id="previous", calendar="ny17"))
+    spec = s.PlanSpec.model_validate(body)
+    recipe = templates.recipe(spec, [])
+    assert "previous" not in json.dumps(recipe) and "1.10000" not in json.dumps(recipe)
+    assert "points" in recipe["required"]
+    templates.verify_instance(recipe, spec.steps)
+    spec.steps[0].condition.signal.direction = "above"
+    with pytest.raises(CapabilityError):
+        templates.verify_instance(recipe, spec.steps)

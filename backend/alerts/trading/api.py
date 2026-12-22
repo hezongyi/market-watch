@@ -37,11 +37,35 @@ def invoke(operation):
                             (403 if error.code == "FORBIDDEN" else 404), error.result()) from None
 
 
+def compatible_entry(ctx, operation):
+    """Validate inside idempotency so old completed requests remain replayable."""
+    from functools import wraps
+
+    from .domain import fail
+
+    @wraps(operation)
+    def checked(db, acct, q):
+        if not ctx.entry_v2:
+            specs = []
+            if getattr(q, "spec", None):
+                specs.append(q.spec.model_dump())
+            if q.plan_id:
+                plan = service.plan(db, acct, q.plan_id)
+                for version in {plan.version, plan.approved_version} - {None}:
+                    specs.append(db.get(m.Revision, (plan.id, version)).spec)
+            if any((step.get("condition") or {}).get("signal") or
+                   step["intent"].get("entry_policy") == "candle_capture_v2"
+                   for spec in specs for step in spec["steps"]):
+                fail("CLIENT_UPDATE_REQUIRED", "请更新应用后再操作此入场规则")
+        return operation(db, acct, q)
+    return checked
+
+
 def router(authenticated):
     def mobile_context(request: Request, _csrf=Depends(authenticated)):
         # The personal app has one authenticated subject; its explicit Grant is
         # still required per bound demo account and is created by the operator CLI.
-        return SimpleNamespace(agent_id="mobile-session")
+        return SimpleNamespace(agent_id="mobile-session", entry_v2=request.headers.get("X-OMS-Entry") == "2")
 
     routes = APIRouter(prefix="/api/trading", dependencies=[Depends(authenticated)])
 
@@ -152,10 +176,10 @@ def router(authenticated):
             replay = db.get(m.Request, (unlocked.id, q.idempotency_key))
             if replay or service.is_unapproved_draft(db, unlocked, q.plan_id, q.spec):
                 operation = service.save_draft_plan if q.plan_id else service.save_plan
-                return service.idempotent(db, unlocked, q, operation, operation_name="save_plan")
+                return service.idempotent(db, unlocked, q, compatible_entry(ctx, operation), operation_name="save_plan")
             locked = service.account(db, q.account_id, ctx, write=True,
                                      allow_unknown=bool(mode(q.spec)))
-            return service.idempotent(db, locked, q, service.save_plan)
+            return service.idempotent(db, locked, q, compatible_entry(ctx, service.save_plan))
 
         return invoke(write)
 
@@ -220,19 +244,19 @@ def router(authenticated):
         from .entry_preparation import approve
 
         return invoke(lambda db: service.idempotent(db, service.account(
-            db, q.account_id, ctx, write=True, allow_unknown=True), q, approve))
+            db, q.account_id, ctx, write=True, allow_unknown=True), q, compatible_entry(ctx, approve)))
 
     @routes.post("/approve")
     def approve(q: s.ApprovePlan, ctx=Depends(mobile_context)):
         # There is deliberately no MCP equivalent of this session-authenticated operation.
-        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True), q, service.approve_plan))
+        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True), q, compatible_entry(ctx, service.approve_plan)))
 
     @routes.post("/plans/{plan_id}/apply")
     def apply(plan_id: str, q: s.ApplyPlan, ctx=Depends(mobile_context)):
         if plan_id != q.plan_id:
             raise HTTPException(status_code=422, detail="Plan ID mismatch")
         return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True),
-                                                    q, service.apply_plan))
+                                                    q, compatible_entry(ctx, service.apply_plan)))
 
     @routes.post("/plans/{plan_id}/release/preview")
     def review_release(plan_id: str, q: s.PlanQuery, ctx=Depends(mobile_context)):
@@ -275,7 +299,7 @@ def router(authenticated):
 
             return invoke(archive)
         return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True),
-            q, service.control_plan))
+            q, compatible_entry(ctx, service.control_plan) if q.control == "activate" else service.control_plan))
 
     @routes.get("/events")
     def events(q: s.EventQuery = Depends(), ctx=Depends(mobile_context)):

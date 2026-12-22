@@ -671,7 +671,7 @@ def test_market_catchup_over_limit_is_frozen(pending_capture):
     assert db.query(m.Command).count() == 2
 
 
-@pytest.mark.parametrize("recovery", ["within_limit", "outside_limit", "missing_evidence", "requote"])
+@pytest.mark.parametrize("recovery", ["within_limit", "outside_limit", "missing_evidence", "requote", "revised", "late_revision"])
 def test_deferred_capture_freezes_first_source_signal_during_terminal_outage(capture_setup, monkeypatch, recovery):
     from alerts.trading import capture_management, entry_preparation
     from alerts.trading.candle_capture import capture_period
@@ -707,6 +707,12 @@ def test_deferred_capture_freezes_first_source_signal_during_terminal_outage(cap
         return
     assert state.evidence["frozen_trigger"]["entry"] == "1.089700"
     assert state.evidence["frozen_trigger"]["observed_at"] == at + 1000
+    frozen = state.evidence["frozen_trigger"]["source"]
+    bar = dict(frozen["reference_bar"])
+    monkeypatch.setattr("alerts.trading.inputs.candle_capture_bar", lambda *a, **kw: {
+        "bar": bar, "history_revision": frozen["history_revision"], "atr": frozen["atr14"]})
+    if recovery == "revised":
+        bar["low"] = "1.08000"
     clock[0] = at + 2000
     bid = "1.08800" if recovery == "outside_limit" else "1.08965"
     samples[0].update(observed_at=clock[0], quote=bid, reference_start=start, reference_end=end,
@@ -717,6 +723,15 @@ def test_deferred_capture_freezes_first_source_signal_during_terminal_outage(cap
     acct.observed_at = at
     management.tick(db, acct)
     new_command = db.scalar(select(m.Command).where(m.Command.plan_id == approved["id"]))
+    if recovery == "revised":
+        assert new_command is None
+        assert state.evidence["reason"] == "SOURCE_BINDING_CHANGED"
+        return
+    if recovery == "late_revision":
+        bar["low"] = "1.08000"
+        assert bridge.dispatch(db, acct, 1) is None
+        assert new_command.generation is None and new_command.result["code"] == "SOURCE_BINDING_CHANGED"
+        return
     if recovery == "outside_limit":
         assert new_command is None
         assert state.evidence["reason"] == "market_chase_limit"
@@ -809,3 +824,44 @@ def test_once_protection_preserves_tighter_stop_and_confirms_receipt(monkeypatch
     assert emitted == ["capture_protection_noop", "capture_protected"]
     assert not cm._protect(*args, state, dict(ticket="t", sl=initial), 12)
     assert state["status"] == "needs_review"
+
+
+@pytest.mark.parametrize("breakout", [True, False])
+def test_roll_aborted_by_breakout_cancels_original_ticket(pending_capture, monkeypatch, breakout):
+    from alerts.trading import entry_preparation
+
+    db, acct, plan, order, sample, at = pending_capture
+    sample.update(reference_start=at, entry="1.088000", initial_sl="1.100300")
+    management.tick(db, acct)
+    state = db.get(m.ConditionState, (plan.id, 1, "entry"))
+    assert Decimal(state.evidence["entry"]) == Decimal(order["open_price"])
+    assert state.evidence["pending_update"]["entry"] == "1.088000"
+    if breakout:
+        state.evidence = {**state.evidence, "frozen_trigger": {"source": sample}}
+    monkeypatch.setattr(entry_preparation, "prepared", lambda *args: True)
+    modify = db.get(m.Command, state.evidence["update_command_id"])
+    modify.state, modify.result = ("expired", {"code": "CAPTURE_TRIGGERED"}) if breakout else ("rejected", {})
+    from alerts.trading import capture_management as cm
+    spec = PlanSpec.model_validate(db.get(m.Revision, (plan.id, 1)).spec)
+    assert cm.process(db, acct, plan, spec, spec.steps[0])
+    cancel = db.get(m.Command, state.evidence["cancel_command_id"])
+    assert cancel.payload["ticket"] == order["ticket"] and cancel.payload["action"] == "cancel"
+
+
+def test_protection_not_dispatched_reuses_frozen_target(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from alerts.trading import capture_management as cm
+
+    rejected = NS(id="old", state="rejected", generation=None, result={"code": "PROTECTION_DISTANCE"})
+    monkeypatch.setattr(cm, "_action_for_ticket", lambda *a, **kw: kw)
+    def enqueue(*args, **kwargs):
+        assert args[-2]["sl"] == "1.10000" and args[-1].endswith(":old")
+        return NS(id="retry")
+    monkeypatch.setattr(cm, "_enqueue", enqueue)
+    step = NS(intent=NS(order_type="sell_stop"), condition=NS(capture=NS()))
+    state = dict(fill_checked=True, initial_sl="1.10200", protection_sl="1.10000", trigger_bar_start=1,
+                 protection_command_id="old", protection_status="sent")
+    assert cm._protect(NS(get=lambda *_: rejected), NS(snapshot={}), NS(), NS(schema_version=2, expires_at=100),
+                       step, state, dict(ticket="t", sl="1.10200"), 10)
+    assert state["protection_command_id"] == "retry"

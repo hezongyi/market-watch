@@ -1,3 +1,4 @@
+import { restoreEntry } from "./entryDraft";
 import CompletedPlan from "./CompletedPlan";
 import type { PlanHistory } from "./PlanHistoryPanel";
 import PlanHoldings from "./PlanHoldings";
@@ -257,6 +258,27 @@ export default function TradingPlanSheet({ cached,online,page,params,footer,sour
   const editable = !unapprovedRevision && !plan.spec.split_entry && !step?.condition?.capture && !!step && !!plan.approved_version &&
     ["active", "paused_entries", "approved", "expired"].includes(plan.state) &&
     review?.orders.filter(o => o.status === "position").length === 1;
+  const reviewKey = JSON.stringify([accountId, plan.id, plan.version, plan.digest]);
+  const [entryReview,setEntryReview] = useState<{key:string; message:string; valid:boolean}>();
+  const currentReview = entryReview?.key === reviewKey ? entryReview : undefined;
+  useEffect(() => {
+    setEntryReview(undefined);
+    if (!deferredDraft || !waitingForApproval || !online) return;
+    let active = true;
+    void trading.previewEntry(accountId,plan.id).then(preview => {
+      if (!active) return;
+      if (preview.plan_id !== plan.id || preview.version !== plan.version || preview.digest !== plan.digest)
+        throw new Error("计划版本已变化，请刷新后重新审阅");
+      const first = preview.steps?.[0];
+      const message = preview.issues.length ? preview.steps?.find(s=>s.error)?.error?.message || preview.issues.join("、") :
+        [first?.worst_risk && `预计 ${first.lots} 手 · 风险 ${first.worst_risk} USD`,
+          preview.next_close && `首次收盘 ${displayTime(preview.next_close,true)}`].filter(Boolean).join(" · ");
+      setEntryReview({key:reviewKey,message,valid:!preview.issues.length});
+    }).catch(error => {
+      if (active) setEntryReview({key:reviewKey,message:errorMessage(error),valid:false});
+    });
+    return () => {active=false;};
+  },[accountId,plan.id,plan.version,plan.digest,reviewKey,deferredDraft,waitingForApproval,online]);
   const amendmentKey = JSON.stringify([accountId, plan.id]);
   const [restoredAttempt, setRestoredAttempt] = useState<PendingAmendment>();
   useEffect(() => {
@@ -428,7 +450,8 @@ export default function TradingPlanSheet({ cached,online,page,params,footer,sour
         locked={busy}/>}
     {waitingForApproval && <section className="plan-detail-card" aria-label="待批准规则">
       {plan.entry_summary && <p>{plan.entry_summary.text}</p>}
-      {initial || plan.spec.split_entry?<PlanSummary spec={plan.spec} showTitle={false}/>:<PlanReviewFacts spec={plan.spec} />}
+      {deferredDraft && <p role="status">{currentReview ? currentReview.message : "正在核对入场条件…"}</p>}
+      {initial || deferredDraft || plan.spec.split_entry?<PlanSummary spec={plan.spec} showTitle={false}/>:<PlanReviewFacts spec={plan.spec} />}
     </section>}
     {!overview && review && !!review.orders.length && <PlanBrokerOrders review={review} openOrder={openOrder} />}
     {showWatchPrices && <dl className="plan-sheet-facts">
@@ -448,7 +471,7 @@ export default function TradingPlanSheet({ cached,online,page,params,footer,sour
     {plan.state !== "archived" && (unbound || overview || editable || (batch && canTransfer) || pendingAmendment || waitingForApproval || (canActivate && !filledEntry) || archiveAction || error) && footer && createPortal(
     <div className="trading-actions mobile-sheet-actions plan-actions oms-actions" data-market-draft={marketDraft && !draftExpired}>
       {unbound && manage && <Button disabled={disabled || busy} onClick={() => manage("join")}>加入持仓</Button>}
-      {unbound && <Button variant="outline" disabled={draftDisabled || busy} onClick={() => editDraft(plan)}>编辑草稿</Button>}
+      {(unbound || (deferredDraft && restoreEntry(plan))) && <Button variant="outline" disabled={draftDisabled || busy} onClick={() => editDraft(plan)}>编辑草稿</Button>}
       {error && <p role="alert" className="mobile-inline-error">{error}</p>}
       {quoteNotice && <p role="status" className="plan-sheet-muted draft-quote-notice">{quoteNotice}</p>}
       {overview && <Button variant="outline" onClick={()=>navigate("positions")}>管理持仓</Button>}
@@ -457,7 +480,7 @@ export default function TradingPlanSheet({ cached,online,page,params,footer,sour
         {pendingAmendment ? "核对批准结果" : reviewing ? "审阅修改" : "调整计划"}
       </Button>}
       {waitingForApproval && plan.spec.split_entry && <p>拆票入场已关闭，请归档后另建单票计划。</p>}
-      {waitingForApproval && !plan.spec.split_entry && !reviewing && <Button disabled={(deferredDraft ? draftDisabled : disabled) || busy || (!deferredDraft && needsCheck)} onClick={() => void act("approve", async key => {
+      {waitingForApproval && !plan.spec.split_entry && !reviewing && <Button disabled={(deferredDraft ? draftDisabled || !currentReview?.valid : disabled) || busy || (!deferredDraft && needsCheck)} onClick={() => void act("approve", async key => {
         if (deferredDraft) {
           updated(await trading.approveEntry(accountId, plan, key));
           return;

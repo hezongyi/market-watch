@@ -113,6 +113,13 @@ def indicator_admission(db, acct, revision_id, symbol, timeframe, *, acceptance=
                 and row.value.get("replay") and now_ms() < row.value.get("acceptance_until", 0))
 
 
+def require_admission(db, acct, step):
+    source = step.condition.signal
+    if source and source.basis == "sma20_v1" and not indicator_admission(
+            db, acct, source.revision_id, step.intent.symbol, source.timeframe, acceptance=True):
+        fail("INDICATOR_UNVERIFIED", "该行情版本和周期尚未通过 SMA20 交易验收")
+
+
 def indicators(db, acct, selected):
     from sqlalchemy import select
 
@@ -142,8 +149,7 @@ def bind(db, acct, step, body, at):
 
     source = step.condition.signal
     symbol = step.intent.symbol
-    if source.basis == "sma20_v1" and not indicator_admission(db, acct, source.revision_id, symbol, source.timeframe, acceptance=True):
-        fail("INDICATOR_UNVERIFIED", "该行情版本和周期尚未通过 SMA20 交易验收")
+    require_admission(db, acct, step)
     if source.timeframe == "M1" and acct.identity["environment"] != "demo":
         fail("DEMO_POLICY", "M1 仅供模拟账户验收")
     btc = source.composite_id.startswith(btc_feed.PREFIX)
@@ -245,6 +251,7 @@ def verify_source(db, acct, step, at, signal=None):
     from .inputs import candle_capture_bar, observation
 
     source = step.condition.signal or step.condition.capture
+    require_admission(db, acct, step)
     quote = acct.snapshot.get("quotes", {}).get(step.intent.symbol)
     if not quote or not 0 <= at - quote["observed_at"] <= 15000:
         fail("QUOTE_STALE", "等待执行报价")
@@ -333,7 +340,9 @@ def sma_pair(bars):
     outputs = calculate(bars[-21:], {"name": "SMA", "params": {"period": 20}})["series"][0]["values"]
     if any(row["value"] is None for row in outputs[-2:]):
         fail("ANALYSIS_INPUT_PENDING", "均线输入不连续")
-    return tuple(Decimal(str(row["value"])) for row in outputs[-2:])
+    # Preserve shared indicator gap checks, but compare exact decimal prices.
+    closes = [Decimal(str(bar["close"])) for bar in bars[-21:]]
+    return sum(closes[:-1]) / 20, sum(closes[1:]) / 20
 
 
 def curve(db, source, symbol, at):

@@ -1,3 +1,4 @@
+import { restoreEntry } from "./entryDraft";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ArrowDownToLine, LayoutTemplate } from "lucide-react";
 import { errorMessage } from "../../api";
@@ -91,7 +92,9 @@ function exitSummary(recipe?: Recipe) {
 }
 
 function templateSummary(recipe?: Recipe) {
-  return [guardSummary(recipe), exitSummary(recipe)].join(" · ");
+  const shape=recipe?.body.steps[0]?.condition?.entry_shape;
+  const label=shape && (shape.basis==="trend"?"趋势线":shape.basis==="sma20_v1"?"SMA20":shape.basis?"指定价格":"回撤捕捉");
+  return [shape && label+" "+shape.timeframe,guardSummary(recipe), exitSummary(recipe)].filter(Boolean).join(" · ");
 }
 
 export default function PlanEntryPage({ account, identity, templateStart, initialDraft, online, changed, close, openSaved, renderManagement }: {
@@ -101,6 +104,8 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   renderManagement(draft: ManagementPlanDraft, stateChanged: (dirty: boolean, busy: boolean) => void): ReactNode;
 }) {
   const instruments = (account.snapshot.instruments || []).filter(i => symbols.includes(i.symbol));
+  const restored = restoreEntry(initialDraft);
+  const original = restored?.intent, signal = restored?.signal, captureRule = restored?.capture;
   const draftRules = initialDraft?.spec.management_rules;
   const page = useRef<HTMLElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
@@ -114,42 +119,42 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   const [templateBusy, setTemplateBusy] = useState(false);
   const [pickedTemplate, setPickedTemplate] = useState("");
   const [recipe, setRecipe] = useState<Recipe>();
-  const [entryEnabled, setEntryEnabled] = useState(false);
-  const [openModule, setOpenModule] = useState<PlanModuleName>();
-  const [title, setTitle] = useState(() => draftRules && initialDraft?.spec.title !== managementTitle(draftRules.symbol, draftRules.side, draftRules.rules)
+  const [entryEnabled, setEntryEnabled] = useState(!!restored);
+  const [openModule, setOpenModule] = useState<PlanModuleName | undefined>(restored?"entry":undefined);
+  const [title, setTitle] = useState(() => restored ? restored.spec.title : draftRules && initialDraft?.spec.title !== managementTitle(draftRules.symbol, draftRules.side, draftRules.rules)
     ? initialDraft?.spec.title ?? "" : "");
   const [management, setManagement] = useState(false);
   const [managementDirty, setManagementDirty] = useState(false);
   const [managementBusy, setManagementBusy] = useState(false);
   const [managementHours, setManagementHours] = useState(draftRules ? String(draftRules.hours) : undefined);
-  const [symbol, setSymbol] = useState(draftRules?.symbol ?? (instruments.length === 1 ? instruments[0].symbol : ""));
-  const [mode, setMode] = useState<EntryMode>("pending");
-  const [side, setSide] = useState<"buy" | "sell" | "">(draftRules?.side ?? "");
-  const [points,setPoints]=useState<ExitLinePoint[]>([]);
+  const [symbol, setSymbol] = useState(original?.symbol ?? draftRules?.symbol ?? (instruments.length === 1 ? instruments[0].symbol : ""));
+  const [mode, setMode] = useState<EntryMode>(captureRule?"capture":signal?.basis==="trend" || signal?.basis==="sma20_v1"?signal.basis:"pending");
+  const [side, setSide] = useState<"buy" | "sell" | "">(original ? original.order_type?.startsWith("buy")?"buy":"sell" : draftRules?.side ?? "");
+  const [points,setPoints]=useState<ExitLinePoint[]>(signal?.points ?? []);
   const [picking,setPicking]=useState(false);
-  const [target, setTarget] = useState("");
-  const [protectFill, setProtectFill] = useState(false);
-  const [onClose, setOnClose] = useState(false);
-  const [offset, setOffset] = useState(false);
-  const [multiplier, setMultiplier] = useState("0.3");
-  const [compare, setCompare] = useState("");
+  const [target, setTarget] = useState((signal?.base ?? original?.price) ?? (""));
+  const [protectFill, setProtectFill] = useState((captureRule?.protect_fill) ?? (false));
+  const [onClose, setOnClose] = useState((restored ? captureRule?.trigger==="close" || (!!signal && !original?.order_type?.endsWith("_stop")) : undefined) ?? (false));
+  const [offset, setOffset] = useState(!!signal?.multiplier);
+  const [multiplier, setMultiplier] = useState((signal?.multiplier) ?? ("0.3"));
+  const [compare, setCompare] = useState((signal?.direction) ?? (""));
   const [estimate, setEstimate] = useState("");
-  const [pendingKind, setPendingKind] = useState("auto");
-  const [sl, setSl] = useState("");
-  const [tp, setTp] = useState("");
-  const [lots, setLots] = useState("0.1");
-  const [budget, setBudget] = useState(true);
-  const deadlines = useRef<{entry?: number; management?: number}>({});
-  const [hours, setHours] = useState("24");
-  const [days, setDays] = useState("7");
-  const [timeframe, setTimeframe] = useState("H4");
-  const [chase, setChase] = useState("0.3");
-  const [loss, setLoss] = useState("10");
-  const [risk, setRisk] = useState("50");
-  const [spread, setSpread] = useState(defaults[symbol]?.spread || "");
-  const [deviation, setDeviation] = useState(defaults[symbol]?.deviation || "");
-  const [rules, setRules] = useState<Rule[]>(draftRules?.rules ?? []);
-  const [scale, setScale] = useState<ScaleIn>();
+  const [pendingKind, setPendingKind] = useState((original?.order_type?.split("_")[1]) ?? ("auto"));
+  const [sl, setSl] = useState((original?.sl) ?? (""));
+  const [tp, setTp] = useState((original?.tp) ?? (""));
+  const [lots, setLots] = useState((original?.lots) ?? ("0.1"));
+  const [budget, setBudget] = useState((original ? original.sizing==="risk_budget_usd_v1" : undefined) ?? (true));
+  const deadlines = useRef<{entry?: number; management?: number}>({entry:restored?.spec.entry_deadline ?? undefined, management:restored?.spec.expires_at});
+  const [hours, setHours] = useState(restored?"saved":"24");
+  const [days, setDays] = useState(restored?"saved":"7");
+  const [timeframe, setTimeframe] = useState((captureRule?.timeframe ?? signal?.timeframe) ?? ("H4"));
+  const [chase, setChase] = useState((signal?.max_chase_atr ?? captureRule?.max_chase_atr) ?? ("0.3"));
+  const [loss, setLoss] = useState((original?.max_loss_usd) ?? ("10"));
+  const [risk, setRisk] = useState((restored?.spec.max_account_risk_usd) ?? ("50"));
+  const [spread, setSpread] = useState((original?.max_spread) ?? (defaults[symbol]?.spread || ""));
+  const [deviation, setDeviation] = useState((original?.max_deviation) ?? (defaults[symbol]?.deviation || ""));
+  const [rules, setRules] = useState<Rule[]>(restored?.rules ?? draftRules?.rules ?? []);
+  const [scale, setScale] = useState<ScaleIn | undefined>(restored?.scale);
   const [stage, setStage] = useState<"form" | "review">("form");
   const [plan, setPlan] = useState(initialDraft);
   const [result, setResult] = useState("");
@@ -169,7 +174,14 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   const hasRecentQuote = !!quote && Date.now() >= quote.observed_at && Date.now() - quote.observed_at <= 15_000;
   const smaFrames=account.entry_indicators?.[symbol] ?? [];
   const signalSource = account.exit_sources?.[symbol] ?? captureSource;
-  useEffect(()=>{setPoints([]);setPicking(false);},[symbol,side,timeframe,mode,signalSource?.revision_id]);
+  const anchorKey = JSON.stringify([symbol,side,timeframe,mode,signalSource?.revision_id]);
+  const previousAnchorKey = useRef(anchorKey);
+  useEffect(()=>{
+    if (previousAnchorKey.current !== anchorKey) {
+      previousAnchorKey.current = anchorKey;
+      setPoints([]);setPicking(false);
+    }
+  },[anchorKey]);
   const direction = compare || (side === "buy" ? "above" : "below");
   const derived = !side ? "" : onClose ? side : offset ? side + "_stop" : pendingKind === "auto" ? pendingType(side, target, hasRecentQuote ? quote : undefined)
     : `${side}_${pendingKind}`;
@@ -177,7 +189,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
     : offset ? "在基准价向突破方向偏移 ATR 后挂单" : pendingPhrase(derived, target);
   const selectedTemplate = templates?.find(item => item.template_id === pickedTemplate);
   const pageTitle = choosingTemplate ? (editing ? "套用模板" : "从模板创建")
-    : stage === "review" ? "审阅计划" : draftRules ? "编辑计划" : "新建计划";
+    : stage === "review" ? "审阅计划" : initialDraft ? "编辑计划" : "新建计划";
 
   useEffect(() => {
     if (scroll.current) scroll.current.scrollTop = 0;
@@ -224,6 +236,9 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   }
 
   function editEntry<T>(setter: (value: T) => void, value: T) {
+    if (recipe?.body.steps[0]?.condition?.entry_shape &&
+        [setCompare,setTimeframe,setMultiplier,setOnClose,setProtectFill,setChase,setBudget].some(field=>Object.is(field,setter)))
+      setRecipe(undefined);
     setEntryEnabled(true);
     edit(setter, value);
   }
@@ -288,8 +303,19 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
     setSide(nextSide);
     setRecipe(item);
     setEntryEnabled(true);
-    setOnClose(false); setOffset(false);
-    setMode("pending");
+    const entry = item.body.steps[0];
+    const shape = entry?.condition?.entry_shape;
+    setMode(shape?.basis==="trend" || shape?.basis==="sma20_v1" ? shape.basis :
+      entry?.condition?.kind==="candle_capture" ? "capture" : "pending");
+    setOnClose(!!shape && (shape.trigger==="close" || ["buy","sell"].includes(entry.intent.order_type??"")));
+    setOffset(!!shape?.multiplier);
+    setTimeframe(shape?.timeframe ?? "H4");
+    setCompare(shape?.direction ?? "");
+    setChase(shape?.max_chase_atr ?? "0.3");
+    setMultiplier(shape?.multiplier ?? "0.3");
+    setProtectFill(!!shape?.protect_fill);
+    setPoints([]); setTarget(""); setSl(""); setTp(""); setPendingKind("auto");
+    deadlines.current={}; setHours("24"); setDays("7");
     setBudget(item.body.steps.find(step => step.module === "entry")?.intent.sizing === "risk_budget_usd_v1");
     setRules(bound.rules);
     setScale(bound.scale);
@@ -327,11 +353,12 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
       if (!curve && !(Number(target) > 0)) throw new Error("请填写挂单目标价");
       if (!(Number(sl) > 0)) throw new Error("请填写初始止损");
     }
+    if (mode==="sma20_v1" && !smaFrames.includes(timeframe)) throw new Error("该品种和周期尚未通过 SMA20 验收");
     if (onClose && !(Number(chase) > 0)) throw new Error("请填写最大追入距离");
     if (!capture && !derived) throw new Error("请选择挂单方式");
     for (const [label, value] of [["单步风险上限", loss], ["账户累计风险上限", risk], ["最大点差", spread], ["最大成交偏离", deviation]])
       if (!(Number(value) > 0)) throw new Error(label + "须大于 0");
-    if (!(Number(hours) > 0) || !(Number(days) > 0)) throw new Error("有效期须大于 0");
+    if ((!deadlines.current.entry && !(Number(hours) > 0)) || (!deadlines.current.management && !(Number(days) > 0))) throw new Error("有效期须大于 0");
     const now = Date.now();
     const deadline = deadlines.current.entry ?? now + Number(hours) * 3600000;
     const until = deadlines.current.management ?? now + Number(days) * 86400000;
@@ -364,7 +391,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
         if (!signalSource) throw new Error("此品种没有唯一可用的自建行情源");
         opening[0].condition = {kind:"price_signal", source:"price_signal_v1", signal:{
           ...signalSource, timeframe, ...(curve ? {basis:mode,points} : {base:target}), direction:onClose ? direction : side === "buy" ? "above" : "below",
-          ...(offset ? {multiplier} : {}), max_chase_atr:chase, window_minutes:5}};
+          ...(offset ? {multiplier} : {}), max_chase_atr:chase, window_minutes:recipe?.body.steps[0]?.condition?.entry_shape?.window_minutes ?? signal?.window_minutes ?? 5}};
       }
       const exits = exitSteps(rules, { symbol, rule_version: instrument.version, max_spread: spread,
         max_deviation: deviation, max_loss_usd: loss }, "entry");
@@ -381,6 +408,13 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
         const bound = recipe.body.steps[0]?.module === "entry" ? spec.steps : exits;
         spec.template_source = { template_id: recipe.template_id, version: recipe.version, instances: [bound.map(s => s.id)] };
       }
+    }
+    if (capture && recipe) {
+      spec.template_source = {template_id:recipe.template_id, version:recipe.version, instances:[spec.steps.map(s=>s.id)]};
+    }
+    if (restored) {
+      spec.notify_ntfy = restored.spec.notify_ntfy;
+      spec.idea = restored.spec.idea;
     }
     return persist(spec);
   }
@@ -409,7 +443,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   async function saveForReview() {
     const saved = await saveDraft();
     const preview = await trading.previewEntry(account.id, saved.id);
-    if (preview.version !== saved.version || preview.digest !== saved.digest) {
+    if (preview.plan_id !== saved.id || preview.version !== saved.version || preview.digest !== saved.digest) {
       throw new Error("计划已更新，请从计划页重新审阅");
     }
     if (preview.issues.length) {
@@ -561,7 +595,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
     <form id={formId} className="trading-form plan-editor" noValidate onSubmit={e => { e.preventDefault(); submit(true); }}>
       <div className="plan-editor-top">
         <strong>计划范围</strong>
-        {!draftRules && <Button type="button" variant="plain" className="plan-template-action" disabled={busy} onClick={() => setChoosingTemplate(true)}>
+        {!initialDraft && <Button type="button" variant="plain" className="plan-template-action" disabled={busy} onClick={() => setChoosingTemplate(true)}>
           <LayoutTemplate size={16} aria-hidden="true" />套用模板
         </Button>}
       </div>
@@ -575,6 +609,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
         <FieldLabel htmlFor="management-title">计划名称</FieldLabel><Input id="management-title" maxLength={120}
           disabled={busy} value={title} onChange={e => edit(setTitle, e.target.value)} placeholder="选填" />
       </Field>}
+      {restored?.spec.template_source && <p className="more-description">修改后将保存为独立规则，原模板保持不变。</p>}
       {recipe && <p className="trading-review">已套用模板：<strong>{recipe.name}</strong> · v{recipe.version}
         <Button type="button" variant="plain" disabled={busy}
           onClick={() => { setRecipe(undefined); setRules([]); setScale(undefined); touch(); }}>清除模板</Button></p>}
@@ -668,9 +703,9 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
           </div>
           <div className="trading-field-pair">
             <Field><FieldLabel htmlFor="plan-hours">入场有效（小时）</FieldLabel><MobileSelect id="plan-hours" disabled={busy} label="挂单有效小时"
-              value={hours} onChange={v => { deadlines.current.entry = undefined; editEntry(setHours, v); }} items={hoursOptions.map(v => ({ value: v, label: v + " 小时" }))} /></Field>
+              value={hours} onChange={v => { deadlines.current.entry = undefined; editEntry(setHours, v); }} items={[...(deadlines.current.entry ? [{value:"saved", label:displayTime(deadlines.current.entry)}] : []), ...hoursOptions.map(v => ({ value: v, label: v + " 小时" }))]} /></Field>
             <Field><FieldLabel htmlFor="plan-days">管理有效天数</FieldLabel><MobileSelect id="plan-days" disabled={busy} label="管理有效天数"
-              value={days} onChange={v => { deadlines.current.management = undefined; edit(setDays, v); }} items={dayOptions.map(v => ({ value: v, label: v + " 天" }))} /></Field>
+              value={days} onChange={v => { deadlines.current.management = undefined; edit(setDays, v); }} items={[...(deadlines.current.management ? [{value:"saved", label:displayTime(deadlines.current.management)}] : []), ...dayOptions.map(v => ({ value: v, label: v + " 天" }))]} /></Field>
           </div>
           {field("plan-loss", "允许亏损 USD", loss, setLoss)}
           <TradingDisclosure title="执行限制" meta={`${loss || "—"} USD`}>

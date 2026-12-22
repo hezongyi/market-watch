@@ -119,5 +119,10 @@ def test_weekend_capture_to_one_executable_command(database, monkeypatch):
         btc_feed.save_minutes(db, acct.id, [minute], end + 60000)
         db.flush()
         later = end + 8 * 86400000
+        assert btc_feed.retention_start(db, acct.id, later) == end
+        revision = db.get(m.Revision, (plan["id"], 1))
+        revision.spec = {"steps": [{"condition": {"signal": binding}}]}
+        db.flush()
+        assert btc_feed.retention_start(db, acct.id, later) == end
         btc_feed.save_minutes(db, acct.id, [[later - 60000, *minute[1:]]], later)
         assert db.get(btc_feed.Preference, "mt4-btc:" + acct.id).value["rows"][0] == minute

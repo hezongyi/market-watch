@@ -51,7 +51,8 @@ def retention_start(db, account_id, cutoff):
             (m.Plan.approved_version == m.Revision.version)).where(m.Plan.account_id == account_id,
             (m.Plan.state.not_in(("archived", "completed")) | m.Plan.id.in_(pending)))):
         for step in spec["steps"]:
-            binding = (step.get("condition") or {}).get("capture")
+            condition = step.get("condition") or {}
+            binding = condition.get("capture") or condition.get("signal")
             if binding and binding["composite_id"] == PREFIX + account_id:
                 version = history(db, binding["revision_id"])
                 if version:
@@ -146,6 +147,6 @@ def sample(db, binding, at):
     return {"source": "candle_capture_v1", "observed_at": quote["observed_at"],
             "quote": quote["bid"], "calendar": "utc", "timeframe": binding.timeframe,
             "reference_start": end-width, "reference_end": end, "reference_bar": item["bar"],
-            "atr14": item["atr"], "current_bar_start": end, "current_bar_end": end+width,
+            "atr14": item["atr"], "history_revision": item["history_revision"], "current_bar_start": end, "current_bar_end": end+width,
             "revision_id": binding.revision_id, "history_version_id": binding.history_version_id,
             "indicator_algorithm": "wilder14", **levels(item["bar"], item["atr"])}

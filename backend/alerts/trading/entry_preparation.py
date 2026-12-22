@@ -72,7 +72,8 @@ def review(db, acct, row):
             fail("ENTRY_DEADLINE", "已超过入场期限")
         if kind in {"pending", "split", "signal"}:
             if kind == "signal":
-                from .entry_signal import next_close
+                from .entry_signal import next_close, require_admission
+                require_admission(db, acct, spec.steps[0])
                 result["next_close"] = next_close(db, spec.steps[0], at, spec.entry_deadline)
             validate(db, acct, spec, at, result, configuration_only=True)
             if kind == "split":
@@ -222,6 +223,9 @@ def start(db, acct, row, spec, preparation):
         fail("ENTRY_DEADLINE", "已超过入场期限")
     if row.state == "stopped" and db.scalar(select(m.Command.id).where(m.Command.plan_id == row.id).limit(1)):
         fail("RECONCILIATION_REQUIRED", "请先核对旧指令")
+    if spec.steps[0].condition.signal:
+        from .entry_signal import require_admission
+        require_admission(db, acct, spec.steps[0])
     if preparation.value["started_at"] is None:
         from .entry_signal import next_close
         next_close(db, spec.steps[0], at, spec.entry_deadline)
