@@ -343,7 +343,7 @@ def test_approved_reallocation(database,account_id,tmp_path,monkeypatch,count,fa
                     threshold=str(threshold)),intent=action(alias,action="close"))
     with database.begin() as db:
         acct = service.account(db,account_id)
-        initial,_ = install(db,acct,[position("10","0.32")],[step("p0",3,1)])
+        initial,original = install(db,acct,[position("10","0.32")],[step("p0",3,1)])
         quote(acct,"1.09400")
         management.tick(db,acct)
     if failure:
@@ -369,6 +369,9 @@ def test_approved_reallocation(database,account_id,tmp_path,monkeypatch,count,fa
         q=prepare(db,acct,body)
         assert not db.scalar(select(m.Event).where(m.Event.kind=="portion_reset"))
         service.apply_plan(db,acct,q)
+        previous = service.plan_view(db, db.get(m.Plan,original.plan_id))["allocation"]
+        assert previous["historical"] and previous["count"] == 3
+        assert Decimal(previous["confirmed"]) == (0 if failure else Decimal(".10"))
         assert bool(db.scalar(select(m.Event).where(m.Event.kind=="portion_reset"))) == (count==2 or bool(failure))
         quote(acct,"1.09000")
         management.tick(db,acct)
