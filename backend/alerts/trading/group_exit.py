@@ -29,7 +29,9 @@ def next_exit(db, plan, spec, conditions):
         if target.get("exit_triggered"):
             targets = target["targets"]
             count = sum(bool(item.get("confirmed")) for item in targets)
-            return f"整组平仓 · 已确认 {count}/{len(targets)} 笔"
+            pending = sum(Decimal(item["close_lots"]) for item in targets if not item.get("confirmed"))
+            return f"整组平仓 · 已确认 {count}/{len(targets)} 笔" + (
+                f" · 另 {pending.normalize():f} 手待核对" if pending else "")
         members = [states.get(alias, {}) for alias in step["targets"]]
         if any(item.get("transferred_to") or not item.get("position_id") for item in members):
             continue
@@ -370,6 +372,8 @@ def advance(db,acct,plan,spec,step,row, *, reconcile_only=False):
         if pos.status=="closed":
             item["state"]="closed"
             save_progress()
+            if step.portions:
+                fail("POSITION_CHANGED", "持仓已由其他来源平仓，请核实余量后重分")
             continue
         if now_ms() >= deadline:
             fail("EXIT_WINDOW_MISSED", "整组退出仍有未发送目标，请重新审阅余仓")

@@ -104,7 +104,7 @@ export function AllocationSummary({plan}:{plan:Plan}) {
   ].filter(Boolean).join(" · ");
   return <details className="oms-allocation" aria-label="分批退出汇总">
     <summary>
-      <span><strong>分批退出 · {a.completed}/{a.count} 份已完成</strong><ChevronRight size={18} aria-hidden="true"/></span>
+      <span><strong>{a.historical?"交接时分批退出":"分批退出"} · {a.completed}/{a.count} 份已完成</strong><ChevronRight size={18} aria-hidden="true"/></span>
       <small>{amounts(a)}（手）</small>
     </summary>
     <small>{a.conditions} 条条件 · 已预留 {a.reserved} 份</small>

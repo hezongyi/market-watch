@@ -55,6 +55,8 @@ def upgrade_target(db, acct, plan, payload):
 def register(db, acct, plan, spec, step, payload, *, at, request_id, command_step, intent_hash, deadline, evidence, wait_before_send=False):
     from .service import event
 
+    if step.exit_window_seconds and at >= deadline:
+        fail("EXIT_WINDOW_MISSED","平仓派发期限已过")
     if not plan.approved_version or plan.account_id != acct.id:
         fail("NOT_APPROVED", "Command requires an approved version on this account")
     if step.module == "entry" and payload["action"]=="open" and spec.group_budget_usd:

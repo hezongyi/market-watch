@@ -34,6 +34,7 @@ def queue_review(spec):
                 close = trigger.boundary.confirmation=="close"
             rows.append(dict(step_id=step.id, targets=len(targets), ahead=ahead, commands=count,
                              seconds=step.exit_window_seconds, default_seconds=1800 if close else 30,
+                             suggested_seconds=1800 if close else (90 if ahead+count>=5 else 30),
                              source={"net_profit":"broker_snapshot","at_time":"clock"}.get(step.condition.kind,"composite"),
                              max_spread=step.intent.max_spread,max_deviation=step.intent.max_deviation))
         ahead += count
@@ -203,8 +204,15 @@ def observe_exit(db, acct, plan, step, bindings, since, at, quotes):
     if key not in quotes:
         quotes[key] = level_quote(db, acct, step, None, at)
     quote = quotes[key]
-    if not since <= quote["observed_at"] <= at:
+    side = "bid" if anchor["order_type"]=="buy" else "ask"
+    if not quote or not quote.get(side) or not since <= quote["observed_at"] <= at:
         return None
+    if step.exit_window_seconds:
+        state = db.get(m.ConditionState,(plan.id,plan.approved_version,step.id))
+        prior = (state.evidence.get("exit_sample") or {}) if state else {}
+        if quote["observed_at"] <= prior.get("observed_at",0):
+            return None
+        remember(db,plan,step,exit_sample={side:quote[side],"observed_at":quote["observed_at"]},waiting_reason=None)
     if condition.kind == "drawdown_r":
         return managed_exit.drawdown(db, plan, step, anchor, quote)
     return level_observation(anchor, quote, condition)
@@ -433,13 +441,19 @@ def preview_schedule(db, acct, spec, step, alias, order, rule):
         interrupted |= not row.evidence.get("confirmed")
         exited += sum(Decimal(t["close_lots"]) for t in row.evidence.get("targets", [])
                       if t["position_id"] == pid and t.get("confirmed"))
-    if base != exited + lots:
-        fail("RECONCILIATION_REQUIRED", "分批账面余量与实际持仓不一致")
+    other = base - exited - lots
+    if other:
+        from .handoff import verified_order
+        pos = db.get(m.Position, pid)
+        if (other < 0 or not pos or pos.account_id != acct.id or pos.status != "open"
+                or Decimal(pos.remaining_lots) != lots or verified_order(db, acct, pos)["ticket"] != order["ticket"]):
+            fail("RECONCILIATION_REQUIRED", "分批账面余量与实际持仓不一致")
+        interrupted = True
     count = entries[0]["count"]
     if count == step.portions and not interrupted:
         return quantities(base, count, rule)[len(entries):], None
     return quantities(lots, step.portions, rule), dict(root=root, epoch=epoch+1, previous=count,
-        count=step.portions, retired=sorted(used), closed=str(exited), remaining=str(lots))
+        count=step.portions, retired=sorted(used), closed=str(exited), other_closed=str(other), remaining=str(lots))
 
 
 def approve_reset(db, acct, plan, check):
@@ -505,8 +519,10 @@ def summary(db, acct, plan, steps, conditions, owned, review):
     if moved or plan.state in {"transferred","released"} or (plan.state=="archived" and
             db.scalar(select(m.Event.id).where(m.Event.account_id==acct.id,m.Event.plan_id==plan.id,
                 m.Event.kind.in_({"position_transferred","management_released"})).limit(1))):
-        # A previous owner must not expose later managers' orders.
-        return None
+        # Never infer a former owner's outcomes from the new manager's live positions.
+        snapshot = db.scalar(select(m.Event).where(m.Event.account_id==acct.id,m.Event.plan_id==plan.id,
+            m.Event.source_key==f"allocation-at-handoff:{plan.id}:{plan.approved_version}"))
+        return snapshot.payload if snapshot else None
     _, parts, _ = history(db,acct,root)
     if parts and parts[0]["count"] != count:
         return None
@@ -514,15 +530,25 @@ def summary(db, acct, plan, steps, conditions, owned, review):
     if parts:
         requests = {"batch:"+digest([acct.id,part["scope"],part["number"],pid]):(part["number"],pid)
                     for part in parts for pid in members}
-        for state in states.values():
+        # A new management version may no longer contain the original target rows.
+        owners = select(m.Event.plan_id).where(m.Event.account_id == acct.id,
+            m.Event.source_key.startswith("portion:" + parts[0]["scope"] + ":"))
+        attempts = db.scalars(select(m.ConditionState).where(m.ConditionState.plan_id.in_(owners)))
+        latest = {}
+        for attempt in attempts:
+            state = attempt.evidence
             part = state.get("portion")
             if not part or part["scope"] != parts[0]["scope"]:
                 continue
             for target in state.get("targets", []):
                 if prior := target.get("prior_commands"):
                     pid = target["position_id"]
+                    index = part["number"], pid
+                    if pid not in members or len(prior) <= latest.get(index, 0):
+                        continue
+                    latest[index] = len(prior)
                     original = digest([acct.id,part["scope"],part["number"],pid])
-                    requests.pop("batch:"+original, None)
+                    requests = {key:value for key,value in requests.items() if value != index}
                     requests["batch:"+digest([original, prior[-1]])] = (part["number"],pid)
         for cmd,linked in db.execute(select(m.Command,m.PositionOrder.position_id).outerjoin(m.PositionOrder,
                 (m.PositionOrder.command_id==m.Command.id) & (m.PositionOrder.account_id==acct.id))

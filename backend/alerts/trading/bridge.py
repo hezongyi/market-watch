@@ -276,9 +276,13 @@ def dispatch(db, acct, generation):
         cmd.result = error.result()
         event(db, acct, "command_rejected", error.result(), command_id=cmd.id, plan_id=cmd.plan_id)
         return None
+    dispatched_at = now_ms()
+    if dispatched_at >= cmd.expires_at:
+        cmd.state, cmd.updated_at = "expired", dispatched_at
+        return None
     if preparation:
-        cmd.expires_at = min(cmd.expires_at, now_ms() + 30_000)
-    cmd.state, cmd.generation, cmd.updated_at = "dispatched", generation, now_ms()
+        cmd.expires_at = min(cmd.expires_at, dispatched_at + 30_000)
+    cmd.state, cmd.generation, cmd.updated_at = "dispatched", generation, dispatched_at
     event(db, acct, "command_dispatched", {"generation": generation}, command_id=cmd.id, plan_id=cmd.plan_id)
     return {"type": "command", "command_id": cmd.id, "request_id": cmd.request_id,
             "intent_hash": digest(cmd.payload), "generation": generation, "identity": acct.identity,

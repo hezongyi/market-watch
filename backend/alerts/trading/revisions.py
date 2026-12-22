@@ -681,8 +681,9 @@ def rule_details(plan, spec, commands, conditions, owned, snapshot, review, clos
                 except CapabilityError as err:
                     state="unverified"
                     fields["quantity_issue"]=err.code
-        quote = (snapshot.get("quotes") or {}).get(step.intent.symbol)
-        if quote and 0 <= at-quote["observed_at"] <= FRESH_MS and order:
+        quote = (fact.get("exit_sample") if step.exit_window_seconds else
+                 (snapshot.get("quotes") or {}).get(step.intent.symbol))
+        if quote and quote.get(fields["side"].lower()) and 0 <= at-quote["observed_at"] <= FRESH_MS and order:
             value=quote[fields["side"].lower()]
             fields.update(quote=value,observed_at=quote["observed_at"])
             stop=reference.get("risk_sl",reference["sl"])

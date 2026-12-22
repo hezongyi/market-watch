@@ -613,7 +613,8 @@ def test_offline_entry_approval_requires_csrf_and_never_enqueues(trading_client,
     assert submit.status_code == 409 and submit.json()["detail"]["code"] == "CONDITION_REQUIRED"
 
 
-def test_shared_portion_http_and_mcp_agree(trading_client, database, monkeypatch):
+@pytest.mark.parametrize("window",[None,30])
+def test_shared_portion_http_and_mcp_agree(trading_client, database, monkeypatch,window):
     from alerts import history_retention
     from alerts.trading import management, market_basis, service
     from test_trading_managed_exit import action, install, position, quote
@@ -624,7 +625,7 @@ def test_shared_portion_http_and_mcp_agree(trading_client, database, monkeypatch
     monkeypatch.setattr(market_basis, "sources", lambda db, acct, symbols: {
         "EURUSD": dict(composite_id="mt4-btc:test", revision_id="rev", calendar="utc0")})
     monkeypatch.setattr(market_basis, "reference_quote", lambda db, acct, sym, binding, at: acct.snapshot["quotes"][sym])
-    steps = [dict(id=f"exit{i}", module="exit", portions=3, trigger="p0", targets=["p0"], defensive=i==2 or None,
+    steps = [dict(id=f"exit{i}", module="exit", portions=3, trigger="p0", targets=["p0"], defensive=i==2 or None, exit_window_seconds=window,
                   exit_scope="selected_positions", condition=dict(kind="at_or_above",source="mt4_r_v1",threshold=str(i)),
                   intent=action("p0",action="close")) for i in range(2,7)]
     with database.begin() as db:
@@ -648,6 +649,15 @@ def test_shared_portion_http_and_mcp_agree(trading_client, database, monkeypatch
     assert http.status_code == 200
     rules = http.json()["rules"]
     assert rules == mcp["rules"]
+    if window:
+        assert rules[0]["exit_window_seconds"]==30
+        assert rules[0]["exit_signal"]["execution_deadline"]==rules[0]["exit_signal"]["observed_at"]+30000
+        change={"account_id":aid,"expected_version":1,"plan_id":query.plan_id,
+                "idempotency_key":"legacy-override","spec":spec.model_dump(mode="json",exclude_unset=True)}
+        rejected=client.post("/api/trading/plans",json=change,headers={"X-CSRF-Token":"csrf","X-OMS-Entry":"2"})
+        assert rejected.status_code==409 and rejected.json()["detail"]["code"]=="CLIENT_UPDATE_REQUIRED"
+        with pytest.raises(CapabilityError):
+            build_registry().resolve("trading_portion_retry",ctx.scopes)
     summary = http.json()["allocation"]
     assert summary == mcp["allocation"]
     assert summary["completed"] == 0 and summary["reserved"] == 2

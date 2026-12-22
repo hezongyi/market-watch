@@ -428,7 +428,10 @@ const server = http.createServer(async (req, res) => {
           await form.getByLabel('执行窗口（秒）').fill('60');
           await expect(form.getByRole('button',{name:'完成'})).toBeInViewport();
           assert(await form.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
-          await page.screenshot({path:'/shots/profit-'+width+'.png'});
+          if (process.env.MOBILE_TRADING_OUTPUT) {
+            fs.mkdirSync(process.env.MOBILE_TRADING_OUTPUT, {recursive:true});
+            await page.screenshot({path:path.join(process.env.MOBILE_TRADING_OUTPUT, 'profit-'+width+'.png')});
+          }
           await back();
           await expect(form).toHaveCount(0);
           await editor.getByRole('button',{name:/^盈利回撤 3/}).click();

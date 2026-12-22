@@ -915,3 +915,72 @@ def test_shared_portion_restart_and_journal_recovery(pg,monkeypatch,tmp_path):
         assert [r["state"] for r in rules]==["completed"]*3+["skipped"]*2
         assert [Decimal(r["portion"]["progress"]["confirmed"]) for r in rules[:3]]==[
             Decimal(".23"),Decimal(".23"),Decimal(".24")]
+
+def test_concurrent_portion_reapproval(pg,monkeypatch,tmp_path):
+    from decimal import Decimal
+
+    from alerts import history_retention
+    from alerts.trading import management, market_basis, portion_retry
+    from alerts.trading.schemas import RetryApproval, RetryReview
+    from conftest import trading_heartbeats
+    from test_trading_managed_exit import action, install, position, quote
+    from test_trading_management import roundtrip
+
+    from adapters.mt4.agent.mock import MockTerminal
+
+    engine,factory=pg
+    Base.metadata.create_all(engine)
+    trading_heartbeats(factory)
+    monkeypatch.setattr(history_retention,"lock_reference_values",lambda *a,**k:None)
+    monkeypatch.setattr(market_basis,"sources",lambda *args: {
+        "EURUSD":dict(composite_id="mt4-btc:test",revision_id="rev",calendar="utc0")})
+    monkeypatch.setattr(market_basis,"reference_quote",lambda db,a,s,b,t:a.snapshot["quotes"][s])
+    snap=snapshot()
+    with factory.begin() as db:
+        acct=m.Account(identity=snap.identity.model_dump(),token_hash=bridge.digest_token("fixture"),
+                       enabled=True,snapshot=snap.model_dump(),observed_at=snap.captured_at,generation=1,sequence=1)
+        db.add(acct)
+        db.flush()
+        aid=acct.id
+        step=dict(id="part",module="exit",portions=3,trigger="p0",targets=["p0","p1"],exit_window_seconds=30,
+                  exit_scope="selected_positions",condition=dict(kind="at_or_above",source="mt4_r_v1",threshold="1"),
+                  intent=action("p0",action="close"))
+        initial,q=install(db,acct,[position("10","0.30"),position("20","0.40")],[step])
+        quote(acct,"1.09400")
+        management.tick(db,acct)
+    terminal=MockTerminal(tmp_path/"concurrent-retry.db",initial)
+    a,_=roundtrip(factory,aid,terminal)
+    with factory.begin() as db:
+        acct=service.account(db,aid)
+        management.tick(db,acct)
+        cmd=db.scalar(select(m.Command).where(m.Command.state=="accepted"))
+        cmd.state,cmd.generation,cmd.result="rejected",1,{"reason":"broker_rejected"}
+        db.flush()
+        management.tick(db,acct)
+        req=RetryReview(account_id=aid,plan_id=q.plan_id,version=1,step_id="part",command_id=cmd.id)
+        reviewed=portion_retry.review(db,acct,req)
+        approval=RetryApproval(**req.model_dump(),idempotency_key="retry-race",
+                               **{k:reviewed[k] for k in ("price","deadline","digest")})
+    start=threading.Barrier(2)
+
+    def submit(_):
+        start.wait(timeout=10)
+        with factory.begin() as db:
+            return service.idempotent(db,service.account(db,aid,write=True),approval,portion_retry.approve_retry)
+
+    with ThreadPoolExecutor(2) as workers:
+        responses=list(workers.map(submit,range(2)))
+    assert responses[0]==responses[1]
+    engine.dispose()
+    b,_=roundtrip(factory,aid,terminal)
+    assert a["payload"]["ticket"]!=b["payload"]["ticket"]
+    terminal.close()
+    with factory.begin() as db:
+        acct=service.account(db,aid)
+        management.tick(db,acct)
+        summary=service.plan_view(db,db.get(m.Plan,q.plan_id))["allocation"]
+        assert summary["completed"]==1 and summary["verified"]
+        assert Decimal(summary["confirmed"])==Decimal(".23")
+        assert Decimal(summary["remaining"])==Decimal(".47")
+        assert db.scalar(select(func.count()).select_from(m.Command))==3
+        assert not bridge.dispatch(db,acct,1)

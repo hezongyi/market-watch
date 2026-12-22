@@ -828,6 +828,12 @@ def tick(db, acct):
             if error.code in {"NOT_READY", "DEPENDENCY_PENDING", "ENTRIES_PAUSED", "POSITION_CLOSED", "EQUITY_PAUSED",
                                "EQUITY_LIMIT", "EQUITY_BASIS_PENDING", "ACCOUNT_RISK_UNKNOWN"}:
                 continue
+            if step.exit_window_seconds and step.intent.action == "close":
+                consume_group(db, acct, plan, step, error.code)
+                if plan.state == "active":
+                    plan.state = "paused_entries"
+                event(db, acct, "management_blocked", {"step_id":step.id, **error.result()}, plan_id=plan.id)
+                continue
             if error.code == "ENTRY_LEVEL_PASSED":
                 from .pending_entry import _state
                 _state(db, plan, step, {"status": "needs_review", "reason": error.code})

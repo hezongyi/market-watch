@@ -272,7 +272,7 @@ def inherit_progress(db, plan, spec, previous):
         data = row.evidence
         if data.get("portion") and not data.get("consumed"):
             fail("RECONCILIATION_REQUIRED","分批退出仍待核实")
-        fields = {k:data[k] for k in ("extreme","trail","boundary","drawdown","checked_close","consumed","confirmed","portion","targets",
+        fields = {k:data[k] for k in ("extreme","trail","boundary","drawdown","checked_close","exit_sample","consumed","confirmed","portion","targets",
                                       "command_id","reason") if k in data}
         if not fields:
             continue

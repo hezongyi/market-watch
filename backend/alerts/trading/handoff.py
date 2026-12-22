@@ -442,6 +442,15 @@ def accept_batch(db, acct, plan, revision, check):
     origins = set()
     spec = PlanSpec.model_validate(revision.spec)
     from .portions import approve_reset
+    for source_id in {v.get("from_plan") for v in check["holdings"].values()} - {None,plan.id}:
+        source = db.get(m.Plan,source_id)
+        if source and source.account_id==acct.id and source.approved_version:
+            prior = db.get(m.Revision,(source.id,source.approved_version))
+            if any(s.get("portions") for s in prior.spec["steps"]):
+                snapshot = plan_view(db,source).get("allocation")
+                if snapshot:
+                    event(db,acct,"allocation_at_handoff",{**snapshot,"historical":True},
+                          plan_id=source.id,key=f"allocation-at-handoff:{source.id}:{source.approved_version}")
     new_group = None
     for alias, item in check["holdings"].items():
         order = live(acct, item["ticket"])

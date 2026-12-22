@@ -149,7 +149,7 @@ def test_latched_drawdown_during_outage(database, account_id, market, kind, monk
         management.tick(db, acct)
         assert len(list(db.scalars(select(m.Command)))) == 1
 
-@pytest.mark.parametrize("mode",["reject","deviation","unsent","second"])
+@pytest.mark.parametrize("mode",["reject","deviation","unsent","second","external"])
 def test_retry_only_failed_leg(database,account_id,market,tmp_path,mode,monkeypatch):
     from alerts.trading import portion_retry
     from test_trading_managed_exit import install
@@ -170,6 +170,17 @@ def test_retry_only_failed_leg(database,account_id,market,tmp_path,mode,monkeypa
     assert Decimal(first["payload"]["lots"]) in (Decimal(".10"),Decimal(".13"))
     with database.begin() as db:
         acct=service.account(db,account_id)
+        if mode=="external":
+            row=db.get(m.ConditionState,(q.plan_id,1,"part"))
+            pos=db.get(m.Position,row.evidence["targets"][1]["position_id"])
+            pos.status="closed"
+            pos.remaining_lots="0"
+            db.flush()
+            management.tick(db,acct)
+            assert row.evidence.get("portion_blocked") and not row.evidence.get("confirmed")
+            assert len(list(db.scalars(select(m.Command))))==1
+            terminal.close()
+            return
         if mode=="unsent":
             from alerts.trading import group_exit
             state=db.get(m.ConditionState,(q.plan_id,1,"part"))
@@ -209,6 +220,8 @@ def test_retry_only_failed_leg(database,account_id,market,tmp_path,mode,monkeypa
         management.tick(db,acct)
         row=db.get(m.ConditionState,(q.plan_id,1,"part"))
         assert row.evidence["confirmed"]
+        summary=service.plan_view(db, db.get(m.Plan,q.plan_id))["allocation"]
+        assert summary["completed"]==1 and Decimal(summary["confirmed"])==Decimal(".23")
         assert len(list(db.scalars(select(m.Command))))=={"unsent":2,"second":4}.get(mode,3)
         assert sum(Decimal(o["lots"]) for o in terminal.snapshot()["orders"])==Decimal(".47")
     terminal.close()
@@ -275,3 +288,85 @@ def test_queue_cap_and_template_rebinding():
     assert len(recipe["slots"])==2
     assert "ticket" not in str(recipe) and "peak_r" not in str(recipe)
     templates.verify_instance(recipe,plan.steps)
+
+@pytest.mark.parametrize("seconds",[29,30])
+def test_window_limits_dispatch_not_receipt(database,account_id,market,tmp_path,monkeypatch,seconds):
+    from test_trading_managed_exit import install
+
+    step=dict(id="flat",module="exit",exit_window_seconds=30,
+              condition=dict(kind="at_or_above",source="mt4_r_v1",threshold="1"),
+              intent=action("p0",action="close",close_remaining=True))
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        initial,q=install(db,acct,[position("10","0.30")],[step])
+        quote(acct,"1.09400")
+        management.tick(db,acct)
+        state=db.get(m.ConditionState,(q.plan_id,1,"flat"))
+        at=state.evidence["exit_signal"]["observed_at"]
+        assert db.scalar(select(m.Command)).expires_at==at+30000
+    terminal=MockTerminal(tmp_path/"window.db",initial)
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        current=at+seconds*1000
+        monkeypatch.setattr(bridge,"now_ms",lambda:current)
+        acct.observed_at=current
+        quote_now={**acct.snapshot["quotes"]["EURUSD"],"observed_at":current}
+        acct.snapshot={**acct.snapshot,"captured_at":current,"quotes":{"EURUSD":quote_now}}
+        frame=bridge.dispatch(db,acct,1)
+        if seconds==30:
+            assert not frame and db.scalar(select(m.Command)).state=="expired"
+            terminal.close()
+            return
+        assert frame
+    result=terminal.execute(frame)
+    terminal.close()
+    current=at+31000
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        bridge.receipt(db,acct,1,s.Receipt.model_validate(result))
+        assert db.get(m.Command,frame["command_id"]).state=="succeeded"
+        assert not bridge.dispatch(db,acct,1)
+
+
+def test_group_approval_races_latched_order(database,account_id,market):
+    from alerts.capabilities.context import CapabilityError
+
+    orders={"a":position("10","0.30"),"b":position("20","0.40")}
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        acct.snapshot=dict(snapshot().model_dump(),orders=list(orders.values()))
+        initial=scope_spec({"a":orders["a"]},{})
+        initial["steps"][0]["exit_window_seconds"]=30
+        first=prepare(db,acct,initial)
+        applied=service.apply_plan(db,acct,first)
+        next_spec=scope_spec(orders,{"a":applied["managed_positions"][0]["position_id"]})
+        next_spec["steps"][0]["exit_window_seconds"]=30
+        req=prepare(db,acct,next_spec,pid=first.plan_id,version=1)
+        quote(acct,"1.04000")
+        management.tick(db,acct)
+        cmd=db.scalar(select(m.Command))
+        assert cmd and cmd.payload["ticket"]=="10"
+        with pytest.raises(CapabilityError):
+            service.apply_plan(db,acct,req)
+        assert db.get(m.Plan,first.plan_id).approved_version==1
+
+
+def test_close_replay_waits_for_gap_then_uses_first_match(monkeypatch):
+    from alerts.capabilities.context import CapabilityError
+    from alerts.trading import managed_exit as exits
+
+    slots=[(0,10),(10,20),(40,50)]
+    bars=[dict(start=a,end=b,complete=True,source_confirmed=True,close=v)
+          for (a,b),v in zip(slots,["1.11","1.10","1.09"],strict=True)]
+    monkeypatch.setattr(exits,"scheduled_bars",lambda *args:iter(slots))
+    monkeypatch.setattr(exits,"candles_covering",lambda *args:bars)
+    step=s.Step(id="close",module="exit",exit_window_seconds=1800,
+                condition=dict(kind="close_below",threshold="1.10",source="managed_exit_v1",
+                managed_exit=dict(candle=dict(composite_id="data",revision_id="rev",calendar="utc0",timeframe="H4"))),
+                intent=action("p0",action="close",close_remaining=True))
+    missing=bars.pop(1)
+    with pytest.raises(CapabilityError):
+        exits.closed_signal(None,None,step,1,51,0)
+    bars.insert(1,missing)
+    assert exits.closed_signal(None,None,step,1,51,0)["observed_at"]==20
+    assert exits.closed_signal(None,None,step,20,51,0)["observed_at"]==50
