@@ -757,6 +757,10 @@ def test_deferred_capture_freezes_first_source_signal_during_terminal_outage(cap
 @pytest.mark.parametrize("trigger", ["intrabar", "close"])
 @pytest.mark.parametrize("protect_fill", [False, True])
 def test_v2_capture_order(capture_setup, monkeypatch, side, trigger, protect_fill):
+    capture_order(capture_setup, monkeypatch, side, trigger, protect_fill)
+
+
+def capture_order(capture_setup, monkeypatch, side, trigger, protect_fill, add=None):
     from alerts.trading import capture_management, entry_preparation, entry_signal, inputs
     from alerts.trading.candle_capture import capture_period
     from test_trading_entry_modes import start_deferred
@@ -790,6 +794,10 @@ def test_v2_capture_order(capture_setup, monkeypatch, side, trigger, protect_fil
                        low="1.09800" if side == "buy" else "1.10100", close="1.10000")
             return {"bar": bar, "atr": "0.00100", "history_revision": 1}
         monkeypatch.setattr(inputs, "candle_capture_bar", read_bar)
+    if add:
+        body.update(entry_deadline=at+60000, add_deadline=at+3600000, max_adds=5,
+                    group_budget_usd="100", max_account_risk_usd="150")
+        body["steps"].append(add)
     draft = service.save_plan(db, acct, SavePlan(account_id=acct.id, expected_version=0,
         idempotency_key="preview-capture", spec=body))
     plan = db.get(m.Plan, draft["id"])
@@ -816,7 +824,10 @@ def test_v2_capture_order(capture_setup, monkeypatch, side, trigger, protect_fil
     assert cmd, state.evidence
     assert cmd.payload["order_type"] == (side if trigger == "close" else side+"_stop")
     assert (Decimal(cmd.payload["sl"]) < Decimal(cmd.payload["price"])) == (side == "buy")
-    assert bridge.dispatch(db, acct, 1)["command_id"] == cmd.id
+    frame = bridge.dispatch(db, acct, 1)
+    assert frame["command_id"] == cmd.id
+    return plan, frame, at
+
 
 
 @pytest.mark.parametrize("side,initial,target,better", [
@@ -882,3 +893,90 @@ def test_protection_not_dispatched_reuses_frozen_target(monkeypatch):
     assert cm._protect(NS(get=lambda *_: rejected), NS(snapshot={}), NS(), NS(schema_version=2, expires_at=100),
                        step, state, dict(ticket="t", sl="1.10200"), 10)
     assert state["protection_command_id"] == "retry"
+
+
+@pytest.mark.parametrize("side", ["sell", "buy"])
+@pytest.mark.parametrize("daily", ["breakout", "limit"])
+@pytest.mark.parametrize("expiry", [True, False])
+def test_capture_then_daily_order(capture_setup, monkeypatch, tmp_path, side, daily, expiry):
+    from alerts.trading import capture_management, market_basis, supervision
+    from alerts.trading import scale_engine as engine
+    from alerts.trading import schemas as s
+    from test_trading_revisions import quote
+    from test_trading_scale import bar, step
+
+    from adapters.mt4.agent.mock import MockTerminal
+
+    db, acct, prior, _, _, _ = capture_setup
+    source = prior["spec"]["steps"][0]["condition"]["capture"]
+    monkeypatch.setattr(
+        market_basis,
+        "sources",
+        lambda *a: {"EURUSD": {k: source[k] for k in ("composite_id", "revision_id", "calendar")}},
+    )
+    add = step(daily=daily, stop_at="1.07" if side == "sell" else "1.13", spacing="0.001")
+    add.update(trigger="entry", requires_break_even=False)
+    add["intent"]["order_type"] = side
+    plan, frame, at = capture_order(capture_setup, monkeypatch, side, "close", False, add)
+    terminal = MockTerminal(tmp_path / "capture-scale.db", acct.snapshot)
+    try:
+        bridge.receipt(db, acct, 1, s.Receipt.model_validate(terminal.execute(frame)))
+        snap = terminal.snapshot()
+        snap.update(sequence=acct.sequence + 1, captured_at=now_ms())
+        bridge.sync(db, acct, 1, s.Snapshot.model_validate(snap))
+        day = at + 61000
+        for module in (management, capture_management, engine, bridge, service, supervision):
+            monkeypatch.setattr(module, "now_ms", lambda: clock)
+        monkeypatch.setattr(
+            engine, "market", lambda db, acct, *args: acct.snapshot["quotes"]["EURUSD"]
+        )
+        monkeypatch.setattr(engine, "prior", lambda *a: day - 60000)
+        ref = bar(day - 60000)
+        if side == "buy":
+            ref.update(high="1.105", low="1.101", open="1.102", close="1.105")
+        monkeypatch.setattr(
+            engine, "candle_capture_bar", lambda *a, **kw: dict(bar=ref, atr="0.002")
+        )
+        monkeypatch.setattr(engine, "capture_period", lambda *a: (day - 86400000, day))
+        # Keep quote coverage continuous across entry expiry and the next session.
+        for clock in range(at + 2000, day, engine.FRESH_MS // 2):
+            acct.snapshot["quotes"]["EURUSD"]["observed_at"] = clock
+            acct.snapshot.update(captured_at=clock)
+            acct.observed_at = clock
+            management.tick(db, acct)
+        clock = day + 1000
+        monkeypatch.setattr(engine, "capture_period", lambda *a: (day, day + 86400000))
+        quote(
+            acct,
+            {
+                ("buy", "limit"): "1.105",
+                ("buy", "breakout"): "1.103",
+                ("sell", "limit"): "1.095",
+                ("sell", "breakout"): "1.097",
+            }[side, daily],
+        )
+        acct.snapshot["quotes"]["EURUSD"]["observed_at"] = day + 1000
+        acct.snapshot.update(
+            captured_at=day + 1000, pending_expiry_v1=expiry, split_pending_expiry_v1=expiry
+        )
+        acct.observed_at = day + 1000
+        db.flush()
+        management.tick(db, acct)
+        state = engine.fact(db, plan, "pyramid").evidence
+        if not expiry:
+            assert state.get("reason") == "PENDING_EXPIRY_UNVERIFIED", state
+            assert not db.scalar(
+                select(m.Command.id).where(
+                    m.Command.plan_id == plan.id, m.Command.id != frame["command_id"]
+                )
+            )
+            return
+        assert state.get("command"), state
+        result = bridge.dispatch(db, acct, 1)
+        assert result, db.get(m.Command, state["command"]).result
+        payload = result["payload"]
+        assert payload["order_type"] == side + ("_stop" if daily == "breakout" else "_limit")
+        assert payload["pending_until"] == (at + 3600000) // 60000 * 60000
+        assert Decimal(payload["lots"]) == Decimal("0.1")
+    finally:
+        terminal.close()

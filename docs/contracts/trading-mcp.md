@@ -285,3 +285,10 @@ excluding the cutoff itself. Standalone daily estimates without an
 outstanding reservation cap the projected ladder at those openings.
 A replay may return a valid prefix and `missing_at` when the next candle
 cannot be verified.
+
+`ASSUMED_FILL_SL` means pinned minute data establishes an assumed entry
+followed by a stop in the same session. It is replay evidence only.
+For live partial fills, the confirmed quantity counts toward the original
+opportunity. The unresolved remainder continues to reserve risk until
+broker evidence establishes its disposition. A repeated receipt does not
+consume another ladder step.

@@ -512,6 +512,7 @@ def test_reversal_boundary_and_window(side, mode):
         clone.update(day=0, day_end=1000000)
         result = sig.choose(clone, rule, 240001, 1000000)
         assert bool(result) == (close == "1.0933")
+        assert bool(sig.choose(clone, rule, 420001, 1000000)) == (close == "1.0933")
         assert not sig.choose(clone, rule, 540001, 1000000)
 
 
@@ -1269,3 +1270,62 @@ def test_scale_watch_explains_tier_skip_and_close_direction():
         raw["intent"]["order_type"] = side
         desc = describe(s.Step.model_validate(raw), dict(started=10, once=dict(target={"price": "1.09"})))
         assert f"等 H4 收盘{comparison} 1.09 · 按首仓 50% 加仓" in desc
+
+
+@pytest.mark.parametrize("touch", ["target", "stop"])
+def test_quote_history_before_break_even(
+    database, account_id, market, tmp_path, monkeypatch, touch
+):
+    from alerts.trading import management
+    from alerts.trading import scale_engine as engine
+    from test_trading_management import roundtrip
+    from test_trading_revisions import quote, steps
+
+    terminal = MockTerminal(tmp_path / "before-be.db", snapshot().model_dump())
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        formula = dict(step(stop_at="1.09000"), trigger="entry")
+        entry, protect = steps()[:2]
+        body = dict(
+            spec(),
+            schema_version=2,
+            steps=[entry, protect, formula],
+            group_budget_usd="180",
+            max_adds=5,
+            add_deadline=now_ms() + 240000,
+        )
+        q = prepare(db, acct, body)
+        service.apply_plan(db, acct, q.model_copy(update={"confirm_entry": True}))
+        management.tick(db, acct)
+    roundtrip(database, account_id, terminal)
+    day = now_ms()
+    monkeypatch.setattr(engine, "capture_period", lambda *a: (day, day + 86400000))
+    monkeypatch.setattr(engine, "prior", lambda *a: day - 60000)
+    monkeypatch.setattr(engine, "market", lambda db, acct, *a: acct.snapshot["quotes"]["EURUSD"])
+    monkeypatch.setattr(
+        engine, "candle_capture_bar", lambda *a, **kw: dict(bar=bar(day - 60000), atr="0.002")
+    )
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        quote(acct, "1.09440" if touch == "target" else "1.09000")
+        management.tick(db, acct)
+    frame, _ = roundtrip(database, account_id, terminal)
+    assert frame["payload"]["action"] == "modify"
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        quote(acct, "1.09700")
+        management.tick(db, acct)
+        state = db.get(m.ConditionState, (q.plan_id, 1, "pyramid")).evidence
+        if touch == "target":
+            assert state["last_result"]["reason"] == "ENTRY_LEVEL_PASSED", state
+            assert state["closed_day"] == day and "stopped" not in state
+        else:
+            assert state["stopped"]["reason"] == "STOP_PRICE"
+            day += 86400000
+            management.tick(db, acct)
+            assert (
+                db.get(m.ConditionState, (q.plan_id, 1, "pyramid")).evidence["stopped"]
+                == state["stopped"]
+            )
+        assert len(list(db.scalars(select(m.Command)))) == 2
+    terminal.close()
