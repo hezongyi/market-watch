@@ -180,3 +180,40 @@
 /* Plan details have no separator above the fixed actions. */
 .trading-plan-footer:has(> .oms-actions),
 .trading-plan-footer > .mobile-sheet-actions.oms-actions { border-top: 0; }
+
+.trading-plan-page .plan-rule-evidence { display: grid; gap: 20px; overflow-wrap: anywhere; }
+.plan-rule-evidence .rule-banner {
+  display: flex;
+  gap: 9px;
+  border-radius: 14px;
+  background: color-mix(in srgb, currentColor 7%, var(--surface));
+  padding: 14px;
+  line-height: 1.55;
+  color: var(--accent);
+}
+.plan-rule-evidence .rule-banner[data-locked="true"] { color: var(--up); }
+.rule-banner svg { flex: none; margin-top: 2px; }
+.plan-rule-evidence .rule-banner p { font-size: .93rem; color: var(--text); margin: 5px 0 0; }
+.plan-rule-evidence section { min-width: 0; }
+.plan-rule-evidence section h3 { margin: 0 2px 10px; font-size: 1.02rem; font-weight: 670; }
+.trading-plan-page .plan-rule-evidence dl {
+  display: block;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  padding: 8px 14px;
+  font-size: .94rem;
+  line-height: 1.5;
+}
+.plan-rule-evidence dl > div { display: flex; justify-content: space-between; gap: 10px; padding: 6px 0; }
+.plan-rule-evidence dt { color: var(--muted); max-width: 45%; }
+.plan-rule-evidence dd { margin: 0; text-align: right; font-weight: 535; max-width: 64%; }
+.trading-plan-footer .rule-detail-action { width: 100%; border-radius: 12px; background: var(--accent); color: var(--accent-contrast,#fff); }
+.mobile-app[data-theme="dark"] .trading-plan-footer .rule-detail-action { color: var(--bg); }
+.trading-plan-page button.rule-proof {
+  display: flex; gap: 12px; align-items: center; text-align: left; font: inherit;
+  color: var(--text); background: var(--surface); padding: 12px 14px;
+  border: 1px solid var(--line); border-radius: 16px;
+}
+.rule-proof span { flex: 1; }
+.rule-proof small { display: block; margin-top: 4px; color: var(--muted); }

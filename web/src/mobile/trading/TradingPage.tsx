@@ -1,3 +1,4 @@
+import { ruleContext } from "./PlanOverview";
 import type {MonthlySelection} from "./MonthlyPnl";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -229,6 +230,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const changed = () => { setExpanded(false); setRefresh(r => r + 1); };
   const detail = usePlanRead(session, route, online, refresh);
   const plan = detail.plan;
+  const ruleHeader = route?.page === "rule" && plan ? ruleContext(plan,new URLSearchParams(location.search)) : undefined;
   const allowedToView = !verifiedRead || !!account;
   useLayoutEffect(() => {
     if (routeAccount || listScroll.current == null || !surface.current) return;
@@ -528,10 +530,10 @@ export default function TradingPage({ online, target, session, openChart }: { on
       changeGroup={()=>setHistoryFilters(old=>({...old,group:"closed"}))}/>}
     <ArchiveFilters accountId={account?.archive_account_ids?.[0] ?? account?.id} accountIds={account?.archive_account_ids} key={filterOpening} open={filtersOpen} value={historyFilters} close={() => setFiltersOpen(false)} apply={value => {setMonthlySelection(undefined); setHistoryFilters(value); setFiltersOpen(false); if (surface.current) surface.current.scrollTop = 0;}} />
     {route && <PlanFullPage entryKey={location.key} positions={planScroll.current} back={backFromPlan} busy={busy} dirty={dirty} allowNavigation={allowPlanNavigation}
-      title={(route.page === "manage" ? undefined : planPageTitles[route.page]) || (plan && allowedToView ? plan.spec.title : "计划详情")}
+      title={ruleHeader?.title && allowedToView ? ruleHeader.title+"规则" : (route.page === "manage" ? undefined : planPageTitles[route.page]) || (plan && allowedToView ? plan.spec.title : "计划详情")}
       subtitle={account && allowedToView ? <div className="trading-plan-subtitle">
         {route.page === "main" || route.page === "manage" ? <AccountIdentity account={account} connection={connection} permission={enabled} /> :
-          plan && <span>{plan.spec.title} · v{plan.version} · {planPresentation(plan).label}</span>}
+          plan && ruleHeader?.order ? <span>{ruleHeader.order.symbol} · #{ruleHeader.order.ticket} · v{plan.approved_version ?? plan.version}</span> : plan && <span>{plan.spec.title} · v{plan.version} · {planPresentation(plan).label}</span>}
       </div> : undefined}
       manage={plan && route.page === "main" && plan.state !== "archived" && plan.approved_version && allowedToView
         ? () => pushPlan(plan.id, "manage") : undefined}>

@@ -13,6 +13,7 @@ import { trading, type AmendmentReview, type PendingAmendment, type Plan, type R
 import { price } from "./format";
 
 type Props = {
+  focusModule?: string | null;
   footer?: HTMLDivElement | null;
   summary(spec: Spec): React.ReactNode; plan: Plan; accountId: string; accountIdentity: React.ReactNode; disabled: boolean; done(result?: Plan): void;
   saved(plan: Plan): void;
@@ -35,7 +36,7 @@ const messages: Record<string, string> = {
   UNSUPPORTED_RULE: "此计划包含暂不支持换版的规则",
 };
 
-export default function PlanAdjustment({ footer,plan, accountId, accountIdentity, disabled, done, saved: onSaved, busyChanged, dirtyChanged, summary, attempt, remember, ruleContext}: Props) {
+export default function PlanAdjustment({ focusModule, footer,plan, accountId, accountIdentity, disabled, done, saved: onSaved, busyChanged, dirtyChanged, summary, attempt, remember, ruleContext}: Props) {
   const pending = plan.approved_version !== plan.version;
   const [draft, setDraft] = useState<Plan | undefined>(attempt?.draft ?? (pending ? plan : undefined));
   const [uncertain,setUncertain] = useState(!!attempt);
@@ -200,9 +201,9 @@ export default function PlanAdjustment({ footer,plan, accountId, accountIdentity
       <p>{holding?.symbol} · #{holding?.ticket} · 有效止损 {holding?.sl}</p>
       <section className="amend-modules" onChange={resetRequest}>
         <div><LogIn size={19}/><b>入场</b><span>已成交 · {price(holding?.lots)} 手</span><LockKeyhole size={16}/></div>
-        <details><summary><ShieldCheck size={19}/><b>保护</b><span>{guard ? guard+"R 保本" : "添加保本"}</span><ChevronDown size={16}/></summary>
+        <details open={focusModule==="protection"}><summary><ShieldCheck size={19}/><b>保护</b><span>{guard ? guard+"R 保本" : "添加保本"}</span><ChevronDown size={16}/></summary>
           <label>盈利达到多少 R 时移至入场价<Input inputMode="decimal" placeholder="例如 1" value={guard} onChange={e => setGuard(e.target.value)}/></label></details>
-        <details><summary><LogOut size={19}/><b>平仓</b><span>{exit ? exit+"R 平原仓 "+share+"%" : "添加减仓"}</span><ChevronDown size={16}/></summary>
+        <details open={focusModule==="exit"}><summary><LogOut size={19}/><b>平仓</b><span>{exit ? exit+"R 平原仓 "+share+"%" : "添加减仓"}</span><ChevronDown size={16}/></summary>
           <label>盈利达到多少 R<Input inputMode="decimal" placeholder="例如 2" value={exit} onChange={e => setExit(e.target.value)}/></label>
           <label>平原仓比例 %<Input inputMode="numeric" value={share} onChange={e => setShare(e.target.value)}/></label></details>
         <label>从现在起管理几小时<Input inputMode="decimal" value={hours} placeholder={"保留至 "+displayTime(baseSpec.expires_at)} onChange={e => setHours(e.target.value)}/></label>

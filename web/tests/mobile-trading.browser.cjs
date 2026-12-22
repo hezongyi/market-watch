@@ -1158,6 +1158,26 @@ const server = http.createServer(async (req, res) => {
      assert.deepEqual(errors,[]);
      return;
     }
+    if(process.env.MOBILE_RULE_DETAILS){
+     for(const name of ["入场","保护","加仓","平仓"]){
+      await dialog().locator(".rule button").filter({hasText:name}).first().click();
+      await expect(dialog().locator("h1")).toHaveText(name+"规则");
+      await expect(dialog()).toContainText("风险基准");
+      await expect(dialog()).toContainText("0.00300");
+      await expect(dialog()).toContainText("+1.50R");
+      await shot("rule-"+name);
+      await screens("rule-"+name);
+      await dialog().locator(".rule-detail-action").click();
+      if(name==="入场" || name==="保护") await expect(page.getByRole("dialog").last()).toContainText("12345678");
+      if(name==="平仓") await expect(dialog().getByPlaceholder("例如 2")).toBeVisible();
+      if(name==="加仓") await expect(dialog().getByLabel("同向加仓一次")).toBeVisible();
+      await close();
+      await close();
+     }
+     assert.deepEqual(errors,[]);
+     console.log("All four rule details passed");
+     return;
+    }
     await expect(dialog()).toContainText('平原仓 50%');
     await expect(dialog()).toContainText('平仓 0.05 手');
     const identity = planPage.locator('.trading-plan-subtitle .trading-account-name');

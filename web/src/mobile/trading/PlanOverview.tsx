@@ -1,9 +1,11 @@
 import { useState, type CSSProperties } from "react";
-import { BookOpen, ChevronRight, History, LogIn, LogOut, Layers, ShieldCheck } from "lucide-react";
+import { CircleCheck, Clock3, BookOpen, ChevronRight, History, LogIn, LogOut, Layers, ShieldCheck } from "lucide-react";
 import { Button } from "../components/ui/button";
+import { createPortal } from "react-dom";
+import { ScaleSummary } from "./ScaleSummary";
 import MobileSelect from "../MobileSelect";
 import { displayTime } from "../displayTime";
-import { displayDecimal, money, price } from "./format";
+import { decimalPlaces, displayDecimal, money, price } from "./format";
 import { phases, type Plan, type RuleFact } from "./trading";
 import { pnlDecimal, summarizePnl } from "./orderPnl";
 import { triggerNames } from "./PositionRules";
@@ -193,6 +195,7 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
         const items=rows.filter(r=>(r.defensive ? "protection" : r.module)===key);
         const rule=items.find(r=>r.state==="waiting")??items[0];
         const entry=key==="entry";
+        const hasScale=key==="add" && scaleSteps(plan,ticket).length>0;
         const identity = plan.managed_positions?.find(item => item.ticket === ticket);
         const external = identity?.source_plan_id === null;
         const sourceLabel = external ? "已接管" : identity?.source_plan_id && identity.source_plan_id !== plan.id ? "来源计划成交" : "已成交";
@@ -206,9 +209,9 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
         const hint=onAdd&&key==="protection"?"券商止损 "+ticketPrice(current.sl):entry?ticketPrice(current.open_price)+" · "+displayDecimal(current.lots,2)+" 手":key==="protection"&&protectedNow&&rule&&["succeeded","completed"].includes(rule.state)&&items.length===1?((Number(current.sl)===Number(current.open_price)?"保本":"已保护")+" · 止损 "+ticketPrice(current.sl)):items.map(r=>
           (targetR(r,plan)?targetR(r,plan)+"R":ruleCondition(r))+" "+describe(r,plan)).join(" · ");
         return <div className="rule" key={key}>
-          <button className="row" type="button" data-tone={entry||["succeeded","completed"].includes(rule?.state)?"done":rule?.state} disabled={!entry&&!rule} onClick={openRule}>
+          <button className="row" type="button" data-tone={entry||["succeeded","completed"].includes(rule?.state)?"done":rule?.state} onClick={openRule}>
             <Icon size={19}/><span><b>{title}</b>{hint&&<small>{hint}</small>}</span>
-            <span className="rowVal">{entry?sourceLabel:rule?status(rule):"未设置"}</span><ChevronRight size={16}/>
+            <span className="rowVal">{entry?sourceLabel:rule?status(rule):hasScale?"已设置":"未设置"}</span><ChevronRight size={16}/>
           </button>
         </div>;
       })}
@@ -218,49 +221,138 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
 }
 
 
-export function PlanRuleDetail({ plan, params, navigate }: { plan: Plan; params: URLSearchParams; navigate: Navigate }) {
-  const positionId = params.get("position");
-  const ticket = (positionId ? plan.managed_positions?.find(item => item.position_id === positionId)?.ticket : undefined) ?? params.get("ticket");
-  const module = params.get("module");
-  const step = params.get("step");
+function scaleSteps(plan:Plan,ticket?:string|null) {
+  const spec = plan.approved_spec;
+  if(!spec || !ticket) return [];
+  return spec.steps.filter(step=>{
+    if(!step.condition?.scale) return false;
+    const alias = step.trigger ?? "";
+    const id = spec.positions?.[alias] ?? plan.conditions?.find(c=>
+      c.step_id===step.id && c.version===plan.approved_version)?.evidence.reference;
+    if(id) return plan.managed_positions?.some(pos=>pos.position_id===id && pos.ticket===ticket) ||
+      plan.broker_review?.orders.some(o=>o.ticket===ticket && o.position?.position_id===id);
+    const source = spec.external?.[alias]?.ticket ?? spec.attached?.ticket;
+    return source ? source===ticket : plan.broker_review?.orders.length===1;
+  });
+}
+
+export function ruleContext(plan: Plan, params: URLSearchParams) {
+  const position = params.get("position");
+  const ticket = position ? plan.managed_positions?.find(item => item.position_id === position)?.ticket ??
+    plan.broker_review?.orders.find(item=>item.position?.position_id===position)?.ticket : params.get("ticket");
   const order = plan.broker_review?.orders.find(item => item.ticket === ticket);
-  const rules = (plan.rules ?? []).filter(rule =>
-    (!positionId && !ticket || rule.position_id === positionId || rule.ticket === ticket) &&
+  const module = params.get("module");
+  const title = modules.find(([key]) => key === module)?.[1];
+  return {order, ticket, module, title};
+}
+
+export function PlanRuleDetail({ plan, params, navigate, footer, openOrder, disabled, batch, openPlan }: {
+  plan: Plan; params: URLSearchParams; navigate: Navigate; footer?: HTMLDivElement | null;
+  openOrder?(order: import("./trading").Order): void; disabled?: boolean; batch?: boolean; openPlan?(id:string):void;
+}) {
+  const positionId = params.get("position");
+  const {order, ticket, module, title = "计划规则"} = ruleContext(plan, params);
+  const step = params.get("step");
+  const related = (plan.rules ?? []).filter(rule => positionId && rule.position_id
+    ? rule.position_id === positionId : ticket ? rule.ticket === ticket : !positionId);
+  const rules = related.filter(rule =>
     (!module || (rule.defensive ? "protection" : rule.module) === module) && (!step || rule.step_id === step));
   const matching = (plan.approved_spec ?? plan.spec).steps.filter(item => item.id === step);
-  const title = modules.find(([name]) => name === module)?.[1] ?? "计划规则";
-  const px = (value: string, rule: RuleFact) => displayDecimal(value, rule.price_places ?? 0);
+  const identity = plan.managed_positions?.find(item => item.ticket === ticket) ?? order?.position;
+  const active = rules.find(r => r.state === "waiting") ?? rules[0];
+  const initial = identity?.initial_sl ?? related.find(r=>r.initial_sl)?.initial_sl;
+  const original = identity?.original_lots;
+  const places = Math.min(10, related.find(r=>r.price_places)?.price_places ?? Math.max(decimalPlaces(order?.open_price),decimalPlaces(initial)));
+  const risk = order && Number(initial)>0 ? Math.abs(Number(order.open_price)-Number(initial)) : 0;
+  const progress = related.filter(r=>r.progress_r!=null).sort((a,b)=>(b.observed_at??0)-(a.observed_at??0))[0]?.progress_r;
+  const entry = module === "entry";
+  const locked = entry || (module === "protection" && rules.length>0 && rules.every(r=>["completed","succeeded"].includes(r.state)));
+  const scale = module==="add" ? scaleSteps(plan,ticket).filter(s=>!step || s.id===step) : undefined;
+  const configured = !!(rules.length || matching.length || scale?.length);
+  const action = active && [targetR(active,plan) ? targetR(active,plan)+"R" : "",describe(active,plan)].filter(Boolean).join(" ");
+  const summary = entry ? (identity?.source_plan_id===null?"已接管":"已成交") : active ? status(active)+" · "+action : configured?"已设置":"未设置";
+  const needsHandoff = module==="add" && !batch;
+  const note = entry ? "成交事实已锁定，调整规则和转交都不会重新开仓。" :
+    locked ? "保护规则已完成，风险基准仍沿用原始止损。" :
+    needsHandoff && !configured ? "此持仓需通过转交管理添加加仓规则。审阅并批准后才会生效。" :
+    !configured ? (module==="add" ? "追加仓位需要设置加仓条件和独立的初始止损。" : "可在调整计划中添加规则，审阅并批准后生效。") :
+    rules.length>1 ? "共 "+rules.length+" 条规则，以下分别显示执行状态与依据。" :
+    active?.targets?.length ? "整组判断触发条件，逐笔核对执行结果。" :
+    active && ["Ask","Bid"].includes(active.side) && !active.trigger_kind ?
+      (order?.order_type==="buy"?"多单":"空单")+"按 "+active.side+" 判断，按本笔持仓的条件执行。" :
+    active ? ruleCondition(active) : "加仓条件与风险上限以批准版本为准。";
+  const BannerIcon = locked ? CircleCheck : Clock3;
+  const origin = identity?.source_plan_id;
+  const viewOnly = locked || plan.state==="archived" || (module==="add" && configured);
+  const protectionEvents = module==="protection" && ticket ? plan.timeline?.filter(e=>
+    ["capture_protection_noop","capture_protected"].includes(e.kind) && String(e.payload.ticket)===ticket) : undefined;
+  const px = (value: string, rule: RuleFact) => displayDecimal(value, rule.price_places ?? places);
   const fact = (label: string, value?: string | null) => value ? <div><dt>{label}</dt><dd>{value}</dd></div> : null;
   return <div className="mobile-trading plan-rule-evidence">
-    {order && <section className="plan-detail-card">
-      <h3>{title} · {order.symbol}</h3><p>#{order.ticket} · {order.order_type.startsWith("buy") ? "买入" : "卖出"} · {displayDecimal(order.lots, 2)} 手</p>
-      <dl className="mobile-facts">{fact("入场价", order.open_price)}{fact("有效止损", Number(order.sl) > 0 ? order.sl : "待核对")}</dl>
+    {order && <div className="rule-banner" data-locked={locked}>
+      <BannerIcon size={18}/><div><strong>{summary}</strong><p>{note}</p></div>
+    </div>}
+    {order && entry && <section><h3>成交与回执</h3>
+      <dl>
+        {fact("方向与手数",(order.order_type.startsWith("buy")?"买入 ":"卖出 ")+displayDecimal(original || order.lots,2)+" 手")}
+        {fact("成交价",displayDecimal(order.open_price,places))}
+        {fact(identity?.risk_basis==="adoption"?"接管止损":"初始止损",initial && displayDecimal(initial,places))}
+        {fact("成交时间",order.open_time)}
+        {fact("MT4 订单","#"+order.ticket)}
+      </dl>
+      {origin && origin!==plan.id && openPlan && <Button variant="outline" onClick={()=>openPlan(origin)}>查看来源计划</Button>}
     </section>}
-    {rules.map(rule => <section key={rule.step_id + ":" + (rule.position_id || rule.ticket)} className="plan-detail-card">
-      <h3>{ruleAction(rule, plan)}</h3><p>{status(rule)}</p>
-      <dl className="mobile-facts">
+    {order && entry && origin===plan.id && plan.approved_entry_summary && <section>
+      <h3>入场依据</h3><dl>{fact("参考条件",plan.approved_entry_summary.basis)}{fact("触发方式",plan.approved_entry_summary.trigger)}</dl>
+    </section>}
+    {scale?.map(item=><ScaleSummary key={item.id} step={item}/>)}
+    {rules.map(rule => <section key={rule.step_id + ":" + (rule.position_id || rule.ticket)}>
+      <h3>{["completed","succeeded"].includes(rule.state)?"执行记录":"触发依据"}{rules.length>1 && " · "+status(rule)}</h3>
+      <dl>
+        {fact(rule.side==="Ask" || rule.side==="Bid" ? "观测 "+rule.side : "观测报价", rule.quote && px(rule.quote, rule))}
         {fact("触发条件", ruleCondition(rule))}
         {rule.exit_offset && fact("价格偏移",rule.exit_offset.base+" · "+rule.exit_offset.multiplier+" × "+rule.exit_offset.timeframe+" ATR14")}
         {rule.exit_window_seconds && fact("执行窗口",rule.exit_window_seconds+" 秒")}
         {rule.exit_signal?.execution_deadline && fact("派发截止",displayTime(rule.exit_signal.execution_deadline,true))}
         {fact("核实时间", rule.portion && displayTime(rule.portion.verified_at))}
         {fact("分批进度", portionSummary(rule))}
-        {fact("观测报价", rule.quote && px(rule.quote, rule))}
         {fact("报价时间", rule.observed_at ? displayTime(rule.observed_at, true) : undefined)}
+        {rule.state==="waiting" && rule.quote && !rule.trigger_kind && ["≤","≥"].includes(rule.comparison) && Number(rule.level)>0 &&
+          fact("距离触发", (Number(rule.level)-Number(rule.quote))*(rule.comparison==="≤"?-1:1)<=0 ?
+            "该次报价已达条件" : Math.abs(Number(rule.level)-Number(rule.quote)).toFixed(places))}
+        {fact("动作",ruleAction(rule,plan))}
+        {module==="exit" && original && fact("原仓基数",displayDecimal(original,2)+" 手")}
+        {fact("管理截止",plan.approved_spec && displayTime(plan.approved_spec.expires_at,true))}
         {fact("实际入场", rule.entry && px(rule.entry, rule))}
         {fact("风险基准止损", rule.initial_sl && px(rule.initial_sl, rule))}
         {fact("券商止盈", rule.current_tp != null ? Number(rule.current_tp) ? px(rule.current_tp, rule) : "未设置" : undefined)}
         {fact("保护状态", rule.trail && ({armed:"等待下一根确认收盘",preserved:"保留原止损",confirmed:"券商止损已更新"}[rule.trail.state] || labels[rule.trail.state] || "待核对"))}
         {fact("本次保护价", rule.trail?.stop)}
-        {fact("数量", rule.quantity_issue ? "减仓量或余仓待核对" : rule.close_lots && "按当前余量预计平仓 " + displayDecimal(rule.close_lots, 2) + " 手")}
+        {fact("数量", rule.quantity_issue ? "减仓量或余仓待核对" : null)}
       </dl>
       {rule.targets?.map(target => <p key={target.ticket}>#{target.ticket} · {target.close_lots != null ? (target.confirmed ? "已平 " : ["rejected","expired"].includes(target.state??"") ? "未成交 " : target.command_id ? "待核对 " : "预计平仓 ") + displayDecimal(target.close_lots, 2) + " 手" : "等待核对数量"}</p>)}
       {rule.command_id && <Button variant="outline" onClick={() => navigate("event", new URLSearchParams({command: rule.command_id!}))}>查看原指令</Button>}
     </section>)}
-    {!rules.length && matching.map(item => <section className="plan-detail-card" key={item.id}>
+    {!rules.length && !scale?.length && matching.map(item => <section className="plan-detail-card" key={item.id}>
       <h3>{title}</h3><p>{item.intent.symbol} · {item.intent.action}</p>
       <dl className="mobile-facts">{fact("参考价", item.intent.price)}{fact("计划止损", item.intent.sl)}{fact("阈值", item.condition?.threshold)}</dl>
     </section>)}
+    {protectionEvents?.map(event=><button key={event.id} className="rule-proof"
+      onClick={()=>navigate("event",new URLSearchParams({id:event.id}))}>
+      <ShieldCheck size={19}/><span>成交柱保护 · {event.kind==="capture_protected"?"已执行":"保留原止损"}
+        <small>{displayTime(event.observed_at,true)} · 查看判断依据</small></span><ChevronRight size={16}/>
+    </button>)}
+    {order && <section><h3>风险基准</h3><dl>
+      {fact(identity?.risk_basis==="adoption"?"接管 1R":"原始 1R",risk ? risk.toFixed(places) : "待核对")}
+      {fact("当前进度",progress && (Number(progress)>0?"+":"")+Number(progress).toFixed(2)+"R")}
+      {fact("有效止损",Number(order.sl)>0?displayDecimal(order.sl,places):"待核对")}
+    </dl></section>}
+    {footer && order && openOrder && createPortal(<Button className="rule-detail-action"
+      disabled={!viewOnly && disabled} onClick={()=>viewOnly ? openOrder(order) : needsHandoff ?
+        navigate("transfer",new URLSearchParams({ticket:order.ticket})) :
+        navigate("edit",new URLSearchParams({module:module??"",ticket:order.ticket}))}>
+      {viewOnly?"查看关联订单":needsHandoff?"转交并添加加仓规则":(configured?"调整":"添加")+title+"规则"}
+    </Button>,footer)}
     {!rules.length && !matching.length && !order && <p role="status">当前没有可核实的规则详情。</p>}
   </div>;
 }

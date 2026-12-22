@@ -330,7 +330,7 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
       })}>确认解除托管</Button>
     </footer>, footer)}
   </div>;
-  if (page === "edit") return <PlanAdjustment footer={footer} summary={spec => <PlanSummary spec={spec} showTitle={false}/>}
+  if (page === "edit") return <PlanAdjustment focusModule={params.get("module")} footer={footer} summary={spec => <PlanSummary spec={spec} showTitle={false}/>}
     plan={plan} accountId={accountId} accountIdentity={accountIdentity} attempt={pendingAmendment}
     ruleContext={review?.orders[0] && {symbol:review.orders[0].symbol,side:review.orders[0].order_type,
       source:exitSources?.[review.orders[0].symbol],currency,
@@ -372,7 +372,7 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
     </div>
   </div>;
 
-  if (page === "rule") return <PlanRuleDetail plan={plan} params={params} navigate={navigate} />;
+  if (page === "rule") return <PlanRuleDetail plan={plan} params={params} navigate={navigate} footer={footer} openOrder={openOrder} openPlan={openPlan} batch={batch} disabled={disabled || busy || terminal || unapprovedRevision} />;
   if (page === "event") return <PlanEventDetail plan={plan} params={params} openPlan={openPlan} />;
   if (page === "rules") return <div className="mobile-trading plan-sheet">
     {overview ? <PlanOverview cached={cached} plan={plan} currency={currency} navigate={navigate} disabled={true} rulesOnly />
