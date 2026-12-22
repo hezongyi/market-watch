@@ -78,7 +78,7 @@ def test_portions():
         parts(".02")
 
 
-@pytest.mark.parametrize("loss", [None, "sl", "tp"])
+@pytest.mark.parametrize("loss", [None, "sl", "tp", "transfer"])
 def test_portion_execution(database, account_id, monkeypatch, tmp_path, loss):
     from alerts import history_retention
     from alerts.trading import models as m
@@ -97,6 +97,18 @@ def test_portion_execution(database, account_id, monkeypatch, tmp_path, loss):
     with database.begin() as db:
         acct = service.account(db, account_id)
         initial, plan = install(db, acct, [position("10","0.30"),position("20","0.40")], steps)
+        if loss == "transfer":
+            from alerts.trading import positions, schemas
+            from test_trading_handoff import transfer_spec
+
+            items = positions.list_positions(db, acct, schemas.PositionQuery(account_id=account_id))["items"]
+            assert len(items) == 2
+            draft = service.save_plan(db, acct, schemas.SavePlan(account_id=acct.id, expected_version=0,
+                idempotency_key="partial-transfer", spec=transfer_spec(items[0])))
+            review = service.preview(db, acct, db.get(m.Plan, draft["id"]))
+            assert "review_digest" not in review
+            assert review["holdings"]["p1"]["issue"] == "SHARED_DEPENDENCY"
+            return
     totals = []
     for i in range(6):
         with database.begin() as db:
