@@ -35,9 +35,10 @@ def fill(db, cmd, order, *, snapshot=None):
     if dispatched and -15_000 <= snap.get("captured_at", 0) - dispatched.observed_at <= 86_400_000:
         if filled_at := verified_fill_time(snap, order, since=dispatched.observed_at):
             order = {**order, "filled_at_utc": filled_at}
-    if run and "filled_at_utc" not in order:
+    if run:
         revision = db.get(m.Revision, (cmd.plan_id, cmd.version))
-        if any(step.get("portions") for step in revision.spec["steps"]):
+        if any(step.get("exit_window_seconds") or (step.get("portions") and "filled_at_utc" not in order)
+               for step in revision.spec["steps"]):
             from ..storage import now_ms
             order = {**order, "observation_floor":now_ms()}
     if run and run.position_id:

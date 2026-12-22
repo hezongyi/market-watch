@@ -156,8 +156,8 @@ def prior_rules(db, acct, pos, grant, selected=None, *, for_management_rules=Fal
     interrupted = set()
     steps_by_id = {step.id: step for step in spec.steps}
     for key,e in states.items():
-        if e.get("flat_signal") and not e.get("consumed") and not e.get("exit_triggered") and not e.get("window_missed"):
-            fail("RECONCILIATION_REQUIRED", "全平信号已命中，请先核对执行结果")
+        if (e.get("flat_signal") or e.get("exit_signal")) and not e.get("consumed") and not e.get("exit_triggered") and not e.get("window_missed"):
+            fail("RECONCILIATION_REQUIRED", "平仓信号已命中，请先核对执行结果")
         if e.get("portion") and not e.get("consumed"):
             from .portions import settled as portion_settled
             row = db.get(m.ConditionState,(grant.plan_id,grant.version,key))
@@ -275,7 +275,7 @@ def scope_change(db, plan, step, selected):
                 if state and state.evidence.get("position_id"):
                     old_members.add(state.evidence["position_id"])
             prior = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
-            if prior and prior.evidence.get("consumed"):
+            if prior and any(prior.evidence.get(k) for k in ("consumed","exit_signal","exit_triggered","flat_signal","portion")):
                 fail("RULE_CONSUMED", "已结束的整组条件不能随新增持仓重新启用")
     before = [h for h in selected.values() if h["position_id"] in old_members]
     after = [selected[alias] for alias in step.targets]
@@ -284,7 +284,7 @@ def scope_change(db, plan, step, selected):
                 lots=str(sum(Decimal(h["lots"]) for h in after)),
                 added=[h["ticket"] for h in after if h["position_id"] not in old_members],
                 reference=selected[step.trigger]["ticket"] if step.condition.source == "mt4_r_v1"
-                or step.condition.kind == "after_bars" else None)
+                or step.condition.kind in {"after_bars","drawdown_r"} else None)
 
 
 def review_batch(db, acct, plan, spec, at, result):
@@ -336,7 +336,12 @@ def review_batch(db, acct, plan, spec, at, result):
             if step.targets:
                 from .group_exit import preview
                 check = preview(db,acct,spec,step,anchors,orders,at)
-                if spec.management_rules and any(rule.group_key == step.id for rule in spec.management_rules.rules):
+                if step.portions:
+                    from .portions import changed_scope
+                    if change := changed_scope(db,acct,spec,step):
+                        check["allocation_change"] = change
+                if step.exit_scope and (step.exit_window_seconds or (spec.management_rules and any(
+                        rule.group_key == step.id for rule in spec.management_rules.rules))):
                     change = scope_change(db, plan, step, selected)
                     check["scope_change"] = change
                     if change["previous_count"] and change["added"]:
@@ -437,7 +442,6 @@ def accept_batch(db, acct, plan, revision, check):
     origins = set()
     spec = PlanSpec.model_validate(revision.spec)
     from .portions import approve_reset
-    approve_reset(db, acct, plan, check)
     new_group = None
     for alias, item in check["holdings"].items():
         order = live(acct, item["ticket"])
@@ -478,6 +482,7 @@ def accept_batch(db, acct, plan, revision, check):
             db.add(m.ConditionState(plan_id=plan.id, version=plan.version, step_id=action["step_id"],
                 evidence=dict(confirmed=True, consumed=True, command_id=action.get("command_id"), handoff_id=batch)))
     db.flush()
+    approve_reset(db, acct, plan, check)
     from .protection import inherit_progress
     for origin in origins:
         inherit_progress(db, plan, spec, origin)

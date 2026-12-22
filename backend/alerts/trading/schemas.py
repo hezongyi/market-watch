@@ -311,6 +311,7 @@ class Boundary(Input):
 
 
 class ManagedExitTrigger(Input):
+    drawdown_r: Price | None = Field(default=None, exclude_if=lambda v:v is None)
     boundary: Boundary | None = Field(default=None, exclude_if=lambda v:v is None)
     protection: StopProtection | None = Field(default=None, exclude_if=lambda v: v is None)
     candle: ExitCandleSource | None = None
@@ -325,6 +326,25 @@ class FrozenOffset(Input):
     start: int = Field(ge=0)
     atr: str = Field(max_length=64)
     history_revision: str = Field(max_length=128)
+
+
+class OffsetSource(ExitCandleSource):
+    calendar: Literal["utc", "utc0", "ny17"]
+    history_version_id: Identifier | None = None
+    mapping_id: Identifier | None = None
+
+
+class ExitOffset(Input):
+    base: Price
+    multiplier: Price
+    timeframe: Literal["H4", "D1"]
+    reference: FrozenOffset | None = None
+
+    @model_validator(mode="after")
+    def positive(self):
+        if Decimal(self.base) <= 0 or Decimal(self.multiplier) <= 0:
+            raise ValueError("Exit level and ATR multiplier must be positive")
+        return self
 
 
 class PriceSignal(Input):
@@ -369,7 +389,7 @@ class Condition(Input):
     market: MarketBinding | None = None
     signal: PriceSignal | None = None
     kind: Literal["price_signal", "at_or_above", "at_or_below", "immediate", "cross_above", "cross_below", "expiry", "drawing_cross", "candle_capture",
-                  "close_above", "close_below", "at_time", "after_bars", "line_above", "line_below", "net_profit", "trail_after_r", "protection_v1", "boundary_v1"] = "immediate"
+                  "close_above", "close_below", "at_time", "after_bars", "line_above", "line_below", "net_profit", "drawdown_r", "trail_after_r", "protection_v1", "boundary_v1"] = "immediate"
     # Execution quotes are a distinct, explicitly approved rule version.
     source: Literal["price_signal_v1", "mt4_exit_v1", "mt4_bid_v1", "mt4_r_v1", "composite_atr03_h4_v1", "chart_alert_v1", "candle_capture_v1",
                     "managed_exit_v1"] = "mt4_bid_v1"
@@ -381,17 +401,22 @@ class Condition(Input):
 
     @model_validator(mode="after")
     def threshold_required(self):
-        if self.market and self.kind not in {"boundary_v1", "protection_v1", "at_or_above", "at_or_below", "trail_after_r"}:
+        if self.market and self.kind not in {"drawdown_r", "boundary_v1", "protection_v1", "at_or_above", "at_or_below", "trail_after_r"}:
             raise ValueError("Unexpected market binding")
         if (self.kind == "price_signal") != bool(self.signal) or (self.source == "price_signal_v1") != bool(self.signal):
             raise ValueError("Expected versioned price signal")
         if self.signal and self.threshold is not None:
             raise ValueError("Signal threshold is calculated by the server")
-        managed = self.kind in {"close_above", "close_below", "at_time", "after_bars", "line_above", "line_below", "net_profit", "trail_after_r", "protection_v1", "boundary_v1"}
+        managed = self.kind in {"drawdown_r", "close_above", "close_below", "at_time", "after_bars", "line_above", "line_below", "net_profit", "trail_after_r", "protection_v1", "boundary_v1"}
         if managed != (self.source == "managed_exit_v1") or managed != (self.managed_exit is not None):
             raise ValueError("Managed exits require an explicit versioned trigger")
         if self.managed_exit:
             trigger = self.managed_exit
+            if (self.kind == "drawdown_r") != (trigger.drawdown_r is not None):
+                raise ValueError("Expected drawdown distance")
+            if trigger.drawdown_r is not None and (not self.threshold or
+                    not 0 < Decimal(trigger.drawdown_r) < Decimal(self.threshold)):
+                raise ValueError("Drawdown distance must be positive and below the activation multiple")
             if (self.kind == "boundary_v1") != bool(trigger.boundary):
                 raise ValueError("Expected explicit boundary")
             if trigger.boundary and trigger.window_minutes != 30:
@@ -408,7 +433,7 @@ class Condition(Input):
                     raise ValueError("Invalid protection threshold")
                 if policy.lock_r and policy.start == "r" and Decimal(policy.lock_r) >= Decimal(self.threshold):
                     raise ValueError("Lock must be below activation R")
-            elif (bool(trigger.candle) != (self.kind not in {"at_time", "net_profit"})
+            elif (bool(trigger.candle) != (self.kind not in {"at_time", "net_profit", "drawdown_r"})
                     or bool(trigger.execute_at) != (self.kind == "at_time")
                     or bool(trigger.after_bars) != (self.kind == "after_bars")
                     or (trigger.below_r is not None and self.kind != "after_bars")):
@@ -418,7 +443,7 @@ class Condition(Input):
                     or trigger.points[0].start >= trigger.points[1].start
                     or any(Decimal(p.price) <= 0 for p in trigger.points))):
                 raise ValueError("A trend line requires two ordered, distinct, positive-price anchors")
-            level = bool(policy and policy.start != "immediate") or self.kind in {"close_above", "close_below", "net_profit", "trail_after_r"}
+            level = bool(policy and policy.start != "immediate") or self.kind in {"close_above", "close_below", "net_profit", "drawdown_r", "trail_after_r"}
             if level != (self.threshold is not None) or (level and Decimal(self.threshold) <= 0):
                 raise ValueError("A positive threshold is required for a close level or net profit")
         if self.kind in {"at_or_above", "at_or_below"}:
@@ -448,6 +473,9 @@ class Condition(Input):
 
 
 class Step(Input):
+    exit_offset: ExitOffset | None = Field(default=None, exclude_if=lambda v:v is None)
+    # Presence opts into persistent, sample-timed exit observations.
+    exit_window_seconds: int | None = Field(default=None, ge=1, le=86400, strict=True, exclude_if=lambda v: v is None)
     portions: int | None = Field(default=None, ge=2, le=10, exclude_if=lambda v: v is None)
     defensive: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
     requires_break_even: bool = False
@@ -497,6 +525,8 @@ class TemplateSource(Input):
 
 
 class ManagementRule(Input):
+    exit_offset: ExitOffset | None = Field(default=None, exclude_if=lambda v:v is None)
+    exit_window_seconds: int | None = Field(default=None, ge=1, le=86400, strict=True, exclude_if=lambda v: v is None)
     # Absence preserves legacy per-holding drafts. The key links one group to its executable step.
     group: bool | None = Field(default=None, strict=True, exclude_if=lambda v: v is None)
     group_key: str | None = Field(default=None, max_length=40, pattern=r"^[A-Za-z0-9_-]+$", exclude_if=lambda v: v is None)
@@ -509,7 +539,7 @@ class ManagementRule(Input):
     stop: Price | None = None
     tp: Price | None = None
     lots: Price | None = None
-    managed_kind: Literal["close_above", "close_below", "at_time", "after_bars", "line_above", "line_below", "net_profit", "trail_after_r", "protection_v1", "boundary_v1"] | None = None
+    managed_kind: Literal["drawdown_r", "close_above", "close_below", "at_time", "after_bars", "line_above", "line_below", "net_profit", "trail_after_r", "protection_v1", "boundary_v1"] | None = None
     managed_exit: ManagedExitTrigger | None = None
 
     @model_validator(mode="after")
@@ -650,7 +680,7 @@ class PlanSpec(Input):
                 if step.module == "add" and step.intent.order_type not in {"buy", "sell"}:
                     raise ValueError("Adds require a protected market order")
                 if step.exit_scope and (step.module != "exit" or len(set(step.targets)) < (
-                        1 if step.portions or step.id in groups or step.condition.kind == "net_profit" else 2)):
+                        1 if step.exit_window_seconds or step.portions or step.id in groups or step.condition.kind == "net_profit" else 2)):
                     raise ValueError("Selected-position exits need at least two distinct targets")
                 if step.target_lots and (not step.exit_scope or
                         set(step.target_lots) != set(step.targets) or
@@ -749,6 +779,19 @@ class PlanSpec(Input):
                     raise ValueError("Position reference must name an earlier approved opening step")
                 if entries[ref] != step.intent.symbol:
                     raise ValueError("Exit symbol must match its opening step")
+            if step.exit_offset:
+                if (not step.exit_window_seconds or step.condition.kind not in {
+                        "at_or_above","at_or_below","close_above","close_below"}
+                        or step.condition.source == "mt4_r_v1"):
+                    raise ValueError("ATR offsets require a price-based exit")
+            if step.condition.kind == "drawdown_r" and not step.exit_window_seconds:
+                raise ValueError("Drawdown exits require an approved execution window")
+            if step.exit_window_seconds is not None:
+                if (self.schema_version != 2 or step.module != "exit" or step.intent.action != "close"
+                        or not (step.condition.kind in {"at_or_above", "at_or_below"} or step.condition.managed_exit)):
+                    raise ValueError("Only managed exits accept a sample-based execution window")
+                if step.condition.managed_exit and step.condition.managed_exit.window_minutes != 30:
+                    raise ValueError("Specify the exit window in one unit")
             if step.defensive and (self.schema_version!=2 or step.module != "exit" or step.intent.action != "close"):
                 raise ValueError("Defensive exits must use an authorized close")
             if step.intent.action == "close" and not (step.portions or
@@ -908,6 +951,19 @@ class RefreshEntry(PlanQuery):
 class ApprovePlan(PlanQuery):
     impact_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     version: int = Field(gt=0)
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    idempotency_key: Identifier
+
+
+class RetryReview(PlanQuery):
+    version: int = Field(gt=0)
+    step_id: Identifier
+    command_id: Identifier
+
+
+class RetryApproval(RetryReview):
+    deadline: int
+    price: Price
     digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     idempotency_key: Identifier
 

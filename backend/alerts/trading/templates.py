@@ -37,6 +37,22 @@ def protection_shape(condition):
     return shape
 
 
+def exit_shape(step):
+    if not step.exit_window_seconds:
+        return None
+    trigger = step.condition.managed_exit
+    shape = {"seconds":step.exit_window_seconds}
+    if trigger:
+        shape.update(trigger.model_dump(include={"after_bars","below_r","drawdown_r"}, exclude_none=True))
+        if trigger.candle:
+            shape["timeframe"] = trigger.candle.timeframe
+    if step.exit_offset:
+        shape["offset"] = step.exit_offset.model_dump(include={"multiplier","timeframe"})
+    if step.exit_scope:
+        shape["scope"] = step.exit_scope
+    return shape
+
+
 def recipe(spec, modules):
     def category(step):
         return "protection" if step.defensive else module_of(step)
@@ -45,8 +61,8 @@ def recipe(spec, modules):
     if not chosen or set(modules) - {category(s) for s in chosen}:
         fail("EMPTY_TEMPLATE","请选择计划中已有的模块")
     if (spec.split_entry and any(step.module == "entry" for step in chosen)) or any(
-           step.intent.entry_policy == "candle_capture_v1" or (step.condition.managed_exit and not protection_shape(step.condition))
-           or (step.exit_scope and (not step.portions or len(step.targets)>1)) or step.retain_broker_tp
+           step.intent.entry_policy == "candle_capture_v1" or (step.condition.managed_exit and not protection_shape(step.condition) and not exit_shape(step))
+           or (step.exit_scope and not exit_shape(step) and (not step.portions or len(step.targets)>1)) or step.retain_broker_tp
            or (step.intent.action == "modify" and step.intent.tp is not None) for step in chosen):
         fail("UNSUPPORTED_TEMPLATE_RULE", "含绑定行情、券商止盈或指定持仓范围的规则，请在计划中配置")
     aliases = {s.id:"rule"+str(i+1) for i,s in enumerate(chosen)}
@@ -70,12 +86,22 @@ def recipe(spec, modules):
             if getattr(intent,field) is not None:
                 fields.add(field)
         signal = {"kind":condition.kind,"source":condition.source}
+        if shape := exit_shape(step):
+            signal["exit_shape"] = shape
+            if condition.kind == "at_time":
+                fields.add("execute_at")
+            if step.target_lots:
+                fields.add("lots")
+            if condition.managed_exit and condition.managed_exit.points:
+                fields.add("points")
+            if condition.market or (condition.managed_exit and condition.managed_exit.candle):
+                fields.add("market_revision")
         if protection := protection_shape(condition):
             signal["protection_shape"] = protection
             fields.add("market_revision")
             if condition.managed_exit.points:
                 fields.add("points")
-        if condition.source=="mt4_r_v1" or (protection and protection.get("protection",{}).get("start")=="r"):
+        if condition.kind=="drawdown_r" or condition.source=="mt4_r_v1" or (protection and protection.get("protection",{}).get("start")=="r"):
             signal["threshold"] = condition.threshold
         elif condition.threshold is not None:
             fields.add("threshold")
@@ -201,6 +227,8 @@ def verify_instance(body,steps):
         if (step.portions != rule.get("portions") or step.defensive != rule.get("defensive")
                 or protection_shape(step.condition) != signal.get("protection_shape")):
             fail("TEMPLATE_INCOMPLETE","保护条件或分批份数与模板不一致")
+        if exit_shape(step) != signal.get("exit_shape"):
+            fail("TEMPLATE_INCOMPLETE","平仓窗口、范围或参数与模板不一致")
         if entry_shape(step.condition) != signal.get("entry_shape"):
             fail("TEMPLATE_INCOMPLETE", "入场信号与模板不一致，请重新绑定")
         same_order_type=step.intent.order_type==intent.get("order_type")

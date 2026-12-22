@@ -281,18 +281,23 @@ def tick(db, acct):
         reason = evidence.get("input_waiting") or "EXECUTION_NOT_READY"
         record(db, plan, reason=reason)
     from .portions import collect, next_reserved, suspend
+    quotes = {}
     for plan in plans:
         if plan.state not in {"active", "paused_entries"}:
             continue
         revision = db.get(m.Revision, (plan.id, plan.approved_version))
-        if not revision or not any(s.get("portions") for s in revision.spec["steps"]):
+        if not revision or not any(s.get("portions") or s.get("exit_window_seconds") for s in revision.spec["steps"]):
             continue
         try:
             spec = PlanSpec.model_validate(revision.spec)
             if at < spec.expires_at:
-                collect(db, acct, plan, spec, at)
+                collect(db, acct, plan, spec, at, quotes)
         except CapabilityError as error:
-            suspend(db, acct, plan, next(s for s in spec.steps if s.portions), error.code)
+            shared = next((s for s in spec.steps if s.portions), None)
+            if shared:
+                suspend(db, acct, plan, shared, error.code)
+            else:
+                record(db, plan, reason=error.code)
         except ValidationError:
             plan.state = "stopped"
             event(db, acct, "management_blocked", {"reason":"invalid_approved_version"},
@@ -449,6 +454,15 @@ def tick(db, acct):
                 continue
             current = None
             if row and (row.evidence.get("consumed") or row.evidence.get("entry_skipped")):
+                continue
+            if step.exit_window_seconds:
+                signal = row.evidence.get("exit_signal") if row else None
+                if signal and not row.evidence.get("exit_triggered"):
+                    if at >= signal["execution_deadline"]:
+                        consume_group(db, acct, plan, step, "EXIT_WINDOW_MISSED")
+                        row.evidence = {**row.evidence, "window_missed": True}
+                    else:
+                        ready.append((step, signal))
                 continue
             if step.targets and step.intent.close_remaining and row and row.evidence.get("flat_signal"):
                 signal = row.evidence["flat_signal"]
@@ -716,7 +730,8 @@ def tick(db, acct):
         elif not step.intent.close_remaining:
             positions = _step_positions(db, item["plan"], item["spec"], step)
             if positions and positions <= flat_positions:
-                consume_group(db, acct, item["plan"], step, "CLOSE_PRIORITY")
+                if step.module != "protection":
+                    consume_group(db, acct, item["plan"], step, "CLOSE_PRIORITY")
                 item["skip"] = True
     effective = [item for item in candidates if not item.get("skip")
                  and item["plan"].state != "stopped"]
@@ -774,6 +789,9 @@ def tick(db, acct):
             command = submit_command(db, acct, SubmitCommand(account_id=acct.id, plan_id=plan.id,
                 version=plan.approved_version, step_id=step.id,
                 idempotency_key=f"auto:{plan.id}:{plan.approved_version}:{step.id}"), triggered=True, trigger_evidence=current)
+            if step.exit_window_seconds:
+                row = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
+                row.evidence = {**row.evidence, "command_id":command["id"], "consumed":True}
             event(db, acct, "management_triggered", {"step_id": step.id}, plan_id=plan.id, command_id=command["id"])
             return
         except CapabilityError as error:

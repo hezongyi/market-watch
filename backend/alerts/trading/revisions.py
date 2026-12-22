@@ -301,6 +301,8 @@ def review(db, acct, plan):
     result = dict(plan_id=plan.id, version=plan.version, approved_version=plan.approved_version,
                   digest=revision.digest, state=plan.state, issues=issues, steps=[], immediate=[],
                   summary=revision.spec)
+    from .portions import queue_review
+    result.update(queue_review(candidate))
     if not candidate.steps:
         result["issues"] = ["HOLDINGS_REQUIRED"]
         return result
@@ -476,10 +478,14 @@ def bind_run(db, acct, plan, step, cmd, evidence):
     if not grant or grant.plan_id != plan.id or grant.version != plan.approved_version:
         fail("MANAGEMENT_CONFLICT", "持仓管理权限已变更")
     target_id = db.get(m.Position,position_id).group_id if step.module == "add" else position_id
-    if db.scalar(select(m.RuleRun.id).where(m.RuleRun.account_id == acct.id,
-            m.RuleRun.rule_id == step.rule_id, m.RuleRun.target_id == target_id)):
+    prior = db.scalar(select(m.RuleRun).where(m.RuleRun.account_id == acct.id,
+            m.RuleRun.rule_id == step.rule_id, m.RuleRun.target_id == target_id)
+            .order_by(m.RuleRun.ordinal.desc()).limit(1))
+    if prior and not (step.portions and prior.command_id == evidence.get("retry_of")
+                      and prior.plan_id == plan.id and prior.version == plan.approved_version
+                      and db.get(m.Command, prior.command_id).state in {"rejected","expired"}):
         fail("RULE_CONSUMED", "该规则已执行")
-    return m.RuleRun(account_id=acct.id, plan_id=plan.id, rule_id=step.rule_id, command_id=cmd.id,
+    return m.RuleRun(ordinal=prior.ordinal+1 if prior else 1, account_id=acct.id, plan_id=plan.id, rule_id=step.rule_id, command_id=cmd.id,
         target_id=target_id, position_id=position_id, generation=grant.generation, evidence=evidence,
         original_version=cmd.version, version=cmd.version)
 
@@ -500,6 +506,12 @@ def verify_run(db, acct, cmd):
                         and ((entry.result or {}).get("order") or {}).get("ticket") == cmd.payload.get("ticket")):
                     return
         fail("MANAGEMENT_CONFLICT", "该指令没有对应的已批准规则")
+    if reviewed := run.evidence.get("review_price"):
+        order = next((o for o in acct.snapshot["orders"] if o["ticket"]==cmd.payload["ticket"]), None)
+        quote = acct.snapshot.get("quotes",{}).get(cmd.payload["symbol"],{})
+        value = quote.get("bid" if order and order["order_type"]=="buy" else "ask")
+        if not order or not value or abs(Decimal(value)-Decimal(reviewed)) > Decimal(cmd.payload["max_deviation"]):
+            fail("DEVIATION_LIMIT", "补执行价格超出批准偏离")
     if (run and not run.position_id and run.target_id==cmd.plan_id and run.plan_id==cmd.plan_id
             and run.version==cmd.version and cmd.payload["action"]=="open"):
         return
@@ -596,6 +608,21 @@ def rule_details(plan, spec, commands, conditions, owned, snapshot, review, clos
         else:
             label = ("整组" if step.targets else "")+("平余仓" if step.intent.close_remaining else "减仓")
         fields = level_details(reference,step)
+        if step.exit_offset:
+            fields["exit_offset"] = step.exit_offset.model_dump()
+        if step.exit_window_seconds:
+            fields["exit_window_seconds"] = step.exit_window_seconds
+            hit = fact.get("exit_signal") or fact.get("trigger") or (fact.get("portion") or {}).get("trigger")
+            if hit:
+                fields["exit_signal"] = hit
+            if fact.get("drawdown"):
+                fields["drawdown"] = fact["drawdown"]
+            if fact.get("reason") == "REFERENCE_CLOSED" or fact.get("window_missed") or fact.get("exit_interrupted"):
+                state = "interrupted"
+            elif fact.get("reason") == "TIME_R_NOT_MET":
+                state = "skipped"
+            elif fact.get("exit_signal") and not fact.get("consumed") and not fact.get("exit_triggered"):
+                state = "queued"
         if step.condition.kind == "boundary_v1":
             policy = step.condition.managed_exit.boundary
             fields["boundary"] = fact.get("boundary",{})
@@ -666,7 +693,7 @@ def rule_details(plan, spec, commands, conditions, owned, snapshot, review, clos
             state="stale"
         rows.append(dict(step_id=step.id, rule_id=step.rule_id, state=state, label=label,
                          ticket=ticket,position_id=binding.get("position_id"),module=step.module,
-                         reason=("POSITION_CLOSED" if state == "skipped" else
+                         reason=(fact.get("reason") or "POSITION_CLOSED" if state == "skipped" else
                                  None if flat and state == "completed" else
                                  fact.get("reason") or fact.get("waiting_reason")),entry=reference["open_price"],
                          initial_sl=reference.get("risk_sl",reference["sl"]),

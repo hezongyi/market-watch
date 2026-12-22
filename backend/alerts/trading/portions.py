@@ -8,6 +8,38 @@ from .domain import digest, fail
 from .exits import fixed_lots
 
 
+def queue_review(spec):
+    """Upper bound for simultaneous exits. Never turn an estimate into extra authorization."""
+    exits = [s for s in spec.steps if s.module=="exit"]
+    if not any(s.exit_window_seconds for s in exits):
+        return {}
+    rows = []
+    covered = set()
+    ahead = 0
+    reserved = 0
+    for step in sorted(exits,key=lambda s:(not s.intent.close_remaining,s.priority)):
+        targets = set(step.targets or [step.intent.position_step])
+        count = len(targets-covered)
+        if step.intent.close_remaining:
+            covered.update(targets)
+        if step.portions:
+            if targets & covered or reserved >= step.portions:
+                count = 0
+            elif count:
+                reserved += 1
+        if step.exit_window_seconds:
+            trigger = step.condition.managed_exit
+            close = step.condition.kind in {"close_above","close_below","line_above","line_below","at_time","after_bars"}
+            if trigger and trigger.boundary:
+                close = trigger.boundary.confirmation=="close"
+            rows.append(dict(step_id=step.id, targets=len(targets), ahead=ahead, commands=count,
+                             seconds=step.exit_window_seconds, default_seconds=1800 if close else 30,
+                             source={"net_profit":"broker_snapshot","at_time":"clock"}.get(step.condition.kind,"composite"),
+                             max_spread=step.intent.max_spread,max_deviation=step.intent.max_deviation))
+        ahead += count
+    return {"exit_queue":{"maximum":ahead,"rules":rows}}
+
+
 def quantities(lots, count, rule):
     step = Decimal(rule["lot_step"])
     unit = (lots // step // count) * step
@@ -22,9 +54,13 @@ def quantities(lots, count, rule):
 
 def signal_key(step, positions):
     body = step.condition.model_dump(exclude_none=True, exclude={"market"})
+    if trigger := body.get("managed_exit"):
+        for name in ("drawdown_r","below_r"):
+            if trigger.get(name):
+                trigger[name] = format(Decimal(trigger[name]).normalize(),"f")
     if step.condition.threshold:
         body["threshold"] = format(Decimal(step.condition.threshold).normalize(), "f")
-    if step.condition.source == "mt4_r_v1" or step.condition.kind == "after_bars":
+    if step.condition.source == "mt4_r_v1" or step.condition.kind in {"after_bars", "drawdown_r"}:
         body["reference"] = positions.get(step.trigger, step.trigger)
     return digest(body)
 
@@ -42,7 +78,7 @@ def validate(spec):
                     or step.intent.original_fraction or step.target_lots or step.portions != shared[0].portions
                     or set(step.targets) != scope or step.condition.kind not in {
                         "at_or_above", "at_or_below", "close_above", "close_below", "line_above", "line_below",
-                        "at_time", "after_bars", "net_profit", "boundary_v1"}):
+                        "at_time", "after_bars", "net_profit", "drawdown_r", "boundary_v1"}):
                 raise ValueError("One explicit shared scope and quantity policy required")
             key = signal_key(step, {})
             if key in keys:
@@ -133,72 +169,153 @@ def next_reserved(db, plan, spec):
     return min(pending, key=lambda p:p[0])[1:] if pending else None
 
 
-def collect(db, acct, plan, spec, at):
-    """Latch independent signals even while another portion awaits a broker reply."""
-    from ..capabilities.context import CapabilityError
-    from .group_exit import awaiting_tp_clearance
-    from .managed_exit import evaluate
+def observe_exit(db, acct, plan, step, bindings, since, at, quotes):
+    """Read a signal from approved inputs. No dispatch or ownership changes here."""
+    from . import managed_exit
+    from .handoff import verified_order
     from .market_basis import level_quote
     from .position_watch import level_observation
 
+    alias = step.trigger or step.intent.position_step
+    anchor = bindings[alias]["anchor"]
+    condition = step.condition
+    if condition.kind == "boundary_v1":
+        from .boundaries import observe
+        return observe(db, acct, plan, step, anchor, at, since=since)
+    if step.exit_window_seconds and condition.kind in {"close_above","close_below","line_above","line_below"}:
+        state = db.get(m.ConditionState,(plan.id,plan.approved_version,step.id))
+        last = state.evidence.get("checked_close", 0) if state else 0
+        return managed_exit.closed_signal(db, plan, step, since, at, last)
+    if condition.kind == "net_profit":
+        if acct.snapshot.get("reconcile_next_snapshot"):
+            return None
+        orders = []
+        for item in bindings.values():
+            pos = db.get(m.Position, item["position_id"])
+            if pos.status != "closed":
+                orders.append(verified_order(db, acct, pos))
+        return managed_exit.evaluate(db, acct, step, anchor, at, orders=orders, since=since)
+    if condition.managed_exit and condition.kind != "drawdown_r":
+        return managed_exit.evaluate(db, acct, step, anchor, at, since=since)
+    if not condition.market:
+        fail("SOURCE_BINDING_CHANGED", "平仓缺少获批自建行情")
+    key = (step.intent.symbol, condition.market.model_dump_json())
+    if key not in quotes:
+        quotes[key] = level_quote(db, acct, step, None, at)
+    quote = quotes[key]
+    if not since <= quote["observed_at"] <= at:
+        return None
+    if condition.kind == "drawdown_r":
+        return managed_exit.drawdown(db, plan, step, anchor, quote)
+    return level_observation(anchor, quote, condition)
+
+
+def remember(db, plan, step, **fields):
+    row = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
+    if not row:
+        row = m.ConditionState(plan_id=plan.id, version=plan.approved_version, step_id=step.id, evidence={})
+        db.add(row)
+    row.evidence = {**row.evidence, **fields}
+    db.flush()
+
+
+def collect(db, acct, plan, spec, at, quotes=None):
+    """Observe every opted-in exit before account-level command serialization."""
+    from ..capabilities.context import CapabilityError
+    from .group_exit import awaiting_tp_clearance, consume
+
     suspended = blocked(db, plan, spec)
     hits = []
+    if quotes is None:
+        quotes = {}
     revision = db.get(m.Revision, (plan.id, plan.approved_version))
+    states = {row.step_id:row.evidence for row in db.scalars(select(m.ConditionState).where(
+        m.ConditionState.plan_id == plan.id, m.ConditionState.version == plan.approved_version))}
+    shared = any(step.portions for step in spec.steps)
     for step in spec.steps:
-        full = (step.intent.close_remaining and step.targets and not step.after
+        full = (shared and step.intent.close_remaining and step.targets and not step.after
                 and (step.condition.market or step.condition.managed_exit))
-        if not full and (not step.portions or suspended):
+        if not (step.exit_window_seconds or full or step.portions) or (step.portions and suspended):
             continue
-        row = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
-        if row and any(row.evidence.get(k) for k in ("portion","consumed","exit_triggered","flat_signal")):
-            continue
-        anchor = db.get(m.ConditionState, (plan.id, plan.approved_version, step.trigger))
-        if not anchor or not anchor.evidence.get("anchor") or anchor.evidence.get("transferred_to"):
+        fact = states.get(step.id, {})
+        if any(fact.get(k) for k in ("portion", "consumed", "exit_triggered", "flat_signal", "exit_signal")):
             continue
         since = revision.approved_at
-        for alias in step.targets:
-            member = db.get(m.ConditionState, (plan.id, plan.approved_version, alias))
-            if member and member.evidence.get("anchor"):
-                since = max(since, member.evidence["anchor"].get("filled_at_utc") or member.evidence["anchor"].get("observation_floor") or 0)
-        if awaiting_tp_clearance(db, acct, plan, spec, step):
+        if step.after:
+            prior = states.get(step.after, {})
+            command = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
+                m.Command.version == plan.approved_version, m.Command.step_id == step.after))
+            if not prior.get("confirmed") and not (command and command.state == "succeeded"):
+                continue
+            if command:
+                since = max(since, (command.result or {}).get("snapshot_confirmed_at") or command.updated_at)
+        alias = step.trigger or step.intent.position_step
+        bindings = {key:states.get(key, {}) for key in step.targets or [alias]}
+        if step.exit_window_seconds and step.condition.kind == "at_time" and step.condition.managed_exit.execute_at <= at:
+            due = step.condition.managed_exit.execute_at
+            anchor = bindings.get(alias,{}).get("anchor") or {}
+            if anchor and (anchor.get("filled_at_utc") or 0) > due:
+                consume(db,acct,plan,step,"NO_POSITION_AT_TIME")
+                continue
+            if not anchor:
+                entry = db.get(m.ConditionState, (plan.id,plan.approved_version,alias))
+                cmd = db.scalar(select(m.Command).where(m.Command.plan_id==plan.id,
+                    m.Command.version==plan.approved_version,m.Command.step_id==alias))
+                if (entry and entry.evidence.get("confirmed") and not entry.evidence.get("filled")
+                        or not cmd or cmd.state in {"expired","rejected"}):
+                    consume(db,acct,plan,step,"NO_POSITION_AT_TIME")
+                continue
+        if step.intent.close_remaining and alias in bindings:
+            future = {s.id for s in spec.steps if s.module in {"entry","add"} and s.id != alias}
+            bindings = {k:v for k,v in bindings.items() if k not in future or v.get("position_id")}
+        if any(not item.get("anchor") or not item.get("position_id") or item.get("transferred_to")
+               for item in bindings.values()):
             continue
+        if step.exit_window_seconds and (step.condition.source == "mt4_r_v1" or
+                                         step.condition.kind in {"after_bars", "drawdown_r"}):
+            ref = db.get(m.Position, bindings[alias]["position_id"])
+            if not ref or ref.status == "closed":
+                if fact.get("reason") != "REFERENCE_CLOSED":
+                    remember(db, plan, step, reason="REFERENCE_CLOSED")
+                continue
+        for member in bindings.values():
+            anchor = member["anchor"]
+            since = max(since, anchor.get("filled_at_utc") or 0, anchor.get("observation_floor") or 0)
         try:
-            if step.condition.kind == "boundary_v1":
-                from .boundaries import observe
-                hit = observe(db, acct, plan, step, anchor.evidence["anchor"], at)
-            elif step.condition.managed_exit:
-                orders = []
-                if step.condition.kind == "net_profit":
-                    from .handoff import verified_order
-                    for alias in step.targets:
-                        ref = db.get(m.ConditionState, (plan.id, plan.approved_version, alias))
-                        if ref and ref.evidence.get("position_id"):
-                            orders.append(verified_order(db, acct, db.get(m.Position, ref.evidence["position_id"])))
-                    if len(orders) != len(step.targets):
-                        continue
-                hit = evaluate(db, acct, step, anchor.evidence["anchor"], at, orders=orders, since=since)
+            if awaiting_tp_clearance(db, acct, plan, spec, step):
+                continue
+            hit = observe_exit(db, acct, plan, step, bindings, since, at, quotes)
+            if (not hit or hit["observed_at"] > at or
+                    (hit["observed_at"] < since and step.condition.kind!="at_time")):
+                continue
+            if hit.get("consume"):
+                consume(db, acct, plan, step, hit["consume"])
+                continue
+            stamp = hit["observed_at"]
+            deadline = (stamp + step.exit_window_seconds * 1000 if step.exit_window_seconds
+                        else hit.get("execution_deadline", stamp + 30000))
+            hit = {**hit, "execution_deadline":min(spec.expires_at, deadline), "verified_at":at}
+            if at >= hit["execution_deadline"]:
+                fail("EXIT_WINDOW_MISSED", "平仓信号已超窗")
+            if step.portions:
+                hits.append((step, hit))
+            elif step.exit_window_seconds:
+                remember(db, plan, step, exit_signal=hit, waiting_reason=None)
             else:
-                if not step.condition.market:
-                    fail("SOURCE_BINDING_CHANGED", "分批缺少获批自建行情")
-                quote = level_quote(db, acct, step, None, at)
-                hit = level_observation(anchor.evidence["anchor"], quote, step.condition)
-            if hit and not hit.get("consume") and since <= hit["observed_at"] <= at:
-                if full:
-                    deadline = min(spec.expires_at, hit.get("execution_deadline",hit["observed_at"]+30000))
-                    if at < deadline:
-                        row = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
-                        if not row:
-                            row = m.ConditionState(plan_id=plan.id, version=plan.approved_version,
-                                                   step_id=step.id, evidence={})
-                            db.add(row)
-                        row.evidence = {**row.evidence, "flat_signal":{**hit, "execution_deadline":deadline}}
-                        db.flush()
-                else:
-                    hits.append((step, hit))
+                remember(db, plan, step, flat_signal=hit)
         except CapabilityError as error:
-            if error.code not in {"QUOTE_STALE", "DEPENDENCY_PENDING", "SOURCE_NOT_READY", "ANALYSIS_INPUT_PENDING", "EXIT_WINDOW_MISSED"}:
+            if error.code == "EXIT_WINDOW_MISSED" and step.exit_window_seconds:
+                consume(db, acct, plan, step, error.code)
+                db.flush()
+                remember(db, plan, step, window_missed=True)
+            elif step.exit_window_seconds:
+                if fact.get("waiting_reason") != error.code:
+                    remember(db, plan, step, waiting_reason=error.code)
+            elif error.code not in {"QUOTE_STALE", "DEPENDENCY_PENDING", "SOURCE_NOT_READY",
+                                   "ANALYSIS_INPUT_PENDING", "EXIT_WINDOW_MISSED"}:
                 raise
     reserve(db, acct, plan, spec, hits, at)
+
 
 def blocked(db, plan, spec):
     return any(step.portions and (row := db.get(m.ConditionState, (plan.id, plan.approved_version, step.id)))
@@ -218,7 +335,7 @@ def suspend(db, acct, plan, step, reason):
             m.ConditionState.version == plan.approved_version)):
         prior = candidate.evidence
         if prior.get("portion") and not prior.get("consumed") and settled(db, candidate):
-            candidate.evidence = {**prior, "portion_blocked":True, "reason":reason, "exit_triggered":False}
+            candidate.evidence = {**prior, "portion_blocked":True, "blocked_by":step.id, "reason":reason, "exit_triggered":False}
     if plan.state == "active":
         plan.state = "paused_entries"
     event(db, acct, "portion_blocked", {"reason": reason, "step_id": step.id}, plan_id=plan.id,
@@ -249,6 +366,42 @@ def history(db, acct, root):
         m.Event.account_id == acct.id, m.Event.source_key.startswith("portion:"+scope+":"))
         .order_by(m.Event.source_key))]
     return epoch, entries, {key for item in resets for key in item["retired"]}
+
+
+def changed_scope(db, acct, spec, step):
+    """Trace reservations through the prior owner before replacing any membership."""
+    from .revisions import owner
+    from .schemas import PlanSpec
+
+    selected = {ref:spec.positions.get(ref) for ref in step.targets}
+    existing = set(selected.values()) - {None}
+    old = set()
+    retired = set()
+    for pid in existing:
+        grant = owner(db,acct,pid)
+        if not grant or (grant.plan_id,grant.version) in old:
+            continue
+        old.add((grant.plan_id,grant.version))
+        prior = PlanSpec.model_validate(db.get(m.Revision,(grant.plan_id,grant.version)).spec)
+        shared = next((s for s in prior.steps if s.portions),None)
+        if not shared:
+            continue
+        members = {state.evidence.get("position_id") for state in db.scalars(select(m.ConditionState).where(
+            m.ConditionState.plan_id==grant.plan_id,m.ConditionState.version==grant.version,
+            m.ConditionState.step_id.in_(shared.targets)))}
+        if pid not in members or (members==existing and None not in selected.values()):
+            continue
+        if None in members:
+            fail("RECONCILIATION_REQUIRED","原分批持仓身份尚未核实")
+        root = digest(sorted(members))
+        _, used, previous = history(db,acct,root)
+        retired.update(previous)
+        retired.update(part["signal_key"] for part in used)
+    if not retired:
+        return None
+    if signal_key(step,selected) in retired:
+        fail("RULE_CONSUMED","该条件已在原范围使用，请移除后重新审阅")
+    return dict(retired=sorted(retired), aliases=step.targets, count=step.portions)
 
 
 def preview_schedule(db, acct, spec, step, alias, order, rule):
@@ -293,6 +446,18 @@ def approve_reset(db, acct, plan, check):
     from .service import event
 
     for step in check["steps"]:
+        if change := step.get("allocation_change"):
+            ids = [db.get(m.ConditionState,(plan.id,plan.version,alias)).evidence["position_id"]
+                   for alias in change["aliases"]]
+            root = digest(sorted(ids))
+            epoch, prior, retired = history(db,acct,root)
+            retired.update(change["retired"])
+            retired.update(part["signal_key"] for part in prior)
+            reset = dict(root=root,epoch=epoch+1,retired=sorted(retired),version=plan.version,
+                         count=change["count"],members=ids)
+            event(db,acct,"portion_reset",reset,plan_id=plan.id,key=f"portion-reset:{root}:{epoch+1}")
+            db.flush()
+            return
         resets = [target["reset"] for target in step.get("targets", []) if target.get("reset")]
         if resets:
             reset = resets[0]
@@ -349,6 +514,16 @@ def summary(db, acct, plan, steps, conditions, owned, review):
     if parts:
         requests = {"batch:"+digest([acct.id,part["scope"],part["number"],pid]):(part["number"],pid)
                     for part in parts for pid in members}
+        for state in states.values():
+            part = state.get("portion")
+            if not part or part["scope"] != parts[0]["scope"]:
+                continue
+            for target in state.get("targets", []):
+                if prior := target.get("prior_commands"):
+                    pid = target["position_id"]
+                    original = digest([acct.id,part["scope"],part["number"],pid])
+                    requests.pop("batch:"+original, None)
+                    requests["batch:"+digest([original, prior[-1]])] = (part["number"],pid)
         for cmd,linked in db.execute(select(m.Command,m.PositionOrder.position_id).outerjoin(m.PositionOrder,
                 (m.PositionOrder.command_id==m.Command.id) & (m.PositionOrder.account_id==acct.id))
                 .where(m.Command.account_id==acct.id,m.Command.request_id.in_(requests))):

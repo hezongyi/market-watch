@@ -76,3 +76,202 @@ def test_join_then_exit_once_on_rebound(database, account_id, tmp_path, sequenti
         assert not bridge.dispatch(db, acct, 1)
         assert len(list(db.scalars(select(m.Command)))) == 2
     terminal.close()
+
+
+@pytest.fixture
+def market(monkeypatch):
+    from alerts import history_retention
+    from alerts.trading import market_basis
+
+    monkeypatch.setattr(history_retention, "lock_reference_values", lambda *a, **kw: None)
+    monkeypatch.setattr(market_basis, "sources", lambda *a: {
+        "EURUSD":dict(composite_id="mt4-btc:test", revision_id="rev", calendar="utc0")})
+    monkeypatch.setattr(market_basis, "reference_quote", lambda db, acct, sym, binding, at: acct.snapshot["quotes"][sym])
+
+
+@pytest.mark.parametrize("kind", ["all", "fixed", "part", "portion", "group", "expired"])
+def test_latched_drawdown_during_outage(database, account_id, market, kind, monkeypatch):
+    from test_trading_managed_exit import install
+
+    grouped = kind in {"portion", "group"}
+    step = dict(id="profit", module="exit", exit_window_seconds=30,
+                condition=dict(kind="drawdown_r", threshold="3", source="managed_exit_v1",
+                               managed_exit=dict(drawdown_r="1")),
+                intent=action("p0", action="close"))
+    if grouped:
+        step.update(trigger="p0", targets=["p0", "p1"], exit_scope="selected_positions")
+    if kind == "portion":
+        step["portions"] = 3
+    elif kind == "fixed":
+        step["intent"]["lots"] = "0.20"
+    elif kind == "part":
+        step["intent"]["original_fraction"] = "0.5"
+    else:
+        step["intent"]["close_remaining"] = True
+    orders = [position("10","0.30"), position("20","0.40")] if grouped else [position("10","0.30")]
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        _, request = install(db, acct, orders, [step])
+        key = (request.plan_id, 1, "profit")
+        assert not db.get(m.ConditionState, key)
+        acct.snapshot = {**acct.snapshot,"broker_online":False}
+
+    for ask in ["1.09130", "1.09700", "1.08920", "1.09220", "1.08800"]:
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            quote(acct, ask)
+            management.tick(db, acct)
+            state = db.get(m.ConditionState, key).evidence
+            if ask in {"1.09130","1.09700"}:
+                assert "peak" not in state["drawdown"]
+            assert not db.scalar(select(m.Command))
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        acct.snapshot = {**acct.snapshot,"broker_online":True}
+        state = db.get(m.ConditionState, key).evidence
+        signal = state["portion"]["trigger"] if kind == "portion" else state["exit_signal"]
+        assert Decimal(signal["peak_r"]) == Decimal("3.6")
+        assert Decimal(signal["current_r"]) == Decimal("2.6")
+        assert signal["execution_deadline"] == signal["observed_at"] + 30000
+        if kind == "expired":
+            monkeypatch.setattr(management, "now_ms", lambda:signal["execution_deadline"])
+            monkeypatch.setattr(management, "blockers", lambda *a:[])
+        management.tick(db, acct)
+        if kind == "expired":
+            assert not db.scalar(select(m.Command))
+            assert db.get(m.ConditionState, key).evidence["window_missed"]
+            return
+        frame = bridge.dispatch(db, acct, 1)
+        assert frame and frame["payload"]["action"] == "close"
+        if not grouped:
+            expected = {"fixed":"0.20", "part":"0.15", "all":"0.30"}
+            assert Decimal(frame["payload"]["lots"]) == Decimal(expected[kind])
+        management.tick(db, acct)
+        assert len(list(db.scalars(select(m.Command)))) == 1
+
+@pytest.mark.parametrize("mode",["reject","deviation","unsent","second"])
+def test_retry_only_failed_leg(database,account_id,market,tmp_path,mode,monkeypatch):
+    from alerts.trading import portion_retry
+    from test_trading_managed_exit import install
+
+    step = dict(module="exit",trigger="p0",targets=["p0","p1"],exit_scope="selected_positions",
+                id="part",portions=3,condition=dict(kind="at_or_above",source="mt4_r_v1",threshold="1"),
+                intent=action("p0",action="close"))
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        steps=[step]
+        if mode=="second":
+            steps.append(dict(step,id="part2",condition=dict(step["condition"],threshold="1.5")))
+        initial,q=install(db,acct,[position("10","0.30"),position("20","0.40")],steps)
+        quote(acct,"1.09400")
+        management.tick(db,acct)
+    terminal=MockTerminal(tmp_path/"retry.db",initial)
+    first,_=roundtrip(database,account_id,terminal)
+    assert Decimal(first["payload"]["lots"]) in (Decimal(".10"),Decimal(".13"))
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        if mode=="unsent":
+            from alerts.trading import group_exit
+            state=db.get(m.ConditionState,(q.plan_id,1,"part"))
+            monkeypatch.setattr(group_exit,"now_ms",lambda:state.evidence["trigger"]["execution_deadline"])
+        management.tick(db,acct)
+        cmd=db.scalar(select(m.Command).where(m.Command.state=="accepted"))
+        if mode=="unsent":
+            assert cmd is None
+            monkeypatch.undo()
+        else:
+            cmd.state="rejected"
+            cmd.generation=1
+            cmd.result={"reason":"broker_rejected"}
+            db.flush()
+            management.tick(db,acct)
+        req=s.RetryReview(account_id=account_id,plan_id=q.plan_id,version=1,step_id="part",command_id=cmd.id if cmd else "unsent")
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        reviewed=portion_retry.review(db,acct,req)
+        approval=s.RetryApproval(**req.model_dump(),idempotency_key="retry-test",
+                                 **{k:reviewed[k] for k in ("price","deadline","digest")})
+        result=service.idempotent(db,acct,approval,portion_retry.approve_retry)
+        assert result==service.idempotent(db,acct,approval,portion_retry.approve_retry)
+    if mode=="deviation":
+        with database.begin() as db:
+            acct=service.account(db,account_id)
+            quote(acct,"1.08000")
+            assert bridge.dispatch(db,acct,1) is None
+            assert db.get(m.Command,result["command_id"]).state=="rejected"
+        terminal.close()
+        return
+    second,_=roundtrip(database,account_id,terminal)
+    assert second["payload"]["ticket"]!=first["payload"]["ticket"]
+    assert Decimal(second["payload"]["lots"])+Decimal(first["payload"]["lots"])==Decimal(".23")
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        management.tick(db,acct)
+        row=db.get(m.ConditionState,(q.plan_id,1,"part"))
+        assert row.evidence["confirmed"]
+        assert len(list(db.scalars(select(m.Command))))=={"unsent":2,"second":4}.get(mode,3)
+        assert sum(Decimal(o["lots"]) for o in terminal.snapshot()["orders"])==Decimal(".47")
+    terminal.close()
+
+
+@pytest.mark.parametrize("value,skipped",[("100.49",False),("100.50",True)])
+def test_confirm_fifth_bar_only(monkeypatch,value,skipped):
+    from alerts.capabilities.context import CapabilityError
+    from alerts.trading import managed_exit as exits
+    slots=[(0,10),(10,20),(40,50),(50,60),(60,70)]
+    bars=[dict(start=a,end=b,complete=True,source_confirmed=True,close=value) for a,b in slots]
+    monkeypatch.setattr(exits,"scheduled_bars",lambda *args:iter(slots))
+    monkeypatch.setattr(exits,"candles",lambda *args:[*bars])
+    step=s.Step(id="fifth",module="exit",trigger="p0",targets=["p0","p1"],portions=3,
+                exit_scope="selected_positions",exit_window_seconds=1800,
+                condition=dict(kind="after_bars",source="managed_exit_v1",
+                managed_exit=dict(after_bars=5,below_r="0.5",candle=dict(composite_id="data",
+                revision_id="rev",calendar="utc0",timeframe="H4"))),intent=action("p0",action="close"))
+    anchor=dict(order_type="buy",open_price="100",risk_sl="99",filled_at_utc=5)
+    missing=bars.pop(1)
+    with pytest.raises(CapabilityError,match="等待"):
+        exits.evaluate(None,None,step,anchor,71,since=6)
+    bars.insert(1,missing)
+    outcome=exits.evaluate(None,None,step,anchor,71,since=6)
+    assert bool(outcome.get("consume"))==skipped and outcome["observed_at"]==70
+    with pytest.raises(CapabilityError):
+        exits.evaluate(None,None,step,anchor,71,since=70)
+
+
+@pytest.mark.parametrize("direction,expected",[("below","1.07439"),("above","1.07561")])
+def test_freeze_atr_once(monkeypatch,direction,expected):
+    from copy import deepcopy
+
+    from alerts.trading import inputs, order_target
+    from alerts.trading import managed_exit as exits
+    monkeypatch.setattr(order_target,"contract",lambda *args:dict(tick_size="0.00001"))
+    monkeypatch.setattr(exits,"candles",lambda *args:[dict(start=10)])
+    monkeypatch.setattr(exits,"latest_complete_bar",lambda *args:dict(start=10))
+    monkeypatch.setattr(inputs,"candle_capture_bar",lambda *a,**kw:dict(atr="0.00201",history_revision="rev"))
+    step=dict(id="price",module="exit",exit_window_seconds=30,
+              exit_offset=dict(base="1.07500",timeframe="H4",multiplier="0.3"),
+              condition=dict(kind="at_or_"+direction,threshold="1.07500",source="mt4_exit_v1",
+                             market=dict(composite_id="data",revision_id="rev",calendar="utc0",history_version_id="h")),
+              intent=action("p0",action="close",close_remaining=True))
+    body={"steps":[step]}
+    exits.bind_offsets(None,None,body,{},24)
+    assert step["condition"]["threshold"]==expected
+    assert step["exit_offset"]["reference"]["start"]==10
+    monkeypatch.setattr(inputs,"candle_capture_bar",lambda *a,**kw:pytest.fail("refroze ATR"))
+    exits.bind_offsets(None,None,body,deepcopy(body),48)
+
+
+def test_queue_cap_and_template_rebinding():
+    from alerts.trading import portions, templates
+    body=scope_spec({"a":position("10","0.30"),"b":position("20","0.40")},{})
+    body.pop("management_rules")
+    body["steps"]=[dict(id="p"+str(n),module="exit",trigger="a",targets=["a","b"],
+        exit_scope="selected_positions",portions=3,exit_window_seconds=30,
+        condition=dict(kind="drawdown_r",source="managed_exit_v1",threshold=str(n),
+            managed_exit=dict(drawdown_r="1")),intent=action("a",action="close")) for n in range(2,7)]
+    plan=s.PlanSpec.model_validate(body)
+    assert portions.queue_review(plan)["exit_queue"]["maximum"]==6
+    recipe=templates.recipe(plan,[])
+    assert len(recipe["slots"])==2
+    assert "ticket" not in str(recipe) and "peak_r" not in str(recipe)
+    templates.verify_instance(recipe,plan.steps)

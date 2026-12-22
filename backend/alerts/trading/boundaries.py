@@ -89,7 +89,7 @@ def advance(policy, state, *, started, bar, prior, level, live_level, previous, 
     return state, None
 
 
-def observe(db, acct, plan, step, anchor, at):
+def observe(db, acct, plan, step, anchor, at, *, since=0):
     require(db, acct, step)
     trigger = step.condition.managed_exit
     source, policy = trigger.candle, trigger.boundary
@@ -102,11 +102,17 @@ def observe(db, acct, plan, step, anchor, at):
             fail("EXIT_WINDOW_MISSED", "触发已超出授权窗口")
         return state["hit"]
     started = db.get(m.Revision, (plan.id, plan.approved_version)).approved_at
-    started = max(started, anchor.get("filled_at_utc") or anchor.get("observation_floor") or 0)
+    started = max(started, since, anchor.get("filled_at_utc") or anchor.get("observation_floor") or 0)
+    replay = step.exit_window_seconds and policy.confirmation in {"close","retest"}
+    cursor = max(started, state.get("checked_bar",0))
+    slots = list(exits.scheduled_bars(db, source, cursor, at)) if replay and not state.get("armed") else []
+    if replay and policy.confirmation=="close" and not slots:
+        return None
     bars = (exits.candles_covering(db, source, step.intent.symbol, at, trigger.points[0].start)
-            if trigger.points else exits.candles(db, source, step.intent.symbol, at, 12))
+            if trigger.points else exits.candles_covering(db, source, step.intent.symbol, at, slots[0][0]-10*86400000)
+            if slots else exits.candles(db, source, step.intent.symbol, at, 12))
     bar = exits.latest_complete_bar(db, source, bars, at)
-    window = ([b for b in bars if b["start"] >= trigger.points[0].start] if trigger.points else bars[-10:])
+    window = ([b for b in bars if b["start"] >= trigger.points[0].start] if trigger.points else bars[-10-len(slots):])
     if len(window)<2 or any(not b.get("complete") or not b.get("source_confirmed") or b.get("session_conflict")
                             for b in window) or any(
             a["end"] != b["start"] and next(exits.scheduled_bars(db, source, a["end"], b["start"]), None)
@@ -129,11 +135,40 @@ def observe(db, acct, plan, step, anchor, at):
         except CapabilityError as error:
             if error.code != "QUOTE_STALE":
                 raise
-    elapsed = sum(1 for _ in exits.scheduled_bars(db, source, state["armed"], at)) if state.get("armed") else 0
-    new, hit = advance(policy, state, started=started, bar=bar, prior=window[-2], level=level,
+    replayed, hit = state, None
+    if slots:
+        indices = {(b["start"],b["end"]):i for i,b in enumerate(window)}
+        for slot in slots:
+            index = indices.get(slot)
+            if index is None or index < 1:
+                fail("ANALYSIS_INPUT_PENDING","等待补齐平仓确认柱")
+            if trigger.points:
+                if window[index-1]["start"] < trigger.points[1].start:
+                    continue
+                prior_level = exits.trend_price(window[:index], trigger.points)
+                close_level = exits.trend_price(window[:index+1], trigger.points)
+            elif policy.basis == "sma9_v1":
+                if index < 9:
+                    fail("ANALYSIS_INPUT_PENDING","等待指标预热")
+                prior_level, close_level = sma_pair(window[index-9:index+1],9)
+            else:
+                prior_level = close_level = level
+            replayed, hit = advance(policy, replayed, started=started, bar=window[index], prior=window[index-1],
+                                    level=close_level, live_level=close_level, previous=prior_level,
+                                    quote=None, side=None, elapsed=0)
+            if hit or replayed.get("armed"):
+                break
+    elapsed = sum(1 for _ in exits.scheduled_bars(db, source, replayed["armed"], at)) if replayed.get("armed") else 0
+    if hit:
+        new = replayed
+        bar = window[index]
+    else:
+        new, hit = advance(policy, replayed, started=started, bar=bar, prior=window[-2], level=level,
                        live_level=live_level, previous=previous, quote=quote, elapsed=elapsed,
                        side="bid" if anchor["order_type"]=="buy" else "ask")
     if hit:
+        if step.exit_window_seconds:
+            hit["execution_deadline"] = hit["observed_at"] + step.exit_window_seconds * 1000
         if step.module=="add":
             hit["execution_deadline"] = hit["observed_at"] + 300000
         hit.update(source="boundary_v1", basis=policy.basis, confirmation=policy.confirmation,

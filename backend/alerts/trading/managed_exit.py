@@ -76,9 +76,13 @@ def scheduled_bars(db, source, start, end):
     from ..storage import HistoryVersion, MarketDataset, RealtimeMapping, instant
 
     revision = db.get(CompositeRevision, source.revision_id)
+    if not revision:
+        fail("SOURCE_BINDING_CHANGED", "已批准行情版本不可用")
     history = db.get(HistoryVersion, revision.history_version_id)
     mapping = db.get(RealtimeMapping, revision.mapping_id)
-    target = db.get(MarketDataset, mapping.target_dataset_id)
+    target = db.get(MarketDataset, mapping.target_dataset_id) if mapping else None
+    if not history or not target:
+        fail("SOURCE_BINDING_CHANGED", "已批准行情日历不可用")
     profile = db.get(Instrument, target.instrument_id).calendar_profile
     historic = history.manifest.get("calendar_profile", {})
     calendars = [(calendar_from(source.calendar, p, explicit=True), closures_from(p)) for p in (historic, profile)]
@@ -106,6 +110,43 @@ def latest_complete_bar(db, source, bars, at):
     return bar
 
 
+def bind_offsets(db, acct, body, prior, at):
+    """Freeze ATR14 and tick-aligned levels in the version that the user reviews."""
+    from .entry_signal import threshold
+    from .inputs import candle_capture_bar
+    from .order_target import contract
+    from .schemas import OffsetSource, Step
+
+    approved = {s["id"]:s for s in prior.get("steps", [])}
+    for data in body["steps"]:
+        if not data.get("exit_offset"):
+            continue
+        step = Step.model_validate(data)
+        offset = step.exit_offset
+        old = approved.get(step.id, {})
+        if (offset.reference and old.get("exit_offset") == data["exit_offset"]
+                and old.get("condition") == data["condition"] and old["intent"]["symbol"] == step.intent.symbol
+                and old["intent"]["rule_version"] == step.intent.rule_version):
+            continue
+        condition = step.condition
+        source = condition.market or condition.managed_exit.candle
+        symbol = step.intent.symbol
+        binding = OffsetSource(**source.model_dump(exclude={"timeframe"}), timeframe=offset.timeframe)
+        if binding.composite_id.startswith("mt4-btc:"):
+            from . import btc_feed
+            from .candle_capture import capture_period
+            end = capture_period(at, binding.timeframe, binding.calendar)[0]
+            bar = btc_feed.bars(db, binding, end)[-1]
+        else:
+            bar = latest_complete_bar(db, binding, candles(db, binding, symbol, at, 2), at)
+        sample = candle_capture_bar(db, binding, bar["start"], at=at)
+        data["exit_offset"]["reference"] = dict(start=bar["start"], atr=str(sample["atr"]),
+                                                history_revision=str(sample["history_revision"]))
+        direction = "above" if condition.kind.endswith("above") else "below"
+        data["condition"]["threshold"] = threshold(offset.base, direction, contract(acct, step.intent),
+                                                    atr=sample["atr"], multiplier=offset.multiplier)
+
+
 def net_profit(acct, orders, at):
     snapshot = acct.snapshot
     fields = {"profit", "commission", "swap"}
@@ -116,10 +157,91 @@ def net_profit(acct, orders, at):
     return sum((Decimal(o[key]) for o in orders for key in fields), Decimal(0))
 
 
+def original_r(anchor):
+    entry = Decimal(anchor["open_price"])
+    stop = anchor.get("risk_sl", anchor.get("sl"))
+    side = 1 if anchor["order_type"] == "buy" else -1
+    risk = side * (entry - Decimal(stop)) if stop else Decimal(0)
+    if anchor.get("risk_basis")=="unknown" or risk <= 0:
+        fail("ORIGINAL_R_UNKNOWN", "无法确定初始风险距离")
+    return side, entry, risk
+
+
+def drawdown(db, plan, step, anchor, quote):
+    """Track favorable distance in price units so 1/3 R cannot round across a trigger."""
+    from . import models as m
+    from .portions import remember
+
+    side, entry, risk = original_r(anchor)
+    field = "bid" if side == 1 else "ask"
+    if not quote.get(field):
+        fail("QUOTE_STALE", "等待获批报价侧")
+    stamp = quote["observed_at"]
+    row = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
+    state = row.evidence.get("drawdown", {}) if row else {}
+    if stamp <= state.get("observed_at", 0):
+        return None
+    current = side * (Decimal(quote[field]) - entry)
+    updated = dict(observed_at=stamp, current_r=str(current / risk))
+    if "peak" not in state and current < Decimal(step.condition.threshold) * risk:
+        remember(db, plan, step, drawdown=updated)
+        return None
+    peak = max(Decimal(state["peak"]), current) if "peak" in state else current
+    limit = peak - Decimal(step.condition.managed_exit.drawdown_r) * risk
+    updated.update(activated_at=state.get("activated_at", stamp), peak=str(peak),
+                   peak_r=str(peak / risk), exit_r=str(limit / risk))
+    remember(db, plan, step, drawdown=updated)
+    if current <= limit:
+        return dict(source="drawdown_r", price=quote[field], quote_side=field,
+                    revision_id=step.condition.market.revision_id, **updated)
+
+
+def closed_signal(db, plan, step, since, at, last):
+    """Replay confirmed closes oldest first, stopping at the first gap or qualifying close."""
+    from .portions import remember
+
+    condition = step.condition
+    trigger = condition.managed_exit
+    source = trigger.candle
+    cursor = max(since, last)
+    expected = [(start,end) for start,end in scheduled_bars(db, source, cursor, at) if end > cursor]
+    if not expected:
+        return None
+    first = min(trigger.points[0].start, expected[0][0]) if trigger.points else expected[0][0]
+    bars = candles_covering(db, source, step.intent.symbol, at, first)
+    lookup = {(bar["start"],bar["end"]):i for i,bar in enumerate(bars)}
+    for slot in expected:
+        index = lookup.get(slot)
+        if index is None:
+            fail("ANALYSIS_INPUT_PENDING", "等待补齐确认柱")
+        bar = bars[index]
+        if not bar.get("complete") or not bar.get("source_confirmed") or bar.get("session_conflict"):
+            fail("ANALYSIS_INPUT_PENDING", "等待收盘行情确认")
+        if trigger.points:
+            line = bars[:index+1]
+            if trigger.points[-1].start > bar["start"]:
+                continue
+            if any(key not in lookup for key in scheduled_bars(db, source, first, bar["end"])):
+                fail("ANALYSIS_INPUT_PENDING", "等待补齐趋势线跨度内的确认柱")
+            level = trend_price(line, trigger.points)
+        else:
+            level = Decimal(condition.threshold)
+        value = Decimal(str(bar["close"]))
+        if {"close_above":value >= level, "close_below":value <= level,
+                "line_above":value > level, "line_below":value < level}[condition.kind]:
+            return dict(source="managed_exit_v1", kind=condition.kind, threshold=str(level), price=str(value),
+                        observed_at=bar["end"], bar_start=bar["start"], bar_end=bar["end"], **source.model_dump())
+    remember(db, plan, step, checked_close=expected[-1][1], waiting_reason=None)
+    return None
+
+
 def evaluate(db, acct, step, anchor, at, *, orders=(), since=None):
     condition, trigger = step.condition, step.condition.managed_exit
     kind = condition.kind
     evidence = {"source": "managed_exit_v1", "kind": kind}
+    if kind == "drawdown_r":
+        original_r(anchor)
+        return None  # Review validates the reference without advancing the peak.
     if kind == "boundary_v1":
         from .boundaries import require
         require(db, acct, step)
@@ -130,10 +252,14 @@ def evaluate(db, acct, step, anchor, at, *, orders=(), since=None):
         value = net_profit(acct, orders, at)
         if value < Decimal(condition.threshold):
             return None
+        snapshot_time = acct.snapshot["captured_at"]
         return {**evidence, "net_profit": str(value), "threshold": condition.threshold,
                 "currency": acct.identity["currency"], "observed_at": acct.snapshot["captured_at"],
-                "execution_deadline": at + trigger.window_minutes * 60_000}
+                "execution_deadline": (snapshot_time + step.exit_window_seconds * 1000
+                                       if step.exit_window_seconds else at + trigger.window_minutes * 60_000)}
     if kind == "at_time":
+        if step.exit_window_seconds and since is None and at >= trigger.execute_at:
+            fail("EXIT_WINDOW_MISSED", "请设置未来的平仓时刻")
         if at < trigger.execute_at:
             return None
         observed_at = trigger.execute_at
@@ -146,6 +272,8 @@ def evaluate(db, acct, step, anchor, at, *, orders=(), since=None):
         if not bars:
             fail("ANALYSIS_INPUT_PENDING", "等待已收盘行情")
         if trigger.after_bars:
+            if trigger.below_r is not None:
+                original_r(anchor)
             from .archive import stamp
             from .monthly import instant, zone
 
@@ -165,18 +293,17 @@ def evaluate(db, acct, step, anchor, at, *, orders=(), since=None):
                    or bar.get("session_conflict") for bar in selected):
                 fail("ANALYSIS_INPUT_PENDING", "等待成交后计数所需的完整 K 线")
             bar = selected[-1]
+            if step.exit_window_seconds and (since is None or bar["end"] <= since):
+                fail("EXIT_WINDOW_MISSED", "目标收盘已过，请重新选择未来时点")
             if trigger.below_r is not None:
-                side = Decimal(1 if anchor["order_type"] == "buy" else -1)
-                entry = Decimal(anchor["open_price"])
-                stop = anchor.get("risk_sl", anchor["sl"])
-                risk = side * (entry - Decimal(stop)) if stop else Decimal(0)
-                if risk <= 0:
-                    fail("ORIGINAL_R_UNKNOWN", "无法确定初始风险距离")
+                side, entry, risk = original_r(anchor)
                 value = side * (Decimal(str(bar["close"])) - entry) / risk
                 evidence["observed_r"] = str(value)
                 if value >= Decimal(trigger.below_r):
                     return {**evidence, "observed_at": bar["end"], "consume": "TIME_R_NOT_MET"}
         else:
+            if step.exit_window_seconds and since is None:
+                return None  # A pre-approval close cannot arm a new rule.
             bar = latest_complete_bar(db, trigger.candle, bars, at)
             value = Decimal(str(bar["close"]))
             if trigger.points:
@@ -196,7 +323,7 @@ def evaluate(db, acct, step, anchor, at, *, orders=(), since=None):
         observed_at = bar["end"]
         evidence.update(bar_start=bar["start"], bar_end=observed_at, close=str(bar["close"]),
                         **trigger.candle.model_dump())
-    deadline = observed_at + trigger.window_minutes * 60_000
+    deadline = observed_at + (step.exit_window_seconds or trigger.window_minutes * 60) * 1000
     if at >= deadline:
         if (since is not None and observed_at >= since) or kind in {"at_time", "after_bars"}:
             fail("EXIT_WINDOW_MISSED", "触发已超过批准的执行窗口")

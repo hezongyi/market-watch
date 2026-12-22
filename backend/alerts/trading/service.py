@@ -652,6 +652,21 @@ def plan_view(db, row, *, with_broker_review=True):
                     s["id"] for s in approved.spec["steps"] if s["intent"].get("position_step")}
                 for c in commands if c.version == row.approved_version):
             review["watch"].update(status="needs_review", reason="management_failed", next="核对未完成的管理指令")
+        if row.state in {"active","paused_entries"}:
+            for condition in conditions:
+                fact = condition.evidence
+                if fact.get("exit_interrupted") or fact.get("portion_blocked"):
+                    review["watch"].update(status="needs_review",reason=fact.get("reason"),next="核对未完成平仓与实际余量")
+                    break
+                if fact.get("window_missed") or fact.get("reason") == "REFERENCE_CLOSED":
+                    review["watch"].update(status="needs_review", reason=fact.get("reason"),
+                        next="重新选择参考仓" if fact.get("reason") == "REFERENCE_CLOSED" else "核对超窗未平持仓")
+                    break
+                if fact.get("drawdown", {}).get("peak_r") and not fact.get("consumed"):
+                    state = fact["drawdown"]
+                    if not fact.get("exit_signal") and not fact.get("portion"):
+                        review["watch"]["next"] = (f"最高 {Decimal(state['peak_r']):.2f}R · "
+                                                  f"回落至 {Decimal(state['exit_r']):.2f}R 触发平仓")
     if row.state == "released":
         review["watch"] = {"status": "released", "next": "已解除托管"}
         review["rules"] = []
@@ -729,6 +744,10 @@ def save_plan(db, acct, q):
         from ..config import settings
         from .market_basis import bind_levels
         bind_levels(db, acct, spec, required=settings.trading_runtime_enabled)
+        if any(step.exit_offset for step in q.spec.steps):
+            from .managed_exit import bind_offsets
+            prior = db.get(m.Revision, (row.id, row.approved_version)) if row.approved_version else None
+            bind_offsets(db, acct, spec, prior.spec if prior else {}, now_ms())
     if q.spec.steps and q.spec.steps[0].condition.signal:
         from .entry_signal import bind
         bind(db, acct, q.spec.steps[0], spec["steps"][0], now_ms())
@@ -751,6 +770,12 @@ def save_plan(db, acct, q):
                 trend_price(bars, trigger.points)
             check_terminal(db, acct, db.get(CompositeRevision, trigger.candle.revision_id), step.intent.symbol)
             lock_reference_values(db, {"composite_revision_id": trigger.candle.revision_id})
+        if step.exit_window_seconds and trigger and trigger.execute_at:
+            previous = db.get(m.Revision, (row.id, row.approved_version)) if row.approved_version else None
+            retained = previous and any(s.get("rule_id") == spec["steps"][index].get("rule_id")
+                and s.get("rule_id") and s["condition"] == spec["steps"][index]["condition"] for s in previous.spec["steps"])
+            if not retained and not now_ms() < trigger.execute_at < q.spec.expires_at:
+                fail("EXIT_WINDOW_MISSED", "请设置管理截止前的未来平仓时刻")
         if step.condition.drawing:
             from .drawing_exit import check_binding
 
@@ -1062,7 +1087,7 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
         from .managed_exit import check_existing_tp
         order = next(o for o in acct.snapshot["orders"] if o["ticket"] == payload["ticket"])
         check_existing_tp(step, order)
-    if step.condition.managed_exit and (not trigger_evidence or not
+    if (step.condition.managed_exit or step.exit_window_seconds) and (not trigger_evidence or not
             trigger_evidence.get("observed_at", 0) <= now_ms() < trigger_evidence.get("execution_deadline", 0)):
         fail("EXIT_WINDOW_MISSED", "等待有效的获批退出触发或重新审阅")
     if step.condition.dynamic:
@@ -1123,7 +1148,7 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
 
         payload["lots"] = risk_size(acct, step.intent, payload["price"], payload["sl"], now_ms())
     deadline = cutoff if payload["action"] == "open" else spec.expires_at
-    if step.condition.managed_exit:
+    if step.condition.managed_exit or step.exit_window_seconds:
         deadline = min(deadline, trigger_evidence["execution_deadline"])
     cmd = register(db, acct, row, spec, step, payload, at=now_ms(), request_id=q.idempotency_key,
                    command_step=step.id, intent_hash=expected, deadline=now_ms() + 30000 if expiry_step else deadline,

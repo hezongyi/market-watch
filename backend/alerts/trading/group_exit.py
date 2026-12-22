@@ -143,7 +143,7 @@ def preview(db, acct, spec, step, anchors, orders, at):
         hit = level_observation(anchors[alias], level_quote(db, acct, step, quote, at), step.condition)
     return dict(step_id=step.id, rule_id=step.rule_id, module=step.module, alias=alias,
         group_id=reference.group_id if reference and not step.exit_scope else None,
-        state="immediate" if hit and not any(d.get("requires_broker_tp_clear") for d in details) else "waiting",
+        state="immediate" if hit and not hit.get("consume") and not any(d.get("requires_broker_tp_clear") for d in details) else "waiting",
         **level_details(anchors[alias],step),
         targets=details,original_fraction=step.intent.original_fraction,
         **({"trigger_evidence": hit} if step.condition.managed_exit and hit and
@@ -182,7 +182,8 @@ def prioritize(db,acct,plan,ready):
         if step.module=="add" and step.trigger in reducing:
             consume(db,acct,plan,step,"REDUCTION_PRIORITY")
         elif target in flat and not step.intent.close_remaining and not step.targets:
-            consume(db,acct,plan,step,"CLOSE_PRIORITY")
+            if step.module != "protection":
+                consume(db,acct,plan,step,"CLOSE_PRIORITY")
         else:
             tier = (-1 if step.targets else 0) if step.intent.close_remaining else {"protection":1,"exit":2,"add":3}.get(step.module,4)
             tightness = Decimal(0)
@@ -221,13 +222,15 @@ def freeze(db,acct,plan,spec,step,observation=None):
         observation = binding(step.id).evidence["flat_signal"]
         if now_ms() >= observation["execution_deadline"]:
             fail("EXIT_WINDOW_MISSED","全平信号已超窗")
-    elif not step.condition.managed_exit:
+    elif not step.condition.managed_exit and not step.exit_window_seconds:
         quote = acct.snapshot["quotes"].get(step.intent.symbol)
         if not quote or not 0 <= now_ms()-quote["observed_at"] <= 15000:
             return None
         observation = level_observation(pos.anchor, level_quote(db, acct, step, quote, now_ms()), step.condition)
     if not observation:
         return None
+    if step.exit_window_seconds and now_ms() >= observation["execution_deadline"]:
+        fail("EXIT_WINDOW_MISSED", "整组信号已超窗")
     if pos.status != "closed":
         verified_order(db,acct,pos)
     members = []
@@ -281,13 +284,13 @@ def freeze(db,acct,plan,spec,step,observation=None):
         if other.id == step.id:
             continue
         other_targets = set(other.targets or [other.trigger or other.intent.position_step])
-        if step.intent.close_remaining and other_targets <= set(step.targets):
+        if step.intent.close_remaining and other.module!="protection" and other_targets <= set(step.targets):
             consume(db,acct,plan,other,"GROUP_EXIT_PRIORITY")
     row = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
     if not row:
         row = m.ConditionState(plan_id=plan.id,version=plan.approved_version,step_id=step.id)
         db.add(row)
-    row.evidence = dict(trigger=observation,targets=members,exit_triggered=True)
+    row.evidence = {**(row.evidence or {}), "trigger":observation, "targets":members, "exit_triggered":True}
     if portion:
         row.evidence = {**row.evidence, "portion": portion}
     if pending_entries:
@@ -342,6 +345,11 @@ def advance(db,acct,plan,spec,step,row, *, reconcile_only=False):
         if step.portions:
             part = row.evidence["portion"]
             key = digest([acct.id, part["scope"], part["number"], pid])
+        attempts = item.get("prior_commands", [])
+        if attempts:
+            key = digest([key, attempts[-1]])
+        if item.get("review"):
+            deadline = min(spec.expires_at, item["retry_deadline"])
         child = "flat_"+key[:32]
         cmd = db.scalar(select(m.Command).where(m.Command.plan_id==plan.id,
             m.Command.version==plan.approved_version,m.Command.step_id==child))
@@ -383,7 +391,9 @@ def advance(db,acct,plan,spec,step,row, *, reconcile_only=False):
             fail("POSITION_CHANGED","实际减仓量与触发时不符")
         cmd = register(db,acct,plan,spec,step.model_copy(update={"intent":intent}),payload,at=now_ms(),
             request_id="batch:"+key,command_step=child,intent_hash=key,deadline=deadline,
-            evidence={"parent_step":step.id,"position_id":pid,"trigger_evidence":row.evidence["trigger"]})
+            evidence={"parent_step":step.id,"position_id":pid,"trigger_evidence":row.evidence["trigger"],
+                      **({"retry_of":attempts[-1] if attempts else None,"review":item["review"],
+                          "review_price":item["review_price"]} if item.get("review") else {})})
         item.update(command_id=cmd.id,state=cmd.state)
         save_progress()
         return True
@@ -421,7 +431,13 @@ def process(db,acct,plan,spec, *, selected=None, observation=None):
                     from .portions import suspend
                     suspend(db, acct, plan, step, error.code)
                     continue
-                plan.state="stopped"
+                if row and step.exit_window_seconds:
+                    row.evidence = {**row.evidence,"consumed":True,"exit_triggered":False,
+                                    "exit_interrupted":True,"reason":error.code}
+                    if plan.state=="active":
+                        plan.state="paused_entries"
+                else:
+                    plan.state="stopped"
                 event(db,acct,"management_blocked",{"step_id":step.id,"reason":error.code},plan_id=plan.id)
             return True
     return False

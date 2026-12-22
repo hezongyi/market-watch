@@ -45,7 +45,7 @@ def compatible_entry(ctx, operation):
 
     @wraps(operation)
     def checked(db, acct, q):
-        if not ctx.entry_v2:
+        if not ctx.entry_v2 or not getattr(ctx,"exit_v2",False):
             specs = []
             if getattr(q, "spec", None):
                 specs.append(q.spec.model_dump())
@@ -53,7 +53,11 @@ def compatible_entry(ctx, operation):
                 plan = service.plan(db, acct, q.plan_id)
                 for version in {plan.version, plan.approved_version} - {None}:
                     specs.append(db.get(m.Revision, (plan.id, version)).spec)
-            if any((step.get("condition") or {}).get("signal") or
+            if not getattr(ctx,"exit_v2",False) and any(
+                    step.get("exit_window_seconds") or step.get("group_key")
+                    for spec in specs for step in [*spec["steps"], *((spec.get("management_rules") or {}).get("rules") or [])]):
+                fail("CLIENT_UPDATE_REQUIRED","请更新应用后再操作此平仓规则")
+            if not ctx.entry_v2 and any((step.get("condition") or {}).get("signal") or
                    step["intent"].get("entry_policy") == "candle_capture_v2"
                    for spec in specs for step in spec["steps"]):
                 fail("CLIENT_UPDATE_REQUIRED", "请更新应用后再操作此入场规则")
@@ -65,7 +69,8 @@ def router(authenticated):
     def mobile_context(request: Request, _csrf=Depends(authenticated)):
         # The personal app has one authenticated subject; its explicit Grant is
         # still required per bound demo account and is created by the operator CLI.
-        return SimpleNamespace(agent_id="mobile-session", entry_v2=request.headers.get("X-OMS-Entry") == "2")
+        return SimpleNamespace(agent_id="mobile-session", entry_v2=request.headers.get("X-OMS-Entry") == "2",
+                               exit_v2=request.headers.get("X-OMS-Exit") == "2")
 
     routes = APIRouter(prefix="/api/trading", dependencies=[Depends(authenticated)])
 
@@ -245,6 +250,16 @@ def router(authenticated):
 
         return invoke(lambda db: service.idempotent(db, service.account(
             db, q.account_id, ctx, write=True, allow_unknown=True), q, compatible_entry(ctx, approve)))
+
+    @routes.post("/portion-review")
+    def portion_review(q: s.RetryReview, ctx=Depends(mobile_context)):
+        from .portion_retry import review
+        return invoke(lambda db: review(db, service.account(db, q.account_id, ctx, write=True), q))
+
+    @routes.post("/portion-retry")
+    def portion_retry(q: s.RetryApproval, ctx=Depends(mobile_context)):
+        from .portion_retry import approve_retry
+        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True), q, approve_retry))
 
     @routes.post("/approve")
     def approve(q: s.ApprovePlan, ctx=Depends(mobile_context)):

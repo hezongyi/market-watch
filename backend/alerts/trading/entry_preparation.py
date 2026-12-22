@@ -84,7 +84,8 @@ def review(db, acct, row, *, estimate=True):
 
     revision, spec = latest(db, row)
     kind = mode(spec)
-    result = dict(plan_id=row.id, version=row.version, digest=revision.digest, issues=[], steps=[], immediate=[],
+    from .portions import queue_review
+    result = dict(**queue_review(spec), plan_id=row.id, version=row.version, digest=revision.digest, issues=[], steps=[], immediate=[],
                   summary=revision.spec)
     try:
         if not kind or row.state != "draft" or row.approved_version is not None:

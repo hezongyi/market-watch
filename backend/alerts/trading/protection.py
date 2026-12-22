@@ -259,7 +259,7 @@ def inherit_progress(db, plan, spec, previous):
     db.flush()
     for step in spec.steps:
         old = by_id.get(step.rule_id)
-        if not old or not (step.portions or step.condition.kind in {"protection_v1","boundary_v1"}):
+        if not old or not (step.portions or step.exit_window_seconds or step.condition.kind in {"protection_v1","boundary_v1"}):
             continue
         row = db.get(m.ConditionState, (*previous, old.id))
         if not row:
@@ -272,7 +272,7 @@ def inherit_progress(db, plan, spec, previous):
         data = row.evidence
         if data.get("portion") and not data.get("consumed"):
             fail("RECONCILIATION_REQUIRED","分批退出仍待核实")
-        fields = {k:data[k] for k in ("extreme","trail","boundary","consumed","confirmed","portion","targets",
+        fields = {k:data[k] for k in ("extreme","trail","boundary","drawdown","checked_close","consumed","confirmed","portion","targets",
                                       "command_id","reason") if k in data}
         if not fields:
             continue
