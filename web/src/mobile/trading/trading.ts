@@ -58,7 +58,8 @@ export type Spec = { management_rules?:ManagementRules; idea?:string; group_exte
   schema_version?: number; attached?: {ticket:string; symbol:string}; title: string; entry_deadline?: number | null; expires_at: number; max_account_risk_usd: string; notify_ntfy?: boolean; steps: Step[] };
 export type Command = { id: string; step_id: string; state: string; result?: Record<string, unknown> | null; payload: Intent };
 export type ExitProgress = {ticket:string;state?:string;lots:string;close_lots?:string;confirmed?:boolean;command_id?:string};
-export type RuleFact = {price_places?:number; close_lots?:string; quantity_issue?:string; step_id:string;ticket?:string;position_id:string;module:string;state:string;label:string;entry:string;initial_sl?:string;
+export type RuleFact = {defensive?:boolean;portion?:{number:number;count:number;verified_at:number;progress?:Record<"confirmed"|"pending"|"failed"|"unsent",string>};boundary?:{armed?:number;expired?:boolean};
+  price_places?:number; close_lots?:string; quantity_issue?:string; step_id:string;ticket?:string;position_id:string;module:string;state:string;label:string;entry:string;initial_sl?:string;
   trigger_kind?:string; exit_condition?:ManagedExitTrigger; current_tp?:string;
   targets?:ExitProgress[]; trail?:{state:string;bar_end?:number;stop?:string;previous_sl?:string;reason?:string};
   side:string;comparison:string;level:string;quote?:string;observed_at?:number;progress_r?:string;reason?:string;command_id?:string};

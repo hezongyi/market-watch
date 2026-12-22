@@ -69,7 +69,7 @@ def fill(db, cmd, order, *, snapshot=None):
         if revision.spec.get("group_budget_usd") and revision.spec.get("max_adds"):
             group.budget=dict(max_adds=revision.spec["max_adds"],group_budget_usd=revision.spec["group_budget_usd"])
         evidence=dict(consumed=True,confirmed=True,filled=True,anchor=order,command_id=cmd.id,
-                      position_id=pos.id,ticket=pos.ticket)
+                      portion_basis=order["lots"],position_id=pos.id,ticket=pos.ticket)
         alias = run.evidence.get("capture_parent", cmd.step_id)
         state=db.get(m.ConditionState,(cmd.plan_id,cmd.version,alias))
         if state:

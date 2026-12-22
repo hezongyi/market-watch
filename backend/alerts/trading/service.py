@@ -605,8 +605,12 @@ def plan_view(db, row, *, with_broker_review=True):
                         "initial_sl": anchor.get("risk_sl", anchor["sl"]), "lots": anchor["lots"]}
             if with_broker_review:
                 from .revisions import rule_details
+                ids = {c.evidence["position_id"] for c in conditions if c.evidence.get("position_id")}
+                closed = set(db.scalars(select(m.Position.id).where(
+                    m.Position.account_id == row.account_id, m.Position.id.in_(ids),
+                    m.Position.status == "closed"))) if ids - {p.id for p in owned} else set()
                 review["rules"] = rule_details(row, approved.spec, commands, conditions, owned,
-                    account_row.snapshot or {}, review["broker_review"])
+                    account_row.snapshot or {}, review["broker_review"], closed)
         elif pending_entry:
             first, entry_cmd, evidence = pending_entry
             order = entry_cmd.result["order"]

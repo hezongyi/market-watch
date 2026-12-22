@@ -361,6 +361,10 @@ def process(db,acct,plan,spec, *, selected=None, observation=None):
         row = db.get(m.ConditionState,(plan.id,plan.approved_version,step.id))
         if row and row.evidence.get("consumed"):
             continue
+        if step.portions:
+            from .portions import blocked
+            if blocked(db, plan, spec):
+                continue
         if step != selected and not (row and row.evidence.get("exit_triggered")):
             continue
         try:
@@ -374,6 +378,10 @@ def process(db,acct,plan,spec, *, selected=None, observation=None):
             if row and error.code == "EXIT_WINDOW_MISSED":
                 row.evidence = {**row.evidence, "reason": error.code, "window_missed": True}
             if error.code not in {"QUOTE_STALE","SPREAD_LIMIT","DEPENDENCY_PENDING"}:
+                if step.portions:
+                    from .portions import suspend
+                    suspend(db, acct, plan, step, error.code)
+                    continue
                 plan.state="stopped"
                 event(db,acct,"management_blocked",{"step_id":step.id,"reason":error.code},plan_id=plan.id)
             return True

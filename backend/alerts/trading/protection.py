@@ -168,6 +168,11 @@ def candidate(db, acct, plan, step, pos, order, rule, identity, at):
                     facts["extreme"] = str(best)
             if armed:
                 start = armed.payload["observed_at"]
+                if policy.mode in {"lock", "cost"}:
+                    observed = start
+                    facts.update(armed.payload)
+                    if at >= observed + 30000:
+                        fail("EXIT_WINDOW_MISSED", "一次保护已超过执行期限")
         if policy.mode == "candle":
             source = trigger.candle
             if policy.once_at:

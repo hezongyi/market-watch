@@ -426,7 +426,7 @@ def accept_batch(db, acct, plan, revision, check):
             pos.anchor = external_anchor(order, spec.external[alias])
             revisions.owner(db, acct, pos.id).handoff_id = batch
         db.add(m.ConditionState(plan_id=plan.id, version=plan.version, step_id=alias,
-            evidence=dict(anchor=pos.anchor, position_id=pos.id, ticket=pos.ticket, filled=True,
+            evidence=dict(anchor=pos.anchor, portion_basis=pos.remaining_lots, position_id=pos.id, ticket=pos.ticket, filled=True,
                           confirmed=True, consumed=True, handoff_id=batch)))
         event(db, acct, "position_received", dict(handoff_id=batch, from_plan=item["from_plan"],
             position_id=pos.id, ticket=pos.ticket), plan_id=plan.id)

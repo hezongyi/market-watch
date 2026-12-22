@@ -71,6 +71,11 @@ def register(db, acct, plan, spec, step, payload, *, at, request_id, command_ste
         target = next(o for o in acct.snapshot["orders"] if o["ticket"] == payload["ticket"])
         payload = {**payload, "expected_identity": digest([target["ticket"], target["order_type"],
                    target.get("open_time") or target["broker_time"]])}
+        if payload["action"] == "close" and spec.schema_version == 2 and Decimal(payload["lots"]) < Decimal(target["lots"]):
+            evidence = {**evidence, "expected_remainder": {
+                "lots": str(Decimal(target["lots"]) - Decimal(payload["lots"])),
+                **{k: target[k] for k in ("sl", "tp", "open_price", "symbol", "order_type")},
+            }}
         if payload["action"] == "modify" and spec.schema_version == 2:
             evidence = {**evidence, "expected_modification": {
                 "ticket": target["ticket"], "status": target["status"], "lots": target["lots"],

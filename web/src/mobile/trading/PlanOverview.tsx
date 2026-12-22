@@ -14,7 +14,7 @@ const modules = [
   ["entry","入场",LogIn],["protection","保护",ShieldCheck],["add","加仓",Layers],["exit","平仓",LogOut],
 ] as const;
 const labels:Record<string,string> = {...phases,completed:"已完成",waiting:"等待中",paused:"已暂停",
-  deferred:"等待前置",stale:"报价过期",unverified:"待核对",interrupted:"已中断"};
+  queued:"排队中",skipped:"仓位已平 · 未触发",deferred:"等待前置",stale:"报价过期",unverified:"待核对",interrupted:"已中断"};
 function status(rule:RuleFact) {
   if(rule.quantity_issue)return "手数待核对";
   if(rule.reason==="MANUAL_REDUCTION")return "手工减仓已停用";
@@ -41,7 +41,7 @@ type Navigate = (page: PlanPage, query?: URLSearchParams) => void;
 type Props = { cached?: boolean; onAdd?(): void; disabled: boolean; plan: Plan; currency: string; navigate: Navigate; rulesOnly?: boolean };
 
 export function ruleQuery(rule: RuleFact) {
-  const params = new URLSearchParams({ step: rule.step_id, module: rule.module });
+  const params = new URLSearchParams({ step: rule.step_id, module: rule.defensive ? "protection" : rule.module });
   if (rule.position_id) params.set("position", rule.position_id);
   else if (rule.ticket) params.set("ticket", rule.ticket);
   return params;
@@ -54,6 +54,19 @@ export function waitingRules(plan: Plan) {
 }
 
 export function ruleCondition(rule: RuleFact) {
+  const config = rule.exit_condition;
+  const boundary = config?.boundary;
+  if (boundary) {
+    const basis = {trend:"趋势线",price:boundary.price,sma9_v1:"SMA9"}[boundary.basis];
+    const mode = {touch:"触及",cross:"穿越",close:"收盘确认",retest:"收盘确认后回踩"}[boundary.confirmation];
+    return [config.candle?.timeframe, basis, boundary.direction==="above"?"向上":"向下", mode,
+      rule.boundary?.expired?"等待已到期":rule.boundary?.armed && rule.state==="waiting"?"等待回踩":null].filter(Boolean).join(" · ");
+  }
+  if (config?.protection) {
+    const p = config.protection;
+    return [config.candle?.timeframe, {immediate:"立即启动",above:"价格 ≥",below:"价格 ≤",r:"达到"}[p.start],
+      rule.level, p.mode==="candle" && ("偏移 "+(p.offset??0)),p.atr && p.atr+" × ATR"].filter(Boolean).join(" · ");
+  }
   if (rule.trigger_kind) return [rule.exit_condition?.candle?.timeframe, triggerNames[rule.trigger_kind],
     rule.level, rule.exit_condition?.execute_at && displayTime(rule.exit_condition.execute_at),
     rule.exit_condition?.after_bars && `第 ${rule.exit_condition.after_bars} 根`].filter(Boolean).join(" · ");
@@ -63,8 +76,26 @@ export function ruleCondition(rule: RuleFact) {
 export function ruleAction(rule: RuleFact, plan: Plan) {
   if (!rule.targets?.length) return rule.close_lots ? "平仓 " + displayDecimal(rule.close_lots, 2) + " 手" : describe(rule, plan);
   const quantities = rule.targets.map(item => item.close_lots == null ? NaN : Number(item.close_lots));
-  return "整组平仓 · " + rule.targets.length + " 笔" +
+  return (rule.portion ? rule.label : "整组平仓") + " · " + rule.targets.length + " 笔" +
     (quantities.every(Number.isFinite) ? " · " + displayDecimal(quantities.reduce((sum, lots) => sum + lots, 0).toFixed(10), 2) + " 手" : "");
+}
+
+function portionSummary(rule:RuleFact) {
+  const progress=rule.portion?.progress;
+  if(!progress)return null;
+  const names={confirmed:"已平",pending:"待核对",failed:"未成交",unsent:"未发送"};
+  return (Object.keys(names) as (keyof typeof names)[]).filter(k=>Number(progress[k])>0)
+    .map(k=>names[k]+" "+displayDecimal(progress[k],2)+" 手").join(" · ");
+}
+
+export function PortionList({plan,navigate}:Pick<Props,"plan"|"navigate">) {
+  const allocations=(plan.rules??[]).filter(r=>r.portion).sort((a,b)=>a.portion!.number-b.portion!.number);
+  if(!allocations.length)return null;
+  return <section className="group" aria-label="分批进度">
+    {allocations.map(rule=><button key={rule.step_id} className="row" onClick={()=>navigate("rule",ruleQuery(rule))}>
+      <span><b>{rule.label} · {status(rule)}</b><br/><small>{portionSummary(rule)}</small></span><ChevronRight size={16}/>
+    </button>)}
+  </section>;
 }
 
 export function PlanDetailLinks({version,navigate}:{version:number;navigate:Props["navigate"]}) {
@@ -130,7 +161,7 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
       <small>当前 v{plan.approved_version}</small>}</div>
     <section className="group">
       {modules.map(([key,title,Icon])=>{
-        const items=rows.filter(r=>r.module===key);
+        const items=rows.filter(r=>(r.defensive ? "protection" : r.module)===key);
         const rule=items.find(r=>r.state==="waiting")??items[0];
         const entry=key==="entry";
         const identity = plan.managed_positions?.find(item => item.ticket === ticket);
@@ -166,7 +197,7 @@ export function PlanRuleDetail({ plan, params, navigate }: { plan: Plan; params:
   const order = plan.broker_review?.orders.find(item => item.ticket === ticket);
   const rules = (plan.rules ?? []).filter(rule =>
     (!positionId && !ticket || rule.position_id === positionId || rule.ticket === ticket) &&
-    (!module || rule.module === module) && (!step || rule.step_id === step));
+    (!module || (rule.defensive ? "protection" : rule.module) === module) && (!step || rule.step_id === step));
   const matching = (plan.approved_spec ?? plan.spec).steps.filter(item => item.id === step);
   const title = modules.find(([name]) => name === module)?.[1] ?? "计划规则";
   const px = (value: string, rule: RuleFact) => displayDecimal(value, rule.price_places ?? 0);
@@ -180,6 +211,8 @@ export function PlanRuleDetail({ plan, params, navigate }: { plan: Plan; params:
       <h3>{ruleAction(rule, plan)}</h3><p>{status(rule)}</p>
       <dl className="mobile-facts">
         {fact("触发条件", ruleCondition(rule))}
+        {fact("核实时间", rule.portion && displayTime(rule.portion.verified_at))}
+        {fact("分批进度", portionSummary(rule))}
         {fact("观测报价", rule.quote && px(rule.quote, rule))}
         {fact("报价时间", rule.observed_at ? displayTime(rule.observed_at, true) : undefined)}
         {fact("实际入场", rule.entry && px(rule.entry, rule))}
@@ -189,7 +222,7 @@ export function PlanRuleDetail({ plan, params, navigate }: { plan: Plan; params:
         {fact("本次保护价", rule.trail?.stop)}
         {fact("数量", rule.quantity_issue ? "减仓量或余仓待核对" : rule.close_lots && "按当前余量预计平仓 " + displayDecimal(rule.close_lots, 2) + " 手")}
       </dl>
-      {rule.targets?.map(target => <p key={target.ticket}>#{target.ticket} · {target.close_lots != null ? "预计平仓 " + displayDecimal(target.close_lots, 2) + " 手" : "等待核对数量"}</p>)}
+      {rule.targets?.map(target => <p key={target.ticket}>#{target.ticket} · {target.close_lots != null ? (target.confirmed ? "已平 " : ["rejected","expired"].includes(target.state??"") ? "未成交 " : target.command_id ? "待核对 " : "预计平仓 ") + displayDecimal(target.close_lots, 2) + " 手" : "等待核对数量"}</p>)}
       {rule.command_id && <Button variant="outline" onClick={() => navigate("event", new URLSearchParams({command: rule.command_id!}))}>查看原指令</Button>}
     </section>)}
     {!rules.length && matching.map(item => <section className="plan-detail-card" key={item.id}>

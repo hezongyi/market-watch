@@ -433,7 +433,7 @@ def apply(db, acct, plan, q):
             continue
         evidence = dict(consumed=True, confirmed=True, command_id=item["command_id"])
         if item["module"] == "entry":
-            evidence.update(anchor=anchor, filled=True, position_id=pos.id, ticket=order["ticket"])
+            evidence.update(anchor=anchor, portion_basis=pos.remaining_lots, filled=True, position_id=pos.id, ticket=order["ticket"])
         db.add(m.ConditionState(plan_id=plan.id, version=plan.version, step_id=item["step_id"], evidence=evidence))
         run = db.scalar(select(m.RuleRun).where(m.RuleRun.command_id == item["command_id"]))
         if run:
@@ -532,7 +532,7 @@ def level_details(anchor, step):
     return {"side": "Bid" if buy else "Ask", "comparison": "≥" if above else "≤", "level": format(target, "f")}
 
 
-def rule_details(plan, spec, commands, conditions, owned, snapshot, review):
+def rule_details(plan, spec, commands, conditions, owned, snapshot, review, closed=frozenset()):
     from .domain import FRESH_MS
     from .exits import fractional_lots
     from .managed_exit import supported
@@ -551,6 +551,7 @@ def rule_details(plan, spec, commands, conditions, owned, snapshot, review):
         binding = evidence.get(alias,{})
         if binding.get("transferred_to") or not binding.get("anchor"):
             continue
+        flat = all(evidence.get(key, {}).get("position_id") in closed for key in (step.targets or [alias]))
         reference = binding["anchor"]
         pos = positions.get(binding.get("position_id"))
         ticket = pos.ticket if pos else None
@@ -598,10 +599,15 @@ def rule_details(plan, spec, commands, conditions, owned, snapshot, review):
         if step.portions:
             label = f"平 1 份 · 共 {step.portions} 份"
             if part := fact.get("portion"):
-                fields["portion"] = part
+                from .portions import progress
+                fields["portion"] = {**part, "progress": progress(part, fact.get("targets", []), by_id)}
                 label = f"第 {part['number']}/{part['count']} 份"
                 if not fact.get("consumed"):
-                    state = "executing"
+                    state = "executing" if fact.get("targets") else "queued"
+            elif flat and state == "unverified" and not fact.get("exit_triggered") and not cmd:
+                state = "skipped"
+            if fact.get("portion_blocked"):
+                state = "interrupted"
         if step.defensive:
             fields["defensive"] = True
         if fact.get("trail"):
@@ -610,10 +616,19 @@ def rule_details(plan, spec, commands, conditions, owned, snapshot, review):
             if modification:
                 trail["state"] = modification.state
                 if modification.state == "succeeded":
-                    broker = (modification.result or {}).get("order")
-                    trail["state"] = ("confirmed" if order and broker and review["complete"]
-                        and not snapshot.get("reconcile_next_snapshot") and order_hash(order) == order_hash(broker)
-                        else "unverified")
+                    result = modification.result or {}
+                    broker = result.get("order")
+                    same_position = trail.get("position_id") == binding.get("position_id") and bool(binding.get("position_id"))
+                    verified = (same_position and result.get("snapshot_confirmed_at") and broker
+                                and trail.get("stop") and Decimal(broker["sl"]) == Decimal(trail["stop"]))
+                    live = (order and broker and review["complete"] and not snapshot.get("reconcile_next_snapshot")
+                            and (order_hash(order) == order_hash(broker) or
+                                 (verified and Decimal(order["sl"]) > 0 and
+                                  (Decimal(order["sl"]) - Decimal(broker["sl"])) *
+                                  (1 if reference["order_type"] == "buy" else -1) >= 0)))
+                    trail["state"] = "confirmed" if live or (flat and verified) else "unverified"
+                    if flat and verified:
+                        state = "completed"
                 if trail["state"] in {"rejected", "expired", "unknown", "unverified"}:
                     state = trail["state"]
             fields["trail"] = trail
@@ -646,7 +661,9 @@ def rule_details(plan, spec, commands, conditions, owned, snapshot, review):
             state="stale"
         rows.append(dict(step_id=step.id, rule_id=step.rule_id, state=state, label=label,
                          ticket=ticket,position_id=binding.get("position_id"),module=step.module,
-                         reason=fact.get("reason") or fact.get("waiting_reason"),entry=reference["open_price"],
+                         reason=("POSITION_CLOSED" if state == "skipped" else
+                                 None if flat and state == "completed" else
+                                 fact.get("reason") or fact.get("waiting_reason")),entry=reference["open_price"],
                          initial_sl=reference.get("risk_sl",reference["sl"]),
                          command_id=cmd.id if cmd else fact.get("command_id"), **fields))
     return rows

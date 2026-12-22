@@ -7,7 +7,7 @@ import PlanHoldings from "./PlanHoldings";
 import { confirmInitial } from "./trading";
 import ManualReview, { requiresImpactCheck } from "./ManualReview";
 import type { ManualImpact, PendingAmendment, TradingSession } from "./trading";
-import PlanOverview, { PlanDetailLinks, PlanRuleDetail } from "./PlanOverview";
+import PlanOverview, { PlanDetailLinks, PlanRuleDetail, PortionList } from "./PlanOverview";
 import ExitReceipts from "./ExitReceipts";
 import PlanTemplates from "./PlanTemplates";
 import { useEffect, useRef, useState } from "react";
@@ -360,7 +360,8 @@ export default function TradingPlanSheet({ cached,online,page,params,footer,sour
   if (page === "event") return <PlanEventDetail plan={plan} params={params} openPlan={openPlan} />;
   if (page === "rules") return <div className="mobile-trading plan-sheet">
     {overview ? <PlanOverview cached={cached} plan={plan} currency={currency} navigate={navigate} disabled={true} rulesOnly />
-      : <section className="plan-detail-card"><PlanSummary spec={plan.approved_spec ?? plan.spec} showTitle={false} /></section>}
+      : <><section className="plan-detail-card"><PlanSummary spec={plan.approved_spec ?? plan.spec} showTitle={false} /></section>
+          {!!plan.rules?.length && <PlanRuleDetail plan={plan} params={new URLSearchParams()} navigate={navigate} />}</>}
   </div>;
 
   if(page === "timeline")return <div className="mobile-trading plan-sheet plan-sheet-subpage plan-process">
@@ -371,6 +372,7 @@ export default function TradingPlanSheet({ cached,online,page,params,footer,sour
     <PlanWatchTimeline plan={plan} openEvent={id => navigate("event", new URLSearchParams({id}))}
       openRule={query => navigate("rule", query)} openRules={() => navigate("rules")} />
     <div className="oms-overview plan-process-links">
+      <PortionList plan={plan} navigate={navigate}/>
       <section className="group">
         <button className="row" onClick={() => navigate("rules")}><ListChecks size={19}/><span><b>全部计划规则</b></span><small>按持仓查看</small><ChevronRight size={16}/></button>
       </section>

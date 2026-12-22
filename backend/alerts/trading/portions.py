@@ -65,11 +65,13 @@ def reserve(db, acct, plan, spec, hits, at):
         return
     first = hits[0][0]
     positions = {}
+    approved = {}
     for alias in first.targets:
         state = db.get(m.ConditionState, (plan.id, plan.approved_version, alias))
         if not state or not state.evidence.get("position_id") or state.evidence.get("transferred_to"):
             return
         positions[alias] = state.evidence["position_id"]
+        approved[positions[alias]] = state.evidence.get("portion_basis")
     members = sorted(positions.values())
     if len(set(members)) != len(members):
         fail("MANAGEMENT_CONFLICT", "重复分批持仓")
@@ -89,7 +91,7 @@ def reserve(db, acct, plan, spec, hits, at):
         pos = db.get(m.Position, pid)
         if not grant or grant.plan_id != plan.id or grant.version != plan.approved_version or pos.status == "closed":
             fail("MANAGEMENT_CONFLICT", "须核实分批范围和管理权")
-        baseline.setdefault(pid, pos.remaining_lots)
+        baseline.setdefault(pid, approved[pid] or pos.remaining_lots)
     schedule = {pid: quantities(Decimal(lots), first.portions, rule) for pid, lots in baseline.items()}
     index = {s.id: i for i, s in enumerate(spec.steps)}
     for step, hit in sorted(hits, key=lambda pair: (
@@ -124,6 +126,8 @@ def next_reserved(db, plan, spec):
         if not step.portions:
             continue
         row = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
+        if row and row.evidence.get("portion_blocked"):
+            return None
         if row and not row.evidence.get("consumed") and (part := row.evidence.get("portion")):
             pending.append((part["number"], step, part["trigger"]))
     return min(pending, key=lambda p:p[0])[1:] if pending else None
@@ -137,6 +141,8 @@ def collect(db, acct, plan, spec, at):
     from .market_basis import level_quote
     from .position_watch import level_observation
 
+    if blocked(db, plan, spec):
+        return
     hits = []
     revision = db.get(m.Revision, (plan.id, plan.approved_version))
     for step in spec.steps:
@@ -176,3 +182,38 @@ def collect(db, acct, plan, spec, at):
             if error.code not in {"QUOTE_STALE", "SOURCE_NOT_READY", "ANALYSIS_INPUT_PENDING", "EXIT_WINDOW_MISSED"}:
                 raise
     reserve(db, acct, plan, spec, hits, at)
+
+def blocked(db, plan, spec):
+    return any(step.portions and (row := db.get(m.ConditionState, (plan.id, plan.approved_version, step.id)))
+               and row.evidence.get("portion_blocked") for step in spec.steps)
+
+
+def suspend(db, acct, plan, step, reason):
+    """Keep independent stops running while fencing this allocation and new exposure."""
+    from .service import event
+
+    row = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
+    if not row:
+        row = m.ConditionState(plan_id=plan.id, version=plan.approved_version, step_id=step.id, evidence={})
+        db.add(row)
+    row.evidence = {**row.evidence, "portion_blocked": True, "reason": reason}
+    if plan.state == "active":
+        plan.state = "paused_entries"
+    event(db, acct, "portion_blocked", {"reason": reason, "step_id": step.id}, plan_id=plan.id,
+          key=f"portion-blocked:{plan.id}:{plan.approved_version}:{step.id}")
+    db.flush()
+
+
+def progress(part, targets, commands):
+    totals = dict(confirmed=Decimal(0), pending=Decimal(0), failed=Decimal(0))
+    for target in targets:
+        cmd = commands.get(target.get("command_id"))
+        if target.get("confirmed") and (not cmd or cmd.state == "succeeded"):
+            bucket = "confirmed"
+        elif cmd:
+            bucket = "failed" if cmd.state in {"expired", "rejected"} else "pending"
+        else:
+            continue
+        totals[bucket] += Decimal(target["close_lots"])
+    totals["unsent"] = sum(map(Decimal, part["amounts"].values())) - sum(totals.values())
+    return {key:format(value,"f") for key,value in totals.items()}

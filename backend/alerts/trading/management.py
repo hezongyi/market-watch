@@ -280,7 +280,7 @@ def tick(db, acct):
         evidence = state.evidence if state else {}
         reason = evidence.get("input_waiting") or "EXECUTION_NOT_READY"
         record(db, plan, reason=reason)
-    from .portions import collect, next_reserved
+    from .portions import collect, next_reserved, suspend
     for plan in plans:
         if plan.state not in {"active", "paused_entries"}:
             continue
@@ -291,9 +291,11 @@ def tick(db, acct):
             spec = PlanSpec.model_validate(revision.spec)
             if at < spec.expires_at:
                 collect(db, acct, plan, spec, at)
-        except (ValidationError, CapabilityError) as error:
+        except CapabilityError as error:
+            suspend(db, acct, plan, next(s for s in spec.steps if s.portions), error.code)
+        except ValidationError:
             plan.state = "stopped"
-            event(db, acct, "management_blocked", {"reason":getattr(error,"code","invalid_approved_version")},
+            event(db, acct, "management_blocked", {"reason":"invalid_approved_version"},
                   plan_id=plan.id)
     if blocked:
         if inflight_id and not execution_blocked and not unknown:
@@ -329,7 +331,7 @@ def tick(db, acct):
             has_frozen_exit = any(
                 step.targets and (state := db.get(
                     m.ConditionState, (plan.id, plan.approved_version, step.id)))
-                and state.evidence.get("exit_triggered") and not state.evidence.get("consumed")
+                and state.evidence.get("exit_triggered") and not state.evidence.get("portion_blocked") and not state.evidence.get("consumed")
                 for step in spec.steps)
             if has_frozen_exit and plan.state in {"active", "paused_entries", "expiring"}:
                 if acct.snapshot.get("reconcile_next_snapshot"):

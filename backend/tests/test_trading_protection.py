@@ -78,7 +78,8 @@ def test_portions():
         parts(".02")
 
 
-def test_portion_execution(database, account_id, monkeypatch, tmp_path):
+@pytest.mark.parametrize("loss", [None, "sl", "tp"])
+def test_portion_execution(database, account_id, monkeypatch, tmp_path, loss):
     from alerts import history_retention
     from alerts.trading import models as m
     from sqlalchemy import select
@@ -104,6 +105,21 @@ def test_portion_execution(database, account_id, monkeypatch, tmp_path):
             management.tick(db, acct)
             assert len(list(db.scalars(select(m.Event).where(m.Event.kind=="portion_reserved")))) == (2 if i==0 else 3)
         terminal = MockTerminal(tmp_path/"batch.db", initial)
+        if loss:
+            from alerts.trading.schemas import Receipt
+            with database.begin() as db:
+                acct = service.account(db, account_id)
+                frame = bridge.dispatch(db, acct, 1)
+                data = terminal.execute(frame)
+                terminal.close()
+                data["evidence"]["remaining_order"][loss] = "1.02000"
+                bridge.receipt(db, acct, 1, Receipt.model_validate(data))
+                cmd = db.scalar(select(m.Command))
+                assert cmd.state == "unknown"
+                assert cmd.result["confirmation_violations"] == ["remainder_protection_mismatch"]
+                management.tick(db, acct)
+                assert not bridge.dispatch(db, acct, 1)
+            return
         frame, _ = roundtrip(database, account_id, terminal)
         totals.append(Decimal(frame["payload"]["lots"]))
         terminal.close()
@@ -113,6 +129,12 @@ def test_portion_execution(database, account_id, monkeypatch, tmp_path):
         management.tick(db, acct)
         assert not bridge.dispatch(db, acct, 1)
         assert not [p for p in db.scalars(select(m.Position)) if p.status!="closed"]
+        rules = service.plan_view(db, db.scalar(select(m.Plan)))["rules"]
+        assert [r["state"] for r in rules] == ["completed"]*3 + ["skipped"]*2
+        assert all(r["reason"] == "POSITION_CLOSED" for r in rules[3:])
+        assert [Decimal(r["portion"]["progress"]["confirmed"]) for r in rules[:3]] == [
+            Decimal(".23"), Decimal(".23"), Decimal(".24")]
+        assert not any(Decimal(r["portion"]["progress"]["pending"]) for r in rules[:3])
 
 
 def test_sma9_admission(database,account_id):
@@ -207,3 +229,49 @@ def test_all_first_three_permutations(database, account_id, monkeypatch):
                 events = db.scalars(select(m.Event).where(m.Event.kind=="portion_reserved").order_by(m.Event.source_key))
                 assert [e.payload["rule_id"] for e in events] == [s.rule_id for s in seq]
                 savepoint.rollback()
+
+def test_progress_counts_only_confirmed_fills():
+    from types import SimpleNamespace
+
+    from alerts.trading.portions import progress
+
+    part = {"amounts":{"a":"0.10","b":"0.13"}}
+    commands = {"a":SimpleNamespace(state="succeeded"), "b":SimpleNamespace(state="unknown")}
+    targets = [dict(close_lots="0.10",command_id="a",confirmed=True), dict(close_lots="0.13",command_id="b")]
+    result = progress(part,targets,commands)
+    assert result["confirmed"] == "0.10" and result["pending"] == "0.13"
+    commands["b"].state = "rejected"
+    assert progress(part,targets,commands)["failed"] == "0.13"
+    assert progress(part,targets[:1],commands)["unsent"] == "0.13"
+
+
+def test_expired_reservation_keeps_independent_protection(database, account_id, monkeypatch):
+    from alerts import history_retention
+    from alerts.trading import models as m
+    from alerts.trading import portions
+    from alerts.trading.schemas import PlanSpec
+
+    monkeypatch.setattr(history_retention, "lock_reference_values", lambda *a, **k: None)
+    monkeypatch.setattr(market_basis, "sources", lambda db, acct, symbols: {
+        "EURUSD": dict(composite_id="mt4-btc:test", revision_id="rev", calendar="utc0")})
+    monkeypatch.setattr(market_basis, "reference_quote", lambda db, acct, sym, binding, at: acct.snapshot["quotes"][sym])
+    steps = [dict(id="part", module="exit", portions=3, trigger="p0", targets=["p0"],
+                  exit_scope="selected_positions", condition=dict(kind="at_or_above",source="mt4_r_v1",threshold="1"),
+                  intent=action("p0",action="close")),
+             dict(id="protect", module="protection",
+                  condition=dict(kind="protection_v1", source="managed_exit_v1", threshold="2",
+                                 managed_exit=dict(protection=dict(mode="lock",start="r",lock_r="0.5"))),
+                  intent=action("p0", action="modify", sl_policy="confirmed_trail_v1"))]
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        _, q = install(db, acct, [position("10", "0.30")], steps)
+        plan = service.plan(db, acct, q.plan_id)
+        rev = db.get(m.Revision,(plan.id,1))
+        spec = PlanSpec.model_validate(rev.spec)
+        old = rev.approved_at-60000
+        portions.reserve(db,acct,plan,spec,[(spec.steps[0],{"observed_at":old})],old)
+        management.tick(db,acct)
+        assert plan.state == "paused_entries" and portions.blocked(db,plan,spec)
+        quote(acct,"1.09400")
+        management.tick(db,acct)
+        assert bridge.dispatch(db,acct,1)["payload"]["action"] == "modify"

@@ -340,6 +340,20 @@ def receipt(db, acct, generation, body):
             event(db, acct, "command_unknown", {"reason": "cancellation_not_confirmed"},
                   key=f"command:{cmd.id}:confirmation", command_id=cmd.id, plan_id=cmd.plan_id)
             return
+        if action == "close":
+            run = db.scalar(select(m.RuleRun).where(m.RuleRun.command_id == cmd.id))
+            expected = run.evidence.get("expected_remainder") if run else None
+            rest = body.evidence.get("remaining_order")
+            if expected and (not rest or rest.get("status") != "position"
+                    or not rest.get("ticket") or rest["ticket"] != body.evidence.get("remaining_ticket")
+                    or any(rest.get(k) != expected[k] for k in ("symbol", "order_type"))
+                    or any(rest.get(k) is None or Decimal(rest[k]) != Decimal(expected[k])
+                           for k in ("lots", "open_price", "sl", "tp"))):
+                cmd.state, cmd.updated_at = "unknown", now_ms()
+                cmd.result = {**body.evidence, "confirmation_violations": ["remainder_protection_mismatch"]}
+                event(db, acct, "command_unknown", {"reason": "remainder_protection_mismatch"},
+                      key=f"command:{cmd.id}:confirmation", command_id=cmd.id, plan_id=cmd.plan_id)
+                return
         if action == "modify":
             run = db.scalar(select(m.RuleRun).where(m.RuleRun.command_id == cmd.id))
             expected = run.evidence.get("expected_modification") if run else None
