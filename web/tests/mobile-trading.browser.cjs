@@ -1068,6 +1068,28 @@ const server = http.createServer(async (req, res) => {
    console.log('Initial combined plan passed');
    return;
   }
+  if(process.env.MOBILE_TICKET_LAYOUT){
+   page.setDefaultTimeout(8000);
+   account.snapshot.orders[0].open_time="2026-12-14 14:09";
+   account.snapshot.orders.push({ticket:"77",symbol:"EURUSD",order_type:"sell_stop",lots:"0.03",status:"pending",
+    open_price:"1.09200",sl:"1.09500",tp:"0",open_time:"2026-12-14 10:00",expected_order_hash:"c".repeat(64)});
+   await page.goto("http://127.0.0.1:"+server.address().port+"/m/trading");
+   await trade.getByRole("tab",{name:"订单",exact:true}).click();
+   for(const pending of [false,true]){
+    await trade.locator(pending?'[data-trading-group="pending"] button':'[data-trading-group="position"] button').first().click();
+    await expect(dialog()).toHaveAccessibleName(pending?"EURUSD · 卖出突破 0.03 手":"EURUSD · 卖出 0.10 手");
+    await expect(dialog().locator(".ticket-risk")).toContainText(pending?"当前报价 1.09540":"+1.50R");
+    await expect(dialog().locator(".ticket-risk")).toContainText(pending?"9.00 USD":"30.00 USD");
+    await expect(dialog().getByRole("button",{name:pending?"撤单":"查看计划",exact:true})).toBeVisible();
+    await screens(pending?"ticket-pending":"ticket-live");
+    await dialog().getByRole("button",{name:pending?"撤单":"调整规则",exact:true}).click();
+    if(!pending)await expect(page).toHaveURL(/edit/);
+    await close();
+   }
+   assert.deepEqual(errors,[]);
+   console.log("Order detail layout passed");
+   return;
+  }
   if (process.env.MOBILE_RELEASE_ONLY) {
    page.setDefaultTimeout(7000);
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
@@ -1797,7 +1819,7 @@ const server = http.createServer(async (req, res) => {
    await planBack();
    await planBack();
    await brokerOrders.getByRole('button',{name:/#12345678/}).click();
-   await expect(dialog()).toHaveAccessibleName('订单详情');
+   await expect(dialog()).toHaveAccessibleName(/· .* 手$/);
    await page.evaluate(()=>dispatchEvent(new Event('mw-mobile-back',{cancelable:true})));
    await expect(status).toContainText('确认突破柱保护');
    await close();
@@ -2736,18 +2758,18 @@ const server = http.createServer(async (req, res) => {
   await expect(position).not.toContainText(/止损|止盈/);
   await expect(position.locator('button,svg')).toHaveCount(0);
   await position.locator('.order-prices').tap();
-  await expect(dialog()).toHaveAccessibleName('订单详情');
+  await expect(dialog()).toHaveAccessibleName(/· .* 手$/);
   await dialog().getByRole('button',{name:'关联持仓计划'}).click();
   await dialog().getByRole('region',{name:'关联券商订单'}).getByRole('button',{name:/#12345678/}).click();
-  await expect(dialog()).toHaveAccessibleName('订单详情');
+  await expect(dialog()).toHaveAccessibleName(/· .* 手$/);
   await close();
   await expect(planPage).toBeVisible();
   await close();
   await expect(trade.getByRole('tab',{name:'订单',exact:true})).toHaveAttribute('aria-selected','true');
   await position.locator('.order-prices').tap();
-  await expect(dialog().getByText('#12345678')).toBeVisible();
-  await expect(dialog().getByText(/市价买入 0[.]20 手/)).toBeVisible();
-  await expect(dialog().getByText('1.09 / 1.12')).toBeVisible();
+  await expect(dialog().getByText('#12345678',{exact:true})).toBeVisible();
+  await expect(dialog().getByText(/买入 0[.]20 手/)).toBeVisible();
+  await expect(dialog().getByText('1.09000 / 1.12000')).toBeVisible();
   await expect(dialog()).toContainText('OMS 下一步 · 收紧至保本');
   await expect(dialog()).toContainText('计划保护 · 计划保护已确认');
   await dialog().getByRole('button', { name: '平仓', exact: true }).click();

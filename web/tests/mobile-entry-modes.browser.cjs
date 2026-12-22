@@ -1149,7 +1149,7 @@ const server = http.createServer(async (req, res) => {
     assert.notEqual(await submit.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(59, 130, 246)', 'completed receipt action is visually secondary');
     assert.equal(writes().length, 1, 'result lookup never resends an order');
     await submit.click();
-    await expect(page.getByRole('dialog')).toHaveAccessibleName('订单详情');
+    await expect(page.getByRole('dialog')).toHaveAccessibleName(/· .* 手$/);
     await expect(page.getByRole('dialog')).toContainText('fixture-fill');
     await page.getByRole('dialog').getByRole('button', {name:'关闭',exact:true}).click();
     await openTicket();

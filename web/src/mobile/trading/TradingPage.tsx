@@ -30,12 +30,13 @@ import PlanEntryPage from "./PlanEntryPage";
 import DirectOpenPage from "./DirectOpenPage";
 import { EntryGroup, EntryRow } from "./EntryRows";
 import HoldingHandoff from "./HoldingHandoff";
-import { PositionOrigin } from "./PositionOrigin";
+import OrderManagement from "./OrderManagement";
+import "./order-detail.css";
 import TradingPlanSheet from "./TradingPlanSheet";
 import PlanFullPage from "./PlanFullPage";
 import { planCacheKey, planPath, readPlanRoute, usePlanRead, type PlanPage } from "./planRoute";
 import { accountMode, actions, clearTradingReadFailure, logTradingReadFailure, plansForTicket, trading, type Account, type Intent, type Order, type Plan, type TradingSession } from "./trading";
-import { TradingOrderFacts, TradingOrderList } from "./TradingOrderList";
+import { orderHeading, TradingOrderFacts, TradingOrderList } from "./TradingOrderList";
 import { planPresentation } from "./planPresentation";
 import { advanceConnectionSample, displayConnection, useConnectionClock, type ConnectionSample } from "./accountConnection";
 import { AccountIdentity, executionEnabled } from "./AccountIdentity";
@@ -428,9 +429,13 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const currentOrder = !historical && detailOrder ? verifiedOrders.find(o =>
     o.ticket === detailOrder.ticket && o.status === detailOrder.status && o.symbol===detailOrder.symbol &&
     o.order_type===detailOrder.order_type && (!detailOrder.broker_time || (o.open_time??o.broker_time)===(detailOrder.open_time??detailOrder.broker_time))) : undefined;
+  const ticket = currentOrder ?? detailOrder;
+  const ticketStep = account?.snapshot.instruments?.find(i=>i.symbol===ticket?.symbol)?.lot_step;
+  const verifiedTicket = !!currentOrder && !cached && !!orderSnapshot?.complete && orderSnapshot.ea_online && orderSnapshot.broker_online;
+  const managerId = currentOrder?.position?.manager_plan_id;
   let sheetTitle = "审阅交易计划";
   if (sheet?.kind === "handoff") sheetTitle = sheet.draft ? "审阅交接" : "管理持仓";
-  if (detailOrder) sheetTitle = historical ? "历史订单详情" : "订单详情";
+  if (ticket) sheetTitle = historical ? "历史订单详情" : orderHeading(ticket,ticketStep);
   if (sheet?.kind === "order") sheetTitle = sheet.manage ? "持仓托管" : sheet.action === "open" ? "新建交易计划" : actions[sheet.action];
   const canDraft = !!account && !archived && !expanded && online;
   const canReadCurrent = canDraft && !stale;
@@ -586,16 +591,21 @@ export default function TradingPage({ online, target, session, openChart }: { on
         {detail.problem && !detail.problem.accessDenied && <Button variant="outline" onClick={detail.retry}>重试</Button>}
       </div>}
     </PlanFullPage>}
-    <MobileSheet className="trading-sheet" title={sheetTitle}
+    <MobileSheet className={ticket && !historical ? "trading-sheet ticket-sheet" : "trading-sheet"} title={sheetTitle}
+      description={ticket && !historical ? (ticket.status==="pending"?"挂单":"持仓")+" · #"+ticket.ticket+" · "+(verifiedTicket?"MT4 已核对":"快照待核对") : undefined}
       open={sheetOpen && !!account && sheetAccountId.current === account.id} dirty={dirty} dismissible={!busy}
       close={() => setSheetOpen(false)} onClosed={() => {
         setDirty(false); setSheet(undefined);
         if (pendingLogs.current) {pendingLogs.current = false; navigate("/more?logs=trading");}
       }}>
       {account && account.id === sheetAccountId.current && detailOrder && <>
-        <TradingOrderFacts snapshot={orderSnapshot ?? account.snapshot} order={currentOrder ?? detailOrder} currency={account.identity.currency} lotStep={account.snapshot.instruments?.find(i => i.symbol === detailOrder.symbol)?.lot_step} />
-        {currentOrder?.position && <PositionOrigin position={currentOrder.position} plans={account.plans} open={openPlanHistory} />}
-        {!currentOrder?.position && plansForTicket(account.plans, detailOrder.ticket).length > 0 ? <div className="trading-linked-plans"><strong>关联计划</strong>{plansForTicket(account.plans, detailOrder.ticket).map(plan => {
+        <TradingOrderFacts snapshot={orderSnapshot ?? account.snapshot} order={currentOrder ?? detailOrder}
+          currency={account.identity.currency} lotStep={ticketStep} verified={verifiedTicket}>
+          {currentOrder && <OrderManagement order={currentOrder} plans={account.plans} disabled={disabled}
+            openPlan={openPlanHistory} edit={id=>{setSheetOpen(false);pushPlan(id,"edit");}}
+            transfer={()=>open({kind:"handoff",ticket:currentOrder.ticket})}/>}
+        </TradingOrderFacts>
+        {historical && plansForTicket(account.plans, detailOrder.ticket).length > 0 ? <div className="trading-linked-plans"><strong>关联计划</strong>{plansForTicket(account.plans, detailOrder.ticket).map(plan => {
           const presentation = planPresentation(plan);
           const conflict = Object.hasOwn(plan.broker_review?.protection_conflicts || {}, detailOrder.ticket);
           const protection = conflict ? "券商保护待核对" : plan.watch?.protection_status === "done" ? "计划保护已确认" :
@@ -606,14 +616,16 @@ export default function TradingPage({ online, target, session, openChart }: { on
             <p><strong>计划保护</strong> · {protection}</p>
           </div>;
         })}</div>
-          : !currentOrder?.position && <p className="more-description">没有足够的指令或券商核对证据关联到计划。</p>}
+          : historical && <p className="more-description">没有足够的指令或券商核对证据关联到计划。</p>}
         {account.plans.flatMap(p => p.commands).filter(c => c.state === "unknown" && c.payload.ticket === detailOrder.ticket).map(c => <div key={c.id} className="trading-review">
           <p role="alert">{actions[c.payload.action]}结果待核对。先在 MT4 查看此订单的当前状态和历史。确认前请勿重复提交。</p>
           <Button variant="outline" onClick={openTradingLogs}>打开交易日志</Button>
           <p className="trading-hash">指令编号 {c.id}</p>
         </div>)}
         {!historical && (currentOrder ? <div className="trading-detail-actions mobile-sheet-actions">
-          {currentOrder.status === "position" && <Button variant="outline" disabled={disabled} onClick={() => open({kind:"handoff", ticket:currentOrder.ticket})}>{currentOrder.position?.manager_plan_id ? "转交管理" : "托管"}</Button>}
+          {currentOrder.status === "position" && (managerId ?
+            <Button onClick={()=>openPlanHistory(managerId)}>查看计划</Button> :
+            <Button disabled={disabled} onClick={()=>open({kind:"handoff",ticket:currentOrder.ticket})}>托管</Button>)}
           <Button variant="outline" disabled={disabled} onClick={() => open({kind:"order", order:currentOrder, action:"modify"})}>修改</Button>
           <Button variant="outline" disabled={disabled} onClick={() => open({kind:"order", order:currentOrder, action:currentOrder.status === "pending" ? "cancel" : "close"})}>{currentOrder.status === "pending" ? "撤单" : "平仓"}</Button>
         </div> : loadingOrders ? <p role="status">{pnl.error||"正在核对其余持仓…"}</p> : <p role="status">此订单已不在当前快照中。</p>)}
