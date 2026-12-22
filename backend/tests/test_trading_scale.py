@@ -1032,3 +1032,16 @@ def test_native_expiry_drift_only_with_server_clock_evidence(lag):
     if lag:
         assert not verified_expiration({}, observed, expected, expiry)
     assert verified_expiration(snap, observed, dict(expiration=expiry + 1000), expiry + 60000) == expiry
+
+
+def test_dukascopy_full_minute_early_receipt_is_demo_only():
+    from alerts.trading.bridge import minute_early
+    from alerts.trading.scale_engine import verified_expiration
+
+    demo = {"environment":"demo", "broker":"Dukascopy Bank SA"}
+    order = dict(expiration=600000)
+    assert minute_early(demo, 660000, 600000)
+    assert verified_expiration({"identity":demo}, order, order, 660000) == 600000
+    assert not minute_early({**demo,"environment":"live"}, 660000, 600000)
+    assert not minute_early(demo, 660000, 599000)
+    assert not minute_early(demo, 660000, 661000)

@@ -309,7 +309,11 @@ def verified_expiration(snapshot, order, original, approved):
 
     actual = order.get("expiration")
     prior = original.get("expiration")
-    if not actual or not prior or not approved or not 0 <= approved - prior < 60000:
+    from .bridge import minute_early
+
+    if not actual or not prior or not approved or not (
+        0 <= approved - prior < 60000 or minute_early(snapshot.get("identity", {}), approved, prior)
+    ):
         return None
     offset = broker_offset(snapshot)
     if offset is None:

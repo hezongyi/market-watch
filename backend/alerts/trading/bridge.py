@@ -125,25 +125,39 @@ def sync(db, acct, generation, snapshot):
             verify_pending_expiry(db, acct, cmd)
 
 
+def minute_early(identity, expected, actual):
+    return (identity.get("environment") == "demo"
+            and "dukascopy" in identity.get("broker", "").lower()
+            and expected % 60000 == 0 and actual == expected - 60000)
+
+
 def verify_pending_expiry(db, acct, cmd):
-    """Recheck a one-second MT4 clock discrepancy against a newer exact broker snapshot."""
+    """Recheck an MT4 expiry discrepancy against a newer exact broker snapshot."""
     from .schemas import Receipt
 
     snap = acct.snapshot
     prior = cmd.result or {}
     original = prior.get("order") or {}
     expected = cmd.payload.get("pending_until")
+    early = bool(expected and minute_early(acct.identity, expected, original.get("expiration")))
     if (cmd.account_id != acct.id or cmd.state != "unknown" or cmd.payload.get("action") != "open"
             or prior.get("protection_violations") != ["pending_expiration_mismatch"]
             or prior.get("broker_verified") is not True or prior.get("journal_recovered") is not True
             or prior.get("intent_hash") != digest(cmd.payload) or original.get("status") != "pending"
-            or not expected or original.get("expiration") != expected + 1000
+            or not expected or (not early and original.get("expiration") != expected + 1000)
             or not snap.get("complete") or snap.get("errors") or not snap.get("broker_online")
-            or snap.get("reconcile_next_snapshot") or snap.get("captured_at", 0) <= cmd.updated_at
+            or snap.get("reconcile_next_snapshot") or not snap.get("captured_at")
             or not 0 <= now_ms() - snap["captured_at"] <= FRESH_MS or expected <= now_ms()):
         return
+    if snap["captured_at"] <= cmd.updated_at:
+        # Replayed journal receipts repeatedly touch updated_at after each snapshot.
+        if not early or not db.scalar(select(m.Event.id).where(
+            m.Event.command_id == cmd.id, m.Event.account_id == acct.id,
+            m.Event.kind == "command_unknown", m.Event.observed_at < snap["captured_at"]
+        ).limit(1)):
+            return
     orders = [o for o in snap["orders"] if o["ticket"] == original["ticket"]]
-    if len(orders) != 1 or orders[0].get("expiration") != expected:
+    if len(orders) != 1 or orders[0].get("expiration") != expected - (60000 if early else 0):
         return
     current = orders[0]
     if not original.get("open_time") or any(
@@ -418,7 +432,8 @@ def receipt(db, acct, generation, body):
                 expiry_delta = (expected_expiration - fact.expiration) if fact.expiration is not None else None
                 # Some MT4 servers store pending expiry at minute precision.
                 # Earlier expiry is safe only within that known quantization window.
-                if expiry_delta is None or not 0 <= expiry_delta < 60_000:
+                if (expiry_delta is None or not 0 <= expiry_delta < 60_000) and not minute_early(
+                        acct.identity, expected_expiration, fact.expiration):
                     violations.append("pending_expiration_mismatch")
             if fact.order_type != cmd.payload["order_type"] or D(fact.lots) != D(cmd.payload["lots"]):
                 violations.append("opening_quantity_or_direction_changed")
