@@ -123,6 +123,10 @@ const server=http.createServer(async(req,res)=>{
    await shot(`more-${theme}-${width}-${font}`);await audit();
    const rows=await page.locator('.mobile-setting-row').evaluateAll(els=>els.map(el=>({height:el.getBoundingClientRect().height,width:el.getBoundingClientRect().width,separator:getComputedStyle(el).borderBottomWidth,overflow:el.scrollWidth>el.clientWidth+1})));
    assert(rows.every(r=>r.height>=48&&!r.overflow));const groups=await page.locator('.mobile-setting-group').evaluateAll(els=>els.map(el=>[...el.querySelectorAll('.mobile-setting-row')].map(row=>getComputedStyle(row,'::before').height)).filter(rows=>rows.length));assert(groups.every(rows=>rows[0]==='auto'&&rows.slice(1).every(border=>border==='1px')),'each settings group has separators only between its rows');proof.layouts.push({theme,width,font,rows});
+   if(width===320 && font===21){
+    assert(rows[0].height>rows[2].height,'窄屏大字状态说明应换到第二行');
+    assert(await page.locator('.more-tile small').evaluateAll(nodes=>nodes.every(el=>el.clientHeight<=parseFloat(getComputedStyle(el).lineHeight)+1)),'快捷卡片说明不应出现孤字换行');
+   }
    const dataLink=page.locator('.more-data-link');
    assert(await dataLink.evaluate(el=>el.getBoundingClientRect().height>=64&&el.scrollWidth<=el.clientWidth+1&&el.getClientRects().length>0),'data management link stays legible without horizontal overflow');
    if(width===375){for(const [label,name] of [['行情连接','connection'],['后台通知','notifications'],['检查更新','update'],['关于守望','about']]){
