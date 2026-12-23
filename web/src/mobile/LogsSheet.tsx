@@ -1,7 +1,8 @@
-import { displayTime, displayClock, displayDay, displayZone } from "./displayTime";
+import { displayTime, displayDay, displayZone } from "./displayTime";
 import { sourceLabel } from "./marketIdentity";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Copy, Download, Search } from "lucide-react";
+import { clockTime } from "../time/chartTime";
+import { CircleAlert, CircleCheck, Info, Copy, Download, Search } from "lucide-react";
 import { errorMessage } from "../api";
 import { MobileFullPage } from "./WatchOverlays";
 import { Button } from "./components/ui/button";
@@ -31,6 +32,16 @@ const label = (row: LogEntry) =>
         : row.result === "success"
           ? "成功"
           : "记录";
+function LogHeading({ at, title, status, count }: { at: number; title: string; status: string; count?: number }) {
+  const bad = status === "失败" || status === "注意";
+  const good = status === "成功" || status === "恢复";
+  const Icon = bad ? CircleAlert : good ? CircleCheck : Info;
+  return <span className="log-heading">
+    <Icon data-tone={bad ? "warning" : good ? "good" : "neutral"} aria-label={status} />
+    <strong>{title}{count && count > 1 ? <small> ×{count}</small> : null}</strong>
+    <time>{clockTime(at, displayZone())}</time>
+  </span>;
+}
 function LogRow({ row }: { row: LogEntry }) {
   const [copied, setCopied] = useState(false),
     [error, setError] = useState("");
@@ -39,12 +50,7 @@ function LogRow({ row }: { row: LogEntry }) {
       <CollapsibleTrigger
         render={<Button variant="plain" className="mobile-log-summary" />}
       >
-        <span>
-          <time>{displayClock(row.at)}</time>
-          <em data-level={row.level}>{label(row)}</em>
-          <strong>{row.action}</strong>
-          {row.count > 1 && <small>×{row.count}</small>}
-        </span>
+        <LogHeading at={row.at} title={row.action} status={label(row)} count={row.count} />
         <span>
           {[row.object, sourceLabel(row.source), row.message].filter(Boolean).join(" · ")}
         </span>
@@ -124,12 +130,15 @@ function LogRow({ row }: { row: LogEntry }) {
 export default function LogsSheet({
   open,
   initialScope = "local",
+  online, suspended,
   close,
   records,
   onClosed,
   tradingSession,
 }: {
   open: boolean;
+  online: boolean;
+  suspended: boolean;
   initialScope?: "local" | "trading";
   close(): void;
   records(): void;
@@ -155,7 +164,7 @@ export default function LogsSheet({
     [eventsBusy, setEventsBusy] = useState(false);
   const eventRequest = useRef<AbortController | null>(null);
   useEffect(() => {
-    if (!open || scope !== "trading") return;
+    if (!online || !open || scope !== "trading") return;
     const controller = new AbortController();
     void trading.accounts(controller.signal).then(result => {
       if (controller.signal.aborted) return;
@@ -170,7 +179,7 @@ export default function LogsSheet({
       setAccountId(selected);
     }).catch(e => { if (!controller.signal.aborted) setError(errorMessage(e)); });
     return () => controller.abort();
-  }, [open, scope, tradingSession]);
+  }, [online, open, scope, tradingSession]);
   useEffect(() => {
     eventRequest.current?.abort();
     setEventsBusy(false);
@@ -178,6 +187,7 @@ export default function LogsSheet({
     const cached = tradingSession.events.get(accountId);
     setServerEvents(cached?.items ?? []);
     setEventCursor(cached?.next_cursor ?? null);
+    if (!online) return;
     const controller = new AbortController();
     eventRequest.current = controller;
     setEventsBusy(true);
@@ -190,14 +200,15 @@ export default function LogsSheet({
     }).catch(e => { if (!controller.signal.aborted) setError(errorMessage(e)); })
       .finally(() => { if (!controller.signal.aborted) setEventsBusy(false); });
     return () => controller.abort();
-  }, [open, scope, accountId, tradingSession]);
+  }, [online, open, scope, accountId, tradingSession]);
+  const localSearch = query.trim().toLocaleLowerCase();
   const rows = state.rows.filter(
     (row) =>
       (filter !== "errors" || row.level !== "info") &&
-      [row.action, row.message, row.module, row.object, row.source, sourceLabel(row.source), row.code]
+      (!localSearch || [row.action, row.message, row.module, row.object, row.source, sourceLabel(row.source), row.code]
         .join(" ")
         .toLocaleLowerCase()
-        .includes(query.trim().toLocaleLowerCase()),
+        .includes(localSearch)),
   );
   const [eventQuery, setEventQuery] = useState("");
   const search = eventQuery.trim().toLocaleLowerCase();
@@ -206,7 +217,7 @@ export default function LogsSheet({
       .join(" ").toLocaleLowerCase().includes(search),
   );
   async function loadOlderEvents() {
-    if (!accountId || !eventCursor || eventsBusy) return;
+    if (!online || !accountId || !eventCursor || eventsBusy) return;
     const controller = eventRequest.current;
     if (!controller || controller.signal.aborted) return;
     setEventsBusy(true);
@@ -224,6 +235,7 @@ export default function LogsSheet({
   return (
     <MobileFullPage
       open={open}
+      suspended={suspended}
       close={close}
       title="运行日志"
       onClosed={onClosed}
@@ -288,13 +300,13 @@ export default function LogsSheet({
           <InputGroupInput
             type="search"
             aria-label="搜索日志"
-            placeholder="搜索操作、品种或原因"
+            placeholder="搜索日志"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
         </InputGroup>
         <p className="data-caption">
-          本机 · 最近 7 天，最多 1000 条 · {displayZone()}
+          最近 7 天 · 最多 1000 条
         </p>
         {state.memoryOnly && (
           <p role="status">本机存储不可用，当前日志仅保留在内存。</p>
@@ -327,13 +339,14 @@ export default function LogsSheet({
           查看告警记录
         </Button>
         </> : <>
+          {!online && <p className="data-caption">离线 · 仅显示已读取的交易事件</p>}
           <MobileSelect label="交易账户" value={accountId} disabled={!accounts.length} items={accounts.map(account => ({
             value: account.id,
             label: `${account.identity.broker || "历史账户"} · ${account.display_login ?? account.identity.login} · ${account.identity.environment === "archived" ? "已归档" : account.identity.environment === "live" ? "实盘" : "模拟"} ${account.identity.currency}`,
           }))} onChange={value => setAccountId(value)} />
           <InputGroup>
             <InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon>
-            <InputGroupInput type="search" aria-label="搜索交易事件" placeholder="搜索已读取的交易事件"
+            <InputGroupInput type="search" aria-label="搜索交易事件" placeholder="搜索交易事件"
               value={eventQuery} onChange={e => setEventQuery(e.target.value)} />
           </InputGroup>
           {accountId && <Button variant="ghost" disabled={eventsBusy || !serverEvents.length} onClick={() => {
@@ -356,7 +369,8 @@ export default function LogsSheet({
               {(!index || displayDay(event.observed_at) !== displayDay(matchingEvents[index - 1].observed_at)) && <h3 className="mobile-log-date">{displayDay(event.observed_at)}</h3>}
               <Collapsible className="mobile-log-row">
                 <CollapsibleTrigger render={<Button variant="plain" className="mobile-log-summary" />}>
-                  <span><time>{displayClock(event.observed_at)}</time><em data-level={event.kind.includes("unknown") || event.kind.includes("blocked") ? "warning" : "info"}>{eventLabels[event.kind] || event.kind}</em></span>
+                  <LogHeading at={event.observed_at} title={eventLabels[event.kind] || event.kind}
+                    status={/unknown|blocked|rejected|failed/.test(event.kind) ? "注意" : "记录"} />
                   <span>{[event.plan_id && `计划 ${event.plan_id}`, event.command_id && `指令 ${event.command_id}`, reason].filter(Boolean).join(" · ")}</span>
                 </CollapsibleTrigger>
                 <CollapsibleContent><div className="mobile-log-detail">
@@ -372,7 +386,7 @@ export default function LogsSheet({
               </Collapsible>
             </article>;
           })}
-          {eventCursor && <Button variant="outline" disabled={eventsBusy} onClick={() => void loadOlderEvents()}>{eventsBusy ? "读取中…" : "更早记录"}</Button>}
+          {eventCursor && <Button variant="outline" disabled={!online || eventsBusy} onClick={() => void loadOlderEvents()}>{eventsBusy ? "读取中…" : "更早记录"}</Button>}
         </>}
       </div>
     </MobileFullPage>

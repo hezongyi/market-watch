@@ -1343,7 +1343,7 @@ const server = http.createServer(async (req, res) => {
       if (
         (await page.locator(".mobile-app").getAttribute("data-theme")) !== value
       )
-        await page.getByRole("button", { name: /显示主题/ }).click();
+        await page.getByRole("switch", { name: /深色模式/ }).click();
       await page.getByRole('link', { name: '更多', exact: true }).click();
       await page
         .getByRole("link", { name: "数据管理，自建行情与来源", exact: true })

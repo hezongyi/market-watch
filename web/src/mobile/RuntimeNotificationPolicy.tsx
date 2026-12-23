@@ -1,3 +1,4 @@
+import { writeSnapshot, type Profile } from "./cache";
 import { Moon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
@@ -6,11 +7,18 @@ import { Switch } from "./components/ui/switch";
 import { Field, FieldContent, FieldLabel, FieldDescription } from "./components/ui/field";
 import { useOverlayActive } from "./WatchOverlays";
 
+export type QuietSummary = { enabled: boolean; start: string; end: string; zone: string };
+
 type Policy = {system_quiet_enabled: boolean; quiet_start: string; quiet_end: string; timezone: string} & Record<string, unknown>;
 
-export default function RuntimeNotificationPolicy({ online, saving, disabled = false }: {online: boolean; saving(value: boolean): void; disabled?: boolean}) {
+export default function RuntimeNotificationPolicy({ online, saving, profile, disabled = false }: {profile?: Profile; online: boolean; saving(value: boolean): void; disabled?: boolean}) {
   const active = useOverlayActive();
   const [policy, setPolicy] = useState<Policy>();
+  useEffect(() => {
+    if (profile && policy) void writeSnapshot<QuietSummary>(profile, "quiet-summary", {
+      enabled: policy.system_quiet_enabled, start: policy.quiet_start, end: policy.quiet_end, zone: policy.timezone,
+    }).catch(() => {});
+  }, [profile, policy]);
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   useEffect(() => { saving(busy); }, [busy, saving]);

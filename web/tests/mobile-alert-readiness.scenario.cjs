@@ -29,7 +29,7 @@ module.exports=async({page,context,out,shot,close,refresh,errors,setRows,setHeal
   checks.push('旧的慢健康响应不能覆盖较新的服务异常');
   for(const [theme,width,font] of [['light',375,14],['dark',412,21]]){
     await page.getByRole('link',{name:'更多',exact:true}).click();
-    if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('button',{name:/显示主题/}).click();
+    if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('switch',{name:/深色模式/}).click();
     await page.setViewportSize({width,height:880});await page.evaluate(font=>document.documentElement.style.fontSize=font+'px',font);
     await page.locator('a[href="/m/alerts"]').click();
     await state(()=>({enabled:false,loop:{state:'unknown'}}),{state:'preparing',reason_code:'awaiting_worker',taken_over_at:null,last_checked_at:null,last_evaluated_at:null},'服务未开启');

@@ -310,7 +310,7 @@ const server = http.createServer(async (req, res) => {
         page.getByRole("dialog", { name: "后台通知", exact: true }),
       ).toBeVisible();
       await page.getByRole("button", { name: "返回", exact: true }).click();
-      await page.getByRole("button", { name: /显示主题/ }).click();
+      await page.getByRole("switch", { name: /深色模式/ }).click();
       for (const name of ["自选", "告警", "数据", "更多"]) {
         const dataReady =
           name === "数据"

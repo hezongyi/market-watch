@@ -38,7 +38,7 @@ const server=http.createServer(async(req,res)=>{
   await page.goto('http://127.0.0.1:'+server.address().port+'/m/more');
   for(const width of [375,412])for(const theme of ['light','dark'])for(const font of [14,21]) {
    await page.setViewportSize({width,height:812});
-   if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('button',{name:/显示主题/}).click();
+   if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('switch',{name:/深色模式/}).click();
    await page.evaluate(font=>document.documentElement.style.fontSize=font+'px',font);
    await page.getByRole('button',{name:/告警记录/}).click();
    const dialog=page.getByRole('dialog',{name:'事件记录',exact:true});

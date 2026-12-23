@@ -49,7 +49,7 @@ const privateDir = path.join(process.env.HOME,'.local/share/market-watch-docker/
     }
     for(const [theme,width,font] of [['light',375,14],['dark',412,21]]) {
       await page.goto(origin+'/m/more');
-      if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('button',{name:/显示主题/}).click();
+      if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('switch',{name:/深色模式/}).click();
       await page.setViewportSize({width,height:880});
       await page.evaluate(font=>document.documentElement.style.fontSize=font+'px',font);
       await page.getByRole('link', { name: '更多', exact: true }).click();

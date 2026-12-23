@@ -103,7 +103,14 @@ const server=http.createServer(async(req,res)=>{
   for(const [query,name,offset] of [['纽约',/America\/New York/,/UTC-[45]/],['上海',/北京时间/,/UTC\+8/]]){
    await page.locator('.more-timezone').click();
    await expect(dialog()).toHaveAccessibleName('显示时区');
-   if(query==='纽约')await shot('timezone');
+   if(query==='纽约'){
+    await shot('timezone');
+    assert.equal(await dialog().locator('.display-timezone-options').evaluate(node=>node.scrollTop),0);
+    await dialog().getByLabel('显示时区',{exact:true}).fill('悉尼');
+    await expect(dialog().getByRole('radio',{name:/Australia\/Sydney/})).toHaveCount(1);
+    await dialog().getByRole('button',{name:'清空时区搜索'}).click();
+    await expect(dialog().getByRole('radio').first()).toHaveAttribute('aria-checked','true');
+   }
    await dialog().getByLabel('显示时区',{exact:true}).fill(query);
    await dialog().getByRole('radio',{name}).check();
    const apply=dialog().getByRole('button',{name:'应用时区'});
@@ -119,7 +126,7 @@ const server=http.createServer(async(req,res)=>{
   await expect(page.getByRole('alert')).toHaveCount(0);
   await expect(page.getByRole('heading',{name:'更多',exact:true})).toBeVisible();
   for(const theme of ['light','dark'])for(const width of [320,375,412])for(const font of [14,21]){
-   await page.setViewportSize({width,height:812});if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('button',{name:/显示主题/}).click();await expect(page.locator('.mobile-app')).toHaveAttribute('data-theme',theme);await expect(page.getByRole('button',{name:/显示主题/})).toHaveAttribute('aria-pressed',theme==='dark'?'true':'false');await page.evaluate(font=>{document.documentElement.style.fontSize=font+'px'},font);
+   await page.setViewportSize({width,height:812});if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('switch',{name:/深色模式/}).click();await expect(page.locator('.mobile-app')).toHaveAttribute('data-theme',theme);await expect(page.getByRole('switch',{name:/深色模式/})).toHaveAttribute('aria-checked',theme==='dark'?'true':'false');await page.evaluate(font=>{document.documentElement.style.fontSize=font+'px'},font);
    await shot(`more-${theme}-${width}-${font}`);await audit();
    const rows=await page.locator('.mobile-setting-row').evaluateAll(els=>els.map(el=>({height:el.getBoundingClientRect().height,width:el.getBoundingClientRect().width,separator:getComputedStyle(el).borderBottomWidth,overflow:el.scrollWidth>el.clientWidth+1})));
    assert(rows.every(r=>r.height>=48&&!r.overflow));const groups=await page.locator('.mobile-setting-group').evaluateAll(els=>els.map(el=>[...el.querySelectorAll('.mobile-setting-row')].map(row=>getComputedStyle(row,'::before').height)).filter(rows=>rows.length));assert(groups.every(rows=>rows[0]==='auto'&&rows.slice(1).every(border=>border==='1px')),'each settings group has separators only between its rows');proof.layouts.push({theme,width,font,rows});
@@ -133,7 +140,7 @@ const server=http.createServer(async(req,res)=>{
     await page.getByRole('button',{name:new RegExp(label)}).click();await shot(`${name}-${theme}-${font}`);await audit();
     if(name==='about'){
      await expect(dialog().getByText('fixture-webview',{exact:true})).toHaveCount(0);
-     await expect(dialog().getByText('bbbbbbbbbbbb',{exact:true})).toBeVisible();
+     await expect(dialog().getByText('开发版 · bbbbbbbb',{exact:true})).toBeVisible();
      await dialog().getByRole('button',{name:'后台版本',exact:true}).click();
      await expect(dialog()).toContainText('aaaaaaaaaaaa');
      await expect(dialog()).toContainText('心跳陈旧');
@@ -147,8 +154,8 @@ const server=http.createServer(async(req,res)=>{
   }
   await page.evaluate(()=>{document.documentElement.style.fontSize='14px'});await page.setViewportSize({width:375,height:812});
   const themeBefore=await page.locator('.mobile-app').getAttribute('data-theme');
-  await page.getByRole('button',{name:/显示主题/}).click();await expect(page.locator('.mobile-app')).not.toHaveAttribute('data-theme',themeBefore);
-  await page.getByRole('button',{name:/显示主题/}).click();await expect(page.locator('.mobile-app')).toHaveAttribute('data-theme',themeBefore);
+  await page.getByRole('switch',{name:/深色模式/}).click();await expect(page.locator('.mobile-app')).not.toHaveAttribute('data-theme',themeBefore);
+  await page.getByRole('switch',{name:/深色模式/}).click();await expect(page.locator('.mobile-app')).toHaveAttribute('data-theme',themeBefore);
   await page.getByRole('button',{name:/行情连接/}).click();
   holdHealth=true;await dialog().getByRole('button',{name:'刷新服务状态',exact:true}).click();await expect.poll(()=>Boolean(releaseHealth)).toBe(true);
   await expect(dialog().getByRole('button',{name:'正在刷新…',exact:true})).toBeDisabled();await page.evaluate(()=>dispatchEvent(new Event('online')));holdHealth=false;releaseHealth();
@@ -186,7 +193,7 @@ const server=http.createServer(async(req,res)=>{
   const metrics=async()=>dialog().evaluate(el=>({width:el.getBoundingClientRect().width,height:el.getBoundingClientRect().height,title:getComputedStyle(el.querySelector('h2')).fontSize,radius:getComputedStyle(el).borderTopLeftRadius,padding:getComputedStyle(el.querySelector('.mobile-drawer-scroll')).paddingLeft}));
   for(const theme of ['light','dark'])for(const width of [375,412])for(const font of [14,21]){
    // The page is inert while a drawer is open; use the real theme switch between openings.
-   await close();if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('button',{name:/显示主题/}).click();
+   await close();await expect(dialog()).toHaveAccessibleName('后台通知');await close();if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('switch',{name:/深色模式/}).click();
    await page.setViewportSize({width,height:812});await page.evaluate(f=>document.documentElement.style.fontSize=f+'px',font);
    await page.getByRole('button',{name:/后台通知/}).click();await settle();
    const fullPage=await metrics();
@@ -205,8 +212,19 @@ const server=http.createServer(async(req,res)=>{
     const detail=await dialog().elementHandle();await page.evaluate(()=>dispatchEvent(new Event('mw-mobile-back',{cancelable:true})));await expect.poll(()=>detail.evaluate(el=>el.isConnected)).toBe(false);await expect(dialog()).toHaveAccessibleName('事件记录');
    }
   }
-  await close();await page.evaluate(()=>document.documentElement.style.fontSize='14px');await page.setViewportSize({width:375,height:812});
-  await page.getByRole('button',{name:/后台通知/}).click();await page.getByRole('button',{name:'通知与事件记录',exact:true}).click();await expect(dialog()).toHaveAccessibleName('事件记录');await close();
+  await close();await expect(dialog()).toHaveAccessibleName('后台通知');await close();await page.evaluate(()=>document.documentElement.style.fontSize='14px');await page.setViewportSize({width:375,height:812});
+  await page.setViewportSize({width:320,height:530});
+  await page.getByRole('button',{name:/后台通知/}).click();
+  await dialog().getByRole('button',{name:'接收帮助'}).click();await settle();
+  const recordsLink=dialog().getByRole('button',{name:'通知与事件记录',exact:true});
+  await recordsLink.scrollIntoViewIfNeeded();await settle();
+  const scrollPosition=()=>dialog().locator('.mobile-drawer-scroll').evaluate(node=>node.scrollTop);
+  const previousScroll=await scrollPosition();assert(previousScroll>0);
+  await recordsLink.click();await expect(dialog()).toHaveAccessibleName('事件记录');await settle();await close();
+  await expect(dialog()).toHaveAccessibleName('后台通知');await settle();
+  await expect(dialog().getByRole('button',{name:'接收帮助'})).toHaveAttribute('aria-expanded','true');
+  assert(Math.abs(await scrollPosition()-previousScroll)<=1,'事件记录返回后保留滚动位置');
+  await close();await page.setViewportSize({width:375,height:812});
   await page.getByRole('button',{name:/检查更新/}).click();await dialog().getByRole('button',{name:'检查更新',exact:true}).click();
   await expect(dialog().getByRole('button',{name:'正在检查…',exact:true})).toBeDisabled();
   await expect.poll(()=>page.evaluate(()=>window.nativeActions.filter(x=>x==='check-app-update').length)).toBe(1);
@@ -217,7 +235,7 @@ const server=http.createServer(async(req,res)=>{
   // Actual UI error collection, persistence, filters, disclosure and safe export.
   await page.reload();await expect(page.getByRole('button',{name:/运行日志/})).toBeVisible();await expect(page.locator('.mobile-app')).toHaveAttribute('data-theme','dark');
   for(const theme of ['light','dark'])for(const width of [375,412])for(const font of [14,21]){
-   if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('button',{name:/显示主题/}).click();
+   if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('switch',{name:/深色模式/}).click();
    await page.setViewportSize({width,height:812});await page.evaluate(f=>document.documentElement.style.fontSize=f+'px',font);
    await page.getByRole('button',{name:/运行日志/}).click();await expect(dialog()).toHaveAccessibleName('运行日志');
    await expect(dialog().locator('.mobile-log-summary').filter({hasText:'健康状态暂时不可用'})).toHaveCount(1);
@@ -250,7 +268,12 @@ const server=http.createServer(async(req,res)=>{
    await close();
   }
   await page.evaluate(()=>document.documentElement.style.fontSize='14px');await page.setViewportSize({width:375,height:812});
-  await page.getByRole('button',{name:/运行日志/}).click();await dialog().getByRole('button',{name:'查看告警记录',exact:true}).click();await expect(dialog()).toHaveAccessibleName('事件记录');await close();
+  await page.getByRole('button',{name:/运行日志/}).click();await dialog().getByRole('searchbox',{name:'搜索日志'}).fill('健康状态');
+  await dialog().getByRole('button',{name:'查看告警记录',exact:true}).click();
+  await expect(dialog()).toHaveAccessibleName('事件记录');await settle();
+  await page.evaluate(()=>dispatchEvent(new Event('mw-mobile-back',{cancelable:true})));
+  await expect(dialog()).toHaveAccessibleName('运行日志');
+  await expect(dialog().getByRole('searchbox',{name:'搜索日志'})).toHaveValue('健康状态');await close();
   assert.equal(requests.filter(r=>r.method==='POST'&&/handled/.test(r.path)).length,0,'reading logs never handles server events');
   // Plain status labels and mapped notification results; no internal status codes leak.
   for(const [configured,enabled,expected] of [[false,false,'未配置'],[true,false,'已关闭'],[true,true,'已启用']]){
@@ -260,7 +283,7 @@ const server=http.createServer(async(req,res)=>{
   }
   await page.getByRole('button',{name:/后台通知/}).click();await expect(dialog().getByText('ntfy 已接受 · 等待手机确认',{exact:true})).toBeVisible();await expect(dialog()).not.toContainText('notification_test_');await shot('notification-test-result');await close();
   for(const theme of ['light','dark']){
-   if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('button',{name:/显示主题/}).click();
+   if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('switch',{name:/深色模式/}).click();
    await page.setViewportSize({width:375,height:480});await page.evaluate(()=>document.documentElement.style.fontSize='21px');
    await page.getByRole('button',{name:/后台通知/}).click();await dialog().getByRole('button',{name:'通知与事件记录',exact:true}).scrollIntoViewIfNeeded();await expect(dialog().getByRole('button',{name:'通知与事件记录',exact:true})).toBeInViewport();await shot(`notifications-short-${theme}`);await close();
    await page.getByRole('button',{name:/关于守望/}).click();await dialog().getByRole('button',{name:'运行环境',exact:true}).click();await dialog().getByText('fixture-webview',{exact:true}).scrollIntoViewIfNeeded();await shot(`environment-short-${theme}`);await close();
@@ -279,6 +302,26 @@ const server=http.createServer(async(req,res)=>{
   await expect(dialog().getByRole('button',{name:'刷新服务状态',exact:true})).toBeDisabled();
   if(await page.getByRole('button',{name:'关闭通知',exact:true}).count())await expect(page.locator('.mobile-toast')).toHaveCount(0);
   await shot('connection-offline');await close();
+  await page.getByRole('button',{name:/检查更新/}).click();
+  await expect(dialog().getByRole('button',{name:'检查更新',exact:true})).toBeDisabled();await close();
+  await page.getByRole('button',{name:/后台通知/}).click();
+  await expect(dialog()).toContainText('仅显示上次保存的设置');
+  await expect(dialog()).toContainText('已启用');await expect(dialog()).toContainText('23:00');
+  await expect(dialog()).not.toContainText('fixture-topic');await expect(dialog().getByRole('switch')).toHaveCount(0);
+  await shot('notifications-offline');await close();
+  const keys=await page.evaluate(()=>new Promise((resolve,reject)=>{
+    const db=indexedDB.open('mw-mobile');
+    db.onsuccess=()=>{
+      const summary={},cursor=db.result.transaction('records').objectStore('records').openCursor();
+      cursor.onsuccess=()=>{
+        const row=cursor.result;
+        if(!row){db.result.close();resolve(summary);return;}
+        for(const name of ['notification-summary','quiet-summary'])if(String(row.key).includes(name))summary[name]=Object.keys(row.value.value).sort();
+        row.continue();
+      };cursor.onerror=reject;
+    };db.onerror=reject;
+  }));
+  assert.deepEqual(keys,{'notification-summary':['configured','enabled'],'quiet-summary':['enabled','end','start','zone']});
   await context.setOffline(false);await page.evaluate(()=>dispatchEvent(new Event('online')));
   await expect(page.getByRole('button',{name:/行情连接/})).not.toContainText('离线');
   await page.clock.install();
@@ -315,7 +358,7 @@ const server=http.createServer(async(req,res)=>{
   await expect(page.getByLabel('密码',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'登录',exact:true})).toBeEnabled();assert.equal(requests.filter(r=>r.path==='/api/logout').length,1);
   assert.deepEqual(errors,[]);
-  proof.checks=['purpose header, quick-access cards, status badges, settings groups, no duplicate page header','all More controls use shadcn','technical environment disclosed on demand','connection failures do not leak into update panel','320/375/412, two themes, 150% text','all four drawers and exit lifecycle','theme toggle','service refresh busy/inline error','server switch cancel and top-layer back','records handoff after exit','record drawers match settings geometry; all record controls migrated; nested back','native update checking/downloading/result','reduced motion','offline connection status and disabled refresh','notification state labels and translated last test','short viewport and large text actions accessible','unfragmented 24h timestamps','logout','logs persist, filter/search/empty, expand/copy/export, eight layouts, records handoff, native bridge inline/no dialog'];
+  proof.checks=['purpose header, quick-access cards, status badges, settings groups, no duplicate page header','all More controls use shadcn','technical environment disclosed on demand','connection failures do not leak into update panel','320/375/412, two themes, 150% text','all four drawers and exit lifecycle','theme toggle','service refresh busy/inline error','server switch cancel and top-layer back','event records return retains search, expanded state and scroll','record drawers match settings geometry; all record controls migrated; nested back','native update checking/downloading/result','reduced motion','offline status, disabled updates, non-sensitive cached notification summary','notification state labels and translated last test','short viewport and large text actions accessible','unfragmented 24h timestamps','logout','logs persist, filter/search/empty, expand/copy/export, eight layouts, records handoff, native bridge inline/no dialog'];
   fs.writeFileSync(path.join(out,'proof.json'),JSON.stringify(proof,null,2));console.log(JSON.stringify({checks:proof.checks,errors,out}));
  }finally{for(const s of streams)s.end();await context.close();await browser.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 })().catch(e=>{console.error(e);process.exitCode=1});

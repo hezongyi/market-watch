@@ -94,7 +94,7 @@ const server = http.createServer(async (req, res) => {
     logged = false;
     for (const theme of ['dark', 'light']) {
       await signIn(); await page.getByRole('link', { name: '更多', exact: true }).click();
-      if (await page.locator('.mobile-app').getAttribute('data-theme') !== theme) await page.getByRole('button', { name: /显示主题/ }).click();
+      if (await page.locator('.mobile-app').getAttribute('data-theme') !== theme) await page.getByRole('switch', { name: /深色模式/ }).click();
       await signOut(); await expect(page.locator('.mobile-app')).toHaveAttribute('data-theme', theme);
       for (const width of [375, 412]) for (const font of [14, 21]) {
         await page.setViewportSize({ width, height: width === 375 ? 812 : 915 }); await page.evaluate(f => document.documentElement.style.fontSize = f + 'px', font);

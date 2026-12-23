@@ -2355,7 +2355,7 @@ const server = http.createServer(async (req, res) => {
    await expect(trade.locator('.trading-order-row')).toHaveCount(8,{timeout:16000});
    for(const theme of ['light','dark'])for(const width of [320,375,412])for(const font of [14,21]){
     await closeIfOpen();
-    if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme){await nav.getByRole('link',{name:'更多',exact:true}).click();await page.getByRole('button',{name:/显示主题/}).click();await open();await trade.getByRole('tab',{name:'订单',exact:true}).click();}
+    if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme){await nav.getByRole('link',{name:'更多',exact:true}).click();await page.getByRole('switch',{name:/深色模式/}).click();await open();await trade.getByRole('tab',{name:'订单',exact:true}).click();}
     await page.setViewportSize({width,height:812});await page.evaluate(f=>document.documentElement.style.fontSize=f+'px',font);
     await heat.click();
     for(const layout of ['grid','area']){
@@ -2657,7 +2657,7 @@ const server = http.createServer(async (req, res) => {
   await trend.getByRole('button', {name:'30天',exact:true}).click();
   await nav.getByRole('link', { name: '更多' }).click();
   for (const theme of ['light', 'dark']) for (const width of [320, 375, 412]) for (const font of [14, 21]) {
-   if (await page.locator('.mobile-app').getAttribute('data-theme') !== theme) await page.getByRole('button', { name: /显示主题/ }).click();
+   if (await page.locator('.mobile-app').getAttribute('data-theme') !== theme) await page.getByRole('switch', { name: /深色模式/ }).click();
    await page.setViewportSize({ width, height: 812 }); await page.evaluate(f => document.documentElement.style.fontSize = f + 'px', font);
    await open(); await expect(trade.getByRole('button', { name: /选择交易账户，当前为模拟/ })).toBeVisible();
    await expect(trade.locator('.trading-assets dl > div').filter({has:page.locator('dt', {hasText:'余额'})}).locator('dd')).toHaveText('10,000.00');

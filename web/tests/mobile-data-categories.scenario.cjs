@@ -303,7 +303,7 @@ module.exports = async ({
           (await page.locator(".mobile-app").getAttribute("data-theme")) !==
           theme
         )
-          await page.getByRole("button", { name: /显示主题/ }).click();
+          await page.getByRole("switch", { name: /深色模式/ }).click();
         await page.getByRole('link', { name: '更多', exact: true }).click();
         await page.getByRole("link", { name: "数据", exact: true }).click();
         await page.setViewportSize({ width, height: 880 });

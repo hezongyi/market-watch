@@ -30,6 +30,7 @@ import type { MarketTransportState } from "../advanced/providerSubscriptions";
 import PagePullRefresh from "./PagePullRefresh";
 import MobileSheet from "./MobileSheet";
 import { MobileOverlaysProvider, MobileConfirm, MobileFullPage } from "./WatchOverlays";
+import { Switch } from "./components/ui/switch";
 import { Button } from "./components/ui/button";
 import {
   Collapsible,
@@ -48,6 +49,11 @@ const titles: Record<Panel, string> = {
   update: "检查更新",
 };
 
+function versionLabel(build: BuildInfo) {
+  if (build.source_tag || !build.source_sha) return buildLabel(build);
+  return `开发版 · ${build.source_sha.slice(0, 8)}${build.dirty ? "（已修改）" : ""}`;
+}
+
 function MoreTime({ value }: { value: unknown }) {
   if (typeof value !== "number" || !value) return <>尚无记录</>;
   return <time className="more-time" dateTime={new Date(value).toISOString()}>{displayTime(value)}</time>;
@@ -58,23 +64,19 @@ function Setting({
   label,
   value,
   state,
-  toggle,
   onClick,
 }: {
   icon: ReactNode;
   label: string;
   value?: string;
   state?: "positive" | "warning" | "neutral";
-  toggle?: boolean;
   onClick(): void;
 }) {
   return (
     <Button
       variant="ghost"
       className="mobile-setting-row"
-      aria-pressed={toggle}
-      aria-label={toggle === undefined ? undefined : "深色模式（显示主题）"}
-      aria-haspopup={toggle === undefined ? "dialog" : undefined}
+      aria-haspopup="dialog"
       onClick={onClick}
     >
       <span className="more-setting-icon" aria-hidden="true">
@@ -84,11 +86,7 @@ function Setting({
       {value && (state
         ? <small className="more-value-state" data-state={state}>{value}</small>
         : <small>{value}</small>)}
-      {toggle === undefined ? (
-        <ChevronRight data-icon="inline-end" aria-hidden="true" />
-      ) : (
-        <span className="more-setting-tail" aria-hidden="true" />
-      )}
+      <ChevronRight data-icon="inline-end" aria-hidden="true" />
     </Button>
   );
 }
@@ -103,6 +101,7 @@ export default function MorePage({
   connection,
   shell,
   records,
+  recordsOpen,
   logout,
   report,
   tradingSession,
@@ -116,6 +115,7 @@ export default function MorePage({
   connection?: MobileMarket;
   shell: ReturnType<typeof useMobileShell>;
   records(): void;
+  recordsOpen: boolean;
   logout(): Promise<void>;
   report(message: string): void;
   tradingSession: TradingSession;
@@ -133,7 +133,7 @@ export default function MorePage({
   const [logsScope, setLogsScope] = useState<"local" | "trading">("local");
   const [connectionError, setConnectionError] = useState("");
   const [updateError, setUpdateError] = useState("");
-  const pendingLogRecords = useRef(false);
+
   const [health, setHealth] = useState<HealthResponse>();
   const [transport, setTransport] = useState<MarketTransportState>();
   const [readAt, setReadAt] = useState<number>();
@@ -154,7 +154,13 @@ export default function MorePage({
   const sessions = useSessionHealth(visible && panel === "connection", online, profile);
   const [switchServer, setSwitchServer] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const pendingRecords = useRef(false);
+  useEffect(() => {
+    if (visible) return;
+    logsFromConnection.current = false;
+    setLogsOpen(false);
+    setNotificationsOpen(false);
+    setPanel(undefined);
+  }, [visible]);
   useEffect(() => visible ? connection?.observe(setTransport) : undefined, [connection, visible]);
   async function refresh() {
     if (!online) {
@@ -213,6 +219,13 @@ export default function MorePage({
   const connectionLabel = {
     offline: "离线", idle: "暂无订阅", connecting: "连接中", open: "已连接", error: "重连中",
   }[transportState];
+  const connectionHelp = {
+    idle: "当前暂无行情订阅，打开自选或图表后会按需连接。",
+    offline: "联网后会自动核验会话并恢复行情订阅。",
+    connecting: "正在连接行情服务，连接后将自动接收报价。",
+    error: "正在重连行情服务，可在运行日志查看最近的变化。",
+    open: "手机正在接收行情。MT4 账户连接请在交易页查看。",
+  }[transportState];
   const connectionTone = transportState === "open" ? "positive" : transportState === "error" ? "warning" : "neutral";
   const updateBusy = shell.appUpdate?.status === "checking" || shell.appUpdate?.status === "downloading";
   const notificationState =
@@ -255,7 +268,11 @@ export default function MorePage({
         <section className="mobile-setting-group" aria-labelledby="more-app">
           <h2 id="more-app">应用设置</h2>
           <div>
-            <Setting icon={<Moon />} label="深色模式" toggle={theme === "dark"} onClick={setTheme} />
+            <label className="mobile-setting-row">
+              <span className="more-setting-icon" aria-hidden="true"><Moon /></span>
+              <span className="more-setting-label">深色模式</span>
+              <Switch size="lg" checked={theme === "dark"} onCheckedChange={setTheme} />
+            </label>
             <Setting icon={<ArrowDownToLine />} label="检查更新"
               value={updateBusy ? (shell.appUpdate?.status === "downloading" ? "下载中" : "检查中") : shell.update ? "有网页更新" : undefined}
               onClick={() => { setUpdateError(""); setPanel("update"); }} />
@@ -274,32 +291,22 @@ export default function MorePage({
           }} />}
         <MobileFullPage title="后台通知" open={visible && notificationsOpen}
           dirty={notificationDirty} dismissible={!notificationBusy} close={() => setNotificationsOpen(false)}
-          onClosed={() => {
-            if (pendingRecords.current) {
-              pendingRecords.current = false;
-              records();
-            }
-          }}>
-          <NotificationSettings online={online}
+          suspended={notificationsOpen && recordsOpen}>
+          <NotificationSettings online={online} profile={profile}
             state={(dirty, busy) => { setNotificationDirty(dirty); setNotificationBusy(busy); }}
             changed={() => void refresh()}
-            records={() => { pendingRecords.current = true; setNotificationsOpen(false); }} />
+            records={records} />
         </MobileFullPage>
         <LogsSheet
           open={logsOpen && visible}
+          suspended={logsOpen && recordsOpen}
+          online={online}
           initialScope={logsScope}
           tradingSession={tradingSession}
           close={() => setLogsOpen(false)}
-          records={() => {
-            pendingLogRecords.current = true;
-            setLogsOpen(false);
-          }}
+          records={records}
           onClosed={() => {
-            if (pendingLogRecords.current) {
-              pendingLogRecords.current = false;
-              logsFromConnection.current = false;
-              records();
-            } else if (logsFromConnection.current) {
+            if (logsFromConnection.current) {
               logsFromConnection.current = false;
               setPanel("connection");
             }
@@ -322,12 +329,12 @@ export default function MorePage({
                 </div>
                 <div>
                   <dt>网页构建</dt>
-                  <dd className="more-version">{buildLabel(WEB_BUILD)}</dd>
+                  <dd className="more-version">{versionLabel(WEB_BUILD)}</dd>
                 </div>
               </dl>
-              {candidate?.source_sha && JSON.stringify(candidate) !== JSON.stringify(WEB_BUILD) && <p className="more-description">可用网页更新：{buildLabel(candidate)}</p>}
+              {online && candidate?.source_sha && JSON.stringify(candidate) !== JSON.stringify(WEB_BUILD) && <p className="more-description">可用网页更新：{versionLabel(candidate)}</p>}
               <p className="more-description" role="status">
-                {shell.appUpdate?.label ||
+                {!online ? "联网后可以检查更新。" : shell.appUpdate?.label ||
                   "检查应用和网页更新，保留服务器设置与本机数据。"}
               </p>
               {(updateError || shell.error) && (
@@ -337,7 +344,7 @@ export default function MorePage({
               )}
               <div className="mobile-sheet-actions more-panel-actions">
                 <Button
-                  disabled={updateBusy}
+                  disabled={!online || updateBusy}
                   onClick={() => {
                     setUpdateError("");
                     void shell.checkUpdates().catch((error) => {
@@ -353,7 +360,7 @@ export default function MorePage({
                       ? "正在下载…"
                       : "检查更新"}
                 </Button>
-                {shell.update && (
+                {online && shell.update && (
                   <Button
                     variant="outline"
                     onClick={() => {
@@ -386,7 +393,7 @@ export default function MorePage({
               )}
               <dl className="mobile-facts more-facts">
                 <div>
-                  <dt>行情推送</dt>
+                  <dt className="more-market-title"><Wifi aria-hidden="true" />行情推送</dt>
                   <dd className="more-value-state" role="status" data-state={connectionTone}>{connectionLabel}</dd>
                 </div>
                 <div>
@@ -409,8 +416,7 @@ export default function MorePage({
                 </div>
               </dl>
               <p className="more-description">
-                {transportState === "idle" ? "当前暂无行情订阅，打开自选或图表后会按需连接。"
-                  : "这里显示手机与行情服务的连接。MT4 账户连接可在交易页查看。"}
+                {connectionHelp}
               </p>
               <div className="more-card">
                 <SessionHealthPanel state={sessions} />
@@ -444,11 +450,11 @@ export default function MorePage({
                 </div>
                 <div>
                   <dt>网页构建</dt>
-                  <dd className="more-version">{buildLabel(WEB_BUILD)}</dd>
+                  <dd className="more-version">{versionLabel(WEB_BUILD)}</dd>
                 </div>
                 <div>
                   <dt>服务器版本</dt>
-                  <dd>{health ? buildLabel(health.build) : "未知"}</dd>
+                  <dd>{health ? versionLabel(health.build) : "未知"}</dd>
                 </div>
               </dl>
               <p className="more-description">{!online || connectionError ? "上次核对" : "核对时间"}：<MoreTime value={readAt} /></p>

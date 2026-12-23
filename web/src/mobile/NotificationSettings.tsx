@@ -9,7 +9,9 @@ import { Field, FieldContent, FieldLabel, FieldDescription, FieldGroup } from ".
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./components/ui/collapsible";
 import { MobileConfirm, useOverlayActive } from "./WatchOverlays";
 import { logEvent, logFailure } from "./logs";
-import RuntimeNotificationPolicy from "./RuntimeNotificationPolicy";
+import { readSnapshot, writeSnapshot, type Profile } from "./cache";
+import { displayTime } from "./displayTime";
+import RuntimeNotificationPolicy, { type QuietSummary } from "./RuntimeNotificationPolicy";
 
 type Config = { url: string; topic: string; enabled: boolean; token_configured: boolean; revision: number; last_test_id?: string };
 type Result = { status: string; ack_at?: number; outbox_status?: string; attempts: number };
@@ -18,7 +20,36 @@ function serverLabel(url: string) {
   try { return new URL(url).host; } catch { return "填写服务地址与订阅主题"; }
 }
 
-export default function NotificationSettings({ online, changed, state, records }: {
+type PushSummary = { enabled: boolean; configured: boolean };
+
+function OfflineSummary({ profile }: { profile?: Profile }) {
+  const [summary, setSummary] = useState<{ push?: PushSummary; quiet?: QuietSummary; at?: number }>();
+  useEffect(() => {
+    let current = true;
+    if (!profile) { setSummary({}); return; }
+    void Promise.all([
+      readSnapshot<PushSummary>(profile, "notification-summary"),
+      readSnapshot<QuietSummary>(profile, "quiet-summary"),
+    ]).then(([push, quiet]) => {
+      if (current) setSummary({ push: push?.value, quiet: quiet?.value, at: Math.max(push?.readAt ?? 0, quiet?.readAt ?? 0) });
+    }).catch(() => { if (current) setSummary({}); });
+    return () => { current = false; };
+  }, [profile]);
+  if (!summary) return <p role="status">正在读取本机设置…</p>;
+  const { push, quiet, at } = summary;
+  if (!push && !quiet) return <p className="more-description">本机暂无通知设置，联网后可查看。</p>;
+  return <div className="more-panel">
+    <dl className="mobile-facts more-facts">
+      <div><dt>手机推送</dt><dd>{!push ? "待核验" : push.enabled ? "已启用" : "已关闭"}</dd></div>
+      <div><dt>运行通知夜间静默</dt><dd>{!quiet ? "待核验" : quiet.enabled ? `${quiet.start}–${quiet.end} · ${quiet.zone === "Asia/Shanghai" ? "北京时间" : quiet.zone}` : "已关闭"}</dd></div>
+      <div><dt>接收设置</dt><dd>{!push ? "待核验" : push.configured ? "已配置" : "未配置"}</dd></div>
+    </dl>
+    <p className="more-description" role="status">离线 · 仅显示上次保存的设置{at ? <><br />最近读取 · {displayTime(at, true)}</> : null}</p>
+  </div>;
+}
+
+export default function NotificationSettings({ online, profile, changed, state, records }: {
+  profile?: Profile;
   online: boolean; changed(): void; state(dirty: boolean, busy: boolean): void; records(): void;
 }) {
   const active = useOverlayActive();
@@ -42,6 +73,12 @@ export default function NotificationSettings({ online, changed, state, records }
   const [retry, setRetry] = useState(0);
   const flight = useRef(false);
   const loadedFor = useRef(-1);
+  // Never persist transport credentials, server address, topic or unsaved edits.
+  useEffect(() => {
+    if (profile && saved) void writeSnapshot<PushSummary>(profile, "notification-summary", {
+      enabled: saved.enabled, configured: Boolean(saved.topic),
+    }).catch(() => {});
+  }, [profile, saved]);
   const dirty = Boolean(draft && saved && (draft.url !== saved.url || draft.topic !== saved.topic || draft.enabled !== saved.enabled || token || clearToken));
   useEffect(() => { state(dirty, Boolean(busy) || policyBusy); }, [dirty, busy, policyBusy]);
   useEffect(() => () => state(false, false), []);
@@ -81,11 +118,12 @@ export default function NotificationSettings({ online, changed, state, records }
     catch (e) { setError(errorMessage(e)); setErrorAction(action); if (e instanceof ApiError && e.status === 409 && action === "保存配置") setConflict(true); logFailure("通知", action, e); }
     finally { flight.current = false; setBusy(""); }
   }
+  if (!draft && !online) return <OfflineSummary profile={profile} />;
   if (!draft) return <div className="more-panel ntfy-settings" aria-busy={online && !error}>
     {online && !error ? <div className="ntfy-loading" role="status" aria-label="正在读取通知配置">
       <Skeleton className="ntfy-loading-row" /><Skeleton className="ntfy-loading-row" /><Skeleton className="ntfy-loading-row" />
     </div> : <>
-      <p className="more-description">{online ? "通知配置暂时无法读取。" : "连接服务器后可配置后台通知。"}</p>
+      <p className="more-description">通知配置暂时无法读取。</p>
       {error && <p role="alert" className="mobile-inline-error">{error}</p>}
       <Button variant="outline" disabled={!online} onClick={() => setRetry(x => x + 1)}>重新读取</Button>
     </>}
@@ -99,12 +137,12 @@ export default function NotificationSettings({ online, changed, state, records }
         <BellRing className="ntfy-icon" aria-hidden="true" />
         <FieldContent>
           <FieldLabel htmlFor="ntfy-enabled">手机推送</FieldLabel>
-          <FieldDescription>由服务器发送，无需 App 常驻。</FieldDescription>
+          <FieldDescription>无需 App 常驻</FieldDescription>
         </FieldContent>
         <Switch size="lg" id="ntfy-enabled" aria-label="后台通知" checked={draft.enabled} disabled={locked} onCheckedChange={enabled => { setDraft({ ...draft, enabled }); setMessage(""); }} />
       </Field>
 
-      <RuntimeNotificationPolicy online={online} saving={setPolicyBusy} disabled={Boolean(busy)} />
+      <RuntimeNotificationPolicy online={online} profile={profile} saving={setPolicyBusy} disabled={Boolean(busy)} />
 
       <Collapsible className="more-environment ntfy-connection" open={settingsOpen} onOpenChange={setSettingsOpen}>
         <CollapsibleTrigger render={<Button variant="ghost" className="more-environment-trigger ntfy-disclosure" />}>
@@ -134,8 +172,8 @@ export default function NotificationSettings({ online, changed, state, records }
 
     </div>
     <p className="more-description ntfy-policy-note">夜间静默更改即生效 · 不影响价格告警</p>
-    <section className="ntfy-test" aria-labelledby="ntfy-test-title">
-      <div className="ntfy-section-heading"><h3 id="ntfy-test-title">测试通知</h3><span>{dirty ? "请先保存修改" : "可能响铃"}</span></div>
+    <section className="ntfy-test more-card" aria-labelledby="ntfy-test-title">
+      <div className="ntfy-section-heading"><h3 id="ntfy-test-title">测试通知</h3><span>{dirty ? "请先保存修改" : draft.enabled ? "可能响铃" : "仅测试，不开启推送"}</span></div>
       <div className="ntfy-test-actions">
         <Button variant="outline" disabled={locked || dirty} onClick={() => void run("检查连接", async () => {
           const value = await api<{ ok: boolean; message: string }>("/settings/notification-transport/check", {}); setCheck(value);

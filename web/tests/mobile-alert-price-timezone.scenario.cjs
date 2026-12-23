@@ -188,7 +188,7 @@ module.exports = async ({
           theme
         ) {
           await page.getByRole("link", { name: "更多", exact: true }).click();
-          await page.getByRole("button", { name: /显示主题/ }).click();
+          await page.getByRole("switch", { name: /深色模式/ }).click();
           await page
             .getByRole("link", { name: /告警/, exact: false })
             .last()

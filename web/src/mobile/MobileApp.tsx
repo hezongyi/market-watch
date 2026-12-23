@@ -658,6 +658,8 @@ export default function MobileApp() {
             )}
             {profile && (
               <MorePage
+                key={JSON.stringify([profile.origin, profile.subject, profile.generation])}
+                recordsOpen={records}
                 tradingSession={tradingSession}
                 profile={profile}
                 visible={location.pathname === "/more"}

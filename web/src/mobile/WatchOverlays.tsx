@@ -47,8 +47,8 @@ export function useOverlayBack(element: RefObject<HTMLElement | null>, leave: ()
 
 /** Modal page with a fixed header. Unlike a sheet it has no drag-to-dismiss gesture. */
 export function MobileFullPage({
-  title, open, close, onClosed, dirty, dismissible = true, children,
-}: Pick<MobileSheetProps, "title" | "close" | "onClosed" | "dirty" | "dismissible" | "children"> & { open: boolean }) {
+  title, open, close, onClosed, dirty, dismissible = true, children, suspended = false,
+}: Pick<MobileSheetProps, "title" | "close" | "onClosed" | "dirty" | "dismissible" | "children"> & { open: boolean; suspended?: boolean }) {
   const host = useWatchOverlays();
   const popup = useRef<HTMLDivElement>(null);
   const [discard, setDiscard] = useState(false);
@@ -60,21 +60,21 @@ export function MobileFullPage({
   useOverlayBack(popup, leave);
   if (!host?.container) return null;
   return (
-    <Dialog.Root open={open} onOpenChange={(next, details) => {
+    <Dialog.Root open={open && !suspended} onOpenChange={(next, details) => {
       if (!next) {
         if (dirty || !dismissible) details.cancel();
         leave();
       }
-    }} onOpenChangeComplete={next => { if (!next) onClosed?.(); }}>
-      <Dialog.Portal container={host.container}>
+    }} onOpenChangeComplete={next => { if (!next && !suspended) onClosed?.(); }}>
+      <Dialog.Portal container={host.container} keepMounted={open}>
         <Dialog.Popup ref={popup} initialFocus={popup} className="mobile-control-drawer mobile-full-page"
-          data-mobile-overlay={open || undefined} data-mobile-dirty={(open && dirty) || undefined}>
+          data-mobile-overlay={(open && !suspended) || undefined} data-mobile-dirty={(open && dirty) || undefined}>
           <header className="mobile-drawer-header">
             <HeaderIconButton icon={ArrowLeft} label="返回" disabled={!dismissible} onClick={leave} />
             <Dialog.Title>{title}</Dialog.Title>
           </header>
           <div className="mobile-drawer-scroll">
-            <OverlayActive.Provider value={open}>{children}</OverlayActive.Provider>
+            <OverlayActive.Provider value={open && !suspended}>{children}</OverlayActive.Provider>
           </div>
           {discard && <WatchConfirm title="放弃本次修改？" description="本次更改尚未保存，放弃后将丢失。"
             actionLabel="放弃修改" cancelLabel="继续编辑" destructive onClose={() => setDiscard(false)}

@@ -600,9 +600,9 @@ const server = http.createServer(async (req, res) => {
     await updates.goto(url);
     await updates.getByRole('link', { name: '更多', exact: true }).click();
     await expect.poll(() => updates.evaluate(() => window.appearanceMessages.at(-1))).toBe('dark');
-    await updates.getByRole('button', { name: /显示主题/ }).click();
+    await updates.getByRole('switch', { name: /深色模式/ }).click();
     await expect.poll(() => updates.evaluate(() => window.appearanceMessages.at(-1))).toBe('light');
-    await updates.getByRole('button', { name: /显示主题/ }).click();
+    await updates.getByRole('switch', { name: /深色模式/ }).click();
     await expect.poll(() => updates.evaluate(() => window.appearanceMessages.at(-1))).toBe('dark');
     await updates.getByRole('button', { name: /检查更新/ }).click();
     const updateSheet = updates.getByRole('dialog', { name: '检查更新', exact: true });
