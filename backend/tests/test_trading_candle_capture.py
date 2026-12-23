@@ -1003,6 +1003,10 @@ def test_capture_then_daily_order(capture_setup, monkeypatch, tmp_path, side, da
 
 @pytest.mark.parametrize("side", ["buy", "sell"])
 def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side):
+    from time import monotonic
+
+    from alerts.capabilities.actions import build_registry
+    from alerts.capabilities.context import CallContext
     from alerts.trading import capture_management, inputs, market_basis
     from alerts.trading import schemas as s
     from test_trading_revisions import quote
@@ -1019,6 +1023,15 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side):
     plan, frame, at = capture_order(capture_setup, monkeypatch, side, "close", True, workflow=True)
     assert Decimal(frame["payload"]["lots"]) == Decimal(".10")
     terminal = MockTerminal(tmp_path / "workflow.db", acct.snapshot)
+
+    registry = build_registry()
+    ctx = CallContext("workflow-reader", "fixture", frozenset({"trading:read"}), "test", monotonic() + 60)
+    db.add(m.Grant(agent_id=ctx.agent_id, account_id=acct.id, write=False))
+    db.flush()
+
+    def read(name, **params):
+        cap = registry.resolve(name, ctx.scopes)
+        return cap.handler(ctx, cap.input_model(account_id=acct.id, **params), db)
 
     def confirm(frame):
         receipt = terminal.execute(frame)
@@ -1159,6 +1172,9 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side):
         )
         bridge.sync(db, acct, 1, s.Snapshot.model_validate(snap))
         db.flush()
+        initial = read("trading_get_plan", plan_id=plan.id)
+        assert initial["workflow"]["positions"] == 2
+        assert Decimal(initial["workflow"]["remaining"]) == Decimal(".15")
         totals = []
         for i in range(2):
             quote(acct, "1.115" if side == "buy" else "1.085")
@@ -1172,6 +1188,14 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side):
             totals.append(Decimal(closing["payload"]["lots"]))
             confirm(closing)
             db.expire_all()
+            if i == 0:
+                terminal.close()
+                terminal = MockTerminal(tmp_path / "workflow.db", acct.snapshot)
+                assert len(terminal.snapshot()["orders"]) == 1
+                summary = read("trading_plan_summary")
+                active = next(p for p in summary["plans"] if p["id"] == plan.id)
+                assert active["workflow"]["positions"] == 1
+                read("trading_plan_history")
         assert sorted(totals) == [Decimal(".05"), Decimal(".10")]
         management.tick(db, acct)
         assert plan.state == "completed" and not terminal.snapshot()["orders"]
@@ -1188,5 +1212,8 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side):
             ),
         )
         assert plan.state == "archived"
+        assert all(p["id"] != plan.id for p in read("trading_plan_summary")["plans"])
+        assert read("trading_get_plan", plan_id=plan.id)["state"] == "archived"
+        assert not bridge.dispatch(db, acct, 1)
     finally:
         terminal.close()
