@@ -3,7 +3,7 @@
 from collections import defaultdict
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import any_, select
 
 from ..storage import Preference, now_ms
 from . import models as m
@@ -123,32 +123,41 @@ def upcoming(spec, facts, owned):
 def read(db, acct, only=None):
     from .service import command_view
 
-    query = select(m.Plan).where(m.Plan.account_id == acct.id)
+    query = select(m.Plan.id, m.Plan.version, m.Plan.approved_version, m.Plan.state).where(
+        m.Plan.account_id == acct.id
+    )
     query = (
         query.where(m.Plan.id == only)
         if only
         else query.where(m.Plan.state.not_in(("direct", "archived")))
     )
-    plans = {p.id: p for p in db.scalars(query)}
+    plans = {p.id: p for p in db.execute(query)}
     if not plans:
         return []
     ids = list(plans)
+
+    def within(col, values):
+        # psycopg sends one array parameter instead of thousands of bind slots.
+        if db.get_bind().dialect.name == "postgresql" and values:
+            return col == any_(values)
+        return col.in_(values)
+
     controls = {
         x.plan_id: x
         for x in db.scalars(
             select(m.PlanControl).where(
-                m.PlanControl.account_id == acct.id, m.PlanControl.plan_id.in_(ids)
+                m.PlanControl.account_id == acct.id, within(m.PlanControl.plan_id, ids)
             )
         )
     }
     revs = {
         (r.plan_id, r.version): r
-        for r in db.scalars(
-            select(m.Revision)
+        for r in db.execute(
+            select(m.Revision.plan_id, m.Revision.version, m.Revision.spec, m.Revision.digest)
             .join(m.Plan, m.Plan.id == m.Revision.plan_id)
             .where(
                 m.Revision.account_id == acct.id,
-                m.Revision.plan_id.in_(ids),
+                within(m.Revision.plan_id, ids),
                 (m.Revision.version == m.Plan.version)
                 | (m.Revision.version == m.Plan.approved_version),
             )
@@ -158,7 +167,7 @@ def read(db, acct, only=None):
     commands = defaultdict(list)
     for c in db.scalars(
         select(m.Command)
-        .where(m.Command.account_id == acct.id, m.Command.plan_id.in_(ids))
+        .where(m.Command.account_id == acct.id, within(m.Command.plan_id, ids))
         .order_by(m.Command.updated_at, m.Command.id)
     ):
         commands[c.plan_id].append(c)
@@ -167,7 +176,8 @@ def read(db, acct, only=None):
         select(m.ConditionState)
         .join(m.Plan, m.Plan.id == m.ConditionState.plan_id)
         .where(
-            m.ConditionState.plan_id.in_(ids), m.ConditionState.version == m.Plan.approved_version
+            within(m.ConditionState.plan_id, ids),
+            m.ConditionState.version == m.Plan.approved_version,
         )
     ):
         if f.version == plans[f.plan_id].approved_version:
@@ -179,7 +189,7 @@ def read(db, acct, only=None):
         .where(
             m.Assignment.account_id == acct.id,
             m.Position.account_id == acct.id,
-            m.Assignment.plan_id.in_(ids),
+            within(m.Assignment.plan_id, ids),
             m.Assignment.ended_at.is_(None),
             m.Position.status == "open",
         )
@@ -188,7 +198,9 @@ def read(db, acct, only=None):
     ended = {}
     for pid, stamp, seen in db.execute(
         select(m.Event.plan_id, m.Event.occurred_at, m.Event.observed_at).where(
-            m.Event.account_id == acct.id, m.Event.plan_id.in_(ids), m.Event.kind.in_(END_EVENTS)
+            m.Event.account_id == acct.id,
+            within(m.Event.plan_id, ids),
+            m.Event.kind.in_(END_EVENTS),
         )
     ):
         ended[pid] = max(ended.get(pid, 0), stamp or seen)
@@ -199,7 +211,9 @@ def read(db, acct, only=None):
         if p.approved_version
     ]
     prefs = dict(
-        db.execute(select(Preference.key, Preference.value).where(Preference.key.in_(keys))).all()
+        db.execute(
+            select(Preference.key, Preference.value).where(within(Preference.key, keys))
+        ).all()
     )
     snap = acct.snapshot or {}
     orders = {o["ticket"]: o for o in snap.get("orders", [])}
