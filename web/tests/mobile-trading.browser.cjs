@@ -87,6 +87,14 @@ if (process.env.MOBILE_AMENDMENT_ONLY) {
   commands:[{id:'fill-entry',step_id:'entry',state:'succeeded',payload:intent,result:{order:{...account.snapshot.orders[0]}}}],
   broker_review:{...review,quantity_difference:{},next_steps:[],orders:account.snapshot.orders}});
 }
+if(process.env.MOBILE_RENEWAL_ONLY){
+ const old={...spec,schema_version:2,expires_at:Date.now()-60000,external:{p1:{ticket:'12345678'}},
+   steps:[{id:'be',module:'protection',condition:{kind:'at_or_above',source:'mt4_r_v1',threshold:'1'},
+    intent:{...intent,action:'modify',position_step:'p1',sl_policy:'entry_break_even_v1'}}]};
+ Object.assign(plan,{state:'expired',commands:[],spec:old,approved_spec:old,
+   workflow:{phase:'renewal',group:'processing',positions:1,remaining:'0.12',in_flight:[],pending:0,next:[]},
+   conditions:[{version:1,step_id:'p1',evidence:{position_id:'kept'}}]});
+}
 account.capture_sources={EURUSD:{composite_id:'composite-fixture',revision_id:'revision-fixture',calendar:'ny17'}};
 account.equity_risk = {year:2026, calendar_year:2026, years:[2026], real_equity:'9880', percent:'-1.2', band:'normal', paused:false};
 if (process.env.MOBILE_PLAN_UI_ONLY) {
@@ -571,6 +579,26 @@ const server = http.createServer(async (req, res) => {
   }
  }
  if (process.env.MOBILE_AMENDMENT_ONLY) {
+  if(process.env.MOBILE_RENEWAL_ONLY) {
+   if(url.pathname==='/api/trading/plans') {
+    const body=JSON.parse(raw);
+    assert.deepEqual(body.spec.positions,{p1:'kept'});
+    assert(!body.spec.external && !body.spec.takeover);
+    assert(body.spec.expires_at>Date.now()+3590000);
+    assert.deepEqual(body.spec.steps,plan.approved_spec.steps);
+    Object.assign(plan,{version:2,digest:'b'.repeat(64),spec:body.spec});
+    plan.workflow.candidate_version=2;
+    return json(plan);
+   }
+   if(url.pathname==='/api/trading/preview')return json({version:2,digest:plan.digest,approved_version:1,
+    review_digest:'c'.repeat(64),issues:[],immediate:[],holdings:{p1:{ticket:'12345678',lots:'0.12',sl:'1.09',tp:'0'}},steps:[]});
+   if(url.pathname.endsWith('/apply')){
+    assert.equal(JSON.parse(raw).review_digest,'c'.repeat(64));
+    Object.assign(plan,{approved_version:2,state:'active',approved_spec:plan.spec});
+    Object.assign(plan.workflow,{phase:'managed',group:'watching',candidate_version:null});
+    return json(plan);
+   }
+  }
   if(url.pathname==='/api/trading/templates') return json({next_cursor:null,items:[{template_id:'be',version:1,name:'保本示例',
     body:{slots:['holding1'],steps:[{module:'protection',intent:{action:'modify',position_step:'holding1'},
       condition:{kind:'at_or_above',source:'mt4_exit_v1'}}]}}]});
@@ -1596,6 +1624,18 @@ const server = http.createServer(async (req, res) => {
    await trade.getByRole('tab',{name:'计划',exact:true}).click();
    await trade.locator('.plan-list button').first().click();
    const button = name => dialog().getByRole('button',{name,exact:true});
+   if(process.env.MOBILE_RENEWAL_ONLY){
+    await expect(button('核对后归档')).toHaveCount(0);
+    await button('继续管理').click();
+    await dialog().getByLabel('从现在起管理几小时').fill('1');
+    await button('审阅修改').click();
+    await expect(dialog()).toContainText('余仓 0.12 手');
+    await button('批准并应用').click();
+    await expect(button('批准并应用')).toHaveCount(0);
+    assert.equal(plan.approved_version,2);
+    console.log('Expired external holdings renewed with original positions');
+    return;
+   }
    await expect(trade.locator('[data-trading-group="attention"]')).toContainText('入场已完成');
    await expect(dialog()).toContainText('入场已完成');
    await expect(dialog()).toContainText('仅券商止损');

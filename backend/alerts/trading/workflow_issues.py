@@ -21,6 +21,19 @@ TITLES = {
 }
 
 
+def resolve_notice(db, ident, at):
+    # Claim/delivery and acknowledgement lock the notification first.
+    note = db.get(Notification, ident, with_for_update=True)
+    if not note or note.kind != "trading" or note.payload.get("resolved_at"):
+        return
+    note.payload = dict(note.payload, resolved_at=at)
+    task = db.scalar(select(Outbox).where(Outbox.notification_id == ident).with_for_update())
+    if task and task.status in {"pending", "sending", "blocked"}:
+        task.status = "cancelled"
+        if not note.ack_at:
+            note.status = "resolved"
+
+
 def scan(db, acct, at):
     key = "oms.issues." + acct.id
     row = db.get(Preference, key, with_for_update=True)
@@ -152,9 +165,7 @@ def scan(db, acct, at):
             current[identity] = old
             continue
         if old.get("notice"):
-            note = db.get(Notification, old["notice"])
-            if note:
-                note.payload = dict(note.payload, resolved_at=at)
+            resolve_notice(db, old["notice"], at)
             event(
                 db,
                 acct,
@@ -163,6 +174,23 @@ def scan(db, acct, at):
                 plan_id=old["plan"],
                 command_id=old["command"],
             )
+    # A receipt can arrive before the very first scan. The initial warning
+    # shares its id with the durable command_unknown event, not the escalation.
+    warnings = (
+        select(m.Event.id)
+        .join(m.Command, m.Command.id == m.Event.command_id)
+        .join(Notification, Notification.id == m.Event.id)
+        .where(
+            m.Event.account_id == acct.id,
+            m.Command.account_id == acct.id,
+            m.Event.kind == "command_unknown",
+            m.Command.state.in_(["succeeded", "rejected"]),
+            Notification.kind == "trading",
+            Notification.payload["resolved_at"].as_integer().is_(None),
+        )
+    )
+    for ident in db.scalars(warnings):
+        resolve_notice(db, ident, at)
     if current != prior:
         if row:
             row.value = current

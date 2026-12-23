@@ -418,3 +418,205 @@ def test_separate_protection_reference_levels():
     assert [n["trigger_price"] for n in levels] == ["1.06406", "1.07500"]
     facts["short"]["anchor"]["risk_sl"] = None
     assert workflow.upcoming(spec, facts, owned)[0]["trigger_price"] is None
+
+
+def test_fill_wins_against_reviewed_replacement(database, tmp_path):
+    from alerts.storage import now_ms
+    from alerts.trading import bridge, management, service, workflow_actions
+    from alerts.trading import schemas as s
+    from test_trading_entry_modes import pending_spec, prepare_deferred, start_deferred
+    from test_trading_management import roundtrip
+    from test_trading_revisions import quote
+
+    from adapters.mt4.agent.mock import MockTerminal
+
+    ctx = SimpleNamespace(session="local", agent_id="mobile-session", workflow=True)
+    terminal = MockTerminal(tmp_path / "replacement.db", snapshot().model_dump())
+    try:
+        with database.begin() as db:
+            acct = seed(db, 0)
+            aid = acct.id
+            acct.generation = acct.sequence = 1
+            acct.observed_at = now_ms()
+            body = pending_spec()
+            draft = prepare_deferred(db, acct, body)
+            start_deferred(db, acct, draft)
+            pid = draft["id"]
+            row = db.get(m.Plan, pid)
+            body["steps"][0]["intent"]["price"] = "1.10210"
+            new = service.save_plan(
+                db,
+                acct,
+                s.SavePlan(
+                    account_id=aid,
+                    plan_id=pid,
+                    expected_version=1,
+                    idempotency_key="replacement",
+                    spec=body,
+                ),
+            )
+            token = workflow_actions.preview(db, acct, row, ctx)["activation"]
+            request = s.ApproveAndStart(
+                account_id=aid,
+                plan_id=pid,
+                version=2,
+                digest=new["digest"],
+                token=token["token"],
+                expires=token["expires"],
+                idempotency_key="new",
+            )
+            management.tick(db, acct)
+        opening, _ = roundtrip(database, aid, terminal)
+        with database.begin() as db:
+            acct = service.account(db, aid)
+            snap = terminal.snapshot()
+            snap["orders"][0].update(status="position", order_type="sell")
+            snap.update(sequence=acct.sequence + 1, captured_at=now_ms())
+            bridge.sync(db, acct, 1, s.Snapshot.model_validate(snap))
+            quote(acct, "1.10200")
+            management.tick(db, acct)
+            with pytest.raises(CapabilityError):
+                workflow_actions.start(db, acct, request, ctx)
+            assert db.get(m.Plan, pid).approved_version == 1
+            assert db.query(m.Position).one().origin_key == opening["command_id"]
+            assert db.query(m.Command).count() == 1
+            assert not bridge.dispatch(db, acct, 1)
+    finally:
+        terminal.close()
+
+
+def test_expired_holdings_renewal_rejects_old_page(database, monkeypatch):
+    from alerts import storage
+    from alerts.trading import management, service
+    from alerts.trading import schemas as s
+    from test_trading_handoff import external_order, external_spec, prepare
+
+    with database.begin() as db:
+        acct = seed(db, 0)
+        acct.generation = acct.sequence = 1
+        orders = [external_order("30"), external_order("31")]
+        acct.snapshot = {**acct.snapshot, "orders": orders}
+        acct.observed_at = acct.snapshot["captured_at"]
+        body = external_spec(orders)
+        body["expires_at"] = storage.now_ms() + 5000
+        q = prepare(db, acct, body)
+        first = service.apply_plan(db, acct, q)
+        old = s.ControlPlan(
+            account_id=acct.id,
+            plan_id=q.plan_id,
+            version=1,
+            control="activate",
+            idempotency_key="old",
+        )
+        at = body["expires_at"]
+        monkeypatch.setattr(
+            storage,
+            "datetime",
+            SimpleNamespace(now=lambda tz: SimpleNamespace(timestamp=lambda: (at + 0.1) / 1000)),
+        )
+        management.tick(db, acct)
+        assert db.get(m.Plan, q.plan_id).state == "expired"
+        expired = workflow.read(db, acct, only=q.plan_id)[0]["workflow"]
+        assert (expired["group"], expired["phase"], expired["primary_action"]) == (
+            "processing",
+            "renewal",
+            "renew",
+        )
+        body.pop("external")
+        body["positions"] = {
+            c["step_id"]: c["evidence"]["position_id"] for c in first["conditions"]
+        }
+        body["expires_at"] = at + 3600000
+        renewal = prepare(db, acct, body, pid=q.plan_id, version=1)
+        active = service.apply_plan(db, acct, renewal)
+        assert active["state"] == "active" and active["approved_version"] == 2
+        with pytest.raises(CapabilityError):
+            service.control_plan(db, acct, old)
+        assert active["workflow"]["positions"] == 2
+        assert db.query(m.Assignment).filter_by(ended_at=None).count() == 2
+        assert db.query(m.Command).count() == 0
+
+
+def test_offline_short_window_and_transport_recovery(database, monkeypatch):
+    import httpx
+    from alerts import notify, storage
+    from alerts.trading import service, workflow_issues
+
+    at = 1794920400000
+    monkeypatch.setattr(notify.settings, "ntfy_topic", "fixture-never-network")
+    monkeypatch.setattr(notify.settings, "delivery_enabled", True)
+    monkeypatch.setattr(notify, "now_ms", lambda: at)
+    monkeypatch.setattr(storage, "now_ms", lambda: at)
+    with database.begin() as db:
+        acct = seed(db, 2)
+        aid = acct.id
+        pid = db.query(m.Plan).filter_by(state="active").one().id
+        rev = db.get(m.Revision, (pid, 1))
+        rev.spec = dict(rev.spec, notify_ntfy=True, entry_deadline=at + 30000)
+        cmd = m.Command(
+            account_id=aid,
+            plan_id=pid,
+            version=1,
+            request_id="lost",
+            step_id="entry",
+            intent_hash="a" * 64,
+            state="unknown",
+            payload={"action": "open"},
+            expires_at=at + 60000,
+            updated_at=at - 61000,
+        )
+        db.add(cmd)
+        db.flush()
+        service.event(db, acct, "command_unknown", {}, plan_id=pid, command_id=cmd.id)
+        workflow_issues.scan(db, acct, at)
+        db.flush()
+        assert db.query(storage.Notification).count() == 3
+        db.query(storage.Outbox).update({"next_at": at})
+    sent = []
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda req: (sent.append(req), httpx.Response(503))[1])
+    ) as client:
+        notify.deliver_once(client)
+        assert len(sent) == 1
+        with database.begin() as db:
+            acct = db.get(m.Account, aid)
+            acct.observed_at = at
+            acct.snapshot = dict(acct.snapshot, captured_at=at)
+            db.query(m.Command).one().state = "rejected"
+            db.flush()
+            workflow_issues.scan(db, acct, at + 1)
+        at += 360000
+        notify.deliver_once(client)
+        assert len(sent) == 1
+    with database.begin() as db:
+        assert db.query(storage.Outbox).filter_by(status="cancelled").count() == 3
+        assert all(
+            n.payload.get("resolved_at") and n.ack_at is None
+            for n in db.query(storage.Notification)
+        )
+
+
+def test_notification_monitor_detects_all_trading_roles_stopped(database, monkeypatch):
+    from alerts import notification_runtime, runtime_health, storage
+
+    roles = runtime_health.TRADING_ROLES
+    monkeypatch.setattr(
+        runtime_health, "expected_roles", lambda: tuple("trading:" + r for r in roles)
+    )
+    with database.begin() as db:
+        for role in roles:
+            row = db.get(storage.Preference, runtime_health.key(role))
+            row.value = dict(row.value, checked_at=storage.now_ms() - 60000)
+    for _ in range(2):
+        notification_runtime.inspect_health()
+    with database.begin() as db:
+        notice = db.query(storage.Notification).one()
+        assert all(role in notice.payload["message"] for role in roles)
+        for role in roles:
+            row = db.get(storage.Preference, runtime_health.key(role))
+            row.value = dict(row.value, checked_at=storage.now_ms())
+    for _ in range(2):
+        notification_runtime.inspect_health()
+    with database.begin() as db:
+        assert db.query(storage.Notification).count() == 2
+        assert sum("已恢复" in n.payload["message"] for n in db.query(storage.Notification)) == 1

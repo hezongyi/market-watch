@@ -564,7 +564,8 @@ export default function TradingPage({ online, target, session, openChart }: { on
         ? () => pushPlan(plan.id, "manage") : undefined}>
       {footer => account && plan && allowedToView ? (() => {
         const batch = !!(Object.keys(plan.spec.external ?? {}).length || Object.keys(plan.spec.positions ?? {}).length);
-        const editingBatch = route.page === "edit" && (batch || !!plan.workflow?.controls_enabled &&
+        const continuing = plan.workflow?.phase==="renewal" && new URLSearchParams(location.search).get("renew")==="1";
+        const editingBatch = route.page === "edit" && !continuing && (batch || !!plan.workflow?.controls_enabled &&
           !!plan.managed_positions?.length && (plan.managed_positions.length>1 || !!plan.approved_spec?.steps.some(s=>
             s.condition?.capture || s.condition?.signal || s.module==="add")));
         const usingHandoff = route.page === "join" || route.page === "transfer" || route.page === "review" || editingBatch;

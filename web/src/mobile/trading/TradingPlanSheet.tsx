@@ -256,8 +256,10 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
   const draftExpired = unapprovedRevision && deadline <= now;
   const expiredDraft = freshDraft && draftExpired;
   const archiveExpired = !["unknown", "waiting"].includes(tone) && canArchiveExpiredPlan(plan, now);
-  const archiveAction = freshDraft || archiveExpired || ["stopped", "completed", "expired", "transferred", "released"].includes(plan.state) ||
-    (deferredArchive && (["approved", "stopped", "expired"].includes(plan.state) || w?.status === "needs_review"));
+  const renewal = plan.workflow?.phase==="renewal" && plan.state==="expired";
+  const outstanding = !!(plan.workflow && (plan.workflow.positions || plan.workflow.pending || plan.workflow.in_flight.length));
+  const archiveAction = !outstanding && (freshDraft || archiveExpired || ["stopped", "completed", "expired", "transferred", "released"].includes(plan.state) ||
+    (deferredArchive && (["approved", "stopped", "expired"].includes(plan.state) || w?.status === "needs_review")));
   const unbound = isUnboundManagement(plan);
   const waitingForApproval = unapprovedRevision && !draftExpired && !unbound;
   const hasApprovedRevision = unapprovedRevision && plan.approved_version != null;
@@ -558,8 +560,10 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
     {!overview && <div className="oms-overview">
       <PlanDetailLinks version={plan.version} navigate={navigate}/>
     </div>}
-    {plan.state !== "archived" && (unbound || pendingAmendment || waitingForApproval || (canActivate && !filledEntry) || archiveAction || error || quoteNotice) && footer && createPortal(
+    {plan.state !== "archived" && (renewal || unbound || pendingAmendment || waitingForApproval || (canActivate && !filledEntry) || archiveAction || error || quoteNotice) && footer && createPortal(
     <div className="trading-actions mobile-sheet-actions plan-actions oms-actions" data-market-draft={marketDraft && !draftExpired}>
+      {renewal && !pendingAmendment && !waitingForApproval && <Button disabled={disabled || busy || cached}
+        onClick={()=>navigate("edit",new URLSearchParams({renew:"1"}))}>继续管理</Button>}
       {unbound && manage && <Button disabled={disabled || busy} onClick={() => manage("join")}>加入持仓</Button>}
       {(unbound || (deferredDraft && restoreEntry(plan))) && <Button variant="outline" disabled={draftDisabled || busy} onClick={() => editDraft(plan)}>编辑草稿</Button>}
       {error && <p role="alert" className="mobile-inline-error">{error}</p>}

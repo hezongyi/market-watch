@@ -1217,3 +1217,33 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side):
         assert not bridge.dispatch(db, acct, 1)
     finally:
         terminal.close()
+
+
+def test_workflow_same_h4_input_reuses_confirmed_atr_for_sixty_seconds(database, monkeypatch):
+    from alerts import fixed_indicators as jobs
+    from alerts.composite_chart import chart_page
+    from alerts.observed_indicators import OBSERVED
+    from alerts.trading.inputs import confirmed_atr
+    from test_fixed_indicators import add_tail, aggregates, drain, minute
+
+    composite, revision, seam = populated(database, monkeypatch)
+    start = seam + 600000
+    at = start + 4800 * 60000
+    add_tail(database, revision, [minute(t, volume="3") for t in range(start, at, 60000)], observed_at=at)
+    aggregates(revision, "H4")
+    with database.begin() as db:
+        page = chart_page(db, composite, "H4", count=20, now=at)
+        bar = next(b for b in reversed(page["bars"]) if b["end"] <= at)
+        run = jobs.request(db, page, {"name":"ATR","params":{"period":14}}, stamp=bar["end"], input_policy=OBSERVED)
+        ident = run.id
+    drain(ident)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Unchanged H4 input caused a second indicator calculation")
+
+    monkeypatch.setattr(jobs, "calculate_inputs", unexpected)
+    for second in range(61):
+        with database.begin() as db:
+            result = confirmed_atr(db, page, bar, bar["end"]+second*1000)
+            assert result["run_id"] == ident and Decimal(result["atr"]) > 0
+        assert not jobs.indicator_tick(ident,raise_errors=True)

@@ -82,6 +82,7 @@ const workflowLabels:Record<string,[Presentation["tone"],string,string]>={
   unbound:["draft","待加入持仓","加入持仓后可审阅并启用"],
   managed:["protect","正在管理","等待管理条件"],
   observing:["waiting","正在值守","等待入场条件"],
+  renewal:["review","管理已到期","核对余仓并继续管理"],
   expired:["ended","已到期","查看到期结果"],
   released:["ended","已解除托管","券商持仓保留"],
   transferred:["ended","已转交","查看接收计划"],
@@ -98,6 +99,7 @@ export function planPresentation(p:Plan):Presentation {
   const [tone,label,defaultText]=labels;
   let detail=defaultText;
   if(w.phase==="observing") detail=reasons[w.reason_code] || p.approved_entry_summary?.text || (!w.last_checked_at?"等待首次检查":defaultText);
+  if(w.phase==="renewal") detail=`仍有 ${w.positions} 笔持仓 · 动态管理已停止`;
   if(w.phase==="managed"){
     const exit=w.next.find(n=>n.close_remaining && n.count && n.condition.source==="mt4_exit_v1");
     const first=w.next[0];

@@ -27,6 +27,8 @@ def classify(plan, spec, states, facts, owned, pending, conflict):
     if "unknown" in states:
         return "processing", "unknown", "reconcile"
     active = any(s in ACTIVE for s in states)
+    if state == "expired" and owned and not (active or pending or conflict):
+        return "processing", "renewal", "renew" if plan.version == plan.approved_version else "review"
     if conflict or (state in END and (active or pending or owned)):
         return "processing", "reconcile", "reconcile"
     if state in END:
