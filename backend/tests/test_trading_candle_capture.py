@@ -1002,7 +1002,8 @@ def test_capture_then_daily_order(capture_setup, monkeypatch, tmp_path, side, da
 
 
 @pytest.mark.parametrize("side", ["buy", "sell"])
-def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side):
+@pytest.mark.parametrize("lose_receipt", [False, True])
+def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side, lose_receipt):
     from time import monotonic
 
     from alerts.capabilities.actions import build_registry
@@ -1022,7 +1023,7 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side):
     )
     plan, frame, at = capture_order(capture_setup, monkeypatch, side, "close", True, workflow=True)
     assert Decimal(frame["payload"]["lots"]) == Decimal(".10")
-    terminal = MockTerminal(tmp_path / "workflow.db", acct.snapshot)
+    terminal = MockTerminal(tmp_path / "workflow.db", acct.snapshot, broker_time="2026.12.21 10:00:00")
 
     registry = build_registry()
     ctx = CallContext("workflow-reader", "fixture", frozenset({"trading:read"}), "test", monotonic() + 60)
@@ -1225,7 +1226,7 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side):
                 path.write_bytes(db.connection().connection.driver_connection.serialize())
                 subprocess.run(
                     [sys.executable, str(Path(__file__).with_name("workflow_restart.py")),
-                     str(path), acct.id],
+                     str(path), acct.id, "lost" if lose_receipt else "confirmed"],
                     env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
                     timeout=30,
                     check=True,
@@ -1242,12 +1243,19 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side):
             ]
             assert closing["payload"]["action"] == "close"
             totals.append(Decimal(closing["payload"]["lots"]))
-            confirm(closing)
+            if i == 0 and lose_receipt:
+                assert terminal.execute(closing)["state"] == "succeeded"
+                assert db.get(m.Command, closing["command_id"]).state == "dispatched"
+            else:
+                confirm(closing)
             db.expire_all()
             if i == 0:
                 terminal.close()
-                terminal = MockTerminal(tmp_path / "workflow.db", acct.snapshot)
+                terminal = MockTerminal(tmp_path / "workflow.db", acct.snapshot, broker_time="2026.12.21 10:00:00")
                 assert len(terminal.snapshot()["orders"]) == 1
+                if lose_receipt:
+                    assert not bridge.dispatch(db, acct, acct.generation)
+                    continue
                 compare_workflow(1)
                 summary = read("trading_plan_summary")
                 active = next(p for p in summary["plans"] if p["id"] == plan.id)
@@ -1271,7 +1279,17 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side):
         )
         assert plan.state == "archived"
         assert all(p["id"] != plan.id for p in read("trading_plan_summary")["plans"])
-        assert read("trading_get_plan", plan_id=plan.id)["state"] == "archived"
+        result = read("trading_get_plan", plan_id=plan.id)
+        assert result["state"] == "archived" and result["approved_version"] == 2
+        commands = result["commands"]
+        assert {cmd["version"] for cmd in commands} == {1, 2}
+        assert len({cmd["id"] for cmd in commands}) == len(commands) == 6
+        assert all(cmd["state"] == "succeeded" for cmd in commands)
+        history = read("trading_plan_history")
+        rows = [row for row in history["items"] if row["plan_id"] == plan.id]
+        assert len(rows) == 1 and rows[0]["order_count"] == 2, rows
+        assert rows[0]["traded"] and rows[0]["archived_at"]
+        assert len({order["ticket"] for order in rows[0]["orders"]}) == 2
         assert not bridge.dispatch(db, acct, acct.generation)
     finally:
         terminal.close()

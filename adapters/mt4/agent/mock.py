@@ -9,7 +9,8 @@ from .journal import canonical, digest
 
 
 class MockTerminal:
-    def __init__(self, path, snapshot, *, preserve_ticket=False):
+    def __init__(self, path, snapshot, *, preserve_ticket=False, broker_time="mock-native"):
+        self.broker_time = broker_time
         self.preserve_ticket = preserve_ticket
         self.db = sqlite3.connect(path)
         self.db.execute("PRAGMA synchronous=FULL")
@@ -50,9 +51,9 @@ class MockTerminal:
             if payload["action"] == "open":
                 # Use the full execution UUID as a synthetic ticket; no short wrapping IDs.
                 target = {"ticket": frame["command_id"], "symbol": payload["symbol"], "order_type": payload["order_type"],
-                          "comment": "MW:" + frame["command_id"][:20], "open_time": "mock-native",
+                          "comment": "MW:" + frame["command_id"][:20], "open_time": self.broker_time,
                           "lots": payload["lots"], "open_price": payload["price"], "sl": payload["sl"],
-                          "tp": payload.get("tp", "0"), "broker_time": "mock-native", "commission": "0",
+                          "tp": payload.get("tp", "0"), "broker_time": self.broker_time, "commission": "0",
                           "swap": "0", "profit": "0", "status": "position" if payload["order_type"] in {"buy", "sell"} else "pending"}
                 if payload.get("pending_until"):
                     target["expiration"] = int(payload["pending_until"]) // 1000 * 1000
