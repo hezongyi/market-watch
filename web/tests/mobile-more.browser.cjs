@@ -81,6 +81,54 @@ const server=http.createServer(async(req,res)=>{
   await expect(page.locator('#mobile-main > .mobile-title')).toHaveCount(0);
   await expect(page.locator('.mobile-more')).not.toContainText('最近通信');
   await expect(page.getByRole('button',{name:/后台通知/})).toContainText('已启用');
+  if(process.env.MOBILE_MORE_PERF==='1'){
+   // The first frame timings are diagnostic only. Bound work, not machine speed.
+   await settle();
+   await page.evaluate(()=>new Promise((resolve,reject)=>{
+    const request=indexedDB.open('mw-mobile');
+    request.onerror=reject;
+    request.onsuccess=()=>{
+     const db=request.result, tx=db.transaction('records','readwrite'), now=Date.now();
+     const entries=Array.from({length:1000},(_,i)=>({
+      id:'bench-'+i,action:'操作'+i,at:now-i*1000,firstAt:now-i*1000,count:1,
+      module:'日志',message:'性能测试',result:'info',level:'info',
+     }));
+     tx.objectStore('records').put({value:entries,readAt:now},[location.origin,'admin',1,'application-logs-v1']);
+     tx.oncomplete=()=>{db.close();resolve()};tx.onerror=reject;
+    };
+   }));
+   await page.reload();await page.locator('.more-title').waitFor();await settle();
+   const timings={};
+   for(const [selector,name] of [['.more-timezone','zone'],['#more-services + div > :first-child','connection'],['#more-services + div > :last-child','notifications'],['#more-app + div > :first-child','theme'],['.more-logs-link','logs']]){
+    timings[name]=await page.locator(selector).evaluate(node=>new Promise(resolve=>{
+     const start=performance.now();node.click();requestAnimationFrame(()=>resolve(Math.round(performance.now()-start)));
+    }));
+    await settle();
+    if(name==='zone'){
+     const list=dialog().locator('.display-timezone-options');
+     const count=await list.getByRole('radio').count();
+     assert(count>0&&count<=24);
+     await list.evaluate(el=>el.scrollTop=el.scrollHeight);
+     await expect.poll(()=>list.getByRole('radio').count()).toBeGreaterThan(count);
+    }
+    if(name!=='logs'){
+     await expect(page.locator('.mobile-log-row')).toHaveCount(0);
+     if(name!=='theme')await close();
+    }
+   }
+   const rows=dialog().locator('.mobile-log-row'),initial=await rows.count();
+   assert(initial>0&&initial<=32);
+   await dialog().locator('.mobile-drawer-scroll').evaluate(el=>el.scrollTop=el.scrollHeight);
+   await expect.poll(()=>rows.count()).toBeGreaterThan(initial);
+   await dialog().getByRole('searchbox',{name:'搜索日志'}).fill('操作999');
+   await expect(rows).toHaveCount(1);await expect(rows).toContainText('操作999');
+   const download=page.waitForEvent('download');
+   await dialog().getByRole('button',{name:'导出脱敏日志'}).click();
+   const payload=JSON.parse(fs.readFileSync(await (await download).path(),'utf8'));
+   assert.equal(payload.entries.length,1000);
+   await close();assert.deepEqual(errors,[]);
+   console.log(JSON.stringify({timings,initial,exported:payload.entries.length}));return;
+  }
   await expect(page.locator('.more-data-link')).toHaveCount(1);
   await expect(page.locator('.more-data-link')).toContainText('数据管理');
   await expect(page.locator('.more-data-link')).toContainText('自建行情与来源');

@@ -42,14 +42,17 @@ export function clockTime(stamp: number, zone: string, seconds = true) {
   const p = parts(stamp, zone);
   return `${p.hour}:${p.minute}${seconds ? ":" + p.second : ""}`;
 }
+// Cache the formatter, never the offset: the same zone may cross a DST boundary.
+const offsetFormatters = new Map<string, Intl.DateTimeFormat>();
 export function offsetLabel(stamp: number, zone: string) {
-  const label =
-    new Intl.DateTimeFormat("en", {
-      timeZone: zone,
-      timeZoneName: "longOffset",
-    })
-      .formatToParts(stamp)
-      .find((p) => p.type === "timeZoneName")?.value || "GMT";
+  let fmt = offsetFormatters.get(zone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat("en", { timeZone: zone, timeZoneName: "longOffset" });
+    if (offsetFormatters.size >= 128) offsetFormatters.clear();
+    offsetFormatters.set(zone, fmt);
+  }
+  const label = fmt.formatToParts(stamp)
+    .find((p) => p.type === "timeZoneName")?.value || "GMT";
   const offset = /^GMT([+-])(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(label);
   if (!offset) return "UTC+0";
   const [, sign, hours, minutes, seconds] = offset;

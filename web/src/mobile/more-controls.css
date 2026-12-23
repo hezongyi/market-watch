@@ -1,6 +1,8 @@
 /* The More home follows the user's root text scale (15px at the default 14px). */
 .mobile-more {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --watch-enter: 190ms;
+  --watch-exit: 140ms;
   --more-line: #e2e8f1;
   --more-sub: #5c6b82;
   --more-good: #0b8060;
@@ -438,11 +440,11 @@
   box-shadow: none;
   padding-top: env(safe-area-inset-top);
   touch-action: auto;
-  transition: opacity 160ms ease, transform 180ms ease;
+  transition: opacity 110ms ease-out, transform 150ms var(--watch-ease);
 }
 .mobile-more .mobile-full-page:is([data-starting-style],[data-ending-style]) {
   opacity: 0;
-  transform: translateX(12px);
+  transform: translate3d(8px, 0, 0);
 }
 .mobile-more .mobile-full-page > .mobile-drawer-header,
 .mobile-more .mobile-full-page > .mobile-drawer-scroll {
@@ -600,3 +602,13 @@
 .mobile-more .display-timezone-options .display-timezone-option:first-of-type { scroll-margin-top: 44px; }
 .mobile-more .mobile-logs [data-slot="input-group"], .mobile-more .display-timezone-panel [data-slot="input-group"] { padding-inline: 10px; }
 .mobile-more .mobile-logs .data-caption + div > div:first-child .mobile-log-date { margin-top: 2px; }
+
+/* More already moves the page or drawer. Do not animate its contents twice. */
+.mobile-more .mobile-drawer-scroll { animation: none; }
+.mobile-more [data-slot="drawer-overlay"],
+.mobile-more [data-slot="alert-dialog-overlay"] {
+  backdrop-filter: none;
+  background: rgb(3 10 25 / 42%);
+}
+.mobile-more .mobile-control-drawer:not(.mobile-full-page) { transition-property: transform, opacity; }
+.mobile-more .mobile-log-row { content-visibility: auto; contain-intrinsic-size: auto 68px; }

@@ -1,3 +1,4 @@
+import { useVisibleRows } from "./useVisibleRows";
 import { displayZones } from "./displayZones";
 import { Fragment, useLayoutEffect, useRef, useContext, useEffect, useMemo, useState } from "react";
 import { DisplayPreferences } from "./displayPreferences";
@@ -21,18 +22,22 @@ export default function DisplayTimezoneSheet({ online, onApplied }: { online: bo
   useLayoutEffect(() => { list.current?.scrollTo(0, 0); }, [query]);
   const zones = useMemo(() => [...new Set([prefs.zone, ...favorites, ...displayZones])], [prefs.zone]);
   const firstOther = zones.find(zone => zone !== prefs.zone && !favorites.includes(zone));
+  const search = query.trim().toLowerCase().replaceAll("_", " ");
+  const matches = useMemo(() => {
+    if (!search) return zones;
+    const now = Date.now();
+    return zones.filter(zone =>
+      `${cityNames[zone] ?? ""} ${zone === "Asia/Shanghai" ? "上海" : ""} ${zone.replaceAll("_", " ")}`.toLowerCase().includes(search) ||
+      (/^(?:u|ut|utc|[+0-9:-])/.test(search) && offsetLabel(now, zone).toLowerCase().includes(search)),
+    );
+  }, [zones, search]);
+  const visible = useVisibleRows(matches.length, search, 12);
   const options = useMemo(() => {
     const now = Date.now();
-    return zones.map(zone => ({
-      zone,
-      name: cityNames[zone] ?? zone.replaceAll("_", " "),
-      offset: offsetLabel(now, zone),
+    return matches.slice(0, visible.limit).map(zone => ({
+      zone, name: cityNames[zone] ?? zone.replaceAll("_", " "), offset: offsetLabel(now, zone),
     }));
-  }, [zones]);
-  const search = query.trim().toLowerCase().replaceAll("_", " ");
-  const matches = options.filter(({ zone, name, offset }) =>
-    `${name} ${zone === "Asia/Shanghai" ? "上海" : ""} ${zone.replaceAll("_", " ")} ${offset}`.toLowerCase().includes(search),
-  );
+  }, [matches, visible.limit]);
   return (
     <div className="more-panel display-timezone-panel">
       <Field>
@@ -64,7 +69,7 @@ export default function DisplayTimezoneSheet({ online, onApplied }: { online: bo
         disabled={prefs.saving || !online}
         className="display-timezone-options"
       >
-        {matches.map(({ zone, name, offset }) => (
+        {options.map(({ zone, name, offset }) => (
           <Fragment key={zone}>
             {!search && (zone === prefs.zone || zone === firstOther) &&
               <span className="zone-section">{zone === firstOther ? "其他时区" : "当前与常用"}</span>}
@@ -79,6 +84,9 @@ export default function DisplayTimezoneSheet({ online, onApplied }: { online: bo
             </RadioGroupItem>
           </Fragment>
         ))}
+        {visible.limit < matches.length && (
+          <Button ref={visible.end} type="button" variant="ghost" onClick={visible.more}>显示更多时区</Button>
+        )}
       </RadioGroup>
       {!matches.length && <p className="more-description">没有匹配的时区</p>}
       <div className="display-timezone-save">
