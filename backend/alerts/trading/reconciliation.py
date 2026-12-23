@@ -178,6 +178,17 @@ def record_snapshot(db, acct, snapshot, *, check_protection=True):
                         group_budget = opening_revision.spec.get("group_budget_usd")
                         if risk is None and group_budget:
                             group_risk = amounts[ticket]
+                            if any((s.get("condition") or {}).get("scale") for s in opening_revision.spec["steps"]):
+                                run=db.scalar(select(m.RuleRun).where(m.RuleRun.account_id==acct.id,
+                                    m.RuleRun.command_id==opening.id))
+                                if run and run.evidence.get("scale"):
+                                    members=set(db.scalars(select(m.Position.ticket).where(
+                                        m.Position.account_id==acct.id,m.Position.group_id==run.target_id,
+                                        m.Position.status!="closed"))) | {ticket}
+                                    if any(member not in amounts or member in unavailable for member in members):
+                                        risk="fill_group_risk_unknown"
+                                    else:
+                                        group_risk=sum((amounts[k] for k in members), Decimal(0))
                             if opening_revision.spec.get("split_entry"):
                                 try:
                                     members = split_exposure_tickets(commands, snapshot)

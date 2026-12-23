@@ -37,13 +37,19 @@ const templates = [{
 }];
 const requests = [];
 const orders = new Map();
-let directState = 'accepted', quoteAge = 0, failQuoteRead = false, loseReceipt = false, dropRequest = false, rejectRequest = false;
+let directState = 'accepted', quoteAge = 0, referenceAge = 0, failQuoteRead = false, loseReceipt = false, dropRequest = false, rejectRequest = false;
 let freshHoldings = false;
 let savedPlan;
 let savedVersion = 1;
 const savedPlanBody = () => ({
   id: 'plan-entry', version: savedVersion, approved_version: null, digest: 'a'.repeat(64),
   state: 'draft', commands: [], timeline: [], conditions: [], spec: savedPlan?.spec,
+  ...(process.env.MOBILE_ALLOCATION_ONLY ? {allocation:{count:3,completed:1,reserved:1,conditions:5,
+    baseline:'0.70',confirmed:'0.23',pending:'0',remaining:'0.47',other_closed:'0',verified:true,
+    members:[{ticket:'10',position_id:'a',baseline:'0.30',confirmed:'0.10',remaining:'0.20',pending:'0',
+      verified:true,other_closed:'0',sl:'1.08',schedule:['0.10','0.10','0.10']},
+      {ticket:'20',position_id:'b',baseline:'0.40',confirmed:'0.13',remaining:'0.27',pending:'0',
+      verified:true,other_closed:'0',sl:'1.09',schedule:['0.13','0.13','0.14']}]}}:{}),
   approved_spec: null, broker_review: {orders: [], history: [], next_steps: [], protection_conflicts: {},
     unresolved_commands: [], quantity_difference: {}},
 });
@@ -60,6 +66,8 @@ const server = http.createServer(async (req, res) => {
   if (freshHoldings && url.pathname.startsWith('/api/trading/')) {
     account.observed_at = account.snapshot.captured_at = Date.now();
   }
+  if (url.pathname === '/api/settings/mobile-display' && process.env.MOBILE_EXIT_FOLLOWUP==='1')
+    return json({timezone:'America/New_York'});
   if (url.pathname === '/api/session') return json({csrf: 'test', subject: 'admin'});
   if (url.pathname === '/api/health') return json({version: 'fixture', ntfy_configured: false, delivery_enabled: false});
   if (url.pathname === '/api/settings/notifications') return json({system_quiet_enabled: true, quiet_start: '23:00', quiet_end: '07:00', timezone: 'Asia/Shanghai'});
@@ -69,6 +77,15 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/market-data/composites/exit-fixture/chart') {
     const step = 4 * 3600000;
     const boundary = Math.floor(now / step) * step;
+    if (process.env.MOBILE_LONG_LINE_ONLY === '1') {
+      const before = Number(url.searchParams.get('before'));
+      const bars=Array.from({length:520},(_,i)=>{
+        const start=boundary-(520-i+(i<8?12:0))*step;
+        return {start,end:start+step,open:'1.09900',high:(1.09981+i/100000).toFixed(5),
+          low:'1.09600',close:'1.09950',source_confirmed:true,complete:true};
+      });
+      return json({bars:bars.filter(row=>row.end<=before).slice(-512)});
+    }
     return json({bars:Array.from({length:36}, (_, index) => ({
       start:boundary - (36-index)*step, end:boundary - (35-index)*step,
       open:'1.09900', high:'1.10500', low:'1.09600', close:'1.10200', source_confirmed:true,
@@ -86,12 +103,25 @@ const server = http.createServer(async (req, res) => {
     if (body.spec.management_rules) account.plans = [savedPlanBody()];
     return json(savedPlanBody());
   }
+  if (url.pathname === '/api/trading/scale/estimate') {
+    return json({replay:body.replay_days ? {rows:[{day:now-86400000,index:1,target:{price:'1.0944'},
+      reason:'ASSUMED_FILL_SL'},{day:now,index:2,reason:'ORDER_UNKNOWN',possible_lots:['0','0.02']}]} : undefined,
+      as_of:now, distance:'0.003', assumed:true, atr:'0.003', bar_end:now-60000,
+      timeframe:body.mode==='daily'?'D1':'H4',bid:'1.09800',ask:'1.09810',pending_risk:'0',available_risk:'25',
+      reference:{price:'1.101',sl:'1.098',end:now-60000,atr:'0.003',shape:{body:'0.001',upper:'0.002',lower:'0.001',span:'0.004',rising:true}},
+      current:{giveback:'6',floating:'0', stopped:'-5',risk:'5'},allocation:{reachable:'0.03',paths:[{count:2,lots:'0.03',includes_once:false}]},
+      rows:[{lots:'0.02',price:'1.101',sl:'1.098',before:{giveback:'6'},after:{average:'1.100',lots:'0.03',giveback:'12',risk:'11',after:'-6',stopped:'-11'},remaining:'19'}]});
+  }
   if (url.pathname === '/api/trading/preview-entry') {
     if (savedPlan.spec.split_entry) return json({issues: [], version:1, digest:'a'.repeat(64),
       split_budget:{status:'estimated', initial_risk_usd:'11.50', account_risk_usd:'25.50', margin:'50', currency:'USD'}});
-    return json({issues: [], version: 1, approved_version: null, digest: 'a'.repeat(64),
+    return json({plan_id:'plan-entry', issues: [], version: 1, approved_version: null, digest: 'a'.repeat(64),
+      ...(process.env.MOBILE_PROTECTION_REOPEN==='shared'?{exit_queue:{maximum:2,remaining_portions:2,
+        rules:[{step_id:'profit',targets:1,ahead:1,commands:1,seconds:30,default_seconds:30,
+          suggested_seconds:30,source:'composite',max_spread:'0.1',max_deviation:'0.2'}]}}:{}),
       review_digest: 'd'.repeat(64), immediate: ['entry'], ticket: '', lots: '', entry: '', initial_sl: '',
-      steps: [{step_id: 'entry', state: 'pending', module: 'entry'}]});
+      steps: [{step_id: 'entry', state: 'pending', module: 'entry', ...(savedPlan.spec.steps[0].condition?.capture ?
+        {estimated_at:now, reference_end:now-3600000, lots:'0.020000000', worst_risk:'9.72500'}:{})}]});
   }
   if (url.pathname === '/api/trading/preview') {
     const spec = savedPlan.spec;
@@ -115,7 +145,7 @@ const server = http.createServer(async (req, res) => {
       [symbol, {...value, observed_at: Date.now() - quoteAge}]));
     const command = orders.get(url.searchParams.get('request_key'));
     return json({
-      snapshot: {...account.snapshot, quotes}, direct_entry: {...account.direct_entry, current_risk_usd: '24'},
+      snapshot: {...account.snapshot, captured_at: Date.now(), quotes, references: Object.fromEntries(Object.entries(quotes).map(([sym,q])=>[sym,{...q, observed_at: Date.now()-referenceAge}]))}, enabled: account.enabled, observed_at: Date.now(), direct_entry: {...account.direct_entry, current_risk_usd: '24'},
       limits: {EURUSD: {spread: '0.00030', deviation: '0.00020'}, XAUUSD: {spread: '1.50', deviation: '1.00'}},
       request_not_accepted: dropRequest && !command && url.searchParams.has('quote_observed_at'),
       blockers: account.blockers, command: command ? {...command, state: directState,
@@ -168,6 +198,168 @@ const server = http.createServer(async (req, res) => {
     const overviewTab = page.getByRole('tab', {name: '概览', exact: true});
     const plansTab = page.getByRole('tab', {name: '计划', exact: true});
     const createPlan = page.getByRole('button', {name: '新建交易计划', exact: true});
+    if (process.env.MOBILE_PROTECTION_ONLY === '1') {
+      account.exit_sources = {EURUSD:{composite_id:'exit-fixture',revision_id:'confirmed-v1',calendar:'ny17'}};
+      account.stop_indicators = {EURUSD:['H4:protection:close']};
+      const out=process.env.MOBILE_TRADING_OUTPUT;
+      if(out)fs.mkdirSync(out,{recursive:true});
+      for(const width of [320,375,412]){
+        for(const scheme of ['light','dark']){
+          await page.setViewportSize({width,height:812});
+          await page.emulateMedia({colorScheme:scheme});
+          account.plans=[];
+          await page.goto(`http://127.0.0.1:${server.address().port}/m/trading`);
+          await plansTab.tap();
+          await createPlan.tap();
+          await dialog().getByRole('button',{name:/^新建计划/}).click();
+          await pick(symbolPicker,'EURUSD');
+          await pick(sidePicker,'空仓');
+          await moduleTrigger('protection').click();
+          await editor.getByRole('button',{name:'添加保护规则'}).click();
+          const action=editor.getByRole('combobox',{name:'执行动作'}).last();
+          await pick(action,'锁定盈利 R');
+          await editor.getByLabel('触发 R',{exact:true}).fill('2');
+          await expect(editor.getByLabel('锁定盈利 R',{exact:true})).toHaveValue('0.5');
+          await editor.getByRole('button',{name:'添加保护规则'}).click();
+          const category=editor.getByRole('combobox',{name:'保护类型'}).last();
+          await pick(category,'K 线保护');
+          await pick(editor.getByRole('combobox',{name:'确认 K 线周期'}),'D1');
+          await editor.getByLabel('ATR14 缓冲').check();
+          await expect(editor.getByLabel('ATR14 倍数')).toHaveValue('0.3');
+          await page.evaluate(theme=>{
+            document.querySelector('.mobile-app').dataset.theme=theme;
+            document.documentElement.style.fontSize=innerWidth===320?'21px':'16px';
+          },scheme);
+          assert(await editor.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+          if(out) await page.screenshot({path:path.join(out,`stop-${width}-${scheme}.png`),animations:'disabled'});
+          await editor.getByRole('button',{name:'添加保护规则'}).click();
+          await pick(category,'趋势线保护');
+          await pick(editor.getByRole('combobox',{name:'确认方式'}),'收盘穿越后回踩');
+          await editor.getByRole('button',{name:'在图表上画'}).click();
+          await expect(dialog().locator('.plan-candle-chart [data-ready="true"]')).toBeVisible({timeout:15000});
+          await back();
+          await expect(editor.getByLabel('等待回踩根数')).toHaveValue('3');
+          await pick(action,'平 1 份');
+          await expect(editor.getByLabel('等待回踩根数')).toHaveValue('3');
+          await expect(editor.getByRole('combobox',{name:'共分几份'})).toHaveText(/分 3 份/);
+        }
+      }
+      assert.deepEqual(errors,[]);
+      console.log('protection editor light/dark 320,375,412 and back passed');
+      return;
+    }
+    if (process.env.MOBILE_REOPEN_ENTRY_ONLY === '1') {
+      freshHoldings=true;
+      const source={composite_id:'exit-fixture',revision_id:'test',calendar:'ny17'};
+      account.exit_sources={EURUSD:source};
+      const points=[1,2].map(i=>({start:now-(4-i)*14400000,field:'low',price:'1.09900'}));
+      const countdown=process.env.MOBILE_COUNTDOWN_ONLY==='1';
+      if(countdown) await page.clock.install({time:now});
+      const entry_deadline=now+(countdown?120000:86400000);
+      savedPlan={spec:{title:'折返测试',schema_version:2,entry_deadline,expires_at:now+604800000,
+        max_account_risk_usd:'50',template_source:{template_id:'test',version:1},steps:[{
+          id:'entry',module:'entry',intent:{action:'open',symbol:'EURUSD',rule_version:'v1',order_type:'sell',
+            sl:'1.10700',price:'1.09900',lots:'0.03',max_loss_usd:'10',max_spread:'0.00030',max_deviation:'0.00020',
+            sizing:'risk_budget_usd_v1'},condition:{kind:'price_signal',source:'price_signal_v1',
+              signal:{...source,basis:'trend',points,timeframe:'H4',direction:'below',window_minutes:5,max_chase_atr:'0.3'}}
+        }]}};
+      const split=process.env.MOBILE_PROTECTION_REOPEN;
+      const capture=split==='capture';
+      const protectionPoints=points.map((p,i)=>({...p,start:now-(4-i)*86400000,field:'high',price:'1.10700'}));
+      if(capture){
+        const first=savedPlan.spec.steps[0];
+        first.intent={...first.intent,order_type:'sell_stop',entry_policy:'candle_capture_v2'};
+        delete first.intent.price;
+        delete first.intent.sl;
+        first.condition={kind:'candle_capture',source:'candle_capture_v1',capture:{...source,timeframe:'H4',
+          max_chase_atr:'0.3',trigger:'intrabar',protect_fill:true}};
+        account.capture_sources=account.exit_sources;
+      }
+      if(split){
+        savedPlan.spec.steps.push({id:'protect',module:'protection',
+          condition:{kind:'protection_v1',source:'managed_exit_v1',managed_exit:{candle:{...source,timeframe:'D1'},
+            protection:{mode:'candle',start:'immediate',offset:2,atr:'0.3'}}},
+          intent:{action:'modify',position_step:'entry',symbol:'EURUSD',rule_version:'v1',sl_policy:'confirmed_trail_v1'}},
+          {id:'reduce',module:'exit',condition:{kind:'at_or_above',source:'mt4_r_v1',threshold:'2'},
+          ...(split!=='third'?{portions:3,targets:['entry'],trigger:'entry',exit_scope:'selected_positions'}:{}),
+          intent:{action:'close',position_step:'entry',symbol:'EURUSD',rule_version:'v1',
+            ...(split==='third'?{original_fraction:'1/3'}:{})}});
+      }
+      if(split==='lines'){
+        savedPlan.spec.steps[1].condition={kind:'boundary_v1',source:'managed_exit_v1',managed_exit:{
+          candle:{...source,timeframe:'D1'},points:protectionPoints,
+          boundary:{basis:'trend',direction:'above',confirmation:'close',stop:'entry'}}};
+      }
+      account.plans=[savedPlanBody()];
+      await page.reload();
+      await plansTab.tap();
+      await page.getByRole('button',{name:/待批准/}).click();
+      await expect(page.getByRole('button',{name:'批准计划',exact:true})).toBeEnabled();
+      if(process.env.MOBILE_ALLOCATION_ONLY){
+        const summary=page.getByLabel('分批退出汇总');
+        await expect(summary).toContainText('基准 0.70 · 已平 0.23 · 剩余 0.47');
+        await summary.locator('summary').click();
+        await expect(summary.getByText('各份手数 · 0.13 / 0.13 / 0.14')).toBeVisible();
+        for(const width of [320,375,412]){
+          await page.setViewportSize({width,height:812});
+          await page.evaluate(()=>{document.documentElement.style.fontSize='21px';});
+          assert(await summary.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+        }
+        await back();
+        await expect(summary).toHaveCount(0);
+        assert.deepEqual(errors,[]);
+        console.log('allocation totals, individual rounding, large font and back passed');
+        return;
+      }
+      if (countdown) {
+        await expect(page.getByText('剩余 2 分钟',{exact:false})).toBeVisible();
+        await page.clock.fastForward(65000);
+        await expect(page.getByText(/剩余 \d+ 秒/)).toBeVisible();
+        await page.clock.fastForward(60000);
+        await expect(page.getByRole('button',{name:'批准计划',exact:true})).toHaveCount(0);
+        assert(!requests.some(r=>r.path==='/api/trading/approve-entry'));
+        console.log('entry countdown minute, second and expiry passed');
+        return;
+      }
+      await expect(page.getByText('剩余 24 小时',{exact:false})).toBeVisible();
+      if(split==='shared'){
+        await page.getByText(/同轮最多 2 条平仓指令/).click();
+        await expect(page.getByText(/前序最多 1 条/)).toBeVisible();
+      }
+      await page.getByText('执行细节',{exact:true}).first().click();
+      await expect(page.getByText('最大点差 / 偏离').first()).toBeVisible();
+      await page.getByRole('button',{name:'编辑草稿'}).click();
+      if(capture)await editor.getByLabel('最大追入距离（ATR 倍数）').fill('0.2');
+      else {
+        await expect(editor.getByText('查看或修改趋势线')).toBeVisible();
+        await editor.getByLabel('初始止损（必填）').fill('1.10800');
+      }
+      await saveDraft().click();
+      await expect(editor.getByRole('status')).toContainText('草稿已保存');
+      assert.equal(savedPlan.spec.entry_deadline,entry_deadline);
+      if(capture){
+        assert.equal(savedPlan.spec.steps[0].condition.capture.timeframe,'H4');
+        assert.equal(savedPlan.spec.steps[0].condition.capture.protect_fill,true);
+      } else {
+        assert.deepEqual(savedPlan.spec.steps[0].condition.signal.points,points);
+        assert.equal(savedPlan.spec.steps[0].intent.sl,'1.10800');
+      }
+      if(split){
+        const protection=savedPlan.spec.steps.find(s=>s.module==='protection');
+        const exit=savedPlan.spec.steps.find(s=>s.module==='exit');
+        assert.equal(protection.condition.managed_exit.candle.timeframe,'D1');
+        if(split==='lines')assert.deepEqual(protection.condition.managed_exit.points,protectionPoints);
+        else assert.equal(protection.condition.managed_exit.protection.offset,2);
+        assert.equal(exit.portions,split!=='third'?3:undefined);
+        assert.equal(exit.intent.original_fraction,split==='third'?'1/3':undefined);
+      }
+      const write=requests.filter(r=>r.path==='/api/trading/plans' && r.method==='POST').at(-1);
+      assert.equal(write.body.plan_id,'plan-entry');
+      assert.equal(write.body.expected_version,1);
+      assert(!requests.some(r=>r.path==='/api/trading/approve-entry'));
+      console.log('reopened trend template draft review, edit and version passed');
+      return;
+    }
     if (process.env.MOBILE_SPLIT_ENTRY_ONLY === '1') {
       await plansTab.tap();
       await createPlan.tap();
@@ -175,25 +367,16 @@ const server = http.createServer(async (req, res) => {
       await pick(symbolPicker, 'EURUSD');
       await pick(sidePicker, '多仓');
       await moduleTrigger('entry').click();
-      await pick(editor.getByRole('combobox', {name:'入场方式'}), '市价拆票');
+      await editor.getByLabel('挂单目标价', {exact:true}).fill('1.09900');
       await editor.getByLabel('初始止损（必填）').fill('1.09800');
-      await editor.getByLabel('券商止盈价').fill('1.10500');
-      await editor.getByLabel('手数', {exact:true}).fill('0.05');
-      await editor.getByLabel('止盈手数', {exact:true}).fill('0.05');
-      await reviewPlan().click();
-      await expect(editor.getByRole('alert')).toContainText('止盈手数须小于总手数');
-      await editor.getByLabel('止盈手数', {exact:true}).fill('0.02');
+      await editor.getByLabel('止盈（选填）').fill('1.10500');
+      await editor.getByLabel('手数上限', {exact:true}).fill('0.05');
+      await expect(editor.getByText(/止盈手数|市价拆票/)).toHaveCount(0);
       await reviewPlan().click();
       await expect(editor).toHaveAccessibleName('审阅计划');
-      await expect(editor.getByRole('heading', {name:/券商止盈票 · EURUSD/})).toBeVisible();
-      await expect(editor.getByRole('heading', {name:/余量票 · EURUSD/})).toBeVisible();
-      await expect(editor.locator('[aria-label="拆票风险核算"]')).toContainText('50 USD');
-      const [tp,remainder] = savedPlan.spec.steps;
-      assert.equal(tp.intent.lots, '0.02');
-      assert.equal(tp.intent.tp, '1.10500');
-      assert.equal(remainder.intent.lots, '0.03');
-      assert.equal(remainder.intent.tp, undefined);
-      assert.equal(tp.intent.sl, remainder.intent.sl);
+      assert.equal(savedPlan.spec.steps.length, 1);
+      assert.equal(savedPlan.spec.steps[0].intent.tp, '1.10500');
+      assert.equal(savedPlan.spec.steps[0].intent.lots, '0.05');
       await editor.getByRole('button', {name:'批准计划',exact:true}).click();
       await expect(editor.getByRole('button', {name:'启动值守'})).toBeVisible();
       assert(!requests.some(r => r.path === '/api/trading/control' || r.path === '/api/trading/commands'));
@@ -201,37 +384,172 @@ const server = http.createServer(async (req, res) => {
       await expect(editor.getByRole('status')).toContainText('已启动');
       assert.equal(requests.filter(r => r.path === '/api/trading/control').length, 1);
       assert.deepEqual(errors, []);
-      console.log('split entry mobile review, approval and explicit supervision passed');
+      console.log('single entry mobile review, approval and explicit supervision passed');
       return;
     }
-    if (process.env.MOBILE_MANAGED_EXIT_ONLY === '1') {
+    if (process.env.MOBILE_SMA_ENTRY_ONLY === '1') {
+      account.exit_sources = {EURUSD:{composite_id:'sma-fixture',revision_id:'verified-v1',calendar:'ny17'}};
+      for (const allowed of [false,true]) {
+        account.entry_indicators = {EURUSD:allowed?['H1']:[]};
+        await page.goto(`http://127.0.0.1:${server.address().port}/m/trading`);
+        await plansTab.tap();
+        await createPlan.tap();
+        await dialog().getByRole('button', {name:/^新建计划/}).click();
+        await pick(symbolPicker,'EURUSD');
+        await pick(sidePicker,'空仓');
+        await moduleTrigger('entry').click();
+        await editor.getByRole('combobox',{name:'入场方式'}).click();
+        const option=page.getByRole('option',{name:'均线 SMA20'});
+        if(!allowed){
+          await expect(page.getByRole('option',{name:'趋势线'})).toBeVisible();
+          await expect(option).toHaveCount(0);
+          await page.keyboard.press('Escape');
+          continue;
+        }
+        await option.click();
+        await expect(editor.getByRole('combobox',{name:'参考周期'})).toContainText('H1');
+        await editor.getByLabel('初始止损（必填）').fill('1.10700');
+        await reviewPlan().click();
+        await expect(editor).toHaveAccessibleName('审阅计划');
+        const entry=savedPlan.spec.steps[0];
+        assert.equal(entry.condition.signal.basis,'sma20_v1');
+        assert.equal(entry.condition.signal.timeframe,'H1');
+        assert.equal(entry.condition.signal.direction,'below');
+        assert.equal(entry.intent.order_type,'sell');
+      }
+      console.log('verified-only indicator menu and SMA20 review passed');
+      return;
+    }
+    if (process.env.MOBILE_MANAGED_EXIT_ONLY === '1' || process.env.MOBILE_LONG_LINE_ONLY === '1') {
       account.exit_sources = {EURUSD: {composite_id:'exit-fixture', revision_id:'confirmed-v1', calendar:'ny17'}};
-      for (const [width, scheme] of [[375,'light'], [412,'dark']]) {
+      for (const [width, scheme] of [[320,'dark'],[375,'light'], [412,'dark']]) {
         await page.setViewportSize({width,height:812});
         await page.emulateMedia({colorScheme:scheme});
         account.plans = [];
-        await page.reload();
+        await page.goto(`http://127.0.0.1:${server.address().port}/m/trading`);
         await plansTab.tap();
         await createPlan.tap();
         await dialog().getByRole('button', {name:/^新建计划/}).click();
         await pick(symbolPicker, 'EURUSD');
         await pick(sidePicker, '空仓');
+        if(process.env.MOBILE_EXIT_FOLLOWUP==='1'){
+          await page.evaluate(theme=>{document.querySelector('.mobile-app').dataset.theme=theme;},scheme);
+          if(width===320)await page.evaluate(()=>{document.documentElement.style.fontSize="21px";});
+          await moduleTrigger('exit').click();
+          await editor.getByRole('button',{name:'添加平仓规则'}).click();
+          const form=page.getByRole('region',{name:'编辑平仓规则'});
+          await pick(form.getByRole('combobox',{name:'触发条件'}),'盈利回撤');
+          await expect(form.getByLabel('触发值')).toHaveValue('3');
+          await expect(form.getByLabel('回撤幅度（R）')).toHaveValue('1');
+          await form.locator('summary').click();
+          await expect(form.getByLabel('执行窗口（秒）')).toHaveValue('30');
+          await form.getByLabel('执行窗口（秒）').fill('60');
+          await expect(form.getByRole('button',{name:'完成'})).toBeInViewport();
+          assert(await form.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+          if (process.env.MOBILE_TRADING_OUTPUT) {
+            fs.mkdirSync(process.env.MOBILE_TRADING_OUTPUT, {recursive:true});
+            await page.screenshot({path:path.join(process.env.MOBILE_TRADING_OUTPUT, 'profit-'+width+'.png')});
+          }
+          await back();
+          await expect(form).toHaveCount(0);
+          await editor.getByRole('button',{name:/^盈利回撤 3/}).click();
+          await form.locator('summary').click();
+          await expect(form.getByLabel('执行窗口（秒）')).toHaveValue('60');
+          await pick(form.getByRole('combobox',{name:'平仓类型'}),'时间');
+          const exitTime=form.getByLabel('退出时间',{exact:true});
+          await exitTime.fill('2027-03-14T02:30');
+          await expect(form.getByText(/没有这个当地时刻/)).toBeVisible();
+          await exitTime.fill('2027-11-07T01:30');
+          await expect(form.getByRole('radio')).toHaveCount(2);
+          await form.getByRole('radio',{name:/UTC-5/}).check();
+          await expect(form.getByRole('radio',{name:/UTC-5/})).toBeChecked();
+          await pick(form.getByRole('combobox',{name:'触发条件'}),'成交后第 N 根收盘');
+          await form.getByLabel('成交后收盘根数').fill('5');
+          await form.getByLabel('仅当低于指定 R').fill('0.5');
+          await expect(form.getByLabel('执行窗口（秒）')).toHaveValue('1800');
+          await pick(form.getByRole('combobox',{name:'平仓类型'}),'价格');
+          await form.getByLabel('触发值').fill('1.07500');
+          await form.getByLabel('ATR14 偏移').check();
+          await expect(form.getByLabel('ATR 倍数')).toHaveValue('0.3');
+          await form.getByRole('button',{name:'完成'}).click();
+          await editor.getByRole('button',{name:'保存计划',exact:true}).click();
+          await expect(page.getByRole('region',{name:'计划状态'}).getByText('待加入持仓',{exact:true})).toBeVisible();
+          const rule=savedPlan.spec.management_rules.rules[0];
+          assert.equal(rule.exit_offset.base,'1.07500');
+          assert.equal(rule.exit_window_seconds,30);
+          assert.equal(rule.group,true);
+          continue;
+        }
+        if(width===320){
+          await moduleTrigger('entry').click();
+          await pick(editor.getByRole('combobox',{name:'入场方式'}),'趋势线');
+          await editor.getByRole('button',{name:'选择趋势线锚点'}).click();
+          const line=dialog();
+          await expect(line.locator('.plan-candle-chart [data-ready="true"]')).toBeVisible({timeout:15000});
+          const longLine=process.env.MOBILE_LONG_LINE_ONLY==='1';
+          const slider=line.getByLabel('选中 K 线');
+          if(longLine){
+            await page.evaluate(()=>{document.documentElement.style.fontSize='21px';});
+            await slider.press('Home');
+            await line.getByRole('button',{name:'加载更早 K 线'}).click();
+            await expect(slider).toHaveAttribute('max','519');
+            await slider.press('Home');
+            await expect(line.locator('.plan-candle-chart [data-ready="true"]')).toBeVisible();
+          }
+          await line.getByRole('button',{name:'确认锚点 1'}).click();
+          if(longLine){
+            await slider.press('End');
+            for(let i=0;i<10;i++) await slider.press('ArrowLeft');
+          }
+          await line.getByRole('button',{name:'确认锚点 2'}).click();
+          if(longLine){
+            await expect(line.getByText('最新收盘线值 · 1.105')).toBeVisible();
+            assert(await line.evaluate(el=>el.scrollWidth<=el.clientWidth+1 && el.clientHeight>=innerHeight-1));
+            await expect(line.locator('.plan-candle-chart')).toBeInViewport({ratio:0.98});
+            await expect(line.getByRole('button',{name:'使用这条线'})).toBeInViewport({ratio:0.98});
+            await page.screenshot({path:'/tmp/mw-long-line-320.png'});
+          }
+          await line.getByRole('button',{name:'使用这条线'}).click();
+          if(longLine){
+            await editor.getByRole('button',{name:'查看或修改趋势线'}).click();
+            await expect(slider).toHaveAttribute('max','519');
+            await line.getByRole('button',{name:'下一根'}).click();
+            await line.getByRole('button',{name:'确认锚点 1'}).click();
+            await back();
+            await expect(slider).toHaveCount(0);
+          }
+          await editor.getByLabel('初始止损（必填）').fill('1.10700');
+          await reviewPlan().click();
+          await expect(editor).toHaveAccessibleName('审阅计划');
+          const entry=savedPlan.spec.steps[0];
+          assert.equal(entry.condition.signal.basis,'trend');
+          assert.equal(entry.condition.signal.points.length,2);
+          if(longLine){
+            assert.deepEqual(entry.condition.signal.points.map(p=>p.price),['1.09981','1.10490']);
+            console.log('520-bar trend, weekend gap, large font and cancel edit passed');
+            return;
+          }
+          assert.equal(entry.intent.order_type,'sell');
+          continue;
+        }
         await moduleTrigger('exit').click();
         await editor.getByRole('button', {name:'添加平仓规则'}).click();
+        await pick(editor.getByRole('combobox', {name:'平仓类型'}), '价格');
         await pick(editor.getByRole('combobox', {name:'触发条件'}), '收盘在线上方');
         await editor.getByRole('button', {name:'在图表上画'}).click();
         const picker = dialog();
-        const chart = picker.locator('canvas');
-        await expect(chart).toBeVisible();
-        await chart.tap({position:{x:Math.round((await chart.boundingBox()).width*.38),y:55}});
-        await picker.getByRole('button', {name:'设为起点'}).click();
-        await chart.tap({position:{x:Math.round((await chart.boundingBox()).width*.72),y:55}});
-        await picker.getByRole('button', {name:'设为终点'}).click();
+        const chart = picker.locator('.plan-candle-chart [data-ready="true"]');
+        await expect(chart).toBeVisible({timeout:15000});
+        await picker.getByRole('button', {name:'上一根'}).click();
+        await picker.getByRole('button', {name:'确认锚点 1'}).click();
+        await picker.getByRole('button', {name:'下一根'}).click();
+        await picker.getByRole('button', {name:'确认锚点 2'}).click();
         await expect(picker.getByText(/终点 · .*1.10500/)).toBeVisible();
         await picker.getByRole('button', {name:'使用这条线'}).click();
         await expect(editor.getByRole('button', {name:'查看或修改趋势线'})).toBeVisible();
+        await editor.getByRole('button',{name:'完成',exact:true}).click();
         await editor.getByRole('button', {name:'保存计划',exact:true}).click();
-        await expect(dialog().getByText('待加入持仓', {exact:true})).toBeVisible();
+        await expect(page.getByRole('region',{name:'计划状态'}).getByText('待加入持仓', {exact:true})).toBeVisible();
         const [rule] = savedPlan.spec.management_rules.rules;
         assert.equal(rule.managed_kind, 'line_above');
         assert.equal(rule.managed_exit.candle.revision_id, 'confirmed-v1');
@@ -252,10 +570,7 @@ const server = http.createServer(async (req, res) => {
     await createPlan.tap();
     const menu = dialog();
     await expect(menu).toHaveAccessibleName('新建交易计划');
-    const identity = menu.locator('.trading-create-account');
-    await expect(identity.locator('.trading-account-broker')).toHaveText('Synthetic Demo');
-    await expect(identity.locator('.trading-account-login')).toHaveText('71028456');
-    await expect(identity.locator('[data-kind="mode"]')).toHaveText('MT4 模拟');
+    await expect(menu.locator('.trading-account-name')).toHaveCount(0);
     await expect(menu).toHaveCSS('border-top-left-radius', '18px');
     await expect(menu.locator('.trading-entry-group')).toHaveCSS('border-top-left-radius', '16px');
     const buttons = menu.locator('.trading-entry-row');
@@ -272,7 +587,7 @@ const server = http.createServer(async (req, res) => {
     await expect(editor.locator('.trading-account-broker')).toHaveText('Synthetic Demo');
     await expect(editor.locator('.trading-account-login')).toHaveText('71028456');
     await expect(editor.locator('[data-kind="mode"]')).toHaveText('MT4 模拟');
-    await expect(editor.locator('[data-kind="currency"]')).toHaveText('USD');
+    await expect(editor.locator('[data-kind="currency"]')).toHaveCount(0);
     await expect(editor.getByRole('button', {name: '选择已有持仓'})).toHaveCount(0);
     const templateAction = editor.getByRole('button', {name: '套用模板'});
     await expect(templateAction).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
@@ -313,6 +628,7 @@ const server = http.createServer(async (req, res) => {
     await moduleTrigger('entry').click();
     await editor.getByLabel('挂单目标价', {exact: true}).fill('1.09800');
     await editor.getByLabel('初始止损（必填）', {exact: true}).fill('1.09500');
+    await pick(editor.getByRole('combobox', {name:'手数方式'}), '固定手数');
     await editor.getByLabel('手数', {exact: true}).fill('0.02');
     await expect(editor).toContainText('价格回落到 1.09800 时买入');
     await templateAction.click();
@@ -320,9 +636,9 @@ const server = http.createServer(async (req, res) => {
     await back();
     await expect(editor.getByLabel('挂单目标价', {exact: true})).toHaveValue('1.09800');
     await editor.getByRole('combobox', {name: '入场方式'}).click();
-    await expect(page.getByRole('option', {name: '挂单入场'})).toBeVisible();
+    await expect(page.getByRole('option', {name: '指定价格'})).toBeVisible();
     await back();
-    await expect(page.getByRole('option', {name: '挂单入场'})).toHaveCount(0);
+    await expect(page.getByRole('option', {name: '指定价格'})).toHaveCount(0);
     await back();
     await page.getByRole('alertdialog').getByRole('button', {name: '继续编辑'}).click();
     await expect(editor.getByLabel('手数', {exact: true})).toHaveValue('0.02');
@@ -331,6 +647,84 @@ const server = http.createServer(async (req, res) => {
     await editor.getByRole('button', {name: '添加保护规则'}).click();
     await editor.getByLabel('触发值', {exact: true}).fill('1');
     await moduleTrigger('add').click();
+    await editor.getByRole('button',{name:'每日挂单',exact:true}).click();
+    await editor.getByLabel('逐档手数 · 逗号分隔').fill('0.02,0.01');
+    await editor.getByLabel('累计手数上限').fill('0.03');
+    await editor.getByLabel('组风险上限 USD').fill('30');
+    await editor.getByLabel('最小间距 pip').fill('');
+    await editor.getByLabel('最小间距 pip').pressSequentially('1.5');
+    await expect(editor.getByLabel('最小间距 pip')).toHaveValue('1.5');
+    await editor.getByLabel('停止加仓价').fill('1.15000');
+    await editor.getByRole('button',{name:'风险试算',exact:true}).click();
+    await expect(editor).toContainText('假设首仓全部触损');
+    assert.equal(Number(requests.filter(r=>r.path==='/api/trading/scale/estimate').at(-1).body.step.condition.scale.spacing),0.00015);
+    await moduleTrigger('entry').click();
+    await editor.getByLabel('初始止损（必填）',{exact:true}).fill('1.09400');
+    await moduleTrigger('add').click();
+    await expect(editor).not.toContainText('假设首仓全部触损');
+    await moduleTrigger('entry').click();
+    await editor.getByLabel('初始止损（必填）',{exact:true}).fill('1.09500');
+    await moduleTrigger('add').click();
+    await editor.getByLabel('最小间距 pip').fill('20');
+    await editor.getByLabel('停止加仓价').fill('1.15000');
+    await expect(editor.getByLabel('最多次数')).toHaveValue('2');
+    await editor.getByLabel('周期回撤反转').check();
+    await expect(editor).toContainText('全组每日最多成交一次');
+    for(const [width,theme,font] of [[320,'light',21],[375,'light',14],[412,'dark',21]]) {
+      await page.setViewportSize({width,height:812});
+      await page.evaluate(({theme,font})=>{
+        document.querySelector('.mobile-app').dataset.theme=theme;
+        document.documentElement.style.fontSize=font+'px';
+      },{theme,font});
+      await editor.getByLabel('累计手数上限').scrollIntoViewIfNeeded();
+      assert(await editor.evaluate(el=>el.scrollWidth<=el.clientWidth));
+      if(process.env.MOBILE_TRADING_OUTPUT)await page.screenshot({path:path.join(process.env.MOBILE_TRADING_OUTPUT,'scale-'+width+'.png')});
+    }
+    await page.setViewportSize({width:375,height:812});
+    await page.evaluate(()=>{ document.querySelector('.mobile-app').dataset.theme='light';document.documentElement.style.fontSize=''; });
+    if (process.env.MOBILE_SCALE_REVIEW==='1') {
+      await reviewPlan().click();
+      await expect(editor).toHaveAccessibleName('审阅计划');
+      await expect(editor).toContainText('下一档 0.02 手');
+      assert.equal(requests.filter(r=>r.path==='/api/trading/scale/estimate').at(-1).body.replay_days,0);
+      for(const [label,mode] of [['每日挂单试算','daily'],['周期反转试算','repeat']]){
+        await editor.getByRole('button',{name:label}).click();
+        await expect(editor).toContainText('回吐 6.00 → 12.00 USD');
+        const request=requests.filter(r=>r.path==='/api/trading/scale/estimate').at(-1).body;
+        assert.equal(request.mode,mode);
+        if (mode==='daily') {
+          await editor.getByText('逐日回放 · 假设成交').click();
+          await expect(editor.getByText(/分钟线复核 · 假设成交后止损/)).toBeVisible();
+          await expect(editor.getByText(/顺序或报价侧未知/)).toContainText('0 或 0.02');
+        }
+        assert.equal(request.atr_multiple,'1');
+        assert.equal(request.entry,'1.09800');
+        assert(request.add_deadline>now);
+      }
+      assert(!requests.some(r=>r.path.endsWith('/apply')||r.path.endsWith('/approve-entry')));
+      const scenario=editor.getByRole('combobox',{name:'回撤距离'});
+      for(const [name,distance,atr] of [['0.5 ATR','1.0000000000','0.5'],['30 pip','0.0030000000'],['自定距离','0.0045000000']]){
+        await pick(scenario,name);
+        if(name==='自定距离') await editor.getByLabel('反向 pip').fill('45');
+        await expect.poll(()=>requests.filter(r=>r.path==='/api/trading/scale/estimate').at(-1).body.distance).toBe(distance);
+        await expect(editor).toContainText('假设首仓全部触损');
+        assert.equal(requests.filter(r=>r.path==='/api/trading/scale/estimate').at(-1).body.atr_multiple,atr);
+      }
+      await editor.getByText(/试算参考价/).click();
+      await expect(editor.getByText(/上影 0.002/)).toBeVisible();
+      await editor.getByText(/逐档推演/).click();
+      await expect(editor.getByText(/合计 0.03 手/)).toBeVisible();
+      for(const [width,theme,font] of [[375,'light',16],[320,'dark',21],[412,'dark',16]]){
+        await page.setViewportSize({width,height:812});
+        await page.evaluate(({theme,font})=>{document.querySelector('.mobile-app').dataset.theme=theme;document.documentElement.style.fontSize=font+'px'}, {theme,font});
+        await editor.getByText(/试算参考价/).evaluate(e=>e.scrollIntoView({block:'center'}));
+        assert(await editor.evaluate(el=>el.scrollWidth<=el.clientWidth));
+        if(process.env.MOBILE_TRADING_OUTPUT)await page.screenshot({path:path.join(process.env.MOBILE_TRADING_OUTPUT,'risk-'+width+'.png')});
+      }
+      console.log('mobile scale review passed');
+      return;
+    }
+    await editor.getByRole('button',{name:'移除加仓'}).click();
     await editor.getByLabel('同向加仓一次').check();
     const fillScale = async (view = editor) => {
       for (const [label, value] of [['加仓触发值', '1.5'], ['加仓手数', '0.01'], ['加仓止损', '1.10000'],
@@ -342,6 +736,7 @@ const server = http.createServer(async (req, res) => {
     await moduleTrigger('exit').click();
     await editor.getByRole('button', {name: '添加平仓规则'}).click();
     await editor.getByLabel('触发值', {exact: true}).fill('3');
+    await editor.getByRole('button',{name:'完成',exact:true}).click();
     await moduleTrigger('entry').click();
     await expect(editor.getByLabel('挂单目标价', {exact: true})).toHaveValue('1.09800');
     assert(!requests.some(r => r.path === '/api/trading/plans' && r.method === 'POST'));
@@ -381,6 +776,7 @@ const server = http.createServer(async (req, res) => {
     await createPlan.tap();
     await dialog().getByRole('button', {name: /从模板创建/}).click();
     await expect(editor).toHaveAccessibleName('从模板创建');
+    await expect(editor.locator('.trading-account-name')).toHaveCount(0);
     await expect(editor).toContainText('只复制规则，不复制订单和执行记录');
     await expect(editor.getByRole('button', {name: /回落保护模板/})).toBeVisible();
     await expect(editor).toContainText('保护 · 1R 保本');
@@ -416,13 +812,16 @@ const server = http.createServer(async (req, res) => {
     await dialog().getByRole('button', {name: /^新建计划/}).click();
     await moduleTrigger('entry').click();
     await editor.getByRole('combobox', {name: '入场方式'}).click();
-    await page.getByRole('option', {name: '条件值守 · 回撤做空'}).click();
-    await expect(sidePicker.locator('[data-slot="select-value"]')).toHaveText('空仓');
-    await expect(sidePicker).toBeDisabled();
+    await page.getByRole('option', {name: '回撤捕捉'}).click();
+    await pick(sidePicker, '空仓');
+    await expect(sidePicker).toBeEnabled();
     await editor.getByLabel('最大追入距离（ATR 倍数）').fill('0.1');
     await editor.getByLabel('手数上限', {exact: true}).fill('0.1');
     await reviewPlan().click();
     await expect(editor).toHaveAccessibleName('审阅计划');
+    await expect(editor).toContainText('预计 0.02 手 · 风险 9.73 USD');
+    await expect(editor).toContainText('参考柱收盘');
+    await expect(editor).toContainText('剩余 24 小时');
     assert.equal(savedPlan.spec.steps[0].condition.capture.revision_id, 'approved-source');
     await editor.getByRole('button', {name: '批准计划', exact: true}).click();
     await editor.getByRole('button', {name: '启动值守', exact: true}).click();
@@ -474,6 +873,7 @@ const server = http.createServer(async (req, res) => {
           await moduleTrigger(name).click();
           await editor.getByRole('button', {name: name === 'protection' ? '添加保护规则' : '添加平仓规则'}).click();
           await editor.getByLabel('触发值', {exact: true}).fill(name === 'protection' ? '1' : '2');
+          if(name==='exit') await editor.getByRole('button',{name:'完成',exact:true}).click();
         }
         const saveManagement = editor.getByRole('button', {name: '保存计划', exact: true});
         await expect(saveManagement).toBeDisabled();
@@ -484,29 +884,29 @@ const server = http.createServer(async (req, res) => {
         }
         await pick(sidePicker, exitOnly ? '空仓' : '多仓');
         await saveManagement.click();
-        await expect(dialog().getByText('待加入持仓', {exact: true})).toBeVisible();
+        await expect(page.getByRole('region',{name:'计划状态'}).getByText('待加入持仓', {exact: true})).toBeVisible();
         assert.equal(savedPlan.spec.steps.length, 0);
         assert.equal(savedPlan.spec.management_rules.rules.length, included.length);
         assert.equal(savedPlan.spec.management_rules.side, exitOnly ? 'sell' : 'buy');
         assert(!requests.some(r => r.path.endsWith('/preview') || r.path.endsWith('/apply')));
-        await expect(dialog().getByRole('button', {name: /批准|启用/})).toHaveCount(0);
+        await expect(page.getByRole('button', {name: /批准|启用/})).toHaveCount(0);
         if (exitOnly) {
-          await dialog().getByRole('button', {name: '关闭', exact: true}).click();
+          await page.getByRole('button', {name: '返回', exact: true}).click();
           account.snapshot.orders = [holding, {...holding, ticket: 'wrong-side', order_type: 'sell', sl: '1.10200'},
             {...holding, ticket: 'wrong-symbol', symbol: 'XAUUSD'}];
           account.page.orders_total = account.snapshot.orders.length;
           await page.reload();
           await plansTab.tap();
           await page.getByRole('button', {name: /待加入持仓/}).click();
-          await expect(dialog().getByText('待加入持仓', {exact: true})).toBeVisible();
-          await dialog().getByRole('button', {name: '编辑草稿'}).click();
+          await expect(page.getByRole('region',{name:'计划状态'}).getByText('待加入持仓', {exact: true})).toBeVisible();
+          await page.getByRole('button', {name: '编辑草稿'}).click();
           await expect(editor).toHaveAccessibleName('编辑计划');
           await expect(symbolPicker.locator('[data-slot="select-value"]')).toHaveText('XAUUSD');
           await expect(sidePicker.locator('[data-slot="select-value"]')).toHaveText('空仓');
           await pick(symbolPicker, 'EURUSD');
           await pick(sidePicker, '多仓');
           await saveManagement.click();
-          await expect(dialog().getByText('待加入持仓', {exact: true})).toBeVisible();
+          await expect(page.getByRole('region',{name:'计划状态'}).getByText('待加入持仓', {exact: true})).toBeVisible();
           assert.equal(savedPlan.spec.management_rules.side, 'buy');
           assert.equal(savedPlan.spec.management_rules.rules[0].value, '2');
           assert.equal(savedPlan.spec.title, 'EURUSD · 多头退出');
@@ -514,26 +914,26 @@ const server = http.createServer(async (req, res) => {
           assert.equal(update.body.plan_id, 'plan-entry');
           assert.equal(update.body.expected_version, 1);
         }
-        await dialog().getByRole('button', {name: '加入持仓', exact: true}).click();
+        await page.getByRole('button', {name: '加入持仓', exact: true}).click();
       }
-      await expect(dialog().getByText('选择持仓', {exact: true})).toBeVisible();
+      await expect(page.getByText('选择持仓', {exact: true})).toBeVisible();
       assert.equal(requests.filter(r => r.path === '/api/trading/plans' && r.method === 'POST').length,
         included.includes('add') ? 0 : exitOnly ? 2 : 1);
       if (exitOnly) {
-        await expect(dialog().getByRole('button', {name: /wrong-side|wrong-symbol/})).toHaveCount(0);
+        await expect(page.getByRole('button', {name: /wrong-side|wrong-symbol/})).toHaveCount(0);
       }
-      await dialog().getByRole('button', {name: /fixture-holding/}).click();
+      await page.getByRole('button', {name: /fixture-holding/}).click();
       if (included.includes('add')) {
-        await dialog().getByLabel('同向加仓一次').check();
-        await fillScale(dialog());
+        await page.getByLabel('同向加仓一次').check();
+        await fillScale(page);
         for (const [label, value] of [['最大点差', '0.00030'], ['最大偏差', '0.00020'],
           ['账户风险上限（USD）', '50'], ['单笔风险上限（USD）', '10']]) {
-          await dialog().getByLabel(label, {exact: true}).fill(value);
+          await page.getByLabel(label, {exact: true}).fill(value);
         }
       }
-      if (included.includes('add')) await reviewPlan(dialog()).click();
-      else await dialog().getByRole('button', {name: /审阅加入.*1 笔/}).click();
-      await expect(dialog().getByRole('button', {name: '批准并启用管理'})).toBeVisible();
+      if (included.includes('add')) await reviewPlan(page).click();
+      else await page.getByRole('button', {name: /审阅加入.*1 笔/}).click();
+      await expect(page.getByRole('button', {name: '批准并启用管理'})).toBeVisible();
       if (!included.includes('add')) {
         const writes = requests.filter(r => r.path === '/api/trading/plans' && r.method === 'POST');
         assert.equal(writes.at(-1).body.plan_id, 'plan-entry');
@@ -543,9 +943,9 @@ const server = http.createServer(async (req, res) => {
       assert(included.includes('add') ? Object.values(savedPlan.spec.positions).includes('fixture-position') :
         Object.values(savedPlan.spec.external).some(position => position.ticket === holding.ticket));
       assert(!requests.some(r => r.path.endsWith('/approve-entry') || r.path.endsWith('/apply') || r.path.endsWith('/commands')));
-      await dialog().getByRole('button', {name: '查看草稿', exact: true}).click();
+      await page.getByRole('button', {name: '查看草稿', exact: true}).click();
       await expect(editor).toHaveCount(0);
-      await dialog().getByRole('button', {name: '关闭', exact: true}).click();
+      await page.getByRole('button', {name: '返回', exact: true}).click();
       await expect(dialog()).toHaveCount(0);
       if (exitOnly) {
         account.snapshot.orders = [holding];
@@ -577,6 +977,9 @@ const server = http.createServer(async (req, res) => {
     const stop = ticket.getByRole('textbox', {name: '止损价', exact: true});
     const target = ticket.getByRole('textbox', {name: '止盈价', exact: true});
     await expect(ticket).toBeVisible();
+    await expect(ticket.locator('.trading-account-name')).toContainText(account.display_login);
+    await expect(ticket.locator('.trading-connection-lamp')).toHaveAttribute('data-state','connected');
+    await expect(ticket.locator('.trading-channel')).toHaveAttribute('data-enabled','true');
     await expect(page.getByRole('navigation', {name: '主导航'})).toBeHidden();
     await expect(dialog()).toHaveCount(0);
     await expect(ticket.getByLabel('允许亏损 USD')).toHaveValue('10');
@@ -661,8 +1064,8 @@ const server = http.createServer(async (req, res) => {
     await expect(size).not.toContainText('预计盈利');
     await target.fill('1.10210');
     await ticket.getByLabel('允许亏损 USD').fill('49');
-    await expect(submit).toBeDisabled();
-    await expect(ticket.getByRole('status')).toContainText('超过账户风险上限');
+    await expect(size).toContainText('0.21');
+    await expect(submit).toBeEnabled();
     await ticket.getByLabel('允许亏损 USD').fill('8.00');
     failQuoteRead = true;
     await expect(submit).toBeDisabled();
@@ -690,6 +1093,13 @@ const server = http.createServer(async (req, res) => {
     await expect(stop).toHaveValue('1.09912');
     await expect(target).toHaveValue('1.10212');
     quoteAge = 0;
+    referenceAge = 40000;
+    await expect(ticket.getByRole('button', {name:'10 pip · 2R'})).toBeDisabled();
+    await target.fill('1.10222');
+    await expect(submit).toBeDisabled();
+    await target.fill('1.10212');
+    await expect(submit).toBeDisabled();
+    referenceAge = 0;
     await expect(submit).toHaveText('买入 0.06 手');
     await expect(submit).toBeEnabled();
     await expect(stop).toBeEnabled();

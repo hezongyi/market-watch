@@ -1,14 +1,14 @@
-# 守望 Android WebView 外壳
+# Market Watch Android WebView 外壳
 
-当前源码基线为 v2.0.18，壳版本为 0.1.7 / versionCode 8；源码标签与 APK 版本独立。工程最初按 v2.0.6 / A06 创建，不恢复归档 Android 精确提醒工程。当前下载链路与真机步骤见[2026-12-04 验收清单](../../docs/acceptance/mobile-current-20261204.md)。
+源码标签与 APK 版本独立。工程最初按 v2.0.6 / A06 创建，不恢复归档 Android 精确提醒工程。当前下载链路与真机步骤见[2026-12-04 验收清单](../../docs/acceptance/mobile-current-20261204.md)。
 
-- applicationId：`com.kookvv.marketwatch`，versionCode：`8`，versionName：`0.1.7`。
+- Android 显示名称：`Market Watch`。applicationId：`com.kookvv.marketwatch`，versionCode：`10`，versionName：`0.1.9`。
 - 工具链：JDK 17、Gradle 8.11.1（wrapper 固定 distribution SHA-256）、AGP 8.9.2、Kotlin 2.1.20、compile/target SDK 35、min SDK 26。
 - AndroidX Activity 1.10.1、WebKit 1.13.0。本机 SDK 35 assembleDebug/lintDebug 已通过；Find X8 待用户验收。
 - 首次输入可信 HTTPS origin，打开同源 `/m/`。禁止明文、混合内容、文件和 content 访问；主框架网络/HTTP/TLS 失败提供重试与连接设置，证书错误取消；release 禁用 WebView 调试。
 - Kotlin 持久保存服务器地址与上次显示主题；Cookie 由 WebView 管理，业务缓存和单图设置只用网页 IndexedDB。
 - 主框架、来源限定的 WebMessageListener 协议 v1 用于返回/退出/连接配置/清会话、壳版本及手动应用更新；没有原生业务数据桥。
-- 系统栏、刘海与键盘空间由原生容器统一处理并消费 insets；网页使用已避让的 WebView 视口。启动图标复用网站浅色主题的绿色 Waves 图形，白底 adaptive icon。
+- 系统栏、刘海与键盘空间由原生容器统一处理并消费 insets；网页使用已避让的 WebView 视口。Android 启动图标和原生连接设置页使用深蓝底金色夜枭标志，适配圆形、圆角方形与系统单色图标。其他候选方案见 `docs/brand/market-watch-android-icon-20261219/`。
 - 0.1.3 通过 `appearance-v1` 将网页深浅主题同步到原生安全区和系统图标；浅色背景为 `#f8f9fc`，深色为 `#101317`，保持现有安全区尺寸。
 - 0.1.4 将离线可用的原生服务器设置统一为手机端表单风格，支持深浅主题、清空地址、就地校验、键盘连接与返回原服务器；首次配置及更换服务器不自动弹键盘。原有 HTTPS 与切源清会话流程不变。
 - 0.1.5 接收 `marketwatch://notification`，以 `singleTask` 复用现有 App。通知仅选择已保存 HTTPS 服务器上的手机页面，不切源、不携带确认凭据，也不自动确认告警。`notification-link-v1` 在首次桥接和热启动时交付白名单路径；登录过期保留落点，有表单时等关闭后进入，专业图表沿用现有离开确认和保存逻辑。
@@ -49,3 +49,7 @@ python3 mobile/client/package_update.py --notes '本版更新说明'
 0.1.6 新增 `marketwatch://briefing/open?origin=<HTTPS origin>&report=<UUID>`，复用已保存服务器校验、登录后落点和脏表单保护；旧通知协议保持不变。正文仅查询已保存报告，不确认告警。
 
 0.1.7 更新 Debug 包信任的开发 CA。已安装的旧版如果因 CA 到期无法连接开发实例，请通过已信任新 CA 的电脑下载 APK，再在手机上覆盖安装。
+
+0.1.8 更新 Android 桌面和原生连接设置页的应用图标。
+
+0.1.9 应用名称改为 Market Watch，选用 A 方案金色夜枭图标。

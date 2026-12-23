@@ -1,3 +1,6 @@
+import ExitQueueReview from "./ExitQueueReview";
+import { rebindRules } from "./recipeBinding";
+import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 import { BadgeCheck, ChevronDown, LockKeyhole, LogIn, LogOut, ShieldCheck, TriangleAlert } from "lucide-react";
 import PlanTemplates from "./PlanTemplates";
@@ -10,7 +13,9 @@ import { trading, type AmendmentReview, type PendingAmendment, type Plan, type R
 import { price } from "./format";
 
 type Props = {
-  summary(spec: Spec): React.ReactNode; plan: Plan; accountId: string; accountLabel: string; disabled: boolean; done(): void;
+  footer?: HTMLDivElement | null;
+  summary(spec: Spec): React.ReactNode; plan: Plan; accountId: string; accountIdentity: React.ReactNode; disabled: boolean; done(result?: Plan): void;
+  saved(plan: Plan): void;
   busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void;
   attempt?: PendingAmendment;
   remember(attempt?: PendingAmendment): Promise<void>;
@@ -30,7 +35,7 @@ const messages: Record<string, string> = {
   UNSUPPORTED_RULE: "此计划包含暂不支持换版的规则",
 };
 
-export default function PlanAdjustment({plan, accountId, accountLabel, disabled, done, busyChanged, dirtyChanged, summary, attempt, remember, ruleContext}: Props) {
+export default function PlanAdjustment({ footer,plan, accountId, accountIdentity, disabled, done, saved: onSaved, busyChanged, dirtyChanged, summary, attempt, remember, ruleContext}: Props) {
   const pending = plan.approved_version !== plan.version;
   const [draft, setDraft] = useState<Plan | undefined>(attempt?.draft ?? (pending ? plan : undefined));
   const [uncertain,setUncertain] = useState(!!attempt);
@@ -70,14 +75,14 @@ export default function PlanAdjustment({plan, accountId, accountLabel, disabled,
         const i=s.intent,c=s.condition;
         const brokerTp=i.action==="modify"&&i.tp!=null&&c?.kind==="immediate";
         if(approved.has(s.id)||!c||(!brokerTp&&!c.managed_exit&&!["mt4_r_v1","mt4_exit_v1"].includes(c.source??""))
-          || (!brokerTp&&!c.managed_exit&&!["at_or_above","at_or_below"].includes(c.kind))||s.priority||s.targets?.length||s.trigger
+          || (!brokerTp&&!c.managed_exit&&!["at_or_above","at_or_below"].includes(c.kind))||s.priority||(!s.portions && (s.targets?.length||s.trigger))
           || (c.source==="mt4_r_v1" && c.kind!=="at_or_above")
           || !i.position_step || i.position_step!==entryId || (s.after && s.after!==entryId))continue;
-        const action=brokerTp?(Number(i.tp)?"broker_tp":"clear_tp"):i.original_fraction?"part":i.close_remaining?"all":i.action==="close"&&i.lots?"fixed":
+        const action=brokerTp?(Number(i.tp)?"broker_tp":"clear_tp"):s.portions?"portion":i.original_fraction==="1/3"?"third":i.original_fraction?"part":i.close_remaining?"all":i.action==="close"&&i.lots?"fixed":
           i.sl_policy==="entry_break_even_v1"?"be":i.sl_policy==="confirmed_trail_v1"?"trail":i.sl?"stop":undefined;
         if(!action)continue;
-        rules.push({stepId:s.id,value:c.threshold??"",unit:c.source==="mt4_r_v1"?"r":c.kind==="at_or_below"?"below":"above",
-          action,stop:i.sl,tp:i.tp,lots:i.lots,percent:i.original_fraction?String(Number(i.original_fraction)*100):"",afterEntry:!!s.after,
+        rules.push({stepId:s.id,exit_window_seconds:s.exit_window_seconds,exit_offset:s.exit_offset,value:s.exit_offset?.base??c.threshold??"",unit:c.source==="mt4_r_v1"?"r":c.kind==="at_or_below"?"below":"above",
+          action,portions:s.portions,defensive:s.defensive,stop:i.sl,tp:i.tp,lots:i.lots,percent:action==="part"?String(Number(i.original_fraction)*100):"",afterEntry:!!s.after,
           managed_kind:c.managed_exit?c.kind:undefined,managed_exit:c.managed_exit,retain_broker_tp:s.retain_broker_tp,
           original:s,originalAction:action});
       }
@@ -135,14 +140,15 @@ export default function PlanAdjustment({plan, accountId, accountLabel, disabled,
     try {
       if (action === "apply" && review && draft) {
         await remember({draft,review,key:keys.current.apply});
-        await trading.apply(accountId,draft,review.review_digest,keys.current.apply);
+        const result = await trading.apply(accountId,draft,review.review_digest,keys.current.apply);
         await remember();
-        done(); return;
+        done(result); return;
       }
       const saved = draft ?? await trading.save({account_id:accountId,plan_id:plan.id,expected_version:version,
         idempotency_key:keys.current.save,spec:request.current ??= candidate()});
       setDraft(saved); dirtyChanged?.(false);
-      if (action === "save") { done(); return; }
+      if (!draft) onSaved(saved);
+      if (action === "save") { done(saved); return; }
       const result = await trading.review(accountId,saved.id);
       if (result.version !== saved.version || result.digest !== saved.digest || result.approved_version !== saved.approved_version)
         throw new Error("计划已更新，请返回详情重新打开");
@@ -160,15 +166,22 @@ export default function PlanAdjustment({plan, accountId, accountLabel, disabled,
   const blocked = busy || disabled;
   const immediate = review?.immediate.length;
   const Icon = immediate ? TriangleAlert : BadgeCheck;
+  const actions = <footer className="trading-actions mobile-sheet-actions">
+      {draft && !uncertain && <Button disabled={busy} variant="outline" onClick={()=>editDraft(draft)}>返回调整</Button>}
+      {!draft && <Button variant="outline" disabled={blocked || !!invalid || !(guard || exit || hours || extra.length)} onClick={() => void run("save")}>保存草稿</Button>}
+      <Button disabled={blocked || (!draft && (!!invalid || !(guard || exit || hours || extra.length)))} onClick={() => void run(review ? "apply":"preview")}>
+        {uncertain ? "核对批准结果" : review ? "批准并应用" : "审阅修改"}</Button>
+    </footer>;
   return <div className="mobile-trading plan-amend">
-    <header>{!draft && <Button variant="plain" disabled={busy} onClick={done}>返回详情</Button>}<strong>{review || draft ? "审阅修改" : "调整计划"}</strong>
-      <p>{accountLabel} · v{plan.approved_version} {draft ? "→ v"+draft.version : "· 当前版本保持生效"}</p></header>
+    <header><strong>{review || draft ? "审阅修改" : "调整计划"}</strong>
+      {accountIdentity}<p>v{plan.approved_version} {draft ? "→ v"+draft.version : "· 当前版本保持生效"}</p></header>
     {draft ? <>
       {review && <section className="amend-banner" data-warn={!!immediate}><Icon size={20}/>
         <div><strong>{immediate ? "生效后即可执行" : "当前没有即时动作"}</strong>
         {review.steps.filter(s => s.state === "immediate").map(s =>
           <p key={s.step_id}>{s.module === "protection" ? "收紧至 "+price(s.stop || review.entry) : "平仓 "+s.lots+" 手"}</p>)}
         <p>#{review.ticket} · 余仓 {price(review.lots)} 手 · 已成交入场不会重复执行</p></div></section>}
+      <ExitQueueReview queue={review?.exit_queue}/>
       {review && <section><strong>本次修改</strong><dl className="plan-sheet-facts">
         {review.steps.filter(s => s.module !== "entry").map(s => <div key={s.step_id}>
           <dt>{s.state === "preserved" ? "保留原止损" : s.state === "completed" ? "已完成" : s.change === "kept" ? "沿用" : "新增"} · {s.module === "protection" ? "保护" : "平仓"}</dt>
@@ -196,7 +209,7 @@ export default function PlanAdjustment({plan, accountId, accountLabel, disabled,
       </section>
       {!template && <PlanTemplates accountId={accountId} disabled={blocked} apply={(source,rules)=>{
         setTemplate({source:{template_id:source.template_id,version:source.version},count:rules.length});
-        setExtra(old=>[...rules,...old]);resetRequest();
+        setExtra(old=>[...rebindRules(rules,ruleContext?.source),...old]);resetRequest();
       }}/>}
       <PositionRules fixed rules={extra} disabled={blocked} context={ruleContext} change={rules=>{
         // Changing a template's action or membership makes the rules custom.
@@ -214,11 +227,6 @@ export default function PlanAdjustment({plan, accountId, accountLabel, disabled,
       {invalid && <p role="alert">请检查倍数、比例和管理期限。</p>}
     </>}
     {error && <p className="mobile-inline-error" role="alert">{error}</p>}
-    <footer className="trading-actions mobile-sheet-actions">
-      {draft && !uncertain && <Button disabled={busy} variant="outline" onClick={()=>editDraft(draft)}>返回调整</Button>}
-      {!draft && <Button variant="outline" disabled={blocked || !!invalid || !(guard || exit || hours || extra.length)} onClick={() => void run("save")}>保存草稿</Button>}
-      <Button disabled={blocked || (!draft && (!!invalid || !(guard || exit || hours || extra.length)))} onClick={() => void run(review ? "apply":"preview")}>
-        {uncertain ? "核对批准结果" : review ? "批准并应用" : "审阅修改"}</Button>
-    </footer>
+    {footer ? createPortal(actions, footer) : actions}
   </div>;
 }

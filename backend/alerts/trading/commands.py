@@ -18,7 +18,8 @@ def blocking(db, account_id, *, include_waiting_entries=True):
         key = literal("entry-preparation:") + m.Command.plan_id + ":" + cast(m.Command.version, String)
         prepared = select(Preference.key).where(Preference.key == key).exists()
         query = query.where(~((m.Command.state == "accepted") &
-                              (m.Command.payload["action"].as_string() == "open") & prepared))
+                              (m.Command.payload["action"].as_string() == "open") & prepared &
+                              ~m.Command.step_id.startswith("si_", autoescape=True)))
     return db.scalar(query.order_by((m.Command.state == "unknown").desc()).limit(1))
 
 
@@ -55,6 +56,8 @@ def upgrade_target(db, acct, plan, payload):
 def register(db, acct, plan, spec, step, payload, *, at, request_id, command_step, intent_hash, deadline, evidence, wait_before_send=False):
     from .service import event
 
+    if step.exit_window_seconds and at >= deadline:
+        fail("EXIT_WINDOW_MISSED","平仓派发期限已过")
     if not plan.approved_version or plan.account_id != acct.id:
         fail("NOT_APPROVED", "Command requires an approved version on this account")
     if step.module == "entry" and payload["action"]=="open" and spec.group_budget_usd:
@@ -71,6 +74,11 @@ def register(db, acct, plan, spec, step, payload, *, at, request_id, command_ste
         target = next(o for o in acct.snapshot["orders"] if o["ticket"] == payload["ticket"])
         payload = {**payload, "expected_identity": digest([target["ticket"], target["order_type"],
                    target.get("open_time") or target["broker_time"]])}
+        if payload["action"] == "close" and spec.schema_version == 2 and Decimal(payload["lots"]) < Decimal(target["lots"]):
+            evidence = {**evidence, "expected_remainder": {
+                "lots": str(Decimal(target["lots"]) - Decimal(payload["lots"])),
+                **{k: target[k] for k in ("sl", "tp", "open_price", "symbol", "order_type")},
+            }}
         if payload["action"] == "modify" and spec.schema_version == 2:
             evidence = {**evidence, "expected_modification": {
                 "ticket": target["ticket"], "status": target["status"], "lots": target["lots"],

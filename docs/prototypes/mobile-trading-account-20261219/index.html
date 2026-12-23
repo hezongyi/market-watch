@@ -1,0 +1,633 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Market Watch · 交易账户预览</title>
+<style>
+  :root {
+    color-scheme: light;
+    --outer: #e9eef4;
+    --bg: #f4f6fa;
+    --paper: #fff;
+    --soft: #eef2f7;
+    --line: #e0e6ee;
+    --ink: #192537;
+    --muted: #5b6a7f;
+    --blue: #245cb8;
+    --blue-soft: #e9f1ff;
+    --green: #087e61;
+    --green-soft: #e1f3eb;
+    --amber: #a55b0a;
+    --red: #b54253;
+    --red-soft: #fae9ec;
+    --shade: #17223555;
+    font-family: "Geist", "Inter", "Noto Sans CJK SC", system-ui, sans-serif;
+    font-synthesis: none;
+  }
+  :root[data-theme=dark] {
+    color-scheme: dark;
+    --outer: #0b111b;
+    --bg: #111925;
+    --paper: #182332;
+    --soft: #202d3e;
+    --line: #2c3b50;
+    --ink: #ecf2fb;
+    --muted: #9daec4;
+    --blue: #87b5ff;
+    --blue-soft: #22395a;
+    --green: #71d8b1;
+    --green-soft: #163b34;
+    --amber: #efbb73;
+    --red: #ff9aa7;
+    --red-soft: #432c3a;
+    --shade: #080c16aa;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--outer); color: var(--ink); font-size: .875rem; }
+  h1, h2, h3, p, dl, dd { margin: 0; }
+  button { color: inherit; font: inherit; cursor: pointer; border: 0; background: none; padding: 0; }
+  button:focus-visible, dialog:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+  button:disabled { opacity: .52; cursor: default; }
+  svg { width: 1em; height: 1em; vertical-align: middle; flex: none; }
+  [hidden] { display: none !important; }
+
+  .workspace {
+    width: min(796px, 100%); min-height: 100dvh; margin: auto; padding: 24px;
+    display: grid; grid-template-columns: minmax(0, 416px) minmax(200px, 276px);
+    gap: 32px; align-items: start; justify-content: center;
+  }
+  .phone {
+    height: min(844px, calc(100dvh - 48px)); min-height: 580px;
+    background: var(--bg); border: 1px solid var(--line); border-radius: 28px;
+    position: relative; overflow: hidden; isolation: isolate;
+    display: flex; flex-direction: column;
+    box-shadow: 0 18px 60px #1328411a;
+  }
+  .top, .form-top { background: var(--paper); }
+  .topline, .form-top { display: flex; align-items: center; gap: 10px; padding: 12px 16px 8px; }
+  .topline { min-height: 76px; justify-content: space-between; }
+  .pick-account { min-width: 0; text-align: left; min-height: 48px; }
+  .identity { display: grid; gap: 5px; text-align: left; min-width: 0; }
+  .identity-head, .identity-meta { display: flex; align-items: center; gap: 6px; }
+  .identity-meta { flex-wrap: wrap; }
+  .broker { font-size: .90625rem; line-height: 1.25; font-weight: 700; overflow-wrap: anywhere; }
+  .topline .broker { font-size: 1.375rem; letter-spacing: -.034em; }
+  .chevron, .permit { color: var(--muted); }
+  .permit { font-size: .98rem; margin-left: 1px; }
+  .permit[data-on=true] { color: var(--ink); }
+  .login { color: var(--muted); font-size: .75rem; font-weight: 400; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .tag { font-size: .6875rem; line-height: 1.2; padding: 3px 6px; color: var(--muted); background: var(--soft); border-radius: 5px; font-weight: 600; white-space: nowrap; }
+  .tag[data-kind=live] { color: #75531b; background: #f7ecd4; }
+  .tag[data-kind=demo] { color: #4c6075; background: #e8eef4; }
+  :root[data-theme=dark] .tag[data-kind=live] { color: #e8cb8d; background: #3a3020; }
+  :root[data-theme=dark] .tag[data-kind=demo] { color: #c3d1e1; background: #293544; }
+  .tag[data-kind=currency] { background: transparent; box-shadow: inset 0 0 0 1px var(--line); }
+  .tag[data-kind=year] { color: var(--blue); }
+  .lamp { position: relative; width: 9px; height: 9px; border: 1.5px solid currentColor; color: var(--muted); border-radius: 50%; flex: none; }
+  .lamp[data-state=connected] { background: var(--green); color: var(--green); }
+  .lamp[data-state=issue] { background: var(--amber); color: var(--amber); }
+  .icon-button { display: grid; place-items: center; flex: none; width: 42px; height: 42px; border-radius: 10px; font-size: 1.2rem; color: var(--muted); }
+  .icon-button:hover { background: var(--soft); color: var(--ink); }
+  .head-actions { display: flex; gap: 1px; align-items: center; }
+
+  .tabs { display: grid; grid-template-columns: repeat(4, 1fr); padding: 0 11px; border-bottom: 1px solid var(--line); }
+  .tabs button { position: relative; min-height: 42px; color: var(--muted); font-weight: 570; }
+  .tabs button[aria-current=true] { color: var(--blue); font-weight: 700; }
+  .tabs button[aria-current=true]::after { content: ""; position: absolute; bottom: -1px; left: 31%; right: 31%; height: 2px; background: var(--blue); border-radius: 2px; }
+  .scroll { min-height: 0; flex: 1; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+  .scroll > * { flex-shrink: 0; }
+  .nav { display: grid; grid-template-columns: repeat(5, 1fr); background: var(--paper); border-top: 1px solid var(--line); padding: 8px 8px max(9px, env(safe-area-inset-bottom)); color: var(--muted); }
+  .nav span { display: grid; justify-items: center; gap: 4px; font-size: .6875rem; }
+  .nav svg { font-size: 1.12rem; }
+  .nav [aria-current] { color: var(--blue); font-weight: 700; }
+  .card { background: var(--paper); border: 1px solid var(--line); border-radius: 17px; padding: 14px; }
+  .card h2, .group-title { font-size: .875rem; font-weight: 700; }
+  .sub, .group-title small, .kv dt { color: var(--muted); font-size: .75rem; }
+  .group-title small { margin-left: 5px; }
+  .lineup { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+  .numerals { font-variant-numeric: tabular-nums; }
+  .up { color: var(--green); }
+  .down { color: var(--red); }
+  .amber { color: var(--amber); }
+  .equity { padding: 16px; }
+  .equity .numerals { display: block; font-size: 1.875rem; letter-spacing: -.035em; margin-top: 5px; }
+  .equity .drawdown { display: grid; text-align: right; gap: 5px; }
+  .kv { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; border-top: 1px solid var(--line); margin-top: 12px; padding-top: 11px; }
+  .kv dd { margin-top: 4px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .stats { padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .stats button { padding: 12px 4px; display: grid; gap: 4px; text-align: center; }
+  .stats button + button { border-left: 1px solid var(--line); }
+  .stats strong { font-size: 1.125rem; }
+  .plot { width: 100%; height: 126px; margin: 12px 0 0; display: block; }
+  .plot-dates { display: flex; justify-content: space-between; color: var(--muted); font-size: .6875rem; margin-top: 5px; }
+  .legend { font-size: .6875rem; color: var(--muted); }
+  .legend b { color: var(--blue); }
+  .records { padding: 0; overflow: hidden; }
+  .record { width: 100%; text-align: left; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 13px 14px; min-width: 0; }
+  .record + .record { border-top: 1px solid var(--line); }
+  .record > span { display: grid; gap: 5px; min-width: 0; }
+  .record p, .record small { color: var(--muted); font-size: .75rem; }
+  .record .tag { justify-self: end; }
+  .record-end { text-align: right; flex-shrink: 0; }
+  .seg { display: flex; gap: 4px; background: var(--soft); padding: 3px; border-radius: 9px; }
+  .seg button { flex: 1; border-radius: 7px; padding: 7px 8px; color: var(--muted); }
+  .seg button[aria-pressed=true] { background: var(--paper); color: var(--ink); font-weight: 650; }
+  .sub-action { color: var(--blue); font-size: .8125rem; font-weight: 650; min-height: 38px; }
+  .outline, .primary { padding: 9px 12px; border: 1px solid var(--line); background: var(--paper); border-radius: 9px; min-height: 40px; font-weight: 650; }
+  .primary { background: #255ebc; border-color: #255ebc; color: white; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .actions > * { flex: 1; }
+
+  .form-top { padding: 9px 14px 12px 9px; border-bottom: 1px solid var(--line); align-items: flex-start; }
+  .form-title { min-width: 0; padding-top: 6px; }
+  .form-title h1 { font-size: 1.1875rem; margin-bottom: 9px; }
+  .form-scroll .card { display: grid; gap: 10px; }
+  .quote-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .quote-grid button { text-align: left; padding: 13px; min-height: 72px; }
+  .quote-grid button[aria-pressed=true] { border-color: currentColor; }
+  .quote-grid strong { display: block; margin-top: 3px; font-size: 1.35rem; font-variant-numeric: tabular-nums; }
+  .quote-grid sup { font-size: .55em; }
+  .form-fields { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 7px; }
+  .form-fields label { display: grid; gap: 6px; color: var(--muted); font-size: .75rem; }
+  .form-fields input { width: 100%; min-width: 0; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 8px; font: inherit; font-size: .875rem; }
+  .form-bottom { background: var(--paper); padding: 12px 14px; border-top: 1px solid var(--line); display: grid; gap: 6px; }
+  .form-bottom small { text-align: center; color: var(--muted); }
+  .fullscreen-message { margin: auto; text-align: center; color: var(--muted); }
+  details { border-top: 1px solid var(--line); padding: 10px 0 0; }
+  summary { cursor: pointer; font-weight: 620; }
+  details p { padding: 8px 0 2px 15px; }
+
+  dialog {
+    position: fixed; inset: auto auto var(--sheet-bottom) var(--sheet-left); margin: 0; width: var(--sheet-width); max-width: none;
+    max-height: var(--sheet-height); padding: 0; border: 0; border-radius: 22px 22px 0 0; color: var(--ink); background: var(--paper);
+    box-shadow: 0 -8px 36px #131f3522;
+  }
+  dialog::backdrop { background: transparent; }
+  .phone:has(dialog[open])::after { content: ""; background: var(--shade); position: absolute; inset: 0; pointer-events: none; }
+  .sheet-header { position: sticky; top: 0; z-index: 1; background: var(--paper); padding: 7px 12px 9px 16px; }
+  .grabber { width: 35px; height: 4px; border-radius: 4px; background: var(--line); margin: 0 auto 5px; }
+  .sheet-header h2 { font-size: 1.0625rem; }
+  .sheet-body { padding: 0 14px 18px; display: grid; gap: 12px; }
+  .sheet-body > .identity { padding: 2px 3px 8px; }
+  .account-group { border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+  .account-row { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 6px; padding: 8px 9px 8px 12px; align-items: center; }
+  .account-row + .account-row { border-top: 1px solid var(--line); }
+  .account-row[data-active=true] { background: var(--blue-soft); }
+  .account-row.child { padding-left: 20px; }
+  .choose { text-align: left; min-width: 0; min-height: 45px; }
+  .account-control { display: grid; justify-items: end; gap: 1px; color: var(--muted); }
+  .account-control .sub { font-size: .65625rem; white-space: nowrap; }
+  .switch { min-width: 45px; min-height: 32px; display: grid; place-items: center end; padding-right: 1px; }
+  .track { display: flex; align-items: center; width: 33px; height: 19px; padding: 2px; border-radius: 15px; background: var(--muted); }
+  .track::before { content: ""; width: 15px; height: 15px; border-radius: 50%; background: white; }
+  [aria-checked=true] .track { justify-content: end; background: #255ebc; }
+  .entry-row { display: flex; align-items: center; text-align: left; gap: 11px; padding: 12px; width: 100%; min-height: 54px; }
+  .entry-row + .entry-row { border-top: 1px solid var(--line); }
+  .entry-icon { background: var(--blue-soft); color: var(--blue); display: grid; place-items: center; width: 33px; height: 33px; border-radius: 9px; flex: none; }
+  .entry-row .copy { flex: 1; display: grid; gap: 3px; }
+  .sheet-chart { display: grid; grid-template-columns: 2fr 1fr; gap: 6px; min-height: 105px; }
+  .sheet-chart button { background: var(--green-soft); color: var(--green); border-radius: 8px; padding: 8px; display: grid; align-content: center; gap: 3px; }
+  .sheet-chart button + button { color: var(--red); background: var(--red-soft); }
+
+  .review { display: grid; gap: 16px; padding-top: 32px; }
+  .review h1 { font-size: 1.45rem; line-height: 1.2; letter-spacing: -.035em; }
+  .review .intro { line-height: 1.55; margin-top: 7px; }
+  .review fieldset { min-width: 0; border: 0; margin: 0; padding: 0; }
+  .review legend { font-weight: 680; margin-bottom: 8px; }
+  .review-controls { display: flex; flex-wrap: wrap; gap: 5px; }
+  .review-controls button { font-size: .75rem; background: var(--paper); border-radius: 7px; border: 1px solid var(--line); padding: 7px 9px; min-height: 34px; }
+  .review-controls button[aria-pressed=true] { background: var(--blue-soft); color: var(--blue); border-color: var(--blue); }
+  @media(max-width: 680px) {
+    .workspace { display: flex; flex-direction: column; align-items: center; width: 100%; padding: 0; gap: 0; }
+    .phone { width: min(100%, 480px); border-radius: 0; border: 0; height: min(740px, 88dvh); min-height: min(580px, 90dvh); box-shadow: none; }
+    .review { width: min(100%, 480px); padding: 16px 14px 22px; gap: 12px; }
+    .review h1 { font-size: 1.1rem; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    dialog[open] { animation: enter .18s ease-out; }
+    .lamp::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      box-shadow: 0 0 4px 2px currentColor;
+      pointer-events: none;
+      animation: connection-breath 8s ease-in-out infinite;
+    }
+    @keyframes connection-breath {
+      0%, 100% { opacity: .08; }
+      50% { opacity: .28; }
+    }
+    @keyframes enter { from { transform: translateY(16px); opacity: .78; } }
+  }
+</style>
+</head>
+<body>
+<main class="workspace">
+  <section class="phone" aria-label="交易页手机预览">
+    <div id="page" style="display:contents"></div>
+    <dialog id="sheet" aria-labelledby="sheet-title"></dialog>
+  </section>
+  <aside class="review" aria-label="预览控制">
+    <div>
+      <h1>交易账户预览</h1>
+      <p class="intro sub">点击交易页左上角切换账户。此页使用示例数据。</p>
+    </div>
+    <fieldset><legend>查看场景</legend><div class="review-controls" id="scenes"></div></fieldset>
+    <fieldset><legend>当前账户的 MT4 连接</legend><div class="review-controls" id="connections"></div></fieldset>
+    <fieldset><legend>主题</legend><div class="review-controls" id="themes"></div></fieldset>
+  </aside>
+</main>
+<script>
+  // The approved account layout, with isolated fixtures for each trading surface.
+  const icons = {
+    chevron: '<path d="m6 9 6 6 6-6"/>',
+    right: '<path d="m9 18 6-6-6-6"/>',
+    back: '<path d="m12 19-7-7 7-7m-7 7h14"/>',
+    check: '<circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/>',
+    pause: '<circle cx="12" cy="12" r="9"/><path d="M10 9v6m4-6v6"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    close: '<path d="m6 6 12 12M18 6 6 18"/>',
+    filter: '<path d="M4 7h16M7 12h10m-7 5h4"/>',
+    grid: '<rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/>',
+    list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
+    chart: '<path d="M4 4v16h16M7 15l4-4 3 2 5-6"/>',
+    trade: '<path d="M4 8h15m-4-4 4 4-4 4M20 16H5m4-4-4 4 4 4"/>',
+    bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0"/>',
+    more: '<path d="M5 12h.01m7 0h.01m7 0h.01" stroke-width="4"/>',
+    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>'
+  };
+  function icon(name) {
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + icons[name] + '</svg>';
+  }
+
+  const accountList = [
+    {id:"live", broker:"Dukascopy", login:"50271846", mode:"live", currency:"USD", enabled:false, connection:"connected"},
+    {id:"demo", broker:"Dukascopy", login:"78120493", mode:"demo", currency:"CHF", enabled:true, connection:"connected"},
+    {id:"all", broker:"全部归档账户", count:3, currency:"USD"},
+    {id:"oanda", broker:"OANDA", login:"10928475", mode:"live", currency:"USD", year:2021},
+    {id:"older", broker:"OANDA", login:"10391426", mode:"live", currency:"USD", year:2018},
+    {id:"nord", broker:"NORD", login:"40628159", mode:"live", currency:"USD", year:2014}
+  ];
+  const requested = new URLSearchParams(location.search);
+  const tabs = {overview:"概览", plans:"计划", orders:"订单", history:"历史"};
+  const scenes = {
+    overview:["概览","overview"], accounts:["账户抽屉","overview"], plans:["计划列表","plans"], create:["新建入口","plans"],
+    editor:["计划编辑","plans"], plan:["计划详情","plans"], orders:["订单列表","orders"], direct:["市价开仓","orders"],
+    order:["订单详情","orders"], handoff:["转交管理","orders"], history:["历史列表","history"], archived:["归档历史","history"],
+    filters:["历史筛选","history"], distribution:["盈亏分布","history"]
+  };
+  const connections = {connected:"已连接", waiting:"等待确认", issue:"连接异常"};
+  const view = {account:accountList[0], tab:"overview", scene:"overview", form:null, modal:null, expanded:false, historyMode:"order", period:"近 30 天", symbol:"全部品种", side:"sell"};
+  const page = document.querySelector("#page");
+  const sheet = document.querySelector("#sheet");
+  let returnFocus;
+
+  const tag = (value, kind) => '<span class="tag"' + (kind ? ' data-kind="' + kind + '"' : '') + '>' + value + '</span>';
+  const isArchive = (account) => !!(account.year || account.count);
+  const mode = (account) => account.mode === "demo" ? "MT4 模拟" : "MT4 实盘";
+  const permission = (account) => '<span class="permit" data-on="' + account.enabled + '" role="img" aria-label="' + (account.enabled ? "交易许可已开启" : "交易许可已关闭") + '">' + icon(account.enabled ? "check" : "pause") + '</span>';
+  const lamp = (account) => '<span class="lamp" data-state="' + account.connection + '" role="img" aria-label="MT4 ' + connections[account.connection] + '"></span>';
+  function identity(account, {picker=false, connection=false, permit=false, currency=true}={}) {
+    return '<span class="identity"><span class="identity-head">' +
+      (connection && !isArchive(account) ? lamp(account) : '') + '<span class="broker">' + account.broker + '</span>' +
+      (picker ? '<span class="chevron">' + icon("chevron") + '</span>' : '') + '</span>' +
+      '<span class="identity-meta"><span class="login">' + (account.count ? account.count + " 个账户" : account.login) + '</span>' +
+      (account.mode ? tag(mode(account), account.mode) : '') + (currency ? tag(account.currency, "currency") : '') +
+      (account.year ? tag(account.year, "year") + tag("已归档") : '') +
+      (permit && !isArchive(account) ? permission(account) : '') + '</span></span>';
+  }
+  const action = (label, name, command) => '<button class="icon-button" type="button" aria-label="' + label + '" data-action="' + command + '">' + icon(name) + '</button>';
+  const neutral = (label, command) => '<button class="outline" type="button" data-action="' + command + '">' + label + '</button>';
+  const primary = (label, command, disabled=false) => '<button class="primary" type="button" data-action="' + command + '"' + (disabled ? " disabled" : "") + '>' + label + '</button>';
+  const seg = (items) => '<div class="seg">' + items.map(([label, command, selected]) => '<button aria-pressed="' + selected + '" data-action="' + command + '">' + label + '</button>').join("") + '</div>';
+  const record = ({title, sub, value="", small="", tone="", to}) => '<button class="record" data-action="' + to + '"><span><strong>' + title + '</strong>' +
+    '<small>' + sub + '</small></span><span class="record-end"><strong class="numerals ' + tone + '">' + value + '</strong>' + (small ? '<small>' + small + '</small>' : '') + '</span></button>';
+  const grouped = (html) => '<section class="card records">' + html + '</section>';
+  const entry = (title, sub, symbol, to) => '<button class="entry-row" data-action="' + to + '"><span class="entry-icon">' + icon(symbol) +
+    '</span><span class="copy"><strong>' + title + '</strong>' + (sub ? '<small class="sub">' + sub + '</small>' : '') + '</span><span class="chevron">' + icon("right") + '</span></button>';
+  const realEquity = (account) => account.mode === "demo" ? "4,862.40" : "10,284.62";
+
+  function overview(account) {
+    const chart = '<section class="card"><div class="lineup"><h2>权益趋势</h2><span class="legend"><b>●</b> 真实权益 &nbsp; ◦ 账户权益</span></div>' +
+      '<canvas class="plot" role="img" aria-label="过去六个月的示例权益趋势"></canvas>' +
+      '<div class="plot-dates"><span>7月</span><span>9月</span><span>11月</span><span>12月</span></div></section>';
+    if (isArchive(account)) return chart + '<section class="card lineup"><div><h2>历史盈亏</h2><p class="sub">按原始交易记录统计</p></div>' +
+      '<button class="sub-action" data-action="tab:history">查看历史 ' + icon("right") + '</button></section>';
+    return '<section class="card equity"><div class="lineup"><div><div class="sub">真实权益 &nbsp;' + account.currency + '</div><strong class="numerals">' + realEquity(account) +
+      '</strong></div><div class="drawdown"><span class="sub">最大回撤</span><b class="amber numerals">−4.18%</b></div></div>' +
+      '<dl class="kv"><div><dt>账户权益</dt><dd>' + (account.mode === "demo" ? "4,973.22" : "10,512.83") +
+      '</dd></div><div><dt>余额</dt><dd>' + (account.mode === "demo" ? "5,000.00" : "10,460.00") +
+      '</dd></div><div><dt>可用保证金</dt><dd>' + (account.mode === "demo" ? "4,870.60" : "10,209.40") + '</dd></div></dl></section>' +
+      '<section class="card stats"><button data-action="tab:plans"><strong>1</strong><span class="sub">值守计划</span></button><button data-action="tab:orders"><strong>2</strong><span class="sub">持仓</span></button><button data-action="tab:orders"><strong>1</strong><span class="sub">挂单</span></button></section>' + chart;
+  }
+  function plans(account) {
+    if (isArchive(account)) return '<p class="fullscreen-message">暂无计划</p>';
+    return '<h2 class="group-title">需要处理 <small>1</small></h2>' + grouped(record({title:"XAUUSD · 突破后入场",sub:"卖出 · H4",value:"待批准",tone:"amber",to:"plan:approval"})) +
+      '<h2 class="group-title">正在值守 <small>1</small></h2>' + grouped(record({title:"EURUSD · 反转后管理",sub:"两笔持仓 · 到价平余仓",value:"值守中",tone:"up",to:"plan:watch"})) +
+      '<h2 class="group-title">已结束 <small>1</small></h2>' + grouped(record({title:"USDCAD · 区间回踩",sub:"已到期 · 未成交",value:"已结束",to:"plan:ended"}));
+  }
+  const sampleOrders = [
+    {title:"EURUSD", sub:"sell 0.02", value:"+64.62", small:"1.07745 → 1.07422", tone:"up", ticket:"64109382", entry:"1.07745", stop:"1.07945", current:"1.07422", to:"order:0"},
+    {title:"USDCAD", sub:"buy 0.01", value:"−8.20", small:"1.36245 → 1.35950", tone:"down", ticket:"64109411", entry:"1.36245", stop:"1.35745", current:"1.35950", to:"order:1"},
+    {title:"XAUUSD", sub:"sell stop 0.01", value:"2,339.60", ticket:"64109490", entry:"2,339.60", stop:"2,352.10", current:"2,347.51", pending:true, to:"order:2"}
+  ];
+  function orders(account) {
+    if (isArchive(account)) return '<p class="fullscreen-message">暂无持仓和挂单</p>';
+    return '<button class="card lineup" style="text-align:left" data-action="open:orderPnl"><span><strong>持仓净盈亏</strong><br><small class="sub">2 笔持仓</small></span>' +
+      '<span class="up numerals"><b>+56.42 ' + account.currency + '</b> &nbsp;' + icon("right") + '</span></button>' +
+      '<h2 class="group-title">持仓 <small>2</small></h2>' + grouped(sampleOrders.slice(0,2).map(record).join("")) +
+      '<h2 class="group-title">挂单 <small>1</small></h2>' + grouped(record(sampleOrders[2]));
+  }
+  const sampleHistory = [
+    {title:"EURUSD", detail:"sell 0.10 · 12月16日", amount:"+126.40", source:accountList[3]},
+    {title:"XAUUSD", detail:"buy 0.02 · 12月12日", amount:"−34.80", source:accountList[4]},
+    {title:"USDCAD", detail:"buy 0.20 · 12月05日", amount:"+81.20", source:accountList[5]}
+  ];
+  function historyPanel(account) {
+    const filters = seg([["按订单","history:order",view.historyMode === "order"],["按计划","history:plan",view.historyMode === "plan"]]);
+    const scope = '<div class="lineup"><span class="sub">' + view.period + (view.symbol === "全部品种" ? "" : " · " + view.symbol) + '</span>' +
+      '<button class="sub-action" data-action="open:filters">筛选 ' + icon("filter") + '</button></div>';
+    if (view.historyMode === "plan") return filters + scope + (isArchive(account) ? '<p class="fullscreen-message">暂无历史计划</p>' :
+      grouped(record({title:"USDCAD · 区间回踩",sub:"已归档 · 12月16日",value:"已结束",to:"plan:ended"})));
+    const items = sampleHistory.map((item, index) => ({...item,index})).filter(item => view.symbol === "全部品种" || item.title === view.symbol);
+    return filters + scope + grouped(items.map(item => record({title:item.title,sub:item.detail + (account.count ? "<br>" + item.source.broker + " · " + item.source.login : ""),
+      value:item.amount,tone:item.amount.startsWith("+") ? "up" : "down",to:"history-order:" + item.index})).join(""));
+  }
+
+  function paintChart() {
+    const canvas = page.querySelector("canvas");
+    if (!canvas) return;
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    const scale = devicePixelRatio || 1;
+    canvas.width = w * scale;
+    canvas.height = h * scale;
+    const context = canvas.getContext("2d");
+    context.scale(scale,scale);
+    const styles = getComputedStyle(document.documentElement);
+    const color = styles.getPropertyValue("--blue").trim();
+    const points = [78,74,80,60,64,48,56,39,42,20,27,12,28,22,30,17];
+    context.strokeStyle = styles.getPropertyValue("--line");
+    for (const level of [1, 2, 3]) {
+      context.beginPath(); context.moveTo(0, h * level / 4); context.lineTo(w, h * level / 4); context.stroke();
+    }
+    function path(offset) {
+      context.beginPath();
+      points.forEach((y,i) => context.lineTo(i*w/(points.length-1), (y+offset)*h/100));
+    }
+    path(14);
+    context.lineTo(w,h); context.lineTo(0,h); context.closePath();
+    const fill = context.createLinearGradient(0,0,0,h);
+    fill.addColorStop(0,color+"28"); fill.addColorStop(1,color+"02");
+    context.fillStyle = fill; context.fill();
+    path(14); context.strokeStyle = color; context.lineWidth = 2; context.stroke();
+    path(0); context.strokeStyle = styles.getPropertyValue("--muted"); context.lineWidth = 1.2; context.stroke();
+  }
+
+  function renderPage() {
+    const {account, tab, form} = view;
+    if (form) {
+      page.innerHTML = formPage(account, form);
+      return;
+    }
+    const panels = {overview, plans, orders, history:historyPanel};
+    const headActions = tab === "history" ? action("筛选历史记录","filter","open:filters") + action("历史盈亏分布","grid","open:distribution") :
+      isArchive(account) ? "" : tab === "plans" ? action("新建交易计划","plus","open:create") :
+      tab === "orders" ? action("市价开仓","plus","open:openOrder") : "";
+    page.innerHTML = '<header class="top"><div class="topline"><button type="button" class="pick-account" aria-label="选择交易账户 · ' + account.broker +
+      (isArchive(account) ? "" : "，MT4 " + connections[account.connection] + "，交易许可" + (account.enabled ? "已开启" : "已关闭")) +
+      '" aria-haspopup="dialog" data-action="open:accounts">' + identity(account,{picker:true,connection:true,permit:true}) + '</button><div class="head-actions">' +
+      headActions + '</div></div><nav class="tabs" aria-label="交易视图">' + Object.entries(tabs).map(([key,label]) => '<button data-action="tab:' + key + '" aria-current="' +
+      (key===tab) + '">' + label + '</button>').join("") + '</nav></header><div class="scroll">' + panels[tab](account) + '</div>' +
+      '<nav class="nav" aria-label="应用导航预览">' + [["自选","list"],["图表","chart"],["交易","trade"],["告警","bell"],["更多","more"]].map(([label,i]) =>
+        '<span' + (i === "trade" ? ' aria-current="page"' : "") + '>' + icon(i) + label + '</span>').join("") + '</nav>';
+    paintChart();
+  }
+
+  function formPage(account, form) {
+    const direct = form === "direct";
+    const title = direct ? "市价开仓" : form === "template" ? "从模板创建" : "新建计划";
+    const header = '<header class="form-top">' + action("返回","back","form:back") +
+      '<div class="form-title"><h1>' + title + '</h1>' + (form === "template" ? "" : identity(account,{connection:direct,permit:direct,currency:direct})) + '</div></header>';
+    if (!direct) return header + '<div class="scroll form-scroll"><section class="card"><div class="lineup"><h2>计划范围</h2>' +
+      '<button class="sub-action" data-action="form:' + (form === "template" ? "editor" : "template") + '">' + (form==="template" ? "返回编辑" : "套用模板") + '</button></div>' +
+      '<div class="lineup"><span class="sub">交易品种</span><strong>EURUSD</strong></div><div class="lineup"><span class="sub">方向</span><strong>做空</strong></div></section>' +
+      (form === "template" ? grouped(entry("突破入场","入场与保护","list","form:editor")+entry("到价分批退出","平仓","list","form:editor")) :
+        '<section class="card">' + [["入场","H4 收盘确认 · 卖出"],["保护","按批准规则调整止损"],["加仓","未设置"],["平仓","达到目标价后平仓"]].map(([label,copy]) =>
+          '<details><summary>' + label + '</summary><p class="sub">' + copy + '</p></details>').join("") + '</section>') +
+      '</div><footer class="form-bottom">' + primary("保存计划","open:sample") + '</footer>';
+    const ready = account.connection === "connected";
+    const quote = (side,label,tone,number) => '<button class="card ' + tone + '" aria-pressed="' + (view.side === side) + '" data-action="side:' + side +
+      '"><span>' + label + '</span><strong>' + number + '</strong></button>';
+    return header + '<div class="scroll form-scroll"><div class="lineup"><h2 class="group-title">EURUSD</h2><span class="sub">' +
+      (ready ? "MT4 实时报价" : "最近报价") + '</span></div><div class="quote-grid">' +
+      quote("sell","卖出 · BID","down","1.0742<sup>2</sup>") + quote("buy","买入 · ASK","up","1.0743<sup>4</sup>") + '</div>' +
+      '<div class="form-fields"><label>止损价<input inputmode="decimal" value="' + (view.side === "sell" ? "1.07622" : "1.07234") +
+      '"></label><label>止盈价<input inputmode="decimal" value="' + (view.side === "sell" ? "1.07022" : "1.07834") + '"></label><label>允许亏损<input inputmode="decimal" value="10"></label></div>' +
+      '<section class="card"><h2>实时估算</h2><div class="lineup"><span>预计手数</span><b>0.05 手</b></div><div class="lineup"><span>预计止损风险</span><b>10.00 USD</b></div>' +
+      '<div class="lineup sub"><span>到止损 20 pip</span><span>预计盈利 2R</span></div></section></div><footer class="form-bottom">' +
+      primary((view.side==="sell" ? "卖出" : "买入") + " 0.05 手","open:sample",!ready || !account.enabled) +
+      (!ready || !account.enabled ? '<small>' + (!ready ? "MT4 连接待确认，当前无法执行" : "当前账户交易许可已关闭") + '</small>' : "") + '</footer>';
+  }
+
+  function accountRows() {
+    const accounts = view.expanded ? accountList : accountList.slice(0,3);
+    return '<div class="account-group">' + accounts.map(account => {
+      let accessory = "";
+      if (account.count) accessory = '<button class="outline" data-action="toggle-archive" aria-label="' + (view.expanded ? "收起归档子账户" : "展开归档子账户") +
+        '" aria-expanded="' + view.expanded + '">' + icon(view.expanded ? "chevron" : "right") + '</button>';
+      if (!isArchive(account)) accessory = '<div class="account-control"><button class="switch" data-action="permission:' + account.id +
+        '" role="switch" aria-checked="' + account.enabled + '" aria-label="' + mode(account) + ' ' + account.login + ' 交易许可"><span class="track"></span></button>' +
+        '<span class="sub" role="status">' + connections[account.connection] + '</span></div>';
+      return '<div class="account-row' + (account.year ? " child" : "") + '" data-active="' + (account.id === view.account.id) +
+        '"><button class="choose" data-action="select:' + account.id + '" aria-pressed="' + (account.id === view.account.id) + '">' +
+        identity(account,{connection:true}) + '</button>' + accessory + '</div>';
+    }).join("") + '</div>';
+  }
+
+  function sheetInfo() {
+    const a = view.account;
+    const order = sampleOrders[view.orderIndex ?? 0];
+    const orderTitle = order.title + " · " + order.sub;
+    const targetAccount = (account=a) => identity(account,{currency:false});
+    switch (view.modal) {
+      case "accounts": return ["选择交易账户", accountRows()];
+      case "create": return ["新建交易计划", '<div class="account-group">' +
+        entry("新建计划","按需设置入场、保护、加仓和平仓","plus","form:editor") + entry("从模板创建","选择已有模板再调整参数","list","form:template") + '</div>'];
+      case "openOrder": return ["新建订单",'<div class="account-group">' +
+        entry("市价开仓","查看报价与风险估算","trade","form:direct") + '</div>'];
+      case "plan": {
+        const selected = {
+          approval:["XAUUSD · 突破后入场","v1 · 待批准","确认规则与风险后批准"],
+          watch:["EURUSD · 反转后管理","v2 · 值守中","到价 1.04000 后平余仓"],
+          ended:["USDCAD · 区间回踩","v1 · 已结束","计划到期，未成交"]
+        }[view.plan || "watch"];
+        return ["计划详情",'<section class="card"><div class="lineup"><h2>' + selected[0] + '</h2></div><p class="sub">' +
+          selected[1] + '</p><p style="margin-top:12px">' + selected[2] + '</p></section><div class="actions">' +
+          neutral("过程记录","open:timeline") + (view.plan === "approval" ? neutral("批准计划","open:approvePlan") :
+            view.plan === "ended" ? "" : neutral("管理持仓","open:handoff")) + '</div>'];
+      }
+      case "approvePlan": return ["批准计划",targetAccount() +
+        '<section class="card"><h2>XAUUSD · 突破后入场</h2><p class="sub">v1 · 卖出 · H4</p></section>' +
+        '<div class="actions">' + neutral("返回详情","open:plan") + primary("确认批准","open:sample") + '</div>'];
+      case "timeline": return ["过程记录",'<section class="card"><h2>12月16日 · 计划已启动</h2><p class="sub">账户和计划版本已核对。</p></section>'];
+      case "order": return ["订单详情",'<section class="card"><div class="lineup"><h2>' + orderTitle + '</h2><b class="' + (order.tone || "") + '">' +
+        order.value + '</b></div><p class="sub">#' + order.ticket + '</p><dl class="kv"><div><dt>入场</dt><dd>' +
+        order.entry + '</dd></div><div><dt>止损</dt><dd>' + order.stop + '</dd></div><div><dt>当前</dt><dd>' + order.current + '</dd></div></dl></section>' +
+        '<div class="actions">' + (order.pending ? "" : neutral("转交管理","open:handoff")) + neutral("修改","edit-order:修改订单") +
+        (order.pending ? neutral("撤单","edit-order:撤单") : neutral("平仓","edit-order:平仓")) + '</div>'];
+      case "editOrder": return [view.orderAction,targetAccount() + '<section class="card"><h2>' + orderTitle +
+        '</h2><p class="sub">#' + order.ticket + '</p></section>' + primary("核对并继续","open:sample")];
+      case "handoff": return ["转交管理",targetAccount() + '<section class="card"><h2>待转交持仓</h2><p class="sub">' +
+        orderTitle + ' · #' + order.ticket + '</p></section><div class="account-group">' +
+        entry(order.title + " · 持仓管理","接手后按计划的保护和平仓规则管理","list","open:sample") + '</div>'];
+      case "historyOrder": {
+        const item = sampleHistory[view.historyIndex ?? 0];
+        return ["历史订单详情",'<section class="card"><div class="lineup"><h2>' + item.title + '</h2><b class="numerals ' +
+          (item.amount.startsWith("+") ? "up" : "down") + '">' + item.amount + '</b></div><p class="sub">' + item.detail + '</p>' +
+          (a.count ? '<p class="sub">' + item.source.broker + ' · ' + item.source.login + '</p>' : '') + '</section>'];
+      }
+      case "filters": return ["筛选历史记录",'<section class="card"><h2>时间范围</h2><div style="margin-top:8px">' +
+        seg(["近 30 天","近 90 天","全部时间"].map(value => [value,"period:"+value,value===view.period])) +
+        '</div></section><section class="card"><h2>品种</h2><div class="review-controls" style="margin-top:8px">' +
+        ["全部品种","EURUSD","XAUUSD","USDCAD"].map(value => '<button data-action="symbol:' + value + '" aria-pressed="' + (value===view.symbol) + '">' + value + '</button>').join("") +
+        '</div></section>' + primary("应用筛选","close")];
+      case "distribution":
+      case "orderPnl": {
+        const historical = view.modal === "distribution";
+        return [historical ? "历史盈亏分布" : "持仓盈亏分布",
+          '<section class="card"><div class="lineup"><h2>' + (historical ? view.period + ' · 已平仓' : "持仓净盈亏") +
+          '</h2><b class="up">' + (historical ? "+172.80" : "+56.42") + ' ' + a.currency +
+          '</b></div><div class="sheet-chart" style="margin-top:12px"><button data-action="' + (historical ? "distribution-symbol:EURUSD" : "close") + '"><b>EURUSD</b><small>' +
+          (historical ? "+126.40" : "+64.62") + '</small></button><button data-action="' + (historical ? "distribution-symbol:XAUUSD" : "close") + '"><b>' +
+          (historical ? "XAUUSD" : "USDCAD") + '</b><small>' + (historical ? "−34.80" : "−8.20") + '</small></button></div></section>'];
+      }
+      case "permission": {
+        const account = accountList.find(a => a.id === view.permissionId);
+        const label = account.enabled ? "关闭" : "启用";
+        return [label + "账户交易",targetAccount(account) + '<div class="actions">' + neutral("取消","open:accounts") + primary("确认" + label,"confirm-permission") + '</div>'];
+      }
+      default: return ["操作示例",'<p class="sub">操作仅在预览内演示。</p>' + primary("完成","close")];
+    }
+  }
+  function positionSheet() {
+    const bounds = document.querySelector(".phone").getBoundingClientRect();
+    sheet.style.setProperty("--sheet-left", bounds.left + "px");
+    sheet.style.setProperty("--sheet-width", bounds.width + "px");
+    sheet.style.setProperty("--sheet-bottom", Math.max(0, innerHeight - bounds.bottom) + "px");
+    sheet.style.setProperty("--sheet-height", Math.min(bounds.height * .9, innerHeight - Math.max(0, innerHeight - bounds.bottom) - 12) + "px");
+  }
+  function renderSheet() {
+    if (!view.modal) {
+      if (sheet.open) sheet.close();
+      return;
+    }
+    positionSheet();
+    const [title,content] = sheetInfo();
+    sheet.innerHTML = '<header class="sheet-header"><div class="grabber"></div><div class="lineup"><h2 id="sheet-title">' + title + '</h2>' +
+      action("关闭抽屉","close","close") + '</div></header><div class="sheet-body">' + content + '</div>';
+    if (!sheet.open) {
+      returnFocus = document.activeElement;
+      sheet.showModal();
+    }
+  }
+
+  function updateReview() {
+    document.querySelector("#scenes").innerHTML = Object.entries(scenes).map(([key,[label]]) => '<button data-action="scene:' + key +
+      '" aria-pressed="' + (view.scene===key) + '">' + label + '</button>').join("");
+    document.querySelector("#connections").innerHTML = Object.entries(connections).map(([key,label]) => '<button data-action="connection:' + key +
+      '" aria-pressed="' + (view.account.connection===key) + '"' + (isArchive(view.account) ? " disabled" : "") + '>' + label + '</button>').join("");
+    document.querySelector("#themes").innerHTML = [["light","浅色"],["dark","深色"]].map(([key,label]) => '<button data-action="theme:' + key +
+      '" aria-pressed="' + (document.documentElement.dataset.theme===key) + '">' + label + '</button>').join("");
+  }
+  function updateURL() {
+    const url = new URL(location.href);
+    url.searchParams.set("scene",view.scene);
+    url.searchParams.set("account",view.account.id);
+    url.searchParams.set("theme",document.documentElement.dataset.theme);
+    if (!isArchive(view.account)) url.searchParams.set("connection",view.account.connection);
+    else url.searchParams.delete("connection");
+    window.history.replaceState(null,"",url);
+  }
+  function useScene(key) {
+    if (!(key in scenes)) return;
+    view.scene = key;
+    view.tab = scenes[key][1];
+    view.form = ["editor","direct"].includes(key) ? key : null;
+    view.modal = ["accounts","create","plan","order","handoff","filters","distribution"].includes(key) ? key : null;
+    if (key === "archived") view.account = accountList[2];
+    if (["create","editor","plan","direct","order","handoff"].includes(key) && isArchive(view.account)) view.account = accountList[0];
+    if (key === "archived") view.historyMode = "order";
+  }
+  function redraw(sheetOnly=false) {
+    if (!sheetOnly) renderPage();
+    renderSheet();
+    updateReview();
+    updateURL();
+  }
+  const initializedAccount = accountList.find(account => account.id === requested.get("account"));
+  if (initializedAccount) view.account = initializedAccount;
+  document.documentElement.dataset.theme = requested.get("theme")==="dark" ? "dark" : "light";
+  useScene(requested.get("scene") || "overview");
+  const initialConnection = requested.get("connection");
+  if (initialConnection in connections && !isArchive(view.account)) view.account.connection = initialConnection;
+  redraw();
+  window.addEventListener("resize",() => { paintChart(); if (sheet.open) positionSheet(); });
+  sheet.addEventListener("cancel",() => { view.modal=null; view.scene=view.form || view.tab; updateReview(); updateURL(); });
+  sheet.addEventListener("close",() => {
+    if (returnFocus?.isConnected) returnFocus.focus();
+  });
+  sheet.addEventListener("click",event => {
+    if (event.target !== sheet) return;
+    const rect = sheet.getBoundingClientRect();
+    if (event.clientY < rect.top || event.clientX < rect.left || event.clientX > rect.right) {
+      view.modal=null; view.scene=view.form || view.tab; redraw(true);
+    }
+  });
+  document.addEventListener("click",event => {
+    const button = event.target.closest("[data-action]");
+    if (!button || button.disabled) return;
+    const [intent,value] = button.dataset.action.split(":");
+    let sheetOnly = false;
+    switch (intent) {
+      case "scene": useScene(value); break;
+      case "tab": view.tab=value; view.scene=value; break;
+      case "connection": view.account.connection=value; break;
+      case "theme": document.documentElement.dataset.theme=value; break;
+      case "open":
+        view.modal=value;
+        if (value in scenes) view.scene=value;
+        sheetOnly=true;
+        break;
+      case "close": view.modal=null; view.scene=view.form || view.tab; sheetOnly=true; break;
+      case "toggle-archive": view.expanded=!view.expanded; sheetOnly=true; break;
+      case "select":
+        view.account=accountList.find(account => account.id===value);
+        view.modal=null; view.scene=view.tab; view.symbol="全部品种";
+        break;
+      case "permission": view.permissionId=value; view.modal="permission"; sheetOnly=true; break;
+      case "confirm-permission": {
+        const account=accountList.find(item => item.id===view.permissionId);
+        account.enabled=!account.enabled;
+        view.modal="accounts";
+        break;
+      }
+      case "form": view.form=value==="back" ? null : value; view.modal=null; view.scene=view.form || view.tab; break;
+      case "side": view.side=value; break;
+      case "plan": view.plan=value; view.modal="plan"; view.scene="plan"; sheetOnly=true; break;
+      case "history": view.historyMode=value; break;
+      case "order": view.modal="order"; view.scene="order"; view.orderIndex=Number(value); sheetOnly=true; break;
+      case "history-order": view.modal="historyOrder"; view.historyIndex=Number(value); sheetOnly=true; break;
+      case "edit-order": view.modal="editOrder"; view.orderAction=value; sheetOnly=true; break;
+      case "period": view.period=value; sheetOnly=true; break;
+      case "symbol": view.symbol=value; sheetOnly=true; break;
+      case "distribution-symbol": view.symbol=value; view.modal=null; view.scene="history"; break;
+    }
+    if (intent === "close" && button.textContent.includes("应用")) sheetOnly=false;
+    redraw(sheetOnly);
+  });
+</script>
+</body>
+</html>

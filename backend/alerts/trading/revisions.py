@@ -7,6 +7,7 @@ from ..capabilities.context import CapabilityError
 from ..storage import now_ms, uid
 from . import models as m
 from .domain import ACTIVE, blockers, digest, fail, order_hash
+from .market_basis import level_quote
 from .order_target import contract
 from .position_watch import level_observation
 from .schemas import PlanSpec
@@ -14,12 +15,19 @@ from .schemas import PlanSpec
 
 def signature(step):
     body = step.model_dump(exclude={"rule_id", "id", "priority"})
+    if not step.condition.market:
+        body["condition"].pop("market", None)
+    if not step.condition.signal:
+        body["condition"].pop("signal", None)
+    if step.condition.capture and step.intent.entry_policy == "candle_capture_v1":
+        body["condition"]["capture"].pop("trigger", None)
+        body["condition"]["capture"].pop("protect_fill", None)
     body["module"] = step.module or {"open": "entry", "modify": "protection",
                                      "close": "exit", "cancel": "entry"}[step.intent.action]
     for fields in [body["intent"], body["condition"]]:
         for key in ("threshold", "lots", "price", "sl", "tp", "max_spread", "max_deviation",
                     "max_loss_usd", "original_fraction"):
-            if fields.get(key) is not None:
+            if fields.get(key) is not None and "/" not in fields[key]:
                 fields[key] = format(Decimal(fields[key]).normalize(), "f")
     return digest(body)
 
@@ -27,6 +35,13 @@ def signature(step):
 def logical_signature(step, aliases):
     """Rule semantics with dependency aliases resolved to stable rule identities."""
     body = step.model_dump(exclude={"rule_id", "id", "priority"})
+    if not step.condition.market:
+        body["condition"].pop("market", None)
+    if not step.condition.signal:
+        body["condition"].pop("signal", None)
+    if step.condition.capture and step.intent.entry_policy == "candle_capture_v1":
+        body["condition"]["capture"].pop("trigger", None)
+        body["condition"]["capture"].pop("protect_fill", None)
     body["module"] = step.module or {"open": "entry", "modify": "protection",
                                      "close": "exit", "cancel": "entry"}[step.intent.action]
 
@@ -49,7 +64,7 @@ def logical_signature(step, aliases):
     for fields in [body["intent"], body["condition"]]:
         for key in ("threshold", "lots", "price", "sl", "tp", "max_spread", "max_deviation",
                     "max_loss_usd", "original_fraction"):
-            if fields.get(key) is not None:
+            if fields.get(key) is not None and "/" not in fields[key]:
                 fields[key] = format(Decimal(fields[key]).normalize(), "f")
     return digest(body)
 
@@ -197,6 +212,20 @@ def check_action(acct, at, anchor, order, step, remaining, completed, check, res
     rule = contract(acct, step.intent)
     preserve = False
     broker_tp = step.intent.action == "modify" and step.intent.tp is not None
+    if step.condition.kind == "boundary_v1" and step.intent.action=="modify":
+        from .boundaries import require
+        require(db,acct,step)
+        boundary = step.condition.managed_exit.boundary
+        if boundary.stop == "lock":
+            from .protection import stop_price
+            from .schemas import StopProtection
+            stop_price(StopProtection(mode="lock",start="r",lock_r=boundary.target),anchor,order,rule)
+        check.update(state="waiting", stop=order["sl"], current_tp=order["tp"])
+        return remaining
+    if step.condition.kind == "protection_v1":
+        from .protection import review
+        review(db, acct, step, anchor, order, rule, at, check)
+        return remaining
     if step.condition.kind == "trail_after_r":
         stop = anchor.get("risk_sl", anchor["sl"])
         if not stop or (Decimal(anchor["open_price"]) - Decimal(stop)) * (1 if order["order_type"] == "buy" else -1) <= 0:
@@ -251,7 +280,7 @@ def check_action(acct, at, anchor, order, step, remaining, completed, check, res
             check["trigger_evidence"] = evidence
         hit = bool(evidence and not evidence.get("consume"))
     else:
-        hit = broker_tp or level_observation(anchor, quote, step.condition)
+        hit = broker_tp or level_observation(anchor, level_quote(db, acct, step, quote, at), step.condition)
     check["state"] = "waiting"
     if hit and (not step.after or step.after in completed):
         if preserve:
@@ -272,8 +301,13 @@ def review(db, acct, plan):
     result = dict(plan_id=plan.id, version=plan.version, approved_version=plan.approved_version,
                   digest=revision.digest, state=plan.state, issues=issues, steps=[], immediate=[],
                   summary=revision.spec)
+    from .portions import queue_review
+    result.update(queue_review(candidate))
     if not candidate.steps:
         result["issues"] = ["HOLDINGS_REQUIRED"]
+        return result
+    if (candidate.steps[0].condition.signal or candidate.steps[0].condition.capture) and not plan.approved_version:
+        result["issues"] = ["SIGNAL_REQUIRES_PREPARATION"]
         return result
     if candidate.split_entry:
         result["issues"] = ["SPLIT_ENTRY_REQUIRES_PREPARATION"]
@@ -338,6 +372,11 @@ def review(db, acct, plan):
                 if step.module == "exit":
                     check["lots"] = cmd.payload["lots"]
                 continue
+            if step.portions:
+                from .portions import quantities
+                amounts = quantities(remaining, step.portions, contract(acct,step.intent))
+                check.update(state="waiting", lots=str(amounts[0]), schedule=[str(v) for v in amounts])
+                continue
             remaining = check_action(acct, at, anchor, order, step, remaining, completed, check, result, db=db)
     except CapabilityError as err:
         issues.append(err.code)
@@ -355,6 +394,8 @@ def apply(db, acct, plan, q):
         fail("VERSION_CONFLICT", "计划版本已变更，请重新审阅")
     if plan.approved_version == plan.version:
         fail("PLAN_NOT_AMENDABLE", "当前版本已经生效，请保存新草稿后再应用")
+    from .entry_preparation import require_single_entry
+    require_single_entry(PlanSpec.model_validate(revision.spec))
     check = review(db, acct, plan)
     if check["issues"] or check.get("review_digest") != q.review_digest:
         fail("REVIEW_CHANGED", "请重新预览 " + ", ".join(check["issues"] or ["即时执行条件或持仓已变化"]))
@@ -399,7 +440,7 @@ def apply(db, acct, plan, q):
             continue
         evidence = dict(consumed=True, confirmed=True, command_id=item["command_id"])
         if item["module"] == "entry":
-            evidence.update(anchor=anchor, filled=True, position_id=pos.id, ticket=order["ticket"])
+            evidence.update(anchor=anchor, portion_basis=pos.remaining_lots, filled=True, position_id=pos.id, ticket=order["ticket"])
         db.add(m.ConditionState(plan_id=plan.id, version=plan.version, step_id=item["step_id"], evidence=evidence))
         run = db.scalar(select(m.RuleRun).where(m.RuleRun.command_id == item["command_id"]))
         if run:
@@ -409,6 +450,8 @@ def apply(db, acct, plan, q):
                 target_id=pos.group_id if item["module"] == "entry" else pos.id,
                 position_id=pos.id, generation=1, original_version=source.version,
                 version=plan.version, command_id=item["command_id"], evidence=evidence))
+    from .protection import inherit_progress
+    inherit_progress(db, plan, spec, (plan.id, plan.approved_version))
     revision.approved_at = at
     plan.approved_version = plan.version
     if plan.state != "paused_entries":
@@ -420,19 +463,37 @@ def apply(db, acct, plan, q):
 
 def bind_run(db, acct, plan, step, cmd, evidence):
     if step.module=="entry":
-        return m.RuleRun(account_id=acct.id,plan_id=plan.id,rule_id=step.rule_id,command_id=cmd.id,
+        ordinal = 1
+        if step.condition.capture:
+            from sqlalchemy import func
+            ordinal += db.scalar(select(func.max(m.RuleRun.ordinal)).where(m.RuleRun.account_id == acct.id,
+                m.RuleRun.rule_id == step.rule_id, m.RuleRun.target_id == plan.id)) or 0
+            evidence = {**evidence, "capture_parent": step.id}
+        return m.RuleRun(ordinal=ordinal,account_id=acct.id,plan_id=plan.id,rule_id=step.rule_id,command_id=cmd.id,
             target_id=plan.id,evidence=evidence,original_version=cmd.version,version=cmd.version)
     alias = step.trigger if step.module == "add" else step.intent.position_step
     anchor = db.get(m.ConditionState, (plan.id, plan.approved_version, alias))
     position_id = anchor.evidence.get("position_id") if anchor else None
     grant = owner(db, acct, position_id)
-    if not grant or grant.plan_id != plan.id or grant.version != plan.approved_version:
+    if step.condition.scale and cmd.payload["action"]=="cancel" and evidence.get("scale"):
+        state=db.get(m.ConditionState,(plan.id,cmd.version,step.id))
+        opening=db.get(m.Command,state.evidence["opening"])
+        source=db.scalar(select(m.RuleRun).where(m.RuleRun.command_id==opening.id,m.RuleRun.account_id==acct.id))
+        if (not source or source.plan_id!=plan.id or source.version!=cmd.version or source.position_id!=position_id
+                or source.rule_id!=step.rule_id or opening.result["order"]["ticket"]!=cmd.payload["ticket"]):
+            fail("MANAGEMENT_CONFLICT","未核实可撤销的原加仓单")
+        grant=source
+    elif not grant or grant.plan_id != plan.id or grant.version != plan.approved_version:
         fail("MANAGEMENT_CONFLICT", "持仓管理权限已变更")
     target_id = db.get(m.Position,position_id).group_id if step.module == "add" else position_id
-    if db.scalar(select(m.RuleRun.id).where(m.RuleRun.account_id == acct.id,
-            m.RuleRun.rule_id == step.rule_id, m.RuleRun.target_id == target_id)):
+    prior = db.scalar(select(m.RuleRun).where(m.RuleRun.account_id == acct.id,
+            m.RuleRun.rule_id == step.rule_id, m.RuleRun.target_id == target_id)
+            .order_by(m.RuleRun.ordinal.desc()).limit(1))
+    if prior and not (step.condition.scale and evidence.get('scale')) and not (step.portions and prior.command_id == evidence.get("retry_of")
+                      and prior.plan_id == plan.id and prior.version == plan.approved_version
+                      and db.get(m.Command, prior.command_id).state in {"rejected","expired"}):
         fail("RULE_CONSUMED", "该规则已执行")
-    return m.RuleRun(account_id=acct.id, plan_id=plan.id, rule_id=step.rule_id, command_id=cmd.id,
+    return m.RuleRun(ordinal=prior.ordinal+1 if prior else 1, account_id=acct.id, plan_id=plan.id, rule_id=step.rule_id, command_id=cmd.id,
         target_id=target_id, position_id=position_id, generation=grant.generation, evidence=evidence,
         original_version=cmd.version, version=cmd.version)
 
@@ -453,13 +514,34 @@ def verify_run(db, acct, cmd):
                         and ((entry.result or {}).get("order") or {}).get("ticket") == cmd.payload.get("ticket")):
                     return
         fail("MANAGEMENT_CONFLICT", "该指令没有对应的已批准规则")
+    if run.evidence.get("scale"):
+        from .scale_engine import verify
+        verify(db,acct,cmd,run)
+        if cmd.payload["action"]=="cancel":
+            return
+    if reviewed := run.evidence.get("review_price"):
+        order = next((o for o in acct.snapshot["orders"] if o["ticket"]==cmd.payload["ticket"]), None)
+        quote = acct.snapshot.get("quotes",{}).get(cmd.payload["symbol"],{})
+        value = quote.get("bid" if order and order["order_type"]=="buy" else "ask")
+        if not order or not value or abs(Decimal(value)-Decimal(reviewed)) > Decimal(cmd.payload["max_deviation"]):
+            fail("DEVIATION_LIMIT", "补执行价格超出批准偏离")
     if (run and not run.position_id and run.target_id==cmd.plan_id and run.plan_id==cmd.plan_id
             and run.version==cmd.version and cmd.payload["action"]=="open"):
+        return
+    if parent := run.evidence.get("capture_parent"):
+        state = db.get(m.ConditionState, (cmd.plan_id, cmd.version, parent))
+        if (not state or run.plan_id != cmd.plan_id or run.version != cmd.version
+                or state.evidence.get("ticket") != cmd.payload.get("ticket")):
+            fail("MANAGEMENT_CONFLICT", "回撤指令与当前托管单不一致")
+        if state.evidence.get("position_id"):
+            grant = owner(db, acct, state.evidence["position_id"])
+            if not grant or grant.plan_id != cmd.plan_id or grant.version != cmd.version:
+                fail("MANAGEMENT_CONFLICT", "持仓已转交")
         return
     grant = owner(db, acct, run.position_id) if run else None
     if not grant or grant.generation != run.generation or grant.plan_id != cmd.plan_id or grant.version != cmd.version:
         fail("MANAGEMENT_CONFLICT", "该指令的持仓授权已经失效")
-    if cmd.payload.get("ticket"):
+    if cmd.payload.get("ticket") and not run.evidence.get("scale"):
         from .handoff import verified_order
         if verified_order(db,acct,db.get(m.Position,run.position_id))["ticket"]!=cmd.payload["ticket"]:
             fail("POSITION_CHANGED","指令目标已变更")
@@ -480,7 +562,7 @@ def level_details(anchor, step):
     return {"side": "Bid" if buy else "Ask", "comparison": "≥" if above else "≤", "level": format(target, "f")}
 
 
-def rule_details(plan, spec, commands, conditions, owned, snapshot, review):
+def rule_details(plan, spec, commands, conditions, owned, snapshot, review, closed=frozenset()):
     from .domain import FRESH_MS
     from .exits import fractional_lots
     from .managed_exit import supported
@@ -499,6 +581,7 @@ def rule_details(plan, spec, commands, conditions, owned, snapshot, review):
         binding = evidence.get(alias,{})
         if binding.get("transferred_to") or not binding.get("anchor"):
             continue
+        flat = all(evidence.get(key, {}).get("position_id") in closed for key in (step.targets or [alias]))
         reference = binding["anchor"]
         pos = positions.get(binding.get("position_id"))
         ticket = pos.ticket if pos else None
@@ -518,7 +601,11 @@ def rule_details(plan, spec, commands, conditions, owned, snapshot, review):
             elif step.id not in review["next_steps"]:
                 state="deferred"
         if step.module == "protection":
-            if step.condition.kind == "trail_after_r":
+            if step.condition.kind == "protection_v1":
+                policy = step.condition.managed_exit.protection
+                label = {"lock": f"锁定盈利 {policy.lock_r}R", "cost": "覆盖已知成本",
+                         "candle": "K 线保护", "distance": f"跟踪价差 {policy.distance}"}[policy.mode]
+            elif step.condition.kind == "trail_after_r":
                 label = "移动保护"
             elif step.intent.tp is not None:
                 label = "清除券商止盈" if not Decimal(step.intent.tp) else "设置券商止盈"
@@ -534,16 +621,59 @@ def rule_details(plan, spec, commands, conditions, owned, snapshot, review):
         else:
             label = ("整组" if step.targets else "")+("平余仓" if step.intent.close_remaining else "减仓")
         fields = level_details(reference,step)
+        if step.exit_offset:
+            fields["exit_offset"] = step.exit_offset.model_dump()
+        if step.exit_window_seconds:
+            fields["exit_window_seconds"] = step.exit_window_seconds
+            hit = fact.get("exit_signal") or fact.get("trigger") or (fact.get("portion") or {}).get("trigger")
+            if hit:
+                fields["exit_signal"] = hit
+            if fact.get("drawdown"):
+                fields["drawdown"] = fact["drawdown"]
+            if fact.get("reason") == "REFERENCE_CLOSED" or fact.get("window_missed") or fact.get("exit_interrupted"):
+                state = "interrupted"
+            elif fact.get("reason") == "TIME_R_NOT_MET":
+                state = "skipped"
+            elif fact.get("exit_signal") and not fact.get("consumed") and not fact.get("exit_triggered"):
+                state = "queued"
+        if step.condition.kind == "boundary_v1":
+            policy = step.condition.managed_exit.boundary
+            fields["boundary"] = fact.get("boundary",{})
+            label = {"trend":"趋势线", "price":"收盘价","sma9_v1":"SMA9"}[policy.basis] + (
+                "收紧止损" if policy.stop else label)
+        if step.portions:
+            label = f"平 1 份 · 共 {step.portions} 份"
+            if part := fact.get("portion"):
+                from .portions import progress
+                fields["portion"] = {**part, "progress": progress(part, fact.get("targets", []), by_id)}
+                label = f"第 {part['number']}/{part['count']} 份"
+                if not fact.get("consumed"):
+                    state = "executing" if fact.get("targets") else "queued"
+            elif flat and state == "unverified" and not fact.get("exit_triggered") and not cmd:
+                state = "skipped"
+            if fact.get("portion_blocked"):
+                state = "interrupted"
+        if step.defensive:
+            fields["defensive"] = True
         if fact.get("trail"):
             trail = dict(fact["trail"])
             modification = by_id.get(trail.get("command_id"))
             if modification:
                 trail["state"] = modification.state
                 if modification.state == "succeeded":
-                    broker = (modification.result or {}).get("order")
-                    trail["state"] = ("confirmed" if order and broker and review["complete"]
-                        and not snapshot.get("reconcile_next_snapshot") and order_hash(order) == order_hash(broker)
-                        else "unverified")
+                    result = modification.result or {}
+                    broker = result.get("order")
+                    same_position = trail.get("position_id") == binding.get("position_id") and bool(binding.get("position_id"))
+                    verified = (same_position and result.get("snapshot_confirmed_at") and broker
+                                and trail.get("stop") and Decimal(broker["sl"]) == Decimal(trail["stop"]))
+                    live = (order and broker and review["complete"] and not snapshot.get("reconcile_next_snapshot")
+                            and (order_hash(order) == order_hash(broker) or
+                                 (verified and Decimal(order["sl"]) > 0 and
+                                  (Decimal(order["sl"]) - Decimal(broker["sl"])) *
+                                  (1 if reference["order_type"] == "buy" else -1) >= 0)))
+                    trail["state"] = "confirmed" if live or (flat and verified) else "unverified"
+                    if flat and verified:
+                        state = "completed"
                 if trail["state"] in {"rejected", "expired", "unknown", "unverified"}:
                     state = trail["state"]
             fields["trail"] = trail
@@ -564,8 +694,9 @@ def rule_details(plan, spec, commands, conditions, owned, snapshot, review):
                 except CapabilityError as err:
                     state="unverified"
                     fields["quantity_issue"]=err.code
-        quote = (snapshot.get("quotes") or {}).get(step.intent.symbol)
-        if quote and 0 <= at-quote["observed_at"] <= FRESH_MS and order:
+        quote = (fact.get("exit_sample") if step.exit_window_seconds else
+                 (snapshot.get("quotes") or {}).get(step.intent.symbol))
+        if quote and quote.get(fields["side"].lower()) and 0 <= at-quote["observed_at"] <= FRESH_MS and order:
             value=quote[fields["side"].lower()]
             fields.update(quote=value,observed_at=quote["observed_at"])
             stop=reference.get("risk_sl",reference["sl"])
@@ -576,7 +707,9 @@ def rule_details(plan, spec, commands, conditions, owned, snapshot, review):
             state="stale"
         rows.append(dict(step_id=step.id, rule_id=step.rule_id, state=state, label=label,
                          ticket=ticket,position_id=binding.get("position_id"),module=step.module,
-                         reason=fact.get("reason") or fact.get("waiting_reason"),entry=reference["open_price"],
+                         reason=(fact.get("reason") or "POSITION_CLOSED" if state == "skipped" else
+                                 None if flat and state == "completed" else
+                                 fact.get("reason") or fact.get("waiting_reason")),entry=reference["open_price"],
                          initial_sl=reference.get("risk_sl",reference["sl"]),
                          command_id=cmd.id if cmd else fact.get("command_id"), **fields))
     return rows

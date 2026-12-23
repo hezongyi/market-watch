@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" role="img" aria-labelledby="title desc">
+<title id="title">Market Watch 夜枭应用图标 A</title>
+<desc id="desc">深蓝圆角底，带金色眉羽与双眼、奶白色面颊的夜枭图案</desc>
+<defs>
+  <linearGradient id="background" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#263A5A"/><stop offset=".52" stop-color="#131F38"/><stop offset="1" stop-color="#070E20"/></linearGradient>
+  <linearGradient id="gold" x1=".18" y1="0" x2=".6" y2="1"><stop stop-color="#FFF1A5"/><stop offset=".48" stop-color="#FFCC54"/><stop offset="1" stop-color="#FC912B"/></linearGradient>
+  <linearGradient id="eye" x1="0" y1="0" x2=".9" y2="1"><stop stop-color="#FFE282"/><stop offset="1" stop-color="#FFB72E"/></linearGradient>
+</defs>
+<rect width="108" height="108" rx="28" fill="url(#background)"/>
+<g transform="translate(18 18) scale(.6)">
+  <path fill="url(#gold)" d="M19 26C35 36 48 30 60 44C72 30 85 36 101 26C99 50 83 40 70 52C65 57 62 64 60 70C58 64 55 57 50 52C37 40 21 50 19 26Z"/>
+  <path fill="#FFF9EC" d="M25 49C25 65 35 78 55 76L57 96C40 85 11 79 25 49ZM95 49C95 65 85 78 65 76L63 96C80 85 109 79 95 49Z"/>
+  <circle cx="43" cy="61" r="7.5" fill="url(#eye)"/><circle cx="77" cy="61" r="7.5" fill="url(#eye)"/>
+</g>
+</svg>

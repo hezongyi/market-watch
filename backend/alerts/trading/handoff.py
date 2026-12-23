@@ -27,6 +27,12 @@ def verified_order(db, acct, pos):
     order = live(acct, pos.ticket)
     if not positions.same_order(pos, order, positions.current_openings(db, acct, [pos])):
         fail("POSITION_CHANGED", "持仓身份或余量已变化")
+    if order_hash(order) != order_hash(expected_position(db, acct, pos)):
+        fail("MANUAL_POSITION_CONFLICT", "保护或余量与券商回执不符")
+    return order
+
+
+def expected_position(db, acct, pos):
     # Only confirmed commands from the actual assignment intervals count.
     expected = pos.anchor
     managed = (select(m.Command.id).join(m.Assignment,
@@ -40,14 +46,18 @@ def verified_order(db, acct, pos):
         if cmd.payload.get("ticket") != expected["ticket"]:
             continue
         if cmd.payload["action"] == "modify":
-            expected = cmd.result["order"]
+            receipt = cmd.result["order"]
+            if receipt.get("status") == "pending":
+                continue  # An amendment before activation is not the live position.
+            expected = receipt
+            if (pos.anchor.get("scale_extended") and expected["ticket"] == pos.anchor["ticket"]
+                    and Decimal(pos.remaining_lots) == Decimal(pos.anchor["lots"])):
+                expected = {**expected, "lots": pos.anchor["lots"]}
         elif cmd.payload["action"] == "close":
             expected = cmd.result.get("remaining_order")
             if not expected:
                 fail("POSITION_CLOSED", "持仓已平仓")
-    if order_hash(order) != order_hash(expected):
-        fail("MANUAL_POSITION_CONFLICT", "保护或余量与券商回执不符")
-    return order
+    return expected
 
 
 def external_anchor(order, ref):
@@ -155,7 +165,24 @@ def prior_rules(db, acct, pos, grant, selected=None, *, for_management_rules=Fal
         m.Command.version == grant.version, m.Command.state == "succeeded")))
     interrupted = set()
     steps_by_id = {step.id: step for step in spec.steps}
+    for step in spec.steps:
+        if step.condition.scale and states.get(step.id,{}).get("command"):
+            fail("RECONCILIATION_REQUIRED","请先暂停新增并核实加仓挂单及在途指令")
+        if step.condition.scale and states.get(step.id,{}).get("group")==pos.group_id:
+            members=set(db.scalars(select(m.Position.id).where(m.Position.group_id==pos.group_id,
+                m.Position.account_id==acct.id,m.Position.status!="closed")))
+            if members-set(selected or ()):
+                fail("SHARED_DEPENDENCY","请一起审阅加仓交易组")
     for key,e in states.items():
+        if (e.get("flat_signal") or e.get("exit_signal")) and not e.get("consumed") and not e.get("exit_triggered") and not e.get("window_missed"):
+            fail("RECONCILIATION_REQUIRED", "平仓信号已命中，请先核对执行结果")
+        if e.get("portion") and not e.get("consumed"):
+            from .portions import settled as portion_settled
+            row = db.get(m.ConditionState,(grant.plan_id,grant.version,key))
+            if not e.get("portion_blocked") or not portion_settled(db,row):
+                fail("RECONCILIATION_REQUIRED", "分批尚有未核对的份额")
+            interrupted.add(key)
+            continue
         if not e.get("exit_triggered") or e.get("consumed") or key in settled:
             continue
         step = steps_by_id.get(key)
@@ -233,7 +260,7 @@ def prior_rules(db, acct, pos, grant, selected=None, *, for_management_rules=Fal
     for step in spec.steps:
         if step.id in interrupted:
             rules[same_action(step, for_management_rules=for_management_rules, positions=mapped)] = dict(step_id=step.id,rule_id=step.rule_id,module=step.module,
-                state="interrupted",targets=states[step.id]["targets"])
+                state="interrupted",targets=states[step.id].get("targets",[]))
             continue
         if (step.trigger or step.intent.position_step) not in aliases:
             continue
@@ -252,6 +279,30 @@ def prior_rules(db, acct, pos, grant, selected=None, *, for_management_rules=Fal
             group_exit=bool(step.targets), command_id=command.id if command else state.get("command_id"),
             state="completed" if command or state.get("confirmed") or state.get("consumed") else "removed")
     return rules
+
+
+def scope_change(db, plan, step, selected):
+    """Bind the amendment digest to the previous group and its actual holdings."""
+    old_members = set()
+    if plan.approved_version:
+        revision = db.get(m.Revision, (plan.id, plan.approved_version))
+        old_step = next((s for s in revision.spec["steps"] if s["id"] == step.id), None)
+        if old_step:
+            for alias in old_step.get("targets", []):
+                state = db.get(m.ConditionState, (plan.id, plan.approved_version, alias))
+                if state and state.evidence.get("position_id"):
+                    old_members.add(state.evidence["position_id"])
+            prior = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
+            if prior and any(prior.evidence.get(k) for k in ("consumed","exit_signal","exit_triggered","flat_signal","portion")):
+                fail("RULE_CONSUMED", "已结束的整组条件不能随新增持仓重新启用")
+    before = [h for h in selected.values() if h["position_id"] in old_members]
+    after = [selected[alias] for alias in step.targets]
+    return dict(previous_count=len(before), count=len(after),
+                previous_lots=str(sum(Decimal(h["lots"]) for h in before)),
+                lots=str(sum(Decimal(h["lots"]) for h in after)),
+                added=[h["ticket"] for h in after if h["position_id"] not in old_members],
+                reference=selected[step.trigger]["ticket"] if step.condition.source == "mt4_r_v1"
+                or step.condition.kind in {"after_bars","drawdown_r"} else None)
 
 
 def review_batch(db, acct, plan, spec, at, result):
@@ -297,12 +348,25 @@ def review_batch(db, acct, plan, spec, at, result):
             issues.append(err.code)
     if issues:
         return result
-    completed, seen = set(), set()
+    completed, seen, scale_groups = set(), set(), set()
     try:
         for step in spec.steps:
             if step.targets:
                 from .group_exit import preview
-                check = preview(db,acct,spec,step,anchors,orders,at)
+                from .portions import changed_scope
+                change = changed_scope(db,acct,spec,step) if step.portions else None
+                check = preview(db,acct,spec,step,anchors,orders,at, reset_scope=bool(change))
+                if change:
+                    check["allocation_change"] = change
+                if step.exit_scope and (step.exit_window_seconds or (spec.management_rules and any(
+                        rule.group_key == step.id for rule in spec.management_rules.rules))):
+                    change = scope_change(db, plan, step, selected)
+                    check["scope_change"] = change
+                    if change["previous_count"] and change["added"]:
+                        for rules in previous.values():
+                            for entry in rules.values():
+                                if entry["step_id"] == step.id and entry["state"] == "removed":
+                                    entry["state"] = "expanded"
                 if step.intent.original_fraction or step.target_lots:
                     for item in check["targets"]:
                         if item.get("future"):
@@ -321,6 +385,19 @@ def review_batch(db, acct, plan, spec, at, result):
                 if check["state"] == "immediate":
                     result["immediate"].append(step.id)
                 seen.update((a,step.rule_id) for a in step.targets if a in orders)
+                continue
+            if step.condition.scale:
+                from .scale_review import review as scale_review
+                check = scale_review(db,acct,spec,step,at,anchor=anchors[step.trigger])
+                key = check["group_id"] or ("external" if spec.group_external else step.trigger)
+                if key in scale_groups:
+                    fail("ADD_CONFIGURATION","同一交易组共用一套加仓规则")
+                scale_groups.add(key)
+                old = previous.get(step.trigger,{}).get(same_action(step))
+                if old:
+                    old["state"]="kept"
+                seen.add((step.trigger,step.rule_id))
+                result["steps"].append(check)
                 continue
             if step.module == "add":
                 from .group_risk import evaluate
@@ -384,6 +461,8 @@ def review_batch(db, acct, plan, spec, at, result):
     except CapabilityError as err:
         issues.append(err.code)
         return result
+    from .portions import queue_review
+    result.update(queue_review(spec, result["steps"]))
     result["review_digest"] = digest(result)
     return result
 
@@ -393,13 +472,26 @@ def accept_batch(db, acct, plan, revision, check):
 
     at, batch = now_ms(), uid()
     sources = set()
+    origins = set()
     spec = PlanSpec.model_validate(revision.spec)
+    from .portions import approve_reset
+    for source_id in {v.get("from_plan") for v in check["holdings"].values()} - {None,plan.id}:
+        source = db.get(m.Plan,source_id)
+        if source and source.account_id==acct.id and source.approved_version:
+            prior = db.get(m.Revision,(source.id,source.approved_version))
+            if any(s.get("portions") for s in prior.spec["steps"]):
+                snapshot = plan_view(db,source).get("allocation")
+                if snapshot:
+                    event(db,acct,"allocation_at_handoff",{**snapshot,"historical":True},
+                          plan_id=source.id,key=f"allocation-at-handoff:{source.id}:{source.approved_version}")
     new_group = None
+    groups = {}
     for alias, item in check["holdings"].items():
         order = live(acct, item["ticket"])
         if item["position_id"]:
             pos = db.get(m.Position, item["position_id"])
             prior = db.get(m.Assignment, (acct.id, pos.id, item["generation"]))
+            origins.add((prior.plan_id, prior.version))
             released = prior.ended_at is not None
             if not released:
                 prior.ended_at = at
@@ -422,17 +514,24 @@ def accept_batch(db, acct, plan, revision, check):
             pos.anchor = external_anchor(order, spec.external[alias])
             revisions.owner(db, acct, pos.id).handoff_id = batch
         db.add(m.ConditionState(plan_id=plan.id, version=plan.version, step_id=alias,
-            evidence=dict(anchor=pos.anchor, position_id=pos.id, ticket=pos.ticket, filled=True,
+            evidence=dict(anchor=pos.anchor, portion_basis=pos.remaining_lots, position_id=pos.id, ticket=pos.ticket, filled=True,
                           confirmed=True, consumed=True, handoff_id=batch)))
+        groups[alias] = pos.group_id
         event(db, acct, "position_received", dict(handoff_id=batch, from_plan=item["from_plan"],
             position_id=pos.id, ticket=pos.ticket), plan_id=plan.id)
     for action in check["steps"]:
         if action["module"] == "add":
-            db.get(m.TradingGroup, action["group_id"]).budget = action["budget"]
+            db.get(m.TradingGroup, action["group_id"] or groups[action["alias"]]).budget = action["budget"]
         if action["state"] in {"completed","preserved"}:
             db.add(m.ConditionState(plan_id=plan.id, version=plan.version, step_id=action["step_id"],
                 evidence=dict(confirmed=True, consumed=True, command_id=action.get("command_id"), handoff_id=batch)))
     db.flush()
+    from .scale_engine import inherit
+    inherit(db,plan,spec,origins)
+    approve_reset(db, acct, plan, check)
+    from .protection import inherit_progress
+    for origin in origins:
+        inherit_progress(db, plan, spec, origin)
     for pid in sorted(sources):
         if not db.scalar(select(m.Assignment.position_id).where(m.Assignment.plan_id == pid,
                 m.Assignment.account_id == acct.id, m.Assignment.ended_at.is_(None))):

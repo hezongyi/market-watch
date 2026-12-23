@@ -1,0 +1,195 @@
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
+from alerts.capabilities.context import CapabilityError
+from alerts.trading.entry_signal import capture_levels, confirmed, freeze, market_terms, threshold
+
+RULE = {"tick_size": "0.00001"}
+BAR = dict(start=100, end=200, complete=True, source_confirmed=True, high="1.07800", low="1.07500", close="1.07420")
+
+
+def test_capture_offsets_mirror_and_round_outward():
+    sell = capture_levels(BAR, "0.002", "sell", RULE)
+    buy = capture_levels(BAR, "0.002", "buy", RULE)
+    assert Decimal(sell["entry"]) == Decimal(buy["initial_sl"]) == Decimal("1.07440")
+    assert Decimal(sell["initial_sl"]) == Decimal(buy["entry"]) == Decimal("1.07860")
+    assert threshold("1.075", "above", RULE, atr="0.00201", multiplier="0.3") == "1.07561"
+    assert threshold("1.075", "below", RULE, atr="0.00201", multiplier="0.3") == "1.07439"
+
+
+def test_strict_levels_and_relative_cross():
+    assert not confirmed("1", "1", "above")
+    assert not confirmed("1", "1", "below")
+    assert confirmed("1.01", "1", "above")
+    assert confirmed("1.01", "1", "above", previous="1.02", prior_level="1.02")
+    assert not confirmed("1.01", "1", "above", previous="1.02", prior_level="1.01")
+
+
+def test_deadlines_and_chase():
+    def signal(started, cutoff):
+        return freeze(BAR, "1.07440", "below", "0.002", started=started, cutoff=cutoff, window_ms=300000)
+
+    assert not signal(200, 201)
+    assert not signal(199, 200)
+    assert signal(199, 201)["execution_deadline"] == 201
+    frozen = signal(199, 400000)
+    assert frozen["execution_deadline"] == 300200
+    intent = SimpleNamespace(order_type="sell", max_deviation="0.00020")
+    def terms(bid, at):
+        return market_terms(frozen, {"bid": bid}, RULE, intent, "0.3", at)
+    assert terms("1.07400", 200)["max_deviation"] == "0.00020"
+    assert terms("1.07370", 300199)["max_deviation"] == "0.00010"
+    with pytest.raises(CapabilityError):
+        terms("1.07350", 201)
+    with pytest.raises(CapabilityError):
+        terms("1.07400", 300200)
+
+
+def test_sma_needs_two_shared_values_and_rejects_gaps():
+    from alerts.trading.entry_signal import sma_pair
+
+    bars = [dict(BAR, start=i, end=i+1, open=i+1, high=i+1, low=i+1, close=i+1) for i in range(21)]
+    with pytest.raises(CapabilityError):
+        sma_pair(bars[:20])
+    assert sma_pair(bars) == (Decimal("10.5"), Decimal("11.5"))
+    bars[-1]["gap_before"] = True
+    with pytest.raises(CapabilityError):
+        sma_pair(bars)
+
+
+def test_curve_cross_uses_separate_prior_threshold(monkeypatch):
+    from alerts.trading import managed_exit
+    from alerts.trading.entry_signal import curve
+    from alerts.trading.schemas import PriceSignal
+
+    source = PriceSignal(basis="trend", timeframe="H4", direction="above", composite_id="c",
+                         revision_id="rev", calendar="ny17", points=[
+                             dict(start=1, field="price", price="1.01"), dict(start=2, field="price", price="1.02")])
+    bars = [dict(BAR, start=i, end=i+1, close="1.02" if i == 2 else "1.04") for i in range(1, 4)]
+    monkeypatch.setattr(managed_exit, "candles_covering", lambda *args: bars)
+    prior, current, baseline, level = curve(None, source, "EURUSD", 4)
+    assert baseline == Decimal("1.02") and level == Decimal("1.03")
+    assert confirmed(current["close"], level, "above", previous=prior["close"], prior_level=baseline)
+
+
+@pytest.mark.parametrize("kind,market,sign", [
+    ("buy_limit", 12, -1), ("buy_stop", 12, 1), ("sell_limit", 10, 1), ("sell_stop", 10, -1)])
+def test_pending_equal_and_passed_require_review(kind, market, sign):
+    from alerts.trading.entry_signal import check_pending_side
+
+    quote = dict(bid="10", ask="12", observed_at=100)
+    check_pending_side(dict(order_type=kind, price=str(market+sign)), quote, 101)
+    for price in (market, market-sign):
+        with pytest.raises(CapabilityError) as error:
+            check_pending_side(dict(order_type=kind, price=str(price)), quote, 101)
+        assert error.value.code == "ENTRY_LEVEL_PASSED"
+
+
+def test_sma_allowlist_requires_matching_receipt_replay_account_and_revision(database, monkeypatch):
+    from alerts import storage
+    from alerts.trading.entry_signal import indicator_admission, indicators
+
+    monkeypatch.setattr(storage, "now_ms", lambda: 100)
+    demo = SimpleNamespace(id="demo", identity={"environment": "demo"})
+    live = SimpleNamespace(id="live", identity={"environment": "live"})
+    selected = {"USDCAD": {"revision_id": "rev"}}
+    with database.begin() as db:
+        key = "entry-indicator:sma20_v1:demo:rev:USDCAD:M1"
+        row = storage.Preference(key=key, value={"replay": {"bars": 101}, "acceptance_until": 101})
+        db.add(row)
+        db.flush()
+        assert indicators(db, demo, selected) == {"USDCAD": []}
+        assert indicator_admission(db, demo, "rev", "USDCAD", "M1", acceptance=True)
+        assert not indicator_admission(db, live, "rev", "USDCAD", "M1", acceptance=True)
+        monkeypatch.setattr(storage, "now_ms", lambda: 101)
+        assert not indicator_admission(db, demo, "rev", "USDCAD", "M1", acceptance=True)
+        row.value = {**row.value, "verified": True}
+        db.flush()
+        assert not indicator_admission(db, demo, "rev", "USDCAD", "M1")
+        row.value = {**row.value, "receipt": {"ticket": "fixture"}}
+        db.flush()
+        assert indicators(db, demo, selected) == {"USDCAD": ["M1"]}
+        assert indicators(db, live, selected) == {"USDCAD": []}
+        assert not indicator_admission(db, demo, "changed", "USDCAD", "M1")
+        assert not indicator_admission(db, demo, "rev", "USDCAD", "H4")
+
+
+@pytest.mark.parametrize("side,field,market", [("buy", "bid", "1.12"), ("sell", "ask", "1.08")])
+def test_bound_r_uses_approved_source_without_fallback(monkeypatch, side, field, market):
+    from alerts.trading import market_basis
+    from alerts.trading.position_watch import level_observation
+    from alerts.trading.schemas import MarketBinding
+
+    order = dict(order_type=side, open_price="1.10", sl="1.10", risk_sl="1.09" if side == "buy" else "1.11")
+    legacy = {field: "1.10", "observed_at": 100}
+    c = SimpleNamespace(market=None, kind="at_or_above", source="mt4_r_v1", threshold="2")
+    step = SimpleNamespace(condition=c, intent=SimpleNamespace(symbol="EURUSD"))
+    assert not level_observation(order, market_basis.level_quote(None, None, step, legacy, 100), c)
+    c.market = MarketBinding(composite_id="c", revision_id="rev", calendar="ny17", history_version_id="h")
+    monkeypatch.setattr(market_basis, "reference_quote", lambda *_: {
+        field: market, "observed_at": 100, "revision_id": "rev"})
+    result = level_observation(order, market_basis.level_quote(None, None, step, legacy, 100), c)
+    assert result["price"] == "2" and result["quote_side"] == field and result["revision_id"] == "rev"
+
+    def unavailable(*args):
+        raise CapabilityError("ANALYSIS_INPUT_PENDING", "waiting")
+
+    monkeypatch.setattr(market_basis, "reference_quote", unavailable)
+    with pytest.raises(CapabilityError) as blocked:
+        market_basis.level_quote(None, None, step, legacy, 100)
+    assert blocked.value.code == "QUOTE_STALE"
+
+
+def test_capture_rechecks_both_sides_of_reference_when_close_is_unchanged(monkeypatch):
+    from alerts.trading import inputs
+    from alerts.trading.entry_signal import verify_capture_reference
+
+    reference = dict(history_revision=7, atr="0.001", bar=dict(start=1, low="1.07", high="1.08"))
+    current = dict(reference, bar=dict(reference["bar"], high="1.0800"))
+    monkeypatch.setattr(inputs, "candle_capture_bar", lambda *args, **kwargs: current)
+    verify_capture_reference(None, None, {"source": reference}, 100)
+    current["bar"]["high"] = "1.09"
+    with pytest.raises(CapabilityError) as error:
+        verify_capture_reference(None, None, {"source": reference}, 100)
+    assert error.value.code == "SOURCE_BINDING_CHANGED"
+
+
+def test_long_trend_uses_trading_bar_indices_across_weekend(monkeypatch):
+    from alerts.trading import entry_signal, managed_exit
+    from alerts.trading.schemas import PriceSignal
+
+    step = 4 * 3600000
+    bars = []
+    for index in range(520):
+        start = (index + 1 + (12 if index >= 8 else 0)) * step
+        bars.append(dict(BAR, start=start, end=start+step, high=str(Decimal("1.09981")+index*Decimal("0.00001"))))
+    source = PriceSignal(basis="trend", timeframe="H4", direction="above", composite_id="c",
+                         revision_id="rev", calendar="ny17", points=[
+                             dict(start=bars[i]["start"], field="high", price=bars[i]["high"]) for i in (0, 509)])
+    pages = []
+
+    def candles(db, source, symbol, at, count, *, before=None):
+        pages.append(before)
+        return [b for b in bars if b["end"] <= (before or at)][-count:]
+
+    monkeypatch.setattr(managed_exit, "candles", candles)
+    monkeypatch.setattr(entry_signal, "periods", lambda *_: iter(()))
+    _, _, prior, current = entry_signal.curve(None, source, "EURUSD", bars[-1]["end"])
+    assert pages == [None, bars[8]["start"]]
+    assert prior.quantize(Decimal("0.00001")) == Decimal("1.10499")
+    assert current.quantize(Decimal("0.00001")) == Decimal("1.10500")
+    monkeypatch.setattr(entry_signal, "periods", lambda *_: iter([(9*step, 10*step)]))
+    with pytest.raises(CapabilityError) as missing:
+        entry_signal.curve(None, source, "EURUSD", bars[-1]["end"])
+    assert missing.value.code == "ANALYSIS_INPUT_PENDING"
+
+
+def test_sma_equal_close_does_not_cross_by_float_noise():
+    from alerts.trading.entry_signal import sma_pair
+
+    bars = [dict(BAR, start=i, end=i+1, open=1, high=1.002, low=.999, close=1 if i else 1.001)
+            for i in range(21)]
+    previous, current = sma_pair(bars)
+    assert current == 1
+    assert not confirmed("1", current, "above", previous="1", prior_level=previous)

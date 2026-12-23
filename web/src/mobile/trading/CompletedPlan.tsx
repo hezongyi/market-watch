@@ -7,17 +7,17 @@ import PlanReplay from "./PlanReplay";
 import type {PlanHistory} from "./PlanHistoryPanel";
 
 type Props = {accountId:string; planId:string; currency:string; online:boolean;
-  openPlan(id:string):void; };
+  status: string; initial?:PlanHistory; openPlan(id:string):void; };
 type Page = {items:PlanHistory[]; next_cursor:number|null};
 
 // Use the archive's fee and deduplication rules. A broker snapshot can omit older exits.
-export default function CompletedPlan({accountId,planId,currency,online,openPlan}:Props) {
+export default function CompletedPlan({accountId,planId,currency,online,status,initial,openPlan}:Props) {
   const [record,setRecord]=useState<PlanHistory|null>();
   const [error,setError]=useState("");
   const [retry,setRetry]=useState(0);
   const select=useContext(ShowLinkedOrder);
   useEffect(()=>{
-    if(!online)return;
+    if(!online || initial)return;
     const controller=new AbortController();
     const {signal}=controller;
     setError("");
@@ -40,12 +40,9 @@ export default function CompletedPlan({accountId,planId,currency,online,openPlan
     }
     void read().catch(e=>{if(!signal.aborted)setError(errorMessage(e));});
     return ()=>controller.abort();
-  },[accountId,planId,online,retry]);
-  if(error)return <div role="alert">已完成 · {error}<Button disabled={!online} onClick={()=>setRetry(r=>r+1)}>重试复盘</Button></div>;
-  if(!record)return <p className="plan-sheet-muted">已完成 · {record===null?"未找到可核实的平仓记录":online?"正在核对平仓记录":"离线，暂时无法核对历史"}</p>;
-  return <>
-    <PlanReplay embedded plan={record} currency={currency} openPlan={openPlan}
-      select={select}/>
-
-  </>;
+  },[accountId,planId,online,retry,initial]);
+  const replay = initial ?? record;
+  if(error)return <div role="alert">{status} · {error}<Button disabled={!online} onClick={()=>setRetry(r=>r+1)}>重试复盘</Button></div>;
+  if(!replay)return <p className="plan-sheet-muted">{status} · {record===null?"未找到可核实的平仓记录":online?"正在核对平仓记录":"离线，暂时无法核对历史"}</p>;
+  return <PlanReplay scoped={!!initial} plan={replay} currency={currency} openPlan={openPlan} select={select}/>;
 }

@@ -15,7 +15,11 @@ def observation(db, revision, at):
     mapping = db.get(RealtimeMapping, revision.mapping_id)
     target = db.get(MarketDataset, mapping.target_dataset_id)
     if target.identity["source"] != "mt4":
-        eligibility(db, revision, mode="intrabar", now=at, lock=False)
+        from ..price_alert_reasons import Unavailable
+        try:
+            eligibility(db, revision, mode="intrabar", now=at, lock=False)
+        except Unavailable as error:
+            fail("ANALYSIS_INPUT_PENDING", str(error))
         return live_snapshot(db, revision, now=at), False
     from ..mt4_continuation import current, snapshot
     from ..storage import CompositePreparation, LiveState

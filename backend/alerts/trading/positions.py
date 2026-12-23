@@ -35,6 +35,12 @@ def fill(db, cmd, order, *, snapshot=None):
     if dispatched and -15_000 <= snap.get("captured_at", 0) - dispatched.observed_at <= 86_400_000:
         if filled_at := verified_fill_time(snap, order, since=dispatched.observed_at):
             order = {**order, "filled_at_utc": filled_at}
+    if run:
+        revision = db.get(m.Revision, (cmd.plan_id, cmd.version))
+        if any(step.get("exit_window_seconds") or (step.get("portions") and "filled_at_utc" not in order)
+               for step in revision.spec["steps"]):
+            from ..storage import now_ms
+            order = {**order, "observation_floor":now_ms()}
     if run and run.position_id:
         group = db.get(m.TradingGroup,run.target_id)
         group.adds += 1
@@ -68,13 +74,17 @@ def fill(db, cmd, order, *, snapshot=None):
         revision=db.get(m.Revision,(cmd.plan_id,cmd.version))
         if revision.spec.get("group_budget_usd") and revision.spec.get("max_adds"):
             group.budget=dict(max_adds=revision.spec["max_adds"],group_budget_usd=revision.spec["group_budget_usd"])
+            for step in revision.spec["steps"]:
+                if policy := (step.get("condition") or {}).get("scale"):
+                    group.budget = {**group.budget, "total_lots":policy["total_lots"]}
         evidence=dict(consumed=True,confirmed=True,filled=True,anchor=order,command_id=cmd.id,
-                      position_id=pos.id,ticket=pos.ticket)
-        state=db.get(m.ConditionState,(cmd.plan_id,cmd.version,cmd.step_id))
+                      portion_basis=order["lots"],position_id=pos.id,ticket=pos.ticket)
+        alias = run.evidence.get("capture_parent", cmd.step_id)
+        state=db.get(m.ConditionState,(cmd.plan_id,cmd.version,alias))
         if state:
             state.evidence={**state.evidence,**evidence}
         else:
-            db.add(m.ConditionState(plan_id=cmd.plan_id,version=cmd.version,step_id=cmd.step_id,
+            db.add(m.ConditionState(plan_id=cmd.plan_id,version=cmd.version,step_id=alias,
                                     evidence=evidence))
     link(db, cmd, pos, order)
     db.flush()
@@ -136,6 +146,10 @@ def finish_flat(db, acct, plan):
         (m.Assignment.account_id == m.Position.account_id) & (m.Assignment.position_id == m.Position.id))
         .where(m.Assignment.account_id == acct.id, m.Assignment.plan_id == plan.id,
                m.Assignment.version == plan.approved_version)))
+    if any(row.evidence.get("opening") and row.evidence.get("command") for row in db.scalars(
+            select(m.ConditionState).where(m.ConditionState.plan_id==plan.id,
+                                          m.ConditionState.version==plan.approved_version))):
+        return False
     moved = {c.evidence["position_id"] for c in db.scalars(select(m.ConditionState).where(
         m.ConditionState.plan_id == plan.id, m.ConditionState.version == plan.approved_version))
         if c.evidence.get("transferred_to") and c.evidence.get("position_id")}
@@ -558,6 +572,8 @@ def settle_broker_exits(db, acct, snapshot):
                 continue
             exits = {key:f for key,f in exits.items() if f["ended"] > boundary}
         original=Decimal(leg.facts["order"]["lots"])
+        if pos.anchor.get("scale_extended") and pos.ticket == pos.anchor["ticket"] and leg.command_id == pos.origin_key:
+            original = Decimal(pos.anchor["lots"])
         for key in leg.facts.get("prior_exits",[]):
             exits.pop(key,None)
         amounts=[Decimal(f["lots"]) for f in exits.values() if f["ticket"]==pos.ticket and f["opened"]==stamp(leg.opened)]

@@ -1,3 +1,4 @@
+import { stopSummary } from "./StopFields";
 import type { ReactNode } from "react";
 import { ChevronDown, Layers, LogIn, LogOut, ShieldCheck } from "lucide-react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../components/ui/collapsible";
@@ -45,8 +46,9 @@ export function PlanRuleModule({ name, rules, change, open, onToggle, disabled, 
   const sectionRules = rules.filter(matches);
   const first = sectionRules[0];
   const action = first && (first.action === "be" ? "保本" : first.action === "stop" ? "收紧止损"
-    : first.action === "trail" ? "移动保护" : first.action === "broker_tp" ? `券商止盈 ${first.tp ?? ""}`
+    : first.managed_exit?.protection ? stopSummary(first.managed_exit.protection) : first.action === "trail" ? "移动保护" : first.action === "broker_tp" ? `券商止盈 ${first.tp ?? ""}`
     : first.action === "clear_tp" ? "清除券商止盈" : first.action === "fixed" ? `平 ${first.lots ?? "指定"} 手`
+    : first.action === "portion" ? `平 1 份 · 共 ${first.portions} 份` : first.action==="third"?"平原仓 1/3"
     : first.action === "part" ? `平原仓 ${first.percent || "…"}%` : "平清余仓");
   const condition = first?.managed_kind ? [triggerNames[first.managed_kind],first.managed_exit?.candle?.timeframe,first.value].filter(Boolean).join(" ")
     : first?.value && (first.unit === "r" ? `${first.value}R` : `${first.unit === "below" ? "≤" : "≥"} ${first.value}`);
@@ -56,13 +58,16 @@ export function PlanRuleModule({ name, rules, change, open, onToggle, disabled, 
       change={next => {
         let index = 0;
         const updated = rules.flatMap(rule => matches(rule) ? next.slice(index, ++index) : [rule]);
-        change([...updated, ...next.slice(index)]);
+        const count = (!sectionRules.some(r=>r.portions) && rules.find(r=>r.portions)?.portions)
+          || next.find(r=>r.portions)?.portions;
+        change([...updated, ...next.slice(index)].map(r=>r.action==="portion" && count?{...r,portions:count}:r));
       }} />
   </PlanModule>;
 }
 
 export function scaleSummary(scale?: ScaleIn) {
   if (!scale) return undefined;
+  if(scale.policy)return [scale.policy.once&&"首仓后一次",scale.policy.daily&&(scale.policy.daily==="limit"?"每日回撤":"每日破位"),scale.policy.repeat&&scale.policy.repeat+" 反转",scale.policy.total_lots&&"上限 "+scale.policy.total_lots+" 手"].filter(Boolean).join(" · ");
   const condition = scale.threshold && (scale.unit === "r" ? `${scale.threshold}R` : scale.threshold);
   return [condition, scale.lots ? `加 ${scale.lots} 手` : "同向加仓一次"].filter(Boolean).join(" · ");
 }

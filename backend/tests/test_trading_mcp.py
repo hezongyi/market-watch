@@ -217,6 +217,11 @@ def test_direct_open_risk_and_receipt_are_account_scoped(trading_client, databas
     assert "no-store" in state.headers["Cache-Control"]
     assert state.json()["direct_entry"]["current_risk_usd"] == "0"
     assert state.json()["command"] is None
+    assert state.json()["enabled"] is True
+    assert state.json()["observed_at"] > 0
+    assert state.json()["snapshot"]["captured_at"] > 0
+    assert state.json()["snapshot"]["ea_online"] is True
+    assert state.json()["snapshot"]["broker_online"] is True
 
     body = {"account_id": aid, "idempotency_key": "ticket-risk", "symbol": "EURUSD",
             "order_type": "buy", "sl": "1.09610", "tp": "1.10810", "risk_usd": "18"}
@@ -364,6 +369,32 @@ def test_monthly_performance_is_read_only_and_account_scoped(trading_client):
         assert tool.handler(ctx,tool.input_model(account_id=aid,**args))
         with pytest.raises(CapabilityError):
             tool.handler(ctx,tool.input_model(account_id="ungranted",**args))
+
+
+@pytest.mark.parametrize("environment", ["demo", "live"])
+def test_connected_account_history_is_scoped_to_its_read_grant(trading_client, database, environment):
+    client, aid = trading_client
+    with database.begin() as db:
+        account = db.get(m.Account, aid)
+        account.identity = {**account.identity, "environment": environment}
+        account.enabled = False
+        db.get(m.Grant, ("mobile-session", aid)).write = False
+        _, evidence = Writer(db, aid).add("bridge", "closed", {
+            "ticket": "123", "kind": "closed", "symbol": "EURUSD", "opened": "2020-01-01 09:00:00",
+            "ended": "2020-01-02 09:00:00", "profit": "10", "commission": "0", "swap": "0",
+        })
+        db.add(evidence)
+    client.cookies.set("session", "browser")
+    params = {"account_id": aid, "group": "closed"}
+    orders = client.get("/api/trading/archive/orders", params=params)
+    assert orders.status_code == 200, orders.text
+    assert [item["account_id"] for item in orders.json()["items"]] == [aid]
+    assert client.get("/api/trading/archive/symbols", params=params).json()["items"] == ["EURUSD"]
+    assert client.get("/api/trading/archive/pnl", params=params).json()["total"] == "10.0000000000"
+    assert client.get("/api/trading/archive/orders", params={**params, "account_ids": aid}).status_code == 403
+    with database.begin() as db:
+        db.delete(db.get(m.Grant, ("mobile-session", aid)))
+    assert client.get("/api/trading/archive/orders", params=params).status_code == 403
 
 
 def test_combined_archive_routes_authorize_each_account_and_aggregate(trading_client, database):
@@ -580,3 +611,87 @@ def test_offline_entry_approval_requires_csrf_and_never_enqueues(trading_client,
         **query, "version": draft["version"], "step_id": "entry", "idempotency_key": "bypass-worker",
     })
     assert submit.status_code == 409 and submit.json()["detail"]["code"] == "CONDITION_REQUIRED"
+
+
+@pytest.mark.parametrize("window",[None,30])
+def test_shared_portion_http_and_mcp_agree(trading_client, database, monkeypatch,window):
+    from alerts import history_retention
+    from alerts.trading import management, market_basis, service
+    from test_trading_managed_exit import action, install, position, quote
+
+    client, aid = trading_client
+    client.cookies.set("session", "browser")
+    monkeypatch.setattr(history_retention, "lock_reference_values", lambda *a, **k: None)
+    monkeypatch.setattr(market_basis, "sources", lambda db, acct, symbols: {
+        "EURUSD": dict(composite_id="mt4-btc:test", revision_id="rev", calendar="utc0")})
+    monkeypatch.setattr(market_basis, "reference_quote", lambda db, acct, sym, binding, at: acct.snapshot["quotes"][sym])
+    steps = [dict(id=f"exit{i}", module="exit", portions=3, trigger="p0", targets=["p0"], defensive=i==2 or None, exit_window_seconds=window,
+                  exit_scope="selected_positions", condition=dict(kind="at_or_above",source="mt4_r_v1",threshold=str(i)),
+                  intent=action("p0",action="close")) for i in range(2,7)]
+    with database.begin() as db:
+        acct = service.account(db, aid)
+        _, query = install(db,acct,[position("10","0.30")],steps)
+        from alerts.trading.schemas import PlanSpec
+        from alerts.trading.templates import recipe, verify_instance
+        spec = PlanSpec.model_validate(db.get(m.Revision,(query.plan_id,1)).spec)
+        saved = recipe(spec, ["protection"])
+        rule, = saved["steps"]
+        assert rule["defensive"] and rule["portions"] == 3
+        assert "position_id" not in rule and "portion" not in rule and "rule_id" not in rule
+        verify_instance(saved,[spec.steps[0].model_copy(update={"rule_id":None})])
+        quote(acct,"1.0907")
+        management.tick(db,acct)
+    ctx = CallContext("test-assistant", digest("assistant"), frozenset({"trading:read"}),
+                      "test", time.monotonic()+60)
+    get = build_registry().resolve("trading_get_plan",ctx.scopes)
+    mcp = get.handler(ctx,get.input_model(account_id=aid, plan_id=query.plan_id))
+    http = client.get(f"/api/trading/plans/{query.plan_id}", params={"account_id":aid})
+    assert http.status_code == 200
+    rules = http.json()["rules"]
+    assert rules == mcp["rules"]
+    if window:
+        assert rules[0]["exit_window_seconds"]==30
+        assert rules[0]["exit_signal"]["execution_deadline"]==rules[0]["exit_signal"]["observed_at"]+30000
+        change={"account_id":aid,"expected_version":1,"plan_id":query.plan_id,
+                "idempotency_key":"legacy-override","spec":spec.model_dump(mode="json",exclude_unset=True)}
+        rejected=client.post("/api/trading/plans",json=change,headers={"X-CSRF-Token":"csrf","X-OMS-Entry":"2"})
+        assert rejected.status_code==409 and rejected.json()["detail"]["code"]=="CLIENT_UPDATE_REQUIRED"
+        with pytest.raises(CapabilityError):
+            build_registry().resolve("trading_portion_retry",ctx.scopes)
+    summary = http.json()["allocation"]
+    assert summary == mcp["allocation"]
+    assert summary["completed"] == 0 and summary["reserved"] == 2
+    assert float(summary["confirmed"]) == 0 and float(summary["pending"]) == .1
+    assert rules[0]["defensive"] and rules[0]["portion"]["number"] == 1
+    assert rules[1]["state"] == "queued" and rules[1]["portion"]["number"] == 2
+
+
+def test_scale_http_and_agent_read_only(trading_client,database,monkeypatch):
+    from alerts.trading import market_basis, scale_review
+    from sqlalchemy import select
+    from test_trading_scale import bar, step
+    client,aid=trading_client
+    client.cookies.set("session","browser")
+    monkeypatch.setattr(market_basis,"sources",lambda *a:{"EURUSD":dict(
+        composite_id="mt4-btc:test",revision_id="rev",calendar="utc0")})
+    monkeypatch.setattr(scale_review,"sample",lambda *a:dict(atr14="0.002",reference_end=60000,reference_bar=bar()))
+    q=dict(account_id=aid,step=step(),entry="1.1",lots="0.1",sl="1.1",distance="0.003",
+           max_account_risk_usd="400",group_budget_usd="180",max_adds=5)
+    headers={"X-CSRF-Token":"csrf","X-OMS-Entry":"2","X-OMS-Exit":"2"}
+    response=client.post("/api/trading/scale/estimate",json=q,headers=headers)
+    assert response.status_code==200,response.text
+    ctx=CallContext("test-assistant",digest("assistant"),frozenset({"trading:read"}),"test",time.monotonic()+60)
+    cap=build_registry().resolve("trading_estimate_scale",ctx.scopes)
+    assert response.json()==cap.handler(ctx,cap.input_model.model_validate(q))
+    formula=step()
+    formula.pop("trigger")
+    draft=dict(account_id=aid,expected_version=0,idempotency_key="scale-demo",spec=dict(
+        schema_version=2,title="scale",steps=[],pending_scale=formula,max_account_risk_usd="400",
+        group_budget_usd="180",max_adds=5,expires_at=now_ms()+900000,add_deadline=now_ms()+450000))
+    r=client.post("/api/trading/plans",json=draft,headers=headers)
+    assert r.status_code==409 and "CLIENT_UPDATE_REQUIRED" in r.text
+    r=client.post("/api/trading/plans",json=draft,headers={**headers,"X-OMS-Scale":"1"})
+    assert r.status_code==200,r.text
+    with database.begin() as db:
+        assert not db.scalar(select(m.Command.id))
+        assert not db.scalar(select(m.RuleRun.id))

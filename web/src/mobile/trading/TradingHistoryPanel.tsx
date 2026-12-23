@@ -1,7 +1,7 @@
 import {useEffect, useState} from "react";
 import {Button} from "../components/ui/button";
 import ArchivePanel, {type ArchivedTrade} from "./ArchivePanel";
-import PlanHistoryPanel from "./PlanHistoryPanel";
+import PlanHistoryPanel, {type PlanHistory} from "./PlanHistoryPanel";
 import type {MonthlySelection} from "./MonthlyPnl";
 import type {HistoryFilters} from "./ArchiveFilters";
 import type {Account} from "./trading";
@@ -9,7 +9,7 @@ import "./plan-history.css";
 
 export default function TradingHistoryPanel({account,filters,monthly,clearMonth,clearSymbol,active,surface,online,refresh,openChart,openPlan}:{
   account:Account;filters:HistoryFilters;monthly?:MonthlySelection;clearMonth():void;clearSymbol():void;active:boolean;
-  surface:React.RefObject<HTMLDivElement|null>;online:boolean;refresh:number;openChart(trade:ArchivedTrade):void;openPlan(id:string):void;
+  surface:React.RefObject<HTMLDivElement|null>;online:boolean;refresh:number;openChart(trade:ArchivedTrade):void;openPlan(id:string,record?:PlanHistory):void;
 }) {
   const [mode,setMode]=useState<"orders"|"plans">("orders");
   useEffect(()=>{if(monthly)setMode("orders");},[monthly]);

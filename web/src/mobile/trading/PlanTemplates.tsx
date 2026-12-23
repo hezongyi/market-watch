@@ -9,7 +9,7 @@ import type { Rule } from "./PositionRules";
 import { trading, type Plan, type Recipe, type Step } from "./trading";
 
 const labels = {entry:"入场", protection:"保护", add:"加仓", exit:"平仓"};
-const moduleOf = (s:Step) => s.module ?? ({open:"entry",cancel:"entry",modify:"protection",close:"exit"} as const)[s.intent.action];
+const moduleOf = (s:Step) => s.defensive?"protection":s.module ?? ({open:"entry",cancel:"entry",modify:"protection",close:"exit"} as const)[s.intent.action];
 
 type Props = {accountId:string; disabled:boolean; plan?:Plan; marketSide?:string;
   targets?:{value:string;label:string}[];

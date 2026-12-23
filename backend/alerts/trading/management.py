@@ -11,6 +11,7 @@ from . import models as m
 from .conditions import crossing
 from .domain import blockers, fail, order_hash
 from .exits import fractional_lots
+from .market_basis import level_quote
 from .order_target import entry_command
 from .schemas import PlanSpec, SubmitCommand
 from .service import event
@@ -267,15 +268,47 @@ def tick(db, acct):
         if expire_unsent(db, acct, plan, spec, at) or plan.state == "approved":
             continue
         first = spec.steps[0]
-        if first.condition.capture and preparation.value["started_at"] is not None:
-            observe_prepared(db, acct, plan, spec, first, preparation.value["started_at"], at)
+        baseline = preparation.value.get("resumed_at") or preparation.value["started_at"]
+        if first.condition.signal and baseline is not None and plan.state == "active":
+            from .entry_signal import observe
+            observe(db, acct, plan, spec, first, baseline, at)
+        if first.condition.capture and baseline is not None:
+            observe_prepared(db, acct, plan, spec, first, baseline, at)
         if not (execution_blocked or unknown):
             continue
         state = db.get(m.ConditionState, (plan.id, plan.approved_version, first.id))
         evidence = state.evidence if state else {}
         reason = evidence.get("input_waiting") or "EXECUTION_NOT_READY"
         record(db, plan, reason=reason)
+    from .portions import collect, next_reserved, suspend
+    from .scale_engine import expand
+    quotes = {}
+    for plan in plans:
+        if plan.state not in {"active", "paused_entries"}:
+            continue
+        revision = db.get(m.Revision, (plan.id, plan.approved_version))
+        if not revision or not any(s.get("portions") or s.get("exit_window_seconds") for s in revision.spec["steps"]):
+            continue
+        try:
+            spec = PlanSpec.model_validate(revision.spec)
+            if at < spec.expires_at:
+                collect(db, acct, plan, expand(db,acct,plan,spec), at, quotes)
+        except CapabilityError as error:
+            shared = next((s for s in spec.steps if s.portions), None)
+            if shared:
+                suspend(db, acct, plan, shared, error.code)
+            else:
+                record(db, plan, reason=error.code)
+        except ValidationError:
+            plan.state = "stopped"
+            event(db, acct, "management_blocked", {"reason":"invalid_approved_version"},
+                  plan_id=plan.id)
+    from . import scale_engine
+    additions=scale_engine.collect(db,acct,plans,at)
     if blocked:
+        if inflight_id and not execution_blocked and not unknown:
+            from .protection import observe_inflight
+            observe_inflight(db, acct, plans, at)
         if execution_blocked or unknown:
             for plan in plans:
                 if plan.state in {"active", "paused_entries", "expiring"}:
@@ -286,7 +319,7 @@ def tick(db, acct):
     new_captures = []
     waiting_entry = blocking(db, acct.id)
     for plan in plans:
-        if plan.state == "approved":
+        if plan.state in {"approved","stopped"}:
             continue
         preparation = preparations.get(plan.id)
         if plan.state == "expired" and preparation and not db.scalar(select(m.Command.id).where(
@@ -299,6 +332,7 @@ def tick(db, acct):
             event(db, acct, "management_blocked", {"reason": "invalid_approved_version"}, plan_id=plan.id)
             continue
         if spec.schema_version == 2:
+            spec=expand(db,acct,plan,spec)
             from .pending_entry import manage as manage_pending_entry
             from .pending_entry import manage_split, unresolved_split
             from .positions import finish_flat
@@ -306,7 +340,7 @@ def tick(db, acct):
             has_frozen_exit = any(
                 step.targets and (state := db.get(
                     m.ConditionState, (plan.id, plan.approved_version, step.id)))
-                and state.evidence.get("exit_triggered") and not state.evidence.get("consumed")
+                and state.evidence.get("exit_triggered") and not state.evidence.get("portion_blocked") and not state.evidence.get("consumed")
                 for step in spec.steps)
             if has_frozen_exit and plan.state in {"active", "paused_entries", "expiring"}:
                 if acct.snapshot.get("reconcile_next_snapshot"):
@@ -343,12 +377,18 @@ def tick(db, acct):
             if not reconcile_holding(db, acct, plan):
                 continue
         capture = next((s for s in spec.steps if s.condition.capture), None)
+        if capture and any(s.condition.scale for s in spec.steps):
+            anchor = db.get(m.ConditionState,(plan.id,plan.approved_version,capture.id))
+            if anchor and (pid:=anchor.evidence.get("position_id")) and db.get(m.Position,pid).status=="closed":
+                # An independently managed scale-in can outlive its opening reference.
+                capture=None
         if capture:
             if preparation and not db.scalar(select(m.Command.id).where(m.Command.plan_id == plan.id,
                     m.Command.generation.is_not(None)).limit(1)):
                 new_captures.append((plan, spec, capture))
                 continue
-            sent, state = check_capture(db, acct, plan, spec, capture)
+            coordinated = any(s.condition.kind in {"protection_v1","boundary_v1"} or s.portions for s in spec.steps)
+            sent, state = check_capture(db, acct, plan, spec, capture, defer_stop=coordinated)
             if sent:
                 return
             if ended or not state.get("filled") or state["status"] in {"needs_review", "completed"}:
@@ -359,10 +399,14 @@ def tick(db, acct):
         if pending_expiry is None:
             continue
         ready = []
+        if not ended and plan.state in {"active","paused_entries"} and (queued := next_reserved(db, plan, spec)):
+            ready.append(queued)
+        if capture and coordinated and state.get("protection_status") == "candidate" and not state.get("waiting_for"):
+            ready.append((capture, {"stop": state["protection_sl"]}))
         waiting, observed = None, None
         rule_checks = {}
         for step in spec.steps:
-            if step.condition.capture or (step.targets and (ended or plan.state not in {"active","paused_entries"})):
+            if step.condition.scale or step.portions or step.condition.capture or (step.targets and (ended or plan.state not in {"active","paused_entries"})):
                 continue
             key = (plan.id, plan.approved_version, step.id)
             row = db.get(m.ConditionState, key)
@@ -375,6 +419,9 @@ def tick(db, acct):
                     pos = db.get(m.Position, binding.evidence["position_id"])
                     if pos.status == "closed" and (not step.exit_scope or step.condition.source == "mt4_r_v1"):
                         continue
+            if step.condition.kind in {"protection_v1","boundary_v1"} and alias and (
+                    not binding or not binding.evidence.get("position_id")):
+                continue
             if step.condition.kind == "expiry" and step not in pending_expiry:
                 continue
             if ended and step.condition.kind != "expiry":
@@ -417,20 +464,49 @@ def tick(db, acct):
             current = None
             if row and (row.evidence.get("consumed") or row.evidence.get("entry_skipped")):
                 continue
+            if step.exit_window_seconds:
+                signal = row.evidence.get("exit_signal") if row else None
+                if signal and not row.evidence.get("exit_triggered"):
+                    if at >= signal["execution_deadline"]:
+                        consume_group(db, acct, plan, step, "EXIT_WINDOW_MISSED")
+                        row.evidence = {**row.evidence, "window_missed": True}
+                    else:
+                        ready.append((step, signal))
+                continue
+            if step.targets and step.intent.close_remaining and row and row.evidence.get("flat_signal"):
+                signal = row.evidence["flat_signal"]
+                if at >= signal["execution_deadline"]:
+                    suspend(db, acct, plan, next(s for s in spec.steps if s.portions), "EXIT_WINDOW_MISSED")
+                    row.evidence = {**row.evidence, "consumed":True, "reason":"EXIT_WINDOW_MISSED"}
+                else:
+                    ready.append((step, signal))
+                continue
+            if (step.targets and step.intent.close_remaining and not step.after
+                    and (step.condition.market or step.condition.managed_exit)
+                    and any(s.portions for s in spec.steps)):
+                # collect already evaluated this scope against all members' fill times.
+                continue
+            if step.condition.signal:
+                if not preparation:
+                    continue
+                if step.intent.order_type in {"buy", "sell"}:
+                    current = row.evidence.get("frozen_trigger") if row else None
+                    if not current or at >= current["execution_deadline"]:
+                        continue
             trigger = step.condition.managed_exit
-            if trigger and trigger.candle and not (row and row.evidence.get("exit_triggered")):
+            if trigger and trigger.candle and not trigger.boundary and not (row and row.evidence.get("exit_triggered")):
                 prior = row.evidence if row else {}
                 if 0 <= at - prior.get("checked_at", 0) < 5_000:
                     waiting = prior.get("waiting_reason") or waiting
                     continue
                 rule_checks[step.id] = {"checked_at": at, "waiting_reason": None}
-            if step.condition.kind == "trail_after_r":
+            if step.intent.sl_policy == "confirmed_trail_v1":
                 try:
                     current = trail_candidate(db, acct, plan, step, at)
                 except CapabilityError as error:
                     waiting = error.code
-                    rule_checks[step.id]["waiting_reason"] = waiting
-                    if error.code in {"POSITION_CHANGED", "MANUAL_POSITION_CONFLICT",
+                    rule_checks.setdefault(step.id, {"checked_at": at})["waiting_reason"] = waiting
+                    if error.code in {"EXIT_WINDOW_MISSED","POSITION_CHANGED", "MANUAL_POSITION_CONFLICT",
                                       "MANAGEMENT_CONFLICT", "SOURCE_BINDING_CHANGED", "STOP_REQUIRED"}:
                         plan.state = "stopped"
                         event(db, acct, "management_blocked", {"step_id": step.id, **error.result()}, plan_id=plan.id)
@@ -450,7 +526,7 @@ def tick(db, acct):
                 current = {"observed_at": quote["observed_at"], "source": "broker_protection"}
             elif step.condition.managed_exit and not (row and row.evidence.get("exit_triggered")):
                 try:
-                    original = position_origin(db, acct, plan.id, plan.approved_version, step.intent.position_step)
+                    original = position_origin(db, acct, plan.id, plan.approved_version, step.trigger or step.intent.position_step)
                     orders = []
                     if step.condition.kind == "net_profit":
                         from .handoff import verified_order
@@ -467,7 +543,12 @@ def tick(db, acct):
                                     fail("MANAGEMENT_CONFLICT", "持仓管理权已变化")
                                 orders.append(verified_order(db, acct, pos))
                     revision = db.get(m.Revision, (plan.id, plan.approved_version))
-                    current = evaluate(db, acct, step, original, at, orders=orders, since=revision.approved_at)
+                    if step.condition.kind == "boundary_v1":
+                        from .boundaries import observe
+                        current = observe(db, acct, plan, step, original, at)
+                        row = db.get(m.ConditionState, key)
+                    else:
+                        current = evaluate(db, acct, step, original, at, orders=orders, since=revision.approved_at)
                 except CapabilityError as error:
                     waiting = error.code
                     if step.id in rule_checks:
@@ -494,8 +575,13 @@ def tick(db, acct):
                         continue
                     original = position_origin(db, acct, plan.id, plan.approved_version,
                         step.trigger if step.module == "add" else step.intent.position_step)
-                    current = level_observation(original, quote, step.condition)
+                    current = level_observation(original, level_quote(db, acct, step, quote, at), step.condition)
+                    if current and step.condition.market and current["observed_at"] < (original.get("filled_at_utc") or original.get("observation_floor") or 0):
+                        continue
                 except CapabilityError as error:
+                    if error.code == "QUOTE_STALE":
+                        waiting = error.code
+                        continue
                     if error.code != "DEPENDENCY_PENDING":
                         plan.state = "stopped"
                         event(db, acct, "management_blocked", error.result(), plan_id=plan.id)
@@ -653,7 +739,8 @@ def tick(db, acct):
         elif not step.intent.close_remaining:
             positions = _step_positions(db, item["plan"], item["spec"], step)
             if positions and positions <= flat_positions:
-                consume_group(db, acct, item["plan"], step, "CLOSE_PRIORITY")
+                if step.module != "protection":
+                    consume_group(db, acct, item["plan"], step, "CLOSE_PRIORITY")
                 item["skip"] = True
     effective = [item for item in candidates if not item.get("skip")
                  and item["plan"].state != "stopped"]
@@ -662,10 +749,17 @@ def tick(db, acct):
         plan, spec, step = item["plan"], item["spec"], item["step"]
         if spec.schema_version != 2:
             return (0, item["index"])
+        if step.condition.capture:
+            sign = -1 if step.intent.order_type.startswith("buy") else 1
+            return (1, 1, sign * Decimal(item["current"]["stop"]), 0, step.priority, "", step.id, plan.id)
         if step.intent.close_remaining:
             tier = -1 if step.targets else 0
         else:
             tier = {"protection": 1, "exit": 2, "add": 3}.get(step.module, 4)
+        if step.portions:
+            queue = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
+            if queue and queue.evidence.get("tightened_first"):
+                tier = 0.5
         alias = step.trigger or step.intent.position_step
         binding = db.get(m.ConditionState, (plan.id, plan.approved_version, alias)) if alias else None
         position_id = (binding.evidence.get("position_id") if binding else None) or \
@@ -684,23 +778,34 @@ def tick(db, acct):
         plan, spec, step, current = item["plan"], item["spec"], item["step"], item["current"]
         if plan.state == "stopped":
             continue
+        if step.condition.capture:
+            sent, _ = check_capture(db, acct, plan, spec, step)
+            if sent:
+                return
+            continue
         if step.targets:
             if process_group(db, acct, plan, spec, selected=step, observation=current):
                 return
             continue
         try:
-            if step.condition.kind == "trail_after_r":
+            if step.intent.sl_policy == "confirmed_trail_v1":
                 if submit_trail(db, acct, plan, spec, step, current, now_ms()):
+                    if queued := next_reserved(db, plan, spec):
+                        queue = db.get(m.ConditionState,(plan.id, plan.approved_version, queued[0].id))
+                        queue.evidence = {**queue.evidence, "tightened_first": True}
                     return
                 continue
             command = submit_command(db, acct, SubmitCommand(account_id=acct.id, plan_id=plan.id,
                 version=plan.approved_version, step_id=step.id,
                 idempotency_key=f"auto:{plan.id}:{plan.approved_version}:{step.id}"), triggered=True, trigger_evidence=current)
+            if step.exit_window_seconds:
+                row = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
+                row.evidence = {**row.evidence, "command_id":command["id"], "consumed":True}
             event(db, acct, "management_triggered", {"step_id": step.id}, plan_id=plan.id, command_id=command["id"])
             return
         except CapabilityError as error:
             if (plan.id in preparations and (step.id == spec.steps[0].id or spec.split_entry and step.module == "entry") and
-                    error.code in WAITABLE | {"PROTECTION_DISTANCE"}):
+                    error.code in WAITABLE | {"PROTECTION_DISTANCE", "ANALYSIS_INPUT_PENDING", "SOURCE_NOT_READY"}):
                 record(db, plan, reason=error.code)
                 continue
             if spec.split_entry and step.id == spec.steps[1].id:
@@ -732,11 +837,22 @@ def tick(db, acct):
             if error.code in {"NOT_READY", "DEPENDENCY_PENDING", "ENTRIES_PAUSED", "POSITION_CLOSED", "EQUITY_PAUSED",
                                "EQUITY_LIMIT", "EQUITY_BASIS_PENDING", "ACCOUNT_RISK_UNKNOWN"}:
                 continue
+            if step.exit_window_seconds and step.intent.action == "close":
+                consume_group(db, acct, plan, step, error.code)
+                if plan.state == "active":
+                    plan.state = "paused_entries"
+                event(db, acct, "management_blocked", {"step_id":step.id, **error.result()}, plan_id=plan.id)
+                continue
+            if error.code == "ENTRY_LEVEL_PASSED":
+                from .pending_entry import _state
+                _state(db, plan, step, {"status": "needs_review", "reason": error.code})
             plan.state = "stopped"
             event(db, acct, "management_blocked", error.result(), plan_id=plan.id)
             continue
 
     if blocking(db, acct.id):
+        return
+    if scale_engine.send(db, acct, additions):
         return
     for plan, spec, capture in new_captures:
         sent, _ = check_capture(db, acct, plan, spec, capture)
@@ -744,10 +860,10 @@ def tick(db, acct):
             return
 
 
-def check_capture(db, acct, plan, spec, capture):
+def check_capture(db, acct, plan, spec, capture, *, defer_stop=False):
     from .capture_management import process
 
-    sent = process(db, acct, plan, spec, capture)
+    sent = process(db, acct, plan, spec, capture, defer_stop=defer_stop)
     state = db.get(m.ConditionState, (plan.id, plan.approved_version, capture.id)).evidence
     if not sent and state.get("waiting_for") and (state.get("filled") or state.get("ticket")):
         if note_blocked_exposure(db, acct, plan, now_ms(), reason=state["waiting_for"]):
@@ -774,7 +890,8 @@ def note_blocked_exposure(db, acct, plan, at, *, reason="EXECUTION_NOT_READY"):
             binding = step.condition.capture
             start = state.get("trigger_bar_start")
             if (state.get("filled") and start is not None and state.get("status") != "completed"
-                    and state.get("protection_status") not in {"done", "no_improvement"}
+                    and (spec.schema_version == 1 or binding.protect_fill)
+                    and state.get("protection_status") not in {"done", "no_improvement", "disabled"}
                     and capture_period(at, binding.timeframe, binding.calendar)[0] > start):
                 action = "protect"
             elif state.get("ticket") and not state.get("filled") and (

@@ -8,6 +8,7 @@ from ..storage import now_ms
 from . import models as m
 from .domain import FRESH_MS, check_intent, fail
 from .handoff import verified_order
+from .market_basis import level_quote
 from .money import usd_tick_value
 from .order_target import contract
 from .position_watch import level_observation
@@ -59,9 +60,10 @@ def evaluate(db, acct, plan, spec, step, *, preview=False, dispatched=None):
         state=db.get(m.ConditionState,(plan.id,plan.approved_version,step.trigger))
         if state and state.evidence.get("position_id") and not state.evidence.get("transferred_to"):
             positions[step.trigger]=state.evidence["position_id"]
+    curve = step.condition.kind == "boundary_v1"
     if (not step.trigger or step.trigger not in positions or not spec.group_budget_usd or not spec.max_adds
-            or step.targets or not spec.add_deadline or step.condition.kind not in {"at_or_above","at_or_below"}
-            or step.condition.source not in {"mt4_r_v1","mt4_exit_v1"}):
+            or step.targets or not spec.add_deadline or (not curve and (step.condition.kind not in {"at_or_above","at_or_below"}
+            or step.condition.source not in {"mt4_r_v1","mt4_exit_v1"}))):
         fail("ADD_CONFIGURATION", "加仓需要明确的持仓、到价条件、截止时间、次数及组预算")
     if at >= min(spec.add_deadline,spec.expires_at):
         fail("ADD_EXPIRED", "加仓已截止")
@@ -90,7 +92,19 @@ def evaluate(db, acct, plan, spec, step, *, preview=False, dispatched=None):
         fail("QUOTE_STALE","等待最新执行报价")
     sign = 1 if group.direction == "buy" else -1
     protected = sign * (D(ticket["sl"]) - D(pos.anchor["open_price"])) >= 0
-    hit = bool(level_observation(pos.anchor,quote,step.condition)) and (protected or not step.requires_break_even)
+    if curve:
+        from .boundaries import observe
+        from .references import check_approval
+
+        hit = False
+        if not preview:
+            check_approval(db, spec.model_dump())
+            hit = protected and bool(observe(db,acct,plan,step,pos.anchor,at))
+            if hit:
+                level_quote(db,acct,step,None,at)
+    else:
+        hit = bool(level_observation(pos.anchor, level_quote(db, acct, step, quote, at), step.condition)) and (
+            protected or not step.requires_break_even)
     if not hit and not preview:
         fail("CONDITION_REQUIRED", "加仓触发条件或保本前置条件未满足")
     total, grouped = exposure(acct,{p.ticket for p in members},at)
@@ -122,6 +136,15 @@ def evaluate(db, acct, plan, spec, step, *, preview=False, dispatched=None):
 
 
 def check_dispatch(db, acct, plan, cmd, spec):
+    if spec.steps and spec.steps[0].condition.capture and cmd.payload.get("action") in {"open", "modify"}:
+        from .order_target import budget_entry
+        live = next((o for o in acct.snapshot["orders"] if o["ticket"] == cmd.payload.get("ticket")), None)
+        if cmd.payload["action"] == "modify" and not live:
+            fail("POSITION_CHANGED", "等待挂单核对")
+        available = budget_entry(acct, spec, spec.steps[0], cmd.payload, now_ms(), replacing=live)
+        if D(available["lots"]) < D(live["lots"] if live else cmd.payload["lots"]):
+            fail("ACCOUNT_RISK_LIMIT", "可用额度不足")
+        return
     step = next((s for s in spec.steps if s.id==cmd.step_id and s.module=="add"),None)
     if step:
         evaluate(db,acct,plan,spec,step,dispatched=cmd.payload)

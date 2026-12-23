@@ -51,7 +51,8 @@ def retention_start(db, account_id, cutoff):
             (m.Plan.approved_version == m.Revision.version)).where(m.Plan.account_id == account_id,
             (m.Plan.state.not_in(("archived", "completed")) | m.Plan.id.in_(pending)))):
         for step in spec["steps"]:
-            binding = (step.get("condition") or {}).get("capture")
+            condition = step.get("condition") or {}
+            binding = condition.get("capture") or condition.get("signal")
             if binding and binding["composite_id"] == PREFIX + account_id:
                 version = history(db, binding["revision_id"])
                 if version:
@@ -84,12 +85,12 @@ def save_minutes(db, account_id, minutes, stamp, symbol="BTCUSD"):
         db.add(Preference(key=key, value=value))
 
 
-def bars(db, binding, end):
+def bars(db, binding, end, *, limit=600):
     version = history(db, binding.revision_id)
     if not version or version.id != binding.history_version_id or binding.calendar != "utc":
         fail("SOURCE_BINDING_CHANGED", "BTCUSD 历史版本已变化")
-    width = {"M1": MINUTE, "H4": 14400000, "D1": 86400000}[binding.timeframe]
-    fixed = read_artifact(db, version.id, binding.timeframe, end=end, limit=600, newest_first=True)
+    width = {"M1": MINUTE, "H1": 3600000, "H4": 14400000, "D1": 86400000}[binding.timeframe]
+    fixed = read_artifact(db, version.id, binding.timeframe, end=end, limit=limit, newest_first=True)
     result = {b["start"]: dict(b) for b in fixed if b["start"] < end and b["end"] <= end}
     if end > version.end:
         tail = db.get(Preference, binding.composite_id)
@@ -119,7 +120,7 @@ def bars(db, binding, end):
 
 
 def closed(db, binding, start, at):
-    width = {"M1": MINUTE, "H4": 14400000, "D1": 86400000}[binding.timeframe]
+    width = {"M1": MINUTE, "H1": 3600000, "H4": 14400000, "D1": 86400000}[binding.timeframe]
     if start % width or start + width > at:
         fail("ANALYSIS_INPUT_PENDING", "BTCUSD 参考柱未收盘")
     series = bars(db, binding, start + width)
@@ -140,12 +141,12 @@ def sample(db, binding, at):
     quote = acct.snapshot.get("quotes", {}).get("BTCUSD") if acct else None
     if not quote or not 0 <= at - quote["observed_at"] <= 15000:
         fail("QUOTE_STALE", "等待最新 BTCUSD Bid")
-    width = {"M1": MINUTE, "H4": 14400000, "D1": 86400000}[binding.timeframe]
+    width = {"M1": MINUTE, "H1": 3600000, "H4": 14400000, "D1": 86400000}[binding.timeframe]
     end = at // width * width
     item = closed(db, binding, end - width, at)
     return {"source": "candle_capture_v1", "observed_at": quote["observed_at"],
             "quote": quote["bid"], "calendar": "utc", "timeframe": binding.timeframe,
             "reference_start": end-width, "reference_end": end, "reference_bar": item["bar"],
-            "atr14": item["atr"], "current_bar_start": end, "current_bar_end": end+width,
+            "atr14": item["atr"], "history_revision": item["history_revision"], "current_bar_start": end, "current_bar_end": end+width,
             "revision_id": binding.revision_id, "history_version_id": binding.history_version_id,
             "indicator_algorithm": "wilder14", **levels(item["bar"], item["atr"])}

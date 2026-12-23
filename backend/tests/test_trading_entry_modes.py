@@ -69,13 +69,39 @@ def split_spec(*, pending=False):
                        dict(id="remainder", module="entry", intent=remainder)])
 
 
+@pytest.mark.parametrize("pending", [True, False])
+def test_split_admission_closed(database, account_id, pending):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        body = split_spec(pending=pending)
+        with pytest.raises(CapabilityError) as exc:
+            service.save_plan(db, acct, s.SavePlan(account_id=acct.id, expected_version=0,
+                idempotency_key="new-split", spec=body))
+        assert exc.value.code == "SINGLE_ENTRY_REQUIRED"
+        draft = prepare_split(db, acct, body)
+        with pytest.raises(CapabilityError) as exc:
+            entry_preparation.approve(db, acct, s.ApprovePlan(account_id=acct.id, plan_id=draft["id"],
+                version=1, digest=draft["digest"], idempotency_key="old-split"))
+        assert exc.value.code == "SINGLE_ENTRY_REQUIRED"
+        assert not db.scalar(select(m.Command))
+
+
 def prepare_split(db, acct, body):
+    # Emulate a persisted draft from before single-entry admission.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(entry_preparation, "require_single_entry", lambda spec: None)
+        return legacy_save(db, acct, body)
+
+
+def legacy_save(db, acct, body):
     return service.save_plan(db, acct, s.SavePlan(account_id=acct.id, expected_version=0,
         idempotency_key="split-draft", spec=body))
 
 
 def start_split(db, acct, draft):
-    approved = entry_preparation.approve(db, acct, s.ApprovePlan(account_id=acct.id, plan_id=draft["id"],
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(entry_preparation, "require_single_entry", lambda spec: None)
+        approved = entry_preparation.approve(db, acct, s.ApprovePlan(account_id=acct.id, plan_id=draft["id"],
         version=draft["version"], digest=draft["digest"], idempotency_key="split-approve"))
     assert approved["entry_preparation"]["mode"] == "split"
     management.tick(db, acct)
@@ -484,7 +510,7 @@ def test_offline_draft_approval_and_start_wait_for_execution(database, account_i
     with database.begin() as db:
         acct = service.account(db, account_id)
         acct.snapshot = {**acct.snapshot, "ea_online": True}
-        quote(acct, "1.10300")
+        quote(acct, "1.10205")  # Bid remains below the target but inside stop distance.
         management.tick(db, acct)
         assert not db.scalar(select(m.Command))
         quote(acct, "1.10000")
@@ -493,7 +519,7 @@ def test_offline_draft_approval_and_start_wait_for_execution(database, account_i
         assert command and command.state == "accepted"
         # Broker moves between registration and dispatch. Preserve the same
         # definitely unsent command and execute only when the fixed price fits.
-        quote(acct, "1.10300")
+        quote(acct, "1.10205")  # Bid remains below the target but inside stop distance.
         assert bridge.dispatch(db, acct, 1) is None
         assert command.state == "accepted" and command.generation is None
         quote(acct, "1.10000")
@@ -542,7 +568,7 @@ def test_waiting_deferred_entry_does_not_block_expiry_cancel(database, account_i
         management.tick(db, acct)
         waiting = db.scalar(select(m.Command).where(m.Command.plan_id == next_plan["id"]))
         assert waiting.state == "accepted"
-        quote(acct, "1.10300")
+        quote(acct, "1.10205")  # Bid remains below the target but inside stop distance.
         assert bridge.dispatch(db, acct, 1) is None
         monkeypatch.setattr(management, "now_ms", lambda: body["entry_deadline"] + 1)
         management.tick(db, acct)
@@ -550,4 +576,309 @@ def test_waiting_deferred_entry_does_not_block_expiry_cancel(database, account_i
         cmd = db.get(m.Command, frame["command_id"])
         assert cmd.plan_id == first["id"] and cmd.payload["action"] == "cancel"
         assert waiting.state == "accepted" and waiting.generation is None
+    terminal.close()
+
+
+def test_pending_budget_submission(database, account_id):
+    body = pending_spec()
+    body["steps"][0]["intent"].update(sizing="risk_budget_usd_v1", lots="0.10", max_loss_usd="10",
+                                      price="1.10200", sl="1.10620")
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        acct.snapshot = {**acct.snapshot, "split_pending_expiry_v1": True, "pending_expiry_receipt_v1": True}
+        draft = service.save_plan(db, acct, s.SavePlan(account_id=acct.id, expected_version=0,
+            idempotency_key="budget-draft", spec=body))
+        review = entry_preparation.review(db, acct, service.plan(db, acct, draft["id"]))
+        assert not review["issues"], review
+        assert review["steps"][0]["lots"] == "0.02"
+        entry_preparation.approve(db, acct, s.ApprovePlan(account_id=acct.id, plan_id=draft["id"],
+            version=1, digest=draft["digest"], idempotency_key="budget-approve"))
+        assert not db.scalar(select(m.Command))
+        service.control_plan(db, acct, s.ControlPlan(account_id=acct.id, plan_id=draft["id"], version=1,
+            control="activate", idempotency_key="budget-start"))
+        management.tick(db, acct)
+        cmd = db.scalar(select(m.Command))
+        assert cmd and cmd.payload["lots"] == "0.02"
+        assert bridge.dispatch(db, acct, 1)
+
+
+@pytest.mark.parametrize("basis", ["price", "sma20_v1"])
+def test_close_signal_once(database, account_id, monkeypatch, tmp_path, basis):
+    from alerts.trading import entry_signal, inputs
+
+    body = pending_spec()
+    first = body["steps"][0]
+    first["intent"].update(order_type="sell", price="1.10000", sizing="risk_budget_usd_v1",
+                           lots="0.10", max_loss_usd="10")
+    first["condition"] = dict(kind="price_signal", source="price_signal_v1",
+        signal=dict(direction="below", base="1.10000", timeframe="H4", composite_id="test",
+                    revision_id="test", calendar="ny17"))
+    if basis == "sma20_v1":
+        monkeypatch.setattr(entry_signal, "indicator_admission", lambda *a, **kw: True)
+        from alerts.trading import managed_exit
+
+        signal = first["condition"]["signal"]
+        signal.pop("base")
+        signal.update(basis=basis)
+
+        def chart(db, source, symbol, end, count):
+            return [dict(start=i, end=i+1, open="1.10010", high="1.10010", low="1.09990",
+                         close="1.09990" if i == end-1 else "1.10010", source_confirmed=True, complete=True)
+                    for i in range(end-count, end)]
+        monkeypatch.setattr(managed_exit, "candles", chart)
+    monkeypatch.setattr(entry_signal, "bind", lambda *args: None)
+    monkeypatch.setattr(entry_signal, "verify_source", lambda *args: {})
+    times = []
+    # Match the synthetic one-millisecond bars used by this replay.
+    monkeypatch.setattr("alerts.trading.candle_capture.capture_period", lambda at, *_: (at, at+1))
+    monkeypatch.setattr(entry_signal, "periods", lambda *args: iter(times))
+    monkeypatch.setattr(inputs, "candle_capture_bar", lambda db, source, left, at: {
+        "bar": dict(start=left, end=left+1, close="1.09990", source_confirmed=True, complete=True),
+        "atr": "0.002", "history_revision": 1})
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        draft = service.save_plan(db, acct, s.SavePlan(account_id=acct.id, expected_version=0,
+            idempotency_key="close-draft", spec=body))
+        plan = service.plan(db, acct, draft["id"])
+        from types import SimpleNamespace
+
+        from alerts.trading.api import compatible_entry
+        request = s.ApprovePlan(account_id=acct.id, plan_id=draft["id"], version=1,
+                                digest=draft["digest"], idempotency_key="legacy-approve")
+        with pytest.raises(CapabilityError) as denied:
+            compatible_entry(SimpleNamespace(entry_v2=False), entry_preparation.approve)(db, acct, request)
+        assert denied.value.code == "CLIENT_UPDATE_REQUIRED"
+        if basis == "sma20_v1":
+            with monkeypatch.context() as patch:
+                patch.setattr(entry_signal, "indicator_admission", lambda *a, **kw: False)
+                assert service.preview(db, acct, plan)["issues"] == ["INDICATOR_UNVERIFIED"]
+        assert service.preview(db, acct, plan)["issues"] == ["NO_ENTRY_CLOSE"]
+        times.append((now_ms()+1000, now_ms()+1001))
+        assert not service.preview(db, acct, plan)["issues"]
+        entry_preparation.approve(db, acct, s.ApprovePlan(account_id=acct.id, plan_id=draft["id"],
+            version=1, digest=draft["digest"], idempotency_key="close-approve"))
+        service.control_plan(db, acct, s.ControlPlan(account_id=acct.id, plan_id=draft["id"], version=1,
+            control="activate", idempotency_key="close-start"))
+        start = entry_preparation.prepared(db, plan).value["started_at"]
+        times.clear()
+        management.tick(db, acct)
+        assert not db.scalar(select(m.Command))
+        times.extend([(start, start+1), (start+1, start+2)])
+        monkeypatch.setattr(management, "now_ms", lambda: start + 2000)
+        management.tick(db, acct)
+        management.tick(db, acct)
+        cmd, = db.scalars(select(m.Command))
+        assert cmd.payload["order_type"] == "sell"
+        assert cmd.payload["price"] == acct.snapshot["quotes"]["EURUSD"]["bid"]
+        assert cmd.payload["sl"] == "1.10400"
+        assert db.get(m.ConditionState, (plan.id, 1, "entry")).evidence["frozen_trigger"]["start"] == start
+        assert service.plan_view(db, plan)["approved_entry_summary"]["basis"] == basis
+    terminal = MockTerminal(tmp_path / "signal.db", snapshot().model_dump())
+    try:
+        frame, receipt = roundtrip(database, account_id, terminal)
+        assert receipt["state"] == "succeeded"
+        assert receipt["evidence"]["order"]["sl"] == frame["payload"]["sl"]
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            management.tick(db, acct)
+            assert bridge.dispatch(db, acct, 1) is None
+            assert len(acct.snapshot["orders"]) == 1
+    finally:
+        terminal.close()
+
+
+@pytest.mark.parametrize("registered", [False, True])
+def test_pending_crossed_must_not_retry_on_retrace(database, account_id, registered):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        draft = prepare_deferred(db, acct, pending_spec())
+        start_deferred(db, acct, draft)
+        if registered:
+            management.tick(db, acct)
+        quote(acct, "1.10300")
+        management.tick(db, acct)
+        assert bridge.dispatch(db, acct, 1) is None
+        quote(acct, "1.10000")
+        management.tick(db, acct)
+        assert bridge.dispatch(db, acct, 1) is None
+        cmd = db.scalar(select(m.Command))
+        if registered:
+            assert cmd.state == "rejected" and cmd.result["code"] == "ENTRY_LEVEL_PASSED"
+        else:
+            assert not cmd and db.get(m.Plan, draft["id"]).state == "stopped"
+            with pytest.raises(CapabilityError) as blocked:
+                start_deferred(db, acct, draft)
+            assert blocked.value.code == "RECONCILIATION_REQUIRED"
+
+
+def test_legacy_pending_approval_preserves_wait_on_retrace(database, account_id):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        draft = prepare_deferred(db, acct, pending_spec())
+        plan = db.get(m.Plan, draft["id"])
+        approval = entry_preparation.prepared(db, plan)
+        approval.value = {"mode": "pending", "started_at": None}
+        start_deferred(db, acct, draft)
+        quote(acct, "1.10300")
+        management.tick(db, acct)
+        assert plan.state == "active" and not db.scalar(select(m.Command))
+        quote(acct, "1.10000")
+        management.tick(db, acct)
+        assert bridge.dispatch(db, acct, 1)
+
+
+def test_pause_cancels_resting_entry_before_deadline(database, account_id, tmp_path):
+    terminal = MockTerminal(tmp_path / "pause-pending.db", snapshot().model_dump())
+    try:
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            draft = prepare_deferred(db, acct, pending_spec())
+            start_deferred(db, acct, draft)
+            management.tick(db, acct)
+        _, receipt = roundtrip(database, account_id, terminal)
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            service.control_plan(db, acct, s.ControlPlan(account_id=acct.id, plan_id=draft["id"], version=1,
+                control="pause_entries", idempotency_key="pause-pending"))
+            management.tick(db, acct)
+            management.tick(db, acct)
+        frame, cancelled = roundtrip(database, account_id, terminal)
+        assert frame["payload"]["action"] == "cancel"
+        assert frame["payload"]["ticket"] == receipt["evidence"]["order"]["ticket"]
+        assert cancelled["state"] == "succeeded"
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            management.tick(db, acct)
+            management.tick(db, acct)
+            assert not acct.snapshot["orders"] and not bridge.dispatch(db, acct, 1)
+            assert db.get(m.ConditionState, (draft["id"], 1, "entry")).evidence["reason"] == "entry_cancelled"
+    finally:
+        terminal.close()
+
+
+def test_pause_ignores_closed_bars_and_resume_keeps_original_deadline(database, account_id, monkeypatch):
+    from alerts.trading import entry_signal
+
+    body = pending_spec()
+    first = body["steps"][0]
+    first["intent"].update(order_type="sell", price="1.10000")
+    first["condition"] = dict(kind="price_signal", source="price_signal_v1",
+        signal=dict(direction="below", base="1.10000", timeframe="H4", composite_id="test",
+                    revision_id="test", calendar="ny17"))
+    monkeypatch.setattr(entry_signal, "bind", lambda *args: None)
+    times = []
+
+    def schedule(db, source, left, right):
+        if right-left > 86400000:
+            yield left, left+1000
+        else:
+            times.append(left)
+
+    monkeypatch.setattr(entry_signal, "periods", schedule)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        draft = prepare_deferred(db, acct, body)
+        start_deferred(db, acct, draft)
+        plan = db.get(m.Plan, draft["id"])
+        prep = entry_preparation.prepared(db, plan)
+        started = prep.value["started_at"]
+        management.tick(db, acct)
+        assert times == [started]
+        state = db.get(m.ConditionState, (plan.id, 1, "entry"))
+        state.evidence = {"cursor": started+100, "next_check": 0}
+        db.flush()
+        service.control_plan(db, acct, s.ControlPlan(account_id=acct.id, plan_id=plan.id, version=1,
+            control="pause_entries", idempotency_key="pause-signal"))
+        management.tick(db, acct)
+        assert times == [started]
+        resumed = started + 10000
+        monkeypatch.setattr(entry_preparation, "now_ms", lambda: resumed)
+        monkeypatch.setattr(management, "now_ms", lambda: resumed+1)
+        start_deferred(db, acct, draft)
+        management.tick(db, acct)
+        assert times == [started, resumed]
+        assert prep.value["started_at"] == started
+        assert service.plan_view(db, plan)["entry_summary"]["deadline"] == body["entry_deadline"]
+        state.evidence = {"frozen_trigger": {"close": "1.09900", "execution_deadline": resumed+5000}}
+        db.flush()
+        plan.state = "paused_entries"
+        with pytest.raises(CapabilityError) as blocked:
+            start_deferred(db, acct, draft)
+        assert blocked.value.code == "RECONCILIATION_REQUIRED"
+
+
+@pytest.mark.parametrize("lots,issues", [("0.03", ["RISK_LIMIT"]), ("0.02", [])])
+def test_fixed_lot_review_checks_cap_before_approval(database, account_id, lots, issues):
+    body = pending_spec()
+    body["steps"][0]["intent"].update(lots=lots, max_loss_usd="10", price="1.10200", sl="1.10620")
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        acct.snapshot = {**acct.snapshot, "split_pending_expiry_v1": True, "pending_expiry_receipt_v1": True}
+        draft = service.save_plan(db, acct, s.SavePlan(account_id=acct.id, expected_version=0,
+            idempotency_key="fixed-draft", spec=body))
+        review = entry_preparation.review(db, acct, service.plan(db, acct, draft["id"]))
+        assert review["issues"] == issues
+        if not issues:
+            assert float(review["steps"][0]["worst_risk"]) == 8.4
+        assert not db.scalar(select(m.Command))
+
+
+def test_trend_recipe_requires_new_anchors_and_preserves_signal_shape():
+    body = pending_spec()
+    first = body["steps"][0]
+    first["intent"].update(order_type="sell")
+    first["condition"] = dict(kind="price_signal", source="price_signal_v1",
+        signal=dict(direction="below", basis="trend", timeframe="H4", composite_id="previous",
+                    points=[dict(start=i, field="price", price="1.10000") for i in (1000, 2000)],
+                    revision_id="previous", calendar="ny17"))
+    spec = s.PlanSpec.model_validate(body)
+    recipe = templates.recipe(spec, [])
+    assert "previous" not in json.dumps(recipe) and "1.10000" not in json.dumps(recipe)
+    assert "points" in recipe["required"]
+    templates.verify_instance(recipe, spec.steps)
+    spec.steps[0].condition.signal.direction = "above"
+    with pytest.raises(CapabilityError):
+        templates.verify_instance(recipe, spec.steps)
+
+
+@pytest.mark.parametrize("early", [False, True])
+def test_expiry_recheck_requires_exact_newer_same_pending_ticket(database, account_id, tmp_path, early):
+    from copy import deepcopy
+
+    terminal = MockTerminal(tmp_path / "expiry-clock.db", snapshot().model_dump())
+    body = pending_spec()
+    body["entry_deadline"] = body["entry_deadline"] // 60000 * 60000
+    plan = activate_pending(database, account_id, terminal, body)
+    with database.begin() as db:
+        frame = bridge.dispatch(db, service.account(db, account_id), 1)
+    response = terminal.execute(frame)
+    original = deepcopy(response["evidence"]["order"])
+    original["expiration"] = body["entry_deadline"]
+    original["open_time"] = "2026.12.22 10:16:10"
+    stamp = body["entry_deadline"] + 1000
+    if early:
+        stamp = original["expiration"] = body["entry_deadline"] - 60000
+    response["evidence"].update(order=dict(original, expiration=stamp),
+                                journal_recovered=True)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        bridge.receipt(db, acct, 1, s.Receipt.model_validate(response))
+        cmd = db.scalar(select(m.Command).where(m.Command.plan_id == plan["id"], m.Command.step_id == "entry"))
+        assert cmd.state == "unknown"
+        cmd.updated_at = now_ms() - 100
+        if early:
+            acct.identity = dict(acct.identity, environment="demo", broker="Dukascopy Bank SA")
+            db.flush()
+            event = db.scalar(select(m.Event).where(m.Event.command_id == cmd.id, m.Event.kind == "command_unknown"))
+            event.observed_at = now_ms() - 100
+            db.flush()
+            cmd.updated_at = now_ms() + 1
+        for change in ({"expiration": body["entry_deadline"] + 1000}, {"lots": "0.5"}, {"open_time": "other"}):
+            acct.snapshot = dict(acct.snapshot, orders=[dict(original, **change)], captured_at=now_ms())
+            bridge.verify_pending_expiry(db, acct, cmd)
+            assert cmd.state == "unknown"
+        acct.snapshot = dict(acct.snapshot, orders=[original], captured_at=now_ms())
+        bridge.verify_pending_expiry(db, acct, cmd)
+        assert cmd.state == "succeeded", (cmd.result.get("protection_violations"), acct.snapshot.get("reconcile_next_snapshot"))
+        assert cmd.result["journal_order"]["expiration"] == stamp
     terminal.close()

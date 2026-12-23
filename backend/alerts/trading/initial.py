@@ -16,8 +16,8 @@ from .supervision import require_runtime
 def check_entry_risk(acct, spec, step, payload, at=None):
     """Worst executable price under the approved deviation must fit every budget."""
     if (step.module != "entry" or step.intent.action != "open"
-            or step.intent.entry_policy == "candle_capture_v1"
-            or step.intent.sizing != "fixed_lots_v1"):
+            or step.intent.entry_policy in {"candle_capture_v1", "candle_capture_v2"}
+            or (step.intent.sizing != "fixed_lots_v1" and spec.schema_version != 2)):
         return
     intent = step.intent
     rule = contract(acct, intent)
@@ -39,7 +39,7 @@ def entry_exposure(acct, intent, payload, rule, at):
     deviation = Decimal(payload.get("max_deviation", intent.max_deviation))
     stop = Decimal(payload.get("sl", intent.sl))
     lots = Decimal(payload.get("lots", intent.lots))
-    pending = intent.order_type not in {"buy", "sell"}
+    pending = payload.get("order_type", intent.order_type) not in {"buy", "sell"}
     adverse = price if pending else price + sign * deviation
     distance = sign * (adverse - stop)
     if distance <= 0:
@@ -98,12 +98,13 @@ def refresh_entry_quote(db, acct, q):
 
 
 def validate(db,acct,spec,at,result, *, configuration_only=False):
-    from .managed_exit import candles, supported, trend_price
+    from .managed_exit import candles, candles_covering, supported, trend_price
     first=spec.steps[0]
     order=first.intent
-    if (spec.attached or first.module!="entry" or first.condition.kind!="immediate" or
+    if (spec.attached or first.module!="entry" or (first.condition.kind!="immediate" and not (configuration_only and first.condition.signal)) or
             order.action!="open" or order.order_type not in {"buy","sell","buy_limit","sell_limit","buy_stop","sell_stop"}
-            or order.sizing!="fixed_lots_v1"
+            or (order.sizing!="fixed_lots_v1" and (not configuration_only or not spec.entry_deadline
+                or (order.order_type in {"buy", "sell"} and not first.condition.signal)))
             or first.trigger or first.targets or order.position_step):
         fail("ENTRY_REQUIRED","请选择一笔带止损的市价或挂单入场，或绑定已有持仓")
     if at>=min(spec.entry_deadline or spec.expires_at,spec.expires_at):
@@ -135,12 +136,20 @@ def validate(db,acct,spec,at,result, *, configuration_only=False):
             if (price - stop) * sign <= 0 or (intent.tp is not None and Decimal(intent.tp) != 0
                     and (Decimal(intent.tp) - price) * sign <= 0):
                 fail("PROTECTION_DISTANCE", "止损和止盈须位于入场价的正确一侧")
-        check_exit_sizes(spec,entry.id,Decimal(intent.lots),rule)
+        estimate = {"lots": intent.lots}
+        fixed_review = configuration_only and spec.schema_version == 2 and not spec.split_entry and intent.sizing == "fixed_lots_v1"
+        if fixed_review:
+            check_entry_risk(acct, spec, entry, intent.model_dump(), at)
+        if fixed_review or intent.sizing == "risk_budget_usd_v1":
+            from .order_target import budget_entry
+            estimate = budget_entry(acct, spec, entry, intent.model_dump(), at)
+        else:
+            check_exit_sizes(spec,entry.id,Decimal(intent.lots),rule)
         result["immediate"].append(entry.id)
         result["steps"].append(dict(step_id=entry.id,module="entry",state="pending" if pending_entry else "immediate",
-            lots=intent.lots,stop=intent.sl,tp=intent.tp,price=intent.price,order_type=intent.order_type))
+            stop=intent.sl,tp=intent.tp,price=intent.price,order_type=intent.order_type,**estimate))
     entry_ids = {step.id for step in opening}
-    adds={s.id for s in spec.steps if s.module=="add"}
+    adds={s.id for s in spec.steps if s.module=="add" and not s.condition.scale}
     if adds:
         if not spec.group_budget_usd or not spec.max_adds:
             fail("ADD_CONFIGURATION","请设置加仓次数与组风险限额")
@@ -150,15 +159,19 @@ def validate(db,acct,spec,at,result, *, configuration_only=False):
             if worst>Decimal(spec.group_budget_usd):
                 fail("GROUP_RISK_LIMIT","含最大偏差的初始风险超过组限额")
     for step in spec.steps[len(opening):]:
+        if step.condition.scale:
+            from .scale_review import review as scale_review
+            result["steps"].append(scale_review(db,acct,spec,step,at))
+            continue
         intent=step.intent
         if (step.module=="entry" or not supported(step)
                 or intent.symbol!=order.symbol or intent.rule_version!=order.rule_version):
             fail("UNSUPPORTED_RULE","入场后的规则须绑定同一合约和明确到价条件")
         if step.targets:
             if (step.module!="exit" or step.trigger not in entry_ids or step.intent.position_step!=step.trigger
-                    or step.after or (not spec.split_entry and set(step.targets)!=(entry_ids | adds))
+                    or step.after or (not spec.split_entry and not step.portions and set(step.targets)!=(entry_ids | adds))
                     or (spec.split_entry and (not step.exit_scope or not set(step.targets) <= entry_ids | adds))
-                    or not (intent.original_fraction or intent.close_remaining or step.target_lots)):
+                    or not (step.portions or intent.original_fraction or intent.close_remaining or step.target_lots)):
                 fail("GROUP_SCOPE","请明确本次入场及加仓的全部退出目标")
         elif step.module=="add":
             if (step.trigger not in entry_ids or intent.position_step or intent.order_type!=entry_side or not spec.add_deadline
@@ -180,7 +193,8 @@ def validate(db,acct,spec,at,result, *, configuration_only=False):
             fail("PRICE_STEP","止盈价不符合合约精度")
         if trigger := step.condition.managed_exit:
             if trigger.candle:
-                bars = candles(db, trigger.candle, intent.symbol, at, 512 if trigger.points else 1)
+                bars = (candles_covering(db, trigger.candle, intent.symbol, at, trigger.points[0].start)
+                    if trigger.points else candles(db, trigger.candle, intent.symbol, at, 1))
                 if trigger.points:
                     trend_price(bars, trigger.points)
             if trigger.execute_at and not at < trigger.execute_at < spec.expires_at:

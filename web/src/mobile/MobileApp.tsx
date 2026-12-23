@@ -34,6 +34,7 @@ import DataPage from "./DataPage";
 import { TradingSession } from "./trading/trading";
 import type { ArchivedTrade } from "./trading/ArchivePanel";
 import TradingPage from "./trading/TradingPage";
+import { readPlanRoute } from "./trading/planRoute";
 import { logEvent, logFailure, setLogProfile } from "./logs";
 import AlertsPage from "./AlertsPage";
 import MorePage from "./MorePage";
@@ -74,6 +75,7 @@ export default function MobileApp() {
   const [loginIntent, setLoginIntent] = useState<LoginIntent>();
   const [checking, setChecking] = useState(false);
   const [symbol, setSymbol] = useState("");
+  const tradingVisible = location.pathname === "/trading" || !!readPlanRoute(location.pathname);
   const eventId = location.pathname === "/chart" ? new URLSearchParams(location.search).get("event") : null;
   const [eventTarget, setEventTarget] = useState<AlertChartTarget>();
   const [eventError, setEventError] = useState("");
@@ -338,9 +340,9 @@ export default function MobileApp() {
     if (location.pathname === "/more" && params.get("panel") === "trading") {
       params.delete("panel");
       navigate({ pathname: "/trading", search: params.toString() }, { replace: true });
-    } else if (location.pathname !== "/data" && !pages.some((page) => page.path === location.pathname))
+    } else if (location.pathname !== "/data" && !tradingVisible && !pages.some((page) => page.path === location.pathname))
       navigate("/", { replace: true });
-  }, [location.pathname, location.search, navigate]);
+  }, [location.pathname, location.search, navigate, tradingVisible]);
   const returnToMore = useCallback(() => {
     if (location.state?.fromMore) navigate(-1);
     else navigate("/more", { replace: true });
@@ -650,9 +652,9 @@ export default function MobileApp() {
                 report={scopedReports["告警"]}
               />
             )}
-            {profile && (location.pathname === "/trading" || eventTarget?.trade) && (<div hidden={location.pathname!=="/trading"} style={{display:location.pathname==="/trading"?"contents":"none"}}>
+            {profile && (tradingVisible || eventTarget?.trade) && (<div hidden={!tradingVisible} style={{display:tradingVisible?"contents":"none"}}>
               <TradingPage key={JSON.stringify([profile.origin, profile.subject, profile.generation])}
-                session={tradingSession} openChart={openTradeChart} online={state === "online" && verified && location.pathname==="/trading"} target={new URLSearchParams(location.search)} /></div>
+                session={tradingSession} openChart={openTradeChart} online={state === "online" && verified && tradingVisible} target={new URLSearchParams(location.search)} /></div>
             )}
             {profile && (
               <MorePage

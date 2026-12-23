@@ -784,3 +784,311 @@ def test_deferred_approval_and_worker_dispatch_are_serialized(pg):
         cmd, = db.scalars(select(m.Command)).all()
         assert cmd.plan_id == approved_plan["id"] and cmd.state == "dispatched"
         assert cmd.generation == 1
+
+
+def test_two_workers_compete_for_last_portion(pg, monkeypatch):
+    from alerts import history_retention
+    from alerts.trading import market_basis, portions
+    from alerts.trading.schemas import PlanSpec
+    from conftest import trading_heartbeats
+    from test_trading_managed_exit import action, install, position
+
+    engine, factory = pg
+    Base.metadata.create_all(engine)
+    trading_heartbeats(factory)
+    monkeypatch.setattr(history_retention, "lock_reference_values", lambda *a, **k: None)
+    monkeypatch.setattr(market_basis, "sources", lambda db, acct, symbols: {
+        "EURUSD": dict(composite_id="mt4-btc:test", revision_id="rev", calendar="utc0")})
+    monkeypatch.setattr(market_basis, "reference_quote", lambda db, acct, sym, binding, at: acct.snapshot["quotes"][sym])
+    steps = [dict(id=f"exit{i}", module="exit", portions=3, trigger="p0", targets=["p0"],
+                  exit_scope="selected_positions", condition=dict(kind="at_or_above",source="mt4_r_v1",threshold=str(i)),
+                  intent=action("p0",action="close")) for i in range(1,6)]
+    snap = snapshot()
+    with factory.begin() as db:
+        acct = m.Account(identity=snap.identity.model_dump(), token_hash=bridge.digest_token("fixture"),
+                         enabled=True, snapshot=snap.model_dump(), observed_at=snap.captured_at,
+                         generation=1, sequence=1)
+        db.add(acct)
+        db.flush()
+        aid = acct.id
+        _, query = install(db, acct, [position("10","0.30")], steps)
+        plan = service.plan(db,acct,query.plan_id)
+        rev = db.get(m.Revision,(plan.id,1))
+        spec = PlanSpec.model_validate(rev.spec)
+        at = rev.approved_at
+        portions.reserve(db,acct,plan,spec,[(s,{"observed_at":at}) for s in spec.steps[:2]],at)
+    barrier = threading.Barrier(2)
+    def compete(index):
+        with factory.begin() as db:
+            barrier.wait(timeout=10)
+            acct = service.account(db,aid)
+            plan = service.plan(db,acct,query.plan_id)
+            portions.reserve(db,acct,plan,spec,[(spec.steps[index],{"observed_at":at})],at)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(compete,[2,3]))
+    with factory.begin() as db:
+        assert sorted(e.payload["number"] for e in db.scalars(select(m.Event).where(
+            m.Event.kind=="portion_reserved"))) == [1,2,3]
+
+
+def test_shared_portion_restart_and_journal_recovery(pg,monkeypatch,tmp_path):
+    from decimal import Decimal
+
+    from alerts import history_retention
+    from alerts.trading import management, market_basis, portions
+    from alerts.trading.schemas import PlanSpec, Receipt, Snapshot
+    from conftest import trading_heartbeats
+    from test_trading_managed_exit import action, install, position, quote
+
+    from adapters.mt4.agent.mock import MockTerminal
+
+    engine, factory = pg
+    Base.metadata.create_all(engine)
+    trading_heartbeats(factory)
+    monkeypatch.setattr(history_retention, "lock_reference_values", lambda *a, **k: None)
+    monkeypatch.setattr(market_basis, "sources", lambda db, acct, symbols: {
+        "EURUSD": dict(composite_id="mt4-btc:test", revision_id="rev", calendar="utc0")})
+    monkeypatch.setattr(market_basis, "reference_quote", lambda db, acct, sym, binding, at: acct.snapshot["quotes"][sym])
+    steps = [dict(id=f"exit{i}",module="exit",portions=3,trigger="p0",targets=["p0","p1"],
+                  exit_scope="selected_positions",condition=dict(kind="at_or_above",source="mt4_r_v1",threshold=str(i)),
+                  intent=action("p0",action="close")) for i in range(1,6)]
+    snap=snapshot()
+    with factory.begin() as db:
+        acct=m.Account(identity=snap.identity.model_dump(), token_hash=bridge.digest_token("fixture"),
+                       enabled=True,snapshot=snap.model_dump(),observed_at=snap.captured_at,generation=1,sequence=1)
+        db.add(acct)
+        db.flush()
+        aid=acct.id
+        initial,q=install(db,acct,[position("10","0.30"),position("20","0.40")],steps)
+        plan=db.get(m.Plan,q.plan_id)
+        spec=PlanSpec.model_validate(db.get(m.Revision,(plan.id,1)).spec)
+        quote(acct,"1.09000")
+        portions.collect(db,acct,plan,spec,acct.snapshot["quotes"]["EURUSD"]["observed_at"])
+        assert db.scalar(select(func.count()).select_from(m.Event).where(m.Event.kind=="portion_reserved"))==3
+        assert not db.scalar(select(m.Command.id))
+    sent=set()
+    terminal_path=tmp_path/"journal.db"
+    for index in range(6):
+        engine.dispose()
+        with factory.begin() as db:
+            acct=service.account(db,aid)
+            management.tick(db,acct)
+        engine.dispose()
+        with factory.begin() as db:
+            acct=service.account(db,aid)
+            management.tick(db,acct)
+            frame=bridge.dispatch(db,acct,1)
+            assert frame and frame["command_id"] not in sent
+            sent.add(frame["command_id"])
+        terminal=MockTerminal(terminal_path,initial)
+        terminal.execute(frame)
+        terminal.close()
+        engine.dispose()
+        with factory.begin() as db:
+            acct=service.account(db,aid)
+            if index==1:
+                bridge.receipt(db,acct,1,Receipt(command_id=frame["command_id"],state="unknown",evidence={}))
+            management.tick(db,acct)
+            assert not bridge.dispatch(db,acct,1)
+        terminal=MockTerminal(terminal_path,initial)
+        receipt=Receipt.model_validate(terminal.query(frame["command_id"]))
+        with factory.begin() as db:
+            acct=service.account(db,aid)
+            bridge.receipt(db,acct,1,receipt)
+        engine.dispose()
+        with factory.begin() as db:
+            acct=service.account(db,aid)
+            bridge.receipt(db,acct,1,receipt)
+            management.tick(db,acct)
+            assert not bridge.dispatch(db,acct,1)
+            fresh=terminal.snapshot()
+            fresh["sequence"]=acct.sequence+1
+            bridge.sync(db,acct,1,Snapshot.model_validate(fresh))
+        terminal.close()
+    engine.dispose()
+    with factory.begin() as db:
+        acct=service.account(db,aid)
+        management.tick(db,acct)
+        assert not bridge.dispatch(db,acct,1)
+        assert set(db.scalars(select(m.Command.id)))==sent
+        rules=service.plan_view(db,db.get(m.Plan,q.plan_id))["rules"]
+        assert [r["state"] for r in rules]==["completed"]*3+["skipped"]*2
+        assert [Decimal(r["portion"]["progress"]["confirmed"]) for r in rules[:3]]==[
+            Decimal(".23"),Decimal(".23"),Decimal(".24")]
+
+def test_concurrent_portion_reapproval(pg,monkeypatch,tmp_path):
+    from decimal import Decimal
+
+    from alerts import history_retention
+    from alerts.trading import management, market_basis, portion_retry
+    from alerts.trading.schemas import RetryApproval, RetryReview
+    from conftest import trading_heartbeats
+    from test_trading_managed_exit import action, install, position, quote
+    from test_trading_management import roundtrip
+
+    from adapters.mt4.agent.mock import MockTerminal
+
+    engine,factory=pg
+    Base.metadata.create_all(engine)
+    trading_heartbeats(factory)
+    monkeypatch.setattr(history_retention,"lock_reference_values",lambda *a,**k:None)
+    monkeypatch.setattr(market_basis,"sources",lambda *args: {
+        "EURUSD":dict(composite_id="mt4-btc:test",revision_id="rev",calendar="utc0")})
+    monkeypatch.setattr(market_basis,"reference_quote",lambda db,a,s,b,t:a.snapshot["quotes"][s])
+    snap=snapshot()
+    with factory.begin() as db:
+        acct=m.Account(identity=snap.identity.model_dump(),token_hash=bridge.digest_token("fixture"),
+                       enabled=True,snapshot=snap.model_dump(),observed_at=snap.captured_at,generation=1,sequence=1)
+        db.add(acct)
+        db.flush()
+        aid=acct.id
+        step=dict(id="part",module="exit",portions=3,trigger="p0",targets=["p0","p1"],exit_window_seconds=30,
+                  exit_scope="selected_positions",condition=dict(kind="at_or_above",source="mt4_r_v1",threshold="1"),
+                  intent=action("p0",action="close"))
+        initial,q=install(db,acct,[position("10","0.30"),position("20","0.40")],[step])
+        quote(acct,"1.09400")
+        management.tick(db,acct)
+    terminal=MockTerminal(tmp_path/"concurrent-retry.db",initial)
+    a,_=roundtrip(factory,aid,terminal)
+    with factory.begin() as db:
+        acct=service.account(db,aid)
+        management.tick(db,acct)
+        cmd=db.scalar(select(m.Command).where(m.Command.state=="accepted"))
+        cmd.state,cmd.generation,cmd.result="rejected",1,{"reason":"broker_rejected"}
+        db.flush()
+        management.tick(db,acct)
+        req=RetryReview(account_id=aid,plan_id=q.plan_id,version=1,step_id="part",command_id=cmd.id)
+        reviewed=portion_retry.review(db,acct,req)
+        approval=RetryApproval(**req.model_dump(),idempotency_key="retry-race",
+                               **{k:reviewed[k] for k in ("price","deadline","digest")})
+    start=threading.Barrier(2)
+
+    def submit(_):
+        start.wait(timeout=10)
+        with factory.begin() as db:
+            return service.idempotent(db,service.account(db,aid,write=True),approval,portion_retry.approve_retry)
+
+    with ThreadPoolExecutor(2) as workers:
+        responses=list(workers.map(submit,range(2)))
+    assert responses[0]==responses[1]
+    engine.dispose()
+    b,_=roundtrip(factory,aid,terminal)
+    assert a["payload"]["ticket"]!=b["payload"]["ticket"]
+    terminal.close()
+    with factory.begin() as db:
+        acct=service.account(db,aid)
+        management.tick(db,acct)
+        summary=service.plan_view(db,db.get(m.Plan,q.plan_id))["allocation"]
+        assert summary["completed"]==1 and summary["verified"]
+        assert Decimal(summary["confirmed"])==Decimal(".23")
+        assert Decimal(summary["remaining"])==Decimal(".47")
+        assert db.scalar(select(func.count()).select_from(m.Command))==3
+        assert not bridge.dispatch(db,acct,1)
+
+
+@pytest.mark.parametrize("groups,snapshot_first", [(1, False), (2, False), (2, True)])
+def test_scale_workers_share_one_opportunity(pg,tmp_path,monkeypatch,groups,snapshot_first):
+    from alerts import history_retention
+    from alerts.storage import now_ms
+    from alerts.trading import management, market_basis
+    from alerts.trading import scale_engine as engine
+    from conftest import trading_heartbeats
+    from test_trading_revisions import quote
+    from test_trading_scale import arm, bar
+
+    from adapters.mt4.agent.mock import MockTerminal
+    db_engine,factory=pg
+    Base.metadata.create_all(db_engine)
+    trading_heartbeats(factory)
+    monkeypatch.setattr(history_retention,"lock_reference_values",lambda *a,**k:None)
+    monkeypatch.setattr(market_basis,"sources",lambda *a:{"EURUSD":dict(composite_id="mt4-btc:test",revision_id="rev",calendar="utc0")})
+    monkeypatch.setattr(market_basis,"reference_quote",lambda db,acct,*a:acct.snapshot["quotes"]["EURUSD"])
+    snap=snapshot()
+    with factory.begin() as db:
+        acct=m.Account(identity=snap.identity.model_dump(),token_hash=bridge.digest_token("test-token"),enabled=True,
+                       snapshot=snap.model_dump(),observed_at=now_ms(),generation=1,sequence=1)
+        db.add(acct)
+        db.flush()
+        aid=acct.id
+    if groups == 1:
+        terminal=MockTerminal(tmp_path/"workers.db",snap.model_dump())
+        plans=[arm(factory,aid,terminal)]
+    else:
+        from alerts.trading.domain import order_hash
+        from test_trading_handoff import prepare
+        from test_trading_managed_exit import position
+        from test_trading_scale import step
+
+        plans = []
+        with factory.begin() as db:
+            acct = service.account(db, aid)
+            orders = [position(str(ticket), "0.01") for ticket in (10, 11)]
+            acct.snapshot = dict(acct.snapshot, orders=orders)
+            for order in orders:
+                external = dict(ticket=order["ticket"], symbol="EURUSD", expected_order_hash=order_hash(order),
+                                lots_basis="adoption", risk_basis="adoption")
+                body = dict(title="Two groups", schema_version=2, external={"p1": external}, steps=[dict(step(), requires_break_even=False)],
+                            max_account_risk_usd="86", group_budget_usd="80", max_adds=5,
+                            expires_at=now_ms()+20*86400000, add_deadline=now_ms()+18*86400000)
+                target = prepare(db, acct, body)
+                service.apply_plan(db, acct, target)
+                plans.append(target)
+            terminal = MockTerminal(tmp_path/"workers.db", acct.snapshot)
+    day=now_ms()-300
+    monkeypatch.setattr(engine,"capture_period",lambda *a:(day,day+86400000))
+    monkeypatch.setattr(engine,"prior",lambda *a:day-60000)
+    monkeypatch.setattr(engine,"candle_capture_bar",lambda *a,**kw:dict(bar=bar(day-60000),atr="0.002"))
+    with factory.begin() as db:
+        for q in plans:
+            db.add(m.ConditionState(plan_id=q.plan_id,version=q.version,step_id="pyramid",evidence={"since":day-1}))
+    gate=threading.Barrier(2)
+    def worker():
+        gate.wait(timeout=5)
+        with factory.begin() as db:
+            acct=service.account(db,aid)
+            quote(acct,"1.09700")
+            management.tick(db,acct)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures=[pool.submit(worker) for _ in range(2)]
+        for future in futures:
+            future.result(timeout=10)
+    with factory.begin() as db:
+        ids = [q.plan_id for q in plans]
+        assert len(list(db.scalars(select(m.Command).where(m.Command.plan_id.in_(ids))))) == 1
+        assert len(list(db.scalars(select(m.RuleRun).where(m.RuleRun.plan_id.in_(ids))))) == 1
+    if groups == 2:
+        from alerts.trading import schemas as s
+        from alerts.trading.group_risk import exposure
+
+        with factory.begin() as db:
+            acct = service.account(db, aid)
+            assert exposure(acct, set(), now_ms())[0] == 6  # 86 - 6 = 80 USD available
+            frame = bridge.dispatch(db, acct, 1)
+        assert frame["payload"]["order_type"] == "sell_stop"
+        receipt = s.Receipt.model_validate(terminal.execute(frame))
+
+        def sync(db, acct):
+            snap = terminal.snapshot()
+            snap["sequence"] = acct.sequence + 1
+            bridge.sync(db, acct, 1, s.Snapshot.model_validate(snap))
+
+        reasons = set()
+        for is_snapshot in (snapshot_first, not snapshot_first, True):
+            with factory.begin() as db:
+                acct = service.account(db, aid)
+                if is_snapshot:
+                    sync(db, acct)
+                else:
+                    bridge.receipt(db, acct, 1, receipt)
+                quote(acct, "1.09700")
+                management.tick(db, acct)
+                assert len(list(db.scalars(select(m.Command)))) == 1
+                reasons.update(engine.fact(db, db.get(m.Plan, pid), "pyramid").evidence.get("reason") for pid in ids)
+        with factory.begin() as db:
+            acct = service.account(db, aid)
+            quote(acct, "1.09700")
+            management.tick(db, acct)
+            assert exposure(acct, set(), now_ms())[0] == 58  # one 52 USD pending order
+            assert "GROUP_RISK_LIMIT" in reasons, reasons
+            assert len(list(db.scalars(select(m.Command)))) == 1
+    terminal.close()

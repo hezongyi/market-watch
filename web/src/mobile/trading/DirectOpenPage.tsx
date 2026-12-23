@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { ApiError, errorMessage } from "../../api";
-import { Badge } from "../components/ui/badge";
+import { AccountIdentity, executionEnabled } from "./AccountIdentity";
+import { advanceConnectionSample, displayConnection, useConnectionClock, type ConnectionSample } from "./accountConnection";
 import {
   Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle,
 } from "../components/ui/card";
@@ -16,7 +17,6 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { useOverlayBack } from "../WatchOverlays";
 import {
-  accountMode,
   blockerLabels,
   logTradingReadFailure,
   trading,
@@ -80,6 +80,7 @@ function readRecent(key: string): string[] {
 
 export default function DirectOpenPage({
   account,
+  initialConnection,
   profileKey,
   online,
   changed,
@@ -87,6 +88,7 @@ export default function DirectOpenPage({
   viewOrder,
 }: {
   account: Account;
+  initialConnection?: ConnectionSample;
   profileKey: string;
   online: boolean;
   changed(): void;
@@ -103,6 +105,8 @@ export default function DirectOpenPage({
   const [selected, setSymbol] = useState("");
   const [side, setSide] = useState<Side>();
   const [prices, setPrices] = useState({ sl: "", tp: "" });
+  const [derivedFields, setDerivedFields] = useState({sl:false, tp:false});
+  const usesReference = derivedFields.sl || derivedFields.tp;
   const [preset, setPreset] = useState<typeof defaultPreset | null>(
     defaultPreset,
   );
@@ -111,6 +115,9 @@ export default function DirectOpenPage({
   const [overlayHost, setOverlayHost] = useState<HTMLDivElement | null>(null);
   const symbolPopup = useRef<HTMLDivElement>(null);
   const [snapshot, setSnapshot] = useState<DirectOpenState>();
+  const [connectionSample, setConnectionSample] = useState(initialConnection);
+  const connectionSamples = useMemo(() => ({ [account.id]: connectionSample }), [account.id, connectionSample]);
+  const connection = displayConnection(connectionSample, online, useConnectionClock(connectionSamples, online));
   const [command, setCommand] = useState<Command>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -135,7 +142,9 @@ export default function DirectOpenPage({
           AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
         );
         if (stopped || controller.signal.aborted) return;
-        setNow(Date.now());
+        const sampledAt = Date.now();
+        setNow(sampledAt);
+        setConnectionSample(previous => advanceConnectionSample(previous, sample.snapshot, sampledAt, sample.observed_at));
         setReadFailed(false);
         setSnapshot(sample);
         if (pending && sample.command) {
@@ -150,6 +159,7 @@ export default function DirectOpenPage({
         if (!stopped && !controller.signal.aborted) {
           setNow(Date.now());
           setReadFailed(true);
+          if (reason instanceof ApiError && [401, 403].includes(reason.status)) setConnectionSample(undefined);
           logTradingReadFailure("市价开仓", reason);
         }
       } finally {
@@ -183,6 +193,8 @@ export default function DirectOpenPage({
   const symbol = selected || recentAvailable[0] || available[0] || "";
   const rule = instruments.find((item) => item.symbol === symbol);
   const quote = snapshot?.snapshot.quotes?.[symbol];
+  const sampleReference = snapshot?.snapshot.references?.[symbol];
+  const reference = fresh(sampleReference, now) && online && !readFailed ? sampleReference : undefined;
   const quoteFresh = fresh(quote, now) && online && !readFailed;
   const quoteOutdated = !quote || !online || now - quote.observed_at >= QUOTE_DISPLAY_STALE_MS;
   const unit = distanceUnit(symbol);
@@ -226,6 +238,8 @@ export default function DirectOpenPage({
               ? "当前账户没有可用的交易品种"
               : !quoteFresh
                 ? "等待最新 MT4 报价"
+                : usesReference && !fresh(snapshot.snapshot.references?.[symbol], now)
+                  ? "等待最新自建行情"
                 : quote &&
                     Number(quote.ask) - Number(quote.bid) > spreadLimit + 1e-10
                   ? "当前点差超限"
@@ -267,6 +281,7 @@ export default function DirectOpenPage({
     setSymbol(next);
     setSide(undefined);
     setPrices({ sl: "", tp: "" });
+    setDerivedFields({sl:false,tp:false});
     setPreset(defaultPreset);
     setError("");
   }
@@ -275,19 +290,24 @@ export default function DirectOpenPage({
     if (side === next) return;
     setSide(next);
     setError("");
-    if (preset && rule?.tick_size && quote)
-      setPrices(protectionPrices(rule, quote, next, preset));
+    const automatic = !!(preset && rule?.tick_size && reference && fresh(reference, Date.now()));
+    setDerivedFields({sl:automatic,tp:automatic});
+    if (automatic && preset && rule && reference)
+      setPrices(protectionPrices(rule, reference, next, preset));
+    else if (side) setPrices({sl:"",tp:""});
   }
 
   function fillPreset(next: typeof defaultPreset) {
-    if (!side || !rule?.tick_size || !quote) return;
-    setPrices(protectionPrices(rule, quote, side, next));
+    if (!side || !rule?.tick_size || !reference || !fresh(reference, Date.now())) return;
+    setDerivedFields({sl:true,tp:true});
+    setPrices(protectionPrices(rule, reference, side, next));
     setPreset(next);
     setError("");
   }
 
   function updatePrice(field: "sl" | "tp", value: string) {
     setPrices((previous) => ({ ...previous, [field]: value }));
+    setDerivedFields(previous => ({...previous, [field]:false}));
     setPreset(null);
     setError("");
   }
@@ -320,7 +340,7 @@ export default function DirectOpenPage({
       !rule ||
       !quote ||
       blockedReason ||
-      !fresh(quote, Date.now())
+      !fresh(quote, Date.now()) || (usesReference && !fresh(snapshot?.snapshot.references?.[symbol], Date.now()))
     )
       return;
     const saved = readPending(requestStorage);
@@ -375,6 +395,7 @@ export default function DirectOpenPage({
     setCommand(undefined);
     setSide(undefined);
     setPrices({ sl: "", tp: "" });
+    setDerivedFields({sl:false,tp:false});
     setPreset(defaultPreset);
     setRisk(undefined);
     setError("");
@@ -421,13 +442,8 @@ export default function DirectOpenPage({
         </Button>
         <div>
           <h1 id="direct-open-title">市价开仓</h1>
-          <p>
-            {account.identity.broker} ·{" "}
-            {account.display_login ?? account.identity.login}
-            <Badge variant="outline" data-mode={account.identity.environment}>
-              {accountMode(account)}
-            </Badge>
-          </p>
+          <AccountIdentity account={account} connection={connection}
+            permission={snapshot?.enabled ?? executionEnabled(account)} />
         </div>
       </header>
 
@@ -546,7 +562,7 @@ export default function DirectOpenPage({
             aria-label="止损止盈快捷值"
             variant="outline"
             value={side && preset ? [`${preset.stop}-${preset.reward}`] : []}
-            disabled={!side || !rule?.tick_size || !quote || locked}
+            disabled={!side || !rule?.tick_size || !reference || locked}
           >
             {presets.map((item) => (
               <ToggleGroupItem

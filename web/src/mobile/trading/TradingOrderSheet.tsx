@@ -1,3 +1,4 @@
+import { AccountIdentity } from "./AccountIdentity";
 import { confirmInitial } from "./trading";
 import ScaleInRules, {addScale,type ScaleIn} from "./ScaleInRules";
 import PlanTemplates from "./PlanTemplates";
@@ -121,7 +122,8 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
   }
   return <div className="mobile-trading">
     <div className="trading-context"><strong>{manage ? "持仓托管" : actions[action]}{order && ` · ${order.symbol}`}</strong>
-      <small>{account.identity.currency} {accountMode(account)}账户 {account.identity.login}{order && ` · #${order.ticket}`}</small></div>
+      {order && <small>#{order.ticket}</small>}</div>
+    <AccountIdentity account={account} compact />
     {!plan ? <form className="trading-form" onSubmit={e => {
       e.preventDefault();
       if (stage === "order") {

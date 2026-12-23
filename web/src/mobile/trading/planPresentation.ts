@@ -52,14 +52,14 @@ export function isDeferredEntryDraft(p: Plan) {
       Object.keys(p.spec.external ?? {}).length) return false;
   const first = p.spec.steps[0];
   if (first?.intent.action !== "open") return false;
-  if (p.spec.split_entry) return true;
+  if (p.spec.split_entry || first.condition?.signal || first.condition?.capture) return true;
   return p.spec.schema_version !== 2 ? !!first.condition?.capture :
     first.module === "entry" && (!first.condition || first.condition.kind === "immediate") &&
     /^(buy|sell)_(limit|stop)$/.test(first.intent.order_type ?? "");
 }
 
 export function isUnboundManagement(p: Plan) {
-  return isUnapprovedDraft(p) && !!p.spec.management_rules && !p.spec.steps.length;
+  return isUnapprovedDraft(p) && !!(p.spec.management_rules||p.spec.pending_scale) && !p.spec.steps.length;
 }
 
 export function draftDeadline(p: Plan) {
@@ -141,7 +141,7 @@ export function planPresentation(p: Plan): Presentation {
       detail: notFilled ? (reason === "entry_cancelled" ? "挂单已撤销 · 未成交" : "未触发 · 到期结束") : spec.title };
   }
   if (state === "draft" || (p.approved_version != null && p.approved_version !== p.version))
-    return { group: "attention", tone: "draft", label: "待批准", detail: reference ? "参考入场 " + reference : "审阅计划规则", risk: spec.max_account_risk_usd };
+    return { group: "attention", tone: "draft", label: "待批准", detail: p.entry_summary?.text ?? (reference ? "参考入场 " + reference : "审阅计划规则"), risk: spec.max_account_risk_usd };
   if (state === "approved")
     return { group: "attention", tone: "draft", label: "待启用", detail: "已批准，等待启用" };
   if (state === "stopped")

@@ -130,6 +130,7 @@ button.metrics:not([data-slot]) {
 }
 .metrics strong {
   display: block;
+  white-space: nowrap;
   margin-top: 3px;
   font-size: 0.95em;
   font-weight: 600;
@@ -139,7 +140,7 @@ button.metrics:not([data-slot]) {
 }
 
   @container (max-width: 20em) {
-    .metrics { grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto; }
+    button.metrics:not([data-slot]) { grid-template-columns:minmax(0, 1.35fr) minmax(0, 1fr) auto; gap:10px; }
     .metrics span:nth-child(3) { grid-column:1/3; text-align:start; }
     .metrics svg { grid-column:3; grid-row:1/3; align-self:center; }
     .focusTitle { font-size:1.36em; }
@@ -191,3 +192,17 @@ button.metrics:not([data-slot]) {
 .plan-sheet .plan-detail-card h3 { margin: 0 0 6px; font-size: 1rem; }
 .plan-sheet .plan-detail-card p:last-child { margin-bottom: 0; }
 .plan-sheet .plan-detail-card .plan-sheet-facts > div:last-child { border-bottom: 0; }
+
+.plan-sheet .oms-allocation {
+  min-width:0; border:1px solid var(--line); border-radius:16px; padding:0 14px;
+  background:var(--surface); font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
+  summary { list-style:none; cursor:pointer; padding:13px 0; }
+  summary::-webkit-details-marker { display:none; }
+  summary span { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  svg { flex:none; color:var(--muted); }
+  &[open] svg { transform:rotate(90deg); }
+  small { color:var(--muted); line-height:1.55; font-size:.87em; }
+  small:not(strong + small) { display:block; margin-top:4px; }
+  >small { margin-bottom:10px; }
+  >div { border-top:1px solid var(--line); padding:12px 0; }
+}

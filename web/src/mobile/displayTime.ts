@@ -26,6 +26,10 @@ export function displayTime(value: unknown, compact = false): string {
     today = dayKey(Date.now(), zone);
   return `${day.slice(0, 4) === today.slice(0, 4) ? day.slice(5) : day} ${clockTime(at, zone, false)} ${offsetLabel(at, zone)}`;
 }
+export function displayLocalTime(value: number): string {
+  const day = dayKey(value, zone), today = dayKey(Date.now(), zone);
+  return `${day.slice(0, 4) === today.slice(0, 4) ? day.slice(5) : day} ${clockTime(value, zone, false)}`;
+}
 export function displayClock(at: number) {
   return `${clockTime(at, zone)} ${offsetLabel(at, zone)}`;
 }

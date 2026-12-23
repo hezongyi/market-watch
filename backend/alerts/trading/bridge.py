@@ -118,6 +118,56 @@ def sync(db, acct, generation, snapshot):
     acct.snapshot = incoming
     acct.sequence = snapshot.sequence
     acct.observed_at = now_ms()
+    if any(o["status"] == "pending" for o in incoming["orders"]):
+        for cmd in db.scalars(select(m.Command).where(
+            m.Command.account_id == acct.id, m.Command.state == "unknown"
+        )):
+            verify_pending_expiry(db, acct, cmd)
+
+
+def minute_early(identity, expected, actual):
+    return (identity.get("environment") == "demo"
+            and "dukascopy" in identity.get("broker", "").lower()
+            and expected % 60000 == 0 and actual == expected - 60000)
+
+
+def verify_pending_expiry(db, acct, cmd):
+    """Recheck an MT4 expiry discrepancy against a newer exact broker snapshot."""
+    from .schemas import Receipt
+
+    snap = acct.snapshot
+    prior = cmd.result or {}
+    original = prior.get("order") or {}
+    expected = cmd.payload.get("pending_until")
+    early = bool(expected and minute_early(acct.identity, expected, original.get("expiration")))
+    if (cmd.account_id != acct.id or cmd.state != "unknown" or cmd.payload.get("action") != "open"
+            or prior.get("protection_violations") != ["pending_expiration_mismatch"]
+            or prior.get("broker_verified") is not True or prior.get("journal_recovered") is not True
+            or prior.get("intent_hash") != digest(cmd.payload) or original.get("status") != "pending"
+            or not expected or (not early and original.get("expiration") != expected + 1000)
+            or not snap.get("complete") or snap.get("errors") or not snap.get("broker_online")
+            or snap.get("reconcile_next_snapshot") or not snap.get("captured_at")
+            or not 0 <= now_ms() - snap["captured_at"] <= FRESH_MS or expected <= now_ms()):
+        return
+    if snap["captured_at"] <= cmd.updated_at:
+        # Replayed journal receipts repeatedly touch updated_at after each snapshot.
+        if not early or not db.scalar(select(m.Event.id).where(
+            m.Event.command_id == cmd.id, m.Event.account_id == acct.id,
+            m.Event.kind == "command_unknown", m.Event.observed_at < snap["captured_at"]
+        ).limit(1)):
+            return
+    orders = [o for o in snap["orders"] if o["ticket"] == original["ticket"]]
+    if len(orders) != 1 or orders[0].get("expiration") != expected - (60000 if early else 0):
+        return
+    current = orders[0]
+    if not original.get("open_time") or any(
+        current.get(k) != original.get(k)
+        for k in ("symbol", "order_type", "open_time", "comment", "status", "lots", "open_price", "sl", "tp")
+    ):
+        return
+    evidence = {k: v for k, v in prior.items() if k != "protection_violations"}
+    evidence.update(order=current, journal_order=original, expiry_verified_at=snap["captured_at"])
+    receipt(db, acct, acct.generation, Receipt(command_id=cmd.id, state="succeeded", evidence=evidence))
 
 
 def recheck_entry(db, acct, cmd, rev):
@@ -126,44 +176,78 @@ def recheck_entry(db, acct, cmd, rev):
 
     spec = PlanSpec.model_validate(rev.spec)
     if spec.schema_version == 2:
+        from .scale_engine import dispatch as dispatch_scale
+        if dispatch_scale(db,acct,cmd,spec):
+            return
         from .group_risk import check_dispatch
         check_dispatch(db,acct,db.get(m.Plan,cmd.plan_id),cmd,spec)
         if any(s.module == "add" and s.id == cmd.step_id for s in spec.steps):
             return
     at = now_ms()
+    if (spec.schema_version == 2 and not spec.split_entry and spec.steps and spec.steps[0].module == "entry"
+            and not spec.steps[0].condition.capture and cmd.step_id == spec.steps[0].id
+            and cmd.payload.get("order_type") in {"buy_limit", "buy_stop", "sell_limit", "sell_stop"}):
+        from .entry_preparation import prepared
+        from .entry_signal import check_pending_side
+        approval = prepared(db, db.get(m.Plan, cmd.plan_id))
+        if approval and approval.value.get("pending_policy") == "review_on_touch_v1":
+            check_pending_side(cmd.payload, acct.snapshot["quotes"].get(cmd.payload["symbol"]), at)
     if at >= (spec.entry_deadline or spec.expires_at):
         fail("PLAN_EXPIRED", "Entry deadline passed before dispatch")
     if spec.split_entry:
         from .entry_preparation import check_split_entry
         check_split_entry(db, acct, db.get(m.Plan, cmd.plan_id), spec, cmd.step_id, at)
     for step in spec.steps:
+        if step.condition.signal and step.id == cmd.step_id:
+            from .entry_signal import verify_source
+            row = db.get(m.ConditionState, (cmd.plan_id, cmd.version, step.id))
+            frozen = row.evidence.get("frozen_trigger") if row else None
+            if step.intent.order_type in {"buy", "sell"} and (not frozen or not
+                    frozen["observed_at"] <= at < frozen["execution_deadline"]):
+                fail("ENTRY_WINDOW_MISSED", "无有效收盘信号")
+            verify_source(db, acct, step, at, frozen)
         if not step.condition.capture:
             continue
         row = db.get(m.ConditionState, (cmd.plan_id, cmd.version, step.id))
         evidence = row.evidence if row else {}
         prior = evidence.get("source") or {}
-        sample = candle_capture_sample(db, step.condition.capture, at=at)
+        if cmd.id == evidence.get("update_command_id") and evidence.get("pending_update"):
+            prior = evidence["pending_update"]["source"]
+        from .entry_signal import capture_sample, verify_source
+        from .order_target import contract
+        if step.condition.capture.trigger == "close":
+            frozen = evidence.get("frozen_trigger")
+            if not frozen or not frozen["observed_at"] <= at < frozen["execution_deadline"]:
+                fail("ENTRY_WINDOW_MISSED", "等待获批收盘信号")
+            verify_source(db, acct, step, at, frozen)
+            return
+        sample = capture_sample(step, contract(acct, step.intent), candle_capture_sample(db, step.condition.capture, at=at))
+        side = step.intent.order_type.split("_")[0]
         from .entry_preparation import prepared
         preparation = prepared(db, db.get(m.Plan, cmd.plan_id))
         if preparation and sample["observed_at"] < sample["current_bar_start"]:
             fail("ANALYSIS_INPUT_PENDING", "等待当前周期报价")
         if preparation and (frozen := evidence.get("frozen_trigger")):
-            if cmd.payload.get("order_type") != "sell":
+            if cmd.payload.get("order_type") != side:
                 fail("CAPTURE_TRIGGERED", "首次突破已确认，旧挂单指令不得发出")
             quote = acct.snapshot.get("quotes", {}).get(step.intent.symbol)
             if not quote or not 0 <= at - quote["observed_at"] <= FRESH_MS:
                 fail("QUOTE_STALE", "等待券商报价")
+            from .capture_management import verify_breakout
+            verify_breakout(db, step, frozen, at)
             budget = Decimal(step.condition.capture.max_chase_atr) * Decimal(frozen["source"]["atr14"])
-            if abs(Decimal(quote["bid"]) - Decimal(frozen["entry"])) > budget:
+            execution = Decimal(quote["ask" if side == "buy" else "bid"])
+            if abs(execution - Decimal(frozen["entry"])) > budget:
                 fail("DEVIATION_LIMIT", "首次突破已超出批准追入范围")
             if abs(Decimal(sample["quote"]) - Decimal(quote["bid"])) > Decimal(step.intent.max_deviation):
                 fail("ANALYSIS_INPUT_PENDING", "等待行情源与券商报价回到批准偏差内")
-            if abs(Decimal(quote["bid"]) - Decimal(cmd.payload["price"])) > Decimal(cmd.payload["max_deviation"]):
+            if abs(execution - Decimal(cmd.payload["price"])) > Decimal(cmd.payload["max_deviation"]):
                 fail("CAPTURE_REQUOTE", "仍在批准追入范围内，需要更新确定未发出的执行报价")
             return
         if preparation and evidence.get("status") == "needs_review":
             fail("CAPTURE_EVIDENCE_GAP", "缺少足够的连续行情来确认首次触发")
-        if preparation and Decimal(sample["quote"]) <= Decimal(cmd.payload["price"]):
+        from .capture_management import _reached
+        if preparation and _reached(step, Decimal(sample["quote"]), cmd.payload["price"]):
             fail("ANALYSIS_INPUT_PENDING", "等待值守线程核对首次突破")
         if any(prior.get(k) != sample.get(k) for k in
                ("reference_start", "reference_end", "entry", "initial_sl", "atr14", "revision_id")):
@@ -229,6 +313,9 @@ def dispatch(db, acct, generation):
                 return None
             fail("TERMINAL_UPGRADE_REQUIRED", "请先升级 MT4 桥和 EA，核对降风险能力")
         if adds_risk(cmd.payload):
+            from .scale_engine import unresolved_quantity
+            if unresolved_quantity(db, acct):
+                fail("RECONCILIATION_REQUIRED", "账户有加仓余量待核对，暂停新增风险")
             require_runtime(db, rev.spec, acct.id)
             recheck_entry(db, acct, cmd, rev)
         check_intent(acct, cmd.payload, now_ms(), risk_limit=rev.spec["max_account_risk_usd"])
@@ -245,9 +332,13 @@ def dispatch(db, acct, generation):
         cmd.result = error.result()
         event(db, acct, "command_rejected", error.result(), command_id=cmd.id, plan_id=cmd.plan_id)
         return None
+    dispatched_at = now_ms()
+    if dispatched_at >= cmd.expires_at:
+        cmd.state, cmd.updated_at = "expired", dispatched_at
+        return None
     if preparation:
-        cmd.expires_at = min(cmd.expires_at, now_ms() + 30_000)
-    cmd.state, cmd.generation, cmd.updated_at = "dispatched", generation, now_ms()
+        cmd.expires_at = min(cmd.expires_at, dispatched_at + 30_000)
+    cmd.state, cmd.generation, cmd.updated_at = "dispatched", generation, dispatched_at
     event(db, acct, "command_dispatched", {"generation": generation}, command_id=cmd.id, plan_id=cmd.plan_id)
     return {"type": "command", "command_id": cmd.id, "request_id": cmd.request_id,
             "intent_hash": digest(cmd.payload), "generation": generation, "identity": acct.identity,
@@ -309,6 +400,20 @@ def receipt(db, acct, generation, body):
             event(db, acct, "command_unknown", {"reason": "cancellation_not_confirmed"},
                   key=f"command:{cmd.id}:confirmation", command_id=cmd.id, plan_id=cmd.plan_id)
             return
+        if action == "close":
+            run = db.scalar(select(m.RuleRun).where(m.RuleRun.command_id == cmd.id))
+            expected = run.evidence.get("expected_remainder") if run else None
+            rest = body.evidence.get("remaining_order")
+            if expected and (not rest or rest.get("status") != "position"
+                    or not rest.get("ticket") or rest["ticket"] != body.evidence.get("remaining_ticket")
+                    or any(rest.get(k) != expected[k] for k in ("symbol", "order_type"))
+                    or any(rest.get(k) is None or Decimal(rest[k]) != Decimal(expected[k])
+                           for k in ("lots", "open_price", "sl", "tp"))):
+                cmd.state, cmd.updated_at = "unknown", now_ms()
+                cmd.result = {**body.evidence, "confirmation_violations": ["remainder_protection_mismatch"]}
+                event(db, acct, "command_unknown", {"reason": "remainder_protection_mismatch"},
+                      key=f"command:{cmd.id}:confirmation", command_id=cmd.id, plan_id=cmd.plan_id)
+                return
         if action == "modify":
             run = db.scalar(select(m.RuleRun).where(m.RuleRun.command_id == cmd.id))
             expected = run.evidence.get("expected_modification") if run else None
@@ -330,7 +435,8 @@ def receipt(db, acct, generation, body):
                 expiry_delta = (expected_expiration - fact.expiration) if fact.expiration is not None else None
                 # Some MT4 servers store pending expiry at minute precision.
                 # Earlier expiry is safe only within that known quantization window.
-                if expiry_delta is None or not 0 <= expiry_delta < 60_000:
+                if (expiry_delta is None or not 0 <= expiry_delta < 60_000) and not minute_early(
+                        acct.identity, expected_expiration, fact.expiration):
                     violations.append("pending_expiration_mismatch")
             if fact.order_type != cmd.payload["order_type"] or D(fact.lots) != D(cmd.payload["lots"]):
                 violations.append("opening_quantity_or_direction_changed")

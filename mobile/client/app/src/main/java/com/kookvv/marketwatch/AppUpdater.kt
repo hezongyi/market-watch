@@ -59,7 +59,7 @@ class AppUpdater(
                     } else {
                         state("available", "发现新版 ${manifest.versionName}")
                         dialog = AlertDialog.Builder(activity)
-                            .setTitle("更新守望 ${manifest.versionName}")
+                            .setTitle("更新 Market Watch ${manifest.versionName}")
                             .setMessage("${manifest.notes}\n\n下载大小：${(manifest.size / 1048576.0).let { "%.1f".format(it) }} MB")
                             .setPositiveButton("下载并安装") { _, _ -> download(manifest) }
                             .setNegativeButton("稍后", null).show()
@@ -135,7 +135,7 @@ class AppUpdater(
         val (file, _) = pending ?: return
         if (currentOrigin() != server) { pending = null; return }
         if (!activity.packageManager.canRequestPackageInstalls()) {
-            state("permission", "请允许守望安装更新，返回后继续安装")
+            state("permission", "请允许 Market Watch 安装更新，返回后继续安装")
             requestInstallPermission()
             return
         }

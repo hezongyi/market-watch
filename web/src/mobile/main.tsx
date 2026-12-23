@@ -1,6 +1,6 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter } from "react-router-dom";
+import { createBrowserRouter, RouterProvider } from "react-router-dom";
 import MobileApp from "./MobileApp";
 import "./controls.css";
 import "./mobile.css";
@@ -16,10 +16,10 @@ import "./logs.css";
 import "./alerts-controls.css";
 import "./trading/trading.css";
 
+const router = createBrowserRouter([{ path: "*", element: <MobileApp /> }], { basename: "/m" });
+
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <BrowserRouter basename="/m">
-      <MobileApp />
-    </BrowserRouter>
+    <RouterProvider router={router} />
   </React.StrictMode>,
 );

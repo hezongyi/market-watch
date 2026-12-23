@@ -17,15 +17,25 @@ WAITABLE = {
 }
 
 
+def require_single_entry(spec: PlanSpec):
+    """Admission only. Previously approved revisions keep their execution contract."""
+    if spec.split_entry or sum(
+        step.intent.action == "open" and step.module != "add" for step in spec.steps
+    ) > 1:
+        fail("SINGLE_ENTRY_REQUIRED", "拆票入场已关闭，请另建单票计划，分批退出可使用平仓规则")
+
+
 def mode(spec):
     if not spec.steps or spec.attached or spec.external or spec.positions:
         return None
     first = spec.steps[0]
     if first.intent.action != "open":
         return None
+    if first.condition.signal:
+        return "signal"
     if spec.split_entry:
         return "split"
-    if spec.schema_version == 1 and first.condition.capture:
+    if first.condition.capture:
         return "capture"
     if (spec.schema_version == 2 and first.module == "entry" and first.condition.kind == "immediate"
             and first.intent.order_type in {"buy_limit", "sell_limit", "buy_stop", "sell_stop"}):
@@ -45,14 +55,37 @@ def latest(db, row):
     return revision, PlanSpec.model_validate(revision.spec)
 
 
-def review(db, acct, row):
+def capture_estimate(db, acct, spec, step, at):
+    """Illustrate the current trigger without freezing a future signal or sizing."""
+    from .entry_signal import capture_sample
+    from .inputs import candle_capture_sample
+    from .order_target import budget_entry, contract
+
+    source = step.condition.capture
+    result = dict(step_id=step.id, module="entry", state="estimate", estimated_at=at)
+    try:
+        sample = capture_sample(step, contract(acct, step.intent), candle_capture_sample(db, source, at=at))
+        if sample["reference_end"] != sample["current_bar_start"]:
+            fail("ANALYSIS_INPUT_PENDING", "等待最新参考柱确认")
+        payload = {"price": sample["entry"], "sl": sample["initial_sl"]}
+        if source.trigger == "close":
+            payload["order_type"] = step.intent.order_type.split("_")[0]
+        result.update(reference_end=sample["reference_end"], price=payload["price"], stop=payload["sl"])
+        result.update(budget_entry(acct, spec, step, payload, at))
+    except CapabilityError as error:
+        result["estimate_unavailable"] = error.code
+    return result
+
+
+def review(db, acct, row, *, estimate=True):
     from .initial import validate
     from .order_target import contract
     from .service import demo_only_capture
 
     revision, spec = latest(db, row)
     kind = mode(spec)
-    result = dict(plan_id=row.id, version=row.version, digest=revision.digest, issues=[], steps=[], immediate=[],
+    from .portions import queue_review
+    result = dict(**queue_review(spec), plan_id=row.id, version=row.version, digest=revision.digest, issues=[], steps=[], immediate=[],
                   summary=revision.spec)
     try:
         if not kind or row.state != "draft" or row.approved_version is not None:
@@ -60,7 +93,11 @@ def review(db, acct, row):
         at = now_ms()
         if at >= (spec.entry_deadline or spec.expires_at):
             fail("ENTRY_DEADLINE", "已超过入场期限")
-        if kind in {"pending", "split"}:
+        if kind in {"pending", "split", "signal"}:
+            if kind == "signal":
+                from .entry_signal import next_close, require_admission
+                require_admission(db, acct, spec.steps[0])
+                result["next_close"] = next_close(db, spec.steps[0], at, spec.entry_deadline)
             validate(db, acct, spec, at, result, configuration_only=True)
             if kind == "split":
                 result["split_budget"] = {"status": "awaiting_snapshot"}
@@ -75,10 +112,29 @@ def review(db, acct, row):
             if demo_only_capture(acct, spec):
                 fail("DEMO_POLICY", "M1 回撤捕捉目前仅可用于模拟账户")
             first = spec.steps[0]
+            if first.condition.capture.trigger == "close":
+                from .entry_signal import next_close
+                result["next_close"] = next_close(db, first, at, spec.entry_deadline)
             rule = contract(acct, first.intent)
             if not Decimal(rule["lot_min"]) <= Decimal(first.intent.lots) <= Decimal(rule["lot_max"]):
                 fail("LOT_STEP", "手数上限超出合约范围")
+            if estimate and spec.schema_version == 2:
+                result["steps"].append(capture_estimate(db, acct, spec, first, at))
             for step in spec.steps[1:]:
+                if step.condition.scale:
+                    from .scale_review import review as scale_review
+                    result["steps"].append(scale_review(db,acct,spec,step,at))
+                    continue
+                from .boundaries import require
+                require(db, acct, step)
+                if trigger := step.condition.managed_exit:
+                    result["steps"].append(dict(step_id=step.id, module=step.module, state="deferred",
+                        trigger_kind=step.condition.kind, exit_condition=trigger.model_dump(exclude_none=True)))
+                    if (trigger.protection and trigger.protection.once_at == 1 and not trigger.protection.offset
+                            and trigger.protection.atr and Decimal(trigger.protection.atr)==Decimal("0.3")
+                            and first.condition.capture.protect_fill
+                            and first.condition.capture.timeframe==trigger.candle.timeframe):
+                        fail("DUPLICATE_PROTECTION","成交柱一次保护已在入场规则启用")
                 if (step.intent.position_step != first.id or step.intent.symbol != first.intent.symbol
                         or step.intent.rule_version != first.intent.rule_version or step.intent.price is not None
                         or step.intent.protection_policy != "bounded_risk_v1"
@@ -177,7 +233,8 @@ def approve(db, acct, q):
         fail("VERSION_CONFLICT", "计划已更新，请重新审阅")
     if row.approved_version == row.version and prepared(db, row):
         return plan_view(db, row)
-    check = review(db, acct, row)
+    require_single_entry(spec)
+    check = review(db, acct, row, estimate=False)
     if check["issues"]:
         error = check["steps"][-1]["error"]
         fail(check["issues"][0], error["message"])
@@ -186,7 +243,7 @@ def approve(db, acct, q):
     row.approved_version = row.version
     row.state = "approved"
     db.add(Preference(key=preference_key(row, row.version),
-                      value={"mode": mode(spec), "started_at": None}))
+                      value={"mode": mode(spec), "started_at": None, "pending_policy": "review_on_touch_v1"}))
     db.flush()
     event(db, acct, "plan_approved", {"version": row.version, "digest": revision.digest,
           "approved_by": "mobile-session", "approval_channel": "session_csrf"}, plan_id=row.id)
@@ -205,8 +262,27 @@ def start(db, acct, row, spec, preparation):
         fail("ENTRY_DEADLINE", "已超过入场期限")
     if row.state == "stopped" and db.scalar(select(m.Command.id).where(m.Command.plan_id == row.id).limit(1)):
         fail("RECONCILIATION_REQUIRED", "请先核对旧指令")
+    if spec.steps[0].condition.signal:
+        from .entry_signal import require_admission
+        require_admission(db, acct, spec.steps[0])
     if preparation.value["started_at"] is None:
+        from .entry_signal import next_close
+        next_close(db, spec.steps[0], at, spec.entry_deadline)
         preparation.value = {**preparation.value, "started_at": at}
+    elif row.state in {"paused_entries", "stopped"}:
+        from .entry_signal import next_close
+
+        first = spec.steps[0]
+        state = db.get(m.ConditionState, (row.id, row.approved_version, first.id))
+        if state:
+            evidence = state.evidence
+            if (evidence.get("status") == "needs_review" or any(evidence.get(key) for key in
+                    ("frozen_trigger", "triggered", "consumed", "filled", "ticket", "entry_skipped"))):
+                fail("RECONCILIATION_REQUIRED", "已有信号或执行记录，请先核对，不能重新触发")
+        next_close(db, first, at, spec.entry_deadline)
+        if state and (first.condition.signal or first.condition.capture):
+            state.evidence = {"status": "waiting", "cursor": at}
+        preparation.value = {**preparation.value, "resumed_at": at}
     row.state = "active"
     event(db, acct, "plan_control", {"control": "activate", "version": row.approved_version}, plan_id=row.id)
     return plan_view(db, row)

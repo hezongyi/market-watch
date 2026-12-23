@@ -1,0 +1,42 @@
+import { displayDecimal, money } from "./format";
+import { useEffect, useState } from "react";
+import { displayTime } from "../displayTime";
+import type { trading } from "./trading";
+
+export function entryEstimate(preview: Awaited<ReturnType<typeof trading.previewEntry>>) {
+  const first = preview.steps?.[0];
+  const dynamic = first?.estimated_at;
+  const unavailable = first?.estimate_unavailable;
+  return [
+    first?.lots && first.worst_risk && `预计 ${displayDecimal(first.lots, 2)} 手 · 风险 ${money(first.worst_risk)} USD`,
+    dynamic && first.reference_end && `参考柱收盘 ${displayTime(first.reference_end,true)}`,
+    dynamic && first.worst_risk && `按触发价估算于 ${displayTime(dynamic,true)}，执行时重算`,
+    unavailable && (["GROUP_RISK_LIMIT","RISK_LIMIT","ACCOUNT_RISK_LIMIT"].includes(unavailable)
+      ? "当前风险额度不足，暂无法入场" : "暂无法估算，执行前将重新核算"),
+    preview.next_close && `首次收盘 ${displayTime(preview.next_close,true)}`,
+  ].filter(Boolean).join(" · ");
+}
+
+export function useEntryRemaining(deadline?: number | null) {
+  const [,refresh] = useState(0);
+  useEffect(() => {
+    if (!deadline) return;
+    let timer: number;
+    function sync() {
+      clearTimeout(timer);
+      refresh(n => n+1);
+      const left = Number(deadline) - Date.now();
+      if (left > 0) timer = window.setTimeout(sync, (left-1) % (left>60000 ? 60000 : 1000) + 1);
+    }
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => { clearTimeout(timer); document.removeEventListener("visibilitychange", sync); };
+  },[deadline]);
+  if (!deadline) return "";
+  const ms = deadline-Date.now();
+  if (ms<=0) return "入场已截止";
+  if (ms<=60000) return `剩余 ${Math.ceil(ms/1000)} 秒`;
+  const minutes = Math.ceil(ms/60000);
+  const hours = Math.floor(minutes/60);
+  return ["剩余",hours && hours+" 小时",minutes%60 && minutes%60+" 分钟"].filter(Boolean).join(" ");
+}

@@ -30,21 +30,27 @@ export type Intent = { action: "open" | "modify" | "cancel" | "close"; symbol: s
   max_deviation: string; max_loss_usd: string };
 export type CaptureSource = { composite_id: string; revision_id: string; calendar: string };
 export type ExitLinePoint = { start: number; field: "open" | "high" | "low" | "close" | "price"; price: string };
-export type ManagedExitTrigger = { candle?: CaptureSource & { timeframe: "H4" | "D1" }; execute_at?: number;
+export type StopPolicy = {mode:"lock"|"cost"|"distance"|"candle"; start:"immediate"|"above"|"below"|"r";
+  lock_r?:string; distance?:string; once_at?:number; offset?:number; atr?:string};
+export type Boundary = {basis:"trend"|"price"|"sma9_v1";direction:"above"|"below";confirmation:"touch"|"cross"|"close"|"retest";
+  retest_bars?:number;price?:string;stop?:"entry"|"fixed"|"lock";target?:string};
+export type ManagedExitTrigger = { drawdown_r?:string; boundary?:Boundary; protection?:StopPolicy; candle?: CaptureSource & { timeframe: "H4" | "D1" }; execute_at?: number;
   after_bars?: number; below_r?: string; points?: ExitLinePoint[]; window_minutes?: number };
 type Watch = { next?: string; next_at?: number; current_sl?: string; status?: string; entry?: string; initial_sl?: string; lots?: string; reference_start?: number;
   trigger_bar_start?: number; ticket?: string; filled?: boolean; reason?: string; waiting_for?: string;
   protection_sl?: string; protection_status?: string; order_type?: string; expires_at?: number;
   cancelling?: boolean; cancel_command_id?: string };
-export type Step = { priority?:number; targets?:string[]; trigger?:string; exit_scope?:"selected_positions";
+export type Step = { exit_window_seconds?:number; exit_offset?:{base:string;multiplier:string;timeframe:"H4"|"D1";reference?:{atr:string;start:number;history_revision:string}}; portions?:number; defensive?:true; priority?:number; targets?:string[]; trigger?:string; exit_scope?:"selected_positions";
   target_lots?:Record<string,string>; retain_broker_tp?:boolean;
   requires_break_even?:boolean; rule_id?: string; module?: "entry" | "protection" | "add" | "exit"; id: string; after?: string;
-  condition?: { capture?: CaptureSource & { timeframe: string; max_chase_atr: string }; kind: string; source?: string; threshold?: string;
+  condition?: { scale?:import("./ScalePolicyEditor").Policy; exit_shape?:{seconds:number;scope?:"selected_positions";offset?:{multiplier:string;timeframe:"H4"|"D1"};timeframe?:"H4"|"D1";drawdown_r?:string;after_bars?:number;below_r?:string}; protection_shape?:{protection?:StopPolicy;boundary?:Boundary;timeframe?:"H4"|"D1"}; entry_shape?: {basis?:"price"|"trend"|"sma20_v1"; direction?:string; trigger?:string;
+    protect_fill?:boolean; timeframe:string; multiplier?:string; max_chase_atr:string; window_minutes?:number}; signal?: CaptureSource & { timeframe: string; direction: string; basis?: string; points?:ExitLinePoint[]; base?: string; multiplier?: string;
+    max_chase_atr: string; window_minutes: number; reference?: {atr:string;start:number} }; capture?: CaptureSource & { trigger?:string; protect_fill?:boolean; timeframe: string; max_chase_atr: string }; kind: string; source?: string; threshold?: string;
     managed_exit?:ManagedExitTrigger; drawing?: {alert_id: string; version: number; mode: string};
     dynamic?: {stop_buffer?: string; composite_id: string; revision_id: string; calendar: string; boundary: string; direction: string; root_policy: string } }; intent: Intent };
 export type Recipe = {template_id:string; version:number; name:string; body:{slots:string[]; steps:(Step & {dependency?:string;priority?:number})[]}};
 export type ManagementRules = { symbol:string; side:"buy"|"sell"; hours:number; rules:import("./PositionRules").Rule[] };
-export type Spec = { management_rules?:ManagementRules; idea?:string; group_external?:boolean; split_entry?:"broker_tp_v1";
+export type Spec = { pending_scale?:Step; management_rules?:ManagementRules; idea?:string; group_external?:boolean; split_entry?:"broker_tp_v1";
   template_source?: {template_id:string;version:number;instances?:string[][]};
   positions?:Record<string,string>; max_adds?:number; group_budget_usd?:string; add_deadline?:number;
   external?:Record<string,{ticket:string;symbol:string;expected_order_hash:string;lots_basis:"adoption";risk_basis:string;original_sl?:string}>;
@@ -52,13 +58,24 @@ export type Spec = { management_rules?:ManagementRules; idea?:string; group_exte
   schema_version?: number; attached?: {ticket:string; symbol:string}; title: string; entry_deadline?: number | null; expires_at: number; max_account_risk_usd: string; notify_ntfy?: boolean; steps: Step[] };
 export type Command = { id: string; step_id: string; state: string; result?: Record<string, unknown> | null; payload: Intent };
 export type ExitProgress = {ticket:string;state?:string;lots:string;close_lots?:string;confirmed?:boolean;command_id?:string};
-export type RuleFact = {price_places?:number; close_lots?:string; quantity_issue?:string; step_id:string;ticket?:string;position_id:string;module:string;state:string;label:string;entry:string;initial_sl?:string;
+export type PortionReview = {step_id:string;command_id:string;plan_id:string;version:number;ticket:string;lots:string;price:string;deadline:number;
+  max_spread:string;max_deviation:string;digest:string;number:number;reason:string;trigger:{observed_at:number}};
+export type RuleFact = {exit_window_seconds?:number;exit_offset?:Step["exit_offset"];exit_signal?:{execution_deadline?:number};
+  drawdown?:{peak_r?:string;exit_r?:string};defensive?:boolean;portion?:{number:number;count:number;verified_at:number;progress?:Record<"confirmed"|"pending"|"failed"|"unsent",string>};boundary?:{armed?:number;expired?:boolean};
+  price_places?:number; close_lots?:string; quantity_issue?:string; step_id:string;ticket?:string;position_id:string;module:string;state:string;label:string;entry:string;initial_sl?:string;
   trigger_kind?:string; exit_condition?:ManagedExitTrigger; current_tp?:string;
   targets?:ExitProgress[]; trail?:{state:string;bar_end?:number;stop?:string;previous_sl?:string;reason?:string};
   side:string;comparison:string;level:string;quote?:string;observed_at?:number;progress_r?:string;reason?:string;command_id?:string};
 export type ManualImpact = {impact_digest?:string;manual_impacts?:{step_id:string;ticket:string;manager_title:string;version:number;skipped:{module:string}[]}[]};
+type EntrySummary = {text:string; basis:string; side:string; symbol:string; timeframe?:string|null; trigger:string; deadline?:number|null};
+type AllocationAmounts = { baseline:string; confirmed:string; pending:string; remaining:string; other_closed:string; verified:boolean };
 export type Plan = {
-  entry_preparation?: { mode: "pending" | "capture" | "split"; started_at: number | null };
+  allocation?:AllocationAmounts & { historical?:boolean;count:number; completed:number; reserved:number; conditions:number;
+    members:(AllocationAmounts & {ticket:string;position_id:string;sl?:string|null;schedule:string[]})[] };
+  entry_summary?:EntrySummary|null;
+  approved_entry_summary?:EntrySummary|null;
+  account_id?: string;
+  entry_preparation?: { mode: "pending" | "capture" | "split" | "signal"; started_at: number | null };
   split_entries?: {step_id:string; lots:string; sl:string; tp?:string; state:string; ticket?:string; reason?:string}[];
   managed_positions?:{position_id:string;ticket:string;source_plan_id:string|null;original_lots:string;
     initial_sl?:string|null;risk_basis:string;
@@ -71,6 +88,10 @@ export type Plan = {
     history_truncated: boolean; quantity_difference: Record<string, string>; protection_conflicts: Record<string, unknown>;
     unmatched_tickets?: string[]; unresolved_commands: string[]; next_steps: string[] };
   spec: Spec; conditions?: { step_id: string; version: number; evidence: {
+    daily?:{target?:import("./scaleDisplay").ScaleTarget};once?:{target?:import("./scaleDisplay").ScaleTarget};repeat?:{target?:import("./scaleDisplay").ScaleTarget};
+    last_result?:{reason:string;at:number;target?:import("./scaleDisplay").ScaleTarget};
+    reference?:string; count?:number; used_lots?:string; reservation?:{lots:string;risk?:string;count:number}; partial?:{remaining:string}; command?:string; request?:{lots:string;risk:string};
+    pending?:{ticket:string;price:string}; last_fill?:{ticket:string;price:string;lots:string};
     ticket?:string; protection_status?:string; protection_sl?:string; breakout_atr?:string;
     breakout_bar?:{high?:string|number;start?:number;end?:number;source_confirmed?:boolean};
     protection_revision?:string|number; targets?:ExitProgress[];exit_triggered?:boolean; position_id?:string; transferred_to?:string; reason?: string; unavailable_at?: number; observed_at?: number; threshold?: string; source?: string } }[]; approved_spec: Spec | null; digest: string; commands: Command[] };
@@ -83,7 +104,7 @@ export type EquityPeriod = "30" | "3m" | "6m" | "year";
 export type EquityHistory = { series?:string; annual?: { peak: string; peak_at: number } | null; start: number; end: number; years: number[]; items: EquityDay[] };
 type DirectEntry = { enabled: boolean; risk_usd: string; account_risk_usd: string; current_risk_usd?: string | null;
   daily_limit: number; used: number; remaining: number; reset_at?: number };
-export type Account = { capture_sources?: Record<string, CaptureSource>; exit_sources?: Record<string, CaptureSource>; generation?: number; equity_risk?: EquityRisk; id: string; display_login?: string; enabled?: boolean; archive_first_year?: number | null; archive_account_ids?: string[]; archive_brokers?: string[]; identity: { broker: string; server: string; login: string; environment: string; currency: string };
+export type Account = { stop_indicators?:Record<string,string[]>; entry_indicators?:Record<string,string[]>; capture_sources?: Record<string, CaptureSource>; exit_sources?: Record<string, CaptureSource>; generation?: number; equity_risk?: EquityRisk; id: string; display_login?: string; enabled?: boolean; archive_first_year?: number | null; archive_account_ids?: string[]; identity: { broker: string; server: string; login: string; environment: string; currency: string };
   direct_entry?: DirectEntry;
   page?: { positions_total?:number;pending_total?:number;watching_total?:number;orders_total: number; history_total: number; plans_total: number; next_order_offset: number | null; next_history_offset: number | null; next_plan_offset: number | null };
   observed_at: number | null; blockers: string[]; plans: Plan[];
@@ -96,7 +117,9 @@ export type Account = { capture_sources?: Record<string, CaptureSource>; exit_so
     orders: Order[]; history?: Order[] } };
 export type TradingEvent = { id: string; kind: string; observed_at: number; occurred_at?: number; plan_id?: string; command_id?: string; payload: Record<string, unknown> };
 export type DirectOpenState = {
-  snapshot: Pick<Account["snapshot"], "instruments" | "quotes" | "usd_chf_quote" | "free_margin">;
+  snapshot: {references?: Account["snapshot"]["quotes"]} & Pick<Account["snapshot"], "instruments" | "quotes" | "usd_chf_quote" | "free_margin" | "captured_at" | "ea_online" | "broker_online">;
+  enabled?: boolean;
+  observed_at?: number | null;
   direct_entry: DirectEntry; limits: Record<string, { spread: string; deviation: string }>;
   blockers: string[]; command: Command | null; request_not_accepted?: boolean;
 };
@@ -128,7 +151,7 @@ export function accountMode(account: Account) {
 
 export const planPhases: Record<string, string> = { released:"已解除托管", transferred:"已转交", completed: "已完成", draft: "草稿", approved: "已批准", active: "管理中", paused_entries: "已暂停新增", expiring: "到期处理中", expired: "已到期", stopped: "管理已停止", archived: "已归档" };
 export const blockerLabels: Record<string, string> = { RESULT_UNKNOWN: "存在未知结果，请用 MT4 核对", ACCOUNT_DISABLED: "账户尚未启用", BRIDGE_OFFLINE: "桥接离线", SNAPSHOT_STALE: "账户状态已过期", EA_ONLINE: "EA 离线", BROKER_ONLINE: "券商离线", TRADING_ALLOWED: "终端交易许可关闭", COMPLETE: "账户遍历不完整", SNAPSHOT_ERRORS: "终端读取异常", DEMO_ONLY: "仅允许模拟账户" };
-export const eventLabels: Record<string, string> = { position_closed_by_broker:"券商已确认全部平仓", group_exit_started:"整组退出已开始", rule_skipped:"已跳过冲突动作", management_released:"已解除托管", position_received:"已接管持仓", position_transferred:"持仓已转交", handoff_completed:"交接完成", plan_applied: "已批准并应用修改", plan_completed: "计划已完成", capture_protected: "保护止损已确认", capture_protection_noop: "保留原止损", equity_reference_changed: "年度回撤基准已更新", equity_entries_paused: "年度回撤触线，已暂停开仓", equity_entries_resumed: "已手动恢复开仓", plan_reactivated: "计划重新激活", execution_enabled: "账户交易已开启", execution_disabled: "账户交易已关闭", entry_skipped: "手数不足，已跳过入场", broker_exit_observed: "已见平仓记录，余量待核对", protection_changed: "券商保护异常，已暂停新增风险", broker_entry_filled: "挂单已成交", broker_ticket_closed: "券商历史已平仓", broker_partial_exit: "券商历史分批平仓", broker_order_cancelled: "券商历史挂单已撤销", command_accepted: "指令已受理", command_dispatched: "指令已发送", command_unknown: "交易结果未知", command_succeeded: "券商已确认", command_rejected: "交易已拒绝", command_expired: "指令已过期", bridge_receipt: "终端回报", management_blocked: "管理已停止", management_triggered: "管理条件触发", plan_saved: "计划已保存", plan_approved: "计划已批准", plan_control: "计划控制", plan_expired: "计划已到期", plan_archived: "计划已归档", expiry_cancel_skipped: "到期核对：入场已非挂单" };
+export const eventLabels: Record<string, string> = { scale_updated:"加仓状态更新", scale_fill_extended:"加仓成交量已核实", position_closed_by_broker:"券商已确认全部平仓", group_exit_started:"整组退出已开始", rule_skipped:"已跳过冲突动作", management_released:"已解除托管", position_received:"已接管持仓", position_transferred:"持仓已转交", handoff_completed:"交接完成", plan_applied: "已批准并应用修改", plan_completed: "计划已完成", capture_protected: "保护止损已确认", capture_protection_noop: "保留原止损", equity_reference_changed: "年度回撤基准已更新", equity_entries_paused: "年度回撤触线，已暂停开仓", equity_entries_resumed: "已手动恢复开仓", plan_reactivated: "计划重新激活", execution_enabled: "账户交易已开启", execution_disabled: "账户交易已关闭", entry_skipped: "手数不足，已跳过入场", broker_exit_observed: "已见平仓记录，余量待核对", protection_changed: "券商保护异常，已暂停新增风险", broker_entry_filled: "挂单已成交", broker_ticket_closed: "券商历史已平仓", broker_partial_exit: "券商历史分批平仓", broker_order_cancelled: "券商历史挂单已撤销", command_accepted: "指令已受理", command_dispatched: "指令已发送", command_unknown: "交易结果未知", command_succeeded: "券商已确认", command_rejected: "交易已拒绝", command_expired: "指令已过期", bridge_receipt: "终端回报", management_blocked: "管理已停止", management_triggered: "管理条件触发", plan_saved: "计划已保存", plan_approved: "计划已批准", plan_control: "计划控制", plan_expired: "计划已到期", plan_archived: "计划已归档", expiry_cancel_skipped: "到期核对：入场已非挂单" };
 export const phases: Record<string, string> = { accepted: "已受理", dispatched: "已发送，等待终端", executing: "终端处理中",
   succeeded: "券商已确认", rejected: "已拒绝", unknown: "结果未知，请用 MT4 核对", expired: "已过期" };
 export const actions: Record<string, string> = { open: "开仓 / 挂单", modify: "修改订单", cancel: "撤销挂单", close: "平仓" };
@@ -146,6 +169,7 @@ export class TradingSession {
   constructor(readonly profile?: Profile) {}
   readonly readings = new Map<string, EquityReading>();
   readonly pendingAmendments = new Map<string, PendingAmendment>();
+  readonly planDetails = new Map<string, Plan>();
 
   async recoverAmendment(key: string) {
     if (!this.profile || this.pendingAmendments.has(key)) return this.pendingAmendments.get(key);
@@ -197,7 +221,7 @@ export class TradingSession {
   }
 }
 
-export type PendingAmendment = {draft: Plan; review: AmendmentReview; key: string};
+export type PendingAmendment = {draft: Plan; review: AmendmentReview; key: string; routeKey?: string};
 
 export const trading = {
   history: (accountId: string, period: EquityPeriod, year: number, signal: AbortSignal, accountIds?: string[]) => {
@@ -241,9 +265,13 @@ export const trading = {
     api<Plan>(`/trading/plans/${encodeURIComponent(p.id)}/apply`, { account_id, plan_id: p.id, version: p.version,
       confirm_entry,approved_version: p.approved_version ?? 0, digest: p.digest, review_digest, idempotency_key: key }),
   previewEntry: (account_id: string, plan_id: string) =>
-    api<{version: number; digest: string; issues: string[]; split_budget?:SplitBudget; steps?: {error?: {message: string}}[]}>("/trading/preview-entry", {account_id, plan_id}),
+    api<{exit_queue?:AmendmentReview["exit_queue"];plan_id: string; version: number; digest: string; issues: string[]; next_close?: number; split_budget?:SplitBudget; steps?: {lots?:string; worst_risk?:string; estimated_at?:number; reference_end?:number; estimate_unavailable?:string; error?: {message: string}}[]}>("/trading/preview-entry", {account_id, plan_id}),
   approveEntry: (account_id: string, p: Plan, idempotency_key: string) =>
     api<Plan>("/trading/approve-entry", {account_id, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key}),
+  reviewPortion:(account_id:string,p:Plan,step_id:string,command_id:string)=>api<PortionReview>("/trading/portion-review",
+    {account_id,plan_id:p.id,version:p.version,step_id,command_id}),
+  retryPortion:(account_id:string,{plan_id,version,step_id,command_id,deadline,price,digest}:PortionReview,idempotency_key:string)=>
+    api<{command_id:string}>("/trading/portion-retry",{account_id,plan_id,version,step_id,command_id,deadline,price,digest,idempotency_key}),
   approve: (account_id: string, p: Plan, key: string,impact_digest?:string) => api<Plan>("/trading/approve", { account_id,impact_digest, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key: key }),
   submit: (account_id: string, p: Plan, step_id: string, key: string) => api<Command>("/trading/commands", { account_id, plan_id: p.id, version: p.approved_version || p.version, step_id, idempotency_key: key }),
   control: (account_id: string, p: Plan, control: string, key: string, archive_reason?: "reviewed" | "voided") => api<Plan>("/trading/control", {
@@ -289,14 +317,17 @@ export type SplitBudget = { status:"estimated" | "awaiting_snapshot"; initial_ri
   account_risk_usd?:string; margin?:string; currency?:string };
 
 export type AmendmentReview = {
+  exit_queue?:{remaining_portions?:number|null;maximum:number;rules:{step_id:string;targets:number;ahead:number;commands:number;seconds:number;default_seconds:number;suggested_seconds:number;
+    source:string;max_spread:string;max_deviation:string}[]};
   group_external?:boolean;
   issues: string[]; digest: string; review_digest: string; version: number; approved_version: number|null;
   holdings?: Record<string,{ticket:string;lots:string;sl:string;tp:string;entry:string;basis:string;initial_sl:string|null;
     from_plan:string|null;prior:{step_id:string;state:string;module?:string;group_exit?:boolean;targets?:ExitProgress[]}[];issue?:string}>;
   ticket: string; lots: string; entry: string; initial_sl: string; immediate: string[];
   removed?: string[];
-  steps: {alias?:string;worst_risk?:string;group_risk?:string;account_risk?:string;available?:string;
-    requires_break_even?:boolean;original_fraction?:string;targets?:{alias:string;future?:boolean;ticket?:string;lots?:string; remaining_lots?:string; entry?:string; stop?:string; current_tp?:string;requires_broker_tp_clear?:string}[];
+  steps: {allocation_change?:{count:number;retired:string[]};scope_change?:{previous_count:number;count:number;previous_lots:string;lots:string;added:string[];reference?:string};
+    alias?:string;worst_risk?:string;group_risk?:string;account_risk?:string;available?:string;
+    requires_break_even?:boolean;original_fraction?:string;targets?:{alias:string;schedule?:string[];reset?:{previous:number;count:number;closed:string;remaining:string};future?:boolean;ticket?:string;lots?:string; remaining_lots?:string; entry?:string; stop?:string; current_tp?:string;requires_broker_tp_clear?:string}[];
     step_id: string; state: string; module: string; lots?: string; side?: string; comparison?: string; level?: string; stop?: string; change?: string;
     tp?:string;current_tp?:string;remaining_lots?:string;trigger_kind?:string;exit_condition?:ManagedExitTrigger}[];
 };

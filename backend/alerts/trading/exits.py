@@ -1,6 +1,7 @@
 """Resolve approved shares against broker minimums, including the resulting remainder."""
 
-from decimal import ROUND_DOWN, Decimal
+from decimal import Decimal
+from fractions import Fraction
 
 from .domain import fail
 
@@ -16,7 +17,7 @@ def fixed_lots(amount, remaining, rule):
 
 def fractional_lots(original, remaining, intent, rule):
     step, minimum = Decimal(rule["lot_step"]), Decimal(rule["lot_min"])
-    part = ((original * Decimal(intent.original_fraction)) / step).to_integral_value(rounding=ROUND_DOWN) * step
+    part = (Fraction(original) * Fraction(intent.original_fraction) // Fraction(step)) * step
     rest = remaining - part
     if part < minimum or rest < 0 or (rest and (rest < minimum or rest % step)):
         if intent.small_share_policy == "close_remaining" and remaining >= minimum and not remaining % step:
@@ -31,7 +32,10 @@ def check_exit_sizes(spec, entry, lots, rule):
         intent = step.intent
         if intent.action != "close" or (entry not in step.targets and intent.position_step != entry):
             continue
-        if intent.original_fraction and remaining:
+        if step.portions:
+            from .portions import quantities
+            quantities(lots, step.portions, rule)
+        elif intent.original_fraction and remaining:
             remaining -= fractional_lots(lots, remaining, intent, rule)
         elif amount := step.target_lots.get(entry) if step.targets else intent.lots:
             remaining -= fixed_lots(Decimal(amount), remaining, rule)
