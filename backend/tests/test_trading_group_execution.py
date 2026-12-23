@@ -623,3 +623,40 @@ def test_group_partial_waits_for_tighter_protection(database,account_id,tmp_path
         run=db.scalar(select(m.RuleRun).where(m.RuleRun.command_id.is_(None)))
         assert run.evidence["reason"]=="REDUCTION_PRIORITY"
     terminal.close()
+
+
+@pytest.mark.parametrize("delta", [-1, 0, 1])
+@pytest.mark.parametrize("boundary", ["add_deadline", "expires_at"])
+def test_workflow_holding_deadlines(database, account_id, tmp_path, monkeypatch, delta, boundary):
+    from types import SimpleNamespace
+
+    from alerts import storage
+
+    terminal = MockTerminal(tmp_path / "boundary.db", snapshot().model_dump())
+    try:
+        q = arm(database, account_id, terminal)
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            plan = db.get(m.Plan, q.plan_id)
+            approved = db.get(m.Revision, (plan.id, plan.approved_version))
+            at = approved.spec[boundary] + delta
+            monkeypatch.setattr(storage, "datetime", SimpleNamespace(
+                now=lambda tz: SimpleNamespace(timestamp=lambda: (at+0.1)/1000)))
+            assert now_ms() == at
+            acct.observed_at = at
+            quote(acct, "1.09610")
+            acct.snapshot["captured_at"] = at
+            from alerts import runtime_health as health
+
+            for role in health.TRADING_ROLES:
+                heartbeat = db.get(storage.Preference, health.key(role))
+                heartbeat.value = dict(heartbeat.value, checked_at=at, last_success_at=at)
+            db.flush()
+            management.tick(db, acct)
+            db.flush()
+            commands = list(db.scalars(select(m.Command)))
+            assert len(commands) == (3 if boundary == "add_deadline" and delta < 0 else 2)
+            assert (plan.state == "expired") == (boundary == "expires_at" and delta >= 0)
+            assert db.scalar(select(m.Position)).status == "open"
+    finally:
+        terminal.close()

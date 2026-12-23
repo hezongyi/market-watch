@@ -926,3 +926,17 @@ def test_cancel_rejection_before_fill_snapshot(database, account_id, tmp_path):
             assert len([c for c in db.scalars(select(m.Command)) if c.payload["action"]=="open"])==1
     finally:
         terminal.close()
+
+
+@pytest.mark.parametrize("delta", [-1, 0, 1])
+def test_workflow_unsent_entry_deadline(database, account_id, delta):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        body = pending_spec()
+        draft = prepare_deferred(db, acct, body)
+        row = db.get(m.Plan, draft["id"])
+        expired = entry_preparation.expire_unsent(
+            db, acct, row, s.PlanSpec.model_validate(body), body["entry_deadline"] + delta)
+        assert expired == (delta >= 0)
+        assert row.state == ("expired" if delta >= 0 else "approved")
+        assert not db.scalar(select(m.Command))
