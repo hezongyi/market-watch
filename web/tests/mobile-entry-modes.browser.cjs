@@ -50,9 +50,10 @@ const savedPlanBody = () => ({
       verified:true,other_closed:'0',sl:'1.08',schedule:['0.10','0.10','0.10']},
       {ticket:'20',position_id:'b',baseline:'0.40',confirmed:'0.13',remaining:'0.27',pending:'0',
       verified:true,other_closed:'0',sl:'1.09',schedule:['0.13','0.13','0.14']}]}}:{}),
-  approved_spec: null, broker_review: {orders: [], history: [], next_steps: [], protection_conflicts: {},
+  broker_review: {orders: [], history: [], next_steps: [], protection_conflicts: {},
     unresolved_commands: [], quantity_difference: {}},
 });
+let unavailable = false;
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   let raw = '';
@@ -63,6 +64,7 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify(value));
   };
   if (url.pathname.startsWith('/api/')) requests.push({path: url.pathname, query: Object.fromEntries(url.searchParams), method: req.method, body});
+  if (unavailable && url.pathname.startsWith('/api/trading/')) return json({},503);
   if (freshHoldings && url.pathname.startsWith('/api/trading/')) {
     account.observed_at = account.snapshot.captured_at = Date.now();
   }
@@ -121,7 +123,7 @@ const server = http.createServer(async (req, res) => {
       rows:[{lots:'0.02',price:'1.101',sl:'1.098',before:{giveback:'6'},after:{average:'1.100',lots:'0.03',giveback:'12',risk:'11',after:'-6',stopped:'-11'},remaining:'19'}]});
   }
   if (url.pathname === '/api/trading/preview-entry') {
-    const activation = savedPlan.spec.steps[0].condition?.capture && !process.env.MOBILE_PROTECTION_REOPEN ? {enabled:true,token:'review',expires:Date.now()+300000} : undefined;
+    const activation = process.env.MOBILE_START_RECOVERY || (savedPlan.spec.steps[0].condition?.capture && !process.env.MOBILE_PROTECTION_REOPEN) ? {enabled:true,token:'review',expires:Date.now()+300000} : undefined;
     if (savedPlan.spec.split_entry) return json({issues: [], version:1, digest:'a'.repeat(64),
       split_budget:{status:'estimated', initial_risk_usd:'11.50', account_risk_usd:'25.50', margin:'50', currency:'USD'}});
     return json({activation,plan_id:'plan-entry', issues: [], version: 1, approved_version: null, digest: 'a'.repeat(64),
@@ -140,6 +142,13 @@ const server = http.createServer(async (req, res) => {
     const steps = spec.steps.map(step => ({step_id: step.id, module: step.module,
       alias: step.intent.position_step ?? step.trigger, state: 'waiting', side: 'Bid', comparison: '≥', level: '1.10100'}));
     return json({...savedPlanBody(), issues: [], holdings, steps, immediate: [], review_digest: 'c'.repeat(64)});
+  }
+  if (process.env.MOBILE_START_RECOVERY && url.pathname.endsWith('/approve-and-start')) return json({},503);
+  if (process.env.MOBILE_START_RECOVERY && url.pathname.endsWith('/requests/lookup')) {
+    savedPlan.state='active';
+    savedPlan.approved_version=1;
+    account.plans=[savedPlanBody()];
+    return json({found:true});
   }
   if (url.pathname.endsWith('/approve-and-start') || url.pathname === '/api/trading/approve-entry' || url.pathname === '/api/trading/control') {
     const start = url.pathname.endsWith('/control') || url.pathname.endsWith('/approve-and-start');
@@ -180,6 +189,7 @@ const server = http.createServer(async (req, res) => {
   if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
   if (!fs.existsSync(file) && url.pathname.startsWith('/m')) file = path.join(dist, 'm/index.html');
   if (!file.startsWith(dist + path.sep) || !fs.existsSync(file)) { res.writeHead(404); return res.end(); }
+  if(process.env.MOBILE_WORKFLOW_CACHE && /\.(js|css)$/.test(file)) res.setHeader('Cache-Control','public,max-age=3600');
   res.writeHead(200, {'Content-Type': {'.js': 'application/javascript', '.css': 'text/css', '.html': 'text/html'}[path.extname(file)] || 'application/octet-stream'});
   res.end(fs.readFileSync(file));
 });
@@ -208,6 +218,35 @@ const server = http.createServer(async (req, res) => {
     const overviewTab = page.getByRole('tab', {name: '概览', exact: true});
     const plansTab = page.getByRole('tab', {name: '计划', exact: true});
     const createPlan = page.getByRole('button', {name: '新建交易计划', exact: true});
+    if (process.env.MOBILE_WORKFLOW_CACHE) {
+      await expect(overviewTab).toBeVisible();
+      await expect(page.getByText('71028456').first()).toBeVisible();
+      await page.waitForFunction(async()=> (await indexedDB.databases()).length>0);
+      unavailable = true;
+      for(let run=0;run<3;run++){
+        const samples=[];
+        for(let i=0;i<Number(process.env.MOBILE_WORKFLOW_CACHE);i++){
+          const switchTab=!!process.env.MOBILE_CACHE_SWITCH;
+          if (switchTab) {
+            await page.getByRole('link',{name:'更多',exact:true}).click();
+            await expect(overviewTab).toHaveCount(0);
+          } else await page.reload({waitUntil:'commit'});
+          samples.push(await page.evaluate(async switchTab=>{
+            const start=switchTab ? performance.now() : 0;
+            if(switchTab) document.querySelector('a[href="/m/trading"]').click();
+            while(!document.body?.innerText.includes('71028456')) {
+              if(performance.now()-start>3000) throw new Error('no cached trading account');
+              await new Promise(requestAnimationFrame);
+            }
+            await new Promise(requestAnimationFrame);
+            return performance.now()-start;
+          },switchTab));
+        }
+        samples.sort((a,b)=>a-b);
+        console.log('cache ms',samples.length,samples[Math.floor(samples.length/2)],samples[Math.ceil(samples.length*.95)-1],samples.at(-1));
+      }
+      return;
+    }
     if(process.env.MOBILE_LIBRARY_ONLY){
       const spec={title:'示例计划',steps:templates[0].body.steps,expires_at:now+600000};
       account.plans=[{...savedPlanBody(),spec,approved_spec:spec,approved_version:1,state:'active'}];
@@ -350,6 +389,21 @@ const server = http.createServer(async (req, res) => {
       await page.reload();
       await plansTab.tap();
       await page.getByRole('button',{name:/待批准/}).click();
+      if (process.env.MOBILE_START_RECOVERY) {
+        const activate=page.getByRole('button',{name:'批准并启动值守',exact:true});
+        await activate.click();
+        await expect(page.getByText(/启动结果待核对/).first()).toBeVisible();
+        await page.reload();
+        await activate.click();
+        await expect(activate).toHaveCount(0);
+        const starts=requests.filter(r=>r.path.endsWith('/approve-and-start'));
+        const checks=requests.filter(r=>r.path.endsWith('/requests/lookup'));
+        assert.equal(starts.length,1);
+        assert.equal(checks.length,1);
+        assert.deepEqual(checks[0].body,starts[0].body);
+        console.log('Lost activation response and reload recovered by original key');
+        return;
+      }
       await expect(page.getByRole('button',{name:'批准计划',exact:true})).toBeEnabled();
       if(process.env.MOBILE_ALLOCATION_ONLY){
         const summary=page.getByLabel('分批退出汇总');
