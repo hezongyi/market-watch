@@ -569,11 +569,14 @@ def test_active_chart_revision_switch_never_retargets_running_rule(database, mon
 
 
 def test_pure_capabilities_and_authenticated_fixed_creation_geometry_judgments(database, monkeypatch):
-    from alerts import api
+    from alerts import api, storage
     from fastapi.testclient import TestClient
 
     ident, composite, revision, seam, stamp = armed(database, monkeypatch)
     monkeypatch.setattr("alerts.chart_alert_service.now_ms", lambda: stamp)
+    with database.begin() as db:
+        if db.get(storage.Preference, "oms.minimum_workflow_format") is None:
+            db.add(storage.Preference(key="oms.minimum_workflow_format", value={"minimum": 1}))
     api.app.dependency_overrides[api.authenticated] = lambda: "test"
     try:
         with TestClient(api.app) as client:

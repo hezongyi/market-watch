@@ -14,7 +14,7 @@ from alembic.operations import Operations
 from alerts import provider_cache as cache
 from alerts import provider_chart as upstream
 from alerts import storage
-from alerts.storage import Preference, ProviderBar, ProviderDataset
+from alerts.storage import ProviderBar, ProviderDataset
 from sqlalchemy import create_engine, event, func, inspect, select, text
 from sqlalchemy.orm import sessionmaker
 from test_provider_cache import META, page
@@ -45,8 +45,6 @@ def provider_pg(monkeypatch):
     )
     storage.Base.metadata.create_all(isolated)
     factory = sessionmaker(isolated, expire_on_commit=False)
-    with factory.begin() as db:
-        db.add(Preference(key="oms.minimum_workflow_format", value={"minimum": 1}))
     monkeypatch.setattr(storage, "Session", factory)
     try:
         yield factory, isolated
