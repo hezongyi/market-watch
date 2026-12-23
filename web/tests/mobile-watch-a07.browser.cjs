@@ -328,7 +328,7 @@ const server = http.createServer(async (req, res) => {
             }));
             assert(contained, 'large text and third identity line stay within their own watch row');
           }
-          assert(Math.abs(parseFloat(actual.price.fontSize) - font * 15/14) < 0.01);
+          assert(Math.abs(parseFloat(actual.price.fontSize) - font * 16/14) < 0.01);
           await expect(page.locator('.mobile-watch-price strong').first()).toHaveText('+0.69%');
           await expect(page.locator('.mobile-watch-last-price').nth(1)).toHaveText('1.08420');
           await expect(page.locator('.mobile-spark-previous-close')).toHaveCount(5);
@@ -336,11 +336,11 @@ const server = http.createServer(async (req, res) => {
           assert(referencePositions.every(y=>y>=4&&y<=46),'reference price stays in the adaptive vertical domain');
           assert(referencePositions.some(y=>y!==24),'reference price is not pinned to the center line');
           if (font === 14) {
-            assert.equal(actual.row.height, 72);
-            assert.equal(await page.locator('.mobile-spark').first().evaluate(el=>el.getBoundingClientRect().height),50,'sparkline gains vertical space while the watch row stays 72px');
+            assert.equal(actual.row.height, 75);
+            assert.equal(await page.locator('.mobile-spark').first().evaluate(el=>el.getBoundingClientRect().height),50,'sparkline gains vertical space while the watch row stays 75px');
             const secondarySizes = await page.locator('.mobile-watch-description, .mobile-watch-origin').evaluateAll(els=>els.map(el=>parseFloat(getComputedStyle(el).fontSize)));
             assert(secondarySizes.length && secondarySizes.every(size=>Math.abs(size-11)<0.01),'Chinese descriptions and source labels use 11px secondary text');
-            assert.equal(actual.header.height, 64);
+            assert.equal(actual.header.height, 60);
             const fixedColumns = await page.locator('.mobile-watch-row').evaluateAll(rows => rows.map(row => {
               const bounds = selector => row.querySelector(selector).getBoundingClientRect();
               const symbol=bounds('.mobile-watch-symbol'), chart=bounds('.mobile-spark'), price=bounds('.mobile-watch-price');
@@ -350,9 +350,9 @@ const server = http.createServer(async (req, res) => {
               });
               return {left:symbol.width,right:price.width,chart:chart.width,fitted,contained};
             }));
-            assert(fixedColumns.every(row => Math.abs(row.left-71.4)<0.1 && Math.abs(row.right-67.2)<0.1 && row.fitted && row.contained), 'fixed columns fit long code and quote without stealing chart width: '+JSON.stringify(fixedColumns));
+            assert(fixedColumns.every(row => Math.abs(row.left-81.2)<0.1 && Math.abs(row.right-79.1)<0.1 && row.fitted && row.contained), 'fixed columns fit long code and quote without stealing chart width: '+JSON.stringify(fixedColumns));
             assert(Math.max(...fixedColumns.map(row=>row.chart))-Math.min(...fixedColumns.map(row=>row.chart))<0.1);
-            assert(fixedColumns.every(row => row.chart >= width-182.7), 'chart has more space at both phone widths');
+            assert(fixedColumns.every(row => row.chart >= width-208.4), 'chart has more space at both phone widths');
             const priceStyle = await page.locator('.mobile-watch-last-price').first().evaluate(el => ({
               color:getComputedStyle(el).color,pips:getComputedStyle(el.querySelector('b')).color,
               weight:getComputedStyle(el).fontWeight,pipWeight:getComputedStyle(el.querySelector('b')).fontWeight
@@ -376,7 +376,7 @@ const server = http.createServer(async (req, res) => {
               const price = row.querySelector('.mobile-watch-price').getBoundingClientRect();
               return {symbolHeight:symbol.height,sparkHeight:spark.height,centers:[symbol.y+symbol.height/2,spark.y+spark.height/2,price.y+price.height/2]};
             });
-            assert(alignment.symbolHeight <= 55, 'compact identity stays inside the 72px row');
+            assert(alignment.symbolHeight <= 55, 'compact identity stays inside the 75px row');
             assert(Math.max(...alignment.centers)-Math.min(...alignment.centers)<1,'all three columns vertically centered');
           }
           assert(Math.abs(actual.nav.y + actual.nav.height - height) < 1);

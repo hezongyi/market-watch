@@ -10,7 +10,7 @@ import {
   useState,
 } from "react";
 import {
-  ChevronDown,
+  ArrowUpDown, ChevronDown,
   ChevronRight,
   Activity,
   RefreshCw,
@@ -243,13 +243,14 @@ function Spark({
             <path
               d={path.line}
               stroke="currentColor"
-              strokeWidth="1.2"
+              strokeWidth="1.35"
               strokeOpacity=".72"
               strokeLinejoin="round"
               strokeLinecap="round"
               fill="none"
               vectorEffect="non-scaling-stroke"
             />
+            {!cached && !previousSession && i === paths.length-1 && quote && <circle cx={path.end[0]} cy={path.end[1]} r="2.2" fill="currentColor" />}
           </g>
         ))}
       </svg>
@@ -277,7 +278,7 @@ const WatchRow = memo(function WatchRow({ ticker, quote, item, sparkState, onlin
   const identity = compactIdentity(ticker, quote);
   const displayCode = code(ticker, quote);
   const displayPrice = formatWatchPrice(price, value?.display_precision, displayCode);
-  const priceParts = watchPriceParts(displayPrice);
+  const priceParts = /^(?:[A-Z]{6}|[A-Z]{3}\/[A-Z]{3})$/.test(displayCode) && !/^(BTC|ETH)/.test(displayCode) ? watchPriceParts(displayPrice) : {prefix:displayPrice,focus:"",tail:""};
   const displayChange = typeof change === "number" ? `${change >= 0 ? "+" : ""}${change.toFixed(2)}%` : "—";
   return (
     <Button variant="plain"
@@ -404,13 +405,54 @@ export default function WatchPage({
     epoch = useRef(0),
     quotesEpoch = useRef(0);
   const content = watchContent(preference);
-  const symbols = useMemo(
+  const [sorting,setSorting]=useState(false);
+  const [mode,setMode]=useState(0);
+  const [rank,setRank]=useState<string[]>([]);
+  const [sortRun,setSortRun]=useState(0);
+  const tabs=useRef<HTMLDivElement>(null);
+  const groups=[{id:"",title:"全部",symbols:allSymbols(content)},...content.lists];
+  const choose=(id:string)=>{
+    setGroup(id);
+    void writeSnapshot(profile,"watch-group",id).catch(()=>report("分组选择未记住"));
+  };
+  useLayoutEffect(()=>{
+    const el=tabs.current?.querySelector<HTMLElement>('[aria-pressed=true]');
+    if(el && visible) el.scrollIntoView({block:"nearest",inline:"nearest"});
+  },[group,visible,preference]);
+  const swipe=useRef<{x:number;y:number}|null>(null);
+  const manual = useMemo(
     () =>
       group
         ? content.lists.find((row) => row.id === group)?.symbols || []
         : allSymbols(content),
     [preference, group],
   );
+  const manualKey=JSON.stringify(manual);
+  useEffect(()=>{
+    setRank([]);
+    if(!mode || !visible) return;
+    const controller=new AbortController();
+    const values={...currentQuotes.current};
+    async function sort(){
+      if(online && connection) for(let start=0;start<manual.length;start+=100){
+        try{
+          const rows=await api<Quote[]>("/market-data/quotes",{symbols:manual.slice(start,start+100),client:connection.client,snapshot_only:true},controller.signal);
+          for(const row of rows) values[row.n]=row;
+        }catch{if(controller.signal.aborted)return;}
+      }
+      const score=(id:string)=>{
+        const q=values[id],change=q?.v?.chp;
+        return q?.s!=="ok" || !Number.isFinite(change) || (q.v.fetch_status && q.v.fetch_status!=="ok") ? -Infinity : mode===3?Math.abs(change):mode===2?-change:change;
+      };
+      if(!controller.signal.aborted)setRank([...manual].sort((a,b)=>score(b)-score(a)));
+    }
+    void sort();
+    return ()=>controller.abort();
+  },[manualKey,group,mode,sortRun,refreshSerial,visible,online,connection]);
+  const symbols=useMemo(()=> {
+    const order=new Map(rank.map((id,i)=>[id,i]));
+    return !mode || !rank.length?manual:[...manual].sort((a,b)=>(order.get(a)??Infinity)-(order.get(b)??Infinity));
+  },[manual,rank,mode]);
   const rowKey = JSON.stringify(visibleRows),
     symbolsKey = JSON.stringify(symbols);
   useEffect(() => {
@@ -896,6 +938,7 @@ export default function WatchPage({
       setBusy(false);
     }
   }
+  const sortButton=<HeaderIconButton icon={ArrowUpDown} label="临时排序" active={!!mode} onClick={()=>setSorting(true)}/>;
   const editing = draft || content.lists;
   const cacheStatus =
     loaded &&
@@ -908,27 +951,21 @@ export default function WatchPage({
     <section hidden={!visible} className="mobile-watch mobile-controls">
       <WatchOverlaysProvider>
       <header className="mobile-watch-title">
-        <Button variant="plain"
-          className="mobile-group-button"
-          aria-label="选择自选分组"
-          aria-haspopup="dialog"
-          aria-expanded={sheet === "groups"}
-          onClick={() => setSheet("groups")}
-        >
-          <span>
-            自选
-            {group && (
-              <small>
-                {content.lists.find((row) => row.id === group)?.title}
-              </small>
-            )}
-          </span>
-          <ChevronDown aria-hidden="true" />
-        </Button>
+        <strong>自选</strong>
         <div className="mobile-header-actions">
+          {content.lists.length<=1 && sortButton}
+          <HeaderIconButton icon={SlidersHorizontal} label="管理自选" onClick={()=>{setManageTab("symbols");setSheet("manage")}}/>
           <SymbolAddButton label="添加自选" expanded={searching} onClick={() => setSearching(true)} />
         </div>
       </header>
+      {content.lists.length>1 && <div className="wa-bar">
+        <div ref={tabs} className="wa-tabs">{groups.map(row=><Button key={row.id} variant="plain" aria-pressed={group===row.id} onClick={()=>choose(row.id)}><span>{row.title}</span><small>{row.symbols.length}</small></Button>)}</div>
+        {content.lists.length>3 && <HeaderIconButton icon={ChevronDown} label="选择自选分组" onClick={()=>setSheet("groups")}/>}
+        {sortButton}
+      </div>}
+      <MobileSheet title="临时排序" open={sorting} close={()=>setSorting(false)}>
+        <div className="wa-card">{["手动顺序","涨幅优先","跌幅优先","涨跌幅绝对值"].map((title,i)=><Button key={title} variant="plain" aria-pressed={mode===i} onClick={()=>{setMode(i);setSortRun(n=>n+1);setSorting(false)}}>{title}</Button>)}</div>
+      </MobileSheet>
       {cacheStatus && (
         <div className="mobile-watch-status" role="status">
           <WifiOff aria-hidden="true" />
@@ -940,6 +977,22 @@ export default function WatchPage({
       </div>
       <div
         ref={list}
+        onTouchStart={e=>{
+          const t=e.touches[0];
+          swipe.current=e.touches.length===1 && t.clientX>24 && t.clientX<innerWidth-24?{x:t.clientX,y:t.clientY}:null;
+        }}
+        onTouchMove={e=>{
+          if(e.touches.length>1 || swipe.current && Math.abs(e.touches[0].clientY-swipe.current.y)>32)swipe.current=null;
+        }}
+        onTouchCancel={()=>swipe.current=null}
+        onTouchEnd={e=>{
+          const start=swipe.current;swipe.current=null;
+          if(!start || content.lists.length<2)return;
+          const dx=e.changedTouches[0].clientX-start.x;
+          if(Math.abs(dx)<50 || Math.abs(dx)<Math.abs(e.changedTouches[0].clientY-start.y)*1.5)return;
+          const next=groups[groups.findIndex(row=>row.id===group)-Math.sign(dx)];
+          if(next)choose(next.id);
+        }}
         className="mobile-watch-list"
         onScroll={(event) => {
           if (!hydrated || !visible) return;

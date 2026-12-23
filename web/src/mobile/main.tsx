@@ -8,6 +8,7 @@ import "./mobile.css";
 import "./watch-a07.css";
 import "./watch-controls.css";
 import "./more-controls.css";
+import "./watch-home.css";
 import "./tools.css";
 import "./records-controls.css";
 import "./data-controls.css";
