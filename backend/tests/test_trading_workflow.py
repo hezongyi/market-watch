@@ -655,3 +655,50 @@ def test_account_disable_invalidates_reviews_without_enrolling_legacy(database):
         assert tracked.state == legacy.state == "stopped"
         assert gate.sequence == seq + 1
         assert not db.get(m.PlanControl, legacy.id)
+
+
+@pytest.mark.parametrize("minimum", [2, 0, None, True, "1"])
+def test_incompatible_worker_cannot_claim_role(database, monkeypatch, minimum):
+    from alerts import runtime_health
+    from alerts.storage import Preference
+    from alerts.trading import worker, workflow_actions
+
+    key = workflow_actions.MINIMUM_FORMAT_KEY
+    with database.begin() as db:
+        from sqlalchemy.orm.attributes import flag_modified
+
+        marker = db.merge(Preference(key=key, value={"minimum": minimum}))
+        # JSON true compares equal to 1 in Python. Force the malformed test row to disk.
+        flag_modified(marker, "value")
+        owner = db.get(Preference, runtime_health.key("trading_management")).value
+    from alerts.storage import bootstrap
+
+    monkeypatch.setattr(worker, "bootstrap", lambda: bootstrap(database.kw["bind"]))
+    monkeypatch.setattr(
+        worker, "run_group", lambda *_a, **_kw: pytest.fail("incompatible worker started")
+    )
+    with pytest.raises(RuntimeError, match="Unsupported OMS"):
+        worker.run()
+    with database.begin() as db:
+        assert db.get(Preference, runtime_health.key("trading_management")).value == owner
+        assert db.get(Preference, key).value["minimum"] == minimum
+
+
+def test_existing_control_upgrade_only_initializes_floor_once(database):
+    from alerts.storage import Preference, bootstrap
+    from alerts.trading import workflow_actions as actions
+
+    key = actions.MINIMUM_FORMAT_KEY
+    with database.begin() as db:
+        seed(db, 2)
+        actions.record(db, db.query(m.Plan).filter_by(state="active").one())
+        db.delete(db.get(Preference, key))
+        db.delete(db.get(Preference, "oms.workflow_format_initialized"))
+    bootstrap(database.kw["bind"])
+    with database.begin() as db:
+        actions.check_execution_format(db)
+        assert db.query(m.PlanControl).count() == 1
+        db.delete(db.get(Preference, key))
+    bootstrap(database.kw["bind"])
+    with database.begin() as db, pytest.raises(RuntimeError, match="marker is missing"):
+        actions.check_execution_format(db)

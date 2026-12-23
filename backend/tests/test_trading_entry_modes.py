@@ -1039,7 +1039,7 @@ def test_workflow_stop_before_any_submission_is_terminal(database, account_id):
         assert not db.scalar(select(m.Command))
 
 
-@pytest.mark.parametrize("reason,expected", [("MT4 error 147","entry_refused"), ("MT4 error 138","rejected")])
+@pytest.mark.parametrize("reason,expected", [("MT4 error 147","entry_refused"), ("MT4 error 138","rejected"), ({},"rejected"), ([],"rejected")])
 def test_pending_journal_rejection_outcome(database, account_id, reason, expected):
     from alerts.trading import workflow
 

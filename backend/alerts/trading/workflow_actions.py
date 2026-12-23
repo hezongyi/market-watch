@@ -350,6 +350,22 @@ def confirmed_cancellation(db, acct, row, spec, commands):
     )
 
 
+WORKFLOW_FORMAT = 1
+MINIMUM_FORMAT_KEY = "oms.minimum_workflow_format"
+
+
+def check_execution_format(db):
+    """Fail before serving bridge traffic or taking over an execution lease."""
+    from ..storage import Preference
+
+    marker = db.get(Preference, MINIMUM_FORMAT_KEY)
+    if marker is None:
+        raise RuntimeError("OMS execution capability marker is missing")
+    minimum = marker.value.get("minimum") if isinstance(marker.value, dict) else None
+    if type(minimum) is not int or not 1 <= minimum <= WORKFLOW_FORMAT:
+        raise RuntimeError("Unsupported OMS execution format")
+
+
 def require_capability(db):
     from .. import runtime_health
     from ..storage import Preference

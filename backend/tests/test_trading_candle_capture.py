@@ -1064,6 +1064,10 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side):
         snap.update(sequence=acct.sequence + 1, captured_at=now_ms())
         bridge.sync(db, acct, 1, s.Snapshot.model_validate(snap))
         db.flush()
+        assert not acct.snapshot.get("reconcile_next_snapshot")
+        # Keep the decision clock at least as recent as the confirmed broker snapshot.
+        for module in (management, capture_management):
+            monkeypatch.setattr(module, "now_ms", lambda: max(at + 1000, now_ms()))
 
     try:
         confirm(frame)

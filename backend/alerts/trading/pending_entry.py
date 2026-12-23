@@ -68,7 +68,7 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
                 and cmd.state == "rejected" and cmd.generation is not None
                 and result.get("journal_recovered") is True and not result.get("order")
                 and result.get("intent_hash") == digest(cmd.payload)
-                and reason in {"MT4 error 133", "MT4 error 134", "MT4 error 147", "MT4 error 148"}
+                and isinstance(reason, str) and reason in {"MT4 error 133", "MT4 error 134", "MT4 error 147", "MT4 error 148"}
                 and not result.get("not_submitted")
                 and not db.scalar(select(m.Assignment.position_id).where(m.Assignment.plan_id == plan.id).limit(1))
                 and not db.scalar(select(m.Command.id).where(m.Command.plan_id == plan.id,

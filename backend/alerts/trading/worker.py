@@ -155,7 +155,9 @@ def run(*, stop=None, handle_signals=True):
     reporters = {
         r: runtime_health.Progress("trading", r, boot) for r in runtime_health.TRADING_ROLES
     }
+    from .workflow_actions import check_execution_format
     with transaction() as db:
+        check_execution_format(db)
         for reporter in reporters.values():
             reporter.claim(db)
 

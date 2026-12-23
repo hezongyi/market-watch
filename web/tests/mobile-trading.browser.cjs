@@ -818,7 +818,7 @@ const server = http.createServer(async (req, res) => {
     }));
     assert(layout.every(row => Object.values(row).every(Boolean)), `${key} archived two-line layout: ${JSON.stringify(layout)}`);
    }
-   await page.screenshot({path:path.join(out,key+'.png'),animations:'disabled'});
+   await page.screenshot({path:path.join(out,key+'.png'),animations:'disabled',timeout:30000});
   }
   await page.setViewportSize(original);
   await page.evaluate(([theme,size])=>{

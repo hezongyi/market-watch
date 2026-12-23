@@ -59,6 +59,9 @@ async def lifespan(app):
     from .swing_sr import register_indicator
     register_indicator()
     bootstrap()
+    from .trading.workflow_actions import check_execution_format
+    with transaction() as db:
+        check_execution_format(db)
     app.router.routes[:] = [r for r in app.router.routes if getattr(r, "name", "") != "native_mcp"]
     try:
         if settings.mcp_enabled:
