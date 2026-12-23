@@ -404,16 +404,16 @@ const server = http.createServer(async (req, res) => {
     });
     for (const [button, name] of [
       ["添加自选", "search"],
-      ["选择自选分组", "groups"],
+
       ["管理自选", "manage"],
     ]) {
-      if (button === "管理自选") await page.getByRole("button", {name:"选择自选分组",exact:true}).click();
+
       await page.getByRole("button", { name: button, exact: true }).click();
       await page.screenshot({animations: "disabled", path: path.join(output, name + ".png") });
       await page
         .getByRole("dialog")
         .last()
-        .getByRole("button", { name: "关闭", exact: true })
+        .getByRole("button", { name: "返回", exact: true })
         .click();
     }
     // Read-only control screenshots: expanded editors, nested forms, and large text.
@@ -431,29 +431,26 @@ const server = http.createServer(async (req, res) => {
       const close = async () => {
         const dialog = page.getByRole("dialog").last();
         const element = await dialog.elementHandle();
-        await dialog.getByRole("button", {name:"关闭",exact:true}).click();
+        await dialog.getByRole("button", {name:/^(关闭|返回)$/,exact:true}).click();
         // Dirty forms open confirmation; clean drawers finish their exit first.
         if (!await page.getByRole("alertdialog").count()) await expect.poll(() => element.evaluate(el => el.isConnected)).toBe(false);
       };
       await page.getByRole("button", {name:"添加自选",exact:true}).click();
       await expect(page.locator(".symbol-search-row").first()).toBeVisible();
       await capture("search"); await close();
-      await page.getByRole("button", {name:"选择自选分组",exact:true}).click();
-      await capture("watch-actions"); await close();
-      await page.getByRole("button", {name:"选择自选分组",exact:true}).click();
-      await capture("groups");
+
+
+
+      await page.getByRole("button",{name:"管理自选",exact:true}).click();await page.getByRole("tab",{name:"分组",exact:true}).click();await capture("groups");
       await page.getByRole("button", {name:"新建分组",exact:true}).click();
       await capture("new-group"); await close(); await close();
-      await page.getByRole("button", {name:"选择自选分组",exact:true}).click();
+
       await page.getByRole("button", {name:"管理自选",exact:true}).click();
       await page.getByRole("tab",{name:"分组",exact:true}).click();
-      const layout=await page.locator('.watch-manage-tabs').evaluate(el=>({width:el.clientWidth,panels:[...el.querySelectorAll(':scope > [data-slot="tabs-list"],:scope > [data-slot="tabs-content"]')].filter(n=>n.getClientRects().length).map(n=>n.getBoundingClientRect().width)}));
-      assert(layout.panels.every(w=>Math.abs(w-layout.width)<2),'tabs and active panel use full available width');
-      await capture("manage-expanded");
-      await page.locator(".mobile-group-order > [data-slot=collapsible-trigger]").first().click();
-      await page.locator(".mobile-group-order > [data-slot=collapsible-trigger]").first().scrollIntoViewIfNeeded();
-      await capture("group-order");
-      await page.getByRole("button", {name:/^重命名 /}).first().click();
+      const layout=await page.locator('.wa-segments').evaluate(el=>el.clientWidth);
+      assert(layout>320);await capture("manage-expanded");
+      await page.getByRole("button",{name:/^调整顺序 /}).first().click();await capture("group-order");
+      await page.getByRole("button",{name:"重命名",exact:true}).click();
       await expect(page.getByRole("dialog").last()).toHaveAccessibleName("重命名分组");
       await page.getByLabel("分组名称", {exact:true}).first().fill("重点关注 · 编辑示例");
       await expect(page.getByRole("button", {name:"保存分组",exact:true})).toBeInViewport();

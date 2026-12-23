@@ -31,10 +31,10 @@ const server = http.createServer(async (req, res) => {
   const all=Array.from({length:count},(_,i)=>row(i,q));
   if(count===55)all.push({...row(90,q),display_symbol:'ITEM0',source:'dukascopy'});
   const retained=new Set((url.searchParams.get('retain_watch')||'').split(','));
-  const qualified=all.filter(item=>(!watched.has(item.ticker)||retained.has(item.ticker))&&qualifies(item,url));
+  const qualified=all.filter(item=>(url.searchParams.get("exclude_watch")==="false"||!watched.has(item.ticker)||retained.has(item.ticker))&&qualifies(item,url));
   const items=qualified.slice(offset,offset+25);
   if(offset&&qualified[offset-1])items.unshift(qualified[offset-1]);
-  assert.equal(url.searchParams.get('mobile'),'true');assert.equal(url.searchParams.get('exclude_watch'),'true');
+  assert.equal(url.searchParams.get('mobile'),'true');assert.equal(url.searchParams.get('exclude_watch'),String(!q&&!url.searchParams.get('source')&&!url.searchParams.get('symbol_type')));
   return json({items,next_offset:offset+25<qualified.length?offset+25:null});
  }
  if(p==='/api/market-data/history-catalog/search'){
@@ -71,14 +71,14 @@ const server = http.createServer(async (req, res) => {
  page.on('pageerror',e=>errors.push(e.message));
  const dialog=()=>page.getByRole('dialog').last(), rows=()=>dialog().locator('.symbol-search-row');
  const settle=()=>page.waitForTimeout(400);
- const close=async()=>{await dialog().getByRole('button',{name:'关闭',exact:true}).click();await settle();};
+ const close=async()=>{await dialog().getByRole('button',{name:/^(关闭|返回)$/,exact:true}).click();await settle();};
  const bottom=async()=>{await dialog().locator('.symbol-search-footer').scrollIntoViewIfNeeded();await settle();};
  try {
   await page.goto('http://127.0.0.1:'+server.address().port+'/m/watch');await page.getByLabel('密码',{exact:true}).fill('fixture');await page.getByRole('button',{name:'登录',exact:true}).click();
   await checkHeaderFeedback(page,page.getByRole('button',{name:'添加自选',exact:true}));
   await page.getByRole('button',{name:'添加自选',exact:true}).click();
   await settle(); await checkHeaderFeedback(page,dialog().getByRole('button',{name:'增强搜索',exact:true}));
-  await checkHeaderFeedback(page,dialog().getByRole('button',{name:'关闭',exact:true}));
+  await checkHeaderFeedback(page,dialog().getByRole('button',{name:'返回',exact:true}));
   await expect(rows()).toHaveCount(50);
   await expect(dialog().getByRole('tab')).toHaveCount(0);
   await expect(dialog().getByRole('combobox')).toHaveCount(0);
@@ -112,14 +112,14 @@ const server = http.createServer(async (req, res) => {
   assert.equal(await search.evaluate(el=>getComputedStyle(el).outlineStyle),'none','InputGroup owns the focus indicator, without an inner outline');
   const clear=dialog().getByRole('button',{name:'清空搜索',exact:true});const target=await clear.boundingBox();assert(target.width>=44&&target.height>=44,'clear search retains a full touch target');await page.waitForTimeout(320);await search.fill('new');await expect(rows().first()).toContainText('NEW0');await page.waitForTimeout(950);await expect(rows()).toHaveCount(1);await expect(rows()).not.toContainText(['OLD0']);
   await search.fill('fail');await expect(rows()).toHaveCount(50);await bottom();await expect(page.getByText('下一批失败',{exact:true})).toBeVisible();const failed=calls.filter(c=>c.q==='fail').length;await settle();await bottom();assert.equal(calls.filter(c=>c.q==='fail').length,failed,'failed next page does not loop');await expect(rows()).toHaveCount(50);
-  await page.getByRole('button',{name:'重试',exact:true}).click();await expect(rows()).toHaveCount(77);await bottom();await expect(rows()).toHaveCount(82);
+  await page.getByRole('button',{name:'重试',exact:true}).click();await expect(rows()).toHaveCount(77);await bottom();await expect(rows()).toHaveCount(83);
   await scroll.evaluate(el=>el.scrollTop=0);
   for(const width of [375,412])for(const theme of ['light','dark'])for(const font of [14,21]){
    await page.setViewportSize({width,height:915});await page.evaluate(({theme,font})=>{document.querySelector('.mobile-app').dataset.theme=theme;document.documentElement.style.fontSize=font+'px';},{theme,font});await settle();
    assert(await dialog().evaluate(el=>el.scrollWidth<=el.clientWidth+1),'no drawer overflow');await auditHeaderIcons(page);await page.screenshot({path:`${out}/watch-search-${width}-${theme}-${font}.png`});
   }
   await page.evaluate(()=>document.documentElement.style.fontSize='14px');await close();
-  await page.getByRole('button',{name:'选择自选分组',exact:true}).click();await page.getByRole('radio',{name:'第二组',exact:true}).click();
+  await page.locator('.wa-tabs button').nth(2).click();
   await page.getByRole('button',{name:'添加自选',exact:true}).click();await expect(rows()).toHaveCount(50);
   await expect(nativeOne()).toHaveCount(0);await expect(managedZero()).toHaveCount(0);
   const nativeTwo=()=>rows().filter({hasNotText:'自建'}).filter({has:page.locator('strong').filter({hasText:/^ITEM2$/})}).first();
@@ -174,6 +174,26 @@ const server = http.createServer(async (req, res) => {
    const entry=()=>page.getByRole('button',{name:flow==='watch'?'添加自选':'添加自建',exact:true});
    await entry().click();await expect(rows().first()).toBeVisible();
    await expect(enhance()).toHaveAttribute('aria-expanded','false');await expect(dialog().getByRole('combobox')).toHaveCount(0);
+   if(flow==='watch'){
+    await dialog().getByRole('searchbox').fill('ITEM');await settle();
+    const action=async name=>dialog().getByRole('button',{name,exact:true}).click();
+    await enhance().click();await action('Yahoo');await action('股票');await action('应用');await settle();
+    await expect(dialog().getByLabel('已选筛选',{exact:true})).toHaveText('Yahoo · 股票');
+    await bottom();
+    for(const kind of ['watch','managed']){const {params}=calls.filter(c=>c.kind===kind).at(-1);assert.equal(params.source,'yahoo');assert.equal(params[kind==='managed'?'asset_class':'symbol_type'],kind==='managed'?'equity':'stock')}
+    await action('清除搜索筛选');await settle();await enhance().click();await action('新浪财经');await action('应用');await settle();
+    await expect(dialog().getByText('没有符合条件的行情')).toBeVisible();
+    await action('清除搜索筛选');await enhance().click();
+    for(const width of [375,412])for(const theme of ['light','dark'])for(const font of [14,21]){
+     await page.setViewportSize({width,height:880});await page.evaluate(({theme,font})=>{document.querySelector('.mobile-app').dataset.theme=theme;document.documentElement.style.fontSize=font+'px';},{theme,font});
+     assert(await dialog().evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+     await page.screenshot({path:out+'/watch-filter-'+width+theme+font+'.png'});
+    }
+    await page.evaluate(()=>document.documentElement.style.fontSize='14px');await page.setViewportSize({width:375,height:480});
+    await action('OANDA');await action('应用');await settle();await rows().first().locator('.symbol-search-body').click();await close();
+    await expect(dialog().getByLabel('已选筛选')).toHaveText('OANDA');await close();
+    await page.setViewportSize({width:375,height:880});await entry().click();await expect(dialog().getByLabel('已选筛选')).toHaveCount(0);await close();continue;
+   }
    const enhanceBox=await enhance().boundingBox(),closeBox=await dialog().getByRole('button',{name:'关闭',exact:true}).boundingBox();assert(enhanceBox.x+enhanceBox.width<=closeBox.x+1,'enhance precedes close');assert(enhanceBox.width>=44&&enhanceBox.height>=44);
    const baseline=(await rows().first().boundingBox()).y;
    await dialog().getByRole('searchbox').fill('ITEM');await settle();

@@ -10,21 +10,8 @@ import {
   useState,
 } from "react";
 import {
-  ArrowUpDown, ChevronDown,
-  ChevronRight,
-  Activity,
-  RefreshCw,
-  Folder,
-  Layers3,
-  FolderPlus,
-  Pencil,
-  SlidersHorizontal,
-  Plus,
-  ArrowUp,
-  ArrowDown,
-  Trash2,
+  ArrowUpDown,ChevronDown,Activity,RefreshCw,SlidersHorizontal,
   WifiOff,
-  X,
 } from "lucide-react";
 import { api } from "../api";
 import type { MarketTransportState } from "../advanced/providerSubscriptions";
@@ -46,8 +33,6 @@ import { PULL_THRESHOLD, usePullRefresh } from "./usePullRefresh";
 import { formatWatchPrice, watchPriceParts } from "./quoteFormat";
 import {
   allSymbols,
-  removeGroup,
-  removeSymbol,
   saveWatchlists,
   watchContent,
   watchPreference,
@@ -55,17 +40,9 @@ import {
   type WatchPreference,
 } from "./watchlists";
 import MobileSheet from "./MobileSheet";
-import MobileSelect from "./MobileSelect";
-import { WatchOverlaysProvider, WatchConfirm } from "./WatchOverlays";
+import WatchManage from "./WatchManage";
+import { WatchOverlaysProvider, MobileFullPage } from "./WatchOverlays";
 import { Button } from "./components/ui/button";
-import { RadioGroup, RadioGroupItem } from "./components/ui/radio-group";
-import { Input } from "./components/ui/input";
-import { Field, FieldGroup, FieldLabel, FieldError } from "./components/ui/field";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./components/ui/collapsible";
-import WatchReorderList from "./WatchReorderList";
-import { Tabs, TabsList, TabsTrigger, TabsContent, TabsPanels } from "./components/ui/tabs";
-import { InputGroup, InputGroupInput, InputGroupAddon, InputGroupButton } from "./components/ui/input-group";
-import WatchIcon from "./WatchIcons";
 import DataPage from "./DataPage";
 import { MobileEmpty, MobileLoading } from "./MobileState";
 
@@ -80,7 +57,7 @@ const code = (ticker: string, quote?: Quote) => {
   if (quote?.v?.short_name) return quote.v.short_name;
   const fallback = ticker.replace(/^MW[PHC]:/, "");
   // Opaque dataset IDs are not readable symbols; keep the row stable until metadata arrives.
-  return /(?:^|:)[a-f0-9]{32,64}$/i.test(fallback)
+  return /(?:^|:)[a-f0-9-]{32,64}$/i.test(fallback)
     ? quote && quote.s !== "ok" ? "暂不可用" : "读取中…"
     : fallback;
 };
@@ -351,45 +328,26 @@ export default function WatchPage({
   const [preference, setPreference] = useState<WatchPreference>(),
     [loaded, setLoaded] = useState(false);
   const [group, setGroup] = useState("");
-  const [sheet, setSheet] = useState<"groups" | "manage" | null>(null),
-    [name, setName] = useState("");
-  const [draft, setDraft] = useState<WatchList[]>(),
-    [busy, setBusy] = useState(false),
-    [unsaved, setUnsaved] = useState(false);
+  const [sheet,setSheet]=useState<"groups"|"manage"|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [baseline,freeze]=useState<WatchPreference>();
   const [hydrated, setHydrated] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [loadError, setLoadError] = useState("");
+  const [saving,setSaving]=useState(false);
   const [searching, setSearching] = useState(false);
   const searchFilters = useSymbolSearchFilters();
-  const [manageTab, setManageTab] = useState("symbols");
   const afterSheetClose = useRef<(() => void) | undefined>(undefined);
   const finishSheetClose = () => {
     const next = afterSheetClose.current;
     afterSheetClose.current = undefined;
     next?.();
   };
-  const groupNameId = useId();
-  const [confirmation, setConfirmation] = useState<
-    { kind: "remove-group"; id: string; title: string } | { kind: "reload" }
-  >();
   const [refreshSerial, setRefreshSerial] = useState(0), [refreshing, setRefreshing] = useState(false);
   const pullVersion = useRef(0);
   const finishPull = (version: number) => {
     if (version === pullVersion.current) setRefreshing(false);
   };
-  const [groupForm, setGroupForm] = useState<"new" | "rename">();
-  const [renameId, setRenameId] = useState("");
-  const [formOrigin, setFormOrigin] = useState<"groups" | "manage">("groups");
-  function startGroupForm(mode: "new" | "rename", id = "") {
-    setRenameId(id);
-    setFormOrigin(sheet === "manage" ? "manage" : "groups");
-    setName(mode === "rename" ? (draft || content.lists).find(row => row.id === id)?.title || "" : "");
-    setNameError("");
-    setSaveError("");
-    afterSheetClose.current = () => setGroupForm(mode);
-    setSheet(null);
-  }
-  const [nameError, setNameError] = useState("");
   const [quotes, setQuotes] = useState<Record<string, Quote>>({}),
     [sparks, setSparks] = useState<Record<string, Sparkline>>({});
   const [sparkStates, setSparkStates] = useState<
@@ -911,21 +869,14 @@ export default function WatchPage({
   ]);
   async function save(lists: WatchList[]) {
     if (busy || !online) return;
-    const titles = lists.map(row => row.title.trim());
-    if (titles.some(title => !title || title.length > 20 || title === "全部") || new Set(titles).size !== titles.length) {
-      setSaveError("分组名称需为 1–20 字，不能重复或使用“全部”。");
-      report("分组名称需为 1–20 字，不能重复或使用“全部”。");
-      return false;
-    }
     setBusy(true);
     setSaveError("");
-    setUnsaved(true);
+
     try {
-      const row = await saveWatchlists(api, preference, lists.map((list, index) => ({ ...list, title: titles[index] })));
+      const row = await saveWatchlists(api, baseline, lists);
       if (!profileActive(profile)) return false;
       setPreference(row);
-      setDraft(undefined);
-      setUnsaved(false);
+
       await writeSnapshot(profile, "watchlists", row).catch(() =>
         report("服务器已保存，本机快照未更新"),
       );
@@ -939,7 +890,10 @@ export default function WatchPage({
     }
   }
   const sortButton=<HeaderIconButton icon={ArrowUpDown} label="临时排序" active={!!mode} onClick={()=>setSorting(true)}/>;
-  const editing = draft || content.lists;
+  const label=(id:string)=>{
+    const identity=compactIdentity(id,quotes[id]),text=code(id,quotes[id]);
+    return {code:text,source:identity.series,ready:!["读取中…","暂不可用"].includes(text)};
+  };
   const cacheStatus =
     loaded &&
     (!online
@@ -954,7 +908,7 @@ export default function WatchPage({
         <strong>自选</strong>
         <div className="mobile-header-actions">
           {content.lists.length<=1 && sortButton}
-          <HeaderIconButton icon={SlidersHorizontal} label="管理自选" onClick={()=>{setManageTab("symbols");setSheet("manage")}}/>
+          <HeaderIconButton icon={SlidersHorizontal} label="管理自选" onClick={()=>{setSaveError("");freeze(preference);setSheet("manage")}}/>
           <SymbolAddButton label="添加自选" expanded={searching} onClick={() => setSearching(true)} />
         </div>
       </header>
@@ -1048,367 +1002,27 @@ export default function WatchPage({
           item={sparks[ticker]} sparkState={sparkStates[ticker]} online={online} foreground={foreground}
           aligned={aligned.has(ticker)} connected={transport?.state === "open"} open={openTicker} />)}
       </div>
-      <MobileSheet open={searching} fullHeight title="添加自选"
+      <MobileFullPage dismissible={!saving} open={searching} title="添加自选"
         headerActions={<SymbolSearchFilterButton state={searchFilters} />}
         close={() => setSearching(false)} onClosed={() => { searchFilters.reset(); finishSheetClose(); }}>
           <DataPage
             profile={profile}
             online={online}
             visible={searching && visible}
-            searchMode
+            setSaving={setSaving} searchMode
             searchFilters={searchFilters}
-            initialGroup={group}
+            initialGroup={group||content.lists[0]?.id}
             report={report}
             open={(ticker) => {
               afterSheetClose.current = () => open(ticker);
               setSearching(false);
             }}
           />
-        </MobileSheet>
-      <MobileSheet
-          open={Boolean(sheet)}
-          onClosed={finishSheetClose}
-          headerActions={<>
-            <HeaderIconButton icon={FolderPlus} label="新建分组" disabled={!online || busy} onClick={() => startGroupForm("new")} />
-            {sheet === "groups" && <HeaderIconButton icon={SlidersHorizontal} label="管理自选" onClick={() => {
-              afterSheetClose.current = () => { setManageTab("symbols"); setSheet("manage"); };
-              setSheet(null);
-            }} />}
-          </>}
-          dismissible={!busy}
-          fullHeight={sheet === "manage"}
-          title={sheet === "groups" ? "自选分组" : "管理自选"}
-          description={sheet === "groups" ? `${content.lists.length} 个分组 · ${allSymbols(content).length} 个品种` : undefined}
-          dirty={Boolean(name || draft || unsaved)}
-          close={() => {
-            setSheet(null);
-            setName("");
-            setDraft(undefined);
-            setUnsaved(false);
-          }}
-        >
-          {sheet === "groups" ? (
-            <>
-              <RadioGroup value={group} aria-label="自选分组" className="watch-group-list"
-                onValueChange={(value) => {
-                  const id = String(value);
-                  setGroup(id); setSheet(null);
-                  void writeSnapshot(profile, "watch-group", id).catch(() => report("分组选择未记住"));
-                }}>
-                {[{ id: "", title: "全部自选" }, ...content.lists].map(row => (
-                  <div className="watch-group-choice" key={row.id}>
-                    <RadioGroupItem value={row.id} variant="row" aria-label={row.title}
-                      onClick={() => { if (group === row.id) setSheet(null); }}>
-                      <span className="watch-group-icon" aria-hidden="true">{row.id ? <Folder /> : <Layers3 />}</span>
-                      <span className="mobile-group-label">{row.title}</span>
-                      <span className="mobile-group-count" aria-hidden="true">{row.id ? content.lists.find(item => item.id === row.id)?.symbols.length : allSymbols(content).length}</span>
-                    </RadioGroupItem>
-                    {row.id && <Button variant="ghost" size="icon" aria-label={`重命名 ${row.title}`} disabled={!online || busy} onClick={() => startGroupForm("rename", row.id)}><Pencil aria-hidden="true" /></Button>}
-                  </div>
-                ))}
-              </RadioGroup>
-            </>
-          ) : (
-            <>
-              {!online && <p>上次内容，连接核验后才能修改。</p>}
-              {unsaved && (
-                <p className="mobile-submit-status" role="status">
-                  尚未保存。冲突时保留当前输入，放弃修改后可查看最新。
-                </p>
-              )}
-              <Tabs swipe value={manageTab} onValueChange={value => setManageTab(String(value))} className="watch-manage-tabs">
-                <TabsList aria-label="管理内容">
-                  <TabsTrigger value="symbols" aria-label="品种">品种<span>{symbols.length}</span></TabsTrigger>
-                  <TabsTrigger value="groups" aria-label="分组">分组<span>{editing.length}</span></TabsTrigger>
-                </TabsList>
-                <TabsPanels order={["symbols", "groups"]}>
-                <TabsContent value="groups" className="mobile-form-detail">
-                <WatchReorderList order={editing.map(row => row.id)}>
-                {editing.map((row, index) => (
-                  <div key={row.id} data-order-id={row.id} className="mobile-manage-group">
-                    <strong className="mobile-manage-group-name">{row.title}</strong>
-                    <div className="mobile-inline-actions">
-                      <Button variant="ghost" size="icon" aria-label={`重命名 ${row.title}`} disabled={!online || busy} onClick={() => startGroupForm("rename", row.id)}><Pencil aria-hidden="true" /></Button>
-                      <Button variant="outline" size="icon"
-                        aria-label={`上移分组 ${row.title}`}
-                        disabled={!index}
-                        onClick={() => {
-                          const next = [...editing];
-                          [next[index - 1], next[index]] = [
-                            next[index],
-                            next[index - 1],
-                          ];
-                          setDraft(next);
-                        }}
-                      >
-                        <ArrowUp aria-hidden="true" />
-                      </Button>
-                      <Button variant="outline" size="icon"
-                        aria-label={`下移分组 ${row.title}`}
-                        disabled={index === editing.length - 1}
-                        onClick={() => {
-                          const next = [...editing];
-                          [next[index + 1], next[index]] = [
-                            next[index],
-                            next[index + 1],
-                          ];
-                          setDraft(next);
-                        }}
-                      >
-                        <ArrowDown aria-hidden="true" />
-                      </Button>
-                      <Button variant="destructive" size="icon"
-                        aria-label={`删除分组 ${row.title}`}
-                        onClick={() => {
-                          setConfirmation({ kind: "remove-group", id: row.id, title: row.title });
-                        }}
-                      >
-                        <Trash2 aria-hidden="true" />
-                      </Button>
-                    </div>
-                    <Collapsible className="mobile-group-order">
-                      <CollapsibleTrigger className="watch-disclosure" render={<Button variant="ghost" />}>
-                        <span>品种排序<small>{row.symbols.length} 个品种</small></span><ChevronDown aria-hidden="true" />
-                      </CollapsibleTrigger>
-                      <CollapsibleContent className="watch-collapse-panel">
-                      {!row.symbols.length && <p className="watch-group-empty">分组内暂无品种，可通过“添加自选”加入。</p>}
-                      <WatchReorderList order={row.symbols}>
-                    {row.symbols.map((ticker, position) => (
-                      <div className="mobile-sheet-row" key={ticker} data-order-id={ticker}>
-                        <span>{code(ticker, quotes[ticker])}</span>
-                        <div className="mobile-inline-actions">
-                          {[
-                            [-1, "上移"],
-                            [1, "下移"],
-                          ].map(([direction, title]) => (
-                            <Button variant="outline" size="icon"
-                              key={String(direction)}
-                              aria-label={`${title}品种 ${code(ticker, quotes[ticker])}（${row.title}）`}
-                              disabled={
-                                Number(direction) < 0
-                                  ? position === 0
-                                  : position === row.symbols.length - 1
-                              }
-                              onClick={() => {
-                                const symbols = [...row.symbols],
-                                  destination = position + Number(direction);
-                                [symbols[position], symbols[destination]] = [
-                                  symbols[destination],
-                                  symbols[position],
-                                ];
-                                setDraft(
-                                  editing.map((item) =>
-                                    item.id === row.id
-                                      ? { ...item, symbols }
-                                      : item,
-                                  ),
-                                );
-                              }}
-                            >
-                              {Number(direction) < 0 ? (
-                                <ArrowUp aria-hidden="true" />
-                              ) : (
-                                <ArrowDown aria-hidden="true" />
-                              )}
-                            </Button>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                      </WatchReorderList>
-                      </CollapsibleContent>
-                    </Collapsible>
-                  </div>
-                ))}
-                </WatchReorderList>
-                <div className="mobile-group-save-actions">
-                <Button variant="outline"
-                  disabled={busy}
-                  onClick={() => {
-                    if (draft || unsaved) setConfirmation({ kind: "reload" });
-                    else { setName(""); void refresh().catch(error => report(String(error))); }
-                  }}
-                >
-                  查看最新
-                </Button>
-                </div>
-                </TabsContent>
-                <TabsContent value="symbols">
-              <div className="mobile-manage-context">
-                <span>当前分组</span>
-                <strong>{group ? content.lists.find(row => row.id === group)?.title : "全部自选"}</strong>
-                <small>{symbols.length} 个品种</small>
-              </div>
-              <p className="mobile-manage-help">{group ? "用箭头调整顺序，移除仅影响自选。" : "选择具体分组可调整顺序，移除仅影响自选。"}</p>
-              <WatchReorderList order={symbols}>
-              {symbols.map((ticker, position) => (
-                <div key={ticker} data-order-id={ticker} className="mobile-watch-manage-row">
-                  <span>
-                    <strong>{code(ticker, quotes[ticker])}</strong>
-                    <small>
-                      {compactIdentity(ticker, quotes[ticker]).name}
-                    </small>
-                  </span>
-                  <div className="mobile-watch-list-actions">
-                    {content.lists.length > 1 && <MobileSelect label={`移动 ${code(ticker, quotes[ticker])}`} value=""
-                      disabled={!online || busy || !!draft}
-                      items={[{ value: "", label: "移动到…" }, ...content.lists.filter(item => item.id !== group).map(item => ({ value: item.id, label: item.title }))]}
-                      onChange={destination => {
-                        if (!destination) return;
-                        const lists = removeSymbol(content, ticker, group).map(item => item.id === destination
-                          ? { ...item, symbols: [...new Set([...item.symbols, ticker])] } : item);
-                        void save(lists);
-                      }} />}
-                    {group &&
-                      [-1, 1].map((direction) => (
-                        <Button variant="outline" size="icon"
-                          key={direction}
-                          aria-label={`${direction < 0 ? "上移" : "下移"}${code(ticker, quotes[ticker])}`}
-                          disabled={
-                            !online ||
-                            busy ||
-                            Boolean(draft) ||
-                            (direction < 0
-                              ? position === 0
-                              : position === symbols.length - 1)
-                          }
-                          onClick={() => {
-                            const next = [...symbols],
-                              target = position + direction;
-                            [next[position], next[target]] = [
-                              next[target],
-                              next[position],
-                            ];
-                            void save(
-                              content.lists.map((row) =>
-                                row.id === group
-                                  ? { ...row, symbols: next }
-                                  : row,
-                              ),
-                            );
-                          }}
-                        >
-                          {direction < 0 ? (
-                            <ArrowUp aria-hidden="true" />
-                          ) : (
-                            <ArrowDown aria-hidden="true" />
-                          )}
-                        </Button>
-                      ))}
-                    <Button variant="destructive" size="icon"
-                      aria-label={`移除 ${code(ticker, quotes[ticker])}`}
-                      disabled={!online || busy || Boolean(draft)}
-                      onClick={async () => {
-                        if (await save(removeSymbol(content, ticker, group)))
-                          logEvent({module:"自选",action:"移除自选",object:code(ticker,quotes[ticker]),message:"已从当前自选范围移除",result:"success"});
-                      }}><Trash2 aria-hidden="true" /></Button>
-                  </div>
-                </div>
-              ))}
-              </WatchReorderList>
-                </TabsContent>
-                </TabsPanels>
-              </Tabs>
-              {saveError && <p className="mobile-inline-error" role="alert">{saveError}</p>}
-              <div className="mobile-sheet-actions watch-manage-footer">
-                {draft ? <Button
-                  className="primary"
-                  disabled={!online || busy || draft.some(row => !row.title.trim())}
-                  onClick={() => void save(editing)}
-                >
-                  {busy ? "正在保存…" : "保存分组"}
-                </Button> : <Button
-                  className="primary"
-                  disabled={busy || unsaved}
-                  onClick={() => {
-                    setSheet(null);
-                    setName("");
-                  }}
-                >
-                  完成
-                </Button>}
-              </div>
-            </>
-          )}
-        </MobileSheet>
-      <MobileSheet
-          open={Boolean(groupForm)}
-          onClosed={() => setSheet(formOrigin)}
-          dismissible={!busy}
-          title={groupForm === "new" ? "新建分组" : "重命名分组"}
-          dirty={
-            groupForm === "new"
-              ? Boolean(name)
-              : name !==
-                ((formOrigin === "manage" ? editing : content.lists).find((row) => row.id === renameId)?.title || "")
-          }
-          close={() => {
-            setGroupForm(undefined);
-            setName("");
-          }}
-        >
-          <form
-            onSubmit={async (event) => {
-              event.preventDefault();
-              const title = name.trim();
-              const source = formOrigin === "manage" ? editing : content.lists;
-              if (!title || title.length > 20 || title === "全部" || source.some(row => row.title === title && (groupForm === "new" || row.id !== renameId))) {
-                setNameError("请输入不重复的分组名称（1–20 字）。");
-                return;
-              }
-              const newId = crypto.randomUUID();
-              const lists = groupForm === "new" ? [...source, { id: newId, title, symbols: [] }]
-                : source.map(row => row.id === renameId ? { ...row, title } : row);
-              if (formOrigin === "manage") {
-                setDraft(lists);
-                setGroupForm(undefined);
-                setName("");
-              } else if (await save(lists)) {
-                if (groupForm === "new") {
-                  setGroup(newId);
-                  void writeSnapshot(profile, "watch-group", newId).catch(() => report("分组选择未记住"));
-                }
-                setGroupForm(undefined);
-                setName("");
-                logEvent({module:"自选",action:"保存分组",message:"分组已保存",result:"success"});
-              }
-            }}
-          >
-            {unsaved && (
-              <p role="status" className="mobile-submit-status">
-                尚未保存 · 本次输入已保留
-              </p>
-            )}
-            {saveError && <p className="mobile-inline-error" role="alert">{saveError}</p>}
-            <FieldGroup>
-              <Field data-invalid={Boolean(nameError) || undefined}>
-                <FieldLabel htmlFor={groupNameId}>分组名称</FieldLabel>
-                <Input id={groupNameId} required maxLength={20} autoComplete="off"
-                  placeholder="例如：重点关注" value={name}
-                  aria-invalid={Boolean(nameError)} aria-describedby={nameError ? groupNameId + "-error" : undefined}
-                  onChange={event => { setName(event.target.value); setNameError(""); }} />
-                {nameError && <FieldError id={groupNameId + "-error"}>{nameError}</FieldError>}
-              </Field>
-            </FieldGroup>
-            <div className="mobile-sheet-actions">
-              <Button type="submit" disabled={!online || busy}>
-                {busy ? "正在保存…" : "保存分组"}
-              </Button>
-            </div>
-          </form>
-        </MobileSheet>
-      {confirmation && <WatchConfirm
-        title={confirmation.kind === "remove-group" ? `删除“${confirmation.title}”？` : "放弃修改并查看最新？"}
-        description={confirmation.kind === "remove-group" ? "品种会保留在其他分组或未分组中，不会丢失自选。" : "当前未保存的输入将被替换为最新自选。"}
-        actionLabel={confirmation.kind === "remove-group" ? "删除分组" : "放弃并刷新"}
-        destructive
-        onClose={() => setConfirmation(undefined)}
-        onAccept={() => {
-          if (confirmation.kind === "remove-group") setDraft(removeGroup({ ...content, lists: editing }, confirmation.id));
-          else { setDraft(undefined); setUnsaved(false); setName(""); void refresh().catch(error => report(String(error))); }
-          setConfirmation(undefined);
-        }}
-      />}
+        </MobileFullPage>
+      {sheet==="groups"&&<MobileSheet title="自选分组" close={()=>setSheet(null)}>
+        <div className="wa-card">{groups.map(g=><Button key={g.id} variant="plain" aria-pressed={group===g.id} onClick={()=>{choose(g.id);setSheet(null)}}>{g.title} · {g.symbols.length}</Button>)}</div>
+      </MobileSheet>}
+      {sheet==="manage"&&<WatchManage initial={watchContent(baseline).lists} group={group} label={label} online={online} busy={busy} error={saveError} save={save} close={()=>setSheet(null)} reload={()=>{setSheet(null);void refresh().catch(e=>report(String(e)))}}/>}
       </WatchOverlaysProvider>
     </section>
   );

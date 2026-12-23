@@ -571,6 +571,12 @@ def router(authenticated):
                       source: str | None = None, calendar: str | None = None):
         return search_series(query, kind=kind, limit=limit, source=source or None, calendar=calendar or None)
 
+    @r.post("/watch-identities")
+    def watch_identities(body: QuoteQuery):
+        from .mobile_symbol_search import watch_projection
+        with transaction() as db:
+            return watch_projection(db, body.symbols)
+
     @r.get("/series/page")
     def series_page(query: str = "", kind: str = "history", page_size: int = 25,
                     offset: int = 0, source: str | None = None, calendar: str | None = None,

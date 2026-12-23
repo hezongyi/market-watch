@@ -153,3 +153,15 @@ export function SymbolSearchFilters({
     </div>
   );
 }
+
+import MobileSheet from "./MobileSheet";
+export function WatchFilterSheet({state}:{state:SymbolSearchFilterState}){
+ const [draft,set]=useState(state.value);
+ return <MobileSheet title="筛选行情" close={()=>state.setExpanded(false)}>
+ {(["source","category"] as const).map(key=><div key={key}>
+ <strong>{key==="source"?"来源":"品种分类"}</strong>
+ <div className="wa-chips">{(key==="source"?sources:categories).map(item=><Button variant="plain" key={item.value} aria-pressed={draft[key]===item.value} onClick={()=>set({...draft,[key]:item.value})}>{item.label}</Button>)}</div>
+ </div>)}
+ <div className="wa-flex"><Button variant="plain" onClick={()=>set(empty)}>清空</Button><Button onClick={()=>{state.setValue(draft);state.setExpanded(false)}}>应用</Button></div>
+ </MobileSheet>
+}

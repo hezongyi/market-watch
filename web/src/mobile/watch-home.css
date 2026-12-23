@@ -22,3 +22,86 @@
  .mobile-app .mobile-watch .mobile-watch-row {grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
  .mobile-watch .mobile-watch-row .mobile-spark {grid-row:2;grid-column:1/-1}
 }
+.mobile-watch .mobile-control-drawer.mobile-full-page {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: none;
+  max-height: none;
+  height: 100dvh;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  padding-top: env(safe-area-inset-top);
+  touch-action: auto;
+  transition: opacity 110ms ease-out, transform 150ms var(--watch-ease);
+}
+.mobile-watch .mobile-full-page:is([data-starting-style],[data-ending-style]) {
+  opacity: 0;
+  transform: translate3d(8px, 0, 0);
+}
+.mobile-watch .mobile-full-page > .mobile-drawer-header,
+.mobile-watch .mobile-full-page > .mobile-drawer-scroll {
+  width: min(100%,600px);
+  margin: 0 auto;
+}
+.mobile-watch .mobile-full-page > .mobile-drawer-header {
+  justify-content: flex-start;
+  min-height: 58px;
+  padding: 6px 10px;
+  gap: 6px;
+  border: 0;
+}
+.mobile-watch .mobile-full-page > .mobile-drawer-scroll {
+  flex: 1;
+  padding:4px 16px calc(22px + env(safe-area-inset-bottom));
+  min-height:0;
+}
+.mobile-watch .mobile-full-page {background:var(--bg)}
+.mobile-watch .mobile-full-page>.mobile-drawer-header>:last-child:not(h2){margin-left:auto;color:var(--accent)}
+.wa-tools{position:sticky;top:-4px;background:var(--bg);z-index:2;padding:4px 0}
+.wa-segments,.wa-flex,.wa-chips{display:flex;align-items:center;justify-content:space-between;gap:4px}
+.wa-segments{background:var(--surface);padding:4px;border-radius:15px}
+.mobile-watch .wa-segments button[data-variant]{flex:1;border-radius:12px;color:var(--muted)}
+.mobile-watch .wa-segments [aria-selected=true][data-variant]{background:var(--selected);color:var(--accent)}
+.mobile-watch .wa-card>.wa-line{min-height:66px;gap:0;padding:2px 4px}
+.mobile-watch .wa-line[data-drop]{background:var(--selected)}
+.mobile-watch button.wa-name[data-variant]{flex:1;text-align:left;white-space:normal;height:auto;overflow-wrap:anywhere;min-width:0;justify-content:flex-start;font-weight:600}
+.wa-line small{display:block;color:var(--muted);margin-top:3px;font-weight:400}
+.wa-box{width:20px;height:20px;border:1px solid var(--line);border-radius:6px;color:var(--accent)}
+.mobile-watch button.wa-danger[data-variant]{color:#de6267}
+.wa-flex button[data-variant]{max-width:72%;white-space:normal;overflow-wrap:anywhere;height:auto}
+.wa-chips{justify-content:flex-start;flex-wrap:wrap;margin:8px 0 16px}
+.mobile-watch .wa-chips button[data-variant]{background:var(--surface);border-radius:12px}
+.mobile-watch .wa-chips [aria-pressed=true][data-variant]{background:var(--selected);color:var(--accent)}
+@media (prefers-reduced-motion:reduce){.mobile-watch .mobile-full-page{transition:none}}
+.mobile-watch .symbol-search-controls{position:sticky;top:-4px;z-index:2;background:var(--bg);padding-top:4px}
+.mobile-watch .wa-owner{display:block;color:var(--accent);overflow-wrap:anywhere}
+.mobile-watch .symbol-search-results{border-radius:19px;overflow:hidden;background:var(--surface);padding:0 12px}
+.mobile-watch .wa-chips button[data-variant]{white-space:normal;overflow-wrap:anywhere;height:auto;max-width:100%}
+.mobile-watch.mobile-controls .mobile-control-drawer button[data-variant=plain]:not(.mobile-header-icon) {
+  background:transparent;border-color:transparent;box-shadow:none;font-size:1rem;min-height:44px;
+}
+.mobile-watch.mobile-controls .mobile-control-drawer .wa-card>button[data-variant=plain] {min-height:54px}
+.mobile-watch.mobile-controls .mobile-control-drawer :is(.wa-flex,.wa-chips)>button[data-variant=plain]:first-child,
+.mobile-watch.mobile-controls .mobile-control-drawer .wa-chips button[data-variant=plain],.mobile-watch .wa-segments{background:var(--selected)}
+.mobile-watch.mobile-controls .mobile-control-drawer .wa-chips button[data-variant=plain][aria-pressed=false]{background:var(--surface);border-color:var(--line)}
+.mobile-watch.mobile-controls .mobile-control-drawer .wa-segments button[data-variant=plain][aria-selected=true]{background:var(--surface);color:var(--text);font-weight:650}
+.mobile-watch.mobile-controls .mobile-control-drawer .wa-segments button[data-variant=plain]{min-height:40px}
+.mobile-watch .wa-flex {margin:12px 0}
+.mobile-watch .wa-flex button:last-child:not(:first-child){color:var(--accent)}
+.mobile-watch .mobile-control-drawer .wa-name>span{font-weight:650;letter-spacing:.02em}
+.mobile-watch .mobile-control-drawer .wa-name small{letter-spacing:0;font-size:.86rem}
+.mobile-watch .mobile-control-drawer .wa-line{gap:0}
+.mobile-watch .wa-line button:first-child svg,.mobile-watch .wa-card svg{color:var(--muted)}
+.mobile-watch .mobile-control-drawer .mobile-drawer-header{border-bottom:0}
+.mobile-watch .mobile-control-drawer .wa-card>button.wa-danger[data-variant]{color:#eb646b}
+.mobile-watch .mobile-control-drawer .wa-card>button.wa-danger svg{color:inherit}
+.mobile-watch .wa-card>button small{margin-left:auto;color:var(--muted)}
+.mobile-watch .wa-tools{padding-bottom:0}
+.mobile-watch .symbol-search-results{border:1px solid var(--quiet-line)}
+.mobile-watch .symbol-search-controls .data-search-input{border-radius:14px}
+.mobile-watch .wa-flex button[data-variant=default]:last-child{color:white}

@@ -32,3 +32,10 @@ const native = {kind:'setting',name:'mw.watchlists.v1',tool:'',revision:3,
   await assert.rejects(saveWatchlists(unknownConflict,native,content.lists),error=>error.status===409);
   console.log('PASS mobile watchlists: latest desktop active, unknown fields, 409, membership and group deletion');
 })().catch(error=>{console.error(error);process.exitCode=1;});
+const move=exportsObject.transferSymbols;
+const groups=[{id:'a',symbols:['x','y','z'],extra:8},{id:'b',symbols:['w','y']},{id:'c',symbols:['x']}];
+assert.deepEqual([...move(groups,'a',['z','y','x'],'b')[1].symbols],['w','y','x','z']);
+assert.equal(move(groups,'a',['z'],'b')[0].extra,8);
+assert.deepEqual([...move(groups,'',['x'],'b')[2].symbols],[]);
+assert.throws(()=>move(groups,'a',['x'],'a'));
+assert.throws(()=>addSymbol({lists:groups},'abc','missing'));
