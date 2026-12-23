@@ -20,8 +20,6 @@ import {
 import { diagnosticVersions, logSnapshot, subscribeLogs, refreshLogs, type LogEntry } from "./logs";
 import { eventLabels, trading, type TradingEvent, type TradingSession } from "./trading/trading";
 import MobileSelect from "./MobileSelect";
-const time = (value: number) =>
-  displayTime(value);
 const label = (row: LogEntry) =>
   row.result === "recovery"
     ? "恢复"
@@ -62,11 +60,12 @@ function LogRow({ row }: { row: LogEntry }) {
               <dt>模块</dt>
               <dd>{row.module}</dd>
             </div>
+            {row.count > 1 && (
+              <div><dt>首次发生</dt><dd>{displayTime(row.firstAt)}</dd></div>
+            )}
             <div>
-              <dt>首次 / 最近</dt>
-              <dd>
-                {time(row.firstAt)} / {time(row.at)}
-              </dd>
+              <dt>{row.count > 1 ? "最近发生" : "发生时间"}</dt>
+              <dd>{displayTime(row.at)}</dd>
             </div>
             {row.source && <div><dt>行情来源</dt><dd>{sourceLabel(row.source)}</dd></div>}
             {/AKShare/i.test(row.source || "") && <div><dt>采集通道</dt><dd>AKShare</dd></div>}

@@ -586,7 +586,9 @@
 .mobile-more .log-heading strong { font-size: 1rem; flex: 1 1 6em; min-width: 0; }
 .mobile-more .log-heading time { margin-left: auto; font-variant-numeric: tabular-nums; }
 .mobile-more .mobile-log-summary .log-heading + span { padding-left: 24px; }
-.mobile-more .mobile-log-detail { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--quiet-line); }
+.mobile-more .mobile-log-detail { margin-top: 4px; }
+.mobile-more .mobile-log-detail .mobile-facts > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
+.mobile-more .mobile-log-detail dd { min-width: 0; font-variant-numeric: tabular-nums; }
 .mobile-more .mobile-log-detail .mobile-facts { margin: 0; }
 .mobile-more .zone-section { padding: 12px 0 4px; color: var(--muted); font-size: .86rem; }
 

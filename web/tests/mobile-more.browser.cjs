@@ -245,7 +245,7 @@ const server=http.createServer(async(req,res)=>{
    await dialog().getByRole('button',{name:'异常',exact:true}).click();
    await dialog().getByRole('searchbox',{name:'搜索日志'}).fill('健康状态');
    const row=dialog().locator('.mobile-log-row').filter({hasText:'健康状态暂时不可用'});await row.locator('.mobile-log-summary').click();
-   await expect(row.getByText('首次 / 最近',{exact:true})).toBeVisible();await shot(`log-detail-${theme}-${width}-${font}`);
+   await expect(row.getByText(/^(发生时间|最近发生)$/)).toBeVisible();await shot(`log-detail-${theme}-${width}-${font}`);
    await dialog().getByRole('searchbox',{name:'搜索日志'}).fill('不匹配关键词');await expect(dialog().getByText('没有符合条件的日志',{exact:true})).toBeVisible();
    await dialog().getByRole('searchbox',{name:'搜索日志'}).fill('');await dialog().getByRole('button',{name:'全部',exact:true}).click();
    if(theme==='light'&&width===375&&font===14){
