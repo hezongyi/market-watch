@@ -456,7 +456,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
 
   if (account && !archived && planEditor?.accountId === account.id) return <div className="mobile-controls plan-entry-surface">
     <MobileOverlaysProvider>
-    <PlanEntryPage key={account.id} account={account} identity={<AccountIdentity account={account} compact />}
+    <PlanEntryPage session={session} key={account.id} account={account} identity={<AccountIdentity account={account} compact />}
       templateStart={planEditor.templateStart} initialDraft={planEditor.draft} online={canDraft} changed={changed}
       close={() => { setPlanEditor(undefined);  }}
       openSaved={plan => { if ((routeAccount ?? activeAccount.current) === account.id) { setPlanEditor(undefined); pushPlan(plan.id, "main", undefined, plan, !!route); } }}

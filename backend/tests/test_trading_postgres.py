@@ -377,7 +377,7 @@ def test_predecessor_migration_preserves_market_and_is_repeatable(pg):
     command.upgrade(config, "head")
     command.upgrade(config, "head")
     with engine.connect() as connection:
-        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "bk69_oms_account_evidence"
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "bk70_oms_workflow"
         assert connection.scalar(text("SELECT value FROM preferences WHERE key='trading-fixture-kept'")) == {"kept": True}
         plan = connection.execute(text("SELECT enabled, next_run_at, revision FROM briefing_plans WHERE id='daily-morning'")).one()
         assert tuple(plan) == (False, None, 5)
@@ -683,7 +683,7 @@ def test_account_scoped_evidence_after_bk68(pg):
         db.add(m.ArchiveOrder(id="arch",account_id="b",ticket="1",kind="closed",symbol="EURUSD",facts={}))
     command.upgrade(cfg,"head")
     with engine.connect() as conn:
-        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "bk69_oms_account_evidence"
+        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "bk70_oms_workflow"
     for field,model in [
         ("fk_position_orders_command_account",m.PositionOrder(account_id="a",position_id="p",command_id="cmd",
             ticket="1",symbol="EURUSD",facts={})),

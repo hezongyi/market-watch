@@ -687,7 +687,7 @@ const server = http.createServer(async (req, res) => {
     await editor.getByLabel('手数', {exact: true}).fill('0.02');
     await expect(editor).toContainText('价格回落到 1.09800 时买入');
     // Keep the chosen limit type stable while capturing the twelve layouts.
-    if(process.env.MOBILE_SCALE_REVIEW)await pick(editor.getByLabel('挂单方式'),'回落买入');
+    await pick(editor.getByLabel('挂单方式'),'回落买入');
     await templateAction.click();
     await expect(editor).toHaveAccessibleName('套用模板');
     await back();

@@ -72,7 +72,7 @@ def router(authenticated):
     def mobile_context(request: Request, _csrf=Depends(authenticated)):
         # The personal app has one authenticated subject; its explicit Grant is
         # still required per bound demo account and is created by the operator CLI.
-        return SimpleNamespace(agent_id="mobile-session", workflow=request.headers.get("X-OMS-Workflow") == "1",
+        return SimpleNamespace(agent_id="mobile-session", session=_csrf, workflow=request.headers.get("X-OMS-Workflow") == "1",
                                entry_v2=request.headers.get("X-OMS-Entry") == "2",
                                exit_v2=request.headers.get("X-OMS-Exit") == "2",
                                scale_v1=request.headers.get("X-OMS-Scale") == "1")
@@ -264,13 +264,33 @@ def router(authenticated):
 
     @routes.post("/preview-entry")
     def preview_entry(q: s.PlanQuery, ctx=Depends(mobile_context)):
-        from .entry_preparation import review
+        from .workflow_actions import preview
 
         def run(db):
             acct = service.review_account(db, q.account_id, ctx)
-            return review(db, acct, service.plan(db, acct, q.plan_id))
+            return preview(db, acct, service.plan(db, acct, q.plan_id), ctx)
 
         return invoke(run)
+
+    @routes.post("/plans/{plan_id}/approve-and-start")
+    def approve_and_start(plan_id: str, q: s.ApproveAndStart, ctx=Depends(mobile_context)):
+        from . import workflow_actions
+
+        if plan_id != q.plan_id:
+            raise HTTPException(422,"Plan ID mismatch")
+
+        def run(db):
+            acct = service.account(db, q.account_id, ctx, write=True, allow_unknown=True)
+            def operation(db, acct, q):
+                return workflow_actions.start(db, acct, q, ctx)
+            return workflow_actions.invoke(db, acct, q, ctx, compatible_entry(ctx, operation))
+        return invoke(run)
+
+    @routes.post("/requests/lookup")
+    def lookup(q: s.ApproveAndStart, ctx=Depends(mobile_context)):
+        from .workflow_actions import lookup
+        return invoke(lambda db: lookup(db, service.account_unlocked(
+            db, q.account_id, ctx, write=True, allow_unknown=True), q, ctx))
 
     @routes.post("/approve-entry")
     def approve_entry(q: s.ApprovePlan, ctx=Depends(mobile_context)):

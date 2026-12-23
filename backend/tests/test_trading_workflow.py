@@ -6,6 +6,7 @@ from alerts.trading import models as m
 from alerts.trading import workflow
 from sqlalchemy import event
 from test_trading_commands import snapshot
+from test_trading_mcp import trading_client as trading_client
 
 
 def seed(db, count):
@@ -85,3 +86,63 @@ def test_phase_and_unknown_precedence(state, phase):
     p = SimpleNamespace(state=state, version=1, approved_version=None if state == "draft" else 1)
     assert workflow.classify(p, {}, [], [], [], False, False)[1] == phase
     assert workflow.classify(p, {}, ["unknown"], [], [], False, False)[1] == "unknown"
+
+
+def test_combined_activation_and_recovery(trading_client, database, monkeypatch):
+    from alerts.trading import entry_preparation
+    from test_trading_entry_modes import pending_spec
+
+    client, aid = trading_client
+    client.cookies.set("session", "browser")
+    headers = {
+        "X-CSRF-Token": "csrf",
+        "X-OMS-Workflow": "1",
+        "X-OMS-Entry": "2",
+        "X-OMS-Scale": "1",
+        "X-OMS-Exit": "2",
+    }
+
+    def post(endpoint, body):
+        return client.post("/api/trading/" + endpoint, headers=headers, json=body)
+
+    draft = post(
+        "plans",
+        dict(account_id=aid, expected_version=0, spec=pending_spec(), idempotency_key="new"),
+    ).json()
+    ref = dict(account_id=aid, plan_id=draft["id"])
+    reviewed = post("preview-entry", ref).json()
+    activation = reviewed["activation"]
+    body = dict(
+        **ref,
+        token=activation["token"],
+        expires=activation["expires"],
+        version=1,
+        digest=draft["digest"],
+        idempotency_key="once",
+    )
+    path = f"plans/{draft['id']}/approve-and-start"
+    assert post(path, dict(body, expires=1)).status_code == 409
+    with monkeypatch.context() as patch:
+
+        def interrupt(*args):
+            raise CapabilityError("FAIL", "fail after approval")
+
+        patch.setattr(entry_preparation, "start", interrupt)
+        assert post(path, body).status_code == 409
+    with database.begin() as db:
+        assert db.get(m.Plan, draft["id"]).approved_version is None
+        assert not db.query(m.Event).filter_by(kind="plan_approved").count()
+    assert not post("requests/lookup", body).json()["found"]
+    first = post(path, body)
+    assert first.status_code == 200, first.text
+    assert first.json()["state"] == "active"
+    assert post("requests/lookup", body).json()["found"]
+    assert post(path, body).json() == first.json()
+    assert post(path, dict(body, idempotency_key="twice")).status_code == 409
+    assert post(path, dict(body, expires=2)).status_code == 409
+    with database.begin() as db:
+        assert db.query(m.Event).filter_by(kind="plan_approved").count() == 1
+        assert db.query(m.Event).filter_by(kind="plan_control").count() == 1
+        assert db.query(m.Command).count() == 0
+    result = client.get("/api/trading/plans/summary", params=dict(account_id=aid), headers=headers)
+    assert result.json()["page"]["watching_total"] == 1

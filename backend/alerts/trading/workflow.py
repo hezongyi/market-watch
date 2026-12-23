@@ -133,6 +133,14 @@ def read(db, acct, only=None):
     if not plans:
         return []
     ids = list(plans)
+    controls = {
+        x.plan_id: x
+        for x in db.scalars(
+            select(m.PlanControl).where(
+                m.PlanControl.account_id == acct.id, m.PlanControl.plan_id.in_(ids)
+            )
+        )
+    }
     revs = {
         (r.plan_id, r.version): r
         for r in db.scalars(
@@ -230,6 +238,7 @@ def read(db, acct, only=None):
             group=group,
             phase=phase,
             primary_action=action,
+            control_seq=controls[pid].sequence if pid in controls else 0,
             reason_code=data.get("reason") or phase,
             as_of=at,
             running=running,

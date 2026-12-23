@@ -173,7 +173,40 @@ export function equityReadingKeys(account: Account) {
   return { real: prefix, drawdown: prefix + "/drawdown" };
 }
 
+export type Activation={expires:number;token:string;enabled:boolean};
+type StartRequest={account_id:string;plan_id:string;version:number;digest:string;expires:number;token:string;idempotency_key:string};
 export class TradingSession {
+  private readonly starting=new Map<string,StartRequest>();
+
+  async approveAndStart(account_id:string,p:Plan,approval:Activation){
+    const name="oms-start/"+JSON.stringify([account_id,p.id,p.version,p.digest]);
+    const prior=this.starting.get(name) ?? (this.profile
+      ? (await readSnapshot<StartRequest>(this.profile,name))?.value : undefined);
+    const request=prior??{account_id,plan_id:p.id,version:p.version,digest:p.digest,
+      expires:approval.expires,token:approval.token,idempotency_key:crypto.randomUUID()};
+    const clear=async()=>{
+      this.starting.delete(name);
+      if(this.profile)await dropSnapshot(this.profile,name).catch(()=>{});
+    };
+    if(prior){
+      const receipt=await api<{found:boolean}>("/trading/requests/lookup",prior);
+      if(receipt.found){
+        await clear();
+        return trading.plan(account_id,p.id);
+      }
+    }
+    this.starting.set(name,request);
+    if(this.profile)await writeSnapshot(this.profile,name,request);
+    try{
+      const plan=await api<Plan>(`/trading/plans/${encodeURIComponent(p.id)}/approve-and-start`,request);
+      await clear();
+      return prior ? trading.plan(account_id,p.id) : plan;
+    }catch(error){
+      const status=(error as {status?:number}).status;
+      if(status===409||status===422){await clear();throw error;}
+      throw new Error("启动结果待核对，请再次点击以核对原请求");
+    }
+  }
   constructor(readonly profile?: Profile) {}
   readonly readings = new Map<string, EquityReading>();
   readonly pendingAmendments = new Map<string, PendingAmendment>();
@@ -273,7 +306,7 @@ export const trading = {
     api<Plan>(`/trading/plans/${encodeURIComponent(p.id)}/apply`, { account_id, plan_id: p.id, version: p.version,
       confirm_entry,approved_version: p.approved_version ?? 0, digest: p.digest, review_digest, idempotency_key: key }),
   previewEntry: (account_id: string, plan_id: string) =>
-    api<{exit_queue?:AmendmentReview["exit_queue"];plan_id: string; version: number; digest: string; issues: string[]; next_close?: number; split_budget?:SplitBudget; steps?: {lots?:string; worst_risk?:string; estimated_at?:number; reference_end?:number; estimate_unavailable?:string; error?: {message: string}}[]}>("/trading/preview-entry", {account_id, plan_id}),
+    api<{activation?:Activation;exit_queue?:AmendmentReview["exit_queue"];plan_id: string; version: number; digest: string; issues: string[]; next_close?: number; split_budget?:SplitBudget; steps?: {lots?:string; worst_risk?:string; estimated_at?:number; reference_end?:number; estimate_unavailable?:string; error?: {message: string}}[]}>("/trading/preview-entry", {account_id, plan_id}),
   approveEntry: (account_id: string, p: Plan, idempotency_key: string) =>
     api<Plan>("/trading/approve-entry", {account_id, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key}),
   reviewPortion:(account_id:string,p:Plan,step_id:string,command_id:string)=>api<PortionReview>("/trading/portion-review",

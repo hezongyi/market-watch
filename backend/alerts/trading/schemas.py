@@ -1206,3 +1206,8 @@ class ScaleEstimate(AccountQuery):
                                         self.entry,self.sl,self.lots,self.stop_distance] if x is not None):
             raise ValueError("试算参数应为正数")
         return self
+
+
+class ApproveAndStart(ApprovePlan):
+    expires: int = Field(gt=0)
+    token: str = Field(pattern=r"^[a-f0-9]{64}$")

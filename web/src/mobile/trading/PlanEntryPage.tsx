@@ -74,9 +74,10 @@ function templateSide(recipe?: Recipe) {
   return undefined;
 }
 
-export default function PlanEntryPage({ account, identity, templateStart, initialDraft, online, changed, close, openSaved, renderManagement }: {
+export default function PlanEntryPage({ session, account, identity, templateStart, initialDraft, online, changed, close, openSaved, renderManagement }: {
   account: Account; identity: ReactNode; templateStart: boolean;
   initialDraft?: Plan;
+  session: import("./trading").TradingSession;
   online: boolean; changed(): void; close(): void; openSaved(plan: Plan): void;
   renderManagement(draft: ManagementPlanDraft, stateChanged: (dirty: boolean, busy: boolean) => void): ReactNode;
 }) {
@@ -84,6 +85,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   const restored = restoreEntry(initialDraft);
   const original = restored?.intent??initialDraft?.spec.pending_scale?.intent, signal = restored?.signal, captureRule = restored?.capture;
   const draftRules = initialDraft?.spec.management_rules;
+  const [activation,setActivation]=useState<import("./trading").Activation>();
   const page = useRef<HTMLElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -463,6 +465,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
     if (preview.issues.length) {
       throw new Error(preview.steps?.find(s => s.error?.message)?.error?.message || preview.issues.join("、"));
     }
+    setActivation(preview.activation);
     setQueue(preview.exit_queue);
     setEstimate(entryEstimate(preview));
     setStage("review");
@@ -571,13 +574,19 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
         <ScaleReview tick={account.snapshot.instruments?.find(i=>i.symbol===s.intent.symbol)?.tick_size} key={s.id} accountId={account.id} spec={plan.spec} step={s}/>)}
       {!result && <p className="more-description">
         {plan.approved_version ? "已批准。启动值守后，OMS 会按批准的规则等待执行条件。"
-          : "批准后锁定本版规则。可稍后在计划页启动值守。"}
+          : activation?.enabled ? "批准后立即开始值守，满足条件时可直接挂单或成交。" : "批准后锁定本版规则。可稍后在计划页启动值守。"}
       </p>}
       {result && <ReviewNotice title={result}/>}
       {error && <ReviewNotice title={error} tone="error"/>}
     </div>, result ? undefined : plan.approved_version
       ? <Button disabled={expired || busy || !online} onClick={() => void perform(enable)}>启动值守</Button>
-      : <Button disabled={expired || busy || !online} onClick={() => void perform(approve)}>批准计划</Button>);
+      : activation?.enabled ? <>
+        <Button variant="outline" disabled={expired || busy || !online} onClick={()=>void perform(approve)}>仅批准</Button>
+        <Button disabled={expired || busy || !online} onClick={()=>void perform(async()=>{
+          const result=await session.approveAndStart(account.id,plan,activation);
+          changed();openSaved(result);
+        })}>批准并启动值守</Button>
+      </> : <Button disabled={expired || busy || !online} onClick={() => void perform(approve)}>批准计划</Button>);
   }
 
   const hasRules = entryEnabled || rules.length > 0 || !!scale;

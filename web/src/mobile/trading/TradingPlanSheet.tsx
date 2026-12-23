@@ -286,7 +286,7 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
     ["active", "paused_entries", "approved", "expired"].includes(plan.state) &&
     review?.orders.filter(o => o.status === "position").length === 1;
   const reviewKey = JSON.stringify([accountId, plan.id, plan.version, plan.digest]);
-  const [entryReview,setEntryReview] = useState<{key:string; message:string; valid:boolean;queue?:ExitQueue}>();
+  const [entryReview,setEntryReview] = useState<{key:string; message:string; valid:boolean;activation?:import("./trading").Activation;queue?:ExitQueue}>();
   const currentReview = entryReview?.key === reviewKey ? entryReview : undefined;
   useEffect(() => {
     setEntryReview(undefined);
@@ -298,7 +298,7 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
         throw new Error("计划版本已变化，请刷新后重新审阅");
       const message = !deferredDraft ? "" : preview.issues.length ? preview.steps?.find(s=>s.error)?.error?.message || preview.issues.join("、") :
         entryEstimate(preview);
-      setEntryReview({key:reviewKey,message,queue:preview.exit_queue,valid:!preview.issues.length});
+      setEntryReview({key:reviewKey,message,activation:"activation" in preview?preview.activation:undefined,queue:preview.exit_queue,valid:!preview.issues.length});
     }).catch(error => {
       if (active) setEntryReview({key:reviewKey,message:errorMessage(error),valid:false});
     });
@@ -554,9 +554,14 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
         {pendingAmendment ? "核对批准结果" : "审阅修改"}
       </Button>}
       {waitingForApproval && plan.spec.split_entry && <p>拆票入场已关闭，请归档后另建单票计划。</p>}
+      {waitingForApproval && deferredDraft && currentReview?.activation?.enabled && !reviewing &&
+        <Button variant="outline" disabled={draftDisabled||busy||!currentReview.valid}
+          onClick={()=>void act("approveOnly",async key=>updated(await trading.approveEntry(accountId,plan,key)),true)}>仅批准</Button>}
       {waitingForApproval && !plan.spec.split_entry && !reviewing && <Button disabled={(deferredDraft ? draftDisabled || !currentReview?.valid : disabled) || busy || (!deferredDraft && needsCheck)} onClick={() => void act("approve", async key => {
         if (deferredDraft) {
-          updated(await trading.approveEntry(accountId, plan, key));
+          updated(currentReview?.activation?.enabled
+            ? await session.approveAndStart(accountId,plan,currentReview.activation)
+            : await trading.approveEntry(accountId, plan, key));
           return;
         }
         if(initial){
@@ -571,7 +576,7 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
         }
         const approved = await trading.approve(accountId, plan, key,impact?.impact_digest);
         if (w) await trading.control(accountId, approved, "activate", keys.current.start ||= crypto.randomUUID());
-      }, deferredDraft)} className={marketDraft ? "draft-approve" : undefined}>{deferredDraft ? "批准计划" : initial?"批准并立即入场":w ? "批准并启用值守" : "批准当前版本"}</Button>}
+      }, deferredDraft)} className={marketDraft ? "draft-approve" : undefined}>{deferredDraft ? currentReview?.activation?.enabled ? "批准并启动值守" : "批准计划" : initial?"批准并立即入场":w ? "批准并启用值守" : "批准当前版本"}</Button>}
       {marketDraft && !draftExpired && <Button variant="outline" disabled={draftDisabled || busy} onClick={() => void act("refreshEntry", async key => {
         const refreshed = await trading.refreshEntry(accountId, plan, key);
         updated(refreshed);

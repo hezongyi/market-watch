@@ -295,3 +295,25 @@ class TemplateRevision(Base):
     body: Mapped[dict] = mapped_column(JSON)
     archived: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[int] = mapped_column(BigInteger, default=now_ms)
+
+
+class PlanControl(Base):
+    __tablename__ = "trading_plan_controls"
+    __table_args__ = (
+        ForeignKeyConstraint(["account_id", "plan_id"], ["trading_plans.account_id", "trading_plans.id"]),
+    )
+    plan_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    account_id: Mapped[str] = mapped_column(String(36), index=True)
+    sequence: Mapped[int] = mapped_column(BigInteger, default=0)
+    facts: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class WorkflowReceipt(Base):
+    __tablename__ = "trading_workflow_receipts"
+    __table_args__ = (
+        ForeignKeyConstraint(["account_id", "key"], ["trading_requests.account_id", "trading_requests.key"]),
+    )
+    account_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    key: Mapped[str] = mapped_column(String(100), primary_key=True)
+    subject: Mapped[str] = mapped_column(String(80))
+    operation: Mapped[str] = mapped_column(String(50))
