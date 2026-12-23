@@ -1003,7 +1003,8 @@ def test_capture_then_daily_order(capture_setup, monkeypatch, tmp_path, side, da
 
 @pytest.mark.parametrize("side", ["buy", "sell"])
 @pytest.mark.parametrize("lose_receipt", [False, True])
-def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side, lose_receipt):
+@pytest.mark.parametrize("carry_guard", [False, True])
+def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side, lose_receipt, carry_guard):
     from time import monotonic
 
     from alerts.capabilities.actions import build_registry
@@ -1094,16 +1095,22 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side, lo
             ),
         )
         quote(acct, "1.104" if side == "buy" else "1.096")
-        management.tick(db, acct)
-        st = db.get(m.ConditionState, (plan.id, 1, "entry")).evidence
-        guard = bridge.dispatch(db, acct, acct.generation)
-        assert guard, (st.get("status"), st.get("reason"), st.get("protection_status"))
-        assert guard["payload"]["action"] == "modify"
-        confirm(guard)
-        management.tick(db, acct)
-        assert (
-            db.get(m.ConditionState, (plan.id, 1, "entry")).evidence["protection_status"] == "done"
-        )
+        if carry_guard:
+            with monkeypatch.context() as frozen:
+                frozen.setattr("alerts.trading.candle_capture.capture_period", lambda *a: (at-86400000, at+1))
+                management.tick(db, acct)
+            assert not bridge.dispatch(db, acct, acct.generation)
+        else:
+            management.tick(db, acct)
+            st = db.get(m.ConditionState, (plan.id, 1, "entry")).evidence
+            guard = bridge.dispatch(db, acct, acct.generation)
+            assert guard, (st.get("status"), st.get("reason"), st.get("protection_status"))
+            assert guard["payload"]["action"] == "modify"
+            confirm(guard)
+            management.tick(db, acct)
+            assert (
+                db.get(m.ConditionState, (plan.id, 1, "entry")).evidence["protection_status"] == "done"
+            )
         from alerts.trading import scale_engine as engine
         from test_trading_handoff import prepare
         from test_trading_scale import bar, step
@@ -1163,6 +1170,15 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side, lo
         monkeypatch.setattr(management, "now_ms", now_ms)
         q = prepare(db, acct, revised, pid=plan.id, version=1)
         service.apply_plan(db, acct, q)
+        if carry_guard:
+            quote(acct, "1.101" if side == "buy" else "1.099")
+            management.tick(db, acct)
+            guard = bridge.dispatch(db, acct, acct.generation)
+            assert guard and guard["payload"]["action"] == "modify"
+            confirm(guard)
+            management.tick(db, acct)
+            inherited = db.get(m.ConditionState, (plan.id, 2, "p1")).evidence["fill_guard"]
+            assert inherited["state"]["protection_status"] == "done"
         quote(acct, "1.103" if side == "buy" else "1.094")
         management.tick(db, acct)
         be = bridge.dispatch(db, acct, acct.generation)

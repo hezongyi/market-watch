@@ -157,7 +157,7 @@ def inherited_ids(db, plan, spec):
     return ids
 
 
-def prior_rules(db, acct, pos, grant, selected=None, *, for_management_rules=False):
+def prior_rules(db, acct, pos, grant, selected=None, *, for_management_rules=False, carry=None):
     spec = PlanSpec.model_validate(db.get(m.Revision, (grant.plan_id, grant.version)).spec)
     states = {s.step_id:s.evidence for s in db.scalars(select(m.ConditionState).where(
         m.ConditionState.plan_id == grant.plan_id, m.ConditionState.version == grant.version))}
@@ -228,10 +228,35 @@ def prior_rules(db, acct, pos, grant, selected=None, *, for_management_rules=Fal
             return state["position_id"]
         return spec.positions.get(ref)
 
-    for step in spec.steps:
-        if step.condition.capture and step.condition.capture.protect_fill and states.get(step.id,{}).get(
-                "protection_status") not in {"done","no_improvement"}:
+    for alias in aliases:
+        source = states.get(alias, {})
+        original = steps_by_id.get(alias)
+        guard = source.get("fill_guard")
+        if original and original.condition.capture and original.condition.capture.protect_fill:
+            guard = dict(version=grant.version, step_id=alias, state={
+                k: source[k] for k in ("fill_checked", "trigger_bar_start", "initial_sl", "confirmed_sl",
+                    "protection_sl", "breakout_atr", "breakout_bar", "protection_revision",
+                    "protection_status", "protection_command_id", "status") if k in source})
+        if not guard or guard["state"].get("protection_status") in {"done","no_improvement"}:
+            continue
+        evidence = guard["state"]
+        if carry is not None and evidence.get("protection_status") == "failed":
+            failed = db.get(m.Command, evidence.get("protection_command_id"))
+            if (failed and failed.plan_id == grant.plan_id and failed.version == grant.version
+                    and failed.state in {"rejected", "expired"} and failed.payload.get("ticket") == pos.ticket):
+                # Only a newly reviewed revision may authorize another attempt.
+                guard = {**guard, "state": {**evidence, "protection_retry": failed.id,
+                    "protection_status": "waiting", "status": "protection_pending",
+                    "protection_command_id": None}}
+                evidence = guard["state"]
+        if (carry is None or carry or grant.ended_at or source.get("position_id") != pos.id
+                or not evidence.get("fill_checked") or not evidence.get("initial_sl")
+                or evidence.get("trigger_bar_start") is None or evidence.get("protection_command_id")
+                or evidence.get("status") == "needs_review"
+                or evidence.get("protection_status") in {"failed","sent","disabled"}):
             fail("SHARED_DEPENDENCY", "成交柱保护尚未确认，请保留当前值守至核实后再交接")
+        carry.update(guard)
+    for step in spec.steps:
         if step.trigger or step.targets:
             affected = {ref_position(ref) for ref in [step.trigger,*step.targets,step.id]}
             affected.discard(None)
@@ -312,6 +337,7 @@ def source_control(db, acct, pid):
     row = plan(db, acct, pid)
     gate = db.get(m.PlanControl, pid)
     return dict(state=row.state, approved_version=row.approved_version, version=row.version,
+                add_rules=gate.facts.get("add_rules", {}) if gate else {},
                 control_seq=gate.sequence if gate else 0, add_control=gate.facts.get("add") if gate else None)
 
 
@@ -346,9 +372,11 @@ def review_batch(db, acct, plan, spec, at, result):
             anchor = pos.anchor if pos else external_anchor(order, spec.external[alias])
             anchors[alias], orders[alias] = anchor, order
             remaining[alias] = Decimal(order["lots"])
+            carry = {}
             previous[alias] = prior_rules(db, acct, pos, grant, spec.positions.values(),
-                                          for_management_rules=bool(spec.management_rules)) if pos else {}
-            selected[alias] = dict(ticket=order["ticket"], order_hash=order_hash(order),
+                                          for_management_rules=bool(spec.management_rules),
+                                          carry=carry if grant.plan_id == plan.id else None) if pos else {}
+            selected[alias] = dict(fill_guard=carry or None, ticket=order["ticket"], order_hash=order_hash(order),
                 opened=order.get("open_time") or order["broker_time"], lots=order["lots"], sl=order["sl"], tp=order["tp"],
                 original_lots=anchor["lots"], entry=anchor["open_price"], initial_sl=anchor.get("risk_sl", anchor["sl"]),
                 lots_basis=anchor.get("lots_basis", "entry" if pos and pos.source_plan_id else "adoption"),
@@ -483,6 +511,9 @@ def review_batch(db, acct, plan, spec, at, result):
 def accept_batch(db, acct, plan, revision, check):
     from .service import event, plan_view
 
+    if any(h.get("fill_guard") for h in check["holdings"].values()):
+        from .workflow_actions import require_v2
+        require_v2(db)
     at, batch = now_ms(), uid()
     sources = set()
     origins = set()
@@ -528,7 +559,7 @@ def accept_batch(db, acct, plan, revision, check):
             revisions.owner(db, acct, pos.id).handoff_id = batch
         db.add(m.ConditionState(plan_id=plan.id, version=plan.version, step_id=alias,
             evidence=dict(anchor=pos.anchor, portion_basis=pos.remaining_lots, position_id=pos.id, ticket=pos.ticket, filled=True,
-                          confirmed=True, consumed=True, handoff_id=batch)))
+                          confirmed=True, consumed=True, handoff_id=batch, fill_guard=item.get("fill_guard"))))
         groups[alias] = pos.group_id
         event(db, acct, "position_received", dict(handoff_id=batch, from_plan=item["from_plan"],
             position_id=pos.id, ticket=pos.ticket), plan_id=plan.id)

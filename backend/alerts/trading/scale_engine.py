@@ -135,7 +135,7 @@ def bars(db, step, mode, timeframe, state, at, tick, cache):
     cursor = mode_state.get("end", since)
 
     def read(left):
-        key = (binding.revision_id, timeframe, left)
+        key = (binding.composite_id, binding.revision_id, binding.history_version_id, binding.mapping_id, binding.calendar, timeframe, left)
         if key not in cache:
             cache[key] = candle_capture_bar(db, binding, left, at=at)
         return cache[key]
@@ -456,6 +456,10 @@ def settle(db, acct, plan, step, state, at):
     action = cmd.payload["action"]
     if cmd.state != "succeeded":
         state.pop("command")
+        if (action == "modify" and cmd.generation is None and state.get("paused")
+                and state.get("pending") and state.get("opening")):
+            state.update(command=state["opening"], cancel="PAUSED")
+            return settle(db, acct, plan, step, state, at)
         if action != "open":
             state["command"] = state["opening"]
             state["cancel"] = "AMEND_REJECTED"
@@ -860,7 +864,7 @@ def collect(db, acct, plans, at):
             state.pop("candidate", None)
             state.pop("reason", None)
             gate = db.get(m.PlanControl,plan.id)
-            paused = plan.state != "active" or bool(gate and gate.facts.get("add"))
+            paused = plan.state != "active" or bool(gate and (gate.facts.get("add") or gate.facts.get("add_rules", {}).get(step.rule_id if step else None)))
             if state.get("paused") and not paused and state.get("gap_since"):
                 plan.state = "paused_entries"
                 paused = True
@@ -1110,7 +1114,7 @@ def dispatch(db, acct, cmd, spec):
         None,
     )
     gate = db.get(m.PlanControl,plan.id)
-    if gate and gate.facts.get("add") and cmd.payload["action"]!="cancel":
+    if gate and (gate.facts.get("add") or gate.facts.get("add_rules", {}).get(step.rule_id if step else None)) and cmd.payload["action"]!="cancel":
         fail("ENTRIES_PAUSED","加仓已暂停")
     if not step or conflict(db, plan, spec, step):
         fail("MANAGEMENT_CONFLICT", "平仓优先或加仓授权已变化")
@@ -1199,9 +1203,9 @@ def freeze_scope(db, acct, plan, step, hit):
     return scope
 
 
-def control(db, acct, plan, spec, action, at, *, scope_only=False):
+def control(db, acct, plan, spec, action, at, *, scope_only=False, rule_id=None, exclude=()):
     for step in spec.steps:
-        if not step.condition.scale:
+        if not step.condition.scale or (rule_id and step.rule_id != rule_id) or step.rule_id in exclude:
             continue
         row = fact(db, plan, step.id)
         state = deepcopy(row.evidence) if row else {}
@@ -1248,6 +1252,10 @@ def audit_exposure(db, acct, plan, spec, step, state, at):
         state["reason"] = "RISK_LIMIT"
 
 
+def restrictive_control(*values):
+    return next((v for v in ("stop_add", "pause_add") if v in values), None)
+
+
 def inherit(db, plan, spec, origins):
     from .handoff import same_action
     from .schemas import PlanSpec
@@ -1262,6 +1270,19 @@ def inherit(db, plan, spec, origins):
                 if not old.condition.scale:
                     continue
                 row = db.get(m.ConditionState, (src, version, old.id))
+                old_ref = db.get(m.ConditionState, (src, version, old.trigger))
+                reference = (old_ref.evidence.get("position_id") if old_ref else None) or prior.positions.get(old.trigger)
+                gate = db.get(m.PlanControl, src)
+                pause = restrictive_control(gate.facts.get("add"), gate.facts.get("add_rules", {}).get(old.rule_id)) if gate else None
+                if src != plan.id and reference == pid and pause and old.rule_id == step.rule_id:
+                    from .workflow_actions import control as controls
+                    from .workflow_actions import record, require_v2
+                    require_v2(db)
+                    target = controls(db, plan)
+                    existing = target.facts.get("add_rules", {}).get(step.rule_id)
+                    pause = restrictive_control(pause, existing)
+                    if existing != pause:
+                        record(db, plan, add_rules={**target.facts.get("add_rules", {}), step.rule_id:pause})
                 if not row or row.evidence.get("group") != group:
                     continue
                 original = row.evidence

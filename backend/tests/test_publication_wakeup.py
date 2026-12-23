@@ -138,3 +138,24 @@ def test_multiple_channels_share_one_connection_and_reconnect():
     assert len(connections) == 2
     assert connections[1].commands == connections[0].commands
     wake.close()
+
+
+
+def test_oms_coalesces_per_account_and_preserves_other_accounts():
+    from alerts.publication_wakeup import OMS_CHANNEL
+
+    outer = SimpleNamespace()
+    statements = []
+    db = SimpleNamespace(get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql")),
+                         get_transaction=lambda: outer, get_nested_transaction=lambda: None,
+                         execute=lambda sql, params: statements.append(params))
+    for account in ("one", "one", "two"):
+        notify(db, OMS_CHANNEL, account)
+    assert [s["payload"] for s in statements] == ["one", "two"]
+    wake, connections, _ = listener()
+    wake.prepare()
+    connections[0].pending.append(SimpleNamespace(payload="one"))
+    assert wake.wait(.2) == "notification"
+    connections[0].pending.append(SimpleNamespace(payload="two"))
+    assert wake.drain_targets() == {"one", "two"}
+    wake.close()

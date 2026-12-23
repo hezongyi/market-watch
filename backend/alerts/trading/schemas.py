@@ -1170,6 +1170,7 @@ class ArchiveDetail(Input):
 
 
 class PlanHistoryQuery(Input):
+    outcome: Literal["closed","unfilled","cancelled","rejected","transferred","released","voided"] | None = None
     include_voided: bool = False
     account_id: Identifier
     symbol: str | None = Field(default=None, max_length=80)
@@ -1236,6 +1237,7 @@ class ApproveAndStart(ApprovePlan):
 
 
 class WorkflowControl(PlanQuery):
+    rule_id: Identifier | None = None
     version: int = Field(gt=0)
     approved_version: int = Field(gt=0)
     control_seq: int = Field(ge=0)

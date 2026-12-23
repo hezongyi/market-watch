@@ -117,7 +117,7 @@ def sync(db, acct, generation, snapshot):
     observe(db, acct, incoming)
     if receipt_pending or inventory(acct.snapshot)!=inventory(incoming):
         from ..publication_wakeup import OMS_CHANNEL, notify
-        notify(db,OMS_CHANNEL)
+        notify(db, OMS_CHANNEL, acct.id)
     acct.snapshot = incoming
     acct.sequence = snapshot.sequence
     acct.observed_at = now_ms()

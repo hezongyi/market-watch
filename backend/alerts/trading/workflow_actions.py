@@ -104,10 +104,11 @@ def start(db, acct, q, ctx):
 
 def invoke(db, acct, q, ctx, operation, operation_name=START):
     key = (acct.id, q.idempotency_key)
+    result = service.idempotent(db, acct, q, operation, operation_name=operation_name)
+    # Check ownership under the same transaction advisory lock, including archive races.
     previous = db.get(m.WorkflowReceipt, key)
     if previous and (previous.subject != ctx.agent_id or previous.operation != operation_name):
         fail("IDEMPOTENCY_CONFLICT", "请求身份不一致")
-    result = service.idempotent(db, acct, q, operation, operation_name=operation_name)
     if not previous:
         db.add(
             m.WorkflowReceipt(
@@ -124,13 +125,16 @@ def invoke(db, acct, q, ctx, operation, operation_name=START):
 def lookup(db, acct, q, ctx):
     key = (acct.id, q.idempotency_key)
     receipt = db.get(m.WorkflowReceipt, key)
-    if not receipt or receipt.subject != ctx.agent_id or receipt.operation != START:
+    if not receipt or receipt.subject != ctx.agent_id:
         return {"found": False}
     original = db.get(m.Request, key)
     body = q.model_dump(mode="json", exclude={"idempotency_key"}, exclude_unset=True)
-    if original.intent_hash != digest({"operation": START, "body": body}):
+    if original.intent_hash != digest({"operation": receipt.operation, "body": body}):
         fail("IDEMPOTENCY_CONFLICT", "请求内容不一致")
-    return {"found": True, "plan_id": q.plan_id, "version": q.version, "operation": START}
+    return {"found": True, "plan_id": q.plan_id or original.result.get("id"),
+            "version": getattr(q, "version", original.result.get("version")),
+            "operation": receipt.operation,
+            **({"command_id": original.result["command_id"]} if receipt.operation == "approve_retry" else {})}
 
 
 def withdrawn(db, row):
@@ -159,6 +163,8 @@ def change(db, acct, q):
     spec = PlanSpec.model_validate(db.get(m.Revision, (row.id, row.approved_version)).spec)
     if spec.split_entry and q.control in {"pause_risk", "cancel_entry"}:
         fail("LEGACY_SPLIT", "旧拆票计划请分别核对各腿，不能使用单票暂停或取消")
+    if q.rule_id is not None and q.control not in {"pause_add", "resume_add", "stop_add"}:
+        fail("INVALID_ARGUMENT", "该操作不支持按规则控制")
     if q.control in {"pause_add", "resume_add", "stop_add"}:
         require_capability(db)
     now = now_ms()
@@ -212,7 +218,16 @@ def change(db, acct, q):
             s.condition.scale for s in spec.steps
         ):
             fail("PLAN_STOPPED", "没有可调整的加仓规则")
-        if state.facts.get("add") == "stop_add":
+        if q.rule_id:
+            require_v2(db)
+        scopes = dict(state.facts.get("add_rules", {}))
+        if q.rule_id and sum(step.rule_id == q.rule_id and bool(step.condition.scale)
+                             for step in spec.steps) != 1:
+            fail("VERSION_CONFLICT", "加仓规则已变化")
+        current = scopes.get(q.rule_id) if q.rule_id else state.facts.get("add")
+        if q.rule_id and state.facts.get("add"):
+            fail("PLAN_STOPPED", "请先核对整个计划的加仓状态")
+        if current == "stop_add":
             fail("PLAN_STOPPED", "加仓已终止，须重新审阅")
         if action == "resume_add":
             from .domain import blockers
@@ -222,7 +237,7 @@ def change(db, acct, q):
                 row.state != "active"
                 or blockers(acct, now)
                 or now >= spec.add_deadline
-                or state.facts.get("add") != "pause_add"
+                or current != "pause_add"
             ):
                 fail("NOT_READY", "请核实账户、管理权、暂停状态及加仓截止")
         scale_engine.control(
@@ -232,16 +247,24 @@ def change(db, acct, q):
             spec,
             "activate" if action == "resume_add" else "pause_entries",
             now,
-            scope_only=True,
+            scope_only=True, rule_id=q.rule_id,
+            exclude=set(scopes) if not q.rule_id and action == "resume_add" else set(),
         )
-        updates["add"] = None if action == "resume_add" else action
+        if q.rule_id:
+            if action == "resume_add":
+                scopes.pop(q.rule_id)
+            else:
+                scopes[q.rule_id] = action
+            updates["add_rules"] = scopes
+        else:
+            updates["add"] = None if action == "resume_add" else action
     record(db, row, **updates)
     service.event(
         db,
         acct,
         "plan_control",
         dict(
-            control=action,
+            control=action, rule_id=q.rule_id,
             version=row.approved_version,
             candidate=q.version,
             control_seq=state.sequence,
@@ -350,7 +373,7 @@ def confirmed_cancellation(db, acct, row, spec, commands):
     )
 
 
-WORKFLOW_FORMAT = 1
+WORKFLOW_FORMAT = 2
 MINIMUM_FORMAT_KEY = "oms.minimum_workflow_format"
 
 
@@ -366,14 +389,25 @@ def check_execution_format(db):
         raise RuntimeError("Unsupported OMS execution format")
 
 
-def require_capability(db):
+def require_v2(db):
+    from ..storage import Preference
+
+    require_capability(db, minimum=2)
+    floor = db.get(Preference, MINIMUM_FORMAT_KEY, with_for_update=True, populate_existing=True)
+    check_execution_format(db)
+    if floor.value["minimum"] < 2:
+        floor.value = {"minimum": 2}
+        db.flush()
+
+
+def require_capability(db, minimum=1):
     from .. import runtime_health
     from ..storage import Preference
 
     role = db.get(Preference, runtime_health.key("trading_management"))
+    version = (role.value.get("watermark") or {}).get("workflow") if role else None
     if (
-        not role
-        or (role.value.get("watermark") or {}).get("workflow") != 1
+        type(version) is not int or not minimum <= version <= WORKFLOW_FORMAT
         or not 0
         <= now_ms() - (role.value.get("checked_at") or 0)
         < role.value.get("stale_after_ms", 15000)

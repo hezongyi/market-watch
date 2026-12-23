@@ -17,9 +17,15 @@ def blocking(db, account_id, *, include_waiting_entries=True):
         # the account. A command already dispatched always blocks new work.
         key = literal("entry-preparation:") + m.Command.plan_id + ":" + cast(m.Command.version, String)
         prepared = select(Preference.key).where(Preference.key == key).exists()
-        query = query.where(~((m.Command.state == "accepted") &
-                              (m.Command.payload["action"].as_string() == "open") & prepared &
-                              ~m.Command.step_id.startswith("si_", autoescape=True)))
+        opening = m.Command.payload["action"].as_string() == "open"
+        amendment = ((m.Command.payload["action"].as_string() == "modify")
+                     & m.Command.payload["price"].as_string().is_not(None))
+        scale = select(m.RuleRun.id).where(
+            m.RuleRun.account_id == m.Command.account_id, m.RuleRun.command_id == m.Command.id,
+            m.RuleRun.evidence["scale"]["parent"].as_string().is_not(None),
+        ).exists()
+        waiting = ((opening & prepared) | ((opening | amendment) & scale))
+        query = query.where(~((m.Command.state == "accepted") & m.Command.generation.is_(None) & waiting))
     return db.scalar(query.order_by((m.Command.state == "unknown").desc()).limit(1))
 
 
@@ -98,8 +104,11 @@ def register(db, acct, plan, spec, step, payload, *, at, request_id, command_ste
                     expires_at=deadline if wait_before_send else min(deadline, at + 30000), updated_at=at)
     run = None
     if spec.schema_version == 2:
+        from .coordination import candidate_tier
         from .revisions import bind_run
-        run = bind_run(db, acct, plan, step, cmd, evidence)
+        run = bind_run(db, acct, plan, step, cmd, {
+            **evidence, "coordination": {"group": bool(step.targets), "flatten": candidate_tier(step) in (0.5,1), "add": step.module == "add"}
+        })
     db.add(cmd)
     db.flush()
     if run:

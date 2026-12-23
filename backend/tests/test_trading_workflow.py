@@ -57,6 +57,15 @@ def test_summary_paging(database, count):
         assert sum(first["page"]["counts"].values()) == count
         assert len({p["workflow"]["group"] for p in first["plans"]}) == 3
         ids = {p["id"] for p in first["plans"]}
+        combined = set(ids)
+        for group, mark in first["page"]["group_cursors"].items():
+            while mark:
+                part = workflow.page(db, acct, cursor=mark, group=group, limit=100)
+                for item in part["plans"]:
+                    assert item["workflow"]["group"] == group and item["id"] not in combined
+                    combined.add(item["id"])
+                mark = part["page"]["cursor"]
+        assert len(combined) == count
         cursor = first["page"]["cursor"]
         while cursor:
             data = workflow.page(db, acct, cursor=cursor, limit=100)
@@ -105,10 +114,9 @@ def test_combined_activation_and_recovery(trading_client, database, monkeypatch)
     def post(endpoint, body):
         return client.post("/api/trading/" + endpoint, headers=headers, json=body)
 
-    draft = post(
-        "plans",
-        dict(account_id=aid, expected_version=0, spec=pending_spec(), idempotency_key="new"),
-    ).json()
+    creation = dict(account_id=aid, expected_version=0, spec=pending_spec(), idempotency_key="new")
+    draft = post("plans", creation).json()
+    assert post("requests/lookup", creation).json()["plan_id"] == draft["id"]
     ref = dict(account_id=aid, plan_id=draft["id"])
     reviewed = post("preview-entry", ref).json()
     activation = reviewed["activation"]
@@ -180,6 +188,16 @@ def test_combined_activation_and_recovery(trading_client, database, monkeypatch)
     result = post(path, request)
     assert result.status_code == 200, result.text
     assert result.json()["approved_version"] == 2
+
+
+    pause = dict(**ref, control="pause_entries", version=1, idempotency_key="pause-once")
+    with database.begin() as db:
+        pause["version"] = db.get(m.Plan, draft["id"]).approved_version
+    response = post("control", pause)
+    assert response.status_code == 200, response.text
+    assert post("requests/lookup", pause).json()["operation"] == "control_plan"
+    assert post("requests/lookup", dict(pause, control="activate")).status_code == 409
+    assert post("control", pause).json() == response.json()
 
 
 def test_unbounded_management_and_withdrawal(database):
@@ -657,7 +675,7 @@ def test_account_disable_invalidates_reviews_without_enrolling_legacy(database):
         assert not db.get(m.PlanControl, legacy.id)
 
 
-@pytest.mark.parametrize("minimum", [2, 0, None, True, "1"])
+@pytest.mark.parametrize("minimum", [3, 0, None, True, "1"])
 def test_incompatible_worker_cannot_claim_role(database, monkeypatch, minimum):
     from alerts import runtime_health
     from alerts.storage import Preference
@@ -702,3 +720,35 @@ def test_existing_control_upgrade_only_initializes_floor_once(database):
     bootstrap(database.kw["bind"])
     with database.begin() as db, pytest.raises(RuntimeError, match="marker is missing"):
         actions.check_execution_format(db)
+
+
+def test_coordination_never_promotes_a_single_ticket_to_group_flat():
+    from alerts.trading.coordination import priority
+
+    orders = {"t": {"lots": "0.01", "sl": "1.00", "order_type": "buy"}}
+    def rank(action, proof=None, **values):
+        cmd = SimpleNamespace(id="cmd", step_id="s", updated_at=0,
+                              payload=dict(action=action, ticket="t", **values))
+        return priority(cmd, orders, {"coordination":proof or {}})
+    assert rank("cancel") < rank("close", {"flatten":True}) < rank("modify", sl="1.04")
+    assert rank("modify", sl="1.04") < rank("modify", sl="1.02") < rank("close", lots="0.01")
+    assert rank("close", lots="0.01") < rank("modify", tp="1.05") < rank("open", {"add":True}) < rank("open")
+
+
+def test_floor_raised_only_by_ready_v2_worker(database):
+    from alerts import runtime_health
+    from alerts.storage import Preference
+    from alerts.trading import workflow_actions as actions
+
+    with database.begin() as db:
+        role = db.get(Preference, runtime_health.key("trading_management"))
+        marker = db.get(Preference, actions.MINIMUM_FORMAT_KEY)
+        marker.value = {"minimum":1}
+        role.value = dict(role.value, watermark={"workflow":1})
+        db.flush()
+        with pytest.raises(CapabilityError):
+            actions.require_v2(db)
+        assert marker.value["minimum"] == 1
+        role.value = dict(role.value, watermark={"workflow":2})
+        actions.require_v2(db)
+        assert marker.value["minimum"] == 2

@@ -150,7 +150,7 @@ def history(db, acct, q):
             unlinked += 1
 
     entries = []
-    if not q.include_voided:
+    if not q.include_voided and q.outcome != "voided":
         for pid, payload in db.execute(select(m.Event.plan_id, m.Event.payload).where(
                 m.Event.account_id == acct.id, m.Event.kind == "plan_archived")):
             if payload.get("reason") == "voided":
@@ -223,6 +223,25 @@ def history(db, acct, q):
                         "ended": meta["ended"], "symbol": meta["symbol"], "order_count": 0,
                         "net": None, "net_complete": False, "outcome": meta["outcome"],
                         "traded": bool(has_fill), "archived_at": meta["archived_at"], "orders": []})
+    if q.outcome:
+        def matches(item):
+            label = item["outcome"]
+            if q.outcome == "unfilled":
+                return label.startswith(("未触发", "未成交")) or (
+                    item.get("traded") is False and label not in {"已作废", "已解除管理", "已转交"})
+            return label in {
+                "closed": {"已平仓"},
+                "cancelled": {"未成交 · 主动停止", "未成交 · 主动取消", "未成交 · 挂单已撤销"},
+                "rejected": {"未成交 · 券商拒绝"},
+                "transferred": {"已转交"},
+                "released": {"已解除管理"},
+                "voided": {"已作废"},
+            }[q.outcome]
+
+        entries = [item for item in entries if matches(item)]
+        included = {item["plan_id"] for item in entries}
+        grouped = {pid: rows for pid, rows in grouped.items() if pid in included}
+        linked = len({row.id for rows in grouped.values() for row in rows})
     entries.sort(key=lambda item: (item["ended"] or item.get("last_close_at") or item["started"] or "", item["plan_id"]), reverse=True)
     page = entries[q.cursor:q.cursor + q.limit]
     # Attach lifecycle context only for the positions on this page. The filter and

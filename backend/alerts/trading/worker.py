@@ -27,14 +27,25 @@ def active_accounts():
 
 def evaluate(account_id, sample_offline):
     with transaction() as db:
+        started = monotonic()
         acct = account(db, account_id)
+        lock_ms = int((monotonic() - started) * 1000)
         tick(db, acct)
         if sample_offline:
             record_hour(db, acct, now_ms())
         # Only fence commit. A slow account must not own the global heartbeat
         # lock during evaluation. All broker actions are transactional intents.
         db.flush()
+        from sqlalchemy import func
+
+        from .models import Command
+        backlog, oldest = db.execute(select(func.count(), func.min(Command.updated_at)).where(
+            Command.account_id == account_id, Command.state.in_(("accepted","dispatched","executing","unknown"))
+        )).one()
         runtime_health.assert_current(db)
+        return dict(lock_ms=lock_ms, backlog=backlog,
+                    oldest_ms=max(0, now_ms()-oldest) if oldest else None,
+                    input_age_ms=max(0, now_ms()-acct.observed_at) if acct.observed_at else None)
 
 
 def step(*, sample_offline=False):
@@ -82,7 +93,7 @@ def quote_loop(stop):
 
 def loop(stop):
     tasks, sampled, errors, due = {}, {}, {}, {}
-    elapsed, last_ok, failures = {}, {}, {}
+    elapsed, last_ok, failures, metrics = {}, {}, {}, {}
     from ..publication_wakeup import OMS_CHANNEL, PublicationWakeup
 
     with (
@@ -99,7 +110,7 @@ def loop(stop):
                     continue
                 del tasks[ident]
                 try:
-                    future.result()
+                    metrics[ident] = future.result()
                     sampled[ident] = period
                     failures.pop(ident, None)
                     last_ok[ident] = now_ms()
@@ -134,8 +145,9 @@ def loop(stop):
                     state="failed" if errors else "idle",
                     error=next(iter(errors.values()), None),
                     watermark={
-                        "workflow": 1,
+                        "workflow": 2,
                         "elapsed_ms": dict(elapsed),
+                        "accounts": {i: metrics[i] for i in due if i in metrics},
                         "last_ok": dict(last_ok),
                         "errors": errors,
                         "healthy": [i for i in sampled if i in due and i not in errors],
@@ -143,7 +155,10 @@ def loop(stop):
                 )
             if wake.wait(0.2 if due else 1, stop) == "notification":
                 stop.wait(0.05)
+                targets = wake.drain_targets() if hasattr(wake, "drain_targets") else None
                 for ident in due:
+                    if targets and "" not in targets and ident not in targets:
+                        continue
                     if ident not in errors:
                         due[ident] = 0
 

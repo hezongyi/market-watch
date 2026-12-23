@@ -231,6 +231,9 @@ def test_daily_roundtrip(database, account_id, tmp_path, market, monkeypatch, te
             plan = db.get(m.Plan, q.plan_id)
             cmd = db.get(m.Command, state["command"])
             assert cmd.state == "accepted" and cmd.generation is None
+            from alerts.trading.commands import blocking
+            assert blocking(db, acct.id) == cmd.id
+            assert blocking(db, acct.id, include_waiting_entries=False) is None
             op = "stop_add" if termination == "workflow_stop" else "pause_add"
             workflow_actions.change(db, acct, s.WorkflowControl(
                 account_id=acct.id, plan_id=plan.id, version=plan.version,
@@ -1364,7 +1367,8 @@ def test_scale_gap_units():
         assert daily_skip(symbol, result) == "相隔 0.25 价差，至少需要 0.5 价差"
 
 
-def test_workflow_scale_pause_resume_stop(database, account_id, market, tmp_path):
+@pytest.mark.parametrize("scoped", [True, False])
+def test_workflow_scale_pause_resume_stop(database, account_id, market, tmp_path, scoped):
     from alerts import runtime_health
     from alerts.capabilities.context import CapabilityError
     from alerts.storage import Preference
@@ -1387,17 +1391,22 @@ def test_workflow_scale_pause_resume_stop(database, account_id, market, tmp_path
             ))
             db.flush()
 
+            rule = next(step["rule_id"] for step in db.get(m.Revision, (plan.id, plan.version)).spec["steps"]
+                        if step["id"] == "pyramid") if scoped else None
+            def status():
+                return control.facts["add_rules"][rule] if scoped else control.facts["add"]
+
             def change(action, seq):
                 return workflow_actions.change(db, acct, s.WorkflowControl(
                     account_id=acct.id, plan_id=plan.id, version=plan.version,
                     approved_version=plan.approved_version, control_seq=seq,
-                    control=action, idempotency_key=f"scale-{action}-{seq}",
+                    control=action, rule_id=rule, idempotency_key=f"scale-{action}-{seq}",
                 ))
 
             start = control.sequence
             acct.snapshot = dict(acct.snapshot, broker_online=False)
             change("pause_add", start)
-            assert plan.state == "active" and control.facts["add"] == "pause_add"
+            assert plan.state == "active" and status() == "pause_add"
             assert scale_engine.fact(db, plan, "pyramid").evidence["paused"]
             with pytest.raises(CapabilityError) as stale:
                 change("resume_add", start)
@@ -1412,7 +1421,7 @@ def test_workflow_scale_pause_resume_stop(database, account_id, market, tmp_path
             with pytest.raises(CapabilityError) as outdated:
                 change("resume_add", control.sequence)
             assert outdated.value.code == "CLIENT_UPDATE_REQUIRED"
-            assert control.sequence == start + 1 and control.facts["add"] == "pause_add"
+            assert control.sequence == start + 1 and status() == "pause_add"
             role.value = original
             change("resume_add", control.sequence)
             state = scale_engine.fact(db, plan, "pyramid").evidence
@@ -1423,7 +1432,15 @@ def test_workflow_scale_pause_resume_stop(database, account_id, market, tmp_path
             with pytest.raises(CapabilityError) as stopped:
                 change("resume_add", control.sequence)
             assert stopped.value.code == "PLAN_STOPPED"
-            assert plan.state == "active" and control.facts["add"] == "stop_add"
+            assert plan.state == "active" and status() == "stop_add"
             assert control.sequence == start + 3 and db.query(m.Command).count() == before
     finally:
         terminal.close()
+
+def test_handoff_does_not_downgrade_a_stopped_rule():
+    from alerts.trading.scale_engine import restrictive_control
+
+    for controls in [("pause_add", "stop_add"), ("stop_add", "pause_add"), (None, "stop_add")]:
+        assert restrictive_control(*controls) == "stop_add"
+    assert restrictive_control("pause_add", None) == "pause_add"
+    assert restrictive_control(None, None) is None

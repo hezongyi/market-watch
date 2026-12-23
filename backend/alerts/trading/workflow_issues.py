@@ -18,6 +18,7 @@ TITLES = {
     "expired": "管理已到期，仍有持仓",
     "cancel": "挂单未撤销",
     "risk": "持仓风险超限",
+    "fill_guard": "成交柱保护待核对",
 }
 
 
@@ -123,6 +124,15 @@ def scan(db, acct, at):
             and orders.get(ticket, {}).get("status") == "pending"
         ):
             observe(cmd.plan_id, ticket, "cancel", command=cmd.id)
+    for pid, alias, facts in db.execute(
+        select(m.Plan.id, m.ConditionState.step_id, m.ConditionState.evidence)
+        .join(m.ConditionState, (m.Plan.id == m.ConditionState.plan_id)
+              & (m.Plan.approved_version == m.ConditionState.version))
+        .where(m.Plan.account_id == acct.id, m.Plan.id.in_(specs))
+    ):
+        guard = (facts.get("fill_guard") or {}).get("state") or {}
+        if guard.get("status") == "needs_review" or facts.get("guard_waiting"):
+            observe(pid, alias, "fill_guard", command=guard.get("protection_command_id"))
     for pid, pos in db.execute(
         select(m.Assignment.plan_id, m.Position)
         .join(m.Position, m.Position.id == m.Assignment.position_id)

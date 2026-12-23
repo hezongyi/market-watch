@@ -1092,3 +1092,58 @@ def test_scale_workers_share_one_opportunity(pg,tmp_path,monkeypatch,groups,snap
             assert "GROUP_RISK_LIMIT" in reasons, reasons
             assert len(list(db.scalars(select(m.Command)))) == 1
     terminal.close()
+
+
+@pytest.mark.parametrize("cut", ["before_commit", "queued", "sent", "acknowledged"])
+def test_workflow_recover_original_command(pg, tmp_path, cut):
+    """Lose the API/bridge process on each side of both durable commits."""
+    from alerts.trading import schemas as s
+
+    from adapters.mt4.agent.mock import MockTerminal
+
+    engine, factory = pg
+    aid, q = seed(engine, factory)
+    journal = tmp_path / "broker.db"
+    with factory() as db:
+        acct = service.account(db, aid)
+        terminal = MockTerminal(journal, acct.snapshot)
+        first = service.submit_command(db, acct, q)
+        if cut != "before_commit":
+            db.commit()
+    engine.dispose()
+    with factory.begin() as db:
+        if cut == "before_commit":
+            assert not db.get(m.Command, first["id"])
+        accepted = service.submit_command(db, service.account(db, aid), q)
+        if cut != "before_commit":
+            assert first["id"] == accepted["id"]
+    with factory.begin() as db:
+        frame = bridge.dispatch(db, service.account(db, aid), 1)
+        assert frame["command_id"] == accepted["id"]
+    receipt = terminal.execute(frame)
+    terminal.close()
+    if cut != "sent":
+        with factory.begin() as db:
+            bridge.receipt(db, service.account(db, aid), 1, s.Receipt.model_validate(receipt))
+    engine.dispose()
+    terminal = MockTerminal(journal, {})
+    try:
+        with factory.begin() as db:
+            acct = service.account(db, aid)
+            acct.observed_at = 1
+            generation = bridge.connect(db, acct, "fixture")
+            assert bridge.dispatch(db, acct, generation) is None
+            replay = terminal.query(accepted["id"])
+            replay["evidence"]["journal_recovered"] = True
+            bridge.receipt(db, acct, generation, s.Receipt.model_validate(replay))
+            db.flush()
+            snap = terminal.snapshot()
+            snap["sequence"] = 1
+            bridge.sync(db, acct, generation, s.Snapshot.model_validate(snap))
+            result = service.submit_command(db, acct, q)
+            assert result["id"] == accepted["id"] and result["state"] == "succeeded"
+            assert db.query(m.Command).count() == len(snap["orders"]) == 1
+            assert bridge.dispatch(db, acct, generation) is None
+            assert db.query(m.Event).filter_by(kind="command_dispatched").count() == 1
+    finally:
+        terminal.close()

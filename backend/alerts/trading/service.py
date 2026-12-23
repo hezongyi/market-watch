@@ -82,7 +82,7 @@ def event(db, acct, kind, payload, *, plan_id=None, command_id=None, key=None, o
         return
     if kind in {"plan_approved","plan_applied","plan_control","handoff_completed","command_succeeded","command_rejected","command_unknown"}:
         from ..publication_wakeup import OMS_CHANNEL, notify
-        notify(db,OMS_CHANNEL)
+        notify(db, OMS_CHANNEL, acct.id)
     ident = uid()
     db.add(m.Event(id=ident, account_id=acct.id, source_key=key, plan_id=plan_id, command_id=command_id,
                    kind=kind, payload=payload, occurred_at=occurred_at))
@@ -1219,11 +1219,13 @@ def archive_plan(db, acct, row, version, reason="reviewed"):
 def control_plan(db, acct, q):
     from .entry_preparation import prepared, start
 
-    if q.control == "activate":
+    if q.control == "activate" or q.control_seq is not None:
         marker = db.get(m.PlanControl,q.plan_id)
+        if not marker and q.control_seq not in (None, 0):
+            fail("VERSION_CONFLICT","值守状态已变化，请重新核对")
         if marker and marker.account_id==acct.id and q.control_seq!=marker.sequence:
             fail("VERSION_CONFLICT","值守状态已变化，请重新核对")
-        if marker and marker.account_id == acct.id and marker.facts.get("cancel_entry")==q.version:
+        if q.control == "activate" and marker and marker.account_id == acct.id and marker.facts.get("cancel_entry")==q.version:
             fail("PLAN_STOPPED","本次入场已取消，请先核对结果")
     if q.control in {"activate", "archive"}:
         candidate = plan(db, acct, q.plan_id, lock=True)

@@ -53,6 +53,8 @@ def classify(plan, spec, states, facts, owned, pending, conflict):
         return "processing", "reapproval", "adjust"
     if any(
         f.get("status") == "needs_review"
+        or f.get("guard_waiting")
+        or ((f.get("fill_guard") or {}).get("state") or {}).get("status") == "needs_review"
         or f.get("cancellation_conflict")
         or f.get("exit_interrupted")
         or f.get("portion_blocked")
@@ -248,7 +250,7 @@ def decisions(w, row, spec, prep, enabled):
         and w["add_control"] != "stop_add"
         and any((s.get("condition") or {}).get("scale") for s in spec.get("steps", []))
     ):
-        if w["add_control"] == "pause_add":
+        if w["add_control"] == "pause_add" or "pause_add" in w.get("add_rules", {}).values():
             gate = execution
             if row.state == "paused_entries":
                 gate = ("paused", "resume")
@@ -257,7 +259,7 @@ def decisions(w, row, spec, prep, enabled):
             elif w["freshness"] != "fresh":
                 gate = ("stale", "reconcile")
             offer("resume_add", *gate)
-        else:
+        if not w["add_control"]:
             offer("pause_add")
         offer("stop_add")
     return actions
@@ -487,6 +489,7 @@ def read(db, acct, only=None):
             if not discarded and p.version != p.approved_version
             else None,
             add_control=flags.get("add"),
+            add_rules=flags.get("add_rules", {}),
             entry_cancelled=flags.get("cancel_entry") == p.approved_version
             and bool(p.approved_version),
             controls_enabled=acct.identity.get("environment") == "demo",
@@ -572,16 +575,14 @@ def page(db, acct, *, limit=20, cursor=None, group=None):
     ordered = [items[0] for items in selected if items] + [
         r for items in selected for r in items[1:]
     ]
-    key = digest(
-        [
-            acct.id,
-            group,
-            [
-                (r["id"], r["version"], r["workflow"]["control_seq"], r["workflow"]["phase"])
-                for r in ordered
-            ],
-        ]
-    )
+    def snapshot(scope, items):
+        return digest([acct.id, scope, [
+            (r["id"], r["version"], r["workflow"]["control_seq"], r["workflow"]["phase"],
+             r["workflow"]["group"], priority(r))
+            for r in items
+        ]])
+
+    key = snapshot(group, ordered)
     offset = 0
     if cursor:
         mark, _, n = cursor.partition(".")
@@ -589,11 +590,18 @@ def page(db, acct, *, limit=20, cursor=None, group=None):
             fail("CURSOR_CHANGED", "计划列表已变化，请刷新")
         offset = int(n)
     end = offset + limit
+    group_cursors = {}
+    if group is None:
+        for name, items in groups.items():
+            seen = sum(r["workflow"]["group"] == name for r in ordered[:end])
+            if seen < len(items):
+                group_cursors[name] = f"{snapshot(name, items)}.{seen}"
     return dict(
         account_id=acct.id,
         plans=ordered[offset:end],
         page=dict(
             counts=counts,
+            group_cursors=group_cursors,
             plans_total=len(ordered),
             watching_total=counts["watching"],
             snapshot=key,

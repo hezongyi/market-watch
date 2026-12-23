@@ -187,7 +187,8 @@ def prioritize(db,acct,plan,ready):
             if step.module != "protection":
                 consume(db,acct,plan,step,"CLOSE_PRIORITY")
         else:
-            tier = (-1 if step.targets else 0) if step.intent.close_remaining else {"protection":1,"exit":2,"add":3}.get(step.module,4)
+            from .coordination import candidate_tier
+            tier = candidate_tier(step)
             tightness = Decimal(0)
             if step.module=="protection":
                 binding = db.get(m.ConditionState,(plan.id,plan.approved_version,target))

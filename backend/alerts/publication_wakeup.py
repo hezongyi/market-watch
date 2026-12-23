@@ -31,7 +31,7 @@ def notify_connection(connection, channel):
         connection.execute(text("SELECT pg_notify(:channel, '')"), {'channel': channel})
 
 
-def notify(db, channel=CHANNEL):
+def notify(db, channel=CHANNEL, payload=""):
     """PostgreSQL delivers this hint only if the input transaction commits.
 
     Identical channel/payload notifications coalesce within a transaction,
@@ -40,10 +40,10 @@ def notify(db, channel=CHANNEL):
     if db.get_bind().dialect.name == 'postgresql':
         transaction = db.get_nested_transaction() or db.get_transaction()
         sent = getattr(transaction, '_publication_wakeup_sent', set())
-        if channel in sent:
+        if (channel, payload) in sent:
             return
-        db.execute(text("SELECT pg_notify(:channel, '')"), {'channel': channel})
-        transaction._publication_wakeup_sent = sent | {channel}
+        db.execute(text("SELECT pg_notify(:channel, :payload)"), {'channel': channel, 'payload': payload})
+        transaction._publication_wakeup_sent = sent | {(channel, payload)}
 
 
 class PublicationWakeup:
@@ -115,6 +115,17 @@ class PublicationWakeup:
         except Exception as error:
             self._failed(error)
 
+    def drain_targets(self):
+        """Coalesce account hints received during the debounce interval."""
+        targets = getattr(self, "payloads", set())
+        if not self.connection:
+            return set()
+        try:
+            return targets | {hint.payload for hint in self.connection.notifies(timeout=0)}
+        except Exception as error:
+            self._failed(error)
+            return set()
+
     def wait(self, seconds, stop=None):
         """Interrupt idle/due waits on hints; preserve short busy yields.
 
@@ -130,7 +141,9 @@ class PublicationWakeup:
             if remaining <= 0:
                 return 'timer'
             try:
-                if list(self.connection.notifies(timeout=min(.5, remaining), stop_after=1)):
+                hints = list(self.connection.notifies(timeout=min(.5, remaining), stop_after=1))
+                if hints:
+                    self.payloads = {getattr(hint, "payload", "") for hint in hints}
                     return 'notification'
             except Exception as error:
                 self._failed(error)

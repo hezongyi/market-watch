@@ -43,4 +43,4 @@ def trading_heartbeats(factory):
         at = storage.now_ms()
         for role in getattr(health, "TRADING_ROLES", ("trading_management",)):
             db.add(storage.Preference(key=health.key(role), value=dict(
-                role=role, state="idle", checked_at=at, last_success_at=at, stale_after_ms=15000, watermark={"workflow":1})))
+                role=role, state="idle", checked_at=at, last_success_at=at, stale_after_ms=15000, watermark={"workflow":2})))

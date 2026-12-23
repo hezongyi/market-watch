@@ -231,6 +231,8 @@ def _bound_position(db, plan, spec, alias):
 
 
 def _step_positions(db, plan, spec, step):
+    if step.condition.capture:
+        return {_bound_position(db, plan, spec, step.id)} - {None}
     if step.module == "add":
         return set()
     if step.targets:
@@ -242,7 +244,7 @@ def _step_positions(db, plan, spec, step):
 
 def tick(db, acct):
     from .bridge import expire_commands
-    from .capture_management import observe_prepared
+    from .capture_management import inherited_stop, observe_prepared
     from .commands import blocking
     from .entry_preparation import WAITABLE, expire_unsent, prepared
     from .group_exit import awaiting_tp_clearance
@@ -414,6 +416,11 @@ def tick(db, acct):
                     ready.append((frozen_step,frozen.evidence.get("trigger")))
         if not ended and plan.state in {"active","paused_entries"} and (queued := next_reserved(db, plan, spec)):
             ready.append(queued)
+        if not ended and plan.state in {"active", "paused_entries"}:
+            for alias in spec.positions:
+                guard = inherited_stop(db, acct, plan, spec, alias, at)
+                if guard:
+                    ready.append(guard)
         if capture and coordinated and state.get("protection_status") == "candidate" and not state.get("waiting_for"):
             ready.append((capture, {"stop": state["protection_sl"]}))
         waiting, observed = None, None
@@ -767,17 +774,13 @@ def tick(db, acct):
             return (0, item["index"])
         if step.condition.capture:
             sign = -1 if step.intent.order_type.startswith("buy") else 1
-            return (1, 1, sign * Decimal(item["current"]["stop"]), 0, step.priority, "", step.id, plan.id)
-        if step.intent.action=="cancel":
-            tier=-2
-        elif step.intent.close_remaining:
-            tier = -1 if step.targets else 0
-        else:
-            tier = {"protection": 1, "exit": 2, "add": 3}.get(step.module, 4)
+            return (1, 2, sign * Decimal(item["current"]["stop"]), 0, step.priority, "", step.id, plan.id)
+        from .coordination import candidate_tier
+        tier = candidate_tier(step)
         if step.portions:
             queue = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
             if queue and queue.evidence.get("tightened_first"):
-                tier = 0.5
+                tier = 1.5
         alias = step.trigger or step.intent.position_step
         binding = db.get(m.ConditionState, (plan.id, plan.approved_version, alias)) if alias else None
         position_id = (binding.evidence.get("position_id") if binding else None) or \
@@ -793,7 +796,7 @@ def tick(db, acct):
         return (1, tier, tightness, approval_at, step.priority, position_id, step.id, plan.id)
 
     for item in sorted(effective, key=key):
-        if (item["step"].intent.action=="open" and item["step"].module!="add"
+        if (item["step"].intent.action=="open" and not item["step"].condition.capture and item["step"].module!="add"
                 and additions and not blocking(db,acct.id)):
             if scale_engine.send(db,acct,additions):
                 return
@@ -802,6 +805,10 @@ def tick(db, acct):
         if plan.state == "stopped":
             continue
         if step.condition.capture:
+            if current.get("inherited"):
+                if inherited_stop(db, acct, plan, spec, step.id, at, defer=False):
+                    return
+                continue
             sent, _ = check_capture(db, acct, plan, spec, step)
             if sent:
                 return

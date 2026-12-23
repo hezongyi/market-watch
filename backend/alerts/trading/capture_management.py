@@ -592,3 +592,40 @@ def _protect(db, acct, plan, spec, step, state, live, at, defer_stop=False):
                    expires_at=(spec.expires_at or at+30000) if spec.schema_version == 2 else max(spec.expires_at, at + 30_000))
     state.update(protection_status="sent", protection_command_id=cmd.id, status="managing")
     return True
+
+
+def inherited_stop(db, acct, plan, spec, alias, at, *, defer=True):
+    """A prior fill authorizes only one tightening. Never evaluate the entry again."""
+    from .handoff import verified_order
+    from .revisions import owner
+    from .schemas import PlanSpec
+
+    row = db.get(m.ConditionState, (plan.id, plan.approved_version, alias))
+    guard = row.evidence.get("fill_guard") if row else None
+    if not guard or guard["state"].get("protection_status") in {"done", "no_improvement", "failed"}:
+        return None
+    pid = spec.positions[alias]
+    pos = db.get(m.Position, pid)
+    if not pos or pos.status == "closed":
+        return None
+    grant = owner(db, acct, pid)
+    if (not grant or grant.plan_id != plan.id or grant.version != plan.approved_version
+            or row.evidence.get("position_id") != pid):
+        return None
+    original = db.get(m.Revision, (plan.id, guard["version"]))
+    source = next(s for s in PlanSpec.model_validate(original.spec).steps if s.id == guard["step_id"])
+    step = source.model_copy(update={"id": alias})
+    state = dict(guard["state"])
+    try:
+        live = verified_order(db, acct, pos)
+        sent = _protect(db, acct, plan, spec, step, state, live, at, defer_stop=defer)
+    except CapabilityError as error:
+        row.evidence = {**row.evidence, "guard_waiting": error.code}
+        return None
+    row.evidence = {**row.evidence, "ticket": pos.ticket, "guard_waiting": None,
+                    "fill_guard": {**guard, "state": state}}
+    if not defer:
+        return sent
+    if state.get("protection_status") == "candidate":
+        return step, {"stop": state["protection_sl"], "inherited": True}
+    return None
