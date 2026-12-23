@@ -12,6 +12,7 @@ export default function SymbolInfo({
   custom = false,
   compact = false,
   sourceDescription,
+  marks,
 }: {
   code: string;
   name?: string;
@@ -19,6 +20,7 @@ export default function SymbolInfo({
   custom?: boolean;
   compact?: boolean;
   sourceDescription?: string;
+  marks?: React.ReactNode;
 }) {
   const description = watchDescription(code, name);
   const provider = symbolProvider(source);
@@ -39,6 +41,7 @@ export default function SymbolInfo({
       >
         {custom && <span className="mobile-watch-kind">自建</span>}
         <span className="mobile-watch-provider">{provider}</span>
+        {marks}
       </span>
     </span>
   );

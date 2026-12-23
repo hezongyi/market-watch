@@ -10,8 +10,19 @@ import {
   useState,
 } from "react";
 import {
-  ArrowUpDown,ChevronDown,Activity,RefreshCw,SlidersHorizontal,
+  ArrowUpDown,
+  ChevronDown,
+  Activity,
+  RefreshCw,
+  SlidersHorizontal,
   WifiOff,
+  Pin,
+  Bell,
+  BellPlus,
+  ChartCandlestick,
+  Info,
+  FolderInput,
+  CircleMinus,
 } from "lucide-react";
 import { api } from "../api";
 import type { MarketTransportState } from "../advanced/providerSubscriptions";
@@ -22,13 +33,25 @@ import {
   type Profile,
 } from "./cache";
 import { type MobileMarket, seriesIdentity } from "./market";
-import { sparklineExpires, sparklineLoader, sparklinePaths, sparklineScale, sparklineWithQuote, mergeSparkline, sparklineNeedsRecheck, type Sparkline } from "./sparklines";
+import {
+  sparklineExpires,
+  sparklineLoader,
+  sparklinePaths,
+  sparklineScale,
+  sparklineWithQuote,
+  mergeSparkline,
+  sparklineNeedsRecheck,
+  type Sparkline,
+} from "./sparklines";
 import FitText from "./FitText";
 import { snapshotWriter } from "./snapshotWriter";
 import SymbolInfo from "./SymbolInfo";
 import { HeaderIconButton } from "./components/HeaderIconButton";
 import { SymbolAddButton } from "./SymbolSearch";
-import { SymbolSearchFilterButton, useSymbolSearchFilters } from "./SymbolSearchFilters";
+import {
+  SymbolSearchFilterButton,
+  useSymbolSearchFilters,
+} from "./SymbolSearchFilters";
 import { PULL_THRESHOLD, usePullRefresh } from "./usePullRefresh";
 import { formatWatchPrice, watchPriceParts } from "./quoteFormat";
 import {
@@ -40,12 +63,23 @@ import {
   type WatchPreference,
 } from "./watchlists";
 import MobileSheet from "./MobileSheet";
-import WatchManage from "./WatchManage";
+import { readRuleSpan } from "./alertRules";
+import { watchDescription } from "./watchIdentity";
+import WatchManage, { Transfer } from "./WatchManage";
 import { WatchOverlaysProvider, MobileFullPage } from "./WatchOverlays";
 import { Button } from "./components/ui/button";
 import DataPage from "./DataPage";
 import { MobileEmpty, MobileLoading } from "./MobileState";
 
+type Meta = { symbol?: string; source?: string; asset?: string };
+function withMeta(q?: Quote, m?: Meta): Quote | undefined {
+  if (q?.v?.short_name || !m?.symbol) return q;
+  return {
+    n: q?.n || "",
+    s: q?.s || "waiting",
+    v: { ...q?.v, short_name: m.symbol, exchange: m.source },
+  };
+}
 type Quote = {
   n: string;
   s: string;
@@ -58,7 +92,9 @@ const code = (ticker: string, quote?: Quote) => {
   const fallback = ticker.replace(/^MW[PHC]:/, "");
   // Opaque dataset IDs are not readable symbols; keep the row stable until metadata arrives.
   return /(?:^|:)[a-f0-9-]{32,64}$/i.test(fallback)
-    ? quote && quote.s !== "ok" ? "暂不可用" : "读取中…"
+    ? quote && quote.s !== "ok"
+      ? "暂不可用"
+      : "读取中…"
     : fallback;
 };
 function compactIdentity(ticker: string, quote?: Quote) {
@@ -66,9 +102,7 @@ function compactIdentity(ticker: string, quote?: Quote) {
   const parts = String(value?.description_base || value?.description || "")
     .split(" · ")
     .map((part) => part.trim());
-  const kindAt = parts.findIndex((part) =>
-    ["原生", "自建"].includes(part),
-  );
+  const kindAt = parts.findIndex((part) => ["原生", "自建"].includes(part));
   const identity = seriesIdentity(ticker);
   const kind = (
     {
@@ -79,19 +113,33 @@ function compactIdentity(ticker: string, quote?: Quote) {
     } as Record<string, string>
   )[identity.series_kind];
   const custom = identity.series_kind !== "provider";
-  const source = (kindAt >= 0
-    ? parts.slice(kindAt + 1).find(part => part !== "实时接续")
-    : value?.exchange) || "来源待确认";
+  const source =
+    (kindAt >= 0
+      ? parts.slice(kindAt + 1).find((part) => part !== "实时接续")
+      : value?.exchange) || "来源待确认";
   // Continuations show the historical supplier here; details retain both sources.
-  const historicalSource = source.replace(/^历史[：:]\s*/, "").split(/\s*→\s*实时[：:]/)[0].trim();
+  const historicalSource = source
+    .replace(/^历史[：:]\s*/, "")
+    .split(/\s*→\s*实时[：:]/)[0]
+    .trim();
   const aliases: Record<string, string> = {
-    "BINANCE": "Binance", "BINANCE SPOT": "Binance",
-    "YAHOO FINANCE": "Yahoo", "YAHOO": "Yahoo",
+    BINANCE: "Binance",
+    "BINANCE SPOT": "Binance",
+    "YAHOO FINANCE": "Yahoo",
+    YAHOO: "Yahoo",
   };
   const provider = custom
-    ? ({ "DUKASCOPY": "Dukas", "OANDA PRACTICE": "OANDA", "OANDA LIVE": "OANDA",
-        "FXCM DEMO": "FXCM", "FXCM REAL": "FXCM" } as Record<string, string>)[historicalSource.toUpperCase()]
-      || aliases[historicalSource.toUpperCase()] || historicalSource
+    ? (
+        {
+          DUKASCOPY: "Dukas",
+          "OANDA PRACTICE": "OANDA",
+          "OANDA LIVE": "OANDA",
+          "FXCM DEMO": "FXCM",
+          "FXCM REAL": "FXCM",
+        } as Record<string, string>
+      )[historicalSource.toUpperCase()] ||
+      aliases[historicalSource.toUpperCase()] ||
+      historicalSource
     : aliases[source.toUpperCase()] || source;
   return {
     custom,
@@ -124,19 +172,34 @@ function Spark({
   useLayoutEffect(() => {
     const element = container.current;
     if (!element) return;
-    const measure = () => setWidth(Math.max(1, Math.round(element.getBoundingClientRect().width)));
+    const measure = () =>
+      setWidth(Math.max(1, Math.round(element.getBoundingClientRect().width)));
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  const current = useMemo(() => item && sparklineExpires(item) > Date.now()
-    ? sparklineWithQuote(item, quote) : undefined, [item, quote]);
+  const current = useMemo(
+    () =>
+      item && sparklineExpires(item) > Date.now()
+        ? sparklineWithQuote(item, quote)
+        : undefined,
+    [item, quote],
+  );
   const previousSession = current?.session?.previous;
   const blueSession = previousSession || current?.display_state === "closed";
-  const reference = current?.previous_close_price == null ? undefined : Number(current.previous_close_price);
-  const paths = useMemo(() => current ? sparklinePaths(current, width, 50, reference, instrument) : [], [current, width, reference, instrument]);
-  const scale = current ? sparklineScale(current, 50, reference, instrument) : undefined;
+  const reference =
+    current?.previous_close_price == null
+      ? undefined
+      : Number(current.previous_close_price);
+  const paths = useMemo(
+    () =>
+      current ? sparklinePaths(current, width, 50, reference, instrument) : [],
+    [current, width, reference, instrument],
+  );
+  const scale = current
+    ? sparklineScale(current, 50, reference, instrument)
+    : undefined;
   const referenceY = scale?.referenceY;
   if (!current || !paths.length) {
     const label = !online
@@ -145,13 +208,13 @@ function Spark({
         ? "加载中"
         : current?.preparation_error
           ? "历史补取失败"
-        : state === "error"
-          ? "加载失败"
-          : current?.status === "unavailable"
-            ? "走势不可用"
-            : current
-              ? "暂无日内数据"
-              : "等待走势";
+          : state === "error"
+            ? "加载失败"
+            : current?.status === "unavailable"
+              ? "走势不可用"
+              : current
+                ? "暂无日内数据"
+                : "等待走势";
     return (
       <span
         ref={container}
@@ -167,9 +230,19 @@ function Spark({
   }
   const cached = !online || state === "error";
   return (
-    <span ref={container} className="mobile-spark" data-cached={cached || undefined}
+    <span
+      ref={container}
+      className="mobile-spark"
+      data-cached={cached || undefined}
       data-previous-session={blueSession || undefined}
-      title={previousSession ? `${current.session!.date} · 历史走势${current.ticker.startsWith("MWH:") ? " · 所选固定版本" : "，收到本日行情后自动切换"}` : current.display_state === "closed" ? `${current.session?.date} · 常规交易时段已结束` : undefined}>
+      title={
+        previousSession
+          ? `${current.session!.date} · 历史走势${current.ticker.startsWith("MWH:") ? " · 所选固定版本" : "，收到本日行情后自动切换"}`
+          : current.display_state === "closed"
+            ? `${current.session?.date} · 常规交易时段已结束`
+            : undefined
+      }
+    >
       <svg
         viewBox={`0 0 ${width} 50`}
         preserveAspectRatio="none"
@@ -182,16 +255,40 @@ function Spark({
         }
       >
         <defs>
-          <linearGradient id={gradient} x1="0" y1="0" x2="0" y2="50" gradientUnits="userSpaceOnUse">
-            <stop offset="0" stopColor="currentColor" className="mobile-spark-fill-top" />
-            <stop offset="55%" stopColor="currentColor" className="mobile-spark-fill-middle" />
+          <linearGradient
+            id={gradient}
+            x1="0"
+            y1="0"
+            x2="0"
+            y2="50"
+            gradientUnits="userSpaceOnUse"
+          >
+            <stop
+              offset="0"
+              stopColor="currentColor"
+              className="mobile-spark-fill-top"
+            />
+            <stop
+              offset="55%"
+              stopColor="currentColor"
+              className="mobile-spark-fill-middle"
+            />
             <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
           </linearGradient>
         </defs>
         {referenceY !== undefined && (
-          <line className={`mobile-spark-previous-close${scale?.referenceOutside ? " mobile-spark-reference-outside" : ""}`} x1="0" x2={width}
-            y1={referenceY} y2={referenceY} vectorEffect="non-scaling-stroke">
-            <title>{`${current.session?.date || "展示日"} 的昨收 ${reference}`}{scale?.referenceOutside ? " · 参考价在曲线显示范围外" : ""}</title>
+          <line
+            className={`mobile-spark-previous-close${scale?.referenceOutside ? " mobile-spark-reference-outside" : ""}`}
+            x1="0"
+            x2={width}
+            y1={referenceY}
+            y2={referenceY}
+            vectorEffect="non-scaling-stroke"
+          >
+            <title>
+              {`${current.session?.date || "展示日"} 的昨收 ${reference}`}
+              {scale?.referenceOutside ? " · 参考价在曲线显示范围外" : ""}
+            </title>
           </line>
         )}
         {current.reference_times?.map((at) => (
@@ -227,21 +324,68 @@ function Spark({
               fill="none"
               vectorEffect="non-scaling-stroke"
             />
-            {!cached && !previousSession && i === paths.length-1 && quote && <circle cx={path.end[0]} cy={path.end[1]} r="2.2" fill="currentColor" />}
+            {!cached && !blueSession && i === paths.length - 1 && quote && (
+              <circle
+                cx={path.end[0]}
+                cy={path.end[1]}
+                r="2.2"
+                fill="currentColor"
+              />
+            )}
           </g>
         ))}
       </svg>
-      {current.display_state === "historical" && <small className="mobile-spark-history-date">历史 · {current.session?.date}</small>}
+      {current.display_state === "historical" && (
+        <small className="mobile-spark-history-date">
+          历史 · {current.session?.date}
+        </small>
+      )}
       {cached && <small className="mobile-spark-caption">缓存</small>}
     </span>
   );
 }
 
-const WatchRow = memo(function WatchRow({ ticker, quote, item, sparkState, online, foreground, aligned, connected, open }: {
-  ticker: string; quote?: Quote; item?: Sparkline; sparkState?: "loading" | "error";
-  online: boolean; foreground: boolean; aligned: boolean; connected: boolean;
+const WatchRow = memo(function WatchRow({
+  ticker,
+  quote,
+  item,
+  sparkState,
+  online,
+  foreground,
+  aligned,
+  connected,
+  open,
+  quick,
+  pinned,
+  alert,
+  meta,
+}: {
+  quick(id: string): void;
+  pinned: boolean;
+  alert: boolean;
+  meta?: Meta;
+  ticker: string;
+  quote?: Quote;
+  item?: Sparkline;
+  sparkState?: "loading" | "error";
+  online: boolean;
+  foreground: boolean;
+  aligned: boolean;
+  connected: boolean;
   open(ticker: string): void;
 }) {
+  const press = useRef<{ x: number; y: number; timer: number } | null>(null);
+  const suppress = useRef(false);
+  const cancel = () => {
+    if (press.current) clearTimeout(press.current.timer);
+    press.current = null;
+  };
+  useEffect(() => cancel, []);
+  const menu = () => {
+    cancel();
+    suppress.current = true;
+    quick(ticker);
+  };
   const value = quote?.v,
     price = value?.lp,
     change = value?.chp;
@@ -252,48 +396,136 @@ const WatchRow = memo(function WatchRow({ ticker, quote, item, sparkState, onlin
     quote?.s !== "ok" ||
     (value?.fetch_status && value.fetch_status !== "ok");
   const revision = quote?.snapshot?.revision_id;
-  const identity = compactIdentity(ticker, quote);
-  const displayCode = code(ticker, quote);
-  const displayPrice = formatWatchPrice(price, value?.display_precision, displayCode);
-  const priceParts = /^(?:[A-Z]{6}|[A-Z]{3}\/[A-Z]{3})$/.test(displayCode) && !/^(BTC|ETH)/.test(displayCode) ? watchPriceParts(displayPrice) : {prefix:displayPrice,focus:"",tail:""};
-  const displayChange = typeof change === "number" ? `${change >= 0 ? "+" : ""}${change.toFixed(2)}%` : "—";
+  const readable = withMeta(quote, meta);
+  const identity = compactIdentity(ticker, readable);
+  const displayCode = code(ticker, readable);
+  const displayPrice = formatWatchPrice(
+    price,
+    meta?.asset &&
+      ["equity", "etf"].includes(meta.asset) &&
+      price >= 1 &&
+      value?.display_precision === 8
+      ? 2
+      : value?.display_precision,
+    displayCode,
+  );
+  const priceParts =
+    /^(?:[A-Z]{6}|[A-Z]{3}\/[A-Z]{3})$/.test(displayCode) &&
+    !/^(BTC|ETH)/.test(displayCode)
+      ? watchPriceParts(displayPrice)
+      : { prefix: displayPrice, focus: "", tail: "" };
+  const displayChange =
+    typeof change === "number"
+      ? `${change >= 0 ? "+" : ""}${change.toFixed(2)}%`
+      : "—";
   return (
-    <Button variant="plain"
+    <Button
+      variant="plain"
       key={ticker}
       data-ticker={ticker}
-      data-delayed={typeof value?.delay_seconds === "number" && value.delay_seconds > 0 || undefined}
+      data-unresolved={displayCode === "读取中…" || undefined}
+      data-delayed={
+        (typeof value?.delay_seconds === "number" && value.delay_seconds > 0) ||
+        undefined
+      }
       title={value?.description}
       className={`mobile-watch-row ${stale ? "stale" : ""} ${typeof change === "number" ? (change >= 0 ? "positive" : "negative") : ""}`}
-      onClick={() => open(ticker)}
+      aria-keyshortcuts="Shift+F10"
+      aria-description="长按或按 Shift+F10 打开快捷操作"
+      onPointerDown={(e) => {
+        cancel();
+        suppress.current = false;
+        if (e.button === 0 && e.isPrimary)
+          press.current = {
+            x: e.clientX,
+            y: e.clientY,
+            timer: window.setTimeout(menu, 460),
+          };
+      }}
+      onPointerMove={(e) => {
+        const p = press.current;
+        if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 8) {
+          cancel();
+          suppress.current = true;
+        }
+      }}
+      onTouchMove={(e) => {
+        const t = e.touches[0],
+          p = press.current;
+        if (
+          p &&
+          (e.touches.length !== 1 ||
+            Math.hypot(t.clientX - p.x, t.clientY - p.y) > 8)
+        ) {
+          cancel();
+          suppress.current = true;
+        }
+      }}
+      onPointerUp={cancel}
+      onPointerCancel={cancel}
+      onPointerLeave={cancel}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        if (!suppress.current) menu();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+          e.preventDefault();
+          menu();
+        }
+      }}
+      onClick={(e) => {
+        if (!suppress.current || !e.detail) open(ticker);
+      }}
     >
-      <SymbolInfo compact code={displayCode} name={identity.name} source={identity.provider} sourceDescription={identity.series} custom={identity.custom} />
+      <SymbolInfo
+        marks={
+          <>
+            {pinned && <Pin aria-label="已置顶" />}
+            {alert && <Bell aria-label="已有告警" />}
+          </>
+        }
+        compact
+        code={displayCode}
+        name={identity.name}
+        source={identity.provider}
+        sourceDescription={identity.series}
+        custom={identity.custom}
+      />
       <Spark
         instrument={displayCode}
         online={online}
         quote={!stale && foreground ? quote : undefined}
         state={sparkState}
         item={
-          item?.status !== "unavailable" && revision && item?.revision?.composite_revision_id !== revision
+          item?.status !== "unavailable" &&
+          revision &&
+          item?.revision?.composite_revision_id !== revision
             ? undefined
             : item
         }
       />
       <span className="mobile-watch-price">
         <strong
-          aria-label={typeof change === "number" ? `涨跌幅 ${change.toFixed(2)}%` : "涨跌幅暂无"}
+          aria-label={
+            typeof change === "number"
+              ? `涨跌幅 ${change.toFixed(2)}%`
+              : "涨跌幅暂无"
+          }
           className={
-            typeof change !== "number"
-              ? ""
-              : change >= 0
-                ? "up"
-                : "down"
+            typeof change !== "number" ? "" : change >= 0 ? "up" : "down"
           }
         >
           <FitText numeric text={displayChange} />
         </strong>
-        <small className="mobile-watch-last-price" title={typeof price === "number" ? String(price) : undefined}>
+        <small
+          className="mobile-watch-last-price"
+          title={typeof price === "number" ? String(price) : undefined}
+        >
           <FitText numeric text={displayPrice}>
-            {priceParts.prefix}<b className="mobile-price-pips">{priceParts.focus}</b>{priceParts.tail && <sup>{priceParts.tail}</sup>}
+            {priceParts.prefix}
+            <b className="mobile-price-pips">{priceParts.focus}</b>
+            {priceParts.tail && <sup>{priceParts.tail}</sup>}
           </FitText>
         </small>
         {typeof value?.delay_seconds === "number" &&
@@ -305,7 +537,6 @@ const WatchRow = memo(function WatchRow({ ticker, quote, item, sparkState, onlin
       </span>
     </Button>
   );
-
 });
 
 export default function WatchPage({
@@ -314,6 +545,7 @@ export default function WatchPage({
   connection,
   visible,
   open,
+  createAlert,
   report,
   firstSymbol,
 }: {
@@ -322,19 +554,21 @@ export default function WatchPage({
   connection?: MobileMarket;
   visible: boolean;
   open(ticker: string): void;
+  createAlert(ticker: string): void;
   report(message: string): void;
   firstSymbol?(ticker: string): void;
 }) {
   const [preference, setPreference] = useState<WatchPreference>(),
     [loaded, setLoaded] = useState(false);
   const [group, setGroup] = useState("");
-  const [sheet,setSheet]=useState<"groups"|"manage"|null>(null);
-  const [busy,setBusy]=useState(false);
-  const [baseline,freeze]=useState<WatchPreference>();
+  const [sheet, setSheet] = useState<"groups" | "manage" | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [baseline, freeze] = useState<WatchPreference>();
   const [hydrated, setHydrated] = useState(false);
+  const [attempt, retry] = useState(0);
   const [saveError, setSaveError] = useState("");
   const [loadError, setLoadError] = useState("");
-  const [saving,setSaving]=useState(false);
+  const [saving, setSaving] = useState(false);
   const [searching, setSearching] = useState(false);
   const searchFilters = useSymbolSearchFilters();
   const afterSheetClose = useRef<(() => void) | undefined>(undefined);
@@ -343,7 +577,8 @@ export default function WatchPage({
     afterSheetClose.current = undefined;
     next?.();
   };
-  const [refreshSerial, setRefreshSerial] = useState(0), [refreshing, setRefreshing] = useState(false);
+  const [refreshSerial, setRefreshSerial] = useState(0),
+    [refreshing, setRefreshing] = useState(false);
   const pullVersion = useRef(0);
   const finishPull = (version: number) => {
     if (version === pullVersion.current) setRefreshing(false);
@@ -363,21 +598,69 @@ export default function WatchPage({
     epoch = useRef(0),
     quotesEpoch = useRef(0);
   const content = watchContent(preference);
-  const [sorting,setSorting]=useState(false);
-  const [mode,setMode]=useState(0);
-  const [rank,setRank]=useState<string[]>([]);
-  const [sortRun,setSortRun]=useState(0);
-  const tabs=useRef<HTMLDivElement>(null);
-  const groups=[{id:"",title:"全部",symbols:allSymbols(content)},...content.lists];
-  const choose=(id:string)=>{
+  const [pins, pin] = useState<string[]>([]);
+  const [bells, mark] = useState(new Set<string>());
+  const [metadata, setMeta] = useState<Record<string, Meta>>({});
+  const [quick, showQuick] = useState("");
+  const [detail, showDetail] = useState("");
+  const [transfer, setTransfer] = useState<{
+    ids: string[];
+    move: boolean;
+    scope: string;
+  }>();
+  const allKey = JSON.stringify(allSymbols(content));
+  useEffect(() => {
+    if (!visible || !online || !allSymbols(content).length) return;
+    const controller = new AbortController();
+    const members = allSymbols(content);
+    if (members.some((id) => !id.startsWith("MWP:")))
+      void api<Record<string, Meta>>(
+        "/market-data/watch-identities",
+        { symbols: members.slice(0, 1) },
+        controller.signal,
+      )
+        .then((data) => {
+          if (controller.signal.aborted || !data) return;
+          setMeta(data);
+          void writeSnapshot(profile, "watch-meta-v1", data).catch(() => {});
+        })
+        .catch(() => {});
+    if (members.some((id) => id.startsWith("MWC:")))
+      void readRuleSpan(Infinity, controller.signal, "active")
+        .then(({ items }) => {
+          if (controller.signal.aborted) return;
+          const active = items.filter(
+            (r) =>
+              r.status === "active" &&
+              r.config.series_kind === "composite" &&
+              (!r.config.expires_at || r.config.expires_at > Date.now()),
+          );
+          mark(new Set(active.map((r) => "MWC:" + r.config.instrument)));
+        })
+        .catch(() => {});
+    return () => controller.abort();
+  }, [allKey, visible, online, refreshSerial]);
+  const [sorting, setSorting] = useState(false);
+  const [mode, setMode] = useState(0);
+  const [rank, setRank] = useState<string[]>([]);
+  const [sortRun, setSortRun] = useState(0);
+  const tabs = useRef<HTMLDivElement>(null);
+  const groups = [
+    { id: "", title: "全部", symbols: allSymbols(content) },
+    ...content.lists,
+  ];
+  const choose = (id: string) => {
     setGroup(id);
-    void writeSnapshot(profile,"watch-group",id).catch(()=>report("分组选择未记住"));
+    void writeSnapshot(profile, "watch-group", id).catch(() =>
+      report("分组选择未记住"),
+    );
   };
-  useLayoutEffect(()=>{
-    const el=tabs.current?.querySelector<HTMLElement>('[aria-pressed=true]');
-    if(el && visible) el.scrollIntoView({block:"nearest",inline:"nearest"});
-  },[group,visible,preference]);
-  const swipe=useRef<{x:number;y:number}|null>(null);
+  useLayoutEffect(() => {
+    const el = tabs.current?.querySelector<HTMLElement>("[aria-pressed=true]");
+    if (el && visible)
+      el.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [group, visible, preference]);
+  const swipe = useRef<{ x: number; y: number } | null>(null);
   const manual = useMemo(
     () =>
       group
@@ -385,45 +668,96 @@ export default function WatchPage({
         : allSymbols(content),
     [preference, group],
   );
-  const manualKey=JSON.stringify(manual);
-  useEffect(()=>{
+  const manualKey = JSON.stringify(manual);
+  useEffect(() => {
     setRank([]);
-    if(!mode || !visible) return;
-    const controller=new AbortController();
-    const values={...currentQuotes.current};
-    async function sort(){
-      if(online && connection) for(let start=0;start<manual.length;start+=100){
-        try{
-          const rows=await api<Quote[]>("/market-data/quotes",{symbols:manual.slice(start,start+100),client:connection.client,snapshot_only:true},controller.signal);
-          for(const row of rows) values[row.n]=row;
-        }catch{if(controller.signal.aborted)return;}
-      }
-      const score=(id:string)=>{
-        const q=values[id],change=q?.v?.chp;
-        return q?.s!=="ok" || !Number.isFinite(change) || (q.v.fetch_status && q.v.fetch_status!=="ok") ? -Infinity : mode===3?Math.abs(change):mode===2?-change:change;
+    if (!mode || !visible || !online) return;
+    const controller = new AbortController();
+    const values = Object.fromEntries(
+      [...aligned].map((id) => [id, currentQuotes.current[id]]),
+    );
+    async function sort() {
+      if (online && connection)
+        for (let start = 0; start < manual.length; start += 100) {
+          try {
+            const rows = await api<Quote[]>(
+              "/market-data/quotes",
+              {
+                symbols: manual.slice(start, start + 100),
+                client: connection.client,
+                snapshot_only: true,
+              },
+              controller.signal,
+            );
+            for (const row of rows) values[row.n] = row;
+          } catch {
+            if (controller.signal.aborted) return;
+          }
+        }
+      const score = (id: string) => {
+        const q = values[id],
+          change = q?.v?.chp;
+        return q?.s !== "ok" ||
+          !Number.isFinite(change) ||
+          (q.v.fetch_status && q.v.fetch_status !== "ok")
+          ? -Infinity
+          : mode === 3
+            ? Math.abs(change)
+            : mode === 2
+              ? -change
+              : change;
       };
-      if(!controller.signal.aborted)setRank([...manual].sort((a,b)=>score(b)-score(a)));
+      if (!controller.signal.aborted)
+        setRank([...manual].sort((a, b) => score(b) - score(a)));
     }
     void sort();
-    return ()=>controller.abort();
-  },[manualKey,group,mode,sortRun,refreshSerial,visible,online,connection]);
-  const symbols=useMemo(()=> {
-    const order=new Map(rank.map((id,i)=>[id,i]));
-    return !mode || !rank.length?manual:[...manual].sort((a,b)=>(order.get(a)??Infinity)-(order.get(b)??Infinity));
-  },[manual,rank,mode]);
+    return () => controller.abort();
+  }, [
+    manualKey,
+    group,
+    mode,
+    sortRun,
+    refreshSerial,
+    visible,
+    online,
+    connection,
+  ]);
+  const symbols = useMemo(() => {
+    const order = new Map(rank.map((id, i) => [id, i]));
+    const pinned = new Set(pins);
+    return !pins.length && (!mode || !rank.length)
+      ? manual
+      : [...manual].sort(
+          (a, b) =>
+            Number(pinned.has(b)) - Number(pinned.has(a)) ||
+            (mode
+              ? (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity)
+              : 0),
+        );
+  }, [manual, rank, mode, pins]);
   const rowKey = JSON.stringify(visibleRows),
     symbolsKey = JSON.stringify(symbols);
   useEffect(() => {
     if (hydrated) firstSymbol?.(symbols[0] || "");
   }, [hydrated, symbols[0], firstSymbol]);
   const currentQuotes = useRef(quotes);
-  const openRef = useRef(open); openRef.current = open;
-  const openTicker = useCallback((ticker: string) => openRef.current(ticker), []);
-  const quoteWriter = useMemo(() => snapshotWriter<Record<string, Quote>>(profile, "watch-quotes"),
-    [profile.origin, profile.subject, profile.generation]);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const openTicker = useCallback(
+    (ticker: string) => openRef.current(ticker),
+    [],
+  );
+  const quoteWriter = useMemo(
+    () => snapshotWriter<Record<string, Quote>>(profile, "watch-quotes"),
+    [profile.origin, profile.subject, profile.generation],
+  );
   useEffect(() => {
-    const flush = () => { if (document.hidden) void quoteWriter.flush(); };
-    const pagehide = () => { void quoteWriter.flush(); };
+    const flush = () => {
+      if (document.hidden) void quoteWriter.flush();
+    };
+    const pagehide = () => {
+      void quoteWriter.flush();
+    };
     document.addEventListener("visibilitychange", flush);
     addEventListener("pagehide", pagehide);
     return () => {
@@ -432,11 +766,17 @@ export default function WatchPage({
       void quoteWriter.flush();
     };
   }, [quoteWriter]);
-  useLayoutEffect(() => { if (visible) setQuotes(currentQuotes.current); }, [visible]);
+  useLayoutEffect(() => {
+    if (visible) setQuotes(currentQuotes.current);
+  }, [visible]);
   const sparkReload = useRef<(() => void) | undefined>(undefined);
-  const pageVisible = useRef(visible); pageVisible.current = visible;
+  const pageVisible = useRef(visible);
+  pageVisible.current = visible;
   const lastSparkTrigger = useRef(0);
-  const preparedHistory = useMemo(() => new Map<string, number>(), [profile.origin, profile.subject]);
+  const preparedHistory = useMemo(
+    () => new Map<string, number>(),
+    [profile.origin, profile.subject],
+  );
   const currentSparks = useRef(sparks);
   currentSparks.current = sparks;
   const refresh = useCallback(
@@ -465,19 +805,28 @@ export default function WatchPage({
     const version = ++pullVersion.current;
     setRefreshing(true);
     preparedHistory.clear();
-    void refresh().then(() => {
-      if (version !== pullVersion.current) return;
-      setRefreshSerial(version);
-      if (!visibleRows.length) setRefreshing(false);
-    }).catch(error => {
-      if (version !== pullVersion.current) return;
-      setRefreshing(false); report(String(error));
-    });
+    void refresh()
+      .then(() => {
+        if (version !== pullVersion.current) return;
+        setRefreshSerial(version);
+        if (!visibleRows.length) setRefreshing(false);
+      })
+      .catch((error) => {
+        if (version !== pullVersion.current) return;
+        setRefreshing(false);
+        report(String(error));
+      });
   };
-  const pullDistance = usePullRefresh(list, visible && online && foreground && !sheet && !searching, refreshing, requestRefresh);
+  const pullDistance = usePullRefresh(
+    list,
+    visible && online && foreground && !sheet && !searching,
+    refreshing,
+    requestRefresh,
+  );
   useEffect(() => {
     if (!visible || !online || !foreground) {
-      ++pullVersion.current; setRefreshing(false);
+      ++pullVersion.current;
+      setRefreshing(false);
     }
   }, [visible, online, foreground]);
   useEffect(() => {
@@ -488,13 +837,17 @@ export default function WatchPage({
       readSnapshot<Record<string, Quote>>(profile, "watch-quotes"),
       readSnapshot<Record<string, Sparkline>>(profile, "watch-sparklines"),
       readSnapshot<Record<string, number>>(profile, "watch-scroll"),
+      readSnapshot<string[]>(profile, "watch-pins-v1"),
+      readSnapshot<Record<string, Meta>>(profile, "watch-meta-v1"),
     ])
-      .then(([saved, selection, quote, spark, scroll]) => {
+      .then(([saved, selection, quote, spark, scroll, pinned, meta]) => {
         if (!active) return;
         if (saved) {
           setPreference(saved.value || undefined);
           setLoaded(true);
         }
+        pin(pinned?.value || []);
+        setMeta(meta?.value || {});
         scrollPositions.current = scroll?.value || {};
         setGroup(selection?.value || "");
         currentQuotes.current = quote?.value || {};
@@ -551,15 +904,25 @@ export default function WatchPage({
     document.addEventListener("visibilitychange", change);
     return () => document.removeEventListener("visibilitychange", change);
   }, []);
-  useEffect(() => connection?.observe(value => setTransport(previous => {
-    const clock = (state?: MarketTransportState) => Math.floor(Math.max(state?.messageAt || 0, state?.heartbeatAt || 0) / 1000);
-    return previous?.state === value.state && previous.openedAt === value.openedAt && clock(previous) === clock(value)
-      ? previous : value;
-  })), [connection]);
+  useEffect(
+    () =>
+      connection?.observe((value) =>
+        setTransport((previous) => {
+          const clock = (state?: MarketTransportState) =>
+            Math.floor(
+              Math.max(state?.messageAt || 0, state?.heartbeatAt || 0) / 1000,
+            );
+          return previous?.state === value.state &&
+            previous.openedAt === value.openedAt &&
+            clock(previous) === clock(value)
+            ? previous
+            : value;
+        }),
+      ),
+    [connection],
+  );
   useEffect(() => {
-    const boundary = Math.min(
-      ...Object.values(sparks).map(sparklineExpires),
-    );
+    const boundary = Math.min(...Object.values(sparks).map(sparklineExpires));
     if (!Number.isFinite(boundary)) return;
     const timer = setTimeout(
       () =>
@@ -583,14 +946,21 @@ export default function WatchPage({
     return () => removeEventListener("mw-mobile-watchlists-changed", changed);
   }, [online, sheet, refresh, report]);
   useEffect(() => {
-    if (!loaded || (group && !content.lists.some((row) => row.id === group)))
-      setGroup("");
-  }, [loaded, preference]);
+    if (
+      loaded &&
+      group &&
+      (content.lists.length < 2 ||
+        !content.lists.some((row) => row.id === group))
+    )
+      choose("");
+  }, [loaded, preference, group]);
   useEffect(() => {
     if (!visible || !list.current) {
       // Keep the last viewport's quote subscriptions across app navigation.
       // Watchlist edits may still remove symbols while this page is hidden.
-      setVisibleRows((previous) => previous.filter((ticker) => symbols.includes(ticker)));
+      setVisibleRows((previous) =>
+        previous.filter((ticker) => symbols.includes(ticker)),
+      );
       return;
     }
     let active = true;
@@ -617,13 +987,7 @@ export default function WatchPage({
   }, [visible, symbolsKey]);
   useEffect(() => {
     setAligned(new Set());
-    if (
-      !online ||
-      !foreground ||
-      !connection ||
-      !visibleRows.length
-    )
-      return;
+    if (!online || !foreground || !connection || !visibleRows.length) return;
     const generation = ++quotesEpoch.current,
       controller = new AbortController();
     const subscriptions = visibleRows
@@ -648,29 +1012,45 @@ export default function WatchPage({
         return;
       const next = { ...currentQuotes.current };
       for (const row of rows) {
-        if (!visibleRows.includes(row.n))
-          continue;
+        if (!visibleRows.includes(row.n)) continue;
         const previous = next[row.n];
-        const clock = (quote: Quote | undefined) => quote?.v?.read_at ??
-          quote?.v?.quote_time ?? quote?.v?.data_end ?? quote?.v?.data_start;
-        const at = clock(row), before = clock(previous);
+        const clock = (quote: Quote | undefined) =>
+          quote?.v?.read_at ??
+          quote?.v?.quote_time ??
+          quote?.v?.data_end ??
+          quote?.v?.data_start;
+        const at = clock(row),
+          before = clock(previous);
         const ordered = Number.isFinite(at) && Number.isFinite(before);
-        if (ordered && at < before || !streamed && received.has(row.n) &&
-            !(ordered && at > before)) continue;
+        if (
+          (ordered && at < before) ||
+          (!streamed && received.has(row.n) && !(ordered && at > before))
+        )
+          continue;
         if (streamed) received.add(row.n);
         next[row.n] = row;
       }
       currentQuotes.current = next;
-      if (pageVisible.current && frame === undefined) frame = requestAnimationFrame(() => {
-        frame = undefined;
-        if (!controller.signal.aborted && pageVisible.current) setQuotes(currentQuotes.current);
-      });
-      if (Date.now() - lastSparkTrigger.current >= 10000 && rows.some(row => sparklineNeedsRecheck(currentSparks.current[row.n], row))) {
-        lastSparkTrigger.current = Date.now(); sparkReload.current?.();
+      if (pageVisible.current && frame === undefined)
+        frame = requestAnimationFrame(() => {
+          frame = undefined;
+          if (!controller.signal.aborted && pageVisible.current)
+            setQuotes(currentQuotes.current);
+        });
+      if (
+        Date.now() - lastSparkTrigger.current >= 10000 &&
+        rows.some((row) =>
+          sparklineNeedsRecheck(currentSparks.current[row.n], row),
+        )
+      ) {
+        lastSparkTrigger.current = Date.now();
+        sparkReload.current?.();
       }
       if (ready)
-        setAligned(
-          (previous) => rows.every(row => previous.has(row.n)) ? previous : new Set([...previous, ...rows.map((row) => row.n)]),
+        setAligned((previous) =>
+          rows.every((row) => previous.has(row.n))
+            ? previous
+            : new Set([...previous, ...rows.map((row) => row.n)]),
         );
       quoteWriter.stage(next);
     };
@@ -680,14 +1060,28 @@ export default function WatchPage({
         token = ++snapshotEpoch;
       // The SSE worker owns refresh. Native snapshots must not wait on suppliers.
       // The few sources without quote subscriptions retain their existing read path.
-      const streams = visibleRows.filter(ticker => !/^(MWP:)?(?:AKSHARE|TENCENT):/.test(ticker));
-      const polled = visibleRows.filter(ticker => !streams.includes(ticker));
-      for (const [symbols, snapshotOnly] of [[streams, true], [polled, false]] as const) {
+      const streams = visibleRows.filter(
+        (ticker) => !/^(MWP:)?(?:AKSHARE|TENCENT):/.test(ticker),
+      );
+      const polled = visibleRows.filter((ticker) => !streams.includes(ticker));
+      for (const [symbols, snapshotOnly] of [
+        [streams, true],
+        [polled, false],
+      ] as const) {
         if (!symbols.length) continue;
-        void api<Quote[]>("/market-data/quotes",
-          { symbols, client: connection.client, snapshot_only: snapshotOnly }, request.signal)
-          .then(rows => { if (!request.signal.aborted && token === snapshotEpoch) update(rows); })
-          .catch(error => { if (!request.signal.aborted && !controller.signal.aborted) report(String(error)); });
+        void api<Quote[]>(
+          "/market-data/quotes",
+          { symbols, client: connection.client, snapshot_only: snapshotOnly },
+          request.signal,
+        )
+          .then((rows) => {
+            if (!request.signal.aborted && token === snapshotEpoch)
+              update(rows);
+          })
+          .catch((error) => {
+            if (!request.signal.aborted && !controller.signal.aborted)
+              report(String(error));
+          });
       }
     };
     loadSnapshot();
@@ -752,9 +1146,20 @@ export default function WatchPage({
       active = true;
     const schedule = () => {
       clearTimeout(timer);
-      const boundary = Math.min(...visibleRows.map(ticker =>
-        currentSparks.current[ticker] ? Math.min(sparklineExpires(currentSparks.current[ticker]), currentSparks.current[ticker].next_check_at ?? Infinity) : Infinity));
-      timer = setTimeout(load, boundary > Date.now() ? Math.min(60000, boundary - Date.now()) : 60000);
+      const boundary = Math.min(
+        ...visibleRows.map((ticker) =>
+          currentSparks.current[ticker]
+            ? Math.min(
+                sparklineExpires(currentSparks.current[ticker]),
+                currentSparks.current[ticker].next_check_at ?? Infinity,
+              )
+            : Infinity,
+        ),
+      );
+      timer = setTimeout(
+        load,
+        boundary > Date.now() ? Math.min(60000, boundary - Date.now()) : 60000,
+      );
     };
     const loader = sparklineLoader(
       async (items, signal) => {
@@ -795,7 +1200,8 @@ export default function WatchPage({
           const quoteRevision =
             currentQuotes.current[item.ticker]?.snapshot?.revision_id;
           if (
-            item.status !== "unavailable" && quoteRevision &&
+            item.status !== "unavailable" &&
+            quoteRevision &&
             item.revision?.composite_revision_id !== quoteRevision
           )
             continue;
@@ -815,7 +1221,8 @@ export default function WatchPage({
       },
       {
         prepared: preparedHistory,
-        request: (ticker, signal) => api("/market-data/sparklines/prepare", { ticker }, signal),
+        request: (ticker, signal) =>
+          api("/market-data/sparklines/prepare", { ticker }, signal),
       },
     );
     const load = () => {
@@ -868,13 +1275,14 @@ export default function WatchPage({
     report,
   ]);
   async function save(lists: WatchList[]) {
-    if (busy || !online) return;
+    if (busy || !online) return false;
     setBusy(true);
     setSaveError("");
 
     try {
       const row = await saveWatchlists(api, baseline, lists);
       if (!profileActive(profile)) return false;
+      ++epoch.current;
       setPreference(row);
 
       await writeSnapshot(profile, "watchlists", row).catch(() =>
@@ -889,10 +1297,29 @@ export default function WatchPage({
       setBusy(false);
     }
   }
-  const sortButton=<HeaderIconButton icon={ArrowUpDown} label="临时排序" active={!!mode} onClick={()=>setSorting(true)}/>;
-  const label=(id:string)=>{
-    const identity=compactIdentity(id,quotes[id]),text=code(id,quotes[id]);
-    return {code:text,source:identity.series,ready:!["读取中…","暂不可用"].includes(text)};
+  const sortButton = (
+    <HeaderIconButton
+      icon={ArrowUpDown}
+      label="临时排序"
+      active={!!mode}
+      onClick={() => setSorting(true)}
+    />
+  );
+  const label = (id: string) => {
+    const value = withMeta(quotes[id], metadata[id]),
+      identity = compactIdentity(id, value),
+      text = code(id, value);
+    return {
+      code: text,
+      source: [
+        watchDescription(text, identity.name),
+        identity.custom ? "自建" : "原生",
+        identity.provider,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      ready: !["读取中…", "暂不可用"].includes(text),
+    };
   };
   const cacheStatus =
     loaded &&
@@ -904,114 +1331,240 @@ export default function WatchPage({
   return (
     <section hidden={!visible} className="mobile-watch mobile-controls">
       <WatchOverlaysProvider>
-      <header className="mobile-watch-title">
-        <strong>自选</strong>
-        <div className="mobile-header-actions">
-          {content.lists.length<=1 && sortButton}
-          <HeaderIconButton icon={SlidersHorizontal} label="管理自选" onClick={()=>{setSaveError("");freeze(preference);setSheet("manage")}}/>
-          <SymbolAddButton label="添加自选" expanded={searching} onClick={() => setSearching(true)} />
+        <header className="mobile-watch-title">
+          <strong>自选</strong>
+          <div className="mobile-header-actions">
+            {content.lists.length <= 1 && sortButton}
+            <HeaderIconButton
+              icon={SlidersHorizontal}
+              label="管理自选"
+              disabled={!loaded}
+              onClick={() => {
+                setSaveError("");
+                freeze(preference);
+                setSheet("manage");
+              }}
+            />
+            <SymbolAddButton
+              label="添加自选"
+              expanded={searching}
+              onClick={() => setSearching(true)}
+            />
+          </div>
+        </header>
+        {content.lists.length > 1 && (
+          <div className="wa-bar">
+            <div ref={tabs} className="wa-tabs">
+              {groups.map((row) => (
+                <Button
+                  key={row.id}
+                  variant="plain"
+                  aria-pressed={group === row.id}
+                  onClick={() => choose(row.id)}
+                >
+                  <span>{row.title}</span>
+                  <small>{row.symbols.length}</small>
+                </Button>
+              ))}
+            </div>
+            {content.lists.length > 3 && (
+              <HeaderIconButton
+                icon={ChevronDown}
+                label="选择自选分组"
+                onClick={() => setSheet("groups")}
+              />
+            )}
+            {sortButton}
+          </div>
+        )}
+        <MobileSheet
+          title="临时排序"
+          open={sorting}
+          close={() => setSorting(false)}
+        >
+          <div className="wa-card">
+            {["手动顺序", "涨幅优先", "跌幅优先", "涨跌幅绝对值"].map(
+              (title, i) => (
+                <Button
+                  key={title}
+                  variant="plain"
+                  aria-pressed={mode === i}
+                  onClick={() => {
+                    setMode(i);
+                    setSortRun((n) => n + 1);
+                    setSorting(false);
+                  }}
+                >
+                  {title}
+                </Button>
+              ),
+            )}
+          </div>
+        </MobileSheet>
+        {cacheStatus && (
+          <div className="mobile-watch-status" role="status">
+            <WifiOff aria-hidden="true" />
+            <span>{cacheStatus}</span>
+          </div>
+        )}
+        <div
+          className="mobile-pull-refresh"
+          style={{ height: refreshing ? PULL_THRESHOLD : pullDistance }}
+          aria-live="polite"
+          data-refreshing={refreshing || undefined}
+          data-pulling={(pullDistance > 0 && !refreshing) || undefined}
+        >
+          {(refreshing || pullDistance > 8) && (
+            <>
+              <RefreshCw
+                aria-hidden="true"
+                style={
+                  refreshing
+                    ? undefined
+                    : { transform: `rotate(${pullDistance * 3}deg)` }
+                }
+              />
+              <span>
+                {refreshing
+                  ? "正在刷新…"
+                  : pullDistance >= PULL_THRESHOLD
+                    ? "松开刷新"
+                    : "下拉刷新"}
+              </span>
+            </>
+          )}
         </div>
-      </header>
-      {content.lists.length>1 && <div className="wa-bar">
-        <div ref={tabs} className="wa-tabs">{groups.map(row=><Button key={row.id} variant="plain" aria-pressed={group===row.id} onClick={()=>choose(row.id)}><span>{row.title}</span><small>{row.symbols.length}</small></Button>)}</div>
-        {content.lists.length>3 && <HeaderIconButton icon={ChevronDown} label="选择自选分组" onClick={()=>setSheet("groups")}/>}
-        {sortButton}
-      </div>}
-      <MobileSheet title="临时排序" open={sorting} close={()=>setSorting(false)}>
-        <div className="wa-card">{["手动顺序","涨幅优先","跌幅优先","涨跌幅绝对值"].map((title,i)=><Button key={title} variant="plain" aria-pressed={mode===i} onClick={()=>{setMode(i);setSortRun(n=>n+1);setSorting(false)}}>{title}</Button>)}</div>
-      </MobileSheet>
-      {cacheStatus && (
-        <div className="mobile-watch-status" role="status">
-          <WifiOff aria-hidden="true" />
-          <span>{cacheStatus}</span>
-        </div>
-      )}
-      <div className="mobile-pull-refresh" style={{height: refreshing ? PULL_THRESHOLD : pullDistance}} aria-live="polite" data-refreshing={refreshing || undefined} data-pulling={pullDistance > 0 && !refreshing || undefined}>
-        {(refreshing || pullDistance > 8) && <><RefreshCw aria-hidden="true" style={refreshing ? undefined : {transform:`rotate(${pullDistance * 3}deg)`}} /><span>{refreshing ? "正在刷新…" : pullDistance >= PULL_THRESHOLD ? "松开刷新" : "下拉刷新"}</span></>}
-      </div>
-      <div
-        ref={list}
-        onTouchStart={e=>{
-          const t=e.touches[0];
-          swipe.current=e.touches.length===1 && t.clientX>24 && t.clientX<innerWidth-24?{x:t.clientX,y:t.clientY}:null;
-        }}
-        onTouchMove={e=>{
-          if(e.touches.length>1 || swipe.current && Math.abs(e.touches[0].clientY-swipe.current.y)>32)swipe.current=null;
-        }}
-        onTouchCancel={()=>swipe.current=null}
-        onTouchEnd={e=>{
-          const start=swipe.current;swipe.current=null;
-          if(!start || content.lists.length<2)return;
-          const dx=e.changedTouches[0].clientX-start.x;
-          if(Math.abs(dx)<50 || Math.abs(dx)<Math.abs(e.changedTouches[0].clientY-start.y)*1.5)return;
-          const next=groups[groups.findIndex(row=>row.id===group)-Math.sign(dx)];
-          if(next)choose(next.id);
-        }}
-        className="mobile-watch-list"
-        onScroll={(event) => {
-          if (!hydrated || !visible) return;
-          scrollPositions.current[group] = event.currentTarget.scrollTop;
-          clearTimeout(scrollTimer.current);
-          scrollTimer.current = setTimeout(() => {
-            void writeSnapshot(
-              profile,
-              "watch-scroll",
-              scrollPositions.current,
-            ).catch(() => {});
-          }, 150);
-        }}
-      >
-        {!loaded ? (
-          online && !loadError ? (
-            <MobileLoading label="正在读取自选…" />
-          ) : (
+        <div
+          ref={list}
+          onTouchStart={(e) => {
+            const t = e.touches[0];
+            swipe.current =
+              e.touches.length === 1 &&
+              t.clientX > 24 &&
+              t.clientX < innerWidth - 24
+                ? { x: t.clientX, y: t.clientY }
+                : null;
+          }}
+          onTouchMove={(e) => {
+            if (
+              e.touches.length > 1 ||
+              (swipe.current &&
+                Math.abs(e.touches[0].clientY - swipe.current.y) > 32)
+            )
+              swipe.current = null;
+          }}
+          onTouchCancel={() => (swipe.current = null)}
+          onTouchEnd={(e) => {
+            const start = swipe.current;
+            swipe.current = null;
+            if (!start || content.lists.length < 2) return;
+            const dx = e.changedTouches[0].clientX - start.x;
+            if (
+              Math.abs(dx) < 50 ||
+              Math.abs(dx) <
+                Math.abs(e.changedTouches[0].clientY - start.y) * 1.5
+            )
+              return;
+            const next =
+              groups[
+                groups.findIndex((row) => row.id === group) - Math.sign(dx)
+              ];
+            if (next) choose(next.id);
+          }}
+          className="mobile-watch-list"
+          onScroll={(event) => {
+            if (!hydrated || !visible) return;
+            scrollPositions.current[group] = event.currentTarget.scrollTop;
+            clearTimeout(scrollTimer.current);
+            scrollTimer.current = setTimeout(() => {
+              void writeSnapshot(
+                profile,
+                "watch-scroll",
+                scrollPositions.current,
+              ).catch(() => {});
+            }, 150);
+          }}
+        >
+          {!loaded ? (
+            online && !loadError ? (
+              <MobileLoading label="正在读取自选…" />
+            ) : (
+              <MobileEmpty
+                offline
+                title="暂无本地数据"
+                action={
+                  loadError && (
+                    <Button
+                      variant="plain"
+                      onClick={() =>
+                        void refresh().catch((error) => {
+                          setLoadError(String(error));
+                          report(String(error));
+                        })
+                      }
+                    >
+                      重试
+                    </Button>
+                  )
+                }
+              >
+                连接恢复后自动读取。
+              </MobileEmpty>
+            )
+          ) : !symbols.length ? (
             <MobileEmpty
-              offline
-              title="暂无本地数据"
+              title="还没有关注品种"
               action={
-                loadError && (
-                  <Button variant="plain"
-                    onClick={() =>
-                      void refresh().catch((error) => {
-                        setLoadError(String(error));
-                        report(String(error));
-                      })
-                    }
-                  >
-                    重试
-                  </Button>
-                )
+                <Button
+                  variant="plain"
+                  className="primary"
+                  onClick={() => setSearching(true)}
+                >
+                  搜索品种
+                </Button>
               }
             >
-              连接恢复后自动读取。
+              按需选择品种，建立自己的行情清单。
             </MobileEmpty>
-          )
-        ) : !symbols.length ? (
-          <MobileEmpty
-            title="还没有关注品种"
-            action={
-              <Button variant="plain" className="primary" onClick={() => setSearching(true)}>
-                搜索品种
-              </Button>
-            }
-          >
-            按需选择品种，建立自己的行情清单。
-          </MobileEmpty>
-        ) : null}
-        {symbols.map((ticker) => <WatchRow key={ticker} ticker={ticker} quote={quotes[ticker]}
-          item={sparks[ticker]} sparkState={sparkStates[ticker]} online={online} foreground={foreground}
-          aligned={aligned.has(ticker)} connected={transport?.state === "open"} open={openTicker} />)}
-      </div>
-      <MobileFullPage dismissible={!saving} open={searching} title="添加自选"
-        headerActions={<SymbolSearchFilterButton state={searchFilters} />}
-        close={() => setSearching(false)} onClosed={() => { searchFilters.reset(); finishSheetClose(); }}>
+          ) : null}
+          {symbols.map((ticker) => (
+            <WatchRow
+              key={ticker}
+              ticker={ticker}
+              quote={quotes[ticker]}
+              meta={metadata[ticker]}
+              quick={showQuick}
+              pinned={pins.includes(ticker)}
+              alert={bells.has(ticker)}
+              item={sparks[ticker]}
+              sparkState={sparkStates[ticker]}
+              online={online}
+              foreground={foreground}
+              aligned={aligned.has(ticker)}
+              connected={transport?.state === "open"}
+              open={openTicker}
+            />
+          ))}
+        </div>
+        <MobileFullPage
+          dismissible={!saving}
+          open={searching}
+          title="添加自选"
+          headerActions={<SymbolSearchFilterButton state={searchFilters} />}
+          close={() => setSearching(false)}
+          onClosed={() => {
+            searchFilters.reset();
+            finishSheetClose();
+          }}
+        >
           <DataPage
             profile={profile}
             online={online}
             visible={searching && visible}
-            setSaving={setSaving} searchMode
+            setSaving={setSaving}
+            searchMode
             searchFilters={searchFilters}
-            initialGroup={group||content.lists[0]?.id}
+            initialGroup={group || content.lists[0]?.id}
             report={report}
             open={(ticker) => {
               afterSheetClose.current = () => open(ticker);
@@ -1019,10 +1572,172 @@ export default function WatchPage({
             }}
           />
         </MobileFullPage>
-      {sheet==="groups"&&<MobileSheet title="自选分组" close={()=>setSheet(null)}>
-        <div className="wa-card">{groups.map(g=><Button key={g.id} variant="plain" aria-pressed={group===g.id} onClick={()=>{choose(g.id);setSheet(null)}}>{g.title} · {g.symbols.length}</Button>)}</div>
-      </MobileSheet>}
-      {sheet==="manage"&&<WatchManage initial={watchContent(baseline).lists} group={group} label={label} online={online} busy={busy} error={saveError} save={save} close={()=>setSheet(null)} reload={()=>{setSheet(null);void refresh().catch(e=>report(String(e)))}}/>}
+        <MobileSheet
+          open={!!quick}
+          title={label(quick).code}
+          description={label(quick).source}
+          close={() => showQuick("")}
+          onClosed={finishSheetClose}
+        >
+          <div className="wa-card">
+            <Button
+              variant="plain"
+              onClick={() => {
+                afterSheetClose.current = () => openTicker(quick);
+                showQuick("");
+              }}
+            >
+              <ChartCandlestick />
+              查看图表
+            </Button>
+            <Button
+              variant="plain"
+              disabled={
+                !online || !quick.startsWith("MWC:") || !label(quick).ready
+              }
+              onClick={() => {
+                afterSheetClose.current = () => createAlert(quick);
+                showQuick("");
+              }}
+            >
+              <BellPlus />
+              创建告警
+              {!quick.startsWith("MWC:") && <small>仅支持组合行情</small>}
+            </Button>
+            <Button
+              variant="plain"
+              onClick={() => {
+                afterSheetClose.current = () => showDetail(quick);
+                showQuick("");
+              }}
+            >
+              <Info />
+              品种详情
+            </Button>
+          </div>
+          <div className="wa-card">
+            <Button
+              variant="plain"
+              onClick={() => {
+                const next = pins.includes(quick)
+                  ? pins.filter((id) => id !== quick)
+                  : [...pins, quick];
+                void writeSnapshot(profile, "watch-pins-v1", next)
+                  .then(() => {
+                    pin(next);
+                    showQuick("");
+                  })
+                  .catch(() => report("置顶未能记住"));
+              }}
+            >
+              <Pin />
+              {pins.includes(quick) ? "取消置顶" : "置顶"}
+              <small>本机</small>
+            </Button>
+            {[true, false].map((move) => (
+              <Button
+                key={String(move)}
+                className={move ? "" : "wa-danger"}
+                variant="plain"
+                disabled={
+                  !online ||
+                  busy ||
+                  !label(quick).ready ||
+                  (move && content.lists.length < 2)
+                }
+                onClick={() => {
+                  setSaveError("");
+                  freeze(preference);
+                  afterSheetClose.current = () =>
+                    setTransfer({ ids: [quick], move, scope: group });
+                  showQuick("");
+                }}
+              >
+                {move ? (
+                  <>
+                    <FolderInput />
+                    移动分组
+                  </>
+                ) : (
+                  <>
+                    <CircleMinus />
+                    移除自选
+                  </>
+                )}
+              </Button>
+            ))}
+          </div>
+        </MobileSheet>
+        {detail && (
+          <DataPage
+            profile={profile}
+            visible={visible}
+            online={online}
+            report={report}
+            open={openTicker}
+            initialDetail={{
+              ticker: detail,
+              symbol: label(detail).code,
+              description: label(detail).source,
+              source: compactIdentity(detail, quotes[detail]).provider,
+            }}
+            searchMode
+            detailClosed={() => showDetail("")}
+          />
+        )}
+        {transfer && (
+          <Transfer
+            key={attempt}
+            action={transfer}
+            scope={transfer.scope}
+            lists={watchContent(baseline).lists}
+            busy={busy}
+            label={label}
+            error={saveError}
+            close={() => setTransfer(undefined)}
+            apply={(next) => {
+              void save(next).then((ok) => {
+                if (ok) setTransfer(undefined);
+                else retry((n) => n + 1);
+              });
+            }}
+          />
+        )}
+        {sheet === "groups" && (
+          <MobileSheet title="自选分组" close={() => setSheet(null)}>
+            <div className="wa-card">
+              {groups.map((g) => (
+                <Button
+                  key={g.id}
+                  variant="plain"
+                  aria-pressed={group === g.id}
+                  onClick={() => {
+                    choose(g.id);
+                    setSheet(null);
+                  }}
+                >
+                  {g.title} · {g.symbols.length}
+                </Button>
+              ))}
+            </div>
+          </MobileSheet>
+        )}
+        {sheet === "manage" && (
+          <WatchManage
+            initial={watchContent(baseline).lists}
+            group={group}
+            label={label}
+            online={online}
+            busy={busy}
+            error={saveError}
+            save={save}
+            close={() => setSheet(null)}
+            reload={() => {
+              setSheet(null);
+              void refresh().catch((e) => report(String(e)));
+            }}
+          />
+        )}
       </WatchOverlaysProvider>
     </section>
   );

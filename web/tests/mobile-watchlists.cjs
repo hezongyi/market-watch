@@ -38,4 +38,4 @@ assert.deepEqual([...move(groups,'a',['z','y','x'],'b')[1].symbols],['w','y','x'
 assert.equal(move(groups,'a',['z'],'b')[0].extra,8);
 assert.deepEqual([...move(groups,'',['x'],'b')[2].symbols],[]);
 assert.throws(()=>move(groups,'a',['x'],'a'));
-assert.throws(()=>addSymbol({lists:groups},'abc','missing'));
+assert.throws(()=>addSymbol({lists:groups},'abc','missing',true));

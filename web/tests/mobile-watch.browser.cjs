@@ -186,7 +186,7 @@ const server=http.createServer(async(req,res)=>{
     await expect(topDialog()).toBeVisible();await dragDrawer(350);await expect(topDialog()).toHaveCount(0);
     await click('管理自选');await captureControl('manage-'+theme);await groupTab();await captureControl('groups-'+theme);
     await click('更多 第一组');await click('删除分组');await click('取消');
-    await click('调整顺序 第一组');await click('下移');await expect(page.locator('.wa-name').first()).toContainText('第二组');
+    await click('调整顺序 第一组');await click('下移');await expect(page.locator('.mobile-tabs-slide:not([aria-hidden]) .wa-name').first()).toContainText('第二组');
     await click('新建分组');await page.setViewportSize({width:375,height:460});await page.getByLabel('分组名称').fill('第二组');
     await expect(page.getByRole('button',{name:'保存分组'})).toBeDisabled();
     await back();await click('继续编辑');await expect(page.getByLabel('分组名称')).toHaveValue('第二组');
@@ -225,7 +225,7 @@ const server=http.createServer(async(req,res)=>{
   await expect(topDialog()).toHaveAccessibleName('管理自选');
   await click('保存');
   await expect(page.getByRole('status').filter({hasText:'尚未保存'})).toBeVisible();
-  await expect(page.locator('.wa-name>span').first()).toContainText('冲突输入保留');
+  await expect(page.locator('.mobile-tabs-slide:not([aria-hidden]) .wa-name>span').first()).toContainText('冲突输入保留');
   await expect(page.locator('.mobile-toast')).toHaveCount(0);
   await page.getByRole('button',{name:'返回',exact:true}).click();
   await expect(page.getByRole('alertdialog',{name:'放弃本次修改？',exact:true})).toBeVisible();

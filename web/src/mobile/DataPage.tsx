@@ -5,7 +5,11 @@ import { sourceLabel, configurationDifference } from "./marketIdentity";
 import { SymbolSearchPanel, SymbolSearchRow } from "./SymbolSearch";
 import { useSymbolSearch } from "./useSymbolSearch";
 import { watchSymbolPage } from "./watchSymbolSearch";
-import { SymbolSearchFilters, WatchFilterSheet, type SymbolSearchFilterState } from "./SymbolSearchFilters";
+import {
+  SymbolSearchFilters,
+  WatchFilterSheet,
+  type SymbolSearchFilterState,
+} from "./SymbolSearchFilters";
 import { useEffect, useRef, useState } from "react";
 import { api, errorMessage } from "../api";
 import {
@@ -122,8 +126,8 @@ type DataPageProps = {
   searchMode?: boolean;
   initialGroup?: string;
   initialDetail?: Row;
-  setSaving?(busy:boolean):void;
-  detailClosed?():void;
+  setSaving?(busy: boolean): void;
+  detailClosed?(): void;
   searchFilters?: SymbolSearchFilterState;
 };
 
@@ -155,29 +159,62 @@ function DataContent({
   open,
   report,
   searchMode = false,
-  initialGroup = "", initialDetail,setSaving,detailClosed,
+  initialGroup = "",
+  initialDetail,
+  setSaving,
+  detailClosed,
   searchFilters,
 }: DataPageProps) {
   const [query, setQuery] = useState("");
   const [detailsOpen, setDetailsOpen] = useState(!!initialDetail);
   const [detailRetry, setDetailRetry] = useState(0);
-  const [selected, setSelected] = useState<Row|undefined>(initialDetail),
+  const [selected, setSelected] = useState<Row | undefined>(initialDetail),
     [detail, setDetail] = useState<any>(),
     [detailError, setDetailError] = useState("");
   const [groups, setGroups] = useState<WatchList[]>([]);
-  const [target,choose]=useState(initialGroup),[choosing,picker]=useState(false);
-  const targetGroup=target||groups[0]?.id||"";
-  const [terms,words]=useState<string[]>([]),[recent,browse]=useState<Row[]>([]);
-  useEffect(()=>{
-    void readSnapshot<string[]>(profile,"watch-terms-v1").then(r=>r&&words(r.value)).catch(()=>{});
-    void readSnapshot<Row[]>(profile,"watch-recent-v1").then(r=>r&&browse(r.value)).catch(()=>{});
-  },[]);
-  function remember(row?:Row){
-    const term=query.trim();
-    if(term){const next=[term,...terms.filter(t=>t!==term)].slice(0,5);words(next);void writeSnapshot(profile,"watch-terms-v1",next).catch(()=>{})}
-    if(row){const next=[row,...recent.filter(r=>rowKey(r)!==rowKey(row))].slice(0,4);void writeSnapshot(profile,"watch-recent-v1",next).catch(()=>{})}
+  const [target, choose] = useState(initialGroup),
+    [choosing, picker] = useState(false);
+  const targetGroup = target || groups[0]?.id || "";
+  const viewed = useRef<Row[]>([]);
+  const [terms, words] = useState<string[]>([]),
+    [recent, browse] = useState<Row[]>([]);
+  useEffect(() => {
+    void readSnapshot<string[]>(profile, "watch-terms-v1")
+      .then((r) => r && words(r.value))
+      .catch(() => {});
+    void readSnapshot<Row[]>(profile, "watch-recent-v1")
+      .then((r) => {
+        if (r) {
+          viewed.current = r.value;
+          browse(r.value);
+        }
+      })
+      .catch(() => {});
+  }, []);
+  function remember(row?: Row) {
+    const term = query.trim();
+    if (term) {
+      const next = [term, ...terms.filter((t) => t !== term)].slice(0, 5);
+      words(next);
+      void writeSnapshot(profile, "watch-terms-v1", next).catch(() => {});
+    }
+    if (row) {
+      const next = [
+        row,
+        ...viewed.current.filter((r) => rowKey(r) !== rowKey(row)),
+      ].slice(0, 4);
+      viewed.current = next;
+      void writeSnapshot(profile, "watch-recent-v1", next).catch(() => {});
+    }
   }
-  const filtering=!!(query.trim()||searchFilters?.value.source||searchFilters?.value.category);
+  useEffect(() => {
+    if (initialDetail) remember(initialDetail);
+  }, []);
+  const filtering = !!(
+    query.trim() ||
+    searchFilters?.value.source ||
+    searchFilters?.value.category
+  );
   const [versions, setVersions] = useState<any[]>();
   const [favorites, setFavorites] = useState<string[]>([]),
     [busy, setBusy] = useState(false),
@@ -215,7 +252,14 @@ function DataContent({
     active: visible && !initialDetail && !detailsOpen,
     online,
     identity: rowKey,
-    fetchPage: (cursor, signal) => watchSymbolPage(query, cursor, signal, [...retained.current.values()], searchFilters?.value),
+    fetchPage: (cursor, signal) =>
+      watchSymbolPage(
+        query,
+        cursor,
+        signal,
+        [...retained.current.values()],
+        searchFilters?.value,
+      ),
   });
   useEffect(() => {
     if (!visible || !online) return;
@@ -229,7 +273,8 @@ function DataContent({
         if (!controller.signal.aborted) {
           const content = watchContent(watchPreference(rows));
           setFavorites(allSymbols(content));
-          setGroups(content.lists);choose(old=>old||content.lists[0]?.id||"");
+          setGroups(content.lists);
+          choose((old) => old || content.lists[0]?.id || "");
         }
       })
       .catch((error) => {
@@ -317,9 +362,11 @@ function DataContent({
     setDetailError("");
     if (!online || adding.current) return;
     adding.current = true;
-    setBusy(true);setSaving?.(true);
+    setBusy(true);
+    setSaving?.(true);
     try {
-      remember();row = await actionableRow(row);
+      remember();
+      row = await actionableRow(row);
       if (!profileActive(profile)) return;
       result.update((item) => (rowKey(item) === rowKey(row) ? row : item));
       const baseline = watchPreference(
@@ -327,12 +374,13 @@ function DataContent({
       );
       if (!profileActive(profile)) return;
       const content = watchContent(baseline);
-      if(targetGroup&&!content.lists.some(g=>g.id===targetGroup)){
-        setGroups(content.lists);choose("");picker(true);throw Error("目标分组已删除，请重新选择");
+      if (targetGroup && !content.lists.some((g) => g.id === targetGroup)) {
+        setGroups(content.lists);
+        choose("");
+        picker(true);
+        throw Error("目标分组已删除，请重新选择");
       }
-      if (
-        allSymbols(content).includes(row.ticker)
-      ) {
+      if (allSymbols(content).includes(row.ticker)) {
         retained.current.set(rowKey(row), row.ticker);
         setFavorites(allSymbols(content));
         setGroups(content.lists);
@@ -342,7 +390,7 @@ function DataContent({
       const saved = await saveWatchlists(
         api,
         baseline,
-        addSymbol(content, row.ticker, targetGroup),
+        addSymbol(content, row.ticker, targetGroup, true),
       );
       if (!profileActive(profile)) return;
       retained.current.set(rowKey(row), row.ticker);
@@ -354,14 +402,22 @@ function DataContent({
       );
       dispatchEvent(new Event("mw-mobile-watchlists-changed"));
       const savedLists = watchContent(saved).lists;
-      const savedGroup = savedLists.find((list) => list.id === targetGroup) || savedLists[0];
-      logEvent({module:"自选",action:"添加自选",object:row.code || row.ticker,message:"已加入 · " + (savedGroup?.title || "自选列表"),result:"success"});
+      const savedGroup =
+        savedLists.find((list) => list.id === targetGroup) || savedLists[0];
+      logEvent({
+        module: "自选",
+        action: "添加自选",
+        object: row.code || row.ticker,
+        message: "已加入 · " + (savedGroup?.title || "自选列表"),
+        result: "success",
+      });
     } catch (error) {
       setDetailError(errorMessage(error));
       report(String(error));
     } finally {
       adding.current = false;
-      setBusy(false);setSaving?.(false);
+      setBusy(false);
+      setSaving?.(false);
     }
   }
   const detailTicker =
@@ -377,7 +433,8 @@ function DataContent({
     setDetailError("");
     if (adding.current) return;
     adding.current = true;
-    setBusy(true);setSaving?.(true);
+    setBusy(true);
+    setSaving?.(true);
     try {
       const current = await actionableRow(row);
       if (!profileActive(profile)) return;
@@ -388,7 +445,8 @@ function DataContent({
       report(errorMessage(error));
     } finally {
       adding.current = false;
-      setBusy(false);setSaving?.(false);
+      setBusy(false);
+      setSaving?.(false);
     }
   }
   async function statuses(title: string, pageNumber = 1) {
@@ -514,16 +572,28 @@ function DataContent({
     afterDetails.current = () => open(ticker);
     setDetailsOpen(false);
   }
-  const projection=result.items.reduce<Record<string,string>>((keys,r)=>Object.assign(keys,r.watchKeys),{});
-  function membership(row:Row){
-    const ticker=retained.current.get(rowKey(row))||row.ticker;
-    const key=row.managed?"dataset:"+row.dataset_id:projection[ticker];
-    return groups.filter(g=>g.symbols.some(t=>t===ticker||!!key&&projection[t]===key));
+  const projection = result.items.reduce<Record<string, string>>(
+    (keys, r) => Object.assign(keys, r.watchKeys),
+    {},
+  );
+  function membership(row: Row) {
+    const ticker = retained.current.get(rowKey(row)) || row.ticker;
+    const key = row.managed ? "dataset:" + row.dataset_id : projection[ticker];
+    return groups.filter((g) =>
+      g.symbols.some((t) => t === ticker || (!!key && projection[t] === key)),
+    );
   }
-  const searchItems = result.items.filter(row => filtering || retained.current.has(rowKey(row)) || !membership(row).length);
+  const searchItems = result.items.filter(
+    (row) =>
+      filtering || retained.current.has(rowKey(row)) || !membership(row).length,
+  );
   const typeName = marketType;
   const displaySource = (row: Row) =>
-    sourceLabel(row.source_display || sources.find(([value]) => value === row.source)?.[1] || row.source);
+    sourceLabel(
+      row.source_display ||
+        sources.find(([value]) => value === row.source)?.[1] ||
+        row.source,
+    );
   const panelError = (message: string, retry: () => void) => (
     <Alert variant="destructive" className="data-feedback">
       <Info aria-hidden="true" />
@@ -541,7 +611,27 @@ function DataContent({
       maxLength={90}
       onQuery={setQuery}
       label="搜索代码或中文"
-      enhancedFilters={<><div className="wa-flex"><MobileButton variant="plain" disabled={busy||groups.length<2} onClick={()=>picker(true)}>加入 · {groups.find(g=>g.id===targetGroup)?.title||"自选列表（首次创建）"} {groups.length>1?"⌄":""}</MobileButton></div>{searchFilters&&<SymbolSearchFilters state={{...searchFilters,expanded:false}}/>}</>}
+      enhancedFilters={
+        <>
+          <div className="wa-flex">
+            <MobileButton
+              variant="plain"
+              disabled={busy || groups.length < 2}
+              onClick={() => picker(true)}
+            >
+              加入 ·{" "}
+              {groups.find((g) => g.id === targetGroup)?.title ||
+                "自选列表（首次创建）"}{" "}
+              {groups.length > 1 ? "⌄" : ""}
+            </MobileButton>
+          </div>
+          {searchFilters && (
+            <SymbolSearchFilters
+              state={{ ...searchFilters, expanded: false }}
+            />
+          )}
+        </>
+      }
       active={visible && !detailsOpen}
       online={online}
       loading={result.loading}
@@ -551,9 +641,42 @@ function DataContent({
       hasNext={!!result.next}
       loadNext={result.loadNext}
     >
-      {!filtering&&terms.length>0&&<><small>最近搜索</small><div className="wa-chips">{terms.map(t=><MobileButton variant="plain" key={t} onClick={()=>setQuery(t)}>{t}</MobileButton>)}</div></>}
-      {!filtering&&recent.length>0&&<><small>最近浏览</small><div className="wa-chips">{recent.map(r=><MobileButton variant="plain" key={rowKey(r)} onClick={()=>{setSelected(r);setDetailsOpen(true)}}>{r.display_symbol||r.symbol} · {displaySource(r)}</MobileButton>)}</div></>}
-      {detailError && !detailsOpen && <p className="mobile-inline-error" role="alert">{detailError}</p>}
+      {!filtering && terms.length > 0 && (
+        <>
+          <small>最近搜索</small>
+          <div className="wa-chips">
+            {terms.map((t) => (
+              <MobileButton variant="plain" key={t} onClick={() => setQuery(t)}>
+                {t}
+              </MobileButton>
+            ))}
+          </div>
+        </>
+      )}
+      {!filtering && recent.length > 0 && (
+        <>
+          <small>最近浏览</small>
+          <div className="wa-chips">
+            {recent.map((r) => (
+              <MobileButton
+                variant="plain"
+                key={rowKey(r)}
+                onClick={() => {
+                  setSelected(r);
+                  setDetailsOpen(true);
+                }}
+              >
+                {r.display_symbol || r.symbol} · {displaySource(r)}
+              </MobileButton>
+            ))}
+          </div>
+        </>
+      )}
+      {detailError && !detailsOpen && (
+        <p className="mobile-inline-error" role="alert">
+          {detailError}
+        </p>
+      )}
       {result.loaded && !searchItems.length && (
         <MobileEmpty title="没有符合条件的行情">
           尝试其他代码或中文名称。
@@ -561,13 +684,14 @@ function DataContent({
       )}
       <div className="symbol-search-results">
         {searchItems.map((row) => {
-          const owners=membership(row);
-          const present=owners.length>0;
+          const owners = membership(row);
+          const present = owners.length > 0;
           return (
             <SymbolSearchRow
               key={rowKey(row)}
               onSelect={() => {
-                remember(row);setSelected(row);
+                remember(row);
+                setSelected(row);
                 setDetailsOpen(true);
               }}
               action={
@@ -591,10 +715,31 @@ function DataContent({
                 </MobileButton>
               }
             >
-              {present&&<small className="wa-owner">已加入 · {owners[0].title}{owners.length>1?" +"+(owners.length-1):""}</small>}
-              <SymbolIdentityRow row={row} code={row.display_symbol || row.symbol || row.ticker}
-                name={row.instrument_name || row.description || ""} custom={!!row.managed}
-                configuration={row.managed ? configurationDifference(row, searchItems.filter(other=>other.managed && other.display_symbol===row.display_symbol && other.source===row.source)) : ""}/>
+              {present && (
+                <small className="wa-owner">
+                  已加入 · {owners[0].title}
+                  {owners.length > 1 ? " +" + (owners.length - 1) : ""}
+                </small>
+              )}
+              <SymbolIdentityRow
+                row={row}
+                code={row.display_symbol || row.symbol || row.ticker}
+                name={row.instrument_name || row.description || ""}
+                custom={!!row.managed}
+                configuration={
+                  row.managed
+                    ? configurationDifference(
+                        row,
+                        searchItems.filter(
+                          (other) =>
+                            other.managed &&
+                            other.display_symbol === row.display_symbol &&
+                            other.source === row.source,
+                        ),
+                      )
+                    : ""
+                }
+              />
             </SymbolSearchRow>
           );
         })}
@@ -628,9 +773,35 @@ function DataContent({
           </MobileButton>
         </header>
       )}
-      {!initialDetail&&<div onKeyDown={e=>{if(e.key==="Enter"&&!e.nativeEvent.isComposing)remember()}}>{listing}</div>}
-      {choosing&&<MobileSheet title="加入分组" close={()=>picker(false)}><div className="wa-card">{groups.map(g=><MobileButton key={g.id} variant="plain" aria-pressed={g.id===targetGroup} onClick={()=>{choose(g.id);picker(false)}}>{g.title}</MobileButton>)}</div></MobileSheet>}
-      {searchFilters?.expanded&&<WatchFilterSheet state={searchFilters}/>}
+      {!initialDetail && (
+        <div
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) remember();
+          }}
+        >
+          {listing}
+        </div>
+      )}
+      {choosing && (
+        <MobileSheet title="加入分组" close={() => picker(false)}>
+          <div className="wa-card">
+            {groups.map((g) => (
+              <MobileButton
+                key={g.id}
+                variant="plain"
+                aria-pressed={g.id === targetGroup}
+                onClick={() => {
+                  choose(g.id);
+                  picker(false);
+                }}
+              >
+                {g.title}
+              </MobileButton>
+            ))}
+          </div>
+        </MobileSheet>
+      )}
+      {searchFilters?.expanded && <WatchFilterSheet state={searchFilters} />}
       <MobileSheet
         title="任务与来源"
         open={toolsOpen}
@@ -687,7 +858,8 @@ function DataContent({
           dismissible={!busy}
           close={() => setDetailsOpen(false)}
           onClosed={() => {
-            setSelected(undefined);detailClosed?.();
+            setSelected(undefined);
+            detailClosed?.();
             const next = afterDetails.current;
             afterDetails.current = undefined;
             next?.();
@@ -738,13 +910,21 @@ function DataContent({
                         source: detail.historical_source || detail.source,
                       }) || displaySource(selected),
                     ],
-                    ["采集通道", detail.mobile_identity?.channel || (detail.source === "akshare" ? "AKShare" : undefined)],
+                    [
+                      "采集通道",
+                      detail.mobile_identity?.channel ||
+                        (detail.source === "akshare" ? "AKShare" : undefined),
+                    ],
                     ["完整代码", detail.mobile_identity?.provider_symbol],
                     ["类别", detail.mobile_identity?.category],
                     [
                       "数据状态",
                       detail.cachedAt
-                        ? !online ? "离线" : detailError ? "核验失败" : "核验中"
+                        ? !online
+                          ? "离线"
+                          : detailError
+                            ? "核验失败"
+                            : "核验中"
                         : selected.ticker.startsWith("MWP:")
                           ? "目录可查询"
                           : statusLabel(
@@ -783,7 +963,10 @@ function DataContent({
                     ],
                     [
                       "接续来源",
-                      sourceLabel(detail.live_source_display || detail.mapping?.source_display),
+                      sourceLabel(
+                        detail.live_source_display ||
+                          detail.mapping?.source_display,
+                      ),
                     ],
                     [
                       "拼接点",
@@ -891,13 +1074,18 @@ function DataContent({
                   disabled={
                     !online ||
                     busy ||
-                    added || membership(selected).length>0 ||
+                    added ||
+                    membership(selected).length > 0 ||
                     (selected.managed &&
                       (!detailTicker || !!detail?.cachedAt || !!detailError))
                   }
                   onClick={() => void add(selected)}
                 >
-                  {added || membership(selected).length ? "已添加" : busy ? "正在添加…" : "加入自选"}
+                  {added || membership(selected).length
+                    ? "已添加"
+                    : busy
+                      ? "正在添加…"
+                      : "加入自选"}
                 </MobileButton>
                 <MobileButton
                   variant="default"

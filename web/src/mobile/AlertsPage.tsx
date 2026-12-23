@@ -65,7 +65,7 @@ type Props = {
   online: boolean;
   visible: boolean;
   symbol: string;
-  createToken: number;
+  createToken?: {ticker:string};
   runtime: NoticeRuntime;
   records: boolean;
   closeRecords(): void;
@@ -445,6 +445,7 @@ export default function AlertsPage({
         }),
       ]);
       if (!mounted.current || !live.current) return;
+      if(picked && (meta.created===false || !detail.active_revision_id))throw Error("该组合行情暂不支持创建告警");
       const value: Editor = {
         config: row
           ? structuredClone(row.config)
@@ -486,7 +487,7 @@ export default function AlertsPage({
     }
   }
   useEffect(() => {
-    if (createToken && online) void edit().catch(() => {});
+    if (createToken && online) void edit(undefined,createToken).catch(() => {});
   }, [createToken]);
   async function lifecycle(
     row: AlertRow,

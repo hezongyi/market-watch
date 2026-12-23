@@ -68,6 +68,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify(value));
   };
+  if(process.env.WATCH_A && ['/api/advanced-charts/preferences','/api/chart-alerts/page','/api/market-data/quotes','/api/market-data/sparklines'].includes(url.pathname))return require('./mobile-watch-a.helper.cjs').fixture(url,body,json);
   if (url.pathname === "/api/session")
     return json({ subject: "admin", csrf: "test" });
   if (url.pathname === "/api/health")
@@ -162,7 +163,7 @@ const server = http.createServer(async (req, res) => {
   }
   if (url.pathname === "/api/market-data/sparklines/prepare") return json({as_of:Date.now(),items:[],preparation:"ready"});
   if (url.pathname === "/api/market-data/resolve")
-    return json({ id: body.instrument, source: "oanda", frames: ["M1", "H1"] });
+    return json({ created: true, id: body.instrument, source: "oanda", frames: ["M1", "H1"] });
   if (url.pathname === "/api/market-data/series/page")
     return json({
       items: [{ticker:"MWP:SPY",symbol:"SPY",display_symbol:"SPY",instrument_name:"标普 500 ETF",series_kind:"provider",source:"yahoo",source_display:"Yahoo",frames:["M1","H1"]}, ...symbols.map((ticker, i) => ({
@@ -262,6 +263,8 @@ const server = http.createServer(async (req, res) => {
       selectors,
     );
   try {
+    await page.bringToFront();
+    if(process.env.WATCH_A){await require('./mobile-watch-a.helper.cjs').exercise(page,url,output).catch(async error=>{await page.screenshot({path:path.join(output,'failure.png')});throw error});assert.deepEqual(errors,[]);return;}
     await page.goto(url);
     await expect(page.locator(".mobile-watch-row")).toHaveCount(6);
     await expect(page.locator(".mobile-watch-row.stale")).toHaveCount(0);
@@ -467,6 +470,7 @@ const server = http.createServer(async (req, res) => {
       for(let y=startY+12;y<=endY;y+=12) await touch.send('Input.dispatchTouchEvent', {type:'touchMove',touchPoints:[{x:180,y}]});
       if(end) await touch.send('Input.dispatchTouchEvent', {type:'touchEnd',touchPoints:[]});
     };
+    await expect(page.locator("[data-mobile-overlay=true]")).toHaveCount(0);
     const beforePull = preferenceReads;
     await swipe(160,196);
     assert.equal(preferenceReads,beforePull,'short pull never refreshes');
