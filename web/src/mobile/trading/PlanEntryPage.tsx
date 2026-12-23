@@ -319,7 +319,7 @@ export default function PlanEntryPage({ session, account, identity, templateStar
     setMultiplier(shape?.multiplier ?? "0.3");
     setProtectFill(!!shape?.protect_fill);
     setPoints([]); setTarget(""); setSl(""); setTp(""); setPendingKind("auto");
-    deadlines.current={}; setHours("24"); setDays(item.body.management_end==="until_flat" && account.identity.environment==="demo"?"until_flat":"7");
+    deadlines.current={}; setHours("24"); setDays(item.body.management_end==="until_flat" && account.identity.environment==="demo"?"":"7");
     setBudget(item.body.steps.find(step => step.module === "entry")?.intent.sizing === "risk_budget_usd_v1");
     setRules(rebindRules(bound.rules,account.exit_sources?.[symbol]));
     setScale(rebindScale(bound.scale,account.exit_sources?.[symbol]));
@@ -372,6 +372,7 @@ export default function PlanEntryPage({ session, account, identity, templateStar
     if (!capture && !derived) throw new Error("请选择挂单方式");
     for (const [label, value] of [["单步风险上限", loss], ["账户累计风险上限", risk], ["最大点差", spread], ["最大成交偏离", deviation]])
       if (!(Number(value) > 0)) throw new Error(label + "须大于 0");
+    if (!days) throw new Error("请重新选择管理期限，模板不会自动授权持续管理");
     if ((!deadlines.current.entry && !(Number(hours) > 0)) || (days!=="until_flat" && !deadlines.current.management && !(Number(days) > 0))) throw new Error("有效期须大于 0");
     const now = Date.now();
     const deadline = deadlines.current.entry ?? now + Number(hours) * 3600000;
@@ -725,7 +726,7 @@ export default function PlanEntryPage({ session, account, identity, templateStar
           <div className="trading-field-pair">
             <Field><FieldLabel htmlFor="plan-hours">入场有效（小时）</FieldLabel><MobileSelect id="plan-hours" disabled={busy} label="挂单有效小时"
               value={hours} onChange={v => { deadlines.current.entry = undefined; editEntry(setHours, v); }} items={[...(deadlines.current.entry ? [{value:"saved", label:displayTime(deadlines.current.entry)}] : []), ...hoursOptions.map(v => ({ value: v, label: v + " 小时" }))]} /></Field>
-            <Field><FieldLabel htmlFor="plan-days">管理有效天数</FieldLabel><MobileSelect id="plan-days" disabled={busy} label="管理有效天数"
+            <Field><FieldLabel htmlFor="plan-days">管理有效天数</FieldLabel><MobileSelect id="plan-days" placeholder="请重新选择" disabled={busy} label="管理有效天数"
               value={days} onChange={v => { deadlines.current.management = undefined; edit(setDays, v); }} items={[...(deadlines.current.management ? [{value:"saved", label:displayTime(deadlines.current.management)}] : []), ...dayOptions.map(v => ({ value: v, label: v + " 天" })),...(account.identity.environment==="demo"?[{value:"until_flat",label:"至全部平仓"}]:[])]} /></Field>
           </div>
           {field("plan-loss", "允许亏损 USD", loss, setLoss)}

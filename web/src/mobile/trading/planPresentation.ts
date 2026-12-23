@@ -70,6 +70,7 @@ export function draftDeadline(p: Plan) {
 const workflowLabels:Record<string,[Presentation["tone"],string,string]>={
   unknown:["unknown","回执待核对","核对原指令结果，勿重复操作"],
   reconcile:["review","待核对","核对券商订单、余量及保护"],
+  reapproval:["review","已撤单 · 待重审","调整计划并重新审阅，或取消入场"],
   paused:["paused","已暂停","恢复值守或取消入场"],
   stopped:["paused","已停止","核对剩余责任或继续管理"],
   candidate:["draft","修改待批准","审阅本次变更"],
@@ -83,6 +84,8 @@ const workflowLabels:Record<string,[Presentation["tone"],string,string]>={
   managed:["protect","正在管理","等待管理条件"],
   observing:["waiting","正在值守","等待入场条件"],
   renewal:["review","管理已到期","核对余仓并继续管理"],
+  user_stopped:["ended","已停止","未成交 · 已主动停止值守"],
+  user_cancelled:["ended","已取消","未成交 · 已取消本次入场"],
   expired:["ended","已到期","查看到期结果"],
   released:["ended","已解除托管","券商持仓保留"],
   transferred:["ended","已转交","查看接收计划"],

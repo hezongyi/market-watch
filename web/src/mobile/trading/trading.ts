@@ -56,7 +56,7 @@ export type Spec = { pending_scale?:Step; management_rules?:ManagementRules; ide
   external?:Record<string,{ticket:string;symbol:string;expected_order_hash:string;lots_basis:"adoption";risk_basis:string;original_sl?:string}>;
   takeover?:Record<string,{plan_id:string;version:number;generation:number}>;
   schema_version?: number; attached?: {ticket:string; symbol:string}; title: string; entry_deadline?: number | null; expires_at: number|null; management_end?:"fixed"|"until_flat"; max_account_risk_usd: string; notify_ntfy?: boolean; steps: Step[] };
-export type Command = { id: string; step_id: string; state: string; result?: Record<string, unknown> | null; payload: Intent };
+export type Command = { id: string; version?: number; step_id: string; state: string; result?: Record<string, unknown> | null; payload: Intent };
 export type ExitProgress = {ticket:string;state?:string;lots:string;close_lots?:string;confirmed?:boolean;command_id?:string};
 export type PortionReview = {step_id:string;command_id:string;plan_id:string;version:number;ticket:string;lots:string;price:string;deadline:number;
   max_spread:string;max_deviation:string;digest:string;number:number;reason:string;trigger:{observed_at:number}};
@@ -70,6 +70,7 @@ export type ManualImpact = {impact_digest?:string;manual_impacts?:{step_id:strin
 type EntrySummary = {text:string; basis:string; side:string; symbol:string; timeframe?:string|null; trigger:string; deadline?:number|null};
 type AllocationAmounts = { baseline:string; confirmed:string; pending:string; remaining:string; other_closed:string; verified:boolean };
 export type Workflow = {
+  actions?:{action:string;available:boolean;reason:string;resolution:string;target:string}[];
   control_seq:number;controls_enabled:boolean;entry_cancelled:boolean;add_control?:string;phase:string; group:"processing"|"watching"|"ended"; primary_action:string; running:boolean;
   as_of:number; last_checked_at?:number|null; ended_at:number|null; reason_code:string; positions:number; remaining:string|null;
   protected:number|null; pending:number; in_flight:string[]; candidate_version:number|null;

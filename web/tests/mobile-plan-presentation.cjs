@@ -54,3 +54,7 @@ const managed={group:'watching',phase:'managed',positions:2,remaining:'0.15'};
 assert.equal(show({workflow:{...managed,next:[guard]}}).detail,'到 1R（1.06406） 后保本');
 assert.equal(show({workflow:{...managed,next:[guard,{...guard,reference:'second',trigger_price:'1.06500'}]}}).detail,
   '2 笔分别到 1R 后保本');
+const reapproval=show({workflow:{group:'processing',phase:'reapproval'}});
+assert.equal(reapproval.group,'attention');
+assert.equal(reapproval.label,'已撤单 · 待重审');
+assert.match(reapproval.detail,/重新审阅/);

@@ -1644,6 +1644,7 @@ const server = http.createServer(async (req, res) => {
    await expect(button('调整计划')).toHaveCount(0);
    await button('计划管理').click();
    await button('管理持仓').click();
+   await expect(dialog().locator("h1")).toContainText("管理持仓");
    await expect(dialog()).not.toContainText('来源待核对');
    await close();
    await button("计划管理").click();
@@ -2933,7 +2934,7 @@ const server = http.createServer(async (req, res) => {
   account.snapshot.instruments.pop();
   delete account.snapshot.quotes.SILVER;
   account.snapshot.orders.push({...account.snapshot.orders[0], ticket:'99999999', status:'pending', order_type:'buy_limit', lots:'0.05'});
-  await pull();
+  await settle(); await refreshAccountRead();
   await pending.tap();
    await screens('pending');
   await dialog().getByRole('button', { name:'撤单', exact:true }).click();
@@ -2942,7 +2943,7 @@ const server = http.createServer(async (req, res) => {
   await shot('order-cancel'); await screens('order-cancel');
   await close();
   account.snapshot.orders.pop();
-  await pull();
+  await settle(); await refreshAccountRead();
   await expect(pending).toHaveCount(0);
   await position.tap();
   await dialog().getByRole('button', { name: '修改', exact: true }).click();

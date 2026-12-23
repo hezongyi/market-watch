@@ -26,7 +26,7 @@ const account = {
 };
 const templates = [{
   template_id: 't-entry', version: 1, name: '回落保护模板', author: 'test', archived: false, created_at: now,
-  body: {slots: [], required: ['symbol','price','sl','tp','lots'],
+  body: {management_end:'until_flat', slots: [], required: ['symbol','price','sl','tp','lots'],
     steps: [
       {id: 'rule1', module: 'entry', intent: {action: 'open', order_type: 'buy', sizing: 'fixed_lots_v1'},
         condition: {kind: 'immediate', source: 'mt4_exit_v1'}, priority: 0, requires_break_even: false},
@@ -907,9 +907,17 @@ const server = http.createServer(async (req, res) => {
     await editor.getByLabel('挂单方式').click();
     await page.getByRole('option',{name: '突破买入'}).click();
     await expect(editor).toContainText('价格突破 1.10200 时买入');
+    const duration=editor.locator('#plan-days');
+    await expect(duration).toContainText('请重新选择');
+    await reviewPlan().click();
+    await expect(editor).toContainText('请重新选择管理期限');
+    assert(!requests.some(r => r.path === '/api/trading/plans' && r.method === 'POST'));
+    await duration.click();
+    await page.getByRole('option',{name:'7 天',exact:true}).click();
     await reviewPlan().click();
     await expect(editor).toHaveAccessibleName('审阅计划');
     const templateSave = requests.filter(r => r.path === '/api/trading/plans' && r.method === 'POST').at(-1);
+    assert.notEqual(templateSave.body.spec.management_end,'until_flat');
     assert.equal(templateSave.body.spec.template_source.template_id, 't-entry');
     assert.equal(templateSave.body.spec.steps[0].intent.order_type, 'buy_stop');
     await editor.getByRole('button', {name: '返回修改', exact: true}).click();

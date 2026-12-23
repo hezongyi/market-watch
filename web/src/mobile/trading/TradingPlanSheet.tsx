@@ -250,7 +250,8 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
   const freshDraft = isUnapprovedDraft(plan);
   const marketDraft = isMarketEntryDraft(plan);
   const deferredDraft = isDeferredEntryDraft(plan);
-  const deferredStart = !!plan.entry_preparation && !plan.commands.length;
+  const deferredStart = !!plan.entry_preparation && !plan.commands.some(c =>
+    c.version == null || c.version === plan.approved_version || plan.workflow?.in_flight.includes(c.id));
   const deferredArchive = !!plan.entry_preparation && !plan.commands.length && !plan.managed_positions?.length;
   const deadline = draftDeadline(plan);
   const draftExpired = unapprovedRevision && deadline <= now;
@@ -266,10 +267,13 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
   const stopped = plan.state === "stopped";
   const paused = plan.state === "paused_entries";
   const interrupted = plan.conditions?.some(c=>c.evidence.exit_triggered && c.evidence.targets?.length);
-  const terminal = ["completed", "expired", "expiring", "transferred", "released"].includes(plan.state);
+  const terminal = plan.workflow?.group === "ended" || ["completed", "expired", "expiring", "transferred", "released"].includes(plan.state);
   const approvedExpired = !!plan.approved_spec &&
     ((deferredStart ? plan.approved_spec.entry_deadline ?? plan.approved_spec.expires_at : plan.approved_spec.expires_at) ?? Infinity) <= now;
-  const canActivate = !plan.workflow?.entry_cancelled && !!plan.approved_version && !approvedExpired && !terminal && !interrupted && plan.state !== "active";
+  const guidance = plan.workflow?.actions;
+  const permits = (action:string) => !guidance || guidance.some(item=>item.action===action && item.available);
+  const activationBlocked = !permits(paused || stopped ? "resume" : "activate");
+  const canActivate = plan.workflow?.phase !== "reapproval" && !unapprovedRevision && !plan.workflow?.entry_cancelled && !!plan.approved_version && !approvedExpired && !terminal && !interrupted && plan.state !== "active";
   const step = (plan.approved_spec ?? plan.spec).steps.find(s => s.intent.action === "open");
   const side = step?.intent.order_type?.split("_")[0];
   const context = [accountLabel, side === "buy" ? "做多" : side === "sell" ? "做空" : undefined, step?.condition?.capture?.timeframe ?? step?.condition?.signal?.timeframe].filter(Boolean).join(" · ");
@@ -437,12 +441,12 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
         </section>
         {plan.state !== "archived" && !!plan.approved_version && <>
           {actions && <section>
-            {hasApprovedRevision && <ManagementRow icon={Unlink} title="撤回本次修改" hint="保留原批准版本" disabled={draftDisabled||busy} onClick={()=>changeControl("withdraw")}/>}
+            {hasApprovedRevision && <ManagementRow icon={Unlink} title="撤回本次修改" hint="保留原批准版本" disabled={!permits("withdraw")||draftDisabled||busy} onClick={()=>changeControl("withdraw")}/>}
             {!terminal && !actions.positions && plan.entry_preparation && !actions.entry_cancelled && !stopped &&
-              <ManagementRow icon={TriangleAlert} danger title="取消本次入场" hint="按授权撤单，已成交持仓继续管理" disabled={draftDisabled||busy} onClick={()=>changeControl("cancel_entry")}/>}
+              <ManagementRow icon={TriangleAlert} danger title="取消本次入场" hint="按授权撤单，已成交持仓继续管理" disabled={!permits("cancel_entry")||draftDisabled||busy} onClick={()=>changeControl("cancel_entry")}/>}
             {plan.approved_spec?.steps.some(s=>s.condition?.scale) && !terminal && !stopped && actions.add_control!=="stop_add" && <>
               <ManagementRow icon={actions.add_control?Play:Pause} title={actions.add_control?"恢复加仓":"暂停加仓"}
-                disabled={busy || draftDisabled || (!!actions.add_control && (disabled || paused))}
+                disabled={busy || draftDisabled || !permits(actions.add_control?"resume_add":"pause_add") || (!!actions.add_control && (disabled || paused))}
                 onClick={()=>changeControl(actions.add_control?"resume_add":"pause_add")}/>
               <ManagementRow icon={TriangleAlert} title="停止剩余加仓" hint="保留持仓保护与平仓规则" danger disabled={draftDisabled||busy} onClick={()=>changeControl("stop_add")}/>
             </>}
@@ -451,7 +455,7 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
             {canPause && <ManagementRow icon={Pause} title={actions?"暂停新增风险":"暂停新增入场"} hint="保留保护与平仓" disabled={(actions?draftDisabled:disabled) || busy}
               onClick={() => actions ? changeControl("pause_risk") : void act("pause", key => trading.control(accountId, plan, "pause_entries", key))}/>}
             {canResume && <ManagementRow icon={Play} title={stopped ? "恢复动态管理" : "恢复新增入场"}
-              disabled={(deferredStart ? draftDisabled : disabled) || busy}
+              disabled={activationBlocked || (deferredStart ? draftDisabled : disabled) || busy}
               onClick={() => void act("activate", async key => {
                 updated(await trading.control(accountId, plan, "activate", key));
               }, deferredStart)}/>}
@@ -610,7 +614,7 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
       </Button>}
       {archiveAction && <Button variant="ghost" disabled={((freshDraft || deferredArchive) ? draftDisabled : disabled) || busy}
         onClick={() => setVoidConfirm(true)}>作废并归档</Button>}
-      {canActivate && !filledEntry && <Button variant={waitingForApproval ? "outline" : "default"} disabled={(deferredStart ? draftDisabled : disabled) || busy} onClick={() => void act("activate", async key => {
+      {canActivate && !filledEntry && <Button variant={waitingForApproval ? "outline" : "default"} disabled={activationBlocked || (deferredStart ? draftDisabled : disabled) || busy} onClick={() => void act("activate", async key => {
         updated(await trading.control(accountId, plan, "activate", key));
       }, deferredStart)}>
         {stopped ? "恢复动态管理" : paused ? "恢复新增入场" : deferredStart || w ? "启动值守" : "激活批准计划"}
