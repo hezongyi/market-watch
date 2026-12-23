@@ -1037,3 +1037,24 @@ def test_workflow_stop_before_any_submission_is_terminal(database, account_id):
             service.control_plan(db, acct, s.ControlPlan(account_id=acct.id, plan_id=draft["id"],
                 version=1, control="activate", control_seq=gate.sequence, idempotency_key="retry"))
         assert not db.scalar(select(m.Command))
+
+
+@pytest.mark.parametrize("reason,expected", [("MT4 error 147","entry_refused"), ("MT4 error 138","rejected")])
+def test_pending_journal_rejection_outcome(database, account_id, reason, expected):
+    from alerts.trading import workflow
+
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        draft = prepare_deferred(db, acct, pending_spec())
+        start_deferred(db, acct, draft)
+        management.tick(db, acct)
+        opening = bridge.dispatch(db, acct, 1)
+        bridge.receipt(db, acct, 1, s.Receipt(command_id=opening["command_id"], state="rejected",
+            evidence=dict(reason=reason, intent_hash=opening["intent_hash"], journal_recovered=True, order=None)))
+        db.flush()
+        management.tick(db, acct)
+        db.flush()
+        w = workflow.read(db, acct)[0]["workflow"]
+        assert w["phase"] == expected
+        assert (w["group"] == "ended") == (reason == "MT4 error 147")
+        assert not bridge.dispatch(db, acct, 1)

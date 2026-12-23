@@ -68,6 +68,8 @@ def classify(plan, spec, states, facts, owned, pending, conflict):
             "track",
         )
     if state == "stopped":
+        if "rejected" in states and not (owned or pending):
+            return "processing", "rejected", "review"
         return "processing", "stopped", "reconcile" if pending else "resume"
     if plan.approved_version and plan.version != plan.approved_version:
         return "processing", "candidate", "review"
@@ -371,7 +373,11 @@ def read(db, acct, only=None):
             transfers[pid].append(payload or {})
         elif kind == "management_released":
             releases[pid].extend((payload or {}).get("items") or [])
-        if kind == "plan_expired" and (payload or {}).get("reason") in ("user_stopped", "user_cancelled"):
+        if kind == "plan_expired" and (payload or {}).get("reason") in (
+            "user_stopped",
+            "user_cancelled",
+            "entry_refused",
+        ):
             outcomes[pid] = payload["reason"]
         ended[pid] = max(ended.get(pid, 0), stamp or seen)
     keys = [

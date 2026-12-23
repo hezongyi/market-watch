@@ -40,6 +40,8 @@ def _lifecycle(db, plan):
         outcome = "已归档"
     elif end.kind == "plan_completed":
         outcome = "已平仓"
+    elif payload.get("reason") == "entry_refused":
+        outcome = "未成交 · 券商拒绝"
     elif payload.get("reason") == "user_stopped":
         outcome = "未成交 · 主动停止"
     elif payload.get("reason") == "user_cancelled" and not payload.get("ticket"):
@@ -177,6 +179,7 @@ def history(db, acct, q):
             "approved_version": plan.approved_version,
             "started": min((row.opened for row in ordered if row.opened), default=None),
             "ended": meta["ended"] if meta else None,
+            "archived_at": meta["archived_at"] if meta else None,
             "last_close_at": max((row.ended for row in ordered if row.ended), default=None),
             "symbol": ordered[0].symbol if len({row.symbol for row in ordered}) == 1 else None,
             "outcome": outcome,

@@ -60,6 +60,25 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
             and (cmd.result or {}).get("reason")=="ENTRIES_PAUSED"):
         return "wait"
     if cmd.state in {"rejected", "expired"}:
+        # A final, journaled OrderSend refusal cannot consume a second entry.
+        # Preflight changes and ambiguous terminal errors still require review.
+        result = cmd.result or {}
+        reason = result.get("reason")
+        if (leg is None and preparation and plan.version == plan.approved_version
+                and cmd.state == "rejected" and cmd.generation is not None
+                and result.get("journal_recovered") is True and not result.get("order")
+                and result.get("intent_hash") == digest(cmd.payload)
+                and reason in {"MT4 error 133", "MT4 error 134", "MT4 error 147", "MT4 error 148"}
+                and not result.get("not_submitted")
+                and not db.scalar(select(m.Assignment.position_id).where(m.Assignment.plan_id == plan.id).limit(1))
+                and not db.scalar(select(m.Command.id).where(m.Command.plan_id == plan.id,
+                    m.Command.id != cmd.id, m.Command.state.in_(ACTIVE)).limit(1))):
+            plan.state = "expired"
+            _state(db, plan, entry, dict(status="completed", reason="entry_refused",
+                command_id=cmd.id, filled=False, consumed=True, confirmed=True))
+            event(db, acct, "plan_expired", {"reason": "entry_refused", "broker_reason": reason},
+                  plan_id=plan.id, command_id=cmd.id, key=f"entry-refused:{cmd.id}")
+            return "stop"
         code = (cmd.result or {}).get("code") or ("entry_command_expired" if cmd.state == "expired" else "entry_command_failed")
         if not row or row.evidence.get("status") != "entry_failed":
             if leg is None:

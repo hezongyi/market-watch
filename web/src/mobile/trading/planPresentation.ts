@@ -84,6 +84,7 @@ const workflowLabels:Record<string,[Presentation["tone"],string,string]>={
   managed:["protect","正在管理","等待管理条件"],
   observing:["waiting","正在值守","等待入场条件"],
   renewal:["review","管理已到期","核对余仓并继续管理"],
+  entry_refused:["ended","券商拒绝","未成交 · 查看拒绝原因"],
   user_stopped:["ended","已停止","未成交 · 已主动停止值守"],
   user_cancelled:["ended","已取消","未成交 · 已取消本次入场"],
   expired:["ended","已到期","查看到期结果"],
@@ -91,6 +92,35 @@ const workflowLabels:Record<string,[Presentation["tone"],string,string]>={
   transferred:["ended","已转交","查看接收计划"],
   completed:["ended","已完成","查看复盘"],
 };
+
+export function managedAction(p:Plan) {
+  const w=p.workflow;
+  if(!w || w.phase!=="managed")return;
+  const first=w.next[0];
+  if(!first || first.reason || !first.condition.threshold)return;
+  const c=first.condition;
+  if(first.action==="modify" && first.sl_policy==="entry_break_even_v1" && first.count===1 &&
+      c.source==="mt4_r_v1" && c.kind==="at_or_above"){
+    const guards=w.next.filter(n=>n.count===1 && n.action===first.action && n.sl_policy===first.sl_policy &&
+      n.condition.source===c.source && n.condition.kind===c.kind && n.condition.threshold===c.threshold && !n.reason);
+    if(guards.length>1 && guards.every(n=>n.reference) && new Set(guards.map(n=>n.reference)).size===guards.length)
+      return `${guards.length} 笔分别到 ${c.threshold}R 后保本`;
+    const level=first.trigger_price?.replace(/(\.\d{5})0+$/,"$1");
+    return `到 ${c.threshold}R${level ? "（"+level+"）" : ""} 后保本`;
+  }
+  if(first.action==="close" && first.close_remaining && first.count && c.source==="mt4_exit_v1" &&
+      (c.kind==="at_or_above" || c.kind==="at_or_below")){
+    const exits=w.next.filter(n=>n.action==="close" && n.close_remaining && n.count && !n.reason &&
+      n.condition.source===c.source && n.condition.kind===c.kind && n.condition.threshold===c.threshold);
+    const distinct=exits.every(n=>n.count===1 && n.reference) &&
+      new Set(exits.map(n=>n.reference)).size===exits.length;
+    const targets=distinct ? exits : [first];
+    const count=distinct ? targets.length : first.count;
+    const lots=targets.every(n=>n.remaining!=null) ?
+      "共 "+Number(targets.reduce((v,n)=>v+Number(n.remaining),0).toFixed(10))+" 手" : "余量待核对";
+    return `到 ${c.threshold} 或${c.kind==="at_or_above"?"以上":"以下"}，平清 ${count} 笔，${lots}`;
+  }
+}
 
 export function planPresentation(p:Plan):Presentation {
   const base=legacyPresentation(p);
@@ -104,18 +134,8 @@ export function planPresentation(p:Plan):Presentation {
   if(w.phase==="observing") detail=reasons[w.reason_code] || p.approved_entry_summary?.text || (!w.last_checked_at?"等待首次检查":defaultText);
   if(w.phase==="renewal") detail=`仍有 ${w.positions} 笔持仓 · 动态管理已停止`;
   if(w.phase==="managed"){
-    const exit=w.next.find(n=>n.close_remaining && n.count && n.condition.source==="mt4_exit_v1");
-    const first=w.next[0];
-    const guards=w.next.filter(n=>n.count===1 && n.action==="modify" && n.sl_policy==="entry_break_even_v1"
-      && n.condition.source==="mt4_r_v1" && n.condition.kind==="at_or_above" && !n.reason
-      && n.condition.threshold===first?.condition.threshold);
-    const independent=guards.length>1 && guards.every(n=>n.reference) && new Set(guards.map(n=>n.reference)).size===guards.length;
-    if(first && guards.includes(first) && (independent || guards.length===1)) {
-      const level=first.trigger_price?.replace(/(\.\d{5})0+$/,"$1");
-      detail=independent ? `${guards.length} 笔分别到 ${first.condition.threshold}R 后保本`
-        : `到 ${first.condition.threshold}R${level ? "（"+level+"）" : ""} 后保本`;
-    } else detail=exit ? `到 ${exit.condition.threshold} 或${exit.condition.kind==="at_or_above"?"以上":"以下"}，平清 ${exit.count} 笔，共 ${Number(exit.remaining)} 手`
-      : p.watch?.next || `管理 ${w.positions} 笔 · 余 ${Number(w.remaining)} 手`;
+    detail=managedAction(p) || p.watch?.next || (w.remaining == null
+      ? `管理 ${w.positions} 笔 · 余量待核对` : `管理 ${w.positions} 笔 · 余 ${Number(w.remaining)} 手`);
   }
   if(w.phase==="rejected" && base.tone==="blocked") detail=base.detail;
   return {group,tone,label,detail,at:w.ended_at??undefined};

@@ -139,6 +139,14 @@ def test_plan_history_links_only_exact_lifecycle_and_sums_partial_closes():
     assert result["items"][0]["order_count"] == 2
     assert result["items"][0]["net"] == "8.0000000000"
     assert result["items"][0]["net_complete"] is True
+    row.state = "archived"
+    db.add(m.Event(id="archived-after-fill", account_id=account.id, source_key="archived-after-fill",
+                   plan_id=row.id, kind="plan_archived", occurred_at=1770200000000,
+                   observed_at=1770200000000, payload={}))
+    db.flush()
+    archived = history(db, account, PlanHistoryQuery(account_id=account.id))["items"][0]
+    assert archived["archived_at"] and archived["ended"] is None
+    assert archived["last_close_at"] == "2026-02-03 10:00:00"
     engine.dispose()
 
 

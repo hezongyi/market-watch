@@ -1033,6 +1033,29 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side):
         cap = registry.resolve(name, ctx.scopes)
         return cap.handler(ctx, cap.input_model(account_id=acct.id, **params), db)
 
+    def compare_workflow(expected_positions):
+        from alerts.trading import workflow
+
+        with monkeypatch.context() as clock:
+            stamp = now_ms()
+            clock.setattr(workflow, "now_ms", lambda: stamp)
+            listing = workflow.page(db, acct)
+            mobile = service.state(db, acct, workflow_view=True)
+            mcp = read("trading_plan_summary")
+            detail = service.plan_view(db, plan)["workflow"]
+            assert detail["positions"] == expected_positions
+            assert detail["as_of"] == stamp
+            for page in (mobile, listing, mcp):
+                assert page["page"]["counts"] == listing["page"]["counts"]
+                assert page["page"]["watching_total"] == listing["page"]["counts"]["watching"]
+                item = next(p for p in page["plans"] if p["id"] == plan.id)
+                if page is not mcp:
+                    assert item["workflow"] == detail
+            comparison = workflow.mcp_view({"workflow": detail})["workflow"]
+            assert next(p for p in mcp["plans"] if p["id"] == plan.id)["workflow"] == comparison
+            assert read("trading_get_plan", plan_id=plan.id)["workflow"] == comparison
+            assert not comparison["controls_enabled"] and detail["controls_enabled"]
+
     def confirm(frame):
         receipt = terminal.execute(frame)
         assert receipt["state"] == "succeeded", receipt
@@ -1172,6 +1195,7 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side):
         )
         bridge.sync(db, acct, 1, s.Snapshot.model_validate(snap))
         db.flush()
+        compare_workflow(2)
         initial = read("trading_get_plan", plan_id=plan.id)
         assert initial["workflow"]["positions"] == 2
         assert Decimal(initial["workflow"]["remaining"]) == Decimal(".15")
@@ -1192,6 +1216,7 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side):
                 terminal.close()
                 terminal = MockTerminal(tmp_path / "workflow.db", acct.snapshot)
                 assert len(terminal.snapshot()["orders"]) == 1
+                compare_workflow(1)
                 summary = read("trading_plan_summary")
                 active = next(p for p in summary["plans"] if p["id"] == plan.id)
                 assert active["workflow"]["positions"] == 1
@@ -1199,6 +1224,7 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side):
         assert sorted(totals) == [Decimal(".05"), Decimal(".10")]
         management.tick(db, acct)
         assert plan.state == "completed" and not terminal.snapshot()["orders"]
+        compare_workflow(0)
         assert not bridge.dispatch(db, acct, 1)
         service.control_plan(
             db,

@@ -273,7 +273,7 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
   const guidance = plan.workflow?.actions;
   const permits = (action:string) => !guidance || guidance.some(item=>item.action===action && item.available);
   const activationBlocked = !permits(paused || stopped ? "resume" : "activate");
-  const canActivate = plan.workflow?.phase !== "reapproval" && !unapprovedRevision && !plan.workflow?.entry_cancelled && !!plan.approved_version && !approvedExpired && !terminal && !interrupted && plan.state !== "active";
+  const canActivate = plan.workflow?.phase !== "reapproval" && plan.workflow?.phase !== "rejected" && !unapprovedRevision && !plan.workflow?.entry_cancelled && !!plan.approved_version && !approvedExpired && !terminal && !interrupted && plan.state !== "active";
   const step = (plan.approved_spec ?? plan.spec).steps.find(s => s.intent.action === "open");
   const side = step?.intent.order_type?.split("_")[0];
   const context = [accountLabel, side === "buy" ? "做多" : side === "sell" ? "做空" : undefined, step?.condition?.capture?.timeframe ?? step?.condition?.signal?.timeframe].filter(Boolean).join(" · ");

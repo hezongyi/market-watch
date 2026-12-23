@@ -58,3 +58,11 @@ const reapproval=show({workflow:{group:'processing',phase:'reapproval'}});
 assert.equal(reapproval.group,'attention');
 assert.equal(reapproval.label,'已撤单 · 待重审');
 assert.match(reapproval.detail,/重新审阅/);
+const close={count:1,reference:'first',action:'close',close_remaining:true,remaining:'0.1',
+  condition:{source:'mt4_exit_v1',kind:'at_or_below',threshold:'1.04000'}};
+const second={...close,reference:'second',remaining:'0.05'};
+const managedSummary=(...next)=>show({workflow:{...managed,next}}).detail;
+assert.equal(managedSummary(close,second),'到 1.04000 或以下，平清 2 笔，共 0.15 手');
+assert.match(managedSummary(close,{...second,reason:'blocked'}),/平清 1 笔，共 0.1 手/);
+assert.match(managedSummary(close,{...second,remaining:null}),/余量待核对/);
+assert.match(managedSummary(guard,close),/1R/);
