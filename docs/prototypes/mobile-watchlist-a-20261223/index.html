@@ -1597,7 +1597,7 @@ function managePage() {
     : btn('manageTarget', '管理范围', esc(title(manageGroup, draft)) + icon('ChevronDown'), 'pill');
   const batch = multi
     ? foot(
-        textBtn('move', '移动到…', 'secondary', !selected.size) +
+        textBtn('move', '移动到…', 'secondary', !selected.size || draft.length < 2) +
           textBtn('remove', manageGroup ? '移出本组' : '移除自选', 'secondary danger', !selected.size),
       )
     : '';
@@ -1682,7 +1682,9 @@ function modal() {
   const source = scene === 'manage' ? draft : groups;
   const offline = disabledMode();
   const affected = multi ? [...selected] : [focusId];
-  const countLabel = multi ? affected.length + ' 个品种' : m?.code;
+  const countLabel = multi
+    ? affected.length + ' 个品种'
+    : m && m.code + '（' + (m.custom ? '自建 ' : '原生 ') + m.source + '）';
   const identityLabel = m ? m.name + ' · ' + (m.custom ? '自建 ' : '原生 ') + m.source : '';
   const confirm = (heading, message, key, label, cls = 'primary') =>
     sheet(
@@ -1852,7 +1854,7 @@ function modal() {
             )
             .join(''),
         ),
-        countLabel,
+        title(chosen, source) + ' · ' + countLabel,
       );
     case 'remove':
       return confirm(
@@ -1867,7 +1869,7 @@ function modal() {
     case 'discard':
       return confirm(
         '放弃未保存的修改？',
-        '本次调整的分组和品种顺序会被还原。',
+        '本次移动、移除、排序和分组修改都会被还原。',
         'discarded',
         '放弃修改',
         'secondary danger',
@@ -2012,10 +2014,10 @@ function mutateMembership(destination) {
   const editing = scene === 'manage';
   const source = editing ? draft : groups;
   const scope = editing ? manageGroup : scene === 'search' ? membership(focusId)?.id || 0 : current;
-  const ids = editing && multi ? [...selected] : [focusId];
+  const ids = editing && multi ? entries(scope, source).filter(id => selected.has(id)) : [focusId];
   for (const g of source) {
-    if (!scope || g.id === scope) g.items = g.items.filter((id) => !ids.includes(id));
     if (g.id === destination) g.items = [...new Set([...g.items, ...ids])];
+    else if (!scope || g.id === scope) g.items = g.items.filter((id) => !ids.includes(id));
   }
   if (editing) {
     multi = false;
