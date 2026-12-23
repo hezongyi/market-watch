@@ -620,3 +620,38 @@ def test_notification_monitor_detects_all_trading_roles_stopped(database, monkey
     with database.begin() as db:
         assert db.query(storage.Notification).count() == 2
         assert sum("已恢复" in n.payload["message"] for n in db.query(storage.Notification)) == 1
+
+
+def test_decision_gates_and_mcp_read_only(database):
+    with database.begin() as db:
+        acct = seed(db, 1)
+        p = db.query(m.Plan).filter_by(state="draft").one()
+        p.state, p.approved_version = "approved", 1
+        acct.enabled = False
+        db.flush()
+        data = workflow.page(db, acct)
+        w = data["plans"][0]["workflow"]
+        actions = {a["action"]: a for a in w["actions"]}
+        assert not actions["activate"]["available"]
+        assert actions["activate"]["resolution"] == "view_account"
+        assert actions["pause_risk"]["available"]
+        assert workflow.mcp_view(data)["plans"][0]["workflow"]["actions"] == []
+        assert w["controls_enabled"] and w["primary_action"] == "activate" and w["actions"]
+        acct.enabled = True
+        w = workflow.read(db, acct)[0]["workflow"]
+        assert w["actions"][0]["available"]
+
+
+def test_account_disable_invalidates_reviews_without_enrolling_legacy(database):
+    from alerts.trading import service, workflow_actions
+
+    with database.begin() as db:
+        acct = seed(db, 5)
+        acct.enabled = True
+        tracked, legacy = db.query(m.Plan).filter_by(state="active").all()
+        gate = workflow_actions.record(db, tracked)
+        seq = gate.sequence
+        service.set_execution(db, acct, SimpleNamespace(enabled=False, environment="demo"))
+        assert tracked.state == legacy.state == "stopped"
+        assert gate.sequence == seq + 1
+        assert not db.get(m.PlanControl, legacy.id)

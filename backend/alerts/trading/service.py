@@ -365,6 +365,8 @@ def set_execution(db, acct, q, *, require_ready=True):
                 m.Command.plan_id == row.id).limit(1)):
             continue
         row.state = "stopped"
+        from .workflow_actions import advance_if_tracked
+        advance_if_tracked(db, row)
         event(db, acct, "plan_control", {"control": "stop_management", "reason": "account_execution_disabled"},
               plan_id=row.id)
     acct.enabled = q.enabled
@@ -1039,6 +1041,8 @@ def approve_plan(db, acct, q):
     rev.approved_at = now_ms()
     row.approved_version = row.version
     row.state = "approved"
+    from .workflow_actions import advance_if_tracked
+    advance_if_tracked(db, row)
     event(db, acct, "plan_approved", {"version": row.version, "digest": rev.digest,
           "approved_by": "mobile-session", "approval_channel": "session_csrf"}, plan_id=row.id)
     if spec.attached:
@@ -1203,6 +1207,8 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
 
 def archive_plan(db, acct, row, version, reason="reviewed"):
     row.state = "archived"
+    from .workflow_actions import advance_if_tracked
+    advance_if_tracked(db, row)
     payload = {"version": version}
     if reason == "voided":
         payload["reason"] = reason
@@ -1330,6 +1336,12 @@ def control_plan(db, acct, q):
     if db.get(m.PlanControl,row.id):
         from .workflow_actions import record
         record(db,row)
+        if (q.control == "stop_management" and prepared(db, row) and row.version == row.approved_version
+                and not db.scalar(select(m.Command.id).where(m.Command.plan_id == row.id).limit(1))
+                and not db.scalar(select(m.Assignment.position_id).where(m.Assignment.plan_id == row.id).limit(1))):
+            row.state = "expired"
+            event(db, acct, "plan_expired", {"reason": "user_stopped", "version": q.version}, plan_id=row.id)
+            return plan_view(db, row)
     scale_control(db,acct,row,spec,q.control,now_ms())
     row.state = {"activate": "active", "pause_entries": "paused_entries", "stop_management": "stopped"}[q.control]
     event(db, acct, "plan_control", {"control": q.control, "version": q.version}, plan_id=row.id)

@@ -459,6 +459,8 @@ def apply(db, acct, plan, q):
     inherit_progress(db, plan, spec, (plan.id, plan.approved_version))
     revision.approved_at = at
     plan.approved_version = plan.version
+    from .workflow_actions import advance_if_tracked
+    advance_if_tracked(db, plan)
     if plan.state != "paused_entries":
         plan.state = "active"
     db.flush()

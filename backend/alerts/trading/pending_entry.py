@@ -33,7 +33,22 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
     if not entry or (entry.condition and entry.condition.capture):
         return None
     row = db.get(m.ConditionState, (plan.id, plan.approved_version, entry.id))
-    if row and (row.evidence.get("anchor") or row.evidence.get("filled") or row.evidence.get("confirmed")):
+    if row and any(row.evidence.get(k) for k in ("filled", "anchor", "position_id")):
+        return None
+    if (row and preparation and leg is None and plan.state == "paused_entries"
+            and row.evidence.get("confirmed") and row.evidence.get("reason") == "entry_cancelled"):
+        gate = db.get(m.PlanControl, plan.id)
+        if gate and (gate.facts.get("cancel_entry") == plan.approved_version
+                     or at >= (spec.entry_deadline or spec.expires_at)):
+            from .workflow_actions import confirmed_cancellation
+            commands = list(db.scalars(select(m.Command).where(m.Command.plan_id == plan.id)))
+            if confirmed_cancellation(db, acct, plan, spec, commands):
+                plan.state = "expired"
+                row.evidence = {**row.evidence, "status": "completed"}
+                event(db, acct, "plan_expired", {"entry_cancelled": True, "ticket": row.evidence["ticket"]},
+                      plan_id=plan.id, key=_expiry_key(plan, entry, False))
+        return "stop"
+    if row and row.evidence.get("confirmed"):
         return None
     cmd = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
         m.Command.version == plan.approved_version, m.Command.step_id == entry.id))
@@ -70,6 +85,12 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
     cancel = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
         m.Command.version == plan.approved_version, m.Command.step_id == cancel_step))
     if cancel and cancel.state == "succeeded":
+        if not cancellation_matches(cmd, cancel):
+            _state(db, plan, entry, dict(status="needs_review", reason="CANCEL_QUANTITY_CONFLICT",
+                ticket=ticket, command_id=cancel.id, filled=False, confirmed=False))
+            event(db, acct, "management_blocked", {"reason": "CANCEL_QUANTITY_CONFLICT", "ticket": ticket},
+                  plan_id=plan.id, key=f"cancel-quantity:{cancel.id}")
+            return "stop"
         _finish_cancel(db, acct, plan, spec, entry, cancel, ticket, individual=leg is not None)
         return "stop"
     if cancel and cancel.state in {"rejected", "expired"}:
@@ -134,6 +155,13 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
                and matches(order, o, command_id=cmd.id)]
     if not live and history:
         if any(o.get("status") == "cancelled" for o in history):
+            from .reconciliation import inventory
+            if (inventory([cmd], acct.snapshot)[3] or any(o["status"] == "closed" for o in history)):
+                _state(db, plan, entry, dict(status="needs_review", reason="CANCEL_QUANTITY_CONFLICT",
+                    ticket=ticket, filled=False, confirmed=False))
+                event(db, acct, "management_blocked", {"reason": "CANCEL_QUANTITY_CONFLICT", "ticket": ticket},
+                      plan_id=plan.id, key=f"cancel-quantity:{cmd.id}")
+                return "stop"
             if leg is None:
                 plan.state = "expired"
             _state(db, plan, entry, dict(status="completed", reason="entry_cancelled",
@@ -158,6 +186,15 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
     event(db, acct, "management_blocked",
           {"reason": "ENTRY_TICKET_MISSING", "ticket": ticket}, plan_id=plan.id)
     return "stop"
+
+
+def cancellation_matches(opening, cancellation):
+    from decimal import Decimal
+
+    original = (opening.result or {}).get("order") or {}
+    receipt = (cancellation.result or {}).get("order") or {}
+    return (original.get("ticket") == receipt.get("ticket") and receipt.get("status") == "cancelled"
+            and Decimal(original.get("lots") or 0) == Decimal(receipt.get("lots") or 0) > 0)
 
 
 def _finish_cancel(db, acct, plan, spec, entry, cancel, ticket, *, individual=False):

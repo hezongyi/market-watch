@@ -226,8 +226,22 @@ def test_add_external_then_transfer_first_only(database, account_id):
         service.apply_plan(db, acct, second)
         assert not positions.list_positions(db, acct, query)["items"]
         items = positions.list_positions(db, acct, s.PositionQuery(account_id=account_id))["items"]
+        from alerts.trading.workflow_actions import record
+        gate = record(db, db.get(m.Plan, first.plan_id))
+        seq = gate.sequence
         third = prepare(db, acct, transfer_spec(next(i for i in items if i["ticket"] == "10")))
+        from alerts.trading import handoff
+        release = handoff.release_review(db, acct, first)
+        record(db, db.get(m.Plan, first.plan_id), add="stop_add")
+        assert handoff.release_review(db, acct, first)["review_digest"] != release["review_digest"]
+        with pytest.raises(CapabilityError) as stale:
+            service.apply_plan(db, acct, third)
+        assert stale.value.code == "REVIEW_CHANGED"
+        assert db.query(m.Assignment).filter_by(plan_id=first.plan_id, ended_at=None).count() == 2
+        check = service.preview(db, acct, db.get(m.Plan, third.plan_id))
+        third = third.model_copy(update={"review_digest": check["review_digest"]})
         service.apply_plan(db, acct, third)
+        assert gate.sequence == seq + 2
         assert db.get(m.Plan, first.plan_id).state == "active"
         quote(acct, "1.09700")
         management.tick(db, acct)
@@ -587,3 +601,23 @@ def test_legacy_pending_fill_replay_keeps_the_plan_that_adopted_the_position(dat
             assert [row.plan_id for row in db.scalars(select(m.Assignment).where(m.Assignment.ended_at.is_(None)))]==[target.plan_id]
     finally:
         terminal.close()
+
+
+def test_paused_managed_plan_keeps_resume_decision(database, account_id):
+    from alerts.trading import workflow, workflow_actions
+
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        orders = [external_order("10")]
+        acct.snapshot = {**acct.snapshot, "orders": orders}
+        q = prepare(db, acct, external_spec(orders))
+        service.apply_plan(db, acct, q)
+        workflow_actions.change(db, acct, s.WorkflowControl(account_id=acct.id, plan_id=q.plan_id,
+            version=1, approved_version=1, control_seq=0, control="pause_risk", idempotency_key="pause"))
+        w = workflow.read(db, acct)[0]["workflow"]
+        assert w["phase"] == "managed" and w["running"]
+        assert any(a["action"] == "resume" and a["available"] for a in w["actions"])
+        service.control_plan(db, acct, s.ControlPlan(account_id=acct.id, plan_id=q.plan_id, version=1,
+            control_seq=w["control_seq"], control="activate", idempotency_key="resume"))
+        assert db.get(m.Plan, q.plan_id).state == "active"
+        assert not db.scalar(select(m.Command))

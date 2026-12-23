@@ -28,13 +28,32 @@ def classify(plan, spec, states, facts, owned, pending, conflict):
         return "processing", "unknown", "reconcile"
     active = any(s in ACTIVE for s in states)
     if state == "expired" and owned and not (active or pending or conflict):
-        return "processing", "renewal", "renew" if plan.version == plan.approved_version else "review"
+        return (
+            "processing",
+            "renewal",
+            "renew" if plan.version == plan.approved_version else "review",
+        )
     if conflict or (state in END and (active or pending or owned)):
         return "processing", "reconcile", "reconcile"
     if state in END:
         return "ended", state, "review_result"
+    if (
+        state == "paused_entries"
+        and not (active or pending or owned)
+        and any(
+            f.get("reason") == "entry_cancelled"
+            and f.get("confirmed")
+            and f.get("consumed")
+            and f.get("status") == "needs_review"
+            for f in facts
+        )
+    ):
+        if plan.version != plan.approved_version:
+            return "processing", "candidate", "review"
+        return "processing", "reapproval", "adjust"
     if any(
         f.get("status") == "needs_review"
+        or f.get("cancellation_conflict")
         or f.get("exit_interrupted")
         or f.get("portion_blocked")
         or f.get("window_missed")
@@ -174,6 +193,92 @@ def upcoming(spec, facts, owned):
     return result
 
 
+def decisions(w, row, spec, prep, enabled):
+    """Describe possible user decisions. Writes still revalidate under the account lock."""
+    actions = []
+    phase = w["phase"]
+    approved = bool(row.approved_version)
+    blocked = phase in ("unknown", "reconcile")
+    demo = w["controls_enabled"]
+
+    def offer(name, reason=None, resolution=None):
+        if not demo and name not in ("track", "review_result", "reconcile"):
+            reason, resolution = "read_only", "view_account"
+        actions.append(
+            dict(
+                action=name,
+                available=not reason,
+                reason=reason or phase,
+                resolution=resolution or name,
+                target=row.id,
+            )
+        )
+
+    execution = (None, None) if enabled else ("account_disabled", "view_account")
+    if blocked:
+        execution = ("unresolved", "reconcile")
+    elif w["candidate_version"] and approved:
+        execution = ("candidate", "review")
+    elif w["entry_cancelled"] and not w["positions"]:
+        execution = ("cancelled", "reconcile")
+    elif phase == "paused" and w["in_flight"]:
+        execution = ("unresolved", "reconcile")
+    primary = w["primary_action"]
+    offer(primary, *(execution if primary in ("activate", "resume") else ()))
+    if w["group"] == "ended":
+        offer("archive")
+        return actions
+    if not approved:
+        return actions
+    if w["candidate_version"]:
+        offer("withdraw", *(("unresolved", "reconcile") if blocked else ()))
+    if row.state not in ("approved", "active", "paused_entries"):
+        return actions
+    if row.state == "paused_entries" and w["positions"] and primary != "resume":
+        offer("resume", *execution)
+    if not spec.get("split_entry"):
+        if row.state != "paused_entries":
+            offer("pause_risk")
+        if prep and not w["positions"] and not w["entry_cancelled"]:
+            offer("cancel_entry")
+    if (
+        row.state != "approved"
+        and w["add_control"] != "stop_add"
+        and any((s.get("condition") or {}).get("scale") for s in spec.get("steps", []))
+    ):
+        if w["add_control"] == "pause_add":
+            gate = execution
+            if row.state == "paused_entries":
+                gate = ("paused", "resume")
+            elif not w["add_deadline"] or w["as_of"] >= w["add_deadline"]:
+                gate = ("expired", "adjust")
+            elif w["freshness"] != "fresh":
+                gate = ("stale", "reconcile")
+            offer("resume_add", *gate)
+        else:
+            offer("pause_add")
+        offer("stop_add")
+    return actions
+
+
+def mcp_view(data):
+    """Preserve the workflow conclusion but never advertise mobile actions as tools."""
+    if not isinstance(data, dict):
+        return data
+    data = dict(data)
+    if "plans" in data:
+        data["plans"] = [dict(row) for row in data["plans"]]
+    for row in [data, *data.get("plans", [])]:
+        w = row.get("workflow")
+        if w:
+            row["workflow"] = w = dict(w)
+            w["controls_enabled"] = False
+            w["actions"] = [
+                a for a in w["actions"] if a["action"] in ("track", "reconcile", "review_result")
+            ]
+    return data
+
+
 def read(db, acct, only=None):
     from .service import command_view
 
@@ -250,6 +355,7 @@ def read(db, acct, only=None):
     ):
         owned[pid].append(pos)
     ended = {}
+    outcomes = {}
     transfers = defaultdict(list)
     releases = defaultdict(list)
     for pid, stamp, seen, kind, payload in db.execute(
@@ -265,6 +371,8 @@ def read(db, acct, only=None):
             transfers[pid].append(payload or {})
         elif kind == "management_released":
             releases[pid].extend((payload or {}).get("items") or [])
+        if kind == "plan_expired" and (payload or {}).get("reason") in ("user_stopped", "user_cancelled"):
+            outcomes[pid] = payload["reason"]
         ended[pid] = max(ended.get(pid, 0), stamp or seen)
     keys = [
         f"{prefix}:{p.id}:{p.approved_version}"
@@ -323,7 +431,10 @@ def read(db, acct, only=None):
             from types import SimpleNamespace
 
             visible = SimpleNamespace(
-                state=p.state, version=p.approved_version, approved_version=p.approved_version
+                id=pid,
+                state=p.state,
+                version=p.approved_version,
+                approved_version=p.approved_version,
             )
             rev = approved
         else:
@@ -331,6 +442,8 @@ def read(db, acct, only=None):
         group, phase, action = classify(
             visible, spec, states, facts[pid].values(), positions, pending, conflict
         )
+        if phase == "expired" and pid in outcomes:
+            phase = outcomes[pid]
         data = prefs.get(f"supervision:{pid}:{p.approved_version}", {})
         prep = prefs.get(f"entry-preparation:{pid}:{p.approved_version}")
         running = p.state in ("active", "expiring") or (
@@ -349,7 +462,6 @@ def read(db, acct, only=None):
             group=group,
             phase=phase,
             primary_action=action,
-            actions=[dict(action=action, available=True, reason=phase, target=pid)],
             issue_id=issues.get(pid),
             protection=dict(confirmed=protected if fresh else None, total=len(positions)),
             risk=risk_view(acct, at, fresh, spec, positions, pending),
@@ -398,6 +510,7 @@ def read(db, acct, only=None):
             management_deadline=spec.get("expires_at"),
             management_end=spec.get("management_end", "fixed"),
         )
+        wf["actions"] = decisions(wf, visible, spec, prep, acct.enabled)
         rows.append(
             dict(
                 id=pid,
@@ -433,7 +546,10 @@ def page(db, acct, *, limit=20, cursor=None, group=None):
         rank = 0 if w["phase"] in ("unknown", "reconcile") else 1
         return (
             rank,
-            (row.get("approved_spec") or row["spec"]).get("expires_at") or 2**63,
+            min(
+                (n["deadline"] for n in w["next"] if n.get("deadline")),
+                default=w["management_deadline"] or 2**63,
+            ),
             row["id"],
         )
 

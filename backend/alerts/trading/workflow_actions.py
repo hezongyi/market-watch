@@ -30,6 +30,12 @@ def record(db, row, **updates):
     return state
 
 
+def advance_if_tracked(db, row):
+    """Invalidate outstanding mobile reviews without enrolling legacy plans."""
+    if db.get(m.PlanControl, row.id):
+        record(db, row)
+
+
 def signature(db, acct, ctx, row, spec_digest, deadline):
     state = db.get(m.PlanControl, row.id)
     content = digest(
@@ -185,8 +191,13 @@ def change(db, acct, q):
                 service.event(
                     db, acct, "command_rejected", cmd.result, plan_id=row.id, command_id=cmd.id
                 )
-        if action == "cancel_entry" and not any(
-            c.generation is not None or c.state in ACTIVE for c in commands
+        if action == "cancel_entry" and (
+            not any(
+                c.state in ACTIVE
+                or (c.version == row.approved_version and c.generation is not None)
+                for c in commands
+            )
+            or confirmed_cancellation(db, acct, row, spec, commands)
         ):
             row.state = "expired"
             service.event(
@@ -242,7 +253,6 @@ def change(db, acct, q):
 
 
 def replacement(db, acct, row, spec):
-    from .domain import blockers
     from .schemas import PlanSpec
 
     if (
@@ -299,12 +309,33 @@ def replacement(db, acct, row, spec):
             and c.generation is None
             and (c.result or {}).get("reason") == "ENTRIES_PAUSED"
         )
+    return confirmed_cancellation(db, acct, row, old, commands)
+
+
+def confirmed_cancellation(db, acct, row, spec, commands):
+    """Only a matched, verified cancellation can retire the original ticket."""
+    from .domain import ACTIVE, blockers
+
+    if (
+        entry_preparation.mode(spec) != "pending"
+        or any(c.state in ACTIVE for c in commands)
+        or db.scalar(select(m.Position.id).where(m.Position.source_plan_id == row.id).limit(1))
+    ):
+        return False
+    commands = [c for c in commands if c.version == row.approved_version]
+    state = db.get(m.ConditionState, (row.id, row.approved_version, spec.steps[0].id))
+    facts = state.evidence if state else {}
     if len(commands) != 2 or not facts.get("confirmed") or facts.get("reason") != "entry_cancelled":
         return False
     if blockers(acct, now_ms()) or acct.snapshot.get("reconcile_next_snapshot"):
         return False
     pair = {c.payload["action"]: c for c in commands if c.state == "succeeded"}
     if set(pair) != {"open", "cancel"}:
+        return False
+    from .pending_entry import cancellation_matches
+    from .reconciliation import inventory
+
+    if not cancellation_matches(pair["open"], pair["cancel"]) or inventory(commands, acct.snapshot)[3]:
         return False
     ticket = facts.get("ticket")
     return bool(

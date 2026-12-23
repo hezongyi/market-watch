@@ -28,7 +28,7 @@ def register(registry):
     registry.register(Capability("trading_save_template","Save a reusable module or plan recipe, or archive it. No execution.",
         s.SaveTemplate, Record, frozenset({"trading:write"}), "write", save_template))
     from .scale_review import estimate
-    from .workflow import page
+    from .workflow import mcp_view, page
     entries = [
         ("trading_plan_summary", s.WorkflowQuery, "read",
          lambda db,a,q: page(db,a,limit=q.limit,group=q.group,cursor=q.cursor)),
@@ -102,5 +102,12 @@ def register(registry):
                 return op(db, service.account(db, q.account_id, ctx, write=write), q)
             with transaction() as session:
                 return op(session, service.account(session, q.account_id, ctx, write=write), q)
+        def scoped_response(ctx, q, db=None, *, invoke=handler, key=name):
+            result = invoke(ctx, q, db)
+            return mcp_view(result) if key in {
+                "trading_get_plan", "trading_plan_summary", "trading_get_state",
+                "trading_save_plan", "trading_control_plan"
+            } else result
+
         registry.register(Capability(name, "Account-scoped MT4 trading. Mobile approval, explicit account grant and fixed revision required. Accepted is not filled; query the same command after timeout.",
-                                     model, Record, frozenset({"trading:" + effect}), effect, handler))
+                                     model, Record, frozenset({"trading:" + effect}), effect, scoped_response))

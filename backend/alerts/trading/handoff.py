@@ -306,6 +306,15 @@ def scope_change(db, plan, step, selected):
                 or step.condition.kind in {"after_bars","drawdown_r"} else None)
 
 
+def source_control(db, acct, pid):
+    from .service import plan
+
+    row = plan(db, acct, pid)
+    gate = db.get(m.PlanControl, pid)
+    return dict(state=row.state, approved_version=row.approved_version, version=row.version,
+                control_seq=gate.sequence if gate else 0, add_control=gate.facts.get("add") if gate else None)
+
+
 def review_batch(db, acct, plan, spec, at, result):
     issues = result["issues"]
     result["group_external"] = spec.group_external
@@ -345,6 +354,7 @@ def review_batch(db, acct, plan, spec, at, result):
                 lots_basis=anchor.get("lots_basis", "entry" if pos and pos.source_plan_id else "adoption"),
                 basis=anchor.get("risk_basis", "entry" if pos and pos.source_plan_id else "adoption"),
                 position_id=pos.id if pos else None, generation=grant.generation if grant else 0,
+                source_control=source_control(db, acct, grant.plan_id) if grant else None,
                 from_plan=grant.plan_id if grant else None, prior=list(previous[alias].values()))
         except CapabilityError as err:
             selected[alias] = {"issue":err.code}
@@ -535,7 +545,10 @@ def accept_batch(db, acct, plan, revision, check):
     from .protection import inherit_progress
     for origin in origins:
         inherit_progress(db, plan, spec, origin)
+    from .workflow_actions import advance_if_tracked
     for pid in sorted(sources):
+        if pid != plan.id:
+            advance_if_tracked(db, db.get(m.Plan, pid))
         if not db.scalar(select(m.Assignment.position_id).where(m.Assignment.plan_id == pid,
                 m.Assignment.account_id == acct.id, m.Assignment.ended_at.is_(None))):
             source_plan = db.get(m.Plan, pid)
@@ -543,6 +556,7 @@ def accept_batch(db, acct, plan, revision, check):
                 source_plan.state = "transferred"
     revision.approved_at = at
     plan.approved_version = plan.version
+    advance_if_tracked(db, plan)
     if plan.state != "paused_entries":
         plan.state = "active"
     if sources:
@@ -591,7 +605,7 @@ def release_review(db, acct, q):
     if not items:
         fail("MANAGEMENT_CONFLICT", "未找到仍在管理的持仓")
     check = dict(account_id=acct.id, plan_id=row.id, version=row.version, digest=revision.digest,
-                 state=row.state, items=items)
+                 state=row.state, items=items, source_control=source_control(db, acct, row.id))
     return {**check, "review_digest":digest(check)}
 
 
@@ -607,6 +621,8 @@ def release_batch(db, acct, q):
         grant = db.get(m.Assignment, (acct.id,item["position_id"],item["generation"]))
         grant.ended_at = at
     row.state = "released"
+    from .workflow_actions import advance_if_tracked
+    advance_if_tracked(db, row)
     event(db, acct, "management_released", check, plan_id=row.id)
     db.flush()
     return plan_view(db, row)

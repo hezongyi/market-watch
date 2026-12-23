@@ -40,6 +40,10 @@ def _lifecycle(db, plan):
         outcome = "已归档"
     elif end.kind == "plan_completed":
         outcome = "已平仓"
+    elif payload.get("reason") == "user_stopped":
+        outcome = "未成交 · 主动停止"
+    elif payload.get("reason") == "user_cancelled" and not payload.get("ticket"):
+        outcome = "未成交 · 主动取消"
     elif payload.get("entry_cancelled") or payload.get("reason") == "entry_expired":
         outcome = "未成交 · 挂单已撤销"
     elif payload.get("reason") == "entry_deadline":

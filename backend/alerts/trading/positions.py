@@ -86,6 +86,14 @@ def fill(db, cmd, order, *, snapshot=None):
         alias = run.evidence.get("capture_parent", cmd.step_id)
         state=db.get(m.ConditionState,(cmd.plan_id,cmd.version,alias))
         if state:
+            if state.evidence.get("reason") == "entry_cancelled":
+                from ..storage import now_ms
+                from .schemas import PlanSpec
+                plan = db.get(m.Plan, cmd.plan_id)
+                if (plan.state == "expired" and plan.approved_version == cmd.version
+                        and not PlanSpec.model_validate(revision.spec).management_due(now_ms())):
+                    plan.state = "paused_entries"
+                evidence.update(reason="FILL_AFTER_CANCEL", status="managing", cancellation_conflict=True)
             state.evidence={**state.evidence,**evidence}
         else:
             db.add(m.ConditionState(plan_id=cmd.plan_id,version=cmd.version,step_id=alias,

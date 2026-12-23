@@ -730,7 +730,9 @@ def test_legacy_pending_approval_preserves_wait_on_retrace(database, account_id)
         assert bridge.dispatch(db, acct, 1)
 
 
-def test_pause_cancels_resting_entry_before_deadline(database, account_id, tmp_path):
+@pytest.mark.parametrize("workflow_enabled", [False, True, "reconnect", "deadline", "replacement", "quantity", "late_fill", "late_after_cancel", "history_gap", "prior_gap"])
+def test_pause_cancels_resting_entry_before_deadline(database, account_id, tmp_path, workflow_enabled):
+    from alerts.trading import workflow, workflow_actions
     terminal = MockTerminal(tmp_path / "pause-pending.db", snapshot().model_dump())
     try:
         with database.begin() as db:
@@ -741,6 +743,16 @@ def test_pause_cancels_resting_entry_before_deadline(database, account_id, tmp_p
         _, receipt = roundtrip(database, account_id, terminal)
         with database.begin() as db:
             acct = service.account(db, account_id)
+            waiting_snapshot = terminal.snapshot()
+            if workflow_enabled == "history_gap":
+                original = acct.snapshot["orders"][0]
+                acct.snapshot = dict(acct.snapshot, orders=[], history=[dict(original, lots="0.01", status="cancelled")])
+                management.tick(db, acct)
+                assert workflow.read(db, acct)[0]["workflow"]["phase"] == "reconcile"
+                assert db.get(m.Plan, draft["id"]).state != "expired"
+                return
+            if workflow_enabled:
+                workflow_actions.record(db, db.get(m.Plan, draft["id"]), started_version=1)
             service.control_plan(db, acct, s.ControlPlan(account_id=acct.id, plan_id=draft["id"], version=1,
                 control="pause_entries", idempotency_key="pause-pending"))
             management.tick(db, acct)
@@ -751,10 +763,76 @@ def test_pause_cancels_resting_entry_before_deadline(database, account_id, tmp_p
         assert cancelled["state"] == "succeeded"
         with database.begin() as db:
             acct = service.account(db, account_id)
+            if workflow_enabled == "quantity":
+                cmd = db.get(m.Command, frame["command_id"])
+                cmd.result = {**cmd.result, "order": dict(cmd.result["order"], lots="0.01")}
+                db.flush()
+                management.tick(db, acct)
+                assert workflow.read(db, acct)[0]["workflow"]["phase"] == "reconcile"
+                assert db.get(m.Plan, draft["id"]).state == "paused_entries"
+                assert not bridge.dispatch(db, acct, 1)
+                return
             management.tick(db, acct)
             management.tick(db, acct)
             assert not acct.snapshot["orders"] and not bridge.dispatch(db, acct, 1)
             assert db.get(m.ConditionState, (draft["id"], 1, "entry")).evidence["reason"] == "entry_cancelled"
+            if workflow_enabled:
+                w = workflow.read(db, acct)[0]["workflow"]
+                assert (w["group"], w["phase"], w["primary_action"]) == ("processing", "reapproval", "adjust")
+                with pytest.raises(CapabilityError):
+                    service.control_plan(db, acct, s.ControlPlan(account_id=acct.id, plan_id=draft["id"],
+                        version=1, control="activate", control_seq=w["control_seq"], idempotency_key="obsolete"))
+                assert not bridge.dispatch(db, acct, 1)
+                if workflow_enabled in ("prior_gap", "late_after_cancel"):
+                    if workflow_enabled == "prior_gap":
+                        cmd = db.get(m.Command, frame["command_id"])
+                        cmd.result = {**cmd.result, "order": dict(cmd.result["order"], lots="0.01")}
+                        db.flush()
+                    workflow_actions.change(db, acct, s.WorkflowControl(account_id=acct.id, plan_id=draft["id"],
+                        version=1, approved_version=1, control_seq=w["control_seq"], control="cancel_entry",
+                        idempotency_key="late-cancel"))
+                    if workflow_enabled == "prior_gap":
+                        assert db.get(m.Plan, draft["id"]).state == "paused_entries"
+                        return
+                    assert db.get(m.Plan, draft["id"]).state == "expired"
+                if workflow_enabled in ("late_fill", "late_after_cancel"):
+                    waiting_snapshot["orders"][0].update(status="position", order_type="sell")
+                    waiting_snapshot.update(sequence=acct.sequence+1, captured_at=now_ms())
+                    bridge.sync(db, acct, 1, s.Snapshot.model_validate(waiting_snapshot))
+                    quote(acct, "1.09990")
+                    management.tick(db, acct)
+                    w = workflow.read(db, acct)[0]["workflow"]
+                    assert w["positions"] == 1 and w["phase"] == "reconcile"
+                    assert bridge.dispatch(db, acct, 1)["payload"]["action"] == "modify"
+                    return
+                if workflow_enabled == "replacement":
+                    new = service.save_plan(db, acct, s.SavePlan(account_id=acct.id, plan_id=draft["id"],
+                        expected_version=1, spec=dict(pending_spec(), title="V2"), idempotency_key="new-entry"))
+                    entry_preparation.approve(db, acct, s.ApprovePlan(account_id=acct.id, plan_id=draft["id"],
+                        version=2, digest=new["digest"], control_seq=w["control_seq"], idempotency_key="approve-v2"))
+                    seq = db.get(m.PlanControl, draft["id"]).sequence
+                    workflow_actions.change(db, acct, s.WorkflowControl(account_id=acct.id, plan_id=draft["id"],
+                        version=2, approved_version=2, control_seq=seq, control="cancel_entry",
+                        idempotency_key="abandon-v2"))
+                elif workflow_enabled == "deadline":
+                    from alerts.trading import pending_entry
+                    plan = db.get(m.Plan, draft["id"])
+                    spec = s.PlanSpec.model_validate(draft["spec"])
+                    pending_entry.manage(db, acct, plan, spec, spec.entry_deadline or spec.expires_at,
+                                         preparation={"mode": "pending"})
+                else:
+                    if workflow_enabled == "reconnect":
+                        acct.snapshot = {**acct.snapshot, "reconcile_next_snapshot": True}
+                    workflow_actions.change(db, acct, s.WorkflowControl(account_id=acct.id, plan_id=draft["id"],
+                        version=1, approved_version=1, control_seq=w["control_seq"], control="cancel_entry",
+                        idempotency_key="abandon-cancelled"))
+                    if workflow_enabled == "reconnect":
+                        assert db.get(m.Plan, draft["id"]).state == "paused_entries"
+                        acct.snapshot = {**acct.snapshot, "reconcile_next_snapshot": False}
+                        management.tick(db, acct)
+                db.flush()
+                assert workflow.read(db, acct)[0]["workflow"]["group"] == "ended"
+                assert not bridge.dispatch(db, acct, 1)
     finally:
         terminal.close()
 
@@ -939,4 +1017,23 @@ def test_workflow_unsent_entry_deadline(database, account_id, delta):
             db, acct, row, s.PlanSpec.model_validate(body), body["entry_deadline"] + delta)
         assert expired == (delta >= 0)
         assert row.state == ("expired" if delta >= 0 else "approved")
+        assert not db.scalar(select(m.Command))
+
+
+def test_workflow_stop_before_any_submission_is_terminal(database, account_id):
+    from alerts.trading import workflow, workflow_actions
+
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        draft = prepare_deferred(db, acct, pending_spec())
+        start_deferred(db, acct, draft)
+        gate = workflow_actions.record(db, db.get(m.Plan, draft["id"]), started_version=1)
+        service.control_plan(db, acct, s.ControlPlan(account_id=acct.id, plan_id=draft["id"],
+            version=1, control="stop_management", idempotency_key="stop"))
+        db.flush()
+        w = workflow.read(db, acct)[0]["workflow"]
+        assert (w["group"], w["outcome"]) == ("ended", "user_stopped")
+        with pytest.raises(CapabilityError):
+            service.control_plan(db, acct, s.ControlPlan(account_id=acct.id, plan_id=draft["id"],
+                version=1, control="activate", control_seq=gate.sequence, idempotency_key="retry"))
         assert not db.scalar(select(m.Command))
