@@ -290,12 +290,14 @@ export default function MobileApp({startup}: {startup?:ReturnType<typeof Trading
   }, [report]);
   useEffect(() => {
     let active = true;
+    const startupGeneration = generation.current;
     void (async () => {
       try {
         const origin = window.location.origin;
         const initial = tradingVisible ? await (startup ?? TradingSession.lastSession(origin)).catch(()=>undefined) : undefined;
+        if (!active || startupGeneration !== generation.current) return;
         const previous = tradingVisible ? initial?.session.profile : await lastProfile(origin);
-        if (active && previous && profileActive(previous)) {
+        if (active && startupGeneration === generation.current && previous && profileActive(previous)) {
           if (initial?.session.accounts.length) {
             initialTrading.current = initial.session;
             display.prime(previous, initial.timezone);
