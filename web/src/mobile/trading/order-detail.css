@@ -1,0 +1,46 @@
+.mobile-controls .ticket-sheet .mobile-drawer-header { border-bottom:0; }
+.mobile-controls .ticket-sheet .mobile-drawer-scroll { padding: 4px 14px calc(16px + env(safe-area-inset-bottom)); }
+.ticket-sheet .ticket-detail, .ticket-sheet .ticket-risk {
+  display:grid; grid-template-columns:minmax(0,1fr); gap:20px;
+  overflow-wrap:anywhere; margin:0; font-variant-numeric:tabular-nums;
+}
+.ticket-sheet .ticket-detail section { margin:0; }
+.ticket-sheet .ticket-detail section h3 { margin:0 2px 10px; font-size:1.02rem; font-weight:670; line-height:1.45; }
+.ticket-detail small { font-size:.88rem; color:var(--muted); line-height:1.48; }
+.ticket-detail .ticket-hero, .ticket-detail .ticket-card {
+  border-radius:16px; border:1px solid var(--line); background:var(--surface); margin:0; padding:0 14px;
+}
+.ticket-detail .ticket-hero { display:grid; padding:19px 17px; gap:9px; }
+.ticket-detail .ticket-hero strong { font-size:2.1rem; line-height:1.2; letter-spacing:-.03em; }
+.ticket-detail .ticket-hero b { color:var(--text); }
+.ticket-detail dl.ticket-card { display:block; padding-block:8px; }
+.ticket-detail .ticket-card + small { display:block; margin:10px 2px; }
+.ticket-detail dl.ticket-card > div {
+  display:flex; flex-wrap:nowrap; align-items:baseline; justify-content:space-between;
+  gap:10px; padding:6px 0; font-size:.94rem; line-height:1.45;
+}
+.ticket-detail dt { max-width:45%; color:var(--muted); }
+.ticket-detail dl dd { margin:0; text-align:right; max-width:64%; font-weight:535; }
+.ticket-detail .ticket-card .ticket-relation {
+  display:flex; width:100%; align-items:center; text-align:left; color:var(--text); gap:9px;
+  min-height:56px; padding:11px 0; font:inherit; background:transparent; border:0; border-radius:0;
+}
+.ticket-detail .ticket-card > .ticket-relation + .ticket-relation,
+.ticket-detail .ticket-manage-actions { border-top:1px solid var(--line); }
+.ticket-relation > span { flex:1; min-width:0; font-size:1.02rem; font-weight:590; line-height:1.4; }
+.ticket-relation svg { flex:none; color:var(--muted); }
+.ticket-relation svg:first-child { margin-inline:4px; }
+.ticket-relation small { display:block; font-weight:400; white-space:pre-line; margin-top:3px; }
+.ticket-manage-actions { display:flex; }
+.ticket-detail .ticket-manage-actions button { flex:1; min-height:46px; border:0; background:transparent; font:inherit; color:var(--accent); }
+.mobile-controls .ticket-sheet .mobile-drawer-scroll .trading-detail-actions {
+  display:flex; gap:10px; padding:10px 14px max(10px,env(safe-area-inset-bottom)); margin-inline:-14px;
+  background:var(--surface); border-top:1px solid var(--line);
+}
+.mobile-controls .ticket-sheet .trading-detail-actions button[data-variant] { flex:1; min-width:0; padding:9px 4px; border:0; border-radius:12px; }
+.mobile-controls .mobile-control-drawer.ticket-sheet .trading-detail-actions button[data-variant="outline"]:not(.mobile-header-icon) { background:var(--surface2); color:var(--accent); }
+.mobile-controls .mobile-control-drawer.ticket-sheet .trading-detail-actions button[data-variant="outline"]:not(.mobile-header-icon):last-child {
+  color:var(--down); background:color-mix(in srgb,var(--down) 9%,var(--surface));
+}
+.ticket-sheet .ticket-hero .order-prices { color:var(--text); font-size:1rem; }
+.ticket-sheet .ticket-relation > span { text-wrap:pretty; }

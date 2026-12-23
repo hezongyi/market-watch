@@ -1,3 +1,4 @@
+import { RuleChoice } from "./RuleChoice";
 import MobileSelect from "../MobileSelect";
 import { Input } from "../components/ui/input";
 import { Button } from "../components/ui/button";
@@ -44,8 +45,8 @@ export default function StopFields({rule, update, disabled, symbol}: {
       <MobileSelect label="参考柱" disabled={disabled} value={String(policy.offset??0)}
         items={[0,1,2,3].map(n=>({value:String(n),label:n?`前 ${n} 根`:"刚收盘的 K 线"}))}
         onChange={v=>set({offset:+v})}/>
-      <label className="handoff-check"><input type="checkbox" disabled={disabled} checked={policy.atr!=null}
-        onChange={e=>set({atr:e.target.checked?"0.3":undefined})}/>ATR14 缓冲</label>
+      <RuleChoice disabled={disabled} checked={policy.atr!=null}
+        onChange={checked=>set({atr:checked?"0.3":undefined})}>ATR14 缓冲</RuleChoice>
       {policy.atr!=null && <label>ATR14 倍数<Input required inputMode="decimal" disabled={disabled}
         value={policy.atr} onChange={e=>set({atr:e.target.value})}/></label>}
     </>}

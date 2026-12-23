@@ -19,3 +19,8 @@
 .scale-report summary { cursor: pointer; }
 .scale-report small { display: block; opacity: .8; }
 .scale-risk button[aria-pressed=true] { border-color: currentColor; }
+.scale-stopped, .scale-next { display:grid; gap:6px; background:var(--surface2); border-radius:12px; padding:12px; }
+.scale-stopped b { font-size:1.45rem; line-height:1.25; }
+.scale-next > div { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 10px; color:var(--muted); }
+.scale-next b { color:var(--text); font-weight:550; }
+.scale-next[data-blocked] > strong { color:var(--down); }

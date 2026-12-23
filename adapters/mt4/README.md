@@ -25,8 +25,11 @@ The file/order model is adapted from DWX Connect fixed at
 The original wrapping integer command queue/reset is not exposed. UUID journals in
 `MQL4/Files/MWBridge` survive restarts and must not be removed to retry a command.
 
-Install Python 3.11+ and `websockets==17.1` in the isolated Windows environment. Copy this
-directory with its parent `adapters` layout, compile the EA in that separate terminal's
+Install Python **3.13.17** and `websockets==17.1` in the isolated Windows environment.
+The checked-in `agent/run.ps1` refuses any other Python version before starting the agent.
+Each account must have its own copied runtime directory, terminal installation, private
+configuration and journal. Do not share a venv or interpreter between demo and live.
+Copy this directory with its parent `adapters` layout, compile the EA in that separate terminal's
 MetaEditor, set the exact environment-specific binding above and attach once.
 Begin with PermitDemoTrades=false and verify continuous account, orders, history, contract
 and Bid/Ask identity through Linux and the phone. Compilation alone does not establish actual broker execution.
@@ -47,13 +50,18 @@ needed. To run on login, a Windows scheduled task may invoke that same command w
 Python path and working directory; do not configure automatic startup on an unverified
 terminal. Status and diagnoses must redact token and account number.
 
-For a manually started Windows task, use `agent/run.ps1 -Python <venv-python.exe> -Config
+For a manually started Windows task, use `agent/run.ps1 -Python <runtime-python.exe> -Config
 <private-config.json>` with no automatic trigger until verified. The wrapper waits for Python
 and redirects OS stdout/stderr handles directly. PowerShell5.1's native stderr redirection
 with ErrorActionPreference=Stop can otherwise kill the bridge on its first retry warning.
 The Python loop retries stale/missing EA snapshots and HTTP handshake failures (including
 the backend's short busy fence) without changing command IDs or deleting journals.
 Identity/protocol/ticket-precondition mismatches remain fatal and require investigation.
+
+When a scheduled task is approved, configure failure recovery with a one-minute restart
+interval and a high retry limit such as 999. Keep `MultipleInstances=IgnoreNew` so a
+watchdog cannot create a second writer. Do not configure automatic startup on an unverified
+terminal. Status and diagnoses must redact token and account number.
 
 `Stop-ScheduledTask` can leave the Start-Process Python child running. Before restarting,
 inspect Win32_Process and terminate only the Python venv redirector/interpreter whose
@@ -62,6 +70,18 @@ inside the isolated installation. Verify the old processes have exited, then sta
 manual task and check that its state remains Running and backend sequence advances.
 Never delete agent.lock or either execution journal to resolve ownership. A redirector
 and its child interpreter are one executor; a second independent interpreter is not.
+
+The task's `LastTaskResult` is not a bridge health signal by itself. Windows may report
+`0x800710e0` when a watchdog requests a duplicate start and the task correctly ignores it
+because it is already running. Treat the account as healthy only when the task is
+`Running`, exactly one bridge executor owns the terminal, the snapshot sequence advances,
+`complete=true`, `broker_online=true`, `ea_online=true` and `errors=[]`. A stopped task,
+multiple executors or a stalled sequence requires `Diagnose` and a controlled `Restart`.
+
+If the task stops after repeated failures, inspect Windows Event Viewer / WER for the
+Python executable and `libssl-3.dll`, then verify the task action still points to this
+account's 3.13.17 runtime and private config. Do not solve a crash by deleting journals,
+changing the account token or starting a second interpreter.
 
 The agent and EA write durable receipt/execute records before handoff/calls. They never
 repeat an uncertain broker mutation. Unknown freezes the Linux account. A partial close

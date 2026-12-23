@@ -1,8 +1,11 @@
+import { ReviewNotice } from "./ReviewNotice";
 import ExitQueueReview from "./ExitQueueReview";
 import { rebindRules } from "./recipeBinding";
 import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
-import { BadgeCheck, ChevronDown, LockKeyhole, LogIn, LogOut, ShieldCheck, TriangleAlert } from "lucide-react";
+import { LockKeyhole, LogIn } from "lucide-react";
+import { PlanModule } from "./PlanModules";
+import { TradingCard, EntryGroup, EntryRow } from "./EntryRows";
 import PlanTemplates from "./PlanTemplates";
 import PositionRules, {exitSteps, triggerNames, type Rule, type RuleContext} from "./PositionRules";
 import { ApiError, errorMessage } from "../../api";
@@ -13,6 +16,7 @@ import { trading, type AmendmentReview, type PendingAmendment, type Plan, type R
 import { price } from "./format";
 
 type Props = {
+  focusModule?: string | null;
   footer?: HTMLDivElement | null;
   summary(spec: Spec): React.ReactNode; plan: Plan; accountId: string; accountIdentity: React.ReactNode; disabled: boolean; done(result?: Plan): void;
   saved(plan: Plan): void;
@@ -21,6 +25,45 @@ type Props = {
   remember(attempt?: PendingAmendment): Promise<void>;
   ruleContext?:RuleContext;
 };
+
+function ruleValues(step:Step) {
+  const {intent:i,condition:c}=step;
+  const share=i.original_fraction;
+  const fraction=share && /^\d+(\.\d+)?$/.test(share)?Number((Number(share)*100).toFixed(8))+"%":share;
+  return [
+    ["触发",c && [triggerNames[c.kind]??({at_or_above:"≥",at_or_below:"≤",immediate:"立即"} as Record<string,string>)[c.kind],
+      c.managed_exit?.candle?.timeframe,c.threshold && c.threshold+(c.source==="mt4_r_v1"?"R":"")].filter(Boolean).join(" ")],
+    ["止损",i.sl_policy==="entry_break_even_v1"?"保本":i.sl_policy==="confirmed_trail_v1"?"跟随确认 K 线":i.sl],
+    ["止盈",i.tp==="0"?"清除":i.tp],
+    ["平仓",i.close_remaining?"全部余仓":step.portions?"每次 1/"+step.portions:fraction?"原仓 "+fraction:i.action==="close"&&i.lots?i.lots+" 手":undefined]
+  ] as const;
+}
+
+function AmendmentChanges({before,after}:{before:Spec;after:Spec}){
+  const pending=new Set(after.steps);
+  const rows:React.ReactNode[]=[];
+  function add(old?:Step,next?:Step){
+    const rule=next??old!;
+    if(rule.intent.action==="open"||rule.intent.action==="cancel")return;
+    const label=rule.defensive||rule.module==="protection"||(!rule.module&&rule.intent.action==="modify"&&rule.intent.tp==null)?"保护":"平仓";
+    const prior=old&&ruleValues(old),current=next&&ruleValues(next);
+    const parts=ruleValues(rule).flatMap(([field],i)=>{
+      const a=prior?.[i][1],b=current?.[i][1];
+      if(a===b||(!a&&!b))return [];
+      return [<div key={field}><dt>{field}</dt><dd>{old&&next?<>{a||"—"} → {b||"—"}</>:a||b}</dd></div>];
+    });
+    if(parts.length)rows.push(<div className="amend-delta" key={(next?"next":"removed")+rule.id}>
+      <b>{!old?"新增":!next?"移除":"修改"} · {label}</b><dl className="plan-sheet-facts">{parts}</dl></div>);
+  }
+  for(const old of before.steps){
+    const match=Array.from(pending).find(s=>s.id===old.id || (old.rule_id && s.rule_id===old.rule_id));
+    if(match)pending.delete(match);
+    add(old,match);
+  }
+  for(const next of pending)add(undefined,next);
+  if(before.expires_at!==after.expires_at)rows.push(<p key="expiry">管理至 · {displayTime(before.expires_at)} → {displayTime(after.expires_at)}</p>);
+  return rows.length?<section className="amend-changes"><strong>关键变化 · 当前 → 修改后</strong>{rows}</section>:null;
+}
 
 type DraftRule = Rule & {stepId?: string; original?: Step; originalAction?: string};
 
@@ -35,7 +78,7 @@ const messages: Record<string, string> = {
   UNSUPPORTED_RULE: "此计划包含暂不支持换版的规则",
 };
 
-export default function PlanAdjustment({ footer,plan, accountId, accountIdentity, disabled, done, saved: onSaved, busyChanged, dirtyChanged, summary, attempt, remember, ruleContext}: Props) {
+export default function PlanAdjustment({ focusModule, footer,plan, accountId, accountIdentity, disabled, done, saved: onSaved, busyChanged, dirtyChanged, summary, attempt, remember, ruleContext}: Props) {
   const pending = plan.approved_version !== plan.version;
   const [draft, setDraft] = useState<Plan | undefined>(attempt?.draft ?? (pending ? plan : undefined));
   const [uncertain,setUncertain] = useState(!!attempt);
@@ -165,24 +208,28 @@ export default function PlanAdjustment({ footer,plan, accountId, accountIdentity
   }
   const blocked = busy || disabled;
   const immediate = review?.immediate.length;
-  const Icon = immediate ? TriangleAlert : BadgeCheck;
-  const actions = <footer className="trading-actions mobile-sheet-actions">
+  const [showProtection,setShowProtection] = useState(focusModule==="protection");
+  const [showExit,setShowExit] = useState(focusModule==="exit");
+  const actions = <footer className="trading-actions mobile-sheet-actions oms-actions">
       {draft && !uncertain && <Button disabled={busy} variant="outline" onClick={()=>editDraft(draft)}>返回调整</Button>}
       {!draft && <Button variant="outline" disabled={blocked || !!invalid || !(guard || exit || hours || extra.length)} onClick={() => void run("save")}>保存草稿</Button>}
       <Button disabled={blocked || (!draft && (!!invalid || !(guard || exit || hours || extra.length)))} onClick={() => void run(review ? "apply":"preview")}>
         {uncertain ? "核对批准结果" : review ? "批准并应用" : "审阅修改"}</Button>
     </footer>;
   return <div className="mobile-trading plan-amend">
-    <header><strong>{review || draft ? "审阅修改" : "调整计划"}</strong>
-      {accountIdentity}<p>v{plan.approved_version} {draft ? "→ v"+draft.version : "· 当前版本保持生效"}</p></header>
+    <TradingCard>
+      {accountIdentity}
+      <small>{draft ? "审阅修改 · " : ""}v{plan.approved_version} {draft ? "→ v"+draft.version : "· 当前版本保持生效"}</small>
+      {!draft && <strong>{holding?.symbol} · #{holding?.ticket} · 有效止损 {holding?.sl}</strong>}
+    </TradingCard>
     {draft ? <>
-      {review && <section className="amend-banner" data-warn={!!immediate}><Icon size={20}/>
-        <div><strong>{immediate ? "生效后即可执行" : "当前没有即时动作"}</strong>
+      {review && <ReviewNotice tone={immediate?"warning":"info"} title={immediate?"生效后即可执行":"当前没有即时动作"}>
         {review.steps.filter(s => s.state === "immediate").map(s =>
           <p key={s.step_id}>{s.module === "protection" ? "收紧至 "+price(s.stop || review.entry) : "平仓 "+s.lots+" 手"}</p>)}
-        <p>#{review.ticket} · 余仓 {price(review.lots)} 手 · 已成交入场不会重复执行</p></div></section>}
+        <p>#{review.ticket} · 余仓 {price(review.lots)} 手 · 已成交入场不会重复执行</p></ReviewNotice>}
+      {review && plan.approved_spec && <AmendmentChanges before={plan.approved_spec} after={draft.spec}/>}
       <ExitQueueReview queue={review?.exit_queue}/>
-      {review && <section><strong>本次修改</strong><dl className="plan-sheet-facts">
+      {review && <section><strong>执行影响</strong><dl className="plan-sheet-facts">
         {review.steps.filter(s => s.module !== "entry").map(s => <div key={s.step_id}>
           <dt>{s.state === "preserved" ? "保留原止损" : s.state === "completed" ? "已完成" : s.change === "kept" ? "沿用" : "新增"} · {s.module === "protection" ? "保护" : "平仓"}</dt>
           <dd>{s.tp!=null ? `TP ${price(s.current_tp)} → ${price(s.tp)} · 保留 SL ${price(s.stop)}`
@@ -197,14 +244,15 @@ export default function PlanAdjustment({ footer,plan, accountId, accountIdentity
       <details><summary>当前批准的规则</summary>{plan.approved_spec && summary(plan.approved_spec)}</details>
       <details open={!review}><summary>修改后完整规则</summary>{summary(draft.spec)}</details>
     </> : <>
-      <p>{holding?.symbol} · #{holding?.ticket} · 有效止损 {holding?.sl}</p>
-      <section className="amend-modules" onChange={resetRequest}>
-        <div><LogIn size={19}/><b>入场</b><span>已成交 · {price(holding?.lots)} 手</span><LockKeyhole size={16}/></div>
-        <details><summary><ShieldCheck size={19}/><b>保护</b><span>{guard ? guard+"R 保本" : "添加保本"}</span><ChevronDown size={16}/></summary>
-          <label>盈利达到多少 R 时移至入场价<Input inputMode="decimal" placeholder="例如 1" value={guard} onChange={e => setGuard(e.target.value)}/></label></details>
-        <details><summary><LogOut size={19}/><b>平仓</b><span>{exit ? exit+"R 平原仓 "+share+"%" : "添加减仓"}</span><ChevronDown size={16}/></summary>
+      <section className="amend-modules plan-editor-modules" onChange={resetRequest}>
+        <EntryGroup><EntryRow icon={LogIn} title="入场" hint={`已成交 · ${price(holding?.lots)} 手`} end={<LockKeyhole size={16} aria-label="已锁定"/>}/></EntryGroup>
+        <PlanModule name="protection" open={showProtection} onToggle={setShowProtection} summary={guard ? guard+"R 保本" : undefined}>
+          <label>盈利达到多少 R 时移至入场价<Input inputMode="decimal" placeholder="例如 1" value={guard} onChange={e => setGuard(e.target.value)}/></label>
+        </PlanModule>
+        <PlanModule name="exit" open={showExit} onToggle={setShowExit} summary={exit ? exit+"R 平原仓 "+share+"%" : undefined}>
           <label>盈利达到多少 R<Input inputMode="decimal" placeholder="例如 2" value={exit} onChange={e => setExit(e.target.value)}/></label>
-          <label>平原仓比例 %<Input inputMode="numeric" value={share} onChange={e => setShare(e.target.value)}/></label></details>
+          <label>平原仓比例 %<Input inputMode="numeric" value={share} onChange={e => setShare(e.target.value)}/></label>
+        </PlanModule>
         <label>从现在起管理几小时<Input inputMode="decimal" value={hours} placeholder={"保留至 "+displayTime(baseSpec.expires_at)} onChange={e => setHours(e.target.value)}/></label>
       </section>
       {!template && <PlanTemplates accountId={accountId} disabled={blocked} apply={(source,rules)=>{

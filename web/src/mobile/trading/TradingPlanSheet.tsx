@@ -1,3 +1,4 @@
+import PlanVersions from "./PlanVersions";
 import {ScaleReview} from "./ScalePolicyEditor";
 import ExitQueueReview, { type ExitQueue } from "./ExitQueueReview";
 import { stopSummary } from "./StopFields";
@@ -16,7 +17,8 @@ import PlanTemplates from "./PlanTemplates";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { PlanPage } from "./planRoute";
-import { BookOpen, ChevronRight, ListChecks } from "lucide-react";
+import MobileSheet from "../MobileSheet";
+import { Archive, ArrowRightLeft, BookOpen, ChevronRight, Layers, Pencil, ListChecks, Pause, Play, TriangleAlert, Unlink, type LucideIcon } from "lucide-react";
 import { ApiError, errorMessage } from "../../api";
 import { Button } from "../components/ui/button";
 import { MobileConfirm } from "../WatchOverlays";
@@ -197,6 +199,14 @@ const splitReasons: Record<string,string> = { SPLIT_FIRST_FAILED:"首张票失�
   DEVIATION_LIMIT:"报价超出批准偏差", MARGIN_LIMIT:"可用保证金不足", ACCOUNT_RISK_LIMIT:"超过账户风险限额",
   entry_command_failed:"券商拒绝入场", expiry_cancellation_failed:"撤单未获确认" };
 
+function ManagementRow({icon: Icon, title, hint, danger, disabled, onClick}: {
+  icon: LucideIcon; title: string; hint?: string; danger?: boolean; disabled?: boolean; onClick(): void;
+}) {
+  return <button type="button" aria-label={title} disabled={disabled} onClick={onClick} data-danger={danger}>
+    <Icon size={19}/><span>{title}{hint && <small>{hint}</small>}</span><ChevronRight size={16}/>
+  </button>;
+}
+
 export default function TradingPlanSheet({ instruments, cached,online,page,params,footer,sourceNames,replay,holdingExpansion,holdingKey,back,navigate,currency, exitSources, openPlan, manage, editDraft, accountLabel, accountIdentity, accountId, plan, disabled, draftDisabled, changed, updated, busyChanged, dirtyChanged, openOrder, openLogs, session }: {
   instruments?:{symbol:string;tick_size?:string}[];cached?:boolean;online:boolean;page:PlanPage; params: URLSearchParams; sourceNames: Record<string, string>; footer: HTMLDivElement | null; back():void; navigate(page:PlanPage, params?: URLSearchParams):void; currency:string; openPlan(id:string):void; manage?(action:"edit"|"review"|"join"|"transfer",ticket?:string):void; accountLabel: string; accountIdentity: React.ReactNode; accountId: string; plan: Plan; disabled: boolean; draftDisabled: boolean; changed(): void; updated(plan: Plan): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
   editDraft(plan: Plan): void;
@@ -306,22 +316,22 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
   const pendingAmendment = session.pendingAmendments.get(amendmentKey) ?? restoredAttempt;
   if (page === "edit" && plan.state === "archived") return <p role="status">此计划只可查看。</p>;
   if (page === "release" && release) return <div className="mobile-trading plan-amend holding-handoff">
-    <header><strong>解除托管 · {release.items.length} 笔</strong>{accountIdentity}<p>{plan.spec.title}</p></header>
+    <header>{accountIdentity}<p>{plan.spec.title} · 解除托管 {release.items.length} 笔</p></header>
     <p>停止下列自动动作。持仓继续保留，现有券商止损和止盈不变。之后可重新选择管理计划。</p>
-    {release.items.map(o=><section key={o.position_id}>
+    {release.items.map(o=><section className="handoff-review-item" key={o.position_id}>
       <strong>{o.symbol} · #{o.ticket} · {price(o.lots)} 手</strong>
       <p>SL {price(o.sl)} · TP {Number(o.tp)?price(o.tp):"未设"}</p>
       {o.rules.map(r=><p key={r.step_id}>停止{r.module==="protection"?"保护":"退出"} · {r.side} {r.comparison} {price(r.level)}</p>)}
     </section>)}
     {error && <p role="alert">{error}</p>}
-    {footer && createPortal(<footer className="mobile-sheet-actions">
+    {footer && createPortal(<footer className="mobile-sheet-actions trading-actions oms-actions">
       <Button variant="outline" disabled={busy} onClick={()=>{setRelease(undefined);setError("");back();}}>返回详情</Button>
       <Button disabled={busy||disabled||plan.digest!==release.digest||plan.version!==release.version} onClick={()=>void act("release",async key=>{
         await trading.release(accountId,plan,release.review_digest,key);setRelease(undefined);back();
       })}>确认解除托管</Button>
     </footer>, footer)}
   </div>;
-  if (page === "edit") return <PlanAdjustment footer={footer} summary={spec => <PlanSummary spec={spec} showTitle={false}/>}
+  if (page === "edit") return <PlanAdjustment focusModule={params.get("module")} footer={footer} summary={spec => <PlanSummary spec={spec} showTitle={false}/>}
     plan={plan} accountId={accountId} accountIdentity={accountIdentity} attempt={pendingAmendment}
     ruleContext={review?.orders[0] && {symbol:review.orders[0].symbol,side:review.orders[0].order_type,
       source:exitSources?.[review.orders[0].symbol],currency,
@@ -343,27 +353,19 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
       <PlanHoldings cached={cached} plan={plan} currency={currency} orders={positions} sourceNames={sourceNames}
       expansion={holdingExpansion} entryKey={holdingKey}
       disabled={disabled||busy} openOrder={openOrder} openPlan={openPlan}
-      transfer={canTransfer?(ticket)=>manage!(ticket ? "transfer" : "join",ticket):undefined} history={()=>navigate("timeline")}/>
+      transfer={canTransfer?(ticket)=>manage!(ticket ? "transfer" : "join",ticket):undefined}/>
     : <p role="status" className="plan-sheet-muted">当前没有可核实的托管持仓，请返回计划详情查看状态。</p>}
   </div>;
 
-  if(page === "versions")return <div className="mobile-trading plan-sheet plan-sheet-subpage">
-    {plan.spec.idea && <section className="plan-detail-card"><h3>交易思路</h3><p>{plan.spec.idea}</p></section>}
-    <div className="plan-sheet-disclosures">
-      <TradingDisclosure title={waitingForApproval ? "本版计划规则" : "计划规则"} meta={`v${plan.version}`}>
-        <PlanSummary spec={plan.spec} showTitle={false} />
-        {waitingForApproval && <p className="more-description">批准适用于当前账户、版本和列出的动作。Windows 离线时动态管理暂停，券商已有止损、止盈和挂单继续有效。</p>}
-      </TradingDisclosure>
-      {hasApprovedRevision && plan.approved_spec && <TradingDisclosure title="当前批准的规则" meta={`v${plan.approved_version}`}>
-        <PlanSummary spec={plan.approved_spec} showTitle={false} />
-      </TradingDisclosure>}
-      {!unbound && <TradingDisclosure title="规则模板" meta={plan.spec.template_source ? "源版本 v"+plan.spec.template_source.version : undefined}>
-        <PlanTemplates key={plan.id+plan.version} accountId={accountId} plan={plan} disabled={disabled||busy}/>
-      </TradingDisclosure>}
-    </div>
-  </div>;
+  if (page === "versions") return <PlanVersions key={plan.id+":"+plan.version}
+    plan={plan} waiting={waitingForApproval} expired={draftExpired} unbound={unbound}
+    eventDetail={id=>navigate("event", new URLSearchParams({id}))}
+    summary={spec=><PlanSummary spec={spec} showTitle={false}/>}
+    templates={!unbound && <TradingDisclosure title="规则模板" meta={plan.spec.template_source ? "源版本 v"+plan.spec.template_source.version : undefined}>
+      <PlanTemplates accountId={accountId} plan={plan} disabled={disabled||busy}/>
+    </TradingDisclosure>}/>;
 
-  if (page === "rule") return <PlanRuleDetail plan={plan} params={params} navigate={navigate} />;
+  if (page === "rule") return <PlanRuleDetail plan={plan} params={params} navigate={navigate} footer={footer} openOrder={openOrder} openPlan={openPlan} batch={batch} disabled={disabled || busy || terminal || unapprovedRevision} />;
   if (page === "event") return <PlanEventDetail plan={plan} params={params} openPlan={openPlan} />;
   if (page === "rules") return <div className="mobile-trading plan-sheet">
     {overview ? <PlanOverview cached={cached} plan={plan} currency={currency} navigate={navigate} disabled={true} rulesOnly />
@@ -374,7 +376,7 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
   if(page === "timeline")return <div className="mobile-trading plan-sheet plan-sheet-subpage plan-process">
     {!!positions.length && <>
       <PlanHoldings cached={cached} plan={plan} currency={currency} orders={positions} sourceNames={sourceNames} timeline openHoldings={() => navigate("positions")}
-        disabled={disabled||busy} openOrder={openOrder} openPlan={openPlan} history={()=>navigate("timeline")}/>
+        disabled={disabled||busy} openOrder={openOrder} openPlan={openPlan}/>
     </>}
     <PlanWatchTimeline plan={plan} openEvent={id => navigate("event", new URLSearchParams({id}))}
       openRule={query => navigate("rule", query)} openRules={() => navigate("rules")} />
@@ -412,23 +414,48 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
 
   if (page === "release") return <div className="plan-detail-card"><p>请重新取得解除托管的审阅结果。</p>
     <Button variant="outline" onClick={back}>返回计划管理</Button></div>;
-  if (page === "manage") return <div className="mobile-trading plan-sheet">
-    {plan.state !== "archived" && plan.approved_version ? <section className="plan-detail-card plan-control-list">
-
-        {!terminal && <>{!approvedExpired && !filledEntry && !plan.spec.attached && !paused && !stopped && <Button variant="outline" disabled={disabled || busy} onClick={() => void act("pause", key => trading.control(accountId, plan, "pause_entries", key))}>暂停新增入场</Button>}
-        {!stopped && <Button variant="outline" disabled={disabled || busy} onClick={() => void act("stop", key => trading.control(accountId, plan, "stop_management", key))}>停止动态管理</Button>}</>}
-        {(manage || plan.spec.attached) && !unapprovedRevision && !["released","completed","transferred","expiring"].includes(plan.state) &&
-          <Button variant="outline" disabled={disabled||busy} onClick={()=>void act("releasePreview",async ()=>{
-            const check=await trading.reviewRelease(accountId,plan.id);
-            if(check.version!==plan.version||check.digest!==plan.digest) throw new Error("版本已更新，请重新打开详情");
-            setRelease(check);navigate("release");
-          })}>解除托管</Button>}
-        {!archiveAction && <Button variant="outline" disabled={disabled || busy} onClick={() => void act("archive", key => trading.control(accountId, plan, "archive", key))}>核对后归档</Button>}
-          </section> : <p className="plan-sheet-muted">当前计划没有可用的管理操作。</p>}
-    {error && <p role="alert">{error}</p>}
-  </div>;
-
+  const canRelease = (manage || plan.spec.attached) && !unapprovedRevision &&
+    !["released", "completed", "transferred", "expiring"].includes(plan.state);
+  const canPause = !terminal && !approvedExpired && !filledEntry && !plan.spec.attached && !paused && !stopped;
+  const canResume = (paused || stopped) && canActivate && !filledEntry;
+  const canStop = !terminal && !stopped;
   return <div className="mobile-trading plan-sheet">
+    <MobileSheet open={page === "manage"} title="计划管理" description={accountLabel + " · v" + plan.version}
+      className="plan-management-menu" close={back} dismissible={!busy}>
+      <div className="plan-management-groups">
+        <section>
+          <ManagementRow icon={Layers} title="管理持仓" disabled={busy} onClick={() => navigate("positions")}/>
+          <ManagementRow icon={Pencil} title="调整计划" disabled={disabled || busy} onClick={() => navigate("edit")}/>
+          {canTransfer && !stopped && positions.length > 0 &&
+            <ManagementRow icon={ArrowRightLeft} title="转交管理" disabled={disabled || busy} onClick={() => manage!("transfer")}/>}
+        </section>
+        {plan.state !== "archived" && !!plan.approved_version && <>
+          {(canPause || canResume || canStop) && <section>
+            {canPause && <ManagementRow icon={Pause} title="暂停新增入场" hint="保留保护与平仓" disabled={disabled || busy}
+              onClick={() => void act("pause", key => trading.control(accountId, plan, "pause_entries", key))}/>}
+            {canResume && <ManagementRow icon={Play} title={stopped ? "恢复动态管理" : "恢复新增入场"}
+              disabled={(deferredStart ? draftDisabled : disabled) || busy}
+              onClick={() => void act("activate", async key => {
+                updated(await trading.control(accountId, plan, "activate", key));
+              }, deferredStart)}/>}
+            {canStop && <ManagementRow icon={TriangleAlert} title="停止动态管理" danger disabled={disabled || busy}
+              onClick={() => void act("stop", key => trading.control(accountId, plan, "stop_management", key))}/>}
+          </section>}
+          {(canRelease || !archiveAction) && <section>
+            {canRelease && <ManagementRow icon={Unlink} title="解除托管" disabled={disabled || busy}
+              onClick={() => void act("releasePreview", async () => {
+                const check = await trading.reviewRelease(accountId, plan.id);
+                if (check.version !== plan.version || check.digest !== plan.digest) throw new Error("版本已更新，请重新打开详情");
+                setRelease(check);
+                navigate("release");
+              })}/>}
+            {!archiveAction && <ManagementRow icon={Archive} title="核对后归档" disabled={disabled || busy}
+              onClick={() => void act("archive", key => trading.control(accountId, plan, "archive", key))}/>}
+          </section>}
+        </>}
+        {error && <p role="alert">{error}</p>}
+      </div>
+    </MobileSheet>
     {replay || plan.state === "archived" || (plan.state==="completed" && tone==="ended" && review?.complete && !review.orders.length) ?
       <section aria-label="计划状态"><CompletedPlan key={accountId+":"+plan.id} accountId={accountId} planId={plan.id}
         status={replay?.outcome || label}
@@ -513,20 +540,18 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
     {review && !review.orders.length && review.complete && !waitingForApproval && group === "watch" &&
       <p className="plan-sheet-muted plan-sheet-empty">最近券商快照中没有可确认的关联持仓或挂单。</p>}
 
-    {!overview && !!positions.length && <Button variant="outline" onClick={() => navigate("positions")}>管理持仓</Button>}
     {!overview && <div className="oms-overview">
       <PlanDetailLinks version={plan.version} navigate={navigate}/>
     </div>}
-    {plan.state !== "archived" && (unbound || overview || editable || (batch && canTransfer) || pendingAmendment || waitingForApproval || (canActivate && !filledEntry) || archiveAction || error) && footer && createPortal(
+    {plan.state !== "archived" && (unbound || pendingAmendment || waitingForApproval || (canActivate && !filledEntry) || archiveAction || error || quoteNotice) && footer && createPortal(
     <div className="trading-actions mobile-sheet-actions plan-actions oms-actions" data-market-draft={marketDraft && !draftExpired}>
       {unbound && manage && <Button disabled={disabled || busy} onClick={() => manage("join")}>加入持仓</Button>}
       {(unbound || (deferredDraft && restoreEntry(plan))) && <Button variant="outline" disabled={draftDisabled || busy} onClick={() => editDraft(plan)}>编辑草稿</Button>}
       {error && <p role="alert" className="mobile-inline-error">{error}</p>}
       {quoteNotice && <p role="status" className="plan-sheet-muted draft-quote-notice">{quoteNotice}</p>}
-      {overview && <Button variant="outline" onClick={()=>navigate("positions")}>管理持仓</Button>}
-      {(editable || reviewing || pendingAmendment || (batch && canTransfer)) && <Button disabled={disabled || busy}
-        onClick={() => batch ? manage?.(reviewing || pendingAmendment ? "review" : "edit") : navigate("edit")}>
-        {pendingAmendment ? "核对批准结果" : reviewing ? "审阅修改" : "调整计划"}
+      {(reviewing || pendingAmendment) && <Button disabled={disabled || busy}
+        onClick={() => batch ? manage?.("review") : navigate("edit")}>
+        {pendingAmendment ? "核对批准结果" : "审阅修改"}
       </Button>}
       {waitingForApproval && plan.spec.split_entry && <p>拆票入场已关闭，请归档后另建单票计划。</p>}
       {waitingForApproval && !plan.spec.split_entry && !reviewing && <Button disabled={(deferredDraft ? draftDisabled || !currentReview?.valid : disabled) || busy || (!deferredDraft && needsCheck)} onClick={() => void act("approve", async key => {

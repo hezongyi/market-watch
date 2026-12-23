@@ -1,3 +1,5 @@
+import { RuleChoice } from "./RuleChoice";
+import { RadioGroup, RadioGroupItem } from "../components/ui/radio-group";
 import BoundaryFields from "./BoundaryFields";
 import StopFields from "./StopFields";
 import { ArrowLeft, Plus, X } from "lucide-react";
@@ -129,10 +131,12 @@ function ExitTime({value,disabled,change}:{value?:number;disabled:boolean;change
       }}/></label>
     {text && !candidates.length && <p role="alert">该时区没有这个当地时刻，请另选时间</p>}
     {candidates.length>1 && <fieldset disabled={disabled}><legend>该时刻出现两次，请选择</legend>
-      {candidates.map((at,index)=><label className="handoff-check" key={at}>
-        <input type="radio" name={name} required checked={at===value} onChange={()=>change(at)}/>
-        第 {index+1} 次 · {displayOffset(at)}
-      </label>)}
+      <RadioGroup name={name} required disabled={disabled} value={value??null}
+        onValueChange={at=>{if(typeof at==="number")change(at);}}>
+        {candidates.map((at,index)=><RadioGroupItem className="time-choice" variant="row" value={at} key={at}>
+          第 {index+1} 次 · {displayOffset(at)}
+        </RadioGroupItem>)}
+      </RadioGroup>
     </fieldset>}
   </>;
 }
@@ -311,8 +315,8 @@ export default function PositionRules({rules, change, disabled, fixed=false, mod
           {kind==="drawdown_r" && <label>回撤幅度（R）<Input inputMode="decimal" value={trigger.drawdown_r??""} disabled={disabled}
             onChange={e=>update({managed_exit:{...trigger,drawdown_r:e.target.value}})}/></label>}
           {full && exit && source && (["above","below"].includes(r.unit??"") && !kind || kind?.startsWith("close_")) && <>
-            <label className="handoff-check"><input type="checkbox" disabled={disabled} checked={!!r.exit_offset}
-              onChange={e=>update({exit_offset:e.target.checked?{base:r.value??"",multiplier:"0.3",timeframe:"H4"}:undefined,exit_window_seconds:r.exit_window_seconds??(kind?1800:30)})}/>ATR14 偏移</label>
+            <RuleChoice disabled={disabled} checked={!!r.exit_offset}
+              onChange={checked=>update({exit_offset:checked?{base:r.value??"",multiplier:"0.3",timeframe:"H4"}:undefined,exit_window_seconds:r.exit_window_seconds??(kind?1800:30)})}>ATR14 偏移</RuleChoice>
             {r.exit_offset && <><MobileSelect label="ATR 周期" value={r.exit_offset.timeframe} disabled={disabled}
               items={["H4","D1"].map(value=>({value,label:value}))} onChange={v=>update({exit_offset:{...r.exit_offset!,reference:undefined,timeframe:v as "H4"|"D1"}})}/>
               <label>ATR 倍数<Input inputMode="decimal" value={r.exit_offset.multiplier} disabled={disabled}
@@ -349,17 +353,13 @@ export default function PositionRules({rules, change, disabled, fixed=false, mod
           {exit && r.action!=="portion" && (targets.length>1 || context?.unbound) && <MobileSelect label="退出范围" value={(r.group ?? context?.unbound)?"group":"individual"}
             items={[{value:"individual",label:"逐笔判断"},{value:"group",label:targets.length ? `整组 · 所选 ${groupTargets.length} 笔` : "整组统一触发"}]}
             onChange={value=>update({group:value==="group"})} disabled={disabled||kind==="net_profit"} />}
-          {exit && targets.length>0 && !kind && r.unit!=="r" && <label className="handoff-check">
-            <input type="checkbox" checked={!!r.retain_broker_tp} disabled={disabled}
-              onChange={event=>update({retain_broker_tp:event.target.checked})}/>保留同价位已有券商止盈
-          </label>}
-          {r.group && targets.map(target=><label className="handoff-check" key={target.value}>
-            <input type="checkbox" checked={groupTargets.includes(target)} disabled={disabled} onChange={event=>{
-              const next = event.target.checked ? [...groupTargets.map(t=>t.value),target.value]
+          {exit && targets.length>0 && !kind && r.unit!=="r" && <RuleChoice checked={!!r.retain_broker_tp} disabled={disabled}
+              onChange={checked=>update({retain_broker_tp:checked})}>保留同价位已有券商止盈</RuleChoice>}
+          {r.group && targets.map(target=><RuleChoice key={target.value} checked={groupTargets.includes(target)} disabled={disabled} onChange={checked=>{
+              const next = checked ? [...groupTargets.map(t=>t.value),target.value]
                 : groupTargets.filter(t=>t!==target).map(t=>t.value);
               update({groupTickets:next, triggerTicket:next.includes(r.triggerTicket ?? "") ? r.triggerTicket : undefined});
-            }}/>{target.label}
-          </label>)}
+            }}>{target.label}</RuleChoice>)}
           {r.group && referencesHolding(r) && groupTargets.length>1 && <MobileSelect label="参考持仓" value={r.triggerTicket ?? ""}
             items={[{value:"",label:"请选择参考持仓"},...groupTargets]} onChange={value=>update({triggerTicket:value})} disabled={disabled} />}
           {r.group && r.action==="fixed" && groupTargets.map(target=><label key={target.value}>{target.label} 平仓手数

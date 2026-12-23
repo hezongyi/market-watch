@@ -6,3 +6,5 @@ for(const [raw,expected] of [['10000.0000000000','10,000.00'],['0','0.00'],['-0.
 assert.equal(money(undefined),'尚未同步');assert.equal(money('NaN'),'未知');
 for(const [raw,expected] of [['0.8521200000','0.85212'],['1.0000000000','1'],['0.0000100000','0.00001'],['12','12'],['0','0']])assert.equal(price(raw),expected);
 console.log('Trading presentation: exact decimal rounding, large native balances, missing values and unrounded quote digits passed.');
+assert.equal(exportsObject.brokerDay("2026-01-02"),"2026年1月2日");
+assert.equal(exportsObject.brokerDay("日期待核对"),"日期待核对");

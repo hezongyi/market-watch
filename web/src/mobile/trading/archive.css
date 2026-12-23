@@ -1,10 +1,5 @@
 /* Each broker date starts a group. Paging appends to the last group in place. */
 .trading-page .archive-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; margin-inline: -16px; padding: .5rem 16px; }
-.archive-panel .archive-filter-summary-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 36px; }
-.archive-filter-summary-row small, .archive-filter-summary { color: var(--muted); }
-.archive-filter-summary {
-  flex: 1 1 auto; font-size: .86rem; margin: 0; overflow-wrap: anywhere;
-}
 .trading-page .archive-day {
   font-size: .94rem; margin: 14px 0 8px; font-variant-numeric: tabular-nums;
 }
@@ -51,3 +46,8 @@
 .archive-realized>span { display:grid; gap:4px; }
 .archive-realized small { color:var(--muted); }
 .archive-realized strong { font-size:1.4rem; }
+
+.archive-detail { display:grid; gap:14px; grid-template-columns:minmax(0,1fr); }
+.archive-detail .archive-amount { font-size:1.7rem; line-height:1.15; }
+.archive-detail .trading-card :is(.archive-timeline, .mobile-facts) { margin:0; }
+.archive-detail .archive-timeline li { flex-wrap:wrap; gap:6px; }

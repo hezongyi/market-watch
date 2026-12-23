@@ -1,6 +1,6 @@
 .oms-holdings,.plan-process {
   font-variant-numeric:tabular-nums; overflow-wrap:anywhere; min-width:0;
-  :is(article,.holding-total,.holding-records,.plan-watch-progress) {
+  :is(article,.holding-total,.plan-watch-progress) {
     background:var(--surface); border:1px solid var(--line); border-radius:16px; padding:0 14px;
   }
   button:not([data-slot]) { color:var(--accent); border:0; font:inherit; padding:0 4px; background:transparent;
@@ -26,9 +26,6 @@
   dd { margin:0 0 0 auto; text-align:end; }
   footer { display:flex; flex-wrap:wrap; border-top:1px solid var(--line); }
   footer button { flex:1 1 88px; }
-  button.holding-records { justify-content:start; min-height:56px; padding-inline:14px; background:var(--surface);
-    border:1px solid var(--line); color:inherit; border-radius:16px; gap:12px; }
-  .holding-records svg:last-child { margin-inline-start:auto; }
 }
 .plan-process {
   .plan-watch-progress { padding:14px; }

@@ -26,3 +26,9 @@ export function displayDecimal(value: string, places: number): string {
   const digits = fraction.padEnd(places, "0");
   return digits ? `${whole}.${digits}` : whole;
 }
+
+// Keep the broker day intact. Do not parse broker wall time as device time.
+export function brokerDay(value: string): string {
+  return value.replace(/^(\d{4})-(\d{2})-(\d{2})$/, (_, year, month, day) =>
+    `${year}年${Number(month)}月${Number(day)}日`);
+}

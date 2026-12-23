@@ -23,9 +23,23 @@ $bridgeArgs=@{
 & $control -Action Restart @bridgeArgs
 ```
 
+`$bridgeArgs.Python` 必须是该账户独立目录中的 Python `3.13.17`。先确认：
+
+```powershell
+& $bridgeArgs.Python -c 'import platform; print(platform.python_version())'
+```
+
+输出不是 `3.13.17` 时停止验收并修复任务 action。`run.ps1` 也会在启动前执行同一门禁。
+Windows 任务应配置失败后一分钟重启并保留高重试上限（例如 999），同时保持
+`MultipleInstances=IgnoreNew`。任务已运行时 watchdog 的重复启动可能留下
+`0x800710e0`，这不等于桥接断开。
+
 控制器核对任务 action 的 launcher/config，再限定独立安装下的 Python、精确模块和配置参数。
 Stop 同时停止任务和对应的 venv redirector/interpreter；重复 Start 不增加执行者。
 诊断不输出 token、登录全号、命令行、路径或原始回报；区分文件心跳与真实报价新鲜度。
+验收健康状态须同时满足任务 `Running`、单一 executor、快照 sequence 前进、
+`complete=true`、`broker_online=true`、`ea_online=true` 和 `errors=[]`。不要使用
+`LastTaskResult` 单项替代这些检查。
 未完成 journal 包括无结果、executing 和 unknown。两个 Python 进程可属于一个执行链。
 不要删除 agent.lock、agent-journal.sqlite、generation.txt、executing 或 result 文件。
 

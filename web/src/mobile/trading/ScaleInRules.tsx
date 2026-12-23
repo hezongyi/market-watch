@@ -1,3 +1,4 @@
+import { RuleChoice } from "./RuleChoice";
 import ExitLinePicker from "./ExitLinePicker";
 import { useState } from "react";
 import { Input } from "../components/ui/input";
@@ -79,12 +80,12 @@ export default function ScaleInRules({order,change,disabled,valueAtStart,source,
       <button type="button" disabled={disabled} key={label} onClick={()=>{setActive(true);update({policy:preset(!!i,!!order.ticket),deadline:"168"});}}>{label}</button>)}</div>}
     {active&&value.policy?<><ScalePolicyEditor v={value} order={order} update={update} limits={limits} disabled={disabled}/>
      <button type="button" disabled={disabled} onClick={()=>{setActive(false);setValue(emptyScale);change(undefined);}}>移除加仓</button></>:<>
-    <label><input type="checkbox" disabled={disabled} checked={active}
-      onChange={e=>{setActive(e.target.checked);change(e.target.checked?value:undefined);}}/>同向加仓一次</label>
+    <RuleChoice disabled={disabled} checked={active}
+      onChange={checked=>{setActive(checked);change(checked?value:undefined);}}>同向加仓一次</RuleChoice>
     {active && <>
       <p>依据{order.ticket?" #"+order.ticket:"本次入场"}，按成交时市价{order.order_type==="buy"?"买入":"卖出"}。加仓有独立止损。</p>
-      <label><input type="checkbox" checked={value.protection} disabled={disabled||value.unit==="trend"}
-        onChange={e=>update({protection:e.target.checked})}/>原仓已保本才加仓</label>
+      <RuleChoice checked={value.protection} disabled={disabled||value.unit==="trend"}
+        onChange={checked=>update({protection:checked})}>原仓已保本才加仓</RuleChoice>
       <div className="trading-field-pair">
         <MobileSelect label="加仓条件" value={value.unit} disabled={disabled} onChange={unit=>update({unit,threshold:"",
           protection:unit==="trend"||value.protection,curve:unit==="trend"&&source?{candle:{...source,timeframe:"H4"},
