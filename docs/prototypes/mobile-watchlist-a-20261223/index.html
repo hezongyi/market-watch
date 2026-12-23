@@ -1,0 +1,2386 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>自选行情 · 方案 A · 守望</title>
+<!-- 独立交互原型。全部数据与操作限于此标签页。 -->
+<style>
+* {
+  box-sizing: border-box;
+}
+:root {
+  font:
+    14px/1.45 system-ui,
+    -apple-system,
+    'PingFang SC',
+    'Microsoft YaHei',
+    'Noto Sans CJK SC',
+    sans-serif;
+  color: #1b2c47;
+}
+body,
+h1,
+h2,
+h3,
+p,
+dl,
+dd {
+  margin: 0;
+}
+body {
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse at 75% 40%, #dbe7fc, transparent 52%),
+    linear-gradient(115deg, #f8fafd, #e9eff8);
+}
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+button,
+select {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+button:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+button:active {
+  opacity: 0.7;
+}
+:focus-visible {
+  outline: 2px solid var(--blue, #376ad8);
+  outline-offset: -2px;
+}
+svg {
+  width: 21px;
+  height: 21px;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  fill: none;
+  stroke: currentColor;
+  display: block;
+  flex: none;
+}
+[hidden] {
+  display: none !important;
+}
+#studio {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(55px, 9vw, 150px);
+  height: 100%;
+  padding: 20px;
+}
+aside {
+  width: 307px;
+  max-height: 100%;
+  overflow: auto;
+  scrollbar-width: none;
+}
+.brand,
+.line,
+.pair,
+.headline,
+.items,
+.cell,
+.action,
+.tabs,
+.foot,
+.tools,
+.field,
+.nav,
+.info {
+  display: flex;
+  align-items: center;
+}
+.brand {
+  gap: 10px;
+  font-weight: 650;
+  font-size: 15px;
+}
+.brand .emblem {
+  background: #2b61d3;
+  color: white;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+}
+.brand span:last-child {
+  font-size: 13px;
+  font-weight: 500;
+  color: #667790;
+  margin-left: 5px;
+  padding-left: 14px;
+  border-left: 1px solid #cbd6e6;
+}
+aside h1 {
+  font-size: 34px;
+  letter-spacing: -1px;
+  margin: 24px 0 6px;
+}
+aside p,
+.notes {
+  color: #62738b;
+  font-size: 14px;
+  line-height: 1.75;
+}
+.choices {
+  display: grid;
+  gap: 5px;
+  margin: 20px 0;
+}
+.choices button {
+  min-height: 52px;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  display: flex;
+  gap: 14px;
+  padding: 0 15px;
+  align-items: center;
+  font-weight: 550;
+  font-size: 15px;
+  text-align: left;
+}
+.choices button:hover {
+  background: #ffffff80;
+}
+.choices button.current {
+  background: #fff;
+  border-color: #d3def0;
+  color: #2258c0;
+  box-shadow: 0 4px 14px #2b52950d;
+}
+.choices svg:last-child {
+  width: 16px;
+  opacity: 0.55;
+  margin-left: auto;
+}
+.rail-setting {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin: 12px 0;
+  color: #526680;
+  font-size: 13px;
+}
+.rail-setting select,
+.rail-toggle {
+  width: 188px;
+  border-radius: 10px;
+  background: #dfe7f3;
+  padding: 3px;
+  display: flex;
+}
+.rail-setting select {
+  height: 39px;
+  padding-inline: 10px;
+}
+.rail-toggle button {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 33px;
+  border-radius: 8px;
+}
+.rail-toggle svg {
+  width: 16px;
+}
+.rail-toggle .current {
+  background: white;
+  box-shadow: 0 1px 4px #263e6012;
+  color: #20447c;
+  font-weight: 600;
+}
+aside footer {
+  margin-top: 24px;
+  border-top: 1px solid #d7dfed;
+  padding-top: 15px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: #62738b;
+  font-size: 13px;
+}
+aside footer button {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  color: #305fb6;
+}
+aside footer svg {
+  width: 15px;
+}
+#phone {
+  --bg: #101317;
+  --panel: #191e25;
+  --fill: #222a36;
+  --line: #262e39;
+  --ink: #edf1f8;
+  --muted: #a1adbf;
+  --blue: #91b5ff;
+  --hot: #3669d8;
+  --up: #5ad2af;
+  --down: #ff8d96;
+  --prev: #85a5d0;
+  --tint: #1c2c46;
+  --pad: 16px;
+  color-scheme: dark;
+  color: var(--ink);
+  background: var(--bg);
+  width: 412px;
+  height: min(884px, 100%);
+  border-radius: 32px;
+  overflow: hidden;
+  position: relative;
+  isolation: isolate;
+  box-shadow:
+    0 25px 65px #18346030,
+    0 4px 12px #20324a17,
+    0 0 0 5px #ffffffa8;
+  font-variant-numeric: tabular-nums;
+}
+#phone.light {
+  color-scheme: light;
+  --bg: #f8f9fc;
+  --panel: white;
+  --fill: #eaf0fa;
+  --line: #dde4ee;
+  --ink: #172132;
+  --muted: #536075;
+  --blue: #275cc5;
+  --hot: #3065cf;
+  --up: #087556;
+  --down: #b72f48;
+  --prev: #5278a6;
+  --tint: #e5edff;
+}
+#phone.large {
+  font-size: 21px;
+}
+.screen {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding-top: env(safe-area-inset-top);
+  background: var(--bg);
+}
+.headline {
+  min-height: 60px;
+  gap: 4px;
+  padding: 5px 10px 3px var(--pad);
+  flex: none;
+}
+.headline h2 {
+  font-size: 1.71em;
+  font-weight: 680;
+  letter-spacing: -0.03em;
+  flex: 1;
+  line-height: 1.3;
+}
+.headline.inner {
+  padding-left: 4px;
+  min-height: 58px;
+}
+.inner h2,
+.sheet h2 {
+  font-size: 1.29em;
+  font-weight: 650;
+}
+.icon {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 14px;
+}
+.icon:active,
+.action:active,
+.quote:active {
+  background: var(--fill);
+}
+.icon svg {
+  width: 22px;
+  height: 22px;
+}
+.plus svg {
+  width: 26px;
+  height: 26px;
+}
+.blue,
+.icon.active,
+.choice.active {
+  color: var(--blue);
+}
+.danger {
+  color: var(--down);
+}
+.text-btn {
+  font-weight: 550;
+  padding: 0 8px;
+  min-height: 44px;
+  color: var(--blue);
+}
+.tabs {
+  flex: none;
+  border-bottom: 1px solid var(--line);
+  padding: 0 6px 0 var(--pad);
+  gap: 6px;
+}
+.strip {
+  display: flex;
+  align-items: stretch;
+  gap: 22px;
+  overflow: auto;
+  scrollbar-width: none;
+  flex: 1;
+}
+.strip button {
+  color: var(--muted);
+  white-space: nowrap;
+  flex: none;
+  position: relative;
+  min-height: 45px;
+  font-size: 1.04em;
+  font-weight: 510;
+  max-width: 10em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.strip button.active {
+  color: var(--blue);
+  font-weight: 660;
+}
+.strip .active:after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  border-radius: 3px;
+  background: currentColor;
+}
+.strip small {
+  font-size: 0.78em;
+  font-weight: 500;
+  margin-left: 5px;
+  opacity: 0.9;
+}
+.tabs .icon {
+  color: var(--muted);
+}
+.tabs .icon svg {
+  width: 18px;
+}
+.tabs .icon.active {
+  color: var(--blue);
+}
+.tabs .icon + .icon {
+  margin-left: -6px;
+}
+.scroll {
+  overflow: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+  flex: 1;
+  scrollbar-width: none;
+  overflow-anchor: none;
+}
+.quotes {
+  padding: 0 var(--pad);
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.quote {
+  width: 100%;
+  min-height: 75px;
+  display: grid;
+  grid-template-columns: 5.8em minmax(0, 1fr) 5.65em;
+  gap: 8px;
+  align-items: center;
+  text-align: left;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+}
+.symbol {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+  text-align: left;
+  align-content: center;
+}
+.code {
+  font-size: 1.12em;
+  font-weight: 670;
+  line-height: 1.3;
+  letter-spacing: 0.01em;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.code svg,
+.indicators svg {
+  width: 12px;
+  height: 12px;
+  color: var(--blue);
+  fill: currentColor;
+}
+.symbol small,
+.meta,
+.muted,
+.hint,
+.sub {
+  color: var(--muted);
+}
+.symbol small {
+  font-size: 0.82em;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.source {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  line-height: 1.35;
+  font-size: 0.79em;
+  color: var(--muted);
+}
+.kind {
+  font-size: 0.88em;
+  color: var(--blue);
+  background: var(--tint);
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.indicators {
+  display: flex;
+  gap: 3px;
+  align-items: center;
+  flex: none;
+}
+.quote .code {
+  font-size: 1.06em;
+}
+.quote .source {
+  gap: 3px;
+}
+.quote .source .indicators {
+  margin-left: 2px;
+}
+.quote .source .indicators svg {
+  width: 11px;
+  height: 11px;
+}
+.quote .source:has(.indicators svg:nth-child(2)) .kind {
+  padding-inline: 2px;
+}
+.quote .source:has(.indicators svg:nth-child(2)) {
+  gap: 2px;
+  font-size: 0.76em;
+}
+.quote .source:has(.indicators svg:nth-child(2)) .indicators {
+  gap: 1px;
+  margin: 0;
+}
+.quote .source:has(.indicators svg:nth-child(2)) .indicators svg {
+  width: 10px;
+}
+.figure {
+  width: 100%;
+  height: 50px;
+  overflow: visible;
+  color: var(--tone);
+}
+.quote .right {
+  text-align: right;
+  display: grid;
+  gap: 4px;
+  justify-items: end;
+}
+.change {
+  font-size: 1.13em;
+  font-weight: 630;
+  color: var(--tone);
+  line-height: 1.35;
+}
+.value {
+  font-size: 1em;
+  white-space: nowrap;
+  font-weight: 500;
+  line-height: 1.35;
+}
+.value b {
+  font-size: 1.12em;
+  font-weight: 600;
+}
+.value sup {
+  font-size: 0.71em;
+  margin-left: 1px;
+  vertical-align: 0.45em;
+  line-height: 0;
+}
+.right small,
+.no-curve {
+  font-size: 0.77em;
+  color: var(--muted);
+}
+.no-curve {
+  justify-self: center;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.no-curve svg {
+  width: 14px;
+  height: 14px;
+}
+.quotes.offline .quote .right,
+.offline .change,
+.offline .figure,
+.stale .right,
+.stale .change {
+  color: var(--muted);
+}
+.nav {
+  flex: none;
+  padding: 5px 6px max(7px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+}
+.nav button {
+  flex: 1;
+  color: var(--muted);
+  font-size: 0.82em;
+  display: grid;
+  gap: 3px;
+  justify-items: center;
+}
+.nav button span {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 29px;
+  border-radius: 17px;
+}
+.nav .active {
+  color: var(--blue);
+}
+.nav .active span {
+  background: var(--tint);
+}
+.sheet .headline {
+  touch-action: none;
+}
+.body {
+  padding: 6px var(--pad) calc(20px + env(safe-area-inset-bottom));
+}
+.box {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 19px;
+  overflow: hidden;
+  margin: 0 0 14px;
+}
+.cell,
+.action {
+  width: 100%;
+  text-align: left;
+  gap: 12px;
+  min-height: 54px;
+  padding: 10px 14px;
+  line-height: 1.4;
+  position: relative;
+  overflow-wrap: anywhere;
+}
+.box > :not(:last-child):after,
+.divider:after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: 14px;
+  right: 14px;
+  height: 1px;
+  background: var(--line);
+}
+.action > svg:first-child {
+  color: var(--muted);
+  width: 19px;
+}
+.action.danger > svg:first-child,
+.action.active > svg:first-child {
+  color: inherit;
+}
+.action span,
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+.action small,
+.sub,
+.meta,
+.hint {
+  font-size: 0.87em;
+}
+.action > svg:last-child,
+.check {
+  width: 18px;
+  color: var(--blue);
+}
+.action .chevron {
+  color: var(--muted) !important;
+  width: 16px !important;
+}
+.action.active {
+  background: color-mix(in srgb, var(--tint) 62%, transparent);
+}
+h3 {
+  font-size: 0.91em;
+  color: var(--muted);
+  font-weight: 550;
+  margin: 16px 3px 9px;
+}
+h3:first-child {
+  margin-top: 5px;
+}
+.pair {
+  gap: 7px;
+}
+.line {
+  justify-content: space-between;
+  gap: 8px;
+}
+.pill {
+  background: var(--fill);
+  min-height: 44px;
+  padding: 6px 12px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.93em;
+  overflow-wrap: anywhere;
+}
+.pill svg {
+  width: 16px;
+}
+.foot {
+  gap: 10px;
+  padding: 12px var(--pad) calc(14px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+  flex: none;
+}
+.primary,
+.secondary {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  min-height: 46px;
+  padding: 10px 13px;
+  border-radius: 14px;
+  font-weight: 600;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.primary {
+  background: var(--hot);
+  color: white;
+}
+.secondary {
+  background: var(--fill);
+}
+.search {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  margin: 4px var(--pad) 10px;
+  padding: 0 12px;
+  min-height: 48px;
+  gap: 9px;
+  color: var(--muted);
+  flex: none;
+}
+.search input {
+  flex: 1;
+  min-width: 0;
+  outline: none;
+  font-size: max(16px, 1em);
+  color: var(--ink);
+  height: 44px;
+}
+.search:focus-within {
+  border-color: var(--blue);
+}
+.search .icon {
+  margin-right: -10px;
+}
+.search:has(input:placeholder-shown) .icon {
+  visibility: hidden;
+}
+.search .icon svg {
+  width: 17px;
+}
+.tools {
+  justify-content: space-between;
+  margin: 0 var(--pad) 8px;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.inner-list .cell,
+.cell.edit {
+  padding: 7px 6px 7px 12px;
+  gap: 5px;
+  min-height: 66px;
+}
+.cell .symbol {
+  flex: 1;
+}
+.cell .code {
+  font-size: 1.03em;
+}
+.cell .symbol small {
+  font-size: 0.85em;
+}
+.cell .source {
+  font-size: 0.85em;
+}
+.cell .side {
+  max-width: 26%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  font-size: 0.91em;
+}
+.cell .side small {
+  color: var(--muted);
+  font-size: 0.91em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.cell .grow {
+  min-height: 44px;
+  display: grid;
+  align-items: center;
+}
+.cell .grow .symbol small {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 18px;
+}
+.chips button {
+  min-height: 44px;
+  background: var(--fill);
+  border: 1px solid transparent;
+  border-radius: 12px;
+  padding: 7px 12px;
+  font-size: 0.92em;
+}
+.chips .active {
+  background: var(--tint);
+  border-color: var(--blue);
+  color: var(--blue);
+}
+.switcher {
+  display: flex;
+  background: var(--fill);
+  padding: 4px;
+  border-radius: 14px;
+  margin: 6px var(--pad) 14px;
+}
+.switcher button {
+  flex: 1;
+  min-height: 40px;
+  font-weight: 550;
+  color: var(--muted);
+  border-radius: 11px;
+}
+.switcher .active {
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 1px 4px #0001;
+}
+.grip {
+  touch-action: none;
+  cursor: grab;
+  color: var(--muted);
+  margin-left: -8px;
+}
+.moving {
+  box-shadow: 0 6px 20px #0003;
+  background: var(--fill);
+  z-index: 3;
+  border-radius: 12px;
+}
+.move-target {
+  box-shadow: inset 0 -3px var(--blue);
+}
+.pick {
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  border: 1.5px solid var(--muted);
+  display: grid;
+  place-items: center;
+  margin: 0 9px 0 4px;
+}
+.pick.on {
+  border-color: var(--hot);
+  background: var(--hot);
+  color: white;
+}
+.pick svg {
+  width: 16px;
+}
+.overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: flex-end;
+  z-index: 5;
+  background: #03091582;
+}
+.sheet {
+  width: 100%;
+  background: var(--bg);
+  border-radius: 25px 25px 0 0;
+  max-height: 94%;
+  display: flex;
+  flex-direction: column;
+  padding-top: 10px;
+  box-shadow: 0 -8px 40px #0002;
+}
+.sheet:before {
+  content: '';
+  flex: none;
+  border-radius: 3px;
+  height: 4px;
+  width: 34px;
+  background: var(--muted);
+  opacity: 0.4;
+  align-self: center;
+}
+.sheet .headline {
+  padding: 10px 9px 13px var(--pad);
+  min-height: 62px;
+}
+.sheet .body {
+  flex: initial;
+  padding-bottom: max(14px, env(safe-area-inset-bottom));
+}
+.sheet .box:last-child {
+  margin-bottom: 6px;
+}
+.sheet .sub {
+  margin-top: 4px;
+}
+.sheet .foot {
+  border: 0;
+  padding-inline: 0;
+  padding-bottom: 2px;
+}
+.sheet p {
+  color: var(--muted);
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.field {
+  width: 100%;
+  background: var(--panel);
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  font-size: max(16px, 1em);
+}
+.error {
+  font-size: 0.9em;
+  color: var(--down);
+  margin-top: 8px;
+}
+.empty {
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+  text-align: center;
+  padding: 15vh 12px 20px;
+  color: var(--muted);
+}
+.empty > svg {
+  width: 42px;
+  height: 42px;
+  stroke-width: 1.4;
+}
+.empty strong {
+  color: var(--ink);
+  font-size: 1.08em;
+}
+.empty .primary {
+  padding-inline: 24px;
+}
+.hero {
+  padding: 14px 0 22px;
+}
+.hero strong {
+  font-size: 1.85em;
+  letter-spacing: -0.025em;
+}
+.hero .figure {
+  height: 135px;
+  margin-top: 20px;
+}
+.ghost {
+  min-height: 75px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.ghost span {
+  background: var(--fill);
+  border-radius: 6px;
+  width: 19%;
+  height: 34px;
+}
+.ghost span:nth-child(2) {
+  width: 42%;
+  height: 22px;
+  opacity: 0.55;
+}
+#phone.large .hero .line {
+  flex-wrap: wrap;
+}
+#phone.large .inner-list .cell .side {
+  max-width: 22%;
+}
+#phone.large .quote {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 8px;
+}
+#phone.large .quote .figure,
+#phone.large .quote .no-curve {
+  grid-column: 1/-1;
+  grid-row: 2;
+  height: 38px;
+}
+#phone.large .quote .right {
+  grid-column: 2;
+  grid-row: 1;
+}
+#phone.large .cell .side {
+  font-size: 0.75em;
+}
+#phone.large .headline {
+  gap: 0;
+}
+#phone.large .headline h2 {
+  font-size: 1.15em;
+}
+.sheet h2,
+.sheet .sub {
+  overflow-wrap: anywhere;
+}
+#phone.large .foot {
+  flex-wrap: wrap;
+}
+@media (max-width: 820px) {
+  #studio {
+    padding: 0;
+  }
+  aside {
+    display: none;
+  }
+  body {
+    background: #101317;
+  }
+  #phone {
+    width: 100%;
+    height: 100%;
+    border-radius: 0;
+    box-shadow: none;
+    max-width: 600px;
+  }
+}
+@media (max-width: 360px) {
+  #phone {
+    --pad: 12px;
+  }
+  .quote {
+    grid-template-columns: 5.4em minmax(0, 1fr) 5.38em;
+    gap: 5px;
+  }
+  .code {
+    font-size: 1.03em;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .overlay.enter {
+    animation: fade 0.15s ease-out;
+  }
+  .enter .sheet {
+    animation: rise 0.21s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .quote,
+  .action,
+  .chips button {
+    transition: background-color 0.12s;
+  }
+  @keyframes fade {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes rise {
+    from {
+      transform: translateY(32px);
+    }
+  }
+}
+</style>
+</head>
+<body>
+<!-- Lucide icons
+ISC License
+
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2022.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+-->
+<svg style="display:none" aria-hidden="true">
+<symbol id="iActivity" viewBox="0 0 24 24"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"></path></symbol>
+<symbol id="iArrowDown" viewBox="0 0 24 24"><path d="M12 5v14"></path><path d="m19 12-7 7-7-7"></path></symbol>
+<symbol id="iArrowDownUp" viewBox="0 0 24 24"><path d="m3 16 4 4 4-4"></path><path d="M7 20V4"></path><path d="m21 8-4-4-4 4"></path><path d="M17 4v16"></path></symbol>
+<symbol id="iArrowLeftRight" viewBox="0 0 24 24"><path d="M8 3 4 7l4 4"></path><path d="M4 7h16"></path><path d="m16 21 4-4-4-4"></path><path d="M20 17H4"></path></symbol>
+<symbol id="iArrowUp" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7"></path><path d="M12 19V5"></path></symbol>
+<symbol id="iBell" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"></path><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"></path></symbol>
+<symbol id="iBellPlus" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"></path><path d="M15 8h6"></path><path d="M18 5v6"></path><path d="M20.002 14.464a9 9 0 0 0 .738.863A1 1 0 0 1 20 17H4a1 1 0 0 1-.74-1.673C4.59 13.956 6 12.499 6 8a6 6 0 0 1 8.75-5.332"></path></symbol>
+<symbol id="iChartCandlestick" viewBox="0 0 24 24"><path d="M9 5v4"></path><rect width="4" height="6" x="7" y="9" rx="1"></rect><path d="M9 15v2"></path><path d="M17 3v2"></path><rect width="4" height="8" x="15" y="5" rx="1"></rect><path d="M17 13v3"></path><path d="M3 3v16a2 2 0 0 0 2 2h16"></path></symbol>
+<symbol id="iChartNoAxesCombined" viewBox="0 0 24 24"><path d="M12 16v5"></path><path d="M16 14v7"></path><path d="M20 10v11"></path><path d="m22 3-8.646 8.646a.5.5 0 0 1-.708 0L9.354 8.354a.5.5 0 0 0-.707 0L2 15"></path><path d="M4 18v3"></path><path d="M8 14v7"></path></symbol>
+<symbol id="iCheck" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"></path></symbol>
+<symbol id="iChevronDown" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"></path></symbol>
+<symbol id="iChevronLeft" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"></path></symbol>
+<symbol id="iChevronRight" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"></path></symbol>
+<symbol id="iEllipsis" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></symbol>
+<symbol id="iFolder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></symbol>
+<symbol id="iFolderInput" viewBox="0 0 24 24"><path d="M2 9V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-1"></path><path d="M2 13h10"></path><path d="m9 16 3-3-3-3"></path></symbol>
+<symbol id="iFolderOpen" viewBox="0 0 24 24"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path></symbol>
+<symbol id="iFolders" viewBox="0 0 24 24"><path d="M20 17a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3.9a2 2 0 0 1-1.69-.9l-.81-1.2a2 2 0 0 0-1.67-.9H8a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2Z"></path><path d="M2 8v11a2 2 0 0 0 2 2h14"></path></symbol>
+<symbol id="iGripVertical" viewBox="0 0 24 24"><circle cx="9" cy="12" r="1"></circle><circle cx="9" cy="5" r="1"></circle><circle cx="9" cy="19" r="1"></circle><circle cx="15" cy="12" r="1"></circle><circle cx="15" cy="5" r="1"></circle><circle cx="15" cy="19" r="1"></circle></symbol>
+<symbol id="iInfo" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4"></path><path d="M12 8h.01"></path></symbol>
+<symbol id="iLayers" viewBox="0 0 24 24"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"></path><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"></path><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"></path></symbol>
+<symbol id="iList" viewBox="0 0 24 24"><path d="M3 12h.01"></path><path d="M3 18h.01"></path><path d="M3 6h.01"></path><path d="M8 12h13"></path><path d="M8 18h13"></path><path d="M8 6h13"></path></symbol>
+<symbol id="iListChecks" viewBox="0 0 24 24"><path d="m3 17 2 2 4-4"></path><path d="m3 7 2 2 4-4"></path><path d="M13 6h8"></path><path d="M13 12h8"></path><path d="M13 18h8"></path></symbol>
+<symbol id="iListFilter" viewBox="0 0 24 24"><path d="M3 6h18"></path><path d="M7 12h10"></path><path d="M10 18h4"></path></symbol>
+<symbol id="iListPlus" viewBox="0 0 24 24"><path d="M11 12H3"></path><path d="M16 6H3"></path><path d="M16 18H3"></path><path d="M18 9v6"></path><path d="M21 12h-6"></path></symbol>
+<symbol id="iMinusCircle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="M8 12h8"></path></symbol>
+<symbol id="iMoon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path></symbol>
+<symbol id="iMousePointerClick" viewBox="0 0 24 24"><path d="M14 4.1 12 6"></path><path d="m5.1 8-2.9-.8"></path><path d="m6 12-1.9 2"></path><path d="M7.2 2.2 8 5.1"></path><path d="M9.037 9.69a.498.498 0 0 1 .653-.653l11 4.5a.5.5 0 0 1-.074.949l-4.349 1.041a1 1 0 0 0-.74.739l-1.04 4.35a.5.5 0 0 1-.95.074z"></path></symbol>
+<symbol id="iPencil" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"></path><path d="m15 5 4 4"></path></symbol>
+<symbol id="iPin" viewBox="0 0 24 24"><path d="M12 17v5"></path><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path></symbol>
+<symbol id="iPlus" viewBox="0 0 24 24"><path d="M5 12h14"></path><path d="M12 5v14"></path></symbol>
+<symbol id="iRotateCcw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path></symbol>
+<symbol id="iSearch" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></symbol>
+<symbol id="iSearchX" viewBox="0 0 24 24"><path d="m13.5 8.5-5 5"></path><path d="m8.5 8.5 5 5"></path><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></symbol>
+<symbol id="iSlidersHorizontal" viewBox="0 0 24 24"><line x1="21" x2="14" y1="4" y2="4"></line><line x1="10" x2="3" y1="4" y2="4"></line><line x1="21" x2="12" y1="12" y2="12"></line><line x1="8" x2="3" y1="12" y2="12"></line><line x1="21" x2="16" y1="20" y2="20"></line><line x1="12" x2="3" y1="20" y2="20"></line><line x1="14" x2="14" y1="2" y2="6"></line><line x1="8" x2="8" y1="10" y2="14"></line><line x1="16" x2="16" y1="18" y2="22"></line></symbol>
+<symbol id="iSun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path></symbol>
+<symbol id="iSunMoon" viewBox="0 0 24 24"><path d="M12 8a2.83 2.83 0 0 0 4 4 4 4 0 1 1-4-4"></path><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.9 4.9 1.4 1.4"></path><path d="m17.7 17.7 1.4 1.4"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.3 17.7-1.4 1.4"></path><path d="m19.1 4.9-1.4 1.4"></path></symbol>
+<symbol id="iTrash2" viewBox="0 0 24 24"><path d="M3 6h18"></path><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path><line x1="10" x2="10" y1="11" y2="17"></line><line x1="14" x2="14" y1="11" y2="17"></line></symbol>
+<symbol id="iTrendingDown" viewBox="0 0 24 24"><polyline points="22 17 13.5 8.5 8.5 13.5 2 7"></polyline><polyline points="16 17 22 17 22 11"></polyline></symbol>
+<symbol id="iTrendingUp" viewBox="0 0 24 24"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"></polyline><polyline points="16 7 22 7 22 13"></polyline></symbol>
+<symbol id="iType" viewBox="0 0 24 24"><polyline points="4 7 4 4 20 4 20 7"></polyline><line x1="9" x2="15" y1="20" y2="20"></line><line x1="12" x2="12" y1="4" y2="20"></line></symbol>
+<symbol id="iX" viewBox="0 0 24 24"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></symbol>
+</svg>
+<div id="studio">
+<aside id="rail"></aside>
+<main id="phone" aria-label="方案 A · 自选交互预览"></main>
+</div>
+<script>
+const $ = (s) => document.querySelector(s);
+const phone = $('#phone');
+const params = new URLSearchParams(location.search);
+const icon = (name, cls = '') => `<svg aria-hidden="true" class="${cls}"><use href="#i${name}"/></svg>`;
+const esc = (value) =>
+  String(value)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+const btn = (act, label, content, cls = '', disabled = false) =>
+  `<button data-act="${act}" aria-label="${esc(label)}" class="${cls}" ${disabled ? 'disabled' : ''}>${content}</button>`;
+const ib = (act, label, name, cls = '', disabled = false) =>
+  btn(act, label, icon(name), 'icon ' + cls, disabled);
+const textBtn = (act, label, cls = 'text-btn', disabled = false) =>
+  btn(act, label, esc(label), cls, disabled);
+const box = (content) => `<div class="box">${content}</div>`;
+const foot = (content) => `<div class="foot">${content}</div>`;
+const actRow = (act, name, label, note = '', active = false, danger = false, disabled = false) =>
+  btn(
+    act,
+    label,
+    icon(name) +
+      '<span>' +
+      esc(label) +
+      '</span><small class="muted">' +
+      esc(note) +
+      '</small>' +
+      (active ? icon('Check') : ''),
+    'action' + (danger ? ' danger' : '') + (active ? ' active' : ''),
+    disabled,
+  );
+const fixtures = [
+  ['XAUUSD', '黄金', '3,592.965', 0.84, '贵金属'],
+  ['EURUSD', '欧元美元', '1.06810', -0.18],
+  ['USDCAD', '美元加元', '1.43622', 0.1],
+  ['BTCUSD', '比特币', '45,764.0', -1.34, '加密'],
+  ['USDJPY', '美元日元', '161.677', 0.21],
+  ['AUDJPY', '澳元日元', '104.928', -0.42],
+  ['GBPJPY', '英镑日元', '206.322', -0.17],
+  ['NVDA', '英伟达', '134.93', -4.6, '股票', 'Yahoo', false],
+  ['QQQ', '纳指 100 ETF', '669.19', 1.3, 'ETF', 'Yahoo', false],
+  ['SPY', '标普 500 ETF', '728.70', -0.38, 'ETF', 'Yahoo', false],
+  ['NVDA', '英伟达', '156.14', -4.12, '股票', 'Yahoo'],
+  ['QQQ', '纳指 100 ETF', '661.75', -2.67, 'ETF', 'Yahoo'],
+  ['SPY', '标普 500 ETF', '739.95', -1.91, 'ETF', 'Yahoo'],
+  ['GBPUSD', '英镑美元', '1.26456', 0.36],
+  ['USDCHF', '美元瑞郎', '0.89671', -0.12],
+  ['XAGUSD', '白银', '31.882', 0.84, '贵金属'],
+  ['AAPL', '苹果', '238.19', 1.37, '股票', 'Yahoo', false],
+  ['TSLA', '特斯拉', '426.24', -2.74, '股票', 'Yahoo', false],
+  ['ETHUSDT', '以太坊', '3,412.65', 1.03, '加密', 'Binance', false],
+  ['EURUSD', '欧元美元', '1.06813', -0.16, '外汇', 'OANDA', false],
+  ['XAUUSD', '黄金', '3,592.94', 0.82, '贵金属', 'OANDA', false],
+  ['EURJPY', '欧元日元', '172.654', 0.23],
+  ['NZDUSD', '纽元美元', '0.58201', 0.43],
+];
+const markets = fixtures.map(
+  ([code, name, price, change, category = '外汇', source = 'Dukas', custom = true], id) => ({
+    id,
+    code,
+    name,
+    price,
+    change,
+    category,
+    source,
+    custom,
+    previous: [3, 7, 8].includes(id),
+    delayed: [7, 8].includes(id),
+    capable: custom && source === 'Dukas',
+  }),
+);
+const original = [
+  { id: 1, name: '自选表', items: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] },
+  { id: 2, name: '美股', items: [10, 11, 12] },
+];
+const scenes = {
+  home: ['List', '行情列表'],
+  quick: ['MousePointerClick', '长按品种'],
+  search: ['Search', '添加自选'],
+  manage: ['ListChecks', '整理品种'],
+  groups: ['Folders', '管理分组'],
+};
+const states = {
+  normal: '正常行情',
+  loading: '首次加载',
+  offline: '离线缓存',
+  empty: '空分组',
+  many: '多个分组',
+  conflict: '保存冲突',
+};
+const sorts = ['手动顺序', '涨幅优先', '跌幅优先', '涨跌幅绝对值'];
+let theme = params.get('theme') === 'light' ? 'light' : 'dark',
+  large = params.get('scale') === '150';
+let groups,
+  pins,
+  alerts,
+  current,
+  sort,
+  scene,
+  mode,
+  panel,
+  draft,
+  manageGroup,
+  tab,
+  dirty,
+  multi,
+  selected,
+  focusId,
+  target,
+  query,
+  filters,
+  filterDraft,
+  editId,
+  recent,
+  historyList,
+  scrolls,
+  details,
+  conflict;
+let nextGroup = 3;
+let returnDetail = null;
+const list = (id, source = groups) => source.find((g) => g.id === id);
+const title = (id, source = groups) => list(id, source)?.name || '全部自选';
+const entries = (id, source = groups) =>
+  id ? list(id, source)?.items || [] : [...new Set(source.flatMap((g) => g.items))];
+const membership = (id, source = groups) => source.find((g) => g.items.includes(id));
+const disabledMode = () => ['offline', 'loading'].includes(mode);
+const selectedScene = () =>
+  panel === 'quick' ? 'quick' : scene === 'manage' && tab === 'groups' ? 'groups' : scene;
+function reset(nextMode = 'normal', nextScene = 'home') {
+  groups = structuredClone(original);
+  pins = new Set();
+  alerts = new Set([1]);
+  current = 0;
+  sort = 0;
+  mode = nextMode;
+  scene = 'home';
+  panel = '';
+  draft = null;
+  recent = ['黄金', 'EURUSD', '苹果'];
+  historyList = [13, 1, 16];
+  scrolls = {};
+  details = null;
+  conflict = mode === 'conflict';
+  nextGroup = 3;
+  if (mode === 'empty' || mode === 'many') {
+    const extra =
+      mode === 'many'
+        ? ['日元交叉盘', '指数基金', '贵金属', '数字资产', '近期关注的外汇品种']
+        : ['重点关注'];
+    for (const name of extra) groups.push({ id: nextGroup++, name, items: [] });
+    if (mode === 'empty') current = 3;
+  }
+  if (mode === 'conflict') {
+    startManage('symbols');
+    return;
+  }
+  jump(nextScene);
+}
+function jump(name) {
+  panel = '';
+  details = null;
+  returnDetail = null;
+  draft = null;
+  multi = false;
+  selected = new Set();
+  if (name === 'manage' || name === 'groups') {
+    startManage(name === 'groups' ? 'groups' : 'symbols');
+    return;
+  }
+  scene = name === 'search' ? 'search' : 'home';
+  if (scene === 'search') {
+    query = '';
+    filters = { source: '', category: '' };
+    target = current || groups[0]?.id || 0;
+  }
+  if (name === 'quick') {
+    focusId = entries(current)[0] ?? entries(0)[0];
+    panel = focusId === undefined ? '' : 'quick';
+  }
+  render();
+}
+function startManage(which) {
+  scene = 'manage';
+  panel = '';
+  draft = structuredClone(groups);
+  dirty = false;
+  manageGroup = current || draft[0]?.id || 0;
+  tab = which;
+  multi = false;
+  selected = new Set();
+  render();
+}
+function rail() {
+  const settings = (key, values, active) =>
+    '<div class="rail-toggle">' +
+    values
+      .map(([label, img], i) =>
+        btn(key + ':' + i, label, (img ? icon(img) : '') + label, active === i ? 'current' : ''),
+      )
+      .join('') +
+    '</div>';
+  $('#rail').innerHTML =
+    `<div class="brand"><span class="emblem">${icon('ChartNoAxesCombined')}</span>守望<span>移动端设计 · 方案 A</span></div>
+ <h1>自选行情</h1><p>左右滑动切换分组，轻点查看图表。<br>长按行情行，试试置顶和创建告警。</p>
+ <div class="choices">${Object.entries(scenes)
+   .map(([key, [img, label]]) =>
+     btn(
+       'jump:' + key,
+       label,
+       icon(img) + label + icon('ChevronRight'),
+       selectedScene() === key ? 'current' : '',
+     ),
+   )
+   .join('')}</div>
+ <div class="rail-setting">显示模式${settings(
+   'theme',
+   [
+     ['深色', 'Moon'],
+     ['浅色', 'Sun'],
+   ],
+   Number(theme === 'light'),
+ )}</div>
+ <div class="rail-setting">文字大小${settings('size', [['100%'], ['150%']], Number(large))}</div>
+ <label class="rail-setting">预览状态<select id="states">${Object.entries(states)
+   .map(
+     ([k, v]) => '<option value="' + k + '" ' + (k === mode ? 'selected' : '') + '>' + v + '</option>',
+   )
+   .join('')}</select></label>
+ <footer>模拟数据 · 仅本次预览${btn('reset', '重置', icon('RotateCcw') + '重置')}</footer>`;
+}
+function price(m) {
+  if (!['外汇', '贵金属'].includes(m.category) || m.price.split('.')[1]?.length < 3) return m.price;
+  return (
+    m.price.slice(0, -3) + '<b>' + m.price.slice(-3, -1) + '</b><sup>' + m.price.slice(-1) + '</sup>'
+  );
+}
+const pct = (m) => (m.change > 0 ? '+' : '') + m.change.toFixed(2) + '%';
+const tone = (m) => (m.change > 0 ? 'var(--up)' : 'var(--down)');
+function spark(m, wide = false) {
+  if ([11, 12].includes(m.id))
+    return '<span class="no-curve">' + icon('Activity') + '暂无日内数据</span>';
+  let seed = 317 * (m.id + 1);
+  const random = () => {
+    seed = (seed * 16807) % 2147483647;
+    return seed / 2147483647;
+  };
+  const last = m.previous ? 198 : 163;
+  const points = [0];
+  for (let i = 1; i <= last; i++)
+    points.push(points[i - 1] + (random() - 0.5) * 4.8 + (i % 31 === 0 ? (random() - 0.5) * 13 : 0));
+  const target = Math.sign(m.change) * (10 + Math.min(16, Math.abs(m.change) * 15));
+  const series = points.map((v, i) => v + ((target - points[last]) * i) / last);
+  const low = Math.min(...series),
+    high = Math.max(...series);
+  const y = (v) => +(45 - ((v - low) / (high - low)) * 40).toFixed(2);
+  const path = 'M' + series.map((v, i) => i + ',' + y(v)).join(' L');
+  const id = 'fill' + m.id + (wide ? 'large' : '');
+  const color = m.previous ? 'var(--prev)' : tone(m);
+  return `<svg class="figure" viewBox="0 0 202 50" preserveAspectRatio="none" style="--tone:${color}" role="img" aria-label="${m.previous ? '上一交易时段' : '日内走势'}">
+ <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".24"/><stop offset="1" stop-color="currentColor" stop-opacity=".01"/></linearGradient></defs>
+ <path d="M0 ${y(0)}H202" stroke="var(--muted)" stroke-dasharray="2 3" stroke-width=".8" opacity=".45" vector-effect="non-scaling-stroke"/>
+ <path d="${path}V50H0Z" fill="url(#${id})" stroke="none"/>
+ <path d="${path}" stroke-width="${wide ? 1.7 : 1.25}" vector-effect="non-scaling-stroke"/>
+ ${m.previous || disabledMode() ? '' : '<path d="M' + last + ' ' + y(target) + 'h.01" stroke-width="4.5" vector-effect="non-scaling-stroke"/>'}</svg>`;
+}
+function identity(m, compact = false) {
+  const badge = m.custom ? '<span class="kind">自建</span>' : '';
+  const origin = badge + esc(m.source);
+  const marks =
+    '<span class="indicators">' +
+    (pins.has(m.id) ? icon('Pin') : '') +
+    (alerts.has(m.id) ? icon('Bell') : '') +
+    '</span>';
+  return `<span class="symbol"><span class="code">${m.code}${compact ? marks : ''}</span>
+ ${compact ? '<small>' + m.name + ' · ' + (m.custom ? '自建 ' : '原生 ') + m.source + '</small>' : '<small>' + m.name + '</small><span class="source">' + origin + marks + '</span>'}</span>`;
+}
+function ordered() {
+  const rows = entries(current).map((i) => markets[i]);
+  const rank = (m) => [0, -m.change, m.change, -Math.abs(m.change)][sort];
+  return rows.sort((a, b) => Number(pins.has(b.id)) - Number(pins.has(a.id)) || rank(a) - rank(b));
+}
+function home() {
+  const header = `<header class="headline"><h2>自选</h2>${ib('manage', '管理自选', 'SlidersHorizontal', '', mode === 'loading')}${ib('search', '添加自选', 'Plus', 'plus', disabledMode())}</header>`;
+  const sorting = ib('sort', '临时排序', 'ArrowDownUp', sort ? 'active' : '', disabledMode());
+  const tabs =
+    groups.length > 1
+      ? `<div class="tabs"><div class="strip">${[{ id: 0, name: '全部' }, ...groups].map((g) => btn('group:' + g.id, g.name, esc(g.name) + '<small>' + entries(g.id).length + '</small>', current === g.id ? 'active' : '')).join('')}</div>${groups.length > 3 ? ib('allgroups', '选择分组', 'ChevronDown') : ''}${sorting}</div>`
+      : '';
+  let rows = ordered()
+    .map((m) =>
+      btn(
+        'chart:' + m.id,
+        m.code +
+          ' ' +
+          m.name +
+          ' ' +
+          (m.custom ? '自建' : '原生') +
+          m.source +
+          ' ' +
+          m.price +
+          ' ' +
+          pct(m),
+        identity(m) +
+          spark(m) +
+          `<span class="right" style="--tone:${tone(m)}"><span class="change">${pct(m)}</span><span class="value">${price(m)}</span>${m.delayed ? '<small>延迟 15 分</small>' : ''}</span>`,
+        'quote' + (m.previous ? ' stale' : ''),
+      ),
+    )
+    .join('');
+  if (mode === 'loading')
+    rows = '<div class="ghost"><span></span><span></span><span></span></div>'.repeat(11);
+  if (!rows)
+    rows =
+      '<div class="empty">' +
+      icon('ListPlus') +
+      '<strong>还没有关注品种</strong>' +
+      textBtn('search', '添加自选', 'primary', disabledMode()) +
+      '</div>';
+  const nav = [
+    ['List', '自选', 'home'],
+    ['ChartCandlestick', '图表', 'navchart'],
+    ['ArrowLeftRight', '交易', 'trade'],
+    ['Bell', '告警', 'alarms'],
+    ['Ellipsis', '更多', 'settings'],
+  ];
+  const labels =
+    sort || mode === 'offline'
+      ? '<div class="tools">' +
+        (mode === 'offline' ? '<span class="meta">离线 · 上次行情</span>' : '') +
+        (sort ? btn('manual', '恢复手动顺序', sorts[sort] + icon('X'), 'pill blue') : '') +
+        '</div>'
+      : '';
+  return (
+    (tabs ? header : header.replace('</h2>', '</h2>' + sorting)) +
+    tabs +
+    labels +
+    '<div class="scroll quotes ' +
+    mode +
+    '">' +
+    rows +
+    '</div><nav class="nav">' +
+    nav
+      .map(([img, label, key]) =>
+        btn(key, label, '<span>' + icon(img) + '</span>' + label, key === 'home' ? 'active' : ''),
+      )
+      .join('') +
+    '</nav>'
+  );
+}
+function header(label, actions = '') {
+  return (
+    '<header class="headline inner">' +
+    ib('back', '返回', 'ChevronLeft') +
+    '<h2>' +
+    esc(label) +
+    '</h2>' +
+    actions +
+    '</header>'
+  );
+}
+function resultList() {
+  const term = query.trim().toLowerCase();
+  const matches = markets.filter(
+    (m) =>
+      (!filters.category || m.category === filters.category) &&
+      (!filters.source || m.source === filters.source) &&
+      term
+        .split(/\s+/)
+        .every((t) =>
+          [m.code, m.name, m.category, m.source, m.custom ? '自建' : '原生']
+            .join(' ')
+            .toLowerCase()
+            .includes(t),
+        ),
+  );
+  const idle = !term && !filters.source && !filters.category;
+  if (idle) matches.sort((a, b) => Number(!!membership(a.id)) - Number(!!membership(b.id)));
+  const recentPart =
+    idle && recent.length
+      ? '<h3>最近搜索</h3><div class="chips">' +
+        recent.map((s, i) => textBtn('recent:' + i, s, '')).join('') +
+        '</div>'
+      : '';
+  const row = (m) => {
+    const existing = membership(m.id);
+    return `<div class="cell">${btn('info:' + m.id, m.code + ' 详情', identity(m, true), 'grow')}
+  <div class="side">${existing ? '<small>' + esc(existing.name) + '</small>' : ''}</div>
+  ${ib('add:' + m.id, existing ? '已添加 ' + m.code : '添加 ' + m.code, existing ? 'Check' : 'Plus', 'blue', !!existing)}</div>`;
+  };
+  return (
+    recentPart +
+    (idle && historyList.length
+      ? '<h3>最近浏览</h3>' + box(historyList.map((i) => row(markets[i])).join(''))
+      : '') +
+    '<h3>' +
+    (idle ? '更多品种' : '搜索结果') +
+    '</h3>' +
+    (matches.length
+      ? box(
+          matches
+            .filter((m) => !idle || !historyList.includes(m.id))
+            .map(row)
+            .join(''),
+        )
+      : '<div class="empty">' +
+        icon('SearchX') +
+        '没有符合条件的行情' +
+        textBtn('clearall', '清空搜索与筛选') +
+        '</div>')
+  );
+}
+function searchPage() {
+  const applied = Object.values(filters).filter(Boolean);
+  return (
+    header('添加自选', ib('filter', '筛选', 'ListFilter', applied.length ? 'active' : '')) +
+    `<div class="search pair">${icon('Search')}<input aria-label="搜索品种" id="query" maxlength="90" placeholder="代码、中文名、来源或类别" value="${esc(query)}">${ib('clear', '清空搜索', 'X')}</div>
+ <div class="tools">${btn('target', '选择加入分组', '加入 · ' + esc(list(target)?.name || '自选列表') + icon('ChevronDown'), 'pill')}
+ ${applied.length ? btn('clearfilter', '清除筛选', esc(applied.join(' · ')) + icon('X'), 'pill blue') : ''}</div>
+ <div class="scroll body inner-list" id="results">${resultList()}</div>`
+  );
+}
+function managePage() {
+  const editingGroups = tab === 'groups';
+  const tabButton = (k, label, n) => textBtn('tab:' + k, label + ' ' + n, tab === k ? 'active' : '');
+  const drag = (id, name) =>
+    ib('order:' + id, '排序 ' + name, 'GripVertical', 'grip', mode === 'offline');
+  const symbolRow = (id) => {
+    const m = markets[id];
+    const check = selected.has(id);
+    if (multi)
+      return btn(
+        'select:' + id,
+        m.code,
+        identity(m, true) +
+          '<span class="pick ' +
+          (check ? 'on' : '') +
+          '">' +
+          (check ? icon('Check') : '') +
+          '</span>',
+        'cell edit',
+      );
+    return (
+      '<div class="cell edit" data-order="' +
+      id +
+      '">' +
+      (manageGroup ? drag(id, m.code) : '') +
+      identity(m, true) +
+      ib('edit:' + id, '管理 ' + m.code, 'Ellipsis') +
+      '</div>'
+    );
+  };
+  const groupRow = (g) =>
+    `<div class="cell edit" data-order="${g.id}">${drag(g.id, g.name)}${btn('inside:' + g.id, g.name, '<span class="symbol"><b>' + esc(g.name) + '</b><small>' + g.items.length + ' 个品种</small></span>', 'grow')}${ib('editgroup:' + g.id, '管理 ' + g.name, 'Ellipsis')}</div>`;
+  const ids = entries(manageGroup, draft);
+  const rows = editingGroups ? draft.map(groupRow) : ids.map(symbolRow);
+  const tools = editingGroups
+    ? textBtn('newgroup', '新建分组', 'text-btn', mode === 'offline')
+    : btn('manageTarget', '管理范围', esc(title(manageGroup, draft)) + icon('ChevronDown'), 'pill');
+  const batch = multi
+    ? foot(
+        textBtn('move', '移动到…', 'secondary', !selected.size) +
+          textBtn('remove', manageGroup ? '移出本组' : '移除自选', 'secondary danger', !selected.size),
+      )
+    : '';
+  return (
+    header('管理自选', multi ? textBtn('batch', '取消') : textBtn('save', dirty ? '保存' : '完成')) +
+    '<div class="switcher">' +
+    tabButton('symbols', '品种', ids.length) +
+    tabButton('groups', '分组', draft.length) +
+    '</div>' +
+    '<div class="tools">' +
+    tools +
+    (editingGroups
+      ? ''
+      : multi
+        ? textBtn('selectall', selected.size === ids.length ? '取消全选' : '全选')
+        : textBtn('batch', '多选', 'text-btn', mode === 'offline' || !ids.length)) +
+    '</div>' +
+    '<div class="scroll body">' +
+    (mode === 'offline' ? '<p class="hint">离线 · 仅可查看</p>' : '') +
+    (multi ? '<h3>已选 ' + selected.size + ' 个品种</h3>' : '') +
+    (rows.length ? box(rows.join('')) : '<div class="empty">' + icon('FolderOpen') + '暂无内容</div>') +
+    (dirty ? '<div class="hint">修改将在保存后生效</div>' : '') +
+    '</div>' +
+    batch
+  );
+}
+function detailPage() {
+  const m = markets[focusId];
+  const field = (key, value) =>
+    '<div class="cell line"><span class="muted">' +
+    key +
+    '</span><strong>' +
+    esc(value) +
+    '</strong></div>';
+  const group = membership(m.id);
+  const preview = details === 'chart';
+  return (
+    header(preview ? '行情图表' : '品种详情') +
+    `<div class="scroll body">
+ <div class="hero">${identity(m, true)}<div class="line" style="margin-top:16px"><strong>${price(m)}</strong><span class="change" style="--tone:${tone(m)}">${pct(m)}</span></div>${spark(m, true)}</div>
+ ${preview ? '<p class="hint">分时走势示意 · 正式版打开专业图表</p>' : box(field('行情类别', m.category) + field('行情来源', (m.custom ? '自建 · ' : '原生 · ') + m.source) + field('报价状态', m.delayed ? '延迟 15 分钟' : m.previous ? '上一时段' : '当前时段') + field('所在分组', group?.name || '未添加'))}
+ </div>` +
+    foot(
+      preview
+        ? textBtn('detail', '品种详情', 'secondary')
+        : textBtn('view', '查看图表', 'secondary') +
+            (group
+              ? textBtn('quick:' + m.id, '快捷操作', 'primary')
+              : textBtn('add:' + m.id, '加入自选', 'primary')),
+    )
+  );
+}
+function sheet(heading, body, note = '') {
+  return `<div class="overlay enter"><section class="sheet" role="dialog" aria-modal="true" aria-label="${esc(heading)}">
+ <div class="headline"><div class="grow"><h2>${esc(heading)}</h2>${note ? '<div class="sub">' + esc(note) + '</div>' : ''}</div>${ib('dismiss', '关闭', 'X')}</div>
+ <div class="body scroll">${body}</div></section></div>`;
+}
+function groupChoices(source, key, active, all = false) {
+  return box(
+    [...(all ? [{ id: 0, name: '全部自选', items: entries(0, source) }] : []), ...source]
+      .map((g) =>
+        actRow(key + ':' + g.id, g.id ? 'Folder' : 'Layers', g.name, g.items.length, g.id === active),
+      )
+      .join(''),
+  );
+}
+function chips(key, options) {
+  return (
+    '<div class="chips">' +
+    ['', ...options]
+      .map((item) =>
+        textBtn(key + ':' + item, item || '全部', filterDraft[key] === item ? 'active' : ''),
+      )
+      .join('') +
+    '</div>'
+  );
+}
+function modal() {
+  const m = markets[focusId];
+  const chosen =
+    scene === 'manage' ? manageGroup : scene === 'search' ? membership(focusId)?.id || 0 : current;
+  const source = scene === 'manage' ? draft : groups;
+  const offline = disabledMode();
+  const affected = multi ? [...selected] : [focusId];
+  const countLabel = multi ? affected.length + ' 个品种' : m?.code;
+  const identityLabel = m ? m.name + ' · ' + (m.custom ? '自建 ' : '原生 ') + m.source : '';
+  const confirm = (heading, message, key, label, cls = 'primary') =>
+    sheet(
+      heading,
+      '<p>' +
+        esc(message) +
+        '</p>' +
+        foot(textBtn('dismiss', '取消', 'secondary') + textBtn(key, label, cls)),
+    );
+  switch (panel) {
+    case 'sort':
+      return sheet(
+        '临时排序',
+        box(
+          sorts
+            .map((label, i) =>
+              actRow(
+                'rank:' + i,
+                ['List', 'TrendingUp', 'TrendingDown', 'Activity'][i],
+                label,
+                '',
+                sort === i,
+              ),
+            )
+            .join(''),
+        ),
+        '置顶优先 · 仅影响当前浏览',
+      );
+    case 'allgroups':
+      return sheet(
+        '选择分组',
+        groupChoices(groups, 'group', current, true) + box(actRow('groups', 'Folders', '管理分组')),
+      );
+    case 'manageTarget':
+      return sheet('管理范围', groupChoices(draft, 'scope', manageGroup, true));
+    case 'target':
+      return sheet(
+        '选择加入分组',
+        groups.length
+          ? groupChoices(groups, 'destination', target)
+          : '<p>首次添加时会创建「自选列表」。</p>',
+      );
+    case 'filter':
+      return sheet(
+        '筛选行情',
+        '<h3>来源</h3>' +
+          chips('source', ['Dukas', 'Yahoo', 'OANDA', 'Binance']) +
+          '<h3>分类</h3>' +
+          chips('category', ['外汇', '贵金属', '股票', 'ETF', '加密']) +
+          foot(textBtn('resetfilter', '重置', 'secondary') + textBtn('apply', '应用筛选', 'primary')),
+      );
+    case 'quick':
+      return sheet(
+        m.code,
+        box(
+          actRow('view', 'ChartCandlestick', '查看图表') +
+            actRow(
+              'alert',
+              'BellPlus',
+              '创建告警',
+              m.capable ? '' : '此行情暂不支持',
+              false,
+              false,
+              !m.capable || offline,
+            ) +
+            actRow('detail', 'Info', '品种详情'),
+        ) +
+          box(
+            actRow('pin', 'Pin', pins.has(m.id) ? '取消置顶' : '置顶', '本机') +
+              actRow('move', 'FolderInput', '移动分组', '', false, false, offline || source.length < 2) +
+              actRow(
+                'remove',
+                'MinusCircle',
+                chosen ? '移出本组' : '移除自选',
+                '',
+                false,
+                true,
+                offline,
+              ),
+          ),
+        identityLabel,
+      );
+    case 'alert':
+      return sheet(
+        '创建告警',
+        '<p>已带入 ' +
+          m.code +
+          ' · ' +
+          esc(identityLabel) +
+          '。正式版将进入告警规则编辑器。</p>' +
+          foot(textBtn('dismiss', '返回预览', 'secondary')),
+        '交互示意',
+      );
+    case 'edit':
+      return sheet(
+        m.code,
+        box(
+          actRow('move', 'FolderInput', '移动分组', '', false, false, source.length < 2 || offline) +
+            (manageGroup
+              ? actRow('order:' + m.id, 'ArrowDownUp', '调整顺序', '', false, false, offline)
+              : '') +
+            actRow(
+              'remove',
+              'MinusCircle',
+              manageGroup ? '移出本组' : '移除自选',
+              '',
+              false,
+              true,
+              offline,
+            ),
+        ),
+        identityLabel,
+      );
+    case 'editgroup':
+      return sheet(
+        list(editId, draft).name,
+        box(
+          actRow('inside:' + editId, 'List', '管理组内品种') +
+            actRow('rename', 'Pencil', '重命名', '', false, false, offline) +
+            actRow('order:' + editId, 'ArrowDownUp', '调整顺序', '', false, false, offline) +
+            actRow('delgroup', 'Trash2', '删除分组', '', false, true, offline),
+        ),
+      );
+    case 'order': {
+      const order = tab === 'groups' ? draft.map((g) => g.id) : entries(manageGroup, draft);
+      const at = order.indexOf(editId);
+      return sheet(
+        '调整顺序',
+        box(
+          actRow('up', 'ArrowUp', '上移', '', false, false, at <= 0) +
+            actRow('down', 'ArrowDown', '下移', '', false, false, at === order.length - 1),
+        ),
+        tab === 'groups' ? list(editId, draft).name : markets[editId].code,
+      );
+    }
+    case 'name':
+      return sheet(
+        editId ? '重命名分组' : '新建分组',
+        '<input class="field" id="name" aria-label="分组名称" maxlength="20" placeholder="分组名称，最多 20 字" value="' +
+          esc(list(editId, draft)?.name || '') +
+          '"><div role="alert" class="error"></div>' +
+          foot(textBtn('setname', '完成', 'primary')),
+      );
+    case 'delgroup':
+      return confirm(
+        '删除分组？',
+        '删除「' + list(editId, draft).name + '」后，仅属于该组的品种会保留在「未分组」。',
+        'delete',
+        '删除分组',
+        'secondary danger',
+      );
+    case 'move':
+      return sheet(
+        '移动到',
+        box(
+          source
+            .map((g) =>
+              actRow(
+                'moveto:' + g.id,
+                'Folder',
+                g.name,
+                g.items.length,
+                false,
+                false,
+                affected.every((id) => g.items.includes(id)),
+              ),
+            )
+            .join(''),
+        ),
+        countLabel,
+      );
+    case 'remove':
+      return confirm(
+        chosen ? '移出本组？' : '移除自选？',
+        chosen
+          ? '从「' + title(chosen, source) + '」移出 ' + countLabel + '。仅属于本组的品种将退出自选。'
+          : '从所有分组移除 ' + countLabel + '。已有告警会继续运行。',
+        'removed',
+        '确认移除',
+        'secondary danger',
+      );
+    case 'discard':
+      return confirm(
+        '放弃未保存的修改？',
+        '本次调整的分组和品种顺序会被还原。',
+        'discarded',
+        '放弃修改',
+        'secondary danger',
+      );
+    case 'conflict':
+      return sheet(
+        '自选已在其他窗口修改',
+        '<p>草稿已保留。重新加载会放弃本次修改。</p>' +
+          foot(textBtn('dismiss', '保留草稿', 'secondary') + textBtn('reload', '重新加载', 'primary')),
+      );
+    case 'settings':
+      return sheet(
+        '预览设置',
+        box(
+          actRow('toggletheme', 'SunMoon', '外观', theme === 'dark' ? '深色' : '浅色') +
+            actRow('togglesize', 'Type', '字号', large ? '150%' : '100%') +
+            actRow('state', 'Layers', '预览状态', states[mode]) +
+            actRow('reset', 'RotateCcw', '重置演示'),
+        ),
+        '方案 A · 模拟数据，仅本次预览',
+      );
+    case 'state':
+      return sheet(
+        '预览状态',
+        box(
+          Object.entries(states)
+            .map(([k, v]) => actRow('mode:' + k, 'Layers', v, '', mode === k))
+            .join(''),
+        ),
+      );
+    case 'alarms':
+      return sheet(
+        '已有告警',
+        box(
+          [...alerts]
+            .map((id) => actRow('chart:' + id, 'Bell', markets[id].code, '模拟 · 监控中'))
+            .join(''),
+        ),
+        '预览示意',
+      );
+    case 'trade':
+      return sheet('交易', '<p>这里通往现有交易页。预览中仅体验自选相关操作。</p>');
+    default:
+      return '';
+  }
+}
+const scrollKey = () =>
+  details
+    ? 'detail'
+    : scene === 'home'
+      ? 'home' + current
+      : scene === 'manage'
+        ? tab + manageGroup
+        : 'search';
+function remember() {
+  const area = $('.screen .scroll');
+  if (area) scrolls[area.dataset.key] = area.scrollTop;
+}
+function render() {
+  remember();
+  const oldStrip = $('.strip');
+  const left = oldStrip?.scrollLeft || 0;
+  phone.className = (theme === 'light' ? 'light ' : '') + (large ? 'large' : '');
+  rail();
+  const main = details
+    ? detailPage()
+    : scene === 'manage'
+      ? managePage()
+      : scene === 'search'
+        ? searchPage()
+        : home();
+  phone.innerHTML = '<div class="screen">' + main + '</div>';
+  const area = $('.screen .scroll');
+  area.dataset.key = scrollKey();
+  area.scrollTop = scrolls[scrollKey()] || 0;
+  if ($('.strip')) {
+    $('.strip').scrollLeft = left;
+    $('.strip .active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+  drawModal();
+}
+function drawModal(animate = true) {
+  $('.overlay')?.remove();
+  $('.screen').inert = !!panel;
+  if (panel) {
+    phone.insertAdjacentHTML('beforeend', modal());
+    if (!animate) $('.overlay')?.classList.remove('enter');
+    if (panel === 'name') $('#name').focus();
+  }
+  rail();
+}
+function show(key) {
+  panel = key;
+  drawModal();
+  guardBack();
+}
+function closePanel() {
+  panel = '';
+  drawModal();
+}
+function back() {
+  if (panel) {
+    closePanel();
+    return;
+  }
+  if (details) {
+    details = returnDetail;
+    returnDetail = null;
+    render();
+    return;
+  }
+  if (multi && scene === 'manage') {
+    multi = false;
+    selected.clear();
+    render();
+    return;
+  }
+  if (scene === 'manage' && dirty) {
+    show('discard');
+    return;
+  }
+  if (scene !== 'home') jump('home');
+}
+function rememberQuery() {
+  const term = query?.trim();
+  if (scene === 'search' && term) recent = [term, ...recent.filter((v) => v !== term)].slice(0, 5);
+}
+function refreshResults() {
+  $('#results').innerHTML = resultList();
+  $('#results').scrollTop = 0;
+}
+function reorder(from, to) {
+  const items = tab === 'groups' ? draft : list(manageGroup, draft).items;
+  if (from < 0 || to < 0 || from >= items.length || to >= items.length || from === to) return;
+  const [item] = items.splice(from, 1);
+  items.splice(to, 0, item);
+  dirty = true;
+  panel = '';
+  render();
+}
+function mutateMembership(destination) {
+  const editing = scene === 'manage';
+  const source = editing ? draft : groups;
+  const scope = editing ? manageGroup : scene === 'search' ? membership(focusId)?.id || 0 : current;
+  const ids = editing && multi ? [...selected] : [focusId];
+  for (const g of source) {
+    if (!scope || g.id === scope) g.items = g.items.filter((id) => !ids.includes(id));
+    if (g.id === destination) g.items = [...new Set([...g.items, ...ids])];
+  }
+  if (editing) {
+    multi = false;
+    selected.clear();
+    dirty = true;
+  } else {
+    details = null;
+    pins = new Set([...pins].filter((id) => membership(id)));
+  }
+  panel = '';
+  render();
+}
+function handle(action) {
+  const [key, arg] = action.split(':');
+  const n = Number(arg);
+  switch (key) {
+    case 'jump':
+      if (disabledMode() || mode === 'conflict') return reset('normal', arg);
+      return jump(arg);
+    case 'reset':
+      return reset();
+    case 'mode':
+      return reset(arg);
+    case 'theme':
+      theme = n ? 'light' : 'dark';
+      break;
+    case 'size':
+      large = !!n;
+      break;
+    case 'toggletheme':
+      theme = theme === 'light' ? 'dark' : 'light';
+      break;
+    case 'togglesize':
+      large = !large;
+      break;
+    case 'back':
+      return back();
+    case 'dismiss':
+      return closePanel();
+    case 'home':
+      $('.quotes').scrollTop = 0;
+      return;
+    case 'manage':
+    case 'groups':
+    case 'search':
+      return jump(key);
+    case 'group':
+      current = n;
+      panel = '';
+      break;
+    case 'rank':
+      sort = n;
+      panel = '';
+      break;
+    case 'manual':
+      sort = 0;
+      break;
+    case 'quick':
+    case 'edit':
+      focusId = n;
+      return show(key);
+    case 'editgroup':
+    case 'order':
+      editId = n;
+      return show(key);
+    case 'info':
+    case 'chart':
+      returnDetail = null;
+      focusId = n;
+      rememberQuery();
+      details = key;
+      panel = '';
+      break;
+    case 'navchart':
+      focusId = historyList[0];
+      details = 'chart';
+      break;
+    case 'view':
+    case 'detail': {
+      const next = key === 'view' ? 'chart' : 'info';
+      returnDetail = returnDetail === next ? null : details === next ? returnDetail : details;
+      details = next;
+      panel = '';
+      break;
+    }
+    case 'pin':
+      if (pins.has(focusId)) pins.delete(focusId);
+      else pins.add(focusId);
+      panel = '';
+      break;
+    case 'filter':
+      filterDraft = { ...filters };
+      return show('filter');
+    case 'source':
+    case 'category':
+      filterDraft[key] = arg;
+      return drawModal(false);
+    case 'resetfilter':
+      filterDraft = { source: '', category: '' };
+      return drawModal(false);
+    case 'apply':
+      filters = filterDraft;
+      panel = '';
+      break;
+    case 'clearall':
+      query = '';
+      filters = { category: '', source: '' };
+      break;
+    case 'clearfilter':
+      filters = { category: '', source: '' };
+      break;
+    case 'clear':
+      query = '';
+      $('#query').value = '';
+      $('#query').focus();
+      return refreshResults();
+    case 'recent':
+      query = recent[n];
+      $('#query').value = query;
+      return refreshResults();
+    case 'destination':
+      target = n;
+      panel = '';
+      break;
+    case 'add':
+      if (membership(n)) return;
+      if (!groups.length) {
+        target = nextGroup++;
+        groups.push({ id: target, name: '自选列表', items: [] });
+      }
+      list(target).items.push(n);
+      rememberQuery();
+      break;
+    case 'inside':
+    case 'scope':
+      manageGroup = n;
+      tab = 'symbols';
+      multi = false;
+      selected.clear();
+      panel = '';
+      break;
+    case 'tab':
+      tab = arg;
+      multi = false;
+      selected.clear();
+      break;
+    case 'batch':
+      multi = !multi;
+      selected.clear();
+      break;
+    case 'select':
+      if (selected.has(n)) selected.delete(n);
+      else selected.add(n);
+      break;
+    case 'selectall': {
+      const ids = entries(manageGroup, draft);
+      selected = new Set(selected.size === ids.length ? [] : ids);
+      break;
+    }
+    case 'moveto':
+      return mutateMembership(n);
+    case 'removed':
+      return mutateMembership(null);
+    case 'up':
+    case 'down': {
+      const ids = tab === 'groups' ? draft.map((g) => g.id) : entries(manageGroup, draft);
+      const index = ids.indexOf(editId);
+      return reorder(index, index + (key === 'up' ? -1 : 1));
+    }
+    case 'newgroup':
+      editId = 0;
+      return show('name');
+    case 'rename':
+      return show('name');
+    case 'setname': {
+      const name = $('#name').value.trim();
+      if (
+        !name ||
+        name.length > 20 ||
+        ['全部', '全部自选'].includes(name) ||
+        draft.some((g) => g.id !== editId && g.name === name)
+      ) {
+        $('.error').textContent = '请填写 1–20 字的有效名称，避免重名或使用「全部」。';
+        return;
+      }
+      if (editId) list(editId, draft).name = name;
+      else draft.push({ id: nextGroup++, name, items: [] });
+      panel = '';
+      dirty = true;
+      break;
+    }
+    case 'delete': {
+      const removed = list(editId, draft);
+      draft = draft.filter((g) => g.id !== editId);
+      const lost = removed.items.filter((i) => !membership(i, draft));
+      if (lost.length) {
+        let ungrouped = draft.find((g) => g.name === '未分组');
+        if (!ungrouped) {
+          ungrouped = { id: nextGroup++, name: '未分组', items: [] };
+          draft.push(ungrouped);
+        }
+        ungrouped.items.push(...lost);
+      }
+      if (manageGroup === editId) manageGroup = draft[0]?.id || 0;
+      panel = '';
+      dirty = true;
+      break;
+    }
+    case 'save':
+      if (dirty && conflict) return show('conflict');
+      groups = draft;
+      if (!list(current) || groups.length < 2) current = 0;
+      pins = new Set([...pins].filter((i) => membership(i)));
+      return jump('home');
+    case 'reload':
+      conflict = false;
+      mode = 'normal';
+      return startManage(tab);
+    case 'discarded':
+      return jump('home');
+    default:
+      return show(key);
+  }
+  if (details) {
+    historyList = [focusId, ...historyList.filter((i) => i !== focusId)].slice(0, 4);
+  }
+  render();
+  if (['apply', 'clearfilter', 'clearall'].includes(key)) $('#results').scrollTop = 0;
+}
+let gesture,
+  ignoreClickUntil = 0;
+function clearGesture() {
+  if (!gesture) return;
+  clearTimeout(gesture.timer);
+  if (gesture.drag) {
+    gesture.row.classList.remove('moving');
+    gesture.row.style.transform = '';
+    $('.move-target')?.classList.remove('move-target');
+  }
+  gesture = null;
+}
+phone.addEventListener('pointerdown', (e) => {
+  if (!e.isPrimary || e.button !== 0) return;
+  if (e.target.closest('.sheet .headline') && !e.target.closest('button')) {
+    gesture = { sheet: true, y: e.clientY };
+    return;
+  }
+  const grip = e.target.closest('.grip:not(:disabled)');
+  const row = e.target.closest('.quote');
+  if (!grip && !row) return;
+  clearGesture();
+  const g = (gesture = { x: e.clientX, y: e.clientY, row: grip?.parentElement || row, grip });
+  if (grip) {
+    grip.setPointerCapture(e.pointerId);
+    g.rows = [...g.row.parentElement.children];
+    g.from = g.to = g.rows.indexOf(g.row);
+    g.centers = g.rows.map((item) => {
+      const r = item.getBoundingClientRect();
+      return r.top + r.height / 2;
+    });
+  } else {
+    g.timer = setTimeout(() => {
+      if (gesture !== g) return;
+      ignoreClickUntil = Date.now() + 450;
+      gesture = null;
+      handle('quick:' + row.dataset.act.split(':')[1]);
+    }, 460);
+  }
+});
+phone.addEventListener('pointermove', (e) => {
+  const g = gesture;
+  if (!g) return;
+  if (g.sheet) return;
+  const dy = e.clientY - g.y,
+    dx = e.clientX - g.x;
+  if (Math.abs(dy) + Math.abs(dx) < 8 && !g.drag) return;
+  clearTimeout(g.timer);
+  if (!g.grip) {
+    if (Math.abs(dy) > Math.abs(dx)) clearGesture();
+    return;
+  }
+  g.drag = true;
+  g.row.classList.add('moving');
+  g.row.style.transform = 'translateY(' + dy + 'px)';
+  let nearest = g.from;
+  g.centers.forEach((v, i) => {
+    if (Math.abs(e.clientY - v) < Math.abs(e.clientY - g.centers[nearest])) nearest = i;
+  });
+  g.to = nearest;
+  g.rows.forEach((el, i) => el.classList.toggle('move-target', i === nearest && i !== g.from));
+});
+phone.addEventListener('pointerup', (e) => {
+  const g = gesture;
+  if (!g) return;
+  clearGesture();
+  if (g.sheet) {
+    if (e.clientY - g.y > 55) closePanel();
+    return;
+  }
+  if (g.drag) {
+    ignoreClickUntil = Date.now() + 250;
+    return reorder(g.from, g.to);
+  }
+  const dx = e.clientX - g.x,
+    dy = e.clientY - g.y;
+  if (!g.grip && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+    const ids = [0, ...groups.map((g) => g.id)];
+    const to = ids.indexOf(current) + (dx < 0 ? 1 : -1);
+    ignoreClickUntil = Date.now() + 300;
+    if (groups.length > 1 && ids[to] !== undefined) handle('group:' + ids[to]);
+  }
+});
+phone.addEventListener('pointercancel', clearGesture);
+phone.addEventListener('contextmenu', (e) => {
+  const row = e.target.closest('.quote');
+  if (!row) return;
+  e.preventDefault();
+  clearGesture();
+  if (!panel) handle('quick:' + row.dataset.act.split(':')[1]);
+});
+document.addEventListener('click', (e) => {
+  if (e.target.classList.contains('overlay')) return closePanel();
+  const button = e.target.closest('[data-act]');
+  if (!button || button.disabled) return;
+  if (Date.now() < ignoreClickUntil && button.matches('.quote,.grip')) return;
+  handle(button.dataset.act);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') back();
+  if (e.key === 'Enter' && e.target.id === 'name') handle('setname');
+  if (e.key === 'Enter' && e.target.id === 'query') {
+    rememberQuery();
+    e.target.blur();
+  }
+  if (e.key === ' ' && e.target.matches('.quote')) {
+    e.preventDefault();
+    handle('quick:' + e.target.dataset.act.split(':')[1]);
+  }
+});
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'query') {
+    query = e.target.value;
+    refreshResults();
+  }
+});
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'states') reset(e.target.value);
+});
+// Keep a browser-back step while exploring the full-screen phone preview.
+function guardBack() {
+  if (!history.state?.preview) history.pushState({ preview: true }, '');
+}
+document.addEventListener('click', () => {
+  if (panel || details || scene !== 'home') guardBack();
+});
+window.addEventListener('popstate', () => {
+  if (!panel && !details && scene === 'home') return;
+  back();
+  if (panel || details || scene !== 'home') guardBack();
+});
+reset(
+  Object.hasOwn(states, params.get('state')) ? params.get('state') : 'normal',
+  Object.hasOwn(scenes, params.get('scene')) ? params.get('scene') : 'home',
+);
+if (panel || details || scene !== 'home') guardBack();
+</script>
+</body>
+</html>
