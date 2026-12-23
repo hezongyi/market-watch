@@ -45,6 +45,17 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/mobile/cache.ts','utf
   assert.equal(last.saved.value.value,'other subject');
   assert.equal(last.selected.value,'account-B');
   assert.equal((await cache.lastSnapshots(b.origin,'chart','preferred')).selected,undefined);
+  const loadingProfile=cache.lastProfile(a.origin);
+  const loadingAccount=cache.lastSnapshots(a.origin,'chart','preferred');
+  await cache.expireProfile(a.origin);
+  assert.equal(await loadingProfile,undefined);
+  assert.equal(await loadingAccount,undefined);
+  assert.equal(await cache.lastProfile(a.origin),undefined);
+  assert.equal(await cache.lastSnapshots(a.origin,'chart','preferred'),undefined);
+  assert.equal((await cache.lastProfile(b.origin)).subject,b.subject);
+  await assert.rejects(cache.rememberProfile(other.origin,other.subject,other));
+  const restored=await cache.rememberProfile(other.origin,other.subject);
+  assert.equal((await cache.readSnapshot(restored,'chart')).value.value,'other subject');
   const startup=cache.lastSnapshots(a.origin,'chart','preferred');
   await cache.clearOrigin(a.origin);
   assert.equal(await startup,undefined,'logout fences outstanding startup reads');

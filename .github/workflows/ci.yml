@@ -286,6 +286,7 @@ jobs:
           node tests/mobile-pending.browser.cjs
           node tests/mobile-trading.browser.cjs
           node tests/mobile-entry-modes.browser.cjs
+          MOBILE_OFFLINE_RESTART=1 node tests/mobile-entry-modes.browser.cjs
           MOBILE_REOPEN_ENTRY_ONLY=1 MOBILE_START_RECOVERY=1 node tests/mobile-entry-modes.browser.cjs
           MOBILE_AMENDMENT_ONLY=1 MOBILE_RENEWAL_ONLY=1 node tests/mobile-trading.browser.cjs
           node tests/saved-layout-startup.browser.cjs

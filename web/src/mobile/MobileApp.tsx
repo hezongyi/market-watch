@@ -23,7 +23,7 @@ import {
   readSnapshot,
   writeSnapshot,
   profileFor,
-  invalidateProfile,
+  expireProfile,
   profileActive,
   type Profile,
 } from "./cache";
@@ -253,7 +253,7 @@ export default function MobileApp() {
       if (token !== generation.current || controller.signal.aborted) return;
       if (error instanceof ApiError && error.status === 401) {
         verifiedSubject.current = undefined;
-        invalidateProfile(window.location.origin);
+        void expireProfile(window.location.origin).catch(() => report("会话过期，本机离线身份清除失败"));
         setCsrf("");
         setProfile(undefined);
         setState("login");
@@ -284,7 +284,7 @@ export default function MobileApp() {
       try {
         const origin = window.location.origin;
         const initial = tradingVisible ? await TradingSession.lastSession(origin).catch(()=>undefined) : undefined;
-        const previous = initial?.session.profile ?? await lastProfile(origin);
+        const previous = tradingVisible ? initial?.session.profile : await lastProfile(origin);
         if (active && previous && profileActive(previous)) {
           if (initial?.session.accounts.length) {
             initialTrading.current = initial.session;
@@ -302,7 +302,7 @@ export default function MobileApp() {
     const expire = () => {
       if (signingOut.current) return;
       verifiedSubject.current = undefined;
-      invalidateProfile(window.location.origin);
+      void expireProfile(window.location.origin).catch(() => report("会话过期，本机离线身份清除失败"));
       ++generation.current;
       session.current?.abort();
       setCsrf("");

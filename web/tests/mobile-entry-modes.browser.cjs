@@ -53,7 +53,7 @@ const savedPlanBody = () => ({
   broker_review: {orders: [], history: [], next_steps: [], protection_conflicts: {},
     unresolved_commands: [], quantity_difference: {}},
 });
-let unavailable = false;
+let unavailable = false, sessionState = "online";
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   let raw = '';
@@ -64,6 +64,8 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify(value));
   };
   if (url.pathname.startsWith('/api/')) requests.push({path: url.pathname, query: Object.fromEntries(url.searchParams), method: req.method, body});
+  if (sessionState === "offline" && url.pathname.startsWith("/api/")) return req.socket.destroy();
+  if (sessionState === "expired" && url.pathname === "/api/session") return json({},401);
   if (unavailable && url.pathname.startsWith('/api/trading/')) return json({},503);
   if (freshHoldings && url.pathname.startsWith('/api/trading/')) {
     account.observed_at = account.snapshot.captured_at = Date.now();
@@ -218,7 +220,7 @@ const server = http.createServer(async (req, res) => {
     const overviewTab = page.getByRole('tab', {name: '概览', exact: true});
     const plansTab = page.getByRole('tab', {name: '计划', exact: true});
     const createPlan = page.getByRole('button', {name: '新建交易计划', exact: true});
-    if (process.env.MOBILE_WORKFLOW_CACHE) {
+    if (process.env.MOBILE_WORKFLOW_CACHE || process.env.MOBILE_OFFLINE_RESTART) {
       await expect(overviewTab).toBeVisible();
       await expect(page.getByText('71028456').first()).toBeVisible();
       await page.waitForFunction(()=>new Promise(resolve=>{
@@ -237,6 +239,32 @@ const server = http.createServer(async (req, res) => {
           };
         };
       }));
+      if (process.env.MOBILE_OFFLINE_RESTART) {
+        const login = page.getByRole("button", {name:"登录", exact:true});
+        const accountLabel = page.locator(".trading-account-login").first();
+        const before = requests.length;
+        sessionState = "offline";
+        await page.reload();
+        await expect(accountLabel).toHaveText("71028456");
+        await expect(page.locator(".trading-assets").first()).toHaveAttribute("data-stale", "true");
+        sessionState = "expired";
+        const expired = page.waitForResponse(r=>new URL(r.url()).pathname==="/api/session" && r.status()===401);
+        await page.reload();
+        await expired;
+        await expect(login).toBeVisible();
+        await expect(accountLabel).toHaveCount(0);
+        sessionState = "offline";
+        const disconnected = page.waitForEvent("requestfailed", r=>new URL(r.url()).pathname==="/api/session");
+        await page.reload();
+        await disconnected;
+        await expect(login).toBeVisible();
+        await expect(login).toBeEnabled();
+        await expect(accountLabel).toHaveCount(0);
+        assert(!requests.slice(before).some(r=>r.path.startsWith("/api/trading/") && r.method!=="GET"));
+        assert.deepEqual(errors, []);
+        console.log("Cold offline load and session expiry isolation passed");
+        return;
+      }
       unavailable = true;
       for(let run=0;run<3;run++){
         const samples=[];
