@@ -218,6 +218,12 @@ const server = http.createServer(async (req, res) => {
   try {
     await page.goto(`http://127.0.0.1:${server.address().port}/m/trading`);
     if (process.env.MOBILE_OFFLINE_RESTART) {
+      await page.waitForTimeout(1000);
+      await page.waitForFunction(async () => {
+        const registration = await navigator.serviceWorker.getRegistration("/m/");
+        return registration?.active?.state === "activated";
+      });
+      if (!await page.evaluate(() => !!navigator.serviceWorker.controller)) await page.reload();
       await page.waitForFunction(() => !!navigator.serviceWorker.controller);
     }
     const overviewTab = page.getByRole('tab', {name: '概览', exact: true});
