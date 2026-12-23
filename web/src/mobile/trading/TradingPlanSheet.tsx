@@ -230,7 +230,7 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
   const keys = useRef<Record<string, string>>({});
   async function act(name: string, fn: (key: string) => Promise<unknown>, draftAction = false) {
     if (busy || (draftAction ? draftDisabled : disabled)) return;
-    const action = name + ":" + plan.version;
+    const action = JSON.stringify([name,plan.version,plan.workflow?.control_seq]);
     const key = keys.current[action] ||= crypto.randomUUID();
     setBusy(true); busyChanged?.(true); setError(""); setQuoteNotice("");
     try { await fn(key); delete keys.current[action]; changed(); }
@@ -426,8 +426,9 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
   const canResume = (paused || stopped) && canActivate && !filledEntry;
   const canStop = !terminal && !stopped;
   const actions=plan.workflow?.controls_enabled ? plan.workflow:undefined;
-  const changeControl=(name:string)=>void act(name,async key=>{
-    updated(await trading.workflowControl(accountId,plan,name,key));
+  const scaleRules=plan.approved_spec?.steps.filter(s=>s.condition?.scale) ?? [];
+  const changeControl=(name:string,rule?:string)=>void act(rule?name+"/"+rule:name,async key=>{
+    updated(await trading.workflowControl(accountId,plan,name,key,rule));
   },true);
   return <div className="mobile-trading plan-sheet">
     <MobileSheet open={page === "manage"} title="计划管理" description={accountLabel + " · v" + plan.version}
@@ -445,6 +446,18 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
             {!terminal && !actions.positions && plan.entry_preparation && !actions.entry_cancelled && !stopped &&
               <ManagementRow icon={TriangleAlert} danger title="取消本次入场" hint="按授权撤单，已成交持仓继续管理" disabled={!permits("cancel_entry")||draftDisabled||busy} onClick={()=>changeControl("cancel_entry")}/>}
             {plan.approved_spec?.steps.some(s=>s.condition?.scale) && !terminal && !stopped && actions.add_control!=="stop_add" && <>
+              {!actions.add_control && scaleRules.map((step,index)=>{
+                const id=step.rule_id;
+                const status=id && actions.add_rules?.[id];
+                if(!id || (scaleRules.length===1 && !status))return null;
+                const action=status?"resume_add":"pause_add";
+                return <div key={id}>
+                  <ManagementRow icon={status?Play:Pause} title={`加仓 ${index+1} · ${status==="stop_add"?"已停止":status?"恢复":"暂停"}`}
+                    hint={step.id} disabled={status==="stop_add"||busy||draftDisabled||!permits(action)|| (!!status&&(disabled||paused))}
+                    onClick={()=>changeControl(action,id)}/>
+                  {status!=="stop_add"&&<ManagementRow icon={TriangleAlert} danger title={`停止加仓 ${index+1}`} disabled={busy||draftDisabled||!permits("stop_add")} onClick={()=>changeControl("stop_add",id)}/>}
+                </div>;
+              })}
               <ManagementRow icon={actions.add_control?Play:Pause} title={actions.add_control?"恢复加仓":"暂停加仓"}
                 disabled={busy || draftDisabled || !permits(actions.add_control?"resume_add":"pause_add") || (!!actions.add_control && (disabled || paused))}
                 onClick={()=>changeControl(actions.add_control?"resume_add":"pause_add")}/>

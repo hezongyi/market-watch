@@ -1,4 +1,4 @@
-import { dropSnapshot, lastSnapshots, profileActive, readSnapshot, writeSnapshot, type Profile } from "../cache";
+import { lastProfile, dropSnapshot, lastSnapshots, profileActive, readSnapshot, writeSnapshot, type Profile } from "../cache";
 import { api } from "../../api";
 import { logEvent } from "../logs";
 
@@ -71,7 +71,7 @@ type EntrySummary = {text:string; basis:string; side:string; symbol:string; time
 type AllocationAmounts = { baseline:string; confirmed:string; pending:string; remaining:string; other_closed:string; verified:boolean };
 export type Workflow = {
   actions?:{action:string;available:boolean;reason:string;resolution:string;target:string}[];
-  control_seq:number;controls_enabled:boolean;entry_cancelled:boolean;add_control?:string;phase:string; group:"processing"|"watching"|"ended"; primary_action:string; running:boolean;
+  control_seq:number;controls_enabled:boolean;entry_cancelled:boolean;add_control?:string;add_rules?:Record<string,string>;phase:string; group:"processing"|"watching"|"ended"; primary_action:string; running:boolean;
   as_of:number; last_checked_at?:number|null; ended_at:number|null; reason_code:string; positions:number; remaining:string|null;
   protected:number|null; pending:number; in_flight:string[]; candidate_version:number|null;
   next:{module?:string;trigger_price?:string|null;reference?:string;sl_policy?:string;reason?:string;condition:{kind?:string;threshold?:string;source?:string};action:string;
@@ -115,7 +115,7 @@ type DirectEntry = { enabled: boolean; risk_usd: string; account_risk_usd: strin
   daily_limit: number; used: number; remaining: number; reset_at?: number };
 export type Account = { unknown_commands?:{id:string;plan_id:string;symbol?:string}[]; stop_indicators?:Record<string,string[]>; entry_indicators?:Record<string,string[]>; capture_sources?: Record<string, CaptureSource>; exit_sources?: Record<string, CaptureSource>; generation?: number; equity_risk?: EquityRisk; id: string; display_login?: string; enabled?: boolean; archive_first_year?: number | null; archive_account_ids?: string[]; identity: { broker: string; server: string; login: string; environment: string; currency: string };
   direct_entry?: DirectEntry;
-  page?: { cursor?:string|null;snapshot?:string;counts?:Record<Workflow["group"],number>;positions_total?:number;pending_total?:number;watching_total?:number;orders_total: number; history_total: number; plans_total: number; next_order_offset: number | null; next_history_offset: number | null; next_plan_offset: number | null };
+  page?: { group_cursors?:Record<string,string|null>;cursor?:string|null;snapshot?:string;counts?:Record<Workflow["group"],number>;positions_total?:number;pending_total?:number;watching_total?:number;orders_total: number; history_total: number; plans_total: number; next_order_offset: number | null; next_history_offset: number | null; next_plan_offset: number | null };
   observed_at: number | null; blockers: string[]; plans: Plan[];
   snapshot: { complete?: boolean; equity?: string; balance?: string; free_margin?: string; captured_at?: number;
     ea_online?: boolean; broker_online?: boolean; trading_allowed?: boolean; history_truncated?: boolean; protection_conflicts?: Record<string, unknown>;
@@ -227,8 +227,9 @@ export class TradingSession {
     if(prior){
       const receipt=await api<{found:boolean}>("/trading/requests/lookup",prior);
       if(receipt.found){
+        const latest=await trading.plan(account_id,p.id);
         await clear();
-        return trading.plan(account_id,p.id);
+        return latest;
       }
     }
     this.starting.set(name,request);
@@ -305,6 +306,51 @@ export class TradingSession {
 
 export type PendingAmendment = {draft: Plan; review: AmendmentReview; key: string; routeKey?: string};
 
+// Store only the retry key. A changed review or control sequence is a different intent.
+type PlanRequest={account_id:string;plan_id?:string;idempotency_key:string;[key:string]:unknown};
+async function planWrite<T=Plan>(path:string, body:PlanRequest):Promise<T>{
+  const profile=await lastProfile(window.location.origin);
+  if(!profile)throw Error("请先核对登录状态");
+  const intent=JSON.stringify([profile.subject,path,{...body,idempotency_key:undefined}]);
+  const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(intent));
+  const name="oms-write/"+Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,"0")).join("");
+  async function recover(planId?:string,commandId?:string):Promise<T>{
+    if(path==="/trading/portion-retry" && commandId)return {command_id:commandId} as T;
+    if(!planId)throw Error("请刷新计划核对操作结果");
+    const latest=await trading.plan(body.account_id,planId);
+    if((body.control==="stop_management" || body.control==="pause_entries") && latest.state==="active")
+      throw Error("原请求已处理，计划随后恢复值守，请刷新后重新核对");
+    return latest as T;
+  }
+  async function send(){
+    if(!profile || !profileActive(profile))throw Error("会话已结束");
+    const prior=(await readSnapshot<string>(profile,name))?.value;
+    const request={...body,idempotency_key:prior || body.idempotency_key};
+    const clear=()=>dropSnapshot(profile,name).catch(()=>{});
+    if(prior){
+      const receipt=await api<{found:boolean;plan_id:string;command_id?:string}>("/trading/requests/lookup",request);
+      if(receipt.found){
+        const latest=await recover(receipt.plan_id,receipt.command_id);
+        await clear();
+        return latest;
+      }
+    }
+    await writeSnapshot(profile,name,request.idempotency_key);
+    if(!profileActive(profile))throw Error("会话已结束");
+    try{
+      const result=await api<T>(path,request);
+      const ids=result as {id?:string;command_id?:string};
+      const latest=prior?await recover(body.plan_id??ids.id,ids.command_id):result;
+      await clear();
+      return latest;
+    }catch(error){
+      if([409,422].includes((error as {status:number}).status))await clear();
+      throw error;
+    }
+  }
+  return navigator.locks ? navigator.locks.request(name,send) : send();
+}
+
 export const trading = {
   history: (accountId: string, period: EquityPeriod, year: number, signal: AbortSignal, accountIds?: string[]) => {
     const query = new URLSearchParams({ account_id: accountIds?.[0] ?? accountId, period, year: String(year), granularity: "day" });
@@ -324,7 +370,7 @@ export const trading = {
   plan: (account: string, plan: string, signal?: AbortSignal) => api<Plan>(`/trading/plans/${encodeURIComponent(plan)}?account_id=${encodeURIComponent(account)}`, undefined, signal),
   templates: (account_id:string,cursor:number) => api<{items:Recipe[];next_cursor:number|null}>(`/trading/templates?${new URLSearchParams({account_id,cursor:String(cursor)})}`),
   saveTemplate: (body:unknown) => api<Recipe>("/trading/templates",body),
-  save: (body: unknown) => api<Plan>("/trading/plans", body),
+  save: (body: unknown) => planWrite("/trading/plans", body as PlanRequest),
   directOpenState: (account_id: string, pending: {key: string; observedAt: number} | undefined, signal: AbortSignal) =>
     api<DirectOpenState>(`/trading/direct-open?${new URLSearchParams({ account_id, ...(pending ? {
       request_key: pending.key, quote_observed_at: String(pending.observedAt),
@@ -333,7 +379,7 @@ export const trading = {
     review: {price: string; observed_at: number; rule_version: string; lots: string} }) =>
     api<Command>("/trading/direct-open", { account_id, ...body }, AbortSignal.timeout(10_000)),
   refreshEntry: (account_id: string, plan: Plan, idempotency_key: string) =>
-    api<Plan>(`/trading/plans/${encodeURIComponent(plan.id)}/refresh-entry`, {
+    planWrite(`/trading/plans/${encodeURIComponent(plan.id)}/refresh-entry`, {
       account_id, plan_id: plan.id, version: plan.version, idempotency_key,
     }),
   preview: (account_id: string, plan_id: string) => api<ManualImpact & { issues: string[]; steps?: {check?: {target?: Watch}; error?: {message?: string}}[] }>("/trading/preview", { account_id, plan_id }),
@@ -341,31 +387,31 @@ export const trading = {
   reviewRelease: (account_id:string, plan_id:string) =>
     api<ReleaseReview>(`/trading/plans/${encodeURIComponent(plan_id)}/release/preview`, {account_id,plan_id}),
   release: (account_id:string, plan:Plan, review_digest:string, idempotency_key:string) =>
-    api<Plan>(`/trading/plans/${encodeURIComponent(plan.id)}/release`, {account_id,plan_id:plan.id,version:plan.version,
+    planWrite(`/trading/plans/${encodeURIComponent(plan.id)}/release`, {account_id,plan_id:plan.id,version:plan.version,
       digest:plan.digest,review_digest,idempotency_key}),
   apply: (account_id: string, p: Plan, review_digest: string, key: string,confirm_entry?:boolean) =>
-    api<Plan>(`/trading/plans/${encodeURIComponent(p.id)}/apply`, { account_id, plan_id: p.id, version: p.version,
+    planWrite(`/trading/plans/${encodeURIComponent(p.id)}/apply`, { account_id, plan_id: p.id, version: p.version,
       confirm_entry,approved_version: p.approved_version ?? 0, digest: p.digest, review_digest, idempotency_key: key }),
   previewEntry: (account_id: string, plan_id: string) =>
     api<{activation?:Activation;exit_queue?:AmendmentReview["exit_queue"];plan_id: string; version: number; digest: string; issues: string[]; next_close?: number; split_budget?:SplitBudget; steps?: {lots?:string; worst_risk?:string; estimated_at?:number; reference_end?:number; estimate_unavailable?:string; error?: {message: string}}[]}>("/trading/preview-entry", {account_id, plan_id}),
   approveEntry: (account_id: string, p: Plan, idempotency_key: string) =>
-    api<Plan>("/trading/approve-entry", {control_seq:p.approved_version?p.workflow?.control_seq:undefined,account_id, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key}),
+    planWrite("/trading/approve-entry", {control_seq:p.approved_version?p.workflow?.control_seq:undefined,account_id, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key}),
   reviewPortion:(account_id:string,p:Plan,step_id:string,command_id:string)=>api<PortionReview>("/trading/portion-review",
     {account_id,plan_id:p.id,version:p.version,step_id,command_id}),
   retryPortion:(account_id:string,{plan_id,version,step_id,command_id,deadline,price,digest}:PortionReview,idempotency_key:string)=>
-    api<{command_id:string}>("/trading/portion-retry",{account_id,plan_id,version,step_id,command_id,deadline,price,digest,idempotency_key}),
-  approve: (account_id: string, p: Plan, key: string,impact_digest?:string) => api<Plan>("/trading/approve", { account_id,impact_digest, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key: key }),
+    planWrite<{command_id:string}>("/trading/portion-retry",{account_id,plan_id,version,step_id,command_id,deadline,price,digest,idempotency_key}),
+  approve: (account_id: string, p: Plan, key: string,impact_digest?:string) => planWrite("/trading/approve", { account_id,impact_digest, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key: key }),
   submit: (account_id: string, p: Plan, step_id: string, key: string) => api<Command>("/trading/commands", { account_id, plan_id: p.id, version: p.approved_version || p.version, step_id, idempotency_key: key }),
-  workflowControl:(account_id:string,p:Plan,control:string,idempotency_key:string)=>api<Plan>("/trading/control",{
+  workflowControl:(account_id:string,p:Plan,control:string,idempotency_key:string,rule_id?:string)=>planWrite("/trading/control",{
     account_id,plan_id:p.id,version:p.version,approved_version:p.approved_version,control_seq:p.workflow?.control_seq,
-    control,idempotency_key}),
-  control: (account_id: string, p: Plan, control: string, key: string, archive_reason?: "reviewed" | "voided") => api<Plan>("/trading/control", {
+    control,rule_id,idempotency_key}),
+  control: (account_id: string, p: Plan, control: string, key: string, archive_reason?: "reviewed" | "voided") => planWrite("/trading/control", {
     account_id, plan_id: p.id, version: control === "archive" ? p.approved_version ?? p.version : p.approved_version,
-    control_seq:control==="activate" && p.workflow?.control_seq?p.workflow.control_seq:undefined,control, archive_reason, idempotency_key: key }),
+    control_seq:control==="archive"?undefined:p.workflow?.control_seq,control, archive_reason, idempotency_key: key }),
   state: (account_id: string, offset: string, value: number, signal?: AbortSignal) => api<Account>(`/trading/state?account_id=${encodeURIComponent(account_id)}&${offset}=${value}`, undefined, signal),
-  workflowPage:(account_id:string,cursor:string,signal:AbortSignal)=>
+  workflowPage:(account_id:string,cursor:string,signal:AbortSignal,group?:string)=>
     api<{plans:Plan[];page:{cursor:string|null;snapshot:string}}>(
-      `/trading/plans/summary?account_id=${encodeURIComponent(account_id)}&cursor=${encodeURIComponent(cursor)}&limit=50`,undefined,signal),
+      `/trading/plans/summary?account_id=${encodeURIComponent(account_id)}&cursor=${encodeURIComponent(cursor)}&limit=50${group?"&group="+encodeURIComponent(group):""}`,undefined,signal),
   planPage: (account_id: string, offset: number, signal?: AbortSignal) =>
     api<{account_id: string; plans: Plan[]; page: Pick<NonNullable<Account["page"]>, "plans_total" | "next_plan_offset" | "watching_total">}>(
       `/trading/plans?account_id=${encodeURIComponent(account_id)}&plan_offset=${offset}`, undefined, signal),
@@ -409,7 +455,7 @@ export type AmendmentReview = {
     source:string;max_spread:string;max_deviation:string}[]};
   group_external?:boolean;
   issues: string[]; digest: string; review_digest: string; version: number; approved_version: number|null;
-  holdings?: Record<string,{ticket:string;lots:string;sl:string;tp:string;entry:string;basis:string;initial_sl:string|null;
+  holdings?: Record<string,{fill_guard?:{version:number;state:{protection_retry?:string}};ticket:string;lots:string;sl:string;tp:string;entry:string;basis:string;initial_sl:string|null;
     from_plan:string|null;prior:{step_id:string;state:string;module?:string;group_exit?:boolean;targets?:ExitProgress[]}[];issue?:string}>;
   ticket: string; lots: string; entry: string; initial_sl: string; immediate: string[];
   removed?: string[];

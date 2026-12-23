@@ -7,7 +7,7 @@ import type { Plan } from "./trading";
 const icons = { unknown: SearchCheck, review: SearchCheck, blocked: CircleAlert, draft: FilePenLine, waiting: Clock3,
   protect: ShieldCheck, paused: CirclePause, ended: CircleCheck };
 
-export default function TradingPlanList({ plans, counts, attentionPlanIds = new Set<string>(), countReady = true, open }: { plans: Plan[]; counts?:Record<"processing"|"watching"|"ended",number>; attentionPlanIds?: Set<string>; countReady?: boolean; open(plan: Plan): void }) {
+export default function TradingPlanList({ plans, counts, cursors, attentionPlanIds = new Set<string>(), countReady = true, open }: { plans: Plan[]; cursors?:Record<string,string|null>;counts?:Record<"processing"|"watching"|"ended",number>; attentionPlanIds?: Set<string>; countReady?: boolean; open(plan: Plan): void }) {
   const rows = plans.map(plan => ({ plan, ...(!plan.workflow && attentionPlanIds.has(plan.id)
     ? {group:"attention" as const,tone:"review" as const,label:"待核对",detail:"核对券商订单和保护"}
     : planPresentation(plan)) }));
@@ -39,7 +39,8 @@ export default function TradingPlanList({ plans, counts, attentionPlanIds = new 
         <span className="sr-only">{p.spec.title}</span>
       </Button>;
     });
-    return <section data-trading-group={group} className="plan-group"><h3>{title} <small>{counts?.[group==="watch"?"watching":group==="attention"?"processing":"ended"] ?? (countReady ? items.length : "…")}</small></h3>{content}</section>;
+    const scope=group==="watch"?"watching":group==="attention"?"processing":"ended";
+    return <section data-trading-group={group} className="plan-group"><h3>{title} <small>{counts?.[group==="watch"?"watching":group==="attention"?"processing":"ended"] ?? (countReady ? items.length : "…")}</small></h3>{content}{cursors?.[scope]&&<div data-plan-page={scope} aria-hidden="true"/>}</section>;
   }
   return <div className="plan-list">
     {section("attention", "需要处理")}

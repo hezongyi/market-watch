@@ -241,7 +241,7 @@ export default function PlanAdjustment({ focusModule, footer,plan, accountId, ac
         {review.steps.filter(s => s.state === "immediate").map(s =>
           <p key={s.step_id}>{s.module === "protection" ? "收紧至 "+price(s.stop || review.entry) : "平仓 "+s.lots+" 手"}</p>)}
         {review.holdings ? Object.entries(review.holdings).map(([alias,h])=>
-          <p key={alias}>#{h.ticket} · 余仓 {price(h.lots)} 手 · SL {price(h.sl)} · TP {price(h.tp)}</p>)
+          <p key={alias}>#{h.ticket} · 余仓 {price(h.lots)} 手 · SL {price(h.sl)} · TP {price(h.tp)}{h.fill_guard && <small> · 继承 v{h.fill_guard.version} 成交柱一次保护{h.fill_guard.state.protection_retry?"（重新授权）":""}</small>}</p>)
           : <p>#{review.ticket} · 余仓 {price(review.lots)} 手 · 已成交入场不会重复执行</p>}</ReviewNotice>}
       {review && plan.approved_spec && <AmendmentChanges before={plan.approved_spec} after={draft.spec}/>}
       <ExitQueueReview queue={review?.exit_queue}/>

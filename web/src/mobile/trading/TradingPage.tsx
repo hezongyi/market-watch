@@ -278,7 +278,16 @@ export default function TradingPage({ online, target, session, openChart }: { on
           const prior=session.accounts.find(a=>a.id===id);
           // Revalidate already visible pages without retaining deleted or archived rows.
           if(prior && prior.page?.snapshot===detail.page.snapshot) {
-            while(detail.page.cursor && detail.plans.length<prior.plans.length) {
+            if(detail.page.group_cursors){
+              for(const group of Object.keys(detail.page.group_cursors)){
+                const count=(plans:Plan[])=>plans.filter(p=>p.workflow?.group===group).length;
+                while(detail.page.group_cursors[group] && count(detail.plans)<count(prior.plans)){
+                  const more=await trading.workflowPage(id,detail.page.group_cursors[group]!,controller.signal,group);
+                  detail.plans.push(...more.plans);
+                  detail.page.group_cursors[group]=more.page.cursor;
+                }
+              }
+            }else while(detail.page.cursor && detail.plans.length<prior.plans.length) {
               const more=await trading.workflowPage(id,detail.page.cursor,controller.signal);
               detail.plans.push(...more.plans);
               detail.page.cursor=more.page.cursor;
@@ -353,16 +362,23 @@ export default function TradingPage({ online, target, session, openChart }: { on
   }, [freshnessAt]);
   const stale = !archived && (!online || !verifiedRead || !freshnessAt || freshnessCheckAt > freshnessAt + 15_000);
   useEffect(()=>{
+    const groups=account?.page?.group_cursors;
     const cursor=account?.page?.cursor, node=pageEnd.current;
     if(!node || !cursor || !account || !online || tab!=="plans" || routeAccount) return;
     const controller=new AbortController();
     const observer=new IntersectionObserver(entries=>{
-      if(!entries.some(e=>e.isIntersecting))return;
+      const target=entries.find(e=>e.isIntersecting)?.target;
+      if(!target)return;
+      const group=target.getAttribute("data-plan-page") || undefined;
+      const mark=group?groups?.[group]:cursor;
+      if(!mark)return;
       observer.disconnect();
-      trading.workflowPage(account.id,cursor,controller.signal).then(more=>{
+      trading.workflowPage(account.id,mark,controller.signal,group).then(more=>{
         if(controller.signal.aborted)return;
-        const append=(prior:Account[])=>prior.map(a=>a.id===account.id && a.page?.cursor===cursor
-          ? {...a, plans:[...a.plans,...more.plans],page:{...a.page,cursor:more.page.cursor}}:a);
+        const append=(prior:Account[])=>prior.map(a=>a.id===account.id && a.page?.cursor===cursor &&
+          (!group || a.page.group_cursors?.[group]===mark)
+          ? {...a, plans:[...a.plans,...more.plans],page:{...a.page,...(group?
+            {group_cursors:{...a.page.group_cursors,[group]:more.page.cursor}}:{cursor:more.page.cursor})}}:a);
         session.accounts=append(session.accounts);
         setAccounts(append);
       }).catch(error=>{
@@ -372,7 +388,8 @@ export default function TradingPage({ online, target, session, openChart }: { on
         }
       });
     },{root:surface.current,rootMargin:"250px"});
-    observer.observe(node);
+    if(groups)surface.current?.querySelectorAll("[data-plan-page]").forEach(el=>observer.observe(el));
+    else observer.observe(node);
     return ()=>{observer.disconnect();controller.abort();};
   },[account,online,tab,routeAccount]);
   const enabled = !!account && executionEnabled(account);
@@ -503,7 +520,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
           {!account.plans.length && (account.archive_account_ids ? <p className="trading-empty">全部归档视图提供历史订单和盈亏统计。</p> :
             <div className="empty trading-plan-empty" role="status"><CircleCheck size={28} aria-hidden="true" /><h3>暂无交易计划</h3></div>)}
           {!!account.plans.length && <TradingPlanList plans={account.plans} attentionPlanIds={protectionAttentionPlanIds}
-            counts={account.page?.counts} countReady={planPagesCache.current?.accountId === account.id && planPagesCache.current.refresh === refresh}
+            cursors={account.page?.group_cursors} counts={account.page?.counts} countReady={planPagesCache.current?.accountId === account.id && planPagesCache.current.refresh === refresh}
             open={plan => pushPlan(plan.id, "main", undefined, plan)} />}
           {account.page?.cursor && <div ref={pageEnd} aria-hidden="true" />}
         </TabsContent>

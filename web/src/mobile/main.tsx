@@ -1,3 +1,4 @@
+import { TradingSession } from "./trading/trading";
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { createBrowserRouter, RouterProvider } from "react-router-dom";
@@ -16,7 +17,9 @@ import "./logs.css";
 import "./alerts-controls.css";
 import "./trading/trading.css";
 
-const router = createBrowserRouter([{ path: "*", element: <MobileApp /> }], { basename: "/m" });
+const startup = location.pathname === "/m/trading"
+  ? TradingSession.lastSession(location.origin).catch(()=>undefined) : undefined;
+const router = createBrowserRouter([{ path: "*", element: <MobileApp startup={startup} /> }], { basename: "/m" });
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

@@ -32,6 +32,8 @@ export default function PlanHistoryPanel({surface,account,filters,active,online,
   dateQuery.delete("group");
   const serial=new URLSearchParams(dateQuery); serial.set("account_id",account.id);
   const [includeVoided,setIncludeVoided]=useState(false);
+  const [outcome,setOutcome]=useState("");
+  if(outcome)serial.set("outcome",outcome);
   if(includeVoided) serial.set("include_voided","true");
   const scope=serial.toString();
   const sentinel=useRef<HTMLDivElement>(null);
@@ -77,7 +79,13 @@ export default function PlanHistoryPanel({surface,account,filters,active,online,
   },[active,online,loading,error,next,cursor,surface]);
   const coverage=result?.coverage;
   return <section className="plan-history-panel" aria-label="按计划查看历史">
-    <Button variant="ghost" size="sm" aria-pressed={includeVoided} onClick={()=>setIncludeVoided(!includeVoided)}>{includeVoided?"隐藏已作废":"包含已作废"}</Button>
+    <select className="rounded-lg bg-transparent px-2 py-1 text-sm" aria-label="计划结局" value={outcome} onChange={e=>setOutcome(e.target.value)}>
+      <option value="">全部结局</option><option value="closed">已平仓</option>
+      <option value="unfilled">未成交</option><option value="cancelled">已取消</option>
+      <option value="rejected">券商拒绝</option><option value="transferred">已转交</option>
+      <option value="released">已解除管理</option><option value="voided">已作废</option>
+    </select>
+    {!outcome&&<Button variant="ghost" size="sm" aria-pressed={includeVoided} onClick={()=>setIncludeVoided(!includeVoided)}>{includeVoided?"隐藏已作废":"包含已作废"}</Button>}
     {coverage&&<>
       <div className="archive-realized" role="status">
         <span><b>已关联净盈亏</b><small>{coverage.plans_with_linked_orders} 个计划 · {coverage.linked_orders} 笔</small></span>

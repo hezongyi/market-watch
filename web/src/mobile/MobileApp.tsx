@@ -61,7 +61,7 @@ const pages = [
   { path: "/alerts", label: "告警", Icon: Bell },
   { path: "/more", label: "更多", Icon: Ellipsis },
 ];
-export default function MobileApp() {
+export default function MobileApp({startup}: {startup?:ReturnType<typeof TradingSession.lastSession>} = {}) {
   const navigate = useNavigate(),
     location = useLocation();
   const [profile, setProfile] = useState<Profile>(),
@@ -76,6 +76,16 @@ export default function MobileApp() {
   const [checking, setChecking] = useState(false);
   const [symbol, setSymbol] = useState("");
   const tradingVisible = location.pathname === "/trading" || !!readPlanRoute(location.pathname);
+  // Mount unrelated tabs after the cached trading view has painted. Once
+  // mounted keep them alive to preserve their scroll and selection state.
+  const [backgroundReady, setBackgroundReady] = useState(!tradingVisible);
+  useEffect(()=>{
+    if(backgroundReady || !profile)return;
+    if(!tradingVisible){setBackgroundReady(true);return;}
+    let second=0;
+    const first=requestAnimationFrame(()=>{second=requestAnimationFrame(()=>setBackgroundReady(true));});
+    return ()=>{ cancelAnimationFrame(first); cancelAnimationFrame(second); };
+  },[tradingVisible,profile,backgroundReady]);
   const eventId = location.pathname === "/chart" ? new URLSearchParams(location.search).get("event") : null;
   const [eventTarget, setEventTarget] = useState<AlertChartTarget>();
   const [eventError, setEventError] = useState("");
@@ -283,7 +293,7 @@ export default function MobileApp() {
     void (async () => {
       try {
         const origin = window.location.origin;
-        const initial = tradingVisible ? await TradingSession.lastSession(origin).catch(()=>undefined) : undefined;
+        const initial = tradingVisible ? await (startup ?? TradingSession.lastSession(origin)).catch(()=>undefined) : undefined;
         const previous = tradingVisible ? initial?.session.profile : await lastProfile(origin);
         if (active && previous && profileActive(previous)) {
           if (initial?.session.accounts.length) {
@@ -292,7 +302,8 @@ export default function MobileApp() {
             if (initial.theme === "light" || initial.theme === "dark") setTheme(initial.theme);
           }
           setProfile(previous);
-          await restore(previous, () => active && profileActive(previous));
+          if(!initial?.session.accounts.length)await restore(previous, () => active && profileActive(previous));
+          else void restore(previous, () => active && profileActive(previous)).catch(()=>report("本机缓存暂不可用"));
         }
       } catch {
         if (active) report("本机缓存暂不可用");
@@ -616,7 +627,7 @@ export default function MobileApp() {
                   从自选或自建行情中选择。
                 </ChartEmpty>
               )}
-            {profile && (
+            {profile && (backgroundReady || !tradingVisible) && (
               <WatchPage
                 firstSymbol={setFirstWatchSymbol}
                 profile={profile}
@@ -631,7 +642,7 @@ export default function MobileApp() {
                 }
               />
             )}
-            {profile && (
+            {profile && (backgroundReady || !tradingVisible) && (
               <DataPage
                 returnToMore={returnToMore}
                 profile={profile}
@@ -645,7 +656,7 @@ export default function MobileApp() {
                 }
               />
             )}
-            {profile && (
+            {profile && (backgroundReady || !tradingVisible) && (
               <AlertsPage
                 key={profile.origin + profile.subject}
                 profile={profile}
@@ -666,7 +677,7 @@ export default function MobileApp() {
               <TradingPage key={JSON.stringify([profile.origin, profile.subject, profile.generation])}
                 session={tradingSession} openChart={openTradeChart} online={state === "online" && verified && tradingVisible} target={new URLSearchParams(location.search)} /></div>
             )}
-            {profile && (
+            {profile && (backgroundReady || !tradingVisible) && (
               <MorePage
                 key={JSON.stringify([profile.origin, profile.subject, profile.generation])}
                 recordsOpen={records}

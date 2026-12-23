@@ -622,7 +622,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
         {step.scope_change.reference && <> · 参考 #{step.scope_change.reference}</>}
       </p>)}
       {Object.entries(review.holdings!).map(([alias,h])=><section className="handoff-review-item" key={alias}>
-        <strong>#{h.ticket} · {price(h.lots)} 手</strong>
+        <strong>#{h.ticket} · {price(h.lots)} 手</strong>{h.fill_guard && <small> · 继承 v{h.fill_guard.version} 成交柱一次保护{h.fill_guard.state.protection_retry?"（重新授权）":""}</small>}
         <p>{h.from_plan===draft?.id?"当前计划持仓 · 规则沿用":label(h.from_plan)+" → "+draft?.spec.title}</p>
         <p>SL {price(h.sl)} · TP {Number(h.tp)?price(h.tp):"未设"}</p>
         <p>{h.basis==="specified"?"手填原始止损":h.basis==="entry"?"初始止损":"接管止损"} {h.initial_sl?price(h.initial_sl):"未知"}</p>

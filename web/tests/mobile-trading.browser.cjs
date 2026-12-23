@@ -204,6 +204,11 @@ const server = http.createServer(async (req, res) => {
  const url = new URL(req.url, 'http://localhost'); let raw = ''; for await (const c of req) raw += c;
  const json = (v, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)); };
  if (url.pathname.startsWith('/api/')) requests.push({ path: url.pathname, query: {...Object.fromEntries(url.searchParams), account_ids:url.searchParams.getAll('account_ids')}, method: req.method, body: raw ? JSON.parse(raw) : undefined });
+ if(url.pathname==='/api/trading/requests/lookup'){
+  const found=!!amendmentRequest && !process.env.MOBILE_AMENDMENT_CONFLICT;
+  if(amendmentRequest)assert.deepEqual(JSON.parse(raw),JSON.parse(amendmentRequest));
+  return json({found,plan_id:found?plan.id:undefined});
+ }
  if(process.env.MOBILE_TEMPLATE_SOURCE && url.pathname==='/api/trading/templates'){
    if(!raw)return json({items:[],next_cursor:null});
    const saved=JSON.parse(raw);
@@ -1704,7 +1709,8 @@ const server = http.createServer(async (req, res) => {
    }
    await expect.poll(()=>plan.approved_version).toBe(4);
    await expect(dialog().locator('.plan-amend')).toHaveCount(0);
-   assert.equal(requests.filter(r=>r.path.endsWith('/apply')).length,2);
+   assert.equal(requests.filter(r=>r.path.endsWith('/apply')).length,1);
+   assert.equal(requests.filter(r=>r.path.endsWith('/requests/lookup')).length,1);
    assert.deepEqual(errors,[]);
    console.log('Mobile amendment passed');
    return;

@@ -226,7 +226,7 @@ const server = http.createServer(async (req, res) => {
     if (process.env.MOBILE_WORKFLOW_CACHE || process.env.MOBILE_OFFLINE_RESTART) {
       await expect(overviewTab).toBeVisible();
       await expect(page.getByText('71028456').first()).toBeVisible();
-      await page.waitForFunction(()=>new Promise(resolve=>{
+      await expect.poll(()=>page.evaluate(()=>new Promise(resolve=>{
         const req=indexedDB.open("mw-mobile");
         req.onerror=()=>resolve(false);
         req.onsuccess=()=>{
@@ -241,8 +241,8 @@ const server = http.createServer(async (req, res) => {
               JSON.stringify(values.result[i]).includes("71028456")));
           };
         };
-      }));
-      if (process.env.MOBILE_OFFLINE_RESTART) {
+      }))).toBe(true);
+      if (process.env.MOBILE_OFFLINE_RESTART && !process.env.MOBILE_WORKFLOW_CACHE) {
         const login = page.getByRole("button", {name:"登录", exact:true});
         const accountLabel = page.locator(".trading-account-login").first();
         const before = requests.length;
@@ -271,7 +271,12 @@ const server = http.createServer(async (req, res) => {
         console.log("Cold offline load and session expiry isolation passed");
         return;
       }
-      unavailable = true;
+      unavailable = !process.env.MOBILE_OFFLINE_RESTART;
+      const installed = !!process.env.MOBILE_OFFLINE_RESTART;
+      if (installed) {
+        sessionState = "offline";
+        await context.setOffline(true);
+      }
       for(let run=0;run<3;run++){
         const samples=[];
         for(let i=0;i<Number(process.env.MOBILE_WORKFLOW_CACHE);i++){
@@ -279,7 +284,10 @@ const server = http.createServer(async (req, res) => {
           if (switchTab) {
             await page.getByRole('link',{name:'更多',exact:true}).click();
             await expect(overviewTab).toHaveCount(0);
-          } else await page.reload({waitUntil:'commit'});
+          } else {
+            const response = await page.reload();
+            if (installed) assert(response.fromServiceWorker());
+          }
           samples.push(await page.evaluate(async switchTab=>{
             const start=switchTab ? performance.now() : 0;
             if(switchTab) document.querySelector('a[href="/m/trading"]').click();
@@ -290,6 +298,9 @@ const server = http.createServer(async (req, res) => {
             await new Promise(requestAnimationFrame);
             return performance.now()-start;
           },switchTab));
+          if (installed) {
+            await expect(page.locator(".trading-assets").first()).toHaveAttribute("data-stale","true");
+          }
         }
         samples.sort((a,b)=>a-b);
         console.log('cache ms',samples.length,samples[Math.floor(samples.length/2)],samples[Math.ceil(samples.length*.95)-1],samples.at(-1));
