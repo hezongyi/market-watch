@@ -68,7 +68,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify(value));
   };
-  if(process.env.WATCH_A && ['/api/advanced-charts/preferences','/api/chart-alerts/page','/api/market-data/quotes','/api/market-data/sparklines'].includes(url.pathname))return require('./mobile-watch-a.helper.cjs').fixture(url,body,json);
+  if(process.env.WATCH_A && ['/api/advanced-charts/preferences','/api/market-data/watch-identities','/api/chart-alerts/page','/api/market-data/quotes','/api/market-data/sparklines'].includes(url.pathname))return require('./mobile-watch-a.helper.cjs').fixture(url,body,json);
   if (url.pathname === "/api/session")
     return json({ subject: "admin", csrf: "test" });
   if (url.pathname === "/api/health")
@@ -176,6 +176,20 @@ const server = http.createServer(async (req, res) => {
         frames: ["M1", "H1"],
       }))],
       next_offset: null,
+    });
+  if (url.pathname === "/api/chart-alerts/capabilities")
+    return json({
+      indicators: [],
+      indicator_metadata: {},
+      sources: [{
+        source: "composite",
+        series_kind: "composite",
+        available: true,
+        price_modes: {
+          close: { available: true },
+          intrabar: { available: body.timeframe === "M1" },
+        },
+      }],
     });
   if (url.pathname === "/api/chart-alerts") return json(rows);
   if (url.pathname === "/api/chart-alerts/events") return json([]);

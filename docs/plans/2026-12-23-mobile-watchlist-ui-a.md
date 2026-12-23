@@ -1,6 +1,6 @@
 # 移动端自选页 UI 升级实施方案 · A
 
-2026-12-23 · 设计方向已选 A，交互稿待核对 · 实施分支 `ui/watchlist-ui-optimization`
+2026-12-23 · 三批已实现，[验收记录](../verification/watchlist-a-20261223/README.md)，Android 真机待验 · 实施分支 `ui/watchlist-ui-optimization`
 
 ## 1. 目标和预览
 

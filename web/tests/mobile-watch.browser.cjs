@@ -14,6 +14,7 @@ const server=http.createServer(async(req,res)=>{
  const body=raw?JSON.parse(raw):{};
  const json=(value,status=200)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
  if(url.pathname==='/api/session')return logged?json({csrf:'test',subject:'admin'}):json({},401);
+ if(url.pathname==='/api/briefings/plan')return json({group_ids:['a']});
  if(url.pathname==='/api/health')return json({ntfy_configured:false,delivery_enabled:false,chart_alerts:{loop:{state:'idle'}}});
  if(url.pathname==='/api/login'){logged=true;return json({csrf:'test',subject:'admin'});}
  if(url.pathname==='/api/advanced-charts/preferences')return json([remote]);
@@ -185,7 +186,9 @@ const server=http.createServer(async(req,res)=>{
     const motion=await dragDrawer(48,45);assert(motion.top>motion.start);controlsProof.gestures.push(motion);
     await expect(topDialog()).toBeVisible();await dragDrawer(350);await expect(topDialog()).toHaveCount(0);
     await click('管理自选');await captureControl('manage-'+theme);await groupTab();await captureControl('groups-'+theme);
-    await click('更多 第一组');await click('删除分组');await click('取消');
+    await click('更多 第一组');await click('删除分组');
+    await expect(page.getByText(/晨报正在使用该组/)).toBeVisible();
+    await click('取消');
     await click('调整顺序 第一组');await click('下移');await expect(page.locator('.mobile-tabs-slide:not([aria-hidden]) .wa-name').first()).toContainText('第二组');
     await click('新建分组');await page.setViewportSize({width:375,height:460});await page.getByLabel('分组名称').fill('第二组');
     await expect(page.getByRole('button',{name:'保存分组'})).toBeDisabled();

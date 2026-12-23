@@ -48,6 +48,11 @@ function fixture(url, body, json) {
           }
         : { items: [], next_cursor: "2" },
     );
+  if (p.endsWith("/watch-identities"))
+    return json(Object.fromEntries(symbols.slice(10).map((ticker, i) => [
+      ticker,
+      { key: "dataset:" + ticker, symbol: sample[i + 10][0], source: "yahoo", asset: i ? "etf" : "equity" },
+    ])));
   if (p.endsWith("/quotes")) {
     batches.push(body.symbols.length);
     return json(
@@ -84,7 +89,7 @@ function fixture(url, body, json) {
               provider,
             ].join(" · "),
             lp: Number(price.replace(",", "")),
-            display_precision: price.split(".")[1].length,
+            display_precision: i >= 10 ? 8 : price.split(".")[1].length,
             chp,
             delay_seconds: i === 7 ? 900 : 0,
             read_at: Date.now(),
@@ -182,8 +187,19 @@ async function exercise(page, url, out) {
     document.documentElement.style.fontSize = "14px";
     document.querySelector(".mobile-app").dataset.theme = "dark";
   });
+  for (const i of [7, 8, 9]) {
+    await rows.nth(i).scrollIntoViewIfNeeded();
+    await expect(rows.nth(i)).toHaveAttribute("data-ticker", symbols[i]);
+    await expect(rows.nth(i).locator(".mobile-watch-last-price")).toHaveText(sample[i][2]);
+  }
+  await page.locator(".mobile-watch-list").evaluate((el) => { el.scrollTop = 0; });
   await tabs.nth(2).click();
   await expect(rows).toHaveCount(3);
+  for (const i of [0, 1, 2]) {
+    await expect(rows.nth(i)).toHaveAttribute("data-ticker", symbols[i + 10]);
+    await expect(rows.nth(i).locator(".mobile-watch-last-price")).toHaveText(sample[i + 10][2]);
+  }
+  await snap("stock");
   await tabs.first().click();
   await expect(rows).toHaveCount(13);
   await click("添加自选");
@@ -217,7 +233,9 @@ async function exercise(page, url, out) {
   const alertRequest = page.waitForRequest((r) =>
     r.url().endsWith("/composites/" + symbols[1].slice(4)),
   );
+  const capabilities = page.waitForResponse("**/api/chart-alerts/capabilities");
   await click("创建告警");
+  await (await capabilities).finished();
   await alertRequest;
   await expect(page.getByRole("dialog", { name: "设置告警" })).toContainText(
     "EURUSD",
