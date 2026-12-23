@@ -223,8 +223,12 @@ const server = http.createServer(async (req, res) => {
         const registration = await navigator.serviceWorker.getRegistration("/m/");
         return registration?.active?.state === "activated";
       });
-      if (!await page.evaluate(() => !!navigator.serviceWorker.controller)) await page.reload();
-      await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+      if (!await page.evaluate(() => !!navigator.serviceWorker.controller)) {
+        const origin = new URL(page.url()).origin;
+        await page.goto(origin + "/m/");
+        await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+        await page.goto(origin + "/m/trading");
+      }
     }
     const overviewTab = page.getByRole('tab', {name: '概览', exact: true});
     const plansTab = page.getByRole('tab', {name: '计划', exact: true});
