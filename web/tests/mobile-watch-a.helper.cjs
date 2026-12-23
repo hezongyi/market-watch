@@ -293,10 +293,47 @@ async function exercise(page, url, out) {
   await expect(rows).toHaveCount(13);
   await expect(page.locator("[data-mobile-overlay=true]")).toHaveCount(0);
   await page.waitForTimeout(350);
+  // Preserve both OS back edges and never turn a cancelled gesture into a tap.
+  for (const [start, end, finish] of [
+    [365, 180, "touchEnd"],
+    [290, 125, "touchCancel"],
+  ]) {
+    await send("touchStart", { x: start, y: 220 });
+    await send("touchMove", { x: end, y: 222 });
+    await send(finish);
+    await expect(rows).toHaveCount(13);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  }
   await send("touchStart", { x: 290, y: 220 });
   await send("touchMove", { x: 130, y: 222 });
   await send("touchEnd");
   await expect(rows).toHaveCount(10);
+  await send("touchStart", { x: 8, y: 220 });
+  await send("touchMove", { x: 144, y: 220 });
+  await send("touchEnd");
+  await expect(rows).toHaveCount(10);
+  await touch.send("Emulation.setSafeAreaInsetsOverride", {
+    insets: { top: 32, bottom: 24 },
+  });
+  try {
+    await expect.poll(async () =>
+      (await page.getByRole("button", { name: "管理自选", exact: true }).boundingBox()).y,
+    ).toBeGreaterThanOrEqual(32);
+    await expect.poll(async () => {
+      const box = await page.locator(".mobile-nav a").first().boundingBox();
+      return box.y + box.height;
+    }).toBeLessThanOrEqual(812 - 24);
+    await rows.last().scrollIntoViewIfNeeded();
+    await expect.poll(async () => {
+      const box = await rows.last().boundingBox();
+      const nav = await page.locator(".mobile-nav").boundingBox();
+      return box.y + box.height - nav.y;
+    }).toBeLessThanOrEqual(1);
+    await snap("insets");
+    await rows.first().scrollIntoViewIfNeeded();
+  } finally {
+    await touch.send("Emulation.setSafeAreaInsetsOverride", { insets: {} });
+  }
   for (const count of [100, 101, 250]) {
     groups[0].symbols = Array.from({ length: count }, (_, i) => "MWP:S" + i);
     await refresh();

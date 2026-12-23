@@ -156,7 +156,8 @@ export default function MobileApp({startup}: {startup?:ReturnType<typeof Trading
       );
     measure();
     const observer = new ResizeObserver(measure);
-    observer.observe(nav);
+    // Safe-area padding changes the nav border box even when its content stays fixed.
+    observer.observe(nav, { box: "border-box" });
     return () => observer.disconnect();
   }, [Boolean(profile), state === "login"]);
   const loginVisible = useRef(false);
