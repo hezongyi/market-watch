@@ -2,8 +2,9 @@ import {
   createContext, useContext, useEffect, useMemo, useRef, useState,
   type ReactNode, type RefObject,
 } from "react";
+import { Dialog } from "@base-ui/react/dialog";
 import { Drawer as DrawerPrimitive } from "@base-ui/react/drawer";
-import { X } from "lucide-react";
+import { ArrowLeft, X } from "lucide-react";
 import { Drawer, DrawerContent, DrawerTitle, DrawerDescription } from "./components/ui/drawer";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
@@ -42,6 +43,46 @@ export function useOverlayBack(element: RefObject<HTMLElement | null>, leave: ()
     addEventListener("mw-mobile-back", back, true);
     return () => removeEventListener("mw-mobile-back", back, true);
   }, [element]);
+}
+
+/** Modal page with a fixed header. Unlike a sheet it has no drag-to-dismiss gesture. */
+export function MobileFullPage({
+  title, open, close, onClosed, dirty, dismissible = true, children,
+}: Pick<MobileSheetProps, "title" | "close" | "onClosed" | "dirty" | "dismissible" | "children"> & { open: boolean }) {
+  const host = useWatchOverlays();
+  const popup = useRef<HTMLDivElement>(null);
+  const [discard, setDiscard] = useState(false);
+  const leave = () => {
+    if (!open || !dismissible) return;
+    if (dirty) setDiscard(true);
+    else close();
+  };
+  useOverlayBack(popup, leave);
+  if (!host?.container) return null;
+  return (
+    <Dialog.Root open={open} onOpenChange={(next, details) => {
+      if (!next) {
+        if (dirty || !dismissible) details.cancel();
+        leave();
+      }
+    }} onOpenChangeComplete={next => { if (!next) onClosed?.(); }}>
+      <Dialog.Portal container={host.container}>
+        <Dialog.Popup ref={popup} initialFocus={popup} className="mobile-control-drawer mobile-full-page"
+          data-mobile-overlay={open || undefined} data-mobile-dirty={(open && dirty) || undefined}>
+          <header className="mobile-drawer-header">
+            <HeaderIconButton icon={ArrowLeft} label="返回" disabled={!dismissible} onClick={leave} />
+            <Dialog.Title>{title}</Dialog.Title>
+          </header>
+          <div className="mobile-drawer-scroll">
+            <OverlayActive.Provider value={open}>{children}</OverlayActive.Provider>
+          </div>
+          {discard && <WatchConfirm title="放弃本次修改？" description="本次更改尚未保存，放弃后将丢失。"
+            actionLabel="放弃修改" cancelLabel="继续编辑" destructive onClose={() => setDiscard(false)}
+            onAccept={() => { setDiscard(false); close(); }} />}
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
 }
 
 export function WatchDrawer(props: MobileSheetProps) {

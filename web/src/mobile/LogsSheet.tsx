@@ -3,7 +3,7 @@ import { sourceLabel } from "./marketIdentity";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Copy, Download, Search } from "lucide-react";
 import { errorMessage } from "../api";
-import MobileSheet from "./MobileSheet";
+import { MobileFullPage } from "./WatchOverlays";
 import { Button } from "./components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "./components/ui/toggle-group";
 import {
@@ -199,6 +199,12 @@ export default function LogsSheet({
         .toLocaleLowerCase()
         .includes(query.trim().toLocaleLowerCase()),
   );
+  const [eventQuery, setEventQuery] = useState("");
+  const search = eventQuery.trim().toLocaleLowerCase();
+  const matchingEvents = !search ? serverEvents : serverEvents.filter(event =>
+    [eventLabels[event.kind], event.kind, event.plan_id, event.command_id, event.id, JSON.stringify(event.payload)]
+      .join(" ").toLocaleLowerCase().includes(search),
+  );
   async function loadOlderEvents() {
     if (!accountId || !eventCursor || eventsBusy) return;
     const controller = eventRequest.current;
@@ -216,17 +222,16 @@ export default function LogsSheet({
     finally { if (!controller.signal.aborted) setEventsBusy(false); }
   }
   return (
-    <MobileSheet
+    <MobileFullPage
       open={open}
       close={close}
-      title="日志"
-      fullHeight
+      title="运行日志"
       onClosed={onClosed}
     >
       <div className="mobile-logs">
         <ToggleGroup value={[scope]} onValueChange={value => value[0] && setScope(value[0] as "local" | "trading")} aria-label="日志类型">
           <ToggleGroupItem value="local">本机</ToggleGroupItem>
-          <ToggleGroupItem value="trading">交易</ToggleGroupItem>
+          <ToggleGroupItem value="trading">交易事件</ToggleGroupItem>
         </ToggleGroup>
         {scope === "local" ? <>
         <div className="mobile-log-tools">
@@ -289,7 +294,7 @@ export default function LogsSheet({
           />
         </InputGroup>
         <p className="data-caption">
-          仅本机 · 最近7天，最多1000条 · 时间按本机时区
+          本机 · 最近 7 天，最多 1000 条 · {displayZone()}
         </p>
         {state.memoryOnly && (
           <p role="status">本机存储不可用，当前日志仅保留在内存。</p>
@@ -326,7 +331,11 @@ export default function LogsSheet({
             value: account.id,
             label: `${account.identity.broker || "历史账户"} · ${account.display_login ?? account.identity.login} · ${account.identity.environment === "archived" ? "已归档" : account.identity.environment === "live" ? "实盘" : "模拟"} ${account.identity.currency}`,
           }))} onChange={value => setAccountId(value)} />
-          <p className="data-caption">按账户查看跨设备保存的计划、指令、券商回执与风控事件</p>
+          <InputGroup>
+            <InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon>
+            <InputGroupInput type="search" aria-label="搜索交易事件" placeholder="搜索已读取的交易事件"
+              value={eventQuery} onChange={e => setEventQuery(e.target.value)} />
+          </InputGroup>
           {accountId && <Button variant="ghost" disabled={eventsBusy || !serverEvents.length} onClick={() => {
             const account = accounts.find(item => item.id === accountId);
             const blob = new Blob([JSON.stringify({ exported_at: new Date().toISOString(), account: account?.identity, scope: "已读取分页", events: serverEvents }, null, 2)], { type: "application/json" });
@@ -340,10 +349,11 @@ export default function LogsSheet({
           {error && <p role="alert">{error}</p>}
           {!accounts.length && <p className="data-caption">当前没有可查看的交易账户</p>}
           {accounts.length > 0 && !serverEvents.length && !eventsBusy && !error && <p className="data-caption">暂无交易事件</p>}
-          {serverEvents.map((event, index) => {
+          {!!serverEvents.length && !matchingEvents.length && <p className="data-caption">已读取的事件中没有匹配项</p>}
+          {matchingEvents.map((event, index) => {
             const reason = event.payload.reason || (event.payload.result as Record<string, unknown> | undefined)?.reason;
             return <article className="trading-event" key={event.id}>
-              {(!index || displayDay(event.observed_at) !== displayDay(serverEvents[index - 1].observed_at)) && <h3 className="mobile-log-date">{displayDay(event.observed_at)}</h3>}
+              {(!index || displayDay(event.observed_at) !== displayDay(matchingEvents[index - 1].observed_at)) && <h3 className="mobile-log-date">{displayDay(event.observed_at)}</h3>}
               <Collapsible className="mobile-log-row">
                 <CollapsibleTrigger render={<Button variant="plain" className="mobile-log-summary" />}>
                   <span><time>{displayClock(event.observed_at)}</time><em data-level={event.kind.includes("unknown") || event.kind.includes("blocked") ? "warning" : "info"}>{eventLabels[event.kind] || event.kind}</em></span>
@@ -365,6 +375,6 @@ export default function LogsSheet({
           {eventCursor && <Button variant="outline" disabled={eventsBusy} onClick={() => void loadOlderEvents()}>{eventsBusy ? "读取中…" : "更早记录"}</Button>}
         </>}
       </div>
-    </MobileSheet>
+    </MobileFullPage>
   );
 }

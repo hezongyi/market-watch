@@ -145,7 +145,7 @@ const server=http.createServer(async(req,res)=>{
    assert.equal(await page.evaluate(async()=>(await caches.keys()).some(key=>key.endsWith('-test-2'))),false);
    checks.push('shell update preserves unsubmitted input; explicit safe update works; incomplete install retains previous shell');
    await page.getByRole('link',{name:'更多',exact:true}).click();await context.setOffline(true);
-   await page.getByRole('button',{name:'退出登录',exact:true}).click();await expect(page.getByLabel('密码',{exact:true})).toBeVisible();
+   await page.getByRole('button',{name:'退出登录',exact:true}).click();await page.getByRole('alertdialog').getByRole('button',{name:'退出登录'}).click();await expect(page.getByLabel('密码',{exact:true})).toBeVisible();
    // The login view appears before async local logout cleanup finishes. Reload only after completion.
    await expect(page.getByRole('button',{name:'登录',exact:true})).toBeEnabled();
    await context.setOffline(false);await page.reload();await expect(page.getByLabel('密码',{exact:true})).toBeVisible();

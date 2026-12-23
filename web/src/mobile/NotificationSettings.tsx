@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, ChevronDown, ChevronRight, CircleAlert, Clock3, History, Send, Wifi } from "lucide-react";
+import { BellRing, Smartphone, CheckCircle2, ChevronDown, ChevronRight, CircleAlert, Clock3, History, Send, Wifi } from "lucide-react";
 import { api, ApiError, errorMessage } from "../api";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
@@ -94,41 +94,46 @@ export default function NotificationSettings({ online, changed, state, records }
   const testState = result?.ack_at ? "confirmed" : result?.status === "delivery_error" ? "failed" : result?.status === "server_accepted" ? "accepted" : "pending";
   const TestIcon = testState === "confirmed" ? CheckCircle2 : testState === "failed" ? CircleAlert : testState === "accepted" ? Send : Clock3;
   return <div className="more-panel ntfy-settings">
-    <Field orientation="horizontal" className="ntfy-enable" data-disabled={locked || undefined}>
-      <FieldContent>
-        <FieldLabel htmlFor="ntfy-enabled">手机推送</FieldLabel>
-        <FieldDescription>由服务器发送，无需 App 常驻。</FieldDescription>
-      </FieldContent>
-      <Switch size="lg" id="ntfy-enabled" aria-label="后台通知" checked={draft.enabled} disabled={locked} onCheckedChange={enabled => { setDraft({ ...draft, enabled }); setMessage(""); }} />
-    </Field>
+    <div className="more-card">
+      <Field orientation="horizontal" className="ntfy-enable" data-disabled={locked || undefined}>
+        <BellRing className="ntfy-icon" aria-hidden="true" />
+        <FieldContent>
+          <FieldLabel htmlFor="ntfy-enabled">手机推送</FieldLabel>
+          <FieldDescription>由服务器发送，无需 App 常驻。</FieldDescription>
+        </FieldContent>
+        <Switch size="lg" id="ntfy-enabled" aria-label="后台通知" checked={draft.enabled} disabled={locked} onCheckedChange={enabled => { setDraft({ ...draft, enabled }); setMessage(""); }} />
+      </Field>
 
-    <RuntimeNotificationPolicy online={online} saving={setPolicyBusy} disabled={Boolean(busy)} />
+      <RuntimeNotificationPolicy online={online} saving={setPolicyBusy} disabled={Boolean(busy)} />
 
-    <Collapsible className="more-environment ntfy-connection" open={settingsOpen} onOpenChange={setSettingsOpen}>
-      <CollapsibleTrigger render={<Button variant="ghost" className="more-environment-trigger ntfy-disclosure" />}>
-        <span><strong>接收设置</strong><small>{draft.topic ? `${serverLabel(draft.url)} · ${draft.topic}` : "填写服务地址与订阅主题"}</small></span>
-        <ChevronDown data-icon="inline-end" aria-hidden="true" />
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        <FieldGroup className="ntfy-connection-fields">
-          <Field data-disabled={locked || undefined}><FieldLabel htmlFor="ntfy-url">服务地址</FieldLabel>
-            <Input id="ntfy-url" type="url" inputMode="url" autoCapitalize="none" autoComplete="off" spellCheck={false} value={draft.url} disabled={locked} placeholder="https://ntfy.sh" onChange={e => { setDraft({ ...draft, url: e.target.value }); setCheck(undefined); setMessage(""); }} />
-          </Field>
-          <Field data-disabled={locked || undefined}><FieldLabel htmlFor="ntfy-topic">订阅主题</FieldLabel>
-            <Input id="ntfy-topic" autoCapitalize="none" autoComplete="off" spellCheck={false} maxLength={64} value={draft.topic} disabled={locked} placeholder="与手机 ntfy 的主题一致" onChange={e => { setDraft({ ...draft, topic: e.target.value }); setCheck(undefined); setMessage(""); }} />
-            <FieldDescription>在手机 ntfy 中订阅同一地址和主题。</FieldDescription>
-          </Field>
-          <Collapsible className="more-environment ntfy-token">
-            <CollapsibleTrigger render={<Button variant="ghost" className="more-environment-trigger" />}>访问令牌<span className="ntfy-token-state">{clearToken ? "保存后移除" : saved?.token_configured ? "已设置" : "可选"}</span><ChevronDown data-icon="inline-end" aria-hidden="true" /></CollapsibleTrigger>
-            <CollapsibleContent><Field data-disabled={locked || clearToken || undefined}><FieldLabel htmlFor="ntfy-token">访问令牌</FieldLabel>
-              <Input id="ntfy-token" type="password" autoComplete="new-password" value={token} disabled={locked || clearToken} placeholder={saved?.token_configured ? "留空保留已存令牌" : "公开主题可留空"} onChange={e => setToken(e.target.value)} />
-              {saved?.token_configured && <Button variant="ghost" disabled={locked} onClick={() => { setClearToken(x => !x); setToken(""); }}>{clearToken ? "保留已保存令牌" : "移除已保存令牌"}</Button>}
-            </Field></CollapsibleContent>
-          </Collapsible>
-        </FieldGroup>
-      </CollapsibleContent>
-    </Collapsible>
+      <Collapsible className="more-environment ntfy-connection" open={settingsOpen} onOpenChange={setSettingsOpen}>
+        <CollapsibleTrigger render={<Button variant="ghost" className="more-environment-trigger ntfy-disclosure" />}>
+          <Smartphone className="ntfy-icon" aria-hidden="true" />
+          <span><strong>接收设置</strong><small>{draft.topic ? `${serverLabel(draft.url)} · ${draft.topic}` : "填写服务地址与订阅主题"}</small></span>
+          <ChevronDown data-icon="inline-end" aria-hidden="true" />
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          <FieldGroup className="ntfy-connection-fields">
+            <Field data-disabled={locked || undefined}><FieldLabel htmlFor="ntfy-url">服务地址</FieldLabel>
+              <Input id="ntfy-url" type="url" inputMode="url" autoCapitalize="none" autoComplete="off" spellCheck={false} value={draft.url} disabled={locked} placeholder="https://ntfy.sh" onChange={e => { setDraft({ ...draft, url: e.target.value }); setCheck(undefined); setMessage(""); }} />
+            </Field>
+            <Field data-disabled={locked || undefined}><FieldLabel htmlFor="ntfy-topic">订阅主题</FieldLabel>
+              <Input id="ntfy-topic" autoCapitalize="none" autoComplete="off" spellCheck={false} maxLength={64} value={draft.topic} disabled={locked} placeholder="与手机 ntfy 的主题一致" onChange={e => { setDraft({ ...draft, topic: e.target.value }); setCheck(undefined); setMessage(""); }} />
+              <FieldDescription>在手机 ntfy 中订阅同一地址和主题。</FieldDescription>
+            </Field>
+            <Collapsible className="more-environment ntfy-token">
+              <CollapsibleTrigger render={<Button variant="ghost" className="more-environment-trigger" />}>访问令牌<span className="ntfy-token-state">{clearToken ? "保存后移除" : saved?.token_configured ? "已设置" : "可选"}</span><ChevronDown data-icon="inline-end" aria-hidden="true" /></CollapsibleTrigger>
+              <CollapsibleContent><Field data-disabled={locked || clearToken || undefined}><FieldLabel htmlFor="ntfy-token">访问令牌</FieldLabel>
+                <Input id="ntfy-token" type="password" autoComplete="new-password" value={token} disabled={locked || clearToken} placeholder={saved?.token_configured ? "留空保留已存令牌" : "公开主题可留空"} onChange={e => setToken(e.target.value)} />
+                {saved?.token_configured && <Button variant="ghost" disabled={locked} onClick={() => { setClearToken(x => !x); setToken(""); }}>{clearToken ? "保留已保存令牌" : "移除已保存令牌"}</Button>}
+              </Field></CollapsibleContent>
+            </Collapsible>
+          </FieldGroup>
+        </CollapsibleContent>
+      </Collapsible>
 
+    </div>
+    <p className="more-description ntfy-policy-note">夜间静默更改即生效 · 不影响价格告警</p>
     <section className="ntfy-test" aria-labelledby="ntfy-test-title">
       <div className="ntfy-section-heading"><h3 id="ntfy-test-title">测试通知</h3><span>{dirty ? "请先保存修改" : "可能响铃"}</span></div>
       <div className="ntfy-test-actions">
@@ -156,15 +161,17 @@ export default function NotificationSettings({ online, changed, state, records }
       </div>}
     </section>
 
-    <Button variant="ghost" className="ntfy-records" disabled={dirty || locked} onClick={records}><History data-icon="inline-start" aria-hidden="true" />通知与事件记录<ChevronRight data-icon="inline-end" aria-hidden="true" /></Button>
-    <Collapsible className="more-environment ntfy-help">
-      <CollapsibleTrigger render={<Button variant="ghost" className="more-environment-trigger" />}>接收帮助<ChevronDown data-icon="inline-end" aria-hidden="true" /></CollapsibleTrigger>
-      <CollapsibleContent><div className="ntfy-help-content">
-        <p className="more-description">手机需安装 ntfy，允许通知与后台运行。检查连接仅核验服务可达；发送测试才能确认手机接收。</p>
-        <p className="more-description">运行通知短暂波动仅记录，连续异常满 3 分钟提醒一次。夜间静默不影响价格告警。</p>
-        <p className="more-description">通知正文打开 App；“确认”表示收到本次通知，不会暂停告警。开启后台通知后，只发送新通知。</p>
-      </div></CollapsibleContent>
-    </Collapsible>
+    <div className="more-card">
+      <Button variant="ghost" className="ntfy-records" disabled={dirty || locked} onClick={records}><History data-icon="inline-start" aria-hidden="true" />通知与事件记录<ChevronRight data-icon="inline-end" aria-hidden="true" /></Button>
+      <Collapsible className="more-environment ntfy-help">
+        <CollapsibleTrigger render={<Button variant="ghost" className="more-environment-trigger" />}>接收帮助<ChevronDown data-icon="inline-end" aria-hidden="true" /></CollapsibleTrigger>
+        <CollapsibleContent><div className="ntfy-help-content">
+          <p className="more-description">手机需安装 ntfy，允许通知与后台运行。检查连接仅核验服务可达；发送测试才能确认手机接收。</p>
+          <p className="more-description">运行通知短暂波动仅记录，连续异常满 3 分钟提醒一次。夜间静默不影响价格告警。</p>
+          <p className="more-description">通知正文打开 App；“确认”表示收到本次通知，不会暂停告警。开启后台通知后，只发送新通知。</p>
+        </div></CollapsibleContent>
+      </Collapsible>
+    </div>
     {!online && <p className="more-description" role="status">连接已中断，恢复后可继续操作。</p>}
     <span className="sr-only" role="status">{message}</span>
     {dirty && <div className="ntfy-save-bar">

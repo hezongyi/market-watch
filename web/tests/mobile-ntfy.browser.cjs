@@ -52,9 +52,9 @@ const server=http.createServer(async(req,res)=>{
 });
 (async()=>{
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
- const browser=await chromium.launch(),context=await browser.newContext({viewport:{width:375,height:812},isMobile:true,hasTouch:true,serviceWorkers:'block'}),page=await context.newPage();
+ const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined}),context=await browser.newContext({viewport:{width:375,height:812},isMobile:true,hasTouch:true,serviceWorkers:'block'}),page=await context.newPage();
  page.on('pageerror',e=>errors.push(e.message));const dialog=()=>page.getByRole('dialog').last();
- const close=async()=>{await dialog().getByRole('button',{name:'关闭',exact:true}).click();await expect(page.getByRole('dialog')).toHaveCount(0);};
+ const close=async()=>{await dialog().getByRole('button',{name:'返回',exact:true}).click();await expect(page.getByRole('dialog')).toHaveCount(0);};
  try{
  if(process.env.MOBILE_NTFY_BASELINE){
   await page.goto('http://127.0.0.1:'+server.address().port+'/m/more');
@@ -67,7 +67,7 @@ const server=http.createServer(async(req,res)=>{
  }
  const openPanel=async()=>{await page.getByRole('button',{name:/后台通知/}).click();await expect(page.getByRole('switch',{name:'后台通知',exact:true})).toBeVisible();};
  const settings=async()=>{await dialog().getByRole('button',{name:/接收设置/}).click();await expect(page.getByLabel('订阅主题',{exact:true})).toBeVisible();};
- const discard=async()=>{await dialog().getByRole('button',{name:'关闭',exact:true}).click();await page.getByRole('button',{name:'放弃修改',exact:true}).click();await expect(page.getByRole('dialog')).toHaveCount(0);};
+ const discard=async()=>{await dialog().getByRole('button',{name:'返回',exact:true}).click();await page.getByRole('button',{name:'放弃修改',exact:true}).click();await expect(page.getByRole('dialog')).toHaveCount(0);};
  const shot=async name=>{await page.waitForTimeout(400);await page.screenshot({path:path.join(out,name+'.png')});};
  await page.goto('http://127.0.0.1:'+server.address().port+'/m/more');await openPanel();
  await expect(page.getByLabel('订阅主题',{exact:true})).toHaveCount(0);

@@ -1002,61 +1002,6 @@ select:focus-visible {
   font-size: 0.7857rem;
   line-height: 1.6;
 }
-.mobile-setting-group {
-  margin-top: 14px;
-}
-.mobile-setting-group h2 {
-  margin: 0 0 10px;
-  font-size: 0.8571rem;
-  color: var(--muted);
-  font-weight: 400;
-  line-height: 1.6;
-}
-.mobile-setting-group > div {
-  background: var(--surface);
-  border-radius: 12px;
-  overflow: hidden;
-  margin-bottom: 22px;
-}
-.mobile-app .mobile-setting-row {
-  width: 100%;
-  min-height: 48px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  text-align: left;
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  border-radius: 0;
-  background: transparent;
-  padding: 14px 12px;
-}
-.mobile-setting-row:last-child {
-  border-bottom: 0;
-}
-.mobile-setting-row > span {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex: 1;
-  min-width: 0;
-}
-.mobile-setting-row > small {
-  color: var(--muted);
-  font-size: 0.8571rem;
-  text-align: right;
-  max-width: 42%;
-  line-height: 1.6;
-}
-.mobile-setting-row svg {
-  flex: none;
-  width: 18px;
-  height: 18px;
-  color: var(--muted);
-}
-.mobile-setting-row > svg {
-  width: 16px;
-}
 @media (max-width: 420px) {
   .mobile-watch-price strong {
     font-size: 1.1429rem;

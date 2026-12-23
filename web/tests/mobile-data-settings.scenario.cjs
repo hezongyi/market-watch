@@ -95,7 +95,7 @@ module.exports = async ({page, context, server, datasets, mappings, make, entrie
     if (await page.locator('.mobile-app').getAttribute('data-theme')!==theme)
       await page.getByRole('button',{name:/显示主题/}).click();
     await page.getByRole('link', { name: '更多', exact: true }).click();
-    await page.getByRole('link',{name:'数据',exact:true}).click();
+    await page.getByRole('link',{name:/^数据管理/}).click();
     await page.setViewportSize({width,height:880});
     await page.evaluate(font=>document.documentElement.style.fontSize=font+'px',font);
     await expect(eur().getByText('实时已开启',{exact:true})).toBeVisible();
@@ -107,12 +107,12 @@ module.exports = async ({page, context, server, datasets, mappings, make, entrie
   proof.checks.push('375/412px、深浅主题、100%/150%字号，列表及详情截图无溢出');
   await page.getByRole('link',{name:'更多',exact:true}).click();
   await page.getByRole('button',{name:/日志/}).click();
-  const logs=page.getByRole('dialog',{name:'日志',exact:true});
+  const logs=page.getByRole('dialog',{name:'运行日志',exact:true});
   await expect(logs.locator('.mobile-log-row').filter({hasText:'连接认证失败，系统自动重试'})).toBeVisible();
   await shot('04-runtime-logged');
-  await close('日志');
+  await logs.getByRole('button',{name:'返回',exact:true}).click();await expect(logs).toHaveCount(0);
   await page.getByRole('link', { name: '更多', exact: true }).click();
-  await page.getByRole('link',{name:'数据',exact:true}).click();
+  await page.getByRole('link',{name:/^数据管理/}).click();
   await context.setOffline(true);
   await expect(eur().getByRole('switch')).toBeDisabled();
   await expect(eur().getByText('实时已开启',{exact:true})).toBeVisible();

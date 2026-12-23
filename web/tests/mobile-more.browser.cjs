@@ -4,6 +4,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
 const {chromium,expect}=require('@playwright/test');
 const dist=path.resolve('dist'),out=process.env.MOBILE_MORE_OUTPUT||'/tmp/mw-mobile-more';
 fs.mkdirSync(out,{recursive:true});
+let timezone='Asia/Shanghai',failDisplay=false;
 let logged=true,healthReads=0,failHealth=false,holdHealth=false,releaseHealth;
 const fixtureBuild={source_sha:'b'.repeat(40),source_tag:null,dirty:false,built_at:'2026-12-06T00:00:00Z'};
 let manifestBuild=JSON.parse(fs.readFileSync(path.join(dist,'build-info.json'),'utf8'));
@@ -20,6 +21,13 @@ const server=http.createServer(async(req,res)=>{
  const json=(v,status=200)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(v));};
  if(url.pathname==='/m/shell-manifest.json')return json({version:'fixture-shell',files:[],build:manifestBuild});
  if(url.pathname.startsWith('/api/'))requests.push({path:url.pathname,method:req.method});
+ if(url.pathname==='/api/settings/mobile-display'){
+  if(req.method==='POST'){
+   if(failDisplay)return json({detail:'设置保存失败',retryable:false},400);
+   timezone=JSON.parse(raw).timezone;
+  }
+  return json({timezone});
+ }
  if(url.pathname==='/api/session')return logged?json({csrf:'test',subject:'admin'}):json({},401);
  if(url.pathname==='/api/logout'){logged=false;return json({ok:true});}
  if(url.pathname==='/api/market-data/live/session-config'){
@@ -65,7 +73,7 @@ const server=http.createServer(async(req,res)=>{
  const dialog=()=>page.getByRole('dialog').last();
  const settle=async()=>{await page.waitForTimeout(350);await page.evaluate(async()=>{await Promise.all(document.getAnimations().filter(a=>a.effect?.getTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{})))});};
  const shot=async name=>{await settle();assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),name+' document width');const d=dialog();if(await d.count())assert(await d.evaluate(el=>el.scrollWidth<=el.clientWidth+1),name+' sheet width');assert(await page.locator('.more-time > span').evaluateAll(nodes=>nodes.every(node=>{const range=document.createRange();range.selectNodeContents(node);return range.getClientRects().length<=1})),name+' time components remain whole');await auditHeaderIcons(page);await page.screenshot({path:path.join(out,name+'.png')});proof.screenshots.push(name);};
- const close=async()=>{const handle=await dialog().elementHandle();await dialog().getByRole('button',{name:'关闭',exact:true}).click();await expect.poll(()=>handle.evaluate(el=>el.isConnected)).toBe(false);};
+ const close=async()=>{const handle=await dialog().elementHandle();await dialog().getByRole('button',{name:/^(返回|关闭)$/}).click();await expect.poll(()=>handle.evaluate(el=>el.isConnected)).toBe(false);};
  const audit=async()=>{const old=await page.evaluate(()=>[...document.querySelectorAll('.mobile-more button,.mobile-more input,.mobile-more select,.mobile-records button,.mobile-records input,.mobile-records select,.mobile-logs button,.mobile-logs input')].filter(el=>el.getClientRects().length&&!el.closest('[aria-hidden="true"]')&&!el.dataset.slot).map(el=>el.outerHTML.slice(0,120)));assert.deepEqual(old,[],'More controls use actual shadcn components');};
  try{
   await page.goto('http://127.0.0.1:'+server.address().port+'/m/more');
@@ -78,12 +86,34 @@ const server=http.createServer(async(req,res)=>{
   await expect(page.locator('.more-data-link')).toContainText('自建行情与来源');
   await expect(page.locator('.mobile-more')).not.toContainText('告警记录');
   const groups=page.locator('.mobile-setting-group');
-  await expect(groups.nth(0).getByRole('heading',{name:'运行服务'})).toBeVisible();
+  await expect(groups.nth(0).getByRole('heading',{name:'连接与通知'})).toBeVisible();
   await expect(groups.nth(0).locator('.mobile-setting-row').nth(0)).toContainText('行情连接');
   await expect(groups.nth(0).locator('.mobile-setting-row').nth(1)).toContainText('后台通知');
-  await expect(groups.nth(0)).toContainText('运行日志');
-  await expect(groups.nth(1).getByRole('heading',{name:'偏好设置'})).toBeVisible();
-  await expect(page.locator('.more-title')).toContainText('连接、通知与应用设置');
+  await expect(page.locator('.more-shortcuts')).toContainText('运行日志');
+  await expect(groups).toHaveCount(2);
+  await expect(groups.nth(1)).toContainText('深色模式');
+  await expect(page.getByRole('button',{name:/行情连接/})).toContainText('暂无订阅');
+  await page.locator('.more-data-link').click();
+  await expect(page).toHaveURL(/\/m\/data$/);
+  await expect(page.getByRole('link',{name:'更多',exact:true})).toHaveAttribute('aria-current','location');
+  await page.getByRole('button',{name:'返回更多'}).click();
+  await expect(page).toHaveURL(/\/m\/more$/);
+  await expect(groups.nth(1).getByRole('heading',{name:'应用设置'})).toBeVisible();
+  await expect(page.locator('.more-title').getByRole('button',{name:/显示时区/})).toContainText('UTC+8');
+  for(const [query,name,offset] of [['纽约',/America\/New York/,/UTC-[45]/],['上海',/北京时间/,/UTC\+8/]]){
+   await page.locator('.more-timezone').click();
+   await expect(dialog()).toHaveAccessibleName('显示时区');
+   if(query==='纽约')await shot('timezone');
+   await dialog().getByLabel('显示时区',{exact:true}).fill(query);
+   await dialog().getByRole('radio',{name}).check();
+   const apply=dialog().getByRole('button',{name:'应用时区'});
+   if(query==='纽约'){
+    failDisplay=true;await apply.click();await expect(dialog().getByRole('alert')).toBeVisible();
+    failDisplay=false;
+   }
+   await apply.click();await expect(dialog()).toHaveCount(0);
+   await expect(page.locator('.more-timezone')).toHaveText(offset);
+  }
   await expect(page.locator('.mobile-more')).not.toContainText('市场简报');
   await expect(page.locator('.mobile-more')).not.toContainText('头寸计算');
   await expect(page.getByRole('alert')).toHaveCount(0);
@@ -92,7 +122,7 @@ const server=http.createServer(async(req,res)=>{
    await page.setViewportSize({width,height:812});if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('button',{name:/显示主题/}).click();await expect(page.locator('.mobile-app')).toHaveAttribute('data-theme',theme);await expect(page.getByRole('button',{name:/显示主题/})).toHaveAttribute('aria-pressed',theme==='dark'?'true':'false');await page.evaluate(font=>{document.documentElement.style.fontSize=font+'px'},font);
    await shot(`more-${theme}-${width}-${font}`);await audit();
    const rows=await page.locator('.mobile-setting-row').evaluateAll(els=>els.map(el=>({height:el.getBoundingClientRect().height,width:el.getBoundingClientRect().width,separator:getComputedStyle(el).borderBottomWidth,overflow:el.scrollWidth>el.clientWidth+1})));
-   assert(rows.every(r=>r.height>=48&&!r.overflow));const groups=await page.locator('.mobile-setting-group').evaluateAll(els=>els.map(el=>[...el.querySelectorAll('.mobile-setting-row')].map(row=>getComputedStyle(row).borderBottomWidth)).filter(rows=>rows.length));assert(groups.every(rows=>rows.at(-1)==='0px'&&rows.slice(0,-1).every(border=>border==='1px')),'each settings group has separators only between its rows');proof.layouts.push({theme,width,font,rows});
+   assert(rows.every(r=>r.height>=48&&!r.overflow));const groups=await page.locator('.mobile-setting-group').evaluateAll(els=>els.map(el=>[...el.querySelectorAll('.mobile-setting-row')].map(row=>getComputedStyle(row,'::before').height)).filter(rows=>rows.length));assert(groups.every(rows=>rows[0]==='auto'&&rows.slice(1).every(border=>border==='1px')),'each settings group has separators only between its rows');proof.layouts.push({theme,width,font,rows});
    const dataLink=page.locator('.more-data-link');
    assert(await dataLink.evaluate(el=>el.getBoundingClientRect().height>=64&&el.scrollWidth<=el.clientWidth+1&&el.getClientRects().length>0),'data management link stays legible without horizontal overflow');
    if(width===375){for(const [label,name] of [['行情连接','connection'],['后台通知','notifications'],['检查更新','update'],['关于守望','about']]){
@@ -121,10 +151,15 @@ const server=http.createServer(async(req,res)=>{
   await expect(dialog().getByRole('button',{name:'刷新服务状态',exact:true})).toBeEnabled();
   failHealth=true;await dialog().getByRole('button',{name:'刷新服务状态',exact:true}).click();
   await expect(dialog().getByRole('alert')).toContainText('健康状态暂时不可用');await expect(page.locator('.mobile-toast')).toHaveCount(0);failHealth=false;
-  await dialog().getByRole('button',{name:'换服务器',exact:true}).click();await expect(page.getByRole('alertdialog',{name:'切换服务器？',exact:true})).toBeVisible();await shot('switch-server-confirm');
+  await dialog().getByRole('button',{name:'切换服务器',exact:true}).click();await expect(page.getByRole('alertdialog',{name:'切换服务器？',exact:true})).toBeVisible();await shot('switch-server-confirm');
   await page.evaluate(()=>dispatchEvent(new Event('mw-mobile-back',{cancelable:true})));
-  await expect(page.getByRole('alertdialog')).toHaveCount(0);await expect(dialog()).toHaveAccessibleName('连接状态');
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);await expect(dialog()).toHaveAccessibleName('行情连接');
   assert.equal(requests.filter(r=>r.path==='/api/logout').length,0,'cancel server switch never logs out');
+  await dialog().getByRole('button',{name:'运行日志',exact:true}).click();
+  await expect(dialog()).toHaveAccessibleName('运行日志');
+  await expect(dialog().locator('[data-slot=drawer-swipe-handle]')).toHaveCount(0);
+  await page.evaluate(()=>dispatchEvent(new Event('mw-mobile-back',{cancelable:true})));
+  await expect(dialog()).toHaveAccessibleName('行情连接');
   await close();
   const executing=JSON.parse(fs.readFileSync(path.join(dist,'build-info.json'),'utf8'));
   manifestBuild={...executing,built_at:'2030-01-01T00:00:00Z'};
@@ -149,7 +184,12 @@ const server=http.createServer(async(req,res)=>{
    // The page is inert while a drawer is open; use the real theme switch between openings.
    await close();if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('button',{name:/显示主题/}).click();
    await page.setViewportSize({width,height:812});await page.evaluate(f=>document.documentElement.style.fontSize=f+'px',font);
-   await page.getByRole('button',{name:/后台通知/}).click();await settle();const baseline=await metrics();await close();
+   await page.getByRole('button',{name:/后台通知/}).click();await settle();
+   const fullPage=await metrics();
+   assert.equal(fullPage.height,812);assert.equal(fullPage.radius,'0px');
+   await expect(dialog().getByRole('button',{name:'返回',exact:true})).toBeVisible();
+   await close();
+   await page.getByRole('button',{name:/关于守望/}).click();await settle();const baseline=await metrics();await close();
    await page.getByRole('button',{name:/后台通知/}).click();await page.getByRole('button',{name:'通知与事件记录',exact:true}).click();await expect(dialog()).toHaveAccessibleName('事件记录');await shot(`records-${theme}-${width}-${font}`);await audit();const actual=await metrics();
    assert.equal(actual.width,baseline.width);assert.equal(actual.title,baseline.title);assert.equal(actual.radius,baseline.radius);assert.equal(actual.padding,baseline.padding);
    assert(await dialog().evaluate(el=>el.classList.contains('mobile-control-drawer')));assert.equal(await dialog().locator('[data-slot=drawer-swipe-handle]').count(),1);
@@ -175,8 +215,10 @@ const server=http.createServer(async(req,res)=>{
   for(const theme of ['light','dark'])for(const width of [375,412])for(const font of [14,21]){
    if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('button',{name:/显示主题/}).click();
    await page.setViewportSize({width,height:812});await page.evaluate(f=>document.documentElement.style.fontSize=f+'px',font);
-   await page.getByRole('button',{name:/运行日志/}).click();await expect(dialog()).toHaveAccessibleName('日志');
+   await page.getByRole('button',{name:/运行日志/}).click();await expect(dialog()).toHaveAccessibleName('运行日志');
    await expect(dialog().locator('.mobile-log-summary').filter({hasText:'健康状态暂时不可用'})).toHaveCount(1);
+   const colors=await dialog().locator('[aria-label="日志类型"] button').evaluateAll(nodes=>nodes.map(node=>getComputedStyle(node).backgroundColor));
+   assert.equal(new Set(colors).size,2,'日志类型选中态必须可辨识');
    await shot(`logs-${theme}-${width}-${font}`);await audit();
    await dialog().getByRole('button',{name:'异常',exact:true}).click();
    await dialog().getByRole('searchbox',{name:'搜索日志'}).fill('健康状态');
@@ -189,10 +231,13 @@ const server=http.createServer(async(req,res)=>{
     await row.locator('.mobile-log-summary').click();await row.getByRole('button',{name:'复制条目',exact:true}).click();await expect(row.getByRole('button',{name:'已复制',exact:true})).toBeVisible();assert((await page.evaluate(()=>window.copiedLog)).includes('健康状态'));
     const downloadPromise=page.waitForEvent('download');await dialog().getByRole('button',{name:'导出脱敏日志',exact:true}).click();const download=await downloadPromise;
     const data=JSON.parse(fs.readFileSync(await download.path(),'utf8'));assert.equal(data.versions.server.build.source_sha,'b'.repeat(40));assert(data.versions.server.roles.some(r=>r.build.source_sha==='a'.repeat(40)));assert(data.timezone);assert(data.entries.some(r=>r.message.includes('健康状态')));assert(!JSON.stringify(data).includes('test-csrf'));
-    await dialog().getByRole('button',{name:'交易',exact:true}).click();
+    await dialog().getByRole('button',{name:'交易事件',exact:true}).click();
     await expect(dialog().getByRole('combobox',{name:'交易账户'})).toContainText('Fixture Broker');
     await expect(dialog().getByText('交易结果未知',{exact:true})).toBeVisible();
     const event=dialog().locator('.mobile-log-row').filter({hasText:'command-1'});
+    const searchEvents=dialog().getByRole('searchbox',{name:'搜索交易事件'});
+    await searchEvents.fill('不存在的指令');await expect(event).toHaveCount(0);
+    await searchEvents.fill('command-1');await expect(event).toBeVisible();
     await event.locator('.mobile-log-summary').click();
     await expect(event.getByText('平仓回执等待核对',{exact:true})).toBeVisible();
     assert.equal(requests.filter(r=>r.path==='/api/trading/events').length,1,'交易日志读取服务端账户事件');
@@ -204,7 +249,7 @@ const server=http.createServer(async(req,res)=>{
   await page.getByRole('button',{name:/运行日志/}).click();await dialog().getByRole('button',{name:'查看告警记录',exact:true}).click();await expect(dialog()).toHaveAccessibleName('事件记录');await close();
   assert.equal(requests.filter(r=>r.method==='POST'&&/handled/.test(r.path)).length,0,'reading logs never handles server events');
   // Plain status labels and mapped notification results; no internal status codes leak.
-  for(const [configured,enabled,expected] of [[false,false,'未配置'],[true,false,'未启用'],[true,true,'已启用']]){
+  for(const [configured,enabled,expected] of [[false,false,'未配置'],[true,false,'已关闭'],[true,true,'已启用']]){
    healthResult={...healthResult,ntfy_configured:configured,delivery_enabled:enabled,last_notification_test:{status:'notification_test_accepted',at:Date.now()}};
    await page.getByRole('button',{name:/行情连接/}).click();await dialog().getByRole('button',{name:'刷新服务状态',exact:true}).click();await expect(dialog().getByRole('button',{name:'刷新服务状态',exact:true})).toBeEnabled();await close();
    await expect(page.getByRole('button',{name:/后台通知/})).toContainText(expected);
@@ -225,13 +270,13 @@ const server=http.createServer(async(req,res)=>{
   await page.emulateMedia({reducedMotion:'reduce'});await page.getByRole('button',{name:/关于守望/}).click();await settle();assert.equal(await dialog().evaluate(el=>getComputedStyle(el).transitionDuration),'0s');await close();
   await context.setOffline(true);
   await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
-  await expect(page.getByRole('button',{name:/行情连接/})).toContainText('等待连接');
+  await expect(page.getByRole('button',{name:/行情连接/})).toContainText('离线');
   await page.getByRole('button',{name:/行情连接/}).click();
   await expect(dialog().getByRole('button',{name:'刷新服务状态',exact:true})).toBeDisabled();
   if(await page.getByRole('button',{name:'关闭通知',exact:true}).count())await expect(page.locator('.mobile-toast')).toHaveCount(0);
   await shot('connection-offline');await close();
   await context.setOffline(false);await page.evaluate(()=>dispatchEvent(new Event('online')));
-  await expect(page.getByRole('button',{name:/行情连接/})).not.toContainText('等待连接');
+  await expect(page.getByRole('button',{name:/行情连接/})).not.toContainText('离线');
   await page.clock.install();
   await page.getByRole('button',{name:/行情连接/}).click();
   await page.getByRole('button',{name:/^时段配置/}).click();
@@ -257,7 +302,13 @@ const server=http.createServer(async(req,res)=>{
   holdSessions=false;releaseSessions();
   const afterClose=sessionReads;await page.clock.fastForward(61_000);assert.equal(sessionReads,afterClose,'closed details stop reads');
   proof.sessionChecks=['finite session expiry auto-refresh','separate closed-market state','read failure retains timestamped evidence','recovery and close cancellation'];
-  await page.getByRole('button',{name:'退出登录',exact:true}).click();await expect(page.getByLabel('密码',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'退出登录',exact:true}).click();
+  const confirm=page.getByRole('alertdialog',{name:'退出登录？'});
+  await confirm.getByRole('button',{name:'取消'}).click();await expect(confirm).toHaveCount(0);
+  assert.equal(requests.filter(r=>r.path==='/api/logout').length,0);
+  await page.getByRole('button',{name:'退出登录',exact:true}).click();
+  await confirm.getByRole('button',{name:'退出登录'}).click();
+  await expect(page.getByLabel('密码',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'登录',exact:true})).toBeEnabled();assert.equal(requests.filter(r=>r.path==='/api/logout').length,1);
   assert.deepEqual(errors,[]);
   proof.checks=['purpose header, quick-access cards, status badges, settings groups, no duplicate page header','all More controls use shadcn','technical environment disclosed on demand','connection failures do not leak into update panel','320/375/412, two themes, 150% text','all four drawers and exit lifecycle','theme toggle','service refresh busy/inline error','server switch cancel and top-layer back','records handoff after exit','record drawers match settings geometry; all record controls migrated; nested back','native update checking/downloading/result','reduced motion','offline connection status and disabled refresh','notification state labels and translated last test','short viewport and large text actions accessible','unfragmented 24h timestamps','logout','logs persist, filter/search/empty, expand/copy/export, eight layouts, records handoff, native bridge inline/no dialog'];

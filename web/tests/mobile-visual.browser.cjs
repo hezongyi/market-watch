@@ -222,14 +222,14 @@ const server = http.createServer(async (req, res) => {
       "A06 watch identity must not become a paragraph",
     );
     await page.getByRole("link", { name: "更多", exact: true }).click();
-    await expect(page.locator(".mobile-more .mobile-profile")).toBeVisible();
+    await expect(page.locator(".mobile-more .more-title")).toBeVisible();
     check(
-      (await page.locator(".mobile-profile:visible").count()) === 1,
-      "A06 More profile header",
+      (await page.locator(".more-title:visible").count()) === 1,
+      "More page header",
     );
     check(
-      (await page.locator(".mobile-setting-group").count()) === 3,
-      "A06 More has three grouped settings sections",
+      (await page.locator(".mobile-setting-group").count()) === 2,
+      "More has two grouped settings sections",
     );
     check(
       (await page.getByRole("button", { name: /后台通知/ }).count()) === 1,
@@ -242,7 +242,7 @@ const server = http.createServer(async (req, res) => {
       "A06 alert overview has monitoring / attention / paused counts",
     );
     await page.getByRole('link', { name: '更多', exact: true }).click();
-    await page.getByRole("link", { name: "数据", exact: true }).click();
+    await page.getByRole("link", { name: /^数据管理/ }).click();
     await expect(page.locator(".mobile-series")).toHaveCount(2);
     check(
       (await page.locator(".mobile-source-bar").count()) === 1,
@@ -279,7 +279,7 @@ const server = http.createServer(async (req, res) => {
               )
             : undefined;
         if (name === "数据") await page.getByRole("link", { name: "更多", exact: true }).click();
-        await page.getByRole("link", { name, exact: true }).click();
+        await page.getByRole("link", name === "数据" ? { name: /^数据管理/ } : { name, exact: true }).click();
         await dataReady;
         if (name === "数据")
           await expect(page.locator(".mobile-series")).toHaveCount(2);
@@ -309,7 +309,7 @@ const server = http.createServer(async (req, res) => {
       await expect(
         page.getByRole("dialog", { name: "后台通知", exact: true }),
       ).toBeVisible();
-      await page.getByRole("button", { name: "关闭", exact: true }).click();
+      await page.getByRole("button", { name: "返回", exact: true }).click();
       await page.getByRole("button", { name: /显示主题/ }).click();
       for (const name of ["自选", "告警", "数据", "更多"]) {
         const dataReady =
@@ -321,7 +321,7 @@ const server = http.createServer(async (req, res) => {
               )
             : undefined;
         if (name === "数据") await page.getByRole("link", { name: "更多", exact: true }).click();
-        await page.getByRole("link", { name, exact: true }).click();
+        await page.getByRole("link", name === "数据" ? { name: /^数据管理/ } : { name, exact: true }).click();
         await dataReady;
         if (name === "数据")
           await expect(page.locator(".mobile-series")).toHaveCount(2);

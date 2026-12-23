@@ -1,3 +1,4 @@
+import { Moon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
 import { Button } from "./components/ui/button";
@@ -25,6 +26,7 @@ export default function RuntimeNotificationPolicy({ online, saving, disabled = f
   }, [active, online, retry]);
   return <section className="ntfy-policy" aria-label="运行通知偏好">
     <Field orientation="horizontal" data-disabled={!online || !policy || busy || disabled || undefined}>
+      <Moon className="ntfy-icon" aria-hidden="true" />
       <FieldContent>
         <FieldLabel htmlFor="runtime-quiet">运行通知夜间静默</FieldLabel>
         <FieldDescription>{policy ? policy.system_quiet_enabled ? `${policy.quiet_start}–${policy.quiet_end} · ${policy.timezone === 'Asia/Shanghai' ? '北京时间' : policy.timezone}` : "已关闭 · 夜间也会提醒" : error ? "设置暂时无法读取" : "正在读取设置…"}</FieldDescription>
@@ -38,7 +40,6 @@ export default function RuntimeNotificationPolicy({ online, saving, disabled = f
             .then(setPolicy).catch(e => setError(errorMessage(e))).finally(() => setBusy(false));
         }} />
     </Field>
-    <p className="more-description ntfy-policy-note">更改即生效 · 不影响价格告警</p>
     {error && <div className="ntfy-policy-error"><p className="mobile-inline-error" role="alert">{error}</p>{!policy && <Button variant="ghost" disabled={!online || disabled} onClick={() => setRetry(x => x + 1)}>重新读取提醒设置</Button>}</div>}
   </section>;
 }
