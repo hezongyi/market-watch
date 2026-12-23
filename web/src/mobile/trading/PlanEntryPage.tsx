@@ -127,9 +127,9 @@ export default function PlanEntryPage({ session, account, identity, templateStar
   const [tp, setTp] = useState((original?.tp) ?? (""));
   const [lots, setLots] = useState((original?.lots) ?? ("0.1"));
   const [budget, setBudget] = useState((original ? original.sizing==="risk_budget_usd_v1" : undefined) ?? (true));
-  const deadlines = useRef<{entry?: number; management?: number}>({entry:restored?.spec.entry_deadline ?? undefined, management:restored?.spec.expires_at});
+  const deadlines = useRef<{entry?: number; management?: number}>({entry:restored?.spec.entry_deadline ?? undefined, management:restored?.spec.expires_at??undefined});
   const [hours, setHours] = useState(restored?"saved":"24");
-  const [days, setDays] = useState(restored?"saved":"7");
+  const [days, setDays] = useState(restored?.spec.management_end==="until_flat"?"until_flat":restored?"saved":"7");
   const [timeframe, setTimeframe] = useState((captureRule?.timeframe ?? signal?.timeframe) ?? ("H4"));
   const [chase, setChase] = useState((signal?.max_chase_atr ?? captureRule?.max_chase_atr) ?? ("0.3"));
   const [loss, setLoss] = useState((original?.max_loss_usd) ?? ("10"));
@@ -319,7 +319,7 @@ export default function PlanEntryPage({ session, account, identity, templateStar
     setMultiplier(shape?.multiplier ?? "0.3");
     setProtectFill(!!shape?.protect_fill);
     setPoints([]); setTarget(""); setSl(""); setTp(""); setPendingKind("auto");
-    deadlines.current={}; setHours("24"); setDays("7");
+    deadlines.current={}; setHours("24"); setDays(item.body.management_end==="until_flat" && account.identity.environment==="demo"?"until_flat":"7");
     setBudget(item.body.steps.find(step => step.module === "entry")?.intent.sizing === "risk_budget_usd_v1");
     setRules(rebindRules(bound.rules,account.exit_sources?.[symbol]));
     setScale(rebindScale(bound.scale,account.exit_sources?.[symbol]));
@@ -372,13 +372,13 @@ export default function PlanEntryPage({ session, account, identity, templateStar
     if (!capture && !derived) throw new Error("请选择挂单方式");
     for (const [label, value] of [["单步风险上限", loss], ["账户累计风险上限", risk], ["最大点差", spread], ["最大成交偏离", deviation]])
       if (!(Number(value) > 0)) throw new Error(label + "须大于 0");
-    if ((!deadlines.current.entry && !(Number(hours) > 0)) || (!deadlines.current.management && !(Number(days) > 0))) throw new Error("有效期须大于 0");
+    if ((!deadlines.current.entry && !(Number(hours) > 0)) || (days!=="until_flat" && !deadlines.current.management && !(Number(days) > 0))) throw new Error("有效期须大于 0");
     const now = Date.now();
     const deadline = deadlines.current.entry ?? now + Number(hours) * 3600000;
-    const until = deadlines.current.management ?? now + Number(days) * 86400000;
+    const until = days==="until_flat" ? null : deadlines.current.management ?? now + Number(days) * 86400000;
     let spec: Spec;
     if (capture) {
-      if (until <= deadline) throw new Error("管理天数须覆盖挂单有效期");
+      if (until && until <= deadline) throw new Error("管理天数须覆盖挂单有效期");
       if (rules.some(rule => (rule.managed_kind && !["protection_v1","boundary_v1"].includes(rule.managed_kind)) || ["broker_tp", "clear_tp"].includes(rule.action)))
         throw new Error("回撤捕捉支持盘中价格、R 和止损保护规则。请调整规则，或在成交后给持仓设置这条规则。");
       const exits = exitSteps(rules, { symbol, rule_version: instrument.version, max_spread: spread,
@@ -397,7 +397,7 @@ export default function PlanEntryPage({ session, account, identity, templateStar
         }, ...exits.map((step): Step => ({...step, module:step.intent.action==="modify"?"protection":"exit"}))],
       };
     } else {
-      if (until <= deadline) throw new Error("管理天数须覆盖入场有效期");
+      if (until && until <= deadline) throw new Error("管理天数须覆盖入场有效期");
       const intent = { action: "open" as const, symbol, rule_version: instrument.version, order_type: derived,
         lots, ...(budget ? {sizing: "risk_budget_usd_v1"} : {}), price: curve ? (points[1]?.price ?? quote?.bid ?? "") : target, sl, max_spread: spread, max_deviation: deviation, max_loss_usd: loss };
       const opening: Step[] = [{ id: "entry", module: "entry", intent: {...intent, ...(tp ? {tp} : {})} }];
@@ -423,6 +423,10 @@ export default function PlanEntryPage({ session, account, identity, templateStar
         spec.template_source = { template_id: recipe.template_id, version: recipe.version, instances: [bound.map(s => s.id)] };
       }
     }
+    if(until===null) {
+      if(!spec.steps.some(s=>s.module==="exit" || s.module==="protection"))throw new Error("持续管理需要保护或平仓规则");
+      spec.management_end="until_flat";
+    }
     if (capture && scale) addScale(spec,"entry",{symbol,order_type:side,open_price:target},scale,instrument.version,spread,deviation,loss);
     if(scale?.policy)bindScope(spec,scale);
     if (capture && recipe) {
@@ -446,8 +450,8 @@ export default function PlanEntryPage({ session, account, identity, templateStar
     }
     const saved = await trading.save(keys.current.request);
     if (saved.spec.steps.length) {
-      deadlines.current = {entry: saved.spec.entry_deadline ?? saved.spec.expires_at,
-        management: saved.spec.entry_deadline ? saved.spec.expires_at : undefined};
+      deadlines.current = {entry: saved.spec.entry_deadline ?? saved.spec.expires_at ?? undefined,
+        management: saved.spec.entry_deadline ? saved.spec.expires_at ?? undefined : undefined};
     }
     setPlan(saved);
     savedEdit.current = keys.current.version;
@@ -573,12 +577,12 @@ export default function PlanEntryPage({ session, account, identity, templateStar
       {plan.spec.steps.filter(s=>s.condition?.scale).map(s=>
         <ScaleReview tick={account.snapshot.instruments?.find(i=>i.symbol===s.intent.symbol)?.tick_size} key={s.id} accountId={account.id} spec={plan.spec} step={s}/>)}
       {!result && <p className="more-description">
-        {plan.approved_version ? "已批准。启动值守后，OMS 会按批准的规则等待执行条件。"
+        {plan.approved_version===plan.version ? "已批准。启动值守后，OMS 会按批准的规则等待执行条件。"
           : activation?.enabled ? "批准后立即开始值守，满足条件时可直接挂单或成交。" : "批准后锁定本版规则。可稍后在计划页启动值守。"}
       </p>}
       {result && <ReviewNotice title={result}/>}
       {error && <ReviewNotice title={error} tone="error"/>}
-    </div>, result ? undefined : plan.approved_version
+    </div>, result ? undefined : plan.approved_version===plan.version
       ? <Button disabled={expired || busy || !online} onClick={() => void perform(enable)}>启动值守</Button>
       : activation?.enabled ? <>
         <Button variant="outline" disabled={expired || busy || !online} onClick={()=>void perform(approve)}>仅批准</Button>
@@ -722,7 +726,7 @@ export default function PlanEntryPage({ session, account, identity, templateStar
             <Field><FieldLabel htmlFor="plan-hours">入场有效（小时）</FieldLabel><MobileSelect id="plan-hours" disabled={busy} label="挂单有效小时"
               value={hours} onChange={v => { deadlines.current.entry = undefined; editEntry(setHours, v); }} items={[...(deadlines.current.entry ? [{value:"saved", label:displayTime(deadlines.current.entry)}] : []), ...hoursOptions.map(v => ({ value: v, label: v + " 小时" }))]} /></Field>
             <Field><FieldLabel htmlFor="plan-days">管理有效天数</FieldLabel><MobileSelect id="plan-days" disabled={busy} label="管理有效天数"
-              value={days} onChange={v => { deadlines.current.management = undefined; edit(setDays, v); }} items={[...(deadlines.current.management ? [{value:"saved", label:displayTime(deadlines.current.management)}] : []), ...dayOptions.map(v => ({ value: v, label: v + " 天" }))]} /></Field>
+              value={days} onChange={v => { deadlines.current.management = undefined; edit(setDays, v); }} items={[...(deadlines.current.management ? [{value:"saved", label:displayTime(deadlines.current.management)}] : []), ...dayOptions.map(v => ({ value: v, label: v + " 天" })),...(account.identity.environment==="demo"?[{value:"until_flat",label:"至全部平仓"}]:[])]} /></Field>
           </div>
           {field("plan-loss", "允许亏损 USD", loss, setLoss)}
           <TradingDisclosure title="执行限制" meta={`${loss || "—"} USD`}>

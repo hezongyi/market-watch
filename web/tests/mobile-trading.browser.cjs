@@ -2884,10 +2884,10 @@ const server = http.createServer(async (req, res) => {
   const sellRow = trade.getByRole('button',{name:/SILVER.*sell 0[.]203/});
   await expect(sellRow).toHaveAccessibleName(/当前价 —/);
   sellOrder.valuation = {bid:'1.091',ask:'1.098',tick_size:'0.001',observed_at:Date.now()};
-  await pull();
+  await settle(); await refreshAccountRead();
   await expect(sellRow).toHaveAccessibleName(/当前价 1[.]0980/);
   account.snapshot.quotes.SILVER = {bid:'1.090',ask:'1.092',observed_at:sellOrder.valuation.observed_at+1000};
-  await pull();
+  await settle(); await refreshAccountRead();
   await expect(sellRow).toHaveAccessibleName(/当前价 1[.]0920/);
   account.snapshot.orders.pop();
   account.snapshot.instruments.pop();

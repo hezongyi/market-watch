@@ -22,7 +22,7 @@ def _lifecycle(db, plan):
     """Return the durable end fact for an archived plan, including no-trade plans."""
     events = list(db.scalars(select(m.Event).where(
         m.Event.account_id == plan.account_id, m.Event.plan_id == plan.id,
-        m.Event.kind.in_(("plan_completed", "plan_expired", "plan_archived")))
+        m.Event.kind.in_(("plan_completed", "plan_expired", "plan_archived", "management_released", "position_transferred")))
         .order_by(m.Event.observed_at.desc(), m.Event.id.desc())))
     archive_event = next((event for event in events if event.kind == "plan_archived"), None)
     end = archive_event if archive_event and (archive_event.payload or {}).get("reason") == "voided" \
@@ -32,6 +32,10 @@ def _lifecycle(db, plan):
     payload = end.payload or {}
     if end.kind == "plan_archived" and payload.get("reason") == "voided":
         outcome = "已作废"
+    elif end.kind == "management_released":
+        outcome = "已解除管理"
+    elif end.kind == "position_transferred":
+        outcome = "已转交"
     elif end.kind == "plan_archived":
         outcome = "已归档"
     elif end.kind == "plan_completed":
@@ -135,10 +139,22 @@ def history(db, acct, q):
             unlinked += 1
 
     entries = []
+    if not q.include_voided:
+        for pid, payload in db.execute(select(m.Event.plan_id, m.Event.payload).where(
+                m.Event.account_id == acct.id, m.Event.kind == "plan_archived")):
+            if payload.get("reason") == "voided":
+                plans.pop(pid, None)
+                grouped.pop(pid, None)
+    linked = len({o.id for rows in grouped.values() for o in rows})
     for plan_id, rows in grouped.items():
         plan = plans.get(plan_id)
         if not plan:
             continue
+        meta = _lifecycle(db, plan) if plan.state in {"archived", "released", "transferred", "completed", "expired"} else None
+        outcome = meta["outcome"] if meta else {
+            "released": "已解除管理", "transferred": "已转交", "completed": "已平仓",
+            "active": "管理中 · 已有平仓", "paused_entries": "暂停新增 · 已有平仓"
+        }.get(plan.state, "已有平仓记录")
         ordered = sorted(rows, key=lambda row: (row.ended or "", row.id))
         amounts = [net(row) for row in ordered]
         complete_net = all(amount is not None and not source_only for amount, source_only in amounts)
@@ -151,9 +167,10 @@ def history(db, acct, q):
             "title": (db.get(m.Revision, (plan.id, plan.approved_version or plan.version)).spec or {}).get("title"),
             "approved_version": plan.approved_version,
             "started": min((row.opened for row in ordered if row.opened), default=None),
-            "ended": max((row.ended for row in ordered if row.ended), default=None),
+            "ended": meta["ended"] if meta else None,
+            "last_close_at": max((row.ended for row in ordered if row.ended), default=None),
             "symbol": ordered[0].symbol if len({row.symbol for row in ordered}) == 1 else None,
-            "outcome": "已平仓",
+            "outcome": outcome,
             "traded": True,
             "order_count": len(ordered),
             "net": format(sum((amount for amount, _ in amounts if amount is not None), Decimal(0)), ".10f") if complete_net else None,
@@ -195,7 +212,7 @@ def history(db, acct, q):
                         "ended": meta["ended"], "symbol": meta["symbol"], "order_count": 0,
                         "net": None, "net_complete": False, "outcome": meta["outcome"],
                         "traded": False, "orders": []})
-    entries.sort(key=lambda item: (item["ended"] or item["started"] or "", item["plan_id"]), reverse=True)
+    entries.sort(key=lambda item: (item["ended"] or item.get("last_close_at") or item["started"] or "", item["plan_id"]), reverse=True)
     page = entries[q.cursor:q.cursor + q.limit]
     # Attach lifecycle context only for the positions on this page. The filter and
     # net total still apply strictly to matching broker closes, never to assignments.

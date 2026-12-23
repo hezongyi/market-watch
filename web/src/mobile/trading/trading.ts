@@ -48,14 +48,14 @@ export type Step = { exit_window_seconds?:number; exit_offset?:{base:string;mult
     max_chase_atr: string; window_minutes: number; reference?: {atr:string;start:number} }; capture?: CaptureSource & { trigger?:string; protect_fill?:boolean; timeframe: string; max_chase_atr: string }; kind: string; source?: string; threshold?: string;
     managed_exit?:ManagedExitTrigger; drawing?: {alert_id: string; version: number; mode: string};
     dynamic?: {stop_buffer?: string; composite_id: string; revision_id: string; calendar: string; boundary: string; direction: string; root_policy: string } }; intent: Intent };
-export type Recipe = {template_id:string; version:number; name:string; body:{slots:string[]; steps:(Step & {dependency?:string;priority?:number})[]}};
+export type Recipe = {template_id:string; version:number; name:string; body:{management_end?:"until_flat";slots:string[]; steps:(Step & {dependency?:string;priority?:number})[]}};
 export type ManagementRules = { symbol:string; side:"buy"|"sell"; hours:number; rules:import("./PositionRules").Rule[] };
 export type Spec = { pending_scale?:Step; management_rules?:ManagementRules; idea?:string; group_external?:boolean; split_entry?:"broker_tp_v1";
   template_source?: {template_id:string;version:number;instances?:string[][]};
   positions?:Record<string,string>; max_adds?:number; group_budget_usd?:string; add_deadline?:number;
   external?:Record<string,{ticket:string;symbol:string;expected_order_hash:string;lots_basis:"adoption";risk_basis:string;original_sl?:string}>;
   takeover?:Record<string,{plan_id:string;version:number;generation:number}>;
-  schema_version?: number; attached?: {ticket:string; symbol:string}; title: string; entry_deadline?: number | null; expires_at: number; max_account_risk_usd: string; notify_ntfy?: boolean; steps: Step[] };
+  schema_version?: number; attached?: {ticket:string; symbol:string}; title: string; entry_deadline?: number | null; expires_at: number|null; management_end?:"fixed"|"until_flat"; max_account_risk_usd: string; notify_ntfy?: boolean; steps: Step[] };
 export type Command = { id: string; step_id: string; state: string; result?: Record<string, unknown> | null; payload: Intent };
 export type ExitProgress = {ticket:string;state?:string;lots:string;close_lots?:string;confirmed?:boolean;command_id?:string};
 export type PortionReview = {step_id:string;command_id:string;plan_id:string;version:number;ticket:string;lots:string;price:string;deadline:number;
@@ -70,7 +70,7 @@ export type ManualImpact = {impact_digest?:string;manual_impacts?:{step_id:strin
 type EntrySummary = {text:string; basis:string; side:string; symbol:string; timeframe?:string|null; trigger:string; deadline?:number|null};
 type AllocationAmounts = { baseline:string; confirmed:string; pending:string; remaining:string; other_closed:string; verified:boolean };
 export type Workflow = {
-  phase:string; group:"processing"|"watching"|"ended"; primary_action:string; running:boolean;
+  control_seq:number;controls_enabled:boolean;entry_cancelled:boolean;add_control?:string;phase:string; group:"processing"|"watching"|"ended"; primary_action:string; running:boolean;
   as_of:number; last_checked_at?:number|null; ended_at:number|null; reason_code:string; positions:number; remaining:string|null;
   protected:number|null; pending:number; in_flight:string[]; candidate_version:number|null;
   next:{module?:string;condition:{kind?:string;threshold?:string;source?:string};action:string;
@@ -112,7 +112,7 @@ export type EquityPeriod = "30" | "3m" | "6m" | "year";
 export type EquityHistory = { series?:string; annual?: { peak: string; peak_at: number } | null; start: number; end: number; years: number[]; items: EquityDay[] };
 type DirectEntry = { enabled: boolean; risk_usd: string; account_risk_usd: string; current_risk_usd?: string | null;
   daily_limit: number; used: number; remaining: number; reset_at?: number };
-export type Account = { stop_indicators?:Record<string,string[]>; entry_indicators?:Record<string,string[]>; capture_sources?: Record<string, CaptureSource>; exit_sources?: Record<string, CaptureSource>; generation?: number; equity_risk?: EquityRisk; id: string; display_login?: string; enabled?: boolean; archive_first_year?: number | null; archive_account_ids?: string[]; identity: { broker: string; server: string; login: string; environment: string; currency: string };
+export type Account = { unknown_commands?:{id:string;plan_id:string;symbol?:string}[]; stop_indicators?:Record<string,string[]>; entry_indicators?:Record<string,string[]>; capture_sources?: Record<string, CaptureSource>; exit_sources?: Record<string, CaptureSource>; generation?: number; equity_risk?: EquityRisk; id: string; display_login?: string; enabled?: boolean; archive_first_year?: number | null; archive_account_ids?: string[]; identity: { broker: string; server: string; login: string; environment: string; currency: string };
   direct_entry?: DirectEntry;
   page?: { cursor?:string|null;snapshot?:string;counts?:Record<Workflow["group"],number>;positions_total?:number;pending_total?:number;watching_total?:number;orders_total: number; history_total: number; plans_total: number; next_order_offset: number | null; next_history_offset: number | null; next_plan_offset: number | null };
   observed_at: number | null; blockers: string[]; plans: Plan[];
@@ -308,16 +308,19 @@ export const trading = {
   previewEntry: (account_id: string, plan_id: string) =>
     api<{activation?:Activation;exit_queue?:AmendmentReview["exit_queue"];plan_id: string; version: number; digest: string; issues: string[]; next_close?: number; split_budget?:SplitBudget; steps?: {lots?:string; worst_risk?:string; estimated_at?:number; reference_end?:number; estimate_unavailable?:string; error?: {message: string}}[]}>("/trading/preview-entry", {account_id, plan_id}),
   approveEntry: (account_id: string, p: Plan, idempotency_key: string) =>
-    api<Plan>("/trading/approve-entry", {account_id, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key}),
+    api<Plan>("/trading/approve-entry", {control_seq:p.approved_version?p.workflow?.control_seq:undefined,account_id, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key}),
   reviewPortion:(account_id:string,p:Plan,step_id:string,command_id:string)=>api<PortionReview>("/trading/portion-review",
     {account_id,plan_id:p.id,version:p.version,step_id,command_id}),
   retryPortion:(account_id:string,{plan_id,version,step_id,command_id,deadline,price,digest}:PortionReview,idempotency_key:string)=>
     api<{command_id:string}>("/trading/portion-retry",{account_id,plan_id,version,step_id,command_id,deadline,price,digest,idempotency_key}),
   approve: (account_id: string, p: Plan, key: string,impact_digest?:string) => api<Plan>("/trading/approve", { account_id,impact_digest, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key: key }),
   submit: (account_id: string, p: Plan, step_id: string, key: string) => api<Command>("/trading/commands", { account_id, plan_id: p.id, version: p.approved_version || p.version, step_id, idempotency_key: key }),
+  workflowControl:(account_id:string,p:Plan,control:string,idempotency_key:string)=>api<Plan>("/trading/control",{
+    account_id,plan_id:p.id,version:p.version,approved_version:p.approved_version,control_seq:p.workflow?.control_seq,
+    control,idempotency_key}),
   control: (account_id: string, p: Plan, control: string, key: string, archive_reason?: "reviewed" | "voided") => api<Plan>("/trading/control", {
     account_id, plan_id: p.id, version: control === "archive" ? p.approved_version ?? p.version : p.approved_version,
-    control, archive_reason, idempotency_key: key }),
+    control_seq:control==="activate" && p.workflow?.control_seq?p.workflow.control_seq:undefined,control, archive_reason, idempotency_key: key }),
   state: (account_id: string, offset: string, value: number, signal?: AbortSignal) => api<Account>(`/trading/state?account_id=${encodeURIComponent(account_id)}&${offset}=${value}`, undefined, signal),
   workflowPage:(account_id:string,cursor:string,signal:AbortSignal)=>
     api<{plans:Plan[];page:{cursor:string|null;snapshot:string}}>(

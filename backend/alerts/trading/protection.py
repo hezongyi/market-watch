@@ -233,7 +233,7 @@ def observe_inflight(db, acct, plans, at):
             spec = PlanSpec.model_validate(db.get(m.Revision, (plan.id, plan.approved_version)).spec)
         except ValidationError:
             continue
-        if spec.expires_at <= at:
+        if spec.management_due(at):
             continue
         for step in spec.steps:
             if step.condition.kind != "protection_v1" or step.after:

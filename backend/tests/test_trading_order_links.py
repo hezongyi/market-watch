@@ -170,7 +170,8 @@ def test_plan_history_marks_voided_archived_plan_without_counting_pnl():
                    plan_id=row.id, kind="plan_archived", occurred_at=1770000000000,
                    observed_at=1770000000000, payload={"version": 1, "reason": "voided"}))
     db.flush()
-    result = history(db, account, PlanHistoryQuery(account_id=account.id))
+    assert not history(db, account, PlanHistoryQuery(account_id=account.id))["items"]
+    result = history(db, account, PlanHistoryQuery(account_id=account.id, include_voided=True))
     item = next(item for item in result["items"] if item["plan_id"] == row.id)
     assert item["outcome"] == "已作废" and item["traded"] is False
     engine.dispose()

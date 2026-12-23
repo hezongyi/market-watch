@@ -229,8 +229,9 @@ def prior_rules(db, acct, pos, grant, selected=None, *, for_management_rules=Fal
         return spec.positions.get(ref)
 
     for step in spec.steps:
-        if step.condition.capture:
-            fail("SHARED_DEPENDENCY", "请先核对待执行的一次保护")
+        if step.condition.capture and step.condition.capture.protect_fill and states.get(step.id,{}).get(
+                "protection_status") not in {"done","no_improvement"}:
+            fail("SHARED_DEPENDENCY", "成交柱保护尚未确认，请保留当前值守至核实后再交接")
         if step.trigger or step.targets:
             affected = {ref_position(ref) for ref in [step.trigger,*step.targets,step.id]}
             affected.discard(None)
@@ -309,15 +310,17 @@ def review_batch(db, acct, plan, spec, at, result):
     issues = result["issues"]
     result["group_external"] = spec.group_external
     selected = result["holdings"] = {}
-    if plan.state not in {"draft", "active", "approved", "paused_entries"} or plan.approved_version == plan.version:
+    if plan.state not in {"draft", "active", "approved", "paused_entries","expired","stopped"} or plan.approved_version == plan.version:
         issues.append("PLAN_NOT_AMENDABLE")
-    if spec.expires_at <= at:
+    if spec.management_due(at):
         issues.append("PLAN_EXPIRED")
     if acct.snapshot.get("reconcile_next_snapshot") or db.scalar(select(m.Command.id).where(
             m.Command.account_id == acct.id, m.Command.state.in_(ACTIVE))):
         issues.append("RECONCILIATION_REQUIRED")
     owned = set(db.scalars(select(m.Assignment.position_id).where(m.Assignment.account_id == acct.id,
         m.Assignment.plan_id == plan.id, m.Assignment.ended_at.is_(None))))
+    if plan.state in {"expired","stopped"} and not owned:
+        issues.append("PLAN_NOT_AMENDABLE")
     if not owned.issubset(spec.positions.values()) or spec.attached:
         issues.append("INCOMPLETE_SCOPE")
     anchors, orders, remaining, previous = {}, {}, {}, {}
@@ -552,26 +555,32 @@ def accept_batch(db, acct, plan, revision, check):
 
 def release_review(db, acct, q):
     from .service import plan
+    from .workflow_actions import withdrawn
 
     row = plan(db, acct, q.plan_id)
     if (row.state not in {"active", "approved", "paused_entries", "stopped", "expired"}
-            or row.version != row.approved_version):
+            or not row.approved_version or (row.version != row.approved_version and not withdrawn(db,row))):
         fail("PLAN_NOT_AMENDABLE", "请先核对当前已批准版本")
     if (blockers(acct, now_ms()) or acct.snapshot.get("reconcile_next_snapshot")
             or db.scalar(select(m.Command.id).where(m.Command.account_id == acct.id, m.Command.state.in_(ACTIVE)))):
         fail("RECONCILIATION_REQUIRED", "请等待券商回执及完整快照")
-    revision = db.get(m.Revision, (row.id, row.version))
+    revision = db.get(m.Revision, (row.id, row.approved_version))
     spec = PlanSpec.model_validate(revision.spec)
     if not (spec.external or spec.positions or spec.attached) and spec.schema_version != 2:
         fail("UNSUPPORTED_RULE", "旧入场计划请先转成交后管理")
+    from .coordination import pending_risk
+    if pending_risk(db,acct,row):
+        fail("RECONCILIATION_REQUIRED","请先核实在途指令及活动挂单")
     items = []
     grants = list(db.scalars(select(m.Assignment).where(m.Assignment.account_id == acct.id,
             m.Assignment.plan_id == row.id, m.Assignment.ended_at.is_(None)).order_by(m.Assignment.position_id)))
     for grant in grants:
-        if grant.version != row.version:
+        if grant.version != row.approved_version:
             fail("MANAGEMENT_CONFLICT", "管理版本已变化")
         pos = db.get(m.Position, grant.position_id)
         order = verified_order(db, acct, pos)
+        if Decimal(order.get("sl") or 0)<=0:
+            fail("PROTECTION_CHANGED","请先核实券商止损")
         actions = prior_rules(db, acct, pos, grant, [g.position_id for g in grants])
         pending = {a["step_id"] for a in actions.values() if a["state"] != "completed"}
         items.append(dict(ticket=pos.ticket, position_id=pos.id, generation=grant.generation,

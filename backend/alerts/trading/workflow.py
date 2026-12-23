@@ -144,7 +144,14 @@ def read(db, acct, only=None):
     revs = {
         (r.plan_id, r.version): r
         for r in db.scalars(
-            select(m.Revision).where(m.Revision.account_id == acct.id, m.Revision.plan_id.in_(ids))
+            select(m.Revision)
+            .join(m.Plan, m.Plan.id == m.Revision.plan_id)
+            .where(
+                m.Revision.account_id == acct.id,
+                m.Revision.plan_id.in_(ids),
+                (m.Revision.version == m.Plan.version)
+                | (m.Revision.version == m.Plan.approved_version),
+            )
         )
         if r.version in (plans[r.plan_id].version, plans[r.plan_id].approved_version)
     }
@@ -156,7 +163,13 @@ def read(db, acct, only=None):
     ):
         commands[c.plan_id].append(c)
     facts = defaultdict(dict)
-    for f in db.scalars(select(m.ConditionState).where(m.ConditionState.plan_id.in_(ids))):
+    for f in db.scalars(
+        select(m.ConditionState)
+        .join(m.Plan, m.Plan.id == m.ConditionState.plan_id)
+        .where(
+            m.ConditionState.plan_id.in_(ids), m.ConditionState.version == m.Plan.approved_version
+        )
+    ):
         if f.version == plans[f.plan_id].approved_version:
             facts[f.plan_id][f.step_id] = f.evidence
     owned = defaultdict(list)
@@ -224,8 +237,20 @@ def read(db, acct, only=None):
                 or any(pos.ticket in (snap.get("protection_conflicts") or {}) for pos in positions)
             )
         )
+        control = controls.get(pid)
+        flags = control.facts if control else {}
+        discarded = flags.get("withdrawn") == p.version
+        if discarded:
+            from types import SimpleNamespace
+
+            visible = SimpleNamespace(
+                state=p.state, version=p.approved_version, approved_version=p.approved_version
+            )
+            rev = approved
+        else:
+            visible = p
         group, phase, action = classify(
-            p, spec, states, facts[pid].values(), positions, pending, conflict
+            visible, spec, states, facts[pid].values(), positions, pending, conflict
         )
         data = prefs.get(f"supervision:{pid}:{p.approved_version}", {})
         prep = prefs.get(f"entry-preparation:{pid}:{p.approved_version}")
@@ -245,7 +270,13 @@ def read(db, acct, only=None):
             version=p.version,
             approved_version=p.approved_version,
             active_version=p.approved_version if running else None,
-            candidate_version=p.version if p.version != p.approved_version else None,
+            candidate_version=p.version
+            if not discarded and p.version != p.approved_version
+            else None,
+            add_control=flags.get("add"),
+            entry_cancelled=flags.get("cancel_entry") == p.approved_version
+            and bool(p.approved_version),
+            controls_enabled=acct.identity.get("environment") == "demo",
             ended_at=ended.get(pid) if group == "ended" else None,
             outcome=phase if group == "ended" else None,
             next=upcoming(spec, facts[pid], positions) if group != "ended" else [],
@@ -259,6 +290,18 @@ def read(db, acct, only=None):
             last_checked_at=data.get("last_checked_at"),
             last_evaluated_at=data.get("last_evaluated_at"),
             input_at=data.get("input_at"),
+            next_check_at=min(
+                (
+                    f["next_check"]
+                    for f in facts[pid].values()
+                    if f.get("next_check") and f["next_check"] > at
+                ),
+                default=None,
+            ),
+            entry_deadline=spec.get("entry_deadline"),
+            add_deadline=spec.get("add_deadline"),
+            management_deadline=spec.get("expires_at"),
+            management_end=spec.get("management_end", "fixed"),
         )
         rows.append(
             dict(
@@ -309,7 +352,14 @@ def page(db, acct, *, limit=20, cursor=None, group=None):
         r for items in selected for r in items[1:]
     ]
     key = digest(
-        [acct.id, group, [(r["id"], r["version"], r["workflow"]["phase"]) for r in ordered]]
+        [
+            acct.id,
+            group,
+            [
+                (r["id"], r["version"], r["workflow"]["control_seq"], r["workflow"]["phase"])
+                for r in ordered
+            ],
+        ]
     )
     offset = 0
     if cursor:

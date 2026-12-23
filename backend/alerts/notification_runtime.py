@@ -132,6 +132,9 @@ def run_health(stop):
         error = None
         try:
             inspect_health(startup_grace_until=startup_grace_until)
+            if settings.trading_runtime_enabled:
+                from .trading.workflow_issues import inspect
+                inspect()
         except Exception as exc:
             error = exc
         progress(error=error)

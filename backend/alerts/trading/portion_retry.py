@@ -65,8 +65,8 @@ def review(db, acct, q, *, approve=False):
     quote = acct.snapshot["quotes"][intent.symbol]
     order = next(o for o in acct.snapshot["orders"] if o["ticket"] == payload["ticket"])
     price = quote["bid" if order["order_type"]=="buy" else "ask"]
-    deadline = q.deadline if approve else min(at+30000, spec.expires_at)
-    if not at < deadline <= min(at+30000, spec.expires_at):
+    deadline = q.deadline if approve else spec.bounded(at+30000)
+    if not at < deadline <= spec.bounded(at+30000):
         fail("EXIT_WINDOW_MISSED", "补执行审阅已过期")
     result = dict(plan_id=plan.id, version=q.version, step_id=step.id, command_id=q.command_id,
                   ticket=item["ticket"], lots=item["close_lots"], number=part["number"],

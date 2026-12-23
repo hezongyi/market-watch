@@ -110,6 +110,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
   const [scale,setScale]=useState<ScaleIn | undefined>(composer?.scale??(pending?pendingScale(start.source?.spec):undefined));
   const [replacePortions,setReplacePortions]=useState(false);
   const [combine,setCombine]=useState(false);
+  const [untilFlat,setUntilFlat]=useState(start.source?.approved_spec?.management_end==="until_flat" || start.source?.spec.management_end==="until_flat");
   const [hours,setHours]=useState(composer?.hours ?? "24");
   const [title,setTitle]=useState(composer?.title ?? "");
   const [recipe,setRecipe]=useState<Recipe>();
@@ -178,8 +179,9 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
     }
     if (isUnboundManagement(p))
       return !first || first.symbol===(management?.symbol??p.spec.pending_scale?.intent.symbol) && first.order_type===(management?.side??p.spec.pending_scale?.intent.order_type);
-    return p.version===p.approved_version && ["active","paused_entries"].includes(p.state) &&
-      (p.spec.external || p.spec.positions) && (p.id===start.source?.id || !selected.some(o=>o.position?.manager_plan_id===p.id)) &&
+    return (p.version===p.approved_version || !!p.workflow && !p.workflow.candidate_version) &&
+      (["active","paused_entries"].includes(p.state) || !!start.edit && ["expired","stopped"].includes(p.state)) &&
+      (p.spec.external || p.spec.positions || start.edit && p.managed_positions?.length) && (p.id===start.source?.id || !selected.some(o=>o.position?.manager_plan_id===p.id)) &&
       pool.some(o=>o.position?.manager_plan_id===p.id && compatible(o));
   });
   const [bindings,setBindings]=useState<Record<string,Partial<Rule> & {skip?:boolean}>>({});
@@ -235,6 +237,13 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
         spec.max_account_risk_usd=host.spec.max_account_risk_usd;
       }
     }
+    if(untilFlat){
+      spec.management_end="until_flat";
+      spec.expires_at=null;
+    } else if(spec.management_end==="until_flat" || (start.edit && host?.state==="expired")){
+      spec.management_end="fixed";
+      spec.expires_at=Date.now()+Math.round(Number(hours)*3600000);
+    }
     spec.steps = [...spec.steps];
     // Only the new external bindings in this draft may share a new group.
     delete spec.group_external;
@@ -270,7 +279,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
           }
         }
         const opening = spec.steps.filter(step => step.module === "entry" && step.intent.action === "open");
-        if (opening.length && opening.every(step => aliases.has(step.id) && !step.condition?.capture)) {
+        if (opening.length && opening.every(step => aliases.has(step.id))) {
           const openingIds = new Set(opening.map(step => step.id));
           spec.steps = spec.steps.filter(step => !openingIds.has(step.id)).map(step =>
             step.after && openingIds.has(step.after) ? {...step, after: undefined} : step);
@@ -484,6 +493,10 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
         {!host && <div className="trading-field-pair">
           <label>计划名称<Input maxLength={120} value={title} placeholder={first.symbol+" 持仓管理"} onChange={e=>setTitle(e.target.value)}/></label>
           <label>管理时长（小时）<Input type="number" min={1} max={8760} required value={hours} onChange={e=>setHours(e.target.value)}/></label></div>}
+        {account.identity.environment==="demo" && (!host || start.edit || savedRules) &&
+          <RuleChoice checked={untilFlat} disabled={blocked} onChange={v=>{touch();setUntilFlat(v);}}>持续管理至全部平仓</RuleChoice>}
+        {host && !untilFlat && (host.approved_spec?.management_end==="until_flat" || host.state==="expired") &&
+          <label>续管小时<Input type="number" min={1} max={8760} value={hours} onChange={e=>{touch();setHours(e.target.value);}}/></label>}
         <section><strong>持仓规则</strong>
           {start.edit && host?.approved_spec?.steps.some(s=>s.portions) && <RuleChoice checked={replacePortions} disabled={blocked}
               onChange={checked=>{touch();setReplacePortions(checked);}}>按余仓重分，替换原分批条件</RuleChoice>}
@@ -593,7 +606,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
         </details> : options}
       </>}
     </>}
-    {draft && <p>{start.edit || draft.approved_version ? `当前生效 v${draft.approved_version ?? "—"} → 待批准 v${draft.version} · ` : ""}管理至 {displayTime(draft.spec.expires_at)}
+    {draft && <p>{start.edit || draft.approved_version ? `当前生效 v${draft.approved_version ?? "—"} → 待批准 v${draft.version} · ` : ""}管理至 {draft.spec.management_end==="until_flat"?"全部平仓":displayTime(draft.spec.expires_at)}
       {draft.spec.steps.some(s=>s.module==="add") && <><br/>账户风险上限 {draft.spec.max_account_risk_usd} USD</>}</p>}
     {draft?.spec.add_deadline && <p>加仓截止 {displayTime(draft.spec.add_deadline)} · 最多 {draft.spec.max_adds} 次</p>}
     {review && <>

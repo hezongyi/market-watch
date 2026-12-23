@@ -685,7 +685,16 @@ class PlanSpec(Input):
     max_adds: int = Field(default=0, ge=0, le=29)
     attached: PositionBinding | None = None
     title: str = Field(min_length=1, max_length=120)
-    expires_at: int = Field(gt=0)
+    expires_at: int | None = Field(gt=0)
+    management_end: Literal["fixed","until_flat"] = "fixed"
+
+    def management_due(self, at):
+        return self.expires_at is not None and at >= self.expires_at
+
+    def bounded(self, cutoff):
+        if cutoff is None:
+            raise ValueError("Each operation requires a finite cutoff")
+        return cutoff if self.expires_at is None else min(cutoff,self.expires_at)
     entry_deadline: int | None = Field(default=None, gt=0)
     max_account_risk_usd: Price
     notify_ntfy: bool = False
@@ -693,6 +702,16 @@ class PlanSpec(Input):
 
     @model_validator(mode="after")
     def ordered_steps(self):
+        if self.management_end=="until_flat":
+            if (self.schema_version!=2 or self.expires_at is not None or self.split_entry or
+                not (self.management_rules or any(s.module in {"protection","exit"} for s in self.steps))):
+                raise ValueError("持续管理须有明确的持仓管理规则")
+            if any(s.module=="entry" for s in self.steps) and not self.entry_deadline:
+                raise ValueError("入场截止不能为空")
+            if any(s.module=="add" for s in self.steps) and not self.add_deadline:
+                raise ValueError("加仓截止不能为空")
+        elif not self.expires_at:
+            raise ValueError("固定期限须指定管理截止")
         for step in self.steps:
             signal = step.condition.signal
             if signal and (self.schema_version != 2 or self.steps[0] is not step or self.split_entry
@@ -767,7 +786,7 @@ class PlanSpec(Input):
                 raise ValueError("Management rules require an unbound draft or a matching management-only plan")
         elif not self.steps and not self.pending_scale:
             raise ValueError("A plan needs executable steps or unbound management rules")
-        if self.entry_deadline and self.entry_deadline > self.expires_at:
+        if self.entry_deadline and self.expires_at and self.entry_deadline > self.expires_at:
             raise ValueError("Entry deadline must not exceed management expiry")
         if self.schema_version == 1:
             if self.model_fields_set & {"idea", "group_external", "external", "takeover", "positions", "group_budget_usd", "add_deadline", "max_adds"} or any(
@@ -787,7 +806,7 @@ class PlanSpec(Input):
                     or len(self.external) + len(self.positions) > 30):
                 raise ValueError("Distinct positions and matching transfer references required")
             actions = {"entry": {"open", "cancel"}, "protection": {"modify"}, "add": {"open"}, "exit": {"close"}}
-            if self.add_deadline and self.add_deadline > self.expires_at:
+            if self.add_deadline and self.expires_at and self.add_deadline > self.expires_at:
                 raise ValueError("Invalid add deadline")
             if self.group_budget_usd is not None and Decimal(self.group_budget_usd) <= 0:
                 raise ValueError("Invalid budget")
@@ -854,7 +873,7 @@ class PlanSpec(Input):
                     or (step.condition.kind == "after_bars" and step.targets and not step.exit_scope)):
                 raise ValueError("Managed exit requires an approved compatible position scope")
             if (step.condition.managed_exit and step.condition.managed_exit.execute_at is not None
-                    and step.condition.managed_exit.execute_at >= self.expires_at):
+                    and self.management_due(step.condition.managed_exit.execute_at)):
                 raise ValueError("Scheduled exit must start before management expires")
             if step.module != "add" and step.condition.source == "mt4_r_v1" and not step.intent.position_step:
                 raise ValueError("R conditions require a managed original-position reference")
@@ -1074,6 +1093,7 @@ class RefreshEntry(PlanQuery):
 
 
 class ApprovePlan(PlanQuery):
+    control_seq: int | None = Field(default=None,ge=0)
     impact_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     version: int = Field(gt=0)
     digest: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -1113,6 +1133,7 @@ class CommandQuery(AccountQuery):
 
 
 class ControlPlan(PlanQuery):
+    control_seq: int | None = Field(default=None,ge=0)
     version: int = Field(gt=0)
     control: Literal["activate", "pause_entries", "stop_management", "archive"]
     archive_reason: Literal["reviewed", "voided"] = "reviewed"
@@ -1149,6 +1170,7 @@ class ArchiveDetail(Input):
 
 
 class PlanHistoryQuery(Input):
+    include_voided: bool = False
     account_id: Identifier
     symbol: str | None = Field(default=None, max_length=80)
     start: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
@@ -1211,3 +1233,11 @@ class ScaleEstimate(AccountQuery):
 class ApproveAndStart(ApprovePlan):
     expires: int = Field(gt=0)
     token: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class WorkflowControl(PlanQuery):
+    version: int = Field(gt=0)
+    approved_version: int = Field(gt=0)
+    control_seq: int = Field(ge=0)
+    control: Literal["withdraw", "cancel_entry", "pause_risk", "pause_add", "resume_add", "stop_add"]
+    idempotency_key: Identifier

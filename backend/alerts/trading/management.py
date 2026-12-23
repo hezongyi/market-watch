@@ -291,7 +291,7 @@ def tick(db, acct):
             continue
         try:
             spec = PlanSpec.model_validate(revision.spec)
-            if at < spec.expires_at:
+            if not spec.management_due(at):
                 collect(db, acct, plan, expand(db,acct,plan,spec), at, quotes)
         except CapabilityError as error:
             shared = next((s for s in spec.steps if s.portions), None)
@@ -315,6 +315,12 @@ def tick(db, acct):
                     note_blocked_exposure(db, acct, plan, at,
                                           reason="RESULT_UNKNOWN" if unknown else "EXECUTION_NOT_READY")
         return
+    # Evaluate all plans before choosing an eligible order. A frozen target still
+    # needs reconciliation even when a higher priority rule wins this cycle.
+    cancellations=[job for job in additions if job[-1].get("cancel")]
+    if cancellations and scale_engine.send(db,acct,cancellations):
+        return
+    additions=[job for job in additions if not job[-1].get("cancel")]
     candidates = []
     new_captures = []
     waiting_entry = blocking(db, acct.id)
@@ -345,7 +351,7 @@ def tick(db, acct):
             if has_frozen_exit and plan.state in {"active", "paused_entries", "expiring"}:
                 if acct.snapshot.get("reconcile_next_snapshot"):
                     continue
-                if process_group(db, acct, plan, spec):
+                if process_group(db, acct, plan, spec, reconcile_only=True):
                     if plan.state == "stopped":
                         continue
                     return
@@ -369,8 +375,8 @@ def tick(db, acct):
                 record(db, plan, reason="BROKER_ACTION_BLOCKED")
                 note_blocked_exposure(db, acct, plan, now_ms(), reason=error.code)
                 continue
-        entry_closed = now_ms() >= (spec.entry_deadline or spec.expires_at)
-        ended = now_ms() >= spec.expires_at
+        entry_closed = not spec.entry_deadline and not spec.expires_at or now_ms() >= (spec.entry_deadline or spec.expires_at)
+        ended = spec.management_due(now_ms())
         if spec.attached and not ended:
             from .position_watch import reconcile_holding
 
@@ -387,7 +393,7 @@ def tick(db, acct):
                     m.Command.generation.is_not(None)).limit(1)):
                 new_captures.append((plan, spec, capture))
                 continue
-            coordinated = any(s.condition.kind in {"protection_v1","boundary_v1"} or s.portions for s in spec.steps)
+            coordinated = spec.schema_version == 2
             sent, state = check_capture(db, acct, plan, spec, capture, defer_stop=coordinated)
             if sent:
                 return
@@ -399,6 +405,13 @@ def tick(db, acct):
         if pending_expiry is None:
             continue
         ready = []
+        if spec.schema_version==2 and has_frozen_exit and not ended:
+            for frozen_step in spec.steps:
+                if not frozen_step.targets or frozen_step.portions:
+                    continue
+                frozen=db.get(m.ConditionState,(plan.id,plan.approved_version,frozen_step.id))
+                if frozen and frozen.evidence.get("exit_triggered") and not frozen.evidence.get("consumed"):
+                    ready.append((frozen_step,frozen.evidence.get("trigger")))
         if not ended and plan.state in {"active","paused_entries"} and (queued := next_reserved(db, plan, spec)):
             ready.append(queued)
         if capture and coordinated and state.get("protection_status") == "candidate" and not state.get("waiting_for"):
@@ -406,6 +419,8 @@ def tick(db, acct):
         waiting, observed = None, None
         rule_checks = {}
         for step in spec.steps:
+            if any(chosen.id==step.id for chosen,_ in ready):
+                continue
             if step.condition.scale or step.portions or step.condition.capture or (step.targets and (ended or plan.state not in {"active","paused_entries"})):
                 continue
             key = (plan.id, plan.approved_version, step.id)
@@ -748,11 +763,14 @@ def tick(db, acct):
     def key(item):
         plan, spec, step = item["plan"], item["spec"], item["step"]
         if spec.schema_version != 2:
+            # Legacy approvals explicitly ordered their steps.
             return (0, item["index"])
         if step.condition.capture:
             sign = -1 if step.intent.order_type.startswith("buy") else 1
             return (1, 1, sign * Decimal(item["current"]["stop"]), 0, step.priority, "", step.id, plan.id)
-        if step.intent.close_remaining:
+        if step.intent.action=="cancel":
+            tier=-2
+        elif step.intent.close_remaining:
             tier = -1 if step.targets else 0
         else:
             tier = {"protection": 1, "exit": 2, "add": 3}.get(step.module, 4)
@@ -775,6 +793,11 @@ def tick(db, acct):
         return (1, tier, tightness, approval_at, step.priority, position_id, step.id, plan.id)
 
     for item in sorted(effective, key=key):
+        if (item["step"].intent.action=="open" and item["step"].module!="add"
+                and additions and not blocking(db,acct.id)):
+            if scale_engine.send(db,acct,additions):
+                return
+            additions=[]
         plan, spec, step, current = item["plan"], item["spec"], item["step"], item["current"]
         if plan.state == "stopped":
             continue
@@ -901,7 +924,7 @@ def note_blocked_exposure(db, acct, plan, at, *, reason="EXECUTION_NOT_READY"):
             action = "protect" if step.intent.action == "modify" else "close"
         if action:
             break
-    if not action and at >= cutoff:
+    if not action and cutoff is not None and at >= cutoff:
         for command in db.scalars(select(m.Command).where(m.Command.plan_id == plan.id,
                 m.Command.version == plan.approved_version, m.Command.state == "succeeded")):
             order = (command.result or {}).get("order") or {}

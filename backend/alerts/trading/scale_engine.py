@@ -432,6 +432,23 @@ def settle(db, acct, plan, step, state, at):
     cmd = db.get(m.Command, state["command"])
     if cmd.account_id != acct.id or cmd.plan_id != plan.id or cmd.version != plan.approved_version:
         fail("MANAGEMENT_CONFLICT", "加仓指令归属不符")
+    if cmd.state == "accepted" and cmd.generation is None and cmd.payload["action"] == "cancel":
+        from .reconciliation import matches
+        opening = db.get(m.Command, state["opening"])
+        snap = acct.snapshot
+        if (opening and opening.state == "succeeded" and opening.plan_id == plan.id
+                and opening.account_id == acct.id and snap.get("complete") and snap.get("broker_online")
+                and not snap.get("errors") and not snap.get("reconcile_next_snapshot")
+                and any(o["ticket"] == cmd.payload["ticket"] and o["status"] == "position"
+                        and matches(opening.result["order"], o, command_id=opening.id)
+                        for o in snap["orders"])):
+            from .service import event
+            cmd.state, cmd.updated_at = "expired", at
+            event(db, acct, "command_expired", {"reason": "filled_before_cancel"},
+                  command_id=cmd.id, plan_id=plan.id)
+            state["command"] = opening.id
+            cmd = opening
+            db.flush()
     if cmd.state in ACTIVE:
         fail("DEPENDENCY_PENDING", "加仓指令待核对")
     request = state["request"]
@@ -842,7 +859,8 @@ def collect(db, acct, plans, at):
                 continue
             state.pop("candidate", None)
             state.pop("reason", None)
-            paused = plan.state != "active"
+            gate = db.get(m.PlanControl,plan.id)
+            paused = plan.state != "active" or bool(gate and gate.facts.get("add"))
             if state.get("paused") and not paused and state.get("gap_since"):
                 plan.state = "paused_entries"
                 paused = True
@@ -1091,6 +1109,9 @@ def dispatch(db, acct, cmd, spec):
         ),
         None,
     )
+    gate = db.get(m.PlanControl,plan.id)
+    if gate and gate.facts.get("add") and cmd.payload["action"]!="cancel":
+        fail("ENTRIES_PAUSED","加仓已暂停")
     if not step or conflict(db, plan, spec, step):
         fail("MANAGEMENT_CONFLICT", "平仓优先或加仓授权已变化")
     validate(db, acct, plan, spec, step, state, request, cmd.payload, now_ms())
@@ -1178,14 +1199,14 @@ def freeze_scope(db, acct, plan, step, hit):
     return scope
 
 
-def control(db, acct, plan, spec, action, at):
+def control(db, acct, plan, spec, action, at, *, scope_only=False):
     for step in spec.steps:
         if not step.condition.scale:
             continue
         row = fact(db, plan, step.id)
         state = deepcopy(row.evidence) if row else {}
         if action == "activate":
-            if plan.state == "active":
+            if plan.state == "active" and not scope_only:
                 continue
             if state.get("command"):
                 fail("RECONCILIATION_REQUIRED", "请先核实原加仓指令和挂单")

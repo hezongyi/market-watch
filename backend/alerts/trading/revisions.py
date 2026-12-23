@@ -303,6 +303,8 @@ def review(db, acct, plan):
                   summary=revision.spec)
     from .portions import queue_review
     result.update(queue_review(candidate))
+    if marker:=db.get(m.PlanControl,plan.id):
+        result["control_seq"]=marker.sequence
     if not candidate.steps:
         result["issues"] = ["HOLDINGS_REQUIRED"]
         return result
@@ -326,7 +328,7 @@ def review(db, acct, plan):
         return result
     if db.scalar(select(m.Command.id).where(m.Command.account_id == acct.id, m.Command.state.in_(ACTIVE))):
         issues.append("RECONCILIATION_REQUIRED")
-    if candidate.expires_at <= at:
+    if candidate.management_due(at):
         issues.append("PLAN_EXPIRED")
     try:
         source, anchor, order, pos, grant = inspect_position(db, acct, plan, candidate)
@@ -396,6 +398,9 @@ def apply(db, acct, plan, q):
         fail("PLAN_NOT_AMENDABLE", "当前版本已经生效，请保存新草稿后再应用")
     from .entry_preparation import require_single_entry
     require_single_entry(PlanSpec.model_validate(revision.spec))
+    if revision.spec.get("management_end")=="until_flat":
+        from .workflow_actions import require_capability
+        require_capability(db)
     check = review(db, acct, plan)
     if check["issues"] or check.get("review_digest") != q.review_digest:
         fail("REVIEW_CHANGED", "请重新预览 " + ", ".join(check["issues"] or ["即时执行条件或持仓已变化"]))

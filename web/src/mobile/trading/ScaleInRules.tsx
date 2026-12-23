@@ -25,7 +25,7 @@ export function addScale(spec:Spec, alias:string, order:Basis, scale:ScaleIn, ve
       throw Error("请填写档位、停止价和间距");
     spec.max_adds=maxAdds(scale);
     spec.group_budget_usd=scale.limit;
-    spec.add_deadline=Math.min(spec.expires_at,scale.until??Date.now()+Number(scale.deadline)*3600000);
+    spec.add_deadline=Math.min(spec.expires_at??Infinity,scale.until??Date.now()+Number(scale.deadline)*3600000);
     if(alias)spec.steps.push(step);else spec.pending_scale=step;
     return [step.id];
   }
@@ -43,7 +43,7 @@ export function addScale(spec:Spec, alias:string, order:Basis, scale:ScaleIn, ve
     throw new Error("整组退出须在加仓触发之后");
   const common={symbol:order.symbol,rule_version:version,max_spread:spread,max_deviation:deviation,max_loss_usd:loss};
   const add=crypto.randomUUID();
-  spec.add_deadline=Math.min(spec.expires_at,scale.until ?? Date.now()+Number(scale.deadline)*3600000);
+  spec.add_deadline=Math.min(spec.expires_at??Infinity,scale.until ?? Date.now()+Number(scale.deadline)*3600000);
   spec.max_adds=1;
   spec.group_budget_usd=scale.limit;
   spec.steps.push({id:add, module:"add",trigger:alias,requires_break_even:scale.protection,

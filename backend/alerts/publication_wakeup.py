@@ -8,6 +8,7 @@ from sqlalchemy import text
 
 log = logging.getLogger(__name__)
 CHANNEL = 'market_watch_publication_ready'
+OMS_CHANNEL = 'market_watch_oms_ready'
 STREAM_CHANNEL = 'market_watch_stream_demand'
 ALERT_CHANNEL = 'market_watch_alert_demand'
 NOTICE_CHANNEL = 'market_watch_notice_ready'
@@ -54,7 +55,7 @@ class PublicationWakeup:
 
     def __init__(self, engine=None, *, monotonic=time.monotonic, channel=CHANNEL, channels=None):
         selected = tuple(dict.fromkeys(channels if channels is not None else (channel,)))
-        if not selected or any(value not in (CHANNEL, STREAM_CHANNEL, ALERT_CHANNEL, NOTICE_CHANNEL, HISTORY_CHANNEL, COMPOSITE_CHANNEL, PROVIDER_CHANNEL, DERIVATION_CHANNEL) for value in selected):
+        if not selected or any(value not in (CHANNEL, OMS_CHANNEL, STREAM_CHANNEL, ALERT_CHANNEL, NOTICE_CHANNEL, HISTORY_CHANNEL, COMPOSITE_CHANNEL, PROVIDER_CHANNEL, DERIVATION_CHANNEL) for value in selected):
             raise ValueError('Unknown worker wakeup channel')
         if engine is None:
             from .storage import engine

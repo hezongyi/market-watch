@@ -543,10 +543,13 @@ def test_deferred_expiry_without_terminal_and_unknown_never_resends(database, ac
         frame = bridge.dispatch(db, acct, 1)
         assert frame
         cmd = db.get(m.Command, frame["command_id"])
+        approved = prepare_deferred(db, acct, body)
         cmd.state = "unknown"
         db.flush()
-        approved = prepare_deferred(db, acct, body)
-        start_deferred(db, acct, approved)
+        from alerts.capabilities.context import CapabilityError
+        with pytest.raises(CapabilityError) as blocked:
+            start_deferred(db, acct, approved)
+        assert blocked.value.code == "RESULT_UNKNOWN"
         deadline = body["entry_deadline"]
         monkeypatch.setattr(management, "now_ms", lambda: deadline + 1)
         management.tick(db, acct)
@@ -882,3 +885,41 @@ def test_expiry_recheck_requires_exact_newer_same_pending_ticket(database, accou
         assert cmd.state == "succeeded", (cmd.result.get("protection_violations"), acct.snapshot.get("reconcile_next_snapshot"))
         assert cmd.result["journal_order"]["expiration"] == stamp
     terminal.close()
+
+
+def test_cancel_rejection_before_fill_snapshot(database, account_id, tmp_path):
+    terminal = MockTerminal(tmp_path / "cancel-race.db", snapshot().model_dump())
+    try:
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            draft = prepare_deferred(db, acct, pending_spec())
+            start_deferred(db, acct, draft)
+            management.tick(db, acct)
+        opening, _ = roundtrip(database, account_id, terminal)
+        with database.begin() as db:
+            from alerts.trading.workflow_actions import change
+            acct = service.account(db, account_id)
+            change(db,acct,s.WorkflowControl(account_id=acct.id,plan_id=draft["id"],version=1,
+                approved_version=1,control_seq=0,control="cancel_entry",idempotency_key="race"))
+            management.tick(db,acct)
+            cancel = bridge.dispatch(db,acct,1)
+            assert cancel["payload"]["action"]=="cancel"
+            cmd=db.get(m.Command,cancel["command_id"])
+            cmd.state="rejected"
+            cmd.updated_at=now_ms()
+            db.flush()
+            management.tick(db,acct)
+            row=db.get(m.Plan,draft["id"])
+            assert row.state=="paused_entries"
+            snap=terminal.snapshot()
+            snap["orders"][0].update(status="position",order_type="sell")
+            snap.update(sequence=acct.sequence+1,captured_at=now_ms())
+            bridge.sync(db,acct,1,s.Snapshot.model_validate(snap))
+            quote(acct,"1.10000")
+            management.tick(db,acct)
+            assert db.scalar(select(m.Position)).origin_key==opening["command_id"]
+            assert not db.get(m.PlanControl,row.id).facts.get("cancel_entry")
+            assert row.state=="paused_entries"
+            assert len([c for c in db.scalars(select(m.Command)) if c.payload["action"]=="open"])==1
+    finally:
+        terminal.close()

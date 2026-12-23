@@ -322,7 +322,7 @@ export function PlanRuleDetail({ plan, params, navigate, footer, openOrder, disa
             "该次报价已达条件" : Math.abs(Number(rule.level)-Number(rule.quote)).toFixed(places))}
         {fact("动作",ruleAction(rule,plan))}
         {module==="exit" && original && fact("原仓基数",displayDecimal(original,2)+" 手")}
-        {fact("管理截止",plan.approved_spec && displayTime(plan.approved_spec.expires_at,true))}
+        {fact("管理截止",plan.approved_spec && (plan.approved_spec.management_end==="until_flat"?"至全部平仓":displayTime(plan.approved_spec.expires_at,true)))}
         {fact("实际入场", rule.entry && px(rule.entry, rule))}
         {fact("风险基准止损", rule.initial_sl && px(rule.initial_sl, rule))}
         {fact("券商止盈", rule.current_tp != null ? Number(rule.current_tp) ? px(rule.current_tp, rule) : "未设置" : undefined)}

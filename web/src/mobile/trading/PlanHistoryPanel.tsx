@@ -31,6 +31,8 @@ export default function PlanHistoryPanel({surface,account,filters,active,online,
   const dateQuery=historyQuery({...filters,group:"closed"});
   dateQuery.delete("group");
   const serial=new URLSearchParams(dateQuery); serial.set("account_id",account.id);
+  const [includeVoided,setIncludeVoided]=useState(false);
+  if(includeVoided) serial.set("include_voided","true");
   const scope=serial.toString();
   const sentinel=useRef<HTMLDivElement>(null);
   const lastScope=useRef(scope);
@@ -75,6 +77,7 @@ export default function PlanHistoryPanel({surface,account,filters,active,online,
   },[active,online,loading,error,next,cursor,surface]);
   const coverage=result?.coverage;
   return <section className="plan-history-panel" aria-label="按计划查看历史">
+    <Button variant="ghost" size="sm" aria-pressed={includeVoided} onClick={()=>setIncludeVoided(!includeVoided)}>{includeVoided?"隐藏已作废":"包含已作废"}</Button>
     {coverage&&<>
       <div className="archive-realized" role="status">
         <span><b>已关联净盈亏</b><small>{coverage.plans_with_linked_orders} 个计划 · {coverage.linked_orders} 笔</small></span>

@@ -29,7 +29,7 @@ export function singleEntryReceipt(p: Plan) {
 export function canArchiveExpiredPlan(p: Plan, at = Date.now()) {
   const review = p.broker_review;
   return ["stopped", "expired"].includes(p.state) && p.version === p.approved_version &&
-    !!p.approved_spec && p.approved_spec.expires_at <= at && !!review?.complete &&
+    !!p.approved_spec && (p.approved_spec.expires_at??Infinity) <= at && !!review?.complete &&
     !p.managed_positions?.length && !review.orders.length && !review.unresolved_commands.length &&
     !review.unmatched_tickets?.length && !Object.keys(review.quantity_difference).length &&
     !Object.keys(review.protection_conflicts).length;
@@ -64,7 +64,7 @@ export function isUnboundManagement(p: Plan) {
 
 export function draftDeadline(p: Plan) {
   if (isUnboundManagement(p)) return Infinity;
-  return isUnapprovedDraft(p) ? p.spec.entry_deadline ?? p.spec.expires_at : p.spec.expires_at;
+  return (isUnapprovedDraft(p) ? p.spec.entry_deadline ?? p.spec.expires_at : p.spec.expires_at)??Infinity;
 }
 
 const workflowLabels:Record<string,[Presentation["tone"],string,string]>={
@@ -132,7 +132,7 @@ function legacyPresentation(p: Plan): Presentation {
     return { group: "attention", tone: "ended", label: "草稿已过期", detail: "未发单 · 可归档" };
   if (!pending && state === "stopped" && canArchiveExpiredPlan(p))
     return { group: "ended", tone: "ended", label: "已到期", detail: "无关联持仓或挂单 · 可归档" };
-  if (!pending && !review && state === "stopped" && p.approved_spec && p.approved_spec.expires_at <= Date.now())
+  if (!pending && !review && state === "stopped" && p.approved_spec && (p.approved_spec.expires_at??Infinity) <= Date.now())
     return { group: "ended", tone: "ended", label: "已到期", detail: "查看执行结果" };
   if (s?.reason === "BROKER_ACTION_BLOCKED")
     return { group: "attention", tone: "review", label: "券商操作受阻", detail: "核对计划关联的持仓或到期待撤挂单" };

@@ -25,6 +25,10 @@ def fill(db, cmd, order, *, snapshot=None):
         # A replayed legacy fill must not create a second owner of a ticket
         # already adopted by another plan, even if its origin key differs.
         return
+    gate = db.get(m.PlanControl,cmd.plan_id)
+    if gate and gate.facts.get("cancel_entry")==cmd.version:
+        gate.facts={**gate.facts,"cancel_entry":None,"filled_during_cancel":cmd.id}
+        gate.sequence+=1
     run = db.scalar(select(m.RuleRun).where(m.RuleRun.account_id == cmd.account_id,m.RuleRun.command_id == cmd.id))
     from .order_target import verified_fill_time
 
@@ -141,6 +145,9 @@ def finish_flat(db, acct, plan):
     from .service import event
 
     if acct.snapshot.get("reconcile_next_snapshot"):
+        return False
+    from .coordination import pending_risk
+    if pending_risk(db,acct,plan):
         return False
     positions = list(db.scalars(select(m.Position).join(m.Assignment,
         (m.Assignment.account_id == m.Position.account_id) & (m.Assignment.position_id == m.Position.id))

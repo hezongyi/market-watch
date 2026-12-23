@@ -424,7 +424,7 @@ def submit_trail(db, acct, plan, spec, step, evidence, at):
         cmd = register(db, acct, plan, spec, step.model_copy(update={"intent": intent, "rule_id": occurrence[:36]}),
                        resolve_position(db, acct, plan.id, plan.approved_version, intent), at=at,
                        request_id=key, command_step="trail_" + occurrence[:32], intent_hash=occurrence,
-                       deadline=min(spec.expires_at, evidence["execution_deadline"]), evidence=evidence)
+                       deadline=spec.bounded(evidence["execution_deadline"]), evidence=evidence)
     except CapabilityError as error:
         if error.code not in {"PROTECTION_DISTANCE", "ALREADY_PROTECTED"}:
             raise

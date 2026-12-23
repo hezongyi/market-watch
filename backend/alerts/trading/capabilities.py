@@ -71,6 +71,19 @@ def register(registry):
                     return save_plan(db)
                 with transaction() as session:
                     return save_plan(session)
+            if capability_name == "trading_control_plan" and q.control == "activate":
+                def activate(session):
+                    from .domain import fail
+                    from .entry_preparation import prepared
+                    acct = service.account(session,q.account_id,ctx,write=True)
+                    plan = service.plan(session,acct,q.plan_id,lock=True)
+                    if prepared(session,plan) or session.get(m.PlanControl,plan.id):
+                        fail("MOBILE_APPROVAL_REQUIRED","请在手机端启动动态值守")
+                    return op(session,acct,q)
+                if db is not None:
+                    return activate(db)
+                with transaction() as session:
+                    return activate(session)
             if capability_name == "trading_control_plan" and q.control == "archive":
                 def archive(session):
                     acct = service.account_unlocked(session, q.account_id, ctx, write=True, allow_unknown=True)

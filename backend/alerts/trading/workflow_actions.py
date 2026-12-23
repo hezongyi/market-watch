@@ -30,15 +30,19 @@ def record(db, row, **updates):
     return state
 
 
-def signature(acct, ctx, plan_id, version, spec_digest, deadline):
+def signature(db, acct, ctx, row, spec_digest, deadline):
+    state = db.get(m.PlanControl, row.id)
     content = digest(
         [
             "workflow-review-v1",
             ctx.session,
             acct.id,
             acct.identity,
-            plan_id,
-            version,
+            row.id,
+            row.version,
+            row.approved_version,
+            row.state,
+            state.sequence if state else 0,
             spec_digest,
             deadline,
         ]
@@ -52,7 +56,7 @@ def preview(db, acct, row, ctx):
         expiry = now_ms() + 300_000
         result["activation"] = {
             "expires": expiry,
-            "token": signature(acct, ctx, row.id, row.version, result["digest"], expiry),
+            "token": signature(db, acct, ctx, row, result["digest"], expiry),
             "enabled": acct.enabled,
         }
     return result
@@ -63,25 +67,28 @@ def start(db, acct, q, ctx):
         fail("CLIENT_UPDATE_REQUIRED", "本账户暂未开放组合启动，请单独批准")
     if not acct.enabled:
         fail("ACCOUNT_DISABLED", "交易已关闭，可选择仅批准")
+    row = service.plan(db, acct, q.plan_id, lock=True)
+    require_capability(db)
     if q.expires <= now_ms() or not hmac.compare_digest(
-        q.token, signature(acct, ctx, q.plan_id, q.version, q.digest, q.expires)
+        q.token, signature(db, acct, ctx, row, q.digest, q.expires)
     ):
         fail("REVIEW_CHANGED", "审阅已失效，请重新审阅")
     service.ensure_mutable(db, acct)
     row = service.plan(db, acct, q.plan_id, lock=True)
     revision, spec = entry_preparation.latest(db, row)
+    replacing = replacement(db, acct, row, spec)
     if (
-        row.state != "draft"
-        or row.approved_version
+        ((row.state != "draft" or row.approved_version) and not replacing)
         or q.version != row.version
         or revision.digest != q.digest
     ):
         fail("VERSION_CONFLICT", "计划已变化，请刷新查看当前版本")
     if entry_preparation.mode(spec) not in ("pending", "capture", "signal"):
         fail("INVALID_ENTRY", "仅支持单票条件入场")
-    if db.scalar(select(m.Command.id).where(m.Command.plan_id == row.id).limit(1)) or db.scalar(
-        select(m.Assignment.position_id).where(m.Assignment.plan_id == row.id).limit(1)
-    ):
+    if (
+        not replacing
+        and db.scalar(select(m.Command.id).where(m.Command.plan_id == row.id).limit(1))
+    ) or db.scalar(select(m.Assignment.position_id).where(m.Assignment.plan_id == row.id).limit(1)):
         fail("RECONCILIATION_REQUIRED", "请核对已有交易记录")
     require_runtime(db, revision.spec, acct.id)
     entry_preparation.approve(db, acct, q)
@@ -118,3 +125,210 @@ def lookup(db, acct, q, ctx):
     if original.intent_hash != digest({"operation": START, "body": body}):
         fail("IDEMPOTENCY_CONFLICT", "请求内容不一致")
     return {"found": True, "plan_id": q.plan_id, "version": q.version, "operation": START}
+
+
+def withdrawn(db, row):
+    state = db.get(m.PlanControl, row.id)
+    return bool(state and state.facts.get("withdrawn") == row.version)
+
+
+def change(db, acct, q):
+    from . import scale_engine
+    from .domain import ACTIVE
+    from .schemas import PlanSpec
+    from .supervision import adds_risk
+
+    row = service.plan(db, acct, q.plan_id, lock=True)
+    state = control(db, row)
+    if (
+        acct.identity["environment"] != "demo"
+        or q.version != row.version
+        or q.approved_version != row.approved_version
+        or state.sequence != q.control_seq
+        or row.state in {"archived", "direct", "transferred", "released", "completed"}
+    ):
+        fail("VERSION_CONFLICT", "计划状态已变化，请重新核对")
+    if not row.approved_version:
+        fail("NOT_APPROVED", "请先批准计划")
+    spec = PlanSpec.model_validate(db.get(m.Revision, (row.id, row.approved_version)).spec)
+    if spec.split_entry and q.control in {"pause_risk", "cancel_entry"}:
+        fail("LEGACY_SPLIT", "旧拆票计划请分别核对各腿，不能使用单票暂停或取消")
+    if q.control in {"pause_add", "resume_add", "stop_add"}:
+        require_capability(db)
+    now = now_ms()
+    action = q.control
+    updates = {}
+    if action == "withdraw":
+        service.ensure_mutable(db, acct)
+        if row.approved_version == row.version or withdrawn(db, row):
+            fail("VERSION_CONFLICT", "没有待批准的修订")
+        updates["withdrawn"] = row.version
+    elif action in {"pause_risk", "cancel_entry"}:
+        if row.state not in {"active", "paused_entries", "approved"}:
+            fail("PLAN_STOPPED", "当前无法暂停")
+        if action == "cancel_entry":
+            if not entry_preparation.prepared(db, row) or db.scalar(
+                select(m.Assignment.position_id).where(m.Assignment.plan_id == row.id).limit(1)
+            ):
+                fail("PLAN_HAS_EXPOSURE", "已成交，请改为管理持仓")
+            updates["cancel_entry"] = row.approved_version
+        row.state = "paused_entries"
+        scale_engine.control(db, acct, row, spec, "pause_entries", now)
+        commands = list(db.scalars(select(m.Command).where(m.Command.plan_id == row.id)))
+        for cmd in commands:
+            if cmd.state == "accepted" and cmd.generation is None and adds_risk(cmd.payload):
+                cmd.state, cmd.updated_at, cmd.result = (
+                    "rejected",
+                    now,
+                    {"reason": "ENTRIES_PAUSED"},
+                )
+                service.event(
+                    db, acct, "command_rejected", cmd.result, plan_id=row.id, command_id=cmd.id
+                )
+        if action == "cancel_entry" and not any(
+            c.generation is not None or c.state in ACTIVE for c in commands
+        ):
+            row.state = "expired"
+            service.event(
+                db,
+                acct,
+                "plan_expired",
+                {"reason": "user_cancelled", "entry_cancelled": True},
+                plan_id=row.id,
+            )
+    else:
+        if row.state not in {"active", "paused_entries"} or not any(
+            s.condition.scale for s in spec.steps
+        ):
+            fail("PLAN_STOPPED", "没有可调整的加仓规则")
+        if action == "resume_add":
+            from .domain import blockers
+
+            service.ensure_mutable(db, acct)
+            if (
+                row.state != "active"
+                or blockers(acct, now)
+                or now >= spec.add_deadline
+                or state.facts.get("add") != "pause_add"
+            ):
+                fail("NOT_READY", "请核实账户、管理权、暂停状态及加仓截止")
+        if state.facts.get("add") == "stop_add":
+            fail("PLAN_STOPPED", "加仓已终止，须重新审阅")
+        scale_engine.control(
+            db,
+            acct,
+            row,
+            spec,
+            "activate" if action == "resume_add" else "pause_entries",
+            now,
+            scope_only=True,
+        )
+        updates["add"] = None if action == "resume_add" else action
+    record(db, row, **updates)
+    service.event(
+        db,
+        acct,
+        "plan_control",
+        dict(
+            control=action,
+            version=row.approved_version,
+            candidate=q.version,
+            control_seq=state.sequence,
+        ),
+        plan_id=row.id,
+    )
+    db.flush()
+    return service.plan_view(db, row)
+
+
+def replacement(db, acct, row, spec):
+    from .domain import blockers
+    from .schemas import PlanSpec
+
+    if (
+        acct.identity["environment"] != "demo"
+        or row.state not in {"active", "approved", "paused_entries"}
+        or not row.approved_version
+        or row.approved_version >= row.version
+        or withdrawn(db, row)
+        or not entry_preparation.prepared(db, row)
+    ):
+        return False
+    service.ensure_mutable(db, acct)
+    old = PlanSpec.model_validate(db.get(m.Revision, (row.id, row.approved_version)).spec)
+    gate = db.get(m.PlanControl, row.id)
+    if (
+        any(entry_preparation.mode(s) not in {"signal", "capture", "pending"} for s in (spec, old))
+        or (gate and gate.facts.get("cancel_entry") == row.approved_version)
+        or db.scalar(
+            select(m.Assignment.position_id).where(m.Assignment.plan_id == row.id).limit(1)
+        )
+        or db.scalar(select(m.Position.id).where(m.Position.source_plan_id == row.id).limit(1))
+    ):
+        return False
+    state = db.get(m.ConditionState, (row.id, row.approved_version, old.steps[0].id))
+    facts = state.evidence if state else {}
+    commands = list(
+        db.scalars(
+            select(m.Command).where(
+                m.Command.plan_id == row.id, m.Command.version == row.approved_version
+            )
+        )
+    )
+    if not commands:
+        return (
+            not any(
+                facts.get(k)
+                for k in (
+                    "frozen_trigger",
+                    "triggered",
+                    "filled",
+                    "consumed",
+                    "ticket",
+                    "entry_skipped",
+                )
+            )
+            and facts.get("status") != "needs_review"
+        )
+    if row.state != "paused_entries" or entry_preparation.mode(old) != "pending":
+        return False
+    if len(commands) == 1:
+        c = commands[0]
+        return (
+            c.state == "rejected"
+            and c.generation is None
+            and (c.result or {}).get("reason") == "ENTRIES_PAUSED"
+        )
+    if len(commands) != 2 or not facts.get("confirmed") or facts.get("reason") != "entry_cancelled":
+        return False
+    if blockers(acct, now_ms()) or acct.snapshot.get("reconcile_next_snapshot"):
+        return False
+    pair = {c.payload["action"]: c for c in commands if c.state == "succeeded"}
+    if set(pair) != {"open", "cancel"}:
+        return False
+    ticket = facts.get("ticket")
+    return bool(
+        ticket
+        and pair["cancel"].payload.get("ticket") == ticket
+        and ((pair["open"].result or {}).get("order") or {}).get("ticket") == ticket
+        and not any(o["ticket"] == ticket for o in acct.snapshot.get("orders", []))
+        and not any(
+            o["ticket"] == ticket and o["status"] == "closed"
+            for o in acct.snapshot.get("history", [])
+        )
+    )
+
+
+def require_capability(db):
+    from .. import runtime_health
+    from ..storage import Preference
+
+    role = db.get(Preference, runtime_health.key("trading_management"))
+    if (
+        not role
+        or (role.value.get("watermark") or {}).get("workflow") != 1
+        or not 0
+        <= now_ms() - (role.value.get("checked_at") or 0)
+        < role.value.get("stale_after_ms", 15000)
+    ):
+        fail("CLIENT_UPDATE_REQUIRED", "等待支持当前计划格式的值守进程就绪")

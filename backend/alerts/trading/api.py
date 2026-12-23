@@ -45,7 +45,7 @@ def compatible_entry(ctx, operation):
 
     @wraps(operation)
     def checked(db, acct, q):
-        if not ctx.entry_v2 or not getattr(ctx,"exit_v2",False) or not getattr(ctx,"scale_v1",False):
+        if not ctx.entry_v2 or not getattr(ctx,"exit_v2",False) or not getattr(ctx,"scale_v1",False) or not getattr(ctx,"workflow",False):
             specs = []
             if getattr(q, "spec", None):
                 specs.append(q.spec.model_dump())
@@ -53,6 +53,10 @@ def compatible_entry(ctx, operation):
                 plan = service.plan(db, acct, q.plan_id)
                 for version in {plan.version, plan.approved_version} - {None}:
                     specs.append(db.get(m.Revision, (plan.id, version)).spec)
+            if not getattr(ctx,"workflow",False) and q.plan_id and db.get(m.PlanControl,q.plan_id):
+                fail("CLIENT_UPDATE_REQUIRED","请更新应用后再操作此值守计划")
+            if not getattr(ctx,"workflow",False) and any(spec.get("management_end")=="until_flat" for spec in specs):
+                fail("CLIENT_UPDATE_REQUIRED","请更新应用后再操作持续管理计划")
             if not getattr(ctx,"scale_v1",False) and any(spec.get("pending_scale") or any(
                     (s.get("condition") or {}).get("scale") for s in spec["steps"]) for spec in specs):
                 fail("CLIENT_UPDATE_REQUIRED","请更新应用后再操作此加仓规则")
@@ -169,7 +173,11 @@ def router(authenticated):
 
     @routes.get("/state")
     def state(q: s.StateQuery = Depends(), ctx=Depends(mobile_context)):
-        return invoke(lambda db: service.state(db, service.review_account(db, q.account_id, ctx), q, workflow_view=ctx.workflow))
+        def read(db):
+            if ctx.workflow and db.bind.dialect.name == "postgresql":
+                db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            return service.state(db, service.review_account(db,q.account_id,ctx),q,workflow_view=ctx.workflow)
+        return invoke(read)
 
     @routes.get("/plans/summary")
     def summary_page(account_id: str, cursor: str | None = None, group: str | None = None,
@@ -347,7 +355,13 @@ def router(authenticated):
         return invoke(lambda db: service.get_command(db, service.review_account(db, account_id, ctx), command_id))
 
     @routes.post("/control")
-    def control(q: s.ControlPlan, ctx=Depends(mobile_context)):
+    def control(q: s.ControlPlan | s.WorkflowControl, ctx=Depends(mobile_context)):
+        if isinstance(q, s.WorkflowControl):
+            from .workflow_actions import change
+            if not ctx.workflow:
+                raise HTTPException(409, "请更新客户端")
+            return invoke(lambda db: service.idempotent(db, service.account(
+                db,q.account_id,ctx,write=True,allow_unknown=True),q,change,operation_name="workflow_control"))
         if q.control == "archive":
             def archive(db):
                 acct = service.account_unlocked(db, q.account_id, ctx, write=True, allow_unknown=True)

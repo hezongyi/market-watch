@@ -139,7 +139,7 @@ export default function PlanAdjustment({ focusModule, footer,plan, accountId, ac
   const holding = plan.broker_review?.orders.find(o => o.status === "position");
   const invalid = [guard,exit,hours].some(v => v && (!/^\d+(\.\d{1,8})?$/.test(v) || Number(v) <= 0)) ||
     (exit && (!/^\d+$/.test(share) || Number(share) < 1 || Number(share) > 100)) ||
-    (!hours && baseSpec.expires_at <= Date.now()) || Number(hours) > 8760;
+    (!hours && (baseSpec.expires_at??Infinity) <= Date.now()) || Number(hours) > 8760;
   function candidate(): Spec {
     if (!entry) throw new Error("无法核对原始入场");
     const {symbol,rule_version,max_loss_usd,max_spread,max_deviation} = entry.intent;
@@ -175,7 +175,7 @@ export default function PlanAdjustment({ focusModule, footer,plan, accountId, ac
     const templateSource = template ? {...template.source,instances:[additions.slice(0,template.count).map(step=>step.id)]}
       : source?.instances?.every(group=>group.every(id=>stepIds.has(id))) ? source : undefined;
     return {...baseSpec,schema_version:2,steps,template_source:templateSource,
-      expires_at:hours ? Date.now()+Math.round(Number(hours)*3600000) : baseSpec.expires_at};
+      management_end:hours?"fixed":baseSpec.management_end,expires_at:hours ? Date.now()+Math.round(Number(hours)*3600000) : baseSpec.expires_at};
   }
   async function run(action:"save"|"preview"|"apply") {
     if (disabled || busy) return;
@@ -239,7 +239,7 @@ export default function PlanAdjustment({ focusModule, footer,plan, accountId, ac
             : s.tp==null && "当前止损 "+price(s.stop || review.entry)}</small></dd>
         </div>)}
         {review.removed?.map(id => <div key={id}><dt>移除</dt><dd>{id}</dd></div>)}
-        <div><dt>管理至</dt><dd>{displayTime(draft.spec.expires_at)}</dd></div>
+        <div><dt>管理至</dt><dd>{draft.spec.management_end==="until_flat"?"全部平仓":displayTime(draft.spec.expires_at)}</dd></div>
       </dl></section>}
       <details><summary>当前批准的规则</summary>{plan.approved_spec && summary(plan.approved_spec)}</details>
       <details open={!review}><summary>修改后完整规则</summary>{summary(draft.spec)}</details>

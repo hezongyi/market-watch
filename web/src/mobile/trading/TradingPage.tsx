@@ -372,8 +372,10 @@ export default function TradingPage({ online, target, session, openChart }: { on
       observer.disconnect();
       trading.workflowPage(account.id,cursor,controller.signal).then(more=>{
         if(controller.signal.aborted)return;
-        setAccounts(prior=>prior.map(a=>a.id===account.id && a.page?.cursor===cursor
-          ? {...a, plans:[...a.plans,...more.plans],page:{...a.page,cursor:more.page.cursor}}:a));
+        const append=(prior:Account[])=>prior.map(a=>a.id===account.id && a.page?.cursor===cursor
+          ? {...a, plans:[...a.plans,...more.plans],page:{...a.page,cursor:more.page.cursor}}:a);
+        session.accounts=append(session.accounts);
+        setAccounts(append);
       }).catch(error=>{
         if(!controller.signal.aborted){
           logTradingReadFailure("plan pagination",error);
@@ -500,6 +502,10 @@ export default function TradingPage({ online, target, session, openChart }: { on
     {!online && tab !== "overview" && <p className="trading-notice" role="status">当前离线，仅显示本次页面已读取的状态。交易操作已停用。</p>}
     {targetCommand && targetAccount === account?.id && <p className="trading-hash">关联指令：{targetCommand}</p>}
     {!account ? <p className="trading-empty" role="status">{readAt ? "当前账户不可用。请核对账户授权。" : !online ? "尚无可显示的账户快照" : ""}</p> : <>
+        {(tab==="overview"||tab==="orders") && account.unknown_commands?.map(c=>
+          <Button key={c.id} variant="outline" onClick={()=>pushPlan(c.plan_id,"event",new URLSearchParams({command:c.id}))}>
+            {c.symbol} · 交易结果待核对 · {c.id.slice(-8)}
+          </Button>)}
         <TabsPanels>
         <TabsContent value="overview">
           <TradingOverview session={session} key={account.id} account={account} online={online} stale={stale} unavailable={stale} active={!route && tab === "overview"} refresh={refresh} changed={changed} openPlans={() => locate("plans", "watch")} openOrders={group => locate("orders", group)} openAttention={() => locate("plans", "attention")} openHistory={() => setTab("events")} verifiedRead={verifiedRead} selectMonth={value => {setMonthlySelection(value); setTab("events");}} />
@@ -558,7 +564,9 @@ export default function TradingPage({ online, target, session, openChart }: { on
         ? () => pushPlan(plan.id, "manage") : undefined}>
       {footer => account && plan && allowedToView ? (() => {
         const batch = !!(Object.keys(plan.spec.external ?? {}).length || Object.keys(plan.spec.positions ?? {}).length);
-        const editingBatch = route.page === "edit" && batch;
+        const editingBatch = route.page === "edit" && (batch || !!plan.workflow?.controls_enabled &&
+          !!plan.managed_positions?.length && (plan.managed_positions.length>1 || !!plan.approved_spec?.steps.some(s=>
+            s.condition?.capture || s.condition?.signal || s.module==="add")));
         const usingHandoff = route.page === "join" || route.page === "transfer" || route.page === "review" || editingBatch;
         const routeParams = new URLSearchParams(location.search);
         const accountOrders = verifiedOrders.length || !routeAccount ? verifiedOrders : plan.broker_review?.orders ?? [];

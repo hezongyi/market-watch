@@ -3,7 +3,7 @@
 import secrets
 from decimal import Decimal
 
-from sqlalchemy import case, select
+from sqlalchemy import select
 
 from ..storage import now_ms
 from . import models as m
@@ -115,6 +115,9 @@ def sync(db, acct, generation, snapshot):
     incoming.setdefault("protection_conflicts", acct.snapshot.get("protection_conflicts", {}))
     from .equity import observe
     observe(db, acct, incoming)
+    if receipt_pending or inventory(acct.snapshot)!=inventory(incoming):
+        from ..publication_wakeup import OMS_CHANNEL, notify
+        notify(db,OMS_CHANNEL)
     acct.snapshot = incoming
     acct.sequence = snapshot.sequence
     acct.observed_at = now_ms()
@@ -263,10 +266,8 @@ def dispatch(db, acct, generation):
     if db.scalar(select(m.Command.id).where(m.Command.account_id == acct.id,
                        m.Command.state.in_({"unknown", "dispatched", "executing"}))):
         return None
-    cmd = db.scalar(select(m.Command).where(m.Command.account_id == acct.id,
-                       m.Command.state == "accepted").order_by(
-                           case((m.Command.payload["action"].as_string() == "open", 1), else_=0),
-                           m.Command.updated_at).limit(1))
+    from .coordination import next_command
+    cmd = next_command(db, acct)
     if not cmd:
         return None
     if cmd.expires_at <= now_ms():
@@ -518,7 +519,7 @@ def receipt(db, acct, generation, body):
 
 def expire_commands(db, acct):
     for cmd in db.scalars(select(m.Command).where(m.Command.account_id == acct.id,
-                               m.Command.state.in_(ACTIVE - {"unknown"}), m.Command.expires_at < now_ms())):
+                               m.Command.state.in_(ACTIVE - {"unknown"}), m.Command.expires_at <= now_ms())):
         cmd.state = "expired" if cmd.state == "accepted" else "unknown"
         cmd.updated_at = now_ms()
         event(db, acct, "command_" + cmd.state, {"reason": "deadline"}, command_id=cmd.id, plan_id=cmd.plan_id)

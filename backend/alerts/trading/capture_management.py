@@ -241,6 +241,10 @@ def _advance(db, acct, plan, spec, step, state, at, defer_stop=False):
         except CapabilityError as error:
             if error.code != "POSITION_CLOSED":
                 raise
+            from .coordination import pending_risk
+            if pending_risk(db,acct,plan):
+                state.update(status="managing",waiting_for="PENDING_RECONCILIATION")
+                return False
             state.update(status="completed", completed_at=at, lots="0")
             plan.state = "completed"
             event(db, acct, "plan_completed", {"ticket": ticket}, plan_id=plan.id)
@@ -256,6 +260,10 @@ def _advance(db, acct, plan, spec, step, state, at, defer_stop=False):
             if (closed and order and
                     sum(Decimal(o["lots"]) for o in closed) == (Decimal(order["lots"]) if ticket == order["ticket"] else qty) and
                     all(o["symbol"] == step.intent.symbol and o["order_type"] == _side(step) for o in closed)):
+                from .coordination import pending_risk
+                if pending_risk(db,acct,plan):
+                    state.update(status="managing",waiting_for="PENDING_RECONCILIATION")
+                    return False
                 plan.state = "completed"
                 state.update(status="completed", completed_at=at)
                 event(db, acct, "plan_completed", {"ticket": ticket}, plan_id=plan.id)
@@ -278,7 +286,7 @@ def _advance(db, acct, plan, spec, step, state, at, defer_stop=False):
                 state["confirmed_sl"] = confirmed.result["order"]["sl"]
             if confirmed.result.get("remaining_ticket") == ticket:
                 state["confirmed_sl"] = confirmed.result["remaining_order"]["sl"]
-        if spec.schema_version == 2 and (not step.condition.capture.protect_fill or at >= spec.expires_at):
+        if spec.schema_version == 2 and (not step.condition.capture.protect_fill or spec.management_due(at)):
             state.update(status="managing", protection_status="disabled")
             return False
         return _protect(db, acct, plan, spec, step, state, live, at, defer_stop)
@@ -581,6 +589,6 @@ def _protect(db, acct, plan, spec, step, state, live, at, defer_stop=False):
     payload = _action_for_ticket(acct, step, ticket, "modify", sl=target)
     cmd = _enqueue(db, acct, plan, spec, step, payload,
                    f"protection:{state['trigger_bar_start']}:{target}:{state.get('protection_retry', 'first')}",
-                   expires_at=spec.expires_at if spec.schema_version == 2 else max(spec.expires_at, at + 30_000))
+                   expires_at=(spec.expires_at or at+30000) if spec.schema_version == 2 else max(spec.expires_at, at + 30_000))
     state.update(protection_status="sent", protection_command_id=cmd.id, status="managing")
     return True
