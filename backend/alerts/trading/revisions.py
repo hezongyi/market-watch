@@ -551,6 +551,11 @@ def verify_run(db, acct, cmd):
         if verified_order(db,acct,db.get(m.Position,run.position_id))["ticket"]!=cmd.payload["ticket"]:
             fail("POSITION_CHANGED","指令目标已变更")
 
+def r_level(anchor, multiple):
+    entry = Decimal(anchor["open_price"])
+    return entry + multiple * (entry - Decimal(anchor.get("risk_sl", anchor["sl"])))
+
+
 def level_details(anchor, step):
     buy = anchor["order_type"] == "buy"
     if step.condition.managed_exit:
@@ -562,7 +567,7 @@ def level_details(anchor, step):
     target = Decimal(step.condition.threshold)
     in_r = step.condition.source == "mt4_r_v1"
     if in_r:
-        target = Decimal(anchor["open_price"]) + target * (Decimal(anchor["open_price"]) - Decimal(anchor.get("risk_sl", anchor["sl"])))
+        target = r_level(anchor, target)
     above = (step.condition.kind == "at_or_above") == (buy or not in_r)
     return {"side": "Bid" if buy else "Ask", "comparison": "≥" if above else "≤", "level": format(target, "f")}
 

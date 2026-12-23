@@ -394,3 +394,27 @@ def test_five_second_stall_and_lost_wakeup(monkeypatch):
     assert len(samples) >= 3
     assert samples[0] - start < 2
     assert max(b - a for a, b in zip(samples, samples[1:])) < 2
+
+
+def test_separate_protection_reference_levels():
+    facts = {}
+    owned = []
+    steps = []
+    for alias, side, stop in [("short", "sell", "1.075"), ("long", "buy", "1.06406")]:
+        facts[alias] = dict(
+            position_id=alias, anchor=dict(open_price="1.06953", sl=stop, order_type=side)
+        )
+        owned.append(SimpleNamespace(id=alias, remaining_lots="0.08"))
+        steps.append(
+            dict(
+                id="protect_" + alias,
+                module="protection",
+                condition=dict(source="mt4_r_v1", threshold="1", kind="at_or_above"),
+                intent=dict(position_step=alias, action="modify", sl_policy="entry_break_even_v1"),
+            )
+        )
+    spec = dict(steps=steps)
+    levels = workflow.upcoming(spec, facts, owned)
+    assert [n["trigger_price"] for n in levels] == ["1.06406", "1.07500"]
+    facts["short"]["anchor"]["risk_sl"] = None
+    assert workflow.upcoming(spec, facts, owned)[0]["trigger_price"] is None

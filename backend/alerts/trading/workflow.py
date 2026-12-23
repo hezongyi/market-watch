@@ -125,6 +125,27 @@ def upcoming(spec, facts, owned):
             for a in aliases
         ]
         members = [p for p in owned if p.id in positions]
+        reference = step.get("trigger") or intent.get("position_step")
+        binding = facts.get(reference, {})
+        anchor = binding.get("anchor") or {}
+        trigger_price = None
+        if (
+            cond.get("source") == "mt4_r_v1"
+            and cond.get("threshold")
+            and not binding.get("transferred_to")
+            and anchor.get("open_price")
+            and anchor.get("sl")
+            and anchor.get("risk_sl", anchor["sl"])
+            and any(p.id == binding.get("position_id") for p in owned)
+        ):
+            from .revisions import r_level
+
+            try:
+                stop = Decimal(anchor.get("risk_sl", anchor["sl"]))
+                if stop > 0 and stop != Decimal(anchor["open_price"]):
+                    trigger_price = format(r_level(anchor, Decimal(cond["threshold"])), "f")
+            except (ArithmeticError, TypeError):
+                pass
         deadline = {"entry": "entry_deadline", "add": "add_deadline"}.get(module)
         result.append(
             dict(
@@ -132,7 +153,10 @@ def upcoming(spec, facts, owned):
                 step_id=key,
                 module=module,
                 condition=cond,
-                direction=intent.get("side") or spec.get("side"),
+                direction=anchor.get("order_type") or intent.get("order_type") or spec.get("side"),
+                trigger_price=trigger_price,
+                reference=reference,
+                sl_policy=intent.get("sl_policy"),
                 scope="group" if len(aliases) > 1 else "position" if aliases else "plan",
                 action=intent["action"],
                 targets=aliases,

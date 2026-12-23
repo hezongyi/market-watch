@@ -100,7 +100,16 @@ export function planPresentation(p:Plan):Presentation {
   if(w.phase==="observing") detail=reasons[w.reason_code] || p.approved_entry_summary?.text || (!w.last_checked_at?"等待首次检查":defaultText);
   if(w.phase==="managed"){
     const exit=w.next.find(n=>n.close_remaining && n.count && n.condition.source==="mt4_exit_v1");
-    detail=exit ? `到 ${exit.condition.threshold} 或${exit.condition.kind==="at_or_above"?"以上":"以下"}，平清 ${exit.count} 笔，共 ${Number(exit.remaining)} 手`
+    const first=w.next[0];
+    const guards=w.next.filter(n=>n.count===1 && n.action==="modify" && n.sl_policy==="entry_break_even_v1"
+      && n.condition.source==="mt4_r_v1" && n.condition.kind==="at_or_above" && !n.reason
+      && n.condition.threshold===first?.condition.threshold);
+    const independent=guards.length>1 && guards.every(n=>n.reference) && new Set(guards.map(n=>n.reference)).size===guards.length;
+    if(first && guards.includes(first) && (independent || guards.length===1)) {
+      const level=first.trigger_price?.replace(/(\.\d{5})0+$/,"$1");
+      detail=independent ? `${guards.length} 笔分别到 ${first.condition.threshold}R 后保本`
+        : `到 ${first.condition.threshold}R${level ? "（"+level+"）" : ""} 后保本`;
+    } else detail=exit ? `到 ${exit.condition.threshold} 或${exit.condition.kind==="at_or_above"?"以上":"以下"}，平清 ${exit.count} 笔，共 ${Number(exit.remaining)} 手`
       : p.watch?.next || `管理 ${w.positions} 笔 · 余 ${Number(w.remaining)} 手`;
   }
   if(w.phase==="rejected" && base.tone==="blocked") detail=base.detail;

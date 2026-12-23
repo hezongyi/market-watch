@@ -48,3 +48,9 @@ assert.equal(api.planPresentation(stopped).detail,'无关联持仓或挂单 · �
 for(const facts of [{complete:false},{orders:[order]},{unresolved_commands:['unknown']},{unmatched_tickets:['123']}])
   assert.equal(api.canArchiveExpiredPlan({...stopped,broker_review:{...stopped.broker_review,...facts}}),false);
 console.log('Single-entry receipt, expiry, unresolved command, protection and ownership checks passed.');
+const guard={count:1,reference:'first',action:'modify',sl_policy:'entry_break_even_v1',trigger_price:'1.0640600000',
+  condition:{source:'mt4_r_v1',kind:'at_or_above',threshold:'1'}};
+const managed={group:'watching',phase:'managed',positions:2,remaining:'0.15'};
+assert.equal(show({workflow:{...managed,next:[guard]}}).detail,'到 1R（1.06406） 后保本');
+assert.equal(show({workflow:{...managed,next:[guard,{...guard,reference:'second',trigger_price:'1.06500'}]}}).detail,
+  '2 笔分别到 1R 后保本');

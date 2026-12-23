@@ -73,7 +73,7 @@ export type Workflow = {
   control_seq:number;controls_enabled:boolean;entry_cancelled:boolean;add_control?:string;phase:string; group:"processing"|"watching"|"ended"; primary_action:string; running:boolean;
   as_of:number; last_checked_at?:number|null; ended_at:number|null; reason_code:string; positions:number; remaining:string|null;
   protected:number|null; pending:number; in_flight:string[]; candidate_version:number|null;
-  next:{module?:string;condition:{kind?:string;threshold?:string;source?:string};action:string;
+  next:{module?:string;trigger_price?:string|null;reference?:string;sl_policy?:string;reason?:string;condition:{kind?:string;threshold?:string;source?:string};action:string;
     count:number;remaining?:string;close_remaining:boolean}[];
 };
 export type Plan = {
