@@ -1019,7 +1019,10 @@ const server = http.createServer(async (req, res) => {
    await expect(confirm).toBeDisabled();
    await expect(dialog().locator('.manual-review')).toContainText('预计剩余0.10 手');
    await screens('orderReview');
-   await dialog().getByLabel('已核对计划影响').check();
+   const impact=dialog().getByRole('checkbox',{name:'已核对计划影响'});
+   await expect(impact).not.toBeChecked();
+   await impact.check();
+   await expect(impact).toBeChecked();
    await expect(confirm).toBeEnabled();
    assert(!requests.some(r=>r.path.endsWith('/approve')||r.path.endsWith('/commands')));
    assert.deepEqual(errors,[]);
@@ -1211,7 +1214,11 @@ const server = http.createServer(async (req, res) => {
       await dialog().locator(".rule-detail-action").click();
       if(name==="入场" || name==="保护") await expect(page.getByRole("dialog").last()).toContainText("12345678");
       if(name==="平仓") await expect(dialog().getByPlaceholder("例如 2")).toBeVisible();
-      if(name==="加仓") await expect(dialog().getByLabel("同向加仓一次")).toBeVisible();
+      if(name==="加仓"){
+        const choice=dialog().getByRole('checkbox',{name:'同向加仓一次'});
+        await expect(choice).toBeVisible();
+        await expect(choice).not.toBeChecked();
+      }
       await close();
       await close();
      }
@@ -1430,6 +1437,8 @@ const server = http.createServer(async (req, res) => {
      await dialog().getByRole('button',{name:/跨目标示例/}).click();
      await expect(dialog().getByRole('combobox',{name:'绑定模板目标 holding1'})).toContainText('12345678');
      await expect(dialog().getByRole('combobox',{name:'绑定模板目标 holding2'})).toContainText('12345679');
+     await expect(dialog().getByRole('button',{name:/跨目标示例/})).toHaveAttribute('aria-pressed','true');
+     await screens('template-binding');
      await dialog().getByRole('button',{name:'绑定并套用模板'}).click();
      await dialog().getByRole('button',{name:/盘中价格 ≤/}).click();
      const exitEditor=page.getByRole('region',{name:'编辑平仓规则'});

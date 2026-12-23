@@ -1,3 +1,4 @@
+import { RuleChoice } from "./RuleChoice";
 import "./scale-risk.css";
 import { ScaleBasis, scaleUnit, type ScaleTarget } from "./scaleDisplay";
 import { useState, useEffect } from "react";
@@ -295,15 +296,9 @@ export default function ScalePolicyEditor({
     active: boolean,
     apply: (b: boolean) => void,
   ) => (
-    <label>
-      <input
-        type="checkbox"
-        disabled={disabled}
+    <RuleChoice disabled={disabled}
         checked={active}
-        onChange={(e) => apply(e.target.checked)}
-      />
-      {label}
-    </label>
+        onChange={checked => apply(checked)}>{label}</RuleChoice>
   );
   const frame = (label: string, value: string, apply: (s: string) => void) => (
     <MobileSelect
@@ -537,6 +532,7 @@ export default function ScalePolicyEditor({
       {check("纳入 OMS 全平", !!v.coverAll, (coverAll) => update({ coverAll }))}
       {limits && (
         <>
+          <strong>回撤与风险</strong>
           {p.daily && check("同时回放最近 8 个交易日", replay, setReplay)}
           <MobileSelect
             label="回撤情景"
@@ -617,19 +613,16 @@ function ScaleReport({
     (i === data.rows.length - 1 && data.reason === "RISK_LIMIT");
   return (
     <div aria-live="polite" className="scale-report">
-      <strong>
+      <strong className="scale-stopped">
         {stale ? "上次快照" : data.assumed ? "假设首仓" : "当前"}全部触损{" "}
-        {usd(data.current.stopped)} USD
+        <b>{usd(data.current.stopped)} USD</b>
       </strong>
       {next && (
-        <p>
-          {blocked(0) ? "超限不可执行" : next.assumed ? "假设下一档" : "下一档"}{" "}
-          {next.lots} 手 · 成交前后
-          <br />
-          回吐 {usd(next.before.giveback)} → {usd(next.after.giveback)} USD
-          <br />
-          成交后全部触损 {usd(next.after.stopped)} USD
-        </p>
+        <section className="scale-next" data-blocked={blocked(0) || undefined}>
+          <strong>{blocked(0) ? "超限不可执行" : next.assumed ? "假设下一档" : "下一档"} {next.lots} 手 · 成交前后</strong>
+          <div>回吐 <b>{usd(next.before.giveback)} → {usd(next.after.giveback)} USD</b></div>
+          <div>成交后全部触损 <b>{usd(next.after.stopped)} USD</b></div>
+        </section>
       )}
       <ScaleBasis target={data.reference} label="试算参考价" />
       <small>

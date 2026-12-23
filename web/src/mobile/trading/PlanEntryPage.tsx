@@ -1,3 +1,4 @@
+import { ReviewNotice } from "./ReviewNotice";
 import ExitQueueReview, { type ExitQueue } from "./ExitQueueReview";
 import { rebindRules, rebindScale } from "./recipeBinding";
 import { entryEstimate, useEntryRemaining } from "./entryReview";
@@ -561,7 +562,7 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
   }
 
   if (stage === "review" && plan) {
-    return layout(<div className="mobile-trading">
+    return layout(<div className="mobile-trading entry-approval">
       {plan.entry_summary && <p>{plan.entry_summary.text}</p>}
       {estimate && <p>{estimate}</p>}
       <ExitQueueReview queue={queue}/>
@@ -572,8 +573,8 @@ export default function PlanEntryPage({ account, identity, templateStart, initia
         {plan.approved_version ? "已批准。启动值守后，OMS 会按批准的规则等待执行条件。"
           : "批准后锁定本版规则。可稍后在计划页启动值守。"}
       </p>}
-      {result && <p role="status">{result}</p>}
-      {error && <p role="alert" className="mobile-inline-error">{error}</p>}
+      {result && <ReviewNotice title={result}/>}
+      {error && <ReviewNotice title={error} tone="error"/>}
     </div>, result ? undefined : plan.approved_version
       ? <Button disabled={expired || busy || !online} onClick={() => void perform(enable)}>启动值守</Button>
       : <Button disabled={expired || busy || !online} onClick={() => void perform(approve)}>批准计划</Button>);

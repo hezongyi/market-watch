@@ -1,3 +1,5 @@
+import { ReviewNotice } from "./ReviewNotice";
+import { RuleChoice } from "./RuleChoice";
 import TransferPicker from "./TransferPicker";
 import ExitQueueReview from "./ExitQueueReview";
 import { rebindRules, rebindScale } from "./recipeBinding";
@@ -5,7 +7,7 @@ import ExitReceipts from "./ExitReceipts";
 import PlanTemplates from "./PlanTemplates";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { CheckCircle2, Circle, ShieldCheck } from "lucide-react";
+import { CheckCircle2, Circle } from "lucide-react";
 import { ApiError, errorMessage } from "../../api";
 import MobileSelect from "../MobileSelect";
 import { Button } from "../components/ui/button";
@@ -483,10 +485,8 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
           <label>计划名称<Input maxLength={120} value={title} placeholder={first.symbol+" 持仓管理"} onChange={e=>setTitle(e.target.value)}/></label>
           <label>管理时长（小时）<Input type="number" min={1} max={8760} required value={hours} onChange={e=>setHours(e.target.value)}/></label></div>}
         <section><strong>持仓规则</strong>
-          {start.edit && host?.approved_spec?.steps.some(s=>s.portions) && <label className="handoff-check">
-            <input type="checkbox" checked={replacePortions} disabled={blocked}
-              onChange={e=>{touch();setReplacePortions(e.target.checked);}}/>按余仓重分，替换原分批条件
-          </label>}
+          {start.edit && host?.approved_spec?.steps.some(s=>s.portions) && <RuleChoice checked={replacePortions} disabled={blocked}
+              onChange={checked=>{touch();setReplacePortions(checked);}}>按余仓重分，替换原分批条件</RuleChoice>}
           <p>{replacePortions ? "请添加新的平 1 份规则。批准后停用原分批条件，已成交记录和独立保护保留。" : start.edit ? "已有规则和管理权保留。新增规则在批准新版本后生效。" :
             "沿用逐笔保护和平仓规则。转出时请核对加仓和整组退出是否停用。券商止损保持不变。"}</p>
           {!savedRules && !rules.length && !scale && <PlanTemplates accountId={account.id} disabled={blocked}
@@ -502,11 +502,9 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
           {recipe && <p>{recipe.name} · v{recipe.version} · 按本次持仓重新计算</p>}
           {savedRules ? <>
             {savedGroups.map(({rule,key,members,existing,previous,configure})=><div key={key}>
-              <label className="handoff-check"><input type="checkbox" checked={!rule.skip} disabled={blocked}
-                onChange={e=>configure({skip:!e.target.checked})}/>
-                {rule.managed_kind ? triggerNames[rule.managed_kind] : rule.unit==="r"?"盈利达到 R":rule.unit==="above"?"价格 ≥":"价格 ≤"}
-                {" "}{rule.value} · {existing.length} 笔 → {rule.skip?existing.length:members.length} 笔
-              </label>
+              <RuleChoice checked={!rule.skip} disabled={blocked}
+                onChange={checked=>configure({skip:!checked})}>{rule.managed_kind ? triggerNames[rule.managed_kind] : rule.unit==="r"?"盈利达到 R":rule.unit==="above"?"价格 ≥":"价格 ≤"}
+                {" "}{rule.value} · {existing.length} 笔 → {rule.skip?existing.length:members.length} 笔</RuleChoice>
               {!rule.skip && members.length>1 && referencesHolding(rule) &&
                 <MobileSelect label="参考持仓" value={rule.triggerTicket??""} disabled={blocked}
                   items={[{value:"",label:"请选择参考持仓"},...members.map(o=>({value:o.ticket,label:"#"+o.ticket+" · "+price(o.lots)+" 手"}))]}
@@ -584,8 +582,8 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
         })}
       </section>}
       {!!selected.length && <>
-        {manual.length>1 && <label className="handoff-check"><input type="checkbox" checked={combine} disabled={blocked}
-          onChange={e=>setCombine(e.target.checked)}/>将这 {manual.length} 笔新接管持仓归为同一次交易机会</label>}
+        {manual.length>1 && <RuleChoice checked={combine} disabled={blocked}
+          onChange={checked=>setCombine(checked)}>将这 {manual.length} 笔新接管持仓归为同一次交易机会</RuleChoice>}
         {!picker && !composer && !start.join && !start.edit && <MobileSelect label="交给" value={target} disabled={blocked} items={[{value:"",label:"新建管理计划"},...eligible.map(p=>({value:p.id,label:(p.id===start.source?.id?"保留原计划 · ":"")+p.spec.title}))]}
           onChange={v=>{
             touch();setTarget(v);setRecipe(undefined);setRules([]);setScale(undefined);setScaleTarget(undefined);
@@ -599,8 +597,8 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
       {draft.spec.steps.some(s=>s.module==="add") && <><br/>账户风险上限 {draft.spec.max_account_risk_usd} USD</>}</p>}
     {draft?.spec.add_deadline && <p>加仓截止 {displayTime(draft.spec.add_deadline)} · 最多 {draft.spec.max_adds} 次</p>}
     {review && <>
-      <div className="amend-banner" data-warn={!!review.immediate.length}><ShieldCheck size={20}/>
-        <strong>{review.immediate.length?"生效后可立即执行 "+review.immediate.length+" 项":"交接时不发券商指令"}</strong></div>
+      <ReviewNotice tone={review.immediate.length?"warning":"info"}
+        title={review.immediate.length?"生效后可立即执行 "+review.immediate.length+" 项":"交接时不发券商指令"}/>
       {Object.keys(draft?.spec.external??{}).length>1 && <p>{review.group_external?
         "新接管持仓归入同一交易组，共用组风险额度":"新接管持仓逐笔建组"}。已有持仓保留原组。</p>}
       <ExitQueueReview queue={review.exit_queue}/>
@@ -638,11 +636,11 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
         </div>)}
       </section>)}
     </>}
-    {needsConfirmation && <label className="handoff-check"><input type="checkbox" disabled={blocked} checked={acknowledged}
-      onChange={e=>setAcknowledged(e.target.checked)}/>{resets?"我已核对已平手数，同意结束原安排并按余仓重新分批":"我已核对并同意停用上述规则"}</label>}
+    {needsConfirmation && <RuleChoice disabled={blocked} checked={acknowledged}
+      onChange={checked=>setAcknowledged(checked)}>{resets?"我已核对已平手数，同意结束原安排并按余仓重新分批":"我已核对并同意停用上述规则"}</RuleChoice>}
     {conflict ? <section className="manual-review">
-      <div role="alert" className="manual-notice"><strong>交接冲突 · 未变更管理权</strong>
-        <p>{error}</p><p>请核对最新持仓与管理者。已完成的动作不会重复执行。</p></div>
+      <ReviewNotice tone="error" title="交接冲突 · 未变更管理权">
+        <p>{error}</p><p>请核对最新持仓与管理者。已完成的动作不会重复执行。</p></ReviewNotice>
       {!!selected.length && <><strong>审阅时的持仓</strong><dl>
         {selected.map(o=><div key={o.ticket}><dt>#{o.ticket}</dt><dd>{price(o.lots)} 手 · 止损 {price(o.sl)}</dd></div>)}
       </dl></>}

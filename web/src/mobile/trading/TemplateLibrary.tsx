@@ -7,7 +7,7 @@ import { Input } from "../components/ui/input";
 import { EntryCheck, EntryGroup, EntryRow, EntrySectionHead } from "./EntryRows";
 import { templateNeedsBinding } from "./recipeBinding";
 import { triggerNames } from "./PositionRules";
-import { trading, type Account, type Recipe, type Step } from "./trading";
+import { trading, type Account, type Plan, type Recipe, type Step } from "./trading";
 import "./template-library.css";
 
 function describe(step:Step) {
@@ -33,6 +33,25 @@ export function templateHint(item:Recipe) {
     templateNeedsBinding(item) && "需绑定已有持仓"].filter(Boolean).join(" · ") || "新入场";
 }
 
+export function TemplateChoices({items,selected,manage,select,disabled,reason}:{
+  items?:Recipe[]; selected?:Recipe; manage?:boolean; select(item:Recipe):void;
+  disabled?:boolean; reason?(item:Recipe):string|undefined;
+}) {
+  return (
+      <EntryGroup>
+        {items?.map(item=>{
+          const unavailable=manage?undefined:reason?.(item);
+          return manage ?
+          <EntryRow key={item.template_id} title={item.name} hint={templateHint(item)}
+            end={<span className="template-edit">编辑 <ChevronRight size={16}/></span>} onClick={()=>select(item)}/> :
+          <EntryRow key={item.template_id} icon={LayoutTemplate} title={item.name} hint={[templateHint(item),unavailable].filter(Boolean).join(" · ")}
+            disabled={disabled||!!unavailable} selected={selected===item} end={<EntryCheck on={selected===item}/>} onClick={()=>select(item)}/>;
+        })}
+        {items?.length===0 && <EntryRow icon={LayoutTemplate} title="暂无可用模板" hint="可从已有计划保存规则"/>}
+      </EntryGroup>
+  );
+}
+
 export function TemplateList({items,selected,manage,select,open,manual}:{
   items?:Recipe[]; selected?:Recipe; manage:boolean; select(item:Recipe):void;
   open(item?:Recipe):void; manual():void;
@@ -41,14 +60,7 @@ export function TemplateList({items,selected,manage,select,open,manual}:{
     <section className="trading-entry-section">
       <EntrySectionHead title={manage?"可用模板":"我的模板"} action={!manage &&
         <Button type="button" variant="plain" onClick={()=>open()}>管理模板</Button>}/>
-      <EntryGroup>
-        {items?.map(item=>manage ?
-          <EntryRow key={item.template_id} title={item.name} hint={templateHint(item)}
-            end={<span className="template-edit">编辑 <ChevronRight size={16}/></span>} onClick={()=>open(item)}/> :
-          <EntryRow key={item.template_id} icon={LayoutTemplate} title={item.name} hint={templateHint(item)}
-            selected={selected===item} end={<EntryCheck on={selected===item}/>} onClick={()=>select(item)}/>)}
-        {items?.length===0 && <EntryRow icon={LayoutTemplate} title="暂无可用模板" hint="可从已有计划保存规则"/>}
-      </EntryGroup>
+      <TemplateChoices items={items} selected={selected} manage={manage} select={manage?open:select}/>
       {!manage && items?.length===0 && <Button variant="plain" onClick={manual}>手填新计划</Button>}
     </section>
     {!manage && selected && <section className="trading-entry-section">
@@ -64,21 +76,27 @@ export function TemplateList({items,selected,manage,select,open,manual}:{
   </>;
 }
 
-export function TemplateEditor({account,item,online,busy,setBusy,done,back}:{
-  account:Account; item?:Recipe; online:boolean; busy:boolean; setBusy(value:boolean):void;
+const labels = {entry:"入场", protection:"保护", add:"加仓", exit:"平仓"};
+const moduleOf = (s:Step) => s.defensive?"protection":s.module ?? ({open:"entry",cancel:"entry",modify:"protection",close:"exit"} as const)[s.intent.action];
+
+type Source = {account:Account; fixed?:never} | {account?:never; fixed:{accountId:string; plan:Plan}};
+export function TemplateEditor({account,fixed,item,online,busy,setBusy,done,back}:Source & {
+  item?:Recipe; online:boolean; busy:boolean; setBusy(value:boolean):void;
   done(saved:Recipe,archive:boolean):void; back():void;
 }) {
+  const [modules,setModules]=useState<string[]>([]);
+  const choices=[...new Set(fixed?.plan.spec.steps.map(moduleOf))];
   const [name,setName]=useState(item?.name??"");
   const [source,setSource]=useState("");
   const [archive,setArchive]=useState(false);
   const [error,setError]=useState("");
   const attempt=useRef({body:"",key:""});
-  const plans=account.plans.filter(p=>p.approved_version && p.state!=="archived");
-  const plan=plans.find(p=>p.id===source);
+  const plans=(account?.plans??[]).filter(p=>p.approved_version && p.state!=="archived");
+  const plan=fixed?.plan??plans.find(p=>p.id===source);
   async function save(remove:boolean) {
     if(busy || !online || (remove?!item:!plan || !name.trim()))return;
-    const payload={account_id:account.id,template_id:item?.template_id,expected_version:item?.version??0,
-      ...remove?{archive:true}:{name:name.trim(),source_plan_id:plan!.id,source_version:plan!.approved_version,modules:[]}};
+    const payload={account_id:fixed?fixed.accountId:account.id,template_id:item?.template_id,expected_version:item?.version??0,
+      ...remove?{archive:true}:{name:name.trim(),source_plan_id:plan!.id,source_version:fixed?fixed.plan.version:plan!.approved_version,modules}};
     const body=JSON.stringify(payload);
     if(attempt.current.body!==body)attempt.current={body,key:crypto.randomUUID()};
     setBusy(true);setError("");
@@ -89,18 +107,24 @@ export function TemplateEditor({account,item,online,busy,setBusy,done,back}:{
   return <>
     <EntryGroup>
       <label>模板名称<Input value={name} maxLength={100} disabled={busy||archive} onChange={e=>setName(e.target.value)}/></label>
+      {fixed ? <>
+        <div className="recipe-modules">{choices.map(m=><Button type="button" key={m} variant={modules.includes(m)?"default":"outline"}
+          aria-pressed={modules.includes(m)} disabled={busy||archive} onClick={()=>setModules(modules.includes(m)?modules.filter(v=>v!==m):[...modules,m])}>{labels[m]}</Button>)}</div>
+        <p>保存计划 v{fixed.plan.version} 的{modules.length?"所选模块":"全部模块"}。不保存票号、绝对价格、期限或风险额度。</p>
+      </> : <>
       <label>规则来源<MobileSelect label="规则来源" placeholder="选择已批准计划" disabled={busy||archive||!plans.length}
         items={plans.map(p=>({value:p.id,label:(p.approved_spec?.title??p.spec.title)+" · v"+p.approved_version}))}
         value={source} onChange={setSource}/></label>
       <p>{plans.length?"保存所选版本的全部规则，不复制订单、绝对价格或风险额度。":"当前没有可用的已批准计划。"}</p>
+      </>}
       {item && <p>原模板 v{item.version} · {templateHint(item)}</p>}
     </EntryGroup>
-    {item && !archive && <Button variant="plain" disabled={busy} onClick={()=>setArchive(true)}>归档此模板</Button>}
+    {item && !archive && <Button type="button" variant="plain" disabled={busy} onClick={()=>setArchive(true)}>归档此模板</Button>}
     {archive && <p>确认归档「{item?.name}」？已创建的计划不受影响。</p>}
     {error && <p role="alert">{error}</p>}
-    <footer className="plan-entry-actions">
-      <Button variant="outline" disabled={busy} onClick={()=>archive?setArchive(false):back()}>取消</Button>
-      <Button disabled={busy||!online||(!archive&&(!plan||!name.trim()))} onClick={()=>void save(archive)}>
+    <footer className={fixed?"trading-actions":"plan-entry-actions"}>
+      <Button type="button" variant="outline" disabled={busy} onClick={()=>archive?setArchive(false):back()}>取消</Button>
+      <Button type="button" disabled={busy||!online||(!archive&&(!plan||!name.trim()))} onClick={()=>void save(archive)}>
         {busy?"处理中…":archive?"确认归档":item?"保存为新版本":"保存模板"}</Button>
     </footer>
   </>;

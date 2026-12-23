@@ -1,8 +1,9 @@
+import { ReviewNotice } from "./ReviewNotice";
 import ExitQueueReview from "./ExitQueueReview";
 import { rebindRules } from "./recipeBinding";
 import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
-import { BadgeCheck, LockKeyhole, LogIn, TriangleAlert } from "lucide-react";
+import { LockKeyhole, LogIn } from "lucide-react";
 import { PlanModule } from "./PlanModules";
 import { TradingCard, EntryGroup, EntryRow } from "./EntryRows";
 import PlanTemplates from "./PlanTemplates";
@@ -168,7 +169,6 @@ export default function PlanAdjustment({ focusModule, footer,plan, accountId, ac
   }
   const blocked = busy || disabled;
   const immediate = review?.immediate.length;
-  const Icon = immediate ? TriangleAlert : BadgeCheck;
   const [showProtection,setShowProtection] = useState(focusModule==="protection");
   const [showExit,setShowExit] = useState(focusModule==="exit");
   const actions = <footer className="trading-actions mobile-sheet-actions oms-actions">
@@ -184,11 +184,10 @@ export default function PlanAdjustment({ focusModule, footer,plan, accountId, ac
       {!draft && <strong>{holding?.symbol} · #{holding?.ticket} · 有效止损 {holding?.sl}</strong>}
     </TradingCard>
     {draft ? <>
-      {review && <section className="amend-banner" data-warn={!!immediate}><Icon size={20}/>
-        <div><strong>{immediate ? "生效后即可执行" : "当前没有即时动作"}</strong>
+      {review && <ReviewNotice tone={immediate?"warning":"info"} title={immediate?"生效后即可执行":"当前没有即时动作"}>
         {review.steps.filter(s => s.state === "immediate").map(s =>
           <p key={s.step_id}>{s.module === "protection" ? "收紧至 "+price(s.stop || review.entry) : "平仓 "+s.lots+" 手"}</p>)}
-        <p>#{review.ticket} · 余仓 {price(review.lots)} 手 · 已成交入场不会重复执行</p></div></section>}
+        <p>#{review.ticket} · 余仓 {price(review.lots)} 手 · 已成交入场不会重复执行</p></ReviewNotice>}
       <ExitQueueReview queue={review?.exit_queue}/>
       {review && <section><strong>本次修改</strong><dl className="plan-sheet-facts">
         {review.steps.filter(s => s.module !== "entry").map(s => <div key={s.step_id}>

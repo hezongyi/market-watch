@@ -1,10 +1,8 @@
-import { useEffect, useState, type CSSProperties } from "react";
-import { Info, LayoutGrid, PanelsTopLeft } from "lucide-react";
+import { PnlTiles, PnlTotals, useDistributionView } from "./PnlDistribution";
+import { useEffect, useState } from "react";
 import { api, errorMessage } from "../../api";
 import MobileSheet from "../MobileSheet";
-import { HeaderIconButton } from "../components/HeaderIconButton";
 import { Button } from "../components/ui/button";
-import { Profit } from "./TradingOrderList";
 import { rangeLabel, historyQuery, type HistoryFilters } from "./ArchiveFilters";
 import type { Account } from "./trading";
 
@@ -52,15 +50,8 @@ export default function ArchivePnlSheet({
   const [result, setResult] = useState<{ serial: string; summary: Summary }>();
   const [loading, setLoading] = useState(false),
     [error, setError] = useState(""),
-    [retry, setRetry] = useState(0),
-    [help, setHelp] = useState(false);
-  const [area, setArea] = useState(() => {
-    try {
-      return localStorage.getItem(preference) === "area";
-    } catch {
-      return false;
-    }
-  });
+    [retry, setRetry] = useState(0);
+  const {area,help,actions}=useDistributionView(preference);
   const query = historyQuery(filters);
   query.set("account_id", account.archive_account_ids?.[0] ?? account.id);
   account.archive_account_ids?.forEach(id=>query.append("account_ids",id));
@@ -88,10 +79,6 @@ export default function ArchivePnlSheet({
   }, [open, serial, retry]);
   const data = result?.serial === serial ? result.summary : undefined;
   const groups = data?.eligible ? (data.items ?? []) : [];
-  const max = Math.max(
-    1,
-    ...groups.map((group) => Math.abs(Number(group.net))),
-  );
   const range = rangeLabel(filters);
   const kind =
     filters.group === "closed"
@@ -104,28 +91,7 @@ export default function ArchivePnlSheet({
       title="历史盈亏分布"
       open={open}
       close={close}
-      headerActions={
-        <>
-          <HeaderIconButton
-            icon={area ? LayoutGrid : PanelsTopLeft}
-            label={area ? "切换为等宽色块" : "切换为面积热力图"}
-            onClick={() => {
-              setArea(!area);
-              try {
-                localStorage.setItem(preference, area ? "grid" : "area");
-              } catch {
-                /* Optional display preference. */
-              }
-            }}
-          />
-          <HeaderIconButton
-            icon={Info}
-            label="盈亏计算说明"
-            aria-expanded={help}
-            onClick={() => setHelp((value) => !value)}
-          />
-        </>
-      }
+      headerActions={actions}
     >
       <div className="order-pnl archive-pnl">
         <p className="archive-pnl-scope">
@@ -171,82 +137,12 @@ export default function ArchivePnlSheet({
             )}
             {data?.eligible && (
               <>
-                <div className="order-pnl-total">
-                  <div className="order-pnl-label">
-                    <span>
-                      {data.unknown_count || data.unresolved_time_count
-                        ? "已知已实现盈亏"
-                        : "已实现净盈亏"}
-                    </span>
-                    <span>{account.identity.currency}</span>
-                  </div>
-                  <strong>
-                    <Profit value={data.total} />
-                  </strong>
-                  <div className="order-pnl-split">
-                    <div>
-                      <span>盈利</span>
-                      <b>
-                        <Profit value={data.gain} />
-                      </b>
-                    </div>
-                    <div>
-                      <span>亏损</span>
-                      <b>
-                        <Profit value={data.loss} />
-                      </b>
-                    </div>
-                  </div>
-                </div>
-                <div className="order-pnl-heading">
-                  <span>按品种汇总</span>
-                  <small>
-                    {groups.length} 个品种 · {data.closed_count} 笔已平仓
-                  </small>
-                </div>
-                <div
-                  className="order-pnl-grid"
-                  data-layout={area ? "area" : "grid"}
-                >
-                  {groups.map((group) => (
-                    <button
-                      type="button"
-                      className="order-pnl-tile"
-                      key={group.symbol}
-                      data-symbol={group.symbol}
-                      data-tone={
-                        group.unknown_count
-                          ? "unknown"
-                          : Number(group.net) > 0
-                            ? "gain"
-                            : Number(group.net) < 0
-                              ? "loss"
-                              : "neutral"
-                      }
-                      style={
-                        {
-                          "--pnl-span":
-                            4 +
-                            Math.round((Math.abs(Number(group.net)) / max) * 6),
-                        } as CSSProperties
-                      }
-                      aria-label={`筛选 ${group.symbol} 历史订单`}
-                      onClick={() => select(group.symbol)}
-                    >
-                      <strong>{group.symbol}</strong>
-                      <b>
-                        <Profit value={group.net} />
-                      </b>
-                      <small>
-                        {group.closed_count} 笔
-                        {group.unknown_count
-                          ? ` · ${group.unknown_count} 笔盈亏未知`
-                          : ""}
-                        {group.source_pl_count ? " · 含原表 PL" : ""}
-                      </small>
-                    </button>
-                  ))}
-                </div>
+                <PnlTotals label={data.unknown_count || data.unresolved_time_count ? "已知已实现盈亏" : "已实现净盈亏"}
+                  currency={account.identity.currency} total={data.total} gain={data.gain} loss={data.loss}/>
+                <PnlTiles area={area} history selected={filters.symbol} select={select} count={data.closed_count+" 笔已平仓"}
+                  tiles={groups.map(g=>({symbol:g.symbol,value:g.net,unknown:!!g.unknown_count,
+                    description:g.closed_count+" 笔"+(g.unknown_count?" · "+g.unknown_count+" 笔盈亏未知":"")+
+                      (g.source_pl_count?" · 含原表 PL":"")}))}/>
                 {!groups.length && (
                   <p className="trading-empty">
                     {loading ? "正在统计…" : "当前筛选范围内没有已平仓记录"}
