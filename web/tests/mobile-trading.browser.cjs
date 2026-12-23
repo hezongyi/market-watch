@@ -1637,7 +1637,7 @@ const server = http.createServer(async (req, res) => {
     await expect(dialog()).toContainText('余仓 0.12 手');
     await button('批准并应用').click();
     await expect(button('批准并应用')).toHaveCount(0);
-    assert.equal(plan.approved_version,2);
+    await expect.poll(()=>plan.approved_version).toBe(2);
     console.log('Expired external holdings renewed with original positions');
     return;
    }

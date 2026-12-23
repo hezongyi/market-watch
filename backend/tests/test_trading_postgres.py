@@ -1095,7 +1095,8 @@ def test_scale_workers_share_one_opportunity(pg,tmp_path,monkeypatch,groups,snap
 
 
 @pytest.mark.parametrize("cut", ["before_commit", "queued", "sent", "acknowledged"])
-def test_workflow_recover_original_command(pg, tmp_path, cut):
+@pytest.mark.parametrize("action", ["open", "modify", "close", "cancel"])
+def test_workflow_recover_original_command(pg, tmp_path, cut, action):
     """Lose the API/bridge process on each side of both durable commits."""
     from alerts.trading import schemas as s
 
@@ -1103,6 +1104,33 @@ def test_workflow_recover_original_command(pg, tmp_path, cut):
 
     engine, factory = pg
     aid, q = seed(engine, factory)
+    if action != "open":
+        from alerts.storage import now_ms
+        from alerts.trading.domain import order_hash
+
+        with factory.begin() as db:
+            acct = service.account(db, aid)
+            pending = action == "cancel"
+            order = dict(ticket="42", symbol="EURUSD", lots="0.10", order_type="buy_limit" if pending else "buy",
+                         open_price="1.09900" if pending else "1.10000", sl="1.09000", tp="1.12000",
+                         status="pending" if pending else "position", broker_time="native",
+                         commission="0", swap="0", profit="0")
+            acct.snapshot = {**acct.snapshot, "orders": [order]}
+            payload = dict(action=action, symbol="EURUSD", rule_version="v1", ticket="42",
+                           expected_order_hash=order_hash(order), max_spread="0.001",
+                           max_deviation="0.001", max_loss_usd="200")
+            if action == "modify":
+                payload["sl"] = "1.09500"
+            if action == "close":
+                payload["lots"] = "0.05"
+            spec = dict(title="Recovery", expires_at=now_ms()+300000, max_account_risk_usd="400",
+                        steps=[dict(id=action, intent=payload)])
+            plan = service.idempotent(db, acct, s.SavePlan(account_id=aid, idempotency_key="recover",
+                expected_version=0, spec=spec), service.save_plan)
+            service.idempotent(db, acct, s.ApprovePlan(account_id=aid, plan_id=plan["id"], version=1,
+                digest=plan["digest"], idempotency_key="approve-recover"), service.approve_plan)
+            q = s.SubmitCommand(account_id=aid, plan_id=plan["id"], version=1, step_id=action,
+                                idempotency_key="submit-recover")
     journal = tmp_path / "broker.db"
     with factory() as db:
         acct = service.account(db, aid)
@@ -1142,7 +1170,12 @@ def test_workflow_recover_original_command(pg, tmp_path, cut):
             bridge.sync(db, acct, generation, s.Snapshot.model_validate(snap))
             result = service.submit_command(db, acct, q)
             assert result["id"] == accepted["id"] and result["state"] == "succeeded"
-            assert db.query(m.Command).count() == len(snap["orders"]) == 1
+            assert db.query(m.Command).count() == 1
+            assert len(snap["orders"]) == (0 if action == "cancel" else 1)
+            if action == "modify":
+                assert snap["orders"][0]["sl"] == "1.09500"
+            if action == "close":
+                assert snap["orders"][0]["lots"] == "0.05"
             assert bridge.dispatch(db, acct, generation) is None
             assert db.query(m.Event).filter_by(kind="command_dispatched").count() == 1
     finally:
