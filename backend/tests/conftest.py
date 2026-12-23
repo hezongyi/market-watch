@@ -20,6 +20,7 @@ def database(monkeypatch, request):
     with factory.begin() as db:
         for key in ("EURUSD", "XAUUSD", "BTCUSDT"):
             db.get(storage.Instrument, key).enabled = True
+        db.add(storage.Preference(key="oms.minimum_workflow_format", value={"minimum": 1}))
     monkeypatch.setattr(storage, "Session", factory)
     if request.module.__name__.split(".")[-1].startswith(("test_trading", "test_equity_risk")):
         trading_heartbeats(factory)

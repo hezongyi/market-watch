@@ -16,8 +16,8 @@ def test_readiness_returns_503_on_database_failure(database, monkeypatch):
     def broken():
         raise RuntimeError("database unavailable")
 
-    monkeypatch.setattr(api_module, "transaction", broken)
     with TestClient(api_module.app) as client:
+        monkeypatch.setattr(api_module, "transaction", broken)
         response = client.get("/readyz")
         assert response.status_code == 503 and response.json()["status"] == "not_ready"
 
