@@ -199,7 +199,7 @@ const server = http.createServer(async (req, res) => {
 (async () => {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const browser = await chromium.launch({executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE, args: ['--no-sandbox', '--disable-dev-shm-usage']});
-  const context = await browser.newContext({viewport: {width: 375, height: 812}, isMobile: true, hasTouch: true, serviceWorkers: 'block'});
+  const context = await browser.newContext({viewport: {width: 375, height: 812}, isMobile: true, hasTouch: true, serviceWorkers: process.env.MOBILE_OFFLINE_RESTART ? 'allow' : 'block'});
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -217,6 +217,9 @@ const server = http.createServer(async (req, res) => {
   const saveDraft = () => editor.getByRole('button', {name: '保存草稿', exact: true});
   try {
     await page.goto(`http://127.0.0.1:${server.address().port}/m/trading`);
+    if (process.env.MOBILE_OFFLINE_RESTART) {
+      await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+    }
     const overviewTab = page.getByRole('tab', {name: '概览', exact: true});
     const plansTab = page.getByRole('tab', {name: '计划', exact: true});
     const createPlan = page.getByRole('button', {name: '新建交易计划', exact: true});
@@ -244,10 +247,13 @@ const server = http.createServer(async (req, res) => {
         const accountLabel = page.locator(".trading-account-login").first();
         const before = requests.length;
         sessionState = "offline";
-        await page.reload();
+        await context.setOffline(true);
+        const cachedShell = await page.reload();
+        assert(cachedShell.fromServiceWorker());
         await expect(accountLabel).toHaveText("71028456");
         await expect(page.locator(".trading-assets").first()).toHaveAttribute("data-stale", "true");
         sessionState = "expired";
+        await context.setOffline(false);
         const expired = page.waitForResponse(r=>new URL(r.url()).pathname==="/api/session" && r.status()===401);
         await page.reload();
         await expired;
