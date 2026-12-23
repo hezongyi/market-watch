@@ -337,3 +337,29 @@ def test_worker_capability_fence(database):
         with pytest.raises(CapabilityError) as exc:
             require_capability(db)
         assert exc.value.code == "CLIENT_UPDATE_REQUIRED"
+
+
+def test_exposure_requires_verified_snapshot():
+    order = dict(
+        symbol="EURUSD",
+        ticket="a",
+        open_price="1.10",
+        sl="1.098",
+        order_type="buy_limit",
+        lots=".01",
+    )
+    acct = SimpleNamespace(
+        identity={"currency": "USD"},
+        snapshot={
+            "orders": [order],
+            "instruments": [dict(symbol="EURUSD", tick_size=".00001", tick_value="1")],
+        },
+    )
+    assert workflow.risk_view(acct, 0, False, {}, [], [order])["reserved_usd"] is None
+    assert workflow.risk_view(acct, 0, True, {}, [], [order])["reserved_usd"] in (
+        "2",
+        "2.0",
+        "2.00",
+    )
+    order["sl"] = "0"
+    assert workflow.risk_view(acct, 0, True, {}, [], [order])["reserved_usd"] is None

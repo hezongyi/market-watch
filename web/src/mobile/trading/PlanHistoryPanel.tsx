@@ -11,7 +11,7 @@ import "./plan-history.css";
 
 export type LinkedOrder = {position_id?:string;group_id?:string;open_price?:string;tax?:string|null;id:string; account_id:string; kind:string; sources:string[]; ticket:string; symbol:string; side?:string; lots?:string; opened?:string; ended?:string;
   profit?:string|null; reported_profit?:string|null; net?:string|null; net_complete?:boolean; commission?:string|null; swap?:string|null; close_price?:string|null};
-export type PlanHistory = {positions?:ReplayPosition[];relation?:string;plan_id:string; state:string; title:string; started:string|null; ended:string|null; symbol:string|null;
+export type PlanHistory = {positions?:ReplayPosition[];relation?:string;plan_id:string; state:string; title:string; started:string|null; ended:string|null; archived_at?:string|null; last_close_at?:string|null; symbol:string|null;
   order_count:number; net:string|null; net_complete:boolean; outcome?:string; traded?:boolean; orders:LinkedOrder[]};
 type Result = {net?:string|null;net_complete?:boolean;realized_count?:number;items:PlanHistory[]; next_cursor:number|null; time_basis:string; summary_scope:string;
   coverage:{closed_orders:number;linked_orders:number;unlinked_orders:number;ambiguous_orders:number;plans_with_linked_orders:number}};
@@ -96,7 +96,7 @@ export default function PlanHistoryPanel({surface,account,filters,active,online,
       <button className="plan-history-open" onClick={()=>openPlan(plan.plan_id, plan)}>
         <Layers size={18} aria-hidden="true"/>
         <span><b>{plan.symbol||"多品种"} · {plan.title||"交易计划"}</b>
-          <small>{plan.outcome || (plan.order_count ? `${plan.order_count} 次退出` : "已结束") } · {dateLabel(plan.ended)}{plan.relation==="managed"?" · 参与管理":""}</small></span>
+          <small>{plan.outcome || (plan.order_count ? `${plan.order_count} 次退出` : "已结束") } · {plan.ended ? dateLabel(plan.ended) : plan.last_close_at ? `最近平仓 ${dateLabel(plan.last_close_at)}` : plan.archived_at ? `归档 ${dateLabel(plan.archived_at)}` : "结束时间未知"}{plan.relation==="managed"?" · 参与管理":""}</small></span>
         <strong className="history-net" data-sign={plan.net_complete&&plan.net?Math.sign(Number(plan.net)):0}>
           {plan.traded === false ? "无成交" : plan.net_complete&&plan.net?(Number(plan.net)>0?"+":"")+money(plan.net):"净额待核对"}
         </strong><ChevronRight size={16} aria-hidden="true"/>

@@ -509,7 +509,7 @@ def accept_batch(db, acct, plan, revision, check):
                     if state.evidence.get("position_id") == pos.id:
                         state.evidence = {**state.evidence, "transferred_to": plan.id}
                 event(db, acct, "position_transferred", dict(handoff_id=batch, to_plan=plan.id,
-                    position_id=pos.id, ticket=pos.ticket), plan_id=prior.plan_id)
+                    position_id=pos.id, ticket=pos.ticket, lots=pos.remaining_lots), plan_id=prior.plan_id)
         else:
             pos = positions.attach_external(db, acct, plan, order, group=new_group)
             if spec.group_external and new_group is None:

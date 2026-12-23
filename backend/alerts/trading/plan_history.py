@@ -25,12 +25,12 @@ def _lifecycle(db, plan):
         m.Event.kind.in_(("plan_completed", "plan_expired", "plan_archived", "management_released", "position_transferred")))
         .order_by(m.Event.observed_at.desc(), m.Event.id.desc())))
     archive_event = next((event for event in events if event.kind == "plan_archived"), None)
-    end = archive_event if archive_event and (archive_event.payload or {}).get("reason") == "voided" \
-        else next((event for event in events if event.kind != "plan_archived"), archive_event)
+    voided = bool(archive_event and (archive_event.payload or {}).get("reason") == "voided")
+    end = next((event for event in events if event.kind != "plan_archived"), archive_event)
     if end is None:
         return None
     payload = end.payload or {}
-    if end.kind == "plan_archived" and payload.get("reason") == "voided":
+    if voided:
         outcome = "已作废"
     elif end.kind == "management_released":
         outcome = "已解除管理"
@@ -55,7 +55,9 @@ def _lifecycle(db, plan):
                 steps[0] if steps else None)
     symbol = (step or {}).get("intent", {}).get("symbol")
     return {"started": _event_stamp(revision.created_at if revision else None),
-            "ended": _event_stamp(end.occurred_at or end.observed_at),
+            "ended": _event_stamp(end.occurred_at or end.observed_at) if end.kind != "plan_archived" else None,
+            "archived_at": _event_stamp(archive_event.observed_at) if archive_event else None,
+            "delegated": end.kind in {"management_released","position_transferred"},
             "outcome": outcome, "symbol": symbol}
 
 
@@ -89,7 +91,10 @@ def history(db, acct, q):
     plans = {row.id: row for row in db.scalars(select(m.Plan).where(m.Plan.account_id == acct.id))}
     exact = defaultdict(set)
     ticket_candidates = defaultdict(set)
+    fill_refs = set()
     for ref in refs:
+        if ref.order_type not in {"sell_limit","buy_limit","sell_stop","buy_stop"} or ref.evidence_kind=="broker_entry_filled":
+            fill_refs.add(ref.plan_id)
         if ref.opened:
             exact[(ref.ticket, ref.symbol, ref.opened)].add(ref.plan_id)
         ticket_candidates[(ref.ticket, ref.symbol)].add(ref.plan_id)
@@ -186,13 +191,12 @@ def history(db, acct, q):
     # An archived opportunity can be a valid OMS result without a broker close.
     # Keep it in plan history so an untriggered or cancelled watch is reviewable.
     for plan_id, plan in plans.items():
-        if plan.state != "archived" or plan_id in grouped:
+        if plan.state not in {"archived","transferred","released"} or plan_id in grouped:
             continue
         meta = _lifecycle(db, plan)
         if meta is None:
             continue
-        has_fill = db.scalar(select(m.PlanOrderReference.id).where(
-            m.PlanOrderReference.account_id == acct.id, m.PlanOrderReference.plan_id == plan.id).limit(1))
+        has_fill = plan.id in fill_refs
         if not has_fill:
             commands = db.scalars(select(m.Command).where(
                 m.Command.account_id == acct.id, m.Command.plan_id == plan.id,
@@ -200,9 +204,9 @@ def history(db, acct, q):
             has_fill = any((command.payload or {}).get("action") == "open" and
                            ((command.result or {}).get("order") or {}).get("status") == "position"
                            for command in commands)
-        if has_fill:
+        if has_fill and not meta["delegated"]:
             continue
-        if not _in_range(meta["ended"], start, end):
+        if not _in_range(meta["ended"] or meta["archived_at"], start, end):
             continue
         if q.symbol and (meta["symbol"] or "").upper() != q.symbol.upper():
             continue
@@ -211,7 +215,7 @@ def history(db, acct, q):
                         "approved_version": plan.approved_version, "started": meta["started"],
                         "ended": meta["ended"], "symbol": meta["symbol"], "order_count": 0,
                         "net": None, "net_complete": False, "outcome": meta["outcome"],
-                        "traded": False, "orders": []})
+                        "traded": bool(has_fill), "archived_at": meta["archived_at"], "orders": []})
     entries.sort(key=lambda item: (item["ended"] or item.get("last_close_at") or item["started"] or "", item["plan_id"]), reverse=True)
     page = entries[q.cursor:q.cursor + q.limit]
     # Attach lifecycle context only for the positions on this page. The filter and
@@ -236,7 +240,7 @@ def history(db, acct, q):
         "next_cursor": q.cursor + q.limit if len(entries) > q.cursor + q.limit else None,
         "coverage": {"closed_orders": len(orders), "linked_orders": linked,
                      "unlinked_orders": unlinked, "ambiguous_orders": ambiguous,
-                     "plans_with_linked_orders": sum(item["traded"] for item in entries)},
+                     "plans_with_linked_orders": sum(bool(item["orders"]) for item in entries)},
         "time_basis": "broker_native",
         "summary_scope": "linked_orders_only",
     }

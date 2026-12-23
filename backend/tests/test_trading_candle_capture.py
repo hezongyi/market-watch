@@ -760,7 +760,7 @@ def test_v2_capture_order(capture_setup, monkeypatch, side, trigger, protect_fil
     capture_order(capture_setup, monkeypatch, side, trigger, protect_fill)
 
 
-def capture_order(capture_setup, monkeypatch, side, trigger, protect_fill, add=None):
+def capture_order(capture_setup, monkeypatch, side, trigger, protect_fill, add=None, *, workflow=False):
     from alerts.trading import capture_management, entry_preparation, entry_signal, inputs
     from alerts.trading.candle_capture import capture_period
     from test_trading_entry_modes import start_deferred
@@ -798,6 +798,9 @@ def capture_order(capture_setup, monkeypatch, side, trigger, protect_fill, add=N
         body.update(entry_deadline=at+60000, add_deadline=at+3600000, max_adds=5,
                     group_budget_usd="100", max_account_risk_usd="150")
         body["steps"].append(add)
+    if workflow:
+        body.update(entry_deadline=at+86400000, expires_at=at+30*86400000, max_account_risk_usd="300")
+        step["intent"].update(sizing="fixed_lots_v1", max_loss_usd="150")
     draft = service.save_plan(db, acct, SavePlan(account_id=acct.id, expected_version=0,
         idempotency_key="preview-capture", spec=body))
     plan = db.get(m.Plan, draft["id"])
@@ -805,19 +808,35 @@ def capture_order(capture_setup, monkeypatch, side, trigger, protect_fill, add=N
     assert not preview["issues"]
     estimate = preview["steps"][0]
     assert estimate["estimated_at"] == at and estimate["reference_end"] == start
-    assert Decimal(estimate["lots"]) == Decimal("0.04")
-    assert Decimal(estimate["worst_risk"]) == Decimal("47.2" if trigger == "close" else "46.4")
-    sample["reference_end"] -= 1
-    waiting = entry_preparation.review(db, acct, plan)
-    assert not waiting["issues"] and waiting["steps"][0]["estimate_unavailable"] == "ANALYSIS_INPUT_PENDING"
-    assert waiting["digest"] == preview["digest"] == draft["digest"]
-    assert not db.scalar(select(m.Command).where(m.Command.plan_id == plan.id))
-    approved = entry_preparation.approve(db, acct, ApprovePlan(account_id=acct.id, plan_id=plan.id,
-        version=1, digest=draft["digest"], idempotency_key="approve-capture-preview"))
-    sample["reference_end"] = start
-    start_deferred(db, acct, approved)
+    if workflow:
+        from types import SimpleNamespace
+
+        from alerts.trading import schemas as sch
+        from alerts.trading import workflow_actions as wa
+        ctx=SimpleNamespace(session="local",agent_id="mobile-session",workflow=True)
+        token=wa.preview(db,acct,plan,ctx)["activation"]
+        q=sch.ApproveAndStart(account_id=acct.id,plan_id=plan.id,version=1,
+            digest=draft["digest"],idempotency_key="workflow-capture",**{k:token[k] for k in ("token","expires")})
+        approved=wa.start(db,acct,q,ctx)
+    else:
+        assert Decimal(estimate["lots"]) == Decimal("0.04")
+        assert Decimal(estimate["worst_risk"]) == Decimal("47.2" if trigger == "close" else "46.4")
+        sample["reference_end"] -= 1
+        waiting = entry_preparation.review(db, acct, plan)
+        assert not waiting["issues"] and waiting["steps"][0]["estimate_unavailable"] == "ANALYSIS_INPUT_PENDING"
+        assert waiting["digest"] == preview["digest"] == draft["digest"]
+        assert not db.scalar(select(m.Command).where(m.Command.plan_id == plan.id))
+        approved = entry_preparation.approve(db, acct, ApprovePlan(account_id=acct.id, plan_id=plan.id,
+            version=1, digest=draft["digest"], idempotency_key="approve-capture-preview"))
+        sample["reference_end"] = start
+        start_deferred(db, acct, approved)
     monkeypatch.setattr(management, "now_ms", lambda: at+1000)
     monkeypatch.setattr(capture_management, "now_ms", lambda: at+1000)
+    if workflow:
+        acct.snapshot=dict(acct.snapshot,broker_online=False)
+        management.tick(db,acct)
+        assert not db.scalar(select(m.Command).where(m.Command.plan_id==plan.id))
+        acct.snapshot=dict(acct.snapshot,broker_online=True)
     management.tick(db, acct)
     state = db.get(m.ConditionState, (approved["id"], 1, "entry"))
     cmd = db.scalar(select(m.Command).where(m.Command.plan_id == approved["id"]))
@@ -978,5 +997,196 @@ def test_capture_then_daily_order(capture_setup, monkeypatch, tmp_path, side, da
         assert payload["order_type"] == side + ("_stop" if daily == "breakout" else "_limit")
         assert payload["pending_until"] == (at + 3600000) // 60000 * 60000
         assert Decimal(payload["lots"]) == Decimal("0.1")
+    finally:
+        terminal.close()
+
+
+@pytest.mark.parametrize("side", ["buy", "sell"])
+def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side):
+    from alerts.trading import capture_management, inputs, market_basis
+    from alerts.trading import schemas as s
+    from test_trading_revisions import quote
+
+    from adapters.mt4.agent.mock import MockTerminal
+
+    db, acct, prior, _, _, _ = capture_setup
+    source = prior["spec"]["steps"][0]["condition"]["capture"]
+    monkeypatch.setattr(
+        market_basis,
+        "sources",
+        lambda *a: {"EURUSD": {k: source[k] for k in ("composite_id", "revision_id", "calendar")}},
+    )
+    plan, frame, at = capture_order(capture_setup, monkeypatch, side, "close", True, workflow=True)
+    assert Decimal(frame["payload"]["lots"]) == Decimal(".10")
+    terminal = MockTerminal(tmp_path / "workflow.db", acct.snapshot)
+
+    def confirm(frame):
+        receipt = terminal.execute(frame)
+        assert receipt["state"] == "succeeded", receipt
+        bridge.receipt(db, acct, 1, s.Receipt.model_validate(receipt))
+        snap = terminal.snapshot()
+        snap.update(sequence=acct.sequence + 1, captured_at=now_ms())
+        bridge.sync(db, acct, 1, s.Snapshot.model_validate(snap))
+        db.flush()
+
+    try:
+        confirm(frame)
+        monkeypatch.setattr(capture_management, "fill_bar", lambda *a: at - 86400000)
+        monkeypatch.setattr(
+            "alerts.trading.candle_capture.capture_period", lambda *a: (at + 1, at + 14400001)
+        )
+        monkeypatch.setattr(
+            inputs,
+            "candle_capture_bar",
+            lambda *a, **k: dict(
+                bar=dict(
+                    complete=True,
+                    source_confirmed=True,
+                    low="1.099",
+                    high="1.101",
+                    start=at - 86400000,
+                    end=at - 72000000,
+                ),
+                atr="0.001",
+                history_revision=1,
+            ),
+        )
+        quote(acct, "1.104" if side == "buy" else "1.096")
+        management.tick(db, acct)
+        st = db.get(m.ConditionState, (plan.id, 1, "entry")).evidence
+        guard = bridge.dispatch(db, acct, 1)
+        assert guard, (st.get("status"), st.get("reason"), st.get("protection_status"))
+        assert guard["payload"]["action"] == "modify"
+        confirm(guard)
+        management.tick(db, acct)
+        assert (
+            db.get(m.ConditionState, (plan.id, 1, "entry")).evidence["protection_status"] == "done"
+        )
+        from alerts.trading import scale_engine as engine
+        from test_trading_handoff import prepare
+        from test_trading_scale import bar, step
+
+        pos = db.scalar(select(m.Position).where(m.Position.source_plan_id == plan.id))
+        assert pos and Decimal(pos.remaining_lots) == Decimal(".10")
+        add = step(
+            ladder=["0.05"],
+            total_lots="0.05",
+            spacing="0.001",
+            stop_at="1.07" if side == "sell" else "1.13",
+            flatten=["flat"],
+        )
+        add["intent"]["order_type"] = side
+        shared = dict(
+            symbol="EURUSD",
+            rule_version="v1",
+            max_spread="0.00030",
+            max_deviation="0.00020",
+            max_loss_usd="150",
+            position_step="p1",
+        )
+        protect = dict(
+            id="be",
+            module="protection",
+            condition=dict(kind="at_or_above", source="mt4_r_v1", threshold="1"),
+            intent=dict(shared, action="modify", sl_policy="entry_break_even_v1"),
+        )
+        flat = dict(
+            id="flat",
+            module="exit",
+            trigger="p1",
+            targets=["p1"],
+            exit_scope="selected_positions",
+            exit_window_seconds=300,
+            condition=dict(kind="at_or_above", source="mt4_r_v1", threshold="2"),
+            intent=dict(shared, action="close", close_remaining=True),
+        )
+        revised = dict(
+            schema_version=2,
+            title="V2",
+            positions={"p1": pos.id},
+            steps=[protect, add, flat],
+            max_adds=1,
+            max_account_risk_usd="300",
+            group_budget_usd="180",
+            expires_at=at + 30 * 86400000,
+            add_deadline=at + 7 * 86400000,
+        )
+        quote(acct, "1.102" if side == "buy" else "1.098")
+        monkeypatch.setattr(
+            engine, "market", lambda db, acct, *a: acct.snapshot["quotes"]["EURUSD"]
+        )
+        monkeypatch.setattr(
+            market_basis, "reference_quote", lambda db, acct, *a: acct.snapshot["quotes"]["EURUSD"]
+        )
+        monkeypatch.setattr(management, "now_ms", now_ms)
+        q = prepare(db, acct, revised, pid=plan.id, version=1)
+        service.apply_plan(db, acct, q)
+        quote(acct, "1.103" if side == "buy" else "1.094")
+        management.tick(db, acct)
+        be = bridge.dispatch(db, acct, 1)
+        assert be and be["payload"]["action"] == "modify"
+        confirm(be)
+        day = now_ms() - 1
+        ref = bar(day - 60000)
+        if side == "buy":
+            ref.update(high="1.105", low="1.101", open="1.102", close="1.105")
+        monkeypatch.setattr(
+            engine, "market", lambda db, acct, *a: acct.snapshot["quotes"]["EURUSD"]
+        )
+        monkeypatch.setattr(engine, "capture_period", lambda *a: (day, day + 86400000))
+        monkeypatch.setattr(engine, "prior", lambda *a: day - 60000)
+        monkeypatch.setattr(
+            engine, "candle_capture_bar", lambda *a, **k: dict(bar=ref, atr="0.002")
+        )
+        quote(acct, "1.103" if side == "buy" else "1.097")
+        acct.snapshot.update(pending_expiry_v1=True, split_pending_expiry_v1=True)
+        management.tick(db, acct)
+        scale = bridge.dispatch(db, acct, 1)
+        assert scale, str(engine.fact(db, plan, "pyramid").evidence)
+        assert Decimal(scale["payload"]["lots"]) == Decimal(".05")
+        confirm(scale)
+        snap = terminal.snapshot()
+        added = next(o for o in snap["orders"] if o["ticket"] == scale["command_id"])
+        added.update(status="position", order_type=side)
+        added.pop("expiration", None)
+        snap.update(sequence=acct.sequence + 1, captured_at=now_ms())
+        from adapters.mt4.agent.journal import canonical
+
+        with terminal.db:
+            terminal.db.execute("UPDATE facts SET body=? WHERE key='snapshot'", (canonical(snap),))
+        monkeypatch.setattr(
+            "alerts.trading.order_target.verified_fill_time", lambda *a, **kw: now_ms()
+        )
+        bridge.sync(db, acct, 1, s.Snapshot.model_validate(snap))
+        db.flush()
+        totals = []
+        for i in range(2):
+            quote(acct, "1.115" if side == "buy" else "1.085")
+            management.tick(db, acct)
+            closing = bridge.dispatch(db, acct, 1)
+            assert closing, [
+                (v.step_id, v.evidence.get("reason"), v.evidence.get("status"))
+                for v in db.scalars(select(m.ConditionState).where(m.ConditionState.version == 2))
+            ]
+            assert closing["payload"]["action"] == "close"
+            totals.append(Decimal(closing["payload"]["lots"]))
+            confirm(closing)
+            db.expire_all()
+        assert sorted(totals) == [Decimal(".05"), Decimal(".10")]
+        management.tick(db, acct)
+        assert plan.state == "completed" and not terminal.snapshot()["orders"]
+        assert not bridge.dispatch(db, acct, 1)
+        service.control_plan(
+            db,
+            acct,
+            ControlPlan(
+                account_id=acct.id,
+                plan_id=plan.id,
+                version=2,
+                control="archive",
+                idempotency_key="archive",
+            ),
+        )
+        assert plan.state == "archived"
     finally:
         terminal.close()

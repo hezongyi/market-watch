@@ -359,3 +359,19 @@ def test_read_only_inventory_then_resume_verified_history_without_authority():
     assert len(list(db.scalars(select(m.Command)))) == 4
     db.close()
     engine.dispose()
+
+
+def test_cancelled_pending_reference_is_not_a_fill():
+    engine, db, account = setup_db()
+    row = plan(db,account,"cancelled")
+    row.state="archived"
+    db.add(m.PlanOrderReference(id="pending-ref",account_id=account.id,plan_id=row.id,
+        step_id="entry",ticket="43",symbol="EURUSD",order_type="sell_limit",
+        opened="2026-02-01 10:00:00",relation="opened_by_plan",evidence_kind="command_succeeded",
+        evidence_id="pending-confirmed"))
+    db.add(m.Event(id="cancelled-end",account_id=account.id,source_key="cancelled",
+        plan_id=row.id,kind="plan_expired",observed_at=1770000000000,payload={"entry_cancelled": True}))
+    db.flush()
+    item,=history(db,account,PlanHistoryQuery(account_id=account.id))["items"]
+    assert not item["traded"] and item["net"] is None and item["outcome"]=="未成交 · 挂单已撤销"
+    engine.dispose()

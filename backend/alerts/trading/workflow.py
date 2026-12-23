@@ -79,6 +79,32 @@ def classify(plan, spec, states, facts, owned, pending, conflict):
     return "processing", "reconcile", "reconcile"
 
 
+def risk_view(acct, at, fresh, spec, positions, pending):
+    from ..capabilities.context import CapabilityError
+    from .group_risk import exposure
+
+    view = dict(limit_usd=spec.get("max_account_risk_usd"), reserved_usd=None, positions_usd=None)
+    if not fresh or not (positions or pending) or not acct.snapshot.get("instruments"):
+        return view
+    try:
+        if positions:
+            _, loss = exposure(acct, {p.ticket for p in positions}, at)
+            view["positions_usd"] = format(loss, "f")
+        if pending:
+            _, loss = exposure(acct, {p["ticket"] for p in pending}, at)
+            view["reserved_usd"] = format(loss, "f")
+    except (CapabilityError, ArithmeticError, KeyError, TypeError):
+        # Incomplete legacy snapshots cannot establish exposure.
+        pass
+    return view
+
+
+def known_lots(rows):
+    if not rows or any(row.get("lots") is None for row in rows):
+        return None
+    return str(sum(Decimal(row["lots"]) for row in rows))
+
+
 def upcoming(spec, facts, owned):
     result = []
     for step in spec.get("steps", []):
@@ -106,6 +132,8 @@ def upcoming(spec, facts, owned):
                 step_id=key,
                 module=module,
                 condition=cond,
+                direction=intent.get("side") or spec.get("side"),
+                scope="group" if len(aliases) > 1 else "position" if aliases else "plan",
                 action=intent["action"],
                 targets=aliases,
                 count=len(members),
@@ -196,13 +224,21 @@ def read(db, acct, only=None):
     ):
         owned[pid].append(pos)
     ended = {}
-    for pid, stamp, seen in db.execute(
-        select(m.Event.plan_id, m.Event.occurred_at, m.Event.observed_at).where(
+    transfers = defaultdict(list)
+    releases = defaultdict(list)
+    for pid, stamp, seen, kind, payload in db.execute(
+        select(
+            m.Event.plan_id, m.Event.occurred_at, m.Event.observed_at, m.Event.kind, m.Event.payload
+        ).where(
             m.Event.account_id == acct.id,
             within(m.Event.plan_id, ids),
             m.Event.kind.in_(END_EVENTS),
         )
     ):
+        if kind == "position_transferred":
+            transfers[pid].append(payload or {})
+        elif kind == "management_released":
+            releases[pid].extend((payload or {}).get("items") or [])
         ended[pid] = max(ended.get(pid, 0), stamp or seen)
     keys = [
         f"{prefix}:{p.id}:{p.approved_version}"
@@ -210,11 +246,14 @@ def read(db, acct, only=None):
         for p in plans.values()
         if p.approved_version
     ]
+    issue_key = "oms.issues." + acct.id
+    keys.append(issue_key)
     prefs = dict(
         db.execute(
             select(Preference.key, Preference.value).where(within(Preference.key, keys))
         ).all()
     )
+    issues = {i["plan"]: i["id"] for i in prefs.get(issue_key, {}).values() if i.get("notice")}
     snap = acct.snapshot or {}
     orders = {o["ticket"]: o for o in snap.get("orders", [])}
     at = now_ms()
@@ -271,12 +310,28 @@ def read(db, acct, only=None):
         running = p.state in ("active", "expiring") or (
             p.state == "paused_entries" and bool(positions)
         )
+        confirmed_closes = [
+            {"lots": (c.result or {}).get("closed_lots") or c.payload.get("lots")}
+            for c in cmds
+            if c.state == "succeeded"
+            and c.payload.get("action") == "close"
+            and (c.result or {}).get("broker_verified")
+        ]
         wf = dict(
             account_id=acct.id,
             plan_id=pid,
             group=group,
             phase=phase,
             primary_action=action,
+            actions=[dict(action=action, available=True, reason=phase, target=pid)],
+            issue_id=issues.get(pid),
+            protection=dict(confirmed=protected if fresh else None, total=len(positions)),
+            risk=risk_view(acct, at, fresh, spec, positions, pending),
+            pending_lots=known_lots(pending) if fresh else None,
+            confirmed_close_lots=known_lots(confirmed_closes),
+            transferred_lots=known_lots(transfers[pid]),
+            released_lots=known_lots(releases[pid]),
+            in_flight_lots=known_lots([c.payload for c in current if c.state in ACTIVE]),
             control_seq=controls[pid].sequence if pid in controls else 0,
             reason_code=data.get("reason") or phase,
             as_of=at,
@@ -330,6 +385,10 @@ def read(db, acct, only=None):
                 entry_summary=summary(rev.spec),
                 approved_entry_summary=summary(spec) if approved else None,
                 entry_preparation=prep,
+                conditions=[
+                    dict(step_id=k, version=p.approved_version, evidence=v)
+                    for k, v in facts[pid].items()
+                ],
                 commands=[command_view(c) for c in current],
                 workflow=wf,
             )
