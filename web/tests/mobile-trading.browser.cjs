@@ -3108,6 +3108,8 @@ const server = http.createServer(async (req, res) => {
   await expect(dialog().getByRole('radio', {name:/模拟/})).toBeChecked();
   await expect(liveSwitch()).not.toBeChecked();
   const connectivity = mode => dialog().getByRole('radio',{name:new RegExp(mode)}).locator('.trading-connection-lamp');
+  // Connection hysteresis requires two distinct fresh snapshots after a reload.
+  await refreshAccountRead();
   await expect(connectivity('模拟')).toHaveAttribute('aria-label','MT4 已连接');
   await expect(connectivity('实盘')).toHaveAttribute('aria-label','MT4 已连接');
   live.snapshot.broker_online = false;
