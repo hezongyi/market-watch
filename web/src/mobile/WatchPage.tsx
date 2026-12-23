@@ -53,7 +53,7 @@ import {
   useSymbolSearchFilters,
 } from "./SymbolSearchFilters";
 import { PULL_THRESHOLD, usePullRefresh } from "./usePullRefresh";
-import { formatWatchPrice, watchPriceParts } from "./quoteFormat";
+import { formatWatchPrice, watchPriceParts, supportsPips } from "./quoteFormat";
 import {
   allSymbols,
   saveWatchlists,
@@ -404,16 +404,14 @@ const WatchRow = memo(function WatchRow({
     meta?.asset &&
       ["equity", "etf"].includes(meta.asset) &&
       price >= 1 &&
-      value?.display_precision === 8
+      (value?.display_precision == null || value.display_precision === 8)
       ? 2
       : value?.display_precision,
     displayCode,
   );
-  const priceParts =
-    /^(?:[A-Z]{6}|[A-Z]{3}\/[A-Z]{3})$/.test(displayCode) &&
-    !/^(BTC|ETH)/.test(displayCode)
-      ? watchPriceParts(displayPrice)
-      : { prefix: displayPrice, focus: "", tail: "" };
+  const priceParts = supportsPips(displayCode)
+    ? watchPriceParts(displayPrice)
+    : { prefix: displayPrice, focus: "", tail: "" };
   const displayChange =
     typeof change === "number"
       ? `${change >= 0 ? "+" : ""}${change.toFixed(2)}%`
@@ -546,6 +544,7 @@ export default function WatchPage({
   visible,
   open,
   createAlert,
+  reconnect,
   report,
   firstSymbol,
 }: {
@@ -555,6 +554,7 @@ export default function WatchPage({
   visible: boolean;
   open(ticker: string): void;
   createAlert(ticker: string): void;
+  reconnect(): void;
   report(message: string): void;
   firstSymbol?(ticker: string): void;
 }) {
@@ -608,6 +608,9 @@ export default function WatchPage({
     move: boolean;
     scope: string;
   }>();
+  const fullPage =
+    visible && Boolean(searching || sheet === "manage" || detail);
+  const homeVisible = visible && !fullPage;
   const allKey = useMemo(
     () => JSON.stringify(allSymbols(watchContent(preference))),
     [preference],
@@ -769,11 +772,11 @@ export default function WatchPage({
     };
   }, [quoteWriter]);
   useLayoutEffect(() => {
-    if (visible) setQuotes(currentQuotes.current);
-  }, [visible]);
+    if (homeVisible) setQuotes(currentQuotes.current);
+  }, [homeVisible]);
   const sparkReload = useRef<(() => void) | undefined>(undefined);
   const pageVisible = useRef(visible);
-  pageVisible.current = visible;
+  pageVisible.current = homeVisible;
   const lastSparkTrigger = useRef(0);
   const preparedHistory = useMemo(
     () => new Map<string, number>(),
@@ -940,7 +943,12 @@ export default function WatchPage({
     return () => clearTimeout(timer);
   }, [sparks]);
   useEffect(() => {
-    const changed = () => {
+    const changed = (event: Event) => {
+      if (
+        event instanceof CustomEvent &&
+        event.detail?.origin === "watch-management"
+      )
+        return;
       if (online && !sheet)
         void refresh().catch((error) => report(String(error)));
     };
@@ -1143,7 +1151,7 @@ export default function WatchPage({
     report,
   ]);
   useEffect(() => {
-    if (!online || !visible || !foreground || !visibleRows.length) return;
+    if (!online || !homeVisible || !foreground || !visibleRows.length) return;
     let timer: ReturnType<typeof setTimeout> | undefined,
       active = true;
     const schedule = () => {
@@ -1267,7 +1275,7 @@ export default function WatchPage({
     };
   }, [
     online,
-    visible,
+    homeVisible,
     foreground,
     rowKey,
     profile.origin,
@@ -1283,6 +1291,14 @@ export default function WatchPage({
 
     try {
       const row = await saveWatchlists(api, baseline, lists);
+      const retained = new Set(allSymbols(watchContent(row)));
+      const remaining = pins.filter((id) => retained.has(id));
+      if (profileActive(profile) && remaining.length !== pins.length) {
+        pin(remaining);
+        void writeSnapshot(profile, "watch-pins-v1", remaining).catch(() =>
+          report("置顶未能记住"),
+        );
+      }
       if (!profileActive(profile)) return false;
       ++epoch.current;
       setPreference(row);
@@ -1290,6 +1306,12 @@ export default function WatchPage({
       await writeSnapshot(profile, "watchlists", row).catch(() =>
         report("服务器已保存，本机快照未更新"),
       );
+      if (profileActive(profile))
+        dispatchEvent(
+          new CustomEvent("mw-mobile-watchlists-changed", {
+            detail: { origin: "watch-management" },
+          }),
+        );
       return true;
     } catch (error) {
       setSaveError(String(error));
@@ -1301,8 +1323,7 @@ export default function WatchPage({
   }
   // Keep the URL stable. Browser back and Android back both dismiss the top
   // child first, including a confirmation above a dirty management draft.
-  const fullPage =
-    visible && Boolean(searching || sheet === "manage" || detail);
+
   useEffect(() => {
     if (!fullPage) return;
     const path = location.href;
@@ -1514,20 +1535,22 @@ export default function WatchPage({
         >
           {!loaded ? (
             online && !loadError ? (
-              <MobileLoading label="正在读取自选…" />
+              <MobileLoading rows={9} label="正在读取自选…" />
             ) : (
               <MobileEmpty
                 offline
                 title="暂无本地数据"
                 action={
-                  loadError && (
+                  (loadError || !online) && (
                     <Button
                       variant="plain"
                       onClick={() =>
-                        void refresh().catch((error) => {
-                          setLoadError(String(error));
-                          report(String(error));
-                        })
+                        !online
+                          ? reconnect()
+                          : void refresh().catch((error) => {
+                              setLoadError(String(error));
+                              report(String(error));
+                            })
                       }
                     >
                       重试

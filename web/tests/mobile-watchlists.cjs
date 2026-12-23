@@ -21,6 +21,13 @@ const native = {kind:'setting',name:'mw.watchlists.v1',tool:'',revision:3,
   assert.equal(result.content.value.active,'desktop-b','mobile preserves newest desktop active');
   assert.equal(result.content.unknown,'keep-envelope');assert.equal(result.content.value.unknown,'keep-value');
   assert.equal(result.content.value.lists[0].unknown,'keep-list');
+  let lost=structuredClone(result),attempts=0;
+  const saved=await saveWatchlists(async(_,body)=>{
+    if(!body)return [structuredClone(lost)];
+    attempts++;lost={...lost,...body,revision:body.revision+1};throw Error("timeout");
+  },result,addSymbol(watchContent(result),'AFTER','b'));
+  assert.equal(attempts,1);assert.equal(saved.revision,lost.revision);
+  assert(saved.content.value.lists[1].symbols.includes('AFTER'));
   const before=writes.length;
   await assert.rejects(saveWatchlists(request,native,native.content.value.lists),error=>error.status===409);
   assert.equal(writes.length,before,'remote content conflicts never overwrite');

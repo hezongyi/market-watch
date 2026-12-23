@@ -240,6 +240,7 @@ function DataContent({
     afterDetails = useRef<(() => void) | undefined>(undefined),
     afterVersions = useRef<(() => void) | undefined>(undefined);
   const adding = useRef(false);
+  const membershipEpoch = useRef(0);
   const retained = useRef(new Map<string, string>());
   useEffect(
     () => () => {
@@ -266,13 +267,14 @@ function DataContent({
   useEffect(() => {
     if (!visible || !online) return;
     const controller = new AbortController();
+    const epoch = ++membershipEpoch.current;
     void api<WatchPreference[]>(
       "/advanced-charts/preferences",
       undefined,
       controller.signal,
     )
       .then((rows) => {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && epoch === membershipEpoch.current) {
           const content = watchContent(watchPreference(rows));
           setFavorites(allSymbols(content));
           setGroups(content.lists);
@@ -284,7 +286,7 @@ function DataContent({
           report(String(error));
       });
     return () => controller.abort();
-  }, [visible, online, report]);
+  }, [visible, online, report, detailsOpen]);
   useEffect(() => {
     if (!selected || !detailsOpen) return;
     const controller = new AbortController();
@@ -363,6 +365,7 @@ function DataContent({
   async function add(row: Row) {
     setDetailError("");
     if (!online || adding.current) return;
+    ++membershipEpoch.current;
     adding.current = true;
     setBusy(true);
     setSaving?.(true);

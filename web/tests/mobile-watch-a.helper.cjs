@@ -295,6 +295,37 @@ async function exercise(page, url, out) {
     await expect(rows.first()).toHaveAttribute("data-ticker", "MWP:S0");
   }
   assert(Math.max(...batches) === 100 && batches.includes(50));
+  await click("管理自选");
+  const handle = page.getByRole("button", { name: "调整顺序 S0", exact: true });
+  await expect(handle).toBeVisible();
+  await page.waitForTimeout(350);
+  const start = await handle.boundingBox();
+  const point = { x: start.x + start.width / 2, y: start.y + start.height / 2 };
+  const scroll = page.locator(".mobile-full-page .mobile-drawer-scroll").last();
+  const drag = async (end) => {
+    await send("touchStart", point);
+    await send("touchMove", { x: point.x, y: 798 });
+    await expect
+      .poll(() => scroll.evaluate((el) => el.scrollTop))
+      .toBeGreaterThan(250);
+    await send(end);
+  };
+  await drag("touchCancel");
+  await expect(
+    page.getByRole("button", { name: "完成", exact: true }),
+  ).toBeVisible();
+  await scroll.evaluate((el) => (el.scrollTop = 0));
+  await drag("touchEnd");
+  await expect(
+    page.getByRole("button", { name: "保存", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.locator(".mobile-tabs-slide:not([aria-hidden]) .wa-name").first(),
+  ).toContainText("S1");
+  await page.goBack();
+  await click("放弃修改");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(rows.first()).toHaveAttribute("data-ticker", "MWP:S0");
   groups.push(
     {
       id: "long",
@@ -310,7 +341,7 @@ async function exercise(page, url, out) {
   await expect(rows).toHaveCount(0);
   await snap("empty");
   console.log(
-    "A fixture: 8 home variants, tabs, swipe, long-press, pin reload, paged alert, batch discard, 100/101/250 frozen ranks, empty group",
+    "A fixture: 8 home variants, tabs, swipe, long-press, pin reload, browser back, detail and alert prefill, cross-screen drag/cancel, paged alert, batch discard, 100/101/250 frozen ranks, empty group",
   );
 }
 module.exports = { fixture, exercise };

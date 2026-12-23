@@ -604,7 +604,15 @@ export default function WatchManage({
           title="删除分组？"
           description={
             lists.find((g) => g.id === remove)?.title +
-            " · 无其他归属的品种将保留至未分组。" +
+            (lists.find((g) => g.id === remove)?.title === "未分组" &&
+            lists
+              .find((g) => g.id === remove)
+              ?.symbols.some(
+                (id) =>
+                  !lists.some((g) => g.id !== remove && g.symbols.includes(id)),
+              )
+              ? " · 仍有仅属于本组的品种，删除后会重建未分组并保留这些品种。"
+              : " · 无其他归属的品种将保留至未分组。") +
             (!references
               ? "晨报引用未能核对。"
               : references.includes(remove)

@@ -554,3 +554,12 @@
 .mobile-watch .wa-tabs button[aria-pressed="true"] small {
   font-weight: 400;
 }
+.mobile-watch .mobile-watch-list .mobile-skeleton {
+  height: 75px;
+}
+.mobile-watch .mobile-watch-row .mobile-fit-content[data-wrap] {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}

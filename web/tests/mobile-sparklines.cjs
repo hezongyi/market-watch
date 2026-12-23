@@ -148,6 +148,8 @@ const {sparklineLoader,sparklinePaths,sparklineScale,sparklineMinimumRange,spark
   assert.equal(formatted.formatWatchPrice(690.380000,2),'690.38');
   assert.equal(formatted.formatWatchPrice(0.00000001,8),'0.00000001');
   assert.equal(formatted.formatWatchPrice(NaN,2),'—');
+  assert(formatted.supportsPips("EURUSD") && formatted.supportsPips("USD/JPY") && formatted.supportsPips("XAUUSD"));
+  assert(!formatted.supportsPips("BTCUSD") && !formatted.supportsPips("ABCDEF"));
   assert.equal(formatted.formatWatchPrice(1.1,5), '1.10000');
   assert.equal(formatted.formatWatchPrice(147.25,3), '147.250');
   assert.equal(formatted.formatWatchPrice(1.1,4,'EURUSD'), '1.10000');

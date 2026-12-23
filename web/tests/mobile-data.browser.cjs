@@ -151,6 +151,9 @@ const server = http.createServer(async (req, res) => {
       more: false,
       unread: 0,
     });
+  if (url.pathname === "/api/settings/mobile-display") return json({});
+  if (url.pathname === "/api/market-data/watch-identities") return json({});
+  if (url.pathname === "/api/chart-alerts/page") return json({items:[]});
   if (url.pathname === "/api/advanced-charts/preferences") return json([pref]);
   if (url.pathname === "/api/advanced-charts/preferences/save") {
     if (hold.save) await new Promise((resolve) => (release.save = resolve));
@@ -457,7 +460,7 @@ const server = http.createServer(async (req, res) => {
   };
   const close = async () => {
     const el = await dialog().elementHandle();
-    await dialog().getByRole("button", { name: "关闭", exact: true }).click();
+    await dialog().getByRole("button", { name: /^(关闭|返回)$/, exact: true }).click();
     await expect.poll(() => el.evaluate((e) => e.isConnected)).toBe(false);
   };
   const back = async () =>
@@ -524,7 +527,7 @@ const server = http.createServer(async (req, res) => {
     await search.fill("");
     await expect(catalog().first()).toBeVisible();
     await expect(dialog().getByRole('combobox', {name:'来源', exact:true})).toHaveCount(0);
-    await page.locator(".symbol-search-footer").scrollIntoViewIfNeeded();
+    await dialog().locator(".symbol-search-footer").scrollIntoViewIfNeeded();
     await expect(catalog().filter({hasText: "NEXT_PAGE_SAMPLE"})).toBeVisible();
     await expect(catalog().filter({hasText: "EURUSD"})).toBeVisible();
     await expect(page.getByRole("navigation", {name: "行情分页"})).toHaveCount(0);
@@ -561,7 +564,7 @@ const server = http.createServer(async (req, res) => {
       dialog().getByRole("button", { name: "正在添加…", exact: true }),
     ).toBeDisabled();
     await expect(
-      dialog().getByRole("button", { name: "关闭", exact: true }),
+      dialog().getByRole("button", { name: "返回", exact: true }),
     ).toBeDisabled();
     await back();
     await expect(dialog()).toHaveAccessibleName("行情详情");
@@ -789,6 +792,7 @@ const server = http.createServer(async (req, res) => {
           "/api/login",
           "/api/market-data/resolve",
           "/api/market-data/quotes",
+          "/api/market-data/watch-identities",
           "/api/market-data/sparklines",
           "/api/advanced-charts/preferences/save",
           "/api/charts/data",
@@ -802,7 +806,7 @@ const server = http.createServer(async (req, res) => {
         "HTTP fixtures; actual built UI; Android-device acceptance pending",
       errors,
       forbiddenWrites: forbidden,
-      fixturePreferenceWrites: 3,
+      fixturePreferenceWrites: 4,
     });
     fs.writeFileSync(
       path.join(out, "proof.json"),

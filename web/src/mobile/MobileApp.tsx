@@ -636,6 +636,7 @@ export default function MobileApp({startup}: {startup?:ReturnType<typeof Trading
               )}
             {profile && (backgroundReady || !tradingVisible) && (
               <WatchPage
+                reconnect={refresh}
                 createAlert={ticker=>{setCreateAlert({ticker});navigate("/alerts")}}
                 firstSymbol={setFirstWatchSymbol}
                 profile={profile}
