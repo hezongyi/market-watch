@@ -114,7 +114,10 @@ export default function MobileApp() {
     const target = profile || profileFor(window.location.origin, "anonymous");
     return Object.fromEntries(["图表", "自选", "数据", "告警", "更多", "行情"].map(module => [module, (value: string) => logFailure(module, "运行反馈", value, undefined, target)]));
   }, [profile?.origin, profile?.subject, profile?.generation]);
-  const tradingSession = useMemo(() => new TradingSession(profile), [profile?.origin, profile?.subject, profile?.generation]);
+  const initialTrading = useRef<TradingSession | undefined>(undefined);
+  const tradingSession = useMemo(() => initialTrading.current && initialTrading.current.profile === profile
+    ? initialTrading.current : new TradingSession(profile), [profile?.origin, profile?.subject, profile?.generation]);
+  useEffect(() => { initialTrading.current = undefined; }, [tradingSession]);
   const preparation = useMemo(() => profile && verified
     ? mobileChartPreparation(profile) : undefined,
     [profile?.origin, profile?.subject, profile?.generation, verified]);
@@ -279,8 +282,15 @@ export default function MobileApp() {
     let active = true;
     void (async () => {
       try {
-        const previous = await lastProfile(window.location.origin);
-        if (active && previous) {
+        const origin = window.location.origin;
+        const initial = tradingVisible ? await TradingSession.lastSession(origin).catch(()=>undefined) : undefined;
+        const previous = initial?.session.profile ?? await lastProfile(origin);
+        if (active && previous && profileActive(previous)) {
+          if (initial?.session.accounts.length) {
+            initialTrading.current = initial.session;
+            display.prime(previous, initial.timezone);
+            if (initial.theme === "light" || initial.theme === "dark") setTheme(initial.theme);
+          }
           setProfile(previous);
           await restore(previous, () => active && profileActive(previous));
         }

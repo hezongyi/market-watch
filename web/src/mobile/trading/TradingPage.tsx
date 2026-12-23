@@ -35,14 +35,12 @@ import "./order-detail.css";
 import TradingPlanSheet from "./TradingPlanSheet";
 import PlanFullPage from "./PlanFullPage";
 import { planCacheKey, planPath, readPlanRoute, usePlanRead, type PlanPage } from "./planRoute";
-import { accountMode, actions, clearTradingReadFailure, logTradingReadFailure, plansForTicket, trading, type Account, type Intent, type Order, type Plan, type TradingSession } from "./trading";
+import { ARCHIVE_ALL_ID, accountPreference, accountMode, actions, clearTradingReadFailure, logTradingReadFailure, plansForTicket, trading, type Account, type Intent, type Order, type Plan, type TradingSession } from "./trading";
 import { orderHeading, TradingOrderFacts, TradingOrderList } from "./TradingOrderList";
 import { planPresentation } from "./planPresentation";
 import { advanceConnectionSample, displayConnection, useConnectionClock, type ConnectionSample } from "./accountConnection";
 import { AccountIdentity, executionEnabled } from "./AccountIdentity";
 
-const accountPreference = "trading-account-selection";
-const ARCHIVE_ALL_ID = "archive-all";
 const planPageTitles: Partial<Record<PlanPage, string>> = {
   timeline: "过程记录", positions: "管理持仓", versions: "交易思路与版本",
   rules: "全部计划规则", rule: "规则详情", event: "执行依据", edit: "调整计划", review: "审阅修改",
@@ -93,7 +91,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const [connectionSamples, setConnectionSamples] = useState<Record<string, ConnectionSample>>({});
   const connectionClock = useConnectionClock(connectionSamples, online);
   const [accounts, setAccounts] = useState<Account[]>(session.accounts), [accountId, setAccountId] = useState(session.selected);
-  const preferredAccount = useRef(session.selected);
+  const preferredAccount = useRef(session.preferred || session.selected);
   const [monthlySelection, setMonthlySelection] = useState<MonthlySelection>();
   const [historyPlans,setHistoryPlans] = useState(false);
   const [historyFilters, setHistoryFilters] = useState<HistoryFilters>(historyDefaults);
@@ -140,22 +138,13 @@ export default function TradingPage({ online, target, session, openChart }: { on
   useEffect(() => {
     if (session.accounts.length || !session.profile) return;
     let active = true;
-    void session.restoreAccounts().then(saved => {
-      if (!active || !saved?.value?.length || session.accounts.length) return;
-      void readSnapshot<string>(session.profile!, accountPreference).then(preference => {
-        if (!active) return;
-        preferredAccount.current = preference?.value ?? session.selected;
-        const preferred = saved.value.find(item => item.id === preferredAccount.current)?.id;
-        const fallback = saved.value.find(item => item.identity.environment === "demo")?.id ?? saved.value[0].id;
-        const selected = preferred ?? fallback;
-        session.accounts = saved.value;
-        session.selected = selected;
-        session.readAt = saved.readAt;
-        activeAccount.current = selected;
-        setAccounts(saved.value);
-        setAccountId(selected);
-        setReadAt(saved.readAt);
-      }).catch(() => {});
+    void session.restoreAccounts(()=>active).then(restored => {
+      if (!active || !restored) return;
+      preferredAccount.current = session.preferred || session.selected;
+      activeAccount.current = session.selected;
+      setAccounts(session.accounts);
+      setAccountId(session.selected);
+      setReadAt(session.readAt);
     }).catch(() => {});
     return () => { active = false; };
   }, [session]);
@@ -328,7 +317,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
         if (stopped || controller.signal.aborted) return;
         if ([401, 403].includes((e as {status?: number}).status ?? 0)) {
           setConnectionSamples({});
-          session.accounts = []; session.histories.clear(); session.events.clear(); session.planDetails.clear();
+          session.denyAccounts(); session.histories.clear(); session.events.clear(); session.planDetails.clear();
           setAccounts([]); setVerifiedOrderAccount(undefined); setVerifiedRead(false); setSheetOpen(false);
         }
         logTradingReadFailure("account snapshot", e);
@@ -708,6 +697,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
         onValueChange={value => {
           const id = String(value);
           if(id!==ARCHIVE_ALL_ID&&accounts.some(a=>a.id===id&&a.identity.environment==="archived"))setArchiveAccountsExpanded(true);
+          session.preferred = id;
           selectAccount(id);
           if (session.profile) void writeSnapshot(session.profile, accountPreference, id).catch(() => {});
         }}>

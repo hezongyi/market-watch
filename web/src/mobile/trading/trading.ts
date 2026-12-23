@@ -1,4 +1,4 @@
-import { dropSnapshot, readSnapshot, writeSnapshot, type Profile } from "../cache";
+import { dropSnapshot, lastSnapshots, profileActive, readSnapshot, writeSnapshot, type Profile } from "../cache";
 import { api } from "../../api";
 import { logEvent } from "../logs";
 
@@ -176,7 +176,42 @@ export function equityReadingKeys(account: Account) {
 
 export type Activation={expires:number;token:string;enabled:boolean};
 type StartRequest={account_id:string;plan_id:string;version:number;digest:string;expires:number;token:string;idempotency_key:string};
+export const accountPreference = "trading-account-selection";
+export const ARCHIVE_ALL_ID = "archive-all";
 export class TradingSession {
+  private cacheAllowed = true;
+  preferred = "";
+
+  static async lastSession(origin: string) {
+    const cached = await lastSnapshots<Account[]>(origin, "trading-accounts", accountPreference);
+    if (!cached) return;
+    const session = new TradingSession(cached.profile);
+    session.acceptCache(cached.saved, cached.selected?.value);
+    return {session, timezone:cached.timezone, theme:cached.theme};
+  }
+
+  private acceptCache(saved?: {value:Account[];readAt:number}, preferred?:string) {
+    if (!this.cacheAllowed || !this.profile || !profileActive(this.profile) || this.accounts.length ||
+        !Array.isArray(saved?.value) || !saved.value.length) return false;
+    this.preferred = preferred ?? "";
+    const items = saved.value;
+    const aggregate = preferred === ARCHIVE_ALL_ID && items.some(item=>item.identity.environment==="archived");
+    this.selected = aggregate ? ARCHIVE_ALL_ID : (items.find(item=>item.id===preferred) ??
+      items.find(item=>item.identity.environment==="demo") ?? items[0]).id;
+    this.accounts = items;
+    this.readAt = saved.readAt;
+    return true;
+  }
+
+  denyAccounts() {
+    this.cacheAllowed = false;
+    this.accounts = [];
+    this.preferred = "";
+    this.selected = "";
+    this.readAt = undefined;
+    if(this.profile && profileActive(this.profile)) void dropSnapshot(this.profile,"trading-accounts").catch(()=>{});
+  }
+
   private readonly starting=new Map<string,StartRequest>();
 
   async approveAndStart(account_id:string,p:Plan,approval:Activation){
@@ -252,12 +287,17 @@ export class TradingSession {
   readonly events = new Map<string, { items: TradingEvent[]; next_cursor: string | null }>();
   readonly histories = new Map<string, EquityHistory>();
 
-  async restoreAccounts() {
-    if (!this.profile) return undefined;
-    return readSnapshot<Account[]>(this.profile, "trading-accounts");
+  async restoreAccounts(active:()=>boolean) {
+    if (!this.profile || !this.cacheAllowed) return false;
+    const [saved, preference] = await Promise.all([
+      readSnapshot<Account[]>(this.profile, "trading-accounts"),
+      readSnapshot<string>(this.profile, accountPreference),
+    ]);
+    return active() && this.acceptCache(saved, preference?.value);
   }
 
   rememberAccounts(accounts: Account[]) {
+    this.cacheAllowed = false;
     this.accounts = accounts;
     if (this.profile) void writeSnapshot(this.profile, "trading-accounts", accounts).catch(() => {});
   }

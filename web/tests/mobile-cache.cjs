@@ -39,7 +39,16 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/mobile/cache.ts','utf
   assert.equal(cache.validChartDocument({engine:'tv31',schemaVersion:1,state:{charts:[{},{}]}}),false);
   assert.equal(cache.validChartDocument({engine:'old',schemaVersion:1}),false);
   assert.equal((await cache.readSnapshot(a,'upgrade')).value,'v1-kept','IDB migration retains layout');
+  await cache.writeSnapshot(other,'preferred','account-B');
+  const last=await cache.lastSnapshots(a.origin,'chart','preferred');
+  assert.equal(last.profile.subject,other.subject);
+  assert.equal(last.saved.value.value,'other subject');
+  assert.equal(last.selected.value,'account-B');
+  assert.equal((await cache.lastSnapshots(b.origin,'chart','preferred')).selected,undefined);
+  const startup=cache.lastSnapshots(a.origin,'chart','preferred');
   await cache.clearOrigin(a.origin);
+  assert.equal(await startup,undefined,'logout fences outstanding startup reads');
+  assert.equal(await cache.lastSnapshots(a.origin,'chart','preferred'),undefined);
   assert.equal(localClearEvents,1,'logout notifies local state consumers to clear memory');
   assert.equal(await notices.get('meta','admin:receipt'),undefined,'logout also clears notification receipts');notices.close();
   assert.equal(await cache.lastProfile(a.origin),undefined);

@@ -106,6 +106,28 @@ export function lastProfile(origin: string): Promise<Profile | undefined> {
       );
   });
 }
+/** Read one subject and its requested offline records in the same readonly transaction. */
+export async function lastSnapshots<T>(origin: string, name: string, selection: string) {
+  const generation = generations.get(origin) || 0;
+  const result = await transaction<{profile:Profile; saved?:Snapshot<T>; selected?:Snapshot<string>; timezone?:string; theme?:string} | undefined>(
+    ["profiles", "records"], "readonly", (tx, done) => {
+      const profiles = tx.objectStore("profiles");
+      const signedOut = profiles.get([origin, "signed-out"]);
+      const lookup = profiles.get(origin);
+      lookup.onsuccess = () => {
+        if (signedOut.result || lookup.result?.schema !== MOBILE_SCHEMA || !lookup.result.subject) return;
+        const profile = profileFor(origin, lookup.result.subject);
+        const records = tx.objectStore("records");
+        const saved = records.get(key(profile, name));
+        const timezone = records.get(key(profile, "display-timezone"));
+        const theme = records.get(key(profile, "theme"));
+        const selected = records.get(key(profile, selection));
+        selected.onsuccess = () => done({profile, saved:saved.result, selected:selected.result,
+          timezone:timezone.result?.value, theme:theme.result?.value});
+      };
+    });
+  return result?.profile.generation === generation && profileActive(result.profile) ? result : undefined;
+}
 export function readSnapshot<T>(
   profile: Profile,
   name: string,

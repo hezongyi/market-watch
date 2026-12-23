@@ -221,7 +221,22 @@ const server = http.createServer(async (req, res) => {
     if (process.env.MOBILE_WORKFLOW_CACHE) {
       await expect(overviewTab).toBeVisible();
       await expect(page.getByText('71028456').first()).toBeVisible();
-      await page.waitForFunction(async()=> (await indexedDB.databases()).length>0);
+      await page.waitForFunction(()=>new Promise(resolve=>{
+        const req=indexedDB.open("mw-mobile");
+        req.onerror=()=>resolve(false);
+        req.onsuccess=()=>{
+          const db=req.result;
+          if(!db.objectStoreNames.contains("records")){db.close();resolve(false);return;}
+          const tx=db.transaction("records","readonly");
+          const records=tx.objectStore("records");
+          const keys=records.getAllKeys(),values=records.getAll();
+          tx.oncomplete=()=>{
+            db.close();
+            resolve(keys.result.some((k,i)=>Array.isArray(k)&&k.at(-1)==="trading-accounts"&&
+              JSON.stringify(values.result[i]).includes("71028456")));
+          };
+        };
+      }));
       unavailable = true;
       for(let run=0;run<3;run++){
         const samples=[];
