@@ -218,17 +218,7 @@ const server = http.createServer(async (req, res) => {
   try {
     await page.goto(`http://127.0.0.1:${server.address().port}/m/trading`);
     if (process.env.MOBILE_OFFLINE_RESTART) {
-      await page.waitForTimeout(1000);
-      await page.waitForFunction(async () => {
-        const registration = await navigator.serviceWorker.getRegistration("/m/");
-        return registration?.active?.state === "activated";
-      });
-      if (!await page.evaluate(() => !!navigator.serviceWorker.controller)) {
-        const origin = new URL(page.url()).origin;
-        await page.goto(origin + "/m/");
-        await page.waitForFunction(() => !!navigator.serviceWorker.controller);
-        await page.goto(origin + "/m/trading");
-      }
+      await page.evaluate(() => navigator.serviceWorker.ready);
     }
     const overviewTab = page.getByRole('tab', {name: '概览', exact: true});
     const plansTab = page.getByRole('tab', {name: '计划', exact: true});
@@ -256,6 +246,13 @@ const server = http.createServer(async (req, res) => {
         const login = page.getByRole("button", {name:"登录", exact:true});
         const accountLabel = page.locator(".trading-account-login").first();
         const before = requests.length;
+        await page.evaluate(() => navigator.serviceWorker.ready);
+        for (let attempt = 0; attempt < 3 &&
+             !await page.evaluate(() => !!navigator.serviceWorker.controller); attempt++) {
+          await page.reload();
+          await page.waitForTimeout(250);
+        }
+        assert(await page.evaluate(() => !!navigator.serviceWorker.controller));
         sessionState = "offline";
         await context.setOffline(true);
         const cachedShell = await page.reload();

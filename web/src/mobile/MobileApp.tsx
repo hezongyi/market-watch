@@ -263,7 +263,12 @@ export default function MobileApp({startup}: {startup?:ReturnType<typeof Trading
       if (token !== generation.current || controller.signal.aborted) return;
       if (error instanceof ApiError && error.status === 401) {
         verifiedSubject.current = undefined;
-        void expireProfile(window.location.origin).catch(() => report("会话过期，本机离线身份清除失败"));
+        try {
+          await expireProfile(window.location.origin);
+        } catch {
+          report("会话过期，本机离线身份清除失败");
+        }
+        if (token !== generation.current || controller.signal.aborted) return;
         setCsrf("");
         setProfile(undefined);
         setState("login");
