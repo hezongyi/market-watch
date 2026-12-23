@@ -12,7 +12,7 @@ export default function TradingHistoryPanel({account,filters,monthly,clearMonth,
   surface:React.RefObject<HTMLDivElement|null>;online:boolean;refresh:number;openChart(trade:ArchivedTrade):void;openPlan(id:string,record?:PlanHistory):void;
 }) {
   const canShowPlans=!account.archive_account_ids&&!monthly&&filters.group==="closed";
-  return <section className="trading-history-view">
+  return <section className="trading-history-view" data-offline={!online||undefined}>
     {canShowPlans && <HistoryChoice label="历史查看方式" items={[{value:"orders",label:"按订单"},{value:"plans",label:"按计划"}]}
       value={plans?"plans":"orders"} change={value=>{
         setPlans(value==="plans");

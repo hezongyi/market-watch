@@ -25,7 +25,7 @@ export function PnlTotals({label,currency,total,gain,loss,pending,positions}:{
 }) {
   return <div className="order-pnl-total">
     <div className="order-pnl-label"><span>{label}</span><span>{currency}</span></div>
-    <strong>{pending?"统计中…":<Profit value={total}/>}</strong>
+    <strong data-wide={total!=null && money(total).length>=12 || undefined}>{pending?"统计中…":<Profit value={total}/>}</strong>
     {!pending && <div className="order-pnl-split">
       <div><span>盈利{positions&&"持仓"}</span><b><Profit value={gain}/></b></div>
       <div><span>亏损{positions&&"持仓"}</span><b><Profit value={loss}/></b></div>

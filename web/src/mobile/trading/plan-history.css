@@ -117,3 +117,8 @@
 .mobile-trading .plan-history-open { gap:10px; }
 .mobile-trading .plan-history-open b { font-size:1.02rem; }
 .mobile-trading .plan-history-open small { font-size:.88rem; }
+
+.trading-history-view[data-offline] :is(.plan-history-card,.archive-list-row,.archive-realized,.archive-day) {
+  filter:grayscale(1);
+  opacity:.72;
+}

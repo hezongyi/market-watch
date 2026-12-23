@@ -26,6 +26,45 @@ type Props = {
   ruleContext?:RuleContext;
 };
 
+function ruleValues(step:Step) {
+  const {intent:i,condition:c}=step;
+  const share=i.original_fraction;
+  const fraction=share && /^\d+(\.\d+)?$/.test(share)?Number((Number(share)*100).toFixed(8))+"%":share;
+  return [
+    ["触发",c && [triggerNames[c.kind]??({at_or_above:"≥",at_or_below:"≤",immediate:"立即"} as Record<string,string>)[c.kind],
+      c.managed_exit?.candle?.timeframe,c.threshold && c.threshold+(c.source==="mt4_r_v1"?"R":"")].filter(Boolean).join(" ")],
+    ["止损",i.sl_policy==="entry_break_even_v1"?"保本":i.sl_policy==="confirmed_trail_v1"?"跟随确认 K 线":i.sl],
+    ["止盈",i.tp==="0"?"清除":i.tp],
+    ["平仓",i.close_remaining?"全部余仓":step.portions?"每次 1/"+step.portions:fraction?"原仓 "+fraction:i.action==="close"&&i.lots?i.lots+" 手":undefined]
+  ] as const;
+}
+
+function AmendmentChanges({before,after}:{before:Spec;after:Spec}){
+  const pending=new Set(after.steps);
+  const rows:React.ReactNode[]=[];
+  function add(old?:Step,next?:Step){
+    const rule=next??old!;
+    if(rule.intent.action==="open"||rule.intent.action==="cancel")return;
+    const label=rule.defensive||rule.module==="protection"||(!rule.module&&rule.intent.action==="modify"&&rule.intent.tp==null)?"保护":"平仓";
+    const prior=old&&ruleValues(old),current=next&&ruleValues(next);
+    const parts=ruleValues(rule).flatMap(([field],i)=>{
+      const a=prior?.[i][1],b=current?.[i][1];
+      if(a===b||(!a&&!b))return [];
+      return [<div key={field}><dt>{field}</dt><dd>{old&&next?<>{a||"—"} → {b||"—"}</>:a||b}</dd></div>];
+    });
+    if(parts.length)rows.push(<div className="amend-delta" key={(next?"next":"removed")+rule.id}>
+      <b>{!old?"新增":!next?"移除":"修改"} · {label}</b><dl className="plan-sheet-facts">{parts}</dl></div>);
+  }
+  for(const old of before.steps){
+    const match=Array.from(pending).find(s=>s.id===old.id || (old.rule_id && s.rule_id===old.rule_id));
+    if(match)pending.delete(match);
+    add(old,match);
+  }
+  for(const next of pending)add(undefined,next);
+  if(before.expires_at!==after.expires_at)rows.push(<p key="expiry">管理至 · {displayTime(before.expires_at)} → {displayTime(after.expires_at)}</p>);
+  return rows.length?<section className="amend-changes"><strong>关键变化 · 当前 → 修改后</strong>{rows}</section>:null;
+}
+
 type DraftRule = Rule & {stepId?: string; original?: Step; originalAction?: string};
 
 const messages: Record<string, string> = {
@@ -188,8 +227,9 @@ export default function PlanAdjustment({ focusModule, footer,plan, accountId, ac
         {review.steps.filter(s => s.state === "immediate").map(s =>
           <p key={s.step_id}>{s.module === "protection" ? "收紧至 "+price(s.stop || review.entry) : "平仓 "+s.lots+" 手"}</p>)}
         <p>#{review.ticket} · 余仓 {price(review.lots)} 手 · 已成交入场不会重复执行</p></ReviewNotice>}
+      {review && plan.approved_spec && <AmendmentChanges before={plan.approved_spec} after={draft.spec}/>}
       <ExitQueueReview queue={review?.exit_queue}/>
-      {review && <section><strong>本次修改</strong><dl className="plan-sheet-facts">
+      {review && <section><strong>执行影响</strong><dl className="plan-sheet-facts">
         {review.steps.filter(s => s.module !== "entry").map(s => <div key={s.step_id}>
           <dt>{s.state === "preserved" ? "保留原止损" : s.state === "completed" ? "已完成" : s.change === "kept" ? "沿用" : "新增"} · {s.module === "protection" ? "保护" : "平仓"}</dt>
           <dd>{s.tp!=null ? `TP ${price(s.current_tp)} → ${price(s.tp)} · 保留 SL ${price(s.stop)}`

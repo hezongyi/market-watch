@@ -88,6 +88,7 @@ export default function ArchivePnlSheet({
         : "历史挂单";
   return (
     <MobileSheet
+      className="history-pnl-sheet"
       title="历史盈亏分布"
       open={open}
       close={close}

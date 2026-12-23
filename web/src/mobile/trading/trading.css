@@ -597,6 +597,7 @@
 .order-pnl-label, .order-pnl-note, .order-pnl-heading small { color: var(--muted); font-size: .86rem; }
 .order-pnl-total { padding: 8px 0 20px; font-variant-numeric: tabular-nums; }
 .order-pnl-total > strong { display: block; font-size: clamp(1.7rem, 9vw, 2.7rem); line-height: 1.4; letter-spacing: -.03em; overflow-wrap: anywhere; }
+.order-pnl-total > strong[data-wide] { font-size:clamp(1.15rem,8vw,2.4rem); }
 .order-pnl-split { display: flex; flex-wrap: wrap; gap: 12px 28px; margin-top: 12px; }
 .order-pnl-split div > span { color: var(--muted); font-size: .86rem; }
 .order-pnl-split b { display: block; font-weight: 600; }
@@ -973,3 +974,12 @@
 .mobile-trading .watch-rule-head button[aria-label^="删除规则"] { color:var(--muted); background:transparent; min-height:40px; }
 .mobile-trading .trading-watch-rules .trading-field-pair > label { display:grid; gap:6px; min-width:0; }
 .mobile-trading .trading-watch-rules .trading-step:last-child { border-bottom:0; }
+
+.amend-changes .amend-delta { margin-top:12px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.amend-changes .amend-delta > b { color:var(--muted); font-weight:500; }
+.amend-changes .amend-delta + .amend-delta { border-top:1px solid var(--line); padding-top:10px; }
+
+.mobile-controls .history-pnl-sheet .mobile-drawer-header h2 {
+  font-size:min(1.285714rem, 7vw);
+  text-wrap:balance;
+}

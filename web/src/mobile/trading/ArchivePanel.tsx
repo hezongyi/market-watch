@@ -140,6 +140,7 @@ export default function ArchivePanel({account, filters, refresh, online, active,
     try {
       const result = await api<Page>(endpoint + params, undefined, controller.signal);
       if (controller.signal.aborted) return;
+      if(!cursor)loaded.current={serial,refresh};
       setState(old => {
         const previous = cursor && old.query === serial ? old.items : [];
         const ids = new Set(previous.map(item => `${item.account_id}:${item.id}`));
@@ -149,10 +150,10 @@ export default function ArchivePanel({account, filters, refresh, online, active,
     } catch (error) {
       if (!controller.signal.aborted) setState(old => ({...old, loading:false, error:errorMessage(error)}));
     } finally {if (request.current === controller) request.current = null;}
-  }, [serial, active, online, endpoint]);
+  }, [serial, active, online, endpoint, refresh]);
   useEffect(() => {
     if (active && online && (loaded.current.serial !== serial || loaded.current.refresh !== refresh || !current.current.loaded)) {
-      loaded.current = {serial, refresh}; void load();
+      void load();
     }
     return () => {
       request.current?.abort(); request.current = null;
@@ -184,7 +185,8 @@ export default function ArchivePanel({account, filters, refresh, online, active,
           {totals.source_pl_count>0&&" · 含来源盈亏"}{totals.unresolved_time_count>0&&" · 未计时间不明记录"}</small></span>
       <strong>{totals.unknown_count===totals.closed_count?"待核对":<Profit value={totals.total}/>}</strong>
     </div>}
-    {!page.items.length && page.loaded && !page.loading && !page.error && <p className="trading-empty">暂无对应记录</p>}
+    {!online&&!page.items.length&&<p className="trading-empty">离线时暂无订单历史，联网后自动加载。</p>}
+    {online && !page.items.length && page.loaded && !page.loading && !page.error && <p className="trading-empty">暂无对应记录</p>}
     {page.items.map((order, index) => {
       const { day } = brokerStamp(order);
       const newDay = index === 0 || brokerStamp(page.items[index - 1]).day !== day;
@@ -195,7 +197,7 @@ export default function ArchivePanel({account, filters, refresh, online, active,
       </Fragment>;
     })}
     <div className="archive-load-status" ref={sentinel} aria-live="polite" aria-busy={page.loading}>
-      {page.loading ? <LoaderCircle className="archive-loading" aria-label="正在加载历史记录" /> : page.error
+      {page.loading ? <LoaderCircle className="archive-loading" aria-label="正在加载历史记录" /> : online && page.error
         ? <Button variant="ghost" disabled={!online} onClick={() => void load(failedCursor.current)}>加载失败，点此重试</Button>
         : page.loaded && page.items.length > 0 && !page.next_cursor ? <small>已显示全部记录</small> : null}
       {page.error && <span className="sr-only" role="alert">{page.error}</span>}

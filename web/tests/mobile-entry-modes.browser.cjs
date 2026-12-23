@@ -95,6 +95,10 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/trading/plans/plan-entry') return json(savedPlanBody());
   if (url.pathname === '/api/trading/templates') {
     if(process.env.MOBILE_LIBRARY_ONLY && req.method==='POST'){
+      if(body.expected_version===1&&!body.archive){
+        templates.push({...templates[0],template_id:body.template_id,version:2,name:'另一页面更新'});
+        return json({detail:{code:'VERSION_CONFLICT',message:'模板版本已变化'}},409);
+      }
       return json({...templates[0],name:body.name??templates[0].name,template_id:body.template_id||'new-id',
         version:body.expected_version+1,archived:!!body.archive});
     }
@@ -230,14 +234,20 @@ const server = http.createServer(async (req, res) => {
       await btn(/新模板.*编辑/).click();
       await pick(editor.getByRole('combobox',{name:'规则来源'}),'示例计划 · v1');
       await btn('保存为新版本').click();
+      await expect(btn('保存为新版本')).toBeDisabled();
+      await btn('重新加载模板').click();
+      await expect(editor).toContainText('另一页面更新 · v2');
+      await expect(editor.getByLabel('模板名称')).toHaveValue('新模板');
+      await btn('保存为新版本').click();
       await btn(/新模板.*编辑/).click();
       await btn('归档此模板').click();
       await btn('确认归档').click();
       await expect(editor).toHaveAccessibleName('管理模板');
       await back();await expect(editor).toHaveAccessibleName('从模板创建');
       const writes=requests.filter(r=>r.path.startsWith('/api/trading/')&&r.method==='POST');
-      assert.deepEqual(writes.map(r=>[r.path,r.body.expected_version]),[0,1,2].map(v=>['/api/trading/templates',v]));
-      assert.equal(writes[2].body.archive,true);
+      assert.deepEqual(writes.map(r=>[r.path,r.body.expected_version]),[0,1,2,3].map(v=>['/api/trading/templates',v]));
+      assert.equal(writes[3].body.archive,true);
+      assert(writes.slice(0,3).every(r=>r.body.source_version===1));
       assert.deepEqual(errors,[]);
       console.log('Template library layout, selection, create, version, archive and back passed');
       return;
@@ -248,7 +258,7 @@ const server = http.createServer(async (req, res) => {
       const out=process.env.MOBILE_TRADING_OUTPUT;
       if(out)fs.mkdirSync(out,{recursive:true});
       for(const width of [320,375,412]){
-        for(const scheme of ['light','dark']){
+        for(const scheme of ['light','dark'])for(const font of [14,21]){
           await page.setViewportSize({width,height:812});
           await page.emulateMedia({colorScheme:scheme});
           account.plans=[];
@@ -270,12 +280,12 @@ const server = http.createServer(async (req, res) => {
           await pick(editor.getByRole('combobox',{name:'确认 K 线周期'}),'D1');
           await editor.getByLabel('ATR14 缓冲').check();
           await expect(editor.getByLabel('ATR14 倍数')).toHaveValue('0.3');
-          await page.evaluate(theme=>{
+          await page.evaluate(({theme,font})=>{
             document.querySelector('.mobile-app').dataset.theme=theme;
-            document.documentElement.style.fontSize=innerWidth===320?'21px':'16px';
-          },scheme);
+            document.documentElement.style.fontSize=font+'px';
+          },{theme:scheme,font});
           assert(await editor.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
-          if(out) await page.screenshot({path:path.join(out,`stop-${width}-${scheme}.png`),animations:'disabled'});
+          if(out) await page.screenshot({path:path.join(out,`stop-${width}-${scheme}-${font}.png`),animations:'disabled'});
           await editor.getByRole('button',{name:'添加保护规则'}).click();
           await pick(category,'趋势线保护');
           await pick(editor.getByRole('combobox',{name:'确认方式'}),'收盘穿越后回踩');
@@ -676,6 +686,8 @@ const server = http.createServer(async (req, res) => {
     await pick(editor.getByRole('combobox', {name:'手数方式'}), '固定手数');
     await editor.getByLabel('手数', {exact: true}).fill('0.02');
     await expect(editor).toContainText('价格回落到 1.09800 时买入');
+    // Keep the chosen limit type stable while capturing the twelve layouts.
+    if(process.env.MOBILE_SCALE_REVIEW)await pick(editor.getByLabel('挂单方式'),'回落买入');
     await templateAction.click();
     await expect(editor).toHaveAccessibleName('套用模板');
     await back();
@@ -715,7 +727,7 @@ const server = http.createServer(async (req, res) => {
     await expect(editor.getByLabel('最多次数')).toHaveValue('2');
     await editor.getByLabel('周期回撤反转').check();
     await expect(editor).toContainText('全组每日最多成交一次');
-    for(const [width,theme,font] of [[320,'light',21],[375,'light',14],[412,'dark',21]]) {
+    for(const width of [320,375,412])for(const theme of ['light','dark'])for(const font of [14,21]) {
       await page.setViewportSize({width,height:812});
       await page.evaluate(({theme,font})=>{
         document.querySelector('.mobile-app').dataset.theme=theme;
@@ -723,7 +735,7 @@ const server = http.createServer(async (req, res) => {
       },{theme,font});
       await editor.getByLabel('累计手数上限').scrollIntoViewIfNeeded();
       assert(await editor.evaluate(el=>el.scrollWidth<=el.clientWidth));
-      if(process.env.MOBILE_TRADING_OUTPUT)await page.screenshot({path:path.join(process.env.MOBILE_TRADING_OUTPUT,'scale-'+width+'.png')});
+      if(process.env.MOBILE_TRADING_OUTPUT)await page.screenshot({path:path.join(process.env.MOBILE_TRADING_OUTPUT,'scale-'+[width,theme,font].join('-')+'.png')});
     }
     await page.setViewportSize({width:375,height:812});
     await page.evaluate(()=>{ document.querySelector('.mobile-app').dataset.theme='light';document.documentElement.style.fontSize=''; });
@@ -759,12 +771,12 @@ const server = http.createServer(async (req, res) => {
       await expect(editor.getByText(/上影 0.002/)).toBeVisible();
       await editor.getByText(/逐档推演/).click();
       await expect(editor.getByText(/合计 0.03 手/)).toBeVisible();
-      for(const [width,theme,font] of [[375,'light',16],[320,'dark',21],[412,'dark',16]]){
+      for(const width of [320,375,412])for(const theme of ['light','dark'])for(const font of [14,21]){
         await page.setViewportSize({width,height:812});
         await page.evaluate(({theme,font})=>{document.querySelector('.mobile-app').dataset.theme=theme;document.documentElement.style.fontSize=font+'px'}, {theme,font});
         await editor.getByText(/试算参考价/).evaluate(e=>e.scrollIntoView({block:'center'}));
         assert(await editor.evaluate(el=>el.scrollWidth<=el.clientWidth));
-        if(process.env.MOBILE_TRADING_OUTPUT)await page.screenshot({path:path.join(process.env.MOBILE_TRADING_OUTPUT,'risk-'+width+'.png')});
+        if(process.env.MOBILE_TRADING_OUTPUT)await page.screenshot({path:path.join(process.env.MOBILE_TRADING_OUTPUT,'risk-'+[width,theme,font].join('-')+'.png')});
       }
       console.log('mobile scale review passed');
       return;

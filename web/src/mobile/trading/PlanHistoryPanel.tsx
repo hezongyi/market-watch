@@ -26,6 +26,7 @@ export default function PlanHistoryPanel({surface,account,filters,active,online,
   const [result,setResult]=useState<Result>();
   const [loading,setLoading]=useState(false),[error,setError]=useState("");
   const [cursor,setCursor]=useState(0),[retry,setRetry]=useState(0);
+  const completed=useRef("");
   const previousRefresh=useRef(refresh);
   const dateQuery=historyQuery({...filters,group:"closed"});
   dateQuery.delete("group");
@@ -35,7 +36,7 @@ export default function PlanHistoryPanel({surface,account,filters,active,online,
   const lastScope=useRef(scope);
   useEffect(()=>{
     if(lastScope.current!==scope){
-      lastScope.current=scope;
+      lastScope.current=scope;completed.current="";
       setResult(undefined);setCursor(0);setError("");
       if(cursor!==0)return;
     }
@@ -44,16 +45,19 @@ export default function PlanHistoryPanel({surface,account,filters,active,online,
       previousRefresh.current=refresh;
       if(cursor!==0){setCursor(0);return;}
     }
+    const key=JSON.stringify([scope,refresh,cursor,retry]);
+    if(completed.current===key)return;
     const requestCursor=cursor;
     const controller=new AbortController();setLoading(true);setError("");
     const params=new URLSearchParams(serial);params.set("cursor",String(requestCursor));
     void api<Result>("/trading/history/plans?"+params,undefined,controller.signal).then(page=>{
       if(controller.signal.aborted)return;
       if(page.next_cursor!=null && page.next_cursor<=requestCursor) throw new Error("分页位置未更新，请重试");
+      completed.current=key;
       setResult(old=>{
-        if(!requestCursor)return page;
-        const prior=old?.items||[],ids=new Set(prior.map(item=>item.plan_id));
-        return {...page,items:[...prior,...page.items.filter(item=>!ids.has(item.plan_id))]};
+        const byId=new Map((requestCursor?old?.items:[])?.map(item=>[item.plan_id,item]));
+        for(const item of page.items)byId.set(item.plan_id,item);
+        return {...page,items:Array.from(byId.values())};
       });
     }).catch(e=>{if(!controller.signal.aborted)setError(errorMessage(e));})
       .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
@@ -82,8 +86,9 @@ export default function PlanHistoryPanel({surface,account,filters,active,online,
         {[coverage.unlinked_orders>0 && coverage.unlinked_orders+" 笔未关联",coverage.ambiguous_orders>0 && coverage.ambiguous_orders+" 笔归属不明确"].filter(Boolean).join(" · ")}，未计入计划净额。
       </small>}
     </>}
-    {error&&<div className="plan-history-error" role="alert">{error}<Button variant="outline" onClick={()=>setRetry(value=>value+1)}>重试</Button></div>}
-    {!loading&&!error&&result&&!result.items.length&&<p className="trading-empty">当前筛选条件下没有能可靠关联到计划的历史订单。</p>}
+    {!online&&!result?.items.length&&<p className="trading-empty">离线时暂无计划历史，联网后自动加载。</p>}
+    {online&&error&&<div className="plan-history-error" role="alert">{error}<Button variant="outline" onClick={()=>setRetry(value=>value+1)}>重试</Button></div>}
+    {online&&!loading&&!error&&result&&!result.items.length&&<p className="trading-empty">当前筛选条件下没有能可靠关联到计划的历史订单。</p>}
     {result?.items.map(plan=><article className="plan-history-card" key={plan.plan_id}>
       <button className="plan-history-open" onClick={()=>openPlan(plan.plan_id, plan)}>
         <Layers size={18} aria-hidden="true"/>
