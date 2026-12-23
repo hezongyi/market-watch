@@ -1339,3 +1339,58 @@ def test_scale_gap_units():
     assert daily_skip("GBPUSD", result) == "相隔 2500 pip，至少需要 5000 pip"
     for symbol in ("XAUUSD", "BTCUSD"):
         assert daily_skip(symbol, result) == "相隔 0.25 价差，至少需要 0.5 价差"
+
+
+def test_workflow_scale_pause_resume_stop(database, account_id, market, tmp_path):
+    from alerts.capabilities.context import CapabilityError
+    from alerts.trading import scale_engine, workflow_actions
+
+    terminal = MockTerminal(tmp_path / "workflow-scale.db", snapshot().model_dump())
+    try:
+        q = arm(database, account_id, terminal, repeat="H4")
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            plan = db.get(m.Plan, q.plan_id)
+            control = workflow_actions.control(db, plan)
+            before = db.query(m.Command).count()
+            now = now_ms()
+            db.add(m.ConditionState(
+                plan_id=plan.id, version=plan.version, step_id="pyramid",
+                evidence=dict(status="ready", candidate={"mode": "repeat"},
+                              repeat={"frozen": {"at": now}}, daily={"day": now},
+                              last="1.0900", sizes=["0.01"], since=1),
+            ))
+            db.flush()
+
+            def change(action, seq):
+                return workflow_actions.change(db, acct, s.WorkflowControl(
+                    account_id=acct.id, plan_id=plan.id, version=plan.version,
+                    approved_version=plan.approved_version, control_seq=seq,
+                    control=action, idempotency_key=f"scale-{action}-{seq}",
+                ))
+
+            start = control.sequence
+            acct.snapshot = dict(acct.snapshot, broker_online=False)
+            change("pause_add", start)
+            assert plan.state == "active" and control.facts["add"] == "pause_add"
+            assert scale_engine.fact(db, plan, "pyramid").evidence["paused"]
+            with pytest.raises(CapabilityError) as stale:
+                change("resume_add", start)
+            assert stale.value.code == "VERSION_CONFLICT"
+            with pytest.raises(CapabilityError) as offline:
+                change("resume_add", control.sequence)
+            assert offline.value.code == "NOT_READY"
+            acct.snapshot = dict(acct.snapshot, broker_online=True)
+            change("resume_add", control.sequence)
+            state = scale_engine.fact(db, plan, "pyramid").evidence
+            assert not state["paused"] and state["repeat_from"] >= now
+            assert state["closed_day"] == now and "candidate" not in state
+            assert state["last"] == "1.0900" and state["sizes"] == ["0.01"]
+            change("stop_add", control.sequence)
+            with pytest.raises(CapabilityError) as stopped:
+                change("resume_add", control.sequence)
+            assert stopped.value.code == "PLAN_STOPPED"
+            assert plan.state == "active" and control.facts["add"] == "stop_add"
+            assert control.sequence == start + 3 and db.query(m.Command).count() == before
+    finally:
+        terminal.close()

@@ -212,6 +212,8 @@ def change(db, acct, q):
             s.condition.scale for s in spec.steps
         ):
             fail("PLAN_STOPPED", "没有可调整的加仓规则")
+        if state.facts.get("add") == "stop_add":
+            fail("PLAN_STOPPED", "加仓已终止，须重新审阅")
         if action == "resume_add":
             from .domain import blockers
 
@@ -223,8 +225,6 @@ def change(db, acct, q):
                 or state.facts.get("add") != "pause_add"
             ):
                 fail("NOT_READY", "请核实账户、管理权、暂停状态及加仓截止")
-        if state.facts.get("add") == "stop_add":
-            fail("PLAN_STOPPED", "加仓已终止，须重新审阅")
         scale_engine.control(
             db,
             acct,
