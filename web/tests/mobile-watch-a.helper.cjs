@@ -186,6 +186,44 @@ async function exercise(page, url, out) {
   await expect(rows).toHaveCount(3);
   await tabs.first().click();
   await expect(rows).toHaveCount(13);
+  await click("添加自选");
+  await expect(page.getByRole("searchbox")).toBeVisible();
+  await click("增强搜索");
+  await expect(
+    page.getByRole("button", { name: "应用", exact: true }),
+  ).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole("searchbox")).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(rows.first()).toHaveAttribute("data-ticker", symbols[0]);
+  await rows.nth(1).press("Shift+F10");
+  await click("品种详情");
+  await expect(page.getByRole("dialog", { name: "行情详情" })).toContainText(
+    "EURUSD",
+  );
+  await click("返回");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.route("**/market-data/composites/*", (r) =>
+    r.fulfill({
+      json: {
+        active_revision_id: "test-revision",
+        display_symbol: "EURUSD",
+        source: "Dukascopy",
+      },
+    }),
+  );
+  await rows.nth(1).press("Shift+F10");
+  const alertRequest = page.waitForRequest((r) =>
+    r.url().endsWith("/composites/" + symbols[1].slice(4)),
+  );
+  await click("创建告警");
+  await alertRequest;
+  await expect(page.getByRole("dialog", { name: "设置告警" })).toContainText(
+    "EURUSD",
+  );
+  await page.goto(url);
+  await expect(rows.nth(1)).toContainText("EURUSD");
   const touch = await page.context().newCDPSession(page);
   const send = (type, ...points) =>
     touch.send("Input.dispatchTouchEvent", { type, touchPoints: points });
@@ -205,6 +243,17 @@ async function exercise(page, url, out) {
   await click("取消置顶 本机");
   await click("管理自选");
   await snap("manage");
+  const top = await page
+    .locator(".mobile-tabs-slide:not([aria-hidden]) .wa-line")
+    .first()
+    .boundingBox();
+  const tools = await page
+    .locator(".mobile-tabs-slide:not([aria-hidden]) .wa-tools")
+    .boundingBox();
+  assert(
+    top.y >= tools.y + tools.height - 1,
+    "management actions do not cover the first row",
+  );
   await click("多选");
   await page
     .locator(".mobile-tabs-slide:not([aria-hidden]) .wa-name")

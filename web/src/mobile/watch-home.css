@@ -475,7 +475,7 @@
   box-shadow: 0 -6px var(--bg);
 }
 .mobile-watch .wa-tools {
-  top: 44px;
+  position: static;
 }
 .mobile-watch .wa-tools .wa-flex:first-child {
   margin-top: 8px;
@@ -495,4 +495,62 @@
   .wa-line
   button[data-size="icon"] {
   padding: 0;
+}
+
+.mobile-watch .mobile-control-drawer .wa-line .wa-name svg {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  vertical-align: middle;
+  color: var(--accent);
+  fill: currentColor;
+  margin-left: 5px;
+}
+.mobile-watch .wa-card > button:last-child {
+  border-bottom: 0;
+}
+.mobile-watch .wa-card:last-child {
+  margin-bottom: 0;
+}
+.mobile-watch .symbol-search-results .symbol-search-row {
+  min-height: 66px;
+}
+.mobile-watch .symbol-search-results .symbol-search-body[data-variant] {
+  padding: 6px 0;
+  min-width: 0;
+}
+.mobile-watch .symbol-search-results .symbol-primary-code strong {
+  font-size: 1rem;
+}
+.mobile-watch .symbol-search-results .symbol-primary-name {
+  font-size: 0.86rem;
+}
+.mobile-watch .wa-history {
+  margin: 8px 0 16px;
+}
+.mobile-watch .wa-history .wa-line {
+  padding: 4px 8px 4px 13px;
+}
+.mobile-watch .wa-history .wa-line button.wa-name {
+  padding: 0;
+}
+.mobile-watch .wa-history .wa-line .wa-owner {
+  font-size: 0.8rem;
+  max-width: 25%;
+}
+.mobile-watch .wa-history .wa-line button:last-child svg {
+  color: var(--accent);
+}
+.mobile-watch .wa-card button {
+  overflow-wrap: anywhere;
+}
+.mobile-watch .wa-flex button[disabled]:only-child {
+  opacity: 1;
+}
+.mobile-watch .mobile-drawer-scroll .wa-time {
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+.mobile-watch .wa-tabs button[aria-pressed="true"] small {
+  font-weight: 400;
 }

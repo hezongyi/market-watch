@@ -126,6 +126,7 @@ type DataPageProps = {
   searchMode?: boolean;
   initialGroup?: string;
   initialDetail?: Row;
+  watchKeys?: Record<string, { key?: string }>;
   setSaving?(busy: boolean): void;
   detailClosed?(): void;
   searchFilters?: SymbolSearchFilterState;
@@ -161,6 +162,7 @@ function DataContent({
   searchMode = false,
   initialGroup = "",
   initialDetail,
+  watchKeys,
   setSaving,
   detailClosed,
   searchFilters,
@@ -188,6 +190,7 @@ function DataContent({
           viewed.current = r.value;
           browse(r.value);
         }
+        if (initialDetail) remember(initialDetail);
       })
       .catch(() => {});
   }, []);
@@ -199,17 +202,16 @@ function DataContent({
       void writeSnapshot(profile, "watch-terms-v1", next).catch(() => {});
     }
     if (row) {
+      const { watchKeys: _, ...summary } = row;
       const next = [
-        row,
+        summary,
         ...viewed.current.filter((r) => rowKey(r) !== rowKey(row)),
       ].slice(0, 4);
       viewed.current = next;
       void writeSnapshot(profile, "watch-recent-v1", next).catch(() => {});
     }
   }
-  useEffect(() => {
-    if (initialDetail) remember(initialDetail);
-  }, []);
+
   const filtering = !!(
     query.trim() ||
     searchFilters?.value.source ||
@@ -578,9 +580,10 @@ function DataContent({
   );
   function membership(row: Row) {
     const ticker = retained.current.get(rowKey(row)) || row.ticker;
-    const key = row.managed ? "dataset:" + row.dataset_id : projection[ticker];
+    const lookup = (id: string) => projection[id] || watchKeys?.[id]?.key;
+    const key = row.managed ? "dataset:" + row.dataset_id : lookup(ticker);
     return groups.filter((g) =>
-      g.symbols.some((t) => t === ticker || (!!key && projection[t] === key)),
+      g.symbols.some((t) => t === ticker || (!!key && lookup(t) === key)),
     );
   }
   const searchItems = result.items.filter(
@@ -656,19 +659,48 @@ function DataContent({
       {!filtering && recent.length > 0 && (
         <>
           <small>最近浏览</small>
-          <div className="wa-chips">
-            {recent.map((r) => (
-              <MobileButton
-                variant="plain"
-                key={rowKey(r)}
-                onClick={() => {
-                  setSelected(r);
-                  setDetailsOpen(true);
-                }}
-              >
-                {r.display_symbol || r.symbol} · {displaySource(r)}
-              </MobileButton>
-            ))}
+          <div className="wa-card wa-history">
+            {recent.map((r) => {
+              const owners = membership(r);
+              const code = r.display_symbol || r.symbol || r.ticker;
+              return (
+                <div className="wa-line" key={rowKey(r)}>
+                  <MobileButton
+                    className="wa-name"
+                    variant="plain"
+                    onClick={() => {
+                      remember(r);
+                      setSelected(r);
+                      setDetailsOpen(true);
+                    }}
+                  >
+                    <span>
+                      {code}
+                      <small>
+                        {[r.instrument_name || r.description, displaySource(r)]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </small>
+                    </span>
+                  </MobileButton>
+                  {!!owners.length && (
+                    <span className="wa-owner">
+                      {owners[0].title}
+                      {owners.length > 1 ? " +" + (owners.length - 1) : ""}
+                    </span>
+                  )}
+                  <MobileButton
+                    variant="plain"
+                    size="icon"
+                    aria-label={(owners.length ? "已加入 " : "加入 ") + code}
+                    disabled={busy || !online || !!owners.length}
+                    onClick={() => void add(r)}
+                  >
+                    {owners.length ? <Check /> : <Plus />}
+                  </MobileButton>
+                </div>
+              );
+            })}
           </div>
         </>
       )}
@@ -682,6 +714,7 @@ function DataContent({
           尝试其他代码或中文名称。
         </MobileEmpty>
       )}
+      {!filtering && !!searchItems.length && <small>更多品种</small>}
       <div className="symbol-search-results">
         {searchItems.map((row) => {
           const owners = membership(row);
@@ -877,6 +910,11 @@ function DataContent({
                 selected.description ||
                 displaySource(selected)}
             </p>
+            {selected.watchReadAt > 0 && (
+              <p className="wa-time">
+                最近报价 · {dateTime(selected.watchReadAt)}
+              </p>
+            )}
             {detail?.cachedAt && (!online || detailError) && (
               <Alert className="data-feedback" role="status">
                 <AlertTitle>上次读取的详情</AlertTitle>

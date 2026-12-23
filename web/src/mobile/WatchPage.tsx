@@ -71,7 +71,7 @@ import { Button } from "./components/ui/button";
 import DataPage from "./DataPage";
 import { MobileEmpty, MobileLoading } from "./MobileState";
 
-type Meta = { symbol?: string; source?: string; asset?: string };
+type Meta = { key?: string; symbol?: string; source?: string; asset?: string };
 function withMeta(q?: Quote, m?: Meta): Quote | undefined {
   if (q?.v?.short_name || !m?.symbol) return q;
   return {
@@ -608,23 +608,25 @@ export default function WatchPage({
     move: boolean;
     scope: string;
   }>();
-  const allKey = JSON.stringify(allSymbols(content));
+  const allKey = useMemo(
+    () => JSON.stringify(allSymbols(watchContent(preference))),
+    [preference],
+  );
   useEffect(() => {
     if (!visible || !online || !allSymbols(content).length) return;
     const controller = new AbortController();
     const members = allSymbols(content);
-    if (members.some((id) => !id.startsWith("MWP:")))
-      void api<Record<string, Meta>>(
-        "/market-data/watch-identities",
-        { symbols: members.slice(0, 1) },
-        controller.signal,
-      )
-        .then((data) => {
-          if (controller.signal.aborted || !data) return;
-          setMeta(data);
-          void writeSnapshot(profile, "watch-meta-v1", data).catch(() => {});
-        })
-        .catch(() => {});
+    void api<Record<string, Meta>>(
+      "/market-data/watch-identities",
+      { symbols: members.slice(0, 1) },
+      controller.signal,
+    )
+      .then((data) => {
+        if (controller.signal.aborted || !data) return;
+        setMeta(data);
+        void writeSnapshot(profile, "watch-meta-v1", data).catch(() => {});
+      })
+      .catch(() => {});
     if (members.some((id) => id.startsWith("MWC:")))
       void readRuleSpan(Infinity, controller.signal, "active")
         .then(({ items }) => {
@@ -1297,6 +1299,30 @@ export default function WatchPage({
       setBusy(false);
     }
   }
+  // Keep the URL stable. Browser back and Android back both dismiss the top
+  // child first, including a confirmation above a dirty management draft.
+  const fullPage =
+    visible && Boolean(searching || sheet === "manage" || detail);
+  useEffect(() => {
+    if (!fullPage) return;
+    const path = location.href;
+    const key = "watchChild";
+    function reserve() {
+      if (!history.state?.[key])
+        history.pushState({ ...history.state, [key]: true }, "", path);
+    }
+    reserve();
+    const back = () => {
+      if (location.href !== path || history.state?.[key]) return;
+      reserve();
+      window.dispatchEvent(new Event("mw-mobile-back", { cancelable: true }));
+    };
+    window.addEventListener("popstate", back);
+    return () => {
+      window.removeEventListener("popstate", back);
+      if (location.href === path && history.state?.[key]) history.back();
+    };
+  }, [fullPage]);
   const sortButton = (
     <HeaderIconButton
       icon={ArrowUpDown}
@@ -1311,6 +1337,7 @@ export default function WatchPage({
       text = code(id, value);
     return {
       code: text,
+      alert: bells.has(id),
       source: [
         watchDescription(text, identity.name),
         identity.custom ? "自建" : "原生",
@@ -1564,6 +1591,7 @@ export default function WatchPage({
             setSaving={setSaving}
             searchMode
             searchFilters={searchFilters}
+            watchKeys={metadata}
             initialGroup={group || content.lists[0]?.id}
             report={report}
             open={(ticker) => {
@@ -1675,7 +1703,10 @@ export default function WatchPage({
             online={online}
             report={report}
             open={openTicker}
+            watchKeys={metadata}
             initialDetail={{
+              watchReadAt:
+                quotes[detail]?.v?.quote_time || quotes[detail]?.v?.read_at,
               ticker: detail,
               symbol: label(detail).code,
               description: label(detail).source,

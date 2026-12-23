@@ -3,6 +3,7 @@ import {
   ArrowUp,
   ArrowDown,
   GripVertical,
+  Bell,
   Ellipsis,
   FolderInput,
   Trash2,
@@ -31,7 +32,12 @@ import {
   type WatchList,
 } from "./watchlists";
 
-type Label = (id: string) => { code: string; source: string; ready: boolean };
+type Label = (id: string) => {
+  alert?: boolean;
+  code: string;
+  source: string;
+  ready: boolean;
+};
 type Action = { ids: string[]; move: boolean };
 export function Transfer({
   action,
@@ -99,7 +105,8 @@ export function Transfer({
         close();
       }}
       onAccept={() => {
-        if (!busy) apply(transferSymbols(lists, scope, action.ids, to?.id));
+        if (busy) close();
+        else apply(transferSymbols(lists, scope, action.ids, to?.id));
       }}
     />
   );
@@ -466,6 +473,9 @@ export default function WatchManage({
                             )}
                             <span>
                               {info.code}
+                              {!g && label(id).alert && (
+                                <Bell aria-label="已有告警" />
+                              )}
                               <small>{info.source}</small>
                             </span>
                           </Button>
