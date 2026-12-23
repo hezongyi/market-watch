@@ -6,6 +6,9 @@ const http = require('node:http');
 const { chromium, expect } = require('@playwright/test');
 
 const dist = path.resolve(process.env.MOBILE_TRADING_DIST || 'dist');
+if (process.env.MOBILE_OFFLINE_RESTART) {
+  assert(fs.existsSync(path.join(dist, 'm/sw.js')), 'Missing offline shell. Run npm run build:ui first.');
+}
 const now = Date.now();
 const quote = {bid: '1.09990', ask: '1.10010', observed_at: now, broker_time: 'fixture'};
 const instrument = {symbol: 'EURUSD', version: 'v1', lot_min: '0.01', lot_step: '0.010000000',
@@ -259,7 +262,6 @@ const server = http.createServer(async (req, res) => {
         const login = page.getByRole("button", {name:"登录", exact:true});
         const accountLabel = page.locator(".trading-account-login").first();
         const before = requests.length;
-        await waitForServiceWorkerReady();
         for (let attempt = 0; attempt < 3 &&
              !await page.evaluate(() => !!navigator.serviceWorker.controller); attempt++) {
           await page.reload();

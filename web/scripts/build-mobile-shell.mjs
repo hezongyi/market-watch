@@ -23,7 +23,7 @@ mkdirSync(new URL("m/", dist), { recursive: true });
 const htmlPath = new URL("m/index.html", dist);
 let html = readFileSync(htmlPath, "utf8");
 const chartManifest = new URL("chart-assets.json", dist);
-if (existsSync(chartManifest)) {
+if (existsSync(chartManifest) && !process.argv.includes("--ui-only")) {
   const chart = readFileSync(chartManifest);
   const chartVersion = createHash("sha256")
     .update(chart)
