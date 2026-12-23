@@ -85,6 +85,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const expandedHoldings = useRef(new Map<string, boolean>());
   const listScroll = useRef<number | undefined>(undefined);
   const surface = useRef<HTMLDivElement>(null);
+  const pageEnd=useRef<HTMLDivElement>(null);
   const planPagesCache = useRef<{ accountId: string; refresh: number; plans: Plan[] } | undefined>(undefined);
   const historyReturnScroll = useRef<number | undefined>(undefined);
   const [pulling, setPulling] = useState(false);
@@ -284,7 +285,17 @@ export default function TradingPage({ online, target, session, openChart }: { on
           detail = tab === "events" && !sheetOpen && !needsPlanOrders ? await trading.overview(id, controller.signal)
             : await trading.state(id, "plan_offset", 0, controller.signal);
         }
-        if (detail && tab === "plans" && !legacy && !routeAccount) {
+        if (detail?.page?.counts && tab==="plans" && !routeAccount) {
+          const prior=session.accounts.find(a=>a.id===id);
+          // Revalidate already visible pages without retaining deleted or archived rows.
+          if(prior && prior.page?.snapshot===detail.page.snapshot) {
+            while(detail.page.cursor && detail.plans.length<prior.plans.length) {
+              const more=await trading.workflowPage(id,detail.page.cursor,controller.signal);
+              detail.plans.push(...more.plans);
+              detail.page.cursor=more.page.cursor;
+            }
+          }
+        } else if (detail && tab === "plans" && !legacy && !routeAccount) {
           const cached = planPagesCache.current;
           if (cached?.accountId === id && cached.refresh === refresh) {
             detail = mergePlanPages(detail, cached.plans);
@@ -352,6 +363,27 @@ export default function TradingPage({ online, target, session, openChart }: { on
     return () => clearTimeout(timer);
   }, [freshnessAt]);
   const stale = !archived && (!online || !verifiedRead || !freshnessAt || freshnessCheckAt > freshnessAt + 15_000);
+  useEffect(()=>{
+    const cursor=account?.page?.cursor, node=pageEnd.current;
+    if(!node || !cursor || !account || !online || tab!=="plans" || routeAccount) return;
+    const controller=new AbortController();
+    const observer=new IntersectionObserver(entries=>{
+      if(!entries.some(e=>e.isIntersecting))return;
+      observer.disconnect();
+      trading.workflowPage(account.id,cursor,controller.signal).then(more=>{
+        if(controller.signal.aborted)return;
+        setAccounts(prior=>prior.map(a=>a.id===account.id && a.page?.cursor===cursor
+          ? {...a, plans:[...a.plans,...more.plans],page:{...a.page,cursor:more.page.cursor}}:a));
+      }).catch(error=>{
+        if(!controller.signal.aborted){
+          logTradingReadFailure("plan pagination",error);
+          if(error.status===409)setRefresh(v=>v+1);
+        }
+      });
+    },{root:surface.current,rootMargin:"250px"});
+    observer.observe(node);
+    return ()=>{observer.disconnect();controller.abort();};
+  },[account,online,tab,routeAccount]);
   const enabled = !!account && executionEnabled(account);
   const disabled = !enabled || !!account?.blockers.length;
   const connectionFor = (item: Account) => displayConnection(connectionSamples[item.id], online, connectionClock);
@@ -476,8 +508,9 @@ export default function TradingPage({ online, target, session, openChart }: { on
           {!account.plans.length && (account.archive_account_ids ? <p className="trading-empty">全部归档视图提供历史订单和盈亏统计。</p> :
             <div className="empty trading-plan-empty" role="status"><CircleCheck size={28} aria-hidden="true" /><h3>暂无交易计划</h3></div>)}
           {!!account.plans.length && <TradingPlanList plans={account.plans} attentionPlanIds={protectionAttentionPlanIds}
-            countReady={planPagesCache.current?.accountId === account.id && planPagesCache.current.refresh === refresh}
+            counts={account.page?.counts} countReady={planPagesCache.current?.accountId === account.id && planPagesCache.current.refresh === refresh}
             open={plan => pushPlan(plan.id, "main", undefined, plan)} />}
+          {account.page?.cursor && <div ref={pageEnd} aria-hidden="true" />}
         </TabsContent>
         <TabsContent value="orders" className="trading-orders-panel">
           {archived&&<div className="trading-empty">此账户已归档 <Button variant="ghost" onClick={()=>setTab("events")}>查看历史订单</Button></div>}

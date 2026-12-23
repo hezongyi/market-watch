@@ -1,0 +1,322 @@
+"""Read-only account projection. Never use a presentation phase as authority."""
+
+from collections import defaultdict
+from decimal import Decimal
+
+from sqlalchemy import select
+
+from ..storage import Preference, now_ms
+from . import models as m
+from .domain import ACTIVE, FRESH_MS, digest, fail
+from .entry_signal import summary
+
+END = {"completed", "expired", "released", "transferred", "archived"}
+END_EVENTS = (
+    "plan_completed",
+    "plan_expired",
+    "management_released",
+    "position_transferred",
+    "plan_stopped",
+)
+GROUPS = ("processing", "watching", "ended")
+
+
+def classify(plan, spec, states, facts, owned, pending, conflict):
+    """Highest-priority user decision wins. Background work may still be running."""
+    state = plan.state
+    if "unknown" in states:
+        return "processing", "unknown", "reconcile"
+    active = any(s in ACTIVE for s in states)
+    if conflict or (state in END and (active or pending or owned)):
+        return "processing", "reconcile", "reconcile"
+    if state in END:
+        return "ended", state, "review_result"
+    if any(
+        f.get("status") == "needs_review"
+        or f.get("exit_interrupted")
+        or f.get("portion_blocked")
+        or f.get("window_missed")
+        or f.get("reason") == "REFERENCE_CLOSED"
+        for f in facts
+    ):
+        return "processing", "reconcile", "reconcile"
+    if active:
+        return (
+            "watching",
+            "queued" if all(s not in ("executing", "dispatched") for s in states) else "receipt",
+            "track",
+        )
+    if state == "stopped":
+        return "processing", "stopped", "reconcile" if pending else "resume"
+    if plan.approved_version and plan.version != plan.approved_version:
+        return "processing", "candidate", "review"
+    if state == "draft":
+        if not spec.get("steps") and (spec.get("management_rules") or spec.get("pending_scale")):
+            return "processing", "unbound", "join"
+        return "processing", "review", "review"
+    if state == "approved":
+        return "processing", "start", "activate"
+    if state == "paused_entries" and not owned:
+        return "processing", "paused", "reconcile" if pending else "resume"
+    if pending:
+        return "watching", "pending", "track"
+    if owned:
+        if any(
+            s.get("module") in ("exit", "protection", "add")
+            or s.get("intent", {}).get("position_step")
+            for s in spec.get("steps", [])
+        ) or any(
+            (s.get("condition") or {}).get("capture", {}).get("protect_fill")
+            for s in spec.get("steps", [])
+            if (s.get("condition") or {}).get("capture")
+        ):
+            return "watching", "managed", "track"
+        return "processing", "unmanaged", "adjust"
+    if "rejected" in states:
+        return "processing", "rejected", "review"
+    if state in ("active", "expiring"):
+        return "watching", "observing", "track"
+    return "processing", "reconcile", "reconcile"
+
+
+def upcoming(spec, facts, owned):
+    result = []
+    for step in spec.get("steps", []):
+        key = step["id"]
+        evidence = facts.get(key, {})
+        if evidence.get("consumed") or evidence.get("transferred_to"):
+            continue
+        intent = step["intent"]
+        module = step.get("module")
+        if owned and (module == "entry" or (intent["action"] == "open" and module != "add")):
+            continue
+        cond = step.get("condition") or {}
+        aliases = step.get("targets") or (
+            [intent["position_step"]] if intent.get("position_step") else []
+        )
+        positions = [
+            facts.get(a, {}).get("position_id") or (spec.get("positions") or {}).get(a)
+            for a in aliases
+        ]
+        members = [p for p in owned if p.id in positions]
+        deadline = {"entry": "entry_deadline", "add": "add_deadline"}.get(module)
+        result.append(
+            dict(
+                rule_id=step.get("rule_id") or key,
+                step_id=key,
+                module=module,
+                condition=cond,
+                action=intent["action"],
+                targets=aliases,
+                count=len(members),
+                remaining=str(sum(Decimal(p.remaining_lots) for p in members)) if members else None,
+                close_remaining=bool(intent.get("close_remaining")),
+                lots=intent.get("lots"),
+                fraction=intent.get("original_fraction"),
+                deadline=spec.get(deadline) or spec.get("expires_at"),
+                reason=evidence.get("reason"),
+            )
+        )
+    return result
+
+
+def read(db, acct, only=None):
+    from .service import command_view
+
+    query = select(m.Plan).where(m.Plan.account_id == acct.id)
+    query = (
+        query.where(m.Plan.id == only)
+        if only
+        else query.where(m.Plan.state.not_in(("direct", "archived")))
+    )
+    plans = {p.id: p for p in db.scalars(query)}
+    if not plans:
+        return []
+    ids = list(plans)
+    revs = {
+        (r.plan_id, r.version): r
+        for r in db.scalars(
+            select(m.Revision).where(m.Revision.account_id == acct.id, m.Revision.plan_id.in_(ids))
+        )
+        if r.version in (plans[r.plan_id].version, plans[r.plan_id].approved_version)
+    }
+    commands = defaultdict(list)
+    for c in db.scalars(
+        select(m.Command)
+        .where(m.Command.account_id == acct.id, m.Command.plan_id.in_(ids))
+        .order_by(m.Command.updated_at, m.Command.id)
+    ):
+        commands[c.plan_id].append(c)
+    facts = defaultdict(dict)
+    for f in db.scalars(select(m.ConditionState).where(m.ConditionState.plan_id.in_(ids))):
+        if f.version == plans[f.plan_id].approved_version:
+            facts[f.plan_id][f.step_id] = f.evidence
+    owned = defaultdict(list)
+    for pid, pos in db.execute(
+        select(m.Assignment.plan_id, m.Position)
+        .join(m.Position, m.Position.id == m.Assignment.position_id)
+        .where(
+            m.Assignment.account_id == acct.id,
+            m.Position.account_id == acct.id,
+            m.Assignment.plan_id.in_(ids),
+            m.Assignment.ended_at.is_(None),
+            m.Position.status == "open",
+        )
+    ):
+        owned[pid].append(pos)
+    ended = {}
+    for pid, stamp, seen in db.execute(
+        select(m.Event.plan_id, m.Event.occurred_at, m.Event.observed_at).where(
+            m.Event.account_id == acct.id, m.Event.plan_id.in_(ids), m.Event.kind.in_(END_EVENTS)
+        )
+    ):
+        ended[pid] = max(ended.get(pid, 0), stamp or seen)
+    keys = [
+        f"{prefix}:{p.id}:{p.approved_version}"
+        for prefix in ("supervision", "entry-preparation")
+        for p in plans.values()
+        if p.approved_version
+    ]
+    prefs = dict(
+        db.execute(select(Preference.key, Preference.value).where(Preference.key.in_(keys))).all()
+    )
+    snap = acct.snapshot or {}
+    orders = {o["ticket"]: o for o in snap.get("orders", [])}
+    at = now_ms()
+    fresh = bool(
+        snap.get("complete")
+        and not snap.get("reconcile_next_snapshot")
+        and 0 <= at - (snap.get("captured_at") or 0) < FRESH_MS
+    )
+    rows = []
+    for pid, p in plans.items():
+        rev = revs[pid, p.version]
+        approved = revs.get((pid, p.approved_version))
+        spec = (approved or rev).spec
+        cmds = commands[pid]
+        current = [c for c in cmds if c.version == p.approved_version or c.state in ACTIVE]
+        states = [c.state for c in current]
+        tickets = {
+            ((c.result or {}).get("order") or {}).get("ticket")
+            for c in current
+            if c.payload.get("action") == "open"
+        }
+        pending = [
+            orders[t] for t in tickets if t in orders and orders[t].get("status") == "pending"
+        ]
+        positions = owned[pid]
+        protected = sum(
+            1 for pos in positions if Decimal(orders.get(pos.ticket, {}).get("sl") or 0) > 0
+        )
+        conflict = bool(
+            positions
+            and fresh
+            and (
+                protected != len(positions)
+                or any(pos.ticket in (snap.get("protection_conflicts") or {}) for pos in positions)
+            )
+        )
+        group, phase, action = classify(
+            p, spec, states, facts[pid].values(), positions, pending, conflict
+        )
+        data = prefs.get(f"supervision:{pid}:{p.approved_version}", {})
+        prep = prefs.get(f"entry-preparation:{pid}:{p.approved_version}")
+        running = p.state in ("active", "expiring") or (
+            p.state == "paused_entries" and bool(positions)
+        )
+        wf = dict(
+            account_id=acct.id,
+            plan_id=pid,
+            group=group,
+            phase=phase,
+            primary_action=action,
+            reason_code=data.get("reason") or phase,
+            as_of=at,
+            running=running,
+            version=p.version,
+            approved_version=p.approved_version,
+            active_version=p.approved_version if running else None,
+            candidate_version=p.version if p.version != p.approved_version else None,
+            ended_at=ended.get(pid) if group == "ended" else None,
+            outcome=phase if group == "ended" else None,
+            next=upcoming(spec, facts[pid], positions) if group != "ended" else [],
+            positions=len(positions),
+            remaining=str(sum(Decimal(x.remaining_lots) for x in positions)) if positions else None,
+            pending=len(pending),
+            in_flight=[c.id for c in current if c.state in ACTIVE],
+            protected=protected if fresh else None,
+            risk_limit=spec.get("max_account_risk_usd"),
+            freshness="fresh" if fresh else "stale",
+            last_checked_at=data.get("last_checked_at"),
+            last_evaluated_at=data.get("last_evaluated_at"),
+            input_at=data.get("input_at"),
+        )
+        rows.append(
+            dict(
+                id=pid,
+                account_id=acct.id,
+                version=p.version,
+                state=p.state,
+                approved_version=p.approved_version,
+                spec=rev.spec,
+                digest=rev.digest,
+                approved_spec=approved.spec if approved else None,
+                entry_summary=summary(rev.spec),
+                approved_entry_summary=summary(spec) if approved else None,
+                entry_preparation=prep,
+                commands=[command_view(c) for c in current],
+                workflow=wf,
+            )
+        )
+    return rows
+
+
+def page(db, acct, *, limit=20, cursor=None, group=None):
+    rows = read(db, acct)
+    counts = {k: 0 for k in GROUPS}
+
+    def priority(row):
+        w = row["workflow"]
+        if w["group"] == "ended":
+            return (2, -(w["ended_at"] or 0), row["id"])
+        rank = 0 if w["phase"] in ("unknown", "reconcile") else 1
+        return (
+            rank,
+            (row.get("approved_spec") or row["spec"]).get("expires_at") or 2**63,
+            row["id"],
+        )
+
+    groups = {k: [] for k in GROUPS}
+    for row in rows:
+        groups[row["workflow"]["group"]].append(row)
+    for k, items in groups.items():
+        counts[k] = len(items)
+        items.sort(key=priority)
+    if group is not None and group not in groups:
+        fail("INVALID_ARGUMENT", "未知计划分组")
+    # Reserve one row per nonempty section even when the first group fills a page.
+    selected = [groups[group]] if group else list(groups.values())
+    ordered = [items[0] for items in selected if items] + [
+        r for items in selected for r in items[1:]
+    ]
+    key = digest(
+        [acct.id, group, [(r["id"], r["version"], r["workflow"]["phase"]) for r in ordered]]
+    )
+    offset = 0
+    if cursor:
+        mark, _, n = cursor.partition(".")
+        if mark != key or not n.isascii() or not n.isdigit() or len(n) > 9 or int(n) > len(ordered):
+            fail("CURSOR_CHANGED", "计划列表已变化，请刷新")
+        offset = int(n)
+    end = offset + limit
+    return dict(
+        account_id=acct.id,
+        plans=ordered[offset:end],
+        page=dict(
+            counts=counts,
+            plans_total=len(ordered),
+            watching_total=counts["watching"],
+            snapshot=key,
+            cursor=f"{key}.{end}" if end < len(ordered) else None,
+        ),
+    )

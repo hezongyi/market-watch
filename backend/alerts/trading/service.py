@@ -400,7 +400,7 @@ def capture_sources(db, symbols, *, calendars=("ny17", "utc")):
     return {k: v[0] for k, v in result.items() if len(v) == 1}
 
 
-def state(db, acct, query=None):
+def state(db, acct, query=None, *, workflow_view=False):
     query = query or StateQuery(account_id=acct.id)
     snap = dict(acct.snapshot)
     from .equity import view as equity_view
@@ -417,7 +417,12 @@ def state(db, acct, query=None):
             "pending_total":sum(o["status"]=="pending" for o in all_orders), "history_total": len(all_history),
             "next_order_offset": query.order_offset + 200 if len(all_orders) > query.order_offset + 200 else None,
             "next_history_offset": query.history_offset + 50 if len(all_history) > query.history_offset + 50 else None}
-    plan_data = plan_page(db, acct, query.plan_offset)
+    if workflow_view and not query.plan_offset:
+        from .workflow import page as summary_page
+        plan_data = summary_page(db, acct)
+        plan_data["page"]["next_plan_offset"] = None
+    else:
+        plan_data = plan_page(db, acct, query.plan_offset)
     page.update(plan_data["page"])
     plans = plan_data["plans"]
     blocked = blockers(acct, now_ms())
@@ -689,6 +694,10 @@ def plan_view(db, row, *, with_broker_review=True):
             review["entry_preparation"] = preparation.value
         from .supervision import view
         review["supervision"] = view(db, row, approved.spec, review.get("watch", {}), commands)
+    if with_broker_review:
+        from .workflow import read
+        if projected := read(db, account_row, row.id):
+            review["workflow"] = projected[0]["workflow"]
     return {**review, "id": row.id, "account_id": row.account_id, "version": row.version,
             "approved_version": row.approved_version, "state": row.state,
             "spec": revision.spec, "digest": revision.digest,

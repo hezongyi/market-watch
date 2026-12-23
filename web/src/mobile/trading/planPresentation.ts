@@ -67,7 +67,47 @@ export function draftDeadline(p: Plan) {
   return isUnapprovedDraft(p) ? p.spec.entry_deadline ?? p.spec.expires_at : p.spec.expires_at;
 }
 
-export function planPresentation(p: Plan): Presentation {
+const workflowLabels:Record<string,[Presentation["tone"],string,string]>={
+  unknown:["unknown","回执待核对","核对原指令结果，勿重复操作"],
+  reconcile:["review","待核对","核对券商订单、余量及保护"],
+  paused:["paused","已暂停","恢复值守或取消入场"],
+  stopped:["paused","已停止","核对剩余责任或继续管理"],
+  candidate:["draft","修改待批准","审阅本次变更"],
+  start:["draft","待启动","已批准，等待启动值守"],
+  queued:["waiting","待派发","等待执行条件"],
+  receipt:["waiting","等待回执","等待券商确认"],
+  pending:["waiting","已挂单","等待成交或撤单确认"],
+  unmanaged:["protect","待安排管理","添加管理规则或仅保留券商保护"],
+  rejected:["blocked","入场被拒","查看拒绝原因"],
+  unbound:["draft","待加入持仓","加入持仓后可审阅并启用"],
+  managed:["protect","正在管理","等待管理条件"],
+  observing:["waiting","正在值守","等待入场条件"],
+  expired:["ended","已到期","查看到期结果"],
+  released:["ended","已解除托管","券商持仓保留"],
+  transferred:["ended","已转交","查看接收计划"],
+  completed:["ended","已完成","查看复盘"],
+};
+
+export function planPresentation(p:Plan):Presentation {
+  const base=legacyPresentation(p);
+  const w=p.workflow;
+  if(!w)return base;
+  const group=w.group==="processing"?"attention":w.group==="watching"?"watch":"ended";
+  const labels=workflowLabels[w.phase];
+  if(!labels)return {...base,group};
+  const [tone,label,defaultText]=labels;
+  let detail=defaultText;
+  if(w.phase==="observing") detail=reasons[w.reason_code] || p.approved_entry_summary?.text || (!w.last_checked_at?"等待首次检查":defaultText);
+  if(w.phase==="managed"){
+    const exit=w.next.find(n=>n.close_remaining && n.count && n.condition.source==="mt4_exit_v1");
+    detail=exit ? `到 ${exit.condition.threshold} 或${exit.condition.kind==="at_or_above"?"以上":"以下"}，平清 ${exit.count} 笔，共 ${Number(exit.remaining)} 手`
+      : p.watch?.next || `管理 ${w.positions} 笔 · 余 ${Number(w.remaining)} 手`;
+  }
+  if(w.phase==="rejected" && base.tone==="blocked") detail=base.detail;
+  return {group,tone,label,detail,at:w.ended_at??undefined};
+}
+
+function legacyPresentation(p: Plan): Presentation {
   const { supervision: s, watch: w, broker_review: review, state, spec } = p;
   const status = s?.status;
   const reason = reasons[s?.reason || w?.waiting_for || ""];

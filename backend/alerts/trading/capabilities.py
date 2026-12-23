@@ -28,7 +28,10 @@ def register(registry):
     registry.register(Capability("trading_save_template","Save a reusable module or plan recipe, or archive it. No execution.",
         s.SaveTemplate, Record, frozenset({"trading:write"}), "write", save_template))
     from .scale_review import estimate
+    from .workflow import page
     entries = [
+        ("trading_plan_summary", s.WorkflowQuery, "read",
+         lambda db,a,q: page(db,a,limit=q.limit,group=q.group,cursor=q.cursor)),
         ("trading_estimate_scale", s.ScaleEstimate, "read", estimate),
         ("trading_list_templates", s.TemplateQuery, "read", templates.list_templates),
         ("trading_list_positions", s.PositionQuery, "read", positions.list_positions),

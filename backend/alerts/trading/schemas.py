@@ -987,6 +987,12 @@ class ExecutionSwitch(AccountQuery):
     idempotency_key: Identifier
 
 
+class WorkflowQuery(AccountQuery):
+    limit: int = Field(default=20, ge=1, le=100)
+    cursor: str | None = Field(default=None, max_length=90)
+    group: Literal["processing","watching","ended"] | None = None
+
+
 class StateQuery(AccountQuery):
     order_offset: int = Field(default=0, ge=0)
     history_offset: int = Field(default=0, ge=0)

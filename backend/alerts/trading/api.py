@@ -72,7 +72,8 @@ def router(authenticated):
     def mobile_context(request: Request, _csrf=Depends(authenticated)):
         # The personal app has one authenticated subject; its explicit Grant is
         # still required per bound demo account and is created by the operator CLI.
-        return SimpleNamespace(agent_id="mobile-session", entry_v2=request.headers.get("X-OMS-Entry") == "2",
+        return SimpleNamespace(agent_id="mobile-session", workflow=request.headers.get("X-OMS-Workflow") == "1",
+                               entry_v2=request.headers.get("X-OMS-Entry") == "2",
                                exit_v2=request.headers.get("X-OMS-Exit") == "2",
                                scale_v1=request.headers.get("X-OMS-Scale") == "1")
 
@@ -86,7 +87,13 @@ def router(authenticated):
     @routes.get("/overview")
     def overview(account_id: str, response: Response, ctx=Depends(mobile_context)):
         response.headers["Cache-Control"] = "private, no-store"
-        return invoke(lambda db: service.projections(db, ctx, account_id)[0])
+        def read(db):
+            from .workflow import page
+            data = service.projections(db, ctx, account_id)[0]
+            if ctx.workflow:
+                data["page"] = page(db, service.review_account(db, account_id, ctx))["page"]
+            return data
+        return invoke(read)
 
     @routes.get("/accounts")
     def accounts(response: Response, ctx=Depends(mobile_context)):
@@ -162,7 +169,18 @@ def router(authenticated):
 
     @routes.get("/state")
     def state(q: s.StateQuery = Depends(), ctx=Depends(mobile_context)):
-        return invoke(lambda db: service.state(db, service.review_account(db, q.account_id, ctx), q))
+        return invoke(lambda db: service.state(db, service.review_account(db, q.account_id, ctx), q, workflow_view=ctx.workflow))
+
+    @routes.get("/plans/summary")
+    def summary_page(account_id: str, cursor: str | None = None, group: str | None = None,
+                     limit: int = Query(20, ge=1, le=100), ctx=Depends(mobile_context)):
+        from .workflow import page
+
+        def read(db):
+            if db.bind.dialect.name == "postgresql":
+                db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            return page(db, service.review_account(db, account_id, ctx), cursor=cursor, group=group, limit=limit)
+        return invoke(read)
 
     @routes.get("/plans")
     def plan_page(q: s.StateQuery = Depends(), ctx=Depends(mobile_context)):

@@ -69,7 +69,15 @@ export type RuleFact = {exit_window_seconds?:number;exit_offset?:Step["exit_offs
 export type ManualImpact = {impact_digest?:string;manual_impacts?:{step_id:string;ticket:string;manager_title:string;version:number;skipped:{module:string}[]}[]};
 type EntrySummary = {text:string; basis:string; side:string; symbol:string; timeframe?:string|null; trigger:string; deadline?:number|null};
 type AllocationAmounts = { baseline:string; confirmed:string; pending:string; remaining:string; other_closed:string; verified:boolean };
+export type Workflow = {
+  phase:string; group:"processing"|"watching"|"ended"; primary_action:string; running:boolean;
+  as_of:number; last_checked_at?:number|null; ended_at:number|null; reason_code:string; positions:number; remaining:string|null;
+  protected:number|null; pending:number; in_flight:string[]; candidate_version:number|null;
+  next:{module?:string;condition:{kind?:string;threshold?:string;source?:string};action:string;
+    count:number;remaining?:string;close_remaining:boolean}[];
+};
 export type Plan = {
+  workflow?:Workflow;
   allocation?:AllocationAmounts & { historical?:boolean;count:number; completed:number; reserved:number; conditions:number;
     members:(AllocationAmounts & {ticket:string;position_id:string;sl?:string|null;schedule:string[]})[] };
   entry_summary?:EntrySummary|null;
@@ -106,7 +114,7 @@ type DirectEntry = { enabled: boolean; risk_usd: string; account_risk_usd: strin
   daily_limit: number; used: number; remaining: number; reset_at?: number };
 export type Account = { stop_indicators?:Record<string,string[]>; entry_indicators?:Record<string,string[]>; capture_sources?: Record<string, CaptureSource>; exit_sources?: Record<string, CaptureSource>; generation?: number; equity_risk?: EquityRisk; id: string; display_login?: string; enabled?: boolean; archive_first_year?: number | null; archive_account_ids?: string[]; identity: { broker: string; server: string; login: string; environment: string; currency: string };
   direct_entry?: DirectEntry;
-  page?: { positions_total?:number;pending_total?:number;watching_total?:number;orders_total: number; history_total: number; plans_total: number; next_order_offset: number | null; next_history_offset: number | null; next_plan_offset: number | null };
+  page?: { cursor?:string|null;snapshot?:string;counts?:Record<Workflow["group"],number>;positions_total?:number;pending_total?:number;watching_total?:number;orders_total: number; history_total: number; plans_total: number; next_order_offset: number | null; next_history_offset: number | null; next_plan_offset: number | null };
   observed_at: number | null; blockers: string[]; plans: Plan[];
   snapshot: { complete?: boolean; equity?: string; balance?: string; free_margin?: string; captured_at?: number;
     ea_online?: boolean; broker_online?: boolean; trading_allowed?: boolean; history_truncated?: boolean; protection_conflicts?: Record<string, unknown>;
@@ -278,6 +286,9 @@ export const trading = {
     account_id, plan_id: p.id, version: control === "archive" ? p.approved_version ?? p.version : p.approved_version,
     control, archive_reason, idempotency_key: key }),
   state: (account_id: string, offset: string, value: number, signal?: AbortSignal) => api<Account>(`/trading/state?account_id=${encodeURIComponent(account_id)}&${offset}=${value}`, undefined, signal),
+  workflowPage:(account_id:string,cursor:string,signal:AbortSignal)=>
+    api<{plans:Plan[];page:{cursor:string|null;snapshot:string}}>(
+      `/trading/plans/summary?account_id=${encodeURIComponent(account_id)}&cursor=${encodeURIComponent(cursor)}&limit=50`,undefined,signal),
   planPage: (account_id: string, offset: number, signal?: AbortSignal) =>
     api<{account_id: string; plans: Plan[]; page: Pick<NonNullable<Account["page"]>, "plans_total" | "next_plan_offset" | "watching_total">}>(
       `/trading/plans?account_id=${encodeURIComponent(account_id)}&plan_offset=${offset}`, undefined, signal),
