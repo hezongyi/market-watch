@@ -1059,16 +1059,17 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side):
     def confirm(frame):
         receipt = terminal.execute(frame)
         assert receipt["state"] == "succeeded", receipt
-        bridge.receipt(db, acct, 1, s.Receipt.model_validate(receipt))
+        bridge.receipt(db, acct, acct.generation, s.Receipt.model_validate(receipt))
         snap = terminal.snapshot()
         snap.update(sequence=acct.sequence + 1, captured_at=now_ms())
-        bridge.sync(db, acct, 1, s.Snapshot.model_validate(snap))
+        bridge.sync(db, acct, acct.generation, s.Snapshot.model_validate(snap))
         db.flush()
         assert not acct.snapshot.get("reconcile_next_snapshot")
         # Keep the decision clock at least as recent as the confirmed broker snapshot.
         for module in (management, capture_management):
             monkeypatch.setattr(module, "now_ms", lambda: max(at + 1000, now_ms()))
 
+    restarted = None
     try:
         confirm(frame)
         monkeypatch.setattr(capture_management, "fill_bar", lambda *a: at - 86400000)
@@ -1094,7 +1095,7 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side):
         quote(acct, "1.104" if side == "buy" else "1.096")
         management.tick(db, acct)
         st = db.get(m.ConditionState, (plan.id, 1, "entry")).evidence
-        guard = bridge.dispatch(db, acct, 1)
+        guard = bridge.dispatch(db, acct, acct.generation)
         assert guard, (st.get("status"), st.get("reason"), st.get("protection_status"))
         assert guard["payload"]["action"] == "modify"
         confirm(guard)
@@ -1163,7 +1164,7 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side):
         service.apply_plan(db, acct, q)
         quote(acct, "1.103" if side == "buy" else "1.094")
         management.tick(db, acct)
-        be = bridge.dispatch(db, acct, 1)
+        be = bridge.dispatch(db, acct, acct.generation)
         assert be and be["payload"]["action"] == "modify"
         confirm(be)
         day = now_ms() - 1
@@ -1181,7 +1182,7 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side):
         quote(acct, "1.103" if side == "buy" else "1.097")
         acct.snapshot.update(pending_expiry_v1=True, split_pending_expiry_v1=True)
         management.tick(db, acct)
-        scale = bridge.dispatch(db, acct, 1)
+        scale = bridge.dispatch(db, acct, acct.generation)
         assert scale, str(engine.fact(db, plan, "pyramid").evidence)
         assert Decimal(scale["payload"]["lots"]) == Decimal(".05")
         confirm(scale)
@@ -1197,7 +1198,7 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side):
         monkeypatch.setattr(
             "alerts.trading.order_target.verified_fill_time", lambda *a, **kw: now_ms()
         )
-        bridge.sync(db, acct, 1, s.Snapshot.model_validate(snap))
+        bridge.sync(db, acct, acct.generation, s.Snapshot.model_validate(snap))
         db.flush()
         compare_workflow(2)
         initial = read("trading_get_plan", plan_id=plan.id)
@@ -1206,8 +1207,35 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side):
         totals = []
         for i in range(2):
             quote(acct, "1.115" if side == "buy" else "1.085")
-            management.tick(db, acct)
-            closing = bridge.dispatch(db, acct, 1)
+            if i == 0:
+                management.tick(db, acct)
+            else:
+                # No state from the first worker, browser, or broker process is required.
+                import os
+                import subprocess
+                import sys
+                from pathlib import Path
+
+                from sqlalchemy import create_engine
+                from sqlalchemy.orm import Session
+
+                db.flush()
+                path = tmp_path / "oms.sqlite"
+                path.with_suffix(".json").write_text(canonical(terminal.snapshot()))
+                path.write_bytes(db.connection().connection.driver_connection.serialize())
+                subprocess.run(
+                    [sys.executable, str(Path(__file__).with_name("workflow_restart.py")),
+                     str(path), acct.id],
+                    env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+                    timeout=30,
+                    check=True,
+                )
+                restarted = Session(create_engine("sqlite:///" + str(path)))
+                db = restarted
+                acct = db.get(m.Account, acct.id)
+                plan = db.get(m.Plan, plan.id)
+                registry = build_registry()
+            closing = bridge.dispatch(db, acct, acct.generation)
             assert closing, [
                 (v.step_id, v.evidence.get("reason"), v.evidence.get("status"))
                 for v in db.scalars(select(m.ConditionState).where(m.ConditionState.version == 2))
@@ -1229,7 +1257,7 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side):
         management.tick(db, acct)
         assert plan.state == "completed" and not terminal.snapshot()["orders"]
         compare_workflow(0)
-        assert not bridge.dispatch(db, acct, 1)
+        assert not bridge.dispatch(db, acct, acct.generation)
         service.control_plan(
             db,
             acct,
@@ -1244,9 +1272,11 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side):
         assert plan.state == "archived"
         assert all(p["id"] != plan.id for p in read("trading_plan_summary")["plans"])
         assert read("trading_get_plan", plan_id=plan.id)["state"] == "archived"
-        assert not bridge.dispatch(db, acct, 1)
+        assert not bridge.dispatch(db, acct, acct.generation)
     finally:
         terminal.close()
+        if restarted is not None:
+            restarted.close()
 
 
 def test_workflow_same_h4_input_reuses_confirmed_atr_for_sixty_seconds(database, monkeypatch):
