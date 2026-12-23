@@ -185,7 +185,7 @@ def test_scale_review_and_estimate(database, account_id, tmp_path, market, monke
     terminal.close()
 
 
-@pytest.mark.parametrize("termination", ["workflow_pause", "workflow_stop", "stop", "closed", "pause", "gap", "budget", "race", "partial", "partial_cancel", "partial_closed", "partial_both", "partial_protected", "partial_offline", "missing", "expired", "conflicting", "rewritten"])
+@pytest.mark.parametrize("termination", ["workflow_pause", "workflow_stop", "paused_reprice", "stop", "closed", "pause", "gap", "budget", "race", "partial", "partial_cancel", "partial_closed", "partial_both", "partial_protected", "partial_offline", "missing", "expired", "conflicting", "rewritten"])
 def test_daily_roundtrip(database, account_id, tmp_path, market, monkeypatch, termination):
     from alerts.trading import management
     from alerts.trading import scale_engine as engine
@@ -252,6 +252,37 @@ def test_daily_roundtrip(database, account_id, tmp_path, market, monkeypatch, te
     frame, _ = roundtrip(database, account_id, terminal)
     assert frame["payload"]["order_type"] == "sell_stop"
     assert tick("1.09700")["status"] == "pending"
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        plan = db.get(m.Plan, q.plan_id)
+        row = engine.fact(db, plan, "pyramid")
+        if termination == "paused_reprice":
+            from alerts.trading import workflow_actions
+
+            original = db.get(m.Command, row.evidence["opening"])
+            run = db.scalar(select(m.RuleRun).where(m.RuleRun.command_id == original.id))
+            # A price amendment was rejected locally before the terminal ever saw it.
+            amend = m.Command(account_id=acct.id, plan_id=plan.id, version=plan.approved_version,
+                request_id="si_amend", step_id="si_amend", intent_hash="test",
+                payload={"action":"modify", "ticket":original.result["order"]["ticket"], "price":"1.09390"},
+                state="rejected", expires_at=now_ms()+60000, result={"code":"ENTRIES_PAUSED"})
+            db.add(amend)
+            db.flush()
+            row.evidence = {**row.evidence, "command":amend.id}
+            workflow_actions.change(db, acct, s.WorkflowControl(
+                account_id=acct.id, plan_id=plan.id, version=plan.version, rule_id=run.rule_id,
+                approved_version=plan.approved_version, control="pause_add",
+                control_seq=workflow_actions.control(db, plan).sequence, idempotency_key="pause-reprice"))
+    if termination == "paused_reprice":
+        tick("1.09700")
+        cancellation, _ = roundtrip(database, account_id, terminal)
+        assert cancellation["payload"]["action"] == "cancel"
+        assert cancellation["payload"]["ticket"] == original.result["order"]["ticket"]
+        assert not tick("1.09700").get("command")
+        with database.begin() as db:
+            assert db.get(m.Plan, q.plan_id).state == "active"
+        terminal.close()
+        return
     with database.begin() as db:
         acct = service.account(db, account_id)
         plan = db.get(m.Plan, q.plan_id)
