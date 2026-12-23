@@ -723,6 +723,7 @@
 .holding-list button+button { border-top:1px solid var(--line); }
 .holding-list button[aria-pressed=true] svg { color:var(--accent); }
 .holding-list span { min-width:0; white-space:normal; }
+.holding-list strong .holding-volume { display:inline-block; max-width:100%; }
 .holding-list button span:last-child { flex-shrink:0; max-width:50%; margin-left:auto; text-align:end; font-variant-numeric:tabular-nums; }
 .holding-list small { display:block; color:var(--muted); margin-top:3px; }
 @container (max-width: 16em) {
