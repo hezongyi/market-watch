@@ -42,8 +42,8 @@ let freshHoldings = false;
 let savedPlan;
 let savedVersion = 1;
 const savedPlanBody = () => ({
-  id: 'plan-entry', version: savedVersion, approved_version: null, digest: 'a'.repeat(64),
-  state: 'draft', commands: [], timeline: [], conditions: [], spec: savedPlan?.spec,
+  id: 'plan-entry', version: savedVersion, approved_version: savedPlan?.approved_version ?? null, digest: 'a'.repeat(64),
+  state: savedPlan?.state ?? 'draft', approved_spec: savedPlan?.approved_version ? savedPlan.spec : undefined, commands: [], timeline: [], conditions: [], spec: savedPlan?.spec,
   ...(process.env.MOBILE_ALLOCATION_ONLY ? {allocation:{count:3,completed:1,reserved:1,conditions:5,
     baseline:'0.70',confirmed:'0.23',pending:'0',remaining:'0.47',other_closed:'0',verified:true,
     members:[{ticket:'10',position_id:'a',baseline:'0.30',confirmed:'0.10',remaining:'0.20',pending:'0',
@@ -121,9 +121,10 @@ const server = http.createServer(async (req, res) => {
       rows:[{lots:'0.02',price:'1.101',sl:'1.098',before:{giveback:'6'},after:{average:'1.100',lots:'0.03',giveback:'12',risk:'11',after:'-6',stopped:'-11'},remaining:'19'}]});
   }
   if (url.pathname === '/api/trading/preview-entry') {
+    const activation = savedPlan.spec.steps[0].condition?.capture && !process.env.MOBILE_PROTECTION_REOPEN ? {enabled:true,token:'review',expires:Date.now()+300000} : undefined;
     if (savedPlan.spec.split_entry) return json({issues: [], version:1, digest:'a'.repeat(64),
       split_budget:{status:'estimated', initial_risk_usd:'11.50', account_risk_usd:'25.50', margin:'50', currency:'USD'}});
-    return json({plan_id:'plan-entry', issues: [], version: 1, approved_version: null, digest: 'a'.repeat(64),
+    return json({activation,plan_id:'plan-entry', issues: [], version: 1, approved_version: null, digest: 'a'.repeat(64),
       ...(process.env.MOBILE_PROTECTION_REOPEN==='shared'?{exit_queue:{maximum:2,remaining_portions:2,
         rules:[{step_id:'profit',targets:1,ahead:1,commands:1,seconds:30,default_seconds:30,
           suggested_seconds:30,source:'composite',max_spread:'0.1',max_deviation:'0.2'}]}}:{}),
@@ -140,8 +141,9 @@ const server = http.createServer(async (req, res) => {
       alias: step.intent.position_step ?? step.trigger, state: 'waiting', side: 'Bid', comparison: '≥', level: '1.10100'}));
     return json({...savedPlanBody(), issues: [], holdings, steps, immediate: [], review_digest: 'c'.repeat(64)});
   }
-  if (url.pathname === '/api/trading/approve-entry' || url.pathname === '/api/trading/control') {
-    const start = url.pathname.endsWith('/control');
+  if (url.pathname.endsWith('/approve-and-start') || url.pathname === '/api/trading/approve-entry' || url.pathname === '/api/trading/control') {
+    const start = url.pathname.endsWith('/control') || url.pathname.endsWith('/approve-and-start');
+    if (url.pathname.endsWith('/approve-and-start')) {savedPlan.state='active';savedPlan.approved_version=1;}
     return json({...savedPlanBody(), approved_version: 1, approved_spec: savedPlan.spec,
       state: start ? 'active' : 'approved',
       entry_preparation: {mode: savedPlan.spec.split_entry ? 'split' : savedPlan.spec.steps[0].condition?.capture ? 'capture' : 'pending',
@@ -880,11 +882,17 @@ const server = http.createServer(async (req, res) => {
     await expect(editor).toContainText('参考柱收盘');
     await expect(editor).toContainText('剩余 24 小时');
     assert.equal(savedPlan.spec.steps[0].condition.capture.revision_id, 'approved-source');
-    await editor.getByRole('button', {name: '批准计划', exact: true}).click();
-    await editor.getByRole('button', {name: '启动值守', exact: true}).click();
-    await expect(editor).toContainText('值守已启动');
-    await back();
+    await expect(editor.getByRole('button',{name:'仅批准',exact:true})).toBeVisible();
+    await editor.getByRole('button',{name:'批准并启动值守',exact:true}).click();
     await expect(editor).toHaveCount(0);
+    const starts=requests.filter(r=>r.path.endsWith('/approve-and-start'));
+    assert.equal(starts.length,1);
+    assert.equal(starts[0].body.token,'review');
+    assert(starts[0].body.idempotency_key);
+    await expect(page).toHaveURL(/trading\/plan\/demo-entry\/plan-entry/);
+    await expect(page.getByText('交易思路与版本',{exact:true}).first()).toBeVisible();
+    await back();
+    await expect(plansTab).toBeVisible();
 
     // A management-only draft is saved before linking any holding.
     const holding = {status: 'position', ticket: 'fixture-holding', symbol: 'EURUSD', order_type: 'buy',

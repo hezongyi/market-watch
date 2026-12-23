@@ -2880,7 +2880,7 @@ const server = http.createServer(async (req, res) => {
   const sellOrder = {...account.snapshot.orders[0], ticket:'sell-fixture', symbol:'SILVER', order_type:'sell', lots:'0.20300000'};
   account.snapshot.instruments.push({symbol:'SILVER',lot_step:'0.001',tick_size:'0.001'});
   account.snapshot.orders.push(sellOrder);
-  await pull();
+  await settle(); await refreshAccountRead();
   const sellRow = trade.getByRole('button',{name:/SILVER.*sell 0[.]203/});
   await expect(sellRow).toHaveAccessibleName(/当前价 —/);
   sellOrder.valuation = {bid:'1.091',ask:'1.098',tick_size:'0.001',observed_at:Date.now()};

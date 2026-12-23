@@ -905,8 +905,11 @@ def test_cancel_rejection_before_fill_snapshot(database, account_id, tmp_path):
             cancel = bridge.dispatch(db,acct,1)
             assert cancel["payload"]["action"]=="cancel"
             cmd=db.get(m.Command,cancel["command_id"])
-            cmd.state="rejected"
-            cmd.updated_at=now_ms()
+            rejection = s.Receipt(command_id=cmd.id, state="rejected",
+                                  evidence={"reason": "ticket already filled"})
+            bridge.receipt(db, acct, 1, rejection)
+            bridge.receipt(db, acct, 1, rejection)
+            assert cmd.state == "rejected"
             db.flush()
             management.tick(db,acct)
             row=db.get(m.Plan,draft["id"])

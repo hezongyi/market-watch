@@ -363,3 +363,34 @@ def test_exposure_requires_verified_snapshot():
     )
     order["sl"] = "0"
     assert workflow.risk_view(acct, 0, True, {}, [], [order])["reserved_usd"] is None
+
+
+def test_five_second_stall_and_lost_wakeup(monkeypatch):
+    """No input notifications. A stalled peer must not consume the scan budget."""
+    from threading import Event
+    from time import monotonic, sleep
+
+    from alerts.publication_wakeup import PublicationWakeup
+    from alerts.trading import worker
+
+    stop = Event()
+    slow_started = Event()
+    samples = []
+
+    def evaluate(ident, sample):
+        if ident == "slow":
+            slow_started.set()
+            sleep(5)
+            stop.set()
+        else:
+            slow_started.wait(1)
+            samples.append(monotonic())
+
+    monkeypatch.setattr(worker, "active_accounts", lambda: ["slow", "normal"])
+    monkeypatch.setattr(worker, "evaluate", evaluate)
+    monkeypatch.setattr(PublicationWakeup, "prepare", lambda self: None)
+    start = monotonic()
+    worker.loop(stop)
+    assert len(samples) >= 3
+    assert samples[0] - start < 2
+    assert max(b - a for a, b in zip(samples, samples[1:])) < 2
