@@ -121,10 +121,10 @@ function AnchorPreview({ bars, selected, points, symbol, timeframe }: Props) {
 
 export default function PlanCandleChart(props: Props) {
   const [full, setFull] = useState(false);
-  return <div className="plan-candle-chart" data-base-ui-swipe-ignore style={{position:"relative"}}>
+  return <div className="plan-candle-chart" data-base-ui-swipe-ignore style={{position:"relative",display:"block",background:"var(--background)"}}>
     {full ? <FullChart {...props}/> : <AnchorPreview {...props}/>}
     <button type="button" onClick={() => setFull(!full)}
-      className="absolute top-1 right-2 rounded-full bg-background px-3 py-1 text-xs text-foreground shadow-sm">
+      style={{position:"absolute",top:4,right:8,width:"auto",height:30,minHeight:0,padding:"0 10px",borderRadius:16,fontSize:12}}>
       {full ? "简洁图" : "完整图"}
     </button>
   </div>;
