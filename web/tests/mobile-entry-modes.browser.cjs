@@ -732,10 +732,15 @@ const server = http.createServer(async (req, res) => {
         const picker = dialog();
         const chart = picker.locator('.plan-candle-chart [data-ready="true"]');
         await expect(chart).toBeVisible({timeout:15000});
+        await expect(chart.locator("[data-bar]").first()).toBeVisible();
         await picker.getByRole('button', {name:'上一根'}).click();
         await picker.getByRole('button', {name:'确认锚点 1'}).click();
         await picker.getByRole('button', {name:'下一根'}).click();
         await picker.getByRole('button', {name:'确认锚点 2'}).click();
+        await expect(chart.locator("circle")).toHaveCount(2);
+        await picker.getByRole("button", {name:"完整图"}).click();
+        await picker.getByRole("button", {name:"简洁图"}).click();
+        await expect(chart.locator("circle")).toHaveCount(2);
         await expect(picker.getByText(/终点 · .*1.10500/)).toBeVisible();
         await picker.getByRole('button', {name:'使用这条线'}).click();
         await expect(editor.getByRole('button', {name:'查看或修改趋势线'})).toBeVisible();

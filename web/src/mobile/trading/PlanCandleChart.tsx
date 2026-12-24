@@ -13,7 +13,7 @@ type Chart = {
 type Widget = {onChartReady(fn:()=>void):void; activeChart():Chart; remove():void};
 
 // A private widget shares the mobile library but cannot write to the user's chart layout.
-export default function PlanCandleChart({symbol,timeframe,bars,selected,points}:{
+function FullChart({symbol,timeframe,bars,selected,points}:{
   symbol:string; timeframe:string; bars:PlanBar[]; selected:number; points:ExitLinePoint[];
 }) {
   const host=useRef<HTMLDivElement>(null);
@@ -67,8 +67,65 @@ export default function PlanCandleChart({symbol,timeframe,bars,selected,points}:
     if(bars.length>1)void chart.setVisibleRange({from:time(Math.max(0,selected-24)),to:time(Math.min(bars.length-1,selected+8))}).catch(()=>{});
     return ()=>{stale=true;for(const id of ids)chart.removeEntity(id);};
   },[bars,chart,points,selected]);
-  return <div className="plan-candle-chart" data-base-ui-swipe-ignore>
+  return <div style={{height:"100%"}}>
     <div style={{height:"100%"}} ref={host} data-ready={!!chart}/>
     {failed&&<small>图表暂不可用，仍可按确认柱时间和价格定位</small>}
+  </div>;
+}
+
+// Render confirmed bars synchronously even if the WebView cannot initialize a widget.
+type Props = Parameters<typeof FullChart>[0];
+function AnchorPreview({ bars, selected, points, symbol, timeframe }: Props) {
+  const start = Math.max(0, Math.min(selected - 18, bars.length - 27));
+  const visible = bars.slice(start, start + 27);
+  const anchors = points.map(point => ({
+    index: bars.findIndex(bar => bar.start === point.start) - start,
+    price: Number(point.price),
+  })).filter(point => point.index >= -start);
+  const inView = anchors.filter(point => point.index >= 0 && point.index < visible.length);
+  const high = Math.max(...visible.map(bar => +bar.high), ...inView.map(point => point.price));
+  const low = Math.min(...visible.map(bar => +bar.low), ...inView.map(point => point.price));
+  const precision = Math.min(10, Math.max(...visible.flatMap(bar =>
+    [bar.high, bar.low, bar.close].map(value => String(value).split(".")[1]?.length ?? 0))));
+  const x = (index: number) => 10 + index * 10;
+  const y = (price: number) => high === low ? 123 : 36 + 174 * (high - price) / (high - low);
+  const cursor = x(selected - start);
+  return <svg role="img" aria-label={symbol + " " + timeframe + " 已确认 K 线"} data-ready="true"
+    viewBox="0 0 360 228" width="100%" height="100%" style={{display:"block"}}>
+    <text x="8" y="19" fill="currentColor" fontSize="13">{symbol} · {timeframe}</text>
+    {(high === low ? [0] : [0,1,2,3,4]).map(i => {
+      const price = high - (high - low) * i / 4;
+      return <g key={i}>
+        <path d={`M0 ${y(price)}H274`} stroke="currentColor" opacity=".1"/>
+        <text x="353" y={y(price)+4} textAnchor="end" fill="currentColor" fontSize="11">{price.toFixed(precision)}</text>
+      </g>;
+    })}
+    <rect x={cursor-5} y="25" width="10" height="195" fill="#3984ff" opacity=".22"/>
+    <path d={`M${cursor} 25v195`} stroke="#3984ff" strokeDasharray="3 2"/>
+    {visible.map((bar,i) => {
+      const color = +bar.close >= +bar.open ? "#009688" : "#ef4444";
+      return <g key={bar.start} data-bar={bar.start}>
+        <line x1={x(i)} x2={x(i)} y1={y(+bar.high)} y2={y(+bar.low)} stroke={color}/>
+        <rect x={x(i)-3.5} y={y(Math.max(+bar.open,+bar.close))} width="7"
+          height={Math.max(1,Math.abs(y(+bar.open)-y(+bar.close)))} fill={color}/>
+      </g>;
+    })}
+    <svg y="25" width="274" height="200" overflow="hidden">
+      {anchors.length === 2 && <line x1={x(anchors[0].index)} y1={y(anchors[0].price)-25}
+        x2={x(anchors[1].index)} y2={y(anchors[1].price)-25} stroke="#3984ff" strokeWidth="2"/>}
+      {inView.map(point => <circle key={point.index} cx={x(point.index)} cy={y(point.price)-25}
+        r="4" fill="#2563eb" stroke="white" strokeWidth="1.5"/>)}
+    </svg>
+  </svg>;
+}
+
+export default function PlanCandleChart(props: Props) {
+  const [full, setFull] = useState(false);
+  return <div className="plan-candle-chart" data-base-ui-swipe-ignore style={{position:"relative"}}>
+    {full ? <FullChart {...props}/> : <AnchorPreview {...props}/>}
+    <button type="button" onClick={() => setFull(!full)}
+      className="absolute top-1 right-2 rounded-full bg-background px-3 py-1 text-xs text-foreground shadow-sm">
+      {full ? "简洁图" : "完整图"}
+    </button>
   </div>;
 }
