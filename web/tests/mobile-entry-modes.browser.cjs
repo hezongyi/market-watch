@@ -197,6 +197,9 @@ const server = http.createServer(async (req, res) => {
 });
 
 (async () => {
+  if (process.env.MOBILE_OFFLINE_RESTART) {
+    assert(fs.existsSync(path.join(dist, 'm/sw.js')), 'Missing m/sw.js. Run node scripts/build-mobile-shell.mjs after build:ui');
+  }
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const browser = await chromium.launch({executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE, args: ['--no-sandbox', '--disable-dev-shm-usage']});
   const context = await browser.newContext({viewport: {width: 375, height: 812}, isMobile: true, hasTouch: true, serviceWorkers: process.env.MOBILE_OFFLINE_RESTART ? 'allow' : 'block'});

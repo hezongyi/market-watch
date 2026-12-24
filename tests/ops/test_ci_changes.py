@@ -134,6 +134,15 @@ class RequiredCheckTests(unittest.TestCase):
             self.assertIn(task, android)
         self.assertIn("npm run test:mobile-smoke", workflow)
 
+    def test_offline_shell_is_built_in_mobile_job(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        web, rest = workflow.split("  mobile_checks:\n", 1)
+        mobile = rest.split("  android_checks:\n", 1)[0]
+        shell = "node scripts/build-mobile-shell.mjs"
+        self.assertNotIn(shell, web.split("  web_checks:\n", 1)[1])
+        self.assertLess(mobile.index("npm run build:ui"), mobile.index(shell))
+        self.assertLess(mobile.index(shell), mobile.index("MOBILE_OFFLINE_RESTART=1"))
+
     def report(self, classification, docs_only, result):
         env = dict(os.environ, CLASSIFICATION_RESULT=classification,
                    DOCS_ONLY=docs_only, CHECK_RESULT=result)

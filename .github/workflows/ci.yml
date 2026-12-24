@@ -181,7 +181,6 @@ jobs:
         run: |
           npm ci
           npm run build:ui
-          node scripts/build-mobile-shell.mjs
 
       - name: Indicator runtime regressions
         working-directory: web
@@ -349,6 +348,10 @@ jobs:
       - name: Mobile entry mode browser checks
         working-directory: web
         run: timeout 15m node tests/mobile-entry-modes.browser.cjs
+
+      - name: Build mobile shell for offline restart
+        working-directory: web
+        run: node scripts/build-mobile-shell.mjs
 
       - name: Mobile offline restart browser check
         working-directory: web
