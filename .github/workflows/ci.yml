@@ -337,15 +337,29 @@ jobs:
           npm ci
           npm run build:ui
 
-      - name: Mobile trading browser regressions
+      - name: Install Chromium for mobile trading checks
         working-directory: web
-        run: |
-          npx playwright install chromium
-          node tests/mobile-trading.browser.cjs
-          node tests/mobile-entry-modes.browser.cjs
-          MOBILE_OFFLINE_RESTART=1 node tests/mobile-entry-modes.browser.cjs
-          MOBILE_REOPEN_ENTRY_ONLY=1 MOBILE_START_RECOVERY=1 node tests/mobile-entry-modes.browser.cjs
-          MOBILE_AMENDMENT_ONLY=1 MOBILE_RENEWAL_ONLY=1 node tests/mobile-trading.browser.cjs
+        run: npx playwright install chromium
+
+      - name: Mobile trading browser acceptance
+        working-directory: web
+        run: timeout 15m node tests/mobile-trading.browser.cjs
+
+      - name: Mobile entry mode browser checks
+        working-directory: web
+        run: timeout 15m node tests/mobile-entry-modes.browser.cjs
+
+      - name: Mobile offline restart browser check
+        working-directory: web
+        run: timeout 15m env MOBILE_OFFLINE_RESTART=1 node tests/mobile-entry-modes.browser.cjs
+
+      - name: Mobile entry recovery browser check
+        working-directory: web
+        run: timeout 15m env MOBILE_REOPEN_ENTRY_ONLY=1 MOBILE_START_RECOVERY=1 node tests/mobile-entry-modes.browser.cjs
+
+      - name: Mobile amendment and renewal browser checks
+        working-directory: web
+        run: timeout 15m env MOBILE_AMENDMENT_ONLY=1 MOBILE_RENEWAL_ONLY=1 node tests/mobile-trading.browser.cjs
 
       - name: Mobile critical flows
         working-directory: web

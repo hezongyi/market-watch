@@ -202,6 +202,16 @@ const server = http.createServer(async (req, res) => {
   const context = await browser.newContext({viewport: {width: 375, height: 812}, isMobile: true, hasTouch: true, serviceWorkers: process.env.MOBILE_OFFLINE_RESTART ? 'allow' : 'block'});
   const page = await context.newPage();
   const errors = [];
+  const waitForServiceWorkerReady = () => page.evaluate(() => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('service worker did not become ready within 15 seconds')), 15000);
+    navigator.serviceWorker.ready.then(() => {
+      clearTimeout(timer);
+      resolve();
+    }, error => {
+      clearTimeout(timer);
+      reject(error);
+    });
+  }));
   page.on('pageerror', error => errors.push(error.message));
   const dialog = () => page.getByRole('dialog').last();
   const editor = page.locator('.plan-entry-page');
@@ -218,7 +228,7 @@ const server = http.createServer(async (req, res) => {
   try {
     await page.goto(`http://127.0.0.1:${server.address().port}/m/trading`);
     if (process.env.MOBILE_OFFLINE_RESTART) {
-      await page.evaluate(() => navigator.serviceWorker.ready);
+      await waitForServiceWorkerReady();
     }
     const overviewTab = page.getByRole('tab', {name: '概览', exact: true});
     const plansTab = page.getByRole('tab', {name: '计划', exact: true});
@@ -246,7 +256,7 @@ const server = http.createServer(async (req, res) => {
         const login = page.getByRole("button", {name:"登录", exact:true});
         const accountLabel = page.locator(".trading-account-login").first();
         const before = requests.length;
-        await page.evaluate(() => navigator.serviceWorker.ready);
+        await waitForServiceWorkerReady();
         for (let attempt = 0; attempt < 3 &&
              !await page.evaluate(() => !!navigator.serviceWorker.controller); attempt++) {
           await page.reload();
