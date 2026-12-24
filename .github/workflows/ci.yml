@@ -181,6 +181,7 @@ jobs:
         run: |
           npm ci
           npm run build:ui
+          node scripts/build-mobile-shell.mjs
 
       - name: Indicator runtime regressions
         working-directory: web
