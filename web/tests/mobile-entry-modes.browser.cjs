@@ -739,6 +739,8 @@ const server = http.createServer(async (req, res) => {
         await picker.getByRole('button', {name:'确认锚点 2'}).click();
         await expect(chart.locator("circle")).toHaveCount(2);
         await picker.getByRole("button", {name:"完整图"}).click();
+        await expect(picker.locator(".plan-candle-chart iframe")).toHaveAttribute("src", /\/sameorigin\.html$/);
+        await expect(picker.locator('.plan-candle-chart [data-ready="true"]')).toBeVisible({timeout:15000});
         await picker.getByRole("button", {name:"简洁图"}).click();
         await expect(chart.locator("circle")).toHaveCount(2);
         await expect(picker.getByText(/终点 · .*1.10500/)).toBeVisible();

@@ -33,6 +33,8 @@ function FullChart({symbol,timeframe,bars,selected,points}:{
         container:host.current,library_path:runtime.MW_CHART_LIBRARY_PATH||"/charting_library/",
         autosize:true, symbol, interval:resolution, locale:"zh",timezone:"Asia/Shanghai",
         theme:host.current.closest('[data-theme="dark"]')?"dark":"light",
+        // Match the mobile chart bootstrap. Android WebView rejects blob: subframes.
+        enabled_features:["iframe_loading_same_origin"],
         disabled_features:["header_widget","left_toolbar","timeframes_toolbar","control_bar","context_menus",
           "use_localstorage_for_settings","save_chart_properties_to_local_storage","create_volume_indicator_by_default"],
         datafeed:{
