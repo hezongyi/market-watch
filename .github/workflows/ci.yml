@@ -162,9 +162,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
-    # Checkout/network time counts toward this budget too; a slow fetch must
-    # leave enough time for the build and complete browser regressions.
-    timeout-minutes: 30
+    # Checkout/network time counts toward this budget too. The browser
+    # regression collection needs the same headroom as the backend suite.
+    timeout-minutes: 60
     steps:
       - name: Check out source
         uses: actions/checkout@v4
