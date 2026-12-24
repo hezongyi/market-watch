@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { prepareChart } from "../../runtime/chart";
 import type { ExitLinePoint } from "./trading";
 
@@ -19,7 +19,8 @@ function FullChart({symbol,timeframe,bars,selected,points}:{
   const host=useRef<HTMLDivElement>(null);
   const [chart,setChart]=useState<Chart>();
   const [failed,setFailed]=useState(false);
-  useEffect(()=>{
+  const liveChart = useRef<Chart | null>(null);
+  useLayoutEffect(()=>{
     let disposed=false, widget:Widget|undefined;
     const resolution=({M1:"1",H1:"60",H4:"240",D1:"1D"} as Record<string,string>)[timeframe];
     const data=bars.map(b=>({time:b.start,open:+b.open,high:+b.high,low:+b.low,close:+b.close}));
@@ -50,16 +51,29 @@ function FullChart({symbol,timeframe,bars,selected,points}:{
           subscribeBars:()=>{}, unsubscribeBars:()=>{}, searchSymbols:(_:string,_a:string,_b:string,cb:(rows:[])=>void)=>cb([]),
         }
       });
-      widget.onChartReady(()=>{if(!disposed)setChart(widget!.activeChart());});
+      widget.onChartReady(()=>{
+        if(disposed)return;
+        liveChart.current = widget!.activeChart();
+        setChart(liveChart.current);
+      });
     }).catch(()=>{if(!disposed)setFailed(true);});
-    return ()=>{disposed=true;widget?.remove();};
+    return ()=>{
+      // Release the widget before React detaches its iframe. It owns all remaining shapes.
+      disposed=true;
+      liveChart.current=null;
+      try { widget?.remove(); } catch { console.warn("Anchor chart cleanup failed"); }
+    };
   },[bars,symbol,timeframe]);
   useEffect(()=>{
-    if(!chart || !bars[selected])return;
+    if(!chart || chart!==liveChart.current || !bars[selected])return;
     let stale=false;
     const ids:string[]=[];
     const options={lock:true,disableSelection:true,disableSave:true,disableUndo:true};
-    const track=(id:string)=>{if(stale)chart.removeEntity(id);else ids.push(id);};
+    const remove=(id:string)=>{
+      if(liveChart.current!==chart)return;
+      try { chart.removeEntity(id); } catch { console.warn("Anchor marker cleanup failed"); }
+    };
+    const track=(id:string)=>{if(stale)remove(id);else ids.push(id);};
     const time=(i:number)=>bars[i].start/1000;
     void chart.createShape({time:time(selected)},{...options,shape:"vertical_line",overrides:{linecolor:"#3b82f6"}})
       .then(track).catch(()=>{if(!stale)setFailed(true);});
@@ -67,7 +81,7 @@ function FullChart({symbol,timeframe,bars,selected,points}:{
       {...options,shape:"trend_line",overrides:{extendRight:true,linecolor:"#2563eb",linewidth:2}})
       .then(track).catch(()=>{if(!stale)setFailed(true);});
     if(bars.length>1)void chart.setVisibleRange({from:time(Math.max(0,selected-24)),to:time(Math.min(bars.length-1,selected+8))}).catch(()=>{});
-    return ()=>{stale=true;for(const id of ids)chart.removeEntity(id);};
+    return ()=>{stale=true;for(const id of ids)remove(id);};
   },[bars,chart,points,selected]);
   return <div style={{height:"100%"}}>
     <div style={{height:"100%"}} ref={host} data-ready={!!chart}/>

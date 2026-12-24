@@ -688,6 +688,8 @@ const server = http.createServer(async (req, res) => {
             await slider.press('Home');
             await expect(line.locator('.plan-candle-chart [data-ready="true"]')).toBeVisible();
           }
+          await line.getByRole("button",{name:"完整图"}).click();
+          await expect(line.locator('.plan-candle-chart [data-ready="true"]')).toBeVisible({timeout:15000});
           await line.getByRole('button',{name:'确认锚点 1'}).click();
           if(longLine){
             await slider.press('End');
