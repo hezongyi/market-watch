@@ -82,8 +82,15 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/trading/accounts/summary') return json({items: [{...account, plans: []}]});
   if (url.pathname === '/api/trading/state' || url.pathname === '/api/trading/overview') return json(account);
   if (url.pathname === '/api/market-data/composites/exit-fixture/chart') {
-    const step = 4 * 3600000;
+    const daily=url.searchParams.get('timeframe')==='D1';
+    const step = (daily?24:4) * 3600000;
     const boundary = Math.floor(now / step) * step;
+    if(daily){
+      // New York 17:00 moves from 22 to 21 UTC across the spring weekend.
+      const starts=["2026-03-04T22:00Z","2026-03-05T22:00Z","2026-03-08T21:00Z","2026-03-10T21:00Z"];
+      return json({bars:starts.map((stamp,i)=>({start:Date.parse(stamp),end:Date.parse(stamp)+step,
+        open:"1.09900",high:(1.102+i*.001).toFixed(5),low:"1.09600",close:"1.10200",source_confirmed:true}))});
+    }
     if (process.env.MOBILE_LONG_LINE_ONLY === '1') {
       const before = Number(url.searchParams.get('before'));
       const bars=Array.from({length:520},(_,i)=>{
@@ -688,8 +695,13 @@ const server = http.createServer(async (req, res) => {
             await slider.press('Home');
             await expect(line.locator('.plan-candle-chart [data-ready="true"]')).toBeVisible();
           }
-          await line.getByRole("button",{name:"完整图"}).click();
+          if(!longLine){
+            await line.getByRole("button",{name:"D1",exact:true}).click();
+            await expect(line.locator(".plan-candle-chart iframe")).toBeVisible();
+            await expect(line.getByRole("button",{name:"使用这条线"})).toBeDisabled();
+          }
           await expect(line.locator('.plan-candle-chart [data-ready="true"]')).toBeVisible({timeout:15000});
+          if(!longLine)await slider.press('Home');
           await line.getByRole('button',{name:'确认锚点 1'}).click();
           if(longLine){
             await slider.press('End');
@@ -702,6 +714,12 @@ const server = http.createServer(async (req, res) => {
             await expect(line.locator('.plan-candle-chart')).toBeInViewport({ratio:0.98});
             await expect(line.getByRole('button',{name:'使用这条线'})).toBeInViewport({ratio:0.98});
             await page.screenshot({path:'/tmp/mw-long-line-320.png'});
+          }
+          if(!longLine){
+            await expect(line.getByText("最新收盘线值 · 1.105")).toBeVisible();
+            await line.getByRole('button',{name:'简洁图'}).click();
+            const projected=Number(await line.locator('[data-trend-end]').getAttribute('data-trend-end'));
+            assert(Math.abs(projected-1.105)<1e-10);
           }
           await line.getByRole('button',{name:'使用这条线'}).click();
           if(longLine){
@@ -723,6 +741,9 @@ const server = http.createServer(async (req, res) => {
             console.log('520-bar trend, weekend gap, large font and cancel edit passed');
             return;
           }
+          assert.equal(entry.condition.signal.timeframe,'D1');
+          assert.deepEqual(entry.condition.signal.points.map(p=>p.start),
+            [Date.parse("2026-03-04T22:00Z"),Date.parse("2026-03-05T22:00Z")]);
           assert.equal(entry.intent.order_type,'sell');
           continue;
         }
@@ -734,11 +755,21 @@ const server = http.createServer(async (req, res) => {
         const picker = dialog();
         const chart = picker.locator('.plan-candle-chart [data-ready="true"]');
         await expect(chart).toBeVisible({timeout:15000});
-        await expect(chart.locator("[data-bar]").first()).toBeVisible();
+        await expect(picker.locator(".plan-candle-chart iframe")).toBeVisible();
+        await picker.getByRole("button",{name:"简洁图"}).click();
+        await expect(chart.locator("[data-bar]")).toHaveCount(27);
+        await picker.getByRole("button",{name:"放大 K 线"}).click();
+        await expect(chart.locator("[data-bar]")).toHaveCount(17);
+        await picker.getByRole("button",{name:"缩小 K 线"}).click();
+        await expect(chart.locator("[data-bar]")).toHaveCount(27);
         await picker.getByRole('button', {name:'上一根'}).click();
         await picker.getByRole('button', {name:'确认锚点 1'}).click();
         await picker.getByRole('button', {name:'下一根'}).click();
         await picker.getByRole('button', {name:'确认锚点 2'}).click();
+        await expect(chart.locator("circle")).toHaveCount(2);
+        await picker.getByRole("button",{name:"D1",exact:true}).click();
+        await expect(picker.getByRole("button",{name:"使用这条线"})).toBeDisabled();
+        await picker.getByRole("button",{name:"H4",exact:true}).click();
         await expect(chart.locator("circle")).toHaveCount(2);
         await picker.getByRole("button", {name:"完整图"}).click();
         await expect(picker.locator(".plan-candle-chart iframe")).toHaveAttribute("src", /\/sameorigin\.html$/);

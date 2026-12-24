@@ -983,3 +983,47 @@
   font-size:min(1.285714rem, 7vw);
   text-wrap:balance;
 }
+
+.exit-line-picker .anchor-toolbar,
+.exit-line-picker .anchor-toolbar > div {
+  display:flex;
+  align-items:center;
+  gap:4px;
+}
+.exit-line-picker .anchor-toolbar {
+  flex:none;
+  justify-content:space-between;
+  padding-bottom:8px;
+}
+.exit-line-picker .anchor-toolbar button,
+.exit-line-picker .anchor-zoom button {
+  border:0;
+  width:auto;
+  min-width:38px;
+  min-height:34px;
+  padding:0 9px;
+  border-radius:10px;
+  font-size:14px;
+  color:inherit;
+  background:color-mix(in srgb,currentColor 6%,transparent);
+}
+.exit-line-picker .anchor-toolbar [aria-pressed=true] {
+  background:#3168dc;
+  color:white;
+}
+.exit-line-picker .anchor-price {
+  display:block;
+  padding-top:6px;
+  font-size:14px;
+  line-height:20px;
+  font-variant-numeric:tabular-nums;
+}
+.exit-line-picker .anchor-zoom {
+  position:absolute;
+  top:0;
+  right:4px;
+  display:flex;
+  gap:4px;
+}
+.exit-line-picker .anchor-zoom button { font-size:20px; }
+.exit-line-picker .anchor-zoom button:disabled { opacity:.35; }

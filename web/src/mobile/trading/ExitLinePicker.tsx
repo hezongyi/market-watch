@@ -7,11 +7,30 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import type { ExitLinePoint, CaptureSource } from "./trading";
 
-import PlanCandleChart, { type PlanBar as Bar } from "./PlanCandleChart";
+import PlanCandleChart, { trendAt, type PlanBar as Bar } from "./PlanCandleChart";
 type Props = { symbol: string; side: string; candle: CaptureSource & { timeframe:string };
-  value: ExitLinePoint[]; single?: boolean; close(): void; apply(points: ExitLinePoint[]): void };
+  value: ExitLinePoint[]; single?: boolean; close(): void; frames?: string[]; apply(points: ExitLinePoint[], timeframe:string): void };
 
-export default function ExitLinePicker({ symbol, side, candle, value, single=false, close, apply }: Props) {
+export default function ExitLinePicker(props: Props) {
+  const {symbol, single, close, candle, frames=["H4","D1"]} = props;
+  const [frame, setFrame] = useState(candle.timeframe);
+  const drafts = useRef<Record<string,ExitLinePoint[]>>({[candle.timeframe]:props.value});
+  const [full,setFull] = useState(true);
+  return <MobileSheet title={`${symbol} · ${frame} ${single ? "图表取价" : "趋势线"}`} className="exit-line-picker" fullHeight close={close}>
+    <div className="anchor-toolbar">
+      <div role="group" aria-label="图表周期">
+        {frames.map(v=><button key={v} type="button" aria-pressed={v===frame} onClick={()=>setFrame(v)}>{v}</button>)}
+      </div>
+      <button type="button" onClick={()=>setFull(!full)}>{full?"简洁图":"完整图"}</button>
+    </div>
+    <PickerSession key={frame} {...props} candle={{...candle,timeframe:frame}}
+      value={drafts.current[frame]??[]} remember={points=>{drafts.current[frame]=points;}}
+      full={full} fallback={()=>setFull(false)}/>
+  </MobileSheet>;
+}
+
+function PickerSession({ symbol, side, candle, value, single=false, close, apply, remember, full, fallback }:
+  Props & {remember(points:ExitLinePoint[]):void; full:boolean; fallback():void}) {
   const [bars, setBars] = useState<Bar[]>([]);
   const [error, setError] = useState("");
   const [anchor,setAnchor]=useState<0|1>(0);
@@ -23,8 +42,8 @@ export default function ExitLinePicker({ symbol, side, candle, value, single=fal
   useEffect(()=>stop,[]);
   const [selected, setSelected] = useState(0);
   const [points, setPoints] = useState<ExitLinePoint[]>(value);
-  const [field, setField] = useState<ExitLinePoint["field"]>(side === "sell" ? "high" : "low");
-  const [price, setPrice] = useState("");
+  const [field, setField] = useState<ExitLinePoint["field"]>(value[0]?.field ?? (side === "sell" ? "high" : "low"));
+  const [price, setPrice] = useState(value[0]?.price ?? "");
   const bar = bars[selected];
 
   useEffect(() => {
@@ -67,8 +86,11 @@ export default function ExitLinePicker({ symbol, side, candle, value, single=fal
     } catch(reason){setNotice(errorMessage(reason));}
     finally {setLoading(false);}
   }
-  const [a,b]=points.map(point=>bars.findIndex(row=>row.start===point.start));
-  const line=a>=0 && b>a ? +points[0].price + (+points[1].price - +points[0].price)*(bars.length-1-a)/(b-a) : undefined;
+  const matches = points.every(point=>{
+    const row=bars.find(item=>item.start===point.start);
+    return row && (point.field==="price" || Number(row[point.field])===Number(point.price));
+  });
+  const line=matches ? trendAt(bars,points,bars.length-1) : undefined;
   function move(delta:number) {
     setSelected(i=>Math.max(0,Math.min(i+delta,bars.length-1)));
   }
@@ -86,12 +108,14 @@ export default function ExitLinePicker({ symbol, side, candle, value, single=fal
         || points.some((point, i) => i !== index && point.start === bar.start)) return;
     const next = [...points];
     next[index] = {start:bar.start, field, price:pointPrice};
-    setPoints(next);
+    setPoints(next);remember(next);
     if(!index && !points[1]){setAnchor(1);move(1);}
   }
 
-  return <MobileSheet title={`${symbol} · ${candle.timeframe} ${single ? "图表取价" : "趋势线"}`} className="exit-line-picker" fullHeight close={close}>
-      {bar && !error && <PlanCandleChart key={bars[0].start} symbol={symbol} timeframe={candle.timeframe} bars={bars} selected={selected} points={points}/>}
+  return <>
+      {bar && !error && <PlanCandleChart full={full} fallback={fallback} key={bars[0].start} symbol={symbol} timeframe={candle.timeframe} bars={bars} selected={selected} points={matches?points:[]}/>}
+      {!single && bar && <small className="anchor-price">{!matches ? "行情已变化，请重新确认锚点" :
+        line!==undefined ? "最新收盘线值 · "+Number(line.toFixed(8)) : "请选择锚点 "+(anchor+1)}</small>}
       <div className="exit-line-controls">
         {error ? <p role="alert">{error}</p> : !bar ? <p>读取确认行情…</p> : <>
           {!single && <div className="trading-field-pair">{([0,1] as const).map(i=>
@@ -114,7 +138,7 @@ export default function ExitLinePicker({ symbol, side, candle, value, single=fal
           <Button type="button" variant="outline" disabled={!(Number(pointPrice)>0) ||
             (anchor===1? !points[0] || bar.start<=points[0].start : !!points[1] && bar.start>=points[1].start)}
             onClick={()=>setPoint(anchor)}>确认锚点 {anchor+1}</Button>
-          {line!==undefined && <small>最新收盘线值 · {Number(line.toFixed(8))}</small>}
+
           {points.map((point,index)=><small key={index}>{index ? "终点" : "起点"} · {displayTime(point.start)} · {point.price}</small>)}
           </>}
         </>}
@@ -122,8 +146,8 @@ export default function ExitLinePicker({ symbol, side, candle, value, single=fal
       <div className="trading-field-pair mobile-sheet-actions">
         <Button type="button" variant="outline" onClick={close}>返回</Button>
         <Button type="button" disabled={single ? !bar || !(Number(pointPrice) > 0) || !!error : line===undefined || line<=0 || !!error}
-          onClick={()=>single ? apply([{start:bar!.start,field,price:pointPrice!}])
-            : apply([...points].sort((a,b)=>a.start-b.start))}>{single ? "使用此价格" : "使用这条线"}</Button>
+          onClick={()=>single ? apply([{start:bar!.start,field,price:pointPrice!}],candle.timeframe)
+            : apply([...points].sort((a,b)=>a.start-b.start),candle.timeframe)}>{single ? "使用此价格" : "使用这条线"}</Button>
       </div>
-  </MobileSheet>;
+  </>;
 }

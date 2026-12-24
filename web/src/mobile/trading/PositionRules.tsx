@@ -368,7 +368,7 @@ export default function PositionRules({rules, change, disabled, fixed=false, mod
         </div>
         {drawing===i && candle && <ExitLinePicker symbol={context?.symbol ?? ""} side={context?.side ?? ""}
           candle={candle} value={trigger.points ?? []} close={()=>setDrawing(undefined)}
-          apply={points=>{update({managed_exit:{...trigger,points}});setDrawing(undefined);}} />}
+          apply={(points,frame)=>{update({managed_exit:{...trigger,candle:{...candle,timeframe:frame as "H4"|"D1"},points}});setDrawing(undefined);}} />}
         {typeof drawing==="object" && drawing.type==="level" && drawing.index===i && context?.source && <ExitLinePicker
           symbol={context.symbol ?? ""} side={context.side ?? ""} candle={{...context.source,timeframe:"H4"}} value={[]}
           single close={()=>setDrawing(undefined)} apply={points=>{update({value:points[0]?.price ?? ""});setDrawing(undefined);}} />}
