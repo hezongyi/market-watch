@@ -2,6 +2,17 @@
 
 本指南用于把一个新的 Dukascopy MT4 模拟或实盘账户接入 Market Watch。每个券商账户使用独立的 MT4 portable 安装、终端任务、EA 绑定、桥接令牌和执行 journal。模拟与实盘隔离。实盘查看连接可以先完成，交易许可保持关闭。
 
+## 开发实例的 Windows 主机
+
+从 Ubuntu 使用 `ssh win-think`。2026-12-24 核验的局域网地址为 `192.168.7.19`，操作前用 `ssh -G win-think` 核对当前地址，并核实任务可执行路径与账户绑定。
+
+| 环境 | MT4 终端任务 | 桥接任务 |
+| --- | --- | --- |
+| 模拟 | MarketWatch-MT4-Demo-20261206 | MarketWatch-MT4-Bridge-20261206 |
+| 实盘 | MarketWatch-MT4-Live | MarketWatch-MT4-Live-Bridge |
+
+长期值守的终端与桥接任务都应核对 `Settings.ExecutionTimeLimit`，设为 `PT0S`（无限时）。默认 `PT72H` 可在运行三天后停止终端。若桥接反复握手但快照过期，先核对终端进程、任务上次启动时间和终端日志。确认身份、持仓和未决命令后，仅启动已停止且无对应进程的任务。用同一连接代次内持续递增的后端 sequence 和新鲜的 captured_at 验收。
+
 ## 接入顺序
 
 ### 1. 核对账户身份
