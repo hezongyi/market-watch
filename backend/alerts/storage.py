@@ -1166,6 +1166,14 @@ def bootstrap(db_engine=engine):
             _bootstrap_history_modes(connection)
             _bootstrap_artifact_sharing(connection)
         with sessionmaker(bind=connection).begin() as db:
+            from .trading.workflow_actions import MINIMUM_FORMAT_KEY, WORKFLOW_FORMAT
+            # Upgrade pre-marker bk70 stores once, including existing controlled plans.
+            # Never recreate a lost version floor on subsequent service restarts.
+            migration = "oms.workflow_format_initialized"
+            if not db.get(Preference, migration):
+                if not db.get(Preference, MINIMUM_FORMAT_KEY):
+                    db.add(Preference(key=MINIMUM_FORMAT_KEY, value={"minimum": WORKFLOW_FORMAT}))
+                db.add(Preference(key=migration, value={"completed": True}))
             if not db.get(Preference, "auth.admin"):
                 db.add(Preference(key="auth.admin", value={}))
             for name, label, calendar, precision in [

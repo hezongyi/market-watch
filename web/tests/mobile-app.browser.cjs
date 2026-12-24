@@ -113,7 +113,7 @@ const server=http.createServer(async(req,res)=>{
    checks.push('real native layout and RSI parameter restore from IDB');
    await page.evaluate(()=>navigator.serviceWorker.ready);
    await page.getByRole('link', { name: '更多', exact: true }).click();
-   await page.getByRole('link',{name:'数据',exact:true}).click();
+   await page.getByRole('link',{name:'数据管理，自建行情与来源',exact:true}).click();
    await expect(page).toHaveURL(/\/m\/data$/);
    await expect(page.getByText('还没有自建行情',{exact:true})).toBeVisible();
    await context.setOffline(true);await page.reload();
@@ -123,12 +123,23 @@ const server=http.createServer(async(req,res)=>{
    await page.evaluate(()=>window.dispatchEvent(new Event('mw-session-expired')));
    await expect(page.getByLabel('密码',{exact:true})).toBeVisible();assert.equal(await page.locator('.mobile-chart-canvas iframe').count(),0);checks.push('explicit session expiry disposes widget and prompts login');
    await page.getByLabel('密码',{exact:true}).fill('unsent-input');shellRevision=1;
-   await page.evaluate(async()=>{const registration=await navigator.serviceWorker.getRegistration('/m/');await registration.update();});
-   await expect.poll(()=>page.evaluate(async()=>Boolean((await navigator.serviceWorker.getRegistration('/m/')).waiting))).toBe(true);
+   // The shell now claims clients immediately. Require a different activated worker.
+   await page.evaluate(async()=>{
+     const previous=navigator.serviceWorker.controller;
+     const registration=await navigator.serviceWorker.getRegistration('/m/');
+     const claimed=new Promise((resolve,reject)=>{
+       const timer=setTimeout(()=>reject(Error("new shell did not claim the page")),15000);
+       navigator.serviceWorker.addEventListener('controllerchange',()=>{
+         clearTimeout(timer);
+         if(navigator.serviceWorker.controller===previous)reject(Error("old worker still controls the page"));
+         else resolve();
+       },{once:true});
+     });
+     await registration.update();
+     await claimed;
+   });
+   await expect.poll(()=>page.evaluate(()=>navigator.serviceWorker.controller?.state)).toBe('activated');
    await expect(page.locator('.mobile-update')).toHaveCount(0);
-   // Controller activation must not reload a login form with unsubmitted input.
-   await page.evaluate(async()=>{(await navigator.serviceWorker.getRegistration('/m/')).waiting.postMessage({type:'activate'});});
-   await expect.poll(()=>page.evaluate(async()=>navigator.serviceWorker.controller?.state)).toBe('activated');
    await page.waitForTimeout(250);await expect(page.getByLabel('密码',{exact:true})).toHaveValue('unsent-input');
    await expect(page.locator('.mobile-toast')).toHaveCount(0);
    await page.getByRole('button',{name:'登录',exact:true}).click();await expect(page.getByRole('navigation',{name:'主导航'})).toBeVisible();
@@ -145,7 +156,7 @@ const server=http.createServer(async(req,res)=>{
    assert.equal(await page.evaluate(async()=>(await caches.keys()).some(key=>key.endsWith('-test-2'))),false);
    checks.push('shell update preserves unsubmitted input; explicit safe update works; incomplete install retains previous shell');
    await page.getByRole('link',{name:'更多',exact:true}).click();await context.setOffline(true);
-   await page.getByRole('button',{name:'退出登录',exact:true}).click();await expect(page.getByLabel('密码',{exact:true})).toBeVisible();
+   await page.getByRole('button',{name:'退出登录',exact:true}).click();await page.getByRole('alertdialog').getByRole('button',{name:'退出登录'}).click();await expect(page.getByLabel('密码',{exact:true})).toBeVisible();
    // The login view appears before async local logout cleanup finishes. Reload only after completion.
    await expect(page.getByRole('button',{name:'登录',exact:true})).toBeEnabled();
    await context.setOffline(false);await page.reload();await expect(page.getByLabel('密码',{exact:true})).toBeVisible();

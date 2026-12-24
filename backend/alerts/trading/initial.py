@@ -71,7 +71,7 @@ def refresh_entry_quote(db, acct, q):
             order.ticket or revision.approved_at is not None):
         fail("NOT_ENTRY_DRAFT", "仅可更新未批准的市价入场草稿")
     at = now_ms()
-    if at >= min(spec.entry_deadline or spec.expires_at, spec.expires_at):
+    if at >= (spec.entry_deadline or spec.expires_at):
         fail("ENTRY_DEADLINE", "已超过入场期限，可以归档草稿")
     quote = acct.snapshot.get("quotes", {}).get(order.symbol)
     if not quote or not 0 <= at - quote["observed_at"] <= FRESH_MS:
@@ -107,7 +107,7 @@ def validate(db,acct,spec,at,result, *, configuration_only=False):
                 or (order.order_type in {"buy", "sell"} and not first.condition.signal)))
             or first.trigger or first.targets or order.position_step):
         fail("ENTRY_REQUIRED","请选择一笔带止损的市价或挂单入场，或绑定已有持仓")
-    if at>=min(spec.entry_deadline or spec.expires_at,spec.expires_at):
+    if at>=(spec.entry_deadline or spec.expires_at):
         fail("ENTRY_DEADLINE","已超过入场期限")
     pending_entry = order.order_type not in {"buy", "sell"}
     entry_side = order.order_type.split("_", 1)[0]
@@ -197,7 +197,7 @@ def validate(db,acct,spec,at,result, *, configuration_only=False):
                     if trigger.points else candles(db, trigger.candle, intent.symbol, at, 1))
                 if trigger.points:
                     trend_price(bars, trigger.points)
-            if trigger.execute_at and not at < trigger.execute_at < spec.expires_at:
+            if trigger.execute_at and (at>=trigger.execute_at or spec.management_due(trigger.execute_at)):
                 fail("EXIT_WINDOW_MISSED", "指定退出时间必须在批准后的管理期限内")
         result["steps"].append(dict(step_id=step.id,module=step.module,state="deferred",
             alias=step.trigger or intent.position_step,stop=intent.sl,lots=intent.lots))

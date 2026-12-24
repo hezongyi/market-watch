@@ -1,5 +1,10 @@
 """One-second durable management loop; no phone/notification dependency."""
 
+import logging
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from time import monotonic
+
 from sqlalchemy import select
 
 from .. import runtime_health
@@ -11,16 +16,41 @@ from .models import Account
 from .service import account
 
 
-def step(*, sample_offline=False):
+def active_accounts():
     with transaction() as db:
-        ids = list(db.scalars(select(Account.id).where(Account.identity["environment"].as_string() != "archived")))
-    for account_id in ids:
-        with transaction() as db:
-            runtime_health.assert_current(db)
-            acct = account(db, account_id)
-            tick(db, acct)
-            if sample_offline:
-                record_hour(db, acct, now_ms())
+        return list(
+            db.scalars(
+                select(Account.id).where(Account.identity["environment"].as_string() != "archived")
+            )
+        )
+
+
+def evaluate(account_id, sample_offline):
+    with transaction() as db:
+        started = monotonic()
+        acct = account(db, account_id)
+        lock_ms = int((monotonic() - started) * 1000)
+        tick(db, acct)
+        if sample_offline:
+            record_hour(db, acct, now_ms())
+        # Only fence commit. A slow account must not own the global heartbeat
+        # lock during evaluation. All broker actions are transactional intents.
+        db.flush()
+        from sqlalchemy import func
+
+        from .models import Command
+        backlog, oldest = db.execute(select(func.count(), func.min(Command.updated_at)).where(
+            Command.account_id == account_id, Command.state.in_(("accepted","dispatched","executing","unknown"))
+        )).one()
+        runtime_health.assert_current(db)
+        return dict(lock_ms=lock_ms, backlog=backlog,
+                    oldest_ms=max(0, now_ms()-oldest) if oldest else None,
+                    input_age_ms=max(0, now_ms()-acct.observed_at) if acct.observed_at else None)
+
+
+def step(*, sample_offline=False):
+    for ident in active_accounts():
+        evaluate(ident, sample_offline)
 
 
 def quote_loop(stop):
@@ -31,8 +61,13 @@ def quote_loop(stop):
     while not stop.is_set():
         with transaction() as db:
             runtime_health.assert_current(db)
-            ids = list(db.scalars(select(Account.id).where(
-                Account.identity["environment"].as_string().in_(["demo", "live"]))))
+            ids = list(
+                db.scalars(
+                    select(Account.id).where(
+                        Account.identity["environment"].as_string().in_(["demo", "live"])
+                    )
+                )
+            )
         errors, ends = {}, {}
         for ident in ids or [None]:
             try:
@@ -45,29 +80,99 @@ def quote_loop(stop):
                 raise
             except Exception as error:
                 errors[ident or "discovery"] = type(error).__name__
-                logging.getLogger(__name__).warning("mt4_continuation_failed type=%s", type(error).__name__)
-        runtime_health.progress(state="failed" if errors else "idle",
-                                error=next(iter(errors.values()), None),
-                                watermark={"confirmed_end": ends, "errors": errors})
+                logging.getLogger(__name__).warning(
+                    "mt4_continuation_failed type=%s", type(error).__name__
+                )
+        runtime_health.progress(
+            state="failed" if errors else "idle",
+            error=next(iter(errors.values()), None),
+            watermark={"confirmed_end": ends, "errors": errors},
+        )
         stop.wait(1)
 
 
 def loop(stop):
-    sampled = None
-    while not stop.is_set():
-        hour = now_ms() // HOUR
-        step(sample_offline=hour != sampled)
-        sampled = hour
-        runtime_health.progress()
-        stop.wait(1)
+    tasks, sampled, errors, due = {}, {}, {}, {}
+    elapsed, last_ok, failures, metrics = {}, {}, {}, {}
+    from ..publication_wakeup import OMS_CHANNEL, PublicationWakeup
+
+    with (
+        PublicationWakeup(channel=OMS_CHANNEL) as wake,
+        ThreadPoolExecutor(max_workers=4, thread_name_prefix="oms") as pool,
+    ):
+        while not stop.is_set():
+            hour = now_ms() // HOUR
+            for ident, (future, period, started) in list(tasks.items()):
+                elapsed[ident] = int((monotonic() - started) * 1000)
+                if not future.done():
+                    if elapsed[ident] >= 15000:
+                        errors[ident] = "AccountEvaluationStalled"
+                    continue
+                del tasks[ident]
+                try:
+                    metrics[ident] = future.result()
+                    sampled[ident] = period
+                    failures.pop(ident, None)
+                    last_ok[ident] = now_ms()
+                    errors.pop(ident, None)
+                except runtime_health.RuntimeOwnershipLost:
+                    raise
+                except Exception as exc:
+                    errors[ident] = type(exc).__name__
+                    failures[ident] = min(3, failures.get(ident, 0) + 1)
+                    due[ident] = monotonic() + 2 ** (failures[ident] - 1)
+                    logging.getLogger(__name__).warning(
+                        "oms_evaluation_failed type=%s", errors[ident]
+                    )
+            now = monotonic()
+            if not due or min(due.values()) <= now:
+                wake.prepare()
+                ids = active_accounts()
+                due = {ident: due.get(ident, 0) for ident in ids}
+                for ident in ids:
+                    if due[ident] <= now:
+                        due[ident] = now + 1
+                        if ident not in tasks:
+                            tasks[ident] = (
+                                pool.submit(
+                                    copy_context().run, evaluate, ident, sampled.get(ident) != hour
+                                ),
+                                hour,
+                                now,
+                            )
+                errors = {k: v for k, v in errors.items() if k in due}
+                runtime_health.progress(
+                    state="failed" if errors else "idle",
+                    error=next(iter(errors.values()), None),
+                    watermark={
+                        "workflow": 2,
+                        "elapsed_ms": dict(elapsed),
+                        "accounts": {i: metrics[i] for i in due if i in metrics},
+                        "last_ok": dict(last_ok),
+                        "errors": errors,
+                        "healthy": [i for i in sampled if i in due and i not in errors],
+                    },
+                )
+            if wake.wait(0.2 if due else 1, stop) == "notification":
+                stop.wait(0.05)
+                targets = wake.drain_targets() if hasattr(wake, "drain_targets") else None
+                for ident in due:
+                    if targets and "" not in targets and ident not in targets:
+                        continue
+                    if ident not in errors:
+                        due[ident] = 0
 
 
 def run(*, stop=None, handle_signals=True):
     bootstrap()
     # Account row locks and unique step keys serialize duplicate workers safely.
     boot = runtime_health.boot()
-    reporters = {r: runtime_health.Progress("trading", r, boot) for r in runtime_health.TRADING_ROLES}
+    reporters = {
+        r: runtime_health.Progress("trading", r, boot) for r in runtime_health.TRADING_ROLES
+    }
+    from .workflow_actions import check_execution_format
     with transaction() as db:
+        check_execution_format(db)
         for reporter in reporters.values():
             reporter.claim(db)
 
@@ -79,5 +184,11 @@ def run(*, stop=None, handle_signals=True):
         with runtime_health.reporting(reporters["mt4_continuation"]):
             quote_loop(shared_stop)
 
-    run_group((Loop("trading_management", execute), Loop("mt4_continuation", quotes)), stop=stop, handle_signals=handle_signals,
-              on_state=lambda role, state, error: reporters[role].record(state=state, error=error, completed=False))
+    run_group(
+        (Loop("trading_management", execute), Loop("mt4_continuation", quotes)),
+        stop=stop,
+        handle_signals=handle_signals,
+        on_state=lambda role, state, error: reporters[role].record(
+            state=state, error=error, completed=False
+        ),
+    )

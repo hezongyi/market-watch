@@ -33,12 +33,12 @@ const out=process.env.MW_ALERT_UI_OUTPUT||'/tmp/mw-alert-readiness-20261116/depl
     }
     async function shot(name){await page.waitForTimeout(400);assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));await page.screenshot({path:path.join(out,name+'.png')});proof.screenshots.push(name+'.png');}
     await page.goto(origin+'/m/more');
-    await expect(page.getByRole('button',{name:/显示主题/})).toBeVisible();
+    await expect(page.getByRole('switch',{name:/深色模式/})).toBeVisible();
     // Let the initial IndexedDB appearance restore finish before changing it.
     await page.waitForTimeout(400);
     for(const [theme,width,font] of [['light',375,14],['dark',412,21]]){
       await page.getByRole('link',{name:'更多',exact:true}).click();
-      if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('button',{name:/显示主题/}).click();
+      if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('switch',{name:/深色模式/}).click();
       await expect(page.locator('.mobile-app')).toHaveAttribute('data-theme',theme);
       await page.setViewportSize({width,height:880});await page.evaluate(font=>document.documentElement.style.fontSize=font+'px',font);
       await page.locator('a[href="/m/alerts"]').click();

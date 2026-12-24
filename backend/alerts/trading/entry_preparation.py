@@ -88,7 +88,9 @@ def review(db, acct, row, *, estimate=True):
     result = dict(**queue_review(spec), plan_id=row.id, version=row.version, digest=revision.digest, issues=[], steps=[], immediate=[],
                   summary=revision.spec)
     try:
-        if not kind or row.state != "draft" or row.approved_version is not None:
+        from .workflow_actions import replacement
+        if not kind or ((row.state != "draft" or row.approved_version is not None)
+                        and not replacement(db,acct,row,spec)):
             fail("NOT_ENTRY_DRAFT", "请选择尚未批准的独立挂单、拆票或回撤捕捉草稿")
         at = now_ms()
         if at >= (spec.entry_deadline or spec.expires_at):
@@ -233,12 +235,21 @@ def approve(db, acct, q):
         fail("VERSION_CONFLICT", "计划已更新，请重新审阅")
     if row.approved_version == row.version and prepared(db, row):
         return plan_view(db, row)
+    from .service import ensure_mutable
+    ensure_mutable(db,acct)
     require_single_entry(spec)
     check = review(db, acct, row, estimate=False)
     if check["issues"]:
         error = check["steps"][-1]["error"]
         fail(check["issues"][0], error["message"])
     at = now_ms()
+    if row.approved_version:
+        from .schemas import ApproveAndStart
+        marker=db.get(m.PlanControl,row.id)
+        if not isinstance(q,ApproveAndStart) and q.control_seq!=(marker.sequence if marker else 0):
+            fail("VERSION_CONFLICT","值守状态已变化，请重新审阅")
+        from .workflow_actions import record
+        record(db,row,replaced=row.approved_version,add=None)
     revision.approved_at = at
     row.approved_version = row.version
     row.state = "approved"

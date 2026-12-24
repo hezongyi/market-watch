@@ -25,6 +25,10 @@ def fill(db, cmd, order, *, snapshot=None):
         # A replayed legacy fill must not create a second owner of a ticket
         # already adopted by another plan, even if its origin key differs.
         return
+    gate = db.get(m.PlanControl,cmd.plan_id)
+    if gate and gate.facts.get("cancel_entry")==cmd.version:
+        gate.facts={**gate.facts,"cancel_entry":None,"filled_during_cancel":cmd.id}
+        gate.sequence+=1
     run = db.scalar(select(m.RuleRun).where(m.RuleRun.account_id == cmd.account_id,m.RuleRun.command_id == cmd.id))
     from .order_target import verified_fill_time
 
@@ -82,6 +86,14 @@ def fill(db, cmd, order, *, snapshot=None):
         alias = run.evidence.get("capture_parent", cmd.step_id)
         state=db.get(m.ConditionState,(cmd.plan_id,cmd.version,alias))
         if state:
+            if state.evidence.get("reason") == "entry_cancelled":
+                from ..storage import now_ms
+                from .schemas import PlanSpec
+                plan = db.get(m.Plan, cmd.plan_id)
+                if (plan.state == "expired" and plan.approved_version == cmd.version
+                        and not PlanSpec.model_validate(revision.spec).management_due(now_ms())):
+                    plan.state = "paused_entries"
+                evidence.update(reason="FILL_AFTER_CANCEL", status="managing", cancellation_conflict=True)
             state.evidence={**state.evidence,**evidence}
         else:
             db.add(m.ConditionState(plan_id=cmd.plan_id,version=cmd.version,step_id=alias,
@@ -141,6 +153,9 @@ def finish_flat(db, acct, plan):
     from .service import event
 
     if acct.snapshot.get("reconcile_next_snapshot"):
+        return False
+    from .coordination import pending_risk
+    if pending_risk(db,acct,plan):
         return False
     positions = list(db.scalars(select(m.Position).join(m.Assignment,
         (m.Assignment.account_id == m.Position.account_id) & (m.Assignment.position_id == m.Position.id))

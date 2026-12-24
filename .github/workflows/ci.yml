@@ -162,9 +162,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
-    # Checkout/network time counts toward this budget too; a slow fetch must
-    # leave enough time for the build and complete browser regressions.
-    timeout-minutes: 30
+    # Checkout/network time counts toward this budget too. The browser
+    # regression collection needs the same headroom as the backend suite.
+    timeout-minutes: 60
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -284,8 +284,6 @@ jobs:
           node tests/mobile-watch-performance.browser.cjs
           node tests/mobile-alerts.browser.cjs
           node tests/mobile-pending.browser.cjs
-          node tests/mobile-trading.browser.cjs
-          node tests/mobile-entry-modes.browser.cjs
           node tests/saved-layout-startup.browser.cjs
           node tests/chart-stream-shared.browser.cjs
           node tests/advanced-watchlist-layout.browser.cjs
@@ -310,6 +308,72 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mobile-smoke-failure
+          path: web/artifacts/mobile-smoke/
+          retention-days: 7
+
+  mobile_checks:
+    name: Mobile trading checks
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-24.04
+    # The full mobile trading matrix includes multiple themes, widths, font
+    # sizes and screenshot assertions. Run it independently from the watchlist
+    # browser suite so one long matrix cannot consume the Web job budget.
+    timeout-minutes: 120
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build web application
+        working-directory: web
+        run: |
+          npm ci
+          npm run build:ui
+
+      - name: Install Chromium for mobile trading checks
+        working-directory: web
+        run: npx playwright install chromium
+
+      - name: Mobile trading browser acceptance
+        working-directory: web
+        run: timeout 15m node tests/mobile-trading.browser.cjs
+
+      - name: Mobile entry mode browser checks
+        working-directory: web
+        run: timeout 15m node tests/mobile-entry-modes.browser.cjs
+
+      - name: Build mobile shell for offline restart
+        working-directory: web
+        run: node scripts/build-mobile-shell.mjs
+
+      - name: Mobile offline restart browser check
+        working-directory: web
+        run: timeout 15m env MOBILE_OFFLINE_RESTART=1 node tests/mobile-entry-modes.browser.cjs
+
+      - name: Mobile entry recovery browser check
+        working-directory: web
+        run: timeout 15m env MOBILE_REOPEN_ENTRY_ONLY=1 MOBILE_START_RECOVERY=1 node tests/mobile-entry-modes.browser.cjs
+
+      - name: Mobile amendment and renewal browser checks
+        working-directory: web
+        run: timeout 15m env MOBILE_AMENDMENT_ONLY=1 MOBILE_RENEWAL_ONLY=1 node tests/mobile-trading.browser.cjs
+
+      - name: Mobile critical flows
+        working-directory: web
+        run: npm run test:mobile-smoke
+
+      - name: Upload mobile failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-trading-failure
           path: web/artifacts/mobile-smoke/
           retention-days: 7
 
@@ -417,14 +481,14 @@ jobs:
     # Keep the protected contexts, including when heavy jobs are skipped.
     # always() also reports failure if classification failed or a job was cancelled.
     name: ${{ matrix.check }}
-    needs: [changes, backend_checks, web_checks, compose_checks, android_checks]
+    needs: [changes, backend_checks, web_checks, mobile_checks, compose_checks, android_checks]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
-        check: [backend, web, compose, android]
+        check: [backend, web, mobile, compose, android]
     steps:
       - name: Check out source
         uses: actions/checkout@v4

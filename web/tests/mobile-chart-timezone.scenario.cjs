@@ -33,7 +33,7 @@ module.exports = async ({
   await sheet.getByRole("button", { name: "应用时区", exact: true }).click();
   await expect.poll(getZone).toBe("UTC");
   await expect.poll(zone).toBe("Etc/UTC");
-  await sheet.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(sheet).toBeHidden();
   await page.getByRole("link", { name: "图表", exact: true }).click();
   await widgetReady();
   assert(
@@ -61,7 +61,7 @@ module.exports = async ({
   await expect.poll(getZone).toBe("America/New_York");
   await page.getByRole("link", { name: "更多", exact: true }).click();
   await expect(
-    page.locator(".mobile-setting-row").filter({ hasText: "显示时区" }),
+    page.locator(".more-timezone"),
   ).toContainText("UTC-5");
   await page.getByRole("link", { name: "图表", exact: true }).click();
   setFailure(true);

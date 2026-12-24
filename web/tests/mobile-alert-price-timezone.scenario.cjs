@@ -188,7 +188,7 @@ module.exports = async ({
           theme
         ) {
           await page.getByRole("link", { name: "更多", exact: true }).click();
-          await page.getByRole("button", { name: /显示主题/ }).click();
+          await page.getByRole("switch", { name: /深色模式/ }).click();
           await page
             .getByRole("link", { name: /告警/, exact: false })
             .last()
@@ -221,14 +221,11 @@ module.exports = async ({
   await tz.getByRole("button", { name: "应用时区", exact: true }).click();
   await expect(tz).toContainText("设置保存失败");
   await expect(
-    page.locator(".mobile-setting-row").filter({ hasText: "显示时区" }),
+    page.locator(".more-timezone"),
   ).toContainText("UTC+8");
   setDisplayFailure(false);
   await tz.getByRole("button", { name: "应用时区", exact: true }).click();
-  await expect(
-    tz.getByRole("button", { name: "应用时区", exact: true }),
-  ).toBeDisabled();
-  await close(tz);
+  await expect(tz).toBeHidden();
   await page.getByRole("link", { name: /告警/, exact: false }).last().click();
   await expect(first.locator(".alert-rule-expiry")).toContainText(
     "12-01 00:00 UTC+0",
@@ -267,11 +264,8 @@ module.exports = async ({
   await page.evaluate(() => dispatchEvent(new Event("online")));
   await expect(tz).not.toContainText("联网后可修改");
   releaseSave();
-  await expect(
-    tz.getByRole("button", { name: "应用时区", exact: true }),
-  ).toBeDisabled();
+  await expect(tz).toBeHidden();
   await page.unroute("**/api/settings/mobile-display", hold);
-  await close(tz);
   await page.getByRole("link", { name: /告警/, exact: false }).last().click();
   await first.locator(".alert-rule-open").click();
   await detail.getByRole("button", { name: "编辑条件", exact: true }).click();

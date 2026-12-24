@@ -1,0 +1,74 @@
+"""Deterministic ordering of commands already admitted by their respective rules."""
+
+from decimal import Decimal
+
+from sqlalchemy import select
+
+from . import models as m
+
+
+def tier(action, *, group=False, flatten=False, tighten=False, add=False, reprice=False):
+    if action == "cancel":
+        return 0
+    if action == "close":
+        return (0.5 if group else 1) if flatten else 3
+    if action == "modify" and not reprice:
+        return 2 if tighten else 4
+    return 5 if add else 6
+
+
+def candidate_tier(step):
+    intent = step.intent
+    return tier(intent.action, group=bool(step.targets), flatten=bool(intent.close_remaining and not step.portions),
+                tighten=bool(intent.sl or intent.sl_policy != "fixed_v1"), add=step.module == "add",
+                reprice=intent.price is not None)
+
+
+def priority(cmd, orders, evidence=None):
+    data = cmd.payload
+    order = orders.get(data.get("ticket"), {})
+    proof = (evidence or {}).get("coordination", {})
+    rank = tier(data["action"], group=proof.get("group",False), flatten=proof.get("flatten", data.get("close_remaining")),
+                tighten=data.get("sl") and data.get("sl") != order.get("sl"),
+                reprice=data.get("price") is not None,
+                add=proof.get("add", cmd.step_id.startswith("si_")))
+    tightness = Decimal(0)
+    if rank == 2:
+        tightness = Decimal(data["sl"]) * (-1 if order.get("order_type") == "buy" else 1)
+    return rank, tightness, cmd.updated_at, cmd.id
+
+
+def next_command(db, acct):
+    rows = db.execute(
+        select(m.Command, m.RuleRun.evidence)
+        .outerjoin(m.RuleRun, (m.RuleRun.account_id == m.Command.account_id)
+                   & (m.RuleRun.command_id == m.Command.id))
+        .where(m.Command.account_id == acct.id, m.Command.state == "accepted")
+    )
+    orders = {o["ticket"]: o for o in acct.snapshot.get("orders", [])}
+    pair = min(rows, key=lambda item: priority(item[0], orders, item[1]), default=None)
+    return pair[0] if pair else None
+
+
+def pending_risk(db, acct, plan):
+    """Cross-version obligations still outlive the last confirmed closing fill."""
+    from .domain import ACTIVE
+
+    if db.scalar(
+        select(m.Command.id)
+        .where(m.Command.plan_id == plan.id, m.Command.state.in_(ACTIVE))
+        .limit(1)
+    ):
+        return True
+    pending = {o["ticket"] for o in acct.snapshot.get("orders", []) if o.get("status") == "pending"}
+    return bool(
+        pending
+        and any(
+            ((cmd.result or {}).get("order") or {}).get("ticket") in pending
+            for cmd in db.scalars(
+                select(m.Command).where(
+                    m.Command.plan_id == plan.id, m.Command.state == "succeeded"
+                )
+            )
+        )
+    )

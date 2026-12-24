@@ -116,7 +116,7 @@ const originalMount=MWChartAdapter.mount;MWChartAdapter.mount=(root,app)=>origin
  const native=()=>page.frameLocator('.mobile-chart-canvas iframe');
  const widgetReady=async()=>{await expect(page.locator('.chart-workspace')).toHaveAttribute('aria-busy','false',{timeout:30000});await expect(native().getByRole('button',{name:'指标 & 策略',exact:true})).toBeEnabled();await expect.poll(()=>page.evaluate(()=>{try{return Boolean(window.MW_TEST_WIDGET?.activeChart().dataReady())}catch{return false}}),{timeout:30000}).toBe(true);};
  const symbolIs=async value=>expect.poll(()=>page.evaluate(()=>window.MW_TEST_WIDGET.activeChart().symbol())).toBe(value);
- const theme=async value=>{await page.getByRole('link',{name:'更多',exact:true}).click();if(await page.locator('.mobile-app').getAttribute('data-theme')!==value)await page.getByRole('button',{name:/显示主题/}).click();await page.getByRole('link',{name:'图表',exact:true}).click();await expect.poll(()=>page.evaluate(()=>window.MW_TEST_WIDGET.getTheme().toLowerCase())).toBe(value);};
+ const theme=async value=>{await page.getByRole('link',{name:'更多',exact:true}).click();if(await page.locator('.mobile-app').getAttribute('data-theme')!==value)await page.getByRole('switch',{name:/深色模式/}).click();await page.getByRole('link',{name:'图表',exact:true}).click();await expect.poll(()=>page.evaluate(()=>window.MW_TEST_WIDGET.getTheme().toLowerCase())).toBe(value);};
  const silentLocalSave=async()=>{
   const baseline=await page.evaluate(()=>window.MW_TEST_WIDGET.activeChart().getAllStudies().length);
   await page.evaluate(()=>window.MW_TEST_SAVE_HOLD=true);

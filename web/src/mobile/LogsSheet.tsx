@@ -1,9 +1,11 @@
-import { displayTime, displayClock, displayDay, displayZone } from "./displayTime";
+import { displayTime, displayDay, displayZone } from "./displayTime";
 import { sourceLabel } from "./marketIdentity";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Copy, Download, Search } from "lucide-react";
+import { useVisibleRows } from "./useVisibleRows";
+import { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { clockTime } from "../time/chartTime";
+import { CircleAlert, CircleCheck, Info, Copy, Download, Search } from "lucide-react";
 import { errorMessage } from "../api";
-import MobileSheet from "./MobileSheet";
+import { MobileFullPage } from "./WatchOverlays";
 import { Button } from "./components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "./components/ui/toggle-group";
 import {
@@ -19,8 +21,6 @@ import {
 import { diagnosticVersions, logSnapshot, subscribeLogs, refreshLogs, type LogEntry } from "./logs";
 import { eventLabels, trading, type TradingEvent, type TradingSession } from "./trading/trading";
 import MobileSelect from "./MobileSelect";
-const time = (value: number) =>
-  displayTime(value);
 const label = (row: LogEntry) =>
   row.result === "recovery"
     ? "恢复"
@@ -31,7 +31,17 @@ const label = (row: LogEntry) =>
         : row.result === "success"
           ? "成功"
           : "记录";
-function LogRow({ row }: { row: LogEntry }) {
+function LogHeading({ at, title, status, count }: { at: number; title: string; status: string; count?: number }) {
+  const bad = status === "失败" || status === "注意";
+  const good = status === "成功" || status === "恢复";
+  const Icon = bad ? CircleAlert : good ? CircleCheck : Info;
+  return <span className="log-heading">
+    <Icon data-tone={bad ? "warning" : good ? "good" : "neutral"} aria-label={status} />
+    <strong>{title}{count && count > 1 ? <small> ×{count}</small> : null}</strong>
+    <time>{clockTime(at, displayZone())}</time>
+  </span>;
+}
+const LogRow = memo(function LogRow({ row }: { row: LogEntry }) {
   const [copied, setCopied] = useState(false),
     [error, setError] = useState("");
   return (
@@ -39,12 +49,7 @@ function LogRow({ row }: { row: LogEntry }) {
       <CollapsibleTrigger
         render={<Button variant="plain" className="mobile-log-summary" />}
       >
-        <span>
-          <time>{displayClock(row.at)}</time>
-          <em data-level={row.level}>{label(row)}</em>
-          <strong>{row.action}</strong>
-          {row.count > 1 && <small>×{row.count}</small>}
-        </span>
+        <LogHeading at={row.at} title={row.action} status={label(row)} count={row.count} />
         <span>
           {[row.object, sourceLabel(row.source), row.message].filter(Boolean).join(" · ")}
         </span>
@@ -56,11 +61,12 @@ function LogRow({ row }: { row: LogEntry }) {
               <dt>模块</dt>
               <dd>{row.module}</dd>
             </div>
+            {row.count > 1 && (
+              <div><dt>首次发生</dt><dd>{displayTime(row.firstAt)}</dd></div>
+            )}
             <div>
-              <dt>首次 / 最近</dt>
-              <dd>
-                {time(row.firstAt)} / {time(row.at)}
-              </dd>
+              <dt>{row.count > 1 ? "最近发生" : "发生时间"}</dt>
+              <dd>{displayTime(row.at)}</dd>
             </div>
             {row.source && <div><dt>行情来源</dt><dd>{sourceLabel(row.source)}</dd></div>}
             {/AKShare/i.test(row.source || "") && <div><dt>采集通道</dt><dd>AKShare</dd></div>}
@@ -120,30 +126,41 @@ function LogRow({ row }: { row: LogEntry }) {
       </CollapsibleContent>
     </Collapsible>
   );
-}
-export default function LogsSheet({
-  open,
-  initialScope = "local",
-  close,
-  records,
-  onClosed,
-  tradingSession,
-}: {
+});
+
+type LogsProps = {
   open: boolean;
+  online: boolean;
+  suspended: boolean;
   initialScope?: "local" | "trading";
   close(): void;
   records(): void;
   onClosed(): void;
   tradingSession: TradingSession;
-}) {
-  useEffect(() => {
-    if (open) setScope(initialScope);
-  }, [open, initialScope]);
+};
+
+// The portal mounts its children only when opened. Keep subscriptions, date
+// formatting and row creation in that subtree, never in the More home render.
+export default function LogsSheet(props: LogsProps) {
+  return (
+    <MobileFullPage
+      open={props.open}
+      suspended={props.suspended}
+      close={props.close}
+      title="运行日志"
+      onClosed={props.onClosed}
+    >
+      <LogContent {...props} />
+    </MobileFullPage>
+  );
+}
+
+function LogContent({ open, online, initialScope = "local", records, tradingSession }: LogsProps) {
   useEffect(() => {
     if (open) refreshLogs();
   }, [open]);
   const state = useSyncExternalStore(subscribeLogs, logSnapshot, logSnapshot);
-  const [scope, setScope] = useState<"local" | "trading">("local"),
+  const [scope, setScope] = useState<"local" | "trading">(initialScope),
     [filter, setFilter] = useState("all"),
     [query, setQuery] = useState(""),
     [exported, setExported] = useState(false),
@@ -155,7 +172,7 @@ export default function LogsSheet({
     [eventsBusy, setEventsBusy] = useState(false);
   const eventRequest = useRef<AbortController | null>(null);
   useEffect(() => {
-    if (!open || scope !== "trading") return;
+    if (!online || !open || scope !== "trading") return;
     const controller = new AbortController();
     void trading.accounts(controller.signal).then(result => {
       if (controller.signal.aborted) return;
@@ -170,7 +187,7 @@ export default function LogsSheet({
       setAccountId(selected);
     }).catch(e => { if (!controller.signal.aborted) setError(errorMessage(e)); });
     return () => controller.abort();
-  }, [open, scope, tradingSession]);
+  }, [online, open, scope, tradingSession]);
   useEffect(() => {
     eventRequest.current?.abort();
     setEventsBusy(false);
@@ -178,6 +195,7 @@ export default function LogsSheet({
     const cached = tradingSession.events.get(accountId);
     setServerEvents(cached?.items ?? []);
     setEventCursor(cached?.next_cursor ?? null);
+    if (!online) return;
     const controller = new AbortController();
     eventRequest.current = controller;
     setEventsBusy(true);
@@ -190,17 +208,24 @@ export default function LogsSheet({
     }).catch(e => { if (!controller.signal.aborted) setError(errorMessage(e)); })
       .finally(() => { if (!controller.signal.aborted) setEventsBusy(false); });
     return () => controller.abort();
-  }, [open, scope, accountId, tradingSession]);
-  const rows = state.rows.filter(
+  }, [online, open, scope, accountId, tradingSession]);
+  const localSearch = query.trim().toLocaleLowerCase();
+  const rows = scope !== "local" ? [] : !localSearch && filter === "all" ? state.rows : state.rows.filter(
     (row) =>
       (filter !== "errors" || row.level !== "info") &&
-      [row.action, row.message, row.module, row.object, row.source, sourceLabel(row.source), row.code]
+      (!localSearch || [row.action, row.message, row.module, row.object, row.source, sourceLabel(row.source), row.code]
         .join(" ")
         .toLocaleLowerCase()
-        .includes(query.trim().toLocaleLowerCase()),
+        .includes(localSearch)),
+  );
+  const [eventQuery, setEventQuery] = useState("");
+  const search = eventQuery.trim().toLocaleLowerCase();
+  const matchingEvents = scope !== "trading" ? [] : !search ? serverEvents : serverEvents.filter(event =>
+    [eventLabels[event.kind], event.kind, event.plan_id, event.command_id, event.id, JSON.stringify(event.payload)]
+      .join(" ").toLocaleLowerCase().includes(search),
   );
   async function loadOlderEvents() {
-    if (!accountId || !eventCursor || eventsBusy) return;
+    if (!online || !accountId || !eventCursor || eventsBusy) return;
     const controller = eventRequest.current;
     if (!controller || controller.signal.aborted) return;
     setEventsBusy(true);
@@ -215,18 +240,13 @@ export default function LogsSheet({
     } catch (e) { if (!controller.signal.aborted) setError(errorMessage(e)); }
     finally { if (!controller.signal.aborted) setEventsBusy(false); }
   }
+  const local = useVisibleRows(rows.length, filter + ":" + localSearch);
+  const events = useVisibleRows(matchingEvents.length, accountId + ":" + search);
   return (
-    <MobileSheet
-      open={open}
-      close={close}
-      title="日志"
-      fullHeight
-      onClosed={onClosed}
-    >
       <div className="mobile-logs">
         <ToggleGroup value={[scope]} onValueChange={value => value[0] && setScope(value[0] as "local" | "trading")} aria-label="日志类型">
           <ToggleGroupItem value="local">本机</ToggleGroupItem>
-          <ToggleGroupItem value="trading">交易</ToggleGroupItem>
+          <ToggleGroupItem value="trading">交易事件</ToggleGroupItem>
         </ToggleGroup>
         {scope === "local" ? <>
         <div className="mobile-log-tools">
@@ -283,20 +303,20 @@ export default function LogsSheet({
           <InputGroupInput
             type="search"
             aria-label="搜索日志"
-            placeholder="搜索操作、品种或原因"
+            placeholder="搜索日志"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
         </InputGroup>
         <p className="data-caption">
-          仅本机 · 最近7天，最多1000条 · 时间按本机时区
+          最近 7 天 · 最多 1000 条
         </p>
         {state.memoryOnly && (
           <p role="status">本机存储不可用，当前日志仅保留在内存。</p>
         )}
         {error && <p role="alert">{error}</p>}
         <div>
-          {rows.map((row, i) => (
+          {rows.slice(0, local.limit).map((row, i) => (
             <div key={row.id}>
               {(!i ||
                 displayDay(row.at) !==
@@ -309,6 +329,7 @@ export default function LogsSheet({
             </div>
           ))}
         </div>
+        {local.limit < rows.length && <Button ref={local.end} variant="ghost" onClick={local.more}>显示更多日志</Button>}
         {!rows.length && (
           <p className="data-caption">
             {state.ready
@@ -322,11 +343,16 @@ export default function LogsSheet({
           查看告警记录
         </Button>
         </> : <>
+          {!online && <p className="data-caption">离线 · 仅显示已读取的交易事件</p>}
           <MobileSelect label="交易账户" value={accountId} disabled={!accounts.length} items={accounts.map(account => ({
             value: account.id,
             label: `${account.identity.broker || "历史账户"} · ${account.display_login ?? account.identity.login} · ${account.identity.environment === "archived" ? "已归档" : account.identity.environment === "live" ? "实盘" : "模拟"} ${account.identity.currency}`,
           }))} onChange={value => setAccountId(value)} />
-          <p className="data-caption">按账户查看跨设备保存的计划、指令、券商回执与风控事件</p>
+          <InputGroup>
+            <InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon>
+            <InputGroupInput type="search" aria-label="搜索交易事件" placeholder="搜索交易事件"
+              value={eventQuery} onChange={e => setEventQuery(e.target.value)} />
+          </InputGroup>
           {accountId && <Button variant="ghost" disabled={eventsBusy || !serverEvents.length} onClick={() => {
             const account = accounts.find(item => item.id === accountId);
             const blob = new Blob([JSON.stringify({ exported_at: new Date().toISOString(), account: account?.identity, scope: "已读取分页", events: serverEvents }, null, 2)], { type: "application/json" });
@@ -340,13 +366,15 @@ export default function LogsSheet({
           {error && <p role="alert">{error}</p>}
           {!accounts.length && <p className="data-caption">当前没有可查看的交易账户</p>}
           {accounts.length > 0 && !serverEvents.length && !eventsBusy && !error && <p className="data-caption">暂无交易事件</p>}
-          {serverEvents.map((event, index) => {
+          {!!serverEvents.length && !matchingEvents.length && <p className="data-caption">已读取的事件中没有匹配项</p>}
+          {matchingEvents.slice(0, events.limit).map((event, index) => {
             const reason = event.payload.reason || (event.payload.result as Record<string, unknown> | undefined)?.reason;
             return <article className="trading-event" key={event.id}>
-              {(!index || displayDay(event.observed_at) !== displayDay(serverEvents[index - 1].observed_at)) && <h3 className="mobile-log-date">{displayDay(event.observed_at)}</h3>}
+              {(!index || displayDay(event.observed_at) !== displayDay(matchingEvents[index - 1].observed_at)) && <h3 className="mobile-log-date">{displayDay(event.observed_at)}</h3>}
               <Collapsible className="mobile-log-row">
                 <CollapsibleTrigger render={<Button variant="plain" className="mobile-log-summary" />}>
-                  <span><time>{displayClock(event.observed_at)}</time><em data-level={event.kind.includes("unknown") || event.kind.includes("blocked") ? "warning" : "info"}>{eventLabels[event.kind] || event.kind}</em></span>
+                  <LogHeading at={event.observed_at} title={eventLabels[event.kind] || event.kind}
+                    status={/unknown|blocked|rejected|failed/.test(event.kind) ? "注意" : "记录"} />
                   <span>{[event.plan_id && `计划 ${event.plan_id}`, event.command_id && `指令 ${event.command_id}`, reason].filter(Boolean).join(" · ")}</span>
                 </CollapsibleTrigger>
                 <CollapsibleContent><div className="mobile-log-detail">
@@ -362,9 +390,9 @@ export default function LogsSheet({
               </Collapsible>
             </article>;
           })}
-          {eventCursor && <Button variant="outline" disabled={eventsBusy} onClick={() => void loadOlderEvents()}>{eventsBusy ? "读取中…" : "更早记录"}</Button>}
+          {events.limit < matchingEvents.length && <Button ref={events.end} variant="ghost" onClick={events.more}>显示更多事件</Button>}
+          {events.limit >= matchingEvents.length && eventCursor && <Button variant="outline" disabled={!online || eventsBusy} onClick={() => void loadOlderEvents()}>{eventsBusy ? "读取中…" : "更早记录"}</Button>}
         </>}
       </div>
-    </MobileSheet>
   );
 }

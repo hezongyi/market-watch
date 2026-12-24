@@ -1,6 +1,6 @@
 // Run after native asset generation. Only mobile Vite resources enter the shell.
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 const dist = new URL("../dist/", import.meta.url);
 const manifest = JSON.parse(readFileSync(new URL(".vite/manifest.json", dist)));
 const resources = new Set(["/favicon.svg"]);
@@ -19,20 +19,24 @@ function visit(key) {
     visit(dependency);
 }
 visit("m/index.html");
-const chart = readFileSync(new URL("chart-assets.json", dist));
-const chartVersion = createHash("sha256")
-  .update(chart)
-  .digest("hex")
-  .slice(0, 16);
-const chartPath = `/m/chart-assets.${chartVersion}.json`;
 mkdirSync(new URL("m/", dist), { recursive: true });
-writeFileSync(new URL("." + chartPath, dist), chart);
-resources.add(chartPath);
 const htmlPath = new URL("m/index.html", dist);
-const html = readFileSync(htmlPath, "utf8").replace(
-  "</head>",
-  `<meta name="mw-chart-manifest" content="${chartPath}"></head>`,
-);
+let html = readFileSync(htmlPath, "utf8");
+const chartManifest = new URL("chart-assets.json", dist);
+if (existsSync(chartManifest)) {
+  const chart = readFileSync(chartManifest);
+  const chartVersion = createHash("sha256")
+    .update(chart)
+    .digest("hex")
+    .slice(0, 16);
+  const chartPath = `/m/chart-assets.${chartVersion}.json`;
+  writeFileSync(new URL("." + chartPath, dist), chart);
+  resources.add(chartPath);
+  html = html.replace(
+    "</head>",
+    `<meta name="mw-chart-manifest" content="${chartPath}"></head>`,
+  );
+}
 writeFileSync(htmlPath, html);
 // The installing worker must never precache an unversioned entry. A WebView
 // can still have the previous /m/ document in its HTTP cache during an update.

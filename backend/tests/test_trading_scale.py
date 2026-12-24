@@ -185,7 +185,7 @@ def test_scale_review_and_estimate(database, account_id, tmp_path, market, monke
     terminal.close()
 
 
-@pytest.mark.parametrize("termination", ["stop", "closed", "pause", "gap", "budget", "race", "partial", "partial_cancel", "partial_closed", "partial_both", "partial_protected", "partial_offline", "missing", "expired", "conflicting", "rewritten"])
+@pytest.mark.parametrize("termination", ["workflow_pause", "workflow_stop", "paused_reprice", "stop", "closed", "pause", "gap", "budget", "race", "partial", "partial_cancel", "partial_closed", "partial_both", "partial_protected", "partial_offline", "missing", "expired", "conflicting", "rewritten"])
 def test_daily_roundtrip(database, account_id, tmp_path, market, monkeypatch, termination):
     from alerts.trading import management
     from alerts.trading import scale_engine as engine
@@ -223,9 +223,66 @@ def test_daily_roundtrip(database, account_id, tmp_path, market, monkeypatch, te
     state = tick("1.09700")
     assert state["status"] == "submitted", state
     assert tick("1.09700")["command"] == state["command"]
+    if termination.startswith("workflow_"):
+        from alerts.trading import bridge, workflow_actions
+
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            plan = db.get(m.Plan, q.plan_id)
+            cmd = db.get(m.Command, state["command"])
+            assert cmd.state == "accepted" and cmd.generation is None
+            from alerts.trading.commands import blocking
+            assert blocking(db, acct.id) == cmd.id
+            assert blocking(db, acct.id, include_waiting_entries=False) is None
+            op = "stop_add" if termination == "workflow_stop" else "pause_add"
+            workflow_actions.change(db, acct, s.WorkflowControl(
+                account_id=acct.id, plan_id=plan.id, version=plan.version,
+                approved_version=plan.approved_version, control=op,
+                control_seq=workflow_actions.control(db, plan).sequence, idempotency_key=op,
+            ))
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            assert bridge.dispatch(db, acct, acct.generation) is None
+            cmd = db.get(m.Command, state["command"])
+            assert cmd.state == "rejected" and cmd.generation is None
+            assert terminal.query(cmd.id) is None
+            assert db.get(m.Plan, q.plan_id).state == "active"
+        terminal.close()
+        return
     frame, _ = roundtrip(database, account_id, terminal)
     assert frame["payload"]["order_type"] == "sell_stop"
     assert tick("1.09700")["status"] == "pending"
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        plan = db.get(m.Plan, q.plan_id)
+        row = engine.fact(db, plan, "pyramid")
+        if termination == "paused_reprice":
+            from alerts.trading import workflow_actions
+
+            original = db.get(m.Command, row.evidence["opening"])
+            run = db.scalar(select(m.RuleRun).where(m.RuleRun.command_id == original.id))
+            # A price amendment was rejected locally before the terminal ever saw it.
+            amend = m.Command(account_id=acct.id, plan_id=plan.id, version=plan.approved_version,
+                request_id="si_amend", step_id="si_amend", intent_hash="test",
+                payload={"action":"modify", "ticket":original.result["order"]["ticket"], "price":"1.09390"},
+                state="rejected", expires_at=now_ms()+60000, result={"code":"ENTRIES_PAUSED"})
+            db.add(amend)
+            db.flush()
+            row.evidence = {**row.evidence, "command":amend.id}
+            workflow_actions.change(db, acct, s.WorkflowControl(
+                account_id=acct.id, plan_id=plan.id, version=plan.version, rule_id=run.rule_id,
+                approved_version=plan.approved_version, control="pause_add",
+                control_seq=workflow_actions.control(db, plan).sequence, idempotency_key="pause-reprice"))
+    if termination == "paused_reprice":
+        tick("1.09700")
+        cancellation, _ = roundtrip(database, account_id, terminal)
+        assert cancellation["payload"]["action"] == "cancel"
+        assert cancellation["payload"]["ticket"] == original.result["order"]["ticket"]
+        assert not tick("1.09700").get("command")
+        with database.begin() as db:
+            assert db.get(m.Plan, q.plan_id).state == "active"
+        terminal.close()
+        return
     with database.begin() as db:
         acct = service.account(db, account_id)
         plan = db.get(m.Plan, q.plan_id)
@@ -1339,3 +1396,82 @@ def test_scale_gap_units():
     assert daily_skip("GBPUSD", result) == "相隔 2500 pip，至少需要 5000 pip"
     for symbol in ("XAUUSD", "BTCUSD"):
         assert daily_skip(symbol, result) == "相隔 0.25 价差，至少需要 0.5 价差"
+
+
+@pytest.mark.parametrize("scoped", [True, False])
+def test_workflow_scale_pause_resume_stop(database, account_id, market, tmp_path, scoped):
+    from alerts import runtime_health
+    from alerts.capabilities.context import CapabilityError
+    from alerts.storage import Preference
+    from alerts.trading import scale_engine, workflow_actions
+
+    terminal = MockTerminal(tmp_path / "workflow-scale.db", snapshot().model_dump())
+    try:
+        q = arm(database, account_id, terminal, repeat="H4")
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            plan = db.get(m.Plan, q.plan_id)
+            control = workflow_actions.control(db, plan)
+            before = db.query(m.Command).count()
+            now = now_ms()
+            db.add(m.ConditionState(
+                plan_id=plan.id, version=plan.version, step_id="pyramid",
+                evidence=dict(status="ready", candidate={"mode": "repeat"},
+                              repeat={"frozen": {"at": now}}, daily={"day": now},
+                              last="1.0900", sizes=["0.01"], since=1),
+            ))
+            db.flush()
+
+            rule = next(step["rule_id"] for step in db.get(m.Revision, (plan.id, plan.version)).spec["steps"]
+                        if step["id"] == "pyramid") if scoped else None
+            def status():
+                return control.facts["add_rules"][rule] if scoped else control.facts["add"]
+
+            def change(action, seq):
+                return workflow_actions.change(db, acct, s.WorkflowControl(
+                    account_id=acct.id, plan_id=plan.id, version=plan.version,
+                    approved_version=plan.approved_version, control_seq=seq,
+                    control=action, rule_id=rule, idempotency_key=f"scale-{action}-{seq}",
+                ))
+
+            start = control.sequence
+            acct.snapshot = dict(acct.snapshot, broker_online=False)
+            change("pause_add", start)
+            assert plan.state == "active" and status() == "pause_add"
+            assert scale_engine.fact(db, plan, "pyramid").evidence["paused"]
+            with pytest.raises(CapabilityError) as stale:
+                change("resume_add", start)
+            assert stale.value.code == "VERSION_CONFLICT"
+            with pytest.raises(CapabilityError) as offline:
+                change("resume_add", control.sequence)
+            assert offline.value.code == "NOT_READY"
+            acct.snapshot = dict(acct.snapshot, broker_online=True)
+            role = db.get(Preference, runtime_health.key("trading_management"))
+            original = role.value
+            role.value = dict(original, checked_at=now_ms() - original["stale_after_ms"] - 1)
+            with pytest.raises(CapabilityError) as outdated:
+                change("resume_add", control.sequence)
+            assert outdated.value.code == "CLIENT_UPDATE_REQUIRED"
+            assert control.sequence == start + 1 and status() == "pause_add"
+            role.value = original
+            change("resume_add", control.sequence)
+            state = scale_engine.fact(db, plan, "pyramid").evidence
+            assert not state["paused"] and state["repeat_from"] >= now
+            assert state["closed_day"] == now and "candidate" not in state
+            assert state["last"] == "1.0900" and state["sizes"] == ["0.01"]
+            change("stop_add", control.sequence)
+            with pytest.raises(CapabilityError) as stopped:
+                change("resume_add", control.sequence)
+            assert stopped.value.code == "PLAN_STOPPED"
+            assert plan.state == "active" and status() == "stop_add"
+            assert control.sequence == start + 3 and db.query(m.Command).count() == before
+    finally:
+        terminal.close()
+
+def test_handoff_does_not_downgrade_a_stopped_rule():
+    from alerts.trading.scale_engine import restrictive_control
+
+    for controls in [("pause_add", "stop_add"), ("stop_add", "pause_add"), (None, "stop_add")]:
+        assert restrictive_control(*controls) == "stop_add"
+    assert restrictive_control("pause_add", None) == "pause_add"
+    assert restrictive_control(None, None) is None

@@ -336,7 +336,19 @@ def commit(ownership, payload, *, delay_ms=500):
         if not task or task.lease_token != ownership["token"] or task.lease_until <= stamp:
             raise TimeoutError("行情计算租约已失效")
         if payload is not None:
-            fingerprint = digest(payload)
+            fingerprint_payload = payload
+            # A pinned composite quote task must remain stable when the active
+            # composite revision changes. Presentation text can be rebuilt from
+            # the active catalog even though the quoted value and pinned
+            # revision are unchanged. Exclude that text from change detection.
+            pinned_revision = task.query.get("composite_revision_id") if isinstance(task.query, dict) else None
+            if payload.get("type") == "quotes" and pinned_revision:
+                fingerprint_payload = json.loads(json.dumps(payload))
+                for quote in fingerprint_payload.get("quotes", []):
+                    value = quote.get("v")
+                    if isinstance(value, dict):
+                        value.pop("description", None)
+            fingerprint = digest(fingerprint_payload)
             if task.fingerprint != fingerprint:
                 task.sequence += 1
                 wire = payload

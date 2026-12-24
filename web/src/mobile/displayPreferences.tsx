@@ -126,7 +126,15 @@ export function useMobileDisplay(
     },
     [profile, online, apply],
   );
-  return { zone, ready, saving, error, save };
+  // The trading cold start already read the display zone with the account snapshot.
+  // Prime it before mounting the cached screen. The effect still refreshes it online.
+  const prime = useCallback((owner:Profile, cached?:string) => {
+    if (!profileActive(owner) || flight.current) return;
+    identity.current = owner.origin + "|" + owner.subject + "|" + owner.generation;
+    apply(cached && validTimeZone(cached) ? cached : DEFAULT_DISPLAY_ZONE);
+    setReady(true);
+  }, [apply]);
+  return { zone, ready, saving, error, save, prime };
 }
 export const DisplayPreferences = createContext({
   zone: DEFAULT_DISPLAY_ZONE,

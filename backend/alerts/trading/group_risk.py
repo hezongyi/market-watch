@@ -65,7 +65,7 @@ def evaluate(db, acct, plan, spec, step, *, preview=False, dispatched=None):
             or step.targets or not spec.add_deadline or (not curve and (step.condition.kind not in {"at_or_above","at_or_below"}
             or step.condition.source not in {"mt4_r_v1","mt4_exit_v1"}))):
         fail("ADD_CONFIGURATION", "加仓需要明确的持仓、到价条件、截止时间、次数及组预算")
-    if at >= min(spec.add_deadline,spec.expires_at):
+    if at >= spec.bounded(spec.add_deadline):
         fail("ADD_EXPIRED", "加仓已截止")
     pos = db.get(m.Position,positions[step.trigger])
     grant = owner(db,acct,pos.id) if pos else None

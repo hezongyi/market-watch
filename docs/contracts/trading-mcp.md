@@ -292,3 +292,9 @@ For live partial fills, the confirmed quantity counts toward the original
 opportunity. The unresolved remainder continues to reserve risk until
 broker evidence establishes its disposition. A repeated receipt does not
 consume another ladder step.
+
+### v2.5 值守摘要与控制边界
+
+- 使用 `trading_plan_summary` 按账户读取三组计数及计划摘要。续页原样传回 cursor，遇 CURSOR_CHANGED 从首屏重读。workflow 中的生效版、候选版、未决指令、余量和检查时间只用于解释，不构成授权。未知保护数量为 null。
+- `trading_plan_history` 默认排除作废，传 include_voided=true 可查看。ended 表示计划生命周期结束，last_close_at 表示关联成交最近平仓时刻。多计划引用同一成交时使用顶层净额和 realized_count，不相加各卡片金额。
+- 组合批准启动、动态入场启动及新增值守控制仅在手机操作。MCP 不接收手机审阅凭证。执行结果未知时通过原 command_id 查询，不补发开仓。旧控制请求不能重新激活已转交或已解除的计划。

@@ -241,6 +241,10 @@ def _advance(db, acct, plan, spec, step, state, at, defer_stop=False):
         except CapabilityError as error:
             if error.code != "POSITION_CLOSED":
                 raise
+            from .coordination import pending_risk
+            if pending_risk(db,acct,plan):
+                state.update(status="managing",waiting_for="PENDING_RECONCILIATION")
+                return False
             state.update(status="completed", completed_at=at, lots="0")
             plan.state = "completed"
             event(db, acct, "plan_completed", {"ticket": ticket}, plan_id=plan.id)
@@ -256,6 +260,10 @@ def _advance(db, acct, plan, spec, step, state, at, defer_stop=False):
             if (closed and order and
                     sum(Decimal(o["lots"]) for o in closed) == (Decimal(order["lots"]) if ticket == order["ticket"] else qty) and
                     all(o["symbol"] == step.intent.symbol and o["order_type"] == _side(step) for o in closed)):
+                from .coordination import pending_risk
+                if pending_risk(db,acct,plan):
+                    state.update(status="managing",waiting_for="PENDING_RECONCILIATION")
+                    return False
                 plan.state = "completed"
                 state.update(status="completed", completed_at=at)
                 event(db, acct, "plan_completed", {"ticket": ticket}, plan_id=plan.id)
@@ -278,7 +286,7 @@ def _advance(db, acct, plan, spec, step, state, at, defer_stop=False):
                 state["confirmed_sl"] = confirmed.result["order"]["sl"]
             if confirmed.result.get("remaining_ticket") == ticket:
                 state["confirmed_sl"] = confirmed.result["remaining_order"]["sl"]
-        if spec.schema_version == 2 and (not step.condition.capture.protect_fill or at >= spec.expires_at):
+        if spec.schema_version == 2 and (not step.condition.capture.protect_fill or spec.management_due(at)):
             state.update(status="managing", protection_status="disabled")
             return False
         return _protect(db, acct, plan, spec, step, state, live, at, defer_stop)
@@ -581,6 +589,43 @@ def _protect(db, acct, plan, spec, step, state, live, at, defer_stop=False):
     payload = _action_for_ticket(acct, step, ticket, "modify", sl=target)
     cmd = _enqueue(db, acct, plan, spec, step, payload,
                    f"protection:{state['trigger_bar_start']}:{target}:{state.get('protection_retry', 'first')}",
-                   expires_at=spec.expires_at if spec.schema_version == 2 else max(spec.expires_at, at + 30_000))
+                   expires_at=(spec.expires_at or at+30000) if spec.schema_version == 2 else max(spec.expires_at, at + 30_000))
     state.update(protection_status="sent", protection_command_id=cmd.id, status="managing")
     return True
+
+
+def inherited_stop(db, acct, plan, spec, alias, at, *, defer=True):
+    """A prior fill authorizes only one tightening. Never evaluate the entry again."""
+    from .handoff import verified_order
+    from .revisions import owner
+    from .schemas import PlanSpec
+
+    row = db.get(m.ConditionState, (plan.id, plan.approved_version, alias))
+    guard = row.evidence.get("fill_guard") if row else None
+    if not guard or guard["state"].get("protection_status") in {"done", "no_improvement", "failed"}:
+        return None
+    pid = spec.positions[alias]
+    pos = db.get(m.Position, pid)
+    if not pos or pos.status == "closed":
+        return None
+    grant = owner(db, acct, pid)
+    if (not grant or grant.plan_id != plan.id or grant.version != plan.approved_version
+            or row.evidence.get("position_id") != pid):
+        return None
+    original = db.get(m.Revision, (plan.id, guard["version"]))
+    source = next(s for s in PlanSpec.model_validate(original.spec).steps if s.id == guard["step_id"])
+    step = source.model_copy(update={"id": alias})
+    state = dict(guard["state"])
+    try:
+        live = verified_order(db, acct, pos)
+        sent = _protect(db, acct, plan, spec, step, state, live, at, defer_stop=defer)
+    except CapabilityError as error:
+        row.evidence = {**row.evidence, "guard_waiting": error.code}
+        return None
+    row.evidence = {**row.evidence, "ticket": pos.ticket, "guard_waiting": None,
+                    "fill_guard": {**guard, "state": state}}
+    if not defer:
+        return sent
+    if state.get("protection_status") == "candidate":
+        return step, {"stop": state["protection_sl"], "inherited": True}
+    return None

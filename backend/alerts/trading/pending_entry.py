@@ -33,7 +33,22 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
     if not entry or (entry.condition and entry.condition.capture):
         return None
     row = db.get(m.ConditionState, (plan.id, plan.approved_version, entry.id))
-    if row and (row.evidence.get("anchor") or row.evidence.get("filled") or row.evidence.get("confirmed")):
+    if row and any(row.evidence.get(k) for k in ("filled", "anchor", "position_id")):
+        return None
+    if (row and preparation and leg is None and plan.state == "paused_entries"
+            and row.evidence.get("confirmed") and row.evidence.get("reason") == "entry_cancelled"):
+        gate = db.get(m.PlanControl, plan.id)
+        if gate and (gate.facts.get("cancel_entry") == plan.approved_version
+                     or at >= (spec.entry_deadline or spec.expires_at)):
+            from .workflow_actions import confirmed_cancellation
+            commands = list(db.scalars(select(m.Command).where(m.Command.plan_id == plan.id)))
+            if confirmed_cancellation(db, acct, plan, spec, commands):
+                plan.state = "expired"
+                row.evidence = {**row.evidence, "status": "completed"}
+                event(db, acct, "plan_expired", {"entry_cancelled": True, "ticket": row.evidence["ticket"]},
+                      plan_id=plan.id, key=_expiry_key(plan, entry, False))
+        return "stop"
+    if row and row.evidence.get("confirmed"):
         return None
     cmd = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
         m.Command.version == plan.approved_version, m.Command.step_id == entry.id))
@@ -41,7 +56,29 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
         return "wait" if not preparation and entry.intent.order_type not in {"buy", "sell"} else None
     if cmd.state in {"accepted", "dispatched", "executing", "unknown"}:
         return "wait"
+    if (cmd.state=="rejected" and cmd.generation is None and plan.state=="paused_entries"
+            and (cmd.result or {}).get("reason")=="ENTRIES_PAUSED"):
+        return "wait"
     if cmd.state in {"rejected", "expired"}:
+        # A final, journaled OrderSend refusal cannot consume a second entry.
+        # Preflight changes and ambiguous terminal errors still require review.
+        result = cmd.result or {}
+        reason = result.get("reason")
+        if (leg is None and preparation and plan.version == plan.approved_version
+                and cmd.state == "rejected" and cmd.generation is not None
+                and result.get("journal_recovered") is True and not result.get("order")
+                and result.get("intent_hash") == digest(cmd.payload)
+                and isinstance(reason, str) and reason in {"MT4 error 133", "MT4 error 134", "MT4 error 147", "MT4 error 148"}
+                and not result.get("not_submitted")
+                and not db.scalar(select(m.Assignment.position_id).where(m.Assignment.plan_id == plan.id).limit(1))
+                and not db.scalar(select(m.Command.id).where(m.Command.plan_id == plan.id,
+                    m.Command.id != cmd.id, m.Command.state.in_(ACTIVE)).limit(1))):
+            plan.state = "expired"
+            _state(db, plan, entry, dict(status="completed", reason="entry_refused",
+                command_id=cmd.id, filled=False, consumed=True, confirmed=True))
+            event(db, acct, "plan_expired", {"reason": "entry_refused", "broker_reason": reason},
+                  plan_id=plan.id, command_id=cmd.id, key=f"entry-refused:{cmd.id}")
+            return "stop"
         code = (cmd.result or {}).get("code") or ("entry_command_expired" if cmd.state == "expired" else "entry_command_failed")
         if not row or row.evidence.get("status") != "entry_failed":
             if leg is None:
@@ -61,15 +98,27 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
     if order.get("status") != "pending":
         return None
     ticket = order.get("ticket")
-    cutoff = min(spec.entry_deadline or spec.expires_at, spec.expires_at)
+    cutoff = (spec.entry_deadline or spec.expires_at)
     live = next((o for o in acct.snapshot.get("orders", []) if o.get("ticket") == ticket), None)
     cancel_step = "entry-cancel-remainder" if leg == 1 else "entry-cancel"
     cancel = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
         m.Command.version == plan.approved_version, m.Command.step_id == cancel_step))
     if cancel and cancel.state == "succeeded":
+        if not cancellation_matches(cmd, cancel):
+            _state(db, plan, entry, dict(status="needs_review", reason="CANCEL_QUANTITY_CONFLICT",
+                ticket=ticket, command_id=cancel.id, filled=False, confirmed=False))
+            event(db, acct, "management_blocked", {"reason": "CANCEL_QUANTITY_CONFLICT", "ticket": ticket},
+                  plan_id=plan.id, key=f"cancel-quantity:{cancel.id}")
+            return "stop"
         _finish_cancel(db, acct, plan, spec, entry, cancel, ticket, individual=leg is not None)
         return "stop"
     if cancel and cancel.state in {"rejected", "expired"}:
+        if cancel.generation is not None and (
+                acct.snapshot.get("captured_at",0)<=cancel.updated_at or not acct.snapshot.get("complete")
+                or acct.snapshot.get("reconcile_next_snapshot") or acct.snapshot.get("errors")):
+            return "wait"
+        if live and live.get("status")=="position":
+            return "wait"
         _stop_cancel(db, acct, plan, entry, cancel, ticket, individual=leg is not None)
         return "stop"
     if live and live.get("status") == "pending":
@@ -125,6 +174,13 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
                and matches(order, o, command_id=cmd.id)]
     if not live and history:
         if any(o.get("status") == "cancelled" for o in history):
+            from .reconciliation import inventory
+            if (inventory([cmd], acct.snapshot)[3] or any(o["status"] == "closed" for o in history)):
+                _state(db, plan, entry, dict(status="needs_review", reason="CANCEL_QUANTITY_CONFLICT",
+                    ticket=ticket, filled=False, confirmed=False))
+                event(db, acct, "management_blocked", {"reason": "CANCEL_QUANTITY_CONFLICT", "ticket": ticket},
+                      plan_id=plan.id, key=f"cancel-quantity:{cmd.id}")
+                return "stop"
             if leg is None:
                 plan.state = "expired"
             _state(db, plan, entry, dict(status="completed", reason="entry_cancelled",
@@ -151,10 +207,28 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
     return "stop"
 
 
+def cancellation_matches(opening, cancellation):
+    from decimal import Decimal
+
+    original = (opening.result or {}).get("order") or {}
+    receipt = (cancellation.result or {}).get("order") or {}
+    return (original.get("ticket") == receipt.get("ticket") and receipt.get("status") == "cancelled"
+            and Decimal(original.get("lots") or 0) == Decimal(receipt.get("lots") or 0) > 0)
+
+
 def _finish_cancel(db, acct, plan, spec, entry, cancel, ticket, *, individual=False):
-    cutoff = min(spec.entry_deadline or spec.expires_at, spec.expires_at)
+    cutoff = spec.entry_deadline or spec.expires_at
     row = db.get(m.ConditionState, (plan.id, plan.approved_version, entry.id))
     paused = row and row.evidence.get("reason") == "ENTRY_PAUSED"
+    gate=db.get(m.PlanControl,plan.id)
+    if (paused and not individual and gate and gate.facts.get("cancel_entry")!=plan.approved_version
+            and plan.state=="paused_entries"):
+        _state(db,plan,entry,dict(status="needs_review",reason="entry_cancelled",
+            cancelling=False,ticket=ticket,consumed=True,confirmed=True,filled=False,
+            expires_at=cutoff,command_id=cancel.id))
+        event(db,acct,"entry_reapproval_required",{"ticket":ticket},plan_id=plan.id,
+              key=f"entry-reapproval:{cancel.id}")
+        return
     if not individual:
         plan.state = "expired"
     _state(db, plan, entry, dict(status="completed", reason="entry_cancelled" if paused else "entry_expired",
@@ -167,7 +241,9 @@ def _finish_cancel(db, acct, plan, spec, entry, cancel, ticket, *, individual=Fa
 
 def _stop_cancel(db, acct, plan, entry, cancel, ticket, *, individual=False):
     if not individual:
-        plan.state = "stopped"
+        # A broker rejection is not proof the original ticket went away.
+        # Continue reconciliation without admitting another opening.
+        plan.state = "paused_entries"
     _state(db, plan, entry, dict(status="needs_review", reason="expiry_cancellation_failed",
         ticket=ticket, filled=False, command_id=cancel.id))
     event(db, acct, "management_blocked", {"reason": "expiry_cancellation_failed",

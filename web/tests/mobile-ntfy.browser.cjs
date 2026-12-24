@@ -52,14 +52,14 @@ const server=http.createServer(async(req,res)=>{
 });
 (async()=>{
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
- const browser=await chromium.launch(),context=await browser.newContext({viewport:{width:375,height:812},isMobile:true,hasTouch:true,serviceWorkers:'block'}),page=await context.newPage();
+ const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined}),context=await browser.newContext({viewport:{width:375,height:812},isMobile:true,hasTouch:true,serviceWorkers:'block'}),page=await context.newPage();
  page.on('pageerror',e=>errors.push(e.message));const dialog=()=>page.getByRole('dialog').last();
- const close=async()=>{await dialog().getByRole('button',{name:'关闭',exact:true}).click();await expect(page.getByRole('dialog')).toHaveCount(0);};
+ const close=async()=>{await dialog().getByRole('button',{name:'返回',exact:true}).click();await expect(page.getByRole('dialog')).toHaveCount(0);};
  try{
  if(process.env.MOBILE_NTFY_BASELINE){
   await page.goto('http://127.0.0.1:'+server.address().port+'/m/more');
   for(const theme of ['light','dark'])for(const width of [375,412])for(const font of [14,21]){
-   await page.setViewportSize({width,height:812});if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('button',{name:/显示主题/}).click();await page.evaluate(f=>document.documentElement.style.fontSize=f+'px',font);
+   await page.setViewportSize({width,height:812});if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('switch',{name:/深色模式/}).click();await page.evaluate(f=>document.documentElement.style.fontSize=f+'px',font);
    await page.getByRole('button',{name:/后台通知/}).click();await expect(page.getByLabel('订阅主题',{exact:true})).toHaveValue('fixture-topic');await page.waitForTimeout(400);
    await page.screenshot({path:path.join(out,`before-${theme}-${width}-${font}.png`)});await close();
   }
@@ -67,11 +67,12 @@ const server=http.createServer(async(req,res)=>{
  }
  const openPanel=async()=>{await page.getByRole('button',{name:/后台通知/}).click();await expect(page.getByRole('switch',{name:'后台通知',exact:true})).toBeVisible();};
  const settings=async()=>{await dialog().getByRole('button',{name:/接收设置/}).click();await expect(page.getByLabel('订阅主题',{exact:true})).toBeVisible();};
- const discard=async()=>{await dialog().getByRole('button',{name:'关闭',exact:true}).click();await page.getByRole('button',{name:'放弃修改',exact:true}).click();await expect(page.getByRole('dialog')).toHaveCount(0);};
+ const discard=async()=>{await dialog().getByRole('button',{name:'返回',exact:true}).click();await page.getByRole('button',{name:'放弃修改',exact:true}).click();await expect(page.getByRole('dialog')).toHaveCount(0);};
  const shot=async name=>{await page.waitForTimeout(400);await page.screenshot({path:path.join(out,name+'.png')});};
  await page.goto('http://127.0.0.1:'+server.address().port+'/m/more');await openPanel();
  await expect(page.getByLabel('订阅主题',{exact:true})).toHaveCount(0);
  await expect(page.getByRole('button',{name:'保存配置',exact:true})).toHaveCount(0);
+ await expect(dialog()).toContainText('仅测试，不开启推送');
  await expect(page.getByRole('button',{name:'发送测试',exact:true})).toBeEnabled();
  await page.getByRole('switch',{name:'运行通知夜间静默',exact:true}).click();await expect.poll(()=>policy.system_quiet_enabled).toBe(false);assert.equal(policy.priority,5);assert.equal(policy.quiet_enabled,false);
  await page.getByRole('switch',{name:'运行通知夜间静默',exact:true}).click();await expect.poll(()=>policy.system_quiet_enabled).toBe(true);
@@ -96,7 +97,7 @@ const server=http.createServer(async(req,res)=>{
  await expect(page.locator('.mobile-toast')).toHaveCount(0);await close();
  const reads=requests.filter(r=>r.path==='/api/notification-tests/fixture-test').length;await page.waitForTimeout(2300);assert.equal(requests.filter(r=>r.path==='/api/notification-tests/fixture-test').length,reads,'polling stops when closed');
  for(const theme of ['light','dark'])for(const width of [375,412])for(const font of [14,21]){
-  await page.setViewportSize({width,height:812});if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('button',{name:/显示主题/}).click();await page.evaluate(f=>document.documentElement.style.fontSize=f+'px',font);
+  await page.setViewportSize({width,height:812});if(await page.locator('.mobile-app').getAttribute('data-theme')!==theme)await page.getByRole('switch',{name:/深色模式/}).click();await page.evaluate(f=>document.documentElement.style.fontSize=f+'px',font);
   await openPanel();await expect(dialog().getByText('手机已确认收到',{exact:true})).toBeVisible();await shot(`notifications-${theme}-${width}-${font}`);
   assert(await dialog().evaluate(el=>el.scrollWidth<=el.clientWidth+1));assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await auditHeaderIcons(page);assert.equal(await page.getByRole('switch',{name:'后台通知',exact:true}).evaluate(el=>el.getBoundingClientRect().width),44);

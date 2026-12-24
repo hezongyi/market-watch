@@ -766,7 +766,7 @@ const server = http.createServer(async (req, res) => {
           theme
         ) {
           await page.getByRole("link", { name: "更多", exact: true }).click();
-          await page.getByRole("button", { name: /显示主题/ }).click();
+          await page.getByRole("switch", { name: /深色模式/ }).click();
           await page.getByRole("link", { name: /^告警/ }).click();
         }
         await shot(`rules-${width}-${theme}`);
@@ -809,7 +809,7 @@ const server = http.createServer(async (req, res) => {
         await page.evaluate(value => document.documentElement.style.fontSize = value + "px", font);
         if ((await page.locator(".mobile-app").getAttribute("data-theme")) !== theme) {
           await page.getByRole("link", { name: "更多", exact: true }).click();
-          await page.getByRole("button", { name: /显示主题/ }).click();
+          await page.getByRole("switch", { name: /深色模式/ }).click();
           await page.getByRole("link", { name: /^告警/ }).click();
         }
         const key = `${width}-${theme}-${font}`;

@@ -80,6 +80,9 @@ def event(db, acct, kind, payload, *, plan_id=None, command_id=None, key=None, o
     key = key or uid()
     if db.scalar(select(m.Event.id).where(m.Event.account_id == acct.id, m.Event.source_key == key)):
         return
+    if kind in {"plan_approved","plan_applied","plan_control","handoff_completed","command_succeeded","command_rejected","command_unknown"}:
+        from ..publication_wakeup import OMS_CHANNEL, notify
+        notify(db, OMS_CHANNEL, acct.id)
     ident = uid()
     db.add(m.Event(id=ident, account_id=acct.id, source_key=key, plan_id=plan_id, command_id=command_id,
                    kind=kind, payload=payload, occurred_at=occurred_at))
@@ -362,6 +365,8 @@ def set_execution(db, acct, q, *, require_ready=True):
                 m.Command.plan_id == row.id).limit(1)):
             continue
         row.state = "stopped"
+        from .workflow_actions import advance_if_tracked
+        advance_if_tracked(db, row)
         event(db, acct, "plan_control", {"control": "stop_management", "reason": "account_execution_disabled"},
               plan_id=row.id)
     acct.enabled = q.enabled
@@ -400,7 +405,7 @@ def capture_sources(db, symbols, *, calendars=("ny17", "utc")):
     return {k: v[0] for k, v in result.items() if len(v) == 1}
 
 
-def state(db, acct, query=None):
+def state(db, acct, query=None, *, workflow_view=False):
     query = query or StateQuery(account_id=acct.id)
     snap = dict(acct.snapshot)
     from .equity import view as equity_view
@@ -417,11 +422,18 @@ def state(db, acct, query=None):
             "pending_total":sum(o["status"]=="pending" for o in all_orders), "history_total": len(all_history),
             "next_order_offset": query.order_offset + 200 if len(all_orders) > query.order_offset + 200 else None,
             "next_history_offset": query.history_offset + 50 if len(all_history) > query.history_offset + 50 else None}
-    plan_data = plan_page(db, acct, query.plan_offset)
+    if workflow_view and not query.plan_offset:
+        from .workflow import page as summary_page
+        plan_data = summary_page(db, acct)
+        plan_data["page"]["next_plan_offset"] = None
+    else:
+        plan_data = plan_page(db, acct, query.plan_offset)
     page.update(plan_data["page"])
     plans = plan_data["plans"]
     blocked = blockers(acct, now_ms())
-    if db.scalar(select(m.Command.id).where(m.Command.account_id == acct.id, m.Command.state == "unknown")):
+    unresolved=list(db.scalars(select(m.Command).where(m.Command.account_id==acct.id,
+        m.Command.state=="unknown").order_by(m.Command.updated_at)))
+    if unresolved:
         blocked.append("RESULT_UNKNOWN")
     first_order = db.scalar(select(func.min(m.ArchiveOrder.opened)).where(
         m.ArchiveOrder.account_id == acct.id)) if acct.identity["environment"] == "archived" else None
@@ -443,6 +455,7 @@ def state(db, acct, query=None):
     from .entry_signal import indicators
     return {**account_summary(acct), "stop_indicators":catalog(db,acct,exit_sources), "entry_indicators": indicators(db, acct, exit_sources), "capture_sources": sources, "exit_sources": exit_sources,
             "archive_first_year": int(first_order[:4]) if first_order else None,
+            "unknown_commands":[dict(id=c.id,plan_id=c.plan_id,symbol=c.payload.get("symbol")) for c in unresolved],
             "direct_entry": direct_entry_info(db, acct),
             "observed_at": acct.observed_at,
             "blockers": blocked, "snapshot": snap, "generation": acct.generation,
@@ -576,7 +589,7 @@ def plan_view(db, row, *, with_broker_review=True):
         live = bool(review["broker_review"]["orders"])
         def deadline(step):
             key="add_deadline" if step.get("module")=="add" else "entry_deadline"
-            return min(approved.spec.get(key) or approved.spec["expires_at"],approved.spec["expires_at"])
+            return approved.spec.get(key) or approved.spec["expires_at"]
 
         review["broker_review"]["next_steps"] = [
             s["id"] for s in steps if row.state in {"active", "approved", "paused_entries", "expiring"}
@@ -625,8 +638,7 @@ def plan_view(db, row, *, with_broker_review=True):
                         "initial_sl": order.get("sl"), "lots": order["lots"],
                         "ticket": order["ticket"], "filled": False,
                         "order_type": order["order_type"],
-                        "expires_at": min(approved.spec.get("entry_deadline") or approved.spec["expires_at"],
-                                          approved.spec["expires_at"])}
+                        "expires_at": approved.spec.get("entry_deadline") or approved.spec["expires_at"]}
             if cancel:
                 evidence["cancel_command_id"] = cancel.id
                 evidence["cancelling"] = cancel.state in ACTIVE
@@ -689,6 +701,12 @@ def plan_view(db, row, *, with_broker_review=True):
             review["entry_preparation"] = preparation.value
         from .supervision import view
         review["supervision"] = view(db, row, approved.spec, review.get("watch", {}), commands)
+    if with_broker_review:
+        from .workflow import read
+        if projected := read(db, account_row, row.id):
+            review["workflow"] = projected[0]["workflow"]
+            if approved and row.version != row.approved_version and not review["workflow"]["candidate_version"]:
+                revision = approved
     return {**review, "id": row.id, "account_id": row.account_id, "version": row.version,
             "approved_version": row.approved_version, "state": row.state,
             "spec": revision.spec, "digest": revision.digest,
@@ -723,6 +741,11 @@ def save_plan(db, acct, q):
     from .entry_preparation import mode, require_single_entry
 
     require_single_entry(q.spec)
+    if q.spec.management_end=="until_flat":
+        from .workflow_actions import require_capability
+        require_capability(db)
+    if q.spec.management_end=="until_flat" and acct.identity["environment"]!="demo":
+        fail("DEMO_POLICY","持续管理当前仅开放模拟账户")
 
     existing = plan(db, acct, q.plan_id, lock=True) if q.plan_id else None
     isolated_draft = mode(q.spec) and (existing is None or (
@@ -734,7 +757,7 @@ def save_plan(db, acct, q):
         verify_source(db,acct,q)
     if demo_only_capture(acct, q.spec):
         fail("DEMO_POLICY", "M1 回撤捕捉目前仅可用于模拟账户")
-    if q.spec.steps and q.spec.expires_at <= now_ms():
+    if q.spec.steps and q.spec.management_due(now_ms()):
         fail("PLAN_EXPIRED", "Plan expiry must be in the future")
     if existing:
         row = existing
@@ -783,7 +806,7 @@ def save_plan(db, acct, q):
             previous = db.get(m.Revision, (row.id, row.approved_version)) if row.approved_version else None
             retained = previous and any(s.get("rule_id") == spec["steps"][index].get("rule_id")
                 and s.get("rule_id") and s["condition"] == spec["steps"][index]["condition"] for s in previous.spec["steps"])
-            if not retained and not now_ms() < trigger.execute_at < q.spec.expires_at:
+            if not retained and (trigger.execute_at <= now_ms() or q.spec.management_due(trigger.execute_at)):
                 fail("EXIT_WINDOW_MISSED", "请设置管理截止前的未来平仓时刻")
         if step.condition.drawing:
             from .drawing_exit import check_binding
@@ -861,10 +884,16 @@ def apply_plan(db, acct, q):
     row = plan(db, acct, q.plan_id, lock=True)
     if row.state == "archived":
         fail("PLAN_STOPPED", "计划已归档")
+    from .workflow_actions import withdrawn
+    if withdrawn(db,row):
+        fail("VERSION_CONFLICT","此修改已撤回")
     return apply(db, acct, row, q)
 
 
 def preview(db, acct, row):
+    from .workflow_actions import withdrawn
+    if withdrawn(db,row):
+        fail("VERSION_CONFLICT","此修改已撤回")
     spec = db.get(m.Revision, (row.id, row.version)).spec
     first = (spec.get("steps") or [{}])[0]
     if row.state == "draft" and (spec.get("split_entry") or (first.get("condition") or {}).get("signal")
@@ -881,7 +910,7 @@ def preview(db, acct, row):
         issues.append("DEMO_POLICY")
     if acct.snapshot.get("protection_conflicts") and any(s.intent.action == "open" for s in spec.steps):
         issues.append("PROTECTION_CHANGED")
-    if spec.expires_at <= now_ms():
+    if spec.management_due(now_ms()):
         issues.append("PLAN_EXPIRED")
     checks = []
     impacts = []
@@ -1012,6 +1041,8 @@ def approve_plan(db, acct, q):
     rev.approved_at = now_ms()
     row.approved_version = row.version
     row.state = "approved"
+    from .workflow_actions import advance_if_tracked
+    advance_if_tracked(db, row)
     event(db, acct, "plan_approved", {"version": row.version, "digest": rev.digest,
           "approved_by": "mobile-session", "approval_channel": "session_csrf"}, plan_id=row.id)
     if spec.attached:
@@ -1029,7 +1060,7 @@ def approved(db, acct, q, *, allow_expired=False):
     if not rev.approved_at:
         fail("NOT_APPROVED", "Mobile user approval required")
     spec = PlanSpec.model_validate(rev.spec)
-    if spec.expires_at <= now_ms() and not allow_expired:
+    if spec.management_due(now_ms()) and not allow_expired:
         fail("PLAN_EXPIRED", "Approved plan expired")
     return row, spec
 
@@ -1059,7 +1090,7 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
     if preparation and (not triggered or not preparation.value["started_at"]):
         fail("CONDITION_REQUIRED", "该计划只允许值守按已批准的条件提交指令")
     expiry_step = step.condition.kind == "expiry" and step.intent.action == "cancel"
-    if spec.expires_at <= now_ms() and not expiry_step:
+    if spec.management_due(now_ms()) and not expiry_step:
         fail("PLAN_EXPIRED", "Only an approved expiry cancellation may run after expiry")
     cutoff = (spec.add_deadline if step.module == "add" else spec.entry_deadline) or spec.expires_at
     if step.targets:
@@ -1164,7 +1195,7 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
         from .order_target import risk_size
 
         payload["lots"] = risk_size(acct, step.intent, payload["price"], payload["sl"], now_ms())
-    deadline = cutoff if payload["action"] == "open" else spec.expires_at
+    deadline = cutoff if payload["action"] == "open" else spec.expires_at or now_ms()+30_000
     if step.condition.managed_exit or step.exit_window_seconds:
         deadline = min(deadline, trigger_evidence["execution_deadline"])
     cmd = register(db, acct, row, spec, step, payload, at=now_ms(), request_id=q.idempotency_key,
@@ -1176,6 +1207,8 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
 
 def archive_plan(db, acct, row, version, reason="reviewed"):
     row.state = "archived"
+    from .workflow_actions import advance_if_tracked
+    advance_if_tracked(db, row)
     payload = {"version": version}
     if reason == "voided":
         payload["reason"] = reason
@@ -1186,12 +1219,29 @@ def archive_plan(db, acct, row, version, reason="reviewed"):
 def control_plan(db, acct, q):
     from .entry_preparation import prepared, start
 
+    if q.control == "activate" or q.control_seq is not None:
+        marker = db.get(m.PlanControl,q.plan_id)
+        if not marker and q.control_seq not in (None, 0):
+            fail("VERSION_CONFLICT","值守状态已变化，请重新核对")
+        if marker and marker.account_id==acct.id and q.control_seq!=marker.sequence:
+            fail("VERSION_CONFLICT","值守状态已变化，请重新核对")
+        if q.control == "activate" and marker and marker.account_id == acct.id and marker.facts.get("cancel_entry")==q.version:
+            fail("PLAN_STOPPED","本次入场已取消，请先核对结果")
     if q.control in {"activate", "archive"}:
         candidate = plan(db, acct, q.plan_id, lock=True)
         if preparation := prepared(db, candidate):
             row, spec = approved(db, acct, q, allow_expired=q.control == "archive")
             if q.control == "activate" and row.state in {"approved", "paused_entries", "stopped", "active"}:
-                if not db.scalar(select(m.Command.id).where(m.Command.plan_id == row.id).limit(1)):
+                if not db.scalar(select(m.Command.id).where(m.Command.plan_id == row.id,
+                        m.Command.version==row.approved_version).limit(1)):
+                    if not acct.enabled:
+                        fail("ACCOUNT_DISABLED","交易已关闭")
+                    ensure_mutable(db,acct)
+                    from .supervision import require_runtime
+                    require_runtime(db,spec.model_dump(),acct.id)
+                    from .workflow_actions import record
+                    if marker:
+                        record(db,row,started_version=row.approved_version)
                     return start(db, acct, row, spec, preparation)
             if q.control == "archive" and not db.scalar(select(m.Command.id).where(
                     m.Command.plan_id == row.id, m.Command.generation.is_not(None)).limit(1)):
@@ -1285,6 +1335,15 @@ def control_plan(db, acct, q):
                 db.delete(obs)
         event(db, acct, "plan_reactivated", {"version": q.version}, plan_id=row.id)
     from .scale_engine import control as scale_control
+    if db.get(m.PlanControl,row.id):
+        from .workflow_actions import record
+        record(db,row)
+        if (q.control == "stop_management" and prepared(db, row) and row.version == row.approved_version
+                and not db.scalar(select(m.Command.id).where(m.Command.plan_id == row.id).limit(1))
+                and not db.scalar(select(m.Assignment.position_id).where(m.Assignment.plan_id == row.id).limit(1))):
+            row.state = "expired"
+            event(db, acct, "plan_expired", {"reason": "user_stopped", "version": q.version}, plan_id=row.id)
+            return plan_view(db, row)
     scale_control(db,acct,row,spec,q.control,now_ms())
     row.state = {"activate": "active", "pause_entries": "paused_entries", "stop_management": "stopped"}[q.control]
     event(db, acct, "plan_control", {"control": q.control, "version": q.version}, plan_id=row.id)

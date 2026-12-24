@@ -94,17 +94,47 @@ export function rememberProfile(
     done(profile);
   });
 }
-/** Called only for offline reading; this never establishes an authenticated session. */
-export function lastProfile(origin: string): Promise<Profile | undefined> {
-  return transaction(["profiles"], "readonly", (tx, done) => {
-    const request = tx.objectStore("profiles").get(origin);
-    request.onsuccess = () =>
-      done(
-        request.result?.schema === MOBILE_SCHEMA
-          ? profileFor(origin, request.result.subject)
-          : undefined,
-      );
+/** Expiry revokes offline discovery without deleting pending receipts or drafts. */
+export function expireProfile(origin: string): Promise<void> {
+  invalidateProfile(origin);
+  return transaction(["profiles"], "readwrite", tx => {
+    tx.objectStore("profiles").delete(origin);
   });
+}
+export async function lastProfile(origin: string): Promise<Profile | undefined> {
+  const generation = generations.get(origin) || 0;
+  const profile = await transaction<Profile | undefined>(["profiles"], "readonly", (tx, done) => {
+    const profiles = tx.objectStore("profiles");
+    const signedOut = profiles.get([origin, "signed-out"]);
+    const request = profiles.get(origin);
+    request.onsuccess = () => {
+      if (!signedOut.result && request.result?.schema === MOBILE_SCHEMA && request.result.subject)
+        done(profileFor(origin, request.result.subject));
+    };
+  });
+  return profile?.generation === generation && profileActive(profile) ? profile : undefined;
+}
+/** Read one subject and its requested offline records in the same readonly transaction. */
+export async function lastSnapshots<T>(origin: string, name: string, selection: string) {
+  const generation = generations.get(origin) || 0;
+  const result = await transaction<{profile:Profile; saved?:Snapshot<T>; selected?:Snapshot<string>; timezone?:string; theme?:string} | undefined>(
+    ["profiles", "records"], "readonly", (tx, done) => {
+      const profiles = tx.objectStore("profiles");
+      const signedOut = profiles.get([origin, "signed-out"]);
+      const lookup = profiles.get(origin);
+      lookup.onsuccess = () => {
+        if (signedOut.result || lookup.result?.schema !== MOBILE_SCHEMA || !lookup.result.subject) return;
+        const profile = profileFor(origin, lookup.result.subject);
+        const records = tx.objectStore("records");
+        const saved = records.get(key(profile, name));
+        const timezone = records.get(key(profile, "display-timezone"));
+        const theme = records.get(key(profile, "theme"));
+        const selected = records.get(key(profile, selection));
+        selected.onsuccess = () => done({profile, saved:saved.result, selected:selected.result,
+          timezone:timezone.result?.value, theme:theme.result?.value});
+      };
+    });
+  return result?.profile.generation === generation && profileActive(result.profile) ? result : undefined;
 }
 export function readSnapshot<T>(
   profile: Profile,

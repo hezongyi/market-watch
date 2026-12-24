@@ -218,7 +218,7 @@ def reserve(db, acct, plan, spec, hits, at):
         if consumed(step, positions, used | retired | aliases):
             continue
         stamp = hit["observed_at"]
-        deadline = min(spec.expires_at, hit.get("execution_deadline", stamp + 30000))
+        deadline = spec.bounded(hit.get("execution_deadline", stamp + 30000))
         if not stamp <= at < deadline:
             continue
         number = len(used) + 1
@@ -381,7 +381,7 @@ def collect(db, acct, plan, spec, at, quotes=None):
             stamp = hit["observed_at"]
             deadline = (stamp + step.exit_window_seconds * 1000 if step.exit_window_seconds
                         else hit.get("execution_deadline", stamp + 30000))
-            hit = {**hit, "execution_deadline":min(spec.expires_at, deadline), "verified_at":at}
+            hit = {**hit, "execution_deadline":spec.bounded(deadline), "verified_at":at}
             if at >= hit["execution_deadline"]:
                 fail("EXIT_WINDOW_MISSED", "平仓信号已超窗")
             if step.portions:

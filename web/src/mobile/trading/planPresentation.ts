@@ -29,7 +29,7 @@ export function singleEntryReceipt(p: Plan) {
 export function canArchiveExpiredPlan(p: Plan, at = Date.now()) {
   const review = p.broker_review;
   return ["stopped", "expired"].includes(p.state) && p.version === p.approved_version &&
-    !!p.approved_spec && p.approved_spec.expires_at <= at && !!review?.complete &&
+    !!p.approved_spec && (p.approved_spec.expires_at??Infinity) <= at && !!review?.complete &&
     !p.managed_positions?.length && !review.orders.length && !review.unresolved_commands.length &&
     !review.unmatched_tickets?.length && !Object.keys(review.quantity_difference).length &&
     !Object.keys(review.protection_conflicts).length;
@@ -64,10 +64,84 @@ export function isUnboundManagement(p: Plan) {
 
 export function draftDeadline(p: Plan) {
   if (isUnboundManagement(p)) return Infinity;
-  return isUnapprovedDraft(p) ? p.spec.entry_deadline ?? p.spec.expires_at : p.spec.expires_at;
+  return (isUnapprovedDraft(p) ? p.spec.entry_deadline ?? p.spec.expires_at : p.spec.expires_at)??Infinity;
 }
 
-export function planPresentation(p: Plan): Presentation {
+const workflowLabels:Record<string,[Presentation["tone"],string,string]>={
+  unknown:["unknown","回执待核对","核对原指令结果，勿重复操作"],
+  reconcile:["review","待核对","核对券商订单、余量及保护"],
+  reapproval:["review","已撤单 · 待重审","调整计划并重新审阅，或取消入场"],
+  paused:["paused","已暂停","恢复值守或取消入场"],
+  stopped:["paused","已停止","核对剩余责任或继续管理"],
+  candidate:["draft","修改待批准","审阅本次变更"],
+  start:["draft","待启动","已批准，等待启动值守"],
+  queued:["waiting","待派发","等待执行条件"],
+  receipt:["waiting","等待回执","等待券商确认"],
+  pending:["waiting","已挂单","等待成交或撤单确认"],
+  unmanaged:["protect","待安排管理","添加管理规则或仅保留券商保护"],
+  rejected:["blocked","入场被拒","查看拒绝原因"],
+  unbound:["draft","待加入持仓","加入持仓后可审阅并启用"],
+  managed:["protect","正在管理","等待管理条件"],
+  observing:["waiting","正在值守","等待入场条件"],
+  renewal:["review","管理已到期","核对余仓并继续管理"],
+  entry_refused:["ended","券商拒绝","未成交 · 查看拒绝原因"],
+  user_stopped:["ended","已停止","未成交 · 已主动停止值守"],
+  user_cancelled:["ended","已取消","未成交 · 已取消本次入场"],
+  expired:["ended","已到期","查看到期结果"],
+  released:["ended","已解除托管","券商持仓保留"],
+  transferred:["ended","已转交","查看接收计划"],
+  completed:["ended","已完成","查看复盘"],
+};
+
+export function managedAction(p:Plan) {
+  const w=p.workflow;
+  if(!w || w.phase!=="managed")return;
+  const first=w.next[0];
+  if(!first || first.reason || !first.condition.threshold)return;
+  const c=first.condition;
+  if(first.action==="modify" && first.sl_policy==="entry_break_even_v1" && first.count===1 &&
+      c.source==="mt4_r_v1" && c.kind==="at_or_above"){
+    const guards=w.next.filter(n=>n.count===1 && n.action===first.action && n.sl_policy===first.sl_policy &&
+      n.condition.source===c.source && n.condition.kind===c.kind && n.condition.threshold===c.threshold && !n.reason);
+    if(guards.length>1 && guards.every(n=>n.reference) && new Set(guards.map(n=>n.reference)).size===guards.length)
+      return `${guards.length} 笔分别到 ${c.threshold}R 后保本`;
+    const level=first.trigger_price?.replace(/(\.\d{5})0+$/,"$1");
+    return `到 ${c.threshold}R${level ? "（"+level+"）" : ""} 后保本`;
+  }
+  if(first.action==="close" && first.close_remaining && first.count && c.source==="mt4_exit_v1" &&
+      (c.kind==="at_or_above" || c.kind==="at_or_below")){
+    const exits=w.next.filter(n=>n.action==="close" && n.close_remaining && n.count && !n.reason &&
+      n.condition.source===c.source && n.condition.kind===c.kind && n.condition.threshold===c.threshold);
+    const distinct=exits.every(n=>n.count===1 && n.reference) &&
+      new Set(exits.map(n=>n.reference)).size===exits.length;
+    const targets=distinct ? exits : [first];
+    const count=distinct ? targets.length : first.count;
+    const lots=targets.every(n=>n.remaining!=null) ?
+      "共 "+Number(targets.reduce((v,n)=>v+Number(n.remaining),0).toFixed(10))+" 手" : "余量待核对";
+    return `到 ${c.threshold} 或${c.kind==="at_or_above"?"以上":"以下"}，平清 ${count} 笔，${lots}`;
+  }
+}
+
+export function planPresentation(p:Plan):Presentation {
+  const base=legacyPresentation(p);
+  const w=p.workflow;
+  if(!w)return base;
+  const group=w.group==="processing"?"attention":w.group==="watching"?"watch":"ended";
+  const labels=workflowLabels[w.phase];
+  if(!labels)return {...base,group};
+  const [tone,label,defaultText]=labels;
+  let detail=defaultText;
+  if(w.phase==="observing") detail=reasons[w.reason_code] || p.approved_entry_summary?.text || (!w.last_checked_at?"等待首次检查":defaultText);
+  if(w.phase==="renewal") detail=`仍有 ${w.positions} 笔持仓 · 动态管理已停止`;
+  if(w.phase==="managed"){
+    detail=managedAction(p) || p.watch?.next || (w.remaining == null
+      ? `管理 ${w.positions} 笔 · 余量待核对` : `管理 ${w.positions} 笔 · 余 ${Number(w.remaining)} 手`);
+  }
+  if(w.phase==="rejected" && base.tone==="blocked") detail=base.detail;
+  return {group,tone,label,detail,at:w.ended_at??undefined};
+}
+
+function legacyPresentation(p: Plan): Presentation {
   const { supervision: s, watch: w, broker_review: review, state, spec } = p;
   const status = s?.status;
   const reason = reasons[s?.reason || w?.waiting_for || ""];
@@ -92,7 +166,7 @@ export function planPresentation(p: Plan): Presentation {
     return { group: "attention", tone: "ended", label: "草稿已过期", detail: "未发单 · 可归档" };
   if (!pending && state === "stopped" && canArchiveExpiredPlan(p))
     return { group: "ended", tone: "ended", label: "已到期", detail: "无关联持仓或挂单 · 可归档" };
-  if (!pending && !review && state === "stopped" && p.approved_spec && p.approved_spec.expires_at <= Date.now())
+  if (!pending && !review && state === "stopped" && p.approved_spec && (p.approved_spec.expires_at??Infinity) <= Date.now())
     return { group: "ended", tone: "ended", label: "已到期", detail: "查看执行结果" };
   if (s?.reason === "BROKER_ACTION_BLOCKED")
     return { group: "attention", tone: "review", label: "券商操作受阻", detail: "核对计划关联的持仓或到期待撤挂单" };

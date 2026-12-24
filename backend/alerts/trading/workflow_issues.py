@@ -1,0 +1,222 @@
+"""Incident transitions run in the independent notification process."""
+
+from decimal import Decimal
+
+from sqlalchemy import select
+
+from ..storage import Notification, Outbox, Preference, uid
+from . import models as m
+from .domain import ACTIVE, blockers, digest
+from .service import event
+
+UNKNOWN_MS = 60000
+OFFLINE_MS = 120000
+TITLES = {
+    "unknown": "交易结果仍待核对",
+    "offline": "值守连接中断",
+    "missing_sl": "持仓缺少止损",
+    "expired": "管理已到期，仍有持仓",
+    "cancel": "挂单未撤销",
+    "risk": "持仓风险超限",
+    "fill_guard": "成交柱保护待核对",
+}
+
+
+def resolve_notice(db, ident, at):
+    # Claim/delivery and acknowledgement lock the notification first.
+    note = db.get(Notification, ident, with_for_update=True)
+    if not note or note.kind != "trading" or note.payload.get("resolved_at"):
+        return
+    note.payload = dict(note.payload, resolved_at=at)
+    task = db.scalar(select(Outbox).where(Outbox.notification_id == ident).with_for_update())
+    if task and task.status in {"pending", "sending", "blocked"}:
+        task.status = "cancelled"
+        if not note.ack_at:
+            note.status = "resolved"
+
+
+def scan(db, acct, at):
+    key = "oms.issues." + acct.id
+    row = db.get(Preference, key, with_for_update=True)
+    prior = row.value if row else {}
+    current = {}
+    offline = bool(set(blockers(acct, at)) - {"ACCOUNT_DISABLED", "TRADING_ALLOWED"})
+    orders = {o["ticket"]: o for o in acct.snapshot.get("orders", [])}
+    specs = dict(
+        db.execute(
+            select(m.Plan.id, m.Revision.spec)
+            .join(
+                m.Revision,
+                (m.Plan.id == m.Revision.plan_id) & (m.Plan.approved_version == m.Revision.version),
+            )
+            .where(
+                m.Plan.account_id == acct.id,
+                m.Plan.state.in_(["active", "paused_entries", "expiring", "stopped", "expired"]),
+            )
+        ).all()
+    )
+
+    def observe(pid, subject, reason, *, command=None, since=None, deadline=None):
+        identity = digest([pid, subject, reason])
+        issue = dict(
+            prior.get(identity)
+            or dict(
+                id=uid(),
+                since=since if since is not None else at,
+                reason=reason,
+                plan=pid,
+                subject=subject,
+                command=command,
+            )
+        )
+        current[identity] = issue
+        delay = UNKNOWN_MS if reason == "unknown" else OFFLINE_MS if reason == "offline" else 0
+        if issue.get("notice") or (
+            at - issue["since"] < delay and not (deadline and 0 < deadline - at <= 30000)
+        ):
+            return
+        ident = uid()
+        issue["notice"] = ident
+        event(db, acct, "workflow_issue", issue, plan_id=pid, command_id=command)
+        send = specs.get(pid, {}).get("notify_ntfy", False)
+        db.add(
+            Notification(
+                id=ident,
+                kind="trading",
+                signal_id=None,
+                status="pending" if send else "recorded",
+                payload=dict(
+                    title=TITLES[reason],
+                    message="请核对原计划和券商记录。",
+                    severity="critical"
+                    if reason in {"unknown", "missing_sl", "risk"}
+                    else "warning",
+                    context=dict(
+                        trading_account_id=acct.id,
+                        plan_id=pid,
+                        command_id=command,
+                        incident_id=issue["id"],
+                    ),
+                ),
+            )
+        )
+        db.flush()
+        if send:
+            db.add(Outbox(notification_id=ident))
+
+    responsible = set()
+    for cmd in db.scalars(
+        select(m.Command).where(
+            m.Command.account_id == acct.id,
+            m.Command.state.in_(set(ACTIVE) | {"expired", "rejected"}),
+        )
+    ):
+        if cmd.state in ACTIVE:
+            responsible.add(cmd.plan_id)
+        if cmd.state == "unknown" and (cmd.result or {}).get("protection_violations"):
+            observe(cmd.plan_id, cmd.id, "risk", command=cmd.id)
+        elif cmd.state == "unknown":
+            observe(cmd.plan_id, cmd.id, "unknown", command=cmd.id, since=cmd.updated_at)
+        ticket = cmd.payload.get("ticket")
+        if (
+            cmd.payload.get("action") == "cancel"
+            and cmd.state in {"expired", "rejected"}
+            and orders.get(ticket, {}).get("status") == "pending"
+        ):
+            observe(cmd.plan_id, ticket, "cancel", command=cmd.id)
+    for pid, alias, facts in db.execute(
+        select(m.Plan.id, m.ConditionState.step_id, m.ConditionState.evidence)
+        .join(m.ConditionState, (m.Plan.id == m.ConditionState.plan_id)
+              & (m.Plan.approved_version == m.ConditionState.version))
+        .where(m.Plan.account_id == acct.id, m.Plan.id.in_(specs))
+    ):
+        guard = (facts.get("fill_guard") or {}).get("state") or {}
+        if guard.get("status") == "needs_review" or facts.get("guard_waiting"):
+            observe(pid, alias, "fill_guard", command=guard.get("protection_command_id"))
+    for pid, pos in db.execute(
+        select(m.Assignment.plan_id, m.Position)
+        .join(m.Position, m.Position.id == m.Assignment.position_id)
+        .where(
+            m.Assignment.account_id == acct.id,
+            m.Assignment.ended_at.is_(None),
+            m.Position.status != "closed",
+        )
+    ):
+        responsible.add(pid)
+        expiry = specs.get(pid, {}).get("expires_at")
+        if expiry and expiry <= at:
+            observe(pid, pos.id, "expired")
+        order = orders.get(pos.ticket)
+        if (
+            not offline
+            and order
+            and order["status"] == "position"
+            and Decimal(order.get("sl") or "0") <= 0
+        ):
+            observe(pid, pos.id, "missing_sl")
+    if offline:
+        for pid in responsible | {
+            pid for pid, spec in specs.items() if (spec.get("entry_deadline") or 0) > at
+        }:
+            spec = specs.get(pid, {})
+            limit = min(
+                (
+                    v
+                    for v in (spec.get(k) for k in ("entry_deadline", "add_deadline", "expires_at"))
+                    if v and v > at
+                ),
+                default=None,
+            )
+            observe(pid, pid, "offline", deadline=limit)
+    for identity, old in prior.items():
+        if identity in current:
+            continue
+        if offline and old["reason"] in {"missing_sl", "cancel"}:
+            current[identity] = old
+            continue
+        if old.get("notice"):
+            resolve_notice(db, old["notice"], at)
+            event(
+                db,
+                acct,
+                "workflow_recovered",
+                dict(old, resolved_at=at),
+                plan_id=old["plan"],
+                command_id=old["command"],
+            )
+    # A receipt can arrive before the very first scan. The initial warning
+    # shares its id with the durable command_unknown event, not the escalation.
+    warnings = (
+        select(m.Event.id)
+        .join(m.Command, m.Command.id == m.Event.command_id)
+        .join(Notification, Notification.id == m.Event.id)
+        .where(
+            m.Event.account_id == acct.id,
+            m.Command.account_id == acct.id,
+            m.Event.kind == "command_unknown",
+            m.Command.state.in_(["succeeded", "rejected"]),
+            Notification.kind == "trading",
+            Notification.payload["resolved_at"].as_integer().is_(None),
+        )
+    )
+    for ident in db.scalars(warnings):
+        resolve_notice(db, ident, at)
+    if current != prior:
+        if row:
+            row.value = current
+        else:
+            db.add(Preference(key=key, value=current))
+
+
+def inspect():
+    from ..storage import now_ms, transaction
+
+    with transaction() as db:
+        ids = list(
+            db.scalars(
+                select(m.Account.id).where(m.Account.identity["environment"].as_string() == "demo")
+            )
+        )
+    for ident in ids:
+        with transaction() as db:
+            scan(db, db.get(m.Account, ident), now_ms())

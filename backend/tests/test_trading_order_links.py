@@ -139,6 +139,14 @@ def test_plan_history_links_only_exact_lifecycle_and_sums_partial_closes():
     assert result["items"][0]["order_count"] == 2
     assert result["items"][0]["net"] == "8.0000000000"
     assert result["items"][0]["net_complete"] is True
+    row.state = "archived"
+    db.add(m.Event(id="archived-after-fill", account_id=account.id, source_key="archived-after-fill",
+                   plan_id=row.id, kind="plan_archived", occurred_at=1770200000000,
+                   observed_at=1770200000000, payload={}))
+    db.flush()
+    archived = history(db, account, PlanHistoryQuery(account_id=account.id))["items"][0]
+    assert archived["archived_at"] and archived["ended"] is None
+    assert archived["last_close_at"] == "2026-02-03 10:00:00"
     engine.dispose()
 
 
@@ -170,8 +178,11 @@ def test_plan_history_marks_voided_archived_plan_without_counting_pnl():
                    plan_id=row.id, kind="plan_archived", occurred_at=1770000000000,
                    observed_at=1770000000000, payload={"version": 1, "reason": "voided"}))
     db.flush()
-    result = history(db, account, PlanHistoryQuery(account_id=account.id))
+    assert not history(db, account, PlanHistoryQuery(account_id=account.id))["items"]
+    result = history(db, account, PlanHistoryQuery(account_id=account.id, include_voided=True))
     item = next(item for item in result["items"] if item["plan_id"] == row.id)
+    assert history(db, account, PlanHistoryQuery(account_id=account.id, outcome="voided")) == result
+    assert not history(db, account, PlanHistoryQuery(account_id=account.id, outcome="closed"))["items"]
     assert item["outcome"] == "已作废" and item["traded"] is False
     engine.dispose()
 
@@ -357,4 +368,20 @@ def test_read_only_inventory_then_resume_verified_history_without_authority():
     assert not db.scalar(select(m.Assignment)) and not db.scalar(select(m.Position))
     assert len(list(db.scalars(select(m.Command)))) == 4
     db.close()
+    engine.dispose()
+
+
+def test_cancelled_pending_reference_is_not_a_fill():
+    engine, db, account = setup_db()
+    row = plan(db,account,"cancelled")
+    row.state="archived"
+    db.add(m.PlanOrderReference(id="pending-ref",account_id=account.id,plan_id=row.id,
+        step_id="entry",ticket="43",symbol="EURUSD",order_type="sell_limit",
+        opened="2026-02-01 10:00:00",relation="opened_by_plan",evidence_kind="command_succeeded",
+        evidence_id="pending-confirmed"))
+    db.add(m.Event(id="cancelled-end",account_id=account.id,source_key="cancelled",
+        plan_id=row.id,kind="plan_expired",observed_at=1770000000000,payload={"entry_cancelled": True}))
+    db.flush()
+    item,=history(db,account,PlanHistoryQuery(account_id=account.id))["items"]
+    assert not item["traded"] and item["net"] is None and item["outcome"]=="未成交 · 挂单已撤销"
     engine.dispose()

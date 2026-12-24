@@ -45,7 +45,7 @@ def compatible_entry(ctx, operation):
 
     @wraps(operation)
     def checked(db, acct, q):
-        if not ctx.entry_v2 or not getattr(ctx,"exit_v2",False) or not getattr(ctx,"scale_v1",False):
+        if not ctx.entry_v2 or not getattr(ctx,"exit_v2",False) or not getattr(ctx,"scale_v1",False) or not getattr(ctx,"workflow",False):
             specs = []
             if getattr(q, "spec", None):
                 specs.append(q.spec.model_dump())
@@ -53,6 +53,10 @@ def compatible_entry(ctx, operation):
                 plan = service.plan(db, acct, q.plan_id)
                 for version in {plan.version, plan.approved_version} - {None}:
                     specs.append(db.get(m.Revision, (plan.id, version)).spec)
+            if not getattr(ctx,"workflow",False) and q.plan_id and db.get(m.PlanControl,q.plan_id):
+                fail("CLIENT_UPDATE_REQUIRED","请更新应用后再操作此值守计划")
+            if not getattr(ctx,"workflow",False) and any(spec.get("management_end")=="until_flat" for spec in specs):
+                fail("CLIENT_UPDATE_REQUIRED","请更新应用后再操作持续管理计划")
             if not getattr(ctx,"scale_v1",False) and any(spec.get("pending_scale") or any(
                     (s.get("condition") or {}).get("scale") for s in spec["steps"]) for spec in specs):
                 fail("CLIENT_UPDATE_REQUIRED","请更新应用后再操作此加仓规则")
@@ -72,7 +76,8 @@ def router(authenticated):
     def mobile_context(request: Request, _csrf=Depends(authenticated)):
         # The personal app has one authenticated subject; its explicit Grant is
         # still required per bound demo account and is created by the operator CLI.
-        return SimpleNamespace(agent_id="mobile-session", entry_v2=request.headers.get("X-OMS-Entry") == "2",
+        return SimpleNamespace(agent_id="mobile-session", session=_csrf, workflow=request.headers.get("X-OMS-Workflow") == "1",
+                               entry_v2=request.headers.get("X-OMS-Entry") == "2",
                                exit_v2=request.headers.get("X-OMS-Exit") == "2",
                                scale_v1=request.headers.get("X-OMS-Scale") == "1")
 
@@ -86,7 +91,13 @@ def router(authenticated):
     @routes.get("/overview")
     def overview(account_id: str, response: Response, ctx=Depends(mobile_context)):
         response.headers["Cache-Control"] = "private, no-store"
-        return invoke(lambda db: service.projections(db, ctx, account_id)[0])
+        def read(db):
+            from .workflow import page
+            data = service.projections(db, ctx, account_id)[0]
+            if ctx.workflow:
+                data["page"] = page(db, service.review_account(db, account_id, ctx))["page"]
+            return data
+        return invoke(read)
 
     @routes.get("/accounts")
     def accounts(response: Response, ctx=Depends(mobile_context)):
@@ -162,7 +173,22 @@ def router(authenticated):
 
     @routes.get("/state")
     def state(q: s.StateQuery = Depends(), ctx=Depends(mobile_context)):
-        return invoke(lambda db: service.state(db, service.review_account(db, q.account_id, ctx), q))
+        def read(db):
+            if ctx.workflow and db.bind.dialect.name == "postgresql":
+                db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            return service.state(db, service.review_account(db,q.account_id,ctx),q,workflow_view=ctx.workflow)
+        return invoke(read)
+
+    @routes.get("/plans/summary")
+    def summary_page(account_id: str, cursor: str | None = None, group: str | None = None,
+                     limit: int = Query(20, ge=1, le=100), ctx=Depends(mobile_context)):
+        from .workflow import page
+
+        def read(db):
+            if db.bind.dialect.name == "postgresql":
+                db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            return page(db, service.review_account(db, account_id, ctx), cursor=cursor, group=group, limit=limit)
+        return invoke(read)
 
     @routes.get("/plans")
     def plan_page(q: s.StateQuery = Depends(), ctx=Depends(mobile_context)):
@@ -191,10 +217,10 @@ def router(authenticated):
             replay = db.get(m.Request, (unlocked.id, q.idempotency_key))
             if replay or service.is_unapproved_draft(db, unlocked, q.plan_id, q.spec):
                 operation = service.save_draft_plan if q.plan_id else service.save_plan
-                return service.idempotent(db, unlocked, q, compatible_entry(ctx, operation), operation_name="save_plan")
+                return tracked(ctx, db, unlocked, q, compatible_entry(ctx, operation), operation_name="save_plan")
             locked = service.account(db, q.account_id, ctx, write=True,
                                      allow_unknown=bool(mode(q.spec)))
-            return service.idempotent(db, locked, q, compatible_entry(ctx, service.save_plan))
+            return tracked(ctx, db, locked, q, compatible_entry(ctx, service.save_plan))
 
         return invoke(write)
 
@@ -233,7 +259,7 @@ def router(authenticated):
             raise HTTPException(status_code=422, detail="Plan ID mismatch")
         from .initial import refresh_entry_quote
 
-        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True),
+        return invoke(lambda db: tracked(ctx, db, service.account(db, q.account_id, ctx, write=True),
                                                     q, refresh_entry_quote))
 
     @routes.post("/preview")
@@ -246,19 +272,44 @@ def router(authenticated):
 
     @routes.post("/preview-entry")
     def preview_entry(q: s.PlanQuery, ctx=Depends(mobile_context)):
-        from .entry_preparation import review
+        from .workflow_actions import preview
 
         def run(db):
             acct = service.review_account(db, q.account_id, ctx)
-            return review(db, acct, service.plan(db, acct, q.plan_id))
+            return preview(db, acct, service.plan(db, acct, q.plan_id), ctx)
 
         return invoke(run)
+
+    @routes.post("/plans/{plan_id}/approve-and-start")
+    def approve_and_start(plan_id: str, q: s.ApproveAndStart, ctx=Depends(mobile_context)):
+        from . import workflow_actions
+
+        if plan_id != q.plan_id:
+            raise HTTPException(422,"Plan ID mismatch")
+
+        def run(db):
+            acct = service.account(db, q.account_id, ctx, write=True, allow_unknown=True)
+            def operation(db, acct, q):
+                return workflow_actions.start(db, acct, q, ctx)
+            return workflow_actions.invoke(db, acct, q, ctx, compatible_entry(ctx, operation))
+        return invoke(run)
+
+    @routes.post("/requests/lookup")
+    def lookup(q: s.SavePlan | s.RefreshEntry | s.RetryApproval | s.ApproveAndStart | s.ApplyPlan | s.ReleasePlan | s.ApprovePlan | s.ControlPlan | s.WorkflowControl, ctx=Depends(mobile_context)):
+        from .workflow_actions import lookup
+        return invoke(lambda db: lookup(db, service.account_unlocked(
+            db, q.account_id, ctx, write=True, allow_unknown=True), q, ctx))
+
+    def tracked(ctx, db, acct, q, operation, *, operation_name=None):
+        from .workflow_actions import invoke as record_request
+
+        return record_request(db, acct, q, ctx, operation, operation_name or operation.__name__)
 
     @routes.post("/approve-entry")
     def approve_entry(q: s.ApprovePlan, ctx=Depends(mobile_context)):
         from .entry_preparation import approve
 
-        return invoke(lambda db: service.idempotent(db, service.account(
+        return invoke(lambda db: tracked(ctx, db, service.account(
             db, q.account_id, ctx, write=True, allow_unknown=True), q, compatible_entry(ctx, approve)))
 
     @routes.post("/portion-review")
@@ -269,18 +320,18 @@ def router(authenticated):
     @routes.post("/portion-retry")
     def portion_retry(q: s.RetryApproval, ctx=Depends(mobile_context)):
         from .portion_retry import approve_retry
-        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True), q, approve_retry))
+        return invoke(lambda db: tracked(ctx, db, service.account(db, q.account_id, ctx, write=True), q, approve_retry))
 
     @routes.post("/approve")
     def approve(q: s.ApprovePlan, ctx=Depends(mobile_context)):
         # There is deliberately no MCP equivalent of this session-authenticated operation.
-        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True), q, compatible_entry(ctx, service.approve_plan)))
+        return invoke(lambda db: tracked(ctx, db, service.account(db, q.account_id, ctx, write=True), q, compatible_entry(ctx, service.approve_plan)))
 
     @routes.post("/plans/{plan_id}/apply")
     def apply(plan_id: str, q: s.ApplyPlan, ctx=Depends(mobile_context)):
         if plan_id != q.plan_id:
             raise HTTPException(status_code=422, detail="Plan ID mismatch")
-        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True),
+        return invoke(lambda db: tracked(ctx, db, service.account(db, q.account_id, ctx, write=True),
                                                     q, compatible_entry(ctx, service.apply_plan)))
 
     @routes.post("/plans/{plan_id}/release/preview")
@@ -297,7 +348,7 @@ def router(authenticated):
 
         if plan_id != q.plan_id:
             raise HTTPException(status_code=422, detail="Plan ID mismatch")
-        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True),
+        return invoke(lambda db: tracked(ctx, db, service.account(db, q.account_id, ctx, write=True),
                                                     q, release_batch))
 
     @routes.post("/commands")
@@ -309,21 +360,27 @@ def router(authenticated):
         return invoke(lambda db: service.get_command(db, service.review_account(db, account_id, ctx), command_id))
 
     @routes.post("/control")
-    def control(q: s.ControlPlan, ctx=Depends(mobile_context)):
+    def control(q: s.ControlPlan | s.WorkflowControl, ctx=Depends(mobile_context)):
+        if isinstance(q, s.WorkflowControl):
+            from .workflow_actions import change
+            if not ctx.workflow:
+                raise HTTPException(409, "请更新客户端")
+            return invoke(lambda db: tracked(ctx, db, service.account(
+                db,q.account_id,ctx,write=True,allow_unknown=True),q,change,operation_name="workflow_control"))
         if q.control == "archive":
             def archive(db):
                 acct = service.account_unlocked(db, q.account_id, ctx, write=True, allow_unknown=True)
                 if db.get(m.Request, (acct.id, q.idempotency_key)):
-                    return service.idempotent(db, acct, q, service.control_plan_archive,
+                    return tracked(ctx, db, acct, q, service.control_plan_archive,
                                               operation_name="control_plan")
                 if service.is_database_only_archive(db, acct, q.plan_id, q.version):
-                    return service.idempotent(db, acct, q, service.control_plan_archive,
+                    return tracked(ctx, db, acct, q, service.control_plan_archive,
                                               operation_name="control_plan")
                 locked = service.account(db, q.account_id, ctx, write=True, allow_unknown=True)
-                return service.idempotent(db, locked, q, service.control_plan)
+                return tracked(ctx, db, locked, q, service.control_plan)
 
             return invoke(archive)
-        return invoke(lambda db: service.idempotent(db, service.account(db, q.account_id, ctx, write=True),
+        return invoke(lambda db: tracked(ctx, db, service.account(db, q.account_id, ctx, write=True),
             q, compatible_entry(ctx, service.control_plan) if q.control == "activate" else service.control_plan))
 
     @routes.get("/events")

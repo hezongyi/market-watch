@@ -20,6 +20,8 @@ def database(monkeypatch, request):
     with factory.begin() as db:
         for key in ("EURUSD", "XAUUSD", "BTCUSDT"):
             db.get(storage.Instrument, key).enabled = True
+        if db.get(storage.Preference, "oms.minimum_workflow_format") is None:
+            db.add(storage.Preference(key="oms.minimum_workflow_format", value={"minimum": 1}))
     monkeypatch.setattr(storage, "Session", factory)
     if request.module.__name__.split(".")[-1].startswith(("test_trading", "test_equity_risk")):
         trading_heartbeats(factory)
@@ -43,4 +45,4 @@ def trading_heartbeats(factory):
         at = storage.now_ms()
         for role in getattr(health, "TRADING_ROLES", ("trading_management",)):
             db.add(storage.Preference(key=health.key(role), value=dict(
-                role=role, state="idle", checked_at=at, last_success_at=at, stale_after_ms=15000)))
+                role=role, state="idle", checked_at=at, last_success_at=at, stale_after_ms=15000, watermark={"workflow":2})))

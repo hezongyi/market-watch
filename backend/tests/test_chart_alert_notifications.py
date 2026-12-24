@@ -53,6 +53,9 @@ def test_committed_pg_event_message_preserves_manual_precision(provider_pg, monk
         db.add(Instrument(id=config.instrument, symbol="EUR_USD", label="acceptance", source="oanda",
                           basis="bid", calendar="ny17", precision=5, enabled=True))
         db.add(Preference(key="auth.admin", value={}))
+        marker = db.get(Preference, "oms.minimum_workflow_format")
+        if marker is None:
+            db.add(Preference(key="oms.minimum_workflow_format", value={"minimum": 1}))
     with factory.begin() as db:
         alert = create(db, "notification-exact", config, at=0)
         ident = alert.id

@@ -2,6 +2,7 @@ import { useState, type CSSProperties } from "react";
 import { CircleCheck, Clock3, BookOpen, ChevronRight, History, LogIn, LogOut, Layers, ShieldCheck } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { createPortal } from "react-dom";
+import { managedAction } from "./planPresentation";
 import { ScaleSummary } from "./ScaleSummary";
 import MobileSelect from "../MobileSelect";
 import { displayTime } from "../displayTime";
@@ -141,6 +142,7 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
   const rules = plan.rules ?? [];
   const eligible = rules.filter(r => r.ticket && orders.some(o => o.ticket === r.ticket));
   const pending = waitingRules(plan);
+  const common = managedAction(plan);
   const next = pending.length === 1 ? pending[0] : undefined;
   const ticket=orders.find(o=>o.ticket===selected)?.ticket??next?.ticket??orders[0].ticket;
   const current=orders.find(o=>o.ticket===ticket)!;
@@ -176,8 +178,9 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
           </span><span className="scale"><span>入场 0R</span>{goal===2&&<span>1R{protectedNow&&next.ticket===ticket?" 已保本":""}</span>}<span>{goal}R 触发</span></span>
         </>}
       </button> : pending.length > 1 ? <button className="focus" onClick={() => navigate("rules")}>
-        <span className="kicker">待执行规则</span><span className="focusTitle">{pending.length} 项待满足条件<ChevronRight size={19}/></span>
-        <small>{plan.supervision?.next_action || "按持仓查看触发条件"}</small>
+        <span className="kicker">{cached?"上次记录":"下一步"}</span>
+        <span className="focusTitle">{common || ruleAction(pending[0], plan)}<ChevronRight size={19}/></span>
+        <small>{common ? "查看各笔持仓与触发条件" : ruleCondition(pending[0])+" · 查看全部规则"}</small>
       </button> : <div className="focus"><strong>{plan.supervision?.next_action || plan.watch?.next || "查看当前持仓"}</strong></div>}
       <button className="metrics" type="button" onClick={()=>navigate("positions")}>
         <span><small>管理持仓</small><strong>{orders.length} 笔 · {displayDecimal(totalLots.toFixed(10),2)} 手</strong></span>
@@ -322,7 +325,7 @@ export function PlanRuleDetail({ plan, params, navigate, footer, openOrder, disa
             "该次报价已达条件" : Math.abs(Number(rule.level)-Number(rule.quote)).toFixed(places))}
         {fact("动作",ruleAction(rule,plan))}
         {module==="exit" && original && fact("原仓基数",displayDecimal(original,2)+" 手")}
-        {fact("管理截止",plan.approved_spec && displayTime(plan.approved_spec.expires_at,true))}
+        {fact("管理截止",plan.approved_spec && (plan.approved_spec.management_end==="until_flat"?"至全部平仓":displayTime(plan.approved_spec.expires_at,true)))}
         {fact("实际入场", rule.entry && px(rule.entry, rule))}
         {fact("风险基准止损", rule.initial_sl && px(rule.initial_sl, rule))}
         {fact("券商止盈", rule.current_tp != null ? Number(rule.current_tp) ? px(rule.current_tp, rule) : "未设置" : undefined)}

@@ -41,6 +41,9 @@ def unavailable(db, spec, account_id=None):
                 break
     for item in runtime_health.summary(db, roles):
         errors = (item.get("watermark") or {}).get("errors") if isinstance(item.get("watermark"), dict) else None
+        if (item["role"] == "trading_management" and errors and account_id and account_id not in errors
+                and item["state"] == "failed" and account_id in item["watermark"].get("healthy", [])):
+            continue
         if item["role"] == "mt4_continuation" and errors and account_id and account_id not in errors and (
                 item["state"] == "failed" and account_id in item["watermark"].get("confirmed_end", {})):
             continue
@@ -49,6 +52,9 @@ def unavailable(db, spec, account_id=None):
 
 
 def require_runtime(db, spec, account_id=None):
+    if spec.get("management_end")=="until_flat":
+        from .workflow_actions import require_capability
+        require_capability(db)
     if role := unavailable(db, spec, account_id):
         fail("NOT_READY", f"等待值守进程恢复 ({role})")
 

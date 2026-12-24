@@ -136,7 +136,8 @@ def recipe(spec, modules):
         if step.module=="add":
             fields.update({"group_budget_usd","max_adds","add_deadline"})
         rules.append(rule)
-    return dict(steps=rules,slots=list(slots.values()),required=sorted(fields))
+    return dict(steps=rules,slots=list(slots.values()),required=sorted(fields),
+                **({"management_end":"until_flat"} if spec.management_end=="until_flat" else {}))
 
 
 def latest(db,acct,template_id):

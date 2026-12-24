@@ -23,7 +23,7 @@ import {
   readSnapshot,
   writeSnapshot,
   profileFor,
-  invalidateProfile,
+  expireProfile,
   profileActive,
   type Profile,
 } from "./cache";
@@ -61,7 +61,7 @@ const pages = [
   { path: "/alerts", label: "告警", Icon: Bell },
   { path: "/more", label: "更多", Icon: Ellipsis },
 ];
-export default function MobileApp() {
+export default function MobileApp({startup}: {startup?:ReturnType<typeof TradingSession.lastSession>} = {}) {
   const navigate = useNavigate(),
     location = useLocation();
   const [profile, setProfile] = useState<Profile>(),
@@ -76,6 +76,16 @@ export default function MobileApp() {
   const [checking, setChecking] = useState(false);
   const [symbol, setSymbol] = useState("");
   const tradingVisible = location.pathname === "/trading" || !!readPlanRoute(location.pathname);
+  // Mount unrelated tabs after the cached trading view has painted. Once
+  // mounted keep them alive to preserve their scroll and selection state.
+  const [backgroundReady, setBackgroundReady] = useState(!tradingVisible);
+  useEffect(()=>{
+    if(backgroundReady || !profile)return;
+    if(!tradingVisible){setBackgroundReady(true);return;}
+    let second=0;
+    const first=requestAnimationFrame(()=>{second=requestAnimationFrame(()=>setBackgroundReady(true));});
+    return ()=>{ cancelAnimationFrame(first); cancelAnimationFrame(second); };
+  },[tradingVisible,profile,backgroundReady]);
   const eventId = location.pathname === "/chart" ? new URLSearchParams(location.search).get("event") : null;
   const [eventTarget, setEventTarget] = useState<AlertChartTarget>();
   const [eventError, setEventError] = useState("");
@@ -114,7 +124,10 @@ export default function MobileApp() {
     const target = profile || profileFor(window.location.origin, "anonymous");
     return Object.fromEntries(["图表", "自选", "数据", "告警", "更多", "行情"].map(module => [module, (value: string) => logFailure(module, "运行反馈", value, undefined, target)]));
   }, [profile?.origin, profile?.subject, profile?.generation]);
-  const tradingSession = useMemo(() => new TradingSession(profile), [profile?.origin, profile?.subject, profile?.generation]);
+  const initialTrading = useRef<TradingSession | undefined>(undefined);
+  const tradingSession = useMemo(() => initialTrading.current && initialTrading.current.profile === profile
+    ? initialTrading.current : new TradingSession(profile), [profile?.origin, profile?.subject, profile?.generation]);
+  useEffect(() => { initialTrading.current = undefined; }, [tradingSession]);
   const preparation = useMemo(() => profile && verified
     ? mobileChartPreparation(profile) : undefined,
     [profile?.origin, profile?.subject, profile?.generation, verified]);
@@ -250,7 +263,12 @@ export default function MobileApp() {
       if (token !== generation.current || controller.signal.aborted) return;
       if (error instanceof ApiError && error.status === 401) {
         verifiedSubject.current = undefined;
-        invalidateProfile(window.location.origin);
+        try {
+          await expireProfile(window.location.origin);
+        } catch {
+          report("会话过期，本机离线身份清除失败");
+        }
+        if (token !== generation.current || controller.signal.aborted) return;
         setCsrf("");
         setProfile(undefined);
         setState("login");
@@ -277,12 +295,22 @@ export default function MobileApp() {
   }, [report]);
   useEffect(() => {
     let active = true;
+    const startupGeneration = generation.current;
     void (async () => {
       try {
-        const previous = await lastProfile(window.location.origin);
-        if (active && previous) {
+        const origin = window.location.origin;
+        const initial = tradingVisible ? await (startup ?? TradingSession.lastSession(origin)).catch(()=>undefined) : undefined;
+        if (!active || startupGeneration !== generation.current) return;
+        const previous = tradingVisible ? initial?.session.profile : await lastProfile(origin);
+        if (active && startupGeneration === generation.current && previous && profileActive(previous)) {
+          if (initial?.session.accounts.length) {
+            initialTrading.current = initial.session;
+            display.prime(previous, initial.timezone);
+            if (initial.theme === "light" || initial.theme === "dark") setTheme(initial.theme);
+          }
           setProfile(previous);
-          await restore(previous, () => active && profileActive(previous));
+          if(!initial?.session.accounts.length)await restore(previous, () => active && profileActive(previous));
+          else void restore(previous, () => active && profileActive(previous)).catch(()=>report("本机缓存暂不可用"));
         }
       } catch {
         if (active) report("本机缓存暂不可用");
@@ -292,7 +320,7 @@ export default function MobileApp() {
     const expire = () => {
       if (signingOut.current) return;
       verifiedSubject.current = undefined;
-      invalidateProfile(window.location.origin);
+      void expireProfile(window.location.origin).catch(() => report("会话过期，本机离线身份清除失败"));
       ++generation.current;
       session.current?.abort();
       setCsrf("");
@@ -606,7 +634,7 @@ export default function MobileApp() {
                   从自选或自建行情中选择。
                 </ChartEmpty>
               )}
-            {profile && (
+            {profile && (backgroundReady || !tradingVisible) && (
               <WatchPage
                 firstSymbol={setFirstWatchSymbol}
                 profile={profile}
@@ -621,7 +649,7 @@ export default function MobileApp() {
                 }
               />
             )}
-            {profile && (
+            {profile && (backgroundReady || !tradingVisible) && (
               <DataPage
                 returnToMore={returnToMore}
                 profile={profile}
@@ -635,7 +663,7 @@ export default function MobileApp() {
                 }
               />
             )}
-            {profile && (
+            {profile && (backgroundReady || !tradingVisible) && (
               <AlertsPage
                 key={profile.origin + profile.subject}
                 profile={profile}
@@ -656,8 +684,10 @@ export default function MobileApp() {
               <TradingPage key={JSON.stringify([profile.origin, profile.subject, profile.generation])}
                 session={tradingSession} openChart={openTradeChart} online={state === "online" && verified && tradingVisible} target={new URLSearchParams(location.search)} /></div>
             )}
-            {profile && (
+            {profile && (backgroundReady || !tradingVisible) && (
               <MorePage
+                key={JSON.stringify([profile.origin, profile.subject, profile.generation])}
+                recordsOpen={records}
                 tradingSession={tradingSession}
                 profile={profile}
                 visible={location.pathname === "/more"}

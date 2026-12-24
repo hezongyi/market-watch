@@ -6,31 +6,31 @@ import BriefingsSheet from "./BriefingsSheet";
 import SessionHealthPanel, { useSessionHealth } from "./SessionHealthPanel";
 import type { Profile } from "./cache";
 import NotificationSettings from "./NotificationSettings";
-import { Link, useLocation } from "react-router-dom";
+import MoreShortcuts from "./MoreShortcuts";
+import { useLocation } from "react-router-dom";
 import LogsSheet from "./LogsSheet";
 import { setLogVersions, setServerBuilds } from "./logs";
 import { WEB_BUILD, buildLabel, parseBuild, parseHealth, type BuildInfo, type HealthResponse } from "./health";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Bell,
-  Database,
   ChevronDown,
   ChevronRight,
   Info,
   LogOut,
   Moon,
-  Sun,
   Wifi,
-  Download,
+  ArrowDownToLine,
   ScrollText,
-  Globe,
+  Globe2,
 } from "lucide-react";
 import { api, errorMessage } from "../api";
 import type { MobileMarket } from "./market";
 import type { MarketTransportState } from "../advanced/providerSubscriptions";
 import PagePullRefresh from "./PagePullRefresh";
 import MobileSheet from "./MobileSheet";
-import { MobileOverlaysProvider, MobileConfirm } from "./WatchOverlays";
+import { MobileOverlaysProvider, MobileConfirm, MobileFullPage } from "./WatchOverlays";
+import { Switch } from "./components/ui/switch";
 import { Button } from "./components/ui/button";
 import {
   Collapsible,
@@ -40,15 +40,19 @@ import {
 import type { useMobileShell } from "./shell";
 import type { TradingSession } from "./trading/trading";
 
-type Panel = "timezone" | "legacyBriefing" | "connection" | "notifications" | "about" | "update";
+type Panel = "timezone" | "legacyBriefing" | "connection" | "about" | "update";
 const titles: Record<Panel, string> = {
   timezone: "显示时区",
   legacyBriefing: "历史简报",
-  connection: "连接状态",
-  notifications: "后台通知",
+  connection: "行情连接",
   about: "关于守望",
   update: "检查更新",
 };
+
+function versionLabel(build: BuildInfo) {
+  if (build.source_tag || !build.source_sha) return buildLabel(build);
+  return `开发版 · ${build.source_sha.slice(0, 8)}${build.dirty ? "（已修改）" : ""}`;
+}
 
 function MoreTime({ value }: { value: unknown }) {
   if (typeof value !== "number" || !value) return <>尚无记录</>;
@@ -60,22 +64,19 @@ function Setting({
   label,
   value,
   state,
-  toggle,
   onClick,
 }: {
   icon: ReactNode;
   label: string;
   value?: string;
   state?: "positive" | "warning" | "neutral";
-  toggle?: boolean;
   onClick(): void;
 }) {
   return (
     <Button
       variant="ghost"
       className="mobile-setting-row"
-      aria-pressed={toggle}
-      aria-haspopup={toggle === undefined ? "dialog" : undefined}
+      aria-haspopup="dialog"
       onClick={onClick}
     >
       <span className="more-setting-icon" aria-hidden="true">
@@ -85,11 +86,7 @@ function Setting({
       {value && (state
         ? <small className="more-value-state" data-state={state}>{value}</small>
         : <small>{value}</small>)}
-      {toggle === undefined ? (
-        <ChevronRight data-icon="inline-end" aria-hidden="true" />
-      ) : (
-        <span className="more-setting-tail" aria-hidden="true" />
-      )}
+      <ChevronRight data-icon="inline-end" aria-hidden="true" />
     </Button>
   );
 }
@@ -104,6 +101,7 @@ export default function MorePage({
   connection,
   shell,
   records,
+  recordsOpen,
   logout,
   report,
   tradingSession,
@@ -117,6 +115,7 @@ export default function MorePage({
   connection?: MobileMarket;
   shell: ReturnType<typeof useMobileShell>;
   records(): void;
+  recordsOpen: boolean;
   logout(): Promise<void>;
   report(message: string): void;
   tradingSession: TradingSession;
@@ -125,13 +124,16 @@ export default function MorePage({
   const [pulling, setPulling] = useState(false);
   const display = useContext(DisplayPreferences);
   const [briefingTarget,setBriefingTarget]=useState<string>();
+  const [confirmLogout, setConfirmLogout] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const logsFromConnection = useRef(false);
   const [notificationDirty, setNotificationDirty] = useState(false);
   const [notificationBusy, setNotificationBusy] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const [logsScope, setLogsScope] = useState<"local" | "trading">("local");
   const [connectionError, setConnectionError] = useState("");
   const [updateError, setUpdateError] = useState("");
-  const pendingLogRecords = useRef(false);
+
   const [health, setHealth] = useState<HealthResponse>();
   const [transport, setTransport] = useState<MarketTransportState>();
   const [readAt, setReadAt] = useState<number>();
@@ -141,17 +143,24 @@ export default function MorePage({
   const healthProfile = useRef(profile);
   healthProfile.current = profile;
   const location = useLocation();
-  const [panel, setPanel] = useState<Panel | undefined>(() => new URLSearchParams(location.search).get("panel") === "notifications" ? "notifications" : undefined);
+  const [panel, setPanel] = useState<Panel>();
   useEffect(() => {
+    if (!visible) return;
     const requested = new URLSearchParams(location.search).get("panel");
-    if (requested === "notifications") setPanel(requested);
+    if (requested === "notifications") setNotificationsOpen(true);
     if (new URLSearchParams(location.search).get("logs") === "trading") {setLogsScope("trading"); setLogsOpen(true);}
-  }, [location.key]);
+  }, [location.key, visible]);
   useEffect(()=>{const value=new URLSearchParams(location.search).get("briefing");if(location.pathname==="/more" && value && /^[a-f0-9-]{36}$/.test(value)){setBriefingTarget(value);setPanel("legacyBriefing");}},[location.key]);
   const sessions = useSessionHealth(visible && panel === "connection", online, profile);
   const [switchServer, setSwitchServer] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const pendingRecords = useRef(false);
+  useEffect(() => {
+    if (visible) return;
+    logsFromConnection.current = false;
+    setLogsOpen(false);
+    setNotificationsOpen(false);
+    setPanel(undefined);
+  }, [visible]);
   useEffect(() => visible ? connection?.observe(setTransport) : undefined, [connection, visible]);
   async function refresh() {
     if (!online) {
@@ -193,6 +202,8 @@ export default function MorePage({
     setLogVersions(buildLabel(WEB_BUILD), shell.info?.appVersion);
   }, [shell.info?.appVersion]);
   useEffect(() => {
+    if (panel !== "update" || !visible || !online) return;
+    setCandidate(undefined);
     const controller = new AbortController();
     void fetch("/m/shell-manifest.json", { signal: controller.signal })
       .then((response) => response.json())
@@ -203,36 +214,30 @@ export default function MorePage({
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [panel]);
-  const sse = !online
-    ? "等待连接"
-    : transport?.state === "open"
-      ? "已连接"
-      : transport?.state === "error"
-        ? "正在重连"
-        : "无活跃连接";
-  const updateBusy =
-    shell.appUpdate?.status === "checking" ||
-    shell.appUpdate?.status === "downloading";
-  const notificationState = !health
-    ? "待核验"
-    : !health.ntfy_configured
-      ? "未配置"
-      : health.delivery_enabled
-        ? "已启用"
-        : "未启用";
-  const connectionTone = !online || transport?.state === "idle"
-    ? "neutral"
-    : transport?.state === "error"
-      ? "warning"
-      : transport?.state === "open"
-        ? "positive"
-        : "neutral";
-  const notificationTone = !health
-    ? "neutral"
-    : !health.ntfy_configured || !health.delivery_enabled
-      ? "warning"
-      : "positive";
+  }, [panel, visible, online]);
+  const transportState = online ? (transport?.state ?? "connecting") : "offline";
+  const connectionLabel = {
+    offline: "离线", idle: "暂无订阅", connecting: "连接中", open: "已连接", error: "重连中",
+  }[transportState];
+  const connectionHelp = {
+    idle: "当前暂无行情订阅，打开自选或图表后会按需连接。",
+    offline: "联网后会自动核验会话并恢复行情订阅。",
+    connecting: "正在连接行情服务，连接后将自动接收报价。",
+    error: "正在重连行情服务，可在运行日志查看最近的变化。",
+    open: "手机正在接收行情。MT4 账户连接请在交易页查看。",
+  }[transportState];
+  const connectionTone = transportState === "open" ? "positive" : transportState === "error" ? "warning" : "neutral";
+  const updateBusy = shell.appUpdate?.status === "checking" || shell.appUpdate?.status === "downloading";
+  const notificationState =
+    !online || connectionError || health?.ntfy_configured == null ? "待核验"
+    : !health.ntfy_configured ? "未配置"
+    : health.delivery_enabled == null ? "待核验"
+    : health.delivery_enabled ? "已启用" : "已关闭";
+  const zoneLabel = displayOffset();
+  const openLogs = () => {
+    setLogsScope("local");
+    setLogsOpen(true);
+  };
   return (
     <section
       ref={surface}
@@ -242,116 +247,77 @@ export default function MorePage({
     >
       <MobileOverlaysProvider>
         <header className="more-title">
-          <div className="more-title-copy">
-            <h1>更多</h1>
-            <p>连接、通知与应用设置</p>
-          </div>
+          <h1>更多</h1>
+          <Button variant="plain" className="more-timezone" aria-label={`显示时区 ${zoneLabel}`}
+            aria-haspopup="dialog" onClick={() => setPanel("timezone")}>
+            <Globe2 aria-hidden="true" />{zoneLabel}<ChevronDown aria-hidden="true" />
+          </Button>
         </header>
-        <PagePullRefresh surface={surface} enabled={visible && online && !panel && !logsOpen && !switchServer}
+        <PagePullRefresh surface={surface}
+          enabled={visible && online && !panel && !notificationsOpen && !logsOpen && !confirmLogout && !switchServer}
           refreshing={pulling} refresh={() => { if (!refreshing) {setPulling(true); void refresh().finally(() => setPulling(false));} }} />
-        <section className="more-data-section" aria-labelledby="more-data-title">
-          <h2 id="more-data-title">行情数据</h2>
-          <Link to="/data" state={{ fromMore: true }} className="more-data-link" aria-label="数据管理，自建行情与来源">
-            <span className="more-data-icon" aria-hidden="true"><Database /></span>
-            <span className="more-data-copy">
-              <span className="more-data-title">数据管理</span>
-              <span className="more-data-description">自建行情与来源</span>
-            </span>
-            <ChevronRight aria-hidden="true" />
-          </Link>
-        </section>
-        <section className="mobile-setting-group more-service-group" aria-labelledby="more-services">
-          <h2 id="more-services">运行服务</h2>
+        <MoreShortcuts openLogs={openLogs} />
+        <section className="mobile-setting-group" aria-labelledby="more-services">
+          <h2 id="more-services">连接与通知</h2>
           <div>
-            <Setting icon={<Wifi />} label="行情连接" value={sse} state={connectionTone} onClick={() => setPanel("connection")} />
-            <Setting icon={<Bell />} label="后台通知" value={notificationState} state={notificationTone} onClick={() => setPanel("notifications")} />
-            <Setting icon={<ScrollText />} label="运行日志" value="本机与交易事件" onClick={() => {setLogsScope("local"); setLogsOpen(true);}} />
-          </div>
-        </section>
-        <section className="mobile-setting-group" aria-labelledby="more-preferences">
-          <h2 id="more-preferences">偏好设置</h2>
-          <div>
-            <Setting
-              icon={theme === "dark" ? <Moon /> : <Sun />}
-              label="显示主题"
-              value={undefined}
-              toggle={theme === "dark"}
-              onClick={setTheme}
-            />
-            <Setting icon={<Globe />} label="显示时区" value={display.zone === "Asia/Shanghai" ? "UTC+8" : displayOffset()} onClick={() => setPanel("timezone")} />
+            <Setting icon={<Wifi />} label="行情连接" value={connectionLabel} state={connectionTone} onClick={() => setPanel("connection")} />
+            <Setting icon={<Bell />} label="后台通知" value={notificationState}
+              state={notificationState === "已启用" ? "positive" : "neutral"} onClick={() => setNotificationsOpen(true)} />
           </div>
         </section>
         <section className="mobile-setting-group" aria-labelledby="more-app">
-          <h2 id="more-app">应用</h2>
+          <h2 id="more-app">应用设置</h2>
           <div>
-            <Setting
-              icon={<Download />}
-              label="检查更新"
-              value={
-                shell.update
-                  ? "有网页更新"
-                  : updateBusy
-                    ? shell.appUpdate?.status === "downloading"
-                      ? "下载中"
-                      : "检查中"
-                    : shell.info?.appVersion || "网页与应用"
-              }
-              onClick={() => {
-                setUpdateError("");
-                setPanel("update");
-              }}
-            />
-            <Setting
-              icon={<Info />}
-              label="关于守望"
-              value="版本信息"
-              onClick={() => setPanel("about")}
-            />
+            <label className="mobile-setting-row">
+              <span className="more-setting-icon" aria-hidden="true"><Moon /></span>
+              <span className="more-setting-label">深色模式</span>
+              <Switch size="lg" checked={theme === "dark"} onCheckedChange={setTheme} />
+            </label>
+            <Setting icon={<ArrowDownToLine />} label="检查更新"
+              value={updateBusy ? (shell.appUpdate?.status === "downloading" ? "下载中" : "检查中") : shell.update ? "有网页更新" : undefined}
+              onClick={() => { setUpdateError(""); setPanel("update"); }} />
+            <Setting icon={<Info />} label="关于守望" onClick={() => setPanel("about")} />
           </div>
         </section>
-        <Button
-          variant="ghost"
-          className="more-logout"
-          disabled={leaving}
-          onClick={() => {
-            setLeaving(true);
-            void logout().catch((error) => {
-              setLeaving(false);
-              report(errorMessage(error));
-            });
-          }}
-        >
-          <LogOut data-icon="inline-start" aria-hidden="true" />
-          {leaving ? "正在退出…" : "退出登录"}
+        <Button variant="ghost" className="more-logout" disabled={leaving} onClick={() => setConfirmLogout(true)}>
+          <LogOut aria-hidden="true" />{leaving ? "正在退出…" : "退出登录"}
         </Button>
+        {confirmLogout && <MobileConfirm title="退出登录？" description="退出当前账户并清除本机内容，服务器告警继续运行。"
+          actionLabel="退出登录" destructive onClose={() => setConfirmLogout(false)}
+          onAccept={() => {
+            setConfirmLogout(false);
+            setLeaving(true);
+            void logout().catch(error => { setLeaving(false); report(errorMessage(error)); });
+          }} />}
+        <MobileFullPage title="后台通知" open={visible && notificationsOpen}
+          dirty={notificationDirty} dismissible={!notificationBusy} close={() => setNotificationsOpen(false)}
+          suspended={notificationsOpen && recordsOpen}>
+          <NotificationSettings online={online} profile={profile}
+            state={(dirty, busy) => { setNotificationDirty(dirty); setNotificationBusy(busy); }}
+            changed={() => void refresh()}
+            records={records} />
+        </MobileFullPage>
         <LogsSheet
-          open={logsOpen}
+          open={logsOpen && visible}
+          suspended={logsOpen && recordsOpen}
+          online={online}
           initialScope={logsScope}
           tradingSession={tradingSession}
           close={() => setLogsOpen(false)}
-          records={() => {
-            pendingLogRecords.current = true;
-            setLogsOpen(false);
-          }}
+          records={records}
           onClosed={() => {
-            if (pendingLogRecords.current) {
-              pendingLogRecords.current = false;
-              records();
+            if (logsFromConnection.current) {
+              logsFromConnection.current = false;
+              setPanel("connection");
             }
           }}
         />
         <MobileSheet
           open={Boolean(panel) && visible}
-          dirty={panel === "notifications" && notificationDirty}
-          dismissible={!notificationBusy && !display.saving}
+          dismissible={!display.saving}
           title={panel ? titles[panel] : "设置"}
           close={() => setPanel(undefined)}
-          onClosed={() => {
-            if (pendingRecords.current) {
-              pendingRecords.current = false;
-              records();
-            }
-          }}
+          onClosed={() => { if (logsFromConnection.current) openLogs(); }}
         >
           {panel === "legacyBriefing" && profile && <BriefingsSheet profile={profile} online={online && visible} target={briefingTarget} legacyOnly closeLegacy={() => setPanel(undefined)} openChart={ticker=>openChart?.(ticker)} />}
           {panel === "update" && (
@@ -363,12 +329,12 @@ export default function MorePage({
                 </div>
                 <div>
                   <dt>网页构建</dt>
-                  <dd className="more-version">{buildLabel(WEB_BUILD)}</dd>
+                  <dd className="more-version">{versionLabel(WEB_BUILD)}</dd>
                 </div>
               </dl>
-              {candidate?.source_sha && JSON.stringify(candidate) !== JSON.stringify(WEB_BUILD) && <p className="more-description">可用网页更新：{buildLabel(candidate)}</p>}
+              {online && candidate?.source_sha && JSON.stringify(candidate) !== JSON.stringify(WEB_BUILD) && <p className="more-description">可用网页更新：{versionLabel(candidate)}</p>}
               <p className="more-description" role="status">
-                {shell.appUpdate?.label ||
+                {!online ? "联网后可以检查更新。" : shell.appUpdate?.label ||
                   "检查应用和网页更新，保留服务器设置与本机数据。"}
               </p>
               {(updateError || shell.error) && (
@@ -378,7 +344,7 @@ export default function MorePage({
               )}
               <div className="mobile-sheet-actions more-panel-actions">
                 <Button
-                  disabled={updateBusy}
+                  disabled={!online || updateBusy}
                   onClick={() => {
                     setUpdateError("");
                     void shell.checkUpdates().catch((error) => {
@@ -387,14 +353,14 @@ export default function MorePage({
                     });
                   }}
                 >
-                  <Download data-icon="inline-start" aria-hidden="true" />
+                  <ArrowDownToLine data-icon="inline-start" aria-hidden="true" />
                   {shell.appUpdate?.status === "checking"
                     ? "正在检查…"
                     : shell.appUpdate?.status === "downloading"
                       ? "正在下载…"
                       : "检查更新"}
                 </Button>
-                {shell.update && (
+                {online && shell.update && (
                   <Button
                     variant="outline"
                     onClick={() => {
@@ -417,26 +383,20 @@ export default function MorePage({
                 )}
             </div>
           )}
-          {panel === "timezone" && <DisplayTimezoneSheet online={online} />}
+          {panel === "timezone" && <DisplayTimezoneSheet online={online} onApplied={() => setPanel(current => current === "timezone" ? undefined : current)} />}
           {panel === "connection" && (
             <div className="more-panel">
-              <div className="more-connection-state" role="status">
-                <span
-                  data-connected={
-                    (online && transport?.state === "open") || undefined
-                  }
-                  aria-hidden="true"
-                />
-                <strong>{sse}</strong>
-                <small>行情连接</small>
-              </div>
               {connectionError && (
                 <p className="mobile-inline-error" role="alert">
                   {connectionError}
                 </p>
               )}
               <dl className="mobile-facts more-facts">
-                <div className="more-fact-wide">
+                <div>
+                  <dt className="more-market-title"><Wifi aria-hidden="true" />行情推送</dt>
+                  <dd className="more-value-state" role="status" data-state={connectionTone}>{connectionLabel}</dd>
+                </div>
+                <div>
                   <dt>服务器</dt>
                   <dd>{window.location.origin}</dd>
                 </div>
@@ -455,7 +415,18 @@ export default function MorePage({
                   </dd>
                 </div>
               </dl>
-              <SessionHealthPanel state={sessions} />
+              <p className="more-description">
+                {connectionHelp}
+              </p>
+              <div className="more-card">
+                <SessionHealthPanel state={sessions} />
+                <Button variant="ghost" className="more-open-logs" onClick={() => {
+                  logsFromConnection.current = true;
+                  setPanel(undefined);
+                }}>
+                  <ScrollText aria-hidden="true" />运行日志<ChevronRight aria-hidden="true" />
+                </Button>
+              </div>
               <div className="mobile-sheet-actions more-panel-actions">
                 <Button
                   variant="outline"
@@ -465,36 +436,30 @@ export default function MorePage({
                   {refreshing ? "正在刷新…" : "刷新服务状态"}
                 </Button>
                 <Button variant="ghost" onClick={() => setSwitchServer(true)}>
-                  换服务器
+                  切换服务器
                 </Button>
               </div>
             </div>
           )}
-          {panel === "notifications" && <NotificationSettings
-            online={online}
-            state={(dirty, busy) => { setNotificationDirty(dirty); setNotificationBusy(busy); }}
-            changed={() => void refresh()}
-            records={() => { pendingRecords.current = true; setPanel(undefined); }}
-          />}
           {panel === "about" && (
             <div className="more-panel">
               <dl className="mobile-facts more-facts">
                 <div>
-                  <dt>App</dt>
+                  <dt>应用版本</dt>
                   <dd>{shell.info?.appVersion || "手机浏览器"}</dd>
                 </div>
                 <div>
                   <dt>网页构建</dt>
-                  <dd className="more-version">{buildLabel(WEB_BUILD)}</dd>
+                  <dd className="more-version">{versionLabel(WEB_BUILD)}</dd>
                 </div>
                 <div>
                   <dt>服务器版本</dt>
-                  <dd>{health ? buildLabel(health.build) : "未知"}</dd>
+                  <dd>{health ? versionLabel(health.build) : "未知"}</dd>
                 </div>
               </dl>
               <p className="more-description">{!online || connectionError ? "上次核对" : "核对时间"}：<MoreTime value={readAt} /></p>
               {connectionError && <p className="mobile-inline-error" role="alert">{connectionError}</p>}
-              <Collapsible className="more-environment">
+              <Collapsible className="more-environment more-card">
                 <CollapsibleTrigger render={<Button variant="ghost" className="more-environment-trigger" />}>
                   后台版本<ChevronDown data-icon="inline-end" aria-hidden="true" />
                 </CollapsibleTrigger>
@@ -507,7 +472,7 @@ export default function MorePage({
                   </dl>
                 </CollapsibleContent>
               </Collapsible>
-              <Collapsible className="more-environment">
+              <Collapsible className="more-environment more-card">
                 <CollapsibleTrigger
                   render={
                     <Button

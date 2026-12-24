@@ -213,7 +213,11 @@ def publish_all(db, account_id=None):
         for symbol in SYMBOLS.values():
             pair = states.get(identity_for(a.id, a.identity, symbol).key)
             if pair:
+                previous = pair[0].confirmed_end
                 publish(db, a.id, a.identity, a.snapshot, a.generation, a.sequence, *pair, now_ms())
+                if pair[0].confirmed_end != previous:
+                    from .publication_wakeup import OMS_CHANNEL, notify
+                    notify(db, OMS_CHANNEL, a.id)
                 ends[symbol] = pair[0].confirmed_end
     return ends
 

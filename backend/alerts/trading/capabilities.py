@@ -28,7 +28,10 @@ def register(registry):
     registry.register(Capability("trading_save_template","Save a reusable module or plan recipe, or archive it. No execution.",
         s.SaveTemplate, Record, frozenset({"trading:write"}), "write", save_template))
     from .scale_review import estimate
+    from .workflow import mcp_view, page
     entries = [
+        ("trading_plan_summary", s.WorkflowQuery, "read",
+         lambda db,a,q: page(db,a,limit=q.limit,group=q.group,cursor=q.cursor)),
         ("trading_estimate_scale", s.ScaleEstimate, "read", estimate),
         ("trading_list_templates", s.TemplateQuery, "read", templates.list_templates),
         ("trading_list_positions", s.PositionQuery, "read", positions.list_positions),
@@ -68,6 +71,19 @@ def register(registry):
                     return save_plan(db)
                 with transaction() as session:
                     return save_plan(session)
+            if capability_name == "trading_control_plan" and q.control == "activate":
+                def activate(session):
+                    from .domain import fail
+                    from .entry_preparation import prepared
+                    acct = service.account(session,q.account_id,ctx,write=True)
+                    plan = service.plan(session,acct,q.plan_id,lock=True)
+                    if prepared(session,plan) or session.get(m.PlanControl,plan.id):
+                        fail("MOBILE_APPROVAL_REQUIRED","请在手机端启动动态值守")
+                    return op(session,acct,q)
+                if db is not None:
+                    return activate(db)
+                with transaction() as session:
+                    return activate(session)
             if capability_name == "trading_control_plan" and q.control == "archive":
                 def archive(session):
                     acct = service.account_unlocked(session, q.account_id, ctx, write=True, allow_unknown=True)
@@ -86,5 +102,12 @@ def register(registry):
                 return op(db, service.account(db, q.account_id, ctx, write=write), q)
             with transaction() as session:
                 return op(session, service.account(session, q.account_id, ctx, write=write), q)
+        def scoped_response(ctx, q, db=None, *, invoke=handler, key=name):
+            result = invoke(ctx, q, db)
+            return mcp_view(result) if key in {
+                "trading_get_plan", "trading_plan_summary", "trading_get_state",
+                "trading_save_plan", "trading_control_plan"
+            } else result
+
         registry.register(Capability(name, "Account-scoped MT4 trading. Mobile approval, explicit account grant and fixed revision required. Accepted is not filled; query the same command after timeout.",
-                                     model, Record, frozenset({"trading:" + effect}), effect, handler))
+                                     model, Record, frozenset({"trading:" + effect}), effect, scoped_response))
