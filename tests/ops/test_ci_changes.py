@@ -123,8 +123,11 @@ class RequiredCheckTests(unittest.TestCase):
     def test_android_is_a_stable_required_context_with_real_unit_tests(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         required = workflow.split("  required:\n", 1)[1]
-        self.assertIn("needs: [changes, backend_checks, web_checks, compose_checks, android_checks]", required)
-        self.assertIn("check: [backend, web, compose, android]", required)
+        self.assertIn(
+            "needs: [changes, backend_checks, web_checks, mobile_checks, compose_checks, android_checks]",
+            required,
+        )
+        self.assertIn("check: [backend, web, mobile, compose, android]", required)
         self.assertIn("if: ${{ always() }}", required)
         android = workflow.split("  android_checks:\n", 1)[1].split("  compose_checks:", 1)[0]
         for task in [":app:assembleDebug", ":app:lintDebug", ":app:testDebugUnitTest"]:
