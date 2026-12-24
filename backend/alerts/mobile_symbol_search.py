@@ -185,3 +185,15 @@ def existing_product(db, identity):
         MarketDataset.identity["environment"].as_string() == identity.environment,
         or_(DatasetMaintenance.dataset_id.is_not(None), select(RealtimeMapping.id).where(
             RealtimeMapping.dataset_id == MarketDataset.id).exists())).order_by(MarketDataset.id).limit(1))
+
+
+def watch_projection(db, candidates=()):
+    """Resolve a whole watchlist and an optional page using write-time identities."""
+    members = watch_symbols(db)
+    keys = identities(db, [*members, *candidates])
+    dataset_ids = {ident for kind, ident in keys.values() if kind == "dataset"}
+    metadata = {row.id: {"symbol": row.logical_symbol, "source": row.identity.get("source"),
+                         "asset": row.asset_class}
+                for row in db.scalars(select(MarketDataset).where(MarketDataset.id.in_(dataset_ids)))}
+    return {ticker: {"key": f"{kind}:{ident}", **(metadata.get(ident, {}) if kind == "dataset" else {})}
+            for ticker, (kind, ident) in keys.items()}

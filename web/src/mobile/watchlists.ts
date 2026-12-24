@@ -52,22 +52,48 @@ export async function saveWatchlists(
     );
   // Preserve the latest desktop active and unknown envelope/content fields.
   // A concurrent update after this read is rejected by the server revision.
-  return request<WatchPreference>("/advanced-charts/preferences/save", {
-    kind: "setting",
-    name: WATCHLIST_NAME,
-    tool: "",
-    revision: latest?.revision || 0,
-    mobile_unique: true,
-    content: { ...latest?.content, value: { ...watchContent(latest), lists } },
-  });
+  try {
+    return await request<WatchPreference>("/advanced-charts/preferences/save", {
+      kind: "setting",
+      name: WATCHLIST_NAME,
+      tool: "",
+      revision: latest?.revision || 0,
+      mobile_unique: true,
+      content: {
+        ...latest?.content,
+        value: { ...watchContent(latest), lists },
+      },
+    });
+  } catch (error) {
+    // A lost response can follow a successful commit. Never replay the write.
+    if (
+      ![400, 403, 409, 422].includes((error as { status?: number }).status || 0)
+    ) {
+      const current = await request<WatchPreference[]>(
+        "/advanced-charts/preferences",
+      )
+        .then(watchPreference)
+        .catch(() => undefined);
+      if (
+        current &&
+        current.revision > (latest?.revision || 0) &&
+        sameLists(watchContent(current), { lists })
+      )
+        return current;
+    }
+    throw error;
+  }
 }
 export function addSymbol(
   content: WatchContent,
   ticker: string,
   group: string,
+  requireTarget = false,
 ): WatchList[] {
   const lists = structuredClone(content.lists);
   if (allSymbols(content).includes(ticker)) return lists;
+  if (requireTarget && group && !lists.some((list) => list.id === group))
+    throw Error("目标分组已删除，请重新选择");
   let target = lists.find((list) => list.id === group) || lists[0];
   if (!target) {
     target = { id: crypto.randomUUID(), title: "自选列表", symbols: [] };
@@ -106,4 +132,31 @@ export function removeGroup(content: WatchContent, id: string) {
     ungrouped.symbols.push(...orphaned);
   }
   return lists;
+}
+
+// Source order, not the order of taps, defines the appended block.
+export function transferSymbols(
+  lists: WatchList[],
+  source: string,
+  selected: string[],
+  target?: string,
+) {
+  const from = source
+    ? lists.find((g) => g.id === source)?.symbols
+    : allSymbols({ lists });
+  const ids = new Set(selected);
+  const block = from?.filter((id) => ids.has(id));
+  if (
+    !block?.length ||
+    block.length !== ids.size ||
+    target === source ||
+    (target !== undefined && !lists.some((g) => g.id === target))
+  )
+    throw Error("分组或品种已变化，请重新选择");
+  return lists.map((g) => {
+    if (g.id === target)
+      return { ...g, symbols: [...new Set([...g.symbols, ...block])] };
+    if (source && g.id !== source) return g;
+    return { ...g, symbols: g.symbols.filter((id) => !ids.has(id)) };
+  });
 }

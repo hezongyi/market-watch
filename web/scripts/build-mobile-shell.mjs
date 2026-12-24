@@ -23,7 +23,8 @@ mkdirSync(new URL("m/", dist), { recursive: true });
 const htmlPath = new URL("m/index.html", dist);
 let html = readFileSync(htmlPath, "utf8");
 const chartManifest = new URL("chart-assets.json", dist);
-if (existsSync(chartManifest)) {
+// UI builds exercise the real offline shell without the licensed chart bundle.
+if (!process.argv.includes("--ui-only") && existsSync(chartManifest)) {
   const chart = readFileSync(chartManifest);
   const chartVersion = createHash("sha256")
     .update(chart)

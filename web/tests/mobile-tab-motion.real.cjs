@@ -70,7 +70,6 @@ fs.mkdirSync(out, { recursive: true });
     proof.checks.push('alerts and event drawer swipes, drawer remains open; controls and nested dismissal preserved');
     // Metadata resolve is blocked too; no configuration or watchlist changes are allowed.
     await page.getByRole('link', { name: '自选', exact: true }).click();
-    await page.getByRole('button', { name: '选择自选分组', exact: true }).click();
     await page.getByRole('button', { name: '管理自选', exact: true }).click();
     await verifySwipeTabs({ page, context, root: page.locator('.watch-manage-tabs'), full: true });
     await shot('watch-management');

@@ -121,6 +121,9 @@ def test_mobile_search_api_mode_and_write_guard(database):
     api.app.dependency_overrides[api.authenticated] = lambda: "test"
     try:
         with TestClient(api.app) as client:
+            keys = client.post("/api/market-data/watch-identities", json={"symbols": ["MWP:EURUSD"]}).json()
+            assert keys["MWP:BTCUSDT"]["key"] == "provider:BTCUSDT"
+            assert keys["MWP:EURUSD"]["key"].startswith("provider:")
             rows = client.get("/api/market-data/series/page", params={"kind": "provider", "query": "比特币 bin", "mobile": True, "exclude_watch": True})
             assert rows.status_code == 200 and rows.json()["total"] == 0
             retained = client.get("/api/market-data/series/page", params={"kind": "provider",

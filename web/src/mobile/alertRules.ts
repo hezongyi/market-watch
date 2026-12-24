@@ -8,6 +8,7 @@ export async function readRuleSpan(
   status?: string,
 ) {
   const items: AlertRow[] = [];
+  const visited = new Set<string>();
   let cursor: string | undefined;
   for (let page = 0; page < pages; page++) {
     const value = await api<{ items: AlertRow[]; next_cursor: string | null }>(
@@ -23,6 +24,8 @@ export async function readRuleSpan(
     items.push(...value.items);
     cursor = value.next_cursor || undefined;
     if (!cursor) break;
+    if (visited.has(cursor)) throw Error("告警列表游标未推进");
+    visited.add(cursor);
   }
   return {
     items: [...new Map(items.map((row) => [row.id, row])).values()],

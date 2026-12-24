@@ -45,7 +45,9 @@ export async function watchSymbolPage(
                 ? { symbol_type: filters.symbol_type }
                 : {}),
               mobile: "true",
-              exclude_watch: "true",
+              exclude_watch: String(
+                !filters.query && !filters.source && !filters.symbol_type,
+              ),
               ...retention,
               kind: "provider",
               include_total: "false",
@@ -68,7 +70,9 @@ export async function watchSymbolPage(
                 ? { asset_class: filters.asset_class }
                 : {}),
               mobile: "true",
-              exclude_watch: "true",
+              exclude_watch: String(
+                !filters.query && !filters.source && !filters.symbol_type,
+              ),
               ...retention,
               page_size: "25",
               page: String(position.managed),
@@ -105,6 +109,22 @@ export async function watchSymbolPage(
       (a.source || "").localeCompare(b.source || "") ||
       rowKey(a).localeCompare(rowKey(b)),
   );
+  // One bounded lookup per page. Legacy servers still enforce identity on save.
+  if (
+    (filters.query || filters.source || filters.symbol_type) &&
+    items.length
+  ) {
+    const symbols = items.map((r) => r.ticker).filter(Boolean);
+    const keys = await api<Record<string, { key: string }>>(
+      "/market-data/watch-identities",
+      { symbols: symbols.length ? symbols : [items[0].dataset_id] },
+      signal,
+    ).catch(() => null);
+    if (keys)
+      items[0].watchKeys = Object.fromEntries(
+        Object.entries(keys).map(([t, v]) => [t, v.key]),
+      );
+  }
   return {
     items,
     next: next.native || next.managed ? JSON.stringify(next) : undefined,

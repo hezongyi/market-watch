@@ -21,6 +21,13 @@ const native = {kind:'setting',name:'mw.watchlists.v1',tool:'',revision:3,
   assert.equal(result.content.value.active,'desktop-b','mobile preserves newest desktop active');
   assert.equal(result.content.unknown,'keep-envelope');assert.equal(result.content.value.unknown,'keep-value');
   assert.equal(result.content.value.lists[0].unknown,'keep-list');
+  let lost=structuredClone(result),attempts=0;
+  const saved=await saveWatchlists(async(_,body)=>{
+    if(!body)return [structuredClone(lost)];
+    attempts++;lost={...lost,...body,revision:body.revision+1};throw Error("timeout");
+  },result,addSymbol(watchContent(result),'AFTER','b'));
+  assert.equal(attempts,1);assert.equal(saved.revision,lost.revision);
+  assert(saved.content.value.lists[1].symbols.includes('AFTER'));
   const before=writes.length;
   await assert.rejects(saveWatchlists(request,native,native.content.value.lists),error=>error.status===409);
   assert.equal(writes.length,before,'remote content conflicts never overwrite');
@@ -32,3 +39,10 @@ const native = {kind:'setting',name:'mw.watchlists.v1',tool:'',revision:3,
   await assert.rejects(saveWatchlists(unknownConflict,native,content.lists),error=>error.status===409);
   console.log('PASS mobile watchlists: latest desktop active, unknown fields, 409, membership and group deletion');
 })().catch(error=>{console.error(error);process.exitCode=1;});
+const move=exportsObject.transferSymbols;
+const groups=[{id:'a',symbols:['x','y','z'],extra:8},{id:'b',symbols:['w','y']},{id:'c',symbols:['x']}];
+assert.deepEqual([...move(groups,'a',['z','y','x'],'b')[1].symbols],['w','y','x','z']);
+assert.equal(move(groups,'a',['z'],'b')[0].extra,8);
+assert.deepEqual([...move(groups,'',['x'],'b')[2].symbols],[]);
+assert.throws(()=>move(groups,'a',['x'],'a'));
+assert.throws(()=>addSymbol({lists:groups},'abc','missing',true));

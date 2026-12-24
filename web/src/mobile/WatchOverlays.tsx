@@ -47,13 +47,14 @@ export function useOverlayBack(element: RefObject<HTMLElement | null>, leave: ()
 
 /** Modal page with a fixed header. Unlike a sheet it has no drag-to-dismiss gesture. */
 export function MobileFullPage({
-  title, open, close, onClosed, dirty, dismissible = true, children, suspended = false,
-}: Pick<MobileSheetProps, "title" | "close" | "onClosed" | "dirty" | "dismissible" | "children"> & { open: boolean; suspended?: boolean }) {
+  title, open, close, onClosed, headerActions, onBack, dirty, dismissible = true, children, suspended = false,
+}: Pick<MobileSheetProps, "title" | "headerActions" | "onBack" | "close" | "onClosed" | "dirty" | "dismissible" | "children"> & { open: boolean; suspended?: boolean }) {
   const host = useWatchOverlays();
   const popup = useRef<HTMLDivElement>(null);
   const [discard, setDiscard] = useState(false);
   const leave = () => {
     if (!open || !dismissible) return;
+    if(onBack) return onBack();
     if (dirty) setDiscard(true);
     else close();
   };
@@ -62,7 +63,7 @@ export function MobileFullPage({
   return (
     <Dialog.Root open={open && !suspended} onOpenChange={(next, details) => {
       if (!next) {
-        if (dirty || !dismissible) details.cancel();
+        if (dirty || onBack || !dismissible) details.cancel();
         leave();
       }
     }} onOpenChangeComplete={next => { if (!next && !suspended) onClosed?.(); }}>
@@ -71,7 +72,7 @@ export function MobileFullPage({
           data-mobile-overlay={(open && !suspended) || undefined} data-mobile-dirty={(open && dirty) || undefined}>
           <header className="mobile-drawer-header">
             <HeaderIconButton icon={ArrowLeft} label="返回" disabled={!dismissible} onClick={leave} />
-            <Dialog.Title>{title}</Dialog.Title>
+            <Dialog.Title>{title}</Dialog.Title>{headerActions}
           </header>
           <div className="mobile-drawer-scroll">
             <OverlayActive.Provider value={open && !suspended}>{children}</OverlayActive.Provider>

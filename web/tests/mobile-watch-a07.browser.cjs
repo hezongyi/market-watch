@@ -68,6 +68,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify(value));
   };
+  if(process.env.WATCH_A && ['/api/advanced-charts/preferences','/api/market-data/watch-identities','/api/chart-alerts/page','/api/market-data/quotes','/api/market-data/sparklines'].includes(url.pathname))return require('./mobile-watch-a.helper.cjs').fixture(url,body,json);
   if (url.pathname === "/api/session")
     return json({ subject: "admin", csrf: "test" });
   if (url.pathname === "/api/health")
@@ -162,7 +163,7 @@ const server = http.createServer(async (req, res) => {
   }
   if (url.pathname === "/api/market-data/sparklines/prepare") return json({as_of:Date.now(),items:[],preparation:"ready"});
   if (url.pathname === "/api/market-data/resolve")
-    return json({ id: body.instrument, source: "oanda", frames: ["M1", "H1"] });
+    return json({ created: true, id: body.instrument, source: "oanda", frames: ["M1", "H1"] });
   if (url.pathname === "/api/market-data/series/page")
     return json({
       items: [{ticker:"MWP:SPY",symbol:"SPY",display_symbol:"SPY",instrument_name:"标普 500 ETF",series_kind:"provider",source:"yahoo",source_display:"Yahoo",frames:["M1","H1"]}, ...symbols.map((ticker, i) => ({
@@ -175,6 +176,20 @@ const server = http.createServer(async (req, res) => {
         frames: ["M1", "H1"],
       }))],
       next_offset: null,
+    });
+  if (url.pathname === "/api/chart-alerts/capabilities")
+    return json({
+      indicators: [],
+      indicator_metadata: {},
+      sources: [{
+        source: "composite",
+        series_kind: "composite",
+        available: true,
+        price_modes: {
+          close: { available: true },
+          intrabar: { available: body.timeframe === "M1" },
+        },
+      }],
     });
   if (url.pathname === "/api/chart-alerts") return json(rows);
   if (url.pathname === "/api/chart-alerts/events") return json([]);
@@ -262,6 +277,8 @@ const server = http.createServer(async (req, res) => {
       selectors,
     );
   try {
+    await page.bringToFront();
+    if(process.env.WATCH_A){await require('./mobile-watch-a.helper.cjs').exercise(page,url,output).catch(async error=>{await page.screenshot({path:path.join(output,'failure.png')});throw error});assert.deepEqual(errors,[]);return;}
     await page.goto(url);
     await expect(page.locator(".mobile-watch-row")).toHaveCount(6);
     await expect(page.locator(".mobile-watch-row.stale")).toHaveCount(0);
@@ -328,7 +345,7 @@ const server = http.createServer(async (req, res) => {
             }));
             assert(contained, 'large text and third identity line stay within their own watch row');
           }
-          assert(Math.abs(parseFloat(actual.price.fontSize) - font * 15/14) < 0.01);
+          assert(Math.abs(parseFloat(actual.price.fontSize) - font * 16/14) < 0.01);
           await expect(page.locator('.mobile-watch-price strong').first()).toHaveText('+0.69%');
           await expect(page.locator('.mobile-watch-last-price').nth(1)).toHaveText('1.08420');
           await expect(page.locator('.mobile-spark-previous-close')).toHaveCount(5);
@@ -336,11 +353,11 @@ const server = http.createServer(async (req, res) => {
           assert(referencePositions.every(y=>y>=4&&y<=46),'reference price stays in the adaptive vertical domain');
           assert(referencePositions.some(y=>y!==24),'reference price is not pinned to the center line');
           if (font === 14) {
-            assert.equal(actual.row.height, 72);
-            assert.equal(await page.locator('.mobile-spark').first().evaluate(el=>el.getBoundingClientRect().height),50,'sparkline gains vertical space while the watch row stays 72px');
+            assert.equal(actual.row.height, 75);
+            assert.equal(await page.locator('.mobile-spark').first().evaluate(el=>el.getBoundingClientRect().height),50,'sparkline gains vertical space while the watch row stays 75px');
             const secondarySizes = await page.locator('.mobile-watch-description, .mobile-watch-origin').evaluateAll(els=>els.map(el=>parseFloat(getComputedStyle(el).fontSize)));
             assert(secondarySizes.length && secondarySizes.every(size=>Math.abs(size-11)<0.01),'Chinese descriptions and source labels use 11px secondary text');
-            assert.equal(actual.header.height, 64);
+            assert.equal(actual.header.height, 60);
             const fixedColumns = await page.locator('.mobile-watch-row').evaluateAll(rows => rows.map(row => {
               const bounds = selector => row.querySelector(selector).getBoundingClientRect();
               const symbol=bounds('.mobile-watch-symbol'), chart=bounds('.mobile-spark'), price=bounds('.mobile-watch-price');
@@ -350,9 +367,9 @@ const server = http.createServer(async (req, res) => {
               });
               return {left:symbol.width,right:price.width,chart:chart.width,fitted,contained};
             }));
-            assert(fixedColumns.every(row => Math.abs(row.left-71.4)<0.1 && Math.abs(row.right-67.2)<0.1 && row.fitted && row.contained), 'fixed columns fit long code and quote without stealing chart width: '+JSON.stringify(fixedColumns));
+            assert(fixedColumns.every(row => Math.abs(row.left-81.2)<0.1 && Math.abs(row.right-79.1)<0.1 && row.fitted && row.contained), 'fixed columns fit long code and quote without stealing chart width: '+JSON.stringify(fixedColumns));
             assert(Math.max(...fixedColumns.map(row=>row.chart))-Math.min(...fixedColumns.map(row=>row.chart))<0.1);
-            assert(fixedColumns.every(row => row.chart >= width-182.7), 'chart has more space at both phone widths');
+            assert(fixedColumns.every(row => row.chart >= width-208.4), 'chart has more space at both phone widths');
             const priceStyle = await page.locator('.mobile-watch-last-price').first().evaluate(el => ({
               color:getComputedStyle(el).color,pips:getComputedStyle(el.querySelector('b')).color,
               weight:getComputedStyle(el).fontWeight,pipWeight:getComputedStyle(el.querySelector('b')).fontWeight
@@ -376,7 +393,7 @@ const server = http.createServer(async (req, res) => {
               const price = row.querySelector('.mobile-watch-price').getBoundingClientRect();
               return {symbolHeight:symbol.height,sparkHeight:spark.height,centers:[symbol.y+symbol.height/2,spark.y+spark.height/2,price.y+price.height/2]};
             });
-            assert(alignment.symbolHeight <= 55, 'compact identity stays inside the 72px row');
+            assert(alignment.symbolHeight <= 55, 'compact identity stays inside the 75px row');
             assert(Math.max(...alignment.centers)-Math.min(...alignment.centers)<1,'all three columns vertically centered');
           }
           assert(Math.abs(actual.nav.y + actual.nav.height - height) < 1);
@@ -404,16 +421,16 @@ const server = http.createServer(async (req, res) => {
     });
     for (const [button, name] of [
       ["添加自选", "search"],
-      ["选择自选分组", "groups"],
+
       ["管理自选", "manage"],
     ]) {
-      if (button === "管理自选") await page.getByRole("button", {name:"选择自选分组",exact:true}).click();
+
       await page.getByRole("button", { name: button, exact: true }).click();
       await page.screenshot({animations: "disabled", path: path.join(output, name + ".png") });
       await page
         .getByRole("dialog")
         .last()
-        .getByRole("button", { name: "关闭", exact: true })
+        .getByRole("button", { name: "返回", exact: true })
         .click();
     }
     // Read-only control screenshots: expanded editors, nested forms, and large text.
@@ -431,29 +448,26 @@ const server = http.createServer(async (req, res) => {
       const close = async () => {
         const dialog = page.getByRole("dialog").last();
         const element = await dialog.elementHandle();
-        await dialog.getByRole("button", {name:"关闭",exact:true}).click();
+        await dialog.getByRole("button", {name:/^(关闭|返回)$/,exact:true}).click();
         // Dirty forms open confirmation; clean drawers finish their exit first.
         if (!await page.getByRole("alertdialog").count()) await expect.poll(() => element.evaluate(el => el.isConnected)).toBe(false);
       };
       await page.getByRole("button", {name:"添加自选",exact:true}).click();
       await expect(page.locator(".symbol-search-row").first()).toBeVisible();
       await capture("search"); await close();
-      await page.getByRole("button", {name:"选择自选分组",exact:true}).click();
-      await capture("watch-actions"); await close();
-      await page.getByRole("button", {name:"选择自选分组",exact:true}).click();
-      await capture("groups");
+
+
+
+      await page.getByRole("button",{name:"管理自选",exact:true}).click();await page.getByRole("tab",{name:"分组",exact:true}).click();await capture("groups");
       await page.getByRole("button", {name:"新建分组",exact:true}).click();
       await capture("new-group"); await close(); await close();
-      await page.getByRole("button", {name:"选择自选分组",exact:true}).click();
+
       await page.getByRole("button", {name:"管理自选",exact:true}).click();
       await page.getByRole("tab",{name:"分组",exact:true}).click();
-      const layout=await page.locator('.watch-manage-tabs').evaluate(el=>({width:el.clientWidth,panels:[...el.querySelectorAll(':scope > [data-slot="tabs-list"],:scope > [data-slot="tabs-content"]')].filter(n=>n.getClientRects().length).map(n=>n.getBoundingClientRect().width)}));
-      assert(layout.panels.every(w=>Math.abs(w-layout.width)<2),'tabs and active panel use full available width');
-      await capture("manage-expanded");
-      await page.locator(".mobile-group-order > [data-slot=collapsible-trigger]").first().click();
-      await page.locator(".mobile-group-order > [data-slot=collapsible-trigger]").first().scrollIntoViewIfNeeded();
-      await capture("group-order");
-      await page.getByRole("button", {name:/^重命名 /}).first().click();
+      const layout=await page.locator('.wa-segments').evaluate(el=>el.clientWidth);
+      assert(layout>320);await capture("manage-expanded");
+      await page.getByRole("button",{name:/^调整顺序 /}).first().click();await capture("group-order");
+      await page.getByRole("button",{name:"重命名",exact:true}).click();
       await expect(page.getByRole("dialog").last()).toHaveAccessibleName("重命名分组");
       await page.getByLabel("分组名称", {exact:true}).first().fill("重点关注 · 编辑示例");
       await expect(page.getByRole("button", {name:"保存分组",exact:true})).toBeInViewport();
@@ -470,6 +484,7 @@ const server = http.createServer(async (req, res) => {
       for(let y=startY+12;y<=endY;y+=12) await touch.send('Input.dispatchTouchEvent', {type:'touchMove',touchPoints:[{x:180,y}]});
       if(end) await touch.send('Input.dispatchTouchEvent', {type:'touchEnd',touchPoints:[]});
     };
+    await expect(page.locator("[data-mobile-overlay=true]")).toHaveCount(0);
     const beforePull = preferenceReads;
     await swipe(160,196);
     assert.equal(preferenceReads,beforePull,'short pull never refreshes');

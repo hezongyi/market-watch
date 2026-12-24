@@ -96,7 +96,7 @@ export default function MobileApp({startup}: {startup?:ReturnType<typeof Trading
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [chartOpened, setChartOpened] = useState(false);
   const [firstWatchSymbol, setFirstWatchSymbol] = useState("");
-  const [createAlert, setCreateAlert] = useState(0);
+  const [createAlert, setCreateAlert] = useState<{ticker:string}>();
   const [records, setRecords] = useState(false);
   const [notificationPath, setNotificationPath] = useState<string>();
   // Register before the native hello reply. A pending entry survives login and never discards a form.
@@ -156,7 +156,8 @@ export default function MobileApp({startup}: {startup?:ReturnType<typeof Trading
       );
     measure();
     const observer = new ResizeObserver(measure);
-    observer.observe(nav);
+    // Safe-area padding changes the nav border box even when its content stays fixed.
+    observer.observe(nav, { box: "border-box" });
     return () => observer.disconnect();
   }, [Boolean(profile), state === "login"]);
   const loginVisible = useRef(false);
@@ -636,6 +637,8 @@ export default function MobileApp({startup}: {startup?:ReturnType<typeof Trading
               )}
             {profile && (backgroundReady || !tradingVisible) && (
               <WatchPage
+                reconnect={refresh}
+                createAlert={ticker=>{setCreateAlert({ticker});navigate("/alerts")}}
                 firstSymbol={setFirstWatchSymbol}
                 profile={profile}
                 online={state === "online"}
