@@ -73,3 +73,8 @@ export function acceptsPick(pick: PricePick, context: string, tick: string | und
 export function trendConflict(bars: PlanBar[], start: number | undefined) {
   return start !== undefined && bars.some((b) => b.start >= start && b.session_conflict);
 }
+
+export function anchorMatches(row:PlanBar,point:import('./trading').ExitLinePoint){
+ return row.start===point.start&&Number(point.price)>0&&Number.isFinite(+point.price)&&
+ (point.field==="price"||Number(row[point.field])===Number(point.price))
+}

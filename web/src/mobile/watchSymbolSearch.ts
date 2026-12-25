@@ -18,6 +18,7 @@ export async function watchSymbolPage(
   signal: AbortSignal,
   retained: string[] = [],
   criteria?: SymbolSearchCriteria,
+  includeWatch = false,
 ) {
   const filters = symbolSearchRequest(query, criteria);
   const shared = {
@@ -46,7 +47,7 @@ export async function watchSymbolPage(
                 : {}),
               mobile: "true",
               exclude_watch: String(
-                !filters.query && !filters.source && !filters.symbol_type,
+                !includeWatch && !filters.query && !filters.source && !filters.symbol_type,
               ),
               ...retention,
               kind: "provider",
@@ -71,7 +72,7 @@ export async function watchSymbolPage(
                 : {}),
               mobile: "true",
               exclude_watch: String(
-                !filters.query && !filters.source && !filters.symbol_type,
+                !includeWatch && !filters.query && !filters.source && !filters.symbol_type,
               ),
               ...retention,
               page_size: "25",

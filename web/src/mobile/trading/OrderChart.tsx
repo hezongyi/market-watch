@@ -351,7 +351,7 @@ export function ReplayChart({
             <Button
               variant="outline"
               disabled={!online || !chart?.symbol || !current.open_price || !current.close_price}
-              onClick={() => openChart(current)}
+              onClick={() => openChart({...current,replay:{source,zone}})}
             >
               查看成交图表
             </Button>

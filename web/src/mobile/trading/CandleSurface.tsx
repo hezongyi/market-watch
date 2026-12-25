@@ -1,3 +1,4 @@
+import {useChartGesture} from "../chartGesture";
 import {usePalette} from "../candlePalette";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { displayLocalTime, displayOffset, displayZone } from "../displayTime";
@@ -41,8 +42,7 @@ export default function CandleSurface(props: Props) {
   const labels = useRef<import("lightweight-charts").IPriceLine[]>([]);
   const byTime = useRef(new Map<number, PlanBar>());
   // Pointer movement during a pinch or pan must never select a candle.
-  const pointer = useRef("");
-  const down = useRef({ x: 0, y: 0, at: 0 });
+  const {pointer,down,handlers}=useChartGesture(()=>{if(!anchor && cursor) props.select()});
   const previous = useRef<PlanBar[]>([]);
   const include = useRef(true),
     all = useRef(false);
@@ -372,17 +372,7 @@ export default function CandleSurface(props: Props) {
       data-price={cursor?.price.toFixed(digits)}
       data-ready={!!engine}
       data-base-ui-swipe-ignore
-      onPointerDownCapture={(e) => {
-        pointer.current = e.isPrimary ? e.pointerType : "pan";
-        down.current = { x: e.clientX, y: e.clientY, at: performance.now() };
-        if (!e.isPrimary && !anchor && cursor) props.select();
-      }}
-      onPointerMoveCapture={(e) => {
-        if (!e.buttons || pointer.current !== "touch") return;
-        const { x, y, at } = down.current;
-        if (performance.now() - at < 200 && Math.hypot(e.clientX - x, e.clientY - y) > 6)
-          pointer.current = "pan";
-      }}
+      {...handlers}
       onWheel={() => (include.current = false)}
       onTouchMove={() => (include.current = false)}
       onPointerMove={(e) => {

@@ -102,7 +102,7 @@ const bridgeContext=vm.createContext({document:{createElement:()=>({}),head:{app
   addEventListener:(name,handler)=>{handlers[name]=handler},setTimeout,clearTimeout,
   btoa:value=>Buffer.from(value).toString('base64'),atob:value=>Buffer.from(value,'base64').toString()});
 for(const file of ['series.js','composite-display-batches.js','swing-sr-display.js','chart-runtime.js'])
-  vm.runInContext(fs.readFileSync(path.join(root,'advanced-host',file),'utf8'),bridgeContext);
+  vm.runInContext(require('./fixtures/direct-runtime.cjs').read(path.join(root,'advanced-host',file),'utf8'),bridgeContext);
 bridgeContext.testRequests=[];
 bridgeContext.page=page(params,p);
 bridgeContext.tickers=['high','high_left','low','low_left'].map(key=>'MWPY_'+Buffer.from(JSON.stringify(

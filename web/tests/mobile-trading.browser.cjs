@@ -740,7 +740,7 @@ const server = http.createServer(async (req, res) => {
  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE, args: ['--no-sandbox','--disable-dev-shm-usage'] });
  const context = await browser.newContext({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true, serviceWorkers: 'block',
    ...(process.env.MOBILE_PARITY?{locale:'zh-CN',timezoneId:'Asia/Shanghai',deviceScaleFactor:1,reducedMotion:'reduce'}:{}) }), page = await context.newPage();
- page.on('pageerror', e => {errors.push(e.message);console.error('PAGE ERROR',e.message)});page.on('crash',()=>console.error('PAGE CRASH'));
+ page.on('pageerror', e => {errors.push(e.message);console.error('PAGE ERROR',e.stack)});page.on('crash',()=>console.error('PAGE CRASH'));
  const dialog = () => page.locator(':is([role="dialog"], .trading-plan-page):visible').last();
  const planPage = page.locator('.trading-plan-page');
  const planScroll = planPage.locator('.trading-plan-scroll');

@@ -2309,7 +2309,11 @@ function snapshot(manual = true) {
       mobileSaveTimer=setTimeout(()=>{void snapshot(false)?.catch(()=>{});},300);
       return Promise.resolve();
     }
-    if (mobileSaving) return mobileSaving.then(() => dirty ? snapshot(false) : undefined);
+    if (mobileSaving) {
+      const queued=mobileSaving.then(() => dirty && !disposed ? snapshot(false) : undefined);
+      queued.catch(()=>{}); // Explicit flush still receives the rejection.
+      return queued;
+    }
     if (!dirty) return Promise.resolve();
     const revision = editRevision, epoch = workspaceEpoch;
     mobileSaving = (async () => {
@@ -2324,7 +2328,7 @@ function snapshot(manual = true) {
       if (revision === editRevision) {
         dirty = false; send({type:'mobile-saved'});
       }
-    })().catch(error => {send({type:'error',error:'本次图表设置未记住：'+String(error)});throw error;})
+    })().catch(error => {if(disposed || epoch!==workspaceEpoch)return;send({type:'error',error:'本次图表设置未记住：'+String(error)});throw error;})
       .finally(() => {mobileSaving = undefined;});
     // Background callers report via observe; explicit flush callers can await rejection.
     mobileSaving.catch(() => {});

@@ -44,37 +44,6 @@ function chartIndicatorCoordinator(widget,catalog,{read,identity,recover,report=
     }
   }
   function detach(consumer){drawings?.clear(consumer);if(consumer.retryTimer)clearTimeout(consumer.retryTimer);status(consumer,'removed');release([{id:consumer.key,generation:consumer.generation || 0}]);if(consumer.handle)results.detach(consumer.handle);consumers.delete(consumer.key);}
-  function rowsFor(result,page,meta,params,inputs,resolution,ticker){
-    const source=new Map(result.series.map(series=>[series.key,new Map(series.values.map(point=>[point.time,point]))]));
-    const supertrend=meta.render_profile==='supertrend_pine_v1';
-    const swing=meta.render_profile==='swing_sr_v1';
-    const nrBreakout=meta.render_profile==='nr_breakout_v1';
-    const paio=meta.render_profile==='paio_v1';
-    const series=supertrend ? meta.series.filter(series=>series.key!=='direction') :
-      nrBreakout ? meta.series.filter(series=>series.key==='range_high') : paio ? meta.series.filter(series=>/^(ema|pv)_\d$/.test(series.key)) : meta.series;
-    const offsets=swing ? {plot1:-params.high_strength,plot3:-params.low_strength} : paio ?
-      {plot0:params.ma_1_offset,plot1:params.ma_2_offset,plot2:params.ma_3_offset} : {};
-    const rows=page.bars.map(bar=>{
-      const values=series.map(series=>{
-        const point=source.get(series.key)?.get(bar.start);
-        if(paio){const index=Number(series.key.slice(-1));
-          if(series.key.startsWith('ema_') ? !params['ma_'+index+'_use'] : params.pvLineDraw || !params['pv'+['1st','2nd','3rd'][index-1]+'Use'])return null;}
-        return point?.break_before && supertrend && ['up','down','fill_reference'].includes(series.key) ? null : point?.value ?? null;
-      });
-      if(supertrend){
-        const [up,down,buy,sell,reference]=values;
-        values.splice(0,values.length,up,down,reference,inputs.highlighting ? up : null,inputs.highlighting ? down : null,
-          buy,sell,inputs.showsignals ? buy : null,inputs.showsignals ? sell : null);
-      }
-      // The backend owns exchange trading-date labels. Never infer indexes or
-      // regenerate D/W/M chart dates here.
-      const time=bar.chart_time ?? identity.chartTime(bar,resolution,ticker);
-      return {time,sourceTime:bar.start,values,valid:values.map(Number.isFinite),
-        ...(nrBreakout?{drawing:Object.fromEntries(meta.series.map(series=>
-          [series.key,source.get(series.key)?.get(bar.start)?.value ?? null]))}:{})};
-    });
-    return {rows,offsets};
-  }
   function scopeIdentity(chart,scope,params,version,binding){
     return {main:chart.symbol(),fixedRevision:binding.revision || 'provider:'+chart.symbol(),
       paramsFingerprint:canonical(params),algorithmVersion:scope.name+':'+(version || '1'),
@@ -177,7 +146,7 @@ function chartIndicatorCoordinator(widget,catalog,{read,identity,recover,report=
           if(progress && (progress.display_status && progress.display_status!=='complete' ||
             progress.status!=='complete' && !progress.visible_complete && !legacyCovered))return {pending:true,lease};
           if(page.input_revision!==undefined && binding.inputRevision!==undefined && page.input_revision!==binding.inputRevision)return null;
-          rows.push(...rowsFor(result,page,meta,params,inputs,scope.resolution,chart.symbol()).rows);
+          rows.push(...chartIndicatorRows(result,page,meta,params,inputs,bar=>identity.chartTime(bar,scope.resolution,chart.symbol())).rows);
           // Keep only result identity/revision/presentation in the shared cache.
           // Raw bars and plot payloads would duplicate the normalized rows.
           const {bars,indicators,...metadata}=page;
@@ -350,6 +319,38 @@ function chartIndicatorCoordinator(widget,catalog,{read,identity,recover,report=
 
 // Coalesce independent studies over the same input page. Cancellation belongs
 // to each consumer; one deletion must not abort the remaining shared read.
+function chartIndicatorRows(result,page,meta,params,inputs,chartTime){
+    const source=new Map(result.series.map(series=>[series.key,new Map(series.values.map(point=>[point.time,point]))]));
+    const supertrend=meta.render_profile==='supertrend_pine_v1';
+    const swing=meta.render_profile==='swing_sr_v1';
+    const nrBreakout=meta.render_profile==='nr_breakout_v1';
+    const paio=meta.render_profile==='paio_v1';
+    const series=supertrend ? meta.series.filter(series=>series.key!=='direction') :
+      nrBreakout ? meta.series.filter(series=>series.key==='range_high') : paio ? meta.series.filter(series=>/^(ema|pv)_\d$/.test(series.key)) : meta.series;
+    const offsets=swing ? {plot1:-params.high_strength,plot3:-params.low_strength} : paio ?
+      {plot0:params.ma_1_offset,plot1:params.ma_2_offset,plot2:params.ma_3_offset} : {};
+    const rows=page.bars.map(bar=>{
+      const values=series.map(series=>{
+        const point=source.get(series.key)?.get(bar.start);
+        if(paio){const index=Number(series.key.slice(-1));
+          if(series.key.startsWith('ema_') ? !params['ma_'+index+'_use'] : params.pvLineDraw || !params['pv'+['1st','2nd','3rd'][index-1]+'Use'])return null;}
+        return point?.break_before && supertrend && ['up','down','fill_reference'].includes(series.key) ? null : point?.value ?? null;
+      });
+      if(supertrend){
+        const [up,down,buy,sell,reference]=values;
+        values.splice(0,values.length,up,down,reference,inputs.highlighting ? up : null,inputs.highlighting ? down : null,
+          buy,sell,inputs.showsignals ? buy : null,inputs.showsignals ? sell : null);
+      }
+      // The backend owns exchange trading-date labels. Never infer indexes or
+      // regenerate D/W/M chart dates here.
+      const time=bar.chart_time ?? chartTime(bar);
+      return {time,sourceTime:bar.start,values,valid:values.map(Number.isFinite),
+        ...(nrBreakout?{drawing:Object.fromEntries(meta.series.map(series=>
+          [series.key,source.get(series.key)?.get(bar.start)?.value ?? null]))}:{})};
+    });
+    return {rows,offsets};
+  }
+
 function chartIndicatorReadBatch(read) {
   const queued=new Map(),inFlight=new Map();
   return (ticker,resolution,args,current,inputVersion=null)=>new Promise((resolve,reject)=>{
@@ -374,18 +375,27 @@ function chartIndicatorReadBatch(read) {
         try {
           if(!alive())throw Object.assign(Error('指标读取已取消'),{code:'HISTORY_CANCELLED'});
           let page;
-          for(let offset=0;offset<specs.length;offset+=12){
+          for(let offset=0;offset<specs.length;){
+            const chunk=[];
+            while(offset<specs.length && chunk.length<12 &&
+              JSON.stringify([...chunk,specs[offset]]).length<=20000)chunk.push(specs[offset++]);
+            if(!chunk.length)throw Error('单个指标参数过长');
             if(!alive())throw Object.assign(Error('指标读取已取消'),{code:'HISTORY_CANCELLED'});
             const demands=group.consumers.filter(c=>c.current() && c.demand).map(c=>c.demand);
-            const next=await read(ticker,resolution,{...query,indicators:specs.slice(offset,offset+12),
-              ...(demands.length ? {indicator_consumers:demands} : {})},alive);
+            const relevant=demands.filter(row=>!row.spec || chunk.some(spec=>JSON.stringify(spec)===JSON.stringify(row.spec)));
+            for(let index=0;index<Math.max(1,relevant.length);index+=64){
+            const batch=relevant.slice(index,index+64);
+            const next=await read(ticker,resolution,{...query,indicators:chunk,
+              ...(batch.length ? {indicator_consumers:batch} : {})},alive);
             if(!page)page=next;
             else {
               const revision=item=>JSON.stringify([item.input_revision,item.cache_revision,item.revision,item.calculation_origin,item.origin,item.display_snapshot_id,item.provider_snapshot_id]);
               if(revision(page)!==revision(next))throw Error('批量指标输入在读取期间改变，请重试');
+              if(index>0)continue;
               page={...page,indicators:[...(page.indicators || []),...(next.indicators || [])],
                 indicator_progress:[...(page.indicator_progress || []),...(next.indicator_progress || [])]};
             }
+          }
           }
           for(const consumer of group.consumers)consumer.current()?consumer.resolve(page):
             consumer.reject(Object.assign(Error('指标读取已取消'),{code:'HISTORY_CANCELLED'}));

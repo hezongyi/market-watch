@@ -14,7 +14,8 @@ import {
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Bell, CandlestickChart, ChevronRight, ArrowLeftRight, Ellipsis, List } from "lucide-react";
 import { api, ApiError, errorMessage, setCsrf } from "../api";
-import MobileChart, { type MobileChartHandle } from "./MobileChart";
+import ChartHost,{useEngine} from "./ChartHost";
+import { type MobileChartHandle } from "./MobileChart";
 import {
   allowSession,
   clearOrigin,
@@ -91,7 +92,7 @@ export default function MobileApp({startup}: {startup?:ReturnType<typeof Trading
   const [eventTarget, setEventTarget] = useState<AlertChartTarget>();
   const [eventError, setEventError] = useState("");
   const [eventRetry, setEventRetry] = useState(0);
-  const eventReturn = useRef<{ path: string; restore(): void } | undefined>(undefined);
+  const eventReturn = useRef<{ path: string; symbol:string; target?:typeof chartTarget; restore(): void } | undefined>(undefined);
   const eventActive = useRef(false);
   const [chartTarget, setChartTarget] = useState<{ symbol: string; resolution: string; token: number }>();
   const [theme, setTheme] = useState<"dark" | "light">("dark");
@@ -129,9 +130,10 @@ export default function MobileApp({startup}: {startup?:ReturnType<typeof Trading
   const tradingSession = useMemo(() => initialTrading.current && initialTrading.current.profile === profile
     ? initialTrading.current : new TradingSession(profile), [profile?.origin, profile?.subject, profile?.generation]);
   useEffect(() => { initialTrading.current = undefined; }, [tradingSession]);
-  const preparation = useMemo(() => profile && verified
+  const engine=useEngine(profile,chart,symbol,chartTarget?.token);
+  const preparation = useMemo(() => profile && verified && engine.actual==="professional"
     ? mobileChartPreparation(profile) : undefined,
-    [profile?.origin, profile?.subject, profile?.generation, verified]);
+    [profile?.origin, profile?.subject, profile?.generation, verified, engine.actual]);
   useEffect(() => {
     if (!preparation) return;
     return () => preparation.dispose();
@@ -416,15 +418,28 @@ export default function MobileApp({startup}: {startup?:ReturnType<typeof Trading
   useEffect(() => {
     if (!eventId) {
       setEventTarget(undefined); setEventError("");
-      if (eventActive.current) { eventActive.current=false; const prior=eventReturn.current; eventReturn.current=undefined; if (prior?.path === location.pathname+location.search) prior.restore(); else dispatchEvent(new Event("mw-event-chart-abandon")); }
+      if (eventActive.current) { eventActive.current=false; const prior=eventReturn.current; eventReturn.current=undefined; if(prior){if(prior.symbol)setSymbol(prior.symbol);setChartTarget(prior.target)}else setChartTarget(undefined); if (prior?.path === location.pathname+location.search) prior.restore(); else dispatchEvent(new Event("mw-event-chart-abandon")); }
       return;
     }
     eventActive.current=true;
     if (!profile || !verified || state !== "online" || eventTarget?.eventId === eventId) return;
     const abort=new AbortController(); setEventTarget(undefined); setEventError("");
-    void api<AlertEvent>(`/chart-alerts/events/${encodeURIComponent(eventId)}`,undefined,AbortSignal.any([abort.signal,AbortSignal.timeout(10000)])).then(event=>{
+    const signal=AbortSignal.any([abort.signal,AbortSignal.timeout(10000)]);
+    async function resolveTarget(id:string){
+      if(!id.startsWith("trade-"))return alertChartTarget(await api<AlertEvent>(`/chart-alerts/events/${encodeURIComponent(id)}`,undefined,signal),Date.now());
+      const ref=location.state?.replay;
+      if(!ref?.account_id||"trade-"+ref.id!==id)throw Error("复盘引用已失效，请从历史重新打开");
+      const params=new URLSearchParams({account_id:ref.account_id,id:ref.id});
+      if(ref.source)params.set("replay_source",ref.source);
+      if(ref.zone)params.set("replay_zone",ref.zone);
+      const trade=await api<ArchivedTrade>("/trading/archive/detail?"+params,undefined,signal);
+      const result=tradeTarget(trade);
+      if(trade.account_id!==ref.account_id||result?.eventId!==id)throw Error("无法核对原订单，请返回历史");
+      return result;
+    }
+    void resolveTarget(eventId).then(target=>{
       if(abort.signal.aborted)return;
-      const target=alertChartTarget(event,Date.now()); setEventTarget(target);setChartTarget(target);setSymbol(target.symbol);
+      setEventTarget(target);setChartTarget(target);setSymbol(target.symbol);
     }).catch(error=>{if(!abort.signal.aborted)setEventError(errorMessage(error));});
     return ()=>abort.abort();
   },[eventId,profile?.subject,verified,state,eventRetry]);
@@ -432,28 +447,34 @@ export default function MobileApp({startup}: {startup?:ReturnType<typeof Trading
     if(chart.current && !(await chart.current.canLeave()))return;
     await flush();
     if(eventReturn.current)navigate(-1);
+    else if(eventId?.startsWith("trade-"))navigate("/trading?tab=events",{replace:true});
     else navigate("/alerts?signal="+encodeURIComponent(eventId || eventTarget?.eventId || ""),{replace:true});
   }
   const openEventChart = (event: AlertEvent, restore: () => void) => {
     try {
       const target=alertChartTarget(event,Date.now());
-      eventReturn.current={path:location.pathname+location.search,restore};eventActive.current=true;
+      eventReturn.current={symbol,target:chartTarget,path:location.pathname+location.search,restore};eventActive.current=true;
       setEventTarget(target);setChartTarget(target);setSymbol(target.symbol);setEventError("");
       navigate("/chart?event="+encodeURIComponent(event.id));
     }catch(error){restore();report(errorMessage(error));}
   };
-  function openTradeChart(t:ArchivedTrade) {
+  function tradeTarget(t:ArchivedTrade) {
     const c=t.chart;
     if(!c?.symbol||!c.open_ms||!c.close_ms||!t.open_price||!t.close_price)return;
     const hours=(c.close_ms-c.open_ms)/3600000;
-    const target:AlertChartTarget={eventId:"trade-"+t.id,token:Date.now(),symbol:c.symbol,
+    const target:AlertChartTarget={compositeRevision:c.symbol.startsWith("MWC:")?c.revision_id:undefined,eventId:"trade-"+t.id,token:Date.now(),symbol:c.symbol,
       resolution:hours<2?"1":hours<16?"15":hours<120?"60":hours<720?"240":"1D",
       anchorMs:c.open_ms,occurredAtMs:c.open_ms,anchorKind:"intrabar-time",price:t.open_price,threshold:"",
       observed:"",unit:"价格",leftKind:"price",summary:[t.symbol,t.side,t.lots].filter(Boolean).join(" · "),
       trade:{endMs:c.close_ms,exit:t.close_price,sl:t.sl,source:c.source||"",symbolName:t.symbol}};
-    eventReturn.current={path:location.pathname+location.search,restore:()=>{}};eventActive.current=true;
+    return target;
+  }
+  function openTradeChart(t:ArchivedTrade) {
+    const target=tradeTarget(t);
+    if(!target)return;
+    eventReturn.current={symbol,target:chartTarget,path:location.pathname+location.search,restore:()=>{}};eventActive.current=true;
     setEventTarget(target);setChartTarget(target);setSymbol(target.symbol);setEventError("");
-    navigate("/chart?event="+encodeURIComponent(target.eventId));
+    navigate("/chart?event="+encodeURIComponent(target.eventId),{state:{replay:{id:t.id,account_id:t.account_id,...t.replay}}});
   }
   async function logout() {
     if (signingOut.current) return;
@@ -582,11 +603,11 @@ export default function MobileApp({startup}: {startup?:ReturnType<typeof Trading
               connection &&
               symbol &&
               (chartOpened || location.pathname === "/chart") && (
-                <MobileChart
+                <ChartHost engine={engine} session={tradingSession} online={state==="online"}
                   ref={chart}
                   profile={profile}
                   connection={connection}
-                  preparation={preparation!}
+                  preparation={preparation}
                   symbol={symbol}
                   target={chartTarget}
                   eventTarget={eventTarget}
@@ -605,7 +626,7 @@ export default function MobileApp({startup}: {startup?:ReturnType<typeof Trading
                   report={scopedReports["图表"]}
                 />
               )}
-            {eventId && !eventTarget && <div className="chart-event-entry" role="status"><p>{eventError || (state === "online" ? "正在读取触发记录…" : "联网后可查看触发位置")}</p><Button variant="outline" onClick={() => void returnFromEvent()}>返回触发记录</Button>{eventError && <Button onClick={() => setEventRetry(x=>x+1)}>重试</Button>}</div>}
+            {eventId && !eventTarget && <div className="chart-event-entry" role="status"><p>{eventError || (state === "online" ? "正在读取触发记录…" : "联网后可查看触发位置")}</p><Button variant="outline" onClick={() => void returnFromEvent()}>{eventId.startsWith("trade-")?"返回历史":"返回触发记录"}</Button>{eventError && <Button onClick={() => setEventRetry(x=>x+1)}>重试</Button>}</div>}
             {location.pathname === "/chart" && state !== "online" && !verified && (
               <ChartEmpty
                 offline
@@ -690,7 +711,7 @@ export default function MobileApp({startup}: {startup?:ReturnType<typeof Trading
                 session={tradingSession} openChart={openTradeChart} online={state === "online" && verified && tradingVisible} target={new URLSearchParams(location.search)} /></div>
             )}
             {profile && (backgroundReady || !tradingVisible) && (
-              <MorePage
+              <MorePage chartEngine={engine}
                 key={JSON.stringify([profile.origin, profile.subject, profile.generation])}
                 recordsOpen={records}
                 tradingSession={tradingSession}

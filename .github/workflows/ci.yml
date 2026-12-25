@@ -341,6 +341,12 @@ jobs:
         working-directory: web
         run: npx playwright install chromium
 
+      - name: Lightweight main chart without licensed assets
+        working-directory: web
+        run: |
+          node tests/mobile-light-chart.cjs
+          timeout 4m node tests/mobile-light-chart.browser.cjs
+
       - name: Mobile trading browser acceptance
         working-directory: web
         run: timeout 15m node tests/mobile-trading.browser.cjs

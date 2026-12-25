@@ -8,6 +8,7 @@ import {
   forwardRef,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -49,6 +50,7 @@ import { useNavigate } from "react-router-dom";
 const timeframes: Record<string, string> = {"1":"M1","5":"M5","15":"M15","30":"M30","60":"H1","240":"H4","1D":"D1","1W":"W1","1M":"MN"};
 
 export type MobileChartHandle = {
+  resolution?():string;
   flush(): Promise<void>;
   back(): Promise<boolean>;
   canLeave(): Promise<boolean>;
@@ -62,6 +64,7 @@ export default forwardRef<
     eventTarget?: AlertChartTarget;
     returnFromEvent(): void;
     returnFromBriefing?: () => void;
+    openLight?:()=>void;
     target?: { symbol: string; resolution: string; token: number };
     theme: "dark" | "light";
     rememberSymbol(ticker: string): void;
@@ -78,6 +81,7 @@ export default forwardRef<
     eventTarget,
     returnFromEvent,
     returnFromBriefing,
+    openLight,
     theme,
     rememberSymbol,
     visible,
@@ -189,11 +193,12 @@ export default forwardRef<
     await command("flush");
   };
   useImperativeHandle(ref, () => ({
+    resolution:()=>displayTarget.current.resolution,
     flush,
     back: async () => Boolean(await command("back")),
     canLeave: async () => !(await command("can-leave")),
   }));
-  useEffect(() => {
+  useLayoutEffect(() => {
     let stopped = false,
       instance: ChartAdapter | undefined;
     let adapterReady = false;
@@ -734,6 +739,7 @@ export default forwardRef<
                   <RefreshCw data-icon="inline-start" aria-hidden="true" />
                   重新加载图表
                 </Button>
+                {openLight&&<Button variant="ghost" onClick={openLight}>打开轻量图表</Button>}
               </Alert>
             </div>
           )}

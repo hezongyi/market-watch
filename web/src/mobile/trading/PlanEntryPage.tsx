@@ -83,8 +83,9 @@ function templateSide(recipe?: Recipe) {
   return undefined;
 }
 
-export default function PlanEntryPage({ session, account, identity, templateStart, initialDraft, online, changed, close, openSaved, renderManagement }: {
+export default function PlanEntryPage({ preset, session, account, identity, templateStart, initialDraft, online, changed, close, openSaved, renderManagement }: {
   account: Account; identity: ReactNode; templateStart: boolean;
+  preset?:import("./chartDraft").ChartPreset;
   initialDraft?: Plan;
   session: import("./trading").TradingSession;
   online: boolean; changed(): void; close(): void; openSaved(plan: Plan): void;
@@ -110,24 +111,24 @@ export default function PlanEntryPage({ session, account, identity, templateStar
   const [retryTemplates,retry]=useState(0);
   const [pickedTemplate, setPickedTemplate] = useState("");
   const [recipe, setRecipe] = useState<Recipe>();
-  const [entryEnabled, setEntryEnabled] = useState(!!restored);
-  const [openModule, setOpenModule] = useState<PlanModuleName | undefined>(restored?"entry":undefined);
+  const [entryEnabled, setEntryEnabled] = useState(!!restored||!!preset);
+  const [openModule, setOpenModule] = useState<PlanModuleName | undefined>(restored||preset?"entry":undefined);
   const [title, setTitle] = useState(() => restored ? restored.spec.title : draftRules && initialDraft?.spec.title !== managementTitle(draftRules.symbol, draftRules.side, draftRules.rules)
     ? initialDraft?.spec.title ?? "" : "");
   const [management, setManagement] = useState(false);
   const [managementDirty, setManagementDirty] = useState(false);
   const [managementBusy, setManagementBusy] = useState(false);
   const [managementHours, setManagementHours] = useState(draftRules ? String(draftRules.hours) : undefined);
-  const [symbol, setSymbol] = useState(original?.symbol ?? draftRules?.symbol ?? (instruments.length === 1 ? instruments[0].symbol : ""));
-  const [mode, setMode] = useState<EntryMode>(captureRule?"capture":signal?.basis==="trend" || signal?.basis==="sma20_v1"?signal.basis:"pending");
-  const [side, setSide] = useState<"buy" | "sell" | "">(original ? original.order_type?.startsWith("buy")?"buy":"sell" : draftRules?.side ?? "");
-  const [points,setPoints]=useState<ExitLinePoint[]>(signal?.points ?? []);
+  const [symbol, setSymbol] = useState(preset?.symbol ?? original?.symbol ?? draftRules?.symbol ?? (instruments.length === 1 ? instruments[0].symbol : ""));
+  const [mode, setMode] = useState<EntryMode>(preset?.points?"trend":captureRule?"capture":signal?.basis==="trend" || signal?.basis==="sma20_v1"?signal.basis:"pending");
+  const [side, setSide] = useState<"buy" | "sell" | "">(preset?.side ?? (original ? original.order_type?.startsWith("buy")?"buy":"sell" : draftRules?.side ?? ""));
+  const [points,setPoints]=useState<ExitLinePoint[]>(preset?.points ?? signal?.points ?? []);
   const [picking,setPicking]=useState(false);
-  const [target, setTarget] = useState((signal?.base ?? original?.price) ?? (""));
+  const [target, setTarget] = useState(preset?.target ?? (signal?.base ?? original?.price) ?? (""));
   const [naming,setNaming]=useState(false);
   const [showTp,setShowTp]=useState(!!original?.tp);
   const [protectFill, setProtectFill] = useState((captureRule?.protect_fill) ?? (false));
-  const [onClose, setOnClose] = useState((restored ? captureRule?.trigger==="close" || (!!signal && !original?.order_type?.endsWith("_stop")) : undefined) ?? (false));
+  const [onClose, setOnClose] = useState(!!preset?.points || ((restored ? captureRule?.trigger==="close" || (!!signal && !original?.order_type?.endsWith("_stop")) : undefined) ?? (false)));
   const [offset, setOffset] = useState(!!signal?.multiplier);
   const [multiplier, setMultiplier] = useState((signal?.multiplier) ?? ("0.3"));
   const [compare, setCompare] = useState((signal?.direction) ?? (""));
@@ -141,7 +142,7 @@ export default function PlanEntryPage({ session, account, identity, templateStar
   const deadlines = useRef<{entry?: number; management?: number}>({entry:restored?.spec.entry_deadline ?? undefined, management:restored?.spec.expires_at??undefined});
   const [hours, setHours] = useState(restored?"saved":"24");
   const [days, setDays] = useState(restored?.spec.management_end==="until_flat"?"until_flat":restored?"saved":"7");
-  const [timeframe, setTimeframe] = useState((captureRule?.timeframe ?? signal?.timeframe) ?? ("H4"));
+  const [timeframe, setTimeframe] = useState(preset?.frame ?? (captureRule?.timeframe ?? signal?.timeframe) ?? ("H4"));
   const [chase, setChase] = useState((signal?.max_chase_atr ?? captureRule?.max_chase_atr) ?? ("0.3"));
   const [loss, setLoss] = useState((original?.max_loss_usd) ?? ("10"));
   const [risk, setRisk] = useState((initialDraft?.spec.max_account_risk_usd) ?? ("50"));
@@ -161,7 +162,7 @@ export default function PlanEntryPage({ session, account, identity, templateStar
     version: -1, request: undefined as { account_id: string; plan_id?: string; expected_version: number; idempotency_key: string; spec: Spec } | undefined });
   const editVersion = useRef(0);
   const savedEdit = useRef(-1);
-  const [dirty, setDirty] = useState(false);
+  const [dirty, setDirty] = useState(!!preset);
   const quote = account.snapshot.quotes?.[symbol];
   const instrument = instruments.find(i => i.symbol === symbol);
   const captureSource = account.capture_sources?.[symbol] ?? account.exit_sources?.[symbol];

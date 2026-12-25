@@ -13,7 +13,7 @@ import "./archive.css";
 import {PositionOrigin, type PositionInfo} from "./PositionOrigin";
 import type {Account} from "./trading";
 
-export type ArchivedTrade = {id:string; account_id:string; account_source?:{broker:string;login:string;currency?:string|null}; ticket:string; kind:string; side?:string; symbol:string; lots?:string;
+export type ArchivedTrade = {replay?:{source:string;zone:string};id:string; account_id:string; account_source?:{broker:string;login:string;currency?:string|null}; ticket:string; kind:string; side?:string; symbol:string; lots?:string;
   opened?:string; ended?:string; open_price?:string;close_price?:string;sl?:string;tp?:string;profit?:string;net?:string;
   amount?:string;commission?:string;swap?:string;tax?:string;currency?:string;sources:string[];
   position?: PositionInfo; missing_fields?: string[];

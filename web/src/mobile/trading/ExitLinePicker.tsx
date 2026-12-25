@@ -12,7 +12,7 @@ import type { ExitLinePoint, CaptureSource } from "./trading";
 
 import CandleSurface from "./CandleSurface";
 import {ChartCredit,ChartBoundary} from "./TradeChartPage";
-import {validBars,selectableBar,trendConflict} from "./chartData";
+import {anchorMatches,validBars,selectableBar,trendConflict} from "./chartData";
 import PlanCandleChart, { trendAt, type PlanBar as Bar } from "./PlanCandleChart";
 type Props = { symbol: string; side: string; candle: CaptureSource & { timeframe:string };
   value: ExitLinePoint[]; single?: boolean; close(): void; frames?: string[]; apply(points: ExitLinePoint[], timeframe:string): void };
@@ -110,7 +110,7 @@ function PickerSession({ symbol, side, candle, value, single=false, close, apply
   }
   const matches = points.every(point=>{
     const row=bars.find(item=>item.start===point.start);
-    return row && selectableBar(row) && (point.field==="price" || Number(row[point.field])===Number(point.price));
+    return row && selectableBar(row) && anchorMatches(row,point);
   });
   const conflict=!single && trendConflict(bars,points[0]?.start);
   const line=matches && !conflict ? trendAt(bars,points,bars.length-1) : undefined;
