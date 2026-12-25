@@ -33,5 +33,8 @@ def test_unknown_command_keeps_previous_version_until_reconciled(database, monke
         command.state = "rejected"
         db.flush()
         assert pinned(db) == {"new"}
+        db.get(m.Plan, "p").state = "expired"
+        db.flush()
+        assert not pinned(db)
         with pytest.raises(ValueError, match="dependency"):
             list(rows(*args, **opts, retained=True))

@@ -114,7 +114,7 @@ def checkpoint_before(db, run, boundary):
     return tuple(block) if block else None
 
 
-def request(db, page, spec, *, stamp=None, input_policy=STRICT, trading=False):
+def request(db, page, spec, *, stamp=None, input_policy=STRICT, trading=False, nonblocking=False):
     if input_policy not in (STRICT, OBSERVED):
         raise ValueError("Unknown indicator input policy")
     stamp = now_ms() if stamp is None else stamp
@@ -180,7 +180,7 @@ def request(db, page, spec, *, stamp=None, input_policy=STRICT, trading=False):
             CompositeMinuteInput.start < target).limit(1)):
             return prior
     from .indicator_demands import MAX_PENDING_RUNS, DemandCapacity, guard
-    if trading:
+    if trading or nonblocking:
         from .indicator_demands import try_guard
         if not revision_id or engine.name != "ATR" or input_policy != OBSERVED or not try_guard(db):
             raise DemandCapacity()

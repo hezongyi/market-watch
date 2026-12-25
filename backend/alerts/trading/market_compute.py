@@ -2,6 +2,8 @@
 
 import logging
 
+from sqlalchemy import select
+
 from .. import composite_aggregates, fixed_indicators, runtime_health
 from ..config import settings
 from ..market_contracts import DatasetIdentity
@@ -10,8 +12,10 @@ from ..storage import (
     CompositeAggregateTask,
     CompositePreparation,
     CompositeRevision,
+    FixedIndicatorRun,
     MarketComposite,
     MarketDataset,
+    Preference,
     RealtimeMapping,
     dedicated_connection,
     now_ms,
@@ -62,6 +66,42 @@ def targets(db, pairs):
     return sorted(result)
 
 
+def enqueue(db, job):
+    from ..publication_wakeup import OMS_CHANNEL, notify
+    from ..source_history_store import _insert
+
+    key = "oms.atr." + job.id
+    if db.get(Preference, key) is None:
+        db.execute(
+            _insert(db)(Preference)
+            .values(key=key, value={"requested": now_ms()})
+            .on_conflict_do_nothing(index_elements=["key"])
+        )
+        notify(db, OMS_CHANNEL)
+
+
+def requested(db, revision_id, frame, at):
+    # Only OMS requests carry this marker. Never consume arbitrary chart warmup.
+    row = db.execute(
+        select(FixedIndicatorRun, Preference)
+        .join(Preference, Preference.key == "oms.atr." + FixedIndicatorRun.id)
+        .where(
+            FixedIndicatorRun.revision_id == revision_id,
+            FixedIndicatorRun.timeframe == frame,
+            FixedIndicatorRun.target_end <= at,
+        )
+        .order_by(FixedIndicatorRun.target_end, FixedIndicatorRun.input_revision)
+        .limit(1)
+    ).first()
+    if row:
+        job, marker = row
+        if job.status != "pending":
+            db.delete(marker)
+        else:
+            return job
+    return None
+
+
 def advance(revision_id, frame, at):
     errors = []
     if composite_aggregates.aggregate_tick(revision_id, frame, on_error=errors.append):
@@ -85,7 +125,7 @@ def advance(revision_id, frame, at):
             input_revision=prep.input_revision,
             timeframe=frame,
         )
-        job = fixed_indicators.request(
+        job = requested(db, revision_id, frame, at) or fixed_indicators.request(
             db,
             page,
             {"name": "ATR", "params": {"period": 14}},

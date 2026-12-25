@@ -34,7 +34,7 @@ def requirements(db, accounts=None):
     # Keep the actual command and assignment versions even after reapproval.
     versions = union(
         select(m.Plan.id.label("plan_id"), m.Plan.approved_version.label("version")).where(
-            m.Plan.approved_version.is_not(None), m.Plan.state.not_in(("archived", "completed"))),
+            m.Plan.approved_version.is_not(None), m.Plan.state.not_in(("archived", "completed", "expired", "released", "transferred"))),
         select(m.Command.plan_id, m.Command.version).where(m.Command.state.in_(ACTIVE)),
         select(m.Assignment.plan_id, m.Assignment.version).where(m.Assignment.ended_at.is_(None)),
     ).subquery()

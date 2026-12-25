@@ -35,8 +35,7 @@ def composite_sample(db, binding, previous, *, at):
     from ..composite_chart import chart_page
     from ..composite_quotes import sampled_observation
     from ..composite_series import period
-    from ..fixed_indicators import outputs, request
-    from ..observed_indicators import OBSERVED
+    from ..fixed_indicators import outputs
 
     revision = db.get(CompositeRevision, binding.revision_id)
     composite = db.get(MarketComposite, binding.composite_id)
@@ -60,8 +59,7 @@ def composite_sample(db, binding, previous, *, at):
             fail("ANALYSIS_INPUT_PENDING", "Last closed self-built H4 is not confirmed")
         # Full-origin shared Wilder ATR14, using actual valid bars. Sparse M1
         # coverage is distinct from failed confirmation and does not reset ATR.
-        run = request(db, page, {"name": "ATR", "params": {"period": 14}}, stamp=h4_start,
-                      input_policy=OBSERVED)
+        run = atr_job(db, page, h4_start)
         values = outputs(db, run, bars[-1]["start"], h4_start) if run.status == "complete" else []
         if not values or not values[-1].get("initialized"):
             fail("ANALYSIS_INPUT_PENDING", "Shared H4 ATR14 is warming up in the data worker")
@@ -157,12 +155,10 @@ def confirmed_atr(db, page, bar, stamp):
 
     from sqlalchemy import func, select
 
-    from ..fixed_indicators import outputs, request
-    from ..observed_indicators import OBSERVED
+    from ..fixed_indicators import outputs
     from ..storage import CompositeMinuteInput, FixedIndicatorRun
 
-    run = request(db, page, {"name": "ATR", "params": {"period": 14}}, stamp=stamp,
-                  input_policy=OBSERVED)
+    run = atr_job(db, page, stamp)
     selected = run if run.status == "complete" else None
     if selected is None:
         # Live M1 arrivals advance the composite input revision every minute.
@@ -241,3 +237,23 @@ def candle_capture_sample(db, binding, *, at):
             "history_version_id": latest["history_version_id"],
             "history_revision": latest["history_revision"], "indicator_run_id": latest["run_id"],
             "indicator_algorithm": latest["algorithm"]}
+
+def atr_job(db, page, stamp):
+    """Never wait for ordinary indicator capacity inside an account transaction."""
+    from ..config import settings
+    from ..fixed_indicators import request
+    from ..indicator_demands import DemandCapacity
+    from ..observed_indicators import OBSERVED
+    from .market_compute import enqueue, targets
+
+    scoped = bool(settings.oms_compute_pairs) and any(
+        rev == page["revision_id"] and frame == page["timeframe"]
+        for _, rev, frame in targets(db, settings.oms_compute_pairs))
+    try:
+        job = request(db, page, {"name": "ATR", "params": {"period": 14}},
+                      stamp=stamp, input_policy=OBSERVED, trading=scoped, nonblocking=True)
+    except DemandCapacity:
+        fail("ANALYSIS_INPUT_PENDING", "交易指标正在等待计算容量")
+    if scoped and job.status == "pending":
+        enqueue(db, job)
+    return job
