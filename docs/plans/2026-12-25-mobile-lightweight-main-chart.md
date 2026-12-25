@@ -2,7 +2,7 @@
 
 2026-12-25 · 方向已认可，待实施 · 设计基线 `feat/oms-entry-rule-experience` @ `178ee481`（已衔接 PR #184）
 
-独立开发分支 `feat/mobile-lightweight-chart`，起点 `6b9d8a0c`。本次修订将网页专业图表的完整 Market Watch 指标体系纳入第一阶段。
+独立开发分支 `feat/mobile-lightweight-chart`，起点 `6b9d8a0c`。基于 `8decc5e9` 复核可复用代码。第一阶段接入网页全部 Market Watch 指标，复用边界见 3.5，批次与验收见第 4、5 节。
 
 承接[交易交互 K 线](2026-12-25-mobile-oms-interactive-chart.md)、[行情共享与 OMS 独立值守](2026-12-25-oms-market-data-architecture-v3.md)和[收盘数据质量](2026-12-25-oms-candle-quality.md)。本方案只扩展手机端 `/m/chart` 和必要的跨页交接。旧方案的交易取价约束继续有效。
 
@@ -41,7 +41,7 @@
 3. 使用 `cache.ts` 的 Profile 分区及版本化快照。建议键 `chart-engine-v1`、`light-chart-layout-v1`、`light-chart-drawings-v1/<series>/<timeframe>`。共享现有 `chart-selection` 和 `candlePalette.tsx`。不改写专业图的 `chart`、`chart-settings` 或桌面工作区。画线保存原始时间、十进制价格、完整来源、版本、日历和投影方式，不保存屏幕坐标或交易凭据。
 4. 切换前先检查未提交编辑并等待保存，失败可重试或留在原图。成功后取消旧请求、解绑监听、销毁旧实例再挂新图。普通切页可保留单一图表和视口，隐藏时暂停图层刷新及无用订阅。退出、换用户、撤销权限时清空敏感状态并拦截迟到回包。偏好损坏回专业图，初始化失败提供「重试」「用专业图打开」，避免自动往返。
 5. 临时定位开始前保存普通视口和来源页恢复回调。切换目标、系统返回或加载失败时按 token 取消旧任务，恢复普通视图。临时进入专业图时才创建准备器，退出即释放。交易页明确使用的独立专业图保留，主图偏好不拦截它。
-6. A1 先列出各来源和周期是否支持历史、实时、指标和定位。能力不支持才临时交接专业图。网络慢、数据缺失、休市均在原图处理，禁止自动换数据源。无许可包的公开构建仅验证轻量路径，专业回退不可用时可返回；不计作通过双引擎验收。
+6. A1 先列出各来源和周期是否支持历史、实时、指标和定位。能力不支持才临时交接专业图。网络慢、数据缺失、休市均在原图处理，禁止自动换数据源。无许可包的公开构建仅验证轻量路径及专业图不可用时的返回。专业图加载失败也可从设置或失败页显式选择轻量图；不计作通过双引擎验收。
 
 ### 3.2 行情与绘图分离
 
@@ -50,7 +50,7 @@
 | 行情身份 | 用 `chartIdentity.ts`、`market.ts` 的 `seriesIdentity`，保留 provider、managed、history、composite 的区别。请求与响应核对来源、周期、修订、日历、报价侧和请求代次。绑定版本变更时重新加载，旧线待核对，不自动重绑定 |
 | 历史 | 参考 `runtime/market.ts` 的 `/charts/data`、能力和分页约定，抽取可共享的查询与校验函数。先取首屏和指标预热所需数据，在服务上限内按需向左翻页。保留历史快照和修订约束，合并去重，前插不移动既有锚点。空历史、历史到头、请求失败分别处理 |
 | 缓存 | 复用 `chartHistory.ts` 可用的普通首屏缓存。受版本约束的定位请求不套用无版本缓存。旧图可浏览，明确标注时间，不能据此确认历史已接收、开启交易取价或计算风险 |
-| 实时 | 复用 `mobileMarket` 的应用级 SSE，按 `advanced-host/chart-runtime.js` 中 `registerMarketBar`、`acceptMarketBars` 和事件处理核对协议。订阅 kind=bars，携带已接受历史的范围、游标和版本；按 listener、generation、result_epoch、sequence 和 as_of 处理乱序、重复、重置和补齐。provider 只回执实际接收的柱，composite 沿用建立确认。历史源按能力只读，无第二条 SSE 或手机直连 MT4 |
+| 实时 | 复用 `mobileMarket` 的应用级 SSE，按 `advanced-host/chart-runtime.js` 中 `registerMarketBar`、`acceptMarketBars` 和事件处理核对协议。订阅 kind=bars，携带已接受历史的范围、游标和版本；按 listener、generation、result_epoch、sequence 和 as_of 处理乱序、重复、重置和补齐。provider 只回执实际接收的柱，composite 沿用建立确认。历史源按能力只读，不新建行情 SSE，不从手机直连 MT4 |
 | 恢复 | 先恢复已确认历史，再衔接当前形成柱；重连或检测缺口时从最后可信重叠区补齐，未完成前不宣称实时。旧请求不可覆盖新图。使用服务端柱边界和 chart_time，另存 start/end 用于证据定位，内部时间统一毫秒，仅在 Lightweight Charts 边界转换为秒，并维护绘图时间到原始柱的映射。D1 交易日键与 NY17 实际开盘时间分别处理，显示时区只影响标签。零星缺柱不造数据，休市与断流分开 |
 | 绘图 | 从 `trading/CandleSurface.tsx` 复用必要的价格格式、配色、十字线、视口和清理逻辑。主图适配器独立处理形成柱、成交量和多指标，常规尾柱用 update，翻页或历史修订才批量替换。保持 `trading/planBars.ts` 已确认柱过滤，避免把普通主图行情塞进交易试算 |
 | 指标 | 所有 Market Watch 指标复用专业图表目录与后端结果，手机只做交互和绘制，禁止另写公式或本地近似替代。历史不足留空，成交量缺失不填零。详见下节 |
@@ -62,7 +62,7 @@
 
 1. 将取目录与专业库预热解耦，复用当前 API 客户端的 `/advanced-charts/catalog`（实际路径 `/api/advanced-charts/catalog`）。禁止改用 `/charts/catalog`，旧目录会过滤含 `render_profile` 的指标。目录不可用时保留裸 K 和已保存的选择，原位重试，不用硬编码清单覆盖用户设置。
 2. 以目录名、版本、`params`、`parameter_schema` 和 `display_inputs` 驱动控件，`pane`、`series`、`levels`、`render_profile` 驱动渲染。计算参数与显示选项分开，纯样式修改只重绘。手机按实例保存设置，不改网页工作区。新注册的通用线、柱指标自动接入；未知专用绘制类型保留名称并提供专业图入口，不能把内部辅助序列画成信号。
-3. 走专业图已有的 `/charts/data` 指标请求及相应实时更新路径。对齐品种、来源、周期、行情版本、输入策略、形成柱策略、起算点、预热、缺口和参数。参照 `indicator-coordinator.js` 管理订阅及消费者，通过 `/charts/indicator-demands/update` 与 `release` 续租和释放适用的计算需求。重复实例可共用相同输入结果，移除一个不能误停其他实例。按来源能力处理快照、增量和修订，旧参数或旧版本结果不得覆盖新图。
+3. 走专业图已有的 `/charts/data` 指标请求及相应实时更新路径。按网页绑定，history 和 composite 使用 `observed_display_v1`，provider 和 managed 保持 `strict_confirmed_v1`。看盘按网页传 `provisional: true`，仅显示服务端实际提供的形成中结果。对齐品种、周期、行情版本、起算点、预热、缺口和参数，不向告警计算或 OMS 执行传递看盘策略。参照 `indicator-coordinator.js` 管理订阅及消费者，通过 `/charts/indicator-demands/update` 与 `release` 续租和释放适用的计算需求。重复实例可共用相同输入结果，移除一个不能误停其他实例。按来源能力处理快照、增量和修订，旧参数或旧版本结果不得覆盖新图。
 4. 通用绘制按系列键绑定主副图、折线、柱状图、水平位、断点和区间填色。专用绘制优先抽取网页已有的纯映射，复用后端输出的坐标、标签及对象生命周期，用 Lightweight Charts 的序列、标记或绘图扩展呈现。尊重各指标原有版权、许可及署名。派生图形与用户画线分开，移除指标时清除对应对象，恢复布局不重复创建。
 5. 目录内指标的计算与信号统一由后端提供。交易计划、告警可用指标沿用各自校验，不因图表支持而扩权。TradingView 平台专有且未在项目注册的研究不能直接装入轻量图，按需临时打开专业图。成交量读取原始行情及其量类型和单位，不把报价量当成实际成交量。
 
@@ -89,13 +89,41 @@ A1 用 EMA 与 PAIO 各跑通一个完整样例，覆盖常规序列和复杂对
 - 新建计划只传递一次性草稿意图，包括当前账户、原始品种身份、周期、报价侧、行情版本、选价或两锚点。交给 `PlanEntryPage.tsx` 及 `trading/chartData.ts` 按当前自建数据重新验证时间、tick、来源和锚点。使用 selectableBar 和 acceptsPick 验证已确认柱，超出当前窗口的旧柱先按原版本补读。未收盘、会话冲突或缺失锚点均禁止回填。没有有效交易账户时先选账户，重新校验后才可带入，来源不符只能重新选择。用户确认后复制线的快照到草稿，后续编辑本机线不影响已批准计划。取消、重复点击、返回、重载均不得自动提交或重放。
 - 图层只读。创建、调整、批准及执行走原有页面与后端权限，不从图表发交易命令。实盘验收只读，模拟写入使用隔离夹具。无需真实下单验证图表。
 
+### 3.5 复用清单与开发边界
+
+以下手机文件相对 `web/src/mobile/`，网页宿主脚本相对 `advanced-host/`。先沿用现成入口，只在两个引擎确有共同需求时抽取逻辑。
+
+| 场景 | 直接使用 | 需要适配或单独实现 |
+|---|---|---|
+| 搜索换品种 | `SymbolSearch.tsx`、`useSymbolSearch.ts`、`watchSymbolSearch.ts`、`SymbolSearchFilters.tsx`、`SymbolIdentityRow.tsx` | 复用自选的搜索、筛选、两行身份和分页，把选择动作改为打开图表。不得触发加入自选、创建数据或变更接续 |
+| 手机交互 | `MobileSheet.tsx`、`WatchOverlays.tsx`、`ChartState.tsx`、`displayTime.ts`、`candlePalette.tsx` | 主图留在路由中，工具用现有弹层。抽取 `TradeChartPage.tsx` 的 ChartBoundary、ChartCredit，复用 `CandleSurface.tsx` 的手势判定。主图独立管理多窗格、实时柱、视口和手势优先级 |
+| 行情和缓存 | `market.ts`、`chartHistory.ts`、`chartIdentity.ts`、`../advanced/providerSubscriptions.ts` | 复用共享连接、缓存读取和回执。对 `../runtime/market.ts` 抽取构造请求、取消及约束检查，不伪造 ChartAdapter。普通首屏沿用最多 6 组、每组 6000 根的缓存上限，不另存一份 K 线库 |
+| 精度及取价 | `decimalMath.ts`、`trading/chartData.ts`、`trading/directOpenSizing.ts` | 从 `price-format.js` 复用显示精度规则，显示、原始值、订单价格步长分别处理。成交价格按账户对应合约 tick 校验，禁止解析十字线文案或借用自选默认小数位下单 |
+| 指标搜索与读取 | `../advanced/indicatorRequests.ts` 的 validIndicatorRead、现有目录和消费者接口 | 抽取 `indicator-picker.js` 的 indicatorMatches 搜索排序、`indicator-coordinator.js` 的 chartIndicatorReadBatch、`composite-display-batches.js` 的 chartDisplayBatches。保留同一输入去重、撤销、快照比较和超时处理。控件用手机组件 |
+| 自定义图形 | 复用服务端 presentation、series、drawing 和网页测试样本 | `nrBreakoutObjects` 可抽取图形描述，`paioObjects` 先把价格轴和窗格高度依赖改为显式参数。Swing、Squeeze 先分离快照和图形描述，再用轻量图绘制。专业图原生绘图实例、PineJS、iframe 和 DOM 操作留在原宿主 |
+| 画线与计划 | `trading/ExitLinePicker.tsx` 的分周期草稿和逐柱选择逻辑、trendAt、`planBars.ts`、`entryPreview.ts`、`PlanEntryPage.tsx` | 抽取不依赖交易表单的 A/B 选择及校验。主图从现有柱选点，交给计划时再走确认柱接口。数据不满足原规则时保留看图和画线，禁用「用于计划」并说明原因 |
+| 告警与定位 | `../advanced/chartAlerts.ts` 的 freshDraft、`PriceRuleSheet.tsx`、`alerts.ts`、`alertChartTarget.ts`、`EventLocationSummary.tsx` | 复用当前图表上下文、品种、周期、价格、能力校验和保存结果核查。沿用重新定位、回最新、显隐标记与返回。按 `mobile-alert-event.js` 现有行为适配定位，取消对 widget 的依赖 |
+| 订单与复盘 | `trading/OrderChart.tsx` 的 ReplayChart、`usePnlOrders.ts`、`planRoute.ts` 的 planPath、`TradingPage.tsx` 的滚动恢复及计划分页 | 复用券商时区和复盘源选择、同一快照分页、详情路由。共享订单线和成交标记的数据映射。保留订单详情的小图与交易取价大图，不把整张交易页挂到图表页 |
+
+**共享代码如何落地。** `advanced-host/build-assets.mjs` 将宿主脚本拼入挂载函数，现有函数并非可直接导入的 ES 模块。A1 先把不依赖 widget 的批读及版本比较提取为单一源码，供 Vite 及专业图构建共同引用。建议把纯模块放在 `web/src`，Vite 直接导入。专业图参照 `web/scripts/build-alert-ui.mjs` 的 esbuild 方式，由 `web/scripts/build-single-frontend.mjs` 将共享入口构建到临时目录，在宿主消费者之前注入，限定在挂载函数作用域。同步核对 Docker 上下文和直接读取宿主脚本的测试。其他映射按用到的顺序处理，保留许可声明和原调用接口。不得复制一份随时间分叉的算法、解析脚本文本取函数或为了共享而加载许可库。A1 要在 `build:ui` 和完整 `build` 中各验证一次。
+
+### 3.6 边界情形和处理办法
+
+1. **目录 13 项，单次最多 12 项。** `backend/alerts/chart_query.py` 的 DataQuery 限制每次 12 个指标、64 个消费者，前端 validIndicatorRead 还限制 indicators 序列化长度为 20000。沿用网页按输入和参数去重后分批的逻辑，按实际长度和消费者上限再切分。每批核验价格快照、输入修订、依赖和起算点，批间版本变化时丢弃失配结果并按新主图快照重新读取。续租与释放也按每批最多 64 个处理。只释放失效消费者，禁止丢掉第 13 项或把不同版本拼成一张图。
+2. **先出主图，独立恢复指标。** 沿用 mobileChartHistory 的普通首屏无指标读取及后台复核，缓存只作旧画面。新行情复核通过后再将指标绑定到已接收价格快照，保留网页的有界等待和结果合并策略。某指标准备中或失败时其他已核对图层仍可看，失配图层隐藏，原位可重试；快照过期连同价格重新绑定。高频更新不为每个 tick 启动一组计算。隐藏或切换时清理订阅、未完成请求、定时器及消费者，恢复只建立一组。
+3. **小屏多窗格。** 主图与副图共用时间轴，任一窗格移动十字线时按同一柱显示数据；报价轴只用于主图。副图过多时允许折叠或单独放大，保留参数及顺序，不静默删除指标。固定区展示选中指标，其余从列表查看。密集标签只在视口内避让，缩放、旋转或字号变化后重算，不能改信号坐标。十字线停在历史柱时实时更新不移动选择。
+4. **画线保存和数据修订。** 区分手输价格锚点和 OHLC 锚点，保存字段、原值和柱身份。补历史、修订或重启后重新核对，锚点消失、次序颠倒或值已改变时保留原线供核对，禁止自动吸附、重新定价或转入计划。取消编辑恢复原线。使用 `cache.ts` 串行提交并等待写入结果，禁止用会吞掉写入异常的 `snapshotWriter.ts` 保存用户画线。保存失败不清空草稿。
+5. **返回、刷新和跨页。** 当前 `openTradeChart` 把交易编码成 `?event=trade-…`，内存目标丢失后统一读取告警的路径会误查。B1 将告警和交易目标显式区分，兼容旧入口，按类型分派。交易目标只保存最小定位引用，登录与账户权限核对后经归档详情重新读取，沿用已选择的 replay_source 和 replay_zone。引用不足时回交易历史重新选择，绝不把交易 ID 发往告警接口。只在本次复盘使用券商时区。用户手动平移取消未完成定位，切周期重新投影同一证据。返回恢复来源页筛选、滚动和普通主图视口。
+6. **账户快照完整性。** `TradingSession` 可能只有缓存或首屏，交易页在普通看图时未挂载，交易复盘时隐藏并暂停读取。B2 在图层开启且可见时复用账户读取与刷新逻辑，按账户 ID、generation、observed_at、captured_at 核对订单分页；计划按 snapshot 和分组游标读取有效规则，兼容原 offset 分页。分页未完、重复、过期或跨代时不计算整体均价和总量。多空分列，按各自手数加权，不把挂单混入持仓。无权限、切账户或切品种立即清旧层，不能依靠隐藏标签页持续刷新。
+7. **看盘权限与计划能力独立。** 本机选线不会覆盖已有未保存的计划。交接使用一次性内存对象，存在未保存草稿时保留草稿并取消交接，URL 不写入交易参数。计划不支持的周期、缺行情修订或日历、`mt4-btc:` 专用来源等沿用原限制。告警继续使用图表 freshDraft 的上下文，不套用固定 M1 的普通新建默认值；新建重试沿用同一个 request_id，编辑结果未知时先核查版本和内容，禁止重复创建。
+
 ## 4. 分批推进
 
-每批运行对应验收项并记录结果。A1 到 A5 通过才展示可选入口，验证期使用隔离测试开关。B 阶段未完成前，相关定位和编辑入口继续交给现有页面。
+每批运行对应验收项并记录结果。A1 到 A4 通过后由 A5 验证设置入口，A5 通过才对用户开放。B 阶段未完成前，相关定位和编辑入口继续交给现有页面。
 
 | 批次 | 交付内容 | 完成判据 |
 |---|---|---|
-| A1 基线与最小原型 | 记录专业图现状与请求样本，轻量图连通自建 EURUSD H4，测首屏、更新、重连。核对完整指标目录并试接 EMA、PAIO | T01、T03、T05 的 H4 样例通过。若无法正确衔接历史和实时，先修复协议适配再做 UI |
+| A1 基线与最小原型 | 记录专业图现状与请求样本，轻量图连通自建 EURUSD H4，测首屏、更新、重连。核对完整指标目录并试接 EMA、PAIO | T01、T03、T05、T07 的 H4 样例及两种构建通过。若无法正确衔接历史和实时，先修复协议适配再做 UI |
 | A2 宿主与偏好 | 单引擎挂载、偏好、预热隔离、导航、未保存保护与临时回退 | T02、T08 |
 | A3 行情与操作 | 多周期、历史翻页、当前柱、断线恢复、十字线、缩放和价格轴 | T03–T06 |
 | A4 指标与线 | 完整专业指标目录、通用及专用绘制、双锚点、水平线、本机保存和恢复 | T07、T08 |
@@ -132,10 +160,20 @@ A1 用 EMA 与 PAIO 各跑通一个完整样例，覆盖常规序列和复杂对
 - 覆盖当前柱更新、收盘、历史前插、参数快速切换、同名多实例、断线恢复、删除及重新挂载。验证无串值、无孤立图形、无遗留计算消费者。仅改颜色或标签不新建计算需求。
 - 增加目录夹具验证新增普通指标无需手机改代码，未知专用类型可明确回退。结合 `backend/tests/test_chart_indicator_contract.py` 和现有专业图自定义指标用例，新增手机共享指标契约和跨引擎浏览器对照用例。专业库未加载时，轻量图仍须独立显示已接入的自定义指标。
 
+### 复用回归与新增反例
+
+| 对应验收 | 复用现有 web/tests 用例（省略 .cjs） | 追加验证 |
+|---|---|---|
+| T02、T04、T05 | mobile-chart-history、mobile-chart-resume.browser、mobile-symbol-search.browser | 同名异源换图没有自选或数据管理写入；缓存命中后新数据到达；后台切引擎再恢复，其他页面的订阅不丢失 |
+| T06、T07 | indicator-shared-read、indicator-requests、indicator-high-rate、composite-display-batches、indicator-display-snapshot、indicator-snapshot-recovery | 同次 13 个不同规格加重复实例、参数超长、消费者上限、第二批换版本、单项超时和连续换参。多副图十字线、折叠恢复和翻页后时间一致 |
+| T07、T08 | paio-display、nr-breakout-display、swing-sr-adapter、squeeze-contract | 同一快照生成的图形及清除动作一致。断点不跨线。锚点被修订、写入失败及取消后不丢原线 |
+| T09–T11 | mobile-alert-event、mobile-alert-event.browser、mobile-trade-location | 告警和历史交易分别刷新及冷启动，旧入口、无权限和引用丢失各自返回正确页面。告警保存超时核查无重复，主图周期没有被改为 M1 |
+| T12–T14 | trade-chart-data、mobile-trading.browser | 直接从自选进图、订单跨页且中途换代、计划不在首屏、同品种双向持仓、已有草稿、特殊 BTC 来源。无错账、无误回填及交易写入 |
+
 ### 测试入口和证据
 
 - 在 Ubuntu 本机 Docker 的 `web/` 用当前源码构建，专业图对照使用具备授权资源的完整构建。先运行 `node tests/mobile-chart-history.cjs`、`node tests/mobile-chart-preparation.cjs`、`node tests/mobile-chart-resume.cjs`、`node tests/trade-chart-data.cjs`。专业基线使用 `MOBILE_CHART_BENCHMARK_ONLY=1 node tests/mobile-chart.browser.cjs`，另跑完整图表、恢复、告警定位和交易对应场景。每次指定独立证据目录。
-- 新增 `web/tests/mobile-light-chart.cjs`（合并、版本、投影、状态与草稿）、`mobile-light-chart.browser.cjs`（页面和故障夹具）、`mobile-chart-comparison.browser.cjs`（同条件对照）。沿用 `chartTimings.ts`，两引擎统一计时起点与成功条件。记录构建、设备、数据修订、请求数、耗时、截图和失败样本，脱敏归档到 `docs/verification/`。
+- 在现有 Web CI 的公开构建中接入无许可依赖的测试，专业图对照留在本机完整构建。新增 `web/tests/mobile-light-chart.cjs`（合并、版本、投影、状态与草稿）、`mobile-light-chart.browser.cjs`（页面和故障夹具）、`mobile-chart-comparison.browser.cjs`（同条件对照）。沿用 `chartTimings.ts`，两引擎统一计时起点与成功条件。记录构建、设备、数据修订、请求数、耗时、截图和失败样本，脱敏归档到 `docs/verification/`。
 - 比较时固定同一设备、网络、来源、周期、可见区、首批柱数及指标组合。分别测裸 K 和相同指标，每场景每引擎至少 20 次交错测试，报中位数与 P95。冷开清理测试缓存但保留登录和引擎选择，温开复用缓存，另测真实预热路径。区分首屏缓存和新行情，记录脚本下载量及重复切页后的内存趋势。浏览器夹具不代表真机性能。
 - 开发部署前核对并行任务并通知用户，定向更新受影响服务，保留前版镜像和配置。开发实例只读核对真实自建行情、来源、交易图层及跨页导航。休市用固定回放验证，实时未观察到的项目单列。Android 由用户手工体验，不阻塞可选版本交付。
 
