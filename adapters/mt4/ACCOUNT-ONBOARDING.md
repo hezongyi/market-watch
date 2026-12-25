@@ -94,3 +94,7 @@ docker exec -it mw-dev-api-1 python -m alerts.trading.admin enable-demo \
 记录 account ID、环境、脱敏后的账户尾号、币种、服务器、终端目录、bridge agent 状态、快照采样时间和三层许可状态。不要记录密码、完整 token、完整登录号或原始私有配置。
 
 如果本次只做连接验收，确认没有下单，并记录后端执行许可最终状态。模拟交易权限启用与实际提交模拟订单是两项不同操作。
+
+## 可选的独立 Demo 行情入口
+
+已配置的开发实例可按[独立值守手册](../../docs/runbooks/oms-market-data-v3.md)准备 Demo 行情。先核对账户身份、当前路由和品种白名单。单独接入不改变交易授权。新旧入口互斥，旧连接需自然退出。普通账户仍使用原入口。安装支持历史补数的 EA 时同时核对 MinuteHistory.mqh、QuoteClock.mqh、Agent 的 minutes.py 和协议能力，先在独立模拟安装目录编译、验证，禁止覆盖实盘目录。历史补数失败时保留缺失记录，不可通过复制其他账户的分钟或放宽时效恢复值守。

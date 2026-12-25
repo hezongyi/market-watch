@@ -1,8 +1,8 @@
 # 行情基础共享与 OMS 独立值守实施方案（第三版）
 
-2026-12-25 · 方向已确认，待实施 · 设计基线 `107cf462`（PR #183）· PostgreSQL 14.24
+2026-12-25 · 已实施至隔离验证，真实 Demo 准入待验 · 设计基线 `107cf462`（PR #183）· PostgreSQL 14.24
 
-保留[第一版](2026-12-23-oms-market-data-architecture.md)与[第二版](2026-12-24-oms-market-data-architecture-v2.md)原文。本版作为后续实施入口。承接[收盘入场核验](2026-12-25-oms-candle-quality.md)与[阶段验收记录](2026-12-25-oms-candle-quality-acceptance.md)。以下批次、对象和指标均为拟实施内容。开工时记录实际基线，若 #183 仍在审查，同步其修复后再改执行路径。
+保留[第一版](2026-12-23-oms-market-data-architecture.md)与[第二版](2026-12-24-oms-market-data-architecture-v2.md)原文。本版作为后续实施入口。承接[收盘入场核验](2026-12-25-oms-candle-quality.md)与[阶段验收记录](2026-12-25-oms-candle-quality-acceptance.md)。实施基线为 v2.6.0（52ae6211）。以下为设计和验收要求，实际覆盖及未通过项见[验收记录](../verification/2026-12-25-oms-market-data-v3.md)，启停、补数与回退见[运行手册](../runbooks/oms-market-data-v3.md)。
 
 ## 1. 用户目标与取舍
 

@@ -57,3 +57,13 @@ do not need FX conversion. EA independently rechecks the same conversion. BoundC
 exact USD/CHF, never a label inferred from the server name. No migration rewrites old plans.
 Timer callbacks do not make quotes fresh: QuoteClock.mqh waits for a changed valid symbol tick
 or actual chart OnTick. Cached startup/weekend prices retain unknown/stale observation times.
+
+## 可选的模拟终端分钟补查
+
+仅独立 Gateway 的指定 Demo 可以在握手响应中声明 `recover_m1: true`。支持该能力的 Agent 在 snapshot 信封中用同名布尔字段表示当前能否接受请求。字段缺失时继续原协议。交易命令与结果核对优先。
+
+- Gateway 发送 `m1_request`，顶层字段为 request_id（UUID）、generation、symbol、start、end。时间为 UTC 毫秒，按整分钟左闭右开，单页最多 240 分钟，回查范围最多 3 天。
+- Agent 核对代次及品种，在独立 minutes.tsv 中以秒传给 EA，有效期 20 秒。Agent 等待最多 25 秒，核对 minutes.json 的终端身份、请求、代次与品种后，移除 identity 并通过 `m1_result.body` 返回。该通道没有交易权限。
+- 仅接纳匹配请求的缺失分钟，不覆盖已知输入。空页、超时及无法确认 UTC 偏移的分钟保留未知状态。每轮最多尝试 3 次，间隔 30 秒。不得把补查结果当作交易回执。
+
+部署及回退见[独立值守操作手册](../runbooks/oms-market-data-v3.md)。
