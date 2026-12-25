@@ -1,8 +1,5 @@
 """Session/CSRF protected browser routes and a separately authenticated WSS bridge."""
 
-import asyncio
-import json
-import time
 from types import SimpleNamespace
 
 from fastapi import (
@@ -12,20 +9,15 @@ from fastapi import (
     Query,
     Request,
     Response,
-    WebSocket,
-    WebSocketDisconnect,
 )
-from pydantic import ValidationError
-from sqlalchemy import select
-from starlette.concurrency import run_in_threadpool
-from starlette.websockets import WebSocketState
 
 from ..capabilities.context import CapabilityError
 from ..storage import now_ms, transaction
-from . import archive_query, bridge, equity, monthly, plan_history, positions, service, templates
+from . import archive_query, equity, monthly, plan_history, positions, service, templates
 from . import models as m
 from . import schemas as s
 from .domain import FRESH_MS
+from .gateway import bridge_router as bridge_router
 
 
 def invoke(operation):
@@ -386,73 +378,5 @@ def router(authenticated):
     @routes.get("/events")
     def events(q: s.EventQuery = Depends(), ctx=Depends(mobile_context)):
         return invoke(lambda db: service.list_events(db, service.review_account(db, q.account_id, ctx), q))
-
-    return routes
-
-
-def bridge_router():
-    routes = APIRouter()
-
-    def connect(account_id, token):
-        with transaction() as db:
-            return bridge.connect(db, service.account(db, account_id), token)
-
-    def receive(account_id, generation, raw):
-        if len(raw) > 4_000_000:
-            raise ValueError("Bridge frame too large")
-        message = json.loads(raw)
-        if not isinstance(message, dict):
-            raise ValueError("Invalid bridge frame")
-        with transaction() as db:
-            acct = service.account(db, account_id)
-            match message.get("type"):
-                case "snapshot":
-                    bridge.sync(db, acct, generation, s.Snapshot.model_validate(message["body"]))
-                case "receipt":
-                    bridge.receipt(db, acct, generation, s.Receipt.model_validate(message["body"]))
-                case _:
-                    raise ValueError("Unknown bridge frame")
-        return message["type"]
-
-    def next_frame(account_id, generation):
-        with transaction() as db:
-            acct = service.account(db, account_id)
-            bridge.expire_commands(db, acct)
-            outgoing = bridge.dispatch(db, acct, generation)
-            uncertain = list(db.scalars(select(m.Command.id).where(m.Command.account_id == account_id,
-                                                                  m.Command.state == "unknown")))
-        return outgoing, uncertain
-
-    @routes.websocket("/api/trading/bridge/{account_id}")
-    async def socket(ws: WebSocket, account_id: str):
-        try:
-            generation = await run_in_threadpool(connect, account_id, ws.headers.get("x-bridge-token", ""))
-        except CapabilityError:
-            await ws.close(code=1008)
-            return
-        await ws.accept()
-        await ws.send_json({"type": "hello", "protocol": "mw-mt4-v1", "generation": generation})
-        incoming = asyncio.create_task(ws.receive_text())
-        next_query = 0.0
-        try:
-            while True:
-                done, _ = await asyncio.wait({incoming}, timeout=0.5)
-                if done:
-                    kind = await run_in_threadpool(receive, account_id, generation, incoming.result())
-                    await ws.send_json({"type": "ack", "for": kind})
-                    incoming = asyncio.create_task(ws.receive_text())
-                # The dispatch transaction has committed before any network send.
-                outgoing, uncertain = await run_in_threadpool(next_frame, account_id, generation)
-                if outgoing:
-                    await ws.send_json(outgoing)
-                elif uncertain and time.monotonic() >= next_query:
-                    await ws.send_json({"type": "query_results", "command_ids": uncertain})
-                    next_query = time.monotonic() + 5
-        except (WebSocketDisconnect, CapabilityError, ValidationError, ValueError, KeyError):
-            if ws.client_state != WebSocketState.DISCONNECTED:
-                await ws.close(code=1008)
-        finally:
-            incoming.cancel()
-            await asyncio.gather(incoming, return_exceptions=True)
 
     return routes

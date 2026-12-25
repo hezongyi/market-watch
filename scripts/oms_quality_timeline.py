@@ -115,7 +115,7 @@ def timeline(archive, *, symbol, frame, left, right, as_of, policy):
 
     for page in archive["versions"]:
         stamp = page["visible_at"]
-        if stamp <= previous_stamp:
+        if stamp < previous_stamp or (stamp == previous_stamp and page["input_revision"] <= version):
             raise ValueError("unordered publication clock")
         previous_stamp = stamp
         if stamp > as_of:

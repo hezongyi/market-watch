@@ -113,7 +113,7 @@ def replay_versions(pages, **params):
     version = -1
     for page in pages:
         stamp = page["visible_at"]
-        if stamp <= previous:
+        if stamp < previous or (stamp == previous and page["input_revision"] <= version):
             raise ValueError("unordered publication clock")
         previous = stamp
         if stamp > params["as_of"]:

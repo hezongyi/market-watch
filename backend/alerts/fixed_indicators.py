@@ -114,7 +114,7 @@ def checkpoint_before(db, run, boundary):
     return tuple(block) if block else None
 
 
-def request(db, page, spec, *, stamp=None, input_policy=STRICT):
+def request(db, page, spec, *, stamp=None, input_policy=STRICT, trading=False, nonblocking=False):
     if input_policy not in (STRICT, OBSERVED):
         raise ValueError("Unknown indicator input policy")
     stamp = now_ms() if stamp is None else stamp
@@ -163,17 +163,45 @@ def request(db, page, spec, *, stamp=None, input_policy=STRICT):
                     *([dependency_identity] if dependency_identity is not None else [])])
     ident = digest([group, value, target])
     existing = db.get(FixedIndicatorRun, ident)
-    if existing:
+    if existing and existing.status != "standby":
         return existing
+    if trading:
+        # An append after a closed boundary cannot change that candle. Keep
+        # progressing its exact checkpoint even as further M1 rows arrive.
+        prior = db.scalar(select(FixedIndicatorRun).where(
+            FixedIndicatorRun.group_key == group, FixedIndicatorRun.target_end == target,
+            FixedIndicatorRun.input_revision < value,
+            FixedIndicatorRun.status.in_(("pending", "complete"))
+        ).order_by(FixedIndicatorRun.input_revision.desc()).limit(1))
+        if prior and not db.scalar(select(CompositeMinuteInput.revision_id).where(
+            CompositeMinuteInput.revision_id == revision_id,
+            CompositeMinuteInput.input_revision > prior.input_revision,
+            CompositeMinuteInput.input_revision <= value,
+            CompositeMinuteInput.start < target).limit(1)):
+            return prior
     from .indicator_demands import MAX_PENDING_RUNS, DemandCapacity, guard
-    guard(db)
+    if trading or nonblocking:
+        from .indicator_demands import try_guard
+        if not revision_id or engine.name != "ATR" or input_policy != OBSERVED or not try_guard(db):
+            raise DemandCapacity()
+    else:
+        guard(db)
     # Another reader may have created this shared run while we waited for the
     # capacity lock. Reuse it even when that insert consumed the final slot.
-    existing = db.get(FixedIndicatorRun, ident)
-    if existing:
+    existing = db.get(FixedIndicatorRun, ident, populate_existing=True)
+    if existing and existing.status != "standby":
         return existing
-    if db.scalar(select(func.count()).select_from(FixedIndicatorRun).where(FixedIndicatorRun.status=='pending'))>=MAX_PENDING_RUNS:
+    if db.scalar(select(func.count()).select_from(FixedIndicatorRun).where(FixedIndicatorRun.status=='pending'))>=MAX_PENDING_RUNS + (4 if trading else 0):
         raise DemandCapacity()
+    if existing:
+        # A released trading-only warmup keeps its cursor and immutable blocks.
+        existing.status = "pending"
+        if trading:
+            from .trading.market_compute import enqueue
+            enqueue(db, existing, reserved=True)
+        existing.next_at = 0
+        db.flush()
+        return existing
     parent, prefix, state = None, origin, engine.checkpoint()
     candidates = db.scalars(select(FixedIndicatorRun).where(FixedIndicatorRun.group_key == group,
         FixedIndicatorRun.input_revision <= value, FixedIndicatorRun.cursor > origin)
@@ -201,7 +229,11 @@ def request(db, page, spec, *, stamp=None, input_policy=STRICT):
     from .publication_wakeup import HISTORY_CHANNEL, notify
 
     notify(db, HISTORY_CHANNEL)
-    return db.get(FixedIndicatorRun, ident)
+    job = db.get(FixedIndicatorRun, ident)
+    if trading:
+        from .trading.market_compute import enqueue
+        enqueue(db, job, reserved=True)
+    return job
 
 
 def _context(db, run):
@@ -244,7 +276,7 @@ def input_rows(db, run, *, limit=None, freeze_dependencies=True):
         from .live_window import lower_bound, require_window
         if revision.seam < lower_bound():
             from .trading.references import pinned
-            retained = run.timeframe in ("H4", "D1") and run.spec["name"] == "ATR" and revision.id in pinned(db)
+            retained = run.timeframe in ("H1", "H4", "D1") and run.spec["name"] == "ATR" and revision.id in pinned(db)
             if not retained:
                 require_window(revision.seam)
     seam_bucket = period(revision.seam, run.timeframe, phase)[0] if revision else run.target_end
@@ -265,8 +297,8 @@ def input_rows(db, run, *, limit=None, freeze_dependencies=True):
     return rows, phase, profiles
 
 
-def claim(run_id=None, *, alert_priority=False):
-    if alert_priority and not run_id:
+def claim(run_id=None, *, alert_priority=False, trading=False):
+    if (alert_priority or trading) and not run_id:
         raise ValueError("Realtime indicators require an exact active dependency")
     with transaction() as db:
         from .runtime_health import assert_current
@@ -277,7 +309,7 @@ def claim(run_id=None, *, alert_priority=False):
             FixedIndicatorRun.lease_until <= stamp, FixedIndicatorRun.next_at <= stamp)
         if run_id:
             query = query.where(FixedIndicatorRun.id == run_id)
-        if alert_priority:
+        if alert_priority or trading:
             # Only a ready checkpoint's small live suffix may bypass display
             # warmup capacity. History initialization/long repair stays in data.
             order = FixedIndicatorRun.updated_at
@@ -402,8 +434,8 @@ def commit(ownership, result):
         run.lease_token, run.lease_until, run.updated_at = None, 0, now_ms()
 
 
-def indicator_tick(run_id=None, *, alert_priority=False, raise_errors=False):
-    owner = claim(run_id, alert_priority=alert_priority)
+def indicator_tick(run_id=None, *, alert_priority=False, raise_errors=False, trading=False):
+    owner = claim(run_id, alert_priority=alert_priority, trading=trading)
     if not owner:
         return False
     try:

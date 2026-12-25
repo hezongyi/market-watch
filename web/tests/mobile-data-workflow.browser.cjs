@@ -185,6 +185,7 @@ function continuation(id) {
     enabled,
     rollover: rolloverOverride,
     ready_to_enable: !!d?.periods.length && maps.length > 0 && !missingBaseline,
+    oms: id === eid ? {frames:["H4","D1"], waiting:1, confirmed_end:Date.now(), reviewed_until:null} : null,
     default_mapping_id:
       (id === eid ? defaultOverride : "") || maps[0]?.id || null,
     mappings: maps,
@@ -815,6 +816,12 @@ const server = http.createServer(async (req, res) => {
     await expect(dialog("自建行情").getByRole('button',{name:'数据明细',exact:true})).toHaveCount(0);
     await expect(dialog("自建行情").getByRole('combobox')).toHaveCount(0);
     await shot("05-detail-ready");
+    const oms = dialog("自建行情").getByRole("button",{name:"模拟计划行情"});
+    await oms.click();
+    await expect(dialog("自建行情").getByText("来源日历待核对")).toBeVisible();
+    await expect(dialog("自建行情").getByText(/H4 · D1 · 1 项等待聚合/)).toBeVisible();
+    await shot("05-oms");
+    await oms.click();
     await dialog("自建行情")
       .getByRole("button", { name: "维护设置", exact: true })
       .click();

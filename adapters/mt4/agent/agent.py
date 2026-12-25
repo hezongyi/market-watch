@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidStatus
 from websockets.sync.client import connect
 
+from . import minutes
 from .files import FileTerminal, PreconditionChanged
 from .journal import Journal
 from .reconcile import recover
@@ -36,13 +37,28 @@ def run(config):
                     raise ValueError("Protocol mismatch")
                 generation = hello["generation"]
                 sequence, synced = 0, 0.0
+                recover_m1 = hello.get("recover_m1") is True and config["identity"]["environment"] == "demo"
+                pending = None
                 while True:
                     if time.monotonic() - synced >= 1:
                         terminal.lease(generation)
                         snap = terminal.snapshot()
                         sequence += 1
                         snap["sequence"] = sequence
-                        ws.send(json.dumps({"type": "snapshot", "body": snap}))
+                        envelope = {"type": "snapshot", "body": snap}
+                        if recover_m1:
+                            envelope["recover_m1"] = pending is None
+                        ws.send(json.dumps(envelope))
+                        if pending:
+                            try:
+                                response = minutes.result(terminal, pending)
+                                if response:
+                                    ws.send(json.dumps({"type":"m1_result", "body": response}))
+                                    pending = None
+                            except (ValueError, OSError):
+                                logging.warning("Minute recovery response unavailable")
+                            if pending and time.monotonic() >= pending["until"]:
+                                pending = None
                         synced = time.monotonic()
                     try:
                         frame = json.loads(ws.recv(timeout=0.2))
@@ -70,6 +86,12 @@ def run(config):
                             "command_id": frame["command_id"], "state": "executing", "evidence": {}}
                         journal.save_result(frame["command_id"], result)
                         ws.send(json.dumps({"type": "receipt", "body": result}))
+                    elif frame["type"] == "m1_request" and recover_m1:
+                        try:
+                            minutes.request(terminal, frame, generation)
+                            pending = {**frame, "until": time.monotonic() + 25}
+                        except (ValueError, OSError, KeyError, TypeError):
+                            logging.warning("Minute recovery request unavailable")
                     elif frame["type"] == "query_results":
                         for key in frame["command_ids"]:
                             result = terminal.query(key) or journal.result(key)

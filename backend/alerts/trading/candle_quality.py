@@ -218,7 +218,7 @@ def source_context(db, binding, as_of):
     )
 
 
-def read_quality(db, binding, bars, as_of, *, context=None, reconstruct=True):
+def read_quality(db, binding, bars, as_of, *, context=None, reconstruct=True, audit_calendar=False, minute_evidence=None):
     """Use the same seam and confirmed inputs as composite_series, in bounded batches."""
     from ..calendar_profile import closures_from
     from ..composite_series import period, read_window
@@ -247,6 +247,7 @@ def read_quality(db, binding, bars, as_of, *, context=None, reconstruct=True):
             binding.history_version_id,
             version,
             digest(profiles),
+            audit_calendar,
             binding.timeframe,
         )
         store = db.info.setdefault("oms_quality_cache", {})
@@ -291,11 +292,13 @@ def read_quality(db, binding, bars, as_of, *, context=None, reconstruct=True):
         ):
             result[start] = Facts(start, end, frame, "C", "UNCONFIRMED")
             continue
+        if audit_calendar:
+            bar = dict(bar, complete=False, coverage_complete=False, session_conflict=False)
         facts = inspect_bar(bar, frame, as_of)
         result[start] = facts
         if not reconstruct or facts.reason != "EVIDENCE_MISSING":
             continue
-        if start < origin or (end > seam and max(start, seam) < lower_bound(as_of)):
+        if start < origin:
             continue
         known = True
         for i, (a, b) in enumerate(((start, min(end, seam)), (max(start, seam), end))):
@@ -310,7 +313,7 @@ def read_quality(db, binding, bars, as_of, *, context=None, reconstruct=True):
             result[start] = Facts(start, end, frame, "C", "CALENDAR_UNKNOWN")
             continue
         cached = cache.get(digest(bar))
-        if cached:
+        if cached and minute_evidence is None:
             result[start] = cached
             continue
         if not batches or end - batches[-1][0]["start"] > 4 * 86400000:
@@ -331,6 +334,7 @@ def read_quality(db, binding, bars, as_of, *, context=None, reconstruct=True):
                 input_revision=version,
                 now=as_of,
                 permission_scope=scope,
+                retained=right > seam and max(left, seam) < lower_bound(as_of),
             )
         except ValueError:
             continue
@@ -355,8 +359,8 @@ def read_quality(db, binding, bars, as_of, *, context=None, reconstruct=True):
             if not rows or any(
                 inspect_bar(r, frame, as_of).reason == "INVALID_OHLC"
                 or not r["source_confirmed"]
-                or not r["complete"]
-                or r.get("session_conflict")
+                or (not r["complete"] and not (audit_calendar and r.get("session_conflict")))
+                or (not audit_calendar and r.get("session_conflict"))
                 or r["end"] != r["start"] + MINUTE
                 for r in rows
             ):
@@ -377,8 +381,14 @@ def read_quality(db, binding, bars, as_of, *, context=None, reconstruct=True):
                 for k, v in zip(("open", "high", "low", "close"), actual)
             ):
                 continue
+            if audit_calendar:
+                complete = expected == [r["start"] for r in rows]
+                bar = dict(bar, expected_minutes=len(expected), complete=complete,
+                           coverage_complete=complete)
             result[start] = inspect_bar(
                 bar, frame, as_of, expected=expected, observed=[r["start"] for r in rows]
             )
+            if minute_evidence is not None and result[start].grade in ("A", "B"):
+                minute_evidence[start] = dict(expected=expected, observed=[r["start"] for r in rows])
             cache[digest(bar)] = result[start]
     return result

@@ -9,7 +9,6 @@ from .storage import (
     CompositeRevision,
     Instrument,
     LiveState,
-    MarketComposite,
     MarketDataset,
     Preference,
     RealtimeMapping,
@@ -22,20 +21,22 @@ SYMBOLS = {"EUR/USD": "EURUSD", "XAU/USD": "XAUUSD", "USD/CAD": "USDCAD", "BTC/U
 MINUTE = 60000
 
 
-def identity_for(account_id, binding, symbol):
+def identity_for(account_id, binding, symbol, *, calendar_version="mt4-utc-m1-v1"):
     return DatasetIdentity(source="mt4", channel="dukascopy", environment=binding["environment"],
         account_scope="sha256:" + key([account_id, binding]), provider_symbol=symbol,
-        basis="bid", calendar_version="mt4-utc-m1-v1")
+        basis="bid", calendar_version=calendar_version)
 
 
 def current(db, identity):
-    return any(identity_for(ident, binding, identity["provider_symbol"]).model_dump() == identity
+    from .trading.market_binding import belongs
+    parsed = DatasetIdentity.model_validate(identity)
+    return any(belongs(ident, binding, parsed.provider_symbol, parsed)
         for ident, binding in db.execute(select(Account.id, Account.identity).where(
             Account.identity["environment"].as_string() == identity["environment"]))
         if binding["environment"] in {"demo", "live"} and "dukascopy" in binding["broker"].lower())
 
 
-def register(db, dataset, acct):
+def register(db, dataset, acct, *, profile=None):
     from .market_datasets import register_dataset
     from .source_registry import collection_identity
 
@@ -53,8 +54,14 @@ def register(db, dataset, acct):
         raise ValueError("终端未上报该品种")
     precision = max(0, -Decimal(rule["tick_size"]).normalize().as_tuple().exponent)
     identity = identity_for(acct.id, acct.identity, symbol)
+    if profile is not None:
+        if (acct.identity["environment"] != "demo" or symbol == "BTCUSD"
+                or not profile.get("source_session") or profile["revision"] == identity.calendar_version):
+            raise ValueError("A new calendar requires an explicit demo session")
+        identity = identity_for(acct.id, acct.identity, symbol, calendar_version=profile["revision"])
     register_dataset(db, identity, logical_symbol=symbol, label=symbol, calendar=inst.calendar,
-        precision=precision, asset_class=dataset.asset_class, volume_kind="unavailable", volume_unit=None)
+        precision=precision, asset_class=dataset.asset_class, volume_kind="unavailable", volume_unit=None,
+        calendar_profile=profile)
     if not db.get(LiveState, identity.key):
         db.add(LiveState(dataset_id=identity.key))
     match = {"rule": "dukascopy-mt4-bid-v1", "basis": "bid", "historical_identity": dataset.identity,
@@ -82,6 +89,9 @@ def provision(db):
         if "dukascopy" not in acct.identity["broker"].lower():
             continue
         for dataset in datasets:
+            if sum(d.identity["provider_symbol"] == dataset.identity["provider_symbol"]
+                   for d in datasets) != 1:
+                continue
             symbol = SYMBOLS[dataset.identity["provider_symbol"]]
             if symbol in acct.snapshot.get("quotes", {}):
                 composite = register(db, dataset, acct)
@@ -121,7 +131,6 @@ def publish_minutes(db, state, identity, tail):
     from .storage import (
         CompositeMinute,
         CompositePreparation,
-        CompositeRevision,
         MarketDataset,
         RealtimeMapping,
     )
@@ -154,8 +163,10 @@ def publish_minutes(db, state, identity, tail):
     revision_changed = revision != state.recovery_cursor
     latest_end = data[-1][0] + MINUTE if data else 0
     selected_times = set(missing)
-    # Retry a short overlap for new heads and corrections. Older rows are
-    # admitted only when an active composite has not recorded that minute yet.
+    # Corrections can precede the short overlap. Replaying their bounded keys
+    # is idempotent and survives a skipped publication or a worker restart.
+    if revision_changed:
+        selected_times.update(tail.value.get("corrections", []))
     if revision_changed or state.confirmed_end != latest_end:
         selected_times.update(t for t, *_ in data if t >= state.confirmed_end - 5 * MINUTE)
     rows = tuple(MinuteRow(timestamp=t, open=o, high=h, low=low, close=c, complete=True)
@@ -175,7 +186,8 @@ def publish(db, account_id, binding, snap, generation, sequence, state, identity
     from .display_observations import accept
 
     symbol = identity.provider_symbol
-    if identity != identity_for(account_id, binding, symbol) or state.dataset_id != identity.key:
+    from .trading.market_binding import belongs
+    if not belongs(account_id, binding, symbol, identity) or state.dataset_id != identity.key:
         raise ValueError("MT4 行情账户不匹配")
     if not (generation and sequence and snap.get("broker_online") and snap.get("ea_online")
             and 0 <= stamp - snap["captured_at"] <= 15000):
@@ -190,7 +202,9 @@ def publish(db, account_id, binding, snap, generation, sequence, state, identity
     event = QuoteEvent(identity=identity, bid=quote["bid"], ask=quote["ask"],
         source_time=quote["observed_at"], received_at=state.received_at, tradeable=True,
         connection_epoch=generation, sequence=sequence)
-    if state.quote.get("source_time") != event.source_time or state.quote.get("connection_epoch") != generation:
+    if (state.quote.get("source_time") != event.source_time
+            or state.quote.get("connection_epoch") != generation
+            or state.quote.get("bid") != event.bid or state.quote.get("ask") != event.ask):
         state.quote = event.model_dump(mode="json")
         state.revision += 1
         accept(db, state, event, stamp=stamp, profile={}, market_session="unknown")
@@ -211,24 +225,29 @@ def publish_all(db, account_id=None):
     stmt = select(Account).where(Account.identity["environment"].as_string().in_(["demo", "live"]))
     for a in db.scalars(stmt if account_id is None else stmt.where(Account.id == account_id)):
         for symbol in SYMBOLS.values():
-            pair = states.get(identity_for(a.id, a.identity, symbol).key)
-            if pair:
+            from .trading.market_binding import belongs
+            for pair in states.values():
+                if not belongs(a.id, a.identity, symbol, pair[1]):
+                    continue
                 previous = pair[0].confirmed_end
                 publish(db, a.id, a.identity, a.snapshot, a.generation, a.sequence, *pair, now_ms())
                 if pair[0].confirmed_end != previous:
                     from .publication_wakeup import OMS_CHANNEL, notify
                     notify(db, OMS_CHANNEL, a.id)
-                ends[symbol] = pair[0].confirmed_end
+                ends[symbol] = min(ends.get(symbol, pair[0].confirmed_end), pair[0].confirmed_end)
     return ends
 
 
 def sources(db, acct):
-    targets = {identity_for(acct.id, acct.identity, s).key: s for s in SYMBOLS.values()}
-    rows = db.execute(select(RealtimeMapping.target_dataset_id, CompositeRevision)
-        .select_from(MarketComposite).join(CompositeRevision, CompositeRevision.id == MarketComposite.active_revision_id)
-        .join(RealtimeMapping, RealtimeMapping.id == CompositeRevision.mapping_id)
-        .join(LiveState, LiveState.dataset_id == RealtimeMapping.target_dataset_id)
-        .where(RealtimeMapping.target_dataset_id.in_(targets), LiveState.ready.is_(True),
-               MarketComposite.permission_scope == "workspace:default"))
-    return {targets[target]: dict(composite_id=r.composite_id, revision_id=r.id,
-        calendar=r.rules["aggregation_calendar"]) for target, r in rows if r.rules["aggregation_calendar"] == "ny17"}
+    from .trading.market_binding import selected
+
+    result = {}
+    for symbol in SYMBOLS.values():
+        if symbol == "BTCUSD":
+            continue
+        pair = selected(db, acct, symbol)
+        if pair:
+            r, _ = pair
+            result[symbol] = dict(composite_id=r.composite_id, revision_id=r.id,
+                                  calendar=r.rules["aggregation_calendar"])
+    return result

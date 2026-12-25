@@ -120,7 +120,7 @@ def aggregate(minutes, frame, *, phase, seam, segments, revision_id, input_revis
 
 
 def read_window(db, composite_id, frame, start, end, *, revision_id=None, input_revision=None,
-                provisional=False, now=None, permission_scope="workspace:default", realtime=None, display_snapshot=None, prepared=None):
+                provisional=False, now=None, permission_scope="workspace:default", realtime=None, display_snapshot=None, prepared=None, retained=False):
     """Read a bounded minute partition; outer pagination/materialization owns long history."""
     stamp = now_ms() if now is None else now
     if prepared is not None:
@@ -176,10 +176,13 @@ def read_window(db, composite_id, frame, start, end, *, revision_id=None, input_
             for row in snapshot_rows(db, version.id, start=history_left, end=history_right))
     from .live_window import lower_bound
 
-    tail_left = max(left, revision.seam, lower_bound(stamp))
+    if retained and (frame not in ("M1", "H1", "H4", "D1") or not revision_id or input_revision is None or
+                     provisional or realtime or display_snapshot or prepared or end - start > 4 * 86400000):
+        raise ValueError("Retained reads require a fixed trading partition")
+    tail_left = max(left, revision.seam, 0 if retained else lower_bound(stamp))
     if state is None and tail_left < right:
         confirmed = prepared.minutes(db, revision.id, tail_left, right, input_revision=value, now=stamp) if prepared else tail_rows(
-            db, revision.id, tail_left, right, input_revision=value, now=stamp)
+            db, revision.id, tail_left, right, input_revision=value, now=stamp, retained=retained)
         minutes.extend({**row, "segment": "target"} for row in confirmed)
     if realtime and state is None:
         state = realtime.initialize(revision, frame, left, version, segments, value, minutes)

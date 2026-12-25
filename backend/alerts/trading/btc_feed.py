@@ -60,7 +60,7 @@ def retention_start(db, account_id, cutoff):
     return cutoff
 
 
-def save_minutes(db, account_id, minutes, stamp, symbol="BTCUSD"):
+def save_minutes(db, account_id, minutes, stamp, symbol="BTCUSD", *, recover=False):
     from ..mt4_continuation import minute_key
     if not minutes:
         return
@@ -70,15 +70,23 @@ def save_minutes(db, account_id, minutes, stamp, symbol="BTCUSD"):
     if symbol == "BTCUSD" and tail and tail.value["rows"][0][0] < cutoff:
         cutoff = retention_start(db, account_id, cutoff)
     data = {r[0]: r for r in tail.value["rows"] if r[0] >= cutoff} if tail else {}
+    corrections = {t for t in tail.value.get("corrections", []) if t in data} if tail else set()
     for row in minutes:
         t = row[0]
         o, h, low, c = map(Decimal, row[1:])
         if (t % MINUTE or not stamp - 3 * 86400000 <= t <= stamp - MINUTE
                 or not 0 < low <= min(o, c) <= max(o, c) <= h):
             return
+        if symbol != "BTCUSD" and t in data and tuple(map(Decimal, data[t][1:])) != (o, h, low, c):
+            corrections.add(t)
         data[t] = row
     value = {"last": max(data), "rows": [data[t] for t in sorted(data)]}
+    if corrections:
+        value["corrections"] = sorted(corrections)
     if tail:
+        if recover:
+            from .minute_recovery import schedule
+            schedule(db, account_id, symbol, tail.value["last"], sorted(minutes), stamp)
         if tail.value['rows'] != value['rows']:
             tail.value = {**value, 'revision': stamp}
     else:
