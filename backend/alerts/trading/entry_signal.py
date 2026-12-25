@@ -345,11 +345,20 @@ def sma_pair(bars, period=20):
     return sum(closes[:-1]) / period, sum(closes[1:]) / period
 
 
-def curve(db, source, symbol, at):
+def curve(db, source, symbol, at, *, scoped=False):
     from .managed_exit import candles, candles_covering, trend_price
 
     bars = (candles_covering(db, source, symbol, at, source.points[0].start) if source.points
             else candles(db, source, symbol, at, 22)[-21:])
+    # Legacy approvals keep their full-page gate. A scoped trend still needs
+    # every scheduled bar from its first anchor, including both anchors.
+    if scoped and source.points:
+        bars = [b for b in bars if b["start"] >= source.points[0].start]
+        if not bars or bars[0]["start"] != source.points[0].start:
+            fail("DRAWING_BINDING_CHANGED", "趋势线起点不在已确认行情中")
+        if any(b["end"] <= b["start"] or b["end"] > at for b in bars) or any(
+                a["end"] > b["start"] for a, b in zip(bars, bars[1:])):
+            fail("ANALYSIS_INPUT_PENDING", "趋势线区间存在重复或乱序 K 线")
     if len(bars) < 2 or any(not b.get("complete") or not b.get("source_confirmed")
             or b.get("session_conflict") for b in bars):
         fail("ANALYSIS_INPUT_PENDING", "等待完整连续的确认行情")
