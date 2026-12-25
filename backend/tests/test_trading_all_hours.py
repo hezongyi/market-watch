@@ -229,3 +229,23 @@ def test_http_editor_compatibility_and_replay(database, account_id):
     assert lookup["found"] and lookup["plan_id"] == plan["id"]
     invalid = {**body, "spec": {**form(), "steps": pending_spec()["steps"]}}
     assert client.post(url, json=invalid).status_code == 422
+
+
+@pytest.mark.parametrize("kind", ["buy_stop", "sell_stop", "buy_limit", "sell_limit"])
+@pytest.mark.parametrize("pips", [-1, 0, 2, 5, 6, 7])
+def test_plain_pending_never_gains_gap_authority(kind, pips):
+    target = Decimal("1.07300")
+    up = kind in ("buy_stop", "sell_limit")
+    price = target + Decimal("0.0001") * (pips if up else -pips)
+    spread = Decimal("0.0003")
+    bid = price - spread if kind.startswith("buy") else price
+    at = now_ms()
+    quote = dict(bid=str(bid), ask=str(bid + spread), observed_at=at)
+    request = dict(order_type=kind, price=str(target))
+    if pips < 0:
+        entry_signal.check_pending_side(request, quote, at)
+    else:
+        with pytest.raises(CapabilityError) as err:
+            entry_signal.check_pending_side(request, quote, at)
+        assert err.value.code == "ENTRY_LEVEL_PASSED"
+    assert request == dict(order_type=kind, price=str(target))
