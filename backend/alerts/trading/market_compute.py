@@ -164,3 +164,47 @@ def run(stop, wake):
             if not stop.wait(0.05):
                 wake.wait(delay)
                 wake.clear()
+
+
+def status(db, dataset_id):
+    """Aggregate Demo dependencies without disclosing account or plan identifiers."""
+    if not settings.oms_compute_pairs:
+        return None
+    from ..calendar_profile import session_from
+    from ..storage import HistoryVersion, Instrument
+
+    versions = set()
+    periods = set()
+    backlog = 0
+    confirmed = []
+    dates = []
+    for _, rid, frame in targets(db, settings.oms_compute_pairs):
+        revision = db.get(CompositeRevision, rid)
+        history = db.get(HistoryVersion, revision.history_version_id)
+        if history.dataset_id != dataset_id:
+            continue
+        mapping = db.get(RealtimeMapping, revision.mapping_id)
+        target = db.get(MarketDataset, mapping.target_dataset_id)
+        prep = db.get(CompositePreparation, rid)
+        if (rid, frame) in versions:
+            continue
+        versions.add((rid, frame))
+        periods.add(frame)
+        task = db.get(CompositeAggregateTask, (rid, frame))
+        if not prep or not task or task.error or task.applied_input_revision < prep.input_revision:
+            backlog += 1
+        confirmed.append(prep.confirmed_end if prep else 0)
+        for profile in (
+            history.manifest.get("calendar_profile"),
+            db.get(Instrument, target.instrument_id).calendar_profile,
+        ):
+            session = session_from(profile)
+            dates.append(int(session.reviewed_end.timestamp() * 1000) if session else 0)
+    if not versions:
+        return None
+    return dict(
+        frames=sorted(periods, key=("H1", "H4", "D1").index),
+        waiting=backlog,
+        confirmed_end=min(confirmed) or None,
+        reviewed_until=min(dates) or None,
+    )

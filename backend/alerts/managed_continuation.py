@@ -55,7 +55,8 @@ def report(db, dataset_id):
             .order_by(MarketComposite.created_at.desc(), MarketComposite.id))]
     from .managed_rollover import status as rollover_status
     rollover = rollover_status(db, composite.id) if composite else None
-    return {"dataset_id": dataset_id, "supported": supported, "reason": reason,
+    from .trading.market_compute import status as oms_status
+    return {"oms": oms_status(db, dataset_id), "dataset_id": dataset_id, "supported": supported, "reason": reason,
         "enabled": active, "ready_to_enable": ready, "status": state,
         "default_mapping_id": selected, "mappings": options, "composite": current,
         "configurations": configurations, "rollover": rollover,

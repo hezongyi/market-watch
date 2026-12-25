@@ -1233,6 +1233,30 @@ export function ManagedDetails({
                     {live.data.rollover.warning}
                   </p>
                 )}
+                {live.data?.oms && (
+                  <DataMore title="模拟计划行情">
+                    {!live.data.enabled && (
+                      <p className="data-caption">关闭看盘接续不影响计划值守。</p>
+                    )}
+                    <p className="data-caption">
+                      {live.data.oms.frames.join(" · ")} ·{" "}
+                      {live.data.oms.waiting
+                        ? `${live.data.oms.waiting} 项等待聚合`
+                        : "聚合已跟上输入"}
+                      {!online || live.error ? " · 上次状态，待核实" : ""}
+                    </p>
+                    <p className="data-caption">
+                      {live.data.oms.confirmed_end
+                        ? `分钟已确认至 ${detailTime(live.data.oms.confirmed_end)}`
+                        : "等待分钟确认"}
+                    </p>
+                    <p className="data-caption">
+                      {live.data.oms.reviewed_until
+                        ? `日历已核至 ${detailTime(live.data.oms.reviewed_until)}`
+                        : "来源日历待核对"}
+                    </p>
+                  </DataMore>
+                )}
                 {live.data?.enabled && (
                   <DataMore title="最近运行情况">
                     <p className="data-caption">

@@ -8,6 +8,12 @@ import { useSnapshot } from "./useSnapshot";
 import { time } from "./types";
 
 export type Continuation = {
+  oms?: {
+    frames: string[];
+    waiting: number;
+    confirmed_end: number | null;
+    reviewed_until: number | null;
+  } | null;
   baseline_seam?: number | null;
   rollover?: {
     status: string;
