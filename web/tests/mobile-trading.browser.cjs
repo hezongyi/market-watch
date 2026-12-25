@@ -1793,14 +1793,27 @@ const server = http.createServer(async (req, res) => {
     await dialog().getByRole('button',{name:'使用此价格'}).click();
     await expect(editor.getByLabel('触发值')).toHaveValue('1.10010');
     assert.equal(requests.filter(request=>request.path==='/api/market-data/composites/composite-fixture/chart').length,1);
+    let refreshes=0;
     await page.route('**/composite-fixture/chart?*', async route=>{
+      refreshes++;
       const end=Math.floor(Date.now()/60000)*60000;
-      await route.fulfill({json:{bars:[{start:end-14400000,end,source_confirmed:true,session_conflict:true,open:'1.10',high:'1.11',low:'1.09',close:'1.10'}]}});
+      await route.fulfill({json:{bars:[{start:end-14400000,end,source_confirmed:true,session_conflict:refreshes===1,open:'1.10',high:'1.11',low:'1.09',close:'1.10'}]}});
     });
-    await editor.getByRole('button',{name:'从图表取价'}).click();
+    await editor.getByRole('button',{name:'从图表重新选价'}).click();
     await expect(dialog()).toContainText('该柱时段冲突');
     await expect(dialog().getByRole('button',{name:'使用此价格'})).toBeDisabled();
     assert.deepEqual(errors,[]);
+    await page.evaluate(()=>{
+      Object.defineProperty(document,'hidden',{configurable:true,value:true});
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await expect(dialog()).toContainText('仅供查看');
+    await page.evaluate(()=>{
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await expect(dialog().getByRole('button',{name:'使用此价格'})).toBeEnabled();
+    assert.equal(refreshes,2);
     console.log('Price exit chart selection passed with exact OHLC price capture');
     return;
    }

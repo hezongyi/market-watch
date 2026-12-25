@@ -585,3 +585,23 @@ def test_history_symbols_follow_type_and_date_scope_without_pagination():
         )
     db.close()
     engine.dispose()
+
+
+def test_replay_reads_execution_revision_and_ignores_management():
+    from types import SimpleNamespace as Record
+    from alerts.trading.archive_query import _entry_sources
+
+    acct, row = Record(id="account"), Record(symbol="EURUSD")
+    ref = Record(relation="opened_by_plan", plan_id="plan", step_id="entry", evidence_id="event")
+    source = {"composite_id": "chart", "revision_id": "old"}
+    objects = {
+        (m.Event, "event"): Record(account_id=acct.id, command_id="command"),
+        (m.Command, "command"): Record(account_id=acct.id, plan_id="plan", step_id="entry",
+                                        version=2, payload={"action": "open", "symbol": row.symbol}),
+        (m.Revision, ("plan", 2)): Record(spec={"steps": [{"id": "entry", "condition": {"signal": source}}]}),
+    }
+    db = Record(get=lambda model, key: objects.get((model, key)))
+    assert _entry_sources(db, acct, row, [ref]) == {("chart", "old")}
+    assert not _entry_sources(db, acct, Record(symbol="USDCAD"), [ref])
+    ref.relation = "managed_by_plan"
+    assert not _entry_sources(db, acct, row, [ref])

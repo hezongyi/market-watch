@@ -16,11 +16,15 @@ export async function readBars(
     count: "512",
     before: String(before),
   });
-  const page = await api<{ bars: Bar[] }>(
+  const page = await api<{ bars: Bar[]; composite_id?: string; revision_id?: string }>(
     `/market-data/composites/${encodeURIComponent(candle.composite_id)}/chart?${query}`,
     undefined,
     signal,
   );
+  if ((page.composite_id && page.composite_id !== candle.composite_id) ||
+      (page.revision_id && page.revision_id !== candle.revision_id)) {
+    throw Error("行情版本已变化，请重新读取");
+  }
   return page.bars.filter(
     (row) => row.source_confirmed && row.time_closed !== false && row.end <= before && row.start < row.end,
   );
@@ -43,7 +47,10 @@ export function useEntryBars(
     revision = source?.revision_id,
     calendar = source?.calendar;
   useEffect(() => {
-    if (!enabled || !id || id.startsWith("mt4-btc:") || !revision || !calendar) return;
+    if (!enabled || !id || id.startsWith("mt4-btc:") || !revision || !calendar) {
+      setPage(undefined);
+      return;
+    }
     const controller = new AbortController();
     let timer: number;
     async function load() {

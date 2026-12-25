@@ -368,13 +368,17 @@ def chart_facts(db, acct, row, references=(), replay_source=None, replay_zone=No
     defaults = []
     bindings = _entry_sources(db, acct, row, references)
     for composite, item in composites:
-        mapping = db.get(RealtimeMapping, composite.mapping_id)
+        active = db.get(CompositeRevision, composite.active_revision_id)
+        mapping = db.get(RealtimeMapping, active.mapping_id if active else composite.mapping_id)
         target = db.get(MarketDataset, mapping.target_dataset_id) if mapping else None
         feed = target.identity.get("source") if target else None
-        if feed == "mt4" or composite.id.startswith("mt4-btc:"):
+        # Account-specific continuation is eligible only as evidence of the
+        # actual fill. It must never become a default for unrelated orders.
+        bound = len(bindings) == 1 and next(iter(bindings))[0] == composite.id
+        if (feed == "mt4" and not bound) or composite.id.startswith("mt4-btc:"):
             continue
         options.append({"id": composite.id, "label": f"{item.label} · {item.calendar} · {feed or item.source} · {composite.id[:8]}"})
-        if feed and composite.rules.get("aggregation_calendar") in ("ny17", "utc"):
+        if feed and (active.rules if active else composite.rules).get("aggregation_calendar") in ("ny17", "utc"):
             defaults.append(composite.id)
     facts = {}
     chosen = None
@@ -384,9 +388,11 @@ def chart_facts(db, acct, row, references=(), replay_source=None, replay_zone=No
         if not revision or revision.composite_id != chosen:
             return {"reason": "入场行情版本不可用"}
         facts["revision_id"] = revision_id
-    elif not bindings and len(defaults) == 1:
+    elif bindings:
+        return {"reason": "入场行情版本存在冲突，无法唯一定位"}
+    elif len(defaults) == 1:
         chosen = defaults[0]
-    elif len(options) == 1 and not bindings:
+    elif len(options) == 1:
         chosen = options[0]["id"]
     elif options:
         facts["options"] = sorted(options, key=lambda o: o["label"])

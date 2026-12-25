@@ -31,6 +31,7 @@ function BoundPicker(props: Props) {
   const first=useMemo(()=>drafts.current[frame]?.[0]?.start,[frame]);
   const {bars,failed,retry}=useEntryBars(candle,frame,first);
   const pending=loaded?.frame!==frame;
+  const blocked=candle.composite_id.startsWith("mt4-btc:")||!candle.revision_id||!candle.calendar;
   useEffect(()=>{
     if(bars?.length)setLoaded({frame,bars});
   },[frame,bars]);
@@ -53,8 +54,8 @@ function BoundPicker(props: Props) {
       </div>}
       {!pending && failed && <button type="button" onClick={retry}>上次行情 · 重试</button>}
       {pending && <div className="anchor-wait" role="status">
-        {failed ? <Button type="button" variant="secondary" onClick={retry}>行情不可用 · 重试</Button>
-          : <span>正在读取 {frame}…</span>}
+        {blocked ? <span>此来源不可取价</span> : failed ? <Button type="button" variant="secondary" onClick={retry}>行情不可用 · 重试</Button>
+          : <span>{navigator.onLine?"正在读取 "+frame+"…":"离线 · 等待重连"}</span>}
       </div>}
     </div>
   </MobileSheet>;
