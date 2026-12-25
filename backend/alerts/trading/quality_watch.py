@@ -64,12 +64,19 @@ def describe(state):
     )
 
 
-def inspect_close(db, step, left, end, at):
+def inspect_close(db, step, left, end, at, account_id=None):
     from .entry_signal import confirmed
 
     source = step.condition.signal
     prior, bar, baseline, level, proof = evaluate(
-        db, source, step.intent.symbol, at, source.quality.policy, latest=False, cutoff=end
+        db,
+        source,
+        step.intent.symbol,
+        at,
+        source.quality.policy,
+        latest=False,
+        cutoff=end,
+        account_id=account_id,
     )
     if bar["start"] != left or bar["end"] != end or (source.points and baseline is None):
         quality_error("MISSING_PERIOD", left)
@@ -181,13 +188,13 @@ def wait_state(previous, reason, left, end, deadline, at, revision):
     )
 
 
-def advance_trend(db, step, checkpoint, left, end, at):
+def advance_trend(db, step, checkpoint, left, end, at, account_id=None):
     """Reuse the verified ordinal only for a non-trigger. Hits always take the full path."""
     from ..chart_alert_domain import Line, LinePoint, line_value
     from .candle_quality import BOUNDED, assess, read_quality, source_context
     from .domain import digest
+    from .entry_quality import watch_rows
     from .entry_signal import confirmed
-    from .managed_exit import candles
 
     source = step.condition.signal
     stamp = source.quality
@@ -200,7 +207,7 @@ def advance_trend(db, step, checkpoint, left, end, at):
         db, source, checkpoint["checked_revision"], context[2], checkpoint["observed_at"]
     ):
         fail("SOURCE_BINDING_CHANGED", "先前确认柱已修订")
-    rows = candles(db, source, step.intent.symbol, at, 2, before=end)
+    rows = watch_rows(db, source, step.intent.symbol, at, end, account_id, context, tail=True)
     if len(rows) != 2:
         quality_error("MISSING_PERIOD", left)
     prior, bar = rows
@@ -293,12 +300,12 @@ def observe_entry(db, acct, plan, spec, step, started, at, evidence):
             if not started < end < spec.entry_deadline:
                 fail("SOURCE_BINDING_CHANGED", "信号超出批准区间")
             current = (
-                advance_trend(db, step, checkpoint, left, end, at)
+                advance_trend(db, step, checkpoint, left, end, at, getattr(acct, "id", None))
                 if checkpoint and not candidate
                 else None
             )
             if current is None:
-                hit, current = inspect_close(db, step, left, end, at)
+                hit, current = inspect_close(db, step, left, end, at, getattr(acct, "id", None))
             else:
                 hit = False
             if evaluated is not None and changed_before(

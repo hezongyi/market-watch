@@ -428,3 +428,56 @@ def test_incremental_ordinal_preserves_weekend(monkeypatch):
     assert watch.advance_trend(None, step, checkpoint, 400, 401, 402)["threshold"] == "15.0"
     rows[-1]["close"] = "14"
     assert watch.advance_trend(None, step, checkpoint, 400, 401, 402) is None
+
+
+@pytest.mark.parametrize("count", [1, 10, 50])
+def test_observation_cache_is_scoped(monkeypatch, count):
+    tx = object()
+    db = NS(
+        info={},
+        get_transaction=lambda: tx,
+        execute=lambda _: NS(one_or_none=lambda: (version, 500)),
+    )
+    source = NS(
+        composite_id="c",
+        revision_id="r",
+        history_version_id="h",
+        mapping_id="m",
+        calendar="NY17",
+        timeframe="H4",
+        points=[NS(start=2)],
+    )
+    reads = []
+    version = 1
+
+    def load(*args):
+        reads.append(args[-1])
+        return [dict(start=args[-1], input_revision=version, composite_revision_id="r")]
+
+    monkeypatch.setattr("alerts.trading.managed_exit.candles_covering", load)
+
+    def query(account="a", scope="private", profile="winter", at=600):
+        ctx = (scope, 0, version, ({}, {"id": profile}), 0, 500)
+        return eq.watch_rows(db, source, "EURUSD", at, 500, account, ctx, tail=False)
+
+    for _ in range(count):
+        query()
+    assert reads == [2]
+    query(None)
+    query(None)
+    query("b")
+    query(scope="other")
+    query(profile="summer")
+    assert len(reads) == 6
+    source.points[0].start = 1
+    assert query()[0]["start"] == 1
+    version = 2
+    assert query()[0]["input_revision"] == 2
+    tx = object()
+    query()
+    query(at=601)
+    assert len(reads) == 10
+    with pytest.raises(CapabilityError):
+        eq.watch_rows(
+            db, source, "EURUSD", 601, 500, "a", ("private", 0, 1, ({}, {}), 0, 500), tail=False
+        )

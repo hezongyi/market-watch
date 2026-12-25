@@ -125,7 +125,7 @@ def quality_error(reason, start=None, gaps=()):
     )
 
 
-def check_interval(db, source, bars, at, policy, *, latest=True):
+def check_interval(db, source, bars, at, policy, *, latest=True, context=None):
     """Validate only the effective interval. Never remove an intervening candle."""
     from ..composite_series import period
     from .entry_signal import periods
@@ -141,7 +141,7 @@ def check_interval(db, source, bars, at, policy, *, latest=True):
         periods(db, source, bars[-1]["end"], period(at, source.timeframe, source.calendar)[0]), None
     ):
         quality_error("MISSING_PERIOD", bars[-1]["end"])
-    ctx = source_context(db, source, at)
+    ctx = context or source_context(db, source, at)
     # Never reconstruct an unbounded history of sparse minutes on the trading thread.
     sparse_rows = [b for b in bars if not b.get("complete")]
     if policy == BOUNDED and len(sparse_rows) > 8:
@@ -195,16 +195,71 @@ def check_interval(db, source, bars, at, policy, *, latest=True):
     )
 
 
-def evaluate(db, source, symbol, at, policy, *, latest=True, cutoff=None):
-    from .managed_exit import candles, candles_covering, trend_price
+def watch_rows(db, source, symbol, at, boundary, account_id, context, *, tail):
+    """Share only raw observation rows in one transaction and decision tick."""
+    from sqlalchemy import select
+
+    from ..storage import CompositePreparation as Prep
+    from .managed_exit import candles, candles_covering
+
+    def load():
+        if tail:
+            return candles(db, source, symbol, at, 2, before=boundary)
+        return candles_covering(db, source, symbol, boundary, source.points[0].start)
+
+    if not account_id or not (tx := db.get_transaction()):
+        return load()
+    stamp = db.execute(
+        select(Prep.input_revision, Prep.confirmed_end).where(
+            Prep.revision_id == source.revision_id
+        )
+    ).one_or_none()
+    if stamp != (context[2], context[5]):
+        fail("ANALYSIS_INPUT_PENDING", "行情修订已变化，等待重新核验")
+    batch = db.info.get("oms_watch_pages")
+    if not batch or batch[:2] != (tx, at):
+        batch = db.info["oms_watch_pages"] = (tx, at, {})
+    pages = batch[2]
+    key = (
+        account_id,
+        symbol,
+        source.composite_id,
+        source.revision_id,
+        source.mapping_id,
+        source.history_version_id,
+        source.calendar,
+        source.timeframe,
+        digest(context),
+        boundary,
+        tail,
+    )
+    rows = pages.get(key)
+    if rows and (tail or rows[0]["start"] <= source.points[0].start):
+        return rows
+    rows = load()
+    if (
+        rows
+        and len(rows) <= 2048
+        and all(
+            r.get("input_revision") == context[2]
+            and r.get("composite_revision_id") == source.revision_id
+            for r in rows
+        )
+    ):
+        if len(pages) >= 4:
+            pages.pop(next(iter(pages)))
+        pages[key] = rows
+    return rows
+
+
+def evaluate(db, source, symbol, at, policy, *, latest=True, cutoff=None, account_id=None):
+    from .managed_exit import trend_price
 
     boundary = cutoff if cutoff is not None else at
-    if source.points:
-        rows = candles_covering(db, source, symbol, boundary, source.points[0].start)
-        bars = [r for r in rows if r["start"] >= source.points[0].start]
-    else:
-        bars = candles(db, source, symbol, at, 2, before=boundary)[-1:]
-    proof = check_interval(db, source, bars, at, policy, latest=latest)
+    ctx = source_context(db, source, at) if account_id else None
+    rows = watch_rows(db, source, symbol, at, boundary, account_id, ctx, tail=not source.points)
+    bars = [r for r in rows if r["start"] >= source.points[0].start] if source.points else rows[-1:]
+    proof = check_interval(db, source, bars, at, policy, latest=latest, context=ctx)
     if cutoff is not None and bars[-1]["end"] != cutoff:
         quality_error("MISSING_PERIOD", cutoff)
     if not source.points:
