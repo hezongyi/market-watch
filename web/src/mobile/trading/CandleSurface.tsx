@@ -218,7 +218,10 @@ export default function CandleSurface(props: Props) {
         timeFormatter: (t: Time) => displayLocalTime(millis(t)) + " " + displayOffset(millis(t)),
       },
       timeScale: { tickMarkFormatter: (t: Time) => displayLocalTime(millis(t)).slice(-11) },
-      crosshair: { vertLine: { color: color("muted") }, horzLine: { color: color("muted") } },
+      crosshair: {
+        vertLine: { color: color("muted") },
+        horzLine: { color: color("muted"), labelVisible: !cursor },
+      },
     });
     const priceFormat = { type: "price" as const, precision: digits, minMove: 10 ** -digits };
     series.applyOptions({
@@ -229,7 +232,7 @@ export default function CandleSurface(props: Props) {
       wickDownColor: color("down"),
     });
     trend.applyOptions({ priceFormat, color: color("accent") });
-  }, [engine, theme, digits, zone]);
+  }, [engine, theme, digits, zone, !!cursor]);
   useLayoutEffect(() => {
     if (!engine) return;
     const { series, chart, trend, refresh } = engine;
@@ -340,7 +343,17 @@ export default function CandleSurface(props: Props) {
       const i = bars.findIndex((b) => b.start === cursor.bar.start);
       if (i >= 0) scale.setVisibleLogicalRange({ from: i - 18, to: i + 18 });
     }
-    const position = () => chart.setCrosshairPosition(cursor.price, stamp, series);
+    // Keep the exact selected tick. The native label converts the rounded
+    // pixel coordinate back to price, which can differ by several ticks.
+    const position = () => {
+      chart.setCrosshairPosition(cursor.price, stamp, series);
+      const px = series.priceToCoordinate(cursor.price);
+      if (px !== null)
+        ref.current?.style.setProperty(
+          "--cursor-y",
+          Math.max(12, Math.min(chart.panes()[0].getHeight() - 12, px)) + "px",
+        );
+    };
     position();
     // Canvas autoscale is resolved on the following frame after a resize.
     const frame = requestAnimationFrame(position);
@@ -350,6 +363,7 @@ export default function CandleSurface(props: Props) {
     <div
       className="trade-canvas"
       ref={ref}
+      data-price={cursor?.price.toFixed(digits)}
       data-ready={!!engine}
       data-base-ui-swipe-ignore
       onPointerDownCapture={(e) => {

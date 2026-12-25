@@ -695,6 +695,7 @@ const server = http.createServer(async (req, res) => {
       if(out)await page.screenshot({path:path.join(out,'cursor.png')});
       await plot.locator('.trade-ohlc button').nth(1).click();
       await expect(plot.locator('output')).toContainText('1.10020');
+      await expect(plot.locator('.trade-canvas')).toHaveAttribute('data-price','1.10020');
       await plot.getByRole('button',{name:/设为止损/}).click();
       await expect(plot).toHaveCount(0);
       await expect(editor.getByLabel('初始止损（必填）')).toHaveValue('1.10020');

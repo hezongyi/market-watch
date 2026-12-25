@@ -272,3 +272,18 @@
 .mobile-controls .trade-view .trade-price button {
   background: var(--surface2);
 }
+.trade-canvas[data-price]::after {
+  content: attr(data-price);
+  position: absolute;
+  z-index: 3;
+  top: var(--cursor-y);
+  right: 0;
+  transform: translateY(-50%);
+  background: var(--text);
+  color: var(--bg);
+  font-weight: 600;
+  font-size: min(.92rem, 15px);
+  padding: 3px 7px;
+  border-radius: 5px 0 0 5px;
+  pointer-events: none;
+}

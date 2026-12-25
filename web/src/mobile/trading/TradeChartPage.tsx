@@ -302,7 +302,7 @@ function ChartBody(p: Props) {
                   levels={levels}
                   digits={digits}
                   points={p.points}
-                  cursor={stale ? undefined : cursor}
+                  cursor={stale || !cursor ? undefined : price ? { ...cursor, price: +price } : cursor}
                   select={select}
                   fail={() => setFailed(true)}
                   clipped={setHidden}
