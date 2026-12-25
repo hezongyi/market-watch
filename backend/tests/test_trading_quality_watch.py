@@ -91,7 +91,17 @@ def authorize(db, acct, pid, step, until):
     db.flush()
 
 
-def test_quality_receipt(database, account_id, monkeypatch, tmp_path):
+@pytest.mark.parametrize("withdraw", ["never", "queued", "in_review", "after_fill"])
+def test_quality_receipt(database, account_id, monkeypatch, tmp_path, withdraw):
+    from alerts.trading import bridge
+
+    def revoke(db):
+        row = db.scalars(
+            select(Preference).where(Preference.key.startswith("oms.candle-quality."))
+        ).one()
+        row.value = {**row.value, "enabled": False}
+        db.flush()
+
     from alerts.composite_series import period
     from alerts.trading import inputs, managed_exit
 
@@ -195,11 +205,47 @@ def test_quality_receipt(database, account_id, monkeypatch, tmp_path):
         management.tick(db, service.account(db, account_id))
         (cmd,) = db.scalars(select(m.Command))
         assert cmd.payload["order_type"] == "sell"
+    if withdraw in {"queued", "in_review"}:
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            before = list(acct.snapshot["orders"])
+            if withdraw == "queued":
+                revoke(db)
+            else:
+
+                def delayed(db, *args):
+                    result = verify(db, *args)
+                    revoke(db)
+                    return result
+
+                monkeypatch.setattr(entry_signal, "verify_source", delayed)
+            assert bridge.dispatch(db, acct, 1) is None
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            management.tick(db, acct)
+            assert not bridge.dispatch(db, acct, 1)
+            (cmd,) = db.scalars(select(m.Command))
+            assert cmd.state == "rejected" and cmd.result["code"] == "QUALITY_DISABLED"
+            assert acct.snapshot["orders"] == before
+            assert len(db.scalars(select(m.Plan)).all()) == 1
+        return
     terminal = MockTerminal(tmp_path / "quality.db", snapshot().model_dump())
     try:
         frame, receipt = roundtrip(database, account_id, terminal)
         assert receipt["state"] == "succeeded"
         assert receipt["evidence"]["order"]["sl"] == frame["payload"]["sl"]
+        if withdraw == "after_fill":
+            with database.begin() as db:
+                revoke(db)
+            with database.begin() as db:
+                acct = service.account(db, account_id)
+                management.tick(db, acct)
+                assert len(db.scalars(select(m.Plan)).all()) == 1
+                (cmd,) = db.scalars(select(m.Command))
+                assert cmd.state == "succeeded"
+                (order,) = acct.snapshot["orders"]
+                assert order["sl"] == frame["payload"]["sl"]
+                assert order["tp"] == frame["payload"]["tp"]
     finally:
         terminal.close()
 
