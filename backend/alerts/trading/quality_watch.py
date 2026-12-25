@@ -82,6 +82,7 @@ def inspect_close(db, step, left, end, at):
         close=str(bar["close"]),
         direction=source.direction,
         basis=proof["basis_hash"],
+        ordinal=proof["ordinal"],
         interval=proof["interval_hash"],
         sparse=proof["sparse"],
         checked_revision=proof["input_revision"],
@@ -180,6 +181,62 @@ def wait_state(previous, reason, left, end, deadline, at, revision):
     )
 
 
+def advance_trend(db, step, checkpoint, left, end, at):
+    """Reuse the verified ordinal only for a non-trigger. Hits always take the full path."""
+    from ..chart_alert_domain import Line, LinePoint, line_value
+    from .candle_quality import BOUNDED, assess, read_quality, source_context
+    from .domain import digest
+    from .entry_signal import confirmed
+    from .managed_exit import candles
+
+    source = step.condition.signal
+    stamp = source.quality
+    if not checkpoint or not source.points or checkpoint["basis"] != stamp.basis_hash:
+        return None
+    context = source_context(db, source, at)
+    if stamp.calendar_hash != digest([source.calendar, context[1], context[3]]):
+        fail("SOURCE_BINDING_CHANGED", "交易日历已变化")
+    if changed_before(
+        db, source, checkpoint["checked_revision"], context[2], checkpoint["observed_at"]
+    ):
+        fail("SOURCE_BINDING_CHANGED", "先前确认柱已修订")
+    rows = candles(db, source, step.intent.symbol, at, 2, before=end)
+    if len(rows) != 2:
+        quality_error("MISSING_PERIOD", left)
+    prior, bar = rows
+    if (bar["start"], bar["end"]) != (left, end) or prior["end"] != checkpoint["observed_at"]:
+        quality_error("MISSING_PERIOD", left)
+    if Decimal(prior["close"]) != Decimal(checkpoint["close"]):
+        fail("SOURCE_BINDING_CHANGED", "前收盘已修订")
+    facts = read_quality(db, source, rows, at, context=context, reconstruct=stamp.policy == BOUNDED)
+    for item in facts.values():
+        result = assess(item, "close", stamp.policy)
+        if not result.allowed:
+            quality_error(result.reason, item.start, item.gaps)
+    points = [
+        LinePoint(time=p.start, index=i, price=Decimal(p.price))
+        for p, i in zip(source.points, (0, stamp.anchor_distance))
+    ]
+    index = checkpoint["ordinal"] + 1
+    level = line_value(Line(kind="trend_line", points=points, extend_right=True), index)
+    if confirmed(
+        bar["close"],
+        level,
+        source.direction,
+        previous=prior["close"],
+        prior_level=checkpoint["threshold"],
+    ):
+        return None
+    return dict(
+        ordinal=index,
+        basis=stamp.basis_hash,
+        checked_revision=context[2],
+        observed_at=end,
+        close=str(bar["close"]),
+        threshold=str(level),
+    )
+
+
 def observe_entry(db, acct, plan, spec, step, started, at, evidence):
     from .candle_capture import capture_period
     from .entry_signal import periods
@@ -220,6 +277,7 @@ def observe_entry(db, acct, plan, spec, step, started, at, evidence):
     ):
         return
     cursor = evidence.get("cursor", started)
+    checkpoint = evidence.get("quality_checkpoint")
     evaluated = evidence.get("evaluated_revision")
     candidate = evidence.get("candidate")
     left, end = evidence.get("pending_bar"), evidence.get("pending_end")
@@ -234,7 +292,15 @@ def observe_entry(db, acct, plan, spec, step, started, at, evidence):
             deadline = min(spec.entry_deadline, end + source.window_minutes * 60000)
             if not started < end < spec.entry_deadline:
                 fail("SOURCE_BINDING_CHANGED", "信号超出批准区间")
-            hit, current = inspect_close(db, step, left, end, at)
+            current = (
+                advance_trend(db, step, checkpoint, left, end, at)
+                if checkpoint and not candidate
+                else None
+            )
+            if current is None:
+                hit, current = inspect_close(db, step, left, end, at)
+            else:
+                hit = False
             if evaluated is not None and changed_before(
                 db, source, evaluated, current["checked_revision"], cursor
             ):
@@ -252,6 +318,7 @@ def observe_entry(db, acct, plan, spec, step, started, at, evidence):
                     signal.update(with_atr(db, source, candidate, at))
                 cursor = end
                 break
+            checkpoint = current if source.points else None
             cursor = end
             left = end = None
         if left is not None and not signal:
@@ -277,6 +344,7 @@ def observe_entry(db, acct, plan, spec, step, started, at, evidence):
             step,
             {
                 **state,
+                "quality_checkpoint": checkpoint,
                 "evaluated_revision": evaluated,
                 "cursor": cursor,
                 "candidate": candidate,
@@ -291,6 +359,7 @@ def observe_entry(db, acct, plan, spec, step, started, at, evidence):
         step,
         dict(
             cursor=cursor,
+            quality_checkpoint=checkpoint,
             evaluated_revision=evaluated,
             pending_bar=None,
             pending_end=None,

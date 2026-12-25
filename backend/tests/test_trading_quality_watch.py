@@ -348,3 +348,37 @@ def test_policy_revoke_and_cross_account(database, account_id):
         row.value = {**row.value, "enabled": False}
         db.flush()
         assert eq.grant(db, acct, "plan", step, 99) is None
+
+
+def test_incremental_ordinal_preserves_weekend(monkeypatch):
+    from alerts.trading import candle_quality, managed_exit
+    from alerts.trading.domain import digest
+
+    ctx = ("private", 0, 8, ({}, {}), 0, 900)
+    source = NS(
+        quality=NS(
+            basis_hash="fixed",
+            calendar_hash=digest(["ny17", 0, ctx[3]]),
+            anchor_distance=2,
+            policy=STRICT,
+        ),
+        direction="below",
+        calendar="ny17",
+        revision_id="r",
+        points=[NS(start=0, price="10"), NS(start=2, price="12")],
+    )
+    step = NS(condition=NS(signal=source), intent=NS(symbol="EURUSD"))
+    checkpoint = dict(
+        ordinal=4, basis="fixed", observed_at=5, threshold="14", close="16", checked_revision=8
+    )
+    rows = [dict(start=4, end=5, close="16"), dict(start=400, end=401, close="16")]
+    monkeypatch.setattr(candle_quality, "source_context", lambda *a: ctx)
+    monkeypatch.setattr(
+        candle_quality,
+        "read_quality",
+        lambda *a, **kw: {i: candle_quality.Facts(i, i + 1, "H4", "A", "OK") for i in [4, 400]},
+    )
+    monkeypatch.setattr(managed_exit, "candles", lambda *a, **kw: rows)
+    assert watch.advance_trend(None, step, checkpoint, 400, 401, 402)["threshold"] == "15.0"
+    rows[-1]["close"] = "14"
+    assert watch.advance_trend(None, step, checkpoint, 400, 401, 402) is None

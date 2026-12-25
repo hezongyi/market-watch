@@ -190,6 +190,7 @@ def check_interval(db, source, bars, at, policy, *, latest=True):
         basis_hash=geometry,
         sparse=len(sparse),
         input_revision=ctx[2],
+        ordinal=len(starts) - 1,
         interval_hash=digest([starts, sparse]),
     )
 
