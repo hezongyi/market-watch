@@ -219,9 +219,18 @@ def main():
         as_of=timestamp(args["as_of"]),
         policy=args["policy"],
     )
-    report = (
-        list(replay_versions(data, **params)) if isinstance(data, list) else replay(data, **params)
-    )
+    if isinstance(data, dict) and "versions" in data:
+        if __package__:
+            from .oms_quality_timeline import timeline
+        else:
+            from oms_quality_timeline import timeline
+        report = timeline(data, **params)
+    else:
+        report = (
+            list(replay_versions(data, **params))
+            if isinstance(data, list)
+            else replay(data, **params)
+        )
     Path(args["output"]).write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
 
 
