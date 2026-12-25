@@ -104,10 +104,18 @@ def timeline_export(db, acct, report, rule):
     from alerts.live_window import lower_bound
     from alerts.trading.candle_quality import source_context
     from alerts.trading.managed_exit import scheduled_bars
-    from alerts.trading.models import Event
+    from alerts.trading.models import Event, Revision
     from alerts.trading.schemas import PriceSignal
 
-    signal = PriceSignal.model_validate(rule["signal"])
+    version = db.get(Revision, (rule["plan_id"], rule["version"]))
+    if not version or version.account_id != acct.id or version.approved_at is None:
+        raise ValueError("approved account revision required")
+    step = next((s for s in version.spec["steps"] if s["id"] == rule["step_id"]), None)
+    if not step or step["intent"]["symbol"] != rule["symbol"]:
+        raise ValueError("missing approved signal")
+    signal = PriceSignal.model_validate(step["condition"]["signal"])
+    if PriceSignal.model_validate(rule["signal"]) != signal:
+        raise ValueError("rule differs from approved signal")
     at = report["as_of"]
     if (
         signal.basis != "trend"
@@ -168,7 +176,7 @@ def timeline_export(db, acct, report, rule):
         if (
             type(value) is not int
             or not 0 <= value <= report["input_revision"]
-            or facts.get("direction") != signal.direction
+            or facts.get("direction", signal.direction) != signal.direction
             or payload["checked_at"] > at
         ):
             raise ValueError("missing decision evidence")
@@ -180,7 +188,7 @@ def timeline_export(db, acct, report, rule):
         for k in ("symbol", "version", "tick_size", "tick_value", "lot_min", "lot_step")
     }
     safe = {k: rule[k] for k in ("started", "deadline", "symbol", "lot_cap", "stop", "budget_usd")}
-    safe.update(signal=signal.model_dump(mode="json"), contract=contract)
+    safe.update(signal=signal.model_dump(mode="json", exclude={"quality"}), contract=contract)
     result = dict(
         rule=safe,
         calendar_hash=calendar_hash,
@@ -217,6 +225,27 @@ def timeline_export(db, acct, report, rule):
             )
             if page["pending"]:
                 raise ValueError("unavailable period artifacts")
+            sparse = [r for r in page["bars"] if r["end"] <= stamp and not r.get("complete")]
+            minutes = {}
+            if sparse:
+                from alerts.trading.candle_quality import read_quality
+                from sqlalchemy import func
+
+                latest = db.scalar(
+                    select(func.max(CompositeMinuteInput.start)).where(
+                        CompositeMinuteInput.revision_id == signal.revision_id,
+                        CompositeMinuteInput.input_revision <= value,
+                    )
+                )
+                watermark = seam if latest is None else latest + 60000
+                read_quality(
+                    db,
+                    signal,
+                    sparse,
+                    stamp,
+                    context=(scope, seam, value, profiles, start, watermark),
+                    minute_evidence=minutes,
+                )
             for row in page["bars"]:
                 if row["end"] > stamp:
                     continue
@@ -246,6 +275,8 @@ def timeline_export(db, acct, report, rule):
                         )
                     }
                 )
+                if row["start"] in minutes:
+                    bars[-1]["minutes"] = minutes[row["start"]]
             if not page["has_more"]:
                 break
             if not page["next_before"] or page["next_before"] >= before:

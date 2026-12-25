@@ -258,9 +258,19 @@ def test_decision_export_roundtrip(monkeypatch):
         "step_id": "entry",
         "checked_at": stamp,
         "close_at": 21 * HOUR,
-        "evidence": dict(direction="below", checked_revision=1),
+        "evidence": dict(checked_revision=1),
     }
-    db = NS(scalars=lambda q: [NS(payload=payload)], scalar=lambda q: stamp - 1)
+    source["quality"] = dict(policy="confirmed_gaps_v1", plan_id="private", policy_hash="test")
+    approved = NS(
+        account_id="private-account",
+        approved_at=1,
+        spec={
+            "steps": [dict(id="entry", intent={"symbol": "EURUSD"}, condition={"signal": source})]
+        },
+    )
+    db = NS(
+        get=lambda *a: approved, scalars=lambda q: [NS(payload=payload)], scalar=lambda q: stamp - 1
+    )
     monkeypatch.setattr(
         candle_quality, "source_context", lambda *a: ("workspace:default", 0, 1, ({}, {}), 0, stamp)
     )

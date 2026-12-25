@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 lab="oms-test-$(openssl rand -hex 6)"
 tmp=$(mktemp -d)
 chmod 700 "$tmp"
-trap 'docker rm -f "$lab-worker" "$lab-gw" "$lab-pg" >/dev/null 2>&1 || true; docker network rm "$lab" >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
+trap 'docker rm -f "$lab-tls" "$lab-worker" "$lab-gw" "$lab-pg" >/dev/null 2>&1 || true; docker network rm "$lab" >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
 docker network create --internal "$lab" >/dev/null
 export POSTGRES_PASSWORD=$(openssl rand -hex 16)
 docker run -d --network "$lab" --network-alias db --name "$lab-pg" --tmpfs /var/lib/postgresql/data:size=512m -e POSTGRES_PASSWORD -e POSTGRES_DB=oms_lab_test postgres:14.24-bookworm >/dev/null
@@ -42,9 +42,13 @@ with transaction() as db:
 PY
 ) | docker run --rm -i "${args[@]}" "$image" python -
 openssl req -x509 -nodes -newkey rsa:2048 -days 1 -keyout "$tmp/key" -out "$tmp/cert" -subj /CN=gateway -addext subjectAltName=DNS:gateway 2>/dev/null
-chmod 644 "$tmp/cert" "$tmp/key"
+chmod 644 "$tmp/cert"
+python deploy/ubuntu/oms_gateway.py --account "$aid" --output "$tmp/gateway"
 docker run -d "${args[@]}" --name "$lab-worker" --memory=512m --cpus=0.5 "$image" python -m alerts.runtime --profile trading >/dev/null
-docker run -d "${args[@]}" --name "$lab-gw" --network-alias gateway -v "$tmp/key:/tmp/key:ro" -v "$tmp/cert:/tmp/cert:ro" "$image" uvicorn alerts.trading.gateway:app --host 0.0.0.0 --port 8443 --ssl-certfile /tmp/cert --ssl-keyfile /tmp/key --no-access-log >/dev/null
+docker run -d "${args[@]}" --name "$lab-gw" --network-alias oms-gateway "$image" uvicorn alerts.trading.gateway:app --host 0.0.0.0 --port 8000 --no-access-log >/dev/null
+docker run -d --network "$lab" --name "$lab-tls" --network-alias gateway \
+  -v "$tmp/key:/certs/key.pem:ro" -v "$tmp/cert:/certs/cert.pem:ro" \
+  -v "$tmp/gateway/gateway-tls.conf:/etc/nginx/conf.d/default.conf:ro" nginx:1.28-alpine >/dev/null
 (cat "$tmp/lab.py"; cat <<'PY'
 from websockets.sync.client import connect
 for _ in range(30):
@@ -56,7 +60,19 @@ for _ in range(30):
     time.sleep(1)
 else:
     raise RuntimeError("missing worker progress")
-with connect(f"wss://gateway:8443/api/trading/bridge/{aid}",ssl=ssl.create_default_context(cafile="/tmp/cert"),
+import http.client
+for _ in range(25):
+    tls=http.client.HTTPSConnection("gateway",context=ssl.create_default_context(cafile="/tmp/cert"),timeout=4)
+    try:
+        tls.request("GET",f"/api/trading/bridge/{aid}")
+        if tls.getresponse().status==404:
+            break
+    finally:
+        tls.close()
+    time.sleep(1)
+else:
+    raise RuntimeError("dedicated route not ready")
+with connect(f"wss://gateway/api/trading/bridge/{aid}",ssl=ssl.create_default_context(cafile="/tmp/cert"),
              additional_headers={"X-Bridge-Token":"fixture"},proxy=None,open_timeout=10) as ws:
     generation=json.loads(ws.recv(timeout=5))["generation"]
     for seq in range(1,101):

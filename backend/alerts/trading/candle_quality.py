@@ -218,7 +218,7 @@ def source_context(db, binding, as_of):
     )
 
 
-def read_quality(db, binding, bars, as_of, *, context=None, reconstruct=True, audit_calendar=False):
+def read_quality(db, binding, bars, as_of, *, context=None, reconstruct=True, audit_calendar=False, minute_evidence=None):
     """Use the same seam and confirmed inputs as composite_series, in bounded batches."""
     from ..calendar_profile import closures_from
     from ..composite_series import period, read_window
@@ -313,7 +313,7 @@ def read_quality(db, binding, bars, as_of, *, context=None, reconstruct=True, au
             result[start] = Facts(start, end, frame, "C", "CALENDAR_UNKNOWN")
             continue
         cached = cache.get(digest(bar))
-        if cached:
+        if cached and minute_evidence is None:
             result[start] = cached
             continue
         if not batches or end - batches[-1][0]["start"] > 4 * 86400000:
@@ -388,5 +388,7 @@ def read_quality(db, binding, bars, as_of, *, context=None, reconstruct=True, au
             result[start] = inspect_bar(
                 bar, frame, as_of, expected=expected, observed=[r["start"] for r in rows]
             )
+            if minute_evidence is not None and result[start].grade in ("A", "B"):
+                minute_evidence[start] = dict(expected=expected, observed=[r["start"] for r in rows])
             cache[digest(bar)] = result[start]
     return result
