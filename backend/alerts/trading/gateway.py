@@ -76,9 +76,9 @@ def bridge_router(*, dedicated=False):
                         repair = True
                 case "m1_result" if dedicated:
                     bridge.fence(acct, generation)
-                    minute_recovery.receive(
-                        db, acct, minute_recovery.Response.model_validate(message["body"]), now_ms()
-                    )
+                    response = minute_recovery.Response.model_validate(message["body"])
+                    if f"{acct.id}:{response.symbol}" in settings.oms_recovery_pairs:
+                        minute_recovery.receive(db, acct, response, now_ms())
                 case "receipt":
                     bridge.receipt(db, acct, generation, s.Receipt.model_validate(message["body"]))
                 case _:
@@ -101,8 +101,10 @@ def bridge_router(*, dedicated=False):
                 )
             )
             repair = (
-                minute_recovery.issue(db, acct, now_ms())
-                if requested and not outgoing and not uncertain
+                minute_recovery.issue(db, acct, now_ms(), allowed=settings.oms_recovery_pairs)
+                if requested and not outgoing and not uncertain and not db.scalar(
+                    select(m.Command.id).where(m.Command.account_id == account_id,
+                                               m.Command.state.in_(ACTIVE)).limit(1))
                 else None
             )
         return outgoing, uncertain, repair

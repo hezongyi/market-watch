@@ -40,7 +40,7 @@ def answer(frame, rows):
 def test_recovery_across_restart(database, interrupted, tmp_path):
     a = interrupted
     with database.begin() as db:
-        f = recovery.issue(db, a, AT)
+        f = recovery.issue(db, a, allowed={"a:EURUSD"}, at=AT)
         assert (f["start"], f["end"]) == (AT - 30 * U, AT - 12 * U)
     terminal = SimpleNamespace(root=tmp_path, identity=a.identity)
     minutes.request(terminal, f, 2)
@@ -57,7 +57,7 @@ def test_recovery_across_restart(database, interrupted, tmp_path):
         tail = db.get(Preference, minute_key(a.id, SYMBOL))
         assert tail.value["rows"] == [bar(i) for i in range(-31, 0)]
         assert db.get(Preference, recovery.key(a.id, SYMBOL)).value["state"] == "received"
-        assert not recovery.issue(db, a, AT + U)
+        assert not recovery.issue(db, a, allowed={"a:EURUSD"}, at=AT + U)
 
 
 def test_empty_is_unverified(database, interrupted):
@@ -65,19 +65,19 @@ def test_empty_is_unverified(database, interrupted):
     for i in range(3):
         with database.begin() as db:
             at = AT + i * U
-            f = recovery.issue(db, a, at)
+            f = recovery.issue(db, a, allowed={"a:EURUSD"}, at=at)
             assert f
             recovery.receive(db, a, answer(f, []), at)
     with database.begin() as db:
         assert db.get(Preference, recovery.key(a.id, SYMBOL)).value["state"] == "unverified"
-        assert not recovery.issue(db, a, AT + 4 * U)
+        assert not recovery.issue(db, a, allowed={"a:EURUSD"}, at=AT + 4 * U)
 
 
 @pytest.mark.parametrize("case", ["old", "live", "late", "outside", "order", "duplicate"])
 def test_no_invalid_merge(database, interrupted, case):
     a = interrupted
     with database.begin() as db:
-        f = recovery.issue(db, a, AT)
+        f = recovery.issue(db, a, allowed={"a:EURUSD"}, at=AT)
         rows = [bar(-30)]
         if case == "old":
             a.generation += 1
@@ -94,3 +94,15 @@ def test_no_invalid_merge(database, interrupted, case):
         with pytest.raises(CapabilityError):
             recovery.receive(db, a, answer(f, rows), AT)
         assert len(db.get(Preference, minute_key(a.id, SYMBOL)).value["rows"]) == 13
+
+def test_monday_recovery_skips_uncertain_weekend(database, interrupted):
+    monday = 1700438400000
+    with database.begin() as db:
+        item = db.get(Preference, recovery.key("a", SYMBOL))
+        item.value = dict(state="pending", start=monday-2*86400000, through=monday+48*U,
+                          attempts=0, next_at=monday)
+        db.flush()
+        assert not recovery.issue(db, interrupted, monday+60*U, allowed={"b:EURUSD"})
+        frame = recovery.issue(db, interrupted, monday+60*U, allowed={"a:EURUSD"})
+        assert frame["start"] == monday and frame["end"] == monday+48*U
+        assert item.value["unresolved"] == 2880

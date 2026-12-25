@@ -57,12 +57,15 @@ def sync(db, acct, generation, snapshot):
     if minutes:
         batches["BTCUSD"] = minutes
     if batches and "dukascopy" in acct.identity["broker"].lower() and incoming["broker_online"]:
+        from ..config import settings
         from .btc_feed import save_minutes
 
         for symbol, rows in batches.items():
             if symbol in incoming["quotes"]:
                 save_minutes(db, acct.id, rows, incoming["captured_at"], symbol,
-                             recover=acct.identity["environment"] == "demo")
+                             recover=acct.identity["environment"] == "demo" and
+                             acct.id in settings.oms_gateway_accounts and
+                             f"{acct.id}:{symbol}" in settings.oms_recovery_pairs)
     # Floating profit changes every tick. Reconcile only structural/snapshot coverage changes.
     def inventory(snap):
         return [(o["ticket"], o.get("open_time") or o["broker_time"], o.get("comment"),

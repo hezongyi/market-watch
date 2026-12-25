@@ -48,18 +48,32 @@ def schedule(db, account, symbol, previous, rows, at):
         db.add(Preference(key=ident, value=values))
 
 
-def issue(db, acct, at):
+def issue(db, acct, at, *, allowed):
     if acct.identity["environment"] != "demo" or not acct.snapshot.get("broker_online"):
         return
-    keys = {key(acct.id, s): s for s in SYMBOLS}
+    keys = {key(acct.id, s): s for s in SYMBOLS if f"{acct.id}:{s}" in allowed}
+    if not keys:
+        return
     rows = list(db.scalars(select(Preference).where(Preference.key.in_(keys))))
     for item in sorted(rows, key=lambda r: (r.value["next_at"], r.key)):
         v = item.value
         if v["state"] != "pending" or v["next_at"] > at:
             continue
-        if v["start"] < at - 3 * 86400000 or v["attempts"] >= 3:
-            item.value = {**v, "state": "outside_window" if v["attempts"] < 3 else "unverified"}
-            continue
+        # A timed-out page must not consume the remaining recovery window.
+        # EA refuses to extrapolate broker time across a UTC weekend.
+        day = 86400000
+        weekday = (at // day + 3) % 7
+        floor = max(((at - 3 * day + MINUTE - 1) // MINUTE) * MINUTE,
+                    (at // day - weekday) * day)
+        resume = max(floor, v["end"] if v["attempts"] >= 3 else v["start"])
+        if resume > v["start"]:
+            skipped = min(resume, v["through"]) - v["start"]
+            v = {**v, "start": v["start"] + skipped, "attempts": 0,
+                 "unresolved": v.get("unresolved", 0) + skipped // MINUTE, "request_id": None}
+            item.value = v
+            if resume >= v["through"]:
+                item.value = {**v, "state": "unverified"}
+                continue
         end = min(v["through"], v["start"] + PAGE)
         token = uid()
         item.value = {
