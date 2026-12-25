@@ -95,3 +95,180 @@ def inventory(db, rev, history, identity, at, *, include=False):
         if include:
             report.setdefault("journal", []).append(item)
     return report
+
+
+def timeline_export(db, acct, report, rule):
+    """Project recorded Demo evaluations, never interpolate unobserved decisions."""
+    from alerts.composite_chart import chart_page
+    from alerts.composite_series import period
+    from alerts.live_window import lower_bound
+    from alerts.trading.candle_quality import source_context
+    from alerts.trading.managed_exit import scheduled_bars
+    from alerts.trading.models import Event
+    from alerts.trading.schemas import PriceSignal
+
+    signal = PriceSignal.model_validate(rule["signal"])
+    at = report["as_of"]
+    if (
+        signal.basis != "trend"
+        or signal.revision_id != report["revision"]
+        or signal.history_version_id != report["history"]
+        or rule["symbol"] != report["symbol"]
+        or not report["published_at"] <= rule["started"] < rule["deadline"] <= at
+    ):
+        raise ValueError("only matching, elapsed trend windows with published history")
+    scope, seam, _, profiles, start, _ = source_context(db, signal, at)
+    if scope != "workspace:default":
+        raise ValueError("unexpected scope")
+    frame = signal.timeframe
+    origin = period(start, frame, signal.calendar)[0]
+    calendar_hash = digest([signal.calendar, seam, profiles])
+    schedule = []
+    closed = []
+    cursor = origin
+    while cursor < rule["deadline"]:
+        left, right = period(cursor, frame, signal.calendar)
+        if right <= cursor or len(schedule) + len(closed) >= 100000:
+            raise ValueError("invalid or oversized period range")
+        schedule.append((left, right))
+        cursor = right
+    trading = set(scheduled_bars(db, signal, origin, cursor))
+    closed = [pair for pair in schedule if pair not in trading]
+    if not trading or min(trading)[0] != origin:
+        raise ValueError("missing ATR origin")
+    points = [p.model_dump(mode="json") for p in signal.points]
+    proof = select(Event).where(
+        Event.account_id == acct.id,
+        Event.plan_id == rule["plan_id"],
+        Event.kind == "market_close_checked",
+        Event.observed_at <= at,
+    )
+    observations = []
+    for ev in db.scalars(proof):
+        payload = ev.payload
+        if (payload["version"], payload["step_id"]) != (rule["version"], rule["step_id"]):
+            continue
+        if (
+            payload["points"] != points
+            or payload["symbol"] != rule["symbol"]
+            or any(
+                payload[k] != getattr(signal, k)
+                for k in (
+                    "timeframe",
+                    "revision_id",
+                    "history_version_id",
+                    "mapping_id",
+                    "calendar",
+                )
+            )
+        ):
+            raise ValueError("decision binding mismatch")
+        facts = payload["evidence"]
+        value = facts.get("checked_revision", facts.get("input_revision"))
+        if (
+            type(value) is not int
+            or not 0 <= value <= report["input_revision"]
+            or facts.get("direction") != signal.direction
+            or payload["checked_at"] > at
+        ):
+            raise ValueError("missing decision evidence")
+        observations.append((payload["checked_at"], value, payload["close_at"]))
+    if not observations or len(observations) > 512:
+        raise ValueError("no bounded decision history; use static coverage only")
+    contract = {
+        k: rule["contract"][k]
+        for k in ("symbol", "version", "tick_size", "tick_value", "lot_min", "lot_step")
+    }
+    safe = {k: rule[k] for k in ("started", "deadline", "symbol", "lot_cap", "stop", "budget_usd")}
+    safe.update(signal=signal.model_dump(mode="json"), contract=contract)
+    result = dict(
+        rule=safe,
+        calendar_hash=calendar_hash,
+        atr_origin=origin,
+        scheduled_periods=sorted(trading),
+        closed_periods=closed,
+        versions=[],
+        visibility="recorded_decision_inputs",
+        chain=report["archive"]["chain"],
+    )
+    for stamp, value in sorted({(t, v) for t, v, _ in observations}):
+        if value:
+            created = db.scalar(
+                select(CompositeInputEvent.created_at).where(
+                    CompositeInputEvent.revision_id == signal.revision_id,
+                    CompositeInputEvent.input_revision == value,
+                )
+            )
+            if created is None or created > stamp:
+                raise ValueError("input not visible at decision")
+        before = min(stamp, rule["deadline"])
+        bars = []
+        while before > origin:
+            page = chart_page(
+                db,
+                signal.composite_id,
+                frame,
+                before=before,
+                count=512,
+                now=stamp,
+                revision_id=signal.revision_id,
+                input_revision=value,
+                retained=seam < lower_bound(stamp),
+            )
+            if page["pending"]:
+                raise ValueError("unavailable period artifacts")
+            for row in page["bars"]:
+                if row["end"] > stamp:
+                    continue
+                if (row["start"], row["end"]) not in trading:
+                    raise ValueError("unexpected observation in closed period")
+                bars.append(
+                    {
+                        k: v
+                        for k, v in row.items()
+                        if k
+                        in (
+                            "start",
+                            "end",
+                            "open",
+                            "high",
+                            "low",
+                            "close",
+                            "complete",
+                            "source_confirmed",
+                            "time_closed",
+                            "coverage_complete",
+                            "gap_before",
+                            "session_conflict",
+                            "observed_minutes",
+                            "composite_revision_id",
+                            "input_revision",
+                        )
+                    }
+                )
+            if not page["has_more"]:
+                break
+            if not page["next_before"] or page["next_before"] >= before:
+                raise ValueError("history page did not advance")
+            before = page["next_before"]
+        result["versions"].append(
+            dict(
+                visible_at=stamp,
+                input_revision=value,
+                calendar_hash=calendar_hash,
+                symbol=rule["symbol"],
+                bars=sorted(bars, key=lambda x: x["start"]),
+                **{
+                    k: getattr(signal, k)
+                    for k in (
+                        "composite_id",
+                        "revision_id",
+                        "history_version_id",
+                        "mapping_id",
+                        "timeframe",
+                        "calendar",
+                    )
+                },
+            )
+        )
+    return result

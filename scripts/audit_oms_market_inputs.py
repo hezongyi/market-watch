@@ -278,6 +278,14 @@ def run(args):
             candidate,
             include=args.include_journal,
         )
+        if args.timeline_rule:
+            if __package__:
+                from .oms_input_archive import timeline_export
+            else:
+                from oms_input_archive import timeline_export
+            report = timeline_export(
+                db, matches[0], report, json.loads(args.timeline_rule.read_text())
+            )
         db.rollback()
     return report
 
@@ -291,6 +299,7 @@ if __name__ == "__main__":
     p.add_argument("--bars", type=int, default=30)
     p.add_argument("--as-of", type=cutoff)
     p.add_argument("--candidate", type=Path)
+    p.add_argument("--timeline-rule", type=Path)
     p.add_argument("--include-journal", action="store_true")
     p.add_argument("--output", type=Path)
     args = p.parse_args()

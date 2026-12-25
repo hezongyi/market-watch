@@ -236,3 +236,50 @@ def test_same_revision_cannot_rewrite_a_published_bar():
         row["input_revision"] = 1
     second["bars"][0]["high"] = "103"
     assert timeline(data, **params)["status"] == "SOURCE_BINDING_CHANGED"
+
+
+def test_decision_export_roundtrip(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from alerts import composite_chart
+    from alerts.trading import candle_quality, managed_exit
+
+    from scripts.oms_input_archive import timeline_export
+
+    data, params = archive()
+    rule = dict(data["rule"], plan_id="private", version=1, step_id="entry")
+    source = rule["signal"]
+    page = data["versions"][0]
+    stamp = page["visible_at"]
+    payload = {
+        **source,
+        "symbol": "EURUSD",
+        "version": 1,
+        "step_id": "entry",
+        "checked_at": stamp,
+        "close_at": 21 * HOUR,
+        "evidence": dict(direction="below", checked_revision=1),
+    }
+    db = NS(scalars=lambda q: [NS(payload=payload)], scalar=lambda q: stamp - 1)
+    monkeypatch.setattr(
+        candle_quality, "source_context", lambda *a: ("workspace:default", 0, 1, ({}, {}), 0, stamp)
+    )
+    monkeypatch.setattr(managed_exit, "scheduled_bars", lambda *a: data["scheduled_periods"])
+    monkeypatch.setattr(
+        composite_chart, "chart_page", lambda *a, **k: dict(page, pending=[], has_more=False)
+    )
+    report = dict(
+        as_of=params["as_of"],
+        revision="r",
+        history="h",
+        symbol="EURUSD",
+        published_at=0,
+        input_revision=1,
+        archive={"chain": "fixture"},
+    )
+    result = timeline_export(db, NS(id="private-account"), report, rule)
+    assert "private" not in str(result)
+    assert timeline(result, **params)["status"] == "INPUTS_READY"
+    db.scalar = lambda q: stamp + 1
+    with pytest.raises(ValueError, match="not visible"):
+        timeline_export(db, NS(id="private-account"), report, rule)
