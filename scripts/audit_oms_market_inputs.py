@@ -71,16 +71,20 @@ def missing_period(binding, bars, at, ctx):
     from alerts.domain import calendar_from, scheduled_open
     from alerts.storage import instant
 
-    calendars = [(calendar_from(binding.calendar, p, explicit=True), closures_from(p))
-                 for p in ctx[3]]
+    calendars = [
+        (calendar_from(binding.calendar, p, explicit=True), closures_from(p)) for p in ctx[3]
+    ]
     cutoff = period(at, binding.timeframe, binding.calendar)[0]
     for index, bar in enumerate(bars):
-        end = bars[index+1].start if index+1 < len(bars) else cutoff
+        end = bars[index + 1].start if index + 1 < len(bars) else cutoff
         for minute in range(bar.end, end, 60000):
             cal, closures = calendars[int(minute >= ctx[1])]
             stamp = instant(minute)
-            if (not cal.session or not cal.session.reviewed_start <= stamp < cal.session.reviewed_end
-                    or scheduled_open(stamp, cal, closures=closures)):
+            if (
+                not cal.session
+                or not cal.session.reviewed_start <= stamp < cal.session.reviewed_end
+                or scheduled_open(stamp, cal, closures=closures)
+            ):
                 return bar.end
     return None
 
@@ -94,7 +98,9 @@ def summarize(facts, binding, at, ctx):
         strict_close=sum(assess(f, "close", STRICT).allowed for f in bars),
         bounded_close=sum(assess(f, "close", BOUNDED).allowed for f in bars),
         missing_or_unverified_after=missing,
-        last_15_all_a=missing is None and len(bars) >= 15 and all(assess(f, "atr", STRICT).allowed for f in bars[-15:]),
+        last_15_all_a=missing is None
+        and len(bars) >= 15
+        and all(assess(f, "atr", STRICT).allowed for f in bars[-15:]),
         bars=[
             dict(
                 start=f.start,
@@ -109,7 +115,7 @@ def summarize(facts, binding, at, ctx):
     )
 
 
-def audit(db, acct, symbol, frames, at, count, candidate=None):
+def audit(db, acct, symbol, frames, at, count, candidate=None, *, include=False):
     from alerts.calendar_profile import Profile
 
     rev, h, identities = binding_at(db, acct, symbol, at)
@@ -164,6 +170,11 @@ def audit(db, acct, symbol, frames, at, count, candidate=None):
         ),
         frames={},
     )
+    if __package__:
+        from .oms_input_archive import inventory
+    else:
+        from oms_input_archive import inventory
+    result["archive"] = inventory(db, rev, h, identities[1], at, include=include)
     for frame in frames:
         binding = SimpleNamespace(
             revision_id=rev.id,
@@ -199,12 +210,18 @@ def audit(db, acct, symbol, frames, at, count, candidate=None):
             now=at,
         )
         rows = [b for b in page["bars"] if b["end"] <= at][-count:]
-        data = {"baseline": summarize(read_quality(db, binding, rows, at, context=ctx), binding, at, ctx)}
+        data = {
+            "baseline": summarize(
+                read_quality(db, binding, rows, at, context=ctx), binding, at, ctx
+            )
+        }
         if candidate:
             shadow = (*ctx[:3], candidate, *ctx[4:])
             data["candidate"] = summarize(
                 read_quality(db, binding, rows, at, context=shadow, audit_calendar=True),
-                binding, at, shadow
+                binding,
+                at,
+                shadow,
             )
         result["frames"][frame] = data
     return result
@@ -251,6 +268,7 @@ def run(args):
             now if args.as_of is None else args.as_of,
             args.bars,
             candidate,
+            include=args.include_journal,
         )
         db.rollback()
     return report
@@ -265,6 +283,7 @@ if __name__ == "__main__":
     p.add_argument("--bars", type=int, default=30)
     p.add_argument("--as-of", type=cutoff)
     p.add_argument("--candidate", type=Path)
+    p.add_argument("--include-journal", action="store_true")
     p.add_argument("--output", type=Path)
     args = p.parse_args()
     output = json.dumps(run(args), indent=2, sort_keys=True) + "\n"
