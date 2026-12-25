@@ -224,8 +224,8 @@ export default function CandleSurface(props: Props) {
       },
       timeScale: { tickMarkFormatter: (t: Time) => displayLocalTime(millis(t)).slice(-11) },
       crosshair: {
-        vertLine: { color: color("muted") },
-        horzLine: { color: color("muted"), labelVisible: !cursor },
+        vertLine: { color: color("muted"), visible: !!cursor, labelVisible: !!cursor },
+        horzLine: { color: color("muted"), visible: !!cursor, labelVisible: false },
       },
     });
     const priceFormat = { type: "price" as const, precision: digits, minMove: 10 ** -digits };
