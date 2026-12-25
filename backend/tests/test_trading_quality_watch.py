@@ -93,6 +93,9 @@ def authorize(db, acct, pid, step, until):
 
 @pytest.mark.parametrize("withdraw", ["never", "queued", "in_review", "after_fill"])
 def test_quality_receipt(database, account_id, monkeypatch, tmp_path, withdraw):
+    from alerts.config import settings
+
+    monkeypatch.setattr(settings, "oms_compute_pairs", frozenset([f"{account_id}:EURUSD"]))
     from alerts.trading import bridge
 
     def revoke(db):
@@ -205,6 +208,9 @@ def test_quality_receipt(database, account_id, monkeypatch, tmp_path, withdraw):
         management.tick(db, service.account(db, account_id))
         (cmd,) = db.scalars(select(m.Command))
         assert cmd.payload["order_type"] == "sell"
+        decision = db.scalars(select(m.Event).where(m.Event.kind == "market_close_checked")).one()
+        assert decision.payload["outcome"] == "hit"
+        assert decision.payload["evidence"]["threshold"]
     if withdraw in {"queued", "in_review"}:
         with database.begin() as db:
             acct = service.account(db, account_id)

@@ -92,9 +92,10 @@ def event(db, acct, kind, payload, *, plan_id=None, command_id=None, key=None, o
                  plan_id=plan_id, command_id=command_id)
     results = {"handoff_completed": "模拟持仓已转交", "plan_completed": "模拟计划已平仓", "broker_entry_filled": "模拟挂单已成交",
                "plan_expired": "模拟计划已到期", "capture_protected": "模拟持仓保护已确认"}
-    if kind in results or kind in {"command_succeeded", "command_rejected", "command_unknown", "management_blocked", "protection_changed", "broker_action_blocked"}:
+    results["market_rule_recovered"] = "行情已恢复，计划已重新评估"
+    if kind in results or kind in {"market_rule_blocked", "command_succeeded", "command_rejected", "command_unknown", "management_blocked", "protection_changed", "broker_action_blocked"}:
         from ..storage import Notification, Outbox
-        labels = {**results, "command_succeeded": "券商已确认模拟交易", "command_rejected": "模拟交易已拒绝",
+        labels = {**results, "market_rule_blocked": "行情缺口影响计划，请核对值守记录", "command_succeeded": "券商已确认模拟交易", "command_rejected": "模拟交易已拒绝",
                   "command_unknown": "模拟交易结果未知，请用 MT4 核对", "management_blocked": "模拟计划管理已停止",
                   "protection_changed": "券商保护与计划不一致，已暂停新增入场",
                   "broker_action_blocked": "计划的券商操作受阻，请核对持仓或挂单"}
@@ -376,8 +377,8 @@ def set_execution(db, acct, q, *, require_ready=True):
 
 def check_terminal(db, acct, revision, symbol):
     from ..market_contracts import DatasetIdentity
-    from .market_binding import belongs, candidates, selected
     from ..storage import MarketDataset, RealtimeMapping
+    from .market_binding import belongs, candidates, selected
 
     target = db.get(MarketDataset, db.get(RealtimeMapping, revision.mapping_id).target_dataset_id)
     if target.identity["source"] == "mt4":
