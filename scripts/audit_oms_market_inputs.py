@@ -97,6 +97,7 @@ def summarize(facts, binding, at, ctx):
         reasons=Counter(f.reason for f in bars),
         strict_close=sum(assess(f, "close", STRICT).allowed for f in bars),
         bounded_close=sum(assess(f, "close", BOUNDED).allowed for f in bars),
+        first_unverified_period=missing_period(binding, bars, at, ctx),
         missing_or_unverified_after=missing,
         last_15_all_a=missing is None
         and len(bars) >= 15
@@ -200,11 +201,18 @@ def audit(db, acct, symbol, frames, at, count, candidate=None, *, include=False)
                 for p in ctx[3]
             ],
         )
+        from alerts.live_window import lower_bound
+        from alerts.trading.references import pinned
+
+        outside = rev.seam < lower_bound(at)
+        if outside and rev.id not in pinned(db):
+            raise ValueError("outside available tail without a retained plan")
         page = chart_page(
             db,
             rev.composite_id,
             frame,
             count=count + 1,
+            retained=outside,
             revision_id=rev.id,
             input_revision=ctx[2],
             now=at,

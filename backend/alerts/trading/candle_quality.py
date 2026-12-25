@@ -293,7 +293,7 @@ def read_quality(db, binding, bars, as_of, *, context=None, reconstruct=True, au
             result[start] = Facts(start, end, frame, "C", "UNCONFIRMED")
             continue
         if audit_calendar:
-            bar = dict(bar, complete=False, coverage_complete=False)
+            bar = dict(bar, complete=False, coverage_complete=False, session_conflict=False)
         facts = inspect_bar(bar, frame, as_of)
         result[start] = facts
         if not reconstruct or facts.reason != "EVIDENCE_MISSING":
@@ -359,8 +359,8 @@ def read_quality(db, binding, bars, as_of, *, context=None, reconstruct=True, au
             if not rows or any(
                 inspect_bar(r, frame, as_of).reason == "INVALID_OHLC"
                 or not r["source_confirmed"]
-                or not r["complete"]
-                or r.get("session_conflict")
+                or (not r["complete"] and not (audit_calendar and r.get("session_conflict")))
+                or (not audit_calendar and r.get("session_conflict"))
                 or r["end"] != r["start"] + MINUTE
                 for r in rows
             ):

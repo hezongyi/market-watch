@@ -66,7 +66,7 @@ def targets(db, pairs):
     return sorted(result)
 
 
-def enqueue(db, job):
+def enqueue(db, job, *, reserved=False):
     from ..publication_wakeup import OMS_CHANNEL, notify
     from ..source_history_store import _insert
 
@@ -74,7 +74,7 @@ def enqueue(db, job):
     if db.get(Preference, key) is None:
         db.execute(
             _insert(db)(Preference)
-            .values(key=key, value={"requested": now_ms()})
+            .values(key=key, value={"requested": now_ms(), "reserved": reserved})
             .on_conflict_do_nothing(index_elements=["key"])
         )
         notify(db, OMS_CHANNEL)
@@ -89,17 +89,60 @@ def requested(db, revision_id, frame, at):
             FixedIndicatorRun.revision_id == revision_id,
             FixedIndicatorRun.timeframe == frame,
             FixedIndicatorRun.target_end <= at,
+            FixedIndicatorRun.status == "pending",
         )
         .order_by(FixedIndicatorRun.target_end, FixedIndicatorRun.input_revision)
         .limit(1)
     ).first()
-    if row:
-        job, marker = row
-        if job.status != "pending":
-            db.delete(marker)
-        else:
-            return job
-    return None
+    return row[0] if row else None
+
+
+def release(db, queue, at):
+    """Retire markers in their own transaction, never roll cleanup back on capacity."""
+    from sqlalchemy import exists, tuple_
+
+    from ..indicator_demands import try_guard
+    from ..storage import IndicatorDemand
+
+    active = {(rid, frame) for _, rid, frame in queue}
+    match = tuple_(FixedIndicatorRun.revision_id, FixedIndicatorRun.timeframe).in_(active)
+    query = (
+        select(Preference, FixedIndicatorRun)
+        .outerjoin(FixedIndicatorRun, Preference.key == "oms.atr." + FixedIndicatorRun.id)
+        .where(
+            Preference.key.startswith("oms.atr."),
+            (FixedIndicatorRun.id.is_(None))
+            | (FixedIndicatorRun.status != "pending")
+            | (
+                ~match
+                & (FixedIndicatorRun.lease_until <= at)
+                & ~exists(
+                    select(IndicatorDemand.id).where(
+                        IndicatorDemand.run_id == FixedIndicatorRun.id,
+                        IndicatorDemand.expires > at,
+                        IndicatorDemand.released.is_(False),
+                    )
+                )
+            ),
+        )
+        .limit(16)
+    )
+    if not try_guard(db):
+        return
+    for marker, job in db.execute(query):
+        if job and job.status == "pending":
+            locked = db.scalar(
+                select(FixedIndicatorRun)
+                .where(FixedIndicatorRun.id == job.id, FixedIndicatorRun.lease_until <= at)
+                .with_for_update(skip_locked=True)
+                .execution_options(populate_existing=True)
+            )
+            if not locked:
+                continue
+            if locked.status == "pending" and marker.value.get("reserved"):
+                locked.status = "standby"
+                locked.lease_token = None
+        db.delete(marker)
 
 
 def advance(revision_id, frame, at):
@@ -135,6 +178,7 @@ def advance(revision_id, frame, at):
         )
         if job.status == "complete":
             return "ready"
+        enqueue(db, job)
         ident = job.id
     worked = fixed_indicators.indicator_tick(ident, trading=True, raise_errors=True)
     return "indicator" if worked else "waiting"
@@ -142,7 +186,7 @@ def advance(revision_id, frame, at):
 
 def run(stop, wake):
     last = None
-    review = 0
+    review = cleanup = 0
     with dedicated_connection():
         while not stop.is_set():
             delay = 1
@@ -155,6 +199,10 @@ def run(stop, wake):
                         maintain(db, settings.oms_demo_baselines, now_ms())
                 with transaction() as db:
                     queue = targets(db, settings.oms_compute_pairs)
+                if now_ms() >= cleanup:
+                    cleanup = now_ms() + 5000
+                    with transaction() as db:
+                        release(db, queue, now_ms())
                 phase = "idle"
                 if queue:
                     last = next((key for key in queue if last is None or key > last), queue[0])

@@ -50,3 +50,41 @@ def test_historical_close_progresses_before_latest(database, monkeypatch):
             if db.get(FixedIndicatorRun, job.id).status == "complete":
                 return
     pytest.fail("pending prior close was starved")
+
+
+def test_release_and_resume_reserved_run(database, monkeypatch):
+    from alerts import fixed_indicators
+    from alerts.observed_indicators import OBSERVED
+    from alerts.storage import CompositePreparation, CompositeRevision
+    from alerts.trading.market_compute import release, requested
+
+    _, rev, seam = populated(database, monkeypatch)
+    with database.begin() as db:
+        page = dict(
+            revision_id=rev,
+            history_version_id=db.get(CompositeRevision, rev).history_version_id,
+            input_revision=db.get(CompositePreparation, rev).input_revision,
+            timeframe="H1",
+        )
+
+        def job(at):
+            return fixed_indicators.request(
+                db,
+                page,
+                {"name": "ATR", "params": {"period": 14}},
+                stamp=at,
+                input_policy=OBSERVED,
+                trading=True,
+            )
+
+        first = job(seam)
+        later = job(seam + 86400000)
+        assert first.id != later.id
+        first.status = "complete"
+        db.flush()
+        assert requested(db, rev, "H1", seam + 86400000).id == later.id
+        release(db, [], seam + 86400000)
+        db.flush()
+        assert later.status == "standby"
+        resumed = job(seam + 86400000)
+        assert resumed.id == later.id and resumed.status == "pending"

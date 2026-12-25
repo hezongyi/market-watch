@@ -163,7 +163,7 @@ def request(db, page, spec, *, stamp=None, input_policy=STRICT, trading=False, n
                     *([dependency_identity] if dependency_identity is not None else [])])
     ident = digest([group, value, target])
     existing = db.get(FixedIndicatorRun, ident)
-    if existing:
+    if existing and existing.status != "standby":
         return existing
     if trading:
         # An append after a closed boundary cannot change that candle. Keep
@@ -188,11 +188,20 @@ def request(db, page, spec, *, stamp=None, input_policy=STRICT, trading=False, n
         guard(db)
     # Another reader may have created this shared run while we waited for the
     # capacity lock. Reuse it even when that insert consumed the final slot.
-    existing = db.get(FixedIndicatorRun, ident)
-    if existing:
+    existing = db.get(FixedIndicatorRun, ident, populate_existing=True)
+    if existing and existing.status != "standby":
         return existing
     if db.scalar(select(func.count()).select_from(FixedIndicatorRun).where(FixedIndicatorRun.status=='pending'))>=MAX_PENDING_RUNS + (4 if trading else 0):
         raise DemandCapacity()
+    if existing:
+        # A released trading-only warmup keeps its cursor and immutable blocks.
+        existing.status = "pending"
+        if trading:
+            from .trading.market_compute import enqueue
+            enqueue(db, existing, reserved=True)
+        existing.next_at = 0
+        db.flush()
+        return existing
     parent, prefix, state = None, origin, engine.checkpoint()
     candidates = db.scalars(select(FixedIndicatorRun).where(FixedIndicatorRun.group_key == group,
         FixedIndicatorRun.input_revision <= value, FixedIndicatorRun.cursor > origin)
@@ -220,7 +229,11 @@ def request(db, page, spec, *, stamp=None, input_policy=STRICT, trading=False, n
     from .publication_wakeup import HISTORY_CHANNEL, notify
 
     notify(db, HISTORY_CHANNEL)
-    return db.get(FixedIndicatorRun, ident)
+    job = db.get(FixedIndicatorRun, ident)
+    if trading:
+        from .trading.market_compute import enqueue
+        enqueue(db, job, reserved=True)
+    return job
 
 
 def _context(db, run):

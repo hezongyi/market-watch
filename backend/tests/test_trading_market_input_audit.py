@@ -24,6 +24,11 @@ def test_never_query_live():
 
 
 def test_pinned_demo(database, monkeypatch):
+    from alerts.storage import now_ms
+    from sqlalchemy import event
+
+    # ready() uses a 1970 market clock while SQL creation timestamps use wall time.
+    monkeypatch.setattr("alerts.live_window.lower_bound", lambda now=None: 0)
     other = ready(database, monkeypatch)
     with database.begin() as db:
         start = db.get(CompositeRevision, other).seam
@@ -46,6 +51,14 @@ def test_pinned_demo(database, monkeypatch):
         db.add(account)
         db.flush()
         c = mt4_continuation.register(db, db.get(MarketDataset, identity().key), account)
+        origin = now_ms() + 5000
+
+        @event.listens_for(db, "before_flush")
+        def publication_clock(session, *args):
+            for row in session.new:
+                if isinstance(row, CompositeInputEvent):
+                    row.created_at = origin + row.input_revision * 1000
+
         for i in range(2):
             price = "1.12345"
             save_minutes(
