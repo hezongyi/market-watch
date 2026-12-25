@@ -67,3 +67,5 @@ or actual chart OnTick. Cached startup/weekend prices retain unknown/stale obser
 - 仅接纳匹配请求的缺失分钟，不覆盖已知输入。空页、超时及无法确认 UTC 偏移的分钟保留未知状态。每轮最多尝试 3 次，间隔 30 秒。不得把补查结果当作交易回执。
 
 部署及回退见[独立值守操作手册](../runbooks/oms-market-data-v3.md)。
+
+补查结果可携带 `reason: "unsynchronized"`，此时 rows 必须为空。报价过期或时钟无法证明时不发送价格。未同步、空页或超时均不能证明休市。重试用尽后仅将本地仍不存在的分钟计入 unresolved，已通过其他路径确认的分钟不重复计缺。

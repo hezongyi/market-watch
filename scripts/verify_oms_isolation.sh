@@ -2,15 +2,15 @@
 # Local development image only. No host ports, shared volumes, or existing accounts.
 set -euo pipefail
 image=${1:?local omsv3 image}
-[[ "$image" =~ ^market-watch-api:omsv3-[a-f0-9]{8}$ ]] || exit 2
+[[ "$image" =~ ^market-watch-api:(omsv3|chart8-r2-oms)-[a-f0-9]{8}$ ]] || exit 2
 cd "$(dirname "$0")/.."
 lab="oms-test-$(openssl rand -hex 6)"
 tmp=$(mktemp -d)
 chmod 700 "$tmp"
-trap 'docker rm -f "$lab-tls" "$lab-worker" "$lab-gw" "$lab-pg" >/dev/null 2>&1 || true; docker network rm "$lab" >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
+trap 'if [[ -n "${fault:-}" ]]; then kill "$fault" 2>/dev/null || true; fi; docker rm -fv "$lab-tls" "$lab-worker" "$lab-gw" "$lab-pg" >/dev/null 2>&1 || true; docker network rm "$lab" >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
 docker network create --internal "$lab" >/dev/null
 export POSTGRES_PASSWORD=$(openssl rand -hex 16)
-docker run -d --network "$lab" --network-alias db --name "$lab-pg" --tmpfs /var/lib/postgresql/data:size=512m -e POSTGRES_PASSWORD -e POSTGRES_DB=oms_lab_test postgres:14.24-bookworm >/dev/null
+docker run -d --network "$lab" --network-alias db --name "$lab-pg" -v /var/lib/postgresql/data -e POSTGRES_PASSWORD -e POSTGRES_DB=oms_lab_test postgres:14.24-bookworm >/dev/null
 for _ in {1..25}; do
   if docker exec "$lab-pg" pg_isready -h 127.0.0.1 -U postgres -d oms_lab_test >/dev/null; then break; fi
   sleep 1
@@ -49,6 +49,25 @@ docker run -d "${args[@]}" --name "$lab-gw" --network-alias oms-gateway "$image"
 docker run -d --network "$lab" --name "$lab-tls" --network-alias gateway \
   -v "$tmp/key:/certs/key.pem:ro" -v "$tmp/cert:/certs/cert.pem:ro" \
   -v "$tmp/gateway/gateway-tls.conf:/etc/nginx/conf.d/default.conf:ro" nginx:1.28-alpine >/dev/null
+mkdir "$tmp/sync"
+chmod 700 "$tmp/sync"
+(
+  for _ in {1..100}; do
+    if [[ -f "$tmp/sync/dispatched" ]]; then
+      docker stop "$lab-pg" >/dev/null
+      sleep 3
+      docker start "$lab-pg" >/dev/null
+      for _ in {1..20}; do docker exec "$lab-pg" pg_isready -h 127.0.0.1 -U postgres -d oms_lab_test >/dev/null && break; sleep 1; done
+      docker exec "$lab-pg" pg_isready -h 127.0.0.1 -U postgres -d oms_lab_test >/dev/null
+      docker start "$lab-worker" >/dev/null
+      touch "$tmp/sync/restored"
+      exit 0
+    fi
+    sleep 1
+  done
+  exit 1
+) &
+fault=$!
 (cat "$tmp/lab.py"; cat <<'PY'
 from websockets.sync.client import connect
 for _ in range(30):
@@ -73,7 +92,7 @@ for _ in range(25):
 else:
     raise RuntimeError("dedicated route not ready")
 with connect(f"wss://gateway/api/trading/bridge/{aid}",ssl=ssl.create_default_context(cafile="/tmp/cert"),
-             additional_headers={"X-Bridge-Token":"fixture"},proxy=None,open_timeout=10) as ws:
+             additional_headers={"X-Bridge-Token":"fixture"},proxy=None,open_timeout=25) as ws:
     generation=json.loads(ws.recv(timeout=5))["generation"]
     for seq in range(1,101):
         sample=snapshot().model_dump()
@@ -89,12 +108,39 @@ with connect(f"wss://gateway/api/trading/bridge/{aid}",ssl=ssl.create_default_co
                sl="1.09000",tp="1.12000",status="position",broker_time="native")
     receipt=dict(command_id=cmd["id"],state="succeeded",evidence=dict(broker_verified=True,
                 intent_hash=digest(cmd["payload"]),order=order))
+# No receipt delivered. Stop the isolated database while the account is disconnected.
+from pathlib import Path
+Path("/sync/dispatched").touch()
+for _ in range(45):
+    if Path("/sync/restored").exists():
+        break
+    time.sleep(1)
+else:
+    raise RuntimeError("isolated PG did not recover")
+time.sleep(21)
+with connect(f"wss://gateway/api/trading/bridge/{aid}",ssl=ssl.create_default_context(cafile="/tmp/cert"),
+             additional_headers={"X-Bridge-Token":"fixture"},proxy=None,open_timeout=25) as ws:
+    before=generation
+    generation=json.loads(ws.recv(timeout=5))["generation"]
+    assert generation==before+1
+    query=json.loads(ws.recv(timeout=5))
+    assert query==dict(type="query_results",command_ids=[cmd["id"]])
+    receipt["evidence"]["journal_recovered"]=True
+    ws.send(json.dumps(dict(type="receipt",body=receipt)))
+    assert json.loads(ws.recv(timeout=5))["for"]=="receipt"
     ws.send(json.dumps(dict(type="receipt",body=receipt)))
     assert json.loads(ws.recv(timeout=5))["for"]=="receipt"
 with transaction() as db:
     assert db.get(m.Command,cmd["id"]).state=="succeeded"
+    recovered=runtime_health.summary(db,runtime_health.TRADING_ROLES)
+    assert len(recovered)==3 and all(x.get("last_success_at",0)>health[i]["last_success_at"] and x["state"] not in ("failed","stale") for i,x in enumerate(recovered)), recovered
     assert db.get(m.Account,aid).generation==generation
+    assert db.query(m.Command).count()==1
+    assert db.query(m.Event).filter_by(kind="command_succeeded").count()==1
+    assert db.query(m.Event).filter_by(kind="command_unknown").count()>=1
     gateway.set_owner(db,aid,dedicated=False)
-    print("PASS synthetic WSS with trading only, 100 frames, receipt, rollback")
+    print("PASS synthetic WSS with trading only, 100 frames, PG restart, lost and duplicate receipt, rollback")
 PY
-) | docker run --rm -i "${args[@]}" -v "$tmp/cert:/tmp/cert:ro" "$image" python -
+) | docker run --rm -i "${args[@]}" --user "$(id -u):$(id -g)" -v "$tmp/cert:/tmp/cert:ro" -v "$tmp/sync:/sync" "$image" python -
+wait "$fault"
+unset fault

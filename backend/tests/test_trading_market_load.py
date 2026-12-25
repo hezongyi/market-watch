@@ -72,6 +72,12 @@ def test_evaluate_pg(pg, monkeypatch):  # noqa: F811
         direction="below",
         base="1.1",
     )
+    from types import SimpleNamespace
+
+    from alerts.config import settings
+    from alerts.trading.market_decisions import record
+
+    monkeypatch.setattr(settings, "oms_compute_pairs", frozenset({f"{acct.id}:EURUSD"}))
     clock = storage.now_ms() + 1
     calls = []
 
@@ -106,7 +112,7 @@ def test_evaluate_pg(pg, monkeypatch):  # noqa: F811
         for i in range(100):
             started = time.monotonic()
             with factory.begin() as db:
-                for _ in range(count):
+                for idx in range(count):
                     _, bar, _, level, _ = evaluate(
                         db,
                         signal,
@@ -118,6 +124,23 @@ def test_evaluate_pg(pg, monkeypatch):  # noqa: F811
                         account_id=acct.id,
                     )
                     assert bar["close"] == "1.12001" and str(level) == "1.1"
+                    # Reuse the fixed price fixture, isolating the event key per sample
+                    # so that all 6100 evaluations pay the actual decision write cost.
+                    step = SimpleNamespace(
+                        id=f"trial-{count}-{i}", intent=SimpleNamespace(symbol="EURUSD")
+                    )
+                    record(
+                        db,
+                        acct,
+                        db.get(m.Plan, str(idx + 1)),
+                        step,
+                        signal,
+                        clock + i,
+                        bar["end"],
+                        clock + 300000,
+                        "no_cross",
+                        {"close": bar["close"], "threshold": str(level)},
+                    )
             durations.append(1000 * (time.monotonic() - started))
         with engine.connect() as conn:
             wal = conn.scalar(
@@ -137,6 +160,12 @@ def test_evaluate_pg(pg, monkeypatch):  # noqa: F811
             flush=True,
         )
         assert sorted(durations)[94] < 2000
+
+    with factory.begin() as db:
+        assert (
+            db.query(m.Event).filter_by(account_id=acct.id, kind="market_close_checked").count()
+            == 6100
+        )
 
     # Concurrent chart reader and two independent Demo accounts. Measure from
     # the snapshot commit through publication and a persisted observation.

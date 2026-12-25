@@ -212,3 +212,47 @@ def test_decision_comparison(basis, close, at, expected):
     assert compare(payload, condition)["comparison"] == "unknown"
     with pytest.raises(ValueError):
         compare(payload, dict(condition, direction="below"))
+
+
+def test_recorded_expiry_does_not_leak_across_approved_versions(database):
+    from alerts.trading.models import Event, Plan, Revision
+
+    from scripts.replay_oms_decisions import replay
+
+    with database.begin() as db:
+        db.add(Account(id="demo", identity={"environment": "demo"}, token_hash="demo"))
+        db.flush()
+        db.add(Plan(id="p", account_id="demo", version=1, approved_version=1, state="expired"))
+        db.flush()
+
+        def approved(version):
+            db.add(
+                Revision(
+                    plan_id="p",
+                    version=version,
+                    account_id="demo",
+                    approved_at=version * 10,
+                    spec={"steps": []},
+                    digest="test",
+                )
+            )
+            db.flush()
+
+        approved(1)
+        db.add(
+            Event(
+                account_id="demo",
+                plan_id="p",
+                observed_at=12,
+                source_key="x",
+                kind="plan_expired",
+                payload={"ticket": "private"},
+            )
+        )
+        db.flush()
+        assert replay(db, "demo", "p", 1) == [{"observed_at": 12, "event": "plan_expired"}]
+        with pytest.raises(ValueError):
+            replay(db, "other", "p", 1)
+        approved(2)
+        assert not replay(db, "demo", "p", 1)
+        assert not replay(db, "demo", "p", 2)

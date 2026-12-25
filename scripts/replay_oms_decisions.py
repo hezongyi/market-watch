@@ -67,6 +67,19 @@ def replay(db, account, plan, version):
         or rev.approved_at is None
     ):
         raise ValueError("approved Demo revision required")
+    # Older expiry events do not carry a version. Attribute them only when
+    # exactly one revision was ever approved, and the expiry followed approval.
+    approvals = list(
+        db.scalars(
+            select(Revision.version)
+            .where(
+                Revision.account_id == account,
+                Revision.plan_id == plan,
+                Revision.approved_at.is_not(None),
+            )
+            .limit(2)
+        )
+    )
     steps = {s["id"]: s for s in rev.spec["steps"]}
     out = []
     for ev in db.scalars(
@@ -119,7 +132,12 @@ def replay(db, account, plan, version):
             cmd = db.get(Command, ev.command_id)
             if cmd and cmd.plan_id == plan and cmd.account_id == account and cmd.version == version:
                 out.append(dict(observed_at=ev.observed_at, event=ev.kind))
-        elif p.get("version") == version:
+        elif p.get("version") == version or (
+            ev.kind == "plan_expired"
+            and "version" not in p
+            and approvals == [version]
+            and ev.observed_at >= rev.approved_at
+        ):
             out.append(dict(observed_at=ev.observed_at, event=ev.kind))
     return out
 

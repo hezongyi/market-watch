@@ -79,3 +79,15 @@ python scripts/replay_oms_candle_quality.py --snapshot "$PRIVATE/timeline.json" 
 - 生成配置后与正在运行的 TLS 配置比较证书路径。手机入口可能使用 /certs-mobile，保留现有证书。逐账户检查 Windows 实际连接目标和任务重启策略。
 - 停止任务后连续检查快照与代次。若任务自动恢复，暂停切换，先安排单账户维护窗口，确认旧连接停止。网关健康先于账户重连，需等到新代次、完整快照和分钟推进再确认恢复。
 - 检查实际 Compose 启动文件与覆盖文件均保留独立网关及兼容镜像，尤其留意并行开发任务替换 API。已切换的账户必须先回到公共入口并对账，才允许移除独立网关。公共 API 不可回退到不检查所有权的版本。
+
+## 6. 核对已记录的决策
+
+从本分支工作树使用只读工具。输入已批准模拟计划及其版本。
+
+```bash
+PYTHONPATH=backend python scripts/replay_oms_decisions.py --account "$DEMO_ID" --plan "$PLAN_ID" --version 1
+```
+
+工具核对已记录的收盘值与阈值，趋势线和均线同时核对前值穿越。match 表示与记录一致，mismatch 需复核批准版本和决策证据，unknown 表示证据不足。执行结果按命令核对版本。旧到期记录没有版本时仅在唯一已批准版本且事件发生于批准之后归属。缺少判断事件时不能把命令成功当作行情质量证明。逐分钟历史重建使用第 5 节工具。
+
+Windows 任务停止后检查该模拟安装目录下 Python 进程的启动时间及父子关系。任务包装进程退出时子进程可能仍在运行。核对终端目录、账户与连接后，仅重启对应的模拟 Agent。查验 minutes.status、minutes.tsv、minutes.json 的时间与代次，避免把上一次结果当作本次成功。先更新 Gateway，再安装支持拒绝回执的 EA，避免旧网关拒收新字段。
