@@ -162,8 +162,10 @@ def publish_minutes(db, state, identity, tail):
     revision_changed = revision != state.recovery_cursor
     latest_end = data[-1][0] + MINUTE if data else 0
     selected_times = set(missing)
-    # Retry a short overlap for new heads and corrections. Older rows are
-    # admitted only when an active composite has not recorded that minute yet.
+    # Corrections can precede the short overlap. Replaying their bounded keys
+    # is idempotent and survives a skipped publication or a worker restart.
+    if revision_changed:
+        selected_times.update(tail.value.get("corrections", []))
     if revision_changed or state.confirmed_end != latest_end:
         selected_times.update(t for t, *_ in data if t >= state.confirmed_end - 5 * MINUTE)
     rows = tuple(MinuteRow(timestamp=t, open=o, high=h, low=low, close=c, complete=True)
@@ -199,7 +201,9 @@ def publish(db, account_id, binding, snap, generation, sequence, state, identity
     event = QuoteEvent(identity=identity, bid=quote["bid"], ask=quote["ask"],
         source_time=quote["observed_at"], received_at=state.received_at, tradeable=True,
         connection_epoch=generation, sequence=sequence)
-    if state.quote.get("source_time") != event.source_time or state.quote.get("connection_epoch") != generation:
+    if (state.quote.get("source_time") != event.source_time
+            or state.quote.get("connection_epoch") != generation
+            or state.quote.get("bid") != event.bid or state.quote.get("ask") != event.ask):
         state.quote = event.model_dump(mode="json")
         state.revision += 1
         accept(db, state, event, stamp=stamp, profile={}, market_session="unknown")
