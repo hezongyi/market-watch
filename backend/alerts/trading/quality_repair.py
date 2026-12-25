@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from ..live_window import lower_bound
 from ..storage import (
+    CompositePreparation,
     CompositeRevision,
     MarketComposite,
     MarketDataset,
@@ -27,7 +28,11 @@ def enqueue(db, source, acct, plan, step, context, at, deadline, revision):
         return None
     start, end = context["gap"]
     bound = db.get(CompositeRevision, source.revision_id)
-    if not bound:
+    if (
+        not bound
+        or bound.composite_id != source.composite_id
+        or bound.mapping_id != source.mapping_id
+    ):
         return "outside_window"
     start = max(start, bound.seam, lower_bound(at))
     start = ((start + 59999) // 60000) * 60000
@@ -38,6 +43,8 @@ def enqueue(db, source, acct, plan, step, context, at, deadline, revision):
     if not target or target.identity.get("source") == "mt4":
         return "terminal_only"
     scope = db.get(MarketComposite, bound.composite_id).permission_scope
+    if scope != "workspace:default" or mapping.permission_scope != scope:
+        return "outside_window"
     key = PREFIX + digest([scope, source.revision_id, start, end])
     # Serialize dedupe using the existing source revision. A failed claim never blocks an entry worker.
     locked = db.scalar(
@@ -51,12 +58,14 @@ def enqueue(db, source, acct, plan, step, context, at, deadline, revision):
     prev = row.value if row else {}
     if prev.get("until", 0) > at and prev.get("status") == "queued":
         return "queued"
+    if prev.get("status") == "claimed" and at - prev["claimed_at"] < 60000:
+        return "queued"
     recent = [e for e in prev.get("attempts", []) if at - e[0] < 3600000]
     used = prev.get("used", 0) if prev.get("input") == revision else 0
-    if len(recent) >= 3 or used >= 2:
-        return "limited"
     if recent and at - recent[-1][0] < 60000:
         return prev.get("status", "limited")
+    if len(recent) >= 3 or used >= 2:
+        return "limited"
     value = dict(
         input=revision,
         used=used + 1,
@@ -109,8 +118,12 @@ def claim(db, at):
     step = PlanSpec.model_validate(rev.spec).steps[0]
     source = step.condition.signal
     state = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
+    prep = db.get(CompositePreparation, v["revision"])
     if not (
-        source
+        prep
+        and prep.input_revision == v["input"]
+        and prep.status == "queried"
+        and source
         and source.quality
         and source.quality.plan_id == plan.id
         and source.revision_id == v["revision"]
@@ -120,7 +133,7 @@ def claim(db, at):
         and grant(db, acct, plan.id, step, at) == source.quality.policy
     ):
         return None
-    row.value = {**v, "status": "claimed"}
+    row.value = {**v, "status": "claimed", "claimed_at": at}
     return row.key, source.composite_id, v
 
 
@@ -145,15 +158,20 @@ def pump():
                 dict(request_id=v["token"], start=v["start"], end=v["end"]),
                 adapter,
             )
-            result = "updated" if report["accepted"] else "unconfirmed"
+            if report["accepted"]:
+                result = "updated" if report["observations"] else "unconfirmed"
         except ValueError:
             result = "limited"
+        except Exception as error:
+            logging.getLogger(__name__).warning(
+                "oms_quality_adapter_failed type=%s", type(error).__name__
+            )
         finally:
             adapter.close()
         with transaction() as db:
             row = db.get(Preference, key, with_for_update=True)
             if row and row.value["token"] == v["token"]:
-                row.value = {**row.value, "status": result}
+                row.value = {**row.value, "status": result, "finished_at": now_ms()}
     except Exception as error:
         logging.getLogger(__name__).warning(
             "oms_quality_recheck_failed type=%s", type(error).__name__

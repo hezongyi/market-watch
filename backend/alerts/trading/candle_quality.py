@@ -138,6 +138,21 @@ def inspect_bar(bar, timeframe, as_of, *, expected=None, observed=None):
     )
 
 
+def verify_session_identity(profile, identity):
+    from ..calendar_profile import session_from
+    from .domain import fail
+
+    try:
+        session = session_from(profile)
+    except ValueError:
+        fail("SOURCE_BINDING_CHANGED", "日历配置不可用")
+    if session and any(
+        getattr(session, k) != identity.get(k)
+        for k in ("source", "channel", "environment", "provider_symbol", "account_scope")
+    ):
+        fail("SOURCE_BINDING_CHANGED", "日历证据与绑定行情来源不一致")
+
+
 def source_context(db, binding, as_of):
     from sqlalchemy import select
 
@@ -173,6 +188,15 @@ def source_context(db, binding, as_of):
     if not history or not inst:
         fail("SOURCE_BINDING_CHANGED", "缺少历史或接续行情日历")
     profiles = (history.manifest.get("calendar_profile", {}), inst.calendar_profile)
+    original = db.get(MarketDataset, history.dataset_id)
+    if (
+        not original
+        or mapping.dataset_id != history.dataset_id
+        or mapping.permission_scope != comp.permission_scope
+    ):
+        fail("SOURCE_BINDING_CHANGED", "历史与接续来源范围不一致")
+    verify_session_identity(profiles[0], original.identity)
+    verify_session_identity(profiles[1], target.identity)
     if not history.published_at or history.published_at > as_of:
         fail("ANALYSIS_INPUT_PENDING", "历史版本尚未发布")
     if prep.input_revision:

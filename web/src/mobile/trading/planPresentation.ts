@@ -130,7 +130,7 @@ export function planPresentation(p:Plan):Presentation {
   const group=w.group==="processing"?"attention":w.group==="watching"?"watch":"ended";
   if(w.quality){
     const q=w.quality;
-    const detail=[q.message,q.bar_start && "涉及 "+qualityTime(q.bar_start,true),q.checked_at && "上次核验 "+qualityTime(q.checked_at,true),q.next_check && "再检查 "+qualityTime(q.next_check,true),q.repair && ({queued:"补查排队中",updated:"已补查",terminal_only:"等待原终端补齐",outside_window:"超出补查范围",limited:"补查已达上限",unconfirmed:"补查未确认"} as Record<string,string>)[q.repair]].filter(Boolean).join(" · ");
+    const detail=[q.message,q.bar_start && "涉及 "+qualityTime(q.bar_start,true),q.checked_at && "上次核验 "+qualityTime(q.checked_at,true),q.next_check && "再检查 "+qualityTime(q.next_check,true),q.repair && ({queued:"补查排队中",updated:"补查收到数据，等待核验",unavailable:"补查来源暂不可用",skipped:"补查已取消",claimed:"正在补查",busy:"等待补查",terminal_only:"等待原终端补齐",outside_window:"超出补查范围",limited:"补查已达上限",unconfirmed:"补查未确认"} as Record<string,string>)[q.repair]].filter(Boolean).join(" · ");
     return {...base,group,label:group==="ended"?"已结束":q.requires_review?"待核验":"确认行情中",detail};
   }
   const labels=workflowLabels[w.phase];
