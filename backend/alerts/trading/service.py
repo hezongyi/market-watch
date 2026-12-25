@@ -375,14 +375,19 @@ def set_execution(db, acct, q, *, require_ready=True):
 
 
 def check_terminal(db, acct, revision, symbol):
-    from ..mt4_continuation import identity_for, sources
+    from ..market_contracts import DatasetIdentity
+    from .market_binding import belongs, candidates, selected
     from ..storage import MarketDataset, RealtimeMapping
 
     target = db.get(MarketDataset, db.get(RealtimeMapping, revision.mapping_id).target_dataset_id)
     if target.identity["source"] == "mt4":
-        if identity_for(acct.id, acct.identity, symbol).key != target.id:
+        identity = DatasetIdentity.model_validate(target.identity)
+        if target.id != identity.key or not belongs(acct.id, acct.identity, symbol, identity):
             fail("SOURCE_BINDING_CHANGED", "MT4 行情来源与执行账户不一致")
-    elif symbol in sources(db, acct):
+        choice = selected(db, acct, symbol, ready=False)
+        if not choice or choice[0].id != revision.id:
+            fail("SOURCE_BINDING_CHANGED", "请选择该账户已确认的行情版本")
+    elif next(candidates(db, acct, symbol, ready=False), None):
         fail("SOURCE_BINDING_CHANGED", "请刷新并使用执行账户的 MT4 行情")
 
 
@@ -443,6 +448,11 @@ def state(db, acct, query=None, *, workflow_view=False):
     if symbols:
         from ..mt4_continuation import sources as mt4_sources
         terminal_sources = mt4_sources(db, acct)
+        from .market_binding import candidates
+        for symbol in symbols - terminal_sources.keys():
+            if symbol in {"EURUSD", "USDCAD", "XAUUSD"} and next(candidates(db, acct, symbol, ready=False), None):
+                sources.pop(symbol, None)
+                exit_sources.pop(symbol, None)
         sources.update(terminal_sources)
         exit_sources.update(terminal_sources)
     if any(i["symbol"] == "BTCUSD" and i.get("usd_contract_size") for i in snap.get("instruments", [])):

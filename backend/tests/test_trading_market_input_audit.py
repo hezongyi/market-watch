@@ -1,0 +1,138 @@
+from types import SimpleNamespace
+
+import pytest
+from alerts import mt4_continuation
+from alerts.storage import CompositeInputEvent, CompositeRevision, MarketDataset
+from alerts.trading.btc_feed import save_minutes
+from alerts.trading.models import Account
+from sqlalchemy import select
+from test_composite_preparation import ready
+from test_market_contracts import identity
+
+from scripts.audit_oms_market_inputs import audit, cutoff, run
+
+
+@pytest.mark.parametrize("value", ["2026-12-25", "2026-12-25T01:01", "1950-01-01T00:00Z"])
+def test_no_implicit_clock(value):
+    with pytest.raises(ValueError):
+        cutoff(value)
+
+
+def test_never_query_live():
+    with pytest.raises(ValueError):
+        run(SimpleNamespace(environment="live"))
+
+
+def test_pinned_demo(database, monkeypatch):
+    other = ready(database, monkeypatch)
+    with database.begin() as db:
+        start = db.get(CompositeRevision, other).seam
+        at = start + 61000
+        monkeypatch.setattr(mt4_continuation, "now_ms", lambda: at)
+        account = Account(
+            identity=dict(environment="demo", broker="Dukascopy", server="demo"),
+            enabled=True,
+            token_hash="demo",
+            generation=1,
+            sequence=2,
+            snapshot=dict(
+                captured_at=at,
+                broker_online=True,
+                ea_online=True,
+                instruments=[dict(symbol="EURUSD", tick_size="0.00001")],
+                quotes={"EURUSD": dict(bid="1.12345", ask="1.12349", observed_at=at)},
+            ),
+        )
+        db.add(account)
+        db.flush()
+        c = mt4_continuation.register(db, db.get(MarketDataset, identity().key), account)
+        for i in range(2):
+            price = "1.12345"
+            save_minutes(
+                db,
+                account.id,
+                [[start + i * 60000, price, price, price, price]],
+                at + i * 60000,
+                "EURUSD",
+            )
+            db.flush()
+            mt4_continuation.publish_all(db)
+            db.flush()
+        events = list(
+            db.scalars(
+                select(CompositeInputEvent)
+                .where(CompositeInputEvent.revision_id == c.active_revision_id)
+                .order_by(CompositeInputEvent.input_revision)
+            )
+        )
+        assert len(events) == 2
+        assert events[0].created_at < events[1].created_at
+        db.flush()
+        t = events[0].created_at
+        monkeypatch.setattr("scripts.audit_oms_market_inputs.now_ms", lambda: t + 60000)
+        result = audit(db, account, "EURUSD", ["H1"], t, 30)
+        assert result["input_revision"] == 1
+        assert result["confirmed_end"] == start + 60000
+        assert result == audit(db, account, "EURUSD", ["H1"], t, 30)
+        assert not db.dirty and not db.new and not db.deleted
+        assert audit(db, account, "EURUSD", ["H1"], t + 60000, 30)["input_revision"] == 2
+
+
+def test_candidate_never_replaces_existing_binding(database, monkeypatch):
+    from alerts.capabilities.context import CapabilityError
+    from alerts.storage import RealtimeMapping, SourceMinuteRevision
+    from alerts.trading.market_binding import candidates, choose
+    from alerts.trading.service import check_terminal
+
+    from scripts.shadow_oms_candle_quality import december_profile
+
+    other = ready(database, monkeypatch)
+    with database.begin() as db:
+        start = db.get(CompositeRevision, other).seam
+        at = start + 61000
+        monkeypatch.setattr(mt4_continuation, "now_ms", lambda: at)
+        account = Account(
+            identity=dict(environment="demo", broker="Dukascopy", server="demo"),
+            enabled=True,
+            token_hash="demo",
+            generation=1,
+            sequence=2,
+            snapshot=dict(
+                captured_at=at,
+                broker_online=True,
+                ea_online=True,
+                instruments=[dict(symbol="EURUSD", tick_size="0.00001")],
+                quotes={"EURUSD": dict(bid="1.12345", ask="1.12349", observed_at=at)},
+            ),
+        )
+        db.add(account)
+        db.flush()
+        dataset = db.get(MarketDataset, identity().key)
+        old = mt4_continuation.register(db, dataset, account)
+        target = mt4_continuation.identity_for(account.id, account.identity, "EURUSD")
+        profile = december_profile(target.model_dump(), "EURUSD")
+        new = mt4_continuation.register(db, dataset, account, profile=profile)
+        assert old.id != new.id
+        save_minutes(db, account.id, [[start, *["1.12345"] * 4]], at, "EURUSD")
+        db.flush()
+        mt4_continuation.publish_all(db)
+        db.flush()
+        assert len(list(candidates(db, account, "EURUSD"))) == 2
+        assert (
+            mt4_continuation.sources(db, account)["EURUSD"]["revision_id"] == old.active_revision_id
+        )
+        with pytest.raises(CapabilityError):
+            check_terminal(db, account, db.get(CompositeRevision, new.active_revision_id), "EURUSD")
+        with pytest.raises(ValueError, match="history is not available"):
+            choose(db, account, "EURUSD", new.active_revision_id, review="test", at=at)
+        assert db.get(RealtimeMapping, old.mapping_id).target_dataset_id == target.key
+        assert (
+            len(
+                list(
+                    db.scalars(
+                        select(SourceMinuteRevision).where(SourceMinuteRevision.start == start)
+                    )
+                )
+            )
+            == 1
+        )
