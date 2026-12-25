@@ -111,7 +111,7 @@ const server = http.createServer(async (req, res) => {
           complete:true,source_confirmed:true,time_closed:true}))});
       }
       const closes=[2,4,1,3,6,4,5,8,6,7,3,1,-2,0,-4,-6,-4,-5,-2,1,-1,2,5,3,4,2,0,-3,-2,-4,-1,1,3,2,1,0];
-      if(process.env.MOBILE_CHART_BENCH)closes.unshift(...Array(476).fill(0));
+      if(process.env.MOBILE_CHART_COLD_WARM)closes.unshift(...Array(476).fill(0));
       const price=n=>(1.1+n*.0001).toFixed(5);
       return json({bars:closes.map((c,i)=>{
         const o=closes[i-1]??0;
@@ -642,7 +642,7 @@ const server = http.createServer(async (req, res) => {
         await editor.locator('.plan-entry-scroll').evaluate(el=>el.scrollTop=0);
         await page.screenshot({animations:'disabled',path:path.join(out,name+'.png')});
       }
-      if(process.env.MOBILE_CHART_BENCH){
+      if(process.env.MOBILE_CHART_COLD_WARM){
         await page.setViewportSize({width:375,height:812});
         const plot=page.locator('.trade-view');
         const times=[];
