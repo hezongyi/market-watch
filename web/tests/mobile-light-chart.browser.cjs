@@ -25,6 +25,12 @@ run(async ({ base, create, seed, requests, errors, hooks, priceRules }) => {
   const ready = () =>
     expect(p.locator(".lc-quotes")).toHaveAttribute("data-stale", "false");
   try {
+    hooks.catalog.EXTRA = { ...hooks.catalog.SMA, label: "额外通用指标" };
+    hooks.catalog.FUTURE = {
+      ...hooks.catalog.SMA,
+      label: "未来指标",
+      render_profile: "unregistered_v2",
+    };
     await seed(p);
     await p.goto(base + "/m/chart");
     await ready();
@@ -144,6 +150,12 @@ run(async ({ base, create, seed, requests, errors, hooks, priceRules }) => {
     await click("H4");
     await ready();
     await click("指标");
+    await expect(p.locator('button[aria-label="添加 FUTURE"]')).toContainText(
+      "用专业图打开",
+    );
+    await click("添加 EXTRA");
+    await expect(p.locator(".lc-values")).toContainText("EXTRA");
+    await click("指标");
     await click("添加 SMA");
     await expect(p.locator(".lc-values")).toContainText("SMA");
     await click("画线");
@@ -169,7 +181,28 @@ run(async ({ base, create, seed, requests, errors, hooks, priceRules }) => {
     await click("画线");
     await expect(p.getByText("用于计划")).toBeVisible();
     await back();
+    await p.evaluate(() => {
+      const draw = CanvasRenderingContext2D.prototype.fillText;
+      window.axisText = [];
+      CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
+        if (this.canvas.closest(".lc-surface") && /^\d+\.\d+$/.test(text))
+          window.axisText.push(text);
+        return draw.call(this, text, ...args);
+      };
+    });
     await click("十字线");
+    for (const height of [760, 680, 812]) {
+      await p.evaluate(() => (window.axisText.length = 0));
+      await p.setViewportSize({ width: 375, height });
+      await shot("cross-" + height);
+      const price = Number(
+        await p.locator(".lc-surface").getAttribute("data-price"),
+      ).toFixed(2);
+      assert(
+        (await p.evaluate(() => window.axisText)).includes(price),
+        "axis must show selected price " + price,
+      );
+    }
     await click("告警");
     await shot("alert");
     await click("创建告警");

@@ -427,14 +427,29 @@ export default function Surface(props: Props) {
       color: colors.axis,
     };
     chart.applyOptions({ crosshair: { vertLine: line, horzLine: line } });
+    if (!cursor) {
+      chart.clearCrosshairPosition();
+      return;
+    }
+    if (cursor.pane) return;
+    // Auto-size changes the price scale after the inspector and panes mount.
+    // Reproject the selected price after layout, never reuse the old pixel Y.
     let raf = 0;
-    if (cursor && !cursor.pane)
-      raf = requestAnimationFrame(() =>
-        chart.setCrosshairPosition(cursor.price, timeOf(cursor.bar), series),
-      );
-    else if (!cursor) chart.clearCrosshairPosition();
-    return () => cancelAnimationFrame(raf);
-  }, [cursor, colors, bars]);
+    const align = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        if (engine.current?.chart === chart)
+          chart.setCrosshairPosition(cursor.price, timeOf(cursor.bar), series);
+      });
+    };
+    const observer = new ResizeObserver(align);
+    observer.observe(el.current!);
+    align();
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(raf);
+    };
+  }, [cursor, colors, bars, plots, focus, volume]);
   return (
     <div
       ref={el}
