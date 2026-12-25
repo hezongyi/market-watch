@@ -122,8 +122,11 @@ const server = http.createServer(async (req, res) => {
     return json({items: cursor ? [] : templates, next_cursor: null});
   }
   if (url.pathname === '/api/trading/plans' && req.method === 'POST') {
-    savedVersion = body.spec.management_rules ? body.expected_version + 1 : 1;
+    savedVersion = (body.spec.management_rules || process.env.MOBILE_QUALITY) ? body.expected_version + 1 : 1;
     savedPlan = {spec: body.spec};
+    if(process.env.MOBILE_QUALITY && savedVersion===1){
+      savedPlan.spec.steps[0].condition.signal.quality={policy:'unverified',reason:'TAIL_MISSING'};
+    }
     if (body.spec.management_rules) account.plans = [savedPlanBody()];
     return json(savedPlanBody());
   }
@@ -140,7 +143,7 @@ const server = http.createServer(async (req, res) => {
     const activation = process.env.MOBILE_START_RECOVERY || (savedPlan.spec.steps[0].condition?.capture && !process.env.MOBILE_PROTECTION_REOPEN) ? {enabled:true,token:'review',expires:Date.now()+300000} : undefined;
     if (savedPlan.spec.split_entry) return json({issues: [], version:1, digest:'a'.repeat(64),
       split_budget:{status:'estimated', initial_risk_usd:'11.50', account_risk_usd:'25.50', margin:'50', currency:'USD'}});
-    return json({activation,plan_id:'plan-entry', issues: [], version: 1, approved_version: null, digest: 'a'.repeat(64),
+    return json({activation,plan_id:'plan-entry', issues: [], version: savedVersion, approved_version: null, digest: 'a'.repeat(64),
       ...(process.env.MOBILE_PROTECTION_REOPEN==='shared'?{exit_queue:{maximum:2,remaining_portions:2,
         rules:[{step_id:'profit',targets:1,ahead:1,commands:1,seconds:30,default_seconds:30,
           suggested_seconds:30,source:'composite',max_spread:'0.1',max_deviation:'0.2'}]}}:{}),
@@ -735,6 +738,16 @@ const server = http.createServer(async (req, res) => {
             await expect(slider).toHaveCount(0);
           }
           await editor.getByLabel('初始止损（必填）').fill('1.10700');
+          if(process.env.MOBILE_QUALITY){
+            await saveDraft().tap();
+            await expect(editor.getByText(/行情待核验/)).toBeVisible();
+            assert(!requests.some(r=>r.path.endsWith('/approve-entry') || r.path.endsWith('/preview-entry')));
+            await editor.getByRole('button',{name:'重新核验'}).tap();
+            await expect(saveDraft()).toBeDisabled();
+            const writes=requests.filter(r=>r.path==='/api/trading/plans' && r.method==='POST');
+            assert.equal(writes.length,2);
+            assert.equal(savedVersion,2);
+          }
           await reviewPlan().click();
           await expect(editor).toHaveAccessibleName('审阅计划');
           const entry=savedPlan.spec.steps[0];

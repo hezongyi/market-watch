@@ -330,8 +330,12 @@ export default function PlanEntryPage({ session, account, identity, templateStar
     touch();
   }
 
+  const needsVerification = plan?.spec.steps[0]?.condition?.signal?.quality?.policy==="unverified";
   async function saveDraft(): Promise<Plan> {
-    if (plan && savedEdit.current === editVersion.current) return plan;
+    if (plan && savedEdit.current === editVersion.current) {
+      if(!needsVerification)return plan;
+      editVersion.current++;
+    }
     if (!symbol || !side) throw new Error("请选择品种和持仓方向");
     if (!entryEnabled) {
       if(scale?.policy&&!rules.length&&instrument){
@@ -771,13 +775,13 @@ export default function PlanEntryPage({ session, account, identity, templateStar
           context={{lotStep:instrument?.lot_step,lotMin:instrument?.lot_min,entryLots:entryEnabled && !budget?lots:undefined,unbound:!entryEnabled,symbol,side,indicators:account.stop_indicators?.[symbol],source:account.exit_sources?.[symbol],currency:account.identity.currency,legacyCapture:entryEnabled && capture}}
           open={openModule === "exit"} onToggle={moduleToggle("exit")} disabled={busy} />
       </div>
-      {draftSaved && <p role="status" className="more-description">草稿已保存</p>}
+      {draftSaved && <p role="status" className="more-description">{needsVerification?"草稿已保存 · 行情待核验，恢复后请重新核验":"草稿已保存"}</p>}
       {error && <p role="alert" className="mobile-inline-error">{error}</p>}
     </form>
   </div>, !entryEnabled && rules.length > 0 && !scale
     ? <Button type="submit" form={formId} disabled={busy || !online || !scopeReady}>{busy ? "保存中…" : "保存计划"}</Button>
     : <>
-    <Button type="button" variant="outline" disabled={busy || !online || !hasRules || !scopeReady || draftSaved} onClick={() => submit(false)}>保存草稿</Button>
+    <Button type="button" variant="outline" disabled={busy || !online || !hasRules || !scopeReady || (draftSaved && !needsVerification)} onClick={() => submit(false)}>{needsVerification?"重新核验":"保存草稿"}</Button>
     <Button type="submit" form={formId} disabled={busy || !online || !hasRules || !scopeReady}>{busy ? "处理中…" : "审阅计划"}</Button>
   </>);
 }
