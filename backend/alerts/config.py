@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     runtime_startup_grace_seconds: int = Field(default=60, ge=0, le=600)
     market_runtime_chart_alert_enabled: bool = True
     trading_runtime_enabled: bool = False
+    oms_compute_pairs: frozenset[str] = frozenset()
     oms_recovery_pairs: frozenset[str] = frozenset()
     oms_gateway_accounts: frozenset[str] = frozenset()
     # Product-level limits for the explicit "market open" execution shortcut.

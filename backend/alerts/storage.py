@@ -1,5 +1,6 @@
 import uuid
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 
@@ -1090,7 +1091,7 @@ class Replay(Base):
     created_at: Mapped[int] = mapped_column(BigInteger, default=now_ms)
 
 
-def make_engine(url):
+def make_engine(url, *, dedicated=False):
     if url.startswith("sqlite"):
         if settings.database_expected_version is not None:
             raise RuntimeError('PostgreSQL acceptance version gate cannot use SQLite')
@@ -1099,8 +1100,8 @@ def make_engine(url):
         jit, expected_version = settings.database_jit, settings.database_expected_version
         engine = create_engine(
             url,
-            pool_size=settings.database_pool_size,
-            max_overflow=settings.database_max_overflow,
+            pool_size=1 if dedicated else settings.database_pool_size,
+            max_overflow=0 if dedicated else settings.database_max_overflow,
             pool_timeout=settings.database_pool_timeout,
             pool_pre_ping=True,
             connect_args={"application_name": settings.database_application_name},
@@ -1148,9 +1149,24 @@ engine = make_engine(settings.database_url)
 Session = sessionmaker(engine, expire_on_commit=False)
 
 
+_local_session = ContextVar("isolated_session", default=None)
+
+
+@contextmanager
+def dedicated_connection():
+    """Single extra connection for off-lock trading computation only."""
+    pool = make_engine(settings.database_url, dedicated=True)
+    token = _local_session.set(sessionmaker(pool, expire_on_commit=False))
+    try:
+        yield
+    finally:
+        _local_session.reset(token)
+        pool.dispose()
+
+
 @contextmanager
 def transaction():
-    with Session.begin() as session:
+    with (_local_session.get() or Session).begin() as session:
         yield session
 
 

@@ -44,7 +44,7 @@ def data_roles():
                         "market_stream", "switch_shadow", "retention", "data_ownership")
 
 
-TRADING_ROLES = ("trading_management", "mt4_continuation")
+TRADING_ROLES = ("trading_management", "mt4_continuation") + (("oms_compute",) if settings.oms_compute_pairs else ())
 
 
 def trading_roles():

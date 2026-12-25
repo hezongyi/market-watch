@@ -176,9 +176,9 @@ def read_window(db, composite_id, frame, start, end, *, revision_id=None, input_
             for row in snapshot_rows(db, version.id, start=history_left, end=history_right))
     from .live_window import lower_bound
 
-    if retained and (frame != "M1" or not revision_id or input_revision is None or
+    if retained and (frame not in ("M1", "H1", "H4", "D1") or not revision_id or input_revision is None or
                      provisional or realtime or display_snapshot or prepared or end - start > 4 * 86400000):
-        raise ValueError("Retained reads require a fixed M1 partition")
+        raise ValueError("Retained reads require a fixed trading partition")
     tail_left = max(left, revision.seam, 0 if retained else lower_bound(stamp))
     if state is None and tail_left < right:
         confirmed = prepared.minutes(db, revision.id, tail_left, right, input_revision=value, now=stamp) if prepared else tail_rows(
