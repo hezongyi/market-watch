@@ -115,3 +115,9 @@ Ubuntu 本机 Docker，Node 22，web 目录下执行 npm run build 或无许可�
 补充回归 mobile-light-chart-recovery.browser 覆盖前述异常场景、水平线编辑取消与删除后重启、订单第二页和计划分组第二页。夹具在第二轮将 0.1 手改至 0.04 手，撤去挂单和已失效计划，止损从 99 改到 99.50，核对图层列表与均价数量。无许可构建独立执行相同回归。无专业库路径的专业交易复盘仅检查不可用反馈与重试，不能据此证明授权图可用。
 
 回退时先核对运行中 web 的 Compose 配置路径与当前镜像，避免覆盖后续部署。单用户直接在更多页切回专业图。服务回退仅改现行配置中 services.web.image 为保留的 market-watch-web:dev-178ee481，在原项目执行 docker compose -p mw-dev -f "$cfg" up -d --no-build --no-deps web，再核验 build-info.json、移动入口和专业图。单独启停可使用相同项目前缀及 start web 或 stop web。不回退数据库或交易服务。
+
+### 跨月复盘追加回归
+
+授权和无许可两种构建分别执行 mobile-light-chart.browser。夹具使用 120 根日线，实际开始比 chart_time 早两小时，开平仓间隔 96 天，单页最多 27 根。检查至少四次非指标历史读取、成交定位成功和 SMA 数值出现。删除入场柱后重新加载，必须返回「该时段没有可核对的 K 线」，不可报告精确定位。此为合成数据。
+
+![跨月开平仓](trade-month.png)

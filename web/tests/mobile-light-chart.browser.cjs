@@ -252,6 +252,17 @@ run(async ({ base, create, seed, requests, errors, hooks, priceRules }) => {
     ).toBeVisible();
     await shot("line-draft");
     const bar = hooks.bars("H1").at(-4);
+    let replay = "short",
+      pages = 0;
+    const daily = hooks.bars("D1", 120).map((b) => ({
+      ...b,
+      chart_time: b.start,
+      start: b.start - 7200000,
+      end: b.end - 7200000,
+    }));
+    const entry = daily[19].start + 60000,
+      exit = daily[115].start + 60000;
+
     hooks.handle = (path, q, json, url) => {
       if (path.startsWith("/api/chart-alerts/events/fixture-")) {
         const id = path.split("/").at(-1);
@@ -270,6 +281,39 @@ run(async ({ base, create, seed, requests, errors, hooks, priceRules }) => {
         });
         return true;
       }
+      if (
+        path === "/api/charts/data" &&
+        q.timeframe === "D1" &&
+        replay !== "short"
+      ) {
+        if (!q.indicators?.length) pages++;
+        const rows = daily
+          .filter(
+            (b) =>
+              (!q.before || b.start < q.before) &&
+              (replay !== "gap" || b.start !== daily[19].start),
+          )
+          .slice(-27);
+        json({
+          ...hooks.source,
+          symbol: "EURUSD",
+          timeframe: "D1",
+          basis: "bid",
+          bars: rows,
+          indicators: (q.indicators || []).map((spec) => ({
+            ...spec,
+            series: [
+              {
+                key: "value",
+                values: rows.map((b) => ({ time: b.start, value: +b.close })),
+              },
+            ],
+          })),
+          has_more: rows[0]?.start > daily[0].start,
+          as_of: Date.now(),
+        });
+        return true;
+      }
       if (path === "/api/trading/archive/detail") {
         assert.equal(url.searchParams.get("replay_zone"), "UTC");
         json({
@@ -283,8 +327,8 @@ run(async ({ base, create, seed, requests, errors, hooks, priceRules }) => {
           chart: {
             symbol: "MWC:" + hooks.source.composite_id,
             revision_id: hooks.source.revision_id,
-            open_ms: hooks.bars("M1").at(-8).start,
-            close_ms: hooks.bars("M1").at(-3).start,
+            open_ms: replay !== "short" ? entry : hooks.bars("M1").at(-8).start,
+            close_ms: replay !== "short" ? exit : hooks.bars("M1").at(-3).start,
           },
         });
         return true;
@@ -315,6 +359,21 @@ run(async ({ base, create, seed, requests, errors, hooks, priceRules }) => {
       p.getByRole("button", { name: "重新定位成交" }),
     ).toHaveAttribute("aria-pressed", "true");
     await shot("trade");
+    replay = "month";
+    await p.reload();
+    await expect(
+      p.getByRole("button", { name: "重新定位成交" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    assert(pages >= 4);
+    await expect(p.locator(".lc-values")).toContainText(/SMA \d/);
+    await shot("trade-month");
+    replay = "gap";
+    await p.reload();
+    await expect(p.getByText(/该时段没有可核对的 K 线/).first()).toBeVisible();
+    await expect(
+      p.getByRole("button", { name: "重新定位成交" }),
+    ).not.toHaveAttribute("aria-pressed", "true");
+
     await p.goto(base + "/m/chart?event=trade-missing");
     await expect(p.getByText("复盘引用已失效，请从历史重新打开")).toBeVisible();
     assert(
