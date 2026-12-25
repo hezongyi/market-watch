@@ -131,3 +131,12 @@ docker exec -i mw-dev-api-1 python - < scripts/benchmark_oms_candle_quality.py
 ```bash
 PYTHONPATH=backend python -m pytest -q -rs backend/tests/test_trading_{entry*,*quality*,management*,managed_exit*,workflow*}.py backend/tests/test_market_calendar.py
 ```
+
+## 模拟终端追加验收，2026-12-25 UTC
+
+用户授权扩大模拟验收点差。仅对本次 USDCAD M1 的两个新建模拟计划采用 0.00250 上限，原有计划、手机默认、实盘权限、行情质量许可均未改动。使用原有指定价格收盘规则，收盘低于 1.43363 后尝试卖出，最多 0.01 手，止损 1.43713，止盈 1.42913，单笔及组预算 4 USD。账户上限按原持仓评估风险 43.76 USD 加 4 USD 计算。保留 15 秒报价时效、0.3 ATR 追入上限、0.00020 最大允许偏差和原始信号截止点。
+
+- 模拟计划 8831a65d v1，03:35 收盘 1.43316，ATR14 约 0.00024908。迟到确认后冻结，报价未通过 CHASE_LIMIT，停止。命令数为零，核对后归档。
+- 来源取证截至 03:34。三个模拟账户自建品种的当前历史版本与 MT4 接续两侧均缺少 calendar_profile。按各自 composite 汇总，三者各有五个带输入事件的版本，最早事件为 12 月 21 日 23:12。现有 CompositeInputEvent、CompositeMinuteInput 和 SourceMinuteRevision 提供增量变更链。仍需按来源注册经审阅的日历版本、核对历史发布和事件连续性并导出当时可见的版本。未留存的历史不能用当前快照倒推。只在新来源版本验证，不覆盖旧版本。
+- 模拟计划 1359b509 v1，03:37 收盘 1.43313，ATR14 约 0.00029980。已冻结信号，账户快照约 2 秒、EA 与券商在线，但 USDCAD 报价长时间未更新。03:41:48 到达入场截止时间，事件为 plan_expired / entry_deadline。零命令，随后归档。此项验证了计划期限早于信号窗口时不追单。
+- 03:42 再查，三个品种均未就绪。两笔测试计划归档后归档数 74，其余状态分布与测试前相同。命令仍为成功 173、拒绝 17，无在途，零新策略授权，订单数不变。未验证真实成交回执与重启后成交幂等，未放行 H4、D1。
