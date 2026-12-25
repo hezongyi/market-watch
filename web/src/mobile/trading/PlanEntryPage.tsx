@@ -192,7 +192,7 @@ export default function PlanEntryPage({ session, account, identity, templateStar
   const phrase = !side ? "请选择持仓方向" : curve ? `${timeframe} 收盘${direction==="above"?"上穿":"下穿"}${mode==="trend"?"趋势线":"SMA20"}后市价${side==="buy"?"买入":"卖出"}` : onClose ? `${timeframe} 收盘${direction === "above" ? "高于" : "低于"}门槛后市价${side === "buy" ? "买入" : "卖出"}`
     : offset ? "在基准价向突破方向偏移 ATR 后挂单" : pendingPhrase(derived, target);
   const source=capture?captureSource:signalSource;
-  const bars=useEntryBars(editingEntry&&symbol&&online?source:undefined,timeframe,mode==="trend"?points[0]?.start:undefined);
+  const {bars,failed:chartFailed,retry:retryChart}=useEntryBars(editingEntry&&symbol&&online?source:undefined,timeframe,mode==="trend"?points[0]?.start:undefined);
   const preview=entryPreview({account,symbol,side,mode,timeframe,points,target,sl,tp,offset,multiplier,
     above:onClose?direction==="above":side==="buy",onClose,deviation,budget,lots,loss,risk,groupLimit:scale?.limit,online},bars??[]);
   const displayLevel=(n:number)=>Number.isFinite(n)&&n>0?n.toFixed(preview.digits):"—";
@@ -748,6 +748,19 @@ export default function PlanEntryPage({ session, account, identity, templateStar
                 }}/>}
             </>}
             <EntryChart bars={source&&online?bars:[]} symbol={symbol} side={side} timeframe={timeframe}
+              online={online} source={source} tick={instrument?.tick_size} loadError={chartFailed} retry={retryChart}
+              context={JSON.stringify([account.id,account.identity.environment,initialDraft?.id,editVersion.current,symbol,instrument?.version,side,mode,timeframe,source?.composite_id,source?.revision_id,source?.calendar])}
+              base={offset?target:undefined} caption={capture?"回撤捕捉":!onClose&&!offset?"看图周期":undefined}
+              actions={capture||mode==="sma20_v1"||busy?[]:[
+                ...(!curve?[{field:"target" as const,label:offset||onClose?"基准价":"目标价",value:target}]:[]),
+                {field:"sl",label:"止损",value:sl},{field:"tp",label:"止盈",value:tp}]}
+              apply={(field,value)=>{
+                if(!online||busy||!side||capture||mode==="sma20_v1"||(curve&&field==="target"))return;
+                if(field==="tp")setShowTp(true);
+                if(({target,sl,tp})[field]!==value)editEntry(({target:setTarget,sl:setSl,tp:setTp})[field],value);
+                if(!matchMedia("(prefers-reduced-motion: reduce)").matches)window.setTimeout(()=>page.current?.querySelector("#plan-"+field)?.animate?.(
+                  [{boxShadow:"0 0 0 2px var(--accent)"},{boxShadow:"none"}],{duration:900}),200);
+              }}
               preview={preview} points={mode==="trend"?points:undefined}
               pick={mode==="trend"&&side&&signalSource&&!busy?()=>setPicking(true):undefined}/>
             {capture?<div className="entry-reference">

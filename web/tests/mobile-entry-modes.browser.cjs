@@ -104,6 +104,12 @@ const server = http.createServer(async (req, res) => {
       return json({bars:bars.filter(row=>row.end<=before).slice(-512)});
     }
     if(process.env.MOBILE_ENTRY_PREVIEW){
+      const before=Number(url.searchParams.get('before'));
+      if(before<=boundary-36*step){
+        return json({bars:before<boundary-36*step?[]:Array.from({length:512},(_,i)=>({
+          start:before-(512-i)*step,end:before-(511-i)*step,open:'1.07000',high:'1.10500',low:'1.01000',close:'1.08000',
+          complete:true,source_confirmed:true,time_closed:true}))});
+      }
       const closes=[2,4,1,3,6,4,5,8,6,7,3,1,-2,0,-4,-6,-4,-5,-2,1,-1,2,5,3,4,2,0,-3,-2,-4,-1,1,3,2,1,0];
       const price=n=>(1.1+n*.0001).toFixed(5);
       return json({bars:closes.map((c,i)=>{
@@ -645,6 +651,61 @@ const server = http.createServer(async (req, res) => {
         assert(await editor.locator('.plan-entry-scroll').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'entry editor fits '+width+'/'+font);
       }
       await page.evaluate(()=>document.documentElement.style.fontSize='14px');
+      const plot=page.locator('.trade-view');
+      const expand=async()=>{
+        await editor.getByRole('button',{name:'放大价格预览'}).click();
+        await expect(plot.locator('.trade-canvas[data-ready=true]')).toBeVisible();
+      };
+      const previousMetrics=await metrics.innerText();
+      const tool=name=>plot.getByRole('button',{name,exact:true});
+      await expand();
+      await expect(plot).toHaveAttribute('data-bar-count','548');
+      assert.equal(await metrics.innerText(),previousMetrics);
+      for(const width of [320,375,412])for(const theme of ['light','dark'])for(const font of [14,21]){
+        await page.setViewportSize({width,height:width===412?915:812});
+        await page.evaluate(({theme,font})=>{
+          document.querySelector('.mobile-app').dataset.theme=theme;
+          document.documentElement.style.fontSize=font+'px';
+        },{theme,font});
+        await tool('十字线').click();
+        await expect(plot).toHaveAttribute('data-locked','true');
+        await page.waitForTimeout(120);
+        if(out)await page.screenshot({path:path.join(out,`expanded-${width}-${theme}-${font}.png`)});
+        assert(await plot.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'expanded chart fits '+width+'/'+font);
+        await tool('定位最新').click();
+      }
+      await page.evaluate(()=>document.documentElement.style.fontSize='14px');
+      await page.waitForTimeout(150);
+      const touch=await context.newCDPSession(page);
+      const box=await plot.locator('.trade-canvas').boundingBox();
+      const finger=(type,rx=.4)=>touch.send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'?[]:[{x:box.x+box.width*rx,y:box.y+box.height*.48}]});
+      await finger('touchStart');
+      await page.waitForTimeout(650);
+      await finger('touchMove',.5);
+      await finger('touchEnd');
+      if(out)await page.screenshot({path:path.join(out,'long-press.png')});
+      await expect(plot).toHaveAttribute('data-locked','true');
+      await plot.locator('.trade-canvas').tap({position:{x:120,y:90}});
+      await expect(plot).toHaveAttribute('data-locked','false');
+      await tool('十字线').click();
+      await expect(plot).toHaveAttribute('data-locked','true');
+      await tool('上一根').click();
+      await tool('下一根').click();
+      await tool('提高一个最小价位').click();
+      if(out)await page.screenshot({path:path.join(out,'cursor.png')});
+      await plot.locator('.trade-ohlc button').nth(1).click();
+      await expect(plot.locator('output')).toContainText('1.10020');
+      await plot.getByRole('button',{name:/设为止损/}).click();
+      await expect(plot).toHaveCount(0);
+      await expect(editor.getByLabel('初始止损（必填）')).toHaveValue('1.10020');
+      await editor.getByLabel('初始止损（必填）').fill('1.10100');
+      await expand();
+      if(out)await page.screenshot({path:path.join(out,'levels.png')});
+      await tool('放大 K 线').click();
+      await tool('缩小 K 线').click();
+      await tool('定位最新').click();
+      await back();
+      await expect(plot).toHaveCount(0);
       await editor.getByRole('button',{name:'止盈',exact:true}).click();
       await editor.getByLabel('止盈（选填）').fill('1.09500');
       await expect(editor.locator('.entry-explanation')).toContainText('2.00R');
@@ -653,11 +714,55 @@ const server = http.createServer(async (req, res) => {
       await editor.getByRole('button',{name:'收盘确认',exact:true}).click();
       await expect(editor.getByLabel('ATR14 倍数')).toHaveValue('0.3');
       await shot('atr');
+      await expand();
+      await plot.locator('.trade-ohlc button').last().click();
+      await plot.getByRole('button',{name:/设为基准价/}).click();
+      await expect(plot).toHaveCount(0);
+      await expect(editor.getByLabel('基准价',{exact:true})).toHaveValue('1.10000');
+      await expect(editor.getByLabel('ATR14 倍数')).toHaveValue('0.3');
+      await expand();
+      await plot.locator('.trade-ohlc button').nth(2).click();
+      for(let i=0;i<3;i++)await tool("降低一个最小价位").click();
+      await plot.getByRole('button',{name:/设为止损/}).click();
+      await expect(plot.getByText(/止损需高于/)).toBeVisible();
+      await plot.getByRole('button',{name:/设为止盈/}).click();
+      await expect(plot).toHaveCount(0);
+      await expect(editor.getByLabel('止盈（选填）')).toHaveValue('1.09987');
       await entryMode('回撤捕捉').click();
       await expect(editor.locator('.entry-reference strong').first()).toHaveText(/^1[.]099/);
       await shot('capture');
+      await expand();
+      await tool('十字线').click();
+      await expect(plot.locator('.trade-actions')).toHaveCount(0);
+      await back();
+      await expect(plot).toHaveCount(0);
       await entryMode('趋势线').click();
       await shot('trend');
+      await expand();
+      await expect(plot.getByText('参考收盘',{exact:false})).toBeVisible();
+      await page.getByRole('button',{name:'编辑锚点'}).click();
+      await expect(page.locator('.anchor-session .trade-canvas')).toBeVisible();
+      await back();
+      await expect(plot).toHaveCount(0);
+      if(process.env.MOBILE_CHART_BENCH){
+        const times=[];
+        for(let i=0;i<20;i++){
+          const t=Date.now();await expand();times.push(Date.now()-t);
+          await back();await expect(plot).toHaveCount(0);
+          await expect(page.locator('.trade-canvas canvas')).toHaveCount(0);
+        }
+        console.log('open-ms',JSON.stringify(times));
+      }
+      await page.reload();
+      await page.getByRole('tab',{name:'订单',exact:true}).click();
+      await page.getByRole('button',{name:'市价开仓',exact:true}).click();
+      await page.locator('.direct-open-page .sell').first().click();
+      await page.getByRole('button',{name:'图表取价'}).click();
+      await expect(plot.locator('.trade-canvas[data-ready=true]')).toBeVisible();
+      await plot.locator('.trade-ohlc button').nth(1).click();
+      await plot.getByRole('button',{name:/设为止损/}).click();
+      await expect(plot).toHaveCount(0);
+      await expect(page.getByRole('textbox',{name:'止损价',exact:true})).toHaveValue('1.10020');
       assert(!requests.some(r=>r.method==='POST' && r.path.startsWith('/api/trading/')));
       assert.deepEqual(errors,[]);
       console.log('entry layout, risk preview and local-only edits passed');
@@ -762,6 +867,7 @@ const server = http.createServer(async (req, res) => {
             await line.getByRole("button",{name:"D1",exact:true}).click();
             await expect(line.locator('.anchor-stage')).toHaveAttribute('aria-busy','false');
             await expect(slider).toHaveValue("3");
+            await line.getByRole("button",{name:"完整图"}).click();
             await expect(line.locator(".plan-candle-chart iframe")).toBeVisible();
             await expect(line.getByRole("button",{name:"使用这条线"})).toBeDisabled();
           }
@@ -830,6 +936,8 @@ const server = http.createServer(async (req, res) => {
         const picker = dialog();
         const chart = picker.locator('.plan-candle-chart [data-ready="true"]');
         await expect(chart).toBeVisible({timeout:15000});
+        await expect(picker.locator(".trade-canvas")).toBeVisible();
+        await picker.getByRole("button",{name:"完整图"}).click();
         await expect(picker.locator(".plan-candle-chart iframe")).toBeVisible();
         await picker.getByRole("button",{name:"简洁图"}).click();
         await expect(chart.locator("[data-bar]")).toHaveCount(27);

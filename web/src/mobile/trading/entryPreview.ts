@@ -1,5 +1,12 @@
 import { useEffect, useState } from "react";
-import { decimalPlaces, distanceSize, distanceUnit, dollarTick, fresh, priceOnGrid } from "./directOpenSizing";
+import {
+  decimalPlaces,
+  distanceSize,
+  distanceUnit,
+  dollarTick,
+  fresh,
+  priceOnGrid,
+} from "./directOpenSizing";
 import { trendAt, type PlanBar } from "./PlanCandleChart";
 import { readBars } from "./planBars";
 import type { Account, CaptureSource, ExitLinePoint } from "./trading";
@@ -29,8 +36,9 @@ type Inputs = {
 };
 
 export function useEntryBars(source: CaptureSource | undefined, timeframe: string, first?: number) {
-  const [page, setPage] = useState<{ key: string; bars: PlanBar[] }>();
-  const key = JSON.stringify([source?.composite_id, source?.revision_id, timeframe, first]);
+  const [page, setPage] = useState<{ key: string; bars: PlanBar[]; failed: boolean }>();
+  const [attempt, setAttempt] = useState(0);
+  const key = JSON.stringify([source?.composite_id, source?.revision_id, source?.calendar, timeframe, first]);
   const id = source?.composite_id,
     revision = source?.revision_id,
     calendar = source?.calendar;
@@ -40,6 +48,7 @@ export function useEntryBars(source: CaptureSource | undefined, timeframe: strin
     let timer: number;
     async function load() {
       let bars: PlanBar[] = [];
+      let failed = false;
       try {
         let before = Date.now();
         while (!controller.signal.aborted) {
@@ -54,21 +63,35 @@ export function useEntryBars(source: CaptureSource | undefined, timeframe: strin
           if (!first || before <= first) break;
         }
       } catch {
+        failed = true;
         bars = [];
       }
       if (controller.signal.aborted) return;
-      setPage({ key, bars });
+      setPage({ key, bars, failed });
       const last = bars.at(-1);
       const delay = last ? last.end + (last.end - last.start) - Date.now() + 3000 : 0;
       timer = window.setTimeout(load, Math.min(3600000, delay > 0 ? Math.max(delay, 3000) : 60000));
     }
-    void load();
+    function resume() {
+      if (document.hidden) {
+        window.clearTimeout(timer);
+        return;
+      }
+      setAttempt((x) => x + 1);
+    }
+    document.addEventListener("visibilitychange", resume);
+    if (!document.hidden) void load();
     return () => {
+      document.removeEventListener("visibilitychange", resume);
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [id, revision, calendar, timeframe, first, key]);
-  return page?.key === key ? page.bars : undefined;
+  }, [id, revision, calendar, timeframe, first, key, attempt]);
+  return {
+    bars: page?.key === key ? page.bars : undefined,
+    failed: page?.key === key && page.failed,
+    retry: () => setAttempt((n) => n + 1),
+  };
 }
 
 // Display only. Approval resolves the authoritative ATR and portfolio exposure on the server.

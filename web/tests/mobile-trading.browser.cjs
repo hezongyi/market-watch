@@ -700,7 +700,11 @@ const server = http.createServer(async (req, res) => {
  if (url.pathname === '/api/settings/notifications') return json({ system_quiet_enabled: true, quiet_start: '23:00', quiet_end: '07:00', timezone: 'Asia/Shanghai' });
  if (url.pathname === '/api/advanced-charts/preferences') return json([]);
  if (url.pathname === '/api/advanced-charts/catalog') return json({});
- if (url.pathname === '/api/market-data/composites/'+chartId) return json({id:chartId,source:'composite',frames:['M1','M15','H1','D1'],status:'ready'});
+ if (url.pathname === '/api/market-data/composites/'+chartId) return json({id:chartId,active_revision_id:'test',source:'composite',frames:['M1','M15','H1','D1'],status:'ready'});
+ if (url.pathname === '/api/market-data/composites/'+chartId+'/chart') {
+  const hour=3600000, end=Math.floor(Date.now()/hour)*hour;
+  return json({bars:Array.from({length:36},(_,i)=>({start:end-(36-i)*4*hour,end:end-(35-i)*4*hour,source_confirmed:true,time_closed:true,open:'1.10020',high:'1.10150',low:'1.09910',close:'1.10080'}))});
+ }
  if (process.env.MOBILE_EXIT_PICKER_ONLY && url.pathname === '/api/market-data/composites/composite-fixture/chart') {
   const end=Date.now()-60_000, start=end-14_400_000;
   return json({bars:[{start,end,source_confirmed:true,complete:true,open:'1.10010',high:'1.10120',low:'1.09940',close:'1.10080'}]});
@@ -1949,6 +1953,11 @@ const server = http.createServer(async (req, res) => {
    await expect(dialog()).toContainText('成交图表时区待核对');
    await close();
    async function chartRoundTrip(symbol){
+    await dialog().getByRole('button',{name:'K 线复盘'}).click();
+    await expect(page.locator('.trade-canvas')).toHaveAttribute('data-markers','2');
+    await expect(page.locator('.trade-actions')).toHaveCount(0);
+    await page.evaluate(()=>dispatchEvent(new Event('mw-mobile-back',{cancelable:true})));
+    await expect(page.locator('.trade-view')).toHaveCount(0);
     await dialog().getByRole('button',{name:'查看成交图表'}).click();
     if(chartResourcesAvailable)await expect(page.getByRole('button',{name:'重新定位成交'})).toHaveAttribute('aria-pressed','true',{timeout:30000});
     if(chartResourcesAvailable){

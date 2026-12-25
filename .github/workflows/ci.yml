@@ -349,6 +349,12 @@ jobs:
         working-directory: web
         run: timeout 15m node tests/mobile-entry-modes.browser.cjs
 
+      - name: Interactive entry chart and draft prices
+        working-directory: web
+        run: |
+          node tests/trade-chart-data.cjs
+          timeout 5m env MOBILE_ENTRY_PREVIEW=1 node tests/mobile-entry-modes.browser.cjs
+
       - name: Pending candle verification and draft recovery
         working-directory: web
         run: timeout 5m env MOBILE_LONG_LINE_ONLY=1 MOBILE_QUALITY=1 node tests/mobile-entry-modes.browser.cjs

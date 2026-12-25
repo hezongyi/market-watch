@@ -1,3 +1,4 @@
+import {ChartTrigger} from "./OrderChart";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { ApiError, errorMessage } from "../../api";
@@ -15,7 +16,7 @@ import {
 import { ToggleGroup, ToggleGroupItem } from "../components/ui/toggle-group";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
-import { useOverlayBack } from "../WatchOverlays";
+import { MobileOverlaysProvider,useOverlayBack } from "../WatchOverlays";
 import {
   blockerLabels,
   logTradingReadFailure,
@@ -445,6 +446,16 @@ export default function DirectOpenPage({
           <AccountIdentity account={account} connection={connection}
             permission={snapshot?.enabled ?? executionEnabled(account)} />
         </div>
+        <MobileOverlaysProvider>
+          <ChartTrigger key={JSON.stringify([symbol,side,rule?.version,locked])} symbol={symbol} side={side} online={online} tick={rule?.tick_size}
+            referencePrice={quoteFresh?Number(side==="buy"?quote?.ask:quote?.bid):undefined}
+            source={account.exit_sources?.[symbol]??account.capture_sources?.[symbol]} disabled={locked||!side}
+            context={JSON.stringify([account.id,symbol,side,rule?.version,account.exit_sources?.[symbol]??account.capture_sources?.[symbol]])}
+            actions={[{field:"sl",label:"止损",value:prices.sl},{field:"tp",label:"止盈",value:prices.tp}]}
+            levels={[{label:"止损",price:+prices.sl,color:"down"},{label:"止盈",price:+prices.tp,color:"up"},
+              {label:side==="buy"?"Ask":"Bid",price:quoteFresh?Number(side==="buy"?quote?.ask:quote?.bid):0,color:"muted"}]}
+            apply={(field,price)=>{if(field!=="target"&&!locked&&side)updatePrice(field,price)}}/>
+        </MobileOverlaysProvider>
       </header>
 
       <div className="trading-full-scroll direct-open-scroll">

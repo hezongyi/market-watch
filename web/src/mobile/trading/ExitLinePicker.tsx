@@ -10,6 +10,9 @@ import { Input } from "../components/ui/input";
 import { decimalPlaces, displayDecimal } from "./format";
 import type { ExitLinePoint, CaptureSource } from "./trading";
 
+import CandleSurface from "./CandleSurface";
+import {ChartCredit,ChartBoundary} from "./TradeChartPage";
+import {validBars} from "./chartData";
 import PlanCandleChart, { trendAt, type PlanBar as Bar } from "./PlanCandleChart";
 type Props = { symbol: string; side: string; candle: CaptureSource & { timeframe:string };
   value: ExitLinePoint[]; single?: boolean; close(): void; frames?: string[]; apply(points: ExitLinePoint[], timeframe:string): void };
@@ -23,7 +26,7 @@ function BoundPicker(props: Props) {
   const {symbol, single, close, candle, frames=["H4","D1"]} = props;
   const [frame, setFrame] = useState(candle.timeframe);
   const drafts = useRef<Record<string,ExitLinePoint[]>>({[candle.timeframe]:props.value});
-  const [full,setFull] = useState(true);
+  const [view,setView]=useState<"light"|"full"|"simple">("light");
   const [loaded,setLoaded]=useState<{frame:string;bars:Bar[]}>();
   const [error,setError]=useState("");
   const [retry,setRetry]=useState(0);
@@ -56,13 +59,14 @@ function BoundPicker(props: Props) {
           if(v!==frame){setError("");setFrame(v);}
         }}>{v}</button>)}
       </div>
-      <button type="button" onClick={()=>setFull(!full)}>{full?"简洁图":"完整图"}</button>
+      <div>{(["light","full","simple"] as const).filter(v=>v!==view).map(v=>
+        <button key={v} type="button" onClick={()=>setView(v)}>{{light:"交互图",full:"完整图",simple:"简洁图"}[v]}</button>)}</div>
     </div>
     <div className="anchor-stage" aria-busy={pending}>
       {loaded && <div className="anchor-session" inert={pending}>
         <PickerSession key={loaded.frame} {...props} initial={loaded.bars} candle={{...candle,timeframe:loaded.frame}}
           value={drafts.current[loaded.frame]??[]} remember={points=>{drafts.current[loaded.frame]=points;}}
-          full={full} fallback={()=>setFull(false)}/>
+          view={view} fallback={()=>setView("simple")}/>
       </div>}
       {pending && <div className="anchor-wait" role="status">
         {error ? <Button type="button" variant="secondary" onClick={()=>{setError("");setRetry(i=>i+1);}}>{error} · 重试</Button>
@@ -72,8 +76,8 @@ function BoundPicker(props: Props) {
   </MobileSheet>;
 }
 
-function PickerSession({ symbol, side, candle, value, single=false, close, apply, remember, full, fallback, initial }:
-  Props & {initial:Bar[]; remember(points:ExitLinePoint[]):void; full:boolean; fallback():void}) {
+function PickerSession({ symbol, side, candle, value, single=false, close, apply, remember, view, fallback, initial }:
+  Props & {initial:Bar[]; remember(points:ExitLinePoint[]):void; view:"light"|"full"|"simple"; fallback():void}) {
   const [bars, setBars] = useState(initial);
   const olderRequest=useRef<AbortController|null>(null);
   useEffect(()=>()=>olderRequest.current?.abort(),[]);
@@ -146,9 +150,16 @@ function PickerSession({ symbol, side, candle, value, single=false, close, apply
   const pendingEdit=!!points[anchor] && (bar.start!==points[anchor].start ||
     field!==points[anchor].field || Number(pointPrice)!==Number(points[anchor].price));
   const prices=[["open","开"],["high","高"],["low","低"],["close","收"]] as const;
+  const legacy=<PlanCandleChart full={view==="full"} fallback={fallback} key={bars[0].start} symbol={symbol}
+      timeframe={candle.timeframe} bars={bars} selected={selected} points={matches?points:[]}/>;
   return <>
-    <PlanCandleChart full={full} fallback={fallback} key={bars[0].start} symbol={symbol}
-      timeframe={candle.timeframe} bars={bars} selected={selected} points={matches?points:[]}/>
+    {view==="light"&&validBars(bars)?<ChartBoundary fallback={legacy}>
+      <div className="plan-candle-chart" data-base-ui-swipe-ignore style={{position:"relative"}}>
+        <CandleSurface anchor bars={bars} points={matches?points:undefined} digits={precision}
+          levels={[]} fail={fallback} cursor={{bar,price:validPrice?Number(pointPrice):+bar.close}}
+          select={c=>{if(c){const i=bars.indexOf(c.bar);if(i>=0)setSelected(i)}}}/>
+      </div>
+    </ChartBoundary>:legacy}
     <div className="exit-line-controls">
       <div className="anchor-caption">
         <span>{displayLocalTime(bar.start)} <small>{displayOffset(bar.start)}</small></span>
@@ -188,6 +199,7 @@ function PickerSession({ symbol, side, candle, value, single=false, close, apply
         })}</div>
         <div className="anchor-price">{line!==undefined?"最新收盘线值 · "+Number(line.toFixed(8)):hint}</div>
       </>}
+      {view==="light"&&<ChartCredit/>}
     </div>
     <div className="anchor-actions mobile-sheet-actions">
       {single ? <Button type="button" variant="outline" onClick={close}>返回</Button> :

@@ -1,3 +1,4 @@
+import {ReplayChart} from "./OrderChart";
 import {createContext, useEffect, useState} from "react";
 import {api, errorMessage} from "../../api";
 import {Button} from "../components/ui/button";
@@ -33,6 +34,7 @@ export default function LinkedOrderSheet({accountId,order,online,close,openChart
     net:selected.net??undefined,commission:selected.commission??undefined,swap:selected.swap??undefined,tax:selected.tax??undefined});
   return <MobileSheet className="trading-sheet" title="计划关联订单详情" open={!!selected} close={close}>
     {facts&&<ArchiveFacts order={facts}/>}
+    {verified&&<ReplayChart trade={verified} online={online}/>}
     {error?<p role="alert">{error}</p>:verified?.chart?.reason?<p>{verified.chart.reason}</p>:
       <Button disabled={!online||!verified?.chart?.symbol||!verified.open_price||!verified.close_price}
         onClick={()=>{if(verified){openChart(verified);}}}>查看成交图表</Button>}

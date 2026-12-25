@@ -1,3 +1,4 @@
+import {TicketChart} from "./OrderChart";
 import { ruleContext } from "./PlanOverview";
 import type {MonthlySelection} from "./MonthlyPnl";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -633,6 +634,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
             openPlan={openPlanHistory} edit={id=>{setSheetOpen(false);pushPlan(id,"edit");}}
             transfer={()=>open({kind:"handoff",ticket:currentOrder.ticket})}/>}
         </TradingOrderFacts>
+        {currentOrder&&<TicketChart account={account} order={currentOrder} online={online}/>}
         {historical && plansForTicket(account.plans, detailOrder.ticket).length > 0 ? <div className="trading-linked-plans"><strong>关联计划</strong>{plansForTicket(account.plans, detailOrder.ticket).map(plan => {
           const presentation = planPresentation(plan);
           const conflict = Object.hasOwn(plan.broker_review?.protection_conflicts || {}, detailOrder.ticket);

@@ -1,6 +1,8 @@
 import { useState } from "react";
-import { ChartCandlestick, Maximize2, Pencil } from "lucide-react";
-import MobileSheet from "../MobileSheet";
+import { ChartCandlestick, Maximize2 } from "lucide-react";
+import TradeChartPage from "./TradeChartPage";
+import type { PriceAction, PriceField } from "./chartData";
+import type { CaptureSource } from "./trading";
 import { displayTime } from "../displayTime";
 import { trendAt, type PlanBar } from "./PlanCandleChart";
 import type { EntryPreview } from "./entryPreview";
@@ -13,6 +15,16 @@ type Props = {
   side: string;
   preview: EntryPreview;
   points?: ExitLinePoint[];
+  source?: CaptureSource;
+  tick?: string;
+  context: string;
+  online: boolean;
+  actions: PriceAction[];
+  apply?: (field: PriceField, value: string) => void;
+  caption?: string;
+  base?: string;
+  loadError?: boolean;
+  retry?: () => void;
   pick?: () => void;
 };
 
@@ -31,7 +43,9 @@ function Plot({ bars, preview, points, large = false }: Props & { large?: boolea
   const marks = points?.map((p) => bars.findIndex((bar) => bar.start === p.start)) ?? [];
   const start = Math.max(first, marks[0] ?? first);
   const from = points && trendAt(bars, points, start);
-  const prices = rows.flatMap((row) => [Number(row.low), Number(row.high)]).concat(levels.map((l) => l.price));
+  const prices = rows
+    .flatMap((row) => [Number(row.low), Number(row.high)])
+    .concat(levels.map((l) => l.price));
   if (from != null) prices.push(from);
   const low = Math.min(...prices),
     high = Math.max(...prices);
@@ -111,9 +125,9 @@ export default function EntryChart(props: Props) {
         type="button"
         className="entry-chart"
         data-stale={!quote || undefined}
-        disabled={!bars?.length && !pick}
-        onClick={pick ?? (() => setExpanded(true))}
-        aria-label={pick ? "打开趋势线编辑器" : "放大价格预览"}
+        disabled={!bars?.length && !props.loadError}
+        onClick={() => (bars?.length ? setExpanded(true) : props.retry?.())}
+        aria-label={props.loadError ? "重新读取 K 线" : "放大价格预览"}
       >
         <span className="entry-chart-meta">
           <ChartCandlestick size={16} />
@@ -121,29 +135,56 @@ export default function EntryChart(props: Props) {
           <strong>
             {price ? (buying ? "Ask " : "Bid ") + Number(price).toFixed(preview.digits) : "等待报价"}
           </strong>
-          {pick ? <Pencil size={14} /> : <Maximize2 size={14} />}
+          <Maximize2 size={14} />
         </span>
         {bars?.length ? (
           <Plot {...props} />
         ) : (
-          <span className="entry-no-bars">{bars ? "暂无已确认 K 线" : "正在读取 K 线…"}</span>
+          <span className="entry-no-bars">
+            {props.loadError ? "加载失败 · 点此重试" : bars ? "暂无已确认 K 线" : "正在读取 K 线…"}
+          </span>
         )}
       </button>
-      <MobileSheet
-        title={symbol + " · " + timeframe + " 价格预览"}
-        open={expanded}
-        close={() => setExpanded(false)}
-        className="trading-sheet"
-      >
-        {expanded && (
-          <div className="entry-chart-detail">
-            <Plot {...props} large />
-            {reference && <p>自建行情 · 参考柱收盘 {displayTime(reference)}</p>}
-            {atr && <p>参考 ATR14 · {Number(atr.toPrecision(6))}</p>}
-            <p className="more-description">按已确认 K 线试算，实际入场以审阅和执行时的核算为准。</p>
-          </div>
-        )}
-      </MobileSheet>
+      {expanded && (
+        <TradeChartPage
+          symbol={symbol}
+          frame={timeframe}
+          side={side}
+          bars={bars ?? []}
+          source={props.source}
+          points={props.points}
+          online={props.online}
+          tick={props.tick}
+          actions={props.actions}
+          apply={props.apply}
+          referencePrice={preview.entry}
+          context={props.context}
+          caption={props.caption}
+          editLine={pick}
+          close={() => setExpanded(false)}
+          levels={[
+            {
+              label: props.points ? "参考" : props.base ? "预计触发" : props.caption ? "入场" : "门槛",
+              price: preview.entry,
+              color: "accent",
+            },
+            { label: "基准", price: Number(props.base), color: "muted" },
+            { label: "止损", price: preview.stop, color: "down" },
+            { label: "止盈", price: preview.take, color: "up" },
+            { label: buying ? "Ask" : "Bid", price: side ? Number(price) : 0, color: "muted" },
+          ]}
+          fallback={<Plot {...props} large />}
+          info={
+            <>
+              {reference && <span>参考收盘 {displayTime(reference, true)}</span>}
+              {atr && <span>ATR14 · {Number(atr.toPrecision(6))}</span>}
+              {preview.estimate?.gap && <span>止损 {preview.estimate.gap}</span>}
+              {preview.estimate?.reward && <span>止盈 {preview.estimate.reward}</span>}
+              {!props.actions.length && <span>规则自动计算 · 仅供查看</span>}
+            </>
+          }
+        />
+      )}
     </>
   );
 }
