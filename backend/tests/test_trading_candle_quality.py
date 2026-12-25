@@ -147,3 +147,105 @@ def test_fixed_input_reconstruction_across_seam(monkeypatch, seam):
         bars[0] = old
     raw[1]["high"] = "15"
     assert read().grade == "C"
+
+
+@pytest.mark.parametrize("plans", [1, 10, 50])
+def test_replay_same_transaction_does_not_scan_minutes_per_plan(monkeypatch, plans):
+    from alerts import composite_series
+
+    txn = object()
+    db = SimpleNamespace(info={}, get_transaction=lambda: txn)
+    source = SimpleNamespace(
+        timeframe="H1", calendar="utc0", revision_id="r", history_version_id="h", composite_id="c"
+    )
+    profile = dict(
+        revision="fixture",
+        source_session=dict(
+            source="fx",
+            channel="feed",
+            environment="demo",
+            provider_symbol="EURUSD",
+            account_scope="public",
+            timezone="UTC",
+            reviewed_start="1970-01-01T00:00:00Z",
+            reviewed_end="1971-01-01T00:00:00Z",
+            evidence_url="https://example.com/session",
+            applicability="fixture",
+        ),
+    )
+    rows = [
+        candle(
+            60,
+            start=i * 60 * MINUTE,
+            end=(i + 1) * 60 * MINUTE,
+            observed_minutes=59,
+            input_revision=7,
+            composite_revision_id="r",
+        )
+        for i in range(3)
+    ]
+    calls = []
+
+    def reader(*args, **kwargs):
+        calls.append((args[3], args[4]))
+        raw = [
+            candle(1, start=i * MINUTE, end=(i + 1) * MINUTE, complete=True)
+            for i in range(180)
+            if i % 60 != 2
+        ]
+        return dict(input_revision=7, revision_id="r", history_version_id="h", bars=raw)
+
+    monkeypatch.setattr(composite_series, "read_window", reader)
+    context = ("private", 180 * MINUTE, 7, (profile, profile), 0, 180 * MINUTE)
+    for _ in range(plans):
+        result = read_quality(db, source, rows, 180 * MINUTE, context=context)
+        assert all(f.grade == "B" for f in result.values())
+    assert calls == [(0, 180 * MINUTE)]
+    read_quality(db, source, rows, 180 * MINUTE, context=("other", *context[1:]))
+    assert len(calls) == 2
+
+
+def test_reviewed_closure_after_confirmation_watermark(monkeypatch):
+    from alerts import domain
+
+    profile = dict(
+        revision="fixture",
+        source_session=dict(
+            source="fx",
+            channel="feed",
+            environment="demo",
+            provider_symbol="XAUUSD",
+            account_scope="public",
+            timezone="UTC",
+            reviewed_start="1970-01-01T00:00:00Z",
+            reviewed_end="1971-01-01T00:00:00Z",
+            evidence_url="https://example.com/session",
+            applicability="fixture",
+        ),
+    )
+    source = SimpleNamespace(
+        timeframe="H1", calendar="utc0", revision_id="r", history_version_id="h", composite_id="c"
+    )
+    bars = [
+        candle(
+            60,
+            observed_minutes=30,
+            expected_minutes=30,
+            complete=True,
+            input_revision=7,
+            composite_revision_id="r",
+        )
+    ]
+    monkeypatch.setattr(domain, "scheduled_open", lambda dt, *a, **kw: dt.minute < 30)
+
+    def read(minute):
+        return read_quality(
+            None,
+            source,
+            bars,
+            60 * MINUTE,
+            context=("private", 0, 7, (profile, profile), 0, minute * MINUTE),
+        )[0]
+
+    assert read(30).grade == "A"
+    assert read(29).grade == "C"

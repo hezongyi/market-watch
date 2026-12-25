@@ -2,7 +2,6 @@
 from decimal import Decimal
 
 import pytest
-
 from alerts.capabilities.context import CapabilityError
 from alerts.trading import entry_signal, managed_exit
 from alerts.trading.schemas import PriceSignal
