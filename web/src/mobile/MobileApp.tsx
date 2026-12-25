@@ -1,3 +1,4 @@
+import {CandleProvider} from "./candlePalette";
 import { DisplayPreferences, useMobileDisplay } from "./displayPreferences";
 import { alertChartTarget, EventChartNavigation, type AlertChartTarget } from "./alertChartTarget";
 import type { AlertEvent } from "../advanced/chartAlerts";
@@ -540,6 +541,7 @@ export default function MobileApp({startup}: {startup?:ReturnType<typeof Trading
     );
   }
   return (
+    <CandleProvider light={theme==="light"} report={report}>
     <DisplayPreferences.Provider value={display}>
     <EventChartNavigation.Provider value={{suspended:Boolean(eventId) || Boolean(eventActive.current && eventReturn.current?.path !== location.pathname+location.search),open:openEventChart}}>
     <div
@@ -769,5 +771,6 @@ export default function MobileApp({startup}: {startup?:ReturnType<typeof Trading
     </div>
     </EventChartNavigation.Provider>
     </DisplayPreferences.Provider>
+    </CandleProvider>
   );
 }

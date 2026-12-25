@@ -308,6 +308,20 @@ const originalMount=MWChartAdapter.mount;MWChartAdapter.mount=(root,app)=>origin
   await page.evaluate(ticker=>new Promise((resolve,reject)=>{const r=indexedDB.open('mw-mobile',2);r.onerror=()=>reject(r.error);r.onsuccess=()=>{const db=r.result,tx=db.transaction('records','readwrite');tx.objectStore('records').put({value:ticker,readAt:Date.now()},[location.origin,'admin',1,'chart-selection']);tx.oncomplete=()=>{db.close();resolve();};tx.onerror=()=>reject(tx.error);};}),ticker);await page.reload();
   await expect(page.getByRole('status',{name:'准备图表'})).toBeVisible();await shot('loading-dark-412');
   catalogMode='ok';releaseCatalog();await widgetReady();await expect(page.locator('.mobile-chart-canvas iframe')).toHaveAttribute('src',/\/charting_library_[a-f0-9]+\/sameorigin\.html$/);await shot('chart-dark-412');
+  if(process.env.MOBILE_CHART_PALETTE){
+   await page.getByRole('link',{name:'更多',exact:true}).click();
+   await page.getByRole('button',{name:/K 线配色/}).click();
+   await page.getByRole('radio',{name:'MT4 经典'}).click();
+   await page.getByRole('button',{name:'关闭',exact:true}).last().click();
+   await page.getByRole('link',{name:'图表',exact:true}).click();await widgetReady();
+   const colors=()=>page.evaluate(()=>new Promise(resolve=>MW_TEST_WIDGET.save(d=>{
+    const chart=d.charts[0],pane=chart.panes[0],style=pane.sources.find(s=>s.type==='MainSeries').state.candleStyle;
+    resolve([style.upColor,style.downColor,style.wickUpColor,chart.chartProperties.paneProperties.background]);
+   })));
+   await shot('mt4');const expected=['#000000','#ffffff','#00ff00','#000000'];assert.deepEqual(await colors(),expected);
+   await page.reload();await widgetReady();await shot('restored');
+   assert.deepEqual(await colors(),expected);assert.deepEqual(errors,[]);return;
+  }
   if(process.env.MOBILE_CHART_PULL_ONLY){
     const toolbar=native().locator('.mw-mobile-header-row').first();
     await expect(toolbar).toBeVisible();

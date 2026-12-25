@@ -619,6 +619,7 @@ const server = http.createServer(async (req, res) => {
       account.exit_sources={EURUSD:{composite_id:'exit-fixture',revision_id:'r1',calendar:'ny17'}};
       account.entry_indicators={EURUSD:['H4']};
       freshHoldings=true;
+      if(process.env.MOBILE_ENTRY_PALETTE)await page.evaluate(()=>localStorage.setItem('mw.mobile.candles.v1',JSON.stringify({id:4,bg:0,reverse:false})));
       await page.reload();
       await plansTab.tap();
       await createPlan.tap();
@@ -630,6 +631,10 @@ const server = http.createServer(async (req, res) => {
       await editor.getByLabel('挂单目标价').fill('1.09900');
       await editor.getByLabel('初始止损（必填）').fill('1.10100');
       await expect(editor.locator('.entry-plot')).toBeVisible();
+      if(process.env.MOBILE_ENTRY_PALETTE){
+        await expect(editor.locator('.entry-plot')).toHaveCSS('background-color','rgb(0, 0, 0)');
+        await expect(editor.locator('.entry-plot rect').first()).toHaveAttribute('stroke','#00ff00');
+      }
       const metrics=editor.locator('.entry-metrics');
       await expect(metrics).toContainText('0.05 手');
       await expect(metrics).toContainText('20 pip');

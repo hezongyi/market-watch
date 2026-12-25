@@ -1,3 +1,6 @@
+import CandleSettings from "./CandleSettings";
+import {styles,usePalette} from "./candlePalette";
+import {CandlestickChart} from "lucide-react";
 import { useContext } from "react";
 import { DisplayPreferences } from "./displayPreferences";
 import DisplayTimezoneSheet from "./DisplayTimezoneSheet";
@@ -143,6 +146,8 @@ export default function MorePage({
   const healthProfile = useRef(profile);
   healthProfile.current = profile;
   const location = useLocation();
+  const [colorsOpen,showColors]=useState(false);
+  const {settings}=usePalette();
   const [panel, setPanel] = useState<Panel>();
   useEffect(() => {
     if (!visible) return;
@@ -157,6 +162,7 @@ export default function MorePage({
   useEffect(() => {
     if (visible) return;
     logsFromConnection.current = false;
+    showColors(false);
     setLogsOpen(false);
     setNotificationsOpen(false);
     setPanel(undefined);
@@ -254,7 +260,7 @@ export default function MorePage({
           </Button>
         </header>
         <PagePullRefresh surface={surface}
-          enabled={visible && online && !panel && !notificationsOpen && !logsOpen && !confirmLogout && !switchServer}
+          enabled={visible && online && !colorsOpen && !panel && !notificationsOpen && !logsOpen && !confirmLogout && !switchServer}
           refreshing={pulling} refresh={() => { if (!refreshing) {setPulling(true); void refresh().finally(() => setPulling(false));} }} />
         <MoreShortcuts openLogs={openLogs} />
         <section className="mobile-setting-group" aria-labelledby="more-services">
@@ -268,6 +274,7 @@ export default function MorePage({
         <section className="mobile-setting-group" aria-labelledby="more-app">
           <h2 id="more-app">应用设置</h2>
           <div>
+            <Setting icon={<CandlestickChart/>} label="K 线配色" value={styles[settings.id]} onClick={()=>showColors(true)}/>
             <label className="mobile-setting-row">
               <span className="more-setting-icon" aria-hidden="true"><Moon /></span>
               <span className="more-setting-label">深色模式</span>
@@ -312,6 +319,7 @@ export default function MorePage({
             }
           }}
         />
+        <CandleSettings open={visible && colorsOpen} close={()=>showColors(false)} toggleTheme={setTheme} />
         <MobileSheet
           open={Boolean(panel) && visible}
           dismissible={!display.saving}

@@ -1,3 +1,4 @@
+import {usePalette,overrides} from "./candlePalette";
 import PagePullRefresh from "./PagePullRefresh";
 import { useContext } from "react";
 import { DisplayPreferences } from "./displayPreferences";
@@ -97,6 +98,9 @@ export default forwardRef<
   const [chartOnline,setChartOnline]=useState(false);
   const root = useRef<HTMLDivElement>(null),
     chart = useRef<ChartAdapter | null>(null);
+  const {colors}=usePalette();
+  const paletteRef=useRef(colors);
+  paletteRef.current=colors;
   const callbacks = useRef({ report, theme, rememberSymbol });
   callbacks.current = { report, theme, rememberSymbol };
   const visibility = useRef(visible); visibility.current = visible;
@@ -307,6 +311,7 @@ export default forwardRef<
               mode: "mobile",
               mobile_client: connection.client,
               mobile_timezone: displayPrefs.current.zone,
+              mobile_colors: overrides(paletteRef.current),
               readonly: false,
               workspace: null,
               document: {
@@ -621,6 +626,9 @@ export default forwardRef<
         theme: theme === "light" ? "Light" : "Dark",
       });
   }, [theme, ready]);
+  useEffect(()=>{
+    if(ready)void chart.current?.update({type:"mobile-command",action:"palette",colors:overrides(colors)});
+  },[ready,colors]);
   useEffect(() => {
     setEventMarkersHidden(false);
     setEventStatus({status:"waiting",reason:""});

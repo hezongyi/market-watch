@@ -1,3 +1,4 @@
+import {usePalette} from "../candlePalette";
 import { useState } from "react";
 import { ChartCandlestick, Maximize2 } from "lucide-react";
 import TradeChartPage from "./TradeChartPage";
@@ -30,6 +31,7 @@ type Props = {
 };
 
 function Plot({ bars, preview, points, large = false }: Props & { large?: boolean }) {
+  const {colors}=usePalette();
   if (!bars?.length) return null;
   const rows = bars.slice(-36);
   const first = bars.length - rows.length;
@@ -56,25 +58,25 @@ function Plot({ bars, preview, points, large = false }: Props & { large?: boolea
   const y = (price: number) => (high === low ? h / 2 : 12 + ((high - price) / (high - low)) * (h - 24));
   let bottom = -10;
   return (
-    <svg viewBox={"0 0 320 " + h} className="entry-plot" role="img" aria-label="已收盘 K 线与入场参考价">
+    <svg viewBox={"0 0 320 " + h} className="entry-plot" style={{background:colors.paper,borderRadius:8}} role="img" aria-label="已收盘 K 线与入场参考价">
       {[1, 2, 3, 4].map((i) => (
-        <path key={i} d={"M0 " + (h * i) / 5 + "H320"} stroke="var(--line)" opacity=".45" />
+        <path key={i} d={"M0 " + (h * i) / 5 + "H320"} stroke={colors.grid} opacity=".45" />
       ))}
       {rows.map((bar, i) => {
-        const color = +bar.close >= +bar.open ? "var(--up)" : "var(--down)";
+        const color = +bar.close >= +bar.open ? colors.up : colors.down;
         const center = x(i + first),
           top = y(+bar.open),
           end = y(+bar.close);
         return (
           <g key={bar.start}>
-            <line x1={center} x2={center} y1={y(+bar.high)} y2={y(+bar.low)} stroke={color} />
+            <line x1={center} x2={center} y1={y(+bar.high)} y2={y(+bar.low)} stroke={color.stroke} />
             <rect
               x={center - 2}
               y={Math.min(top, end)}
               width="4"
               height={Math.max(1.3, Math.abs(end - top))}
               rx=".6"
-              fill={color}
+              stroke={color.stroke} strokeWidth={colors.outlined?1:0} fill={color.fill}
             />
           </g>
         );

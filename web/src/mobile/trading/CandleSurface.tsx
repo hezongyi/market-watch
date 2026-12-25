@@ -1,3 +1,4 @@
+import {usePalette} from "../candlePalette";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { displayLocalTime, displayOffset, displayZone } from "../displayTime";
 import { trendAt, type PlanBar } from "./PlanCandleChart";
@@ -33,6 +34,7 @@ export default function CandleSurface(props: Props) {
     markers: import("lightweight-charts").ISeriesMarkersPluginApi<Time>;
     refresh: () => void;
   }>();
+  const {colors}=usePalette();
   const [theme, setTheme] = useState(0);
   const [layout, resized] = useState(0);
   const { bars, levels, points, cursor, digits, anchor } = props;
@@ -209,35 +211,34 @@ export default function CandleSurface(props: Props) {
   useLayoutEffect(() => {
     if (!engine) return;
     const { chart, series, trend } = engine;
-    const el = ref.current!,
-      style = getComputedStyle(el);
-    const color = (token: string) => style.getPropertyValue("--" + token).trim();
+    const style = getComputedStyle(ref.current!);
     chart.applyOptions({
       layout: {
-        background: { color: color("bg") },
-        textColor: color("muted"),
+        background: { color: colors.paper },
+        textColor: colors.axis,
         fontSize: Math.min(15, Math.round(parseFloat(style.fontSize) * 0.86)),
       },
-      grid: { vertLines: { visible: false }, horzLines: { color: color("line") } },
+      grid: { vertLines: { visible: false }, horzLines: { color: colors.grid } },
       localization: {
         timeFormatter: (t: Time) => displayLocalTime(millis(t)) + " " + displayOffset(millis(t)),
       },
       timeScale: { tickMarkFormatter: (t: Time) => displayLocalTime(millis(t)).slice(-11) },
       crosshair: {
-        vertLine: { color: color("muted"), visible: !!cursor, labelVisible: !!cursor },
-        horzLine: { color: color("muted"), visible: !!cursor, labelVisible: false },
+        vertLine: { color: colors.axis, visible: !!cursor, labelVisible: !!cursor },
+        horzLine: { color: colors.axis, visible: !!cursor, labelVisible: false },
       },
     });
     const priceFormat = { type: "price" as const, precision: digits, minMove: 10 ** -digits };
     series.applyOptions({
       priceFormat,
-      upColor: color("up"),
-      wickUpColor: color("up"),
-      downColor: color("down"),
-      wickDownColor: color("down"),
+      borderVisible:colors.outlined,borderUpColor:colors.up.stroke,borderDownColor:colors.down.stroke,
+      upColor: colors.up.fill,
+      wickUpColor: colors.up.stroke,
+      downColor: colors.down.fill,
+      wickDownColor: colors.down.stroke,
     });
-    trend.applyOptions({ priceFormat, color: color("accent") });
-  }, [engine, theme, digits, zone, !!cursor]);
+    trend.applyOptions({ priceFormat, color: style.getPropertyValue("--accent").trim() });
+  }, [engine, colors, theme, digits, zone, !!cursor]);
   useLayoutEffect(() => {
     if (!engine) return;
     const { series, chart, trend, refresh } = engine;
