@@ -247,7 +247,7 @@ def detail(db, acct, q):
     return {
         **public(row, acct),
         "position": describe(index, position) if position else None,
-        "chart": chart_facts(db, acct, row) if row.kind == "closed" else None,
+        "chart": chart_facts(db, acct, row, references, q.replay_source, q.replay_zone) if row.kind == "closed" else None,
         "plan_references": [{"plan_id": ref.plan_id, "step_id": ref.step_id,
                              "relation": ref.relation, "evidence_kind": ref.evidence_kind,
                              "evidence_id": ref.evidence_id,
@@ -322,8 +322,34 @@ def realized_history(db, acct, q):
     )
 
 
-def chart_facts(db, acct, row):
-    from ..storage import Instrument, MarketComposite
+def _entry_sources(db, acct, row, references):
+    # Resolve the immutable execution revision, never a transferred plan's current spec.
+    bindings = set()
+    for ref in references:
+        if ref.relation != "opened_by_plan":
+            continue
+        event = db.get(m.Event, ref.evidence_id)
+        if not event or event.account_id != acct.id or not event.command_id:
+            continue
+        cmd = db.get(m.Command, event.command_id)
+        if (not cmd or cmd.account_id != acct.id or cmd.plan_id != ref.plan_id
+                or cmd.step_id != ref.step_id or cmd.payload.get("action") != "open"
+                or cmd.payload.get("symbol") != row.symbol):
+            continue
+        revision = db.get(m.Revision, (cmd.plan_id, cmd.version))
+        for step in revision.spec.get("steps", []) if revision else []:
+            if step.get("id") != cmd.step_id:
+                continue
+            condition = step.get("condition") or {}
+            source = condition.get("signal") or condition.get("capture") or {}
+            if source.get("composite_id") and source.get("revision_id"):
+                bindings.add((source["composite_id"], source["revision_id"]))
+    return bindings
+
+
+def chart_facts(db, acct, row, references=(), replay_source=None, replay_zone=None):
+    from ..storage import Instrument, MarketComposite, CompositeRevision, MarketDataset, RealtimeMapping
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
     # Managed IDs such as EURUSD can remain after their feed has been retired.
     # The same display symbol's current composite uses its full MWC identity.
@@ -332,37 +358,76 @@ def chart_facts(db, acct, row):
             select(MarketComposite, Instrument)
             .join(Instrument, Instrument.id == MarketComposite.instrument_id)
             .where(
-                func.upper(Instrument.symbol) == row.symbol,
+                func.upper(func.replace(func.replace(Instrument.symbol, "_", ""), "/", "")) == row.symbol,
                 MarketComposite.permission_scope == "workspace:default",
                 MarketComposite.active_revision_id.is_not(None),
             )
         )
     )
-    if len(composites) > 1:
-        return {"reason": "存在多个同名行情，需先明确用于复盘的行情"}
+    options = []
+    defaults = []
+    bindings = _entry_sources(db, acct, row, references)
+    for composite, item in composites:
+        mapping = db.get(RealtimeMapping, composite.mapping_id)
+        target = db.get(MarketDataset, mapping.target_dataset_id) if mapping else None
+        feed = target.identity.get("source") if target else None
+        if feed == "mt4" or composite.id.startswith("mt4-btc:"):
+            continue
+        options.append({"id": composite.id, "label": f"{item.label} · {item.calendar} · {feed or item.source} · {composite.id[:8]}"})
+        if feed and composite.rules.get("aggregation_calendar") in ("ny17", "utc"):
+            defaults.append(composite.id)
+    facts = {}
+    chosen = None
+    if len(bindings) == 1:
+        chosen, revision_id = next(iter(bindings))
+        revision = db.get(CompositeRevision, revision_id)
+        if not revision or revision.composite_id != chosen:
+            return {"reason": "入场行情版本不可用"}
+        facts["revision_id"] = revision_id
+    elif not bindings and len(defaults) == 1:
+        chosen = defaults[0]
+    elif len(options) == 1 and not bindings:
+        chosen = options[0]["id"]
+    elif options:
+        facts["options"] = sorted(options, key=lambda o: o["label"])
+        chosen = replay_source
     if composites:
-        composite, instrument = composites[0]
-        ticker = "MWC:" + composite.id
+        if not options:
+            return {"reason": "没有可核对的自建行情"}
+        if chosen and not any(o["id"] == chosen for o in options):
+            return {"reason": "所选行情不属于该品种或已不可用"}
+        if chosen:
+            composite, instrument = next(pair for pair in composites if pair[0].id == chosen)
+            ticker = "MWC:" + chosen
+            facts.setdefault("revision_id", composite.active_revision_id)
     else:
         instrument = db.get(Instrument, row.symbol)
-        ticker = instrument.id if instrument else None
-    if (
-        not instrument
-        or (not composites and not instrument.enabled)
-        or instrument.symbol.upper() != row.symbol
-    ):
-        return {"reason": "没有可核对的品种行情"}
+        if bindings or not instrument or not instrument.enabled or instrument.symbol.upper() != row.symbol:
+            return {"reason": "没有可核对的品种行情"}
+        ticker = instrument.id
     if not row.opened or not row.ended:
         return {"reason": "订单开平时间不完整"}
-    from zoneinfo import ZoneInfo
 
     zone_name = acct.identity.get("archive_timezone")
-    if not zone_name:
-        return {"reason": "券商时区待核实，无法精确标注成交"}
-    zone = ZoneInfo(zone_name)
+    try:
+        zone = ZoneInfo(zone_name or "")
+    except (ValueError, ZoneInfoNotFoundError, TypeError):
+        facts["needs_zone"] = True
+        try:
+            zone_name = replay_zone
+            zone = ZoneInfo(zone_name or "")
+        except (ValueError, ZoneInfoNotFoundError, TypeError):
+            return {**facts, "reason": "请核实券商时区后复盘"}
+    if composites and not chosen:
+        return {**facts, "reason": "请选择复盘行情"}
 
     def ms(stamp):
-        native = datetime.fromisoformat(stamp)
+        try:
+            native = datetime.fromisoformat(stamp)
+        except ValueError:
+            return None
+        if native.tzinfo is not None:
+            return int(native.timestamp() * 1000)
         dt = native.replace(tzinfo=zone)
         if dt.utcoffset() != dt.replace(fold=1).utcoffset():
             return None
@@ -370,8 +435,9 @@ def chart_facts(db, acct, row):
 
     start, end = ms(row.opened), ms(row.ended)
     if start is None or end is None or end < start:
-        return {"reason": "开平时间无法唯一定位"}
+        return {**facts, "reason": "开平时间无法唯一定位"}
     return {
+        **facts,
         "symbol": ticker,
         "source": instrument.source,
         "open_ms": start,

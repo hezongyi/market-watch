@@ -514,6 +514,16 @@ def test_trade_chart_uses_current_composite_instead_of_disabled_legacy_instrumen
     )
     db.flush()
     assert "reason" in chart_facts(db, account, row)
+    assert len(chart_facts(db, account, row)["options"]) == 2
+    assert chart_facts(db, account, row, replay_source="b"*64)["revision_id"] == "other-revision"
+    assert "symbol" not in chart_facts(db, account, row, replay_source="z"*64)
+    account.identity = {}
+    assert chart_facts(db, account, row)["needs_zone"]
+    assert "symbol" not in chart_facts(db, account, row, (), composite.id, "invalid")
+    assert chart_facts(db, account, row, (), composite.id, "UTC")["timezone"] == "UTC"
+    row.opened = "2020-10-25 03:30:00"
+    row.ended = "2020-10-25 05:30:00"
+    assert "symbol" not in chart_facts(db, account, row, (), composite.id, "Europe/Riga")
     db.close()
     engine.dispose()
 

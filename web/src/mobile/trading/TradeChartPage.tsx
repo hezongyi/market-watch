@@ -3,11 +3,12 @@ import { ChevronLeft, ChevronRight, Crosshair, LocateFixed, Minus, Plus, Waypoin
 import { MobileFullPage, useOverlayActive } from "../WatchOverlays";
 import { displayLocalTime, displayOffset } from "../displayTime";
 import type { CaptureSource, ExitLinePoint } from "./trading";
-import type { PlanBar } from "./PlanCandleChart";
+import PlanCandleChart, { type PlanBar } from "./PlanCandleChart";
 import { readBars } from "./planBars";
 import { displayDecimal } from "./format";
 import { decimalPlaces } from "./directOpenSizing";
 import {
+  selectableBar,
   signature,
   tickPrice,
   validBars,
@@ -234,7 +235,16 @@ function ChartBody(p: Props) {
     }
   }
   function apply(a: PriceAction) {
-    if (applied.current || !writable || !cursor || !price || stale || row.session_conflict || document.hidden)
+    if (
+      !navigator.onLine ||
+      applied.current ||
+      !writable ||
+      !cursor ||
+      !price ||
+      stale ||
+      !selectableBar(row) ||
+      document.hidden
+    )
       return;
     const entry = p.referencePrice;
     if (entry && a.field !== "target") {
@@ -250,8 +260,21 @@ function ChartBody(p: Props) {
   }
   const fallback = (
     <div className="trade-fallback">
-      {p.fallback}
+      {p.fallback ?? (
+        <PlanCandleChart
+          full={false}
+          fallback={() => {}}
+          bars={bars}
+          symbol={p.symbol}
+          timeframe={p.frame}
+          selected={index < 0 ? bars.length - 1 : index}
+          points={[]}
+        />
+      )}
       <p>交互图暂不可用，可返回继续查看</p>
+      <button type="button" onClick={() => setFailed(false)}>
+        重试
+      </button>
     </div>
   );
   if (!row || !valid) return <div className="trade-view">暂无可核对的 K 线，请返回重试</div>;
@@ -261,7 +284,7 @@ function ChartBody(p: Props) {
     warn ||
     (!p.online || !p.bars.length
       ? "上次行情 · 仅供查看"
-      : row.session_conflict
+      : !selectableBar(row)
         ? "该柱时段冲突，无法取价"
         : !p.side && p.actions?.length
           ? "请先选择方向"
@@ -402,7 +425,7 @@ function ChartBody(p: Props) {
                 <button
                   key={a.field}
                   type="button"
-                  disabled={!price || row.session_conflict || !p.side}
+                  disabled={!price || !selectableBar(row) || !p.side}
                   onClick={() => apply(a)}
                 >
                   <span>设为{a.label}</span>

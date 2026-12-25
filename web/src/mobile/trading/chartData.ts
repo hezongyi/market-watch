@@ -38,3 +38,13 @@ export function validBars(rows: PlanBar[]) {
 export function signature(b: PlanBar) {
   return JSON.stringify([b.start, b.end, b.open, b.high, b.low, b.close, b.session_conflict, b.complete]);
 }
+
+export function selectableBar(row: PlanBar) {
+  return (
+    row.source_confirmed &&
+    row.time_closed !== false &&
+    !row.session_conflict &&
+    row.end <= Date.now() &&
+    validBars([row])
+  );
+}

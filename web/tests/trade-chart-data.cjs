@@ -31,3 +31,7 @@ assert(!validBars([{ ...b, high: "1.1" }]));
 assert(!validBars([{ ...b, low: "NaN" }]));
 assert.notEqual(signature(b), signature({ ...b, high: "1.35" }));
 console.log("Chart price ticks, D1 gaps, OHLC and revision checks passed");
+const confirmed = { ...b, source_confirmed: true };
+assert(chart.exports.selectableBar(confirmed));
+for (const patch of [{session_conflict:true},{time_closed:false},{source_confirmed:false},{end:Date.now()+60000},{high:"0"}])
+  assert(!chart.exports.selectableBar({...confirmed,...patch}));

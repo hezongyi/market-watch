@@ -18,7 +18,7 @@ export type ArchivedTrade = {id:string; account_id:string; account_source?:{brok
   amount?:string;commission?:string;swap?:string;tax?:string;currency?:string;sources:string[];
   position?: PositionInfo; missing_fields?: string[];
   plan_references?:{plan_id:string;step_id?:string;relation:string;evidence_kind:string;title?:string}[];
-  chart?:{symbol?:string;reason?:string;source?:string;open_ms?:number;close_ms?:number}};
+  chart?:{revision_id?:string;options?:{id:string;label:string}[];needs_zone?:boolean;timezone?:string;symbol?:string;reason?:string;source?:string;open_ms?:number;close_ms?:number}};
 type Totals = {total:string;closed_count:number;unknown_count:number;source_pl_count:number;
   unresolved_time_count:number;daily:Record<string,string|null>};
 type Page = {items:ArchivedTrade[];next_cursor:string|null};
@@ -211,9 +211,7 @@ export default function ArchivePanel({account, filters, refresh, online, active,
           open={id => {select(undefined); openPlan(id);}}/>}
         {!account.archive_account_ids&&!selected.position && !!selected.plan_references?.length&&<div className="archive-plan-links"><strong>可核实的计划关联</strong>{selected.plan_references.map(ref=><Button key={ref.plan_id} variant="outline" onClick={()=>{select(undefined);openPlan(ref.plan_id);}}>{ref.title||"查看关联计划"}</Button>)}</div>}
         {detailError && <p className="mobile-inline-error" role="alert">{detailError}</p>}
-        {selected.kind==="closed"&&selected.chart&&<ReplayChart trade={selected} online={online}/>}
-        {selected.kind === "closed" && (selected.chart?.reason ? <p className="trading-empty">{selected.chart.reason}</p> :
-          <Button variant="outline" disabled={!online || !selected.chart?.symbol || !selected.open_price || !selected.close_price} onClick={() => openChart(selected)}>查看成交图表</Button>)}</>}
+        {selected.kind==="closed"&&selected.chart&&<ReplayChart key={selected.account_id+":"+selected.id} trade={selected} online={online} openChart={openChart}/>}</>}
     </MobileSheet>
   </section>;
 }

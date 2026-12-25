@@ -367,7 +367,7 @@ const server = http.createServer(async (req, res) => {
     symbol:url.searchParams.get('id').startsWith('e')?'USDCAD':'EURUSD',side:'buy',lots:'0.05',net:'3',
     chart:{symbol:chartTicker,source:'composite',open_ms:Math.floor(Date.now()/3600000)*3600000-5*3600000,close_ms:Math.floor(Date.now()/3600000)*3600000-3*3600000},
     open_price:'1.10010',close_price:'1.10090',sl:'1.10010'});
-  if(url.searchParams.get('id')==='f'.repeat(64))return json({id:'f'.repeat(64),account_id:account.id,ticket:'41',kind:'closed',symbol:'USDCAD',sources:['bridge'],net:'5',chart:{reason:'成交图表时区待核对'}});
+  if(url.searchParams.get('id')==='f'.repeat(64))return json({id:'f'.repeat(64),account_id:account.id,ticket:'41',kind:'closed',symbol:'USDCAD',sources:['bridge'],net:'5',chart:url.searchParams.get('replay_zone')==='UTC'&&url.searchParams.get('replay_source')==='two'?{reason:'无可用确认柱'}:{needs_zone:true,options:[{id:'one',label:'行情一'},{id:'two',label:'行情二'}],reason:'成交图表时区待核对'}});
   const id=url.searchParams.get('id'), row=[...archiveRows,{id:'a'.repeat(64),account_id:archived.id,ticket:'23',kind:'closed',side:'buy',symbol:'EURUSD',lots:'0.01',opened:'2020-01-01 00:00:00',ended:'2020-01-02 00:00:00',open_price:'1.1',close_price:'1.2',profit:'4',sources:['workbook'],chart:{reason:'券商时区待核实，无法精确标注成交'}}].find(o=>o.id===id);
   return json({...row,...(validArchiveChart?{chart:{symbol:chartTicker,source:'composite',open_ms:Math.floor(Date.now()/3600000)*3600000-5*3600000,close_ms:Math.floor(Date.now()/3600000)*3600000-3*3600000},open_price:'1.10010',close_price:'1.10090',sl:'1.09950'}:{}),evidence:[]});
  }
@@ -706,7 +706,7 @@ const server = http.createServer(async (req, res) => {
   return json({bars:Array.from({length:36},(_,i)=>({start:end-(36-i)*4*hour,end:end-(35-i)*4*hour,source_confirmed:true,time_closed:true,open:'1.10020',high:'1.10150',low:'1.09910',close:'1.10080'}))});
  }
  if (process.env.MOBILE_EXIT_PICKER_ONLY && url.pathname === '/api/market-data/composites/composite-fixture/chart') {
-  const end=Date.now()-60_000, start=end-14_400_000;
+  const end=Math.floor(Date.now()/60000)*60000-60_000, start=end-14_400_000;
   return json({bars:[{start,end,source_confirmed:true,complete:true,open:'1.10010',high:'1.10120',low:'1.09940',close:'1.10080'}]});
  }
  if (url.pathname === '/api/market-data/resolve') return json({symbol:'EURUSD',source:'composite',price_description:'收盘价',source_display:'测试行情',name:'EURUSD',precision:5,calendar:'utc0',asset_type:'CRYPTO',frames:['M1','M15','H1','D1'],created:true,stream:false});
@@ -1793,6 +1793,13 @@ const server = http.createServer(async (req, res) => {
     await dialog().getByRole('button',{name:'使用此价格'}).click();
     await expect(editor.getByLabel('触发值')).toHaveValue('1.10010');
     assert.equal(requests.filter(request=>request.path==='/api/market-data/composites/composite-fixture/chart').length,1);
+    await page.route('**/composite-fixture/chart?*', async route=>{
+      const end=Math.floor(Date.now()/60000)*60000;
+      await route.fulfill({json:{bars:[{start:end-14400000,end,source_confirmed:true,session_conflict:true,open:'1.10',high:'1.11',low:'1.09',close:'1.10'}]}});
+    });
+    await editor.getByRole('button',{name:'从图表取价'}).click();
+    await expect(dialog()).toContainText('该柱时段冲突');
+    await expect(dialog().getByRole('button',{name:'使用此价格'})).toBeDisabled();
     assert.deepEqual(errors,[]);
     console.log('Price exit chart selection passed with exact OHLC price capture');
     return;
@@ -1951,6 +1958,9 @@ const server = http.createServer(async (req, res) => {
    await status.getByRole('button',{name:/USDCAD · #41/}).first().click();
    await expect(dialog()).toHaveAccessibleName('计划关联订单详情');
    await expect(dialog()).toContainText('成交图表时区待核对');
+   await dialog().getByLabel('复盘行情').selectOption('two');
+   await dialog().getByLabel('券商时区').selectOption('UTC');
+   await expect(dialog()).toContainText('无可用确认柱');
    await close();
    async function chartRoundTrip(symbol){
     await dialog().getByRole('button',{name:'K 线复盘'}).click();

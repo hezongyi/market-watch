@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+
 import {
   decimalPlaces,
   distanceSize,
@@ -8,8 +8,8 @@ import {
   priceOnGrid,
 } from "./directOpenSizing";
 import { trendAt, type PlanBar } from "./PlanCandleChart";
-import { readBars } from "./planBars";
-import type { Account, CaptureSource, ExitLinePoint } from "./trading";
+export { useEntryBars } from "./planBars";
+import type { Account, ExitLinePoint } from "./trading";
 
 export type EntryMode = "pending" | "capture" | "trend" | "sma20_v1";
 type Inputs = {
@@ -34,65 +34,6 @@ type Inputs = {
   groupLimit?: string;
   online: boolean;
 };
-
-export function useEntryBars(source: CaptureSource | undefined, timeframe: string, first?: number) {
-  const [page, setPage] = useState<{ key: string; bars: PlanBar[]; failed: boolean }>();
-  const [attempt, setAttempt] = useState(0);
-  const key = JSON.stringify([source?.composite_id, source?.revision_id, source?.calendar, timeframe, first]);
-  const id = source?.composite_id,
-    revision = source?.revision_id,
-    calendar = source?.calendar;
-  useEffect(() => {
-    if (!id || id.startsWith("mt4-btc:") || !revision || !calendar) return;
-    const controller = new AbortController();
-    let timer: number;
-    async function load() {
-      let bars: PlanBar[] = [];
-      let failed = false;
-      try {
-        let before = Date.now();
-        while (!controller.signal.aborted) {
-          const part = await readBars(
-            { composite_id: id!, revision_id: revision!, calendar: calendar!, timeframe },
-            before,
-            controller.signal,
-          );
-          if (!part.length || part[0].start >= before) break;
-          bars = part.concat(bars);
-          before = part[0].start;
-          if (!first || before <= first) break;
-        }
-      } catch {
-        failed = true;
-        bars = [];
-      }
-      if (controller.signal.aborted) return;
-      setPage({ key, bars, failed });
-      const last = bars.at(-1);
-      const delay = last ? last.end + (last.end - last.start) - Date.now() + 3000 : 0;
-      timer = window.setTimeout(load, Math.min(3600000, delay > 0 ? Math.max(delay, 3000) : 60000));
-    }
-    function resume() {
-      if (document.hidden) {
-        window.clearTimeout(timer);
-        return;
-      }
-      setAttempt((x) => x + 1);
-    }
-    document.addEventListener("visibilitychange", resume);
-    if (!document.hidden) void load();
-    return () => {
-      document.removeEventListener("visibilitychange", resume);
-      controller.abort();
-      window.clearTimeout(timer);
-    };
-  }, [id, revision, calendar, timeframe, first, key, attempt]);
-  return {
-    bars: page?.key === key ? page.bars : undefined,
-    failed: page?.key === key && page.failed,
-    retry: () => setAttempt((n) => n + 1),
-  };
-}
 
 // Display only. Approval resolves the authoritative ATR and portfolio exposure on the server.
 function previewAtr(bars: PlanBar[], frame: string) {

@@ -4,7 +4,7 @@ import { api } from "../../api";
 import { Button } from "../components/ui/button";
 import { useOverlayActive } from "../WatchOverlays";
 import { displayTime } from "../displayTime";
-import { readBars } from "./planBars";
+import { readBars, useEntryBars } from "./planBars";
 import type { PlanBar } from "./PlanCandleChart";
 import type { ArchivedTrade } from "./ArchivePanel";
 import type { Account, Order, CaptureSource } from "./trading";
@@ -27,15 +27,21 @@ type Props = {
   disabled?: boolean;
 };
 function OpenChart({ p, close }: { p: Props; close: () => void }) {
-  const [data, setData] = useState<{ bars: PlanBar[]; source: CaptureSource }>();
+  const [data, setData] = useState<{
+    bars: PlanBar[];
+    source: CaptureSource;
+  }>();
   const [failure, error] = useState("");
   const [attempt, retry] = useState(0);
   const active = useOverlayActive();
   const trade = p.trade,
     chart = trade?.chart;
-  const { composite_id, revision_id, calendar } = p.source ?? {};
+  const live = useEntryBars(trade ? undefined : p.source, "H4", undefined, p.online);
   useEffect(() => {
-    if (!active || !p.online) return;
+    if (!trade && live.bars?.length && p.source) setData({ bars: live.bars, source: p.source });
+  }, [live.bars, !!trade]);
+  useEffect(() => {
+    if (!trade || !active || !p.online) return;
     error("");
     const controller = new AbortController(),
       signal = controller.signal;
@@ -44,16 +50,20 @@ function OpenChart({ p, close }: { p: Props; close: () => void }) {
       const ticker = chart?.symbol;
       if (trade && ticker?.startsWith("MWC:")) {
         const id = ticker.slice(4);
-        const detail = await api<{ active_revision_id: string }>(
-          "/market-data/composites/" + encodeURIComponent(id),
-          undefined,
-          signal,
-        );
+        const detail = chart?.revision_id
+          ? { active_revision_id: chart.revision_id }
+          : await api<{ active_revision_id: string }>(
+              "/market-data/composites/" + encodeURIComponent(id),
+              undefined,
+              signal,
+            );
         if (!detail.active_revision_id) throw Error();
-        source = { composite_id: id, revision_id: detail.active_revision_id, calendar: "" };
-      } else if (!trade && composite_id && revision_id && calendar)
-        source = { composite_id, revision_id, calendar };
-      else throw Error();
+        source = {
+          composite_id: id,
+          revision_id: detail.active_revision_id,
+          calendar: "",
+        };
+      } else throw Error();
       const frame = { ...source, timeframe: "H4" };
       const before = chart?.close_ms ? Math.min(Date.now(), chart.close_ms + 4 * 3600000 * 6) : Date.now();
       let bars = await readBars(frame, before, signal);
@@ -72,9 +82,7 @@ function OpenChart({ p, close }: { p: Props; close: () => void }) {
     });
     return () => controller.abort();
   }, [
-    composite_id,
-    revision_id,
-    calendar,
+    chart?.revision_id,
     !!trade,
     chart?.symbol,
     chart?.open_ms,
@@ -83,17 +91,19 @@ function OpenChart({ p, close }: { p: Props; close: () => void }) {
     attempt,
     active,
   ]);
+  const problem = live.failed ? "行情读取失败" : failure;
   if (!data)
     return (
       <div role="status" className="trade-load">
-        {failure || (!p.online ? "离线" : "正在读取 H4…")}
-        {failure && (
+        {problem || (!p.online ? "离线" : "正在读取 H4…")}
+        {problem && (
           <Button
             type="button"
             variant="plain"
             onClick={() => {
               error("");
-              retry((n) => n + 1);
+              if (trade) retry((n) => n + 1);
+              else live.retry();
             }}
           >
             重试
@@ -108,23 +118,29 @@ function OpenChart({ p, close }: { p: Props; close: () => void }) {
     <TradeChartPage
       {...p}
       frame="H4"
-      bars={data.bars}
+      bars={trade ? data.bars : (live.bars ?? [])}
       source={data.source}
       close={close}
       caption={p.ticket ? "#" + p.ticket : "看图周期"}
       info={
-        trade
-          ? p.levels.map((l) => (
-              <span key={l.label}>
-                {l.label} {displayTime(l.at, true)}
-                {data.bars.some((b) => b.start <= l.at! && l.at! < b.end && !b.session_conflict)
-                  ? ""
-                  : " · 无对应收盘柱"}
-              </span>
-            ))
-          : p.ticket
-            ? "订单价格参考 · 未标记成交时间"
-            : "仅填写止损或止盈"
+        live.failed ? (
+          <button type="button" onClick={live.retry}>
+            读取失败 · 重试
+          </button>
+        ) : trade ? (
+          p.levels.map((l) => (
+            <span key={l.label}>
+              {l.label} {displayTime(l.at, true)}
+              {data.bars.some((b) => b.start <= l.at! && l.at! < b.end && !b.session_conflict)
+                ? ""
+                : " · 无对应收盘柱"}
+            </span>
+          ))
+        ) : p.ticket ? (
+          "订单价格参考 · 未标记成交时间"
+        ) : (
+          "仅填写止损或止盈"
+        )
       }
     />
   );
@@ -155,7 +171,7 @@ export function ChartTrigger(p: Props) {
     </Button>
   );
 }
-export function ReplayChart({ trade, online }: { trade: ArchivedTrade; online: boolean }) {
+function ReplayTrigger({ trade, online }: { trade: ArchivedTrade; online: boolean }) {
   const chart = trade.chart;
   if (trade.kind !== "closed" || chart?.reason) return null;
   if (
@@ -184,8 +200,18 @@ export function ReplayChart({ trade, online }: { trade: ArchivedTrade; online: b
       trade={trade}
       side={trade.side}
       levels={[
-        { price: Number(trade.open_price), at: chart.open_ms, label: "开仓", color: "accent" },
-        { price: Number(trade.close_price), at: chart.close_ms, label: "平仓", color: "muted" },
+        {
+          price: Number(trade.open_price),
+          at: chart.open_ms,
+          label: "开仓",
+          color: "accent",
+        },
+        {
+          price: Number(trade.close_price),
+          at: chart.close_ms,
+          label: "平仓",
+          color: "muted",
+        },
       ]}
     />
   );
@@ -210,10 +236,118 @@ export function TicketChart({ account, order, online }: { account: Account; orde
       source={source}
       tick={account.snapshot.instruments?.find((r) => r.symbol === symbol)?.tick_size}
       levels={[
-        { label: order.status === "pending" ? "挂单" : "开仓", price: +order.open_price, color: "accent" },
+        {
+          label: order.status === "pending" ? "挂单" : "开仓",
+          price: +order.open_price,
+          color: "accent",
+        },
         { label: "止损", price: +order.sl, color: "down" },
         { label: "止盈", price: +order.tp, color: "up" },
       ]}
     />
+  );
+}
+
+export function ReplayChart({
+  trade,
+  online,
+  openChart,
+}: {
+  trade: ArchivedTrade;
+  online: boolean;
+  openChart(t: ArchivedTrade): void;
+}) {
+  const [source, setSource] = useState("");
+  const [zone, setZone] = useState("");
+  const [choice, setChoice] = useState<ArchivedTrade>();
+  const [failed, fail] = useState(false);
+  const [attempt, retry] = useState(0);
+  const { id, account_id, ticket } = trade;
+  const options = trade.chart?.options;
+  const needsZone = trade.chart?.needs_zone;
+  const ready = !!(options || needsZone) && (!options || !!source) && (!needsZone || !!zone);
+  useEffect(() => {
+    if (!ready || !online || !account_id) return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({ id, account_id });
+    if (source) params.set("replay_source", source);
+    if (zone) params.set("replay_zone", zone);
+    fail(false);
+    void api<ArchivedTrade>("/trading/archive/detail?" + params, undefined, controller.signal)
+      .then((value) => {
+        if (value.account_id !== account_id || value.id !== id || value.ticket !== ticket) throw Error();
+        if (!controller.signal.aborted) setChoice(value);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) fail(true);
+      });
+    return () => controller.abort();
+  }, [id, account_id, ticket, ready, source, zone, online, attempt]);
+  const current = ready ? choice : trade;
+  const chart = current?.chart;
+  return (
+    <>
+      {options && (
+        <select
+          className="replay-select"
+          aria-label="复盘行情"
+          value={source}
+          onChange={(e) => {
+            setChoice(undefined);
+            setSource(e.target.value);
+          }}
+        >
+          <option value="">选择复盘行情</option>
+          {options.map((o) => (
+            <option key={o.id} value={o.id}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      )}
+      {needsZone && (
+        <select
+          className="replay-select"
+          aria-label="券商时区"
+          value={zone}
+          onChange={(e) => {
+            setChoice(undefined);
+            setZone(e.target.value);
+          }}
+        >
+          <option value="">券商时区 · 仅本次复盘</option>
+          {[
+            "UTC",
+            ...((
+              Intl as typeof Intl & {
+                supportedValuesOf?(key: string): string[];
+              }
+            ).supportedValuesOf?.("timeZone") ?? ["Europe/Riga", "Asia/Shanghai", "America/New_York"]),
+          ].map((z) => (
+            <option key={z}>{z}</option>
+          ))}
+        </select>
+      )}
+      {ready && failed ? (
+        <Button onClick={() => retry((n) => n + 1)}>读取失败 · 重试</Button>
+      ) : current ? (
+        <>
+          <ReplayTrigger trade={current} online={online} />
+          {chart?.reason ? (
+            <p className="trading-empty">{chart.reason}</p>
+          ) : (
+            <Button
+              variant="outline"
+              disabled={!online || !chart?.symbol || !current.open_price || !current.close_price}
+              onClick={() => openChart(current)}
+            >
+              查看成交图表
+            </Button>
+          )}
+        </>
+      ) : (
+        <small>{online ? "核对成交时间…" : "离线"}</small>
+      )}
+    </>
   );
 }

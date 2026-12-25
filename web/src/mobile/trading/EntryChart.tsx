@@ -176,6 +176,7 @@ export default function EntryChart(props: Props) {
           fallback={<Plot {...props} large />}
           info={
             <>
+              {props.loadError && <button type="button" onClick={props.retry}>读取失败 · 重试</button>}
               {reference && <span>参考收盘 {displayTime(reference, true)}</span>}
               {atr && <span>ATR14 · {Number(atr.toPrecision(6))}</span>}
               {preview.estimate?.gap && <span>止损 {preview.estimate.gap}</span>}
