@@ -295,7 +295,7 @@ def read_quality(db, binding, bars, as_of, *, context=None, reconstruct=True):
         result[start] = facts
         if not reconstruct or facts.reason != "EVIDENCE_MISSING":
             continue
-        if start < origin or (end > seam and max(start, seam) < lower_bound(as_of)):
+        if start < origin:
             continue
         known = True
         for i, (a, b) in enumerate(((start, min(end, seam)), (max(start, seam), end))):
@@ -331,6 +331,7 @@ def read_quality(db, binding, bars, as_of, *, context=None, reconstruct=True):
                 input_revision=version,
                 now=as_of,
                 permission_scope=scope,
+                retained=right > seam and max(left, seam) < lower_bound(as_of),
             )
         except ValueError:
             continue

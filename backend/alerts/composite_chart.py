@@ -64,7 +64,7 @@ def chart_page(db, composite_id, frame, *, before=None, count=300, revision_id=N
 
     if retained:
         from .trading.references import pinned
-        if provisional or frame not in ("H4", "D1") or revision.id not in pinned(db):
+        if provisional or frame not in ("H1", "H4", "D1") or revision.id not in pinned(db):
             raise ValueError("No retained plan for this revision")
     persisted = read(db, revision.id, frame, value, before=cutoff, count=count + 1, now=stamp, retained=retained)
     if retained and persisted is None:

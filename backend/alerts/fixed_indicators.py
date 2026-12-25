@@ -244,7 +244,7 @@ def input_rows(db, run, *, limit=None, freeze_dependencies=True):
         from .live_window import lower_bound, require_window
         if revision.seam < lower_bound():
             from .trading.references import pinned
-            retained = run.timeframe in ("H4", "D1") and run.spec["name"] == "ATR" and revision.id in pinned(db)
+            retained = run.timeframe in ("H1", "H4", "D1") and run.spec["name"] == "ATR" and revision.id in pinned(db)
             if not retained:
                 require_window(revision.seam)
     seam_bucket = period(revision.seam, run.timeframe, phase)[0] if revision else run.target_end

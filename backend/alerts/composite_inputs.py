@@ -137,7 +137,7 @@ def apply_minutes(db, recorded, *, revision_id=None, reason="live_confirmation")
     return output
 
 
-def rows(db, revision_id, start, end, *, input_revision=None, now=None, metadata=None, starts=None):
+def rows(db, revision_id, start, end, *, input_revision=None, now=None, metadata=None, starts=None, retained=False):
     """Bounded immutable input reconstruction, indexed by revision/minute/version."""
     prep = db.get(CompositePreparation, revision_id)
     if not prep:
@@ -147,7 +147,12 @@ def rows(db, revision_id, start, end, *, input_revision=None, now=None, metadata
         raise ValueError("Invalid composite input revision/window")
     from .live_window import lower_bound
 
-    start = max(start, lower_bound(now))
+    if retained:
+        from .trading.references import pinned
+        if input_revision is None or end - start > 4 * 86400000 or revision_id not in pinned(db):
+            raise ValueError("Missing bounded retained input dependency")
+    else:
+        start = max(start, lower_bound(now))
     if start >= end:
         return
     if metadata is not None:

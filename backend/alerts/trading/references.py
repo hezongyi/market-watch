@@ -1,5 +1,7 @@
 """Live data dependencies of approved plans, including unresolved commands."""
-from sqlalchemy import select
+from dataclasses import dataclass
+
+from sqlalchemy import select, union
 
 from ..storage import CompositePreparation, MarketComposite
 from . import models as m
@@ -18,12 +20,37 @@ def bindings(spec):
                 yield binding
 
 
+@dataclass(frozen=True)
+class Requirement:
+    account_id: str
+    plan_id: str
+    version: int
+    step_id: str
+    timeframe: str
+    binding: dict
+
+
+def requirements(db, accounts=None):
+    # Keep the actual command and assignment versions even after reapproval.
+    versions = union(
+        select(m.Plan.id.label("plan_id"), m.Plan.approved_version.label("version")).where(
+            m.Plan.approved_version.is_not(None), m.Plan.state.not_in(("archived", "completed"))),
+        select(m.Command.plan_id, m.Command.version).where(m.Command.state.in_(ACTIVE)),
+        select(m.Assignment.plan_id, m.Assignment.version).where(m.Assignment.ended_at.is_(None)),
+    ).subquery()
+    query = select(m.Revision).join(versions, (versions.c.plan_id == m.Revision.plan_id) &
+                                    (versions.c.version == m.Revision.version))
+    if accounts is not None:
+        query = query.where(m.Revision.account_id.in_(accounts))
+    for revision in db.scalars(query):
+        for step in revision.spec["steps"]:
+            for binding in bindings({"steps": [step]}):
+                yield Requirement(revision.account_id, revision.plan_id, revision.version,
+                                  step.get("id", ""), binding.get("timeframe", "H4"), binding)
+
+
 def pinned(db):
-    pending = select(m.Command.plan_id).where(m.Command.state.in_(ACTIVE))
-    specs = db.scalars(select(m.Revision.spec).join(m.Plan, (m.Plan.id == m.Revision.plan_id) &
-        (m.Plan.approved_version == m.Revision.version)).where(
-        m.Plan.state.not_in(("archived", "completed")) | m.Plan.id.in_(pending)))
-    return {b["revision_id"] for spec in specs for b in bindings(spec)}
+    return {item.binding["revision_id"] for item in requirements(db)}
 
 
 def check_approval(db, spec):
