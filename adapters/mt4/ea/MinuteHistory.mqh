@@ -47,6 +47,14 @@ string MinuteHistory(string &symbols[]) {
 }
 
 // A separate mailbox is deliberately unable to submit, cancel or modify orders.
+void RecoveryWait(string request,string reason,int count=-1) {
+   static string last="";
+   string key=request+":"+reason;
+   if(key==last) return;
+   last=key;
+   Print("M1 recovery: ",reason,", bars=",count);
+   Atomic("minutes.status",reason+"\t"+IntegerToString(count)+"\t"+IntegerToString((long)TimeGMT()));
+}
 void RecoverMinutes() {
    if(BoundEnvironment!="demo" || !Bound() || !IsConnected()) return;
    static string answered="";
@@ -56,24 +64,35 @@ void RecoverMinutes() {
    long now=(long)TimeGMT(), from=StringToInteger(p[3]), until=StringToInteger(p[4]);
    string s=p[2];
    if(now>StringToInteger(p[5]) || now>StringToInteger(lease[1]) ||
-      (s!="EURUSD" && s!="USDCAD" && s!="XAUUSD") || !QuoteFresh(s) ||
+      (s!="EURUSD" && s!="USDCAD" && s!="XAUUSD") ||
       from%60!=0 || until%60!=0 || from>=until || until-from>14400 || until>now || from<now-259200) return;
+   if(!QuoteFresh(s)) { RecoveryWait(p[0],"stale quote"); return; }
    long delta=(long)TimeCurrent()-now, offset=(long)MathRound((double)delta/900)*900;
-   if(MathAbs((double)(delta-offset))>15 || MathAbs((double)offset)>50400) return;
+   if(MathAbs((double)(delta-offset))>15 || MathAbs((double)offset)>50400) { RecoveryWait(p[0],"clock"); return; }
    // Never extrapolate the current broker offset across a weekend.
    if(TimeDayOfWeek((datetime)from)>TimeDayOfWeek((datetime)now) ||
       TimeDayOfWeek((datetime)from)==0 || TimeDayOfWeek((datetime)from)==6) return;
    MqlRates candles[];
    int count=CopyRates(s,PERIOD_M1,(datetime)(from+offset),(datetime)(until+offset-1),candles);
-   if(count<0 || count>240 || !SeriesInfoInteger(s,PERIOD_M1,SERIES_SYNCHRONIZED)) return;
+   if(count<0 || count>240) { RecoveryWait(p[0],"CopyRates",count); return; }
+   if(!SeriesInfoInteger(s,PERIOD_M1,SERIES_SYNCHRONIZED)) {
+      RecoveryWait(p[0],"unsynchronized",count);
+      // Gateway retries on its bounded schedule. Never send unsynchronized prices.
+      if(Atomic("minutes.json","{\"identity\":"+Identity()+",\"request_id\":"+Q(p[0])+
+         ",\"generation\":"+IntegerToString(StringToInteger(p[1]))+",\"symbol\":"+Q(s)+
+         ",\"reason\":\"unsynchronized\",\"rows\":[]}"))
+         answered=p[0];
+      return;
+   }
    string data="";
    for(int i=0;i<count;i++) {
       long start=(long)candles[i].time-offset;
-      if(start<from || start>=until || start+60>now || candles[i].low<=0) return;
+      if(start<from || start>=until || start+60>now || candles[i].low<=0) { RecoveryWait(p[0],"invalid bar",count); return; }
       data+=(data==""?"":",")+"["+IntegerToString(start*1000)+","+N(candles[i].open)+","+
          N(candles[i].high)+","+N(candles[i].low)+","+N(candles[i].close)+"]";
    }
    if(Atomic("minutes.json","{\"identity\":"+Identity()+",\"request_id\":"+Q(p[0])+
       ",\"generation\":"+IntegerToString(StringToInteger(p[1]))+",\"symbol\":"+Q(s)+",\"rows\":["+data+"]}"))
-      answered=p[0];
+      { answered=p[0]; RecoveryWait(p[0],"answered",count); }
+   else RecoveryWait(p[0],"mailbox",count);
 }

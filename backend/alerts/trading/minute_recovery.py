@@ -17,6 +17,7 @@ SYMBOLS = ("EURUSD", "USDCAD", "XAUUSD")
 
 
 class Response(Input):
+    reason: Literal["unsynchronized"] | None = None
     request_id: str
     generation: int
     symbol: Literal["EURUSD", "USDCAD", "XAUUSD"]
@@ -67,12 +68,19 @@ def issue(db, acct, at, *, allowed):
                     (at // day - weekday) * day)
         resume = max(floor, v["end"] if v["attempts"] >= 3 else v["start"])
         if resume > v["start"]:
-            skipped = min(resume, v["through"]) - v["start"]
+            from ..mt4_continuation import minute_key
+
+            stop = min(resume, v["through"])
+            skipped = stop - v["start"]
+            tail = db.get(Preference, minute_key(acct.id, keys[item.key]))
+            known = {row[0] for row in tail.value["rows"] if v["start"] <= row[0] < stop} if tail else set()
+            missing = skipped // MINUTE - len(known)
             v = {**v, "start": v["start"] + skipped, "attempts": 0,
-                 "unresolved": v.get("unresolved", 0) + skipped // MINUTE, "request_id": None}
+                 "unresolved": v.get("unresolved", 0) + missing, "request_id": None,
+                 "response": "timeout" if v.get("request_id") else "outside_window"}
             item.value = v
             if resume >= v["through"]:
-                item.value = {**v, "state": "unverified"}
+                item.value = {**v, "state": "unverified" if v["unresolved"] else "received"}
                 continue
         end = min(v["through"], v["start"] + PAGE)
         token = uid()
@@ -113,6 +121,8 @@ def receive(db, acct, reply, at):
     start, end = v["start"], v["end"]
     if start < at - 3 * 86400000 or end > at:
         return
+    if reply.reason and reply.rows:
+        fail("INVALID_MINUTES", "Unconfirmed response must not include prices")
     known = {row[0] for row in tail.value["rows"]}
     fresh = []
     prior = start - 1
@@ -129,6 +139,7 @@ def receive(db, acct, reply, at):
         save_minutes(db, acct.id, fresh, at, reply.symbol)
     missing = sum(t not in known for t in range(start, end, MINUTE))
     updated = {**v, "request_id": None, "received": len(fresh), "missing": missing}
+    updated["response"] = reply.reason or ("rows" if reply.rows else "empty")
     if not missing or v["attempts"] >= 3:
         updated.update(
             start=end, attempts=0, next_at=at, unresolved=v.get("unresolved", 0) + missing

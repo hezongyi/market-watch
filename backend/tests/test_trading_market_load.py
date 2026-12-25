@@ -137,3 +137,67 @@ def test_evaluate_pg(pg, monkeypatch):  # noqa: F811
             flush=True,
         )
         assert sorted(durations)[94] < 2000
+
+    # Concurrent chart reader and two independent Demo accounts. Measure from
+    # the snapshot commit through publication and a persisted observation.
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from alerts.composite_chart import chart_page
+    from alerts.trading.inputs import observation
+
+    with factory.begin() as db:
+        second = m.Account(
+            identity=dict(acct.identity, server="second"),
+            enabled=True,
+            token_hash="second",
+            generation=1,
+            sequence=1,
+            snapshot=acct.snapshot,
+        )
+        db.add(second)
+        db.flush()
+        alt = mt4_continuation.register(db, db.get(storage.MarketDataset, identity().key), second)
+        db.flush()
+        assert alt.active_revision_id != rev.id
+    start = Barrier(3, timeout=30)
+
+    def watch(aid, rid, base):
+        durations = []
+        for i in range(100):
+            start.wait()
+            bid = f"1.{base + i:05d}"
+            with factory.begin() as db:
+                a = db.get(m.Account, aid)
+                a.sequence += 1
+                quote = dict(bid=bid, ask=f"1.{base + i + 1:05d}", observed_at=at)
+                a.snapshot = dict(a.snapshot, quotes=dict(EURUSD=quote))
+            tick = time.monotonic()
+            with factory.begin() as db:
+                mt4_continuation.publish_all(db, aid)
+            with factory.begin() as db:
+                observed, owned = observation(db, db.get(storage.CompositeRevision, rid), at)
+                assert owned and observed["quote_ready"] and observed["quote"]["bid"] == bid
+                db.add(storage.Preference(key=f"test:{aid}:{i}", value={"bid": bid}))
+            durations.append(1000 * (time.monotonic() - tick))
+        return sorted(durations)[94]
+
+    def charts():
+        for _ in range(100):
+            start.wait()
+            with factory.begin() as db:
+                page = chart_page(db, head.id, "H4", count=20, revision_id=rev.id, now=at)
+                assert page["bars"]
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        jobs = [
+            pool.submit(watch, acct.id, rev.id, 12000),
+            pool.submit(watch, second.id, alt.active_revision_id, 22000),
+            pool.submit(charts),
+        ]
+        for task in jobs:
+            if task.exception():
+                raise task.exception()
+        p95 = [task.result() for task in jobs[:2]]
+        print(dict(quote_commit_to_observation_ms=p95), flush=True)
+        assert max(p95) < 1000

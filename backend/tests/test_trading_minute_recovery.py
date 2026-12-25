@@ -106,3 +106,30 @@ def test_monday_recovery_skips_uncertain_weekend(database, interrupted):
         frame = recovery.issue(db, interrupted, monday+60*U, allowed={"a:EURUSD"})
         assert frame["start"] == monday and frame["end"] == monday+48*U
         assert item.value["unresolved"] == 2880
+
+
+@pytest.mark.parametrize("filled", [3, 18])
+def test_timed_out_page_counts_only_unknown_minutes(database, interrupted, filled):
+    with database.begin() as db:
+        for i in range(3):
+            assert recovery.issue(db, interrupted, AT+i*U, allowed={"a:EURUSD"})
+            db.flush()
+        save_minutes(db, "a", [bar(i) for i in range(-30, -30+filled)], AT+3*U, SYMBOL)
+        db.flush()
+        assert recovery.issue(db, interrupted, AT+3*U, allowed={"a:EURUSD"}) is None
+        result = db.get(Preference, recovery.key("a", SYMBOL)).value
+        assert result["unresolved"] == 18-filled
+        assert result["state"] == ("received" if filled == 18 else "unverified")
+
+
+def test_unsynchronized_response_never_populates_gap(database, interrupted):
+    with database.begin() as db:
+        frame = recovery.issue(db, interrupted, AT, allowed={"a:EURUSD"})
+        rejected = answer(frame, []).model_copy(update={"reason": "unsynchronized"})
+        with pytest.raises(CapabilityError):
+            recovery.receive(db, interrupted, rejected.model_copy(update={"rows": [bar(-30)]}), AT)
+        recovery.receive(db, interrupted, rejected, AT)
+        value = db.get(Preference, recovery.key("a", SYMBOL)).value
+        assert value["response"] == "unsynchronized"
+        assert value["received"] == 0 and value["missing"] == 18
+        assert value["state"] == "pending"
