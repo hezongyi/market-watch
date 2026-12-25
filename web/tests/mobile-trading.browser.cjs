@@ -1782,7 +1782,7 @@ const server = http.createServer(async (req, res) => {
     await editor.getByRole('combobox',{name:'触发条件'}).click();
     await page.getByRole('option',{name:'盘中价格 ≥',exact:true}).click();
     await editor.getByRole('button',{name:'从图表取价'}).click();
-    await expect(dialog()).toContainText('EURUSD · H4 图表取价');
+    await expect(dialog()).toContainText('EURUSD · 图表取价');
     await dialog().getByRole('combobox',{name:'取价方式'}).click();
     await page.getByRole('option',{name:'开盘价',exact:true}).click();
     await expect(dialog()).toContainText('选中价格 · 1.10010');

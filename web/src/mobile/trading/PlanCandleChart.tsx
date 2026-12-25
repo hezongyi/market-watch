@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { prepareChart } from "../../runtime/chart";
 import type { ExitLinePoint } from "./trading";
 
-export type PlanBar = {start:number; end:number; source_confirmed:boolean; complete?:boolean;
+export type PlanBar = {start:number; end:number; source_confirmed:boolean; time_closed?:boolean; complete?:boolean;
   open:string; high:string; low:string; close:string};
 type Chart = {
   createShape(point:{time:number}, options:object):Promise<string>;
@@ -111,14 +111,17 @@ function FullChart({symbol,timeframe,bars,selected,points,fallback}:Props & {fal
     return ()=>{stale=true;for(const id of ids)remove(id);};
   },[bars,chart,points,selected,timeframe]);
   return <div style={{height:"100%"}}>
-    <div style={{height:"100%"}} ref={host} data-ready={!!chart}/>
+    <div style={{height:"100%",opacity:chart?1:0,transition:"opacity .15s"}} ref={host} data-ready={!!chart}/>
+    {!chart && <div className="anchor-bootstrap" aria-hidden="true" inert>
+      <AnchorPreview preview bars={bars} symbol={symbol} timeframe={timeframe} selected={selected} points={points}/>
+    </div>}
     {failed&&<small>图表暂不可用，仍可按确认柱时间和价格定位</small>}
   </div>;
 }
 
 // Render confirmed bars synchronously even if the WebView cannot initialize a widget.
 const zoomLevels=[11,17,27,41,65,97];
-function AnchorPreview({ bars, selected, points, symbol, timeframe }: Props) {
+function AnchorPreview({ bars, selected, points, symbol, timeframe, preview=false }: Props & {preview?:boolean}) {
   const [zoom,setZoom]=useState(2);
   const pinch=useRef<{distance:number;zoom:number}|null>(null);
   const count=zoomLevels[zoom];
@@ -138,7 +141,7 @@ function AnchorPreview({ bars, selected, points, symbol, timeframe }: Props) {
   const x = (index: number) => 2+(index+0.5)*spacing;
   const y = (price: number) => high === low ? 123 : 36 + 174 * (high - price) / (high - low);
   const cursor = x(selected - start);
-  return <><svg role="img" aria-label={symbol + " " + timeframe + " 已确认 K 线"} data-ready="true"
+  return <><svg role="img" aria-label={symbol + " " + timeframe + " 已确认 K 线"} data-ready={!preview}
     viewBox="0 0 360 228" width="100%" height="100%" style={{display:"block",touchAction:"none"}}
     onTouchStart={e=>{
       const [a,b]=Array.from(e.touches);

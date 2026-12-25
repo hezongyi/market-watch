@@ -1,38 +1,90 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage } from "../../api";
-import { displayTime } from "../displayTime";
+import { ChevronLeft, ChevronRight, ChevronsRight, Pencil } from "lucide-react";
+import { displayLocalTime, displayOffset } from "../displayTime";
 import MobileSheet from "../MobileSheet";
 import MobileSelect from "../MobileSelect";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
+import { decimalPlaces, displayDecimal } from "./format";
 import type { ExitLinePoint, CaptureSource } from "./trading";
 
 import PlanCandleChart, { trendAt, type PlanBar as Bar } from "./PlanCandleChart";
 type Props = { symbol: string; side: string; candle: CaptureSource & { timeframe:string };
   value: ExitLinePoint[]; single?: boolean; close(): void; frames?: string[]; apply(points: ExitLinePoint[], timeframe:string): void };
 
+// Display confirmed observations even when individual M1 samples are missing.
+// Execution coverage is checked separately by OMS. Never manufacture missing candles.
+async function readBars(candle:Props["candle"],before:number,signal:AbortSignal) {
+  const query=new URLSearchParams({timeframe:candle.timeframe, revision_id:candle.revision_id,
+    count:"512",before:String(before)});
+  const page=await api<{bars:Bar[]}>(`/market-data/composites/${encodeURIComponent(candle.composite_id)}/chart?${query}`,undefined,signal);
+  return page.bars.filter(row=>row.source_confirmed && row.time_closed!==false && row.end<=before && row.start<row.end);
+}
+
 export default function ExitLinePicker(props: Props) {
+  const {symbol,candle}=props;
+  return <BoundPicker key={JSON.stringify([symbol,candle.composite_id,candle.revision_id])} {...props}/>;
+}
+
+function BoundPicker(props: Props) {
   const {symbol, single, close, candle, frames=["H4","D1"]} = props;
   const [frame, setFrame] = useState(candle.timeframe);
   const drafts = useRef<Record<string,ExitLinePoint[]>>({[candle.timeframe]:props.value});
   const [full,setFull] = useState(true);
-  return <MobileSheet title={`${symbol} · ${frame} ${single ? "图表取价" : "趋势线"}`} className="exit-line-picker" fullHeight close={close}>
+  const [loaded,setLoaded]=useState<{frame:string;bars:Bar[]}>();
+  const [error,setError]=useState("");
+  const [retry,setRetry]=useState(0);
+  const pending=loaded?.frame!==frame;
+  useEffect(()=>{
+    if(loaded?.frame===frame)return;
+    const abort=new AbortController();
+    const load=async()=>{
+      const rows:Bar[]=[];
+      const first=drafts.current[frame]?.[0];
+      let before=Date.now();
+      do {
+        const page=await readBars({...candle,timeframe:frame},before,abort.signal);
+        if(abort.signal.aborted)return;
+        if(!page.length)break;
+        rows.unshift(...page);
+        before=page[0].start;
+      } while(first && before>first.start);
+      if(!rows.length){setError("暂无已确认 K 线");return;}
+      setLoaded({frame,bars:rows});
+    };
+    void load().catch(err=>{if(!abort.signal.aborted)setError(errorMessage(err));});
+    return ()=>abort.abort();
+  },[frame,retry,candle.composite_id,candle.revision_id,loaded?.frame]);
+
+  return <MobileSheet title={single?`${symbol} · 图表取价`:`${symbol} · 趋势线锚点`} className="exit-line-picker" fullHeight close={close}>
     <div className="anchor-toolbar">
       <div role="group" aria-label="图表周期">
-        {frames.map(v=><button key={v} type="button" aria-pressed={v===frame} onClick={()=>setFrame(v)}>{v}</button>)}
+        {frames.map(v=><button key={v} type="button" aria-pressed={v===frame} onClick={()=>{
+          if(v!==frame){setError("");setFrame(v);}
+        }}>{v}</button>)}
       </div>
       <button type="button" onClick={()=>setFull(!full)}>{full?"简洁图":"完整图"}</button>
     </div>
-    <PickerSession key={frame} {...props} candle={{...candle,timeframe:frame}}
-      value={drafts.current[frame]??[]} remember={points=>{drafts.current[frame]=points;}}
-      full={full} fallback={()=>setFull(false)}/>
+    <div className="anchor-stage" aria-busy={pending}>
+      {loaded && <div className="anchor-session" inert={pending}>
+        <PickerSession key={loaded.frame} {...props} initial={loaded.bars} candle={{...candle,timeframe:loaded.frame}}
+          value={drafts.current[loaded.frame]??[]} remember={points=>{drafts.current[loaded.frame]=points;}}
+          full={full} fallback={()=>setFull(false)}/>
+      </div>}
+      {pending && <div className="anchor-wait" role="status">
+        {error ? <Button type="button" variant="secondary" onClick={()=>{setError("");setRetry(i=>i+1);}}>{error} · 重试</Button>
+          : <span>正在读取 {frame}…</span>}
+      </div>}
+    </div>
   </MobileSheet>;
 }
 
-function PickerSession({ symbol, side, candle, value, single=false, close, apply, remember, full, fallback }:
-  Props & {remember(points:ExitLinePoint[]):void; full:boolean; fallback():void}) {
-  const [bars, setBars] = useState<Bar[]>([]);
-  const [error, setError] = useState("");
+function PickerSession({ symbol, side, candle, value, single=false, close, apply, remember, full, fallback, initial }:
+  Props & {initial:Bar[]; remember(points:ExitLinePoint[]):void; full:boolean; fallback():void}) {
+  const [bars, setBars] = useState(initial);
+  const olderRequest=useRef<AbortController|null>(null);
+  useEffect(()=>()=>olderRequest.current?.abort(),[]);
   const [anchor,setAnchor]=useState<0|1>(0);
   const repeat=useRef<number|undefined>(undefined);
   const repeated=useRef(false);
@@ -40,45 +92,25 @@ function PickerSession({ symbol, side, candle, value, single=false, close, apply
   const [notice,setNotice]=useState("");
   const stop=()=>window.clearInterval(repeat.current);
   useEffect(()=>stop,[]);
-  const [selected, setSelected] = useState(0);
+  const [selected, setSelected] = useState(()=>{
+    const index=initial.findIndex(row=>row.start===value[0]?.start);
+    return index>=0?index:initial.length-1;
+  });
   const [points, setPoints] = useState<ExitLinePoint[]>(value);
   const [field, setField] = useState<ExitLinePoint["field"]>(value[0]?.field ?? (side === "sell" ? "high" : "low"));
   const [price, setPrice] = useState(value[0]?.price ?? "");
   const bar = bars[selected];
-
-  useEffect(() => {
-    const abort = new AbortController();
-    const query = new URLSearchParams({timeframe:candle.timeframe, revision_id:candle.revision_id, count:"512"});
-    const load=async()=>{
-      const rows:Bar[]=[];
-      let before=Date.now();
-      do {
-        query.set("before",String(before));
-        const page=await api<{bars:Bar[]}>(`/market-data/composites/${encodeURIComponent(candle.composite_id)}/chart?${query}`,undefined,abort.signal);
-        if(abort.signal.aborted)return;
-        const confirmed=page.bars.filter(row=>row.complete!==false && row.source_confirmed && row.end<=before);
-        if(!confirmed.length)break;
-        rows.unshift(...confirmed);
-        before=confirmed[0].start;
-      } while(value.length && before>value[0].start);
-      if(!rows.length){setError("暂无已确认 K 线");return;}
-      setBars(rows);
-      const index=rows.findIndex(row=>row.start===value[0]?.start);
-      setSelected(index>=0?index:Math.max(0,rows.length-2));
-    };
-    void load().catch(err=>{if(!abort.signal.aborted)setError(errorMessage(err));});
-    return () => abort.abort();
-  }, [candle.composite_id, candle.revision_id, candle.timeframe]);
+  const precision=useMemo(()=>Math.max(...bars.slice(-100).flatMap(row=>
+    [row.open,row.high,row.low,row.close].map(decimalPlaces))),[bars]);
 
   async function older() {
     if(loading || !bars.length)return;
     setLoading(true);
-    const before=bars[0].start;
-    const query=new URLSearchParams({timeframe:candle.timeframe, revision_id:candle.revision_id,
-      count:"512",before:String(before)});
+    const abort=new AbortController();
+    olderRequest.current=abort;
     try {
-      const page=await api<{bars:Bar[]}>(`/market-data/composites/${encodeURIComponent(candle.composite_id)}/chart?${query}`);
-      const earlier=page.bars.filter(b=>b.source_confirmed && b.complete!==false && b.end<=before);
+      const earlier=await readBars(candle,bars[0].start,abort.signal);
+      if(abort.signal.aborted)return;
       if(!earlier.length){setNotice("已到最早确认柱");return;}
       setBars([...earlier,...bars]);
       setSelected(i=>i+earlier.length);
@@ -112,42 +144,66 @@ function PickerSession({ symbol, side, candle, value, single=false, close, apply
     if(!index && !points[1]){setAnchor(1);move(1);}
   }
 
+  const latest=bars.length-1;
+  const invalidOrder=anchor===1 ? !points[0] || bar.start<=points[0].start :
+    points[1] ? bar.start>=points[1].start : selected===latest;
+  const validPrice=Number.isFinite(Number(pointPrice)) && Number(pointPrice)>0;
+  const hint=!matches ? "行情已变化，请重选" : invalidOrder ?
+    (anchor===1?"终点应晚于起点":points[1]?"起点应早于终点":"向前选取起点") :
+    anchor===0?"选择起点":"选择终点";
+  const pendingEdit=!!points[anchor] && (bar.start!==points[anchor].start ||
+    field!==points[anchor].field || Number(pointPrice)!==Number(points[anchor].price));
+  const prices=[["open","开"],["high","高"],["low","低"],["close","收"]] as const;
   return <>
-      {bar && !error && <PlanCandleChart full={full} fallback={fallback} key={bars[0].start} symbol={symbol} timeframe={candle.timeframe} bars={bars} selected={selected} points={matches?points:[]}/>}
-      {!single && bar && <small className="anchor-price">{!matches ? "行情已变化，请重新确认锚点" :
-        line!==undefined ? "最新收盘线值 · "+Number(line.toFixed(8)) : "请选择锚点 "+(anchor+1)}</small>}
-      <div className="exit-line-controls">
-        {error ? <p role="alert">{error}</p> : !bar ? <p>读取确认行情…</p> : <>
-          {!single && <div className="trading-field-pair">{([0,1] as const).map(i=>
-            <Button key={i} variant={anchor===i?"default":"outline"} disabled={i===1&&!points[0]} onClick={()=>choose(i)}>锚点 {i+1}</Button>)}</div>}
-          <div className="trading-field-pair">{[-1,1].map(delta=>
-            <Button key={delta} type="button" variant="outline" disabled={!bars[selected+delta]}
-              onPointerDown={event=>{stop();repeated.current=false;event.currentTarget.setPointerCapture(event.pointerId);
-                repeat.current=window.setInterval(()=>{repeated.current=true;move(delta);},240);}}
-              onPointerCancel={stop} onPointerUp={stop} onLostPointerCapture={stop}
-              onClick={event=>{if(!event.detail || !repeated.current)move(delta);}}>{delta<0?"上一根":"下一根"}</Button>)}</div>
-          {selected===0 && <Button variant="outline" disabled={loading} onClick={()=>void older()}>{loading?"正在读取…":"加载更早 K 线"}</Button>}
-          {notice && <small>{notice}</small>}
-          <Input aria-label="选中 K 线" type="range" min={0} max={bars.length-1} value={selected}
-            onChange={event=>setSelected(+event.target.value)} />
-          <p>{displayTime(bar.start)} · 开 {bar.open} · 高 {bar.high} · 低 {bar.low} · 收 {bar.close}</p>
-          <MobileSelect label={single ? "取价方式" : "锚点取价"} value={field} onChange={value=>setField(value as ExitLinePoint["field"])}
-            items={[{value:"open",label:"开盘价"}, {value:"high",label:"最高价"}, {value:"low",label:"最低价"}, {value:"close",label:"收盘价"}, {value:"price",label:"手填价格"}]} />
-          {field === "price" && <Input aria-label="锚点价格" inputMode="decimal" value={price} onChange={event=>setPrice(event.target.value)} />}
-          {single ? <p>选中价格 · {pointPrice}</p> : <>
-          <Button type="button" variant="outline" disabled={!(Number(pointPrice)>0) ||
-            (anchor===1? !points[0] || bar.start<=points[0].start : !!points[1] && bar.start>=points[1].start)}
-            onClick={()=>setPoint(anchor)}>确认锚点 {anchor+1}</Button>
-
-          {points.map((point,index)=><small key={index}>{index ? "终点" : "起点"} · {displayTime(point.start)} · {point.price}</small>)}
-          </>}
-        </>}
+    <PlanCandleChart full={full} fallback={fallback} key={bars[0].start} symbol={symbol}
+      timeframe={candle.timeframe} bars={bars} selected={selected} points={matches?points:[]}/>
+    <div className="exit-line-controls">
+      <div className="anchor-caption">
+        <span>{displayLocalTime(bar.start)} <small>{displayOffset(bar.start)}</small></span>
+        <button type="button" disabled={selected===latest} onClick={()=>setSelected(latest)}>最新<ChevronsRight size={16}/></button>
       </div>
-      <div className="trading-field-pair mobile-sheet-actions">
-        <Button type="button" variant="outline" onClick={close}>返回</Button>
-        <Button type="button" disabled={single ? !bar || !(Number(pointPrice) > 0) || !!error : line===undefined || line<=0 || !!error}
-          onClick={()=>single ? apply([{start:bar!.start,field,price:pointPrice!}],candle.timeframe)
-            : apply([...points].sort((a,b)=>a.start-b.start),candle.timeframe)}>{single ? "使用此价格" : "使用这条线"}</Button>
+      <div className="anchor-step">
+        {[-1,1].map(delta=>
+          <Button key={delta} aria-label={delta<0?"上一根":"下一根"} type="button" variant="secondary" disabled={!bars[selected+delta]}
+            onPointerDown={event=>{stop();repeated.current=false;event.currentTarget.setPointerCapture(event.pointerId);
+              repeat.current=window.setInterval(()=>{repeated.current=true;move(delta);},240);}}
+            onPointerCancel={stop} onPointerUp={stop} onLostPointerCapture={stop}
+            onClick={event=>{if(!event.detail || !repeated.current)move(delta);}}>
+              {delta<0?<ChevronLeft size={20}/>:<ChevronRight size={20}/>}</Button>)}
+        <Input aria-label="选中 K 线" type="range" min={0} max={latest} value={selected}
+          onChange={event=>setSelected(+event.target.value)} />
       </div>
+      {selected===0 && <Button type="button" variant="outline" disabled={loading} onClick={()=>void older()}>{loading?"正在读取…":"加载更早 K 线"}</Button>}
+      {notice && <small>{notice}</small>}
+      {single ? <>
+        <MobileSelect label="取价方式" value={field} onChange={value=>setField(value as ExitLinePoint["field"])}
+          items={[{value:"open",label:"开盘价"}, {value:"high",label:"最高价"}, {value:"low",label:"最低价"}, {value:"close",label:"收盘价"}, {value:"price",label:"手填价格"}]} />
+        <p>选中价格 · {pointPrice}</p>
+      </> : <div className="anchor-quotes" role="group" aria-label="锚点取价">
+        {prices.map(([key,label])=><button key={key} type="button" aria-pressed={field===key}
+          onClick={()=>setField(key)}><span>{label}</span><strong>{displayDecimal(bar[key],precision)}</strong></button>)}
+        <button type="button" aria-label="手填价格" aria-pressed={field==="price"} onClick={()=>setField("price")}><Pencil size={16}/></button>
+      </div>}
+      {field==="price" && <Input aria-label="锚点价格" placeholder="输入锚点价格" inputMode="decimal" value={price} onChange={event=>setPrice(event.target.value)} />}
+      {!single && <>
+        <div className="anchor-points">{([0,1] as const).map(i=>{
+          const point=points[i];
+          return <button key={i} type="button" aria-label={"锚点 "+(i+1)} aria-pressed={anchor===i}
+            disabled={i===1&&!points[0]} onClick={()=>choose(i)}>
+            <span>{i?"终点":"起点"}<strong>{point?displayDecimal(point.price,precision):"待选"}</strong></span>
+            <small>{point?displayLocalTime(point.start):i?"第二个锚点":"第一个锚点"}</small>
+          </button>;
+        })}</div>
+        <div className="anchor-price">{line!==undefined?"最新收盘线值 · "+Number(line.toFixed(8)):hint}</div>
+      </>}
+    </div>
+    <div className="anchor-actions mobile-sheet-actions">
+      {single ? <Button type="button" variant="outline" onClick={close}>返回</Button> :
+        <Button type="button" variant={line===undefined||pendingEdit?"default":"secondary"} disabled={!validPrice||invalidOrder}
+          onClick={()=>setPoint(anchor)}>确认锚点 {anchor+1}</Button>}
+      <Button type="button" disabled={single ? !validPrice : line===undefined || line<=0 || pendingEdit}
+        onClick={()=>single ? apply([{start:bar.start,field,price:pointPrice}],candle.timeframe)
+          : apply([...points],candle.timeframe)}>{single ? "使用此价格" : "使用这条线"}</Button>
+    </div>
   </>;
 }
