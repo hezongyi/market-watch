@@ -367,16 +367,35 @@ def chart_facts(db, acct, row, references=(), replay_source=None, replay_zone=No
     options = []
     defaults = []
     bindings = _entry_sources(db, acct, row, references)
+    terminal = []
+    preference = None
+    identity = None
+    if not bindings and acct.identity.get("environment") in {"demo", "live"}:
+        from ..mt4_continuation import identity_for
+        from ..storage import Preference
+        from .domain import digest
+        identity = identity_for(acct.id, acct.identity, row.symbol)
+        preference = db.get(Preference, "oms.market.binding." + digest([acct.id, acct.identity, row.symbol]))
     for composite, item in composites:
         active = db.get(CompositeRevision, composite.active_revision_id)
         mapping = db.get(RealtimeMapping, active.mapping_id if active else composite.mapping_id)
         target = db.get(MarketDataset, mapping.target_dataset_id) if mapping else None
         feed = target.identity.get("source") if target else None
-        # Account-specific continuation is eligible only as evidence of the
-        # actual fill. It must never become a default for unrelated orders.
-        bound = len(bindings) == 1 and next(iter(bindings))[0] == composite.id
-        if (feed == "mt4" and not bound) or composite.id.startswith("mt4-btc:"):
+        if composite.id.startswith("mt4-btc:"):
             continue
+        if feed == "mt4" and not any(cid == composite.id for cid, _ in bindings):
+            # Do not let temporary feed readiness change a historical mapping.
+            if not identity or not active or active.rules.get("aggregation_calendar") != "ny17":
+                continue
+            if preference:
+                if (preference.value.get("composite") != composite.id
+                        or preference.value.get("mapping") != active.mapping_id
+                        or target.identity.get("account_scope") != identity.account_scope
+                        or target.identity.get("provider_symbol") != row.symbol):
+                    continue
+            elif target.id != identity.key:
+                continue
+            terminal.append(composite.id)
         options.append({"id": composite.id, "label": f"{item.label} · {item.calendar} · {feed or item.source} · {composite.id[:8]}"})
         if feed and (active.rules if active else composite.rules).get("aggregation_calendar") in ("ny17", "utc"):
             defaults.append(composite.id)
@@ -390,7 +409,11 @@ def chart_facts(db, acct, row, references=(), replay_source=None, replay_zone=No
         facts["revision_id"] = revision_id
     elif bindings:
         return {"reason": "入场行情版本存在冲突，无法唯一定位"}
-    elif len(defaults) == 1:
+    elif preference and not terminal:
+        return {"reason": "账户指定的复盘行情已不可用"}
+    elif len(terminal) == 1:
+        chosen = terminal[0]
+    elif not terminal and len(defaults) == 1:
         chosen = defaults[0]
     elif len(options) == 1:
         chosen = options[0]["id"]
