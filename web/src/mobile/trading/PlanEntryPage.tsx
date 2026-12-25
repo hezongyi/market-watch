@@ -4,7 +4,7 @@ import { rebindRules, rebindScale } from "./recipeBinding";
 import { entryEstimate, useEntryRemaining } from "./entryReview";
 import { restoreEntry } from "./entryDraft";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, LayoutTemplate } from "lucide-react";
+import { ArrowLeft, LayoutTemplate, Pencil, Crosshair, TrendingDown, Waypoints, Plus, Minus, CircleCheck, ArrowUpRight, ArrowDownRight, Zap } from "lucide-react";
 import { errorMessage } from "../../api";
 import { HeaderIconButton } from "../components/HeaderIconButton";
 import { Button } from "../components/ui/button";
@@ -14,7 +14,7 @@ import MobileSelect from "../MobileSelect";
 import MobileSheet from "../MobileSheet";
 import { MobileConfirm, useOverlayBack } from "../WatchOverlays";
 import { displayTime } from "../displayTime";
-import { price as formatPrice } from "./format";
+
 import { PlanSummary } from "./TradingPlanSheet";
 import { exitSettings, exitSteps, type Rule } from "./PositionRules";
 import {bindScope,ScaleReview} from "./ScalePolicyEditor";
@@ -28,7 +28,15 @@ import { trading, type Account, type Plan, type Recipe, type Spec, type Step } f
 
 import ExitLinePicker from "./ExitLinePicker";
 import type {ExitLinePoint} from "./trading";
-type EntryMode = "pending" | "capture" | "trend" | "sma20_v1";
+import { entryPreview, useEntryBars, type EntryMode } from "./entryPreview";
+import EntryChart from "./EntryChart";
+import { ToggleGroup, ToggleGroupItem } from "../components/ui/toggle-group";
+import { fresh } from "./directOpenSizing";
+import "./plan-entry.css";
+
+function availableTemplate(item:Recipe){
+  return item.body.steps[0]?.condition?.entry_shape?.basis!=="sma20_v1";
+}
 
 const symbols = ["EURUSD", "XAUUSD", "USDCAD", "BTCUSD"];
 const defaults: Record<string, { spread: string; deviation: string }> = {
@@ -42,7 +50,7 @@ const pendingSide: Record<string, string> = {
 };
 const hoursOptions = ["1", "4", "12", "24", "48", "72"];
 const dayOptions = ["1", "3", "7", "14", "30"];
-const holdingSides = [{ value: "buy", label: "多仓" }, { value: "sell", label: "空仓" }];
+
 
 function managementTitle(symbol: string, side: "buy" | "sell", rules: Rule[]) {
   return `${symbol} · ${side === "buy" ? "多" : "空"}头${rules.some(r => ["all","part","fixed"].includes(r.action)) ? "退出" : "保护"}`;
@@ -115,6 +123,8 @@ export default function PlanEntryPage({ session, account, identity, templateStar
   const [points,setPoints]=useState<ExitLinePoint[]>(signal?.points ?? []);
   const [picking,setPicking]=useState(false);
   const [target, setTarget] = useState((signal?.base ?? original?.price) ?? (""));
+  const [naming,setNaming]=useState(false);
+  const [showTp,setShowTp]=useState(!!original?.tp);
   const [protectFill, setProtectFill] = useState((captureRule?.protect_fill) ?? (false));
   const [onClose, setOnClose] = useState((restored ? captureRule?.trigger==="close" || (!!signal && !original?.order_type?.endsWith("_stop")) : undefined) ?? (false));
   const [offset, setOffset] = useState(!!signal?.multiplier);
@@ -156,7 +166,14 @@ export default function PlanEntryPage({ session, account, identity, templateStar
   const captureSource = account.capture_sources?.[symbol] ?? account.exit_sources?.[symbol];
   const capture = mode === "capture";
   const curve = mode === "trend" || mode === "sma20_v1";
-  const hasRecentQuote = !!quote && Date.now() >= quote.observed_at && Date.now() - quote.observed_at <= 15_000;
+  const hasRecentQuote = online && fresh(quote,Date.now());
+  const editingEntry=openModule==="entry"&&!choosingTemplate&&stage==="form";
+  const [,refreshQuote]=useState(0);
+  useEffect(()=>{
+    if(!editingEntry||!quote||!hasRecentQuote)return;
+    const timer=window.setTimeout(()=>refreshQuote(n=>n+1),quote.observed_at+15001-Date.now());
+    return ()=>window.clearTimeout(timer);
+  },[editingEntry,hasRecentQuote,quote?.observed_at]);
   const smaFrames=account.entry_indicators?.[symbol] ?? [];
   const signalSource = account.exit_sources?.[symbol] ?? captureSource;
   const anchorKeyFor = (frame:string) => JSON.stringify([symbol,side,frame,mode,signalSource?.revision_id]);
@@ -172,9 +189,16 @@ export default function PlanEntryPage({ session, account, identity, templateStar
   const direction = compare || (side === "buy" ? "above" : "below");
   const derived = !side ? "" : onClose ? side : offset ? side + "_stop" : pendingKind === "auto" ? pendingType(side, target, hasRecentQuote ? quote : undefined)
     : `${side}_${pendingKind}`;
-  const phrase = curve ? `${timeframe} 收盘${direction==="above"?"上穿":"下穿"}${mode==="trend"?"趋势线":"SMA20"}后市价${side==="buy"?"买入":"卖出"}` : onClose ? `${timeframe} 收盘${direction === "above" ? "高于" : "低于"}门槛后市价${side === "buy" ? "买入" : "卖出"}`
+  const phrase = !side ? "请选择持仓方向" : curve ? `${timeframe} 收盘${direction==="above"?"上穿":"下穿"}${mode==="trend"?"趋势线":"SMA20"}后市价${side==="buy"?"买入":"卖出"}` : onClose ? `${timeframe} 收盘${direction === "above" ? "高于" : "低于"}门槛后市价${side === "buy" ? "买入" : "卖出"}`
     : offset ? "在基准价向突破方向偏移 ATR 后挂单" : pendingPhrase(derived, target);
-  const selectedTemplate = templates?.find(item => item.template_id === pickedTemplate);
+  const source=capture?captureSource:signalSource;
+  const bars=useEntryBars(editingEntry&&symbol&&online?source:undefined,timeframe,mode==="trend"?points[0]?.start:undefined);
+  const preview=entryPreview({account,symbol,side,mode,timeframe,points,target,sl,tp,offset,multiplier,
+    above:onClose?direction==="above":side==="buy",onClose,deviation,budget,lots,loss,risk,groupLimit:scale?.limit,online},bars??[]);
+  const displayLevel=(n:number)=>Number.isFinite(n)&&n>0?n.toFixed(preview.digits):"—";
+  const method=onClose?"收盘后市价":capture?"滚动挂单":offset?"突破挂单":pendingSide[derived]||"券商挂单";
+  const selectable=templates?.filter(availableTemplate);
+  const selectedTemplate = selectable?.find(item => item.template_id === pickedTemplate);
   const pageTitle = library==="edit" ? (editTemplate?"编辑模板":"新建模板") : library==="manage" ? "管理模板" : choosingTemplate ? (editing ? "套用模板" : "从模板创建")
     : stage === "review" ? "审阅计划" : initialDraft ? "编辑计划" : "新建计划";
 
@@ -209,7 +233,7 @@ export default function PlanEntryPage({ session, account, identity, templateStar
       }
       if(active){
         setTemplates(items);
-        setPickedTemplate(items.find(t=>!templateNeedsBinding(t))?.template_id ?? items[0]?.template_id ?? "");
+        setPickedTemplate(items.find(t=>availableTemplate(t)&&!templateNeedsBinding(t))?.template_id ?? items.find(availableTemplate)?.template_id ?? "");
       }
     })().catch(e => {
       if (active) setTemplateMessage(errorMessage(e));
@@ -253,6 +277,7 @@ export default function PlanEntryPage({ session, account, identity, templateStar
     setPoints([]);
     setSl("");
     setTp("");
+    setShowTp(false);
     setLots("0.1");
     setRules(rules.map(rule => ({ ...rule, value: rule.unit === "r" || rule.managed_exit?.protection?.start==="r" ? rule.value : "",
       ...(rule.managed_exit?.candle?{managed_exit:{...rule.managed_exit,points:undefined,
@@ -270,6 +295,7 @@ export default function PlanEntryPage({ session, account, identity, templateStar
     if (!side) return;
     setSl("");
     setTp("");
+    setShowTp(false);
     if (recipe && templateSide(recipe) && templateSide(recipe) !== value) {
       setRecipe(undefined);
       setRules([]);
@@ -299,6 +325,7 @@ export default function PlanEntryPage({ session, account, identity, templateStar
       setTemplateMessage("该模板需要绑定已有持仓，请从订单或计划页套用");
       return;
     }
+    if(!availableTemplate(item))return;
     const nextSide = templateSide(item) || side;
     const bound = bindRecipe(item, nextSide || undefined);
     if (typeof bound === "string") {
@@ -311,7 +338,7 @@ export default function PlanEntryPage({ session, account, identity, templateStar
     setEntryEnabled(true);
     const entry = item.body.steps[0];
     const shape = entry?.condition?.entry_shape;
-    setMode(shape?.basis==="trend" || shape?.basis==="sma20_v1" ? shape.basis :
+    setMode(shape?.basis==="trend" ? shape.basis :
       entry?.condition?.kind==="candle_capture" ? "capture" : "pending");
     setOnClose(!!shape && (shape.trigger==="close" || ["buy","sell"].includes(entry.intent.order_type??"")));
     setOffset(!!shape?.multiplier);
@@ -320,7 +347,7 @@ export default function PlanEntryPage({ session, account, identity, templateStar
     setChase(shape?.max_chase_atr ?? "0.3");
     setMultiplier(shape?.multiplier ?? "0.3");
     setProtectFill(!!shape?.protect_fill);
-    setPoints([]); setTarget(""); setSl(""); setTp(""); setPendingKind("auto");
+    setPoints([]); setTarget(""); setSl(""); setTp(""); setShowTp(false); setPendingKind("auto");
     deadlines.current={}; setHours("24"); setDays(item.body.management_end==="until_flat" && account.identity.environment==="demo"?"":"7");
     setBudget(item.body.steps.find(step => step.module === "entry")?.intent.sizing === "risk_budget_usd_v1");
     setRules(rebindRules(bound.rules,account.exit_sources?.[symbol]));
@@ -511,6 +538,29 @@ export default function PlanEntryPage({ session, account, identity, templateStar
       value={value} disabled={busy} onChange={e => editEntry(setter, e.target.value)} /></Field>;
   }
 
+  function amount(id:string,label:string,value:string,set:(v:string)=>void,unit:string){
+    return <div className="entry-amount"><Input id={id} aria-label={label} inputMode="decimal" autoComplete="off"
+      required disabled={busy} value={value} onChange={e=>editEntry(set,e.target.value)}/><span>{unit}</span></div>;
+  }
+
+  function changeMode(next:string){
+    if(next===mode||!(next==="pending"||next==="capture"||next==="trend"))return;
+    if(next==="capture"&&scale&&!scale.policy){
+      setError("请先移除加仓规则，再改为回撤捕捉");
+      return;
+    }
+    editEntry(setMode,next);
+    setOffset(false);
+    setProtectFill(false);
+    setCompare("");
+    setOnClose(next==="trend");
+  }
+
+  function toggleTp(){
+    if(showTp&&tp)editEntry(setTp,"");
+    setShowTp(!showTp);
+  }
+
   function layout(content: ReactNode, actions?: ReactNode) {
     return <section ref={page} className="trading-full-page plan-entry-page mobile-controls" data-library={choosingTemplate?library:undefined}
       aria-labelledby={headingId} data-mobile-overlay="true" data-mobile-dirty={dirty || busy || undefined}>
@@ -522,7 +572,19 @@ export default function PlanEntryPage({ session, account, identity, templateStar
           {!choosingTemplate ? identity : library==="choose" ? <small>只复制规则，不复制订单和执行记录</small> :
             library==="edit" && <small>只保存规则，不更改已批准的计划</small>}
         </div>
+        {!choosingTemplate&&stage==="form"&&<>
+          <HeaderIconButton icon={Pencil} label="编辑计划名称" disabled={busy} onClick={()=>setNaming(true)}/>
+          {!initialDraft&&<Button type="button" variant="plain" aria-label="套用模板" className="plan-template-action" disabled={busy} onClick={()=>setChoosingTemplate(true)}>
+            <LayoutTemplate size={16} aria-hidden="true"/>模板
+          </Button>}
+        </>}
       </header>
+      <MobileSheet title="计划名称" className="trading-sheet" open={naming} close={()=>setNaming(false)}>
+        <Field><FieldLabel htmlFor="plan-title">计划名称</FieldLabel>
+          <Input id="plan-title" maxLength={120} disabled={busy} value={title} placeholder="选填，留空自动命名" onChange={e=>edit(setTitle,e.target.value)}/>
+        </Field>
+        <div className="mobile-sheet-actions"><Button type="button" onClick={()=>setNaming(false)}>完成</Button></div>
+      </MobileSheet>
       <div className="trading-full-scroll plan-entry-scroll" ref={scroll}>{content}</div>
       {actions && <footer className="plan-entry-actions">{actions}</footer>}
       {discard && <MobileConfirm title="放弃本次修改？" description="本次更改尚未保存，放弃后将丢失。"
@@ -560,7 +622,7 @@ export default function PlanEntryPage({ session, account, identity, templateStar
       {templateMessage && <p role="alert" className="mobile-inline-error">{templateMessage}</p>}
       {templateBusy ? <p role="status">正在读取模板…</p> : !templates ?
         <Button variant="outline" onClick={()=>retry(n=>n+1)}>重新读取</Button> :
-        <TemplateList items={templates} selected={selectedTemplate} manage={manage}
+        <TemplateList items={manage?templates:selectable} selected={selectedTemplate} manage={manage}
           open={item=>{
             if(item && item.template_id===recipe?.template_id){
               setTemplateMessage("当前计划正在使用此模板。请先返回编辑页清除模板，再更新或归档。");
@@ -600,6 +662,17 @@ export default function PlanEntryPage({ session, account, identity, templateStar
       </> : <Button disabled={expired || busy || !online} onClick={() => void perform(approve)}>批准计划</Button>);
   }
 
+  const durationText=[
+    hours==="saved"?displayTime(deadlines.current.entry,true):hours+" 小时入场",
+    days==="saved"?displayTime(deadlines.current.management,true):days==="until_flat"?"至全部平仓":days?days+" 天管理":"请选择管理期限",
+  ].join(" · ");
+  const explanation = !side?"请选择持仓方向":!symbol?"请选择品种":
+    (capture||onClose||offset)&&!source?"此品种没有唯一可用的自建行情源。":
+    capture?(onClose?timeframe+" 收盘"+(side==="buy"?"高于门槛后市价买入":"低于门槛后市价卖出"):
+      timeframe+" 每次收盘更新"+(side==="buy"?"买入":"卖出")+"挂单，首次突破后停止更新"):
+    mode==="trend"&&points.length!==2?"请选择两个趋势线锚点":
+    offset?timeframe+" "+(onClose?"收盘"+(direction==="above"?"高于":"低于"):"突破挂单")+" "+displayLevel(preview.entry)+(side==="buy"?" 买入":" 卖出"):
+    phrase||(hasRecentQuote?"填写目标价，或手动选择挂单方式。":"暂无最新报价，请手动选择挂单方式。");
   const hasRules = entryEnabled || rules.length > 0 || !!scale;
   const scopeReady = !!symbol && !!side;
   const entrySummary = entryEnabled ? [
@@ -621,81 +694,51 @@ export default function PlanEntryPage({ session, account, identity, templateStar
 
   return layout(<div className="mobile-trading">
     <form id={formId} className="trading-form plan-editor" noValidate onSubmit={e => { e.preventDefault(); submit(true); }}>
-      <div className="plan-editor-top">
-        <strong>{scopeReady ? symbol+" · "+(side==="buy"?"多仓":"空仓") : "计划范围"}</strong>
-        {!initialDraft && <Button type="button" variant="plain" className="plan-template-action" disabled={busy} onClick={() => setChoosingTemplate(true)}>
-          <LayoutTemplate size={16} aria-hidden="true" />套用模板
-        </Button>}
+      <div className="plan-editor-scope">
+        <MobileSelect id="plan-symbol" label="品种" placeholder="选择品种" disabled={busy}
+          value={symbol} onChange={selectSymbol} items={symbols.map(value => ({ value, label: value }))}/>
+        <ToggleGroup className="entry-segment entry-side" aria-label="持仓方向" value={side?[side]:[]}
+          disabled={busy} onValueChange={v=>{if(v.length)selectSide(v[0])}}>
+          <ToggleGroupItem value="buy"><ArrowUpRight size={16}/>做多</ToggleGroupItem>
+          <ToggleGroupItem value="sell"><ArrowDownRight size={16}/>做空</ToggleGroupItem>
+        </ToggleGroup>
       </div>
-      <div className="plan-editor-scope trading-field-pair">
-        <Field><FieldLabel htmlFor="plan-symbol">品种</FieldLabel><MobileSelect id="plan-symbol" label="品种" placeholder="选择品种"
-          disabled={busy} value={symbol} onChange={selectSymbol} items={symbols.map(value => ({ value, label: value }))} /></Field>
-        <Field><FieldLabel htmlFor="plan-side">持仓方向</FieldLabel><MobileSelect id="plan-side" label="持仓方向" placeholder="选择方向"
-          disabled={busy} value={side} onChange={selectSide} items={holdingSides} /></Field>
-      </div>
-      {(draftRules || (!entryEnabled && rules.length > 0 && !scale)) && <Field className="plan-editor-name">
-        <FieldLabel htmlFor="management-title">计划名称</FieldLabel><Input id="management-title" maxLength={120}
-          disabled={busy} value={title} onChange={e => edit(setTitle, e.target.value)} placeholder="选填" />
-      </Field>}
+      {title&&<button type="button" className="entry-name" disabled={busy} onClick={()=>setNaming(true)}>{title}</button>}
       {restored?.spec.template_source && <p className="more-description">修改后将保存为独立规则，原模板保持不变。</p>}
       {recipe && <p className="trading-review">已套用模板：<strong>{recipe.name}</strong> · v{recipe.version}
         <Button type="button" variant="plain" disabled={busy}
           onClick={() => { setRecipe(undefined); setRules([]); setScale(undefined); touch(); }}>清除模板</Button></p>}
       <div className="plan-editor-modules">
-        <PlanModule name="entry" summary={entrySummary} open={openModule === "entry"} onToggle={moduleToggle("entry")} disabled={busy || !!draftRules}>
-          <Field><FieldLabel htmlFor="plan-title">计划名称</FieldLabel><Input id="plan-title" maxLength={120} disabled={busy}
-            value={title} placeholder="选填" onChange={e => edit(setTitle, e.target.value)} /></Field>
-          <Field><FieldLabel htmlFor="plan-mode">入场方式</FieldLabel><MobileSelect id="plan-mode" disabled={busy || !!recipe}
-              label="入场方式" value={mode} onChange={v => {
-                if (v === "capture" && scale && !scale.policy) {
-                  setError("请先移除加仓规则，再改为回撤捕捉");
-                  return;
-                }
-                if(v==="sma20_v1" && !smaFrames.includes(timeframe))setTimeframe(smaFrames[0]);
-                editEntry(setMode, v as EntryMode);
-                setOffset(false); setProtectFill(false); setOnClose(v==="trend" || v==="sma20_v1");
-                setStage("form");
-              }} items={[{ value: "pending", label: "指定价格" },
-                { value: "capture", label: "回撤捕捉" },
-                ...(signalSource && !signalSource.composite_id.startsWith("mt4-btc:") ? [{value:"trend",label:"趋势线"}]:[]),
-                ...(smaFrames.length ? [{value:"sma20_v1",label:"均线 SMA20"}]:[])]} /></Field>
-          {capture ? <>
-            <div className="trading-field-pair">
-              <Field><FieldLabel htmlFor="plan-timeframe">周期</FieldLabel><MobileSelect id="plan-timeframe" disabled={busy}
-                label="回撤周期" value={timeframe} onChange={v => editEntry(setTimeframe, v)}
-                items={[...(account.identity.environment === "demo" ? ["M1"] : []), "H1", "H4", "D1"].map(v => ({ value: v, label: v }))} /></Field>
-              {field("plan-chase", "最大追入距离（ATR 倍数）", chase, setChase)}
-            </div>
-            <div className="trading-field-pair">
-              <Field><FieldLabel>触发方式</FieldLabel><MobileSelect label="触发方式" disabled={busy}
-                value={onClose?"close":"touch"} onChange={v=>editEntry(setOnClose,v==="close")}
-                items={[{value:"touch",label:"盘中触发"},{value:"close",label:"收盘确认"}]} /></Field>
-              <Field><FieldLabel>成交柱保护</FieldLabel><MobileSelect label="成交柱保护" disabled={busy}
+        <PlanModule name="entry" summary={entrySummary} badge={method} open={openModule === "entry"} onToggle={moduleToggle("entry")} disabled={busy || !!draftRules}>
+          <div className="entry-editor">
+            <ToggleGroup className="entry-modes" aria-label="入场方式" disabled={busy||!!recipe} value={[mode]}
+              onValueChange={v=>{if(v.length)changeMode(v[0])}}>
+              <ToggleGroupItem value="pending"><Crosshair/>指定价格</ToggleGroupItem>
+              <ToggleGroupItem value="capture"><TrendingDown/>回撤捕捉</ToggleGroupItem>
+              <ToggleGroupItem value="trend" disabled={!signalSource||signalSource.composite_id.startsWith("mt4-btc:")}><Waypoints/>趋势线</ToggleGroupItem>
+            </ToggleGroup>
+            {mode==="sma20_v1"&&<p className="more-description">原计划 · SMA20 收盘确认</p>}
+            {!curve&&(!recipe||capture)&&<ToggleGroup className="entry-segment" aria-label="触发方式" disabled={busy}
+              value={[onClose?"close":"touch"]} onValueChange={v=>{if(v.length)editEntry(setOnClose,v[0]==="close")}}>
+              <ToggleGroupItem value="touch">盘中触发</ToggleGroupItem>
+              <ToggleGroupItem value="close">收盘确认</ToggleGroupItem>
+            </ToggleGroup>}
+            {(capture||onClose||offset)&&<div className="trading-field-pair">
+              <Field><FieldLabel htmlFor="plan-timeframe">参考周期</FieldLabel>
+                <MobileSelect id="plan-timeframe" label={capture?"回撤周期":"参考周期"} disabled={busy} value={timeframe}
+                  onChange={v=>editEntry(setTimeframe,v)} items={(mode==="sma20_v1"?smaFrames:entryFrames).map(value=>({value,label:value}))}/>
+              </Field>
+              {capture?<Field><FieldLabel>成交柱保护</FieldLabel><MobileSelect label="成交柱保护" disabled={busy}
                 value={protectFill?"once":"off"} onChange={v=>editEntry(setProtectFill,v==="once")}
-                items={[{value:"off",label:"不调整"},{value:"once",label:"仅收紧一次"}]} /></Field>
-            </div>
-          </> : <>
-            {!recipe && !curve && <div className="trading-field-pair">
-              <Field><FieldLabel>触发方式</FieldLabel><MobileSelect label="触发方式" disabled={busy}
-                value={onClose?"close":"touch"} onChange={v=>editEntry(setOnClose,v==="close")}
-                items={[{value:"touch",label:"盘中触发"},{value:"close",label:"收盘确认"}]} /></Field>
-              <Field><FieldLabel>价格偏移</FieldLabel><MobileSelect label="价格偏移" disabled={busy}
-                value={offset?"atr":"none"} onChange={v=>editEntry(setOffset,v==="atr")}
-                items={[{value:"none",label:"无"},{value:"atr",label:"ATR14"}]} /></Field>
+                items={[{value:"off",label:"不调整"},{value:"once",label:"仅收紧一次"}]}/></Field>:
+                onClose&&<Field><FieldLabel>收盘条件</FieldLabel><MobileSelect label="收盘条件" disabled={busy}
+                  value={direction} onChange={v=>editEntry(setCompare,v)}
+                  items={[{value:"above",label:curve?"上穿":"高于"},{value:"below",label:curve?"下穿":"低于"}]}/></Field>}
+              {offset&&field("plan-offset","ATR14 倍数",multiplier,setMultiplier)}
             </div>}
-            {(onClose || offset) && <div className="trading-field-pair">
-              <Field><FieldLabel>参考周期</FieldLabel><MobileSelect label="参考周期" disabled={busy} value={timeframe}
-                onChange={v=>editEntry(setTimeframe,v)}
-                items={(mode==="sma20_v1"?smaFrames:entryFrames).map(value=>({value,label:value}))} /></Field>
-              {offset && field("plan-offset","ATR 倍数",multiplier,setMultiplier)}
-              {onClose && <Field><FieldLabel>收盘条件</FieldLabel><MobileSelect label="收盘条件" disabled={busy}
-                value={direction} onChange={v=>editEntry(setCompare,v)}
-                items={[{value:"above",label:curve?"上穿":"高于"},{value:"below",label:curve?"下穿":"低于"}]} /></Field>}
-              {onClose && field("plan-chase","最大追入距离（ATR 倍数）",chase,setChase)}
-            </div>}
-            {mode==="trend" && signalSource && <>
+            {mode==="trend"&&signalSource&&<>
               <Button type="button" variant="outline" disabled={!side||busy} onClick={()=>setPicking(true)}>
-                {points.length===2?"查看或修改趋势线":"选择趋势线锚点"}</Button>
+                <Waypoints size={17}/>{points.length===2?"查看或修改趋势线":"选择趋势线锚点"}</Button>
               {picking&&<ExitLinePicker symbol={symbol} side={side} candle={{...signalSource,timeframe}} value={points}
                 frames={entryFrames} close={()=>setPicking(false)} apply={(value,frame)=>{
                   previousAnchorKey.current=anchorKeyFor(frame);
@@ -704,44 +747,66 @@ export default function PlanEntryPage({ session, account, identity, templateStar
                   setPicking(false);
                 }}/>}
             </>}
-            {!curve && field("plan-target", offset || onClose ? "基准价" : "挂单目标价", target, setTarget)}
-            {!onClose && !offset && <>
-            <Field><FieldLabel htmlFor="plan-pending-kind">挂单方式</FieldLabel>
-              <MobileSelect id="plan-pending-kind" label="挂单方式" disabled={busy || !side} value={pendingKind}
-                onChange={v => editEntry(setPendingKind, v)} items={[
-                  { value: "auto", label: "按报价判断" },
-                  ...(side ? [{ value: "limit", label: pendingSide[`${side}_limit`] },
-                    { value: "stop", label: pendingSide[`${side}_stop`] }] : []),
-                ]} />
-            </Field></>}
-            <div className="trading-field-pair">
-              {field("plan-sl", "初始止损（必填）", sl, setSl)}
-              {field("plan-tp", "止盈（选填）", tp, setTp, false)}
-            </div>
-          </>}
-            <div className="trading-field-pair">
-              <Field><FieldLabel htmlFor="plan-sizing">手数方式</FieldLabel>
-                <MobileSelect id="plan-sizing" label="手数方式" disabled={busy || !!recipe}
-                  value={budget ? "risk" : "fixed"} onChange={v => editEntry(setBudget, v === "risk")}
-                  items={[{value:"risk", label:"按允许亏损"}, {value:"fixed", label:"固定手数"}]} />
+            <EntryChart bars={source&&online?bars:[]} symbol={symbol} side={side} timeframe={timeframe}
+              preview={preview} points={mode==="trend"?points:undefined}
+              pick={mode==="trend"&&side&&signalSource&&!busy?()=>setPicking(true):undefined}/>
+            {capture?<div className="entry-reference">
+              {side?<>
+                <div>{side==="buy"?"前高 +":"前低 −"} 0.3 ATR14 <strong>{displayLevel(preview.entry)}</strong></div>
+                <div>止损 · {side==="buy"?"前低 −":"前高 +"} 0.3 ATR14 <strong>{displayLevel(preview.stop)}</strong></div>
+                {preview.reference&&<small>试算 · 参考柱收盘 {displayTime(preview.reference,true)}</small>}
+              </>:<span>请选择持仓方向</span>}
+              {timeframe==="M1"&&<small>M1 仅用于模拟账户快速验收。</small>}
+            </div>:<>
+              <div className="trading-field-pair">
+                {!curve&&field("plan-target",offset||onClose?"基准价":"挂单目标价",target,setTarget)}
+                {field("plan-sl","初始止损（必填）",sl,setSl)}
+                {curve&&!showTp&&<button type="button" className="entry-add-tp" disabled={busy} onClick={toggleTp}><Plus size={16}/>止盈</button>}
+                {showTp&&field("plan-tp","止盈（选填）",tp,setTp,false)}
+              </div>
+              <div className="entry-extras">
+                {!curve&&!recipe&&<button type="button" disabled={busy} aria-pressed={offset} onClick={()=>editEntry(setOffset,!offset)}>
+                  {offset?<CircleCheck/>:<Plus/>}ATR 偏移</button>}
+                {(!curve||showTp)&&<button type="button" disabled={busy} onClick={toggleTp}>{showTp?<Minus/>:<Plus/>}{showTp?"移除止盈":"止盈"}</button>}
+                {!onClose&&!offset&&<MobileSelect id="plan-pending-kind" label="挂单方式" disabled={busy||!side} value={pendingKind}
+                  onChange={v=>editEntry(setPendingKind,v)} items={[
+                    {value:"auto",label:"自动挂单"},
+                    ...(side?[{value:"limit",label:pendingSide[side+"_limit"]},{value:"stop",label:pendingSide[side+"_stop"]}]:[])
+                  ]}/>}
+              </div>
+            </>}
+            <div className="trading-field-pair entry-budget">
+              <Field>
+                <MobileSelect id="plan-sizing" label="手数方式" disabled={busy||!!recipe}
+                  value={budget?"risk":"fixed"} onChange={v=>editEntry(setBudget,v==="risk")}
+                  items={[{value:"risk",label:"允许亏损"},{value:"fixed",label:"固定手数"}]}/>
+                {budget?amount("plan-loss","允许亏损 USD",loss,setLoss,"USD"):amount("plan-lots","手数",lots,setLots,"手")}
               </Field>
-              {field("plan-lots", budget ? "手数上限" : "手数", lots, setLots)}
+              <Field>
+                <FieldLabel htmlFor={budget?"plan-lots":"plan-loss"}>{budget?"手数上限":"允许亏损"}</FieldLabel>
+                {budget?amount("plan-lots","手数上限",lots,setLots,"手"):amount("plan-loss","允许亏损 USD",loss,setLoss,"USD")}
+              </Field>
             </div>
-          <div className="plan-entry-callout" aria-live="polite">
-            <strong>{capture ? `${timeframe} · ${onClose?"收盘确认后市价入场":"滚动挂单"}` : onClose ? "收盘确认" : "挂单方式"}</strong>
-            {capture ? <p>{side==="buy"?"前高上方买入，前低下方止损":"前低下方卖出，前高上方止损"}，两侧各留 0.3 × ATR14。
-              {timeframe === "M1" && " M1 仅用于模拟账户快速验收。"} {!captureSource && " 此品种没有唯一可用的自建行情源。"}</p>
-              : <p>{phrase || (hasRecentQuote ? "填写方向与目标价，或手动选择挂单方式。" : "暂无最新报价，请手动选择挂单方式。")}</p>}
-            {hasRecentQuote && quote && <small>Bid {formatPrice(quote.bid)} · Ask {formatPrice(quote.ask)} · {quote.observed_at ? displayTime(quote.observed_at, true) : "时间未知"}</small>}
+            <div className="entry-metrics">
+              <span>预计手数<strong>{preview.estimate?.lots?preview.estimate.lots+" 手":"—"}</strong></span>
+              <span>止损距离<strong>{preview.estimate?.gap??"—"}</strong></span>
+              <span>预计风险<strong>{preview.estimate?.risk?preview.estimate.risk+" USD":"—"}</strong></span>
+            </div>
+            <div className="entry-explanation" aria-live="polite" data-warning={preview.estimate?.error?true:undefined}>
+              <Zap size={16}/><span>{preview.estimate?.error||explanation}
+              {preview.estimate?.reward&&" · 止盈 "+preview.estimate.reward}</span>
+            </div>
           </div>
+          <TradingDisclosure title="有效期" meta={durationText}>
           <div className="trading-field-pair">
             <Field><FieldLabel htmlFor="plan-hours">入场有效（小时）</FieldLabel><MobileSelect id="plan-hours" disabled={busy} label="挂单有效小时"
               value={hours} onChange={v => { deadlines.current.entry = undefined; editEntry(setHours, v); }} items={[...(deadlines.current.entry ? [{value:"saved", label:displayTime(deadlines.current.entry)}] : []), ...hoursOptions.map(v => ({ value: v, label: v + " 小时" }))]} /></Field>
             <Field><FieldLabel htmlFor="plan-days">管理有效天数</FieldLabel><MobileSelect id="plan-days" placeholder="请重新选择" disabled={busy} label="管理有效天数"
               value={days} onChange={v => { deadlines.current.management = undefined; edit(setDays, v); }} items={[...(deadlines.current.management ? [{value:"saved", label:displayTime(deadlines.current.management)}] : []), ...dayOptions.map(v => ({ value: v, label: v + " 天" })),...(account.identity.environment==="demo"?[{value:"until_flat",label:"至全部平仓"}]:[])]} /></Field>
           </div>
-          {field("plan-loss", "允许亏损 USD", loss, setLoss)}
-          <TradingDisclosure title="执行限制" meta={`${loss || "—"} USD`}>
+          </TradingDisclosure>
+          <TradingDisclosure title="执行限制" meta={capture||onClose?"追入 "+chase+" ATR · 点差等":"点差 · 偏离 · 风险上限"}>
+            {(capture||onClose)&&field("plan-chase","最大追入距离（ATR 倍数）",chase,setChase)}
             {account.identity.currency === "CHF" && symbol !== "BTCUSD" && <p className="more-description">风险上限以 USD 填写，按券商 USDCHF Bid 换算。</p>}
             <div className="trading-field-pair">
               {field("plan-risk", "账户累计风险上限 USD", risk, setRisk)}
@@ -751,7 +816,7 @@ export default function PlanEntryPage({ session, account, identity, templateStar
               {field("plan-deviation", "最大成交偏离", deviation, setDeviation)}
             </div>
           </TradingDisclosure>
-          {entryEnabled && <Button type="button" variant="plain" disabled={busy} onClick={() => {
+          {entryEnabled && <Button type="button" variant="plain" className="entry-remove" disabled={busy} onClick={() => {
             setEntryEnabled(false);
             setRecipe(undefined);
             setOpenModule(undefined);

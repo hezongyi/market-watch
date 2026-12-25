@@ -1805,8 +1805,7 @@ const server = http.createServer(async (req, res) => {
    await dialog().getByRole('button',{name:/^新建计划/}).click();
    await expect(editor).toHaveAccessibleName('新建计划');
    await editor.locator('[data-module="entry"] .plan-editor-trigger').click();
-   await editor.getByRole('combobox',{name:'入场方式'}).click();
-   await page.getByRole('option',{name:'回撤捕捉'}).click();
+   await editor.getByRole('button',{name:'回撤捕捉',exact:true}).click();
    await editor.getByRole('combobox',{name:'周期'}).click();
    await page.getByRole('option',{name:'M1',exact:true}).click();
    await expect(editor).toContainText('M1 仅用于模拟账户快速验收');
@@ -2962,8 +2961,7 @@ const server = http.createServer(async (req, res) => {
   await dialog().getByRole('button',{name:/^新建计划/}).click();
   const editor = page.locator('.plan-entry-page');
   await expect(editor).toHaveAccessibleName('新建计划');
-  await editor.getByRole('combobox',{name:'持仓方向'}).click();
-  await page.getByRole('option',{name:'多仓',exact:true}).click();
+  await editor.getByRole('button',{name:'做多',exact:true}).click();
   await editor.locator('[data-module="entry"] .plan-editor-trigger').click();
   await editor.getByText('执行限制',{exact:true}).click();
   await expect(editor.getByLabel('最大点差')).toBeVisible();
@@ -2975,6 +2973,7 @@ const server = http.createServer(async (req, res) => {
   await expect(page.getByRole('alertdialog')).toBeVisible();
   await page.getByRole('alertdialog').getByRole('button', { name: /继续编辑|取消/ }).click();
   await expect(editor.getByLabel('手数', { exact: true })).toHaveValue('0.10');
+  await editor.getByRole('button',{name:'止盈',exact:true}).click();
   for (const [label, value] of [['挂单目标价', '1.09800'], ['初始止损（必填）', '1.09000'], ['止盈（选填）', '1.12000'],
     ['最大点差', '0.00030'], ['最大成交偏离', '0.00020'], ['允许亏损 USD', '200'], ['账户累计风险上限 USD', '400']])
     await editor.getByLabel(label, { exact: true }).fill(value);

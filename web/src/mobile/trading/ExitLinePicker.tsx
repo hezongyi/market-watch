@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, errorMessage } from "../../api";
+import { readBars } from "./planBars";
+import { errorMessage } from "../../api";
 import { ChevronLeft, ChevronRight, ChevronsRight, Pencil } from "lucide-react";
 import { displayLocalTime, displayOffset } from "../displayTime";
 import MobileSheet from "../MobileSheet";
@@ -12,15 +13,6 @@ import type { ExitLinePoint, CaptureSource } from "./trading";
 import PlanCandleChart, { trendAt, type PlanBar as Bar } from "./PlanCandleChart";
 type Props = { symbol: string; side: string; candle: CaptureSource & { timeframe:string };
   value: ExitLinePoint[]; single?: boolean; close(): void; frames?: string[]; apply(points: ExitLinePoint[], timeframe:string): void };
-
-// Display confirmed observations even when individual M1 samples are missing.
-// Execution coverage is checked separately by OMS. Never manufacture missing candles.
-async function readBars(candle:Props["candle"],before:number,signal:AbortSignal) {
-  const query=new URLSearchParams({timeframe:candle.timeframe, revision_id:candle.revision_id,
-    count:"512",before:String(before)});
-  const page=await api<{bars:Bar[]}>(`/market-data/composites/${encodeURIComponent(candle.composite_id)}/chart?${query}`,undefined,signal);
-  return page.bars.filter(row=>row.source_confirmed && row.time_closed!==false && row.end<=before && row.start<row.end);
-}
 
 export default function ExitLinePicker(props: Props) {
   const {symbol,candle}=props;

@@ -31,7 +31,7 @@ export function distanceUnit(symbol: string) {
   return symbol === "BTCUSD" ? "USD" : "pip";
 }
 
-function distanceSize(symbol: string) {
+export function distanceSize(symbol: string) {
   return pipSizes[symbol] ?? 1;
 }
 
@@ -78,11 +78,26 @@ export function protectionPrices(
   };
 }
 
-function priceOnGrid(value: string, tick: number) {
+export function priceOnGrid(value: string, tick: number) {
   if (!/^\d{1,18}(\.\d{1,10})?$/.test(value) || Number(value) <= 0)
     return false;
   const steps = Number(value) / tick;
   return Math.abs(steps - Math.round(steps)) < 1e-6;
+}
+
+export function dollarTick(rule: Rule, currency: string, fxQuote: DirectOpenState["snapshot"]["usd_chf_quote"], now: number) {
+  const { symbol } = rule;
+  const tick = Number(rule.tick_size);
+  let tickUsd = Number(rule.tick_value);
+  if (symbol === "BTCUSD") tickUsd = tick * Number(rule.usd_contract_size);
+  else if (currency === "CHF") {
+    const fx = fxQuote;
+    if (!fx || !fresh(fx, now)) return { error: "等待最新 USD/CHF 汇率" };
+    tickUsd /= Number(fx.bid);
+  }
+  if (!(tickUsd > 0) || !Number.isFinite(tickUsd)) return { error: "暂无法计算品种的美元风险" };
+
+  return { tickUsd };
 }
 
 export function sizeOrder({
@@ -137,15 +152,9 @@ export function sizeOrder({
   if (tp && (targetDistance <= 0 || targetDistance + tick * 1e-7 < minDistance))
     return { error: "止盈价方向不正确或距离太近" };
 
-  let tickUsd = Number(rule.tick_value);
-  if (symbol === "BTCUSD") tickUsd = tick * Number(rule.usd_contract_size);
-  else if (currency === "CHF") {
-    const fx = state.snapshot.usd_chf_quote;
-    if (!fx || !fresh(fx, now)) return { error: "等待最新 USD/CHF 汇率" };
-    tickUsd /= Number(fx.bid);
-  }
-  if (!(tickUsd > 0)) return { error: "暂无法计算品种的美元风险" };
-
+  const valuation = dollarTick(rule, currency, state.snapshot.usd_chf_quote, now);
+  if (valuation.tickUsd == null) return { error: valuation.error };
+  const tickUsd = valuation.tickUsd;
   const unitRisk = ((stopDistance + Number(limit.deviation)) / tick) * tickUsd;
   const used = state.direct_entry.current_risk_usd;
   const available = used == null ? Number(risk) : Math.min(Number(risk), Number(state.direct_entry.account_risk_usd) - Number(used));
