@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ChartCandlestick, Maximize2 } from "lucide-react";
 import TradeChartPage from "./TradeChartPage";
-import type { PriceAction, PriceField } from "./chartData";
+import type { PriceAction, ApplyPick } from "./chartData";
 import type { CaptureSource } from "./trading";
 import { displayTime } from "../displayTime";
 import { trendAt, type PlanBar } from "./PlanCandleChart";
@@ -20,10 +20,11 @@ type Props = {
   context: string;
   online: boolean;
   actions: PriceAction[];
-  apply?: (field: PriceField, value: string) => void;
+  apply?: ApplyPick;
   caption?: string;
   base?: string;
   loadError?: boolean;
+  empty?: boolean;
   retry?: () => void;
   pick?: () => void;
 };
@@ -125,9 +126,9 @@ export default function EntryChart(props: Props) {
         type="button"
         className="entry-chart"
         data-stale={!quote || undefined}
-        disabled={!bars?.length && !props.loadError}
+        disabled={!bars?.length && !props.loadError && !props.empty}
         onClick={() => (bars?.length ? setExpanded(true) : props.retry?.())}
-        aria-label={props.loadError ? "重新读取 K 线" : "放大价格预览"}
+        aria-label={props.loadError || props.empty ? "重新读取 K 线" : "放大价格预览"}
       >
         <span className="entry-chart-meta">
           <ChartCandlestick size={16} />
@@ -141,7 +142,11 @@ export default function EntryChart(props: Props) {
           <Plot {...props} />
         ) : (
           <span className="entry-no-bars">
-            {props.loadError ? "加载失败 · 点此重试" : bars ? "暂无已确认 K 线" : "正在读取 K 线…"}
+            {props.loadError
+              ? "加载失败 · 点此重试"
+              : props.empty
+                ? "暂无已确认 K 线 · 点此重试"
+                : "正在读取 K 线…"}
           </span>
         )}
       </button>
@@ -176,7 +181,11 @@ export default function EntryChart(props: Props) {
           fallback={<Plot {...props} large />}
           info={
             <>
-              {props.loadError && <button type="button" onClick={props.retry}>读取失败 · 重试</button>}
+              {(props.loadError || props.empty) && (
+                <button type="button" onClick={props.retry}>
+                  {props.empty ? "暂无已确认 K 线" : "读取失败"} · 重试
+                </button>
+              )}
               {reference && <span>参考收盘 {displayTime(reference, true)}</span>}
               {atr && <span>ATR14 · {Number(atr.toPrecision(6))}</span>}
               {preview.estimate?.gap && <span>止损 {preview.estimate.gap}</span>}

@@ -605,3 +605,49 @@ def test_replay_reads_execution_revision_and_ignores_management():
     assert not _entry_sources(db, acct, Record(symbol="USDCAD"), [ref])
     ref.relation = "managed_by_plan"
     assert not _entry_sources(db, acct, row, [ref])
+
+
+def test_replay_duka_us_clock_and_verified_evidence():
+    from alerts.trading.replay_clock import replay_zone, replay_ms, observed_clock, event_ms
+    from datetime import datetime
+    acct = dict(broker="Dukascopy Bank SA", environment="demo", server="Dukascopy-DEMO-1")
+    zone = replay_zone(acct)
+    assert replay_zone({**acct, "server": "unknown"}) is None
+    assert replay_zone({**acct, "archive_timezone": "Europe/Riga"}) == "Europe/Riga"
+    for date, offset in [("2026-03-16", 3), ("2026-12-22", 2), ("2026-07-14", 3)]:
+        expected = int(datetime.fromisoformat(date+"T10:00:00+00:00").timestamp()*1000)
+        assert replay_ms(f"{date} {10+offset}:00:00", zone) == expected
+    assert replay_ms("2026-03-08 09:30:00", zone) is None
+    assert replay_ms("2026-11-01 08:30:00", zone) is None
+    facts = dict(opened="2026-12-01 12:00:00", ended="2026-12-23 12:00:00")
+    now = replay_ms("2026-12-23 10:00:03", "UTC")
+    snapshot = dict(captured_at=now, broker_clock=now//1000+7200)
+    facts["replay_clock"] = observed_clock(snapshot, facts)
+    assert set(facts["replay_clock"]) == {"ended"}
+    assert event_ms(facts, "ended", None) == now-3000
+    assert not observed_clock({**snapshot, "broker_clock": now//1000+7160}, facts)
+
+
+def test_replay_keeps_raw_bridge_evidence_and_pins_open_and_close():
+    from alerts.trading.archive import capture
+    from alerts.trading.replay_clock import replay_zone, replay_ms
+    assert replay_zone({"archive_timezone": "bad"}, "UTC") == "UTC"
+    engine, db, account = setup_db()
+    order = dict(ticket="31", symbol="EURUSD", order_type="sell", lots="0.1",
+                 open_price="1.2", status="position", broker_time="2026-12-22 10:00:00")
+    now = replay_ms("2026-12-22 08:00:03", "UTC")
+    first = dict(broker_online=True, complete=True, captured_at=now, broker_clock=now//1000+7200,
+                 orders=[order], history=[])
+    capture(db, account, first, {})
+    closed = dict(order, open_time=order["broker_time"], status="closed", close_price="1.1",
+                  close_time="2026-12-22 11:00:00")
+    capture(db, account, dict(first, orders=[], history=[closed], captured_at=now+3600000,
+                              broker_clock=first["broker_clock"]+3600), first)
+    db.flush()
+    archive = db.scalar(select(m.ArchiveOrder).where(m.ArchiveOrder.kind=="closed"))
+    clock = archive.facts["replay_clock"]
+    assert clock["opened"]["utc_ms"] == now-3000
+    assert clock["ended"]["utc_ms"] == now+3597000
+    assert all("replay_clock" not in ev.facts for ev in db.scalars(select(m.ArchiveEvidence)))
+    db.close()
+    engine.dispose()

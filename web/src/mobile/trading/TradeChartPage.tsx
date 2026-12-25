@@ -15,7 +15,7 @@ import {
   type Cursor,
   type Level,
   type PriceAction,
-  type PriceField,
+  type ApplyPick,
 } from "./chartData";
 import CandleSurface, { type Commands } from "./CandleSurface";
 import "./trade-chart.css";
@@ -34,7 +34,7 @@ type Props = {
   online: boolean;
   referencePrice?: number;
   close: () => void;
-  apply?: (f: PriceField, v: string) => void;
+  apply?: ApplyPick;
   editLine?: () => void;
   fallback?: ReactNode;
   context: string;
@@ -255,7 +255,12 @@ function ChartBody(p: Props) {
       }
     }
     applied.current = true;
-    p.apply?.(a.field, price);
+    if (!p.apply?.({ context: p.context, field: a.field, price, bar: row, mode: mode ?? "cursor" })) {
+      applied.current = false;
+      select();
+      warning("表单或行情已变化，请重新选取");
+      return;
+    }
     p.close();
   }
   const fallback = (

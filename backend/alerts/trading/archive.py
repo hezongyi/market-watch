@@ -168,8 +168,24 @@ def capture(db, acct, incoming, previous):
     writer = Writer(db, acct.id, {o["ticket"] for o in updates})
     evidence = []
     closed = {}
+    from .replay_clock import observed_clock
     for facts in updates:
         row, ev = writer.add("bridge", str(incoming["captured_at"]), facts)
+        if row.kind in ("position", "closed"):
+            clock = {}
+            if row.kind == "closed":
+                positions = [other for other in writer.tickets[row.ticket]
+                             if other.kind == "position" and other.symbol == row.symbol
+                             and row.opened and other.opened == row.opened
+                             and other.facts.get("side") == row.facts.get("side")
+                             and row.facts.get("open_price")
+                             and other.facts.get("open_price") == row.facts["open_price"]]
+                if len(positions) == 1:
+                    clock.update(positions[0].facts.get("replay_clock", {}))
+            clock.update(observed_clock(incoming, facts))
+            clock.update(row.facts.get("replay_clock", {}))
+            if clock:
+                row.facts = {**row.facts, "replay_clock": clock}
         evidence.append(ev)
         if row.kind == "closed":
             closed[row.id] = row

@@ -373,7 +373,18 @@ def enrich_orders(db, acct, orders):
         & m.Assignment.ended_at.is_(None)).where(m.Position.account_id == acct.id,
             m.Position.status == "open", m.Position.ticket.in_(tickets))).all()
     openings = current_openings(db, acct, (p for p,g in pairs))
+    from .archive import broker_fact, natural_key
+    from .replay_clock import replay_zone, event_ms
+    zone = replay_zone(acct.identity)
+    recorded = {r.id: r.facts for r in db.scalars(select(m.ArchiveOrder).where(
+        m.ArchiveOrder.account_id == acct.id, m.ArchiveOrder.ticket.in_(tickets),
+        m.ArchiveOrder.kind == "position"))}
     for order in orders:
+        if order["status"] == "position":
+            facts = broker_fact(order)
+            at = event_ms(recorded.get(natural_key(acct.id, facts), facts), "opened", zone)
+            if at is not None:
+                order["replay_open_ms"] = at
         found = [(p, g) for p, g in pairs if same_order(p, order, openings)]
         if len(found) == 1:
             pos, grant = found[0]

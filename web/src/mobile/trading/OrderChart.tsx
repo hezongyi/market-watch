@@ -8,7 +8,7 @@ import { readBars, useEntryBars } from "./planBars";
 import type { PlanBar } from "./PlanCandleChart";
 import type { ArchivedTrade } from "./ArchivePanel";
 import type { Account, Order, CaptureSource } from "./trading";
-import type { Level, PriceAction, PriceField } from "./chartData";
+import type { Level, PriceAction, ApplyPick } from "./chartData";
 import TradeChartPage from "./TradeChartPage";
 
 type Props = {
@@ -21,7 +21,7 @@ type Props = {
   tick?: string;
   referencePrice?: number;
   actions?: PriceAction[];
-  apply?: (key: PriceField, price: string) => void;
+  apply?: ApplyPick;
   trade?: ArchivedTrade;
   ticket?: string;
   disabled?: boolean;
@@ -36,7 +36,8 @@ function OpenChart({ p, close }: { p: Props; close: () => void }) {
   const active = useOverlayActive();
   const trade = p.trade,
     chart = trade?.chart;
-  const live = useEntryBars(trade ? undefined : p.source, "H4", undefined, p.online);
+  const opened = !trade && p.ticket ? p.levels.find((l) => l.at)?.at : undefined;
+  const live = useEntryBars(trade ? undefined : p.source, "H4", opened, p.online);
   useEffect(() => {
     if (!trade && live.bars?.length && p.source) setData({ bars: live.bars, source: p.source });
   }, [live.bars, !!trade]);
@@ -91,7 +92,7 @@ function OpenChart({ p, close }: { p: Props; close: () => void }) {
     attempt,
     active,
   ]);
-  const problem = live.failed ? "行情读取失败" : failure;
+  const problem = live.empty ? "暂无已确认 K 线" : live.failed ? "行情读取失败" : failure;
   if (!data)
     return (
       <div role="status" className="trade-load">
@@ -123,9 +124,9 @@ function OpenChart({ p, close }: { p: Props; close: () => void }) {
       close={close}
       caption={p.ticket ? "#" + p.ticket : "看图周期"}
       info={
-        live.failed ? (
+        live.failed || live.empty ? (
           <button type="button" onClick={live.retry}>
-            读取失败 · 重试
+            {problem} · 重试
           </button>
         ) : trade ? (
           p.levels.map((l) => (
@@ -137,7 +138,16 @@ function OpenChart({ p, close }: { p: Props; close: () => void }) {
             </span>
           ))
         ) : p.ticket ? (
-          "订单价格参考 · 未标记成交时间"
+          opened ? (
+            <span>
+              开仓 {displayTime(opened, true)}
+              {data.bars.some((b) => b.start <= opened && opened < b.end && !b.session_conflict)
+                ? ""
+                : " · 无对应收盘柱"}
+            </span>
+          ) : (
+            "订单价格参考 · 未标记成交时间"
+          )
         ) : (
           "仅填写止损或止盈"
         )
@@ -223,6 +233,7 @@ export function TicketChart({ account, order, online }: { account: Account; orde
     account.id,
     symbol,
     order.ticket,
+    order.replay_open_ms,
     source?.composite_id,
     source?.revision_id,
   ]);
@@ -239,6 +250,7 @@ export function TicketChart({ account, order, online }: { account: Account; orde
         {
           label: order.status === "pending" ? "挂单" : "开仓",
           price: +order.open_price,
+          at: order.status === "position" ? order.replay_open_ms : undefined,
           color: "accent",
         },
         { label: "止损", price: +order.sl, color: "down" },

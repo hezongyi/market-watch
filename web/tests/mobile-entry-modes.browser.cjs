@@ -111,12 +111,13 @@ const server = http.createServer(async (req, res) => {
           complete:true,source_confirmed:true,time_closed:true}))});
       }
       const closes=[2,4,1,3,6,4,5,8,6,7,3,1,-2,0,-4,-6,-4,-5,-2,1,-1,2,5,3,4,2,0,-3,-2,-4,-1,1,3,2,1,0];
+      if(process.env.MOBILE_CHART_BENCH)closes.unshift(...Array(476).fill(0));
       const price=n=>(1.1+n*.0001).toFixed(5);
       return json({bars:closes.map((c,i)=>{
         const o=closes[i-1]??0;
-        return {start:boundary-(36-i)*step,end:boundary-(35-i)*step,open:price(o),close:price(c),
+        return {start:boundary-(closes.length-i)*step,end:boundary-(closes.length-1-i)*step,open:price(o),close:price(c),
           high:price(Math.max(o,c)+1),low:price(Math.min(o,c)-1),source_confirmed:true,time_closed:true,
-          complete:i<35,session_conflict:false};
+          complete:i<closes.length-1,session_conflict:false};
       })});
     }
     return json({bars:Array.from({length:36}, (_, index) => ({
@@ -640,6 +641,23 @@ const server = http.createServer(async (req, res) => {
         await page.evaluate(()=>document.activeElement.blur());
         await editor.locator('.plan-entry-scroll').evaluate(el=>el.scrollTop=0);
         await page.screenshot({animations:'disabled',path:path.join(out,name+'.png')});
+      }
+      if(process.env.MOBILE_CHART_BENCH){
+        await page.setViewportSize({width:375,height:812});
+        const plot=page.locator('.trade-view');
+        const times=[];
+        for(let i=0;i<2;i++){
+          const t=Date.now();
+          await editor.getByRole("button",{name:"放大价格预览"}).tap();
+          await expect(plot.locator(".trade-canvas[data-ready=true]")).toBeVisible();
+          times.push(Date.now()-t);
+          await expect(plot).toHaveAttribute("data-bar-count","512");
+          await back();
+          await expect(plot).toHaveCount(0);
+        }
+        assert.deepEqual(errors,[]);
+        console.log("chart-open-ms",...times);
+        return;
       }
       for(const width of [320,375,412])for(const theme of ['light','dark'])for(const font of [14,21]){
         await page.setViewportSize({width,height:width===412?915:812});

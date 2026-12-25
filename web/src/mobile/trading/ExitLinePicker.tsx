@@ -12,7 +12,7 @@ import type { ExitLinePoint, CaptureSource } from "./trading";
 
 import CandleSurface from "./CandleSurface";
 import {ChartCredit,ChartBoundary} from "./TradeChartPage";
-import {validBars,selectableBar} from "./chartData";
+import {validBars,selectableBar,trendConflict} from "./chartData";
 import PlanCandleChart, { trendAt, type PlanBar as Bar } from "./PlanCandleChart";
 type Props = { symbol: string; side: string; candle: CaptureSource & { timeframe:string };
   value: ExitLinePoint[]; single?: boolean; close(): void; frames?: string[]; apply(points: ExitLinePoint[], timeframe:string): void };
@@ -29,7 +29,7 @@ function BoundPicker(props: Props) {
   const [view,setView]=useState<"light"|"full"|"simple">("light");
   const [loaded,setLoaded]=useState<{frame:string;bars:Bar[]}>();
   const first=useMemo(()=>drafts.current[frame]?.[0]?.start,[frame]);
-  const {bars,failed,retry}=useEntryBars(candle,frame,first);
+  const {bars,failed,empty,retry}=useEntryBars(candle,frame,first);
   const pending=loaded?.frame!==frame;
   const blocked=candle.composite_id.startsWith("mt4-btc:")||!candle.revision_id||!candle.calendar;
   useEffect(()=>{
@@ -52,9 +52,9 @@ function BoundPicker(props: Props) {
           value={drafts.current[loaded.frame]??[]} remember={points=>{drafts.current[loaded.frame]=points;}}
           view={view} fallback={()=>setView("simple")}/>
       </div>}
-      {!pending && failed && <button type="button" onClick={retry}>上次行情 · 重试</button>}
+      {!pending && (failed||empty) && <button type="button" onClick={retry}>{empty?"暂无已确认 K 线":"上次行情"} · 重试</button>}
       {pending && <div className="anchor-wait" role="status">
-        {blocked ? <span>此来源不可取价</span> : failed ? <Button type="button" variant="secondary" onClick={retry}>行情不可用 · 重试</Button>
+        {blocked ? <span>此来源不可取价</span> : failed||empty ? <Button type="button" variant="secondary" onClick={retry}>{empty?"暂无已确认 K 线":"行情读取失败"} · 重试</Button>
           : <span>{navigator.onLine?"正在读取 "+frame+"…":"离线 · 等待重连"}</span>}
       </div>}
     </div>
@@ -112,7 +112,8 @@ function PickerSession({ symbol, side, candle, value, single=false, close, apply
     const row=bars.find(item=>item.start===point.start);
     return row && selectableBar(row) && (point.field==="price" || Number(row[point.field])===Number(point.price));
   });
-  const line=matches ? trendAt(bars,points,bars.length-1) : undefined;
+  const conflict=!single && trendConflict(bars,points[0]?.start);
+  const line=matches && !conflict ? trendAt(bars,points,bars.length-1) : undefined;
   function move(delta:number) {
     setSelected(i=>Math.max(0,Math.min(i+delta,bars.length-1)));
   }
@@ -138,18 +139,18 @@ function PickerSession({ symbol, side, candle, value, single=false, close, apply
   const invalidOrder=anchor===1 ? !points[0] || bar.start<=points[0].start :
     points[1] ? bar.start>=points[1].start : selected===latest;
   const validPrice=writable && selectableBar(bar) && Number.isFinite(Number(pointPrice)) && Number(pointPrice)>0;
-  const hint=!matches ? "行情已变化，请重选" : invalidOrder ?
+  const hint=conflict ? "趋势线经过冲突柱，请重选起点" : !matches ? "行情已变化，请重选" : invalidOrder ?
     (anchor===1?"终点应晚于起点":points[1]?"起点应早于终点":"向前选取起点") :
     anchor===0?"选择起点":"选择终点";
   const pendingEdit=!!points[anchor] && (bar.start!==points[anchor].start ||
     field!==points[anchor].field || Number(pointPrice)!==Number(points[anchor].price));
   const prices=[["open","开"],["high","高"],["low","低"],["close","收"]] as const;
   const legacy=<PlanCandleChart full={view==="full"} fallback={fallback} key={bars[0].start} symbol={symbol}
-      timeframe={candle.timeframe} bars={bars} selected={selected} points={matches?points:[]}/>;
+      timeframe={candle.timeframe} bars={bars} selected={selected} points={matches&&!conflict?points:[]}/>;
   return <>
     {view==="light"&&validBars(bars)?<ChartBoundary fallback={legacy}>
       <div className="plan-candle-chart" data-base-ui-swipe-ignore style={{position:"relative"}}>
-        <CandleSurface anchor bars={bars} points={matches?points:undefined} digits={precision}
+        <CandleSurface anchor bars={bars} points={matches&&!conflict?points:undefined} digits={precision}
           levels={[]} fail={fallback} cursor={{bar,price:validPrice?Number(pointPrice):+bar.close}}
           select={c=>{if(c){const i=bars.indexOf(c.bar);if(i>=0)setSelected(i)}}}/>
       </div>

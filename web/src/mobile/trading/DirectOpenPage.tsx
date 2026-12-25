@@ -1,3 +1,4 @@
+import { acceptsPick } from "./chartData";
 import {ChartTrigger} from "./OrderChart";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft } from "lucide-react";
@@ -402,6 +403,7 @@ export default function DirectOpenPage({
     setError("");
   }
 
+  const chartContext=JSON.stringify([account.id,account.identity.environment,symbol,side,rule?.version,rule?.tick_size,prices.sl,prices.tp,account.exit_sources?.[symbol]??account.capture_sources?.[symbol]]);
   const buttonText = busy
     ? "正在提交…"
     : done
@@ -450,11 +452,15 @@ export default function DirectOpenPage({
           <ChartTrigger key={JSON.stringify([symbol,side,rule?.version,locked])} symbol={symbol} side={side} online={online} tick={rule?.tick_size}
             referencePrice={quoteFresh?Number(side==="buy"?quote?.ask:quote?.bid):undefined}
             source={account.exit_sources?.[symbol]??account.capture_sources?.[symbol]} disabled={locked||!side}
-            context={JSON.stringify([account.id,symbol,side,rule?.version,account.exit_sources?.[symbol]??account.capture_sources?.[symbol]])}
+            context={chartContext}
             actions={[{field:"sl",label:"止损",value:prices.sl},{field:"tp",label:"止盈",value:prices.tp}]}
             levels={[{label:"止损",price:+prices.sl,color:"down"},{label:"止盈",price:+prices.tp,color:"up"},
               {label:side==="buy"?"Ask":"Bid",price:quoteFresh?Number(side==="buy"?quote?.ask:quote?.bid):0,color:"muted"}]}
-            apply={(field,price)=>{if(field!=="target"&&!locked&&side)updatePrice(field,price)}}/>
+            apply={pick=>{
+              if(pick.field==="target"||locked||submitLock.current||!online||!side||!acceptsPick(pick,chartContext,rule?.tick_size))return false;
+              updatePrice(pick.field,pick.price);
+              return true;
+            }}/>
         </MobileOverlaysProvider>
       </header>
 

@@ -48,3 +48,28 @@ export function selectableBar(row: PlanBar) {
     validBars([row])
   );
 }
+
+export type PricePick = {
+  context: string;
+  field: PriceField;
+  price: string;
+  bar: PlanBar;
+  mode: "open" | "high" | "low" | "close" | "cursor";
+};
+export type ApplyPick = (pick: PricePick) => boolean;
+
+// Validate again against the receiving form. Historical picks may predate its 512-row window.
+export function acceptsPick(pick: PricePick, context: string, tick: string | undefined, rows?: PlanBar[]) {
+  const { bar, price, mode } = pick;
+  if (!tick || context !== pick.context || !selectableBar(bar) || tickPrice(price, tick) !== price)
+    return false;
+  if (mode !== "cursor" && tickPrice(bar[mode], tick) !== price) return false;
+  if (rows && (!rows.length || bar.start >= rows[0].start)) {
+    const current = rows.find((row) => row.start === bar.start);
+    if (!current || signature(current) !== signature(bar) || !selectableBar(current)) return false;
+  }
+  return true;
+}
+export function trendConflict(bars: PlanBar[], start: number | undefined) {
+  return start !== undefined && bars.some((b) => b.start >= start && b.session_conflict);
+}

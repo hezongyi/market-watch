@@ -35,3 +35,12 @@ const confirmed = { ...b, source_confirmed: true };
 assert(chart.exports.selectableBar(confirmed));
 for (const patch of [{session_conflict:true},{time_closed:false},{source_confirmed:false},{end:Date.now()+60000},{high:"0"}])
   assert(!chart.exports.selectableBar({...confirmed,...patch}));
+const {acceptsPick,trendConflict}=chart.exports;
+const pick={context:"demo-v1",field:"sl",mode:"high",price:"1.30",bar:confirmed};
+assert(acceptsPick(pick,"demo-v1","0.01",[confirmed]));
+assert(!acceptsPick(pick,"demo-v2","0.01",[confirmed]));
+assert(!acceptsPick(pick,"demo-v1","0.01",[{...confirmed,high:"1.4"}]));
+assert(!acceptsPick({...pick,price:"1.31"},"demo-v1","0.01",[confirmed]));
+const trendRows=[confirmed,{...confirmed,start:3000,end:4000,session_conflict:true},{...confirmed,start:6000,end:7000}];
+assert(trendConflict(trendRows,1000));
+assert(!trendConflict(trendRows,6000));

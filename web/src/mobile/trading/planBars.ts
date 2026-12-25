@@ -21,8 +21,10 @@ export async function readBars(
     undefined,
     signal,
   );
-  if ((page.composite_id && page.composite_id !== candle.composite_id) ||
-      (page.revision_id && page.revision_id !== candle.revision_id)) {
+  if (
+    (page.composite_id && page.composite_id !== candle.composite_id) ||
+    (page.revision_id && page.revision_id !== candle.revision_id)
+  ) {
     throw Error("行情版本已变化，请重新读取");
   }
   return page.bars.filter(
@@ -81,7 +83,7 @@ export function useEntryBars(
         bars = [];
       }
       if (controller.signal.aborted) return;
-      setPage({ key, bars, failed: failed || !bars.length });
+      setPage({ key, bars, failed });
       const last = bars.at(-1);
       const delay = last ? last.end + (last.end - last.start) - Date.now() + 3000 : 0;
       timer = window.setTimeout(load, Math.min(3600000, delay > 0 ? Math.max(delay, 3000) : 60000));
@@ -109,7 +111,8 @@ export function useEntryBars(
   }, [enabled, id, revision, calendar, timeframe, first, key, attempt]);
   return {
     bars: enabled && page?.key === key ? page.bars : undefined,
-    failed: page?.key === key && page.failed,
+    empty: enabled && page?.key === key && !page.failed && !page.bars.length,
+    failed: enabled && page?.key === key && page.failed,
     retry: () => setAttempt((n) => n + 1),
   };
 }

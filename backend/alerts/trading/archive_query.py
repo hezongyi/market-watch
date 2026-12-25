@@ -349,7 +349,7 @@ def _entry_sources(db, acct, row, references):
 
 def chart_facts(db, acct, row, references=(), replay_source=None, replay_zone=None):
     from ..storage import Instrument, MarketComposite, CompositeRevision, MarketDataset, RealtimeMapping
-    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    from .replay_clock import event_ms, replay_zone as account_zone
 
     # Managed IDs such as EURUSD can remain after their feed has been retired.
     # The same display symbol's current composite uses its full MWC identity.
@@ -437,32 +437,14 @@ def chart_facts(db, acct, row, references=(), replay_source=None, replay_zone=No
     if not row.opened or not row.ended:
         return {"reason": "订单开平时间不完整"}
 
-    zone_name = acct.identity.get("archive_timezone")
-    try:
-        zone = ZoneInfo(zone_name or "")
-    except (ValueError, ZoneInfoNotFoundError, TypeError):
-        facts["needs_zone"] = True
-        try:
-            zone_name = replay_zone
-            zone = ZoneInfo(zone_name or "")
-        except (ValueError, ZoneInfoNotFoundError, TypeError):
-            return {**facts, "reason": "请核实券商时区后复盘"}
+    zone_name = account_zone(acct.identity, replay_zone)
+    stamps = {**row.facts, "opened": row.opened, "ended": row.ended}
+    start = event_ms(stamps, "opened", zone_name)
+    end = event_ms(stamps, "ended", zone_name)
+    if not zone_name and (start is None or end is None):
+        return {**facts, "needs_zone": True, "reason": "请核实券商时区后复盘"}
     if composites and not chosen:
         return {**facts, "reason": "请选择复盘行情"}
-
-    def ms(stamp):
-        try:
-            native = datetime.fromisoformat(stamp)
-        except ValueError:
-            return None
-        if native.tzinfo is not None:
-            return int(native.timestamp() * 1000)
-        dt = native.replace(tzinfo=zone)
-        if dt.utcoffset() != dt.replace(fold=1).utcoffset():
-            return None
-        return int(dt.timestamp() * 1000)
-
-    start, end = ms(row.opened), ms(row.ended)
     if start is None or end is None or end < start:
         return {**facts, "reason": "开平时间无法唯一定位"}
     return {
@@ -471,5 +453,5 @@ def chart_facts(db, acct, row, references=(), replay_source=None, replay_zone=No
         "source": instrument.source,
         "open_ms": start,
         "close_ms": end,
-        "timezone": zone_name,
+        "timezone": zone_name or "MT4 snapshot",
     }

@@ -21,7 +21,7 @@ export function clearTradingReadFailure(scope: string) {
   }
 }
 
-export type Order = { position?: import("./PositionOrigin").PositionInfo; ticket: string; symbol: string; order_type: string; lots: string;
+export type Order = { replay_open_ms?:number; position?: import("./PositionOrigin").PositionInfo; ticket: string; symbol: string; order_type: string; lots: string;
   valuation?: { bid: string; ask: string; tick_size: string; tick_value?:string; observed_at: number } | null;
   open_time?:string; close_price?: string | null; open_price: string; broker_time?: string; commission?: string; swap?: string; profit?: string; sl: string; tp: string; status: string; expected_order_hash: string };
 export type Intent = { action: "open" | "modify" | "cancel" | "close"; symbol: string;

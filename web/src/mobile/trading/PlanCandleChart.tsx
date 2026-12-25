@@ -1,3 +1,4 @@
+import { trendConflict } from "./chartData";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { prepareChart } from "../../runtime/chart";
 import type { ExitLinePoint } from "./trading";
@@ -14,7 +15,7 @@ type Widget = {onChartReady(fn:()=>void):void; activeChart():Chart; remove():voi
 
 // OMS projects in confirmed-bar space. A weekend or a missing interval contributes no slope.
 export function trendAt(bars: PlanBar[], points: ExitLinePoint[], index:number) {
-  if(points.length!==2)return;
+  if(points.length!==2 || trendConflict(bars,points[0].start))return;
   const [a,b]=points.map(point=>bars.findIndex(bar=>bar.start===point.start));
   if(a<0 || b<=a || index<a)return;
   const value=+points[0].price+(+points[1].price-+points[0].price)*(index-a)/(b-a);
