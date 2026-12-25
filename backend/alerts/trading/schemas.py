@@ -347,7 +347,20 @@ class ExitOffset(Input):
         return self
 
 
+class EntryQuality(Input):
+    # Created by the server during binding. Any client copy is discarded.
+    policy: Literal["anchor_scope_v1", "confirmed_gaps_v1", "unverified"]
+    plan_id: Identifier
+    policy_hash: Identifier
+    calendar_hash: Identifier | None = None
+    anchor_distance: int | None = Field(None, ge=1)
+    basis_hash: Identifier | None = None
+    reason: Identifier | None = None
+    bar_start: int | None = None
+
+
 class PriceSignal(Input):
+    quality: EntryQuality | None = None
     basis: Literal["price", "trend", "sma20_v1"] = "price"
     points: list[ExitLinePoint] = Field(default_factory=list, max_length=2)
     reference: FrozenOffset | None = None

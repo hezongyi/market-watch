@@ -301,6 +301,8 @@ def replacement(db, acct, row, spec):
         return False
     state = db.get(m.ConditionState, (row.id, row.approved_version, old.steps[0].id))
     facts = state.evidence if state else {}
+    if facts.get("pending_bar") is not None or facts.get("candidate"):
+        return False
     commands = list(
         db.scalars(
             select(m.Command).where(

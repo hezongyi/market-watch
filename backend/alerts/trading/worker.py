@@ -92,6 +92,9 @@ def quote_loop(stop):
 
 
 def loop(stop):
+    from .quality_repair import pump
+
+    repair, repair_due = None, 0
     tasks, sampled, errors, due = {}, {}, {}, {}
     elapsed, last_ok, failures, metrics = {}, {}, {}, {}
     from ..publication_wakeup import OMS_CHANNEL, PublicationWakeup
@@ -99,6 +102,7 @@ def loop(stop):
     with (
         PublicationWakeup(channel=OMS_CHANNEL) as wake,
         ThreadPoolExecutor(max_workers=4, thread_name_prefix="oms") as pool,
+        ThreadPoolExecutor(max_workers=1, thread_name_prefix="oms-recheck") as repairs,
     ):
         while not stop.is_set():
             hour = now_ms() // HOUR
@@ -125,6 +129,9 @@ def loop(stop):
                         "oms_evaluation_failed type=%s", errors[ident]
                     )
             now = monotonic()
+            if now >= repair_due and (repair is None or repair.done()):
+                repair_due = now + 15
+                repair = repairs.submit(copy_context().run, pump)
             if not due or min(due.values()) <= now:
                 wake.prepare()
                 ids = active_accounts()

@@ -208,6 +208,8 @@ def recheck_entry(db, acct, cmd, rev):
             if step.intent.order_type in {"buy", "sell"} and (not frozen or not
                     frozen["observed_at"] <= at < frozen["execution_deadline"]):
                 fail("ENTRY_WINDOW_MISSED", "无有效收盘信号")
+            from .entry_quality import require_grant
+            require_grant(db,acct,step,at,cmd.plan_id)
             verify_source(db, acct, step, at, frozen)
         if not step.condition.capture:
             continue
@@ -320,6 +322,9 @@ def dispatch(db, acct, generation):
             require_runtime(db, rev.spec, acct.id)
             recheck_entry(db, acct, cmd, rev)
         check_intent(acct, cmd.payload, now_ms(), risk_limit=rev.spec["max_account_risk_usd"])
+        if adds_risk(cmd.payload):
+            from .entry_quality import dispatch_limit
+            cmd.expires_at=dispatch_limit(db,acct,cmd,rev,now_ms())
     except CapabilityError as error:
         if preparation and error.code in {"CAPTURE_TRIGGERED", "CAPTURE_REQUOTE"}:
             cmd.state, cmd.result, cmd.updated_at = "expired", error.result(), now_ms()

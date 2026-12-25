@@ -19,6 +19,8 @@ def signature(step):
         body["condition"].pop("market", None)
     if not step.condition.signal:
         body["condition"].pop("signal", None)
+    elif not step.condition.signal.quality:
+        body["condition"]["signal"].pop("quality", None)
     if step.condition.capture and step.intent.entry_policy == "candle_capture_v1":
         body["condition"]["capture"].pop("trigger", None)
         body["condition"]["capture"].pop("protect_fill", None)
@@ -39,6 +41,8 @@ def logical_signature(step, aliases):
         body["condition"].pop("market", None)
     if not step.condition.signal:
         body["condition"].pop("signal", None)
+    elif not step.condition.signal.quality:
+        body["condition"]["signal"].pop("quality", None)
     if step.condition.capture and step.intent.entry_policy == "candle_capture_v1":
         body["condition"]["capture"].pop("trigger", None)
         body["condition"]["capture"].pop("protect_fill", None)
