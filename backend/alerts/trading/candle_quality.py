@@ -218,7 +218,7 @@ def source_context(db, binding, as_of):
     )
 
 
-def read_quality(db, binding, bars, as_of, *, context=None, reconstruct=True):
+def read_quality(db, binding, bars, as_of, *, context=None, reconstruct=True, audit_calendar=False):
     """Use the same seam and confirmed inputs as composite_series, in bounded batches."""
     from ..calendar_profile import closures_from
     from ..composite_series import period, read_window
@@ -247,6 +247,7 @@ def read_quality(db, binding, bars, as_of, *, context=None, reconstruct=True):
             binding.history_version_id,
             version,
             digest(profiles),
+            audit_calendar,
             binding.timeframe,
         )
         store = db.info.setdefault("oms_quality_cache", {})
@@ -291,6 +292,8 @@ def read_quality(db, binding, bars, as_of, *, context=None, reconstruct=True):
         ):
             result[start] = Facts(start, end, frame, "C", "UNCONFIRMED")
             continue
+        if audit_calendar:
+            bar = dict(bar, complete=False, coverage_complete=False)
         facts = inspect_bar(bar, frame, as_of)
         result[start] = facts
         if not reconstruct or facts.reason != "EVIDENCE_MISSING":
@@ -378,6 +381,10 @@ def read_quality(db, binding, bars, as_of, *, context=None, reconstruct=True):
                 for k, v in zip(("open", "high", "low", "close"), actual)
             ):
                 continue
+            if audit_calendar:
+                complete = expected == [r["start"] for r in rows]
+                bar = dict(bar, expected_minutes=len(expected), complete=complete,
+                           coverage_complete=complete)
             result[start] = inspect_bar(
                 bar, frame, as_of, expected=expected, observed=[r["start"] for r in rows]
             )

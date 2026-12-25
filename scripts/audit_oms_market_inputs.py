@@ -65,14 +65,36 @@ def binding_at(db, acct, symbol, at):
     return rev, history, (original, target.identity)
 
 
-def summarize(facts):
+def missing_period(binding, bars, at, ctx):
+    from alerts.calendar_profile import closures_from
+    from alerts.composite_series import period
+    from alerts.domain import calendar_from, scheduled_open
+    from alerts.storage import instant
+
+    calendars = [(calendar_from(binding.calendar, p, explicit=True), closures_from(p))
+                 for p in ctx[3]]
+    cutoff = period(at, binding.timeframe, binding.calendar)[0]
+    for index, bar in enumerate(bars):
+        end = bars[index+1].start if index+1 < len(bars) else cutoff
+        for minute in range(bar.end, end, 60000):
+            cal, closures = calendars[int(minute >= ctx[1])]
+            stamp = instant(minute)
+            if (not cal.session or not cal.session.reviewed_start <= stamp < cal.session.reviewed_end
+                    or scheduled_open(stamp, cal, closures=closures)):
+                return bar.end
+    return None
+
+
+def summarize(facts, binding, at, ctx):
     bars = list(facts.values())
+    missing = missing_period(binding, bars[-15:], at, ctx)
     return dict(
         count=len(bars),
         reasons=Counter(f.reason for f in bars),
         strict_close=sum(assess(f, "close", STRICT).allowed for f in bars),
         bounded_close=sum(assess(f, "close", BOUNDED).allowed for f in bars),
-        last_15_all_a=len(bars) >= 15 and all(assess(f, "atr", STRICT).allowed for f in bars[-15:]),
+        missing_or_unverified_after=missing,
+        last_15_all_a=missing is None and len(bars) >= 15 and all(assess(f, "atr", STRICT).allowed for f in bars[-15:]),
         bars=[
             dict(
                 start=f.start,
@@ -177,10 +199,12 @@ def audit(db, acct, symbol, frames, at, count, candidate=None):
             now=at,
         )
         rows = [b for b in page["bars"] if b["end"] <= at][-count:]
-        data = {"baseline": summarize(read_quality(db, binding, rows, at, context=ctx))}
+        data = {"baseline": summarize(read_quality(db, binding, rows, at, context=ctx), binding, at, ctx)}
         if candidate:
+            shadow = (*ctx[:3], candidate, *ctx[4:])
             data["candidate"] = summarize(
-                read_quality(db, binding, rows, at, context=(*ctx[:3], candidate, *ctx[4:]))
+                read_quality(db, binding, rows, at, context=shadow, audit_calendar=True),
+                binding, at, shadow
             )
         result["frames"][frame] = data
     return result
