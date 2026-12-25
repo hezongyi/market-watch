@@ -136,3 +136,37 @@ def test_candidate_never_replaces_existing_binding(database, monkeypatch):
             )
             == 1
         )
+
+
+def test_demo_discovery_is_idempotent_and_never_enables(database, monkeypatch):
+    from alerts.trading.market_binding import candidates
+    from alerts.trading.market_setup import history_candidate, maintain
+
+    from scripts.shadow_oms_candle_quality import december_profile
+
+    ready(database, monkeypatch)
+    with database.begin() as db:
+        accounts = []
+        for env in ("demo", "live"):
+            acct = Account(
+                identity={"environment": env, "broker": "Dukascopy", "server": env},
+                token_hash=env,
+                enabled=False,
+                snapshot={
+                    "instruments": [dict(symbol="EURUSD", tick_size="0.00001")],
+                    "quotes": {"EURUSD": dict(bid="1.1", ask="1.2")},
+                },
+            )
+            db.add(acct)
+            accounts.append(acct)
+        db.flush()
+        dataset = db.get(MarketDataset, identity().key)
+        for _ in range(2):
+            maintain(db, [dataset.id], 165725000)
+            db.flush()
+        assert len(list(candidates(db, accounts[0], "EURUSD", ready=False))) == 1
+        assert not list(candidates(db, accounts[1], "EURUSD", ready=False))
+        assert not any(a.enabled for a in accounts)
+        profile = december_profile(dataset.identity, "EURUSD")
+        first = history_candidate(db, dataset, profile)
+        assert first[0] != dataset.id and history_candidate(db, dataset, profile) == first

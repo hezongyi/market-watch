@@ -142,10 +142,17 @@ def advance(revision_id, frame, at):
 
 def run(stop, wake):
     last = None
+    review = 0
     with dedicated_connection():
         while not stop.is_set():
             delay = 1
             try:
+                if settings.oms_demo_baselines and now_ms() >= review:
+                    review = now_ms() + 60000
+                    from .market_setup import maintain
+
+                    with transaction() as db:
+                        maintain(db, settings.oms_demo_baselines, now_ms())
                 with transaction() as db:
                     queue = targets(db, settings.oms_compute_pairs)
                 phase = "idle"

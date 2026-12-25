@@ -131,6 +131,7 @@ def choose(db, acct, symbol, revision_id, *, review, at):
             session = session_from(profile)
             if (
                 not session
+                or "shadow" in profile["revision"].lower()
                 or not session.reviewed_start <= instant(stamp) < session.reviewed_end
                 or profile["revision"] != dataset.identity["calendar_version"]
             ):

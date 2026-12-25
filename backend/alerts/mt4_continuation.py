@@ -90,6 +90,9 @@ def provision(db):
         if "dukascopy" not in acct.identity["broker"].lower():
             continue
         for dataset in datasets:
+            if sum(d.identity["provider_symbol"] == dataset.identity["provider_symbol"]
+                   for d in datasets) != 1:
+                continue
             symbol = SYMBOLS[dataset.identity["provider_symbol"]]
             if symbol in acct.snapshot.get("quotes", {}):
                 composite = register(db, dataset, acct)
