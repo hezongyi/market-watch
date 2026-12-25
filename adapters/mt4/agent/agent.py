@@ -14,9 +14,9 @@ from urllib.parse import urlparse
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidStatus
 from websockets.sync.client import connect
 
+from . import minutes
 from .files import FileTerminal, PreconditionChanged
 from .journal import Journal
-from . import minutes
 from .reconcile import recover
 
 

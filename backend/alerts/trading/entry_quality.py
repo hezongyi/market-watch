@@ -252,11 +252,30 @@ def watch_rows(db, source, symbol, at, boundary, account_id, context, *, tail):
     return rows
 
 
+def _batch_context(db, source, at, account_id):
+    # Only immutable binding facts are shared. watch_rows still checks the
+    # live input revision and confirmed watermark for every individual read.
+    tx = db.get_transaction() if db is not None else None
+    if not tx:
+        return source_context(db, source, at)
+    batch = db.info.get("oms_binding_context")
+    if not batch or batch[:2] != (tx, at):
+        batch = db.info["oms_binding_context"] = (tx, at, {})
+    contexts = batch[2]
+    key = (account_id, source.composite_id, source.revision_id, source.history_version_id,
+           source.mapping_id, source.calendar, source.timeframe)
+    if key not in contexts:
+        if len(contexts) >= 16:
+            contexts.clear()
+        contexts[key] = source_context(db, source, at)
+    return contexts[key]
+
+
 def evaluate(db, source, symbol, at, policy, *, latest=True, cutoff=None, account_id=None):
     from .managed_exit import trend_price
 
     boundary = cutoff if cutoff is not None else at
-    ctx = source_context(db, source, at) if account_id else None
+    ctx = _batch_context(db, source, at, account_id) if account_id else None
     rows = watch_rows(db, source, symbol, at, boundary, account_id, ctx, tail=not source.points)
     bars = [r for r in rows if r["start"] >= source.points[0].start] if source.points else rows[-1:]
     proof = check_interval(db, source, bars, at, policy, latest=latest, context=ctx)

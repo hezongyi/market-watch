@@ -9,7 +9,6 @@ from .storage import (
     CompositeRevision,
     Instrument,
     LiveState,
-    MarketComposite,
     MarketDataset,
     Preference,
     RealtimeMapping,
@@ -132,7 +131,6 @@ def publish_minutes(db, state, identity, tail):
     from .storage import (
         CompositeMinute,
         CompositePreparation,
-        CompositeRevision,
         MarketDataset,
         RealtimeMapping,
     )
