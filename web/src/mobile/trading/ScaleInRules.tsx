@@ -98,7 +98,7 @@ export default function ScaleInRules({order,change,disabled,valueAtStart,source,
           <button type="button" disabled={disabled} onClick={()=>setDrawing(true)}>选择趋势线锚点</button>
           {drawing && <ExitLinePicker symbol={order.symbol} side={order.order_type} candle={value.curve.candle}
             value={value.curve.points??[]} close={()=>setDrawing(false)}
-            apply={points=>{update({curve:{...value.curve,points}});setDrawing(false);}}/>}
+            apply={(points,frame)=>{update({curve:{...value.curve,candle:{...value.curve!.candle!,timeframe:frame as "H4"|"D1"},points}});setDrawing(false);}}/>}
           <small>收盘{order.order_type==="buy"?"上":"下"}穿后 5 分钟内按市价加仓，须已保本。</small>
         </>:field("threshold","加仓触发值")}
         <MobileSelect label="加仓数量" value={value.sizing} disabled={disabled} onChange={sizing=>update({sizing})}

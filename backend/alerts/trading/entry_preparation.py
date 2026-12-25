@@ -97,8 +97,10 @@ def review(db, acct, row, *, estimate=True):
             fail("ENTRY_DEADLINE", "已超过入场期限")
         if kind in {"pending", "split", "signal"}:
             if kind == "signal":
+                from .entry_quality import review as quality_review
                 from .entry_signal import next_close, require_admission
                 require_admission(db, acct, spec.steps[0])
+                quality_review(db,acct,row.id,spec.steps[0],at)
                 result["next_close"] = next_close(db, spec.steps[0], at, spec.entry_deadline)
             validate(db, acct, spec, at, result, configuration_only=True)
             if kind == "split":
@@ -276,6 +278,8 @@ def start(db, acct, row, spec, preparation):
     if spec.steps[0].condition.signal:
         from .entry_signal import require_admission
         require_admission(db, acct, spec.steps[0])
+        from .entry_quality import require_grant
+        require_grant(db,acct,spec.steps[0],at,row.id)
     if preparation.value["started_at"] is None:
         from .entry_signal import next_close
         next_close(db, spec.steps[0], at, spec.entry_deadline)
@@ -287,7 +291,7 @@ def start(db, acct, row, spec, preparation):
         state = db.get(m.ConditionState, (row.id, row.approved_version, first.id))
         if state:
             evidence = state.evidence
-            if (evidence.get("status") == "needs_review" or any(evidence.get(key) for key in
+            if (evidence.get("status") == "needs_review" or evidence.get("pending_bar") is not None or any(evidence.get(key) for key in
                     ("frozen_trigger", "triggered", "consumed", "filled", "ticket", "entry_skipped"))):
                 fail("RECONCILIATION_REQUIRED", "已有信号或执行记录，请先核对，不能重新触发")
         next_close(db, first, at, spec.entry_deadline)

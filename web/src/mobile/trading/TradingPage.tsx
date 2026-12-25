@@ -640,7 +640,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
             plan.watch?.protection_status === "sent" ? "计划保护等待券商确认" : plan.watch?.protection_status === "no_improvement" ? "保留现有止损" : "保护状态见计划详情";
           return <div className="trading-linked-plan" key={plan.id}>
             <Button variant="outline" onClick={() => openPlanHistory(plan.id)}>{plan.spec.title}</Button>
-            <p><strong>OMS 下一步</strong> · {plan.supervision?.next_action || plan.watch?.next || presentation.detail}</p>
+            <p><strong>OMS 下一步</strong> · {plan.workflow?.quality ? presentation.detail : plan.supervision?.next_action || plan.watch?.next || presentation.detail}</p>
             <p><strong>计划保护</strong> · {protection}</p>
           </div>;
         })}</div>

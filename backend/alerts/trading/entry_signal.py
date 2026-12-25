@@ -137,17 +137,18 @@ def indicators(db, acct, selected):
     return {symbol: [frame for frame, key in frames.items() if key in verified] for symbol, frames in keys.items()}
 
 
-def bind(db, acct, step, body, at):
+def bind(db, acct, step, body, at, plan_id=None):
     from ..history_retention import lock_reference_values
     from ..mt4_continuation import sources
     from ..storage import CompositeRevision
     from . import btc_feed
+    from .entry_quality import bind_policy, grant
     from .inputs import candle_capture_bar
     from .managed_exit import candles, latest_complete_bar
     from .order_target import contract
     from .service import capture_sources, check_terminal
-
-    source = step.condition.signal
+    # Never trust a policy or evidence supplied by a mobile or MCP client.
+    source = step.condition.signal.model_copy(update={"quality":None})
     symbol = step.intent.symbol
     require_admission(db, acct, step)
     if source.timeframe == "M1" and acct.identity["environment"] != "demo":
@@ -168,7 +169,16 @@ def bind(db, acct, step, body, at):
     if source.history_version_id not in (None, history) or source.mapping_id not in (None, mapping):
         fail("SOURCE_BINDING_CHANGED", "自建行情版本不匹配")
     source = source.model_copy(update={"history_version_id": history, "mapping_id": mapping})
-    body["condition"]["signal"] = source.model_dump(exclude={"reference"})
+    body["condition"]["signal"] = source.model_dump(exclude={"reference","quality"})
+    policy = grant(db,acct,plan_id,step,at)
+    if policy:
+        level,stamp=bind_policy(db,source,symbol,at,policy,plan_id)
+        body["condition"]["signal"]["quality"]=stamp
+        if source.points:
+            body["intent"]["price"]=price(level,contract(acct,step.intent),up=source.direction=="above")
+        else:
+            body["intent"]["price"]=threshold(source.base,source.direction,contract(acct,step.intent))
+        return
     if source.basis != "price":
         if btc:
             fail("SOURCE_BINDING_CHANGED", "该行情源暂不支持趋势线与指标")
@@ -209,6 +219,11 @@ def observe(db, acct, plan, spec, step, started, at):
     evidence = row.evidence if row else {}
     source = step.condition.signal
     signal = evidence.get("frozen_trigger")
+    if source.quality:
+        from .quality_watch import observe_entry
+        signal = observe_entry(db,acct,plan,spec,step,started,at,evidence)
+        if not signal:
+            return
     if not signal:
         cursor = evidence.get("cursor", started)
         if at < evidence.get("next_check", 0):
@@ -238,6 +253,8 @@ def observe(db, acct, plan, spec, step, started, at):
                                  "next_check": capture_period(at, source.timeframe, source.calendar)[1]})
         db.flush()
     if signal and at >= signal["execution_deadline"]:
+        if source.quality:
+            _state(db,plan,step,dict(quality_reason="ENTRY_WINDOW_MISSED",quality_review=False,next_check=None,checked_at=at))
         plan.state = "expired"
         event(db, acct, "plan_expired", {"reason": "ENTRY_WINDOW_MISSED"}, plan_id=plan.id,
               key=f"signal-expired:{plan.id}:{plan.approved_version}")
@@ -251,6 +268,9 @@ def verify_source(db, acct, step, at, signal=None):
     from .inputs import candle_capture_bar, observation
 
     source = step.condition.signal or step.condition.capture
+    if getattr(source,"quality",None):
+        from .entry_quality import require_grant
+        require_grant(db,acct,step,at)
     require_admission(db, acct, step)
     quote = acct.snapshot.get("quotes", {}).get(step.intent.symbol)
     if not quote or not 0 <= at - quote["observed_at"] <= 15000:
@@ -279,7 +299,11 @@ def verify_source(db, acct, step, at, signal=None):
     if signal:
         if step.condition.capture and source.trigger == "close":
             verify_capture_reference(db, source, signal, at)
-        if getattr(source, "basis", "price") != "price":
+        if getattr(source,"quality",None):
+            from .quality_watch import verify_frozen
+            verify_frozen(db,step,signal,at)
+            return {"source_bid": bid, "broker_bid": quote["bid"], "observed_at": sample["observed_at"]}
+        elif getattr(source, "basis", "price") != "price":
             prior, _, baseline, level = curve(db, source, step.intent.symbol, signal["observed_at"])
             if str(level) != signal["threshold"] or str(baseline) != signal["prior_level"] or str(prior["close"]) != signal["previous"]:
                 fail("SOURCE_BINDING_CHANGED", "穿越依据已变更")
@@ -345,11 +369,20 @@ def sma_pair(bars, period=20):
     return sum(closes[:-1]) / period, sum(closes[1:]) / period
 
 
-def curve(db, source, symbol, at):
+def curve(db, source, symbol, at, *, scoped=False):
     from .managed_exit import candles, candles_covering, trend_price
 
     bars = (candles_covering(db, source, symbol, at, source.points[0].start) if source.points
             else candles(db, source, symbol, at, 22)[-21:])
+    # Legacy approvals keep their full-page gate. A scoped trend still needs
+    # every scheduled bar from its first anchor, including both anchors.
+    if scoped and source.points:
+        bars = [b for b in bars if b["start"] >= source.points[0].start]
+        if not bars or bars[0]["start"] != source.points[0].start:
+            fail("DRAWING_BINDING_CHANGED", "趋势线起点不在已确认行情中")
+        if any(b["end"] <= b["start"] or b["end"] > at for b in bars) or any(
+                a["end"] > b["start"] for a, b in zip(bars, bars[1:])):
+            fail("ANALYSIS_INPUT_PENDING", "趋势线区间存在重复或乱序 K 线")
     if len(bars) < 2 or any(not b.get("complete") or not b.get("source_confirmed")
             or b.get("session_conflict") for b in bars):
         fail("ANALYSIS_INPUT_PENDING", "等待完整连续的确认行情")
@@ -400,7 +433,8 @@ def summary(spec):
     else:
         return None
     execution = "市价" if close else "券商触价"
-    return dict(basis=basis, side=side, symbol=intent["symbol"], timeframe=frame,
+    quality = source.get("quality")
+    return dict(**({"quality":quality} if quality else {}),basis=basis, side=side, symbol=intent["symbol"], timeframe=frame,
                 trigger="close" if close else "intrabar", deadline=spec.get("entry_deadline"),
                 text=f"{frame+' ' if frame else ''}{trigger} {level} · {execution}{action}")
 

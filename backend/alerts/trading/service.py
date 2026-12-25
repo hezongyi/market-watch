@@ -781,8 +781,9 @@ def save_plan(db, acct, q):
             prior = db.get(m.Revision, (row.id, row.approved_version)) if row.approved_version else None
             bind_offsets(db, acct, spec, prior.spec if prior else {}, now_ms())
     if q.spec.steps and q.spec.steps[0].condition.signal:
+        from .entry_quality import bind_draft
         from .entry_signal import bind
-        bind(db, acct, q.spec.steps[0], spec["steps"][0], now_ms())
+        bind_draft(db,acct,row,q.spec.steps[0],spec["steps"][0],now_ms(),bind)
     if q.spec.schema_version == 2:
         from .revisions import identify
         identify(db, row, spec)
@@ -1158,6 +1159,8 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
         from .order_target import contract
         if not prepared_entry:
             fail("CONDITION_REQUIRED", "请先批准并启动值守")
+        from .entry_quality import require_grant
+        require_grant(db,acct,step,now_ms(),row.id)
         comparison = verify_source(db, acct, step, now_ms(), trigger_evidence)
         if step.intent.order_type in {"buy", "sell"}:
             frozen = condition_state.evidence.get("frozen_trigger") if condition_state else None

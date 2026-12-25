@@ -122,7 +122,7 @@ export function PlanSummary({ spec, remaining, showTitle = true }: { spec: Spec;
         {(step.intent.position_step || step.intent.ticket) && <div><dt>订单</dt><dd>{step.intent.position_step ? spec.attached ? `#${spec.attached.ticket}` : spec.external?.[step.intent.position_step] ?
             "#"+spec.external[step.intent.position_step].ticket : spec.positions?.[step.intent.position_step] ?
               "持仓 "+(Object.keys(spec.positions).indexOf(step.intent.position_step)+1) : `跟踪入场步骤 ${step.intent.position_step}` : step.intent.ticket}</dd></div>}
-        {step.intent.price != null && <div><dt>价格 / 市价参考</dt><dd>{step.intent.price}</dd></div>}
+        {step.condition?.signal?.quality?.policy==="unverified" ? <div><dt>参考价</dt><dd>待核验</dd></div> : step.intent.price != null && <div><dt>价格 / 市价参考</dt><dd>{step.intent.price}</dd></div>}
         {step.condition?.capture ? <>
           <div><dt>{step.condition.capture.trigger==="close"?"收盘确认":"滚动挂单"}</dt><dd>{step.condition.capture.timeframe} {step.intent.order_type==="buy_stop"?"前高 +":"前低 −"} 0.3 ATR14</dd></div>
           <div><dt>初始止损</dt><dd>{step.intent.order_type==="buy_stop"?"前低 −":"前高 +"} 0.3 × ATR14</dd></div>
@@ -508,6 +508,7 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
             <Button variant="outline" onClick={openLogs}>打开交易日志</Button>}
         </> : expiredDraft ? <p>{displayTime(deadline)} 已过期。草稿未获批准，也未发送交易指令。</p> :
           archiveExpired ? <p>{displayTime(plan.approved_spec?.expires_at)} 已到期。{plan.commands.some(c => c.payload.action === "open" && c.state === "rejected") && "券商拒绝了入场。"}无关联持仓、挂单或未决回执。</p> :
+          plan.workflow?.quality ? <p>{next}</p> :
           tone === "review" || tone === "blocked" ? <p role="alert">{tone === "review" && reason ? reason : next}</p> :
           paused ? <p>暂停新增入场。已有持仓的管理规则继续有效。</p> :
           stopped ? <p>OMS 已停止动态管理。券商已有订单和止损止盈继续有效。</p> :

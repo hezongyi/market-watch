@@ -159,7 +159,9 @@ export default function PlanEntryPage({ session, account, identity, templateStar
   const hasRecentQuote = !!quote && Date.now() >= quote.observed_at && Date.now() - quote.observed_at <= 15_000;
   const smaFrames=account.entry_indicators?.[symbol] ?? [];
   const signalSource = account.exit_sources?.[symbol] ?? captureSource;
-  const anchorKey = JSON.stringify([symbol,side,timeframe,mode,signalSource?.revision_id]);
+  const anchorKeyFor = (frame:string) => JSON.stringify([symbol,side,frame,mode,signalSource?.revision_id]);
+  const anchorKey = anchorKeyFor(timeframe);
+  const entryFrames = [...(account.identity.environment==="demo"?["M1"]:[]),"H1","H4","D1"];
   const previousAnchorKey = useRef(anchorKey);
   useEffect(()=>{
     if (previousAnchorKey.current !== anchorKey) {
@@ -328,8 +330,12 @@ export default function PlanEntryPage({ session, account, identity, templateStar
     touch();
   }
 
+  const needsVerification = plan?.spec.steps[0]?.condition?.signal?.quality?.policy==="unverified";
   async function saveDraft(): Promise<Plan> {
-    if (plan && savedEdit.current === editVersion.current) return plan;
+    if (plan && savedEdit.current === editVersion.current) {
+      if(!needsVerification)return plan;
+      editVersion.current++;
+    }
     if (!symbol || !side) throw new Error("请选择品种和持仓方向");
     if (!entryEnabled) {
       if(scale?.policy&&!rules.length&&instrument){
@@ -680,7 +686,7 @@ export default function PlanEntryPage({ session, account, identity, templateStar
             {(onClose || offset) && <div className="trading-field-pair">
               <Field><FieldLabel>参考周期</FieldLabel><MobileSelect label="参考周期" disabled={busy} value={timeframe}
                 onChange={v=>editEntry(setTimeframe,v)}
-                items={(mode==="sma20_v1"?smaFrames:[...(account.identity.environment==="demo"?["M1"]:[]),"H1","H4","D1"]).map(value=>({value,label:value}))} /></Field>
+                items={(mode==="sma20_v1"?smaFrames:entryFrames).map(value=>({value,label:value}))} /></Field>
               {offset && field("plan-offset","ATR 倍数",multiplier,setMultiplier)}
               {onClose && <Field><FieldLabel>收盘条件</FieldLabel><MobileSelect label="收盘条件" disabled={busy}
                 value={direction} onChange={v=>editEntry(setCompare,v)}
@@ -691,7 +697,12 @@ export default function PlanEntryPage({ session, account, identity, templateStar
               <Button type="button" variant="outline" disabled={!side||busy} onClick={()=>setPicking(true)}>
                 {points.length===2?"查看或修改趋势线":"选择趋势线锚点"}</Button>
               {picking&&<ExitLinePicker symbol={symbol} side={side} candle={{...signalSource,timeframe}} value={points}
-                close={()=>setPicking(false)} apply={value=>{editEntry(setPoints,value);setPicking(false);}}/>}
+                frames={entryFrames} close={()=>setPicking(false)} apply={(value,frame)=>{
+                  previousAnchorKey.current=anchorKeyFor(frame);
+                  if(frame!==timeframe)editEntry(setTimeframe,frame);
+                  editEntry(setPoints,value);
+                  setPicking(false);
+                }}/>}
             </>}
             {!curve && field("plan-target", offset || onClose ? "基准价" : "挂单目标价", target, setTarget)}
             {!onClose && !offset && <>
@@ -764,13 +775,13 @@ export default function PlanEntryPage({ session, account, identity, templateStar
           context={{lotStep:instrument?.lot_step,lotMin:instrument?.lot_min,entryLots:entryEnabled && !budget?lots:undefined,unbound:!entryEnabled,symbol,side,indicators:account.stop_indicators?.[symbol],source:account.exit_sources?.[symbol],currency:account.identity.currency,legacyCapture:entryEnabled && capture}}
           open={openModule === "exit"} onToggle={moduleToggle("exit")} disabled={busy} />
       </div>
-      {draftSaved && <p role="status" className="more-description">草稿已保存</p>}
+      {draftSaved && <p role="status" className="more-description">{needsVerification?"草稿已保存 · 行情待核验，恢复后请重新核验":"草稿已保存"}</p>}
       {error && <p role="alert" className="mobile-inline-error">{error}</p>}
     </form>
   </div>, !entryEnabled && rules.length > 0 && !scale
     ? <Button type="submit" form={formId} disabled={busy || !online || !scopeReady}>{busy ? "保存中…" : "保存计划"}</Button>
     : <>
-    <Button type="button" variant="outline" disabled={busy || !online || !hasRules || !scopeReady || draftSaved} onClick={() => submit(false)}>保存草稿</Button>
+    <Button type="button" variant="outline" disabled={busy || !online || !hasRules || !scopeReady || (draftSaved && !needsVerification)} onClick={() => submit(false)}>{needsVerification?"重新核验":"保存草稿"}</Button>
     <Button type="submit" form={formId} disabled={busy || !online || !hasRules || !scopeReady}>{busy ? "处理中…" : "审阅计划"}</Button>
   </>);
 }

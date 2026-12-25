@@ -349,6 +349,10 @@ jobs:
         working-directory: web
         run: timeout 15m node tests/mobile-entry-modes.browser.cjs
 
+      - name: Pending candle verification and draft recovery
+        working-directory: web
+        run: timeout 5m env MOBILE_LONG_LINE_ONLY=1 MOBILE_QUALITY=1 node tests/mobile-entry-modes.browser.cjs
+
       - name: Build mobile shell for offline restart
         working-directory: web
         run: node scripts/build-mobile-shell.mjs

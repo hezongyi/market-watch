@@ -69,6 +69,8 @@ def classify(plan, spec, states, facts, owned, pending, conflict):
             "queued" if all(s not in ("executing", "dispatched") for s in states) else "receipt",
             "track",
         )
+    if state=="active" and not (owned or pending) and any(f.get("quality_review") for f in facts):
+        return "processing","quality_review","track"
     if state == "stopped":
         if "rejected" in states and not (owned or pending):
             return "processing", "rejected", "review"
@@ -464,7 +466,18 @@ def read(db, acct, only=None):
             and c.payload.get("action") == "close"
             and (c.result or {}).get("broker_verified")
         ]
+        from .quality_watch import describe
+        quality = None
+        if phase in ("quality_review","observing") or group=="ended":
+            quality=next((describe(f) for f in facts[pid].values() if f.get("quality_reason")),None)
+        if p.state=="draft":
+            for step in spec.get("steps",[]):
+                signal=(step.get("condition") or {}).get("signal") or {}
+                stamp=signal.get("quality") or {}
+                if stamp.get("policy")=="unverified":
+                    quality=describe({"quality_bar":stamp.get("bar_start"),"quality_reason":stamp.get("reason") or "QUALITY_UNVERIFIED","quality_review":True})
         wf = dict(
+            **({"quality":quality} if quality else {}),
             account_id=acct.id,
             plan_id=pid,
             group=group,
