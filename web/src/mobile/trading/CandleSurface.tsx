@@ -38,7 +38,9 @@ export default function CandleSurface(props: Props) {
   const { bars, levels, points, cursor, digits, anchor } = props;
   const labels = useRef<import("lightweight-charts").IPriceLine[]>([]);
   const byTime = useRef(new Map<number, PlanBar>());
+  // Pointer movement during a pinch or pan must never select a candle.
   const pointer = useRef("");
+  const down = useRef({ x: 0, y: 0, at: 0 });
   const previous = useRef<PlanBar[]>([]);
   const include = useRef(true),
     all = useRef(false);
@@ -127,15 +129,18 @@ export default function CandleSurface(props: Props) {
         };
         scale.subscribeVisibleLogicalRangeChange(refresh);
         api.subscribeCrosshairMove((e) => {
-          if (!e.sourceEvent || pointer.current !== "touch") return;
+          if (!e.sourceEvent || pointer.current !== "touch" || performance.now() - down.current.at < 200)
+            return;
           const b = e.time && byTime.current.get(millis(e.time)),
             price = e.point && series.coordinateToPrice(e.point.y);
           cancelAnimationFrame(touchFrame);
-          touchFrame = requestAnimationFrame(() =>
-            latest.current.select(b && price && price > 0 ? { bar: b, price: +price } : undefined),
-          );
+          touchFrame = requestAnimationFrame(() => {
+            if (pointer.current === "touch")
+              latest.current.select(b && price && price > 0 ? { bar: b, price: +price } : undefined);
+          });
         });
         api.subscribeClick((e) => {
+          if (pointer.current === "pan") return;
           cancelAnimationFrame(touchFrame);
           if (!e.point || !e.time) {
             if (!latest.current.anchor) latest.current.select();
@@ -367,7 +372,15 @@ export default function CandleSurface(props: Props) {
       data-ready={!!engine}
       data-base-ui-swipe-ignore
       onPointerDownCapture={(e) => {
-        pointer.current = e.pointerType;
+        pointer.current = e.isPrimary ? e.pointerType : "pan";
+        down.current = { x: e.clientX, y: e.clientY, at: performance.now() };
+        if (!e.isPrimary && !anchor && cursor) props.select();
+      }}
+      onPointerMoveCapture={(e) => {
+        if (!e.buttons || pointer.current !== "touch") return;
+        const { x, y, at } = down.current;
+        if (performance.now() - at < 200 && Math.hypot(e.clientX - x, e.clientY - y) > 6)
+          pointer.current = "pan";
       }}
       onWheel={() => (include.current = false)}
       onTouchMove={() => (include.current = false)}
