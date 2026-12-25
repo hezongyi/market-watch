@@ -45,3 +45,35 @@ string MinuteHistory(string &symbols[]) {
    }
    return ",\"mt4_minutes\":{"+result+"}";
 }
+
+// A separate mailbox is deliberately unable to submit, cancel or modify orders.
+void RecoverMinutes() {
+   if(BoundEnvironment!="demo" || !Bound() || !IsConnected()) return;
+   static string answered="";
+   string p[], lease[];
+   if(StringSplit(Read("minutes.tsv"),'\t',p)!=6 || answered==p[0]) return;
+   if(StringSplit(Read("session.tsv"),'\t',lease)!=2 || lease[0]!=p[1]) return;
+   long now=(long)TimeGMT(), from=StringToInteger(p[3]), until=StringToInteger(p[4]);
+   string s=p[2];
+   if(now>StringToInteger(p[5]) || now>StringToInteger(lease[1]) ||
+      (s!="EURUSD" && s!="USDCAD" && s!="XAUUSD") || !QuoteFresh(s) ||
+      from%60!=0 || until%60!=0 || from>=until || until-from>14400 || until>now || from<now-259200) return;
+   long delta=(long)TimeCurrent()-now, offset=(long)MathRound((double)delta/900)*900;
+   if(MathAbs((double)(delta-offset))>15 || MathAbs((double)offset)>50400) return;
+   // Never extrapolate the current broker offset across a weekend.
+   if(TimeDayOfWeek((datetime)from)>TimeDayOfWeek((datetime)now) ||
+      TimeDayOfWeek((datetime)from)==0 || TimeDayOfWeek((datetime)from)==6) return;
+   MqlRates candles[];
+   int count=CopyRates(s,PERIOD_M1,(datetime)(from+offset),(datetime)(until+offset-1),candles);
+   if(count<0 || count>240 || !SeriesInfoInteger(s,PERIOD_M1,SERIES_SYNCHRONIZED)) return;
+   string data="";
+   for(int i=0;i<count;i++) {
+      long start=(long)candles[i].time-offset;
+      if(start<from || start>=until || start+60>now || candles[i].low<=0) return;
+      data+=(data==""?"":",")+"["+IntegerToString(start*1000)+","+N(candles[i].open)+","+
+         N(candles[i].high)+","+N(candles[i].low)+","+N(candles[i].close)+"]";
+   }
+   if(Atomic("minutes.json","{\"identity\":"+Identity()+",\"request_id\":"+Q(p[0])+
+      ",\"generation\":"+IntegerToString(StringToInteger(p[1]))+",\"symbol\":"+Q(s)+",\"rows\":["+data+"]}"))
+      answered=p[0];
+}

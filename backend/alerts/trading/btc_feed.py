@@ -60,7 +60,7 @@ def retention_start(db, account_id, cutoff):
     return cutoff
 
 
-def save_minutes(db, account_id, minutes, stamp, symbol="BTCUSD"):
+def save_minutes(db, account_id, minutes, stamp, symbol="BTCUSD", *, recover=False):
     from ..mt4_continuation import minute_key
     if not minutes:
         return
@@ -79,6 +79,9 @@ def save_minutes(db, account_id, minutes, stamp, symbol="BTCUSD"):
         data[t] = row
     value = {"last": max(data), "rows": [data[t] for t in sorted(data)]}
     if tail:
+        if recover:
+            from .minute_recovery import schedule
+            schedule(db, account_id, symbol, tail.value["last"], sorted(minutes), stamp)
         if tail.value['rows'] != value['rows']:
             tail.value = {**value, 'revision': stamp}
     else:

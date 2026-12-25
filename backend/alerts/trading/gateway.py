@@ -13,7 +13,7 @@ from starlette.websockets import WebSocketState
 
 from ..capabilities.context import CapabilityError
 from ..config import settings
-from ..storage import Preference, transaction
+from ..storage import Preference, now_ms, transaction
 from . import bridge, service
 from . import models as m
 from . import schemas as s
@@ -59,6 +59,9 @@ def bridge_router(*, dedicated=False):
             return bridge.connect(db, owner(db, account_id), token)
 
     def receive(account_id, generation, raw):
+        from . import minute_recovery
+
+        repair = False
         if len(raw) > 4_000_000:
             raise ValueError("Bridge frame too large")
         message = json.loads(raw)
@@ -69,13 +72,22 @@ def bridge_router(*, dedicated=False):
             match message.get("type"):
                 case "snapshot":
                     bridge.sync(db, acct, generation, s.Snapshot.model_validate(message["body"]))
+                    if dedicated and message.get("recover_m1") is True:
+                        repair = True
+                case "m1_result" if dedicated:
+                    bridge.fence(acct, generation)
+                    minute_recovery.receive(
+                        db, acct, minute_recovery.Response.model_validate(message["body"]), now_ms()
+                    )
                 case "receipt":
                     bridge.receipt(db, acct, generation, s.Receipt.model_validate(message["body"]))
                 case _:
                     raise ValueError("Unknown bridge frame")
-        return message["type"]
+        return message["type"], repair
 
-    def next_frame(account_id, generation):
+    def next_frame(account_id, generation, requested):
+        from . import minute_recovery
+
         with transaction() as db:
             acct = owner(db, account_id)
             bridge.fence(acct, generation)
@@ -88,7 +100,12 @@ def bridge_router(*, dedicated=False):
                     )
                 )
             )
-        return outgoing, uncertain
+            repair = (
+                minute_recovery.issue(db, acct, now_ms())
+                if requested and not outgoing and not uncertain
+                else None
+            )
+        return outgoing, uncertain, repair
 
     @routes.websocket("/api/trading/bridge/{account_id}")
     async def socket(ws: WebSocket, account_id: str):
@@ -100,25 +117,37 @@ def bridge_router(*, dedicated=False):
             await ws.close(code=1008)
             return
         await ws.accept()
-        await ws.send_json({"type": "hello", "protocol": "mw-mt4-v1", "generation": generation})
+        await ws.send_json(
+            {
+                "type": "hello",
+                "protocol": "mw-mt4-v1",
+                "generation": generation,
+                **({"recover_m1": True} if dedicated else {}),
+            }
+        )
         incoming = asyncio.create_task(ws.receive_text())
         next_query = 0.0
         try:
             while True:
+                repair = None
                 done, _ = await asyncio.wait({incoming}, timeout=0.5)
                 if done:
-                    kind = await run_in_threadpool(
+                    kind, repair = await run_in_threadpool(
                         receive, account_id, generation, incoming.result()
                     )
                     await ws.send_json({"type": "ack", "for": kind})
                     incoming = asyncio.create_task(ws.receive_text())
                 # The dispatch transaction has committed before any network send.
-                outgoing, uncertain = await run_in_threadpool(next_frame, account_id, generation)
+                outgoing, uncertain, repair = await run_in_threadpool(
+                    next_frame, account_id, generation, repair
+                )
                 if outgoing:
                     await ws.send_json(outgoing)
                 elif uncertain and time.monotonic() >= next_query:
                     await ws.send_json({"type": "query_results", "command_ids": uncertain})
                     next_query = time.monotonic() + 5
+                elif repair and not uncertain:
+                    await ws.send_json({"type": "m1_request", **repair})
         except (WebSocketDisconnect, CapabilityError, ValidationError, ValueError, KeyError):
             if ws.client_state != WebSocketState.DISCONNECTED:
                 await ws.close(code=1008)

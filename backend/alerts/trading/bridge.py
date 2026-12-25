@@ -61,7 +61,8 @@ def sync(db, acct, generation, snapshot):
 
         for symbol, rows in batches.items():
             if symbol in incoming["quotes"]:
-                save_minutes(db, acct.id, rows, incoming["captured_at"], symbol)
+                save_minutes(db, acct.id, rows, incoming["captured_at"], symbol,
+                             recover=acct.identity["environment"] == "demo")
     # Floating profit changes every tick. Reconcile only structural/snapshot coverage changes.
     def inventory(snap):
         return [(o["ticket"], o.get("open_time") or o["broker_time"], o.get("comment"),

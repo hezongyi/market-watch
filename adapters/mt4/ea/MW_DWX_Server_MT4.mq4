@@ -363,5 +363,5 @@ int OnInit() {
    FolderCreate("MWBridge"); highestGeneration=StringToInteger(Read("generation.txt")); EventSetTimer(1); return INIT_SUCCEEDED;
 }
 void OnDeinit(const int reason) {EventKillTimer();} // Never reset/delete journals.
-void OnTimer() {ObserveBrokerQuotes();Publish();Execute();Publish();}
+void OnTimer() {ObserveBrokerQuotes();Publish();Execute();Publish();RecoverMinutes();}
 void OnTick() {ObserveBrokerQuotes(Symbol());} // Execution still uses the timer/file protocol.

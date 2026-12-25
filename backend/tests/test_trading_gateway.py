@@ -43,7 +43,12 @@ def test_gateway_owns_only_selected_demo(database, monkeypatch):
         ):
             pytest.fail("old endpoint")
         with client.websocket_connect(path, headers=headers) as ws:
-            assert ws.receive_json() == {"type": "hello", "generation": 2, "protocol": "mw-mt4-v1"}
+            assert ws.receive_json() == {
+                "type": "hello",
+                "generation": 2,
+                "protocol": "mw-mt4-v1",
+                "recover_m1": True,
+            }
             ws.send_json({"type": "snapshot", "body": snapshot().model_dump()})
             assert ws.receive_json() == {"type": "ack", "for": "snapshot"}
         with database.begin() as db:
