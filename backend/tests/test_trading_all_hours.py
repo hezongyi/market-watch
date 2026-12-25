@@ -200,3 +200,32 @@ def test_closed_market_resumes_once(database, account_id, monkeypatch):
         management.tick(db, acct)
         management.tick(db, acct)
         assert len(list(db.scalars(select(m.Command)))) == 1
+
+
+def test_http_editor_compatibility_and_replay(database, account_id):
+    from alerts.trading.api import router
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    with database.begin() as db:
+        db.add(m.Grant(account_id=account_id, agent_id="mobile-session", write=True))
+        acct = service.account(db, account_id)
+        acct.snapshot = {**acct.snapshot, "quotes": {}, "ea_online": False}
+        body = query(acct, form()).model_dump(mode="json", exclude_unset=True)
+    app = FastAPI()
+    app.include_router(router(lambda: "session"))
+    client = TestClient(app, base_url="https://testserver")
+    url = "/api/trading/plans"
+    rejected = client.post(url, json=body)
+    assert rejected.status_code == 409 and rejected.headers["X-Request-ID"]
+    assert "CLIENT_UPDATE_REQUIRED" in rejected.text
+    client.headers.update({"X-OMS-Entry-Editor": "1", "X-OMS-Entry": "2", "X-OMS-Exit": "2",
+                           "X-OMS-Scale": "1", "X-OMS-Workflow": "1"})
+    response = client.post(url, json=body)
+    assert response.status_code == 200, response.text
+    plan = response.json()
+    assert client.post(url, json=body).json()["id"] == plan["id"]
+    lookup = client.post("/api/trading/requests/lookup", json=body).json()
+    assert lookup["found"] and lookup["plan_id"] == plan["id"]
+    invalid = {**body, "spec": {**form(), "steps": pending_spec()["steps"]}}
+    assert client.post(url, json=invalid).status_code == 422
