@@ -13,6 +13,9 @@ def record(db, acct, plan, step, source, at, close, deadline, result, facts, *, 
         or f"{acct.id}:{step.intent.symbol}" not in settings.oms_compute_pairs
     ):
         return
+    direction = getattr(source, "direction", None)
+    if direction is None and getattr(step.condition, "capture", None):
+        direction = "above" if step.intent.order_type.startswith("buy") else "below"
     key = digest([plan.id, plan.approved_version, step.id, close, result])
     event(
         db,
@@ -32,7 +35,7 @@ def record(db, acct, plan, step, source, at, close, deadline, result, facts, *, 
             checked_at=at,
             deadline=deadline,
             outcome=result,
-            evidence={**facts, "direction": getattr(source, "direction", None)},
+            evidence={**facts, "direction": direction},
         ),
         plan_id=plan.id,
         key="market:" + key,

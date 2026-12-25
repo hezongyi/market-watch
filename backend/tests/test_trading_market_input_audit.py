@@ -183,3 +183,32 @@ def test_demo_discovery_is_idempotent_and_never_enables(database, monkeypatch):
         profile = december_profile(dataset.identity, "EURUSD")
         first = history_candidate(db, dataset, profile)
         assert first[0] != dataset.id and history_candidate(db, dataset, profile) == first
+        with pytest.raises(ValueError, match="unique supported"):
+            maintain(db, [dataset.id, first[0]], 165725000)
+
+
+@pytest.mark.parametrize("basis", ["price", "trend", "sma20_v1", "capture"])
+@pytest.mark.parametrize(
+    "close,at,expected", [("2", 11, "hit"), ("1", 11, "no_cross"), ("2", 12, "missed")]
+)
+def test_decision_comparison(basis, close, at, expected):
+    from scripts.replay_oms_decisions import compare
+
+    facts = dict(
+        direction="above",
+        threshold="1",
+        close=close,
+        previous="1",
+        prior_level="1",
+        plan_id="secret",
+    )
+    payload = dict(close_at=10, checked_at=at, deadline=12, outcome=expected, evidence=facts)
+    condition = dict(basis=basis, direction="above")
+    result = compare(payload, condition)
+    assert result["comparison"] == "match" and "secret" not in str(result)
+    payload["outcome"] = "missed" if expected != "missed" else "hit"
+    assert compare(payload, condition)["comparison"] == "mismatch"
+    del facts["close"]
+    assert compare(payload, condition)["comparison"] == "unknown"
+    with pytest.raises(ValueError):
+        compare(payload, dict(condition, direction="below"))

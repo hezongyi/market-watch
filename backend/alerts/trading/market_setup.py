@@ -91,16 +91,21 @@ def prepare(db, acct, dataset, profile=None):
 
 def maintain(db, dataset_ids, at):
     """Operator allowlist of baselines. Discover new Demo identities after first quote."""
+    baselines = {}
+    for dataset_id in sorted(set(dataset_ids)):
+        dataset = db.get(MarketDataset, dataset_id)
+        if not dataset:
+            raise ValueError("unknown Demo baseline")
+        symbol = SYMBOLS.get(dataset.identity["provider_symbol"])
+        if symbol not in ("EURUSD", "USDCAD", "XAUUSD") or symbol in baselines:
+            raise ValueError("require a unique supported Demo baseline per symbol")
+        baselines[symbol] = dataset
     for acct in db.scalars(
         select(Account).where(Account.identity["environment"].as_string() == "demo")
     ):
         if "dukascopy" not in acct.identity["broker"].lower():
             continue
-        for dataset_id in sorted(dataset_ids):
-            dataset = db.get(MarketDataset, dataset_id)
-            if not dataset:
-                raise ValueError("unknown Demo baseline")
-            symbol = SYMBOLS.get(dataset.identity["provider_symbol"])
+        for symbol, dataset in baselines.items():
             if not symbol or symbol not in acct.snapshot.get("quotes", {}):
                 continue
             if not next(candidates(db, acct, symbol, ready=False), None):
