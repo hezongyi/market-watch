@@ -360,6 +360,7 @@ class EntryQuality(Input):
 
 
 class PriceSignal(Input):
+    offset_atr_period: int | None = Field(default=None, ge=2, le=200, strict=True, exclude_if=lambda v:v is None)
     quality: EntryQuality | None = None
     basis: Literal["price", "trend", "sma20_v1"] = "price"
     points: list[ExitLinePoint] = Field(default_factory=list, max_length=2)
@@ -378,6 +379,11 @@ class PriceSignal(Input):
 
     @model_validator(mode="after")
     def positive(self):
+        if self.offset_atr_period is not None:
+            if not self.multiplier:
+                raise ValueError("ATR period requires a price offset")
+            if self.offset_atr_period != 14 and (self.timeframe == "M1" or self.composite_id.startswith("mt4-btc:")):
+                raise ValueError("该行情组合目前只支持 ATR14")
         if self.reference and self.multiplier is None:
             raise ValueError("Only ATR offsets allow a frozen reference")
         if (self.basis == "price") != (self.base is not None) or (self.basis != "price" and self.multiplier):
@@ -682,7 +688,52 @@ class ManagementRules(Input):
         return self
 
 
+class EntryDraft(Input):
+    """Editor inputs only. Never parsed as a step or an executable order."""
+    symbol: Identifier
+    side: Literal["buy", "sell"]
+    mode: Literal["pending", "capture", "trend"]
+    timeframe: Literal["M1", "H1", "H4", "D1"]
+    window_minutes: int = Field(default=5, ge=1, le=60)
+    pendingKind: Literal["auto", "stop", "limit"]
+    compare: Literal["", "above", "below"]
+    onClose: bool
+    offset: bool
+    protectFill: bool
+    budget: bool
+    showTp: bool
+    target: Price | Literal[""]
+    sl: Price | Literal[""]
+    tp: Price | Literal[""]
+    lots: Price | Literal[""]
+    loss: Price | Literal[""]
+    spread: Price | Literal[""]
+    deviation: Price | Literal[""]
+    chase: Price | Literal[""]
+    multiplier: Price | Literal[""]
+    atrPeriod: str = Field(pattern=r"^[0-9]{0,3}$")
+    hours: str = Field(pattern=r"^(saved|[0-9]{1,3})$")
+    days: str = Field(pattern=r"^(saved|until_flat|[0-9]{1,3})$")
+    entry: int | None = Field(None, gt=0)
+    management: int | None = Field(None, gt=0)
+    points: list[ExitLinePoint] = Field(max_length=2)
+    source_revision: Identifier | None = None
+    rules: list[dict] = Field(max_length=29)
+    scale: dict | None = None
+    recipe: dict | None = None
+
+    @model_validator(mode="after")
+    def bounded(self):
+        if len(self.model_dump_json()) > 65536:
+            raise ValueError("Draft is too large")
+        if self.recipe and (not isinstance(self.recipe.get("body"), dict)
+                            or not isinstance(self.recipe["body"].get("steps"), list)):
+            raise ValueError("Invalid draft recipe")
+        return self
+
+
 class PlanSpec(Input):
+    entry_draft_v1: EntryDraft | None = Field(default=None, exclude_if=lambda v:v is None)
     pending_scale: Step | None = Field(default=None, exclude_if=lambda v:v is None)
     management_rules: ManagementRules | None = None
     split_entry: Literal["broker_tp_v1"] | None = None
@@ -715,6 +766,13 @@ class PlanSpec(Input):
 
     @model_validator(mode="after")
     def ordered_steps(self):
+        if self.entry_draft_v1:
+            if self.schema_version != 2 or self.steps or self.expires_at is not None or (
+                self.model_fields_set - {"entry_draft_v1","title","idea","max_account_risk_usd",
+                                         "notify_ntfy","schema_version","steps","expires_at"}
+            ):
+                raise ValueError("Unresolved draft cannot carry execution instructions")
+            return self
         if self.management_end=="until_flat":
             if (self.schema_version!=2 or self.expires_at is not None or self.split_entry or
                 not (self.management_rules or any(s.module in {"protection","exit"} for s in self.steps))):
@@ -996,6 +1054,13 @@ class AccountQuery(Input):
     account_id: Identifier
 
 
+class OffsetPreview(AccountQuery):
+    symbol: Identifier
+    revision_id: Identifier
+    timeframe: Literal["H1", "H4", "D1"]
+    period: int = Field(ge=2, le=200, strict=True)
+
+
 class EquityHistoryQuery(AccountQuery):
     period: Literal["7", "30", "3m", "6m", "year"] = "30"
     year: int | None = Field(default=None, ge=2000, le=2100)
@@ -1064,7 +1129,13 @@ class PlanQuery(AccountQuery):
     plan_id: Identifier
 
 
+class EntryTerms(Input):
+    hours: Literal[1, 4, 12, 24, 48, 72, 168, 336, 720] | None = None
+    days: Literal[1, 3, 7, 14, 30, 60, 90, 180, 365] | None = None
+
+
 class SavePlan(AccountQuery):
+    entry_terms: EntryTerms | None = Field(default=None, exclude_if=lambda v:v is None)
     idempotency_key: Identifier
     plan_id: Identifier | None = None
     expected_version: int = Field(ge=0)

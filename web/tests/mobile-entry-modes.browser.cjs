@@ -43,7 +43,7 @@ const orders = new Map();
 let directState = 'accepted', quoteAge = 0, referenceAge = 0, failQuoteRead = false, loseReceipt = false, dropRequest = false, rejectRequest = false;
 let freshHoldings = false;
 let savedPlan;
-let savedVersion = 1;
+let savedVersion = 1, rejectOffset = true;
 const savedPlanBody = () => ({
   id: 'plan-entry', version: savedVersion, approved_version: savedPlan?.approved_version ?? null, digest: 'a'.repeat(64),
   state: savedPlan?.state ?? 'draft', approved_spec: savedPlan?.approved_version ? savedPlan.spec : undefined, commands: [], timeline: [], conditions: [], spec: savedPlan?.spec,
@@ -140,7 +140,11 @@ const server = http.createServer(async (req, res) => {
     return json({items: cursor ? [] : templates, next_cursor: null});
   }
   if (url.pathname === '/api/trading/plans' && req.method === 'POST') {
-    savedVersion = (body.spec.management_rules || process.env.MOBILE_QUALITY) ? body.expected_version + 1 : 1;
+    if(process.env.MOBILE_ALL_HOURS && body.spec.steps.length && rejectOffset){
+      rejectOffset=false;
+      return json({detail:{code:'ANALYSIS_INPUT_PENDING',message:'等待参考柱'}},409);
+    }
+    savedVersion = (process.env.MOBILE_ALL_HOURS || body.spec.management_rules || process.env.MOBILE_QUALITY) ? body.expected_version + 1 : 1;
     savedPlan = {spec: body.spec};
     if(process.env.MOBILE_QUALITY && savedVersion===1){
       savedPlan.spec.steps[0].condition.signal.quality={policy:'unverified',reason:'TAIL_MISSING'};
@@ -157,6 +161,7 @@ const server = http.createServer(async (req, res) => {
       current:{giveback:'6',floating:'0', stopped:'-5',risk:'5'},allocation:{reachable:'0.03',paths:[{count:2,lots:'0.03',includes_once:false}]},
       rows:[{lots:'0.02',price:'1.101',sl:'1.098',before:{giveback:'6'},after:{average:'1.100',lots:'0.03',giveback:'12',risk:'11',after:'-6',stopped:'-11'},remaining:'19'}]});
   }
+  if(url.pathname==='/api/trading/entry-offset')return json({atr:'0.00200',end:now-86400000});
   if (url.pathname === '/api/trading/preview-entry') {
     const activation = process.env.MOBILE_START_RECOVERY || (savedPlan.spec.steps[0].condition?.capture && !process.env.MOBILE_PROTECTION_REOPEN) ? {enabled:true,token:'review',expires:Date.now()+300000} : undefined;
     if (savedPlan.spec.split_entry) return json({issues: [], version:1, digest:'a'.repeat(64),
@@ -613,6 +618,60 @@ const server = http.createServer(async (req, res) => {
       assert.equal(requests.filter(r => r.path === '/api/trading/control').length, 1);
       assert.deepEqual(errors, []);
       console.log('single entry mobile review, approval and explicit supervision passed');
+      return;
+    }
+    if (process.env.MOBILE_ALL_HOURS) {
+      account.entry_editor_v1=true;
+      account.blockers=['BRIDGE_OFFLINE','SNAPSHOT_STALE'];
+      quote.observed_at=account.observed_at=now-86400000;
+      account.exit_sources={EURUSD:{composite_id:'exit-fixture',revision_id:'r1',calendar:'ny17'}};
+      await page.reload();
+      await plansTab.tap();
+      await createPlan.tap();
+      await dialog().getByRole('button',{name:/^新建计划/}).click();
+      await selectSide('做空');
+      await moduleTrigger('entry').click();
+      await editor.getByLabel('挂单目标价').fill('1.07300');
+      await editor.getByLabel('初始止损（必填）').fill('1.07600');
+      const metrics=editor.locator('.entry-metrics');
+      await expect(metrics).toContainText('0.03 手');
+      await expect(metrics).toContainText('9.00 USD');
+      await expect(editor).toContainText('按单笔预算试算');
+      await expect(editor).toContainText('7 天入场');
+      await editor.getByRole('button',{name:'ATR 偏移'}).click();
+      await editor.getByLabel('ATR 周期',{exact:true}).fill('20');
+      await expect(editor).toContainText('1.07240');
+      const out=process.env.MOBILE_TRADING_OUTPUT;
+      for(const width of [375,412])for(const theme of ['light','dark'])for(const size of [14,21]){
+        await page.setViewportSize({width,height:width===375?710:840});
+        await page.evaluate(([theme,size])=>{
+          document.documentElement.style.fontSize=size+'px';
+          document.querySelector('.mobile-app').dataset.theme=theme;
+        },[theme,size]);
+        await editor.getByLabel('ATR 周期',{exact:true}).scrollIntoViewIfNeeded();
+        await page.waitForTimeout(180);
+        assert(await editor.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+        if(out)await page.screenshot({path:path.join(out,width+'-'+theme+'-'+size+'.png')});
+      }
+      await saveDraft().click();
+      await expect(editor).toContainText('草稿已保存');
+      assert.equal(savedPlan.spec.entry_draft_v1.atrPeriod,'20');
+      assert.equal(savedPlan.spec.steps.length,0);
+      await reviewPlan().click();
+      await expect(editor).toHaveAccessibleName('审阅计划');
+      await expect(editor).toContainText('等待已确认参考柱');
+      await expect(editor.getByRole('button',{name:/批准/})).toHaveCount(0);
+      await editor.getByRole('button',{name:'重新核验'}).click();
+      await expect(editor.getByRole('button',{name:'批准计划'})).toBeVisible();
+      await expect(editor).toContainText('ATR20');
+      assert.equal(savedPlan.spec.steps[0].condition.signal.offset_atr_period,20);
+      const saves=requests.filter(r=>r.path==='/api/trading/plans'&&r.method==='POST');
+      assert.equal(saves.at(-1).body.entry_terms.hours,168);
+      assert.equal(saves.at(-1).body.entry_terms.days,30);
+      assert.equal(saves.at(-1).body.plan_id,'plan-entry');
+      assert(!requests.some(r=>r.path.includes('approve-entry')));
+      assert.deepEqual(errors,[]);
+      console.log('closed market estimate, unresolved editor, reverify and ATR20 passed');
       return;
     }
     if (process.env.MOBILE_ENTRY_PREVIEW) {
@@ -1259,7 +1318,7 @@ const server = http.createServer(async (req, res) => {
     await expect(editor).toContainText('请重新选择管理期限');
     assert(!requests.some(r => r.path === '/api/trading/plans' && r.method === 'POST'));
     await duration.click();
-    await page.getByRole('option',{name:'7 天',exact:true}).click();
+    await page.getByRole('option',{name:'30 天',exact:true}).click();
     await reviewPlan().click();
     await expect(editor).toHaveAccessibleName('审阅计划');
     const templateSave = requests.filter(r => r.path === '/api/trading/plans' && r.method === 'POST').at(-1);
@@ -1288,7 +1347,7 @@ const server = http.createServer(async (req, res) => {
     await expect(editor).toHaveAccessibleName('审阅计划');
     await expect(editor).toContainText('预计 0.02 手 · 风险 9.73 USD');
     await expect(editor).toContainText('参考柱收盘');
-    await expect(editor).toContainText('剩余 24 小时');
+    await expect(editor).toContainText('剩余 168 小时');
     assert.equal(savedPlan.spec.steps[0].condition.capture.revision_id, 'approved-source');
     await expect(editor.getByRole('button',{name:'仅批准',exact:true})).toBeVisible();
     await editor.getByRole('button',{name:'批准并启动值守',exact:true}).click();

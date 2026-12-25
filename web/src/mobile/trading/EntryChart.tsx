@@ -189,7 +189,7 @@ export default function EntryChart(props: Props) {
                 </button>
               )}
               {reference && <span>参考收盘 {displayTime(reference, true)}</span>}
-              {atr && <span>ATR14 · {Number(atr.toPrecision(6))}</span>}
+              {atr && <span>ATR{preview.atrPeriod} · {Number(atr.toPrecision(6))}</span>}
               {preview.estimate?.gap && <span>止损 {preview.estimate.gap}</span>}
               {preview.estimate?.reward && <span>止盈 {preview.estimate.reward}</span>}
               {!props.actions.length && <span>规则自动计算 · 仅供查看</span>}

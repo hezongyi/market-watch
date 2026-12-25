@@ -9,6 +9,8 @@ export function entryEstimate(preview: Awaited<ReturnType<typeof trading.preview
   const unavailable = first?.estimate_unavailable;
   return [
     first?.lots && first.worst_risk && `预计 ${displayDecimal(first.lots, 2)} 手 · 风险 ${money(first.worst_risk)} USD`,
+    first?.estimate_basis && "按单笔预算试算，执行前复核账户风险",
+    preview.waiting?.length && "按计划条件审阅，等待交易条件恢复后核验",
     dynamic && first.reference_end && `参考柱收盘 ${displayTime(first.reference_end,true)}`,
     dynamic && first.worst_risk && `按触发价估算于 ${displayTime(dynamic,true)}，执行时重算`,
     unavailable && (["GROUP_RISK_LIMIT","RISK_LIMIT","ACCOUNT_RISK_LIMIT"].includes(unavailable)

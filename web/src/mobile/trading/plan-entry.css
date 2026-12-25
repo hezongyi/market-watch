@@ -427,3 +427,27 @@
     grid-row: 2;
   }
 }
+
+.plan-entry-page .entry-atr-presets {
+  display: flex;
+  gap: 6px;
+  grid-column: 1 / -1;
+}
+.plan-entry-page .entry-atr-presets button {
+  flex: 1;
+  min-height: 36px;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  border: none;
+  border-radius: 12px;
+  color: inherit;
+  font: inherit;
+}
+.plan-entry-page .entry-atr-presets button[aria-pressed=true] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.plan-entry-page .entry-reference {
+  display: block;
+  line-height: 1.5;
+  color: var(--muted);
+}

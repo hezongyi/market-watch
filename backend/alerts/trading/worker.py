@@ -14,6 +14,7 @@ from .equity import HOUR, record_hour
 from .management import tick
 from .models import Account
 from .service import account
+from .workflow_actions import WORKFLOW_FORMAT
 
 
 def active_accounts():
@@ -152,7 +153,7 @@ def loop(stop, compute_wake=None):
                     state="failed" if errors else "idle",
                     error=next(iter(errors.values()), None),
                     watermark={
-                        "workflow": 2,
+                        "workflow": WORKFLOW_FORMAT,
                         "elapsed_ms": dict(elapsed),
                         "accounts": {i: metrics[i] for i in due if i in metrics},
                         "last_ok": dict(last_ok),

@@ -11,6 +11,7 @@ from .domain import blockers, check_intent, fail
 from .schemas import PlanSpec
 
 WAITABLE = {
+    "PENDING_EXPIRY_UNVERIFIED", "MARKET_CLOSED",
     "NOT_READY", "QUOTE_STALE", "SPREAD_LIMIT", "PENDING_DISTANCE", "DEPENDENCY_PENDING",
     "EQUITY_PAUSED", "EQUITY_LIMIT", "EQUITY_BASIS_PENDING", "ACCOUNT_RISK_UNKNOWN",
     "ACCOUNT_RISK_LIMIT", "RISK_LIMIT", "MARGIN_LIMIT", "FX_QUOTE_STALE", "PROTECTION_CHANGED",
@@ -84,6 +85,10 @@ def review(db, acct, row, *, estimate=True):
 
     revision, spec = latest(db, row)
     kind = mode(spec)
+    if spec.entry_draft_v1:
+        return dict(plan_id=row.id, version=row.version, digest=revision.digest, summary=revision.spec,
+                    issues=["ENTRY_DRAFT_INCOMPLETE"], can_approve=False, can_start=False, waiting=[],
+                    immediate=[], steps=[{"error":{"message":"请打开草稿，补齐并核验入场条件"}}])
     from .portions import queue_review
     result = dict(**queue_review(spec), plan_id=row.id, version=row.version, digest=revision.digest, issues=[], steps=[], immediate=[],
                   summary=revision.spec)
@@ -101,6 +106,13 @@ def review(db, acct, row, *, estimate=True):
                 from .entry_signal import next_close, require_admission
                 require_admission(db, acct, spec.steps[0])
                 quality_review(db,acct,row.id,spec.steps[0],at)
+                source = spec.steps[0].condition.signal
+                if source.multiplier:
+                    from .entry_signal import verify_offset
+                    verify_offset(db, source, at)
+                if source.offset_atr_period is not None:
+                    from .workflow_actions import require_capability
+                    require_capability(db, minimum=3)
                 result["next_close"] = next_close(db, spec.steps[0], at, spec.entry_deadline)
             validate(db, acct, spec, at, result, configuration_only=True)
             if kind == "split":
@@ -149,6 +161,15 @@ def review(db, acct, row, *, estimate=True):
     except CapabilityError as error:
         result["issues"].append(error.code)
         result["steps"].append({"step_id": spec.steps[0].id if spec.steps else "entry", "error": error.result()})
+    from .supervision import unavailable
+    if not result["issues"] and db.scalar(select(m.Command.id).where(
+            m.Command.account_id == acct.id, m.Command.state == "unknown").limit(1)):
+        result["issues"].append("RESULT_UNKNOWN")
+        result["steps"].append({"error": {"message": "请先核对未确认的券商指令"}})
+    result["can_approve"] = not result["issues"]
+    result["can_start"] = bool(acct.enabled and not result["issues"]
+                               and not unavailable(db, revision.spec, acct.id))
+    result["waiting"] = list(blockers(acct, now_ms()))
     return result
 
 
@@ -252,6 +273,10 @@ def approve(db, acct, q):
             fail("VERSION_CONFLICT","值守状态已变化，请重新审阅")
         from .workflow_actions import record
         record(db,row,replaced=row.approved_version,add=None)
+    signal = spec.steps[0].condition.signal
+    if signal and signal.offset_atr_period is not None:
+        from .workflow_actions import require_format
+        require_format(db, 3)
     revision.approved_at = at
     row.approved_version = row.version
     row.state = "approved"

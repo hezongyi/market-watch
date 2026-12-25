@@ -97,6 +97,37 @@ def refresh_entry_quote(db, acct, q):
                                       expected_version=row.version, idempotency_key=q.idempotency_key, spec=body))
 
 
+def review_budget(acct, spec, entry, rule, at):
+    """Assess independent limits even if a weekend portfolio snapshot is unavailable."""
+    from .group_risk import size
+    from .order_target import budget_entry
+
+    intent = entry.intent
+    payload = intent.model_dump()
+    fixed = intent.sizing == "fixed_lots_v1"
+    try:
+        if fixed:
+            check_entry_risk(acct, spec, entry, payload, at)
+        return budget_entry(acct, spec, entry, payload, at)
+    except CapabilityError as error:
+        if error.code not in {"ACCOUNT_RISK_UNKNOWN", "FX_QUOTE_STALE"}:
+            raise
+        reason = error.code
+    if fixed:
+        check_exit_sizes(spec, entry.id, Decimal(intent.lots), rule)
+    try:
+        unit, _ = entry_exposure(acct, intent, {**payload, "lots": "1"}, rule, at)
+    except CapabilityError as error:
+        if error.code != "FX_QUOTE_STALE":
+            raise
+        return {"estimate_unavailable": error.code, **({"lots": intent.lots} if fixed else {})}
+    available = min(Decimal(intent.max_loss_usd), Decimal(spec.max_account_risk_usd),
+                    Decimal(spec.group_budget_usd or intent.max_loss_usd))
+    lots = size(rule, available, unit, Decimal(intent.lots), not fixed)
+    check_exit_sizes(spec, entry.id, lots, rule)
+    return dict(lots=format(lots, "f"), worst_risk=format(lots * unit, "f"), estimate_basis=reason)
+
+
 def validate(db,acct,spec,at,result, *, configuration_only=False):
     from .managed_exit import candles, candles_covering, supported, trend_price
     first=spec.steps[0]
@@ -138,9 +169,9 @@ def validate(db,acct,spec,at,result, *, configuration_only=False):
                 fail("PROTECTION_DISTANCE", "止损和止盈须位于入场价的正确一侧")
         estimate = {"lots": intent.lots}
         fixed_review = configuration_only and spec.schema_version == 2 and not spec.split_entry and intent.sizing == "fixed_lots_v1"
-        if fixed_review:
-            check_entry_risk(acct, spec, entry, intent.model_dump(), at)
-        if fixed_review or intent.sizing == "risk_budget_usd_v1":
+        if configuration_only and not spec.split_entry and (fixed_review or intent.sizing == "risk_budget_usd_v1"):
+            estimate = review_budget(acct, spec, entry, rule, at)
+        elif intent.sizing == "risk_budget_usd_v1":
             from .order_target import budget_entry
             estimate = budget_entry(acct, spec, entry, intent.model_dump(), at)
         else:
