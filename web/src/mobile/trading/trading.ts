@@ -78,13 +78,13 @@ export type ManualImpact = {impact_digest?:string;manual_impacts?:{step_id:strin
 type EntrySummary = {text:string; basis:string; side:string; symbol:string; timeframe?:string|null; trigger:string; deadline?:number|null};
 type AllocationAmounts = { baseline:string; confirmed:string; pending:string; remaining:string; other_closed:string; verified:boolean };
 export type Workflow = {
-  transfer_targets?:string[]; outcome_code?:string|null; position_conflict?:boolean; managing?:boolean; active_version?:number|null;freshness?:"fresh"|"stale";
+  withdrawal_reason?:string|null; transfer_targets?:string[]; outcome_code?:string|null; position_conflict?:boolean; managing?:boolean; active_version?:number|null;freshness?:"fresh"|"stale";
   quality?:{reason:string;message:string;requires_review:boolean;checked_at?:number|null;next_check?:number|null;bar_start?:number|null;repair?:string|null};
   actions?:{action:string;available:boolean;reason:string;resolution:string;target:string}[];
   control_seq:number;controls_enabled:boolean;entry_cancelled:boolean;add_control?:string;add_rules?:Record<string,string>;phase:string; group:"processing"|"watching"|"ended"; primary_action:string; running:boolean;
   as_of:number; last_checked_at?:number|null; ended_at:number|null; reason_code:string; positions:number; remaining:string|null;
   protected:number|null; pending:number; in_flight:string[]; candidate_version:number|null;
-  next:{step_id?:string;lots?:string;fraction?:string;deadline?:number;module?:string;trigger_price?:string|null;reference?:string;sl_policy?:string;reason?:string;condition:{kind?:string;threshold?:string;source?:string};action:string;
+  next:{rule_id?:string;step_id?:string;lots?:string;fraction?:string;deadline?:number;module?:string;trigger_price?:string|null;reference?:string;sl_policy?:string;reason?:string;condition:NonNullable<Step["condition"]>;action:string;
     count:number;remaining?:string;close_remaining:boolean}[];
 };
 export type Plan = {
@@ -107,7 +107,7 @@ export type Plan = {
     history_truncated: boolean; quantity_difference: Record<string, string>; protection_conflicts: Record<string, unknown>;
     unmatched_tickets?: string[]; unresolved_commands: string[]; next_steps: string[] };
   spec: Spec; conditions?: { step_id: string; version: number; evidence: {
-    daily?:{target?:import("./scaleDisplay").ScaleTarget};once?:{target?:import("./scaleDisplay").ScaleTarget};repeat?:{target?:import("./scaleDisplay").ScaleTarget};
+    status?:string; stopped?:boolean; daily?:{target?:import("./scaleDisplay").ScaleTarget};once?:{target?:import("./scaleDisplay").ScaleTarget};repeat?:{target?:import("./scaleDisplay").ScaleTarget};
     last_result?:{reason:string;at:number;target?:import("./scaleDisplay").ScaleTarget};
     reference?:string; count?:number; used_lots?:string; reservation?:{lots:string;risk?:string;count:number}; partial?:{remaining:string}; command?:string; request?:{lots:string;risk:string};
     pending?:{ticket:string;price:string}; last_fill?:{ticket:string;price:string;lots:string};
@@ -170,8 +170,8 @@ export function accountMode(account: Account) {
 
 export const blockerLabels: Record<string, string> = { RESULT_UNKNOWN: "存在未知结果，请用 MT4 核对", ACCOUNT_DISABLED: "账户尚未启用", BRIDGE_OFFLINE: "桥接离线", SNAPSHOT_STALE: "账户状态已过期", EA_ONLINE: "EA 离线", BROKER_ONLINE: "券商离线", TRADING_ALLOWED: "终端交易许可关闭", COMPLETE: "账户遍历不完整", SNAPSHOT_ERRORS: "终端读取异常", DEMO_ONLY: "仅允许模拟账户" };
 export const eventLabels: Record<string, string> = { scale_updated:"加仓状态更新", scale_fill_extended:"加仓成交量已核实", position_closed_by_broker:"券商已确认全部平仓", group_exit_started:"整组退出已开始", rule_skipped:"已跳过冲突动作", management_released:"已解除托管", position_received:"已接管持仓", position_transferred:"持仓已转交", handoff_completed:"交接完成", plan_applied: "已批准并应用修改", plan_completed: "计划已完成", capture_protected: "保护止损已确认", capture_protection_noop: "保留原止损", equity_reference_changed: "年度回撤基准已更新", equity_entries_paused: "年度回撤触线，已暂停开仓", equity_entries_resumed: "已手动恢复开仓", plan_reactivated: "计划重新激活", execution_enabled: "账户交易已开启", execution_disabled: "账户交易已关闭", entry_skipped: "手数不足，已跳过入场", broker_exit_observed: "已见平仓记录，余量待核对", protection_changed: "券商保护异常，已暂停新增风险", broker_entry_filled: "挂单已成交", broker_ticket_closed: "券商历史已平仓", broker_partial_exit: "券商历史分批平仓", broker_order_cancelled: "券商历史挂单已撤销", command_accepted: "指令已受理", command_dispatched: "指令已发送", command_unknown: "交易结果未知", command_succeeded: "券商已确认", command_rejected: "交易已拒绝", command_expired: "指令已过期", bridge_receipt: "终端回报", management_blocked: "管理已停止", management_triggered: "管理条件触发", plan_saved: "计划已保存", plan_approved: "计划已批准", plan_control: "计划控制", plan_expired: "计划已到期", plan_archived: "计划已归档", expiry_cancel_skipped: "到期核对：入场已非挂单" };
-export const phases: Record<string, string> = { accepted: "已受理", dispatched: "已发送，等待终端", executing: "终端处理中",
-  succeeded: "券商已确认", rejected: "已拒绝", unknown: "结果未知，请用 MT4 核对", expired: "已过期" };
+export const phases: Record<string, string> = { accepted: "已受理", dispatched: "已发送", executing: "终端处理中",
+  succeeded: "券商已确认", rejected: "已拒绝", unknown: "回执待核对", expired: "指令已过期" };
 export const actions: Record<string, string> = { open: "开仓 / 挂单", modify: "修改订单", cancel: "撤销挂单", close: "平仓" };
 export const orderTypes = [ { value: "buy", label: "市价买入" }, { value: "sell", label: "市价卖出" },
   { value: "buy_limit", label: "买入限价" }, { value: "sell_limit", label: "卖出限价" },

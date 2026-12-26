@@ -14,7 +14,7 @@ vm.runInNewContext(ts.transpileModule(source, {compilerOptions:{
   if(name==='./planStatus')return status;
   if(name==='../displayTime')return {displayTime:String};
   assert.equal(name,'./trading');
-  return {actions:{open:'入场'},planPhases:{},watchPhase:()=>''};
+  return {actions:{open:'入场',close:'平仓'},planPhases:{},watchPhase:()=>''};
 }});
 const intent={symbol:'EURUSD',action:'open',order_type:'sell'};
 const step={id:'entry',intent};
@@ -111,3 +111,34 @@ assert.equal(status.historyLabel({outcome_code:"closed",voided:true}),"已平仓
 assert.equal(status.ruleLabels.succeeded,"已执行");
 assert.equal(status.ruleLabels.completed,"已完成");
 console.log("Workflow labels, evidence, concurrent instructions, versions and history passed.");
+
+// Same plan across a weekend and a recovery, without manufacturing an execution.
+for(const [reason,note] of [["MARKET_CLOSED","等待开市"],["QUOTE_STALE","等待有效报价"],["SPREAD_LIMIT","等待点差回落"],["observing",undefined]]){
+ const result=present("observing","watching",{reason_code:reason});
+ assert.equal(result.label,"等待入场");
+ if(note)assert(result.note.includes(note));else assert.equal(result.note,undefined);
+}
+const batch={...ongoing,in_flight:["a","b","c"]};
+const commands=["a","b","c"].map((id,i)=>({id,state:i===2?"accepted":"executing",payload:{action:i===2?"open":"close"}}));
+const waiting=present("receipt","watching",batch,{commands});
+assert.match(waiting.detail,/2 笔平仓 · 等待回执；加仓 · 指令待发送/);
+assert.equal(present("unknown","processing",batch,{commands}).key,"unknown");
+const daily={step_id:"a",rule_id:"ra",module:"add",action:"open",condition:{scale:{daily:"limit",fraction:"0.5"}}};
+const repeat={...daily,rule_id:"rb",step_id:"b",condition:{scale:{repeat:"H4"}}};
+assert.match(managedSummary(daily,repeat),/每日实体回撤.*H4 回撤反转/);
+const scoped={...ongoing,next:[daily,repeat],add_rules:{ra:"pause_add"}};
+const pausedRule=present("managed","watching",scoped);
+assert.equal(pausedRule.detail,"H4 回撤反转收盘确认后加仓");
+assert.match(pausedRule.note,/1 条加仓规则已暂停/);
+const currentScale={id:"a",rule_id:"ra"};
+const ongoingPlan={...active,workflow:scoped,conditions:[{step_id:"a",version:1,evidence:{status:"observing",last_result:{reason:"FILLED"}}}]};
+assert.equal(api.scaleStatus(ongoingPlan,currentScale),"已暂停");
+assert.equal(api.scaleStatus({...ongoingPlan,workflow:ongoing},currentScale),"等待触发");
+assert.equal(api.scaleStatus({...ongoingPlan,conditions:[{step_id:"a",version:1,evidence:{status:"needs_review"}}]},currentScale),"待核对");
+assert.match(managedSummary({...close,close_remaining:false,fraction:"1/3"}),/平原仓 1\/3/);
+assert.match(managedSummary({...guard,condition:{managed_exit:{protection:{mode:"distance",start:"immediate",distance:"0.002"}}}}),/跟踪价差 0.002/);
+assert.match(managedSummary({...close,condition:{managed_exit:{candle:{timeframe:"D1"},boundary:{basis:"trend",confirmation:"close",direction:"above"}}}}),/D1 趋势线 向上 收盘确认 · 平余仓/);
+assert.match(api.versionNote({...active,version:2,spec:{...spec,entry_deadline:1},workflow:ongoing}),/草稿已过期.*仍在管理/);
+assert.equal(status.historyLabel({outcome_code:"withdrawn",withdrawal_reason:"manual"}),"已撤单 · 主动撤单");
+assert.equal(status.historyLabel({outcome_code:"withdrawn",withdrawal_reason:"deadline",voided:true}),"已撤单 · 到期撤单 · 已作废");
+console.log("Market recovery, scoped scale controls, mixed receipts, exit summaries and withdrawal reasons passed.");

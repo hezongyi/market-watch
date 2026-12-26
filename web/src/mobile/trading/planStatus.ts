@@ -117,7 +117,10 @@ const oldOutcomes: Record<string, StatusKey> = {
   已转交: "transferred",
   已结束: "ended",
 };
-type HistoryResult = { outcome_code?: string | null; outcome?: string; voided?: boolean; state?: string };
+export function withdrawalLabel(reason?: string | null) {
+  return reason === "manual" ? "主动撤单" : reason === "deadline" ? "到期撤单" : undefined;
+}
+type HistoryResult = { withdrawal_reason?: string | null; outcome_code?: string | null; outcome?: string; voided?: boolean; state?: string };
 export function historyKey(item: HistoryResult) {
   const code = item.outcome_code ?? oldOutcomes[item.outcome ?? ""];
   return code && isStatusKey(code) && statuses[code][0] === "ended" ? code : undefined;
@@ -130,7 +133,8 @@ export function historyLabel(item: HistoryResult) {
     : partial
       ? (item.state === "paused_entries" ? "入场已暂停 · " : "") + "已有平仓记录"
       : item.outcome;
-  return item.voided && key ? label + " · 已作废" : label;
+  const reason = key === "withdrawn" && withdrawalLabel(item.withdrawal_reason);
+  return [label, reason, item.voided && "已作废"].filter(Boolean).join(" · ") || undefined;
 }
 
 export const ruleDefinitions = {

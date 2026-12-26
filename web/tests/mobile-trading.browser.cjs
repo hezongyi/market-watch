@@ -839,6 +839,7 @@ const server = http.createServer(async (req, res) => {
  }
  try {
   if(process.env.MOBILE_PLAN_STATUS){
+   dual=true;
    const workflow={group:'watching',phase:'managed',managing:true,running:true,active_version:1,reason_code:'QUOTE_STALE',
      positions:1,remaining:'0.08',protected:1,pending:0,freshness:'fresh',in_flight:[],as_of:Date.now(),
      next:[{count:1,action:'modify',sl_policy:'entry_break_even_v1',condition:{source:'mt4_r_v1',kind:'at_or_above',threshold:'1'}}]};
@@ -916,7 +917,27 @@ const server = http.createServer(async (req, res) => {
    await back();
    await expect(glossary).toHaveCount(0);
    assert(!requests.some(r=>r.method==='POST'&&r.path.startsWith('/api/trading/')));
-   console.log('Plan status list, contextual help, glossary and back navigation passed');
+   await context.setOffline(false);
+   await page.evaluate(()=>dispatchEvent(new Event('online')));
+   const choose=trade.getByRole('button',{name:/选择交易账户，当前为/});
+   await choose.click();
+   await dialog().getByRole('radio',{name:/实盘/}).click();
+   await expect(choose.locator('.trading-account-login')).toHaveText(live.display_login);
+   await trade.getByRole("tab",{name:"计划",exact:true}).click();
+   await expect(rows).toHaveCount(0);
+   await trade.getByRole('button',{name:'计划状态说明'}).click();
+   await expect(glossary).toBeVisible();
+   await expect(glossary.getByText(/当前账户/)).toHaveCount(0);
+   await back();
+   await expect(glossary).toHaveCount(0);
+   await choose.click();
+   await dialog().getByRole('radio',{name:/模拟/}).click();
+   await trade.getByRole("tab",{name:"计划",exact:true}).click();
+   await expect(rows).toHaveCount(2);
+   await expect(rows.locator('.plan-status')).toHaveText(['等待入场','管理持仓']);
+   assert.deepEqual(errors,[]);
+   assert(!requests.some(r=>r.method==='POST'&&r.path.startsWith('/api/trading/')));
+   console.log('Plan status, offline recovery, empty account, switching, glossary and back navigation passed');
    return;
   }
   if(process.env.MOBILE_ACCOUNT_PICKER_ONLY){

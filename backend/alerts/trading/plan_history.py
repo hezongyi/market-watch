@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from . import models as m
 from .archive_query import net, public
 from .domain import fail
-from .plan_outcome import LEGACY_LABELS, matches_outcome, outcome_code
+from .plan_outcome import LEGACY_LABELS, matches_outcome, outcome_code, withdrawal_reason
 from .positions import describe, identity_index, match_archive_detail, realized
 
 
@@ -144,6 +144,26 @@ def history(db, acct, q):
                m.Revision.plan_id.in_(wanted),
                m.Revision.version == func.coalesce(m.Plan.approved_version, m.Plan.version)))}
 
+    # Most histories have no cancellations. Load only the matching plans in one batch.
+    withdrawals = {}
+    for pid in wanted:
+        terminal_event = next((e for e in events[pid] if e.kind != "plan_archived"), None)
+        if terminal_event and outcome_code(terminal_event.kind, terminal_event.payload or {}) == "withdrawn":
+            withdrawals[pid] = terminal_event.payload or {}
+    reasons = {}
+    if withdrawals:
+        for pid, version, flags, evidence in db.execute(
+            select(m.Plan.id, m.Plan.approved_version, m.PlanControl.facts, m.ConditionState.evidence)
+            .select_from(m.Plan)
+            .outerjoin(m.PlanControl, m.PlanControl.plan_id == m.Plan.id)
+            .outerjoin(m.ConditionState, (m.ConditionState.plan_id == m.Plan.id)
+                       & (m.ConditionState.version == m.Plan.approved_version))
+            .where(m.Plan.account_id == acct.id, m.Plan.id.in_(withdrawals))
+        ):
+            reason = withdrawal_reason(withdrawals[pid], [evidence or {}], flags or {}, version)
+            if reason:
+                reasons[pid] = reason
+
     linked = len({o.id for rows in grouped.values() for o in rows})
     for plan_id, rows in grouped.items():
         plan = plans.get(plan_id)
@@ -217,6 +237,9 @@ def history(db, acct, q):
                         "net": None, "net_complete": False, "outcome": meta["outcome"],
                         "outcome_code": meta["outcome_code"], "voided": meta["voided"],
                         "traded": bool(has_fill), "archived_at": meta["archived_at"], "orders": []})
+    for item in entries:
+        if item["outcome_code"] == "withdrawn":
+            item["withdrawal_reason"] = reasons.get(item["plan_id"])
     if q.outcome:
         entries = [item for item in entries if matches_outcome(item, q.outcome)]
         included = {item["plan_id"] for item in entries}

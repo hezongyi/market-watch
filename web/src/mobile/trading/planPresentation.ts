@@ -1,6 +1,14 @@
-import { statuses, isStatusKey, type StatusKey, type StatusTone, type StatusGroup } from "./planStatus";
+import {
+  ruleLabels,
+  withdrawalLabel,
+  statuses,
+  isStatusKey,
+  type StatusKey,
+  type StatusTone,
+  type StatusGroup,
+} from "./planStatus";
 import { displayTime as qualityTime } from "../displayTime";
-import { actions, type Plan } from "./trading";
+import { actions, type Plan, type Step, type Workflow } from "./trading";
 
 export const reasons: Record<string, string> = {
   trading_management: "交易管理进程未就绪",
@@ -112,10 +120,120 @@ export function draftDeadline(p: Plan) {
   return (isUnapprovedDraft(p) ? (p.spec.entry_deadline ?? p.spec.expires_at) : p.spec.expires_at) ?? Infinity;
 }
 
+type Next = Workflow["next"][number];
+
+export function scaleControl(w: Workflow | undefined, rule?: string) {
+  return w?.add_control || (rule && w?.add_rules?.[rule]);
+}
+
+export function scaleStatus(plan: Plan, step: Step) {
+  const control = scaleControl(plan.workflow, step.rule_id);
+  const fact = plan.conditions?.find((c) => c.version === plan.approved_version && c.step_id === step.id)?.evidence;
+  if (fact?.status === "needs_review") return ruleLabels.unverified;
+  if (fact?.status === "canceling") return "撤单待确认";
+  if (fact?.pending || fact?.status === "pending") return "已挂单";
+  if (fact?.stopped || control === "stop_add" || fact?.status === "stopped") return "已停止";
+  if (control || fact?.status === "paused") return ruleLabels.paused;
+  if (fact?.status === "submitted") return ruleLabels.executing;
+  if (fact?.status === "waiting_break_even" || fact?.status === "waiting_entry") return ruleLabels.deferred;
+  if (fact?.status === "completed") return ruleLabels.completed;
+  if (["observing", "waiting", "ready"].includes(fact?.status ?? "") && plan.workflow?.managing)
+    return ruleLabels.waiting;
+  return "已设置";
+}
+
+function describeNext(n: Next, p: Plan) {
+  const c = n.condition;
+  const scale = c.scale;
+  if (scale) {
+    if (scale.once)
+      return scale.once.timeframe + " 回撤" + (scale.once.confirmation === "close" ? "收盘确认" : "突破") + "后加仓";
+    if (scale.daily === "limit") return "每日实体回撤 × " + scale.fraction + " 挂限价单加仓";
+    if (scale.daily) return "每日突破 + " + scale.offset + " ATR14 挂单加仓";
+    if (scale.repeat) return scale.repeat + " 回撤反转收盘确认后加仓";
+  }
+  const config = c.managed_exit;
+  const stop = config?.protection;
+  const line = config?.boundary;
+  const frame = config?.candle?.timeframe;
+  const direction = c.kind === "at_or_above" ? "≥" : c.kind === "at_or_below" ? "≤" : "";
+  const level = c.threshold && direction ? direction + " " + c.threshold + (c.source === "mt4_r_v1" ? "R" : "") : "";
+  let trigger = level;
+  if (line) {
+    const basis = line.basis === "trend" ? "趋势线" : line.basis === "sma9_v1" ? "SMA9" : line.price;
+    const armed =
+      n.step_id && p.rules?.some((r) => r.step_id === n.step_id && r.boundary?.armed && !r.boundary.expired);
+    const mode = { touch: "触及", cross: "穿越", close: "收盘确认", retest: armed ? "等待回踩" : "收盘确认后回踩" }[
+      line.confirmation
+    ];
+    trigger = [frame, basis, line.direction === "above" ? "向上" : "向下", mode].filter(Boolean).join(" ");
+  } else if (stop) {
+    const start =
+      stop.start === "immediate"
+        ? ""
+        : c.threshold &&
+          { above: "价格 ≥ ", below: "价格 ≤ ", r: "达到 " }[stop.start] +
+            c.threshold +
+            (stop.start === "r" ? "R" : "");
+    if ((stop.mode === "distance" && !stop.distance) || (stop.mode === "lock" && !stop.lock_r)) return;
+    const move = {
+      cost: "推保本",
+      lock: "锁定 " + stop.lock_r + "R",
+      distance: "跟踪价差 " + stop.distance,
+      candle: [frame, "收盘跟踪止损", stop.atr && stop.atr + " × ATR"].filter(Boolean).join(" "),
+    }[stop.mode];
+    return [start, move].filter(Boolean).join(" · ");
+  } else if (config?.drawdown_r) trigger = "盈利回撤 " + config.drawdown_r + "R";
+  else if (config?.execute_at) trigger = qualityTime(config.execute_at, true);
+  else if (config?.after_bars) trigger = [frame, "成交后第 " + config.after_bars + " 根收盘"].filter(Boolean).join(" ");
+  else if (c.kind === "line_above" || c.kind === "line_below")
+    trigger = [frame, "收盘在趋势线" + (c.kind === "line_above" ? "上方" : "下方")].filter(Boolean).join(" ");
+  else if (c.threshold && (c.kind === "close_above" || c.kind === "close_below"))
+    trigger = [frame, "收盘价", c.kind === "close_above" ? "≥" : "≤", c.threshold].filter(Boolean).join(" ");
+  else if (c.kind === "net_profit" && c.threshold) trigger = "整组净浮盈 ≥ " + c.threshold;
+  else if (c.kind === "trail_after_r" && c.threshold) return "达到 " + c.threshold + "R 后跟踪止损";
+  if (!trigger) return;
+  const action =
+    n.action === "close"
+      ? n.close_remaining
+        ? "平余仓"
+        : n.fraction
+          ? "平原仓 " + (n.fraction.includes("/") ? n.fraction : Number((Number(n.fraction) * 100).toFixed(6)) + "%")
+          : n.lots
+            ? "平 " + n.lots + " 手"
+            : "分批平仓"
+      : n.action === "modify"
+        ? "调整止损"
+        : n.module === "add"
+          ? "加仓"
+          : undefined;
+  if (action) return trigger + " · " + action;
+}
+
 export function managedAction(p: Plan) {
   const w = p.workflow;
-  if (!w || !w.next?.length || (w.phase !== "managed" && !w.managing)) return;
-  const first = w.next[0];
+  if (!w?.next?.length || (w.phase !== "managed" && !w.managing)) return;
+  const groups = new Map<string, Next[]>();
+  for (const n of w.next) {
+    if (!n.condition || n.reason || n.module === "entry") continue;
+    if ((n.module === "add" || n.condition.scale) && scaleControl(w, n.rule_id)) continue;
+    const key = JSON.stringify([n.module, n.action, n.condition, n.sl_policy, n.close_remaining, n.fraction, n.lots]);
+    const group = groups.get(key) ?? [];
+    group.push(n);
+    groups.set(key, group);
+  }
+  const summaries: string[] = [];
+  for (const next of groups.values()) {
+    const precise = sharedAction(next);
+    const text = precise || describeNext(next[0], p);
+    if (text) summaries.push(!precise && next.length > 1 ? next.length + " 项分别 " + text : text);
+  }
+  if (summaries.length)
+    return summaries.slice(0, 2).join("；") + (summaries.length > 2 ? " · 另有 " + (summaries.length - 2) + " 项" : "");
+}
+
+function sharedAction(next: Next[]) {
+  const first = next[0];
   if (!first || first.reason || !first.condition.threshold) return;
   const c = first.condition;
   if (
@@ -125,7 +243,7 @@ export function managedAction(p: Plan) {
     c.source === "mt4_r_v1" &&
     c.kind === "at_or_above"
   ) {
-    const guards = w.next.filter(
+    const guards = next.filter(
       (n) =>
         n.count === 1 &&
         n.action === first.action &&
@@ -151,7 +269,7 @@ export function managedAction(p: Plan) {
     c.source === "mt4_exit_v1" &&
     (c.kind === "at_or_above" || c.kind === "at_or_below")
   ) {
-    const exits = w.next.filter(
+    const exits = next.filter(
       (n) =>
         n.action === "close" &&
         n.close_remaining &&
@@ -162,8 +280,7 @@ export function managedAction(p: Plan) {
         n.condition.threshold === c.threshold,
     );
     const distinct =
-      exits.every((n) => n.count === 1 && n.reference) &&
-      new Set(exits.map((n) => n.reference)).size === exits.length;
+      exits.every((n) => n.count === 1 && n.reference) && new Set(exits.map((n) => n.reference)).size === exits.length;
     const targets = distinct ? exits : [first];
     const count = distinct ? targets.length : first.count;
     const lots = targets.every((n) => n.remaining != null)
@@ -183,7 +300,7 @@ export function versionNote(p: Plan) {
   if (!p.approved_version || p.approved_version === p.version || (w && !w.candidate_version)) return;
   const active = w?.running && w.active_version === p.approved_version;
   const old = active ? (w?.managing ? "仍在管理" : "仍在值守") : "";
-  const expired = draftDeadline(p) <= Date.now();
+  const expired = (p.spec.entry_deadline ?? draftDeadline(p)) <= Date.now();
   return (
     "v" +
     p.version +
@@ -239,20 +356,41 @@ export function planPresentation(p: Plan): Presentation {
   if (!w) return view;
   view.group = group;
   view.at = w.ended_at ?? undefined;
-  if (group === "ended") return view;
+  if (group === "ended") {
+    if (key === "withdrawn") view.note = withdrawalLabel(w.withdrawal_reason);
+    return view;
+  }
   const notes: string[] = [];
   const progress = phase === "queued" ? "指令待发送" : phase === "receipt" ? "等待回执" : undefined;
-  const command = p.commands.find((c) => w.in_flight?.includes(c.id));
+  const commands = p.commands.filter((c) => w.in_flight?.includes(c.id));
   if (progress) {
-    const action = command?.payload.action;
-    const title = action === "open" && w.managing ? "加仓" : action ? actions[action] : "";
-    view.detail = [title, progress].filter(Boolean).join(" · ");
+    const groups = new Map<string, number>();
+    for (const cmd of commands) {
+      const action = cmd.payload.action;
+      const title = action === "open" && w.managing ? "加仓" : actions[action] || "交易指令";
+      const phase =
+        cmd.state === "accepted"
+          ? "指令待发送"
+          : ["dispatched", "executing"].includes(cmd.state)
+            ? "等待回执"
+            : progress;
+      const label = title + " · " + phase;
+      groups.set(label, (groups.get(label) ?? 0) + 1);
+    }
+    const details = Array.from(groups, ([title, count]) => (count > 1 ? count + " 笔" + title : title));
+    const missing = (w.in_flight?.length ?? 0) - commands.length;
+    if (missing > 0) details.push(missing + " 笔指令 · " + progress);
+    view.detail = details.join("；") || progress;
   } else if (key === "observing") {
     const entry = p.approved_spec?.steps.find((s) => s.intent.action === "open")?.intent;
-    const pending =
-      entry?.price && entry.order_type?.includes("_")
-        ? "待挂" + (entry.order_type.startsWith("buy") ? "买" : "卖") + "单 · " + entry.price
-        : undefined;
+    const kinds: Record<string, string> = {
+      buy_stop: "买入止损单",
+      sell_stop: "卖出止损单",
+      buy_limit: "买入限价单",
+      sell_limit: "卖出限价单",
+    };
+    const kind = entry?.order_type && kinds[entry.order_type];
+    const pending = entry?.price && kind ? "待挂" + kind + " · " + entry.price : undefined;
     view.detail =
       p.approved_entry_summary?.text ||
       pending ||
@@ -266,6 +404,8 @@ export function planPresentation(p: Plan): Presentation {
   else if (key === "renewal") view.detail = "仍有 " + w.positions + " 笔持仓 · 动态管理已停止";
   else if (key === "paused" && w.pending) view.detail = "仍有挂单，撤单确认前可能成交";
   else if (key === "pending") view.detail = "等待成交或撤单确认";
+  if (key === "candidate" && (p.spec.entry_deadline ?? draftDeadline(p)) <= Date.now())
+    view.detail = "修改稿已过期，请调整期限后重新审阅";
   if (key === "reconcile" && base.key === "reconcile" && base.detail) view.detail = base.detail;
   if (w.freshness === "stale" && w.pending > 0) notes.push("挂单为上次记录，等待核对");
   if (key === "managed" && w.positions > 0) {
@@ -274,6 +414,13 @@ export function planPresentation(p: Plan): Presentation {
     else if (!view.detail.includes("手"))
       view.volume = (w.freshness === "stale" ? "上次持仓 " : "持仓 ") + Number(w.remaining) + " 手";
   }
+  const scaleControls = Object.values(w.add_rules ?? {});
+  if (w.add_control) notes.push(w.add_control === "stop_add" ? "加仓已停止" : "加仓已暂停");
+  else
+    for (const code of ["pause_add", "stop_add"]) {
+      const count = scaleControls.filter((value) => value === code).length;
+      if (count) notes.push(count + " 条加仓规则" + (code === "pause_add" ? "已暂停" : "已停止"));
+    }
   if (q) {
     const repair: Record<string, string> = {
       queued: "补查排队中",
@@ -323,8 +470,7 @@ function legacyPresentation(p: Plan): Presentation {
     return present("unknown", (unknown ? actions[unknown.payload.action] : "指令") + "结果未知，请核对 MT4");
   if (state === "archived") return present("ended", "已归档");
   if (state === "released" || state === "transferred") return present(state);
-  if (!pending && state === "stopped" && canArchiveExpiredPlan(p))
-    return present("ended", "无关联持仓或挂单 · 可归档");
+  if (!pending && state === "stopped" && canArchiveExpiredPlan(p)) return present("ended", "无关联持仓或挂单 · 可归档");
   if (s?.reason === "BROKER_ACTION_BLOCKED") return present("reconcile", "券商操作受阻 · 核对关联持仓或到期待撤挂单");
   if (Object.keys(review?.quantity_difference || {}).length || Object.keys(review?.protection_conflicts || {}).length)
     return present("positionConflict");
@@ -400,7 +546,8 @@ function legacyPresentation(p: Plan): Presentation {
     return present("renewal");
   if (state === "completed" || state === "expired") {
     if (w?.reason === "entry_cancelled") return present("withdrawn");
-    if (w?.reason === "entry_expired") return present("unfilled");
+    if (w?.reason === "entry_expired")
+      return w.ticket && !w.filled ? { ...present("withdrawn"), note: "到期撤单" } : present("ended");
     return present(state === "completed" ? "closed" : "ended", spec.title);
   }
   if (state === "draft" || (p.approved_version != null && p.approved_version !== p.version))

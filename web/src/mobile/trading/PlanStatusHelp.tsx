@@ -18,8 +18,8 @@ import MobileSheet from "../MobileSheet";
 import { HeaderIconButton } from "../components/HeaderIconButton";
 import { Button } from "../components/ui/button";
 import { displayTime } from "../displayTime";
-import { historyKey, ruleDefinitions, statuses, type StatusKey } from "./planStatus";
-import { planPresentation, versionNote } from "./planPresentation";
+import { withdrawalLabel, historyKey, ruleDefinitions, statuses, type StatusKey } from "./planStatus";
+import { draftDeadline, planPresentation, versionNote } from "./planPresentation";
 import type { Account, Plan } from "./trading";
 import type { PlanHistory } from "./PlanHistoryPanel";
 import "./plan-status.css";
@@ -69,11 +69,10 @@ function Glossary({ account, focus }: { account?: Account; focus?: StatusKey }) 
     account.plans.every((p) => p.workflow && Object.hasOwn(page.counts!, p.workflow.group)) &&
     new Set(account.plans.map((p) => p.id)).size === page.plans_total &&
     !Object.values(page.group_cursors ?? {}).some(Boolean);
-  if (complete)
-    for (const p of account.plans) {
-      const key = planPresentation(p).key;
-      if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
+  for (const p of account?.plans ?? []) {
+    const key = planPresentation(p).key;
+    if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
   return (
     <div className="oms-glossary">
       <div className="oms-flow">
@@ -93,7 +92,7 @@ function Glossary({ account, focus }: { account?: Account; focus?: StatusKey }) 
               .map((k) => (
                 <article key={k} ref={focus === k ? target : undefined} aria-current={focus === k || undefined}>
                   <StatusMark code={k} />
-                  {counts.has(k) && <small>当前账户 {counts.get(k)} 项</small>}
+                  {complete && counts.has(k) && <small>当前账户 {counts.get(k)} 项</small>}
                   <p>{statuses[k][3]}</p>
                   <p>{statuses[k][4]}</p>
                 </article>
@@ -161,7 +160,22 @@ export function useStatusExplanation({ plan, replay, cached }: { plan: Plan; rep
   const holding = w && w.positions > 0;
   const readOnly = w?.controls_enabled === false;
   const primary = w?.actions?.find((a) => a.action === w.primary_action);
-  const advice = revision && key === "managed" ? "请审阅待批准的修改。" : action;
+  const expiredChange = revision && (plan.spec.entry_deadline ?? draftDeadline(plan)) <= Date.now();
+  const advice =
+    key === "unknown" || key === "positionConflict" || key === "reconcile"
+      ? action
+      : readOnly && !ended
+        ? "查看计划详情和券商记录。"
+        : primary && !primary.available && primary.resolution === "reconcile"
+          ? "请先核对现有订单与指令回执。"
+          : primary && !primary.available && primary.reason === "account_disabled"
+            ? "请先检查账户交易权限。"
+            : expiredChange
+              ? "修改稿已过期，请调整期限后重新审阅。"
+              : revision && key === "managed"
+                ? "请审阅待批准的修改。"
+                : action;
+  const cancellation = key === "withdrawn" && withdrawalLabel(replay?.withdrawal_reason ?? w?.withdrawal_reason);
   const blocked = primary && !primary.available && primary.reason === "account_disabled";
   return {
     trigger: (
@@ -178,78 +192,82 @@ export function useStatusExplanation({ plan, replay, cached }: { plan: Plan; rep
         <CircleHelp size={16} aria-hidden="true" />
       </Button>
     ),
-    overlays: (<>
-      <MobileSheet
-        title={label}
-        open={open}
-        close={() => setOpen(false)}
-        onClosed={() => {
-          if (pending.current) {
-            setFocus(pending.current);
-            pending.current = undefined;
-          } else restore();
-        }}
-      >
-        <div className="oms-explanation">
-          <h3>这是什么意思？</h3>
-          <p>{meaning}</p>
-          <h3>当前计划</h3>
-          <div className="oms-facts">
-            {revision ? (
-              <strong>{revision}</strong>
-            ) : (
-              !ended && (
+    overlays: (
+      <>
+        <MobileSheet
+          title={label}
+          open={open}
+          close={() => setOpen(false)}
+          onClosed={() => {
+            if (pending.current) {
+              setFocus(pending.current);
+              pending.current = undefined;
+            } else restore();
+          }}
+        >
+          <div className="oms-explanation">
+            <h3>这是什么意思？</h3>
+            <p>{meaning}</p>
+            <h3>当前计划</h3>
+            <div className="oms-facts">
+              {revision ? (
+                <strong>{revision}</strong>
+              ) : (
+                !ended && (
+                  <span>
+                    {plan.spec.title} · v{w?.active_version ?? plan.approved_version ?? plan.version}
+                  </span>
+                )
+              )}
+              {w?.as_of && (
                 <span>
-                  {plan.spec.title} · v{w?.active_version ?? plan.approved_version ?? plan.version}
+                  {stale ? "上次记录" : "状态时间"} · {displayTime(w.as_of, true)}
                 </span>
-              )
-            )}
-            {w?.as_of && (
-              <span>
-                {stale ? "上次记录" : "状态时间"} · {displayTime(w.as_of, true)}
-              </span>
-            )}
-            {holding && (
-              <span>
-                持仓 {w.positions} 笔 · {w.remaining == null ? "余量待核对" : Number(w.remaining) + " 手"}
-              </span>
-            )}
-            {!!w?.pending && <span>挂单 {w.pending} 笔</span>}
-            {holding && (
-              <span>
-                券商止损 ·{" "}
-                {stale || w.protected == null ? "待核对" : "已确认 " + w.protected + "/" + w.positions + " 笔"}
-              </span>
-            )}
-            {!ended && view.detail !== advice && <span>{view.detail}</span>}
-            {!ended && view.note && <span>{view.note}</span>}
-            {ended && (
-              <span>
-                {plan.spec.title} · {label}
-              </span>
-            )}
+              )}
+              {holding && (
+                <span>
+                  持仓 {w.positions} 笔 · {w.remaining == null ? "余量待核对" : Number(w.remaining) + " 手"}
+                </span>
+              )}
+              {!!w?.pending && <span>挂单 {w.pending} 笔</span>}
+              {holding && (
+                <span>
+                  券商止损 ·{" "}
+                  {stale || w.protected == null ? "待核对" : "已确认 " + w.protected + "/" + w.positions + " 笔"}
+                </span>
+              )}
+              {!ended && view.detail !== advice && <span>{view.detail}</span>}
+              {!ended && view.note && <span>{view.note}</span>}
+              {cancellation && <span>{cancellation}</span>}
+              {ended && (
+                <span>
+                  {plan.spec.title} · {label}
+                </span>
+              )}
+            </div>
+            <h3>我需要做什么？</h3>
+            <p>{advice}</p>
+
+            {readOnly && !ended && <p>当前账户仅支持查看。</p>}
+            {blocked && <p>账户交易未开启，暂时不能启动或恢复。</p>}
+            {stale && !ended && <p>当前数据可能已过期，请刷新后核对。</p>}
+            <Button
+              variant="plain"
+              className="oms-more-help"
+              onClick={() => {
+                pending.current = key;
+                setOpen(false);
+              }}
+            >
+              查看全部状态说明
+              <ChevronRight aria-hidden="true" />
+            </Button>
           </div>
-          <h3>我需要做什么？</h3>
-          <p>{advice}</p>
-          {readOnly && !ended && <p>当前账户仅支持查看。</p>}
-          {blocked && <p>账户交易未开启，暂时不能启动或恢复。</p>}
-          {stale && !ended && <p>当前数据可能已过期，请刷新后核对。</p>}
-          <Button
-            variant="plain"
-            className="oms-more-help"
-            onClick={() => {
-              pending.current = key;
-              setOpen(false);
-            }}
-          >
-            查看全部状态说明
-            <ChevronRight aria-hidden="true" />
-          </Button>
-        </div>
-      </MobileSheet>
-      <MobileFullPage title="计划状态说明" open={!!focus} close={() => setFocus(undefined)} onClosed={restore}>
-        {focus && <Glossary focus={focus} />}
-      </MobileFullPage>
-    </>),
+        </MobileSheet>
+        <MobileFullPage title="计划状态说明" open={!!focus} close={() => setFocus(undefined)} onClosed={restore}>
+          {focus && <Glossary focus={focus} />}
+        </MobileFullPage>
+      </>
+    ),
   };
 }

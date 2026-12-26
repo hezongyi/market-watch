@@ -30,8 +30,25 @@ def matches_outcome(item, selected):
         return selected == "voided" and bool(item.get("voided"))
     code = item["outcome_code"]
     if selected == "unfilled":
-        return code in {"unfilled", "user_cancelled", "user_stopped", "withdrawn", "entry_refused"} or (
-            item.get("traded") is False and code not in {"released", "transferred", "closed"})
+        return code in {"unfilled", "user_cancelled", "user_stopped", "withdrawn", "entry_refused"}
     if selected == "cancelled":
         return code in {"user_stopped", "user_cancelled", "withdrawn"}
     return code == ("entry_refused" if selected == "rejected" else selected)
+
+def withdrawal_reason(payload, evidence, flags, version):
+    """Only attribute a confirmed cancellation to a matching ticket or explicit instruction."""
+    ticket = payload.get("ticket")
+    if payload.get("reason") == "user_cancelled":
+        return "manual"
+    if payload.get("reason") == "entry_expired":
+        return "deadline"
+    if not ticket:
+        return None
+    for fact in evidence:
+        if fact.get("ticket") != ticket or not fact.get("confirmed") or fact.get("filled") is not False:
+            continue
+        if fact.get("reason") == "entry_expired":
+            return "deadline"
+        if fact.get("reason") == "entry_cancelled" and version and flags.get("cancel_entry") == version:
+            return "manual"
+    return None

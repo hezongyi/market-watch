@@ -432,3 +432,35 @@ def test_workflow_and_history_keep_transfer_result_after_void():
     assert item["voided"] and item["outcome_code"] == "transferred" and item["outcome"] == "已作废"
     db.close()
     engine.dispose()
+
+
+def test_withdrawal_evidence_and_unknown_end():
+    from alerts.trading.plan_outcome import withdrawal_reason, matches_outcome
+    assert not matches_outcome(dict(outcome_code="ended", traded=False), "unfilled")
+    payload = {"ticket": "123", "entry_cancelled": True}
+    fact = dict(ticket="123", confirmed=True, filled=False, reason="entry_cancelled")
+    assert withdrawal_reason(payload, [fact], {}, 1) is None
+    assert withdrawal_reason(payload, [fact], {"cancel_entry": 2}, 1) is None
+    assert withdrawal_reason(payload, [fact], {"cancel_entry": 1}, 1) == "manual"
+    assert withdrawal_reason(payload, [dict(fact, reason="entry_expired")], {}, 1) == "deadline"
+    assert withdrawal_reason(payload, [dict(fact, ticket="999")], {"cancel_entry": 1}, 1) is None
+
+
+def test_deadline_withdrawal_survives_archival_in_history_and_workflow():
+    from alerts.trading.workflow import read
+    engine, db, account = setup_db()
+    row = plan(db, account, "cancelled-entry")
+    row.state = "expired"
+    db.add(m.ConditionState(plan_id=row.id, version=1, step_id="entry",
+                            evidence=dict(ticket="7", reason="entry_expired", confirmed=True, filled=False)))
+    db.add(m.Event(account_id=account.id, source_key="cancelled", plan_id=row.id,
+                   kind="plan_expired", observed_at=1770000000000, payload={"entry_cancelled": True, "ticket": "7"}))
+    db.flush()
+    assert read(db, account, row.id)[0]["workflow"]["withdrawal_reason"] == "deadline"
+    row.state = "archived"
+    db.add(m.Event(account_id=account.id, source_key="archive", plan_id=row.id,
+                   kind="plan_archived", observed_at=1770000001000, payload={}))
+    db.flush()
+    item, = history(db, account, PlanHistoryQuery(account_id=account.id, outcome="cancelled"))["items"]
+    assert item["withdrawal_reason"] == "deadline"
+    engine.dispose()

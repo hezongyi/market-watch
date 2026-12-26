@@ -9,7 +9,7 @@ from ..storage import Preference, now_ms
 from . import models as m
 from .domain import ACTIVE, FRESH_MS, digest, fail
 from .entry_signal import summary
-from .plan_outcome import outcome_code
+from .plan_outcome import outcome_code, withdrawal_reason
 
 END = {"completed", "expired", "released", "transferred", "archived"}
 END_EVENTS = (
@@ -362,6 +362,7 @@ def read(db, acct, only=None):
         owned[pid].append(pos)
     ended = {}
     outcomes = {}
+    withdrawals = {}
     results = {}
     transfers = defaultdict(list)
     releases = defaultdict(list)
@@ -380,6 +381,8 @@ def read(db, acct, only=None):
             releases[pid].extend((payload or {}).get("items") or [])
         if kind != "plan_stopped":
             results[pid] = outcome_code(kind, payload or {})
+            if results[pid] == "withdrawn":
+                withdrawals[pid] = payload or {}
         if kind == "plan_expired" and (payload or {}).get("reason") in (
             "user_stopped",
             "user_cancelled",
@@ -485,6 +488,9 @@ def read(db, acct, only=None):
             plan_id=pid,
             group=group,
             outcome_code=results.get(pid) if group == "ended" else None,
+            withdrawal_reason=withdrawal_reason(
+                withdrawals[pid], facts[pid].values(), flags, p.approved_version
+            ) if group == "ended" and results.get(pid) == "withdrawn" else None,
             transfer_targets=sorted({t["to_plan"] for t in transfers[pid] if t.get("to_plan")})
             if group == "ended" and results.get(pid) == "transferred" else [],
             position_conflict=conflict,

@@ -13,7 +13,7 @@ import "./plan-history.css";
 export type LinkedOrder = {position_id?:string;group_id?:string;open_price?:string;tax?:string|null;id:string; account_id:string; kind:string; sources:string[]; ticket:string; symbol:string; side?:string; lots?:string; opened?:string; ended?:string;
   profit?:string|null; reported_profit?:string|null; net?:string|null; net_complete?:boolean; commission?:string|null; swap?:string|null; close_price?:string|null};
 export type PlanHistory = {positions?:ReplayPosition[];relation?:string;plan_id:string; state:string; title:string; started:string|null; ended:string|null; archived_at?:string|null; last_close_at?:string|null; symbol:string|null;
-  order_count:number; net:string|null; net_complete:boolean; outcome?:string; outcome_code?:string; voided?:boolean; traded?:boolean; orders:LinkedOrder[]};
+  order_count:number; net:string|null; net_complete:boolean; outcome?:string; outcome_code?:string; withdrawal_reason?:string|null; voided?:boolean; traded?:boolean; orders:LinkedOrder[]};
 type Result = {net?:string|null;net_complete?:boolean;realized_count?:number;items:PlanHistory[]; next_cursor:number|null; time_basis:string; summary_scope:string;
   coverage:{closed_orders:number;linked_orders:number;unlinked_orders:number;ambiguous_orders:number;plans_with_linked_orders:number}};
 
