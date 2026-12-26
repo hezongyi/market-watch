@@ -357,3 +357,73 @@ def test_fill_boundaries():
         engine.fill_violation(p, dict(order, order_type="sell_stop"), "1.065")
         == "opening_reward_below_minimum"
     )
+
+
+def test_file_terminal_guard(tmp_path):
+    import json
+
+    from adapters.mt4.agent.files import FileTerminal, PreconditionChanged
+
+    identity = dict(
+        environment="demo", broker="mock", server="local", login="999", terminal_id="test"
+    )
+    terminal = FileTerminal(tmp_path, identity)
+    snap = dict(
+        identity=identity,
+        orders=[],
+        ticket_identity_v1=True,
+        pending_fill_identity_v1=True,
+        opening_tapes={"EURUSD": tape([3, 4])},
+    )
+    (tmp_path / "snapshot.json").write_text(json.dumps(snap))
+    assert terminal.snapshot()["opening_agent_v2"]
+    guard = dict(epoch="mock", cursor=2, branch="market", price="1.067", limit="1.066")
+    frame = dict(
+        identity=identity,
+        command_id="test",
+        intent_hash="digest",
+        generation=1,
+        expires_at=START + 300000,
+        max_account_risk_usd="10",
+        opening_guard=guard,
+        payload=dict(
+            action="open",
+            symbol="EURUSD",
+            order_type="sell",
+            price="1.0666",
+            lots="0.01",
+            sl="1.072",
+            max_spread=".0003",
+            max_deviation=".0001",
+            rule_version="1",
+            max_loss_usd="10",
+        ),
+    )
+    command = tmp_path / "command.tsv"
+    for replacement in (dict(epoch="changed"), dict(cursor=3)):
+        with pytest.raises(PreconditionChanged):
+            terminal.execute(dict(frame, opening_guard={**guard, **replacement}))
+        assert not command.exists()
+    terminal.execute(frame)
+    fields = command.read_text().strip().split("\t")
+    assert len(fields) == 34 and fields[27:] == ["0", "mock", "2", "market", "1.067", "1.066", "0"]
+    terminal.lock.close()
+
+
+@pytest.mark.parametrize(
+    "distance,maximum,minutes", [("0.15", "0.4", 3), ("0.2", "0.5", 5), ("0.25", "0.6", 7)]
+)
+def test_neighbouring_parameters(distance, maximum, minutes):
+    p, _ = sample(choice=dict(COMBO, distance=distance, maximum=maximum))
+    p["window"] = START + minutes * 60000
+    for x, branch in [
+        (D(distance) * 50 - 1, "market"),
+        (D(distance) * 50 + 1, "retest"),
+        (D(maximum) * 50 + 1, "skip"),
+    ]:
+        t = tape([x, x])
+        state = engine.replay(p, {}, t, START + 10, SPREAD)
+        assert state.get("terminal", state.get("branch")) == branch
+        t["ticks"][1][0] = p["window"]
+        state = engine.replay(p, {}, t, p["window"], SPREAD, p["window"])
+        assert state.get("terminal") in {"skip", "review"}

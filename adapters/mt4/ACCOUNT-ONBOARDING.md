@@ -109,3 +109,11 @@ docker exec -it mw-dev-api-1 python -m alerts.trading.admin enable-demo \
 ## 可选的独立 Demo 行情入口
 
 已配置的开发实例可按[独立值守手册](../../docs/runbooks/oms-market-data-v3.md)准备 Demo 行情。先核对账户身份、当前路由和品种白名单。单独接入不改变交易授权。新旧入口互斥，旧连接需自然退出。普通账户仍使用原入口。安装支持历史补数的 EA 时同时核对 MinuteHistory.mqh、QuoteClock.mqh、Agent 的 minutes.py 和协议能力，先在独立模拟安装目录编译、验证，禁止覆盖实盘目录。历史补数失败时保留缺失记录，不可通过复制其他账户的分钟或放宽时效恢复值守。
+
+### 首次开市策略（可选，默认关闭）
+
+1. 核对账户、环境、券商合约和自建行情修订。日历需要经过核实的交易时段、节假日、提前收盘和夏令时范围。不得从最近一根 K 线推算开市时间。
+2. 在隔离 Demo 目录将 EA 1.109 与同版本所有 mqh（含 OpeningTape.mqh）一起编译，匹配同版本文件代理。先部署支持 workflow 5 的 API、网关和值守端。未经验证保留两个输入为 false。
+3. 仅当前图表品种可验证 OnTick。启用 EnableOpeningObservations 前确认原生到期及回执、服务器时钟、开市前连接和上一时段双边报价。在隔离环境查验 opening_agent_v2、epoch、sequence、128 条环形缓冲的断档检测和重连。不能把其他品种的轮询当逐笔记录。
+4. VerifiedOpeningDeviation 还要求 INSTANT 执行模式和券商偏离上限实测。未验证禁止启用。先验证原价、撤单抢成交和过期，再逐项放开回踩和市价策略。
+5. 回退时先停止新策略审批及新增入场，逐单核对已派未决和挂单。保留新版对账、撤单和持仓保护直到存量结束，再回退组件。不要直接用旧 worker 接管新策略。
