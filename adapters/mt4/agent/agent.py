@@ -15,7 +15,7 @@ from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidStatu
 from websockets.sync.client import connect
 
 from . import minutes
-from .files import FileTerminal, PreconditionChanged
+from .files import FileTerminal, PreconditionChanged, broker_sessions
 from .journal import Journal
 from .reconcile import recover
 
@@ -46,6 +46,8 @@ def run(config):
                         sequence += 1
                         snap["sequence"] = sequence
                         envelope = {"type": "snapshot", "body": snap}
+                        if sessions := broker_sessions(terminal, snap.get("captured_at", 0)):
+                            envelope["sessions"] = sessions
                         if recover_m1:
                             envelope["recover_m1"] = pending is None
                         ws.send(json.dumps(envelope))

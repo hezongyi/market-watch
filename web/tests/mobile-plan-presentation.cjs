@@ -5,11 +5,17 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const source = fs.readFileSync('src/mobile/trading/planPresentation.ts','utf8');
 const api = {};
+const status={};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/mobile/trading/planStatus.ts','utf8'),
+  {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports:status});
 vm.runInNewContext(ts.transpileModule(source, {compilerOptions:{
   module:ts.ModuleKind.CommonJS, target:ts.ScriptTarget.ES2022,
 }}).outputText, {exports:api,require(name){
+  if(name==='./planStatus')return status;
+  if(name==='./opening'){const exports={};vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/mobile/trading/opening.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports});return exports;}
+  if(name==='../displayTime')return {displayTime:String};
   assert.equal(name,'./trading');
-  return {actions:{open:'入场'},planPhases:{},watchPhase:()=>''};
+  return {actions:{open:'入场',close:'平仓'},planPhases:{},watchPhase:()=>''};
 }});
 const intent={symbol:'EURUSD',action:'open',order_type:'sell'};
 const step={id:'entry',intent};
@@ -23,8 +29,8 @@ assert.equal(show({}).single,true);
 assert.equal(show({}).group,'attention');
 assert.equal(show({state:'expired'}).label,'管理已到期');
 assert.equal(show({broker_review:undefined}).single,false);
-assert.equal(show({commands:[]}).label,'待启用');
-assert.equal(show({version:2}).label,'待批准');
+assert.equal(show({commands:[]}).label,'待启动');
+assert.equal(show({version:2}).label,'修改待批准');
 assert.equal(show({commands:[fill,{...fill,state:'unknown'}]}).tone,'unknown');
 assert.equal(show({commands:[fill,{...fill,state:'executing'}]}).label,'等待回执');
 for (const facts of [
@@ -56,7 +62,7 @@ assert.equal(show({workflow:{...managed,next:[guard,{...guard,reference:'second'
   '2 笔分别到 1R 后保本');
 const reapproval=show({workflow:{group:'processing',phase:'reapproval'}});
 assert.equal(reapproval.group,'attention');
-assert.equal(reapproval.label,'已撤单 · 待重审');
+assert.equal(reapproval.label,'待重新审阅');
 assert.match(reapproval.detail,/重新审阅/);
 const close={count:1,reference:'first',action:'close',close_remaining:true,remaining:'0.1',
   condition:{source:'mt4_exit_v1',kind:'at_or_below',threshold:'1.04000'}};
@@ -66,3 +72,74 @@ assert.equal(managedSummary(close,second),'到 1.04000 或以下，平清 2 笔�
 assert.match(managedSummary(close,{...second,reason:'blocked'}),/平清 1 笔，共 0.1 手/);
 assert.match(managedSummary(close,{...second,remaining:null}),/余量待核对/);
 assert.match(managedSummary(guard,close),/1R/);
+const active={state:"active",approved_version:1,version:1,commands:[],broker_review:undefined};
+function present(phase,group,patch={},extra={}){
+ return show({...active,workflow:{phase,group,positions:0,next:[],pending:0,reason_code:phase,...patch},...extra});
+}
+for(const [phase,label] of Object.entries({observing:"等待入场",managed:"管理持仓",queued:"指令待发送",receipt:"等待回执",pending:"已挂单"})){
+ const view=present(phase,"watching",{reason_code:"QUOTE_STALE"});
+ assert.equal(view.label,label);
+ assert.equal(view.note,"等待有效报价");
+}
+for(const [phase,label] of Object.entries({reconcile:"待核对",paused:"入场已暂停",renewal:"管理已到期",rejected:"入场被拒",
+ stopped:"管理已停止",candidate:"修改待批准",unmanaged:"待安排管理",reapproval:"待重新审阅",start:"待启动",
+ unknown:"回执待核对",review:"待批准",unbound:"待加入持仓",quality_review:"行情待核验"})){
+ assert.equal(present(phase,"processing").label,label);
+}
+const ongoing={positions:1,remaining:"0.08",managing:true,running:true,active_version:1,next:[guard],candidate_version:2};
+assert.equal(present('candidate','processing',ongoing,{version:2}).group,'attention');
+assert.equal(present('candidate','processing',ongoing,{version:2}).label,'管理持仓');
+assert.equal(present('candidate','processing',{...ongoing,running:false},{version:2}).label,'修改待批准');
+assert.match(api.versionNote({...active,version:2,spec,workflow:ongoing}),/v2 待批准 · v1 仍在管理/);
+assert.equal(api.versionNote({...active,version:2,spec,workflow:{...ongoing,candidate_version:null}}),undefined);
+assert.equal(present('receipt','watching',ongoing).label,'管理持仓');
+assert.equal(present('receipt','watching',{pending:1,in_flight:['x']},{commands:[{id:'x',state:'executing',payload:{action:'cancel'}}]}).label,'已挂单');
+assert.equal(present('unknown','processing',ongoing).label,'回执待核对');
+assert.equal(present('reconcile','processing',{position_conflict:true}).label,'持仓待核对');
+assert.equal(present('future','unexpected').group,'attention');
+assert.equal(present('future','watching').label,'待核对');
+assert.equal(present('observing','watching',{quality:{message:"正在补查"}}).label,'等待入场');
+assert.equal(present('review','processing',{}, {state:'draft',approved_version:null,spec:{...spec,entry_draft_v1:{}}}).label,'草稿');
+assert.equal(present('review','processing',{}, {state:'draft',approved_version:null,spec:expired}).label,'草稿已过期');
+for(const [code,label] of Object.entries({closed:"已平仓",unfilled:"到期未成交",withdrawn:"已撤单",user_stopped:"主动停止",
+ user_cancelled:"已取消",entry_refused:"券商拒绝",released:"已解除托管",transferred:"已转交",ended:"已结束"})){
+ const record={outcome_code:code,quality:{message:"行情待核验"}};
+ assert.equal(present("expired","ended",record).label,label);
+ assert.equal(status.historyLabel(record),label);
+}
+assert.equal(status.historyLabel({outcome:"已解除管理"}),"已解除托管");
+assert.equal(status.historyLabel({outcome_code:"closed",voided:true}),"已平仓 · 已作废");
+assert.equal(status.ruleLabels.succeeded,"已执行");
+assert.equal(status.ruleLabels.completed,"已完成");
+console.log("Workflow labels, evidence, concurrent instructions, versions and history passed.");
+
+// Same plan across a weekend and a recovery, without manufacturing an execution.
+for(const [reason,note] of [["MARKET_CLOSED","等待开市"],["QUOTE_STALE","等待有效报价"],["SPREAD_LIMIT","等待点差回落"],["observing",undefined]]){
+ const result=present("observing","watching",{reason_code:reason});
+ assert.equal(result.label,"等待入场");
+ if(note)assert(result.note.includes(note));else assert.equal(result.note,undefined);
+}
+const batch={...ongoing,in_flight:["a","b","c"]};
+const commands=["a","b","c"].map((id,i)=>({id,state:i===2?"accepted":"executing",payload:{action:i===2?"open":"close"}}));
+const waiting=present("receipt","watching",batch,{commands});
+assert.match(waiting.detail,/2 笔平仓 · 等待回执；加仓 · 指令待发送/);
+assert.equal(present("unknown","processing",batch,{commands}).key,"unknown");
+const daily={step_id:"a",rule_id:"ra",module:"add",action:"open",condition:{scale:{daily:"limit",fraction:"0.5"}}};
+const repeat={...daily,rule_id:"rb",step_id:"b",condition:{scale:{repeat:"H4"}}};
+assert.match(managedSummary(daily,repeat),/每日实体回撤.*H4 回撤反转/);
+const scoped={...ongoing,next:[daily,repeat],add_rules:{ra:"pause_add"}};
+const pausedRule=present("managed","watching",scoped);
+assert.equal(pausedRule.detail,"H4 回撤反转收盘确认后加仓");
+assert.match(pausedRule.note,/1 条加仓规则已暂停/);
+const currentScale={id:"a",rule_id:"ra"};
+const ongoingPlan={...active,workflow:scoped,conditions:[{step_id:"a",version:1,evidence:{status:"observing",last_result:{reason:"FILLED"}}}]};
+assert.equal(api.scaleStatus(ongoingPlan,currentScale),"已暂停");
+assert.equal(api.scaleStatus({...ongoingPlan,workflow:ongoing},currentScale),"等待触发");
+assert.equal(api.scaleStatus({...ongoingPlan,conditions:[{step_id:"a",version:1,evidence:{status:"needs_review"}}]},currentScale),"待核对");
+assert.match(managedSummary({...close,close_remaining:false,fraction:"1/3"}),/平原仓 1\/3/);
+assert.match(managedSummary({...guard,condition:{managed_exit:{protection:{mode:"distance",start:"immediate",distance:"0.002"}}}}),/跟踪价差 0.002/);
+assert.match(managedSummary({...close,condition:{managed_exit:{candle:{timeframe:"D1"},boundary:{basis:"trend",confirmation:"close",direction:"above"}}}}),/D1 趋势线 向上 收盘确认 · 平余仓/);
+assert.match(api.versionNote({...active,version:2,spec:{...spec,entry_deadline:1},workflow:ongoing}),/草稿已过期.*仍在管理/);
+assert.equal(status.historyLabel({outcome_code:"withdrawn",withdrawal_reason:"manual"}),"已撤单 · 主动撤单");
+assert.equal(status.historyLabel({outcome_code:"withdrawn",withdrawal_reason:"deadline",voided:true}),"已撤单 · 到期撤单 · 已作废");
+console.log("Market recovery, scoped scale controls, mixed receipts, exit summaries and withdrawal reasons passed.");

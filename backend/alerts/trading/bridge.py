@@ -38,7 +38,7 @@ def fence(acct, generation):
         fail("STALE_EXECUTOR", "Executor generation has been superseded")
 
 
-def sync(db, acct, generation, snapshot):
+def sync(db, acct, generation, snapshot, *, sessions=None):
     fence(acct, generation)
     if any(acct.identity.get(k) != v for k, v in snapshot.identity.model_dump().items()):
         fail("IDENTITY_MISMATCH", "Broker/server/login/environment/currency/terminal must match binding")
@@ -47,6 +47,12 @@ def sync(db, acct, generation, snapshot):
     if not 0 <= now_ms() - snapshot.captured_at <= 15_000:
         fail("SNAPSHOT_STALE", "Snapshot capture time must be recent UTC")
     incoming = snapshot.model_dump(mode="json", exclude_none=False)
+    from . import broker_sessions
+    broker_sessions.sync(db, acct, incoming, sessions)
+    broker_sessions.carry_halts(acct,incoming)
+    if acct.snapshot.get("opening_fee_rates"):
+        incoming["opening_fee_rates"]=acct.snapshot["opening_fee_rates"]
+    broker_sessions.retain_quotes(acct,incoming,generation)
     # Pydantic defaults serve old UI readers, but missing fees are not zero.
     for collection in ("orders", "history"):
         for raw, order in zip(getattr(snapshot, collection), incoming[collection], strict=True):
@@ -69,7 +75,7 @@ def sync(db, acct, generation, snapshot):
     # Floating profit changes every tick. Reconcile only structural/snapshot coverage changes.
     def inventory(snap):
         return [(o["ticket"], o.get("open_time") or o["broker_time"], o.get("comment"),
-                 o["status"], o["lots"], o["sl"], o["tp"], o["open_price"], o.get("expiration"))
+                 o["status"], o["lots"], o["sl"], o["tp"], o["open_price"], o.get("expiration"),o.get("commission"))
                 for o in snap.get("orders", [])]
 
     receipt_pending = acct.snapshot.get("reconcile_next_snapshot")
@@ -191,6 +197,11 @@ def recheck_entry(db, acct, cmd, rev):
         if any(s.module == "add" and s.id == cmd.step_id for s in spec.steps):
             return
     at = now_ms()
+    if spec.opening_policy and cmd.step_id == spec.steps[0].id:
+        from .entry_preparation import prepared
+        from .opening_execution import adjust_dispatch
+        plan = db.get(m.Plan, cmd.plan_id)
+        adjust_dispatch(db, acct, plan, spec, prepared(db,plan), cmd, at)
     if (spec.schema_version == 2 and not spec.split_entry and spec.steps and spec.steps[0].module == "entry"
             and not spec.steps[0].condition.capture and cmd.step_id == spec.steps[0].id
             and cmd.payload.get("order_type") in {"buy_limit", "buy_stop", "sell_limit", "sell_stop"}):
@@ -332,6 +343,12 @@ def dispatch(db, acct, generation):
             from .entry_quality import dispatch_limit
             cmd.expires_at=dispatch_limit(db,acct,cmd,rev,now_ms())
     except CapabilityError as error:
+        if preparation and error.code == "OPENING_ENDED":
+            from .opening_execution import finish
+            from .schemas import PlanSpec
+            cmd.state, cmd.result, cmd.updated_at = "expired", error.result(), now_ms()
+            finish(db, plan, acct, PlanSpec.model_validate(rev.spec), preparation.value["opening"])
+            return None
         if preparation and error.code in {"CAPTURE_TRIGGERED", "CAPTURE_REQUOTE"}:
             cmd.state, cmd.result, cmd.updated_at = "expired", error.result(), now_ms()
             event(db, acct, "command_expired", error.result(), command_id=cmd.id, plan_id=cmd.plan_id)
@@ -344,15 +361,39 @@ def dispatch(db, acct, generation):
         cmd.result = error.result()
         event(db, acct, "command_rejected", error.result(), command_id=cmd.id, plan_id=cmd.plan_id)
         return None
+    opening = (rev.spec.get("opening_policy_v3") or rev.spec.get("opening_policy_v2"))
+    guard = None
+    if opening and cmd.step_id == rev.spec["steps"][0]["id"] and preparation:
+        state = preparation.value.get("opening", {})
+        if opening.get("clock"):
+            cmd.expires_at = min(cmd.expires_at, opening["deadline"])
+        if not state.get("ordinary"):
+            if opening.get("clock"):
+                if not state.get("window") or state.get("terminal"):
+                    return None
+                opening={**opening,"window":state["window"]}
+            if now_ms() >= opening["window"]:
+                return None
+            cmd.expires_at = min(cmd.expires_at, opening["window"])
+            guard = dict(epoch=state["epoch"], cursor=state["cursor"], branch=state.get("branch","original"),
+                         price=opening["price"], limit=opening["limit"], boundary=opening["boundary"])
     dispatched_at = now_ms()
     if dispatched_at >= cmd.expires_at:
         cmd.state, cmd.updated_at = "expired", dispatched_at
         return None
     if preparation:
         cmd.expires_at = min(cmd.expires_at, dispatched_at + 30_000)
+    if guard:
+        preparation.value = {**preparation.value, "opening_dispatch":guard}
+        event(db, acct, "opening_dispatch", {**guard, "quote":state["last"], "payload":cmd.payload,
+              "spread":format(Decimal(state["last"][2])-Decimal(state["last"][1]),"f"),
+              "peak":state.get("peak"),"window":opening["window"],"until":cmd.payload.get("pending_until"),
+              "lots":cmd.payload["lots"],"order_type":cmd.payload["order_type"],"price":cmd.payload["price"],
+              "worst_risk":preparation.value.get("opening_budget",{}).get("worst_risk")},
+              plan_id=plan.id, command_id=cmd.id)
     cmd.state, cmd.generation, cmd.updated_at = "dispatched", generation, dispatched_at
     event(db, acct, "command_dispatched", {"generation": generation}, command_id=cmd.id, plan_id=cmd.plan_id)
-    return {"type": "command", "command_id": cmd.id, "request_id": cmd.request_id,
+    return {"type": "command", **({"opening_guard":guard} if guard else {}), "command_id": cmd.id, "request_id": cmd.request_id,
             "intent_hash": digest(cmd.payload), "generation": generation, "identity": acct.identity,
             "expires_at": cmd.expires_at, "max_account_risk_usd": rev.spec["max_account_risk_usd"], "payload": cmd.payload}
 
@@ -381,6 +422,11 @@ def receipt(db, acct, generation, body):
         # Explicit result query must return durable terminal journal + broker facts.
         if not recovered:
             return
+    if body.state=="rejected" and body.evidence.get("reason")=="MT4 error 132":
+        symbol=cmd.payload["symbol"]
+        acct.snapshot={**acct.snapshot,"broker_halts":{**acct.snapshot.get("broker_halts",{}),
+                       symbol:{"at":now_ms(),"command":cmd.id}}}
+        event(db,acct,"broker_market_closed",{"symbol":symbol},command_id=cmd.id,plan_id=cmd.plan_id)
     if body.state == "succeeded" and not body.evidence.get("broker_verified"):
         fail("INVALID_RECEIPT", "Success requires broker-verified facts")
     if body.state == "succeeded":
@@ -450,7 +496,13 @@ def receipt(db, acct, generation, body):
                 if (expiry_delta is None or not 0 <= expiry_delta < 60_000) and not minute_early(
                         acct.identity, expected_expiration, fact.expiration):
                     violations.append("pending_expiration_mismatch")
-            if fact.order_type != cmd.payload["order_type"] or D(fact.lots) != D(cmd.payload["lots"]):
+            from .reconciliation import pending_fill_matches
+            immediate_fill = bool(cmd.payload.get("pending_until") and fact.status=="position"
+                and fact.order_type==cmd.payload["order_type"].split("_")[0]
+                and pending_fill_matches(fact.model_dump(),cmd.id)
+                and (origin := db.get(m.Revision,(cmd.plan_id,cmd.version)))
+                and (origin.spec.get("opening_policy_v3") or origin.spec.get("opening_policy_v2")))
+            if (fact.order_type != cmd.payload["order_type"] and not immediate_fill) or D(fact.lots) != D(cmd.payload["lots"]):
                 violations.append("opening_quantity_or_direction_changed")
             if D(fact.sl) <= 0:
                 violations.append("initial_protection_missing")
@@ -459,7 +511,14 @@ def receipt(db, acct, generation, body):
             if D(fact.tp) != D(cmd.payload.get("tp", "0")):
                 violations.append("initial_tp_changed")
             market = cmd.payload["order_type"] in {"buy", "sell"}
-            if abs(D(fact.open_price) - D(cmd.payload["price"])) > (D(cmd.payload["max_deviation"]) if market else D(0)):
+            if fact.status == "position" and cmd.plan_id:
+                revision = db.get(m.Revision, (cmd.plan_id, cmd.version))
+                if revision and (revision.spec.get("opening_policy_v3") or revision.spec.get("opening_policy_v2")) and cmd.step_id == revision.spec["steps"][0]["id"]:
+                    from .opening_execution import fill_violation
+                    violation = fill_violation((revision.spec.get("opening_policy_v3") or revision.spec.get("opening_policy_v2")), cmd.payload, fact.open_price)
+                    if violation:
+                        violations.append(violation)
+            if not immediate_fill and abs(D(fact.open_price) - D(cmd.payload["price"])) > (D(cmd.payload["max_deviation"]) if market else D(0)):
                 violations.append("opening_price_outside_approved_limit")
             rule = next((r for r in acct.snapshot.get("instruments", []) if r["symbol"] == fact.symbol), None)
             if not rule:
@@ -475,6 +534,10 @@ def receipt(db, acct, generation, body):
                 if rate is not None:
                     risk = max(D(0), (D(fact.open_price) - D(fact.sl)) * (1 if fact.order_type.startswith("buy") else -1))
                     risk = risk / D(rule["tick_size"]) * D(fact.lots) * rate
+                    revision = db.get(m.Revision,(cmd.plan_id,cmd.version))
+                    if (revision.spec.get("opening_policy_v3") or revision.spec.get("opening_policy_v2")) and revision.spec["steps"][0]["id"]==cmd.step_id:
+                        from .opening_policy import fee_usd
+                        risk+=fee_usd(acct,(revision.spec.get("opening_policy_v3") or revision.spec.get("opening_policy_v2")),fact.lots,now_ms(),fact.commission)
                     if risk > D(cmd.payload["max_loss_usd"]):
                         violations.append("filled_risk_outside_approved_limit")
                     total = risk
@@ -487,7 +550,9 @@ def receipt(db, acct, generation, body):
                             violations.append("filled_account_risk_unknown")
                             break
                         try:
+                            from .money import reserved_fee
                             other_tick = usd_tick_value(acct, contract, now_ms())
+                            total += reserved_fee(acct,other,now_ms())
                         except CapabilityError:
                             violations.append("filled_account_risk_unknown")
                             break

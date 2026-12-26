@@ -1,8 +1,10 @@
+import {ruleLabels} from "./planStatus";
 import { useState, type CSSProperties } from "react";
 import { CircleCheck, Clock3, BookOpen, ChevronRight, History, LogIn, LogOut, Layers, ShieldCheck } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { createPortal } from "react-dom";
-import { managedAction } from "./planPresentation";
+import { managedAction, scaleStatus, planPresentation } from "./planPresentation";
+import { scaleReason } from "./ScalePolicyEditor";
 import { ScaleSummary } from "./ScaleSummary";
 import MobileSelect from "../MobileSelect";
 import { displayTime } from "../displayTime";
@@ -16,8 +18,9 @@ import "./plan-overview.css";
 const modules = [
   ["entry","入场",LogIn],["protection","保护",ShieldCheck],["add","加仓",Layers],["exit","平仓",LogOut],
 ] as const;
-const labels:Record<string,string> = {...phases,completed:"已完成",waiting:"等待中",paused:"已暂停",
-  queued:"排队中",skipped:"仓位已平 · 未触发",deferred:"等待前置",stale:"报价过期",unverified:"待核对",interrupted:"已中断"};
+const labels:Record<string,string> = {...phases,...ruleLabels,
+  queued:"执行中",accepted:"执行中",dispatched:"等待回执",executing:"等待回执",
+  unknown:"待核对",stale:"等待有效报价"};
 function status(rule:RuleFact) {
   if(rule.quantity_issue)return "手数待核对";
   if(rule.reason==="MANUAL_REDUCTION")return "手工减仓已停用";
@@ -142,8 +145,9 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
   const rules = plan.rules ?? [];
   const eligible = rules.filter(r => r.ticket && orders.some(o => o.ticket === r.ticket));
   const pending = waitingRules(plan);
-  const common = managedAction(plan);
-  const next = pending.length === 1 ? pending[0] : undefined;
+  const inFlight = ["queued","receipt"].includes(plan.workflow?.phase ?? "");
+  const common = inFlight ? planPresentation(plan).detail : managedAction(plan);
+  const next = !inFlight && pending.length === 1 ? pending[0] : undefined;
   const ticket=orders.find(o=>o.ticket===selected)?.ticket??next?.ticket??orders[0].ticket;
   const current=orders.find(o=>o.ticket===ticket)!;
   const rows=eligible.filter(r=>r.ticket===ticket);
@@ -158,7 +162,7 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
   const reveal=(r:RuleFact)=>navigate("rule", ruleQuery(r));
   return <div className="oms-overview">
     {!rulesOnly && <section className="hero" aria-label="计划状态">
-      {plan.state==="paused_entries" && <div className="pause-note">已暂停新增入场 · 已有持仓的管理规则继续有效</div>}
+      {plan.state==="paused_entries" && <div className="pause-note">入场已暂停 · 已有持仓的管理规则继续有效</div>}
       {onAdd ? <div className="focus">
         <span className="spread"><span className="trade-gain">入场已完成</span><small>MT4 已确认</small></span>
         <strong className="focusTitle">仅券商止损</strong>
@@ -181,7 +185,7 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
         <span className="kicker">{cached?"上次记录":"下一步"}</span>
         <span className="focusTitle">{common || ruleAction(pending[0], plan)}<ChevronRight size={19}/></span>
         <small>{common ? "查看各笔持仓与触发条件" : ruleCondition(pending[0])+" · 查看全部规则"}</small>
-      </button> : <div className="focus"><strong>{plan.supervision?.next_action || plan.watch?.next || "查看当前持仓"}</strong></div>}
+      </button> : <div className="focus"><strong>{common || plan.supervision?.next_action || plan.watch?.next || "查看当前持仓"}</strong></div>}
       <button className="metrics" type="button" onClick={()=>navigate("positions")}>
         <span><small>管理持仓</small><strong>{orders.length} 笔 · {displayDecimal(totalLots.toFixed(10),2)} 手</strong></span>
         <span><small>{cached?"快照止损":"有效止损"}</small><strong>{orders.length>1?"逐笔查看":Number(current.sl)>0?ticketPrice(current.sl):"未设置"}</strong></span>
@@ -198,7 +202,8 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
         const items=rows.filter(r=>(r.defensive ? "protection" : r.module)===key);
         const rule=items.find(r=>r.state==="waiting")??items[0];
         const entry=key==="entry";
-        const hasScale=key==="add" && scaleSteps(plan,ticket).length>0;
+        const scales=key==="add" ? scaleSteps(plan,ticket) : [];
+        const scaleLabels=[...new Set(scales.map(s=>scaleStatus(plan,s)))];
         const identity = plan.managed_positions?.find(item => item.ticket === ticket);
         const external = identity?.source_plan_id === null;
         const sourceLabel = external ? "已接管" : identity?.source_plan_id && identity.source_plan_id !== plan.id ? "来源计划成交" : "已成交";
@@ -214,7 +219,7 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
         return <div className="rule" key={key}>
           <button className="row" type="button" data-tone={entry||["succeeded","completed"].includes(rule?.state)?"done":rule?.state} onClick={openRule}>
             <Icon size={19}/><span><b>{title}</b>{hint&&<small>{hint}</small>}</span>
-            <span className="rowVal">{entry?sourceLabel:rule?status(rule):hasScale?"已设置":"未设置"}</span><ChevronRight size={16}/>
+            <span className="rowVal">{entry?sourceLabel:rule?status(rule):scaleLabels.length?(scaleLabels.length===1?scaleLabels[0]:"查看各规则"):"未设置"}</span><ChevronRight size={16}/>
           </button>
         </div>;
       })}
@@ -308,7 +313,12 @@ export function PlanRuleDetail({ plan, params, navigate, footer, openOrder, disa
     {order && entry && origin===plan.id && plan.approved_entry_summary && <section>
       <h3>入场依据</h3><dl>{fact("参考条件",plan.approved_entry_summary.basis)}{fact("触发方式",plan.approved_entry_summary.trigger)}</dl>
     </section>}
-    {scale?.map(item=><ScaleSummary key={item.id} step={item}/>)}
+    {scale?.map(item=>{
+      const last=plan.conditions?.find(c=>c.version===plan.approved_version && c.step_id===item.id)?.evidence.last_result;
+      return <div key={item.id}><strong>加仓 · {scaleStatus(plan,item)}</strong>
+        {last && <p>上次执行 · {scaleReason(last.reason)} · {displayTime(last.at,true)}</p>}
+        <ScaleSummary step={item}/></div>;
+    })}
     {rules.map(rule => <section key={rule.step_id + ":" + (rule.position_id || rule.ticket)}>
       <h3>{["completed","succeeded"].includes(rule.state)?"执行记录":"触发依据"}{rules.length>1 && " · "+status(rule)}</h3>
       <dl>

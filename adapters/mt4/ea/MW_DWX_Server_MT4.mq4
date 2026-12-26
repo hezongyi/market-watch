@@ -4,7 +4,7 @@
 // Project changes: exact demo binding, atomic snapshots, durable UUID journal,
 // generation/deadline fencing, ticket preconditions, omitted protection retention.
 #property strict
-#property version "1.108"
+#property version "1.112"
 #include "QuoteClock.mqh"
 
 input string TerminalId = "SET-ISOLATED-DEMO-ID";
@@ -115,6 +115,8 @@ string SelectedOrder(bool historical=false) {
       (!historical && (QuoteIndex(OrderSymbol())<0 || QuoteIndex(OrderSymbol())>=3) ? Valuation() : "")+
       ",\"commission\":"+N(OrderCommission())+",\"swap\":"+N(OrderSwap())+",\"profit\":"+N(OrderProfit())+"}";
 }
+#include "OpeningTape.mqh"
+#include "BrokerSessions.mqh"
 #include "MinuteHistory.mqh"
 void Publish() {
    if(!Bound()) return; // Never export a live identity as demo.
@@ -172,7 +174,7 @@ void Publish() {
       ",\"ticket_identity_v1\":true,\"pending_fill_identity_v1\":true,\"pending_expiry_v1\":true,\"split_pending_expiry_v1\":true,\"pending_expiry_receipt_v1\":true,\"broker_credit\":"+N(credit)+",\"closed_net\":"+N(closedNet)+",\"cash_operations\":"+cash+"],\"broker_clock\":"+IntegerToString((long)TimeCurrent())+",\"ea_online\":true,\"broker_online\":"+B(IsConnected())+",\"trading_allowed\":"+B(Permitted())+
       ",\"balance\":"+N(balance)+",\"equity\":"+N(AccountEquity())+",\"free_margin\":"+N(AccountFreeMargin())+
       ",\"instruments\":"+rules+"],\"quotes\":"+quotes+"},\"usd_chf_quote\":"+(AccountCurrency()=="CHF"?QuoteJson("USDCHF"):"null")+",\"orders\":"+orders+"],\"history\":"+history+
-      "],\"history_from\":null,\"history_truncated\":true,\"complete\":"+B(complete)+",\"errors\":[]"+MinuteHistory(symbols)+"}");
+      "],\"history_from\":null,\"history_truncated\":true,\"complete\":"+B(complete)+",\"errors\":[]"+OpeningJson()+MinuteHistory(symbols)+"}");
 }
 void Result(string id,string hash,string state,string reason,bool verified,string order="null",string extra="",long preflightGeneration=0) {
    string refusal="";
@@ -213,7 +215,7 @@ bool RecoverCancellation(string &p[]) {
 void Execute() {
    string text=Read("command.tsv"); if(text=="") return;
    string p[]; int fields=StringSplit(text,'\t',p);
-   if(fields!=27 && fields!=28 && fields!=29) return;
+   if(fields!=27 && fields!=28 && fields!=29 && fields!=34) return;
    string id=p[1],hash=p[2];
    if(StringLen(id)!=36 || StringFind(id,"\\")>=0 || StringFind(id,"/")>=0) return;
    if(FileIsExist(root+id+".result.json")) {
@@ -251,7 +253,10 @@ void Execute() {
    double price=StringToDouble(p[13]),sl=StringToDouble(p[14]),tp=StringToDouble(p[15]);
    double originalLots=0; datetime expiry=0;
    if((action=="open")==(fields==29)) {RejectPreflight(id,hash,generation,"ticket identity required");return;}
-   if(fields==28) {
+   if(fields==34 && !OpeningGuard(p,type,bid,ask,deviation)) {
+      RejectPreflight(id,hash,generation,"opening conditions changed");return;
+   }
+   if(fields==28 || (fields==34 && type>=2)) {
       long remaining=StringToInteger(p[27])-(long)TimeGMT();
       if(remaining<=0 || action!="open" || type<OP_BUYLIMIT || type>OP_SELLSTOP) {
          RejectPreflight(id,hash,generation,"invalid pending deadline");return;
@@ -291,6 +296,7 @@ void Execute() {
       double slGap=buy?reference-sl:sl-reference,tpGap=buy?tp-reference:reference-tp;
       if(slGap<=0 || slGap<distance || (tp>0 && (tpGap<=0 || tpGap<distance))) {RejectPreflight(id,hash,generation,"protection distance");return;}
       double riskDistance=action=="open"?MathAbs(reference-sl):MathMax(0,((type>=2?price:OrderOpenPrice())-sl)*(buy?1:-1));
+      if(fields==34 && type<2) riskDistance+=deviation;
       double risk=riskDistance/tick*(action=="open"?lots:originalLots)*rate;
       bool tightenOnly=action=="modify" && p[13]=="" && p[15]=="" && p[14]!="" &&
          OrderStopLoss()>0 && (sl-OrderStopLoss())*(buy?1:-1)>0;
@@ -363,5 +369,5 @@ int OnInit() {
    FolderCreate("MWBridge"); highestGeneration=StringToInteger(Read("generation.txt")); EventSetTimer(1); return INIT_SUCCEEDED;
 }
 void OnDeinit(const int reason) {EventKillTimer();} // Never reset/delete journals.
-void OnTimer() {ObserveBrokerQuotes();Publish();Execute();Publish();RecoverMinutes();}
-void OnTick() {ObserveBrokerQuotes(Symbol());} // Execution still uses the timer/file protocol.
+void OnTimer() {OpeningObserve(false);ObserveBrokerQuotes();Publish();Execute();Publish();RecoverMinutes();RefreshSessions();}
+void OnTick() {OpeningObserve(true);ObserveBrokerQuotes(Symbol());} // Execution still uses the timer/file protocol.

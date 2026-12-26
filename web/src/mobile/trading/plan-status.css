@@ -1,0 +1,171 @@
+.oms-glossary,
+.oms-explanation {
+  max-width: 600px;
+  margin: 0 auto;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  padding: 4px 0 max(20px, env(safe-area-inset-bottom));
+}
+.oms-glossary .oms-flow,
+.oms-facts {
+  padding: 14px 16px;
+  background: var(--selected);
+  border-radius: 16px;
+}
+.oms-glossary p,
+.oms-explanation p {
+  font-size: 0.93rem;
+  color: var(--muted);
+  margin: 4px 0 0;
+}
+.oms-glossary [data-slot="collapsible"] {
+  margin-block: 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  overflow: hidden;
+}
+.oms-glossary [data-slot="collapsible-trigger"],
+.oms-glossary article {
+  padding: 13px 16px;
+}
+.oms-glossary [data-slot="collapsible-trigger"] {
+  width: 100%;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.oms-glossary [data-slot="collapsible-trigger"] svg {
+  width: 18px;
+  height: 18px;
+  color: var(--muted);
+}
+.oms-glossary [data-slot="collapsible-trigger"][aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.oms-glossary article {
+  border-top: 1px solid var(--line);
+}
+.oms-glossary article[aria-current] {
+  background: var(--selected);
+}
+.oms-glossary article p:first-of-type {
+  color: var(--text);
+}
+.oms-glossary article small {
+  color: var(--muted);
+  margin-inline-start: 10px;
+}
+.oms-glossary .plan-status,
+.oms-status-trigger .plan-status {
+  font-size: 1rem;
+  max-width: none;
+}
+.oms-explanation h3 {
+  font-size: 1rem;
+  margin: 18px 0 6px;
+}
+.oms-explanation h3:first-child {
+  margin-top: 0;
+}
+.oms-facts {
+  display: grid;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.oms-explanation .oms-more-help {
+  width: 100%;
+  justify-content: space-between;
+  color: var(--accent);
+  margin-top: 14px;
+  padding: 0;
+}
+.oms-explanation .oms-more-help,
+.mobile-trading .oms-status-trigger {
+  min-height: 44px;
+  height: auto;
+  white-space: normal;
+}
+.mobile-trading .oms-status-trigger {
+  color: var(--muted);
+  padding: 0;
+  gap: 7px;
+}
+.trading-page .trading-plan-row {
+  height: auto;
+}
+.trading-page .plan-instrument {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.trading-page .plan-instrument strong {
+  min-width: 0;
+}
+.trading-page .plan-status svg {
+  flex-shrink: 0;
+}
+.trading-page .plan-supplement {
+  font-size: 0.84rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.mobile-controls .mobile-full-page:has(.oms-glossary) {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  width: 100%;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  padding-top: env(safe-area-inset-top);
+  border: 0;
+  border-radius: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: none;
+  touch-action: auto;
+}
+.mobile-controls .mobile-full-page:has(.oms-glossary) > .mobile-drawer-header {
+  width: min(100%, 632px);
+  margin-inline: auto;
+  justify-content: flex-start;
+  padding: 6px 12px;
+  gap: 8px;
+  border: 0;
+}
+.mobile-controls .mobile-full-page:has(.oms-glossary) > .mobile-drawer-scroll {
+  flex: 1;
+  padding: 6px 16px 0;
+}
+.mobile-controls .plan-sheet button.oms-status-trigger[data-slot] {
+  width: fit-content;
+  background: transparent;
+  box-shadow: none;
+  padding: 0 2px;
+  justify-self: start;
+  border: 0;
+  color: var(--muted);
+}
+.mobile-controls .plan-sheet .oms-status-trigger .plan-status {
+  max-width: none;
+  font-weight: 650;
+  font-size: 1.1rem;
+}
+.oms-current-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 14px;
+}
+.oms-current-status small {
+  color: var(--muted);
+  font-size: 0.86rem;
+}

@@ -71,7 +71,7 @@ def bridge_router(*, dedicated=False):
             acct = owner(db, account_id)
             match message.get("type"):
                 case "snapshot":
-                    bridge.sync(db, acct, generation, s.Snapshot.model_validate(message["body"]))
+                    bridge.sync(db, acct, generation, s.Snapshot.model_validate(message["body"]), sessions=message.get("sessions"))
                     if dedicated and message.get("recover_m1") is True:
                         repair = True
                 case "m1_result" if dedicated:

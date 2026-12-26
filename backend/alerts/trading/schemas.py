@@ -106,7 +106,25 @@ class CashOperation(Input):
     amount: Price
 
 
+class OpeningTape(Input):
+    epoch: Identifier
+    since: int = Field(gt=0)
+    sequence: int = Field(ge=0)
+    ticks: list[tuple[int, Price, Price]] = Field(max_length=256)
+    bounded_market: bool = False
+    tradable: list[Annotated[bool, Field(strict=True)]] | None = Field(None,max_length=256)
+
+    @model_validator(mode="after")
+    def validate_tape(self):
+        if self.sequence < len(self.ticks) or (self.tradable is not None and len(self.tradable)!=len(self.ticks)):
+            raise ValueError("Opening tape cursor or flags do not match observations")
+        return self
+
+
 class Snapshot(Input):
+    opening_agent_v2: bool = False
+    opening_tapes: dict[Identifier, OpeningTape] = Field(default_factory=dict, max_length=16)
+
     mt4_minutes: dict[Literal["EURUSD", "XAUUSD", "USDCAD", "BTCUSD"],
                       Annotated[list[tuple[int, Price, Price, Price, Price]], Field(max_length=2880)]] = Field(default_factory=dict)
     btc_minutes: list[tuple[int, Price, Price, Price, Price]] = Field(default_factory=list, max_length=2880)
@@ -809,7 +827,55 @@ class EntryDraft(Input):
         return self
 
 
+class OpeningChoice(Input):
+    dispatch_until: int | None = Field(default=None, strict=True, gt=0, exclude_if=lambda v:v is None)
+    clock: Literal["first_recovery_v1"] | None = Field(default=None, exclude_if=lambda v:v is None)
+    strategy: Literal["original_only", "chase", "retest", "improve"]
+    overflow: Literal["skip", "retest"] = "skip"
+    unit: Literal["R", "pip", "ATR"] = "R"
+    distance: Price | None = None
+    maximum: Price | None = None
+    timeframe: Literal["H1", "H4", "D1"] | None = None
+    period: int | None = Field(None, ge=2, le=100)
+    min_rr: Price | None = None
+
+    @model_validator(mode="after")
+    def compatible(self):
+        if self.dispatch_until is not None and not self.clock:
+            raise ValueError("An earlier dispatch cutoff requires first recovery")
+        market = self.strategy in {"chase", "improve"}
+        if self.overflow == "retest" and self.strategy != "chase":
+            raise ValueError("Only Stop chase can convert to a retest")
+        retest = self.strategy == "retest" or self.overflow == "retest"
+        if market != (self.distance is not None) or retest != (self.maximum is not None):
+            raise ValueError("Check authorized opening distances")
+        if not (market or retest) and self.unit != "R":
+            raise ValueError("No units for original orders")
+        if (self.unit == "ATR") != (self.timeframe is not None) or (self.unit == "ATR") != (self.period is not None):
+            raise ValueError("Provide timeframe and period only for ATR")
+        if any(v is not None and Decimal(v) <= 0 for v in (self.distance, self.maximum, self.min_rr)):
+            raise ValueError("Opening limits must be positive")
+        return self
+
+
 class PlanSpec(Input):
+    opening_policy_v3: dict | None = Field(default=None, exclude_if=lambda v:v is None)
+
+    @property
+    def opening_policy(self):
+        return self.opening_policy_v3 or self.opening_policy_v2
+
+    @model_validator(mode="after")
+    def opening_version(self):
+        if self.opening_policy_v3 is not None and (
+            self.opening_policy_v2 is not None
+            or self.opening_policy_v3.get("clock") != "first_recovery_v1"
+        ):
+            raise ValueError("Invalid opening authorization")
+        return self
+
+    opening_policy_v2: dict | None = Field(default=None, exclude_if=lambda v:v is None)
+
     entry_draft_v1: EntryDraft | None = Field(default=None, exclude_if=lambda v:v is None)
     pending_scale: Step | None = Field(default=None, exclude_if=lambda v:v is None)
     management_rules: ManagementRules | None = None
@@ -1211,7 +1277,13 @@ class EntryTerms(Input):
     days: Literal[1, 3, 7, 14, 30, 60, 90, 180, 365] | None = None
 
 
+class OpeningContext(AccountQuery):
+    symbol: Identifier
+
+
 class SavePlan(AccountQuery):
+    opening_choice: OpeningChoice | None = Field(default=None, exclude_if=lambda v:v is None)
+
     entry_terms: EntryTerms | None = Field(default=None, exclude_if=lambda v:v is None)
     idempotency_key: Identifier
     plan_id: Identifier | None = None

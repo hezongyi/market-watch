@@ -327,6 +327,8 @@ def review(db, acct, plan):
     if not plan.approved_version or plan.state not in {"approved", "active", "paused_entries", "expired"}:
         issues.append("PLAN_NOT_AMENDABLE")
         return result
+    if (revision.spec.get("opening_policy_v3") or revision.spec.get("opening_policy_v2")) is not None:
+        fail("OPENING_POLICY", "开市策略须经过首次审批，不能作为修订直接应用")
     if plan.approved_version == plan.version:
         issues.append("PLAN_NOT_AMENDABLE")
         return result

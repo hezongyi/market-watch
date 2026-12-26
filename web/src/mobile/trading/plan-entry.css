@@ -451,3 +451,31 @@
   line-height: 1.5;
   color: var(--muted);
 }
+
+.plan-entry-page .opening-review {
+  display: grid;
+  gap: .65rem;
+  min-width: 0;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  background: var(--panel);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.opening-review small {
+  color: var(--muted);
+  font-size: .85rem;
+  line-height: 1.5;
+}
+.opening-review .trading-field-pair {
+  display: grid;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  gap: .75rem;
+  align-items: end;
+}
+.opening-review [data-slot="select-trigger"] {
+  width: 100%;
+  min-height: 44px;
+  white-space: normal;
+}

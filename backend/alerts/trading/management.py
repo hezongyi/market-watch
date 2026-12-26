@@ -271,6 +271,34 @@ def tick(db, acct):
         if expire_unsent(db, acct, plan, spec, at) or plan.state == "approved":
             continue
         first = spec.steps[0]
+        if plan.state == "active" and spec.opening_policy:
+            from .opening_execution import finish, update
+            opening_cmd = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
+                m.Command.version == plan.approved_version, m.Command.step_id == first.id))
+            if opening_cmd and opening_cmd.generation is not None:
+                from .opening_execution import monitor_retest
+                monitor_retest(db, acct, plan, spec, preparation, opening_cmd, at)
+            if not opening_cmd or (opening_cmd.state == "accepted" and opening_cmd.generation is None):
+                if not spec.opening_policy_v3 and at < spec.opening_policy["start"]:
+                    from .opening_execution import preflight
+                    preflight(db,acct,plan,spec,preparation,at,inflight_id)
+                    closed_entries.add(plan.id)
+                    record(db, plan, reason="MARKET_CLOSED")
+                    continue
+                observation = update(db, acct, plan, spec, preparation, at)
+                if spec.opening_policy_v3 and not observation.get("start") and not observation.get("terminal"):
+                    from .opening_execution import preflight
+                    preflight(db,acct,plan,spec,preparation,at,inflight_id)
+                    closed_entries.add(plan.id)
+                    record(db,plan,reason="OPENING_WAIT" if observation.get("candidate") else "MARKET_CLOSED")
+                    continue
+                if observation.get("terminal"):
+                    if opening_cmd:
+                        opening_cmd.state = "expired"
+                        opening_cmd.updated_at = at
+                    finish(db, plan, acct, spec, observation)
+                    closed_entries.add(plan.id)
+                    continue
         if (plan.state == "active" and not spec.split_entry and not first.condition.capture
                 and first.intent.order_type in {"buy_stop","buy_limit","sell_stop","sell_limit"}
                 and not db.scalar(select(m.Command.id).where(m.Command.plan_id == plan.id,
@@ -803,6 +831,9 @@ def tick(db, acct):
             if anchor:
                 tightness = Decimal((item["current"] or {}).get("stop") or step.intent.sl or anchor.get("open_price", "0")) * (
                     -1 if anchor.get("order_type") == "buy" else 1)
+        if spec.opening_policy and step.module == "entry" and plan.id in preparations:
+            return (1, tier, tightness, preparations[plan.id].value.get("opening",{}).get("window") or spec.opening_policy.get("window") or spec.opening_policy["deadline"],
+                    preparations[plan.id].value.get("started_at") or approval_at, plan.id, step.id, plan.id)
         return (1, tier, tightness, approval_at, step.priority, position_id, step.id, plan.id)
 
     for item in sorted(effective, key=key):
@@ -882,6 +913,10 @@ def tick(db, acct):
                 if plan.state == "active":
                     plan.state = "paused_entries"
                 event(db, acct, "management_blocked", {"step_id":step.id, **error.result()}, plan_id=plan.id)
+                continue
+            if error.code == "OPENING_ENDED" and plan.id in preparations:
+                from .opening_execution import finish
+                finish(db, plan, acct, spec, preparations[plan.id].value["opening"])
                 continue
             if error.code == "ENTRY_LEVEL_PASSED":
                 from .pending_entry import _state
