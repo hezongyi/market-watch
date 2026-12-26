@@ -4,7 +4,7 @@
 // Project changes: exact demo binding, atomic snapshots, durable UUID journal,
 // generation/deadline fencing, ticket preconditions, omitted protection retention.
 #property strict
-#property version "1.109"
+#property version "1.111"
 #include "QuoteClock.mqh"
 
 input string TerminalId = "SET-ISOLATED-DEMO-ID";
@@ -116,6 +116,7 @@ string SelectedOrder(bool historical=false) {
       ",\"commission\":"+N(OrderCommission())+",\"swap\":"+N(OrderSwap())+",\"profit\":"+N(OrderProfit())+"}";
 }
 #include "OpeningTape.mqh"
+#include "BrokerSessions.mqh"
 #include "MinuteHistory.mqh"
 void Publish() {
    if(!Bound()) return; // Never export a live identity as demo.
@@ -368,5 +369,5 @@ int OnInit() {
    FolderCreate("MWBridge"); highestGeneration=StringToInteger(Read("generation.txt")); EventSetTimer(1); return INIT_SUCCEEDED;
 }
 void OnDeinit(const int reason) {EventKillTimer();} // Never reset/delete journals.
-void OnTimer() {OpeningObserve(false);ObserveBrokerQuotes();Publish();Execute();Publish();RecoverMinutes();}
+void OnTimer() {OpeningObserve(false);ObserveBrokerQuotes();Publish();Execute();Publish();RecoverMinutes();RefreshSessions();}
 void OnTick() {OpeningObserve(true);ObserveBrokerQuotes(Symbol());} // Execution still uses the timer/file protocol.

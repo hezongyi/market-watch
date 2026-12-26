@@ -13,6 +13,11 @@ def closed(db, acct, step, at):
     from .market_binding import belongs, selected
 
     symbol = step.intent.symbol
+    from .broker_sessions import status
+    from .session_exceptions import closure
+    current = status(acct, symbol, at)
+    if (current and current["phase"] == "closed") or closure(db, acct, symbol, at):
+        return True
     binding = step.condition.signal or step.condition.capture
     if binding:
         from ..storage import CompositeRevision
@@ -53,6 +58,10 @@ def require_pending(db, acct, step, at):
         fail("PENDING_EXPIRY_UNVERIFIED", "等待 MT4 确认原生挂单到期能力")
     if closed(db, acct, step, at):
         fail("MARKET_CLOSED", "等待开市")
+    from .broker_sessions import status
+    session = status(acct, step.intent.symbol, at)
+    if session and session["phase"] != "open":
+        fail("QUOTE_STALE", "等待交易时段内两次新报价")
     quote = acct.snapshot.get("quotes", {}).get(step.intent.symbol)
     if not quote or not 0 <= at - quote["observed_at"] <= FRESH_MS:
         fail("QUOTE_STALE", "等待有效交易报价")

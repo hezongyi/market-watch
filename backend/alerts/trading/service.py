@@ -415,7 +415,7 @@ def state(db, acct, query=None, *, workflow_view=False):
     query = query or StateQuery(account_id=acct.id)
     snap = dict(acct.snapshot)
     from .equity import view as equity_view
-    for key in ("identity", "cash_operations", "broker_clock", "equity_risk", "opening_tapes", "opening_agent_v2", "last_verified_quotes"):
+    for key in ("identity", "cash_operations", "broker_clock", "equity_risk", "opening_tapes", "opening_agent_v2", "last_verified_quotes", "broker_sessions"):
         snap.pop(key, None)
     all_orders = snap.get("orders", [])
     all_history = snap.get("history", [])

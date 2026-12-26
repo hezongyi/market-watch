@@ -109,6 +109,27 @@ def reference_only(db, acct, symbol, at, rev=None):
 
 
 def context(db, acct, symbol, at):
+    from .broker_sessions import conflicts, status
+    from .session_exceptions import closure
+
+    result = _context(db, acct, symbol, at)
+    session = status(acct, symbol, at)
+    if session:
+        result["broker_session"] = session
+        if result["status"] == "unknown" and session["phase"] == "closed":
+            result["reason"] = "MT4 常规休市，恢复报价后核验原挂单，越价需核对"
+        if result["status"] == "closed":
+            result["source"]["session_revision"] = session["revision"]
+    if result["status"] == "closed" and conflicts(
+        db, acct, symbol, result["start"], min(result["end"], result["start"] + 300000), at
+    ):
+        result["reason"] = "开市窗口与券商交易时段不一致，越价需核对"
+    if db is not None and (end := closure(db, acct, symbol, at)):
+        result.update(holiday_until=end, reason="券商特殊休市，恢复报价后核验原挂单，越价需核对")
+    return result
+
+
+def _context(db, acct, symbol, at):
     from .workflow_actions import require_capability
 
     quote = acct.snapshot.get("quotes", {}).get(symbol)

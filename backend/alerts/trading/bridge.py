@@ -38,7 +38,7 @@ def fence(acct, generation):
         fail("STALE_EXECUTOR", "Executor generation has been superseded")
 
 
-def sync(db, acct, generation, snapshot):
+def sync(db, acct, generation, snapshot, *, sessions=None):
     fence(acct, generation)
     if any(acct.identity.get(k) != v for k, v in snapshot.identity.model_dump().items()):
         fail("IDENTITY_MISMATCH", "Broker/server/login/environment/currency/terminal must match binding")
@@ -47,6 +47,8 @@ def sync(db, acct, generation, snapshot):
     if not 0 <= now_ms() - snapshot.captured_at <= 15_000:
         fail("SNAPSHOT_STALE", "Snapshot capture time must be recent UTC")
     incoming = snapshot.model_dump(mode="json", exclude_none=False)
+    from . import broker_sessions
+    broker_sessions.sync(db, acct, incoming, sessions)
     retained = dict(acct.snapshot.get("last_verified_quotes", {}))
     for symbol, quote in incoming["quotes"].items():
         if (incoming["broker_online"] and incoming["ea_online"]

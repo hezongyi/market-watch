@@ -109,3 +109,18 @@ class FileTerminal:
             raise ValueError("Invalid terminal protocol delimiter")
         atomic(self.root / "command.tsv", "\t".join(values) + "\n")
         return self.query(frame["command_id"])
+
+
+def broker_sessions(terminal, at):
+    """Optional, independently refreshed metadata must never interrupt order receipts."""
+    try:
+        path = terminal.root / "sessions.json"
+        if path.stat().st_size > 32768:
+            return None
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        if (data["identity"] == terminal.identity and type(data["observed_at"]) is int
+                and 0 <= at - data["observed_at"] <= 7200000):
+            return {"observed_at": data["observed_at"], "symbols": data["symbols"]}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        pass
+    return None

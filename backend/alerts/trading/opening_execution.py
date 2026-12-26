@@ -129,9 +129,21 @@ def update(db, acct, plan, spec, prep, at):
     p = spec.opening_policy_v2
     tape = acct.snapshot.get("opening_tapes", {}).get(p["symbol"])
     old = prep.value.get("opening", {})
-    state = replay(
-        p, old, tape, at, D(spec.steps[0].intent.max_spread), acct.snapshot.get("captured_at")
-    )
+    from .broker_sessions import conflicts
+
+    if (
+        at >= p["start"]
+        and not old.get("ordinary")
+        and not old.get("terminal")
+        and conflicts(
+            db, acct, p["symbol"], p["start"], p["window"], at, p["source"].get("session_revision")
+        )
+    ):
+        state = {**old, "terminal": "review", "reason": "OPENING_INCOMPLETE"}
+    else:
+        state = replay(
+            p, old, tape, at, D(spec.steps[0].intent.max_spread), acct.snapshot.get("captured_at")
+        )
     if state.get("uncertain") and state.get("terminal") == "skip":
         state.update(terminal="review", reason="OPENING_SPREAD_UNCERTAIN")
     if state != old:
@@ -218,6 +230,14 @@ def prepare(db, acct, plan, spec, prep, at):
         fail("OPENING_POLICY", "开市授权与当前账户或时段不一致")
     if at < p["start"]:
         fail("MARKET_CLOSED", "等待开市")
+    from .broker_sessions import status
+
+    session = status(acct, p["symbol"], at)
+    if p["source"].get("session_revision"):
+        if not session:
+            fail("OPENING_WAIT", "等待 MT4 更新合约时段")
+        if session["revision"] != p["source"]["session_revision"]:
+            fail("SOURCE_BINDING_CHANGED", "MT4 合约时段已变更，请重新核验")
     source = binding(db, acct, p["symbol"])
     if (
         not source

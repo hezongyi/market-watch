@@ -186,7 +186,9 @@ def run(*, stop=None, handle_signals=True):
         for reporter in reporters.values():
             reporter.claim(db)
 
-    from threading import Event
+    from threading import Event, Thread
+
+    from .session_exceptions import run as refresh_sessions
     compute_wake = Event()
 
     def execute(shared_stop):
@@ -197,6 +199,7 @@ def run(*, stop=None, handle_signals=True):
                 loop(shared_stop)
 
     def quotes(shared_stop):
+        Thread(target=refresh_sessions, args=(shared_stop,), daemon=True, name="oms-holidays").start()
         with runtime_health.reporting(reporters["mt4_continuation"]):
             quote_loop(shared_stop)
 
