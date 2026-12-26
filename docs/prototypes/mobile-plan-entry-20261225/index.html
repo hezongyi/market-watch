@@ -1,0 +1,2236 @@
+<!doctype html>
+<!-- Prototype only. Compare inline, list and guided entry on the same mobile plan with ?variant=A|B|C. -->
+<!-- Lucide
+ISC License
+
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2022.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+-->
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>计划入场规则 · 守望交互预览</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      :root {
+        font-family:
+          Inter,
+          -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          "PingFang SC",
+          "Microsoft YaHei",
+          "Noto Sans CJK SC",
+          sans-serif;
+        color: #19263b;
+        font-variant-numeric: tabular-nums;
+      }
+      body,
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+      body {
+        background:
+          radial-gradient(ellipse at 72% 42%, #d7e4fb, transparent 53%),
+          linear-gradient(130deg, #f8fafc, #ecf1f9);
+        height: 100vh;
+        height: 100dvh;
+        overflow: hidden;
+      }
+      button,
+      input,
+      select {
+        font: inherit;
+        color: inherit;
+        min-width: 0;
+      }
+      button,
+      select {
+        cursor: pointer;
+      }
+      button {
+        background: none;
+        border: 0;
+        padding: 0;
+        touch-action: manipulation;
+        -webkit-tap-highlight-color: transparent;
+        transition:
+          background 0.15s,
+          color 0.15s,
+          transform 0.15s;
+      }
+      button:active {
+        transform: scale(0.98);
+      }
+      button:disabled {
+        opacity: 0.42;
+        cursor: default;
+      }
+      :focus-visible {
+        outline: 2px solid #6299fc;
+        outline-offset: 2px;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      svg {
+        display: block;
+        flex: none;
+      }
+      .row,
+      .between,
+      .center,
+      .brand,
+      .choice,
+      .mode,
+      .badge,
+      .segment,
+      .scope,
+      .top,
+      .tool,
+      .foot,
+      .swap,
+      .metric,
+      .mini {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .between {
+        justify-content: space-between;
+      }
+      .center,
+      .badge,
+      .mode,
+      .swap,
+      .mini {
+        justify-content: center;
+      }
+      .stage {
+        display: flex;
+        height: 100%;
+        align-items: center;
+        justify-content: center;
+        gap: clamp(48px, 10vw, 166px);
+        padding: 22px;
+      }
+      aside {
+        width: 330px;
+        max-height: 100%;
+        overflow: auto;
+        scrollbar-width: none;
+        padding: 5px;
+      }
+      .brand {
+        font-size: 16px;
+        font-weight: 650;
+      }
+      .brand span {
+        font-weight: 400;
+        font-size: 14px;
+        border-left: 1px solid #c7d1e0;
+        padding-left: 12px;
+        margin-left: 4px;
+        color: #63728b;
+      }
+      .mark {
+        background: #fff;
+        color: #81b872;
+        box-shadow: 0 2px 10px #1a3c6612;
+        border-radius: 11px;
+        width: 36px;
+        height: 36px;
+        display: grid;
+        place-items: center;
+      }
+      h1 {
+        font-size: 34px;
+        letter-spacing: -1px;
+        line-height: 1.3;
+        margin: 30px 0 22px;
+      }
+      .choice {
+        width: 100%;
+        border: 1px solid #dbe3ef;
+        background: #ffffff80;
+        border-radius: 17px;
+        text-align: left;
+        padding: 15px;
+        gap: 14px;
+        margin-bottom: 10px;
+      }
+      .choice b {
+        display: grid;
+        place-items: center;
+        width: 42px;
+        height: 42px;
+        background: #e9eef6;
+        color: #647894;
+        border-radius: 12px;
+      }
+      .choice strong {
+        font-size: 16px;
+        font-weight: 600;
+      }
+      .choice small {
+        display: block;
+        margin-top: 5px;
+        font-size: 13px;
+        color: #5b697e;
+      }
+      .choice[aria-pressed="true"] {
+        background: #fff;
+        border-color: #779ff6;
+        box-shadow: 0 6px 24px #3157950c;
+      }
+      .choice[aria-pressed="true"] b {
+        background: #316be8;
+        color: white;
+      }
+      .choice:hover {
+        background: white;
+      }
+      .choice > svg {
+        margin-left: auto;
+        color: #316be8;
+      }
+      .controls {
+        padding: 20px 0 0;
+        display: grid;
+        gap: 12px;
+      }
+      .tool {
+        justify-content: space-between;
+        flex-wrap: wrap;
+        font-size: 14px;
+      }
+      .toggle {
+        display: flex;
+        padding: 3px;
+        background: #e1e8f3;
+        border-radius: 11px;
+        gap: 2px;
+      }
+      .toggle button {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 8px 11px;
+        border-radius: 8px;
+        color: #566783;
+        font-size: 13px;
+      }
+      .toggle button[aria-pressed="true"] {
+        background: white;
+        color: #2153b4;
+        box-shadow: 0 1px 5px #23446a14;
+      }
+      .disclaimer {
+        color: #677792;
+        font-size: 13px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        line-height: 1.6;
+        margin-top: 21px;
+      }
+      .restore {
+        font-size: 13px;
+        color: #3b5c91;
+        min-height: 40px;
+      }
+      .phone {
+        --bg: #0f1319;
+        --card: #191f29;
+        --inset: #111720;
+        --text: #f1f5fc;
+        --sub: #a3b1c5;
+        --faint: #8493aa;
+        --line: #2d3542;
+        --accent: #87b4ff;
+        --tint: #233956;
+        --green: #49d4b0;
+        --red: #ff8794;
+        --up: #43c9ab;
+        --down: #ed7085;
+        --rise: #143b35;
+        --fall: #40252f;
+        --shade: #05081099;
+        color-scheme: dark;
+        background: var(--bg);
+        color: var(--text);
+        border-radius: 33px;
+        box-shadow:
+          0 22px 62px -12px #18365b54,
+          0 4px 14px #10203b18;
+        outline: 1px solid #687ea544;
+        position: relative;
+        overflow: hidden;
+        width: 412px;
+        height: min(912px, 100%);
+        display: flex;
+        flex-direction: column;
+        font-size: 14px;
+        line-height: 1.45;
+      }
+      .phone.light {
+        --bg: #f4f6f9;
+        --card: white;
+        --inset: #f4f7fb;
+        --text: #162135;
+        --sub: #56667f;
+        --faint: #68788f;
+        --line: #dfe6ef;
+        --accent: #2863d8;
+        --tint: #e6efff;
+        --green: #057d64;
+        --red: #c83c54;
+        --up: #159d81;
+        --down: #e3526a;
+        --rise: #ddf6ef;
+        --fall: #ffeaee;
+        --shade: #1a2e4e66;
+        color-scheme: light;
+      }
+      .top {
+        padding: 14px 16px 8px 9px;
+        flex: none;
+        gap: 7px;
+      }
+      .icon {
+        display: grid;
+        place-items: center;
+        min-width: 38px;
+        min-height: 40px;
+        color: var(--sub);
+        border-radius: 10px;
+      }
+      .top .icon {
+        color: var(--text);
+      }
+      .top > div {
+        flex: 1;
+        min-width: 0;
+      }
+      .top h2 {
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        overflow: hidden;
+        font-size: 18px;
+        line-height: 1.35;
+        font-weight: 650;
+      }
+      .top small {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        font-size: 12px;
+        color: var(--sub);
+        margin-top: 4px;
+      }
+      .badge {
+        width: fit-content;
+        font-weight: 500;
+        line-height: 1.5;
+        font-size: 12px;
+        padding: 2px 7px;
+        border-radius: 6px;
+        color: var(--accent);
+        background: var(--tint);
+      }
+      .top .badge {
+        font-size: 11px;
+        padding: 1px 5px;
+        color: var(--sub);
+        background: var(--line);
+      }
+      .link {
+        color: var(--accent);
+        font-size: 13px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        min-height: 38px;
+      }
+      .scroll,
+      .sheet-body {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        scrollbar-width: none;
+        overscroll-behavior: contain;
+        scroll-padding: 12px;
+      }
+      .scroll {
+        padding: 7px 14px 22px;
+      }
+      .scope {
+        gap: 10px;
+        margin-bottom: 13px;
+      }
+      .scope .instrument {
+        font-weight: 650;
+        font-size: 16px;
+        justify-content: space-between;
+        flex: 1;
+        height: 44px;
+        border: 1px solid var(--line);
+        background: var(--card);
+        padding: 0 12px;
+        border-radius: 12px;
+      }
+      .instrument svg {
+        color: var(--sub);
+      }
+      .segment {
+        background: var(--inset);
+        padding: 3px;
+        gap: 3px;
+        border-radius: 11px;
+        min-width: 0;
+      }
+      .segment button {
+        flex: 1;
+        min-height: 36px;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        gap: 4px;
+        font-size: 14px;
+        color: var(--sub);
+        border-radius: 8px;
+        font-weight: 500;
+        white-space: nowrap;
+      }
+      .segment button[aria-pressed="true"] {
+        background: var(--tint);
+        color: var(--accent);
+        font-weight: 600;
+      }
+      .scope .segment {
+        width: 51%;
+        padding: 3px;
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+      }
+      .scope .segment button[aria-pressed="true"].sell {
+        color: var(--red);
+        background: var(--fall);
+      }
+      .scope .segment button[aria-pressed="true"].buy {
+        color: var(--green);
+        background: var(--rise);
+      }
+      .box {
+        background: var(--card);
+        border-radius: 17px;
+        margin-bottom: 11px;
+        border: 1px solid var(--line);
+        overflow: hidden;
+      }
+      .box.active {
+        border-color: color-mix(in srgb, var(--accent) 37%, var(--line));
+      }
+      .module {
+        display: flex;
+        width: 100%;
+        gap: 11px;
+        text-align: left;
+        align-items: center;
+        padding: 13px 15px;
+        min-height: 53px;
+      }
+      .module > svg:first-child {
+        color: var(--accent);
+      }
+      .module strong {
+        font-size: 16px;
+        font-weight: 620;
+      }
+      .module .right {
+        margin-left: auto;
+        color: var(--sub);
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        font-size: 13px;
+      }
+      .module small {
+        font-size: 13px;
+        color: var(--sub);
+        display: block;
+        margin-top: 3px;
+        overflow-wrap: anywhere;
+      }
+      .inner {
+        padding: 0 14px 13px;
+      }
+      .modes {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 3px;
+        border-top: 1px solid var(--line);
+        border-bottom: 1px solid var(--line);
+        margin-bottom: 13px;
+      }
+      .mode {
+        position: relative;
+        flex-direction: column;
+        gap: 6px;
+        color: var(--sub);
+        font-size: 13px;
+        padding: 12px 0 10px;
+        font-weight: 500;
+      }
+      .mode[aria-pressed="true"] {
+        color: var(--accent);
+        font-weight: 640;
+      }
+      .mode[aria-pressed="true"]:after {
+        position: absolute;
+        content: "";
+        height: 2.5px;
+        bottom: -1px;
+        left: 12%;
+        right: 12%;
+        background: currentColor;
+        border-radius: 4px;
+      }
+      .spaced {
+        margin-top: 12px;
+      }
+      .chart {
+        margin-top: 12px;
+        display: block;
+        text-align: left;
+        width: 100%;
+        background: var(--inset);
+        border-radius: 12px;
+        overflow: hidden;
+        padding: 9px 10px 6px;
+        font-size: 12px;
+        color: var(--sub);
+      }
+      .chart .between {
+        gap: 4px;
+      }
+      .chart .row {
+        gap: 5px;
+      }
+      .chart b {
+        font-size: 13px;
+        color: var(--text);
+        font-weight: 550;
+      }
+      .chart svg.graph {
+        width: 100%;
+        height: auto;
+        overflow: visible;
+        margin-top: 3px;
+      }
+      .chart .accent,
+      .accent {
+        color: var(--accent);
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+        align-items: end;
+      }
+      .field {
+        display: block;
+        min-width: 0;
+      }
+      .field > span:first-child,
+      .caption {
+        display: block;
+        font-size: 13px;
+        color: var(--sub);
+        margin-bottom: 6px;
+      }
+      .wrap,
+      .pick {
+        min-height: 44px;
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        padding: 0 11px;
+        background: var(--inset);
+        display: flex;
+        gap: 5px;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .wrap:focus-within {
+        border-color: var(--accent);
+      }
+      .wrap input {
+        border: 0;
+        outline: none;
+        font-size: 17px;
+        color: var(--text);
+        font-weight: 560;
+        background: none;
+        width: 100%;
+        padding: 8px 0;
+        letter-spacing: 0.2px;
+      }
+      .wrap small,
+      .pick svg {
+        color: var(--sub);
+        font-size: 12px;
+      }
+      .pick {
+        font-size: 14px;
+        font-weight: 500;
+        width: 100%;
+        text-align: left;
+      }
+      .pick select {
+        flex: 1;
+        border: none;
+        background: transparent;
+        appearance: none;
+        font-size: 14px;
+        font-weight: 520;
+        width: 100%;
+        align-self: stretch;
+      }
+      .pick:focus-within {
+        border-color: var(--accent);
+      }
+      .pick option {
+        background: var(--card);
+      }
+      .pick svg {
+        pointer-events: none;
+      }
+      .pick:has(select) {
+        position: relative;
+      }
+      .pick select {
+        margin-right: -26px;
+        padding-right: 20px;
+        z-index: 1;
+      }
+      .mini {
+        border: 1px dashed color-mix(in srgb, var(--sub) 45%, transparent);
+        color: var(--sub);
+        border-radius: 10px;
+        padding: 0 9px;
+        min-height: 44px;
+        font-size: 14px;
+      }
+      .mini.on {
+        color: var(--accent);
+        background: var(--tint);
+        border-color: transparent;
+      }
+      .extra {
+        display: flex;
+        gap: 16px;
+        flex-wrap: wrap;
+      }
+      .extra .link {
+        min-height: 40px;
+      }
+      .divider {
+        border-top: 1px solid var(--line);
+        padding-top: 13px;
+      }
+      .risk-head {
+        margin-bottom: 8px;
+      }
+      h3 {
+        font-size: 15px;
+        font-weight: 600;
+      }
+      .plain {
+        color: var(--accent);
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        min-height: 32px;
+        font-size: 13px;
+      }
+      .metric {
+        align-items: flex-start;
+        justify-content: space-between;
+        padding: 12px 0 13px;
+        gap: 5px;
+      }
+      .metric small {
+        font-size: 12px;
+        color: var(--sub);
+        display: block;
+      }
+      .metric b {
+        font-size: 16px;
+        font-weight: 600;
+        display: block;
+        margin-top: 3px;
+      }
+      .metric div:last-child {
+        text-align: right;
+      }
+      .metric div:nth-child(2) {
+        text-align: center;
+      }
+      .note {
+        font-size: 13px;
+        color: var(--sub);
+        line-height: 1.65;
+        overflow-wrap: anywhere;
+      }
+      .callout {
+        padding: 10px 12px;
+        border-radius: 10px;
+        background: var(--tint);
+        font-size: 13px;
+        line-height: 1.6;
+        color: var(--accent);
+        display: flex;
+        align-items: flex-start;
+        gap: 7px;
+      }
+      .callout svg {
+        margin-top: 2px;
+      }
+      .warn {
+        color: var(--red);
+        background: var(--fall);
+      }
+      .line {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        min-height: 50px;
+        width: 100%;
+        text-align: left;
+        border-bottom: 1px solid var(--line);
+        padding: 9px 0;
+        font-size: 14px;
+      }
+      .line:last-child {
+        border-bottom: 0;
+      }
+      .line > span:first-child {
+        flex: none;
+      }
+      .line strong {
+        font-weight: 500;
+        text-align: right;
+        overflow-wrap: anywhere;
+      }
+      .line .row {
+        color: var(--sub);
+        text-align: right;
+        justify-content: flex-end;
+        font-size: 13px;
+      }
+      .line small {
+        color: var(--sub);
+        font-size: 12px;
+        display: block;
+        margin-top: 2px;
+      }
+      .remove {
+        font-size: 13px;
+        color: var(--red);
+        min-height: 38px;
+      }
+      .foot {
+        padding: 10px 14px max(12px, env(safe-area-inset-bottom));
+        background: var(--bg);
+        box-shadow: 0 -8px 18px -12px #030b1f35;
+        gap: 10px;
+        flex: none;
+      }
+      .action {
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        gap: 6px;
+        font-size: 15px;
+        font-weight: 580;
+        min-height: 46px;
+        border-radius: 12px;
+        background: var(--card);
+        border: 1px solid var(--line);
+        flex: 1;
+      }
+      .primary {
+        background: #3974ec;
+        color: #fff;
+        border-color: transparent;
+        flex: 1.5;
+      }
+      .group {
+        font-size: 13px;
+        color: var(--sub);
+        margin: 17px 0 2px;
+      }
+      .blist .line {
+        min-height: 57px;
+        font-size: 15px;
+      }
+      .blist .line .row {
+        color: var(--text);
+        font-size: 15px;
+      }
+      .blist .line .row svg {
+        color: var(--faint);
+      }
+      .blist .metric {
+        padding: 13px 12px;
+        border-radius: 12px;
+        background: var(--inset);
+        margin: 12px 0;
+      }
+      .steps {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin: 2px 0 18px;
+        gap: 6px;
+      }
+      .steps button {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--faint);
+        font-size: 13px;
+      }
+      .steps i {
+        border-radius: 50%;
+        background: var(--inset);
+        display: grid;
+        place-items: center;
+        width: 23px;
+        height: 23px;
+        font-style: normal;
+      }
+      .steps span {
+        flex: 1;
+        height: 1px;
+        background: var(--line);
+      }
+      .steps button[aria-pressed="true"] {
+        color: var(--accent);
+      }
+      .steps button[aria-pressed="true"] i {
+        background: #3974ec;
+        color: white;
+      }
+      .tile {
+        padding: 14px 10px;
+        border-radius: 12px;
+        border: 1px solid var(--line);
+        background: var(--inset);
+        display: grid;
+        gap: 7px;
+        text-align: left;
+        color: var(--text);
+      }
+      .tile svg {
+        color: var(--accent);
+      }
+      .tile small {
+        font-size: 12px;
+        color: var(--sub);
+      }
+      .tile[aria-pressed="true"] {
+        border-color: var(--accent);
+        background: var(--tint);
+      }
+      .cover {
+        position: absolute;
+        inset: 0;
+        z-index: 5;
+        background: var(--shade);
+        display: flex;
+        align-items: end;
+      }
+      .sheet {
+        background: var(--card);
+        width: 100%;
+        border-radius: 22px 22px 0 0;
+        display: flex;
+        flex-direction: column;
+        max-height: 94%;
+        box-shadow: 0 -10px 40px #0002;
+        animation: rise 0.2s ease-out;
+      }
+      @keyframes rise {
+        from {
+          transform: translateY(14px);
+          opacity: 0.7;
+        }
+      }
+      .sheet-head {
+        padding: 12px 14px 8px 19px;
+      }
+      .sheet-head h2 {
+        font-size: 18px;
+      }
+      .sheet-body {
+        padding: 0 18px 16px;
+      }
+      .sheet .foot {
+        background: var(--card);
+      }
+      .sheet .field {
+        margin: 10px 0;
+      }
+      .sheet .grid {
+        gap: 10px;
+      }
+      .sheet .grid .field {
+        margin: 5px 0;
+      }
+      .sheet .chart {
+        margin: 10px 0 14px;
+      }
+      .sheet .line {
+        min-height: 52px;
+      }
+      .sheet .line[aria-pressed="true"] {
+        color: var(--accent);
+      }
+      .sheet .action:not(.primary) {
+        background: var(--inset);
+      }
+      .toast {
+        pointer-events: none;
+        position: absolute;
+        bottom: 80px;
+        left: 50%;
+        transform: translateX(-50%);
+        max-width: 93%;
+        width: max-content;
+        font-size: 13px;
+        background: var(--text);
+        color: var(--bg);
+        border-radius: 12px;
+        padding: 11px 15px;
+        z-index: 6;
+        box-shadow: 0 5px 20px #0003;
+      }
+      .swap {
+        background: #18243a;
+        color: #fff;
+        border-radius: 40px;
+        box-shadow: 0 5px 14px #0c1d3924;
+        gap: 0;
+        padding: 0 3px;
+      }
+      .swap button {
+        min-height: 40px;
+        min-width: 41px;
+        display: grid;
+        place-items: center;
+      }
+      .swap button:nth-child(2) {
+        font-size: 13px;
+        min-width: 119px;
+      }
+      .studio-bottom {
+        margin-top: 22px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      #mobile-tools {
+        display: none;
+      }
+      @media (max-width: 800px) {
+        .stage {
+          padding: 0;
+          flex-direction: column;
+          gap: 0;
+          background: #e8eef8;
+        }
+        aside {
+          display: none;
+        }
+        .phone {
+          width: 100%;
+          max-width: 520px;
+          border-radius: 0;
+          height: 100%;
+          flex: 1;
+          box-shadow: none;
+          outline: none;
+        }
+        .top {
+          padding-top: max(10px, env(safe-area-inset-top));
+        }
+        .foot {
+          padding-bottom: 10px;
+        }
+        #mobile-tools {
+          display: flex;
+          justify-content: center;
+          align-items: center;
+          gap: 14px;
+          flex: none;
+          padding: 6px 10px max(6px, env(safe-area-inset-bottom));
+          width: 100%;
+          font-size: 12px;
+          color: #445678;
+        }
+        #mobile-tools > button {
+          display: grid;
+          place-items: center;
+          min-height: 38px;
+          min-width: 36px;
+        }
+        .swap button {
+          min-height: 36px;
+        }
+        @media (max-height: 540px) {
+          body:has(input:focus) #mobile-tools {
+            display: none;
+          }
+        }
+      }
+      @media (max-width: 365px) {
+        .scroll {
+          padding-inline: 9px;
+        }
+        .inner {
+          padding-inline: 10px;
+        }
+        .scope {
+          gap: 6px;
+        }
+        .segment button {
+          font-size: 13px;
+        }
+        .metric b {
+          font-size: 14px;
+        }
+        .top {
+          padding-inline: 5px 10px;
+        }
+        .mode {
+          font-size: 12px;
+        }
+        .wrap,
+        .pick {
+          padding-inline: 8px;
+        }
+        .wrap input {
+          font-size: 16px;
+        }
+        .extra {
+          gap: 10px;
+        }
+        .scope .instrument {
+          padding: 0 9px;
+        }
+        .top small {
+          font-size: 11px;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          animation: none !important;
+          transition: none !important;
+        }
+      }
+
+      .top .badge {
+        flex: none;
+      }
+      .sheet .line span:first-child {
+        flex-shrink: 1;
+      }
+      .top h2 {
+        max-width: 100%;
+      }
+      .module > div {
+        min-width: 0;
+      }
+      .module .right {
+        flex: none;
+      }
+      .mini {
+        white-space: nowrap;
+      }
+      .top small {
+        white-space: nowrap;
+      }
+      .compact-risk .plain {
+        min-height: 32px;
+        margin-top: -7px;
+      }
+      .divider:has(.compact-risk) {
+        padding-top: 10px;
+      }
+      .phone .choice {
+        background: var(--inset);
+        border-color: var(--line);
+      }
+      .phone .choice[aria-pressed="true"] {
+        background: var(--tint);
+        border-color: var(--accent);
+      }
+      .phone .choice small {
+        color: var(--sub);
+      }
+      .phone .toggle {
+        background: var(--inset);
+      }
+      .phone .toggle button {
+        color: var(--sub);
+      }
+      .phone .toggle button[aria-pressed="true"] {
+        background: var(--tint);
+        color: var(--accent);
+      }
+      .phone .sheet-body .note {
+        margin-bottom: 6px;
+      }
+      .chart.stale {
+        filter: grayscale(1);
+        opacity: 0.65;
+      }
+      @media (max-height: 865px) {
+        .module {
+          padding-block: 9px;
+          min-height: 46px;
+        }
+        .mode {
+          gap: 4px;
+          padding-block: 9px;
+        }
+        .modes {
+          margin-bottom: 10px;
+        }
+        .chart {
+          margin-top: 9px;
+        }
+        .metric {
+          padding: 9px 0 10px;
+        }
+        .scope {
+          margin-bottom: 10px;
+        }
+        .scroll {
+          padding-top: 4px;
+        }
+      }
+      @media (max-width: 360px) {
+        .top {
+          gap: 3px;
+        }
+        .top .icon {
+          min-width: 33px;
+        }
+        .top .link {
+          font-size: 12px;
+        }
+        .top small {
+          gap: 3px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="stage">
+      <aside id="studio"></aside>
+      <main class="phone" id="phone" aria-label="新建计划交互预览">
+        <header class="top" id="header"></header>
+        <div class="scroll" id="scroll"></div>
+        <footer class="foot" id="footer"></footer>
+        <div id="cover" class="cover" hidden></div>
+        <div id="toast" class="toast" role="status" hidden></div>
+      </main>
+      <div id="mobile-tools"></div>
+    </div>
+    <script>
+      const icons = {
+        ChartCandlestick:
+          '<path d="M9 5v4"></path><rect width="4" height="6" x="7" y="9" rx="1"></rect><path d="M9 15v2"></path><path d="M17 3v2"></path><rect width="4" height="8" x="15" y="5" rx="1"></rect><path d="M17 13v3"></path><path d="M3 3v16a2 2 0 0 0 2 2h16"></path>',
+        ListFilter: '<path d="M3 6h18"></path><path d="M7 12h10"></path><path d="M10 18h4"></path>',
+        Route:
+          '<circle cx="6" cy="19" r="3"></circle><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"></path><circle cx="18" cy="5" r="3"></circle>',
+        Crosshair:
+          '<circle cx="12" cy="12" r="10"></circle><line x1="22" x2="18" y1="12" y2="12"></line><line x1="6" x2="2" y1="12" y2="12"></line><line x1="12" x2="12" y1="6" y2="2"></line><line x1="12" x2="12" y1="22" y2="18"></line>',
+        TrendingDown:
+          '<polyline points="22 17 13.5 8.5 8.5 13.5 2 7"></polyline><polyline points="16 17 22 17 22 11"></polyline>',
+        Waypoints:
+          '<circle cx="12" cy="4.5" r="2.5"></circle><path d="m10.2 6.3-3.9 3.9"></path><circle cx="4.5" cy="12" r="2.5"></circle><path d="M7 12h10"></path><circle cx="19.5" cy="12" r="2.5"></circle><path d="m13.8 17.7 3.9-3.9"></path><circle cx="12" cy="19.5" r="2.5"></circle>',
+        ChartSpline:
+          '<path d="M3 3v16a2 2 0 0 0 2 2h16"></path><path d="M7 16c.5-2 1.5-7 4-7 2 0 2 3 4 3 2.5 0 4.5-5 5-7"></path>',
+        ChevronRight: '<path d="m9 18 6-6-6-6"></path>',
+        ChevronDown: '<path d="m6 9 6 6 6-6"></path>',
+        ChevronLeft: '<path d="m15 18-6-6 6-6"></path>',
+        Moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>',
+        Sun: '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path>',
+        CircleCheck: '<circle cx="12" cy="12" r="10"></circle><path d="m9 12 2 2 4-4"></path>',
+        Waves:
+          '<path d="M2 6c.6.5 1.2 1 2.5 1C7 7 7 5 9.5 5c2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"></path><path d="M2 12c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"></path><path d="M2 18c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"></path>',
+        RotateCcw:
+          '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path>',
+        FlaskConical:
+          '<path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2"></path><path d="M6.453 15h11.094"></path><path d="M8.5 2h7"></path>',
+        SlidersHorizontal:
+          '<line x1="21" x2="14" y1="4" y2="4"></line><line x1="10" x2="3" y1="4" y2="4"></line><line x1="21" x2="12" y1="12" y2="12"></line><line x1="8" x2="3" y1="12" y2="12"></line><line x1="21" x2="16" y1="20" y2="20"></line><line x1="12" x2="3" y1="20" y2="20"></line><line x1="14" x2="14" y1="2" y2="6"></line><line x1="8" x2="8" y1="10" y2="14"></line><line x1="16" x2="16" y1="18" y2="22"></line>',
+        Pencil:
+          '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"></path><path d="m15 5 4 4"></path>',
+        CircleAlert:
+          '<circle cx="12" cy="12" r="10"></circle><line x1="12" x2="12" y1="8" y2="12"></line><line x1="12" x2="12.01" y1="16" y2="16"></line>',
+        Zap: '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"></path>',
+        Plus: '<path d="M5 12h14"></path><path d="M12 5v14"></path>',
+        Minus: '<path d="M5 12h14"></path>',
+        Check: '<path d="M20 6 9 17l-5-5"></path>',
+        ArrowLeft: '<path d="m12 19-7-7 7-7"></path><path d="M19 12H5"></path>',
+        LayoutTemplate:
+          '<rect width="18" height="7" x="3" y="3" rx="1"></rect><rect width="9" height="7" x="3" y="14" rx="1"></rect><rect width="5" height="7" x="16" y="14" rx="1"></rect>',
+        ArrowUpRight: '<path d="M7 7h10v10"></path><path d="M7 17 17 7"></path>',
+        ArrowDownRight: '<path d="m7 7 10 10"></path><path d="M17 7v10H7"></path>',
+        LogIn:
+          '<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"></path><polyline points="10 17 15 12 10 7"></polyline><line x1="15" x2="3" y1="12" y2="12"></line>',
+        ChevronUp: '<path d="m18 15-6-6-6 6"></path>',
+        ShieldCheck:
+          '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"></path><path d="m9 12 2 2 4-4"></path>',
+        Layers:
+          '<path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"></path><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"></path><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"></path>',
+        LogOut:
+          '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" x2="9" y1="12" y2="12"></line>',
+        ArrowRight: '<path d="M5 12h14"></path><path d="m12 5 7 7-7 7"></path>',
+        X: '<path d="M18 6 6 18"></path><path d="m6 6 12 12"></path>',
+        Maximize2:
+          '<polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" x2="14" y1="3" y2="10"></line><line x1="3" x2="10" y1="21" y2="14"></line>',
+      };
+      function icon(name, size = 18) {
+        return (
+          '<svg width="' +
+          size +
+          '" height="' +
+          size +
+          '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+          icons[name] +
+          "</svg>"
+        );
+      }
+
+      const $ = (id) => document.getElementById(id);
+      const escapeText = (value) =>
+        String(value)
+          .replaceAll("&", "&amp;")
+          .replaceAll('"', "&quot;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;");
+      const variants = {
+        A: ["就地配置", "同屏核对价格、止损和手数", "ChartCandlestick"],
+        B: ["紧凑清单", "先看规则全貌，点一行改一项", "ListFilter"],
+        C: ["分步引导", "依次设置条件、价格和风险", "Route"],
+      };
+      const modes = {
+        price: ["指定价格", "Crosshair", "触价或收盘确认"],
+        capture: ["回撤捕捉", "TrendingDown", "跟随前一根 K 线"],
+        trend: ["趋势线", "Waypoints", "收盘穿越两点连线"],
+        sma: ["SMA20", "ChartSpline", "收盘穿越均线"],
+      };
+      const configs = {
+        EURUSD: {
+          bid: 1.076,
+          ask: 1.07612,
+          d: 5,
+          pip: 0.0001,
+          unit: 100000,
+          spread: "0.00030",
+          dev: "0.00020",
+        },
+        XAUUSD: { bid: 2650, ask: 2650.25, d: 3, pip: 0.1, unit: 100, spread: "1.50", dev: "1.00" },
+        USDCAD: {
+          bid: 1.3625,
+          ask: 1.36265,
+          d: 5,
+          pip: 0.0001,
+          unit: 100000 / 1.3625,
+          spread: "0.00035",
+          dev: "0.00020",
+        },
+        BTCUSD: { bid: 95000, ask: 95020, d: 2, pip: 10, unit: 1, spread: "75", dev: "50" },
+      };
+      const url = new URL(location.href);
+      let variant = Object.hasOwn(variants, url.searchParams.get("variant"))
+        ? url.searchParams.get("variant")
+        : "A";
+      let light = url.searchParams.get("theme") === "light";
+      let online = true,
+        open = true,
+        step = 0,
+        panel = "",
+        saved,
+        anchorDraft,
+        toastTimer;
+      function sample(symbol = "EURUSD", side = "sell", empty = false) {
+        const c = configs[symbol],
+          sign = side === "sell" ? -1 : 1;
+        return {
+          symbol,
+          side,
+          mode: "price",
+          frame: "H4",
+          trigger: "touch",
+          compare: sign < 0 ? "below" : "above",
+          offset: false,
+          mult: "0.3",
+          kind: "auto",
+          name: "",
+          target: empty ? "" : (c.bid + sign * 10 * c.pip).toFixed(c.d),
+          sl: empty ? "" : (c.bid - sign * 10 * c.pip).toFixed(c.d),
+          tp: "",
+          showTP: false,
+          sizing: "budget",
+          loss: "10",
+          lots: "0.10",
+          fixed: "0.01",
+          risk: "50",
+          hours: "24",
+          days: "7",
+          spread: c.spread,
+          deviation: c.dev,
+          chase: "0.3",
+          protect: "off",
+          anchors: null,
+          enabled: true,
+        };
+      }
+      let state = sample();
+      const price = (n) => (Number.isFinite(n) && n > 0 ? n.toFixed(configs[state.symbol].d) : "—");
+      const frames = ["M1", "H1", "H4", "D1"];
+      const frameLabel = () => (state.mode === "sma" ? ["M1"] : frames);
+      const sell = () => state.side === "sell";
+      const curve = () => ["trend", "sma"].includes(state.mode);
+      const closing = () => curve() || state.trigger === "close";
+      const action = () => (sell() ? "卖出" : "买入");
+      const capture = () => state.mode === "capture";
+      const usesFrame = () => closing() || capture() || state.offset;
+      const above = () => (closing() && !capture() ? state.compare === "above" : !sell());
+      const periods = { M1: 1, H1: 60, H4: 240, D1: 1440 };
+      function barTime(index) {
+        const d = new Date(Date.UTC(2026, 11, 18, 14) - (35 - index) * periods[state.frame] * 60000);
+        return d.toISOString().slice(5, 16).replace("T", " ");
+      }
+      function candles() {
+        const c = configs[state.symbol],
+          scale = { M1: 0.25, H1: 0.65, H4: 1, D1: 1.7 }[state.frame] * c.pip;
+        const closes = [
+          2, 4, 1, 3, 6, 4, 5, 8, 6, 7, 3, 1, -2, 0, -4, -6, -4, -5, -2, 1, -1, 2, 5, 3, 4, 2, 0, -3, -2, -4,
+          -1, 1, 3, 2, 1, 0,
+        ];
+        return closes.map((v, i) => {
+          const sign = sell() ? 1 : -1,
+            o = (closes[i - 1] ?? 1) * sign,
+            cc = v * sign;
+          const shift = (p) => Number((c.bid + scale * p).toFixed(c.d));
+          return {
+            open: shift(o),
+            close: shift(cc),
+            high: shift(Math.max(o, cc) + [1, 2, 1.5, 1.8][i % 4]),
+            low: shift(Math.min(o, cc) - [1.6, 1, 1.9, 1.3][i % 4]),
+          };
+        });
+      }
+      function estimate() {
+        const s = state,
+          c = configs[s.symbol],
+          bars = candles(),
+          bar = bars.at(-1);
+        const atr = { M1: 5, H1: 13, H4: 20, D1: 34 }[s.frame] * c.pip;
+        const tick = (v, up) =>
+          (up ? Math.ceil(v * 10 ** c.d - 1e-7) : Math.floor(v * 10 ** c.d + 1e-7)) / 10 ** c.d;
+        const market = sell() ? c.bid : c.ask;
+        let entry = Number(s.target),
+          sl = Number(s.sl),
+          guide = [];
+        if (capture()) {
+          entry = sell() ? tick(bar.low - 0.3 * atr, false) : tick(bar.high + 0.3 * atr, true);
+          sl = sell() ? tick(bar.high + 0.3 * atr, true) : tick(bar.low - 0.3 * atr, false);
+        } else if (s.mode === "trend") {
+          const [a, b] = s.anchors || [];
+          if (a && b) {
+            const first = bars[a.index][a.field],
+              second = bars[b.index][b.field];
+            guide = bars.map((_, i) =>
+              i < a.index ? null : first + ((second - first) * (i - a.index)) / (b.index - a.index),
+            );
+          }
+          entry = guide.at(-1) || 0;
+        } else if (s.mode === "sma") {
+          guide = bars.map((_, i) =>
+            i < 19 ? null : bars.slice(i - 19, i + 1).reduce((t, row) => t + row.close, 0) / 20,
+          );
+          entry = guide.at(-1);
+        } else if (s.offset && entry > 0)
+          entry = tick(entry + (above() ? 1 : -1) * Number(s.mult) * atr, above());
+        const auto = (sell() ? entry < market : entry > market) ? "stop" : "limit";
+        const kind = s.kind === "auto" ? auto : s.kind;
+        const order = (sell() ? "Sell " : "Buy ") + (kind === "stop" ? "Stop" : "Limit");
+        const pending = kind === "stop" ? (sell() ? "跌破卖出" : "突破买入") : sell() ? "反弹卖出" : "回落买入";
+        const method = closing()
+          ? "收盘后市价"
+          : capture()
+            ? "滚动挂单"
+            : s.offset
+              ? "突破挂单"
+              : !online && s.kind === "auto"
+                ? "等待报价"
+                : entry > 0
+                  ? pending
+                  : "券商挂单";
+        const gap = sell() ? sl - entry : entry - sl;
+        const take = Number(s.tp),
+          profit = sell() ? entry - take : take - entry;
+        const cost = (gap + (closing() ? Number(s.deviation) : 0)) * c.unit;
+        const budget = s.sizing === "budget";
+        const lots = budget
+          ? Math.floor(100 * Math.min(Number(s.lots), Number(s.loss) / cost) + 1e-8) / 100
+          : Number(s.fixed);
+        const risk = cost * lots;
+        const invalidAmount = (value) => !(Number(value) > 0) || !Number.isFinite(Number(value));
+        let error = "";
+        if (s.mode === "trend" && !s.anchors) error = "请选择两个趋势线锚点";
+        else if (s.mode === "price" && invalidAmount(s.target)) error = "请填写入场价格";
+        else if (s.offset && invalidAmount(s.mult)) error = "请填写 ATR 倍数";
+        else if (!(entry > 0)) error = "请调整入场条件";
+        else if (
+          s.mode === "price" &&
+          !closing() &&
+          online &&
+          (Math.abs(entry - market) < 1e-9 || (s.offset ? auto !== "stop" : kind !== auto))
+        )
+          error = "挂单方向与报价不符，请调整目标价";
+        else if (!(sl > 0) || gap <= 0) error = "初始止损需" + (sell() ? "高于" : "低于") + "参考入场价";
+        else if (!capture() && s.tp && (invalidAmount(s.tp) || profit <= 0))
+          error = "止盈需" + (sell() ? "低于" : "高于") + "参考入场价";
+        else if (
+          [
+            s.loss,
+            s.risk,
+            s.spread,
+            s.deviation,
+            budget ? s.lots : s.fixed,
+            ...(closing() || capture() ? [s.chase] : []),
+          ].some(invalidAmount)
+        )
+          error = "请检查允许亏损、手数和执行限制";
+        else if (!budget && Math.abs(lots * 100 - Math.round(lots * 100)) > 1e-7)
+          error = "固定手数请按 0.01 手递增";
+        else if (!(lots >= 0.01)) error = "当前预算不足 0.01 手";
+        else if (risk > Number(s.loss) + 1e-8 || risk > Number(s.risk) + 1e-8)
+          error = "预计风险超出限制，请调整手数或止损";
+        else if (Number(s.hours) >= Number(s.days) * 24) error = "管理期限需长于入场有效期";
+        const ok = !error && online;
+        const condition = capture()
+          ? s.frame + (sell() ? " 前低 − " : " 前高 + ") + "0.3 ATR14"
+          : curve()
+            ? s.frame + " 收盘" + (above() ? "上穿" : "下穿") + modes[s.mode][0]
+            : closing()
+              ? s.frame + " 收盘" + (above() ? "高于" : "低于") + " " + price(entry)
+              : price(entry);
+        let sentence = closing()
+          ? (capture() ? s.frame + " 收盘" + (sell() ? "低于" : "高于") + " " + price(entry) : condition) +
+            " 后，市价" +
+            action()
+          : capture()
+            ? s.frame + " 每次收盘更新" + action() + "挂单，首次突破后停止更新"
+            : s.offset
+              ? "在 " + price(entry) + " 预挂" + action() + "突破单"
+              : "预挂 " +
+                order +
+                "，" +
+                (kind === "stop" ? (sell() ? "跌至" : "涨至") : sell() ? "反弹至" : "回落至") +
+                price(entry) +
+                " " +
+                action();
+        if (!online && !error) sentence = "暂无新鲜行情，已保留输入，恢复后重新估算";
+        return {
+          bars,
+          guide,
+          entry,
+          sl,
+          atr,
+          method,
+          condition,
+          sentence,
+          error,
+          ok,
+          lots,
+          risk,
+          gap,
+          ratio: !capture() && take > 0 && profit > 0 && gap > 0 ? (profit / gap).toFixed(2) : null,
+        };
+      }
+      function btn(cmd, content, cls = "", attrs = "") {
+        return `<button type="button" class="${cls}" data-do="${cmd}" ${attrs}>${content}</button>`;
+      }
+      const pressed = (yes) => 'aria-pressed="' + yes + '"';
+      const chevron = icon("ChevronRight", 16);
+      function field(key, label, unit = "", placeholder = "必填") {
+        return `<label class="field"><span>${label}</span><span class="wrap"><input data-key="${key}" value="${escapeText(state[key])}" aria-label="${label}" inputmode="${key === "name" ? "text" : "decimal"}" maxlength="${key === "name" ? 50 : 12}" placeholder="${placeholder}">${unit ? "<small>" + unit + "</small>" : ""}</span></label>`;
+      }
+      function select(key, label, options) {
+        return `<label class="field"><span>${label}</span><span class="pick"><select data-key="${key}" aria-label="${label}">${Object.entries(
+          options,
+        )
+          .map(([k, v]) => `<option value="${k}" ${k === state[key] ? "selected" : ""}>${v}</option>`)
+          .join("")}</select>${icon("ChevronDown", 15)}</span></label>`;
+      }
+      function segment(key, items) {
+        return (
+          '<div class="segment">' +
+          Object.entries(items)
+            .map(([k, v]) => btn("set:" + key + ":" + k, v, k, pressed(state[key] === k)))
+            .join("") +
+          "</div>"
+        );
+      }
+      function line(label, value, cmd = "", sub = "") {
+        const body = `<span>${label}${sub ? "<small>" + sub + "</small>" : ""}</span>${cmd ? '<span class="row">' + value + chevron + "</span>" : "<strong>" + value + "</strong>"}`;
+        return cmd ? btn(cmd, body, "line") : '<div class="line">' + body + "</div>";
+      }
+      function switcher() {
+        return `<div class="swap">${btn("prev", icon("ChevronLeft"), "", 'aria-label="上一方案"')}${btn("studio", "预览 " + variant + " · " + variants[variant][0])}${btn("next", chevron, "", 'aria-label="下一方案"')}</div>`;
+      }
+      function studioControls() {
+        return `<div class="controls">
+ <div class="tool">界面主题<div class="toggle">${btn("dark", icon("Moon", 15) + "深色", "", pressed(!light))}${btn("light", icon("Sun", 15) + "浅色", "", pressed(light))}</div></div>
+ <div class="tool">行情状态<div class="toggle">${btn("live", "示例报价", "", pressed(online))}${btn("stale", "暂缺报价", "", pressed(!online))}</div></div>
+ <div class="tool">表单内容<div class="toggle">${btn("empty", "清空价格") + btn("reset", "恢复示例")}</div></div></div>`;
+      }
+      function choices() {
+        return Object.entries(variants)
+          .map(([k, [name, desc, img]]) =>
+            btn(
+              "variant:" + k,
+              `<b>${icon(img, 22)}</b><div><strong>${k} · ${name}</strong><small>${desc}</small></div>${k === variant ? icon("CircleCheck", 19) : ""}`,
+              "choice",
+              pressed(k === variant),
+            ),
+          )
+          .join("");
+      }
+      function renderStudio() {
+        $("studio").innerHTML =
+          `<div class="brand"><div class="mark">${icon("Waves", 25)}</div>守望<span>移动端交互预览</span></div><h1>计划入场规则</h1>${choices()}${studioControls()}
+ <div class="studio-bottom">${switcher()}<span class="restore row">← → 切换方案</span></div>
+ <p class="disclaimer">${icon("FlaskConical", 15)}示例行情与账户，仅供试用，操作仅在本页生效。</p>`;
+        $("mobile-tools").innerHTML =
+          btn("studio", icon("SlidersHorizontal", 18), "", 'aria-label="预览设置"') +
+          switcher() +
+          btn(light ? "dark" : "light", icon(light ? "Moon" : "Sun", 18), "", 'aria-label="切换主题"');
+        $("phone").classList.toggle("light", light);
+        url.searchParams.set("variant", variant);
+        url.searchParams.set("theme", light ? "light" : "dark");
+        try {
+          history.replaceState(null, "", url);
+        } catch {}
+      }
+
+      function chart(e, large = false) {
+        const s = state,
+          bars = e.bars,
+          h = large ? 190 : 80,
+          width = 320,
+          plot = panel === "anchors" ? 310 : 226;
+        const editing = panel === "anchors";
+        const marks = editing ? anchorDraft : s.anchors;
+        const base = [...bars.flatMap((b) => [b.low, b.high]), ...e.guide.filter(Boolean)];
+        const levels = editing
+          ? []
+          : [
+              [e.sl, "止损", "var(--red)"],
+              [e.entry, curve() ? "参考" : "入场", "var(--accent)"],
+              ...(!capture() && s.tp ? [[+s.tp, "止盈", "var(--green)"]] : []),
+            ].filter(([n]) => n > 0);
+        const values = base.concat(levels.map((l) => l[0]));
+        const min = Math.min(...values),
+          max = Math.max(...values);
+        const y = (p) => 12 + ((max - p) / (max - min)) * (h - 24);
+        const x = (i) => 5 + (i * (plot - 10)) / 35;
+        let svg = `<svg class="graph" viewBox="0 0 ${width} ${h}" role="img" aria-label="示例 K 线与入场参考价">`;
+        for (let j = 1; j < 5; j++)
+          svg += `<path d="M0 ${(j * h) / 5}H320" stroke="var(--line)" opacity=".45"/>`;
+        bars.forEach((b, i) => {
+          const color = b.close >= b.open ? "var(--up)" : "var(--down)";
+          const w = large ? 5.6 : 4.1;
+          svg += `<path d="M${x(i)} ${y(b.low)}V${y(b.high)}" stroke="${color}"/><rect x="${x(i) - w / 2}" y="${Math.min(y(b.open), y(b.close))}" width="${w}" height="${Math.max(1.3, Math.abs(y(b.open) - y(b.close)))}" rx=".55" fill="${color}"/>`;
+        });
+        if (editing || (s.mode === "trend" && marks)) {
+          if (marks) {
+            const [a, b] = marks;
+            const p = (m) => y(bars[m.index][m.field]);
+            const end = p(b) + ((p(b) - p(a)) * (35 - b.index)) / (b.index - a.index);
+            svg += `<path d="M${x(a.index)} ${p(a)}L${x(b.index)} ${p(b)}L${x(35)} ${end}" fill="none" stroke="var(--accent)" stroke-width="1.7"/>`;
+            marks.forEach((m, i) => {
+              if (editing && i === anchorDraft.active)
+                svg += `<path d="M${x(m.index)} 0V${h}" stroke="var(--accent)" stroke-dasharray="3 3"/>`;
+              svg += `<circle cx="${x(m.index)}" cy="${p(m)}" r="${editing && i === anchorDraft.active ? 6 : 4}" fill="var(--inset)" stroke="var(--accent)" stroke-width="2"/>`;
+            });
+          }
+        } else if (s.mode === "sma") {
+          svg += `<polyline points="${e.guide.map((v, i) => (v ? x(i) + "," + y(v) : "")).join(" ")}" stroke="var(--accent)" fill="none" stroke-width="1.8"/>`;
+        }
+        let prev = -10;
+        const sorted = levels.sort((a, b) => b[0] - a[0]);
+        sorted.forEach(([value, name, color], i) => {
+          const height = Math.min(h - 10 - 21 * (sorted.length - i - 1), Math.max(prev + 21, y(value)));
+          prev = height;
+          svg += `<path d="M0 ${y(value)}H230L235 ${height}H240" stroke="${color}" opacity=".8" stroke-dasharray="4 3" fill="none"/><rect x="232" y="${height - 9.5}" width="88" height="19" rx="4" fill="${color}" opacity=".15"/><text x="276" y="${height + 4}" fill="${color}" text-anchor="middle" font-size="11.5" font-weight="550">${name} ${price(value)}</text>`;
+        });
+        svg += "</svg>";
+        if (editing) return '<div class="chart">' + svg + "</div>";
+        const quote = sell() ? "Bid " + price(configs[s.symbol].bid) : "Ask " + price(configs[s.symbol].ask);
+        return btn(
+          s.mode === "trend" ? "anchors" : "graph",
+          `<div class="between"><span class="row">${icon("ChartCandlestick", 15)}自建 · ${s.frame}</span><span class="row">${online ? "<b>" + quote + "</b>" : "等待报价"}${icon(s.mode === "trend" ? "Pencil" : "Maximize2", 14)}</span></div>${svg}`,
+          online ? "chart" : "chart stale",
+          'aria-label="查看价格图表"',
+        );
+      }
+      function metric(e) {
+        const value = (val, unit) => (e.ok ? val + " " + unit : "—");
+        const cell = (label, val) => "<div><small>" + label + "</small><b>" + val + "</b></div>";
+        return (
+          '<div class="metric">' +
+          cell("预计手数", value(e.lots.toFixed(2), "手")) +
+          cell("止损距离", value(+(e.gap / configs[state.symbol].pip).toFixed(1), "pip")) +
+          cell("预计风险", value(e.risk.toFixed(2), "USD")) +
+          "</div>"
+        );
+      }
+      function summary(e) {
+        return `<div class="callout ${e.error ? "warn" : ""}">${icon(e.error ? "CircleAlert" : "Zap", 16)}<span>${e.error || e.sentence}${e.ok && e.ratio ? " · 止盈 " + e.ratio + "R" : ""}</span></div>`;
+      }
+      function modeButtons(tiles = false) {
+        return `<div class="${tiles ? "grid" : "modes"}">${Object.entries(modes)
+          .map(([k, [label, img, desc]]) =>
+            btn(
+              "mode:" + k,
+              icon(img, tiles ? 24 : 21) + label + (tiles ? "<small>" + desc + "</small>" : ""),
+              tiles ? "tile" : "mode",
+              pressed(state.mode === k),
+            ),
+          )
+          .join("")}</div>`;
+      }
+      const choicesFrom = (arr, unit = "") => Object.fromEntries(arr.map((v) => [v, v + unit]));
+      function conditions() {
+        const s = state;
+        let html = curve() ? "" : segment("trigger", { touch: "盘中触发", close: "收盘确认" });
+        if (usesFrame()) {
+          const frame = select("frame", "参考周期", choicesFrom(frameLabel()));
+          const comparison = select(
+            "compare",
+            "收盘条件",
+            curve() ? { above: "上穿", below: "下穿" } : { above: "高于", below: "低于" },
+          );
+          const other = capture()
+            ? select("protect", "成交柱保护", { off: "不调整", once: "仅收紧一次" })
+            : closing()
+              ? comparison
+              : field("mult", "偏移倍数", "ATR");
+          html += `<div class="grid ${curve() ? "" : "spaced"}">${frame}${other}</div>`;
+          if (s.offset && closing())
+            html += '<div class="spaced">' + field("mult", "偏移倍数", "ATR14") + "</div>";
+        }
+        if (s.mode === "sma") html += '<p class="note spaced">M1 收盘确认 · 模拟准入示例</p>';
+        if (s.mode === "trend")
+          html += btn(
+            "anchors",
+            icon("Waypoints") + (s.anchors ? "修改趋势线锚点" : "选择两个趋势线锚点"),
+            "mini spaced on",
+            'style="width:100%"',
+          );
+        return html;
+      }
+      function prices(e) {
+        const s = state;
+        if (capture())
+          return `<div class="spaced">${line(sell() ? "前低 − 0.3 ATR14" : "前高 + 0.3 ATR14", price(e.entry))}${line(sell() ? "止损 · 前高 + 0.3 ATR14" : "止损 · 前低 − 0.3 ATR14", price(e.sl))}<p class="note spaced">参考柱收盘于 ${barTime(35)} · UTC+8</p></div>`;
+        const first = curve() ? "" : field("target", s.offset || closing() ? "基准价" : "挂单目标价");
+        const tp = s.showTP ? field("tp", "止盈价", "", "选填") : "";
+        let html = `<div class="grid spaced">${first}${field("sl", "初始止损")}${curve() ? tp || btn("tp", icon("Plus", 15) + "止盈", "mini") : ""}</div>`;
+        if (!curve() && s.showTP) html += '<div class="spaced">' + tp + "</div>";
+        html += '<div class="extra">';
+        if (!curve())
+          html += btn(
+            "offset",
+            icon(s.offset ? "CircleCheck" : "Plus", 15) + (s.offset ? "已加 ATR 偏移" : "ATR 偏移"),
+            "link",
+            pressed(s.offset),
+          );
+        if (!curve() || s.showTP)
+          html += btn("tp", icon(s.showTP ? "Minus" : "Plus", 15) + (s.showTP ? "移除止盈" : "止盈"), "link");
+        if (!closing() && !s.offset)
+          html += btn(
+            "kind",
+            (s.kind === "auto" ? "自动挂单" : s.kind === "limit" ? "限价挂单" : "突破挂单") +
+              icon("ChevronDown", 14),
+            "plain",
+            'style="margin-left:auto"',
+          );
+        html += "</div>";
+        return html;
+      }
+      function risk() {
+        const s = state,
+          budget = s.sizing === "budget";
+        return `<div class="between risk-head"><h3>仓位与风险</h3>${btn("sizing", (budget ? "按允许亏损" : "固定手数") + icon("ChevronDown", 15), "plain")}</div>
+ <div class="grid">${budget ? field("loss", "允许亏损", "USD") + field("lots", "手数上限", "手") : field("fixed", "固定手数", "手") + field("loss", "允许亏损", "USD")}</div>`;
+      }
+      function deadlines() {
+        return (
+          '<div class="grid">' +
+          select("hours", "入场有效期", choicesFrom(["1", "4", "12", "24", "48", "72"], " 小时")) +
+          select("days", "管理期限", choicesFrom(["1", "3", "7", "14", "30"], " 天")) +
+          "</div>"
+        );
+      }
+      function advanced() {
+        return `<p class="note">以下限制在执行前核对。</p>${closing() || capture() ? field("chase", "最大追入距离", "ATR14") : ""}${field("risk", "账户累计风险上限", "USD")}<div class="grid">${field("spread", "最大点差") + field("deviation", "最大成交偏离")}</div>${closing() ? line("执行窗口", "收盘后 5 分钟") : ""}`;
+      }
+      function options() {
+        return (
+          line("有效期", state.hours + " 小时入场 · " + state.days + " 天管理", "time") +
+          line(
+            "执行限制",
+            closing() || capture()
+              ? "追入 " + escapeText(state.chase) + " ATR · 点差等"
+              : "点差 · 偏离 · 风险上限",
+            "limits",
+          )
+        );
+      }
+      function compactRisk() {
+        const budget = state.sizing === "budget";
+        const key = budget ? "loss" : "fixed",
+          label = budget ? "允许亏损" : "固定手数";
+        const first =
+          '<div class="field">' +
+          btn("sizing", label + icon("ChevronDown", 14), "plain") +
+          '<span class="wrap"><input data-key="' +
+          key +
+          '" aria-label="' +
+          label +
+          '" inputmode="decimal" maxlength="12" value="' +
+          escapeText(state[key]) +
+          '" placeholder="必填"><small>' +
+          (budget ? "USD" : "手") +
+          "</small></span></div>";
+        return (
+          '<div class="grid compact-risk">' +
+          first +
+          (budget ? field("lots", "手数上限", "手") : field("loss", "允许亏损", "USD")) +
+          "</div>"
+        );
+      }
+      function variantA(e) {
+        return (
+          modeButtons() +
+          conditions() +
+          '<div id="plot">' +
+          chart(e) +
+          "</div>" +
+          prices(e) +
+          `<div class="divider ${capture() ? "spaced" : ""}">${compactRisk()}<div id="metrics">${metric(e)}</div></div><div id="status">${summary(e)}</div>${options()}`
+        );
+      }
+      function variantB(e) {
+        const s = state;
+        return `<div class="blist"><div id="status">${summary(e)}</div>
+ <div class="group">触发条件</div>
+ ${line("入场方式", modes[s.mode][0], "basis")}
+ ${line("触发方式", (usesFrame() ? s.frame + " · " : "") + (closing() ? "收盘确认" : "盘中触发"), "conditions")}
+ ${s.mode === "trend" ? line("趋势线", s.anchors ? "已选 2 个锚点" : "选择锚点", "anchors") : ""}
+ ${capture() ? line("成交柱保护", s.protect === "off" ? "不调整" : "仅收紧一次", "conditions") : ""}
+ <div class="group">价格与仓位</div>
+ ${line("参考入场价", price(e.entry), capture() || curve() ? "graph" : "prices")}
+ ${line("初始止损", price(e.sl), capture() ? "graph" : "prices")}
+ ${capture() ? "" : line("止盈", s.tp ? price(+s.tp) : "选填", "prices")}
+ ${line(s.sizing === "budget" ? "允许亏损" : "固定手数", s.sizing === "budget" ? escapeText(s.loss) + " USD" : escapeText(s.fixed) + " 手", "risk")}
+ <div id="metrics">${metric(e)}</div>${options()}</div>`;
+      }
+      function variantC(e) {
+        const steps = ["触发", "价格", "风险"]
+          .map((label, i) =>
+            btn(
+              "step:" + i,
+              "<i>" + (i < step ? icon("Check", 14) : i + 1) + "</i>" + label,
+              "",
+              pressed(step === i),
+            ),
+          )
+          .join("<span></span>");
+        const content = [
+          '<h3>依据什么入场？</h3><div class="spaced">' +
+            modeButtons(true) +
+            '</div><div class="spaced">' +
+            conditions() +
+            "</div>",
+          '<h3>核对入场价与止损</h3><div id="plot">' + chart(e) + "</div>" + prices(e),
+          risk() +
+            '<div id="metrics">' +
+            metric(e) +
+            "</div>" +
+            deadlines() +
+            line("执行限制", "查看与调整", "limits"),
+        ];
+        return `<div class="steps">${steps}</div>${content[step]}<div id="status" class="spaced">${summary(e)}</div>`;
+      }
+      function render() {
+        const s = state,
+          e = estimate();
+        renderStudio();
+        $("header").innerHTML =
+          btn("back", icon("ArrowLeft", 21), "icon", 'aria-label="返回"') +
+          `<div><h2>${escapeText(s.name) || "新建计划"}</h2><small>Dukascopy · *3956 <span class="badge">MT4 模拟</span></small></div>` +
+          btn("name", icon("Pencil", 17), "icon", 'aria-label="计划名称"') +
+          btn("templates", icon("LayoutTemplate", 16) + "模板", "link");
+        const scope =
+          btn("symbol", s.symbol + icon("ChevronDown", 16), "instrument row", 'aria-label="选择品种"') +
+          segment("side", {
+            buy: icon("ArrowUpRight", 16) + "做多",
+            sell: icon("ArrowDownRight", 16) + "做空",
+          });
+        const title = btn(
+          "fold",
+          icon("LogIn", 20) +
+            "<div><strong>入场</strong>" +
+            (!open && s.enabled
+              ? "<small>" + modes[s.mode][0] + " · " + (e.error || e.sentence) + "</small>"
+              : "") +
+            '</div><span class="right">' +
+            (open ? '<span id="method" class="badge">' + e.method + "</span>" : s.enabled ? "编辑" : "添加") +
+            icon(open ? "ChevronUp" : "ChevronDown", 16) +
+            "</span>",
+          "module",
+          'aria-expanded="' + open + '"',
+        );
+        const other = [
+          ["ShieldCheck", "保护"],
+          ["Layers", "加仓"],
+          ["LogOut", "平仓"],
+        ]
+          .map(([img, label]) =>
+            btn(
+              "other",
+              icon(img, 20) + "<strong>" + label + '</strong><span class="right">未设置' + chevron + "</span>",
+              "module box",
+            ),
+          )
+          .join("");
+        $("scroll").innerHTML =
+          `<div class="scope">${scope}</div><section class="box ${open ? "active" : ""}">${title}${open ? '<div class="inner">' + { A: variantA, B: variantB, C: variantC }[variant](e) + btn("remove", "移除入场", "remove") + "</div>" : ""}</section>${other}`;
+        const guided = open && variant === "C";
+        $("footer").innerHTML =
+          btn(
+            guided && step ? "step:" + (step - 1) : "save",
+            guided && step ? "上一步" : "保存草稿",
+            "action",
+          ) +
+          btn(
+            guided && step < 2 ? "step:" + (step + 1) : "review",
+            guided && step < 2 ? "下一步" + chevron : "审阅计划",
+            "action primary",
+            s.enabled ? "" : "disabled",
+          );
+      }
+
+      function optionsList(key, items) {
+        return Object.entries(items)
+          .map(([k, v]) =>
+            btn(
+              "choose:" + key + ":" + k,
+              v + (state[key] === k ? icon("Check", 18) : ""),
+              "line",
+              pressed(state[key] === k),
+            ),
+          )
+          .join("");
+      }
+      function anchorEditor(e) {
+        const i = anchorDraft.active,
+          point = anchorDraft[i];
+        const edge = i === 0 ? [0, anchorDraft[1].index - 1] : [anchorDraft[0].index + 1, 35];
+        return (
+          chart(e, true) +
+          '<div class="segment">' +
+          anchorDraft.map((p, j) => btn("anchor:" + j, "锚点 " + (j + 1), "", pressed(i === j))).join("") +
+          "</div>" +
+          '<div class="between spaced">' +
+          btn(
+            "move:-1",
+            icon("ChevronLeft", 21),
+            "icon",
+            'aria-label="前一根" ' + (point.index === edge[0] ? "disabled" : ""),
+          ) +
+          '<div style="text-align:center"><strong>' +
+          barTime(point.index) +
+          '</strong><p class="note">' +
+          price(e.bars[point.index][point.field]) +
+          " · UTC+8</p></div>" +
+          btn("move:1", chevron, "icon", 'aria-label="后一根" ' + (point.index === edge[1] ? "disabled" : "")) +
+          "</div>" +
+          '<div class="segment spaced">' +
+          Object.entries({ high: "最高", low: "最低", open: "开盘", close: "收盘" })
+            .map(([k, v]) => btn("point:" + k, v, "", pressed(point.field === k)))
+            .join("") +
+          "</div>"
+        );
+      }
+      function showPanel(name) {
+        const s = state,
+          e = estimate();
+        panel = name;
+        const done = btn("close", "完成", "action primary");
+        let title = "",
+          body = "",
+          actions = done;
+        const panels = {
+          name: ["计划名称", () => field("name", "名称", "", "留空时自动命名")],
+          symbol: [
+            "切换品种",
+            () =>
+              '<p class="note">切换后加载该品种的示例参数。</p>' +
+              optionsList("symbol", Object.fromEntries(Object.keys(configs).map((k) => [k, k]))),
+          ],
+          basis: ["入场方式", () => modeButtons(true)],
+          kind: [
+            "挂单方式",
+            () =>
+              optionsList("kind", {
+                auto: "按报价自动判断",
+                limit: sell() ? "反弹卖出" : "回落买入",
+                stop: sell() ? "跌破卖出" : "突破买入",
+              }),
+          ],
+          sizing: ["手数方式", () => optionsList("sizing", { budget: "按允许亏损计算", fixed: "固定手数" })],
+          conditions: [
+            "触发条件",
+            () =>
+              conditions() +
+              (s.mode === "price" ? btn("offset", icon(s.offset ? "Check" : "Plus") + "ATR 偏移", "link") : ""),
+          ],
+          prices: ["入场与止损", () => chart(e) + prices(e) + summary(e)],
+          risk: [
+            "仓位与风险",
+            () =>
+              segment("sizing", { budget: "按允许亏损", fixed: "固定手数" }) +
+              field("loss", "允许亏损", "USD") +
+              (s.sizing === "budget" ? field("lots", "手数上限", "手") : field("fixed", "固定手数", "手")) +
+              metric(e) +
+              summary(e),
+          ],
+          limits: ["执行限制", advanced],
+          time: ["有效期", deadlines],
+          graph: [
+            "价格预览 · " + s.frame,
+            () =>
+              chart(e, true) +
+              line("自建行情 · 参考柱收盘", barTime(35) + " UTC+8") +
+              line("ATR14", price(e.atr)) +
+              line("入场参考", price(e.entry)) +
+              line("初始止损", price(e.sl)) +
+              summary(e),
+          ],
+          anchors: ["选择趋势线锚点 · " + s.frame, () => anchorEditor(e)],
+          templates: [
+            "套用示例模板",
+            () =>
+              '<p class="note">按当前方向载入示例，替换本页的入场设置。</p>' +
+              btn("template:price", "指定价格 · 盘中挂单" + chevron, "line") +
+              btn("template:capture", "回撤捕捉 · H4 收盘确认" + chevron, "line"),
+          ],
+          remove: ["移除入场规则？", () => '<p class="note">可重新展开入场模块继续配置。</p>'],
+          back: [
+            "新建计划 · 预览",
+            () =>
+              '<p class="note">草稿仅保留在当前预览页内。</p>' +
+              btn("reset", "重新体验示例" + chevron, "line") +
+              (saved ? btn("restore", "打开本页草稿" + chevron, "line") : ""),
+          ],
+          studio: [
+            "预览设置",
+            () =>
+              choices() +
+              studioControls() +
+              '<p class="note spaced">示例数据仅用于预览，所有操作仅在当前页面内生效。</p>',
+          ],
+          review: [
+            "审阅计划",
+            () => `<p class="note">Dukascopy · MT4 模拟 · 示例数据</p>
+ ${line("计划范围", s.symbol + " · " + (sell() ? "做空" : "做多"))}
+ ${line("入场方式", modes[s.mode][0] + " · " + e.method)}
+ ${summary(e)}
+ ${line(closing() ? "参考门槛" : "参考入场价", price(e.entry))}
+ ${line("初始止损", price(e.sl))}
+ ${!capture() && s.tp ? line("整票止盈", price(+s.tp)) : ""}
+ ${s.offset || capture() ? line("价格缓冲", (capture() ? "0.3" : escapeText(s.mult)) + " × ATR14") : ""}
+ ${capture() ? line("成交柱保护", s.protect === "once" ? "仅收紧一次" : "不调整") : ""}
+ ${line("允许亏损", escapeText(s.loss) + " USD")}
+ ${line(s.sizing === "budget" ? "手数上限" : "固定手数", escapeText(s.sizing === "budget" ? s.lots : s.fixed) + " 手")}
+ ${metric(e)}
+ ${line("有效期", s.hours + " 小时入场 · " + s.days + " 天管理")}
+ ${line("点差 / 偏离上限", escapeText(s.spread) + " / " + escapeText(s.deviation))}
+ ${line("账户风险上限", escapeText(s.risk) + " USD")}
+ ${closing() || capture() ? line("最大追入", escapeText(s.chase) + " × ATR14") : ""}
+ <p class="note spaced">按示例合约及参考入场价估算，未计手续费和滑点。实际手数需在执行时复核。</p>`,
+          ],
+        };
+        [title, body] = panels[name];
+        if (name === "anchors")
+          actions = btn("close", "取消", "action") + btn("confirmAnchors", "确认两点", "action primary");
+        if (name === "remove")
+          actions = btn("close", "取消", "action") + btn("confirmRemove", "移除入场", "action primary");
+        if (name === "review") actions = btn("close", "返回编辑", "action primary");
+        if (["symbol", "basis", "kind", "sizing", "templates"].includes(name)) actions = "";
+        const oldScroll = $("cover").querySelector(".sheet-body")?.scrollTop || 0;
+        $("cover").innerHTML =
+          `<section class="sheet" role="dialog" aria-modal="true" aria-label="${title}"><div class="between sheet-head"><h2>${title}</h2>${btn("close", icon("X", 20), "icon", 'aria-label="关闭"')}</div><div class="sheet-body">${body()}</div>${actions ? '<div class="foot">' + actions + "</div>" : ""}</section>`;
+        $("cover").hidden = false;
+        $("cover").querySelector(".sheet-body").scrollTop = oldScroll;
+        for (const id of ["header", "scroll", "footer"]) $(id).inert = true;
+      }
+      function closePanel() {
+        $("cover").hidden = true;
+        $("cover").innerHTML = "";
+        panel = "";
+        for (const id of ["header", "scroll", "footer"]) $(id).inert = false;
+      }
+      function message(text) {
+        clearTimeout(toastTimer);
+        $("toast").textContent = text;
+        $("toast").hidden = false;
+        toastTimer = setTimeout(() => ($("toast").hidden = true), 2400);
+      }
+      function modeChange(name) {
+        if (state.mode === name) return;
+        Object.assign(state, {
+          mode: name,
+          offset: false,
+          trigger: ["trend", "sma"].includes(name) ? "close" : "touch",
+          kind: "auto",
+          anchors: null,
+          frame: name === "sma" ? "M1" : state.mode === "sma" ? "H4" : state.frame,
+          compare: sell() ? "below" : "above",
+        });
+      }
+      function change(key, value) {
+        if (key === "side" || key === "symbol") {
+          if (state[key] === value) return;
+          const symbol = key === "side" ? state.symbol : value,
+            side = key === "side" ? value : state.side;
+          const fresh = sample(symbol, side);
+          if (key === "symbol") state = fresh;
+          else
+            Object.assign(state, {
+              side,
+              target: fresh.target,
+              sl: fresh.sl,
+              compare: fresh.compare,
+              tp: "",
+              showTP: false,
+              kind: "auto",
+              anchors: null,
+            });
+          message("已切换到对应方向和品种的示例价格");
+        } else {
+          if (key === "frame" && state.frame !== value) state.anchors = null;
+          state[key] = value;
+        }
+      }
+      function redraw() {
+        render();
+        if (panel) showPanel(panel);
+      }
+      function run(cmd) {
+        $("toast").hidden = true;
+        const [op, k, v] = cmd.split(":");
+        if (op === "close") {
+          closePanel();
+          return;
+        }
+        if (op === "next" || op === "prev" || op === "variant") {
+          variant = op === "variant" ? k : "ABC"[("ABC".indexOf(variant) + (op === "next" ? 1 : 2)) % 3];
+          step = 0;
+          open = true;
+          state.enabled = true;
+          closePanel();
+          $("scroll").scrollTop = 0;
+        } else if (op === "live" || op === "stale") {
+          online = op === "live";
+        } else if (op === "light" || op === "dark") {
+          light = op === "light";
+        } else if (op === "reset" || op === "empty" || op === "template") {
+          if (op === "empty")
+            Object.assign(state, {
+              mode: "price",
+              offset: false,
+              trigger: "touch",
+              target: "",
+              sl: "",
+              tp: "",
+              showTP: false,
+              kind: "auto",
+              anchors: null,
+            });
+          else state = op === "reset" ? sample() : sample(state.symbol, state.side);
+          if (op === "reset") online = true;
+          if (op === "template") {
+            modeChange(k);
+            if (k === "capture") state.trigger = "close";
+          }
+          closePanel();
+          open = true;
+          state.enabled = true;
+          step = 0;
+          $("scroll").scrollTop = 0;
+        } else if (op === "fold") {
+          open = !open;
+          if (open) state.enabled = true;
+        } else if (op === "mode") {
+          modeChange(k);
+          if (panel === "basis") closePanel();
+        } else if (op === "set" || op === "choose") {
+          change(k, v);
+          if (op === "choose") closePanel();
+        } else if (op === "step") {
+          step = Number(k);
+          $("scroll").scrollTop = 0;
+        } else if (op === "tp") {
+          state.showTP = !state.showTP;
+          if (!state.showTP) state.tp = "";
+        } else if (op === "offset") {
+          state.offset = !state.offset;
+          if (panel === "prices" || panel === "conditions") panel = "conditions";
+        } else if (op === "anchors") {
+          const field = sell() ? "low" : "high";
+          anchorDraft = structuredClone(
+            state.anchors || [
+              { index: 15, field },
+              { index: 29, field },
+            ],
+          );
+          anchorDraft.active = 0;
+          showPanel(op);
+          return;
+        } else if (op === "anchor") {
+          anchorDraft.active = Number(k);
+        } else if (op === "move") {
+          anchorDraft[anchorDraft.active].index += Number(k);
+        } else if (op === "point") {
+          anchorDraft[anchorDraft.active].field = k;
+        } else if (op === "confirmAnchors") {
+          state.anchors = anchorDraft.slice();
+          closePanel();
+        } else if (op === "confirmRemove") {
+          state.enabled = false;
+          open = false;
+          closePanel();
+        } else if (op === "other") {
+          message("本次预览聚焦入场规则");
+          return;
+        } else if (op === "save") {
+          if (!state.enabled) {
+            message("请先添加入场规则");
+            return;
+          }
+          saved = structuredClone(state);
+          message("草稿已暂存，可从左上角返回查看");
+          return;
+        } else if (op === "restore") {
+          state = structuredClone(saved);
+          closePanel();
+          open = true;
+          step = 0;
+        } else if (op === "review") {
+          const e = estimate();
+          if (!e.ok) {
+            message(e.error || "等待行情恢复后审阅");
+            return;
+          }
+          showPanel("review");
+          return;
+        } else {
+          showPanel(op);
+          return;
+        }
+        redraw();
+      }
+      document.addEventListener("click", (event) => {
+        if (event.target === $("cover")) {
+          closePanel();
+          return;
+        }
+        const button = event.target.closest("button[data-do]");
+        if (button && !button.disabled) run(button.dataset.do);
+      });
+      document.addEventListener("change", (event) => {
+        if (!event.target.matches("select[data-key]")) return;
+        change(event.target.dataset.key, event.target.value);
+        redraw();
+      });
+      document.addEventListener("input", (event) => {
+        const el = event.target;
+        if (!el.matches("input[data-key]")) return;
+        if (el.dataset.key !== "name") el.value = el.value.replace(/[^0-9.]/g, "").replace(/(\..*)\./g, "$1");
+        state[el.dataset.key] = el.value;
+        const e = estimate();
+        if (panel) {
+          render();
+          const sheet = $("cover");
+          const chartNode = sheet.querySelector(".chart"),
+            metricNode = sheet.querySelector(".metric"),
+            status = sheet.querySelector(".callout");
+          if (chartNode) chartNode.outerHTML = chart(e);
+          if (metricNode) metricNode.outerHTML = metric(e);
+          if (status) status.outerHTML = summary(e);
+          return;
+        }
+        if ($("method")) $("method").textContent = e.method;
+        if ($("plot")) $("plot").innerHTML = chart(e);
+        if ($("metrics")) $("metrics").innerHTML = metric(e);
+        if ($("status")) $("status").innerHTML = summary(e);
+      });
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && panel) {
+          closePanel();
+          return;
+        }
+        if (panel || event.target.closest("input,textarea,select,[contenteditable]")) return;
+        if (event.key === "ArrowLeft") run("prev");
+        if (event.key === "ArrowRight") run("next");
+      });
+      render();
+    </script>
+  </body>
+</html>

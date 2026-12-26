@@ -8,7 +8,7 @@ const run=(file,args=[],cwd=stage)=>execFileSync(process.execPath,[file,...args]
 try {
   if(!existsSync(join(host,'charting_library/charting_library.js')))throw Error('Install the licensed pinned charting_library locally before building');
   for(const name of readdirSync(host))if(/\.(js|mjs|css)$/.test(name))cpSync(join(host,name),join(stage,name));
-  cpSync(join(host,'charting_library'),join(stage,'charting_library'),{recursive:true});
+  cpSync(join(host,'charting_library'),join(stage,'charting_library'),{recursive:true,dereference:true});
   run(resolve('scripts/build-alert-ui.mjs'),[stage],resolve('.'));
   run(join(stage,'patch-native-reserve.mjs'),process.env.NATIVE_RESERVE_ENABLED==='false'?['--disable']:[]);
   run(join(stage,'patch-native-toolset.mjs'));

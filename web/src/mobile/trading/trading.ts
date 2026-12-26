@@ -21,7 +21,7 @@ export function clearTradingReadFailure(scope: string) {
   }
 }
 
-export type Order = { position?: import("./PositionOrigin").PositionInfo; ticket: string; symbol: string; order_type: string; lots: string;
+export type Order = { replay_open_ms?:number; position?: import("./PositionOrigin").PositionInfo; ticket: string; symbol: string; order_type: string; lots: string;
   valuation?: { bid: string; ask: string; tick_size: string; tick_value?:string; observed_at: number } | null;
   open_time?:string; close_price?: string | null; open_price: string; broker_time?: string; commission?: string; swap?: string; profit?: string; sl: string; tp: string; status: string; expected_order_hash: string };
 export type Intent = { action: "open" | "modify" | "cancel" | "close"; symbol: string;
@@ -43,7 +43,7 @@ type Watch = { next?: string; next_at?: number; current_sl?: string; status?: st
 export type Step = { exit_window_seconds?:number; exit_offset?:{base:string;multiplier:string;timeframe:"H4"|"D1";reference?:{atr:string;start:number;history_revision:string}}; portions?:number; defensive?:true; priority?:number; targets?:string[]; trigger?:string; exit_scope?:"selected_positions";
   target_lots?:Record<string,string>; retain_broker_tp?:boolean;
   requires_break_even?:boolean; rule_id?: string; module?: "entry" | "protection" | "add" | "exit"; id: string; after?: string;
-  condition?: { scale?:import("./ScalePolicyEditor").Policy; exit_shape?:{seconds:number;scope?:"selected_positions";offset?:{multiplier:string;timeframe:"H4"|"D1"};timeframe?:"H4"|"D1";drawdown_r?:string;after_bars?:number;below_r?:string}; protection_shape?:{protection?:StopPolicy;boundary?:Boundary;timeframe?:"H4"|"D1"}; entry_shape?: {basis?:"price"|"trend"|"sma20_v1"; direction?:string; trigger?:string;
+  condition?: { market?:CaptureSource; scale?:import("./ScalePolicyEditor").Policy; exit_shape?:{seconds:number;scope?:"selected_positions";offset?:{multiplier:string;timeframe:"H4"|"D1"};timeframe?:"H4"|"D1";drawdown_r?:string;after_bars?:number;below_r?:string}; protection_shape?:{protection?:StopPolicy;boundary?:Boundary;timeframe?:"H4"|"D1"}; entry_shape?: {basis?:"price"|"trend"|"sma20_v1"; direction?:string; trigger?:string;
     protect_fill?:boolean; timeframe:string; multiplier?:string; max_chase_atr:string; window_minutes?:number}; signal?: CaptureSource & { quality?:{policy:string;reason?:string}; timeframe: string; direction: string; basis?: string; points?:ExitLinePoint[]; base?: string; multiplier?: string;
     max_chase_atr: string; window_minutes: number; reference?: {atr:string;start:number} }; capture?: CaptureSource & { trigger?:string; protect_fill?:boolean; timeframe: string; max_chase_atr: string }; kind: string; source?: string; threshold?: string;
     managed_exit?:ManagedExitTrigger; drawing?: {alert_id: string; version: number; mode: string};
@@ -75,7 +75,7 @@ export type Workflow = {
   control_seq:number;controls_enabled:boolean;entry_cancelled:boolean;add_control?:string;add_rules?:Record<string,string>;phase:string; group:"processing"|"watching"|"ended"; primary_action:string; running:boolean;
   as_of:number; last_checked_at?:number|null; ended_at:number|null; reason_code:string; positions:number; remaining:string|null;
   protected:number|null; pending:number; in_flight:string[]; candidate_version:number|null;
-  next:{module?:string;trigger_price?:string|null;reference?:string;sl_policy?:string;reason?:string;condition:{kind?:string;threshold?:string;source?:string};action:string;
+  next:{step_id?:string;lots?:string;fraction?:string;deadline?:number;module?:string;trigger_price?:string|null;reference?:string;sl_policy?:string;reason?:string;condition:{kind?:string;threshold?:string;source?:string};action:string;
     count:number;remaining?:string;close_remaining:boolean}[];
 };
 export type Plan = {
@@ -180,6 +180,7 @@ type StartRequest={account_id:string;plan_id:string;version:number;digest:string
 export const accountPreference = "trading-account-selection";
 export const ARCHIVE_ALL_ID = "archive-all";
 export class TradingSession {
+  chartIntent?:import("./chartDraft").ChartIntent;
   private cacheAllowed = true;
   preferred = "";
 

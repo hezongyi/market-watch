@@ -15,7 +15,7 @@ cpSync(new URL('charting_library',import.meta.url), new URL(libraryDirectory,imp
 
 const files = ['series.js', 'price-format.js', 'indicators.js', 'native-indicator-results.js', 'indicator-coordinator.js', 'composite-display-batches.js', 'swing-sr-display.js', 'rolling-range-squeeze-display.js', 'nr-breakout-display.js', 'paio-display.js', 'study-templates.js', 'indicator-picker.js', 'preferences.js', 'chart-style.js', 'chart-theme.js', 'chart-autosave.js',
   'mobile-chart.js', 'mobile-alert-event.js', 'workspaces.js', 'watchlists.js', 'chart-tab.js', 'symbol-flags.js', 'watchlist-layout.js', 'sync-coordinator.js', 'range-sync.js', 'viewports.js',
-  'progressive-history.js', 'history-demand.js', 'native-reserve.js', 'native-navigation.js', 'bar-range-mapping.js', 'chart-account.js', 'sync-settings.js', 'chart-menu.js', 'drawing-projection.js', 'native-alert-price-lines.js', 'chart-alerts.js', 'native-alert-shell.js', 'native-notification-surface.js', 'alert-ui.js', 'chart-maximize.js', 'native-ui.js', 'native-indicator-dialog.js', 'data-center.js', 'chart-notices.js', 'chart-runtime.js'];
+  'progressive-history.js', 'history-demand.js', 'native-reserve.js', 'native-navigation.js', 'bar-range-mapping.js', 'chart-account.js', 'sync-settings.js', 'chart-menu.js', 'drawing-projection.js', 'native-alert-price-lines.js', 'chart-alerts.js', 'native-alert-shell.js', 'native-notification-surface.js', 'chart-maximize.js', 'native-ui.js', 'native-indicator-dialog.js', 'data-center.js', 'chart-notices.js', 'chart-runtime.js'];
 const scope = `
 const listeners=[],timeouts=new Set(),intervals=new Set(),animations=new Set();
 let scopeClosed=false;
@@ -35,7 +35,11 @@ function cleanupListeners(){
   listeners.length=0;timeouts.clear();intervals.clear();animations.clear();
 }
 `;
-const source = `globalThis.MW_CHART_LIBRARY_PATH="/${libraryDirectory}/";
+// The React scheduler owns a MessageChannel. Bundle it once outside mount
+// so a pending port cannot retain the runtime and its detached document.
+const alertUI = readFileSync(new URL("alert-ui.js", import.meta.url), "utf8");
+const source = `${alertUI}
+globalThis.MW_CHART_LIBRARY_PATH="/${libraryDirectory}/";
 globalThis.MW_NATIVE_RESERVE_ENABLED=${process.env.NATIVE_RESERVE_ENABLED !== 'false'};
 globalThis.MWChartAdapter={mount(container,application){
 ` + scope + files.map(name => readFileSync(new URL(name, import.meta.url), 'utf8')

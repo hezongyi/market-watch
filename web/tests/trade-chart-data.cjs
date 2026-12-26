@@ -1,0 +1,46 @@
+const assert = require("node:assert/strict");
+const { buildSync } = require("esbuild");
+const path = require("node:path");
+const js = buildSync({
+  entryPoints: [path.resolve(__dirname, "../src/mobile/trading/chartData.ts")],
+  bundle: true,
+  platform: "node",
+  write: false,
+  format: "cjs",
+}).outputFiles[0].text;
+const chart = {};
+new Function("module", js)(chart);
+const { tickPrice, validBars, signature } = chart.exports;
+for (const [raw, tick, delta, expected] of [
+  ["1.069395", "0.000010000", 0, "1.06940"],
+  ["1.06940", "0.00001", -1, "1.06939"],
+  ["1.29874", "0.00001", 1, "1.29875"],
+  ["2345.675", "0.05", 0, "2345.70"],
+  ["2345.67499", "0.05", 0, "2345.65"],
+  ["80520.025", "0.01", 0, "80520.03"],
+  ["0.01", "0.01", -1, ""],
+  ["1", "0", 0, ""],
+  ["NaN", "1", 0, ""],
+  ["100", "", 0, ""],
+])
+  assert.equal(tickPrice(raw, tick, delta), expected);
+const b = { start: 1000, end: 2000, high: "1.3", open: "1.1", close: "1.2", low: "1.05" };
+assert(validBars([b, { ...b, start: 6000, end: 7000 }]));
+assert(!validBars([b, b]));
+assert(!validBars([{ ...b, high: "1.1" }]));
+assert(!validBars([{ ...b, low: "NaN" }]));
+assert.notEqual(signature(b), signature({ ...b, high: "1.35" }));
+console.log("Chart price ticks, D1 gaps, OHLC and revision checks passed");
+const confirmed = { ...b, source_confirmed: true };
+assert(chart.exports.selectableBar(confirmed));
+for (const patch of [{session_conflict:true},{time_closed:false},{source_confirmed:false},{end:Date.now()+60000},{high:"0"}])
+  assert(!chart.exports.selectableBar({...confirmed,...patch}));
+const {acceptsPick,trendConflict}=chart.exports;
+const pick={context:"demo-v1",field:"sl",mode:"high",price:"1.30",bar:confirmed};
+assert(acceptsPick(pick,"demo-v1","0.01",[confirmed]));
+assert(!acceptsPick(pick,"demo-v2","0.01",[confirmed]));
+assert(!acceptsPick(pick,"demo-v1","0.01",[{...confirmed,high:"1.4"}]));
+assert(!acceptsPick({...pick,price:"1.31"},"demo-v1","0.01",[confirmed]));
+const trendRows=[confirmed,{...confirmed,start:3000,end:4000,session_conflict:true},{...confirmed,start:6000,end:7000}];
+assert(trendConflict(trendRows,1000));
+assert(!trendConflict(trendRows,6000));

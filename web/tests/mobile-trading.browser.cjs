@@ -367,7 +367,7 @@ const server = http.createServer(async (req, res) => {
     symbol:url.searchParams.get('id').startsWith('e')?'USDCAD':'EURUSD',side:'buy',lots:'0.05',net:'3',
     chart:{symbol:chartTicker,source:'composite',open_ms:Math.floor(Date.now()/3600000)*3600000-5*3600000,close_ms:Math.floor(Date.now()/3600000)*3600000-3*3600000},
     open_price:'1.10010',close_price:'1.10090',sl:'1.10010'});
-  if(url.searchParams.get('id')==='f'.repeat(64))return json({id:'f'.repeat(64),account_id:account.id,ticket:'41',kind:'closed',symbol:'USDCAD',sources:['bridge'],net:'5',chart:{reason:'成交图表时区待核对'}});
+  if(url.searchParams.get('id')==='f'.repeat(64))return json({id:'f'.repeat(64),account_id:account.id,ticket:'41',kind:'closed',symbol:'USDCAD',sources:['bridge'],net:'5',chart:url.searchParams.get('replay_zone')==='UTC'&&url.searchParams.get('replay_source')==='two'?{reason:'无可用确认柱'}:{needs_zone:true,options:[{id:'one',label:'行情一'},{id:'two',label:'行情二'}],reason:'成交图表时区待核对'}});
   const id=url.searchParams.get('id'), row=[...archiveRows,{id:'a'.repeat(64),account_id:archived.id,ticket:'23',kind:'closed',side:'buy',symbol:'EURUSD',lots:'0.01',opened:'2020-01-01 00:00:00',ended:'2020-01-02 00:00:00',open_price:'1.1',close_price:'1.2',profit:'4',sources:['workbook'],chart:{reason:'券商时区待核实，无法精确标注成交'}}].find(o=>o.id===id);
   return json({...row,...(validArchiveChart?{chart:{symbol:chartTicker,source:'composite',open_ms:Math.floor(Date.now()/3600000)*3600000-5*3600000,close_ms:Math.floor(Date.now()/3600000)*3600000-3*3600000},open_price:'1.10010',close_price:'1.10090',sl:'1.09950'}:{}),evidence:[]});
  }
@@ -700,9 +700,13 @@ const server = http.createServer(async (req, res) => {
  if (url.pathname === '/api/settings/notifications') return json({ system_quiet_enabled: true, quiet_start: '23:00', quiet_end: '07:00', timezone: 'Asia/Shanghai' });
  if (url.pathname === '/api/advanced-charts/preferences') return json([]);
  if (url.pathname === '/api/advanced-charts/catalog') return json({});
- if (url.pathname === '/api/market-data/composites/'+chartId) return json({id:chartId,source:'composite',frames:['M1','M15','H1','D1'],status:'ready'});
+ if (url.pathname === '/api/market-data/composites/'+chartId) return json({id:chartId,active_revision_id:'test',source:'composite',frames:['M1','M15','H1','D1'],status:'ready'});
+ if (url.pathname === '/api/market-data/composites/'+chartId+'/chart') {
+  const hour=3600000, end=Math.floor(Date.now()/hour)*hour;
+  return json({bars:Array.from({length:36},(_,i)=>({start:end-(36-i)*4*hour,end:end-(35-i)*4*hour,source_confirmed:true,time_closed:true,open:'1.10020',high:'1.10150',low:'1.09910',close:'1.10080'}))});
+ }
  if (process.env.MOBILE_EXIT_PICKER_ONLY && url.pathname === '/api/market-data/composites/composite-fixture/chart') {
-  const end=Date.now()-60_000, start=end-14_400_000;
+  const end=Math.floor(Date.now()/60000)*60000-60_000, start=end-14_400_000;
   return json({bars:[{start,end,source_confirmed:true,complete:true,open:'1.10010',high:'1.10120',low:'1.09940',close:'1.10080'}]});
  }
  if (url.pathname === '/api/market-data/resolve') return json({symbol:'EURUSD',source:'composite',price_description:'收盘价',source_display:'测试行情',name:'EURUSD',precision:5,calendar:'utc0',asset_type:'CRYPTO',frames:['M1','M15','H1','D1'],created:true,stream:false});
@@ -736,7 +740,7 @@ const server = http.createServer(async (req, res) => {
  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE, args: ['--no-sandbox','--disable-dev-shm-usage'] });
  const context = await browser.newContext({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true, serviceWorkers: 'block',
    ...(process.env.MOBILE_PARITY?{locale:'zh-CN',timezoneId:'Asia/Shanghai',deviceScaleFactor:1,reducedMotion:'reduce'}:{}) }), page = await context.newPage();
- page.on('pageerror', e => {errors.push(e.message);console.error('PAGE ERROR',e.message)});page.on('crash',()=>console.error('PAGE CRASH'));
+ page.on('pageerror', e => {errors.push(e.message);console.error('PAGE ERROR',e.stack)});page.on('crash',()=>console.error('PAGE CRASH'));
  const dialog = () => page.locator(':is([role="dialog"], .trading-plan-page):visible').last();
  const planPage = page.locator('.trading-plan-page');
  const planScroll = planPage.locator('.trading-plan-scroll');
@@ -1789,7 +1793,27 @@ const server = http.createServer(async (req, res) => {
     await dialog().getByRole('button',{name:'使用此价格'}).click();
     await expect(editor.getByLabel('触发值')).toHaveValue('1.10010');
     assert.equal(requests.filter(request=>request.path==='/api/market-data/composites/composite-fixture/chart').length,1);
+    let refreshes=0;
+    await page.route('**/composite-fixture/chart?*', async route=>{
+      refreshes++;
+      const end=Math.floor(Date.now()/60000)*60000;
+      await route.fulfill({json:{bars:[{start:end-14400000,end,source_confirmed:true,session_conflict:refreshes===1,open:'1.10',high:'1.11',low:'1.09',close:'1.10'}]}});
+    });
+    await editor.getByRole('button',{name:'从图表重新选价'}).click();
+    await expect(dialog()).toContainText('该柱时段冲突');
+    await expect(dialog().getByRole('button',{name:'使用此价格'})).toBeDisabled();
     assert.deepEqual(errors,[]);
+    await page.evaluate(()=>{
+      Object.defineProperty(document,'hidden',{configurable:true,value:true});
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await expect(dialog()).toContainText('仅供查看');
+    await page.evaluate(()=>{
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await expect(dialog().getByRole('button',{name:'使用此价格'})).toBeEnabled();
+    assert.equal(refreshes,2);
     console.log('Price exit chart selection passed with exact OHLC price capture');
     return;
    }
@@ -1805,8 +1829,7 @@ const server = http.createServer(async (req, res) => {
    await dialog().getByRole('button',{name:/^新建计划/}).click();
    await expect(editor).toHaveAccessibleName('新建计划');
    await editor.locator('[data-module="entry"] .plan-editor-trigger').click();
-   await editor.getByRole('combobox',{name:'入场方式'}).click();
-   await page.getByRole('option',{name:'回撤捕捉'}).click();
+   await editor.getByRole('button',{name:'回撤捕捉',exact:true}).click();
    await editor.getByRole('combobox',{name:'周期'}).click();
    await page.getByRole('option',{name:'M1',exact:true}).click();
    await expect(editor).toContainText('M1 仅用于模拟账户快速验收');
@@ -1948,8 +1971,16 @@ const server = http.createServer(async (req, res) => {
    await status.getByRole('button',{name:/USDCAD · #41/}).first().click();
    await expect(dialog()).toHaveAccessibleName('计划关联订单详情');
    await expect(dialog()).toContainText('成交图表时区待核对');
+   await dialog().getByLabel('复盘行情').selectOption('two');
+   await dialog().getByLabel('券商时区').selectOption('UTC');
+   await expect(dialog()).toContainText('无可用确认柱');
    await close();
    async function chartRoundTrip(symbol){
+    await dialog().getByRole('button',{name:'K 线复盘'}).click();
+    await expect(page.locator('.trade-canvas')).toHaveAttribute('data-markers','2');
+    await expect(page.locator('.trade-actions')).toHaveCount(0);
+    await page.evaluate(()=>dispatchEvent(new Event('mw-mobile-back',{cancelable:true})));
+    await expect(page.locator('.trade-view')).toHaveCount(0);
     await dialog().getByRole('button',{name:'查看成交图表'}).click();
     if(chartResourcesAvailable)await expect(page.getByRole('button',{name:'重新定位成交'})).toHaveAttribute('aria-pressed','true',{timeout:30000});
     if(chartResourcesAvailable){
@@ -2962,8 +2993,7 @@ const server = http.createServer(async (req, res) => {
   await dialog().getByRole('button',{name:/^新建计划/}).click();
   const editor = page.locator('.plan-entry-page');
   await expect(editor).toHaveAccessibleName('新建计划');
-  await editor.getByRole('combobox',{name:'持仓方向'}).click();
-  await page.getByRole('option',{name:'多仓',exact:true}).click();
+  await editor.getByRole('button',{name:'做多',exact:true}).click();
   await editor.locator('[data-module="entry"] .plan-editor-trigger').click();
   await editor.getByText('执行限制',{exact:true}).click();
   await expect(editor.getByLabel('最大点差')).toBeVisible();
@@ -2975,6 +3005,7 @@ const server = http.createServer(async (req, res) => {
   await expect(page.getByRole('alertdialog')).toBeVisible();
   await page.getByRole('alertdialog').getByRole('button', { name: /继续编辑|取消/ }).click();
   await expect(editor.getByLabel('手数', { exact: true })).toHaveValue('0.10');
+  await editor.getByRole('button',{name:'止盈',exact:true}).click();
   for (const [label, value] of [['挂单目标价', '1.09800'], ['初始止损（必填）', '1.09000'], ['止盈（选填）', '1.12000'],
     ['最大点差', '0.00030'], ['最大成交偏离', '0.00020'], ['允许亏损 USD', '200'], ['账户累计风险上限 USD', '400']])
     await editor.getByLabel(label, { exact: true }).fill(value);

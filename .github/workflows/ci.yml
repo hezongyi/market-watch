@@ -341,6 +341,15 @@ jobs:
         working-directory: web
         run: npx playwright install chromium
 
+      - name: Lightweight main chart without licensed assets
+        working-directory: web
+        run: |
+          node tests/mobile-light-chart.cjs
+          timeout 4m node tests/mobile-light-chart.browser.cjs
+          timeout 2m node tests/mobile-light-chart-recovery.browser.cjs
+          timeout 2m node tests/mobile-light-chart-stream.browser.cjs
+          timeout 2m node tests/mobile-light-chart-resume.browser.cjs
+
       - name: Mobile trading browser acceptance
         working-directory: web
         run: timeout 15m node tests/mobile-trading.browser.cjs
@@ -348,6 +357,12 @@ jobs:
       - name: Mobile entry mode browser checks
         working-directory: web
         run: timeout 15m node tests/mobile-entry-modes.browser.cjs
+
+      - name: Interactive entry chart and draft prices
+        working-directory: web
+        run: |
+          node tests/trade-chart-data.cjs
+          timeout 5m env MOBILE_ENTRY_PREVIEW=1 node tests/mobile-entry-modes.browser.cjs
 
       - name: Pending candle verification and draft recovery
         working-directory: web

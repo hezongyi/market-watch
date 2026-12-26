@@ -50,8 +50,10 @@ const server = http.createServer((req, res) => {
     const origin = 'http://127.0.0.1:' + server.address().port;
     const page = await context.newPage();
     await page.goto(origin+'/m/more');
-    await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
-    await page.reload();
+    // The first controllerchange already reloads the clean application.
+    // A second navigation here can abort either install or the next update.
+    await page.waitForFunction(() => navigator.serviceWorker.controller &&
+      performance.getEntriesByType('navigation')[0]?.type === 'reload');
     await expect(page.getByRole('navigation',{name:'主导航'})).toBeVisible();
     deployed = current;
     await page.evaluate(() => localStorage.setItem('mw-upgrade-fixture','retained'));
@@ -69,6 +71,8 @@ const server = http.createServer((req, res) => {
         return result;
       });
       assert.equal(state,'redundant','HTTP 200 containing the wrong HTML must not install');
+      // Navigations are network-first. Exercise the actual offline fallback.
+      await context.setOffline(true);
       await page.reload();
       await expect(page.getByRole('navigation',{name:'主导航'})).toBeVisible();
       const previousEntryScript = fs.readFileSync(path.join(previous,'m/index.html'),'utf8').match(/<script[^>]+src="([^"]+)"/)[1];
@@ -77,6 +81,7 @@ const server = http.createServer((req, res) => {
         previousEntryScript,
         'an invalid shell leaves the currently installed offline shell available',
       );
+      await context.setOffline(false);
       damageEntry = false;
       const latestEntryScript = fs.readFileSync(path.join(current,'m/index.html'),'utf8').match(/<script[^>]+src="([^"]+)"/)[1];
       const updateState = await page.evaluate(async () => {

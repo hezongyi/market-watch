@@ -1,3 +1,5 @@
+import {verifyChartIntent,type ChartPreset} from "./chartDraft";
+import {TicketChart} from "./OrderChart";
 import { ruleContext } from "./PlanOverview";
 import type {MonthlySelection} from "./MonthlyPnl";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -73,6 +75,10 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const [loadedPool,setLoadedPool]=useState(false);
   const [verifiedOrderAccount, setVerifiedOrderAccount] = useState<string>();
   const location = useLocation();
+  const [intent] = useState(()=>location.state?.draftToken && session.chartIntent?.token===location.state.draftToken ? session.chartIntent : undefined);
+  useEffect(()=>{if(intent && session.chartIntent===intent)session.chartIntent=undefined},[intent,session]);
+  const pendingIntent=useRef(intent);
+  const [intentError,rejectIntent]=useState("");
   const chartVisible = location.pathname === "/chart";
   const route = readPlanRoute(location.pathname);
   const routeAccount = route?.accountId;
@@ -90,18 +96,18 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const [verifiedRead, setVerifiedRead] = useState(false);
   const [connectionSamples, setConnectionSamples] = useState<Record<string, ConnectionSample>>({});
   const connectionClock = useConnectionClock(connectionSamples, online);
-  const [accounts, setAccounts] = useState<Account[]>(session.accounts), [accountId, setAccountId] = useState(session.selected);
-  const preferredAccount = useRef(session.preferred || session.selected);
+  const [accounts, setAccounts] = useState<Account[]>(session.accounts), [accountId, setAccountId] = useState(intent?.accountId??session.selected);
+  const preferredAccount = useRef(intent?.accountId || session.preferred || session.selected);
   const [monthlySelection, setMonthlySelection] = useState<MonthlySelection>();
   const [historyPlans,setHistoryPlans] = useState(false);
   const [historyFilters, setHistoryFilters] = useState<HistoryFilters>(historyDefaults);
   const [archivePnlOpen, setArchivePnlOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false), [filterOpening, setFilterOpening] = useState(0);
   const [refresh, setRefresh] = useState(0), [readAt, setReadAt] = useState(session.readAt);
-  const [tab, setTab] = useState("overview");
+  const [tab, setTab] = useState(target.get("tab")==="events"?"events":"overview");
   const [createMenu, setCreateMenu] = useState(false);
   const pendingCreate = useRef<"new" | "holding" | "template" | undefined>(undefined);
-  const [planEditor, setPlanEditor] = useState<{ accountId: string; templateStart: boolean; draft?: Plan }>();
+  const [planEditor, setPlanEditor] = useState<{ accountId: string; templateStart: boolean; preset?:ChartPreset; draft?: Plan }>();
   const planListScroll = useRef<number | undefined>(undefined);
   const createPlanButton = useRef<HTMLButtonElement>(null);
   const pendingLocation = useRef<{ tab: string; group: string } | undefined>(undefined);
@@ -136,7 +142,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
       (right.archive_first_year ?? 0) - (left.archive_first_year ?? 0)) : []),
   ];
   useEffect(() => {
-    if (session.accounts.length || !session.profile) return;
+    if (intent || session.accounts.length || !session.profile) return;
     let active = true;
     void session.restoreAccounts(()=>active).then(restored => {
       if (!active || !restored) return;
@@ -167,7 +173,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
     setAccountId(id); setPnlOpen(false); setArchivePnlOpen(false); setOrderSymbol(""); setSheetOpen(false); setSheet(undefined); closeAccounts();
     setDirectAccountId("");
     setPlanEditor(undefined); planListScroll.current = undefined;
-    setMonthlySelection(undefined); setHistoryPlans(false); setHistoryFilters(historyDefaults()); setFiltersOpen(false); setTab("overview");
+    setMonthlySelection(undefined); setHistoryPlans(false); setHistoryFilters(historyDefaults()); setFiltersOpen(false); if(!freshSnapshot)setTab("overview");
   }
   useEffect(() => { if (surface.current) surface.current.scrollTop = 0; }, [accountId, tab]);
   useLayoutEffect(() => {
@@ -318,6 +324,20 @@ export default function TradingPage({ online, target, session, openChart }: { on
               snapshot: {...prior.snapshot, ...summary.snapshot, orders: prior.snapshot.orders}} : summary;
           });
         }
+        const draft=pendingIntent.current;
+        if(draft && !routeAccount){
+          try{
+            if(!detail || detail.id!==draft.accountId)throw Error("所选账户已不可用");
+            const preset=await verifyChartIntent(detail,draft,controller.signal);
+            if(stopped||controller.signal.aborted||activeAccount.current!==detail.id)return;
+            pendingIntent.current=undefined;
+            setPlanEditor({accountId:detail.id,templateStart:false,preset});
+          }catch(error){
+            if(stopped||controller.signal.aborted)return;
+            pendingIntent.current=undefined;
+            rejectIntent(error instanceof Error?error.message:"无法核对图表，请重新选择");return;
+          }
+        }
         result.items.forEach(a => session.rememberEquity(a));
         session.rememberAccounts(result.items); session.readAt = Date.now();
         setAccounts(result.items); setReadAt(session.readAt); setVerifiedRead(true);
@@ -329,6 +349,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
           session.denyAccounts(); session.histories.clear(); session.events.clear(); session.planDetails.clear();
           setAccounts([]); setVerifiedOrderAccount(undefined); setVerifiedRead(false); setSheetOpen(false);
         }
+        if(pendingIntent.current){pendingIntent.current=undefined;rejectIntent("账户读取失败，请返回图表重新选择")}
         logTradingReadFailure("account snapshot", e);
       }
       finally {
@@ -457,6 +478,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const canDraft = !!account && !archived && online;
   const canReadCurrent = canDraft && !stale;
 
+  if(intentError||pendingIntent.current&&!planEditor)return <div className="mobile-controls mobile-trading"><p role="status">{intentError||"核对账户和图表行情…"}</p><Button variant="outline" onClick={()=>navigate(-1)}>返回图表</Button></div>;
   if (account && !archived && account.id === directAccountId) return <DirectOpenPage key={account.id}
     account={account} initialConnection={connectionSamples[account.id]} profileKey={JSON.stringify([session.profile?.origin, session.profile?.subject])} online={online} changed={changed}
     close={() => { setDirectAccountId(""); changed(); }}
@@ -465,8 +487,8 @@ export default function TradingPage({ online, target, session, openChart }: { on
   if (account && !archived && planEditor?.accountId === account.id) return <div className="mobile-controls plan-entry-surface">
     <MobileOverlaysProvider>
     <PlanEntryPage session={session} key={account.id} account={account} identity={<AccountIdentity account={account} compact />}
-      templateStart={planEditor.templateStart} initialDraft={planEditor.draft} online={canDraft} changed={changed}
-      close={() => { setPlanEditor(undefined);  }}
+      preset={planEditor.preset} templateStart={planEditor.templateStart} initialDraft={planEditor.draft} online={canDraft} changed={changed}
+      close={() => { setPlanEditor(undefined); if(planEditor.preset)navigate(-1); }}
       openSaved={plan => { if ((routeAccount ?? activeAccount.current) === account.id) { setPlanEditor(undefined); pushPlan(plan.id, "main", undefined, plan, !!route); } }}
       renderManagement={(composer, stateChanged) => (!loadingOrders || loadedPool) ?
         <HoldingHandoff account={{...account,snapshot:orderSnapshot ?? account.snapshot}} orders={verifiedOrders} start={{}} composer={composer}
@@ -633,6 +655,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
             openPlan={openPlanHistory} edit={id=>{setSheetOpen(false);pushPlan(id,"edit");}}
             transfer={()=>open({kind:"handoff",ticket:currentOrder.ticket})}/>}
         </TradingOrderFacts>
+        {currentOrder&&<TicketChart account={account} order={currentOrder} online={online}/>}
         {historical && plansForTicket(account.plans, detailOrder.ticket).length > 0 ? <div className="trading-linked-plans"><strong>关联计划</strong>{plansForTicket(account.plans, detailOrder.ticket).map(plan => {
           const presentation = planPresentation(plan);
           const conflict = Object.hasOwn(plan.broker_review?.protection_conflicts || {}, detailOrder.ticket);
