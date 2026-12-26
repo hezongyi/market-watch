@@ -550,7 +550,7 @@ def plan_view(db, row, *, with_broker_review=True):
                                 if e.kind.startswith("opening_") else ()) +
                                (("lots", "previous") if e.kind.startswith("initial_stop_") else ()) +
                                (("status", "used_lots", "scale_order", "scale_target") if e.kind == "scale_updated" else ()) +
-                               ("step_id", "ticket", "control", "reason", "handoff_id", "from_plan", "to_plan", "position_id",
+                               ("stop_calculation", "step_id", "ticket", "control", "reason", "handoff_id", "from_plan", "to_plan", "position_id",
                                 "current_sl", "target_sl", "sl", "version", "protection_evidence") if k in e.payload}}
                               for e in db.scalars(select(m.Event).where(m.Event.plan_id == row.id,
                                   m.Event.account_id == row.account_id).order_by(m.Event.observed_at.desc(),

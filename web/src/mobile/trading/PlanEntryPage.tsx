@@ -82,6 +82,17 @@ function templateSide(recipe?: Recipe) {
   return undefined;
 }
 
+// Decimal string shifts keep the approved price distance exact across unit changes.
+function shiftDecimal(value:string, places:number){
+  if(!/^\d+(\.\d*)?$/.test(value))return value;
+  const [whole, fraction=""]=value.split(".");
+  const digits=whole+fraction;
+  const cut=whole.length+places;
+  const left=cut<=0?"0":digits.slice(0,cut).padEnd(cut,"0").replace(/^0+(?=\d)/,"");
+  const right=("0".repeat(Math.max(0,-cut))+digits.slice(Math.max(0,cut))).replace(/0+$/,"");
+  return right?left+"."+right:left;
+}
+
 export default function PlanEntryPage({ preset, session, account, identity, templateStart, initialDraft, online, changed, close, openSaved, renderManagement }: {
   account: Account; identity: ReactNode; templateStart: boolean;
   preset?:import("./chartDraft").ChartPreset;
@@ -218,6 +229,9 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const stopRule=stopMode==="candle"||(stopMode==="auto"&&stopEnabled&&(capture||onClose))?
     customStop??defaultStop(timeframe,capture||onClose?1:0):undefined;
   const legacy=capture&&!stopRule&&stopMode!=="fixed";
+  const [compareLegacy,setCompareLegacy]=useState(legacy);
+  const [pipInput,setPipInput]=useState<string>();
+  const pipPlaces=symbol==="XAUUSD"?2:["EURUSD","USDCAD"].includes(symbol)?4:0;
   function setStop(value:CandleStop|undefined){
     if(recipe)setRecipe(undefined);
     if(value)setCustomStop(value);
@@ -242,11 +256,18 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const referenceEntry=stopRule?entryPreview(inputs,bars??[]).entry:0;
   const validDecimal=(v:string)=>/^\d{1,18}(\.\d{1,10})?$/.test(v)&&+v>0;
   const sizing=instrument&&Number.isFinite(referenceEntry)&&referenceEntry>0&&
-    [lots,loss,risk,deviation,...(tp?[tp]:[]),...(scale?.limit?[scale.limit]:[])].every(validDecimal)?
-    {rule_version:instrument.version,market:onClose,dynamic:budget,price:referenceEntry.toFixed(10),
+    [lots,loss,risk,deviation,...(!capture&&tp?[tp]:[]),...(scale?.limit?[scale.limit]:[])].every(validDecimal)?
+    {exits:rules.map(r=>r.action==="portion"?{portions:r.portions??3}:
+      r.action==="third"?{original_fraction:"1/3"}:
+      r.action==="fixed"&&r.lots&&validDecimal(r.lots)?{lots:r.lots}:
+      r.action==="part"&&validDecimal(r.percent)&&+r.percent<100?{original_fraction:shiftDecimal(r.percent,-2)}:
+      undefined).filter(Boolean),rule_version:instrument.version,market:onClose,dynamic:budget,price:referenceEntry.toFixed(10),
       lots,max_loss_usd:loss,max_account_risk_usd:risk,max_deviation:deviation,
-      tp:tp||undefined,group_budget_usd:scale?.limit||undefined}:undefined;
+      tp:capture?undefined:tp||undefined,group_budget_usd:scale?.limit||undefined}:undefined;
   const root=useStopPrice(account.id,symbol,side,editingEntry&&online&&stopEnabled?source?.revision_id:undefined,stopRule,sizing);
+  const comparing=compareLegacy&&capture&&!!stopRule;
+  const previousRoot=useStopPrice(account.id,symbol,side,comparing&&editingEntry&&online?source?.revision_id:undefined,
+    comparing?defaultStop(timeframe,1):undefined,sizing?{...sizing,legacy_capture_sample:true}:undefined);
   const effectiveSL=stopRule?root?.sl??"":sl;
   const displayBars=matching&&chartRows&&root?.start&&root.end&&root.open&&root.close&&root.high&&root.low&&
     root.start>(chartRows.at(-1)?.start??0)?[...chartRows,{start:root.start,end:root.end,open:root.open,close:root.close,
@@ -333,6 +354,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
 
   function selectSymbol(value: string) {
     setConfirmedSource(undefined);
+    setPipInput(undefined);
     edit(setSymbol, value);
     setSpread(defaults[value]?.spread || "");
     setDeviation(defaults[value]?.deviation || "");
@@ -409,6 +431,8 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     setEntryEnabled(true);
     const entry = item.body.steps[0];
     const shape = entry?.condition?.entry_shape;
+    setCompareLegacy(entry?.condition?.kind==="candle_capture"&&!entry.capture_fixed&&!entry.initial_stop_v1);
+    setPipInput(undefined);
     setCustomStop(entry?.initial_stop_v1);setShowRoot(false);
     setStopMode(entry?.initial_stop_v1?"candle":entry?.condition?.kind==="candle_capture"&&!entry.capture_fixed?"legacy":"fixed");
     setMode(shape?.basis==="trend" ? shape.basis :
@@ -1024,6 +1048,10 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                 <ToggleGroupItem value="fixed">指定止损价</ToggleGroupItem>
                 <ToggleGroupItem value="candle">K 线止损</ToggleGroupItem>
               </ToggleGroup>
+              {comparing&&<small>同一入场参考价试算 · 原捕捉参考柱 {timeframe} ± 0.3 ATR14
+                {" · 止损 "+(previousRoot?.sl??"—")+" · "+(previousRoot?.budget?.lots??"—")+" 手"}
+                <br/>独立止损 · {stopText(stopRule,side==="buy")} · {root?.sl??"—"} · {root?.budget?.lots??"—"} 手
+                <br/>仅以当前样本对比，实际触发时重算。</small>}
               {legacy&&<small>沿用原捕捉参考柱</small>}
               {capture&&!legacy&&!stopRule&&field("plan-sl","初始止损（必填）",sl,setSl)}
               {stopRule&&<>
@@ -1072,7 +1100,20 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
           </div>
           </TradingDisclosure>
           <TradingDisclosure title="执行限制" meta={capture||onClose?"追入 "+chase+" ATR · 点差等":"提交点差 · 风险上限"}>
-            {stopRule&&field("plan-min-stop","最小止损距离（价差，可选）",stopRule.minimum_distance??"",v=>setStop({...stopRule,minimum_distance:v||undefined}),false)}
+            {stopRule&&<div className="trading-field-pair">
+              {field("plan-min-stop","最小止损距离（可选）",pipInput??stopRule.minimum_distance??"",v=>{
+                if(pipInput!==undefined){
+                  if(!new RegExp("^(?:[0-9]{1,18}(?:[.][0-9]{0,"+(10-pipPlaces)+"})?)?$").test(v))return;
+                  setPipInput(v);
+                  v=shiftDecimal(v,-pipPlaces);
+                }
+                setStop({...stopRule,minimum_distance:v||undefined});
+              },false)}
+              {!!pipPlaces&&<Field><FieldLabel>止损距离单位</FieldLabel>
+                <MobileSelect label="止损距离单位" disabled={busy} items={[{label:"价差",value:"price"},{label:"pip",value:"pip"}]}
+                  value={pipInput===undefined?"price":"pip"} onChange={unit=>setPipInput(unit==="pip"?shiftDecimal(stopRule.minimum_distance??"",pipPlaces):undefined)}/>
+              </Field>}
+            </div>}
             {(capture||onClose)&&field("plan-chase","最大追入距离（ATR 倍数）",chase,setChase)}
             {account.identity.currency === "CHF" && symbol !== "BTCUSD" && <p className="more-description">风险上限以 USD 填写，按券商 USDCHF Bid 换算。</p>}
             <div className="trading-field-pair">

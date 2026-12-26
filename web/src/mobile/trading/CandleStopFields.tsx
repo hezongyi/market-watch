@@ -48,7 +48,7 @@ export function useStopPrice(
   side: string,
   revision_id: string | undefined,
   initial_stop_v1?: CandleStop,
-  sizing?: Record<string, string | boolean | undefined>,
+  sizing?: object,
 ) {
   const key =
     initial_stop_v1 &&
@@ -180,6 +180,7 @@ export function CandleStopFields({
           />
         </Field>
       </div>
+      {p.timeframe === "M1" && <small>M1 止损仅支持 ATR14，其他周期可调整。</small>}
     </>
   );
 }

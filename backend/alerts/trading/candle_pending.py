@@ -19,7 +19,7 @@ def target(db, acct, plan, spec, step, opening, at, live=None):
     payload["sl"] = evidence["sl"]
     budget = budget_entry(acct, spec, step, payload, at, replacing=live)
     payload["lots"] = budget["lots"]
-    return payload
+    return payload, {"initial_stop": evidence, "budget": budget}
 
 
 def cursor(acct, symbol):
@@ -71,7 +71,7 @@ def maintain(db, acct, plan, spec, step, opening, live, at):
     reason = "STOP_REPLACE"
     try:
         check_pending_side(opening.payload, acct.snapshot["quotes"].get(step.intent.symbol), at)
-        payload = target(db, acct, plan, spec, step, opening, at, live)
+        payload, _ = target(db, acct, plan, spec, step, opening, at, live)
         if all(D(payload[k]) == D(live[k]) for k in ("sl", "lots")):
             return False
     except CapabilityError as error:
@@ -159,9 +159,9 @@ def replace(db, acct, plan, spec, step, opening, facts, at, cutoff, cancel_due, 
                     fail("OPENING_ENDED", "回踩重挂窗口已过")
             verify_gap(acct, opening.payload, facts["stop_cursor"], at)
             require_pending(db, acct, step, at)
-            payload = target(db, acct, plan, spec, step, opening, at)
+            payload, calculation = target(db, acct, plan, spec, step, opening, at)
             new = _enqueue(
-                db, acct, plan, spec, step, payload, "stop-replace:" + cancel.id, expires_at=cutoff
+                db, acct, plan, spec, step, payload, "stop-replace:" + cancel.id, expires_at=cutoff, calculation=calculation
             )
             _state(
                 db,

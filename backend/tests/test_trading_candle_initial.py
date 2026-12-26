@@ -122,6 +122,10 @@ def test_dynamic_entry(database, account_id, monkeypatch, tmp_path):
         new = db.get(m.Command, frame["command_id"])
         assert new.state == "succeeded" and new.payload == frame["payload"]
         assert new.request_id == "reprice:" + old.id
+        accepted = {e.command_id: e.payload["stop_calculation"] for e in db.scalars(
+            select(m.Event).where(m.Event.kind == "command_accepted"))}
+        assert accepted[new.id]["sl"] == "1.10560"
+        assert accepted[old.id]["sl"] == "1.10460"
         assert new.expires_at <= old.expires_at
         assert db.get(m.ConditionState, (old.plan_id, old.version, old.step_id)).evidence["entry_command_id"] == new.id
 
@@ -154,6 +158,36 @@ def test_resize(database, account_id, monkeypatch, tmp_path):
     new, _ = roundtrip(database, account_id, terminal)
     assert new["payload"]["lots"] == "0.02"
     assert new["command_id"] != frame["command_id"]
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        tape(acct, 3)
+        facts.update(start=2, end=3, sl="1.10460", high="1.10400")
+        management.tick(db, acct)
+    second, _ = roundtrip(database, account_id, terminal)
+    assert second["payload"]["ticket"] == new["command_id"]
+    with pytest.raises(RuntimeError, match="crash"):
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            tape(acct, 4)
+            management.tick(db, acct)
+            assert len(list(db.scalars(select(m.Command)))) == 5, db.scalar(select(m.ConditionState)).evidence
+            raise RuntimeError("crash")
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        tape(acct, 4)
+        management.tick(db, acct)
+    last, _ = roundtrip(database, account_id, terminal)
+    assert last["payload"]["lots"] == "0.03"
+    with database.begin() as db:
+        timeline = service.plan_view(db, db.scalar(select(m.Plan)))["timeline"]
+        records = {e["command_id"]: e["payload"]["stop_calculation"] for e in timeline
+                   if e["kind"] == "command_accepted" and "stop_calculation" in e["payload"]}
+        assert len(records) == 3
+        for item in (frame, new, last):
+            record = records[item["command_id"]]
+            assert record["sl"] == item["payload"]["sl"]
+            assert record["lots"] == item["payload"]["lots"]
+            assert record["risk"] and record["limit"] and record["atr"]
 
 
 @pytest.mark.parametrize("frame", ["H1", "H4", "D1"])
@@ -458,6 +492,13 @@ def test_preview_budget_matches_review(market):
     assert result["historical"] and D(result["budget"]["lots"]) == D("0.01")
     assert D(result["budget"]["worst_risk"]) == D("4.72" if market else "4.52")
     assert "budget" not in evidence
+    for terms in (dict(portions=3), dict(original_fraction="1/3"), dict(lots="0.02")):
+        q.sizing.exits = [s.PreviewExit(**terms)]
+        error = candle_stop.preview_budget(acct, q, evidence, now_ms())
+        assert error["budget_reason"] and "budget" not in error
+        if "portions" in terms:
+            assert "0.03 手" in error["budget_error"]
+    q.sizing.exits = []
     q.sizing.max_loss_usd = "1"
     blocked = candle_stop.preview_budget(acct, q, evidence, now_ms())
     assert "budget" not in blocked and blocked["budget_error"]
@@ -507,9 +548,13 @@ def test_unchanged_dynamic_order_avoids_repeated_dispatch(database, account_id, 
     terminal = MockTerminal(tmp_path / "steady.db", snapshot().model_dump())
     try:
         with database.begin() as db:
-            ready(db, service.account(db, account_id), monkeypatch)
+            facts = ready(db, service.account(db, account_id), monkeypatch)
+            facts.update(start=2, end=3)
         roundtrip(database, account_id, terminal)
         with database.begin() as db:
+            samples = {e.kind: e.payload["stop_calculation"]["start"] for e in db.scalars(
+                select(m.Event).where(m.Event.kind.in_(("command_accepted", "command_dispatched"))))}
+            assert samples == {"command_accepted": 1, "command_dispatched": 2}
             acct = service.account(db, account_id)
             management.tick(db, acct)
             db.flush()

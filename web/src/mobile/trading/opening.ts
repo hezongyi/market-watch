@@ -12,11 +12,12 @@ export type OpeningChoice = {
 export type OpeningReference = {at:number; source:"mt4"|"close"; close?:string; bid?:string; ask?:string};
 export type OpeningContext = {clock?:"first_recovery_v1"; retest_available?:boolean; status:string; start?:number; reason?:string; market?:boolean; pip?:string; reference?:OpeningReference};
 export type OpeningPolicy = {
+  dynamic_stop?:boolean; risk_reference?:{sl:string;start?:number;end?:number}; risk?:string; a?:string; b?:string;
   choice:OpeningChoice; limit:string; boundary?:string; retest?:string;
   clock?:"first_recovery_v1"; expected?:number; deadline?:number; start?:number; until?:number; window?:number; reference:OpeningReference;
   order_type:string; symbol:string; unit:string; tick:string;
 };
-export type OpeningEstimate = {branch:string; price:string; lots?:string; worst_risk?:string; fee_usd?:string; rr?:string};
+export type OpeningEstimate = {sl?:string;historical?:boolean;reference_end?:number;unavailable?:string;branch:string; price:string; lots?:string; worst_risk?:string; fee_usd?:string; rr?:string};
 export function openingSummary(p:OpeningPolicy){
   const {strategy,distance,maximum,unit}=p.choice;
   const type=p.order_type.startsWith("buy")?"Buy Limit":"Sell Limit";

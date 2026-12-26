@@ -152,6 +152,7 @@ const server = http.createServer(async (req, res) => {
       savedVersion=body.expected_version+1;
       const choice=body.opening_choice;
       if(choice)savedPlan.spec.opening_policy_v3={choice,clock:choice.clock,order_type:'sell_stop',symbol:'EURUSD',expected:now+3600000,
+        ...(body.spec.steps[0].initial_stop_v1?{dynamic_stop:true,risk_reference:{sl:'1.10700',end:now-86400000},risk:'0.04000',a:'0.00100'}:{}),
         deadline:now+86400000,limit:'1.06600',...(choice.overflow==='retest'?{retest:'1.06600',boundary:'1.06450'}:{}),
         reference:{source:'mt4',bid:'1.07000',ask:'1.07010',at:now-86400000}};
     }
@@ -176,7 +177,8 @@ const server = http.createServer(async (req, res) => {
     const activation = process.env.MOBILE_OPENING_ONLY || process.env.MOBILE_START_RECOVERY || (savedPlan.spec.steps[0].condition?.capture && !process.env.MOBILE_PROTECTION_REOPEN) ? {enabled:true,token:'review',expires:Date.now()+300000} : undefined;
     if (savedPlan.spec.split_entry) return json({issues: [], version:1, digest:'a'.repeat(64),
       split_budget:{status:'estimated', initial_risk_usd:'11.50', account_risk_usd:'25.50', margin:'50', currency:'USD'}});
-    return json({activation,plan_id:'plan-entry', issues: [], version: savedVersion, approved_version: null, digest: 'a'.repeat(64),
+    return json({activation,...(savedPlan.spec.opening_policy_v3?.dynamic_stop?{opening_estimates:[
+      {branch:'original',sl:'1.10700',price:'1.06700',lots:'0.01',worst_risk:'40.08',historical:true}]}:{}),plan_id:'plan-entry', issues: [], version: savedVersion, approved_version: null, digest: 'a'.repeat(64),
       ...(process.env.MOBILE_PROTECTION_REOPEN==='shared'?{exit_queue:{maximum:2,remaining_portions:2,
         rules:[{step_id:'profit',targets:1,ahead:1,commands:1,seconds:30,default_seconds:30,
           suggested_seconds:30,source:'composite',max_spread:'0.1',max_deviation:'0.2'}]}}:{}),
@@ -648,6 +650,13 @@ const server = http.createServer(async (req, res) => {
       await editor.getByLabel('止损 ATR 周期',{exact:true}).fill('20');
       await expect(editor).toContainText('1.10700');
       await expect(editor.locator('.entry-metrics')).toContainText('9.08 USD');
+      await editor.getByText('执行限制',{exact:true}).click();
+      const units=editor.getByRole('combobox',{name:'止损距离单位'});
+      await pick(units,'pip');
+      await editor.locator('#plan-min-stop').fill('12.5');
+      await pick(units,'价差');
+      await expect(editor.locator('#plan-min-stop')).toHaveValue('0.00125');
+      await editor.getByText('执行限制',{exact:true}).click();
       await editor.getByRole('button',{name:'放大价格预览'}).click();
       await expect(page.locator('.trade-view [data-markers="1"]')).toBeVisible();
       await page.getByRole('button',{name:'十字线',exact:true}).click();
@@ -671,6 +680,7 @@ const server = http.createServer(async (req, res) => {
       await editor.getByText('K 线止损',{exact:true}).click();
       await reviewPlan().click();
       await expect.poll(()=>savedPlan?.spec?.steps?.length).toBeGreaterThan(0);
+      assert.equal(savedPlan.spec.steps[0].initial_stop_v1.minimum_distance,'0.00125');
       assert.equal(savedPlan.spec.steps[0].initial_stop_v1.shift,2);
       assert.equal(savedPlan.spec.steps[0].initial_stop_v1.atr_period,20);
       assert(!savedPlan.spec.steps[0].intent.sl);
@@ -679,6 +689,10 @@ const server = http.createServer(async (req, res) => {
     }
     if (process.env.MOBILE_OPENING_ONLY) {
       account.entry_editor_v1=account.opening_editor_v2=true;
+      if(process.env.MOBILE_DYNAMIC_OPEN){
+        account.candle_stop_v1=true;
+        account.exit_sources={EURUSD:{composite_id:'exit-fixture',revision_id:'approved-source',calendar:'ny17'}};
+      }
       quote.observed_at=now-86400000;
       await page.reload();
       await plansTab.tap();
@@ -690,6 +704,10 @@ const server = http.createServer(async (req, res) => {
       await editor.getByLabel('挂单目标价').fill('1.06700');
       await editor.getByLabel('初始止损（必填）').fill('1.07200');
       await expect(editor).toContainText('Sell Stop');
+      if(process.env.MOBILE_DYNAMIC_OPEN){
+        await editor.getByText('K 线止损',{exact:true}).click();
+        await editor.getByLabel('1 上一根',{exact:true}).click();
+      }
       await reviewPlan().click();
       const area=editor.locator('.opening-review');
       await expect(area).toContainText('仅按原价');
@@ -706,6 +724,14 @@ const server = http.createServer(async (req, res) => {
       await expect(editor.getByRole('button',{name:/批准/})).toHaveCount(0);
       await editor.getByRole('button',{name:'重新核验开市策略'}).click();
       await expect(area).toContainText('回踩挂 Sell Limit 1.06600');
+      if(process.env.MOBILE_DYNAMIC_OPEN){
+        await expect(area).toContainText('1R 价差 0.04000');
+        await expect(area).toContainText('追入上限 0.00100');
+        await expect(area).toContainText('历史样本仅供试算');
+        await expect(area).toContainText('40.08 USD');
+        console.log('dynamic opening review passed');
+        return;
+      }
       assert.equal(savedPlan.spec.opening_policy_v3.choice.overflow,'retest');
       assert(savedPlan.spec.opening_policy_v3.choice.dispatch_until>now);
       const out=process.env.MOBILE_TRADING_OUTPUT;

@@ -264,6 +264,9 @@ def opening_ready(
             check = entry_preparation.review(db, acct, plan)
             assert not check["issues"], check["steps"]
             assert len(check["opening_estimates"]) == 3
+            if dynamic:
+                assert all(r["sl"] == "1.07200" and r["lots"] and r["worst_risk"] and r["rr"]
+                           for r in check["opening_estimates"])
             approved = entry_preparation.approve(
                 db,
                 acct,

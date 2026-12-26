@@ -1274,7 +1274,25 @@ class AccountQuery(Input):
     account_id: Identifier
 
 
+class PreviewExit(Input):
+    portions: int | None = Field(default=None, ge=2, le=10, strict=True)
+    lots: Price | None = None
+    original_fraction: Price | Literal["1/3", "2/3"] | None = None
+
+    @model_validator(mode="after")
+    def valid_size(self):
+        if sum(v is not None for v in (self.portions, self.lots, self.original_fraction)) != 1:
+            raise ValueError("选择一种分批数量")
+        if self.lots is not None and Decimal(self.lots) <= 0:
+            raise ValueError("平仓手数须为正")
+        if self.original_fraction is not None and not 0 < Fraction(self.original_fraction) <= 1:
+            raise ValueError("平仓比例无效")
+        return self
+
+
 class StopSizing(Input):
+    legacy_capture_sample: bool = False
+    exits: list[PreviewExit] = Field(default_factory=list, max_length=100)
     price: Price
     lots: Price
     max_loss_usd: Price

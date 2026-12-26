@@ -76,7 +76,7 @@ function protectionFacts(plan:Plan, event:TradingEvent) {
   return items;
 }
 
-function decision(e:TradingEvent, plan:Plan){
+function decision(e:TradingEvent, plan:Plan, detail=false){
   const p=e.payload??{};
   const facts:string[]=[];
   if(e.kind.startsWith("opening_")){
@@ -124,6 +124,17 @@ function decision(e:TradingEvent, plan:Plan){
     facts.push(...protectionFacts(plan,e));
   if(e.kind==="capture_protected" && typeof p.sl==="string") facts.push("券商已确认止损 "+price(p.sl));
   if(e.kind==="command_unknown")facts.push("等待按原指令核对，切勿重复提交。");
+  const calc=(p.stop_calculation??(detail&&e.kind!=="initial_stop_repriced"&&e.command_id&&
+    (plan.timeline?.find(item=>item.command_id===e.command_id&&item.kind==="command_dispatched")?.payload.stop_calculation??
+     plan.timeline?.find(item=>item.command_id===e.command_id&&item.kind==="command_accepted")?.payload.stop_calculation))) as
+    {timeframe?:string;shift?:number;high?:string;low?:string;start?:number;atr?:string;atr_end?:number;
+      sl:string;lots?:string;risk?:string;limit?:string}|undefined;
+  if(calc){
+    facts.push((e.kind==="initial_stop_repriced"?"重算止损 ":"初始止损 ")+calc.sl+" · "+(calc.lots??"—")+" 手");
+    if(calc.start)facts.push([calc.timeframe,"偏移 "+calc.shift,displayTime(calc.start,true),"高 "+calc.high,"低 "+calc.low].join(" · "));
+    if(calc.atr)facts.push("ATR "+calc.atr+(calc.atr_end?" · 截至 "+displayTime(calc.atr_end,true):""));
+    if(calc.risk)facts.push("预计风险 "+Number(calc.risk).toFixed(2)+" USD"+(calc.limit?" · 预算 "+calc.limit+" USD":""));
+  }
   return facts;
 }
 
@@ -248,7 +259,7 @@ export function PlanEventDetail({ plan, params, openPlan }: { plan: Plan; params
   const order = (result?.remaining_order ?? result?.order) as Record<string, unknown> | undefined;
   const ticket = order?.ticket ?? result?.ticket;
   const fillPrice = order?.close_price ?? order?.open_price ?? result?.price;
-  const facts = event ? decision(event, plan) : [];
+  const facts = event ? decision(event, plan, true) : [];
   if (!event && !command) return <section className="plan-detail-card" role="status">
     <h3>未找到关联凭证</h3><p>可以返回查看计划和现有记录。</p>
   </section>;

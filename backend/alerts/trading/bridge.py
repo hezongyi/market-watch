@@ -302,6 +302,7 @@ def _checked_command(db, acct, plan, rev, registered):
     candidate.payload = registered.payload.copy()
     recheck_entry(db, acct, candidate, rev)
     if candidate.payload == registered.payload:
+        registered.stop_calculation = getattr(candidate, "stop_calculation", None)
         return registered
     return candidate
 
@@ -324,7 +325,7 @@ def _publish_candidate(db, acct, plan, rev, registered, candidate):
         new = register(db, acct, plan, spec, step, candidate.payload, at=at,
                        request_id="reprice:" + registered.id, command_step="reprice_" + suffix,
                        intent_hash=digest(candidate.payload), deadline=candidate.expires_at,
-                       evidence={"supersedes": registered.id}, wait_before_send=True)
+                       evidence={"supersedes": registered.id, **getattr(candidate, "stop_calculation", {})}, wait_before_send=True)
         _state(db, plan, step, {"entry_command_id": new.id})
         event(db, acct, "initial_stop_superseded",
               {"previous": registered.id, "sl": new.payload["sl"], "lots": new.payload["lots"]},
@@ -461,7 +462,9 @@ def dispatch(db, acct, generation):
               "worst_risk":preparation.value.get("opening_budget",{}).get("worst_risk")},
               plan_id=plan.id, command_id=cmd.id)
     cmd.state, cmd.generation, cmd.updated_at = "dispatched", generation, dispatched_at
-    event(db, acct, "command_dispatched", {"generation": generation}, command_id=cmd.id, plan_id=cmd.plan_id)
+    from .commands import stop_record
+    audit = stop_record(getattr(cmd, "stop_calculation", None) or {}, cmd.payload, None)
+    event(db, acct, "command_dispatched", {"generation": generation, **audit}, command_id=cmd.id, plan_id=cmd.plan_id)
     return {"type": "command", **({"opening_guard":guard} if guard else {}), "command_id": cmd.id, "request_id": cmd.request_id,
             "intent_hash": digest(cmd.payload), "generation": generation, "identity": acct.identity,
             "expires_at": cmd.expires_at, "max_account_risk_usd": rev.spec["max_account_risk_usd"], "payload": cmd.payload}

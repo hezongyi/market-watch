@@ -593,8 +593,10 @@ def preflight(db, acct, plan, spec, prep, at, inflight):
                     issues.append("行情覆盖")
             except (ValueError, CapabilityError):
                 issues.append("行情覆盖")
-        rows = estimates(acct, spec, at)
-        if any(r.get("unavailable") for r in rows):
+        rows = estimates(acct, spec, at, db=db)
+        if p.get("dynamic_stop") and any(not r.get("sl") or r.get("historical") for r in rows):
+            issues.append("等待开市止损依据")
+        elif any(r.get("unavailable") for r in rows):
             issues.append("合约、预算或保证金")
     except (CapabilityError, ValueError):
         issues.append("行情或合约")

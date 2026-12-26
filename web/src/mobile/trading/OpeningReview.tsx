@@ -90,7 +90,13 @@ export function OpeningReview({noRiskUnit,context,policy,stop,choice,change,esti
         {policy.choice.unit==="ATR"&&<small>{policy.choice.timeframe} ATR{policy.choice.period} · {policy.unit}</small>}
         {policy.clock?<small>最晚执行至 {displayTime(policy.deadline,true)}{policy.retest&&" · 回踩单最迟在本时段结束或计划截止时到期，以较早者为准"}</small>:
         <small>开市处理至 {displayTime(policy.window,true)}{policy.retest&&" · 回踩单至 "+displayTime(policy.until,true)}</small>}
-        {estimates?.map(r=><small key={r.branch}>{labels[r.branch]} · {r.price} · {r.lots?`${r.lots} 手 · ${Number(r.worst_risk).toFixed(2)} USD`:"等待风险核验"}{r.fee_usd&&"（含历史佣金估算 "+Number(r.fee_usd).toFixed(2)+" USD）"}{r.rr&&" · "+Number(r.rr).toFixed(2)+"R"}</small>)}
+        {policy.risk_reference&&<small>审批基准 · 止损 {policy.risk_reference.sl}
+          {policy.risk_reference.end&&" · 收盘 "+displayTime(policy.risk_reference.end,true)}
+          {" · 1R 价差 "+policy.risk}
+          {Number(policy.a)>0&&" · "+(stop?"追入":"改善")+"上限 "+policy.a}
+          {Number(policy.b)>0&&" · 最大跳空 "+policy.b}</small>}
+        {policy.dynamic_stop&&<small>{estimates?.some(r=>r.historical)?"历史样本":"参考样本"}仅供试算，不作为执行授权。开市按实际 K 线重新核验。</small>}
+        {estimates?.map(r=><small key={r.branch}>{labels[r.branch]} · {r.price}{r.sl&&" · 止损 "+r.sl} · {r.lots?`${r.lots} 手 · ${Number(r.worst_risk).toFixed(2)} USD`:policy.dynamic_stop&&!r.sl?"等待止损依据":r.unavailable?"预算或合约条件未满足":"等待风险核验"}{r.fee_usd&&"（含历史佣金估算 "+Number(r.fee_usd).toFixed(2)+" USD）"}{r.rr&&" · "+Number(r.rr).toFixed(2)+"R"}</small>)}
         <small>券商挂单可能跳空成交。成交后按实际入场价与初始止损计算 R。</small>
       </>}
     </>}

@@ -1,5 +1,6 @@
 """Plan-only initial stops. Keep the price trigger and its ATR independent."""
 
+from decimal import ROUND_CEILING
 from decimal import Decimal as D
 from types import SimpleNamespace
 
@@ -407,7 +408,7 @@ def preview_budget(acct, q, evidence, at):
                     max_spread=params.max_deviation,
                     sizing="risk_budget_usd_v1" if params.dynamic else "fixed_lots_v1")
     step = SimpleNamespace(id="entry", module="entry", intent=intent,
-                           initial_stop_v1=q.initial_stop_v1)
+                           initial_stop_v1=None if params.legacy_capture_sample else q.initial_stop_v1)
     spec = SimpleNamespace(steps=[], opening_policy=None, group_budget_usd=params.group_budget_usd,
                            max_account_risk_usd=params.max_account_risk_usd)
     try:
@@ -415,6 +416,26 @@ def preview_budget(acct, q, evidence, at):
         if D(params.price) % D(rule["tick_size"]):
             fail("PRICE_STEP", "入场价未对齐合约价格步长")
         budget = budget_entry(acct, spec, step, intent.model_dump(exclude_none=True), at)
+        if params.exits:
+            from .exits import check_exit_sizes
+            steps = [
+                SimpleNamespace(portions=x.portions, targets=[], intent=SimpleNamespace(
+                    action="close", position_step="entry", original_fraction=x.original_fraction,
+                    lots=x.lots, small_share_policy="skip_entry"))
+                for x in params.exits
+            ]
+            lots = D(budget["lots"])
+            try:
+                check_exit_sizes(SimpleNamespace(steps=steps), "entry", lots, rule)
+            except CapabilityError as exc:
+                count = max(x.portions or 0 for x in params.exits)
+                tick = D(rule["lot_step"])
+                required = (D(rule["lot_min"]) / tick).to_integral_value(rounding=ROUND_CEILING) * tick
+                message = exc.message
+                if count and lots < required * count:
+                    message = (f"预计 {lots.normalize():f} 手，分 {count} 份至少需要 "
+                               f"{(required * count).normalize():f} 手")
+                return dict(evidence, budget_error=message, budget_reason=exc.code)
         return dict(evidence, budget=budget)
     except CapabilityError as error:
         return dict(evidence, budget_error=error.message, budget_reason=error.code)
@@ -541,13 +562,15 @@ def recheck(db, acct, plan, spec, cmd, at):
     if step.condition.capture and D(payload["lots"]) != D(budget["lots"]):
         fail("CAPTURE_REQUOTE", "捕捉手数改变，请重新核对")
     payload["lots"] = budget["lots"]
+    cmd.stop_calculation = {"initial_stop": evidence, "budget": budget}
     if payload != cmd.payload:
+        from .commands import stop_record
         cmd.payload = payload
         event(
             db,
             acct,
             "initial_stop_repriced",
-            dict(stop=evidence, budget=budget),
+            dict(stop=evidence, budget=budget, **stop_record(cmd.stop_calculation, payload, step.intent.max_loss_usd)),
             plan_id=plan.id,
             command_id=cmd.id,
         )

@@ -178,7 +178,7 @@ def review(db, acct, row, *, estimate=True):
         if spec.opening_policy:
             from .opening_policy import estimates, verify
             verify(db, acct, spec, at)
-            result["opening_estimates"] = estimates(acct, spec, at)
+            result["opening_estimates"] = estimates(acct, spec, at, db=db)
         from .references import check_approval
         check_approval(db, revision.spec)
     except CapabilityError as error:

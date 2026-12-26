@@ -413,10 +413,20 @@ def verify(db, acct, spec, at):
             fail("OPENING_POLICY", "开市参数或证据已变化，请重新审阅")
 
 
-def estimates(acct, spec, at):
+def estimates(acct, spec, at, *, db=None):
     from .order_target import budget_entry
 
     policy, step = spec.opening_policy, spec.steps[0]
+    # Display-only sample. Never modify the signed opening policy or execution state.
+    root = None
+    reason = "DYNAMIC_STOP"
+    if policy.get("dynamic_stop") and db is not None:
+        from .candle_stop import display_stop
+        try:
+            root = display_stop(db, acct, step.intent.symbol, step.intent.order_type,
+                                contract(acct, step.intent), step.initial_stop_v1, step.stop_source, at)
+        except CapabilityError as exc:
+            reason = exc.code
     rows = []
     for name, price in (
         ("original", policy["price"]),
@@ -429,13 +439,18 @@ def estimates(acct, spec, at):
         if name == "market" and not policy["stop"]:
             price = policy["price"]
         row = dict(branch=name, price=price)
+        sl = policy["sl"]
         if policy.get("dynamic_stop"):
-            rows.append({**row,"unavailable":"DYNAMIC_STOP"})
-            continue
-        if D(policy["tp"]):
-            row["rr"] = fmt(abs(D(policy["tp"]) - D(price)) / abs(D(price) - D(policy["sl"])))
+            if not root:
+                rows.append({**row, "unavailable": reason})
+                continue
+            sl = root["sl"]
+            row.update(sl=sl, historical=bool(root.get("historical")), reference_end=root.get("end"))
         try:
-            row.update(budget_entry(acct, spec, step, {"price": price, "sl": policy["sl"]}, at))
+            # The market boundary already includes the worst permitted price.
+            row.update(budget_entry(acct, spec, step, {"price": price, "sl": sl}, at))
+            if D(policy["tp"]) and D(price) != D(sl):
+                row["rr"] = fmt(abs(D(policy["tp"]) - D(price)) / abs(D(price) - D(sl)))
         except CapabilityError as error:
             row["unavailable"] = error.code
         rows.append(row)
