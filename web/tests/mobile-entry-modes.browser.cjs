@@ -170,7 +170,7 @@ const server = http.createServer(async (req, res) => {
       current:{giveback:'6',floating:'0', stopped:'-5',risk:'5'},allocation:{reachable:'0.03',paths:[{count:2,lots:'0.03',includes_once:false}]},
       rows:[{lots:'0.02',price:'1.101',sl:'1.098',before:{giveback:'6'},after:{average:'1.100',lots:'0.03',giveback:'12',risk:'11',after:'-6',stopped:'-11'},remaining:'19'}]});
   }
-  if(url.pathname==='/api/trading/entry-stop')return json({sl:'1.10700',start:(Math.floor(now/14400000)-2)*14400000,end:(Math.floor(now/14400000)-1)*14400000,high:'1.10640',low:'1.09800'});
+  if(url.pathname==='/api/trading/entry-stop')return json({budget:{lots:'0.01',worst_risk:'9.08'},sl:'1.10700',start:(Math.floor(now/14400000)-2)*14400000,end:(Math.floor(now/14400000)-1)*14400000,high:'1.10640',low:'1.09800'});
   if(url.pathname==='/api/trading/entry-offset')return json({atr:'0.00200',end:now-86400000});
   if (url.pathname === '/api/trading/preview-entry') {
     const activation = process.env.MOBILE_OPENING_ONLY || process.env.MOBILE_START_RECOVERY || (savedPlan.spec.steps[0].condition?.capture && !process.env.MOBILE_PROTECTION_REOPEN) ? {enabled:true,token:'review',expires:Date.now()+300000} : undefined;
@@ -647,6 +647,7 @@ const server = http.createServer(async (req, res) => {
       await editor.getByLabel('2 前两根',{exact:true}).click();
       await editor.getByLabel('止损 ATR 周期',{exact:true}).fill('20');
       await expect(editor).toContainText('1.10700');
+      await expect(editor.locator('.entry-metrics')).toContainText('9.08 USD');
       await editor.getByRole('button',{name:'放大价格预览'}).click();
       await expect(page.locator('.trade-view [data-markers="1"]')).toBeVisible();
       await page.getByRole('button',{name:'十字线',exact:true}).click();

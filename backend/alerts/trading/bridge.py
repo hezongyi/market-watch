@@ -286,6 +286,52 @@ def recheck_entry(db, acct, cmd, rev):
             fail("SOURCE_BINDING_CHANGED", "Capture reference changed before dispatch")
 
 
+def _checked_command(db, acct, plan, rev, registered):
+    """Only the detached candidate may change. Retire and replace atomically."""
+    from .order_target import logical_entry
+
+    first = (rev.spec.get("steps") or [{}])[0]
+    if not (first.get("initial_stop_v1") and registered.payload["action"] == "open"
+            and logical_entry(db, rev, registered)):
+        recheck_entry(db, acct, registered, rev)
+        return registered
+    if registered.generation is not None or registered.state != "accepted":
+        fail("RECONCILIATION_REQUIRED", "原指令可能已派发，请先核对")
+    candidate = m.Command(**{c.name: getattr(registered, c.name)
+                             for c in m.Command.__table__.columns})
+    candidate.payload = registered.payload.copy()
+    recheck_entry(db, acct, candidate, rev)
+    if candidate.payload == registered.payload:
+        return registered
+    return candidate
+
+
+def _publish_candidate(db, acct, plan, rev, registered, candidate):
+    from .commands import register
+    from .pending_entry import _state
+    from .schemas import PlanSpec
+
+    spec = PlanSpec.model_validate(rev.spec)
+    step = spec.steps[0]
+    at = now_ms()
+    if at >= candidate.expires_at:
+        fail("PLAN_EXPIRED", "重算期间已超过派发时限")
+    with db.begin_nested():
+        registered.state = "expired"
+        registered.updated_at = at
+        registered.result = {"reason": "SUPERSEDED_BEFORE_DISPATCH"}
+        suffix = digest([registered.id, candidate.payload])[:24]
+        new = register(db, acct, plan, spec, step, candidate.payload, at=at,
+                       request_id="reprice:" + registered.id, command_step="reprice_" + suffix,
+                       intent_hash=digest(candidate.payload), deadline=candidate.expires_at,
+                       evidence={"supersedes": registered.id}, wait_before_send=True)
+        _state(db, plan, step, {"entry_command_id": new.id})
+        event(db, acct, "initial_stop_superseded",
+              {"previous": registered.id, "sl": new.payload["sl"], "lots": new.payload["lots"]},
+              command_id=new.id, plan_id=plan.id)
+    return new
+
+
 def dispatch(db, acct, generation):
     fence(acct, generation)
     # A reconnect starts a new sequence. Do not evaluate queued orders using
@@ -318,6 +364,7 @@ def dispatch(db, acct, generation):
         return None
     rev = db.get(m.Revision, (cmd.plan_id, cmd.version))
     from ..capabilities.context import CapabilityError
+    registered = cmd
     try:
         if plan.approved_version != cmd.version:
             fail("NOT_APPROVED", "Approved version changed")
@@ -347,12 +394,13 @@ def dispatch(db, acct, generation):
             if unresolved_quantity(db, acct):
                 fail("RECONCILIATION_REQUIRED", "账户有加仓余量待核对，暂停新增风险")
             require_runtime(db, rev.spec, acct.id)
-            recheck_entry(db, acct, cmd, rev)
+            cmd = _checked_command(db, acct, plan, rev, cmd)
         check_intent(acct, cmd.payload, now_ms(), risk_limit=rev.spec["max_account_risk_usd"])
         if adds_risk(cmd.payload):
             from .entry_quality import dispatch_limit
             cmd.expires_at=dispatch_limit(db,acct,cmd,rev,now_ms())
     except CapabilityError as error:
+        cmd = registered
         if preparation and error.code == "OPENING_ENDED":
             from .opening_execution import finish
             from .schemas import PlanSpec
@@ -393,10 +441,17 @@ def dispatch(db, acct, generation):
                          price=opening["price"], limit=opening["limit"], boundary=opening["boundary"])
     dispatched_at = now_ms()
     if dispatched_at >= cmd.expires_at:
-        cmd.state, cmd.updated_at = "expired", dispatched_at
+        registered.state, registered.updated_at = "expired", dispatched_at
         return None
     if preparation:
         cmd.expires_at = min(cmd.expires_at, dispatched_at + 30_000)
+    if cmd is not registered:
+        try:
+            cmd = _publish_candidate(db, acct, plan, rev, registered, cmd)
+        except CapabilityError as error:
+            registered.state, registered.result, registered.updated_at = "rejected", error.result(), now_ms()
+            event(db, acct, "command_rejected", error.result(), command_id=registered.id, plan_id=plan.id)
+            return None
     if guard:
         preparation.value = {**preparation.value, "opening_dispatch":guard}
         event(db, acct, "opening_dispatch", {**guard, "quote":state["last"], "payload":cmd.payload,

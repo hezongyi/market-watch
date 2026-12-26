@@ -595,7 +595,8 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
     {!overview && review && !!review.orders.length && <PlanBrokerOrders review={review} openOrder={openOrder} />}
     {showWatchPrices && <dl className="plan-sheet-facts">
       {!w.filled && w.entry && <div><dt>计划参考入场</dt><dd>{price(w.entry)}{w.lots && ` · ${price(w.lots)} 手`}</dd></div>}
-      {!w.filled && w.initial_sl && <div><dt>计划初始止损</dt><dd>{price(w.initial_sl)}</dd></div>}
+      {!w.filled && w.candidate_sl && w.candidate_at && <div><dt>最近计算止损</dt><dd>{price(w.candidate_sl)} · {displayTime(w.candidate_at,true)}</dd></div>}
+      {!w.filled && w.initial_sl && <div><dt>{step?.initial_stop_v1&&w.status==="pending_entry"?"挂单回执止损":"计划初始止损"}</dt><dd>{price(w.initial_sl)}</dd></div>}
       {w.current_sl && !review?.orders.length && <div><dt>计划记录止损</dt><dd>{price(w.current_sl)}</dd></div>}
       {(w.protection_sl || protectionNote) && <div><dt>{w.protection_sl ? "保护参考价" : "保护止损"}</dt>
         <dd>{w.protection_sl && price(w.protection_sl)}{protectionNote && <small>{protectionNote}</small>}</dd></div>}

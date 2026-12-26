@@ -86,6 +86,9 @@ def fill(db, cmd, order, *, snapshot=None):
         alias = run.evidence.get("capture_parent", cmd.step_id)
         state=db.get(m.ConditionState,(cmd.plan_id,cmd.version,alias))
         if state:
+            if state.evidence.get("stop_cancel"):
+                evidence.update(stop_cancel=None, cancelling=False, stop_cursor=None,
+                                reason=None, status="managing")
             if state.evidence.get("reason") == "entry_cancelled":
                 from ..storage import now_ms
                 from .schemas import PlanSpec

@@ -1274,7 +1274,21 @@ class AccountQuery(Input):
     account_id: Identifier
 
 
+class StopSizing(Input):
+    price: Price
+    lots: Price
+    max_loss_usd: Price
+    max_account_risk_usd: Price
+    max_deviation: Price
+    group_budget_usd: Price | None = None
+    tp: Price | None = None
+    market: bool
+    dynamic: bool
+    rule_version: Identifier
+
+
 class StopPreview(AccountQuery):
+    sizing: StopSizing | None = None
     symbol: Identifier
     revision_id: Identifier
     side: Literal["buy","sell"]

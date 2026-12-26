@@ -569,6 +569,7 @@ export default function ScalePolicyEditor({
 
 export function scaleReason(code: string) {
   const labels: Record<string, string> = {
+    REPLAY_DYNAMIC_STOP: "日线回放无法还原独立止损，请查看风险试算",
     REJECTED: "券商已拒绝",
     LOT_STEP: "手数不符合步长",
     COVERAGE_UNKNOWN: "行情覆盖待核对",

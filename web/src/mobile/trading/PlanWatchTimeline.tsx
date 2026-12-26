@@ -107,6 +107,10 @@ function decision(e:TradingEvent, plan:Plan){
     if (target?.price) facts.push("参考价 " + price(target.price) + (target.sl ? " · SL " + price(target.sl) : ""));
     if (typeof p.used_lots === "string") facts.push("累计加仓 " + price(p.used_lots) + " 手");
   }
+  if(e.kind==="initial_stop_superseded"||e.kind==="initial_stop_replaced"){
+    if(typeof p.lots==="string")facts.push(price(p.lots)+" 手");
+    if(typeof p.sl==="string")facts.push("指令止损 "+price(p.sl));
+  }
   if(typeof p.version==="number") facts.push("版本 "+p.version);
   if(e.kind==="plan_control" && p.control==="activate" && p.version===plan.approved_version &&
     plan.approved_entry_summary) facts.push(plan.approved_entry_summary.text);

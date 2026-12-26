@@ -548,6 +548,7 @@ def plan_view(db, row, *, with_broker_review=True):
                                "command_id": e.command_id, "payload": {k: e.payload[k] for k in
                                (("branch","first","last","quote","peak","order_type","price","limit","boundary","checks","start","window","until","lots","worst_risk","spread","ambiguous")
                                 if e.kind.startswith("opening_") else ()) +
+                               (("lots", "previous") if e.kind.startswith("initial_stop_") else ()) +
                                (("status", "used_lots", "scale_order", "scale_target") if e.kind == "scale_updated" else ()) +
                                ("step_id", "ticket", "control", "reason", "handoff_id", "from_plan", "to_plan", "position_id",
                                 "current_sl", "target_sl", "sl", "version", "protection_evidence") if k in e.payload}}
@@ -650,6 +651,7 @@ def plan_view(db, row, *, with_broker_review=True):
         elif pending_entry:
             first, entry_cmd, evidence = pending_entry
             order = entry_cmd.result["order"]
+            prior_status = evidence.get("status")
             cancel = next((c for c in commands if c.version == row.approved_version
                            and c.step_id == "entry-cancel"), None)
             evidence = {**evidence, "status": "pending_entry", "entry": order["open_price"],
@@ -657,14 +659,25 @@ def plan_view(db, row, *, with_broker_review=True):
                         "ticket": order["ticket"], "filled": False,
                         "order_type": order["order_type"],
                         "expires_at": entry_cmd.payload.get("pending_until") or approved.spec.get("entry_deadline") or approved.spec["expires_at"]}
+            if evidence.get("stop_cancel"):
+                cancel = next((c for c in commands if c.id == evidence["stop_cancel"]), None)
+                if prior_status == "needs_review":
+                    evidence.update(status=prior_status, initial_sl=None, lots=None, entry=None)
+                elif not evidence.get("cancelling"):
+                    evidence.update(status=prior_status or "waiting", ticket=None, initial_sl=None,
+                                    lots=None, entry=None, order_type=None)
             if cancel:
                 evidence["cancel_command_id"] = cancel.id
-                evidence["cancelling"] = cancel.state in ACTIVE
+                evidence["cancelling"] = bool(evidence.get("cancelling")) or cancel.state in ACTIVE
             if with_broker_review:
                 review["broker_review"]["next_steps"] = []
         review["watch"] = {k: evidence[k] for k in ("status", "entry", "initial_sl", "lots", "reference_start",
                            "trigger_bar_start", "filled", "ticket", "protection_sl", "protection_status", "native_deadline", "current_sl",
                            "reason", "waiting_for", "order_type", "expires_at", "cancelling", "cancel_command_id") if k in evidence}
+        if pending_entry and not managed:
+            root = evidence.get("stop_evidence") or {}
+            if root.get("sl") and root.get("observed_at"):
+                review["watch"].update(candidate_sl=root["sl"], candidate_at=root["observed_at"])
         if any(c.state == "unknown" for c in commands):
             review["watch"]["waiting_for"] = "RESULT_UNKNOWN"
         from .position_watch import next_action
@@ -1151,8 +1164,8 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
         fail("ENTRY_DEADLINE", "New entry window has closed")
     if expiry_step and cutoff > now_ms():
         fail("CONDITION_REQUIRED", "The approved cancellation is only available at expiry")
-    previous = db.scalar(select(m.Command).where(m.Command.plan_id == row.id,
-                         m.Command.version == q.version, m.Command.step_id == step.id))
+    from .order_target import entry_command
+    previous = entry_command(db, row.id, q.version, step.id)
     if previous:
         return command_view(previous)
     if row.state not in {"approved", "active", "paused_entries", "expiring", "direct"}:
@@ -1162,8 +1175,7 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
     if step.condition.kind != "immediate" and not triggered:
         fail("CONDITION_REQUIRED", "Only the background evaluator may submit a conditional step")
     if step.after:
-        dependency = db.scalar(select(m.Command).where(m.Command.plan_id == row.id,
-                           m.Command.version == q.version, m.Command.step_id == step.after))
+        dependency = entry_command(db, row.id, q.version, step.after)
         inherited = db.get(m.ConditionState, (row.id, q.version, step.after))
         if not (inherited and inherited.evidence.get("confirmed")) and (not dependency or dependency.state != "succeeded"):
             fail("DEPENDENCY_PENDING", "Previous step has not been confirmed")

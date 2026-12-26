@@ -356,6 +356,12 @@ def test_approved_opening_dispatch(
             db.expire_all()
         frame = bridge.dispatch(db, acct, acct.generation)
         assert frame, cmd.result
+        if frame["command_id"] != cmd.id:
+            assert cmd.generation is None and cmd.state == "expired"
+            assert cmd.result["reason"] == "SUPERSEDED_BEFORE_DISPATCH"
+            previous = cmd
+            cmd = db.get(m.Command, frame["command_id"])
+            assert cmd.request_id == "reprice:" + previous.id
         assert frame["payload"]["order_type"] == expected
         assert frame["opening_guard"]["cursor"] == len(prices)
         if recovery:
@@ -432,7 +438,10 @@ def test_approved_opening_dispatch(
         assert D(pos.anchor.get("risk_sl", pos.anchor["sl"])) - D(pos.anchor["open_price"]) == D(
             ".006"
         )
-        assert len([c for c in db.scalars(select(m.Command)) if c.payload["action"] == "open"]) == 1
+        opens = [c for c in db.scalars(select(m.Command)) if c.payload["action"] == "open"]
+        assert [c.id for c in opens if c.generation is not None] == [frame["command_id"]]
+        assert all(c.state == "expired" and c.result["reason"] == "SUPERSEDED_BEFORE_DISPATCH"
+                   for c in opens if c.generation is None)
 
 
 def test_calendar_weekend_and_dst():

@@ -372,6 +372,54 @@ def display_stop(db, acct, symbol, side, rule, policy, bound, at):
     )
 
 
+def preview_stop(db, acct, q):
+    from ..storage import now_ms
+
+    source = binding(db, acct, q.symbol, q.initial_stop_v1)
+    rule = next((r for r in acct.snapshot.get("instruments", []) if r["symbol"] == q.symbol), None)
+    if not rule or source.revision_id != q.revision_id:
+        return {"pending": True, "message": "请刷新合约和自建行情"}
+    try:
+        at = now_ms()
+        evidence = display_stop(db, acct, q.symbol, q.side, rule, q.initial_stop_v1, source, at)
+        return preview_budget(acct, q, evidence, at)
+    except CapabilityError as error:
+        return {"pending": True, "message": error.message}
+
+
+def preview_budget(acct, q, evidence, at):
+    """Quote only. Resolve contract and fees here, never accept client SL or tick value."""
+    from .order_target import budget_entry
+    from .schemas import Action
+
+    params = q.sizing
+    if not params:
+        return evidence
+    if q.symbol not in {"EURUSD", "XAUUSD", "USDCAD", "BTCUSD"}:
+        return dict(evidence, budget_error="该合约暂不支持风险试算")
+    if any(D(v) <= 0 for v in (params.price, params.lots, params.max_loss_usd,
+                               params.max_account_risk_usd, params.max_deviation)):
+        return dict(evidence, budget_error="请补齐手数和风险限制")
+    intent = Action(action="open", symbol=q.symbol, rule_version=params.rule_version,
+                    order_type=q.side if params.market else q.side + "_stop",
+                    price=params.price, sl=evidence["sl"], lots=params.lots, tp=params.tp,
+                    max_loss_usd=params.max_loss_usd, max_deviation=params.max_deviation,
+                    max_spread=params.max_deviation,
+                    sizing="risk_budget_usd_v1" if params.dynamic else "fixed_lots_v1")
+    step = SimpleNamespace(id="entry", module="entry", intent=intent,
+                           initial_stop_v1=q.initial_stop_v1)
+    spec = SimpleNamespace(steps=[], opening_policy=None, group_budget_usd=params.group_budget_usd,
+                           max_account_risk_usd=params.max_account_risk_usd)
+    try:
+        rule = contract(acct, intent)
+        if D(params.price) % D(rule["tick_size"]):
+            fail("PRICE_STEP", "入场价未对齐合约价格步长")
+        budget = budget_entry(acct, spec, step, intent.model_dump(exclude_none=True), at)
+        return dict(evidence, budget=budget)
+    except CapabilityError as error:
+        return dict(evidence, budget_error=error.message, budget_reason=error.code)
+
+
 def estimate(db, acct, spec, step, at):
     from .order_target import budget_entry
 

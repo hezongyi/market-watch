@@ -695,3 +695,28 @@ def test_scale_http_and_agent_read_only(trading_client,database,monkeypatch):
     with database.begin() as db:
         assert not db.scalar(select(m.Command.id))
         assert not db.scalar(select(m.RuleRun.id))
+
+
+def test_stop_preview_read_only_parity(trading_client, monkeypatch, database):
+    from types import SimpleNamespace
+
+    from alerts.trading import candle_stop
+    from sqlalchemy import select
+
+    client, aid = trading_client
+    client.cookies.set("session", "browser")
+    monkeypatch.setattr(candle_stop, "binding", lambda *a: SimpleNamespace(revision_id="source"))
+    monkeypatch.setattr(candle_stop, "display_stop", lambda *a: dict(sl="1.07152", historical=True))
+    query = dict(account_id=aid, symbol="EURUSD", side="sell", revision_id="source",
+                 initial_stop_v1=dict(kind="candle", timeframe="H4", shift=0, atr_period=14, atr_multiple="0.3"),
+                 sizing=dict(price="1.06700", lots="0.01", max_loss_usd="10", max_account_risk_usd="50",
+                             max_deviation="0.00020", market=False, dynamic=True, rule_version="v1"))
+    response = client.post("/api/trading/entry-stop", json=query, headers={"X-CSRF-Token":"csrf"})
+    assert response.status_code == 200
+    ctx = CallContext("test-assistant", digest("assistant"), frozenset({"trading:read"}),
+                      "test", time.monotonic() + 60)
+    tool = build_registry().resolve("trading_preview_entry_stop", ctx.scopes)
+    assert tool.handler(ctx, tool.input_model.model_validate(query)) == response.json()
+    assert response.json()["budget"]["lots"] == "0.01"
+    with database.begin() as db:
+        assert not db.scalar(select(m.Command)) and not db.scalar(select(m.Plan))

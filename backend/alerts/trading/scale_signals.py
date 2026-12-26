@@ -25,6 +25,9 @@ def stop(state, reason, at):
 def finish(state, mode, at, reason):
     """Settling one opportunity never consumes a long-lived parent rule."""
     slot = state.pop(mode, {})
+    if (state.get("resize_for") or [None])[0] == mode:
+        state.pop("resize_cursor", None)
+        state.pop("resize_for", None)
     if mode == "daily":
         state["closed_day"] = slot.get("day", state.get("day"))
     elif mode == "once":
@@ -57,6 +60,8 @@ def rollover_allowed(state, step, request, at):
 
 
 def resume(state, at):
+    state.pop("resize_cursor", None)
+    state.pop("resize_for", None)
     for mode in ("once", "repeat", "daily"):
         slot = state.get(mode, {})
         if slot.get("frozen") or (mode == "daily" and slot):
@@ -145,7 +150,7 @@ def candle(state, step, mode, bar, atr, tick):
         )
         return
     slot.setdefault("start", bar["start"])
-    slot["target"] = levels(bar, atr, d, "breakout", tick, fixed=policy.fixed_sl)
+    slot["target"] = levels(bar, atr, d, "breakout", tick, fixed=policy.fixed_sl, defer_stop=bool(policy.initial_stop_v1))
 
 
 def daily(state, step, data, tick):
@@ -164,6 +169,7 @@ def daily(state, step, data, tick):
         D(policy.offset),
         D(policy.fraction),
         policy.fixed_sl,
+        defer_stop=bool(policy.initial_stop_v1),
     )
     state["daily"] = dict(day=day, start=day, end=data["current_bar_end"], target=target)
 

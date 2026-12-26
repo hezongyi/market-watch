@@ -353,6 +353,13 @@ def confirmed_cancellation(db, acct, row, spec, commands):
     if spec.steps[0].initial_stop_v1 and len(commands)>2:
         from .pending_entry import cancellation_matches
         from .reconciliation import inventory
+        successors = {c.id for c in commands if c.state == "succeeded" and c.payload["action"] == "open"}
+        replaced = {run.evidence.get("supersedes") for run in db.scalars(select(m.RuleRun).where(
+            m.RuleRun.account_id == acct.id, m.RuleRun.plan_id == row.id,
+            m.RuleRun.version == row.approved_version, m.RuleRun.command_id.in_(successors)))}
+        commands = [c for c in commands if not (
+            c.state == "expired" and c.generation is None and c.id in replaced
+            and (c.result or {}).get("reason") == "SUPERSEDED_BEFORE_DISPATCH")]
         if inventory(commands,acct.snapshot)[3] or any(c.state!="succeeded" for c in commands):
             return False
         for opening in [c for c in commands if c.payload["action"]=="open"]:

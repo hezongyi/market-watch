@@ -310,6 +310,7 @@ def collect(db, acct, plan, spec, at, quotes=None):
     """Observe every opted-in exit before account-level command serialization."""
     from ..capabilities.context import CapabilityError
     from .group_exit import awaiting_tp_clearance, consume
+    from .order_target import entry_command
 
     suspended = blocked(db, plan, spec)
     hits = []
@@ -330,8 +331,7 @@ def collect(db, acct, plan, spec, at, quotes=None):
         since = revision.approved_at
         if step.after:
             prior = states.get(step.after, {})
-            command = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
-                m.Command.version == plan.approved_version, m.Command.step_id == step.after))
+            command = entry_command(db, plan.id, plan.approved_version, step.after)
             if not prior.get("confirmed") and not (command and command.state == "succeeded"):
                 continue
             if command:
@@ -346,8 +346,7 @@ def collect(db, acct, plan, spec, at, quotes=None):
                 continue
             if not anchor:
                 entry = db.get(m.ConditionState, (plan.id,plan.approved_version,alias))
-                cmd = db.scalar(select(m.Command).where(m.Command.plan_id==plan.id,
-                    m.Command.version==plan.approved_version,m.Command.step_id==alias))
+                cmd = entry_command(db, plan.id, plan.approved_version, alias)
                 if (entry and entry.evidence.get("confirmed") and not entry.evidence.get("filled")
                         or not cmd or cmd.state in {"expired","rejected"}):
                     consume(db,acct,plan,step,"NO_POSITION_AT_TIME")

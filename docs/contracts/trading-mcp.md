@@ -24,6 +24,7 @@ see [Agent connection runbook](../runbooks/trading-mcp-agent.md).
 | trading_get_state | trading:read | StateQuery |
 | trading_list_events | trading:read | EventQuery |
 | trading_get_plan | trading:read | PlanQuery |
+| trading_preview_entry_stop | trading:read | StopPreview |
 | trading_preview_plan | trading:read | PlanQuery |
 | trading_get_command | trading:read | CommandQuery |
 | trading_save_plan | trading:write | SavePlan |
@@ -298,3 +299,7 @@ consume another ladder step.
 - 使用 `trading_plan_summary` 按账户读取三组计数及计划摘要。续页原样传回 cursor，遇 CURSOR_CHANGED 从首屏重读。workflow 中的生效版、候选版、未决指令、余量和检查时间只用于解释，不构成授权。未知保护数量为 null。
 - `trading_plan_history` 默认排除作废，传 include_voided=true 可查看。ended 表示计划生命周期结束，last_close_at 表示关联成交最近平仓时刻。多计划引用同一成交时使用顶层净额和 realized_count，不相加各卡片金额。
 - 组合批准启动、动态入场启动及新增值守控制仅在手机操作。MCP 不接收手机审阅凭证。执行结果未知时通过原 command_id 查询，不补发开仓。旧控制请求不能重新激活已转交或已解除的计划。
+
+### K 线止损试算
+
+`trading_preview_entry_stop` 与手机端 `POST /api/trading/entry-stop` 共用计算。提交账户、品种、方向、绑定修订、initial_stop_v1 和可选 sizing。返回参考柱、止损、可用时的预算和预计风险。historical 仅供展示，不能用于派发或授权追入。budget_error 表示当前无法按输入试算。完整分批、开市和授权以实际计划审阅为准。此操作不保存、批准或派发计划。

@@ -1266,3 +1266,49 @@ def test_opening_dispatch_is_unique_across_workers_and_restart(pg, monkeypatch, 
         cmd, = db.scalars(select(m.Command)).all()
         assert db.get(Preference, MINIMUM_FORMAT_KEY).value["minimum"] == (6 if recovery else 5)
         assert cmd.plan_id == pid and cmd.id == frames[0]["command_id"]
+
+
+def test_candle_reprice_fenced_across_workers_and_rollback(pg, monkeypatch):
+    from alerts.storage import Preference
+    from alerts.trading import workflow_actions
+    from conftest import trading_heartbeats
+    from test_trading_candle_initial import ready
+
+    engine, factory = pg
+    Base.metadata.create_all(engine)
+    trading_heartbeats(factory)
+    snap = snapshot()
+    with factory.begin() as db:
+        db.merge(Preference(key=workflow_actions.MINIMUM_FORMAT_KEY, value={"minimum": 1}))
+        acct = m.Account(identity=snap.identity.model_dump(), token_hash=bridge.digest_token("test-candle"),
+                         enabled=True, snapshot=snap.model_dump(), observed_at=snap.captured_at,
+                         generation=1, sequence=1)
+        db.add(acct)
+        db.flush()
+        aid = acct.id
+        facts = ready(db, acct, monkeypatch)
+        facts.update(sl="1.10560", high="1.10500")
+        original = db.scalar(select(m.Command)).id
+    with factory.begin() as db, monkeypatch.context() as old:
+        old.setattr(workflow_actions, "WORKFLOW_FORMAT", 7)
+        with pytest.raises(RuntimeError, match="Unsupported OMS"):
+            workflow_actions.check_execution_format(db)
+    with factory() as db:
+        workflow_actions.check_execution_format(db)
+        assert bridge.dispatch(db, service.account(db, aid), 1)["command_id"] != original
+        db.rollback()
+    gate = threading.Barrier(2)
+
+    def dispatch(_):
+        gate.wait(timeout=10)
+        with factory.begin() as db:
+            return bridge.dispatch(db, service.account(db, aid), 1)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        frames = [f for f in pool.map(dispatch, range(2)) if f]
+    assert len(frames) == 1 and frames[0]["payload"]["lots"] == "0.02"
+    with factory.begin() as db:
+        old = db.get(m.Command, original)
+        assert old.state == "expired" and old.payload["lots"] == "0.03"
+        assert db.scalar(select(func.count()).select_from(m.Command)) == 2
+        assert bridge.dispatch(db, service.account(db, aid), 1) is None

@@ -30,6 +30,8 @@ export function stopText(p: CandleStop, buy: boolean) {
 
 type Evidence = {
   historical?: boolean;
+  budget?: {lots:string; worst_risk:string; fee_usd?:string};
+  budget_error?: string;
   sl?: string;
   start?: number;
   end?: number;
@@ -46,6 +48,7 @@ export function useStopPrice(
   side: string,
   revision_id: string | undefined,
   initial_stop_v1?: CandleStop,
+  sizing?: Record<string, string | boolean | undefined>,
 ) {
   const key =
     initial_stop_v1 &&
@@ -60,7 +63,7 @@ export function useStopPrice(
           symbol,
           side,
           revision_id,
-          initial_stop_v1,
+          initial_stop_v1, sizing,
         })
       : "";
   const [state, set] = useState<{ key: string; value: Evidence }>();

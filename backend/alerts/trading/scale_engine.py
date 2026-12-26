@@ -950,7 +950,11 @@ def collect(db, acct, plans, at):
                     if state.get("pending"):
                         state["cancel"] = error.code
                 elif error.code not in WAIT:
-                    state["interrupted"] = error.code != "PROTECTION_CHANGED"
+                    if error.code == "SOURCE_BINDING_CHANGED" and state.get("pending") and step.condition.scale.initial_stop_v1:
+                        sig.stop(state, error.code, at)
+                        state["cancel"] = error.code
+                    else:
+                        state["interrupted"] = error.code != "PROTECTION_CHANGED"
                     plan.state = "paused_entries"
             if state.get("stopped") and not state.get("command"):
                 state["status"] = "stopped"
@@ -986,6 +990,7 @@ def issue(db, acct, plan, spec, step, state, at):
         if step.condition.scale.initial_stop_v1 and cancel=="RESIZE":
             from .candle_pending import cursor
             state["resize_cursor"]=cursor(acct,step.intent.symbol)
+            state["resize_for"] = [request["mode"], request["opportunity"]]
         deadline = at + 30000
     else:
         if not candidate or cancel or state.get("reason") or plan.state != "active":
@@ -1033,7 +1038,8 @@ def issue(db, acct, plan, spec, step, state, at):
                 request["deadline"] = deadline
             payload.update(action="open", price=price, sl=sl, order_type=order_type, lots=lots)
         if "resize_cursor" in state:
-            request["resize_cursor"]=state["resize_cursor"]
+            if state.get("resize_for") in (None, [mode, candidate["opportunity"]]):
+                request["resize_cursor"] = state["resize_cursor"]
         request["risk"] = validate(db, acct, plan, spec, step, state, request, payload, at)
     seq = state.get("seq", 0) + 1
     key = (
@@ -1071,6 +1077,7 @@ def issue(db, acct, plan, spec, step, state, at):
     if not pending:
         state["opening"] = cmd.id
         state.pop("resize_cursor",None)
+        state.pop("resize_for", None)
     return cmd
 
 

@@ -225,8 +225,6 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     setStopMode(value?"candle":"fixed"); setShowRoot(false);
     setEntryEnabled(true); touch();
   }
-  const root=useStopPrice(account.id,symbol,side,editingEntry&&online&&stopEnabled?source?.revision_id:undefined,stopRule);
-  const effectiveSL=stopRule?root?.sl??"":sl;
   const separate=!!stopRule&&showRoot&&timeframe!==stopRule.timeframe;
   const rootChart=useEntryBars(separate&&editingEntry&&online?source:undefined,stopRule?.timeframe??timeframe);
   const sourceChanged = !!confirmedSource && confirmedSource !== source?.revision_id && (capture || onClose || offset || !!stopRule);
@@ -234,16 +232,33 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const {bars,empty:chartEmpty,failed:chartFailed,retry:retryChart}=useEntryBars(editingEntry&&symbol&&online?source:undefined,timeframe,mode==="trend"?points[0]?.start:undefined);
   const chartRows=separate?rootChart.bars:bars;
   const matching=separate||stopRule?.timeframe===timeframe;
-  const displayBars=matching&&chartRows&&root?.start&&root.end&&root.open&&root.close&&root.high&&root.low&&
-    root.start>(chartRows.at(-1)?.start??0)?[...chartRows,{start:root.start,end:root.end,open:root.open,close:root.close,
-      high:root.high,low:root.low,source_confirmed:false,time_closed:false}]:chartRows;
   const flexible = extended && timeframe!=="M1" && !source?.composite_id.startsWith("mt4-btc:");
   const useServerAtr = offset && flexible;
   const offsetData = useEntryOffset(useServerAtr && editingEntry && online,account.id,symbol,
     source?.revision_id,timeframe,Number(atrPeriod),bars?.at(-1)?.end);
-  const preview=entryPreview({account,symbol,side,mode,timeframe,points,target,sl:effectiveSL,overrideStop:!legacy,tp,offset,multiplier,
+  const inputs={account,symbol,side,mode,timeframe,points,target,sl,overrideStop:!legacy,tp,offset,multiplier,
     atrPeriod:Number(atrPeriod),authoritative:useServerAtr ? offsetData ?? {} : undefined,
-    above:onClose?direction==="above":side==="buy",onClose,deviation,budget,lots,loss,risk,groupLimit:scale?.limit,online},bars??[]);
+    above:onClose?direction==="above":side==="buy",onClose,deviation,budget,lots,loss,risk,groupLimit:scale?.limit,online};
+  const referenceEntry=stopRule?entryPreview(inputs,bars??[]).entry:0;
+  const validDecimal=(v:string)=>/^\d{1,18}(\.\d{1,10})?$/.test(v)&&+v>0;
+  const sizing=instrument&&Number.isFinite(referenceEntry)&&referenceEntry>0&&
+    [lots,loss,risk,deviation,...(tp?[tp]:[]),...(scale?.limit?[scale.limit]:[])].every(validDecimal)?
+    {rule_version:instrument.version,market:onClose,dynamic:budget,price:referenceEntry.toFixed(10),
+      lots,max_loss_usd:loss,max_account_risk_usd:risk,max_deviation:deviation,
+      tp:tp||undefined,group_budget_usd:scale?.limit||undefined}:undefined;
+  const root=useStopPrice(account.id,symbol,side,editingEntry&&online&&stopEnabled?source?.revision_id:undefined,stopRule,sizing);
+  const effectiveSL=stopRule?root?.sl??"":sl;
+  const displayBars=matching&&chartRows&&root?.start&&root.end&&root.open&&root.close&&root.high&&root.low&&
+    root.start>(chartRows.at(-1)?.start??0)?[...chartRows,{start:root.start,end:root.end,open:root.open,close:root.close,
+      high:root.high,low:root.low,source_confirmed:false,time_closed:false}]:chartRows;
+  const preview=entryPreview({...inputs,sl:effectiveSL},bars??[]);
+  if(stopRule&&sizing&&preview.estimate){
+    const metrics=preview.estimate;
+    metrics.lots=root?.budget?String(+root.budget.lots):undefined;
+    metrics.risk=root?.budget?Number(root.budget.worst_risk).toFixed(2):undefined;
+    if(root?.budget_error)metrics.error=root.budget_error;
+    if(root?.budget)metrics.indicative=false;
+  }
   const displayLevel=(n:number)=>Number.isFinite(n)&&n>0?n.toFixed(preview.digits):"—";
   const method=onClose?"收盘后市价":capture?"滚动挂单":offset?"突破挂单":pendingSide[derived]||"券商挂单";
   const selectable=templates?.filter(availableTemplate);
@@ -996,6 +1011,13 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                   ]}/>}
               </div>
             </>}
+            {mode==="pending"&&!onClose&&!offset&&side&&+target>0&&pendingKind==="auto"&&!derived&&
+              <div className="entry-reference" role="status">
+                {referenceQuote?"目标价与参考价重合":"暂无可核验的参考报价"}，可存草稿或指定挂单方式
+                <div className="entry-extras">{(["stop","limit"] as const).map(kind=>
+                  <button type="button" key={kind} onClick={()=>editEntry(setPendingKind,kind)} disabled={busy}>
+                    {pendingSide[side+"_"+kind]}</button>)}</div>
+              </div>}
             {(stopEnabled||stopRule)&&<>
               <ToggleGroup className="entry-segment" aria-label="初始止损方式" disabled={busy}
                 value={[stopRule?"candle":legacy?"legacy":"fixed"]} onValueChange={v=>{if(v.length)setStop(v[0]==="candle"?customStop??defaultStop(timeframe,capture||onClose?1:0):undefined)}}>

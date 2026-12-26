@@ -145,6 +145,8 @@ def replace(db, acct, plan, spec, step, opening, facts, at, cutoff, cancel_due, 
         or at >= cutoff
         or (spec.opening_policy and at >= spec.opening_policy["deadline"])
     ):
+        if plan.state == "paused_entries" and at < cutoff:
+            _state(db, plan, step, dict(reason="ENTRY_PAUSED"))
         _finish_cancel(db, acct, plan, spec, step, cancel, ticket)
         return "stop"
     else:

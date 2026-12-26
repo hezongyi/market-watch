@@ -114,7 +114,16 @@ def test_dynamic_entry(database, account_id, monkeypatch, tmp_path):
     with database.begin() as db:
         acct = service.account(db, account_id)
         management.tick(db, acct)
-        assert len(list(db.scalars(select(m.Command)))) == 1
+        commands = list(db.scalars(select(m.Command)))
+        assert len(commands) == 2
+        old = next(c for c in commands if c.id != frame["command_id"])
+        assert old.state == "expired" and old.generation is None
+        assert old.payload["lots"] == "0.03"
+        new = db.get(m.Command, frame["command_id"])
+        assert new.state == "succeeded" and new.payload == frame["payload"]
+        assert new.request_id == "reprice:" + old.id
+        assert new.expires_at <= old.expires_at
+        assert db.get(m.ConditionState, (old.plan_id, old.version, old.step_id)).evidence["entry_command_id"] == new.id
 
 
 def tape(acct, seq, price="1.10000"):
@@ -234,6 +243,8 @@ def test_reference_time_and_shared_samples(monkeypatch, frame, shift, mult, peri
 
     assert D(read("sell")["sl"]) == D(10 + shift) + D(mult) * 2
     assert D(read("buy")["sl"]) == D(3 if shift else 4) - D(mult) * 2
+    for _ in range(50):
+        assert D(read("sell")["sl"]) == D(10 + shift) + D(mult) * 2
     assert calls == ([(start - n, period)] if D(mult) else [])
     if shift == 0:
         assert D(read("sell", start)["sl"]) == D(6) + D(mult) * 2
@@ -375,10 +386,16 @@ def test_replace_barriers(database, account_id, monkeypatch, tmp_path, case):
             if case == "crossed":
                 acct.snapshot["opening_tapes"]["EURUSD"]["ticks"][-1][1:] = ["1.10300", "1.10310"]
             if case == "paused":
-                db.scalar(select(m.Plan)).state = "paused_entries"
+                plan = db.scalar(select(m.Plan))
+                plan.state = "paused_entries"
+                db.merge(m.PlanControl(plan_id=plan.id, account_id=account_id, facts={}))
+                db.flush()
             management.tick(db, acct)
             db.flush()
             opens = [c for c in db.scalars(select(m.Command)) if c.payload["action"] == "open"]
+            if case == "paused":
+                assert plan.state == "paused_entries"
+                assert db.scalar(select(m.ConditionState)).evidence["reason"] == "entry_cancelled"
             if case == "same_lots":
                 assert len(opens) == 2
                 second = next(c for c in opens if c.id != original["command_id"])
@@ -426,3 +443,86 @@ def test_historical_stop_is_display_only(monkeypatch):
     monkeypatch.setattr(broker_sessions, "status", lambda *a: dict(phase="open"))
     with pytest.raises(CapabilityError):
         candle_stop.display_stop(*args)
+
+
+@pytest.mark.parametrize("market", [False, True])
+def test_preview_budget_matches_review(market):
+    snap = snapshot()
+    acct = SimpleNamespace(snapshot=snap.model_dump(), identity=snap.identity.model_dump())
+    q = s.StopPreview(account_id="demo", symbol="EURUSD", revision_id="R", side="sell",
+        initial_stop_v1=POLICY, sizing=dict(price="1.06700", lots="0.01", max_loss_usd="10",
+        max_account_risk_usd="50", max_deviation="0.00020", market=market, dynamic=True,
+        rule_version="v1"))
+    evidence = dict(sl="1.07152", historical=True)
+    result = candle_stop.preview_budget(acct, q, evidence, now_ms())
+    assert result["historical"] and D(result["budget"]["lots"]) == D("0.01")
+    assert D(result["budget"]["worst_risk"]) == D("4.72" if market else "4.52")
+    assert "budget" not in evidence
+    q.sizing.max_loss_usd = "1"
+    blocked = candle_stop.preview_budget(acct, q, evidence, now_ms())
+    assert "budget" not in blocked and blocked["budget_error"]
+
+
+def test_atomic_reprice_and_restart(database, account_id, monkeypatch):
+    from alerts.trading import bridge
+
+    with database.begin() as db:
+        facts = ready(db, service.account(db, account_id), monkeypatch)
+        facts.update(sl="1.10560", high="1.10500")
+        original = db.scalar(select(m.Command)).id
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        with database.begin() as db:
+            frame = bridge.dispatch(db, service.account(db, account_id), 1)
+            assert frame["command_id"] != original
+            raise RuntimeError("simulated crash")
+    with database.begin() as db:
+        assert [c.id for c in db.scalars(select(m.Command))] == [original]
+        assert db.get(m.Command, original).state == "accepted"
+        frame = bridge.dispatch(db, service.account(db, account_id), 1)
+        assert frame["payload"]["lots"] == "0.02"
+    with database.begin() as db:
+        assert bridge.dispatch(db, service.account(db, account_id), 1) is None
+        assert len(list(db.scalars(select(m.Command)))) == 2
+
+
+def test_scale_deferred_stop_and_cursor():
+    from alerts.trading import scale_math, scale_signals
+
+    bar = dict(start=1, end=2, open="1", high="3", low="0.01", close="2")
+    with pytest.raises(CapabilityError):
+        scale_math.levels(bar, "1", 1, "breakout", D("0.01"))
+    target = scale_math.levels(bar, "1", 1, "breakout", D("0.01"), defer_stop=True)
+    assert "sl" not in target and D(target["price"]) == D("3.3")
+    state = dict(daily=dict(day=1), resize_for=["daily",1], resize_cursor={"epoch":1})
+    scale_signals.finish(state, "daily", 2, "EXPIRED")
+    assert "resize_cursor" not in state and "resize_for" not in state
+
+
+def test_unchanged_dynamic_order_avoids_repeated_dispatch(database, account_id, monkeypatch, tmp_path):
+    """A burst of stable evidence must not cause any cancel/replacement or event churn."""
+    from time import perf_counter
+
+    from alerts.trading import bridge
+
+    terminal = MockTerminal(tmp_path / "steady.db", snapshot().model_dump())
+    try:
+        with database.begin() as db:
+            ready(db, service.account(db, account_id), monkeypatch)
+        roundtrip(database, account_id, terminal)
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            management.tick(db, acct)
+            db.flush()
+            baseline = list(db.scalars(select(m.Event.id)))
+            elapsed = []
+            for _ in range(50):
+                start = perf_counter()
+                management.tick(db, acct)
+                assert bridge.dispatch(db, acct, 1) is None
+                elapsed.append((perf_counter() - start) * 1000)
+            db.flush()
+            assert len(list(db.scalars(select(m.Command)))) == 1
+            assert set(db.scalars(select(m.Event.id))) == set(baseline)
+            print("stable mock cycles=50 replacement=0 p95_ms=%.2f" % sorted(elapsed)[47])
+    finally:
+        terminal.close()
