@@ -322,7 +322,17 @@ class ManagedExitTrigger(Input):
     window_minutes: int = Field(default=30, ge=1, le=1440)
 
 
+class OffsetEvidence(Input):
+    algorithm: str = Field(min_length=1, max_length=160)
+    run_id: str = Field(min_length=1, max_length=256)
+    input_revision: int = Field(ge=0)
+    end: int = Field(gt=0)
+    period: int = Field(ge=2, le=200)
+    candle_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class FrozenOffset(Input):
+    evidence: OffsetEvidence | None = Field(default=None, exclude_if=lambda v: v is None)
     start: int = Field(ge=0)
     atr: str = Field(max_length=64)
     history_revision: str = Field(max_length=128)
@@ -360,6 +370,7 @@ class EntryQuality(Input):
 
 
 class PriceSignal(Input):
+    offset_atr_period: int | None = Field(default=None, ge=2, le=200, strict=True, exclude_if=lambda v:v is None)
     quality: EntryQuality | None = None
     basis: Literal["price", "trend", "sma20_v1"] = "price"
     points: list[ExitLinePoint] = Field(default_factory=list, max_length=2)
@@ -378,6 +389,11 @@ class PriceSignal(Input):
 
     @model_validator(mode="after")
     def positive(self):
+        if self.offset_atr_period is not None:
+            if not self.multiplier:
+                raise ValueError("ATR period requires a price offset")
+            if self.offset_atr_period != 14 and (self.timeframe == "M1" or self.composite_id.startswith("mt4-btc:")):
+                raise ValueError("该行情组合目前只支持 ATR14")
         if self.reference and self.multiplier is None:
             raise ValueError("Only ATR offsets allow a frozen reference")
         if (self.basis == "price") != (self.base is not None) or (self.basis != "price" and self.multiplier):
@@ -682,7 +698,119 @@ class ManagementRules(Input):
         return self
 
 
+def draft_keys(value, keys):
+    if not isinstance(value, dict) or value.keys() - set(keys.split()):
+        raise ValueError("Invalid editor fields")
+
+
+def draft_scalars(obj, nested=()):
+    if any(v is not None and not isinstance(v, (str, bool, int))
+           for k, v in obj.items() if k not in nested):
+        raise ValueError("Invalid editor field type")
+
+
+def check_editor_shapes(draft):
+    for rule in draft.rules:
+        draft_keys(rule, "exit_window_seconds exit_offset group_key templateFrame portions defensive "
+                   "unit value action percent stop tp lots afterEntry managed_kind managed_exit "
+                   "retain_broker_tp targetTicket targetLabel group triggerTicket groupTickets targetLots")
+        draft_scalars(rule, ("managed_exit", "exit_offset", "groupTickets", "targetLots"))
+        tickets = rule.get("groupTickets", [])
+        lots = rule.get("targetLots", {})
+        if (not isinstance(tickets, list) or not all(isinstance(t, str) for t in tickets)
+                or not isinstance(lots, dict) or not all(isinstance(v, str) for v in lots.values())):
+            raise ValueError("Invalid position selection")
+        if not isinstance(rule.get("action"), str):
+            raise ValueError("Invalid draft action")
+        if rule.get("managed_exit") is not None:
+            ManagedExitTrigger.model_validate(rule["managed_exit"])
+        if rule.get("exit_offset") is not None:
+            draft_keys(rule["exit_offset"], " ".join(ExitOffset.model_fields))
+    if draft.scale is not None:
+        draft_keys(draft.scale, "policy maximum coverStops coverAll templateFrame curve threshold unit "
+                   "lots stop limit until deadline closeR exitMode sizing protection")
+        draft_scalars(draft.scale, ("curve", "policy"))
+        if draft.scale.get("curve") is not None:
+            ManagedExitTrigger.model_validate(draft.scale["curve"])
+        policy = draft.scale.get("policy")
+        if policy is not None:
+            draft_keys(policy, " ".join(ScalePolicy.model_fields))
+            draft_scalars(policy, ("once", "ladder", "protect", "flatten"))
+            if policy.get("once") is not None:
+                draft_keys(policy["once"], " ".join(ScaleReversal.model_fields))
+                draft_scalars(policy["once"])
+            for name in ("ladder", "protect", "flatten"):
+                values = policy.get(name, [] if name != "ladder" else None)
+                if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+                    raise ValueError("Invalid scale list")
+    if draft.recipe is not None:
+        draft_keys(draft.recipe, "template_id version name body author archived created_at")
+        if (not isinstance(draft.recipe.get("name"), str)
+                or not isinstance(draft.recipe.get("template_id"), str)
+                or type(draft.recipe.get("version")) is not int or draft.recipe["version"] < 1):
+            raise ValueError("Invalid template identity")
+        body = draft.recipe.get("body")
+        draft_keys(body, "slots steps required management_end")
+        if not isinstance(body.get("steps"), list) or not isinstance(body.get("slots"), list):
+            raise ValueError("Invalid draft recipe")
+        for step in body["steps"]:
+            draft_keys(step, "id module intent condition requires_break_even priority portions defensive "
+                       "trigger targets after dependency")
+            draft_keys(step.get("intent"), "action order_type original_fraction close_remaining small_share_policy "
+                       "sl_policy sizing entry_policy position_step")
+            draft_scalars(step["intent"])
+            draft_keys(step.get("condition"), "kind source threshold scale exit_shape protection_shape entry_shape")
+            shape = step["condition"].get("entry_shape")
+            if shape is not None:
+                draft_keys(shape, "basis direction timeframe multiplier offset_atr_period max_chase_atr "
+                           "window_minutes trigger protect_fill")
+                draft_scalars(shape)
+
+
+class EntryDraft(Input):
+    """Editor inputs only. Never parsed as a step or an executable order."""
+    symbol: Identifier
+    side: Literal["buy", "sell"]
+    mode: Literal["pending", "capture", "trend"]
+    timeframe: Literal["M1", "H1", "H4", "D1"]
+    window_minutes: int = Field(default=5, ge=1, le=60)
+    pendingKind: Literal["auto", "stop", "limit"]
+    compare: Literal["", "above", "below"]
+    onClose: bool
+    offset: bool
+    protectFill: bool
+    budget: bool
+    showTp: bool
+    target: Price | Literal[""]
+    sl: Price | Literal[""]
+    tp: Price | Literal[""]
+    lots: Price | Literal[""]
+    loss: Price | Literal[""]
+    spread: Price | Literal[""]
+    deviation: Price | Literal[""]
+    chase: Price | Literal[""]
+    multiplier: Price | Literal[""]
+    atrPeriod: str = Field(pattern=r"^[0-9]{0,3}$")
+    hours: str = Field(pattern=r"^(saved|[0-9]{1,3})$")
+    days: str = Field(pattern=r"^(saved|until_flat|[0-9]{1,3})?$")
+    entry: int | None = Field(None, gt=0)
+    management: int | None = Field(None, gt=0)
+    points: list[ExitLinePoint] = Field(max_length=2)
+    source_revision: Identifier | None = None
+    rules: list[dict] = Field(max_length=29)
+    scale: dict | None = None
+    recipe: dict | None = None
+
+    @model_validator(mode="after")
+    def bounded(self):
+        if len(self.model_dump_json()) > 65536:
+            raise ValueError("Draft is too large")
+        check_editor_shapes(self)
+        return self
+
+
 class PlanSpec(Input):
+    entry_draft_v1: EntryDraft | None = Field(default=None, exclude_if=lambda v:v is None)
     pending_scale: Step | None = Field(default=None, exclude_if=lambda v:v is None)
     management_rules: ManagementRules | None = None
     split_entry: Literal["broker_tp_v1"] | None = None
@@ -715,6 +843,13 @@ class PlanSpec(Input):
 
     @model_validator(mode="after")
     def ordered_steps(self):
+        if self.entry_draft_v1:
+            if self.schema_version != 2 or self.steps or self.expires_at is not None or (
+                self.model_fields_set - {"entry_draft_v1","title","idea","max_account_risk_usd",
+                                         "notify_ntfy","schema_version","steps","expires_at"}
+            ):
+                raise ValueError("Unresolved draft cannot carry execution instructions")
+            return self
         if self.management_end=="until_flat":
             if (self.schema_version!=2 or self.expires_at is not None or self.split_entry or
                 not (self.management_rules or any(s.module in {"protection","exit"} for s in self.steps))):
@@ -996,6 +1131,13 @@ class AccountQuery(Input):
     account_id: Identifier
 
 
+class OffsetPreview(AccountQuery):
+    symbol: Identifier
+    revision_id: Identifier
+    timeframe: Literal["H1", "H4", "D1"]
+    period: int = Field(ge=2, le=200, strict=True)
+
+
 class EquityHistoryQuery(AccountQuery):
     period: Literal["7", "30", "3m", "6m", "year"] = "30"
     year: int | None = Field(default=None, ge=2000, le=2100)
@@ -1064,7 +1206,13 @@ class PlanQuery(AccountQuery):
     plan_id: Identifier
 
 
+class EntryTerms(Input):
+    hours: Literal[1, 4, 12, 24, 48, 72, 168, 336, 720] | None = None
+    days: Literal[1, 3, 7, 14, 30, 60, 90, 180, 365] | None = None
+
+
 class SavePlan(AccountQuery):
+    entry_terms: EntryTerms | None = Field(default=None, exclude_if=lambda v:v is None)
     idempotency_key: Identifier
     plan_id: Identifier | None = None
     expected_version: int = Field(ge=0)

@@ -1180,3 +1180,44 @@ def test_workflow_recover_original_command(pg, tmp_path, cut, action):
             assert db.query(m.Event).filter_by(kind="command_dispatched").count() == 1
     finally:
         terminal.close()
+
+
+def test_all_hours_draft_replay_and_review_without_bridge(pg):
+    from time import perf_counter
+
+    from alerts.trading import entry_preparation
+    from test_trading_all_hours import form, query
+    from test_trading_entry_modes import pending_spec
+
+    engine, factory = pg
+    aid, _ = seed(engine, factory)
+    with factory.begin() as db:
+        acct = service.account(db, aid)
+        acct.snapshot = {**acct.snapshot, "quotes": {}, "ea_online": False,
+                         "split_pending_expiry_v1": True, "pending_expiry_receipt_v1": True}
+        draft = query(acct, form(), key="hours-unresolved")
+
+    def save(q):
+        with factory.begin() as db:
+            acct = service.account_unlocked(db, aid, write=True, allow_unknown=True)
+            return service.idempotent(db, acct, q, service.save_draft_plan)
+
+    samples = {"save": [], "review": []}
+    with factory.begin() as writer, ThreadPoolExecutor(max_workers=2) as pool:
+        service.account(writer, aid)
+        results = list(pool.map(save, [draft, draft]))
+        assert results[0]["id"] == results[1]["id"]
+        for i in range(20):
+            q = query(acct, pending_spec(), key=f"hours-{i}", entry_terms={"hours": 168, "days": 30})
+            start = perf_counter()
+            saved = save(q)
+            samples["save"].append(perf_counter() - start)
+            start = perf_counter()
+            with factory.begin() as db:
+                current = service.account_unlocked(db, aid)
+                result = entry_preparation.review(db, current, service.plan(db, current, saved["id"]))
+                assert not result["issues"]
+            samples["review"].append(perf_counter() - start)
+    for name, durations in samples.items():
+        ordered = sorted(durations)
+        print(name, "ms P50/P95", round(ordered[9]*1000, 2), round(ordered[18]*1000, 2))

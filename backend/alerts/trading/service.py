@@ -448,7 +448,7 @@ def state(db, acct, query=None, *, workflow_view=False):
     exit_sources = capture_sources(db, symbols, calendars=("ny17", "utc0")) if symbols else {}
     if symbols:
         from ..mt4_continuation import sources as mt4_sources
-        terminal_sources = mt4_sources(db, acct)
+        terminal_sources = mt4_sources(db, acct, ready=False)
         from .market_binding import candidates
         for symbol in symbols - terminal_sources.keys():
             if symbol in {"EURUSD", "USDCAD", "XAUUSD"} and next(candidates(db, acct, symbol, ready=False), None):
@@ -464,7 +464,7 @@ def state(db, acct, query=None, *, workflow_view=False):
             sources["BTCUSD"] = btc
     from .boundaries import catalog
     from .entry_signal import indicators
-    return {**account_summary(acct), "stop_indicators":catalog(db,acct,exit_sources), "entry_indicators": indicators(db, acct, exit_sources), "capture_sources": sources, "exit_sources": exit_sources,
+    return {**account_summary(acct), "entry_editor_v1": True, "stop_indicators":catalog(db,acct,exit_sources), "entry_indicators": indicators(db, acct, exit_sources), "capture_sources": sources, "exit_sources": exit_sources,
             "archive_first_year": int(first_order[:4]) if first_order else None,
             "unknown_commands":[dict(id=c.id,plan_id=c.plan_id,symbol=c.payload.get("symbol")) for c in unresolved],
             "direct_entry": direct_entry_info(db, acct),
@@ -759,7 +759,20 @@ def save_plan(db, acct, q):
         fail("DEMO_POLICY","持续管理当前仅开放模拟账户")
 
     existing = plan(db, acct, q.plan_id, lock=True) if q.plan_id else None
-    isolated_draft = mode(q.spec) and (existing is None or (
+    if q.entry_terms:
+        terms = q.entry_terms
+        if not mode(q.spec) or not q.spec.entry_deadline or (existing and existing.approved_version):
+            fail("INVALID_ENTRY", "相对期限只适用于未批准的条件入场")
+        body = q.spec.model_dump(exclude_unset=True)
+        if terms.hours:
+            body["entry_deadline"] = now_ms() + terms.hours * 3600000
+        if terms.days and q.spec.management_end == "fixed":
+            body["expires_at"] = body["entry_deadline"] + terms.days * 86400000
+        try:
+            q = q.model_copy(update={"spec": PlanSpec.model_validate(body)})
+        except ValueError:
+            fail("ENTRY_DEADLINE", "请核对入场、加仓与管理期限")
+    isolated_draft = (mode(q.spec) or q.spec.entry_draft_v1) and (existing is None or (
         existing.state == "draft" and existing.approved_version is None))
     if not isolated_draft:
         ensure_mutable(db, acct)
@@ -1190,7 +1203,9 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
     pending_order = payload.get("order_type") in {"buy_limit", "sell_limit", "buy_stop", "sell_stop"}
     if spec.schema_version == 2 and pending_order:
         if prepared_entry and not spec.split_entry and preparation.value.get("pending_policy") == "review_on_touch_v1":
+            from .entry_session import require_pending
             from .entry_signal import check_pending_side
+            require_pending(db, acct, step, now_ms())
             check_pending_side(payload, acct.snapshot["quotes"].get(step.intent.symbol), now_ms())
         payload["pending_until"] = cutoff
     elif (payload.get("order_type") == "sell_stop" and acct.snapshot.get("pending_expiry_v1")

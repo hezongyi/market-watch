@@ -310,7 +310,7 @@ def review(db, acct, plan):
     if marker:=db.get(m.PlanControl,plan.id):
         result["control_seq"]=marker.sequence
     if not candidate.steps:
-        result["issues"] = ["HOLDINGS_REQUIRED"]
+        result["issues"] = ["ENTRY_DRAFT_INCOMPLETE" if candidate.entry_draft_v1 else "HOLDINGS_REQUIRED"]
         return result
     if (candidate.steps[0].condition.signal or candidate.steps[0].condition.capture) and not plan.approved_version:
         result["issues"] = ["SIGNAL_REQUIRES_PREPARATION"]

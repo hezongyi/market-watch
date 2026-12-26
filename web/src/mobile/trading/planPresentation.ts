@@ -1,12 +1,13 @@
 import { displayTime as qualityTime } from "../displayTime";
 import { actions, planPhases, watchPhase, type Plan } from "./trading";
 
-const reasons: Record<string, string> = {
+export const reasons: Record<string, string> = {
   trading_management: "交易管理进程未就绪", mt4_continuation: "MT4 行情接续未就绪",
-  CHECK_PENDING: "等待本计划下一次检查", QUOTE_STALE: "等待最新报价",
+  MARKET_CLOSED:"等待开市后核验挂单条件", PENDING_EXPIRY_UNVERIFIED:"等待 MT4 确认挂单到期能力",
+  CHECK_PENDING: "等待本计划下一次检查", QUOTE_STALE: "等待有效交易报价",
   EXECUTION_NOT_READY: "等待券商执行条件恢复", PENDING_DISTANCE: "等待满足挂单距离",
   CAPTURE_EVIDENCE_GAP: "行情观测有缺段，无法确认首次突破",
-  ANALYSIS_INPUT_PENDING: "等待已确认的行情数据", SPREAD_LIMIT: "等待点差回落",
+  ANALYSIS_INPUT_PENDING: "等待行情核验", SPREAD_LIMIT: "等待点差回落",
 };
 
 type Presentation = {
@@ -124,6 +125,9 @@ export function managedAction(p:Plan) {
 }
 
 export function planPresentation(p:Plan):Presentation {
+  if(isUnapprovedDraft(p) && p.spec.entry_draft_v1) return {
+    group:"attention",tone:"draft",label:"草稿",detail:"继续编辑并核验入场条件",
+  };
   const base=legacyPresentation(p);
   const w=p.workflow;
   if(!w)return base;

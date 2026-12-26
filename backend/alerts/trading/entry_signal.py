@@ -13,7 +13,7 @@ def threshold(base, direction, rule, *, atr=None, multiplier=None):
             fail("PRICE_STEP", "目标价不符合合约精度")
     else:
         if atr is None or Decimal(atr) <= 0 or Decimal(multiplier) <= 0:
-            fail("ANALYSIS_INPUT_PENDING", "等待已确认的 ATR14")
+            fail("ANALYSIS_INPUT_PENDING", "等待已确认的 ATR")
         offset = Decimal(atr) * Decimal(multiplier)
         value += offset if direction == "above" else -offset
     result = price(value, rule, up=direction == "above")
@@ -92,7 +92,7 @@ def next_close(db, step, at, cutoff):
     if not source or (step.condition.capture and source.trigger != "close") or (
             step.condition.signal and step.intent.order_type.endswith("_stop")):
         return None
-    next_bar = next(periods(db, source, at, at + 14 * 86400000), None)
+    next_bar = next(periods(db, source, at, max(at + 14 * 86400000, min(cutoff, at + 366 * 86400000))), None)
     if not next_bar or next_bar[1] >= cutoff:
         fail("NO_ENTRY_CLOSE", "有效期内没有可用收盘，请延长入场期限")
     return next_bar[1]
@@ -137,6 +137,35 @@ def indicators(db, acct, selected):
     return {symbol: [frame for frame, key in frames.items() if key in verified] for symbol, frames in keys.items()}
 
 
+def offset_preview(db, acct, q, at):
+    from types import SimpleNamespace
+
+    from .inputs import candle_capture_bar
+    from .managed_exit import candles, latest_complete_bar
+    from .market_basis import sources
+
+    if q.symbol not in {i["symbol"] for i in acct.snapshot.get("instruments", [])}:
+        fail("INSTRUMENT_CHANGED", "当前账户没有该合约")
+    source = sources(db, acct, {q.symbol}).get(q.symbol)
+    if not source or source["revision_id"] != q.revision_id or source["composite_id"].startswith("mt4-btc:"):
+        fail("SOURCE_BINDING_CHANGED", "请重新核对自建行情")
+    binding = SimpleNamespace(**{"mapping_id": None, "history_version_id": None,
+                                 **source, "timeframe": q.timeframe})
+    bar = latest_complete_bar(db, binding, candles(db, binding, q.symbol, at, 2), at)
+    ref = candle_capture_bar(db, binding, bar["start"], at=at, atr_period=q.period)
+    return dict(period=q.period, atr=ref["atr"], end=bar["end"], revision_id=q.revision_id)
+
+
+def offset_evidence(sample, period):
+    from .domain import digest
+
+    bar = sample["bar"]
+    return dict(algorithm=sample["algorithm"], run_id=sample["run_id"],
+                input_revision=sample.get("run_input_revision", sample["input_revision"]),
+                end=bar["end"], period=period,
+                candle_digest=digest([bar[k] for k in ("start", "end", "high", "low", "close")]))
+
+
 def bind(db, acct, step, body, at, plan_id=None):
     from ..history_retention import lock_reference_values
     from ..mt4_continuation import sources
@@ -155,7 +184,7 @@ def bind(db, acct, step, body, at, plan_id=None):
         fail("DEMO_POLICY", "M1 仅供模拟账户验收")
     btc = source.composite_id.startswith(btc_feed.PREFIX)
     selected = (btc_feed.source(db, acct) if btc and symbol == "BTCUSD" else
-                sources(db, acct).get(symbol) or capture_sources(db, {symbol}, calendars=("utc0", "ny17")).get(symbol))
+                sources(db, acct, ready=False).get(symbol) or capture_sources(db, {symbol}, calendars=("utc0", "ny17")).get(symbol))
     if not selected or any(selected[k] != getattr(source, k) for k in ("composite_id", "revision_id", "calendar")):
         fail("SOURCE_BINDING_CHANGED", "请选择当前账户唯一匹配的自建行情")
     if btc:
@@ -194,10 +223,12 @@ def bind(db, acct, step, body, at, plan_id=None):
             bar = btc_feed.bars(db, source, end)[-1]
         else:
             bar = latest_complete_bar(db, source, candles(db, source, symbol, at, 2), at)
-        reference = candle_capture_bar(db, source, bar["start"], at=at)
+        reference = candle_capture_bar(db, source, bar["start"], at=at, atr_period=source.offset_atr_period or 14)
         atr = reference["atr"]
-        body["condition"]["signal"]["reference"] = {
-            "start": bar["start"], "atr": str(atr), "history_revision": str(reference["history_revision"])}
+        frozen = {"start": bar["start"], "atr": str(atr), "history_revision": str(reference["history_revision"])}
+        if not btc:
+            frozen["evidence"] = offset_evidence(reference, source.offset_atr_period or 14)
+        body["condition"]["signal"]["reference"] = frozen
     body["intent"]["price"] = threshold(source.base, source.direction, contract(acct, step.intent),
                                           atr=atr, multiplier=source.multiplier)
 
@@ -264,6 +295,22 @@ def observe(db, acct, plan, spec, step, started, at):
               key=f"signal-expired:{plan.id}:{plan.approved_version}")
 
 
+def verify_offset(db, source, at):
+    from .inputs import candle_capture_bar
+
+    old = source.reference
+    if not old:
+        fail("ANALYSIS_INPUT_PENDING", "缺少获批的 ATR 参考柱")
+    check = candle_capture_bar(db, source, old.start, at=at, atr_period=source.offset_atr_period or 14)
+    if old.evidence:
+        # Appended candles can advance the job/revision without changing this prefix.
+        current = offset_evidence(check, source.offset_atr_period or 14)
+        if any(current[k] != getattr(old.evidence, k) for k in ("algorithm", "period", "end", "candle_digest")):
+            fail("SOURCE_BINDING_CHANGED", "ATR 算法或参考柱已变化，请重新审阅")
+    if Decimal(check["atr"]) != Decimal(old.atr) or str(check["history_revision"]) != old.history_revision:
+        fail("SOURCE_BINDING_CHANGED", "已冻结 ATR 依据发生变化，请重新审阅")
+
+
 def verify_source(db, acct, step, at, signal=None):
     """Check Bid against Bid even for buys. Execution uses the actual Ask separately."""
     from ..composite_quotes import sampled_observation
@@ -296,10 +343,7 @@ def verify_source(db, acct, step, at, signal=None):
     if abs(Decimal(bid) - Decimal(quote["bid"])) > Decimal(step.intent.max_deviation):
         fail("SOURCE_NOT_READY", "自建与执行报价偏差过大")
     if getattr(source, "reference", None):
-        old = source.reference
-        check = candle_capture_bar(db, source, old.start, at=at)
-        if Decimal(check["atr"]) != Decimal(old.atr) or str(check["history_revision"]) != old.history_revision:
-            fail("SOURCE_BINDING_CHANGED", "已冻结 ATR 依据发生变化")
+        verify_offset(db, source, at)
     if signal:
         if step.condition.capture and source.trigger == "close":
             verify_capture_reference(db, source, signal, at)
@@ -441,6 +485,8 @@ def summary(spec):
     else:
         return None
     execution = "市价" if close else "券商触价"
+    if signal and signal.get("multiplier") and signal.get("offset_atr_period"):
+        level += f"（{signal['multiplier']} × ATR{signal.get('offset_atr_period') or 14}）"
     quality = source.get("quality")
     return dict(**({"quality":quality} if quality else {}),basis=basis, side=side, symbol=intent["symbol"], timeframe=frame,
                 trigger="close" if close else "intrabar", deadline=spec.get("entry_deadline"),

@@ -63,7 +63,7 @@ def preview(db, acct, row, ctx):
         result["activation"] = {
             "expires": expiry,
             "token": signature(db, acct, ctx, row, result["digest"], expiry),
-            "enabled": acct.enabled,
+            "enabled": result["can_start"],
         }
     return result
 
@@ -375,7 +375,7 @@ def confirmed_cancellation(db, acct, row, spec, commands):
     )
 
 
-WORKFLOW_FORMAT = 2
+WORKFLOW_FORMAT = 4
 MINIMUM_FORMAT_KEY = "oms.minimum_workflow_format"
 
 
@@ -392,13 +392,17 @@ def check_execution_format(db):
 
 
 def require_v2(db):
+    require_format(db, 2)
+
+
+def require_format(db, minimum):
     from ..storage import Preference
 
-    require_capability(db, minimum=2)
+    require_capability(db, minimum=minimum)
     floor = db.get(Preference, MINIMUM_FORMAT_KEY, with_for_update=True, populate_existing=True)
     check_execution_format(db)
-    if floor.value["minimum"] < 2:
-        floor.value = {"minimum": 2}
+    if floor.value["minimum"] < minimum:
+        floor.value = {"minimum": minimum}
         db.flush()
 
 

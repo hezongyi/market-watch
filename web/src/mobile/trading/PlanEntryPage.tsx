@@ -6,7 +6,7 @@ import { entryEstimate, useEntryRemaining } from "./entryReview";
 import { restoreEntry } from "./entryDraft";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, LayoutTemplate, Pencil, Crosshair, TrendingDown, Waypoints, Plus, Minus, CircleCheck, ArrowUpRight, ArrowDownRight, Zap } from "lucide-react";
-import { errorMessage } from "../../api";
+import { ApiError, errorMessage } from "../../api";
 import { HeaderIconButton } from "../components/HeaderIconButton";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -32,6 +32,7 @@ import type {ExitLinePoint} from "./trading";
 import { entryPreview, useEntryBars, type EntryMode } from "./entryPreview";
 import EntryChart from "./EntryChart";
 import { ToggleGroup, ToggleGroupItem } from "../components/ui/toggle-group";
+import { useEntryOffset } from "./useEntryOffset";
 import { fresh } from "./directOpenSizing";
 import "./plan-entry.css";
 
@@ -49,8 +50,8 @@ const defaults: Record<string, { spread: string; deviation: string }> = {
 const pendingSide: Record<string, string> = {
   buy_limit: "回落买入", buy_stop: "突破买入", sell_limit: "反弹卖出", sell_stop: "跌破卖出",
 };
-const hoursOptions = ["1", "4", "12", "24", "48", "72"];
-const dayOptions = ["1", "3", "7", "14", "30"];
+const hoursOptions = ["1", "4", "12", "24", "48", "72", "168", "336", "720"];
+const dayOptions = ["30", "60", "90", "180", "365"];
 
 
 function managementTitle(symbol: string, side: "buy" | "sell", rules: Rule[]) {
@@ -92,6 +93,8 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   renderManagement(draft: ManagementPlanDraft, stateChanged: (dirty: boolean, busy: boolean) => void): ReactNode;
 }) {
   const instruments = (account.snapshot.instruments || []).filter(i => symbols.includes(i.symbol));
+  const form = initialDraft?.spec.entry_draft_v1;
+  const extended = !!account.entry_editor_v1;
   const restored = restoreEntry(initialDraft);
   const original = restored?.intent??initialDraft?.spec.pending_scale?.intent, signal = restored?.signal, captureRule = restored?.capture;
   const draftRules = initialDraft?.spec.management_rules;
@@ -110,46 +113,49 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const [editTemplate,setEditTemplate]=useState<Recipe>();
   const [retryTemplates,retry]=useState(0);
   const [pickedTemplate, setPickedTemplate] = useState("");
-  const [recipe, setRecipe] = useState<Recipe>();
-  const [entryEnabled, setEntryEnabled] = useState(!!restored||!!preset);
-  const [openModule, setOpenModule] = useState<PlanModuleName | undefined>(restored||preset?"entry":undefined);
-  const [title, setTitle] = useState(() => restored ? restored.spec.title : draftRules && initialDraft?.spec.title !== managementTitle(draftRules.symbol, draftRules.side, draftRules.rules)
+  const [recipe, setRecipe] = useState<Recipe | undefined>(form?.recipe);
+  const [entryEnabled, setEntryEnabled] = useState(!!restored || !!form || !!preset);
+  const [openModule, setOpenModule] = useState<PlanModuleName | undefined>(restored||form||preset?"entry":undefined);
+  const [title, setTitle] = useState(() => form ? initialDraft!.spec.title : restored ? restored.spec.title : draftRules && initialDraft?.spec.title !== managementTitle(draftRules.symbol, draftRules.side, draftRules.rules)
     ? initialDraft?.spec.title ?? "" : "");
   const [management, setManagement] = useState(false);
   const [managementDirty, setManagementDirty] = useState(false);
   const [managementBusy, setManagementBusy] = useState(false);
   const [managementHours, setManagementHours] = useState(draftRules ? String(draftRules.hours) : undefined);
-  const [symbol, setSymbol] = useState(preset?.symbol ?? original?.symbol ?? draftRules?.symbol ?? (instruments.length === 1 ? instruments[0].symbol : ""));
-  const [mode, setMode] = useState<EntryMode>(preset?.points?"trend":captureRule?"capture":signal?.basis==="trend" || signal?.basis==="sma20_v1"?signal.basis:"pending");
-  const [side, setSide] = useState<"buy" | "sell" | "">(preset?.side ?? (original ? original.order_type?.startsWith("buy")?"buy":"sell" : draftRules?.side ?? ""));
-  const [points,setPoints]=useState<ExitLinePoint[]>(preset?.points ?? signal?.points ?? []);
+  const [symbol, setSymbol] = useState(form?.symbol ?? preset?.symbol ?? (original?.symbol ?? draftRules?.symbol ?? (instruments.length === 1 ? instruments[0].symbol : "")));
+  const [mode, setMode] = useState<EntryMode>(form?.mode ?? (preset?.points?"trend":captureRule?"capture":signal?.basis==="trend" || signal?.basis==="sma20_v1"?signal.basis:"pending"));
+  const [side, setSide] = useState<"buy" | "sell" | "">(form?.side ?? preset?.side ?? (original ? original.order_type?.startsWith("buy")?"buy":"sell" : draftRules?.side ?? ""));
+  const [points,setPoints]=useState<ExitLinePoint[]>(form?.points ?? preset?.points ?? (signal?.points ?? []));
   const [picking,setPicking]=useState(false);
-  const [target, setTarget] = useState(preset?.target ?? (signal?.base ?? original?.price) ?? (""));
+  const [target, setTarget] = useState(form?.target ?? preset?.target ?? ((signal?.base ?? original?.price) ?? ("")));
   const [naming,setNaming]=useState(false);
-  const [showTp,setShowTp]=useState(!!original?.tp);
-  const [protectFill, setProtectFill] = useState((captureRule?.protect_fill) ?? (false));
-  const [onClose, setOnClose] = useState(!!preset?.points || ((restored ? captureRule?.trigger==="close" || (!!signal && !original?.order_type?.endsWith("_stop")) : undefined) ?? (false)));
-  const [offset, setOffset] = useState(!!signal?.multiplier);
-  const [multiplier, setMultiplier] = useState((signal?.multiplier) ?? ("0.3"));
-  const [compare, setCompare] = useState((signal?.direction) ?? (""));
+  const [showTp,setShowTp]=useState(form?.showTp ?? (!!original?.tp));
+  const [protectFill, setProtectFill] = useState(form?.protectFill ?? ((captureRule?.protect_fill) ?? (false)));
+  const [onClose, setOnClose] = useState(form?.onClose ?? (!!preset?.points || ((restored ? captureRule?.trigger==="close" || (!!signal && !original?.order_type?.endsWith("_stop")) : undefined) ?? (false))));
+  const [offset, setOffset] = useState(form?.offset ?? (!!signal?.multiplier));
+  const [atrPeriod,setAtrPeriod] = useState(form?.atrPeriod ?? String(signal?.offset_atr_period ?? 14));
+  const [multiplier, setMultiplier] = useState(form?.multiplier ?? ((signal?.multiplier) ?? ("0.3")));
+  const [compare, setCompare] = useState(form?.compare ?? ((signal?.direction) ?? ("")));
   const [queue,setQueue] = useState<ExitQueue>();
+  const [priorThreshold,setPriorThreshold] = useState<string>();
+  const [blockedReview,setBlockedReview] = useState("");
   const [estimate, setEstimate] = useState("");
-  const [pendingKind, setPendingKind] = useState((original?.order_type?.split("_")[1]) ?? ("auto"));
-  const [sl, setSl] = useState((original?.sl) ?? (""));
-  const [tp, setTp] = useState((original?.tp) ?? (""));
-  const [lots, setLots] = useState((original?.lots) ?? ("0.1"));
-  const [budget, setBudget] = useState((original ? original.sizing==="risk_budget_usd_v1" : undefined) ?? (true));
-  const deadlines = useRef<{entry?: number; management?: number}>({entry:restored?.spec.entry_deadline ?? undefined, management:restored?.spec.expires_at??undefined});
-  const [hours, setHours] = useState(restored?"saved":"24");
-  const [days, setDays] = useState(restored?.spec.management_end==="until_flat"?"until_flat":restored?"saved":"7");
-  const [timeframe, setTimeframe] = useState(preset?.frame ?? (captureRule?.timeframe ?? signal?.timeframe) ?? ("H4"));
-  const [chase, setChase] = useState((signal?.max_chase_atr ?? captureRule?.max_chase_atr) ?? ("0.3"));
-  const [loss, setLoss] = useState((original?.max_loss_usd) ?? ("10"));
+  const [pendingKind, setPendingKind] = useState(form?.pendingKind ?? ((original?.order_type?.split("_")[1]) ?? ("auto")));
+  const [sl, setSl] = useState(form?.sl ?? ((original?.sl) ?? ("")));
+  const [tp, setTp] = useState(form?.tp ?? ((original?.tp) ?? ("")));
+  const [lots, setLots] = useState(form?.lots ?? ((original?.lots) ?? ("0.1")));
+  const [budget, setBudget] = useState(form?.budget ?? ((original ? original.sizing==="risk_budget_usd_v1" : undefined) ?? (true)));
+  const deadlines = useRef<{entry?: number; management?: number}>({entry:form?.entry ?? restored?.spec.entry_deadline ?? undefined, management:form?.management ?? restored?.spec.expires_at??undefined});
+  const [hours, setHours] = useState(form?.hours ?? (restored?"saved":"168"));
+  const [days, setDays] = useState(form?.days ?? (restored?.spec.management_end==="until_flat"?"until_flat":restored?"saved":"30"));
+  const [timeframe, setTimeframe] = useState(form?.timeframe ?? preset?.frame ?? ((captureRule?.timeframe ?? signal?.timeframe) ?? ("H4")));
+  const [chase, setChase] = useState(form?.chase ?? ((signal?.max_chase_atr ?? captureRule?.max_chase_atr) ?? ("0.3")));
+  const [loss, setLoss] = useState(form?.loss ?? ((original?.max_loss_usd) ?? ("10")));
   const [risk, setRisk] = useState((initialDraft?.spec.max_account_risk_usd) ?? ("50"));
-  const [spread, setSpread] = useState((original?.max_spread) ?? (defaults[symbol]?.spread || ""));
-  const [deviation, setDeviation] = useState((original?.max_deviation) ?? (defaults[symbol]?.deviation || ""));
-  const [rules, setRules] = useState<Rule[]>(restored?.rules ?? draftRules?.rules ?? []);
-  const [scale, setScale] = useState<ScaleIn | undefined>(restored?.scale??pendingScale(initialDraft?.spec));
+  const [spread, setSpread] = useState(form?.spread ?? ((original?.max_spread) ?? (defaults[symbol]?.spread || "")));
+  const [deviation, setDeviation] = useState(form?.deviation ?? ((original?.max_deviation) ?? (defaults[symbol]?.deviation || "")));
+  const [rules, setRules] = useState<Rule[]>(form?.rules ?? (restored?.rules ?? draftRules?.rules ?? []));
+  const [scale, setScale] = useState<ScaleIn | undefined>(form?.scale ?? (restored?.scale??pendingScale(initialDraft?.spec)));
   const [stage, setStage] = useState<"form" | "review">("form");
   const [plan, setPlan] = useState(initialDraft);
   const remaining = useEntryRemaining(stage==="review" && plan ? plan.spec.entry_deadline : undefined);
@@ -159,7 +165,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const keys = useRef({ save: crypto.randomUUID(), approve: crypto.randomUUID(), submit: crypto.randomUUID(),
-    version: -1, request: undefined as { account_id: string; plan_id?: string; expected_version: number; idempotency_key: string; spec: Spec } | undefined });
+    version: -1, request: undefined as { account_id: string; plan_id?: string; expected_version: number; idempotency_key: string; entry_terms?:{hours?:number;days?:number}; spec: Spec } | undefined });
   const editVersion = useRef(0);
   const savedEdit = useRef(-1);
   const [dirty, setDirty] = useState(!!preset);
@@ -178,6 +184,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   },[editingEntry,hasRecentQuote,quote?.observed_at]);
   const smaFrames=account.entry_indicators?.[symbol] ?? [];
   const signalSource = account.exit_sources?.[symbol] ?? captureSource;
+  const [confirmedSource, setConfirmedSource] = useState(form?.source_revision ?? signal?.revision_id ?? captureRule?.revision_id);
   const anchorKeyFor = (frame:string) => JSON.stringify([symbol,side,frame,mode,signalSource?.revision_id]);
   const anchorKey = anchorKeyFor(timeframe);
   const entryFrames = [...(account.identity.environment==="demo"?["M1"]:[]),"H1","H4","D1"];
@@ -189,14 +196,22 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     }
   },[anchorKey]);
   const direction = compare || (side === "buy" ? "above" : "below");
-  const derived = !side ? "" : onClose ? side : offset ? side + "_stop" : pendingKind === "auto" ? pendingType(side, target, hasRecentQuote ? quote : undefined)
+  const referenceQuote = quote && quote.observed_at > 0 && quote.observed_at <= Date.now() &&
+    +quote.bid > 0 && +quote.ask >= +quote.bid ? quote : undefined;
+  const derived = !side ? "" : onClose ? side : offset ? side + "_stop" : pendingKind === "auto" ? pendingType(side, target, referenceQuote)
     : `${side}_${pendingKind}`;
   const phrase = !side ? "请选择持仓方向" : curve ? `${timeframe} 收盘${direction==="above"?"上穿":"下穿"}${mode==="trend"?"趋势线":"SMA20"}后市价${side==="buy"?"买入":"卖出"}` : onClose ? `${timeframe} 收盘${direction === "above" ? "高于" : "低于"}门槛后市价${side === "buy" ? "买入" : "卖出"}`
     : offset ? "在基准价向突破方向偏移 ATR 后挂单" : pendingPhrase(derived, target);
   const source=capture?captureSource:signalSource;
+  const sourceChanged = !!confirmedSource && confirmedSource !== source?.revision_id && (capture || onClose || offset);
   const chartContext=()=>JSON.stringify([formId,account.id,account.identity.environment,initialDraft?.id,editVersion.current,symbol,instrument?.version,instrument?.tick_size,side,mode,timeframe,source?.composite_id,source?.revision_id,source?.calendar]);
   const {bars,empty:chartEmpty,failed:chartFailed,retry:retryChart}=useEntryBars(editingEntry&&symbol&&online?source:undefined,timeframe,mode==="trend"?points[0]?.start:undefined);
+  const flexible = extended && timeframe!=="M1" && !source?.composite_id.startsWith("mt4-btc:");
+  const useServerAtr = offset && flexible;
+  const offsetData = useEntryOffset(useServerAtr && editingEntry && online,account.id,symbol,
+    source?.revision_id,timeframe,Number(atrPeriod),bars?.at(-1)?.end);
   const preview=entryPreview({account,symbol,side,mode,timeframe,points,target,sl,tp,offset,multiplier,
+    atrPeriod:Number(atrPeriod),authoritative:useServerAtr ? offsetData ?? {} : undefined,
     above:onClose?direction==="above":side==="buy",onClose,deviation,budget,lots,loss,risk,groupLimit:scale?.limit,online},bars??[]);
   const displayLevel=(n:number)=>Number.isFinite(n)&&n>0?n.toFixed(preview.digits):"—";
   const method=onClose?"收盘后市价":capture?"滚动挂单":offset?"突破挂单":pendingSide[derived]||"券商挂单";
@@ -260,13 +275,14 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
 
   function editEntry<T>(setter: (value: T) => void, value: T) {
     if (recipe?.body.steps[0]?.condition?.entry_shape &&
-        [setCompare,setTimeframe,setMultiplier,setOnClose,setProtectFill,setChase,setBudget].some(field=>Object.is(field,setter)))
+        [setCompare,setTimeframe,setAtrPeriod,setMultiplier,setOnClose,setProtectFill,setChase,setBudget].some(field=>Object.is(field,setter)))
       setRecipe(undefined);
     setEntryEnabled(true);
     edit(setter, value);
   }
 
   function selectSymbol(value: string) {
+    setConfirmedSource(undefined);
     edit(setSymbol, value);
     setSpread(defaults[value]?.spread || "");
     setDeviation(defaults[value]?.deviation || "");
@@ -348,10 +364,14 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     setTimeframe(shape?.timeframe ?? "H4");
     setCompare(shape?.direction ?? "");
     setChase(shape?.max_chase_atr ?? "0.3");
+    setAtrPeriod(String(shape?.offset_atr_period ?? 14));
     setMultiplier(shape?.multiplier ?? "0.3");
     setProtectFill(!!shape?.protect_fill);
     setPoints([]); setTarget(""); setSl(""); setTp(""); setShowTp(false); setPendingKind("auto");
-    deadlines.current={}; setHours("24"); setDays(item.body.management_end==="until_flat" && account.identity.environment==="demo"?"":"7");
+    if (!deadlines.current.entry && !dirty) setHours("168");
+    if (item.body.management_end==="until_flat" && account.identity.environment==="demo") {
+      deadlines.current.management=undefined; setDays("");
+    }
     setBudget(item.body.steps.find(step => step.module === "entry")?.intent.sizing === "risk_budget_usd_v1");
     setRules(rebindRules(bound.rules,account.exit_sources?.[symbol]));
     setScale(rebindScale(bound.scale,account.exit_sources?.[symbol]));
@@ -361,9 +381,22 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   }
 
   const needsVerification = plan?.spec.steps[0]?.condition?.signal?.quality?.policy==="unverified";
+  async function saveInputs() {
+    if (!extended || !entryEnabled || plan?.approved_version || mode==="sma20_v1") return saveDraft();
+    if (!side || !symbol) throw new Error("请选择品种和持仓方向");
+    if (plan && savedEdit.current === editVersion.current) return plan;
+    return persist({schema_version:2, title:title.trim() || symbol+" · 入场计划", steps:[], expires_at:null,
+      max_account_risk_usd:risk, idea:initialDraft?.spec.idea, notify_ntfy:initialDraft?.spec.notify_ntfy ?? true, entry_draft_v1:{
+        window_minutes:form?.window_minutes ?? signal?.window_minutes ?? 5,
+        symbol,side,mode,timeframe,pendingKind,compare,onClose,offset,protectFill,budget,showTp,
+        target,sl,tp,lots,loss,spread,deviation,chase,multiplier,atrPeriod,hours,days,
+        ...deadlines.current,points,source_revision:confirmedSource ?? source?.revision_id,rules,scale,recipe,
+      }});
+  }
+
   async function saveDraft(): Promise<Plan> {
     if (plan && savedEdit.current === editVersion.current) {
-      if(!needsVerification)return plan;
+      if(!needsVerification && !plan.spec.entry_draft_v1)return plan;
       editVersion.current++;
     }
     if (!symbol || !side) throw new Error("请选择品种和持仓方向");
@@ -392,6 +425,10 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
         },
       });
     }
+    if (offset && (!/^\d+$/.test(atrPeriod) || Number(atrPeriod)<2 || Number(atrPeriod)>200 ||
+      (!flexible && Number(atrPeriod)!==14))) throw new Error(flexible?"ATR 周期请填 2 至 200 的整数":"此组合仅支持 ATR14");
+    if (offset && !(Number(multiplier)>0)) throw new Error("请填写正数 ATR 倍数");
+    if (sourceChanged) throw new Error("行情版本已变更，请重新确认行情与锚点");
     if (!instrument) throw new Error("缺少券商合约规则");
     setError("");
     if (!(Number(lots) > 0)) throw new Error(capture ? "请填写手数上限" : "请填写手数");
@@ -412,7 +449,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     if ((!deadlines.current.entry && !(Number(hours) > 0)) || (days!=="until_flat" && !deadlines.current.management && !(Number(days) > 0))) throw new Error("有效期须大于 0");
     const now = Date.now();
     const deadline = deadlines.current.entry ?? now + Number(hours) * 3600000;
-    const until = days==="until_flat" ? null : deadlines.current.management ?? now + Number(days) * 86400000;
+    const until = days==="until_flat" ? null : deadlines.current.management ?? deadline + Number(days) * 86400000;
     let spec: Spec;
     if (capture) {
       if (until && until <= deadline) throw new Error("管理天数须覆盖挂单有效期");
@@ -442,7 +479,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
         if (!signalSource) throw new Error("此品种没有唯一可用的自建行情源");
         opening[0].condition = {kind:"price_signal", source:"price_signal_v1", signal:{
           ...signalSource, timeframe, ...(curve ? {basis:mode,points} : {base:target}), direction:onClose ? direction : side === "buy" ? "above" : "below",
-          ...(offset ? {multiplier} : {}), max_chase_atr:chase, window_minutes:recipe?.body.steps[0]?.condition?.entry_shape?.window_minutes ?? signal?.window_minutes ?? 5}};
+          ...(offset ? {multiplier,...(Number(atrPeriod)!==14?{offset_atr_period:Number(atrPeriod)}:{})} : {}), max_chase_atr:chase, window_minutes:recipe?.body.steps[0]?.condition?.entry_shape?.window_minutes ?? form?.window_minutes ?? signal?.window_minutes ?? 5}};
       }
       const exits = exitSteps(rules, { symbol, rule_version: instrument.version, max_spread: spread,
         max_deviation: deviation, max_loss_usd: loss }, "entry");
@@ -469,6 +506,10 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     if (capture && recipe) {
       spec.template_source = {template_id:recipe.template_id, version:recipe.version, instances:[spec.steps.map(s=>s.id)]};
     }
+    if (form && initialDraft) {
+      spec.idea=initialDraft.spec.idea;
+      spec.notify_ntfy=initialDraft.spec.notify_ntfy;
+    }
     if (restored) {
       spec.notify_ntfy = restored.spec.notify_ntfy;
       spec.idea = restored.spec.idea;
@@ -477,19 +518,45 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   }
 
   async function persist(spec: Spec) {
+    const pending=keys.current.request;
+    if (pending && (keys.current.version!==editVersion.current ||
+        !!pending.spec.entry_draft_v1!==!!spec.entry_draft_v1)) {
+      // Reconcile the original write before sending anything with another intent.
+      const previous=await trading.save(pending);
+      keys.current.request=undefined;
+      setPlan(previous);
+      savedEdit.current=keys.current.version;
+      throw new Error("前一次保存已核对，请确认当前输入后重试");
+    }
     if (keys.current.version !== editVersion.current || !keys.current.request) {
       keys.current.version = editVersion.current;
       keys.current.save = crypto.randomUUID();
       keys.current.approve = crypto.randomUUID();
       keys.current.submit = crypto.randomUUID();
       keys.current.request = { account_id: account.id, plan_id: plan?.id, expected_version: plan?.version ?? 0,
-        idempotency_key: keys.current.save, spec };
+        idempotency_key: keys.current.save, spec,
+        ...(extended && spec.entry_deadline && !plan?.approved_version && (hours!=="saved" || days!=="saved")
+          ? {entry_terms:{hours:deadlines.current.entry?undefined:Number(hours),
+              days:deadlines.current.management||days==="until_flat"?undefined:Number(days)}} : {}) };
     }
-    const saved = await trading.save(keys.current.request);
+    let saved:Plan;
+    try {
+      saved = await trading.save(keys.current.request);
+    } catch (e) {
+      // Only a definitive rejection lets us switch from resolve to editor-only payload.
+      if(e instanceof ApiError && [409,422].includes(e.status)) keys.current.request=undefined;
+      throw e;
+    }
+    keys.current.request=undefined;
     if (saved.spec.steps.length) {
+      if (saved.spec.entry_deadline) {
+        setHours("saved");
+        setDays(saved.spec.management_end==="until_flat"?"until_flat":"saved");
+      }
       deadlines.current = {entry: saved.spec.entry_deadline ?? saved.spec.expires_at ?? undefined,
         management: saved.spec.entry_deadline ? saved.spec.expires_at ?? undefined : undefined};
     }
+    if(saved.spec.entry_draft_v1 && !spec.entry_draft_v1) throw new Error("请重新打开草稿核对");
     setPlan(saved);
     savedEdit.current = keys.current.version;
     setDirty(false);
@@ -497,14 +564,52 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     return saved;
   }
 
+  async function holdForReview(message:string) {
+    await saveInputs();
+    setDraftSaved(true);
+    setActivation(undefined);
+    setBlockedReview(message+"。草稿已保存，请补齐后重新核验。");
+    setStage("review");
+  }
+
   async function saveForReview() {
-    const saved = await saveDraft();
+    if (extended && !plan?.approved_version && mode!=="sma20_v1") {
+      const missing = [
+        !instrument && "缺少券商合约",
+        (capture || curve || onClose || offset) && !source && "等待自建行情源",
+        sourceChanged && source && "行情版本已变更，请确认新版本",
+        !capture && !derived && "请选择挂单方式",
+        !capture && !(Number(sl)>0) && "请填写初始止损",
+        !capture && !curve && !(Number(target)>0) && "请填写目标价",
+        mode==="trend" && points.length!==2 && "请确认两个趋势线锚点",
+      ].filter(Boolean);
+      if(missing.length) return holdForReview(missing.join(" · "));
+    }
+    let saved:Plan;
+    try {
+      saved = await saveDraft();
+    } catch (e) {
+      if(!extended || plan?.approved_version || !(e instanceof ApiError) ||
+        !["ANALYSIS_INPUT_PENDING","DRAWING_BINDING_CHANGED","SOURCE_BINDING_CHANGED","INSTRUMENT_CHANGED"].includes(e.code)) throw e;
+      return holdForReview(e.code==="ANALYSIS_INPUT_PENDING"?"等待已确认参考柱与指标":errorMessage(e));
+    }
+    setDraftSaved(true);
     const preview = await trading.previewEntry(account.id, saved.id);
     if (preview.plan_id !== saved.id || preview.version !== saved.version || preview.digest !== saved.digest) {
-      throw new Error("计划已更新，请从计划页重新审阅");
+      setActivation(undefined);
+      setBlockedReview("版本已变化 · 当前 v"+saved.version+"，最新 v"+preview.version+"。请从计划页重新打开核对。");
+      setStage("review");
+      return;
     }
+    setBlockedReview("");
     if (preview.issues.length) {
-      throw new Error(preview.steps?.find(s => s.error?.message)?.error?.message || preview.issues.join("、"));
+      const problem=preview.steps?.find(s => s.error?.message)?.error?.message || preview.issues.join("、");
+      if(!extended)throw new Error(problem);
+      if(preview.issues.includes("SOURCE_BINDING_CHANGED") && saved.spec.steps[0]?.condition?.signal?.multiplier) {
+        setPriorThreshold(saved.spec.steps[0].intent.price);
+        savedEdit.current = -1;
+        setBlockedReview(problem+"。重新核验将按已确认参考柱生成新版本，请核对新门槛。");
+      } else setBlockedReview(problem);
     }
     setActivation(preview.activation);
     setQueue(preview.exit_queue);
@@ -531,7 +636,17 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     if (busy || !online) return;
     setBusy(true);
     setError("");
-    try { await fn(); } catch (e) { setError(errorMessage(e)); }
+    try { await fn(); } catch (e) {
+      if(stage==="review" && plan && !plan.approved_version && !blockedReview && e instanceof ApiError &&
+          ["REVIEW_CHANGED","VERSION_CONFLICT","SOURCE_BINDING_CHANGED"].includes(e.code)) {
+        setActivation(undefined);
+        setBlockedReview("审阅已失效，请重新核验");
+        try {
+          await saveForReview();
+          setError("已重新核验，尚未批准。请确认最新条件。");
+        } catch (refreshError) { setError(errorMessage(refreshError)); }
+      } else setError(errorMessage(e));
+    }
     finally { setBusy(false); }
   }
 
@@ -641,9 +756,23 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   }
 
   if (stage === "review" && plan) {
+    if (blockedReview) return layout(<div className="mobile-trading entry-approval">
+      <ReviewNotice title={blockedReview}/>
+      {sourceChanged && <p>原行情版本 {confirmedSource} · 当前 {source?.revision_id ?? "不可用"}</p>}
+      {plan.spec.entry_draft_v1 ? <><h3>{plan.spec.title}</h3>
+        <p>{symbol} · {side==="buy"?"做多":"做空"} · {timeframe} · {phrase}</p>
+        <p>基准价 {target || "待定"} · 止损 {sl || "待定"}{offset && " · "+multiplier+" × ATR"+atrPeriod}</p>
+        <p>单笔预算 {loss} USD · 账户上限 {risk} USD</p></> : <PlanSummary spec={plan.spec}/>}
+      {error && <ReviewNotice title={error} tone="error"/>}
+    </div>, <><Button variant="outline" disabled={busy} onClick={back}>返回修改</Button>
+      <Button disabled={busy||!online} onClick={()=>void perform(saveForReview)}>重新核验</Button></>);
     return layout(<div className="mobile-trading entry-approval">
+      {priorThreshold && plan.spec.steps[0]?.condition?.signal?.multiplier && <p>
+        原门槛 {priorThreshold} · 本次门槛 {plan.spec.steps[0].intent.price}
+      </p>}
       {plan.entry_summary && <p>{plan.entry_summary.text}</p>}
       {estimate && <p>{estimate}</p>}
+      <p className="more-description">{budget?"按批准预算与手数上限动态计算":"固定手数"} · 执行前核验风险{!capture&&!onClose?" · 仅挂单，越价需核对":""}</p>
       <ExitQueueReview queue={queue}/>
       <PlanSummary spec={plan.spec} remaining={remaining} />
       {plan.spec.steps.filter(s=>s.condition?.scale).map(s=>
@@ -666,8 +795,8 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   }
 
   const durationText=[
-    hours==="saved"?displayTime(deadlines.current.entry,true):hours+" 小时入场",
-    days==="saved"?displayTime(deadlines.current.management,true):days==="until_flat"?"至全部平仓":days?days+" 天管理":"请选择管理期限",
+    hours==="saved"?displayTime(deadlines.current.entry,true):Number(hours)>=24?Number(hours)/24+" 天入场":hours+" 小时入场",
+    days==="saved"?displayTime(deadlines.current.management,true):days==="until_flat"?"至全部平仓":days?"截止后管理 "+days+" 天":"请选择管理期限",
   ].join(" · ");
   const explanation = !side?"请选择持仓方向":!symbol?"请选择品种":
     (capture||onClose||offset)&&!source?"此品种没有唯一可用的自建行情源。":
@@ -692,7 +821,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       void perform(async () => { openSaved(await saveDraft()); });
       return;
     }
-    void perform(review ? saveForReview : async () => { await saveDraft(); setDraftSaved(true); });
+    void perform(review ? saveForReview : async () => { await saveInputs(); setDraftSaved(true); });
   }
 
   return layout(<div className="mobile-trading">
@@ -737,8 +866,20 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                 onClose&&<Field><FieldLabel>收盘条件</FieldLabel><MobileSelect label="收盘条件" disabled={busy}
                   value={direction} onChange={v=>editEntry(setCompare,v)}
                   items={[{value:"above",label:curve?"上穿":"高于"},{value:"below",label:curve?"下穿":"低于"}]}/></Field>}
-              {offset&&field("plan-offset","ATR14 倍数",multiplier,setMultiplier)}
+              {offset&&flexible&&<Field><FieldLabel htmlFor="plan-atr-period">ATR 周期</FieldLabel>
+                <Input id="plan-atr-period" inputMode="numeric" value={atrPeriod} maxLength={3}
+                  disabled={busy} onChange={e=>editEntry(setAtrPeriod,e.target.value.replace(/\D/g,""))}/>
+              </Field>}
+              {offset&&field("plan-offset","ATR"+atrPeriod+" 倍数",multiplier,setMultiplier)}
+              {offset&&flexible&&<div className="entry-atr-presets">
+                {[7,14,20,50].map(n=><button type="button" disabled={busy} key={n} aria-pressed={atrPeriod===String(n)}
+                  onClick={()=>editEntry(setAtrPeriod,String(n))}>{n}</button>)}
+              </div>}
+              {offset&&!flexible&&atrPeriod!=="14"&&<Button type="button" variant="outline" onClick={()=>editEntry(setAtrPeriod,"14")}>使用 ATR14</Button>}
             </div>}
+            {sourceChanged&&<Button type="button" variant="outline" disabled={!source||busy}
+              onClick={()=>{setPoints([]);edit(setConfirmedSource,source?.revision_id);}}>
+              {source?"行情版本已变更，确认新版本并清空旧锚点":"等待原行情版本"}</Button>}
             {mode==="trend"&&signalSource&&<>
               <Button type="button" variant="outline" disabled={!side||busy} onClick={()=>setPicking(true)}>
                 <Waypoints size={17}/>{points.length===2?"查看或修改趋势线":"选择趋势线锚点"}</Button>
@@ -815,24 +956,33 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
               {preview.estimate?.reward&&" · 止盈 "+preview.estimate.reward}</span>
             </div>
           </div>
+          {useServerAtr && offsetData?.end && preview.atr && <small className="entry-reference">
+            参考柱收盘 {displayTime(offsetData.end)} · ATR{atrPeriod} {displayLevel(preview.atr)} · 偏移 {displayLevel(Math.abs(preview.entry-Number(target)))}
+          </small>}
+          {useServerAtr && !preview.atr && <small className="entry-reference">{offsetData?.message || "等待已确认 ATR，仍可保存草稿"}</small>}
+          {preview.estimate?.indicative && <small className="entry-reference">按单笔预算试算{preview.estimate.stamp ? " · 参考 "+displayTime(preview.estimate.stamp,true) : ""} · 执行前复核</small>}
           <TradingDisclosure title="有效期" meta={durationText}>
           <div className="trading-field-pair">
-            <Field><FieldLabel htmlFor="plan-hours">入场有效（小时）</FieldLabel><MobileSelect id="plan-hours" disabled={busy} label="挂单有效小时"
-              value={hours} onChange={v => { deadlines.current.entry = undefined; editEntry(setHours, v); }} items={[...(deadlines.current.entry ? [{value:"saved", label:displayTime(deadlines.current.entry)}] : []), ...hoursOptions.map(v => ({ value: v, label: v + " 小时" }))]} /></Field>
-            <Field><FieldLabel htmlFor="plan-days">管理有效天数</FieldLabel><MobileSelect id="plan-days" placeholder="请重新选择" disabled={busy} label="管理有效天数"
+            <Field><FieldLabel htmlFor="plan-hours">入场有效期</FieldLabel><MobileSelect id="plan-hours" disabled={busy} label="挂单有效小时"
+              value={hours} onChange={v => { deadlines.current.entry = undefined; editEntry(setHours, v); }} items={[...(deadlines.current.entry ? [{value:"saved", label:displayTime(deadlines.current.entry)}] : []), ...hoursOptions.map(v => ({ value: v, label: Number(v)>=24?Number(v)/24+" 天":v+" 小时" }))]} /></Field>
+            <Field><FieldLabel htmlFor="plan-days">{days==="saved"?"管理截止":"入场截止后管理"}</FieldLabel><MobileSelect id="plan-days" placeholder="请重新选择" disabled={busy} label="管理有效天数"
               value={days} onChange={v => { deadlines.current.management = undefined; edit(setDays, v); }} items={[...(deadlines.current.management ? [{value:"saved", label:displayTime(deadlines.current.management)}] : []), ...dayOptions.map(v => ({ value: v, label: v + " 天" })),...(account.identity.environment==="demo"?[{value:"until_flat",label:"至全部平仓"}]:[])]} /></Field>
           </div>
           </TradingDisclosure>
-          <TradingDisclosure title="执行限制" meta={capture||onClose?"追入 "+chase+" ATR · 点差等":"点差 · 偏离 · 风险上限"}>
+          <TradingDisclosure title="执行限制" meta={capture||onClose?"追入 "+chase+" ATR · 点差等":"提交点差 · 风险上限"}>
             {(capture||onClose)&&field("plan-chase","最大追入距离（ATR 倍数）",chase,setChase)}
             {account.identity.currency === "CHF" && symbol !== "BTCUSD" && <p className="more-description">风险上限以 USD 填写，按券商 USDCHF Bid 换算。</p>}
             <div className="trading-field-pair">
               {field("plan-risk", "账户累计风险上限 USD", risk, setRisk)}
             </div>
             <div className="trading-field-pair">
-              {field("plan-spread", "最大点差", spread, setSpread)}
-              {field("plan-deviation", "最大成交偏离", deviation, setDeviation)}
+              {field("plan-spread", capture||onClose?"最大点差":"最大提交点差", spread, setSpread)}
+              {(capture||onClose||!!scale||rules.length>0)&&field("plan-deviation", "最大成交偏离", deviation, setDeviation)}
             </div>
+            <small className="entry-reference">{["EURUSD","USDCAD"].includes(symbol) ?
+              "点差 "+Number((Number(spread)*10000).toFixed(2))+" pip"+(capture||onClose?" · 市价偏离 "+Number((Number(deviation)*10000).toFixed(2))+" pip":"")+" · 输入价格差" : "按品种价格差填写"}
+              {!capture&&!onClose&&" · 挂单越价不自动转市价"}
+              {offset&&!onClose&&" · 自建与券商报价差不得超过 "+deviation}</small>
           </TradingDisclosure>
           {entryEnabled && <Button type="button" variant="plain" className="entry-remove" disabled={busy} onClick={() => {
             setEntryEnabled(false);
