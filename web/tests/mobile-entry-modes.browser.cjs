@@ -183,6 +183,8 @@ const server = http.createServer(async (req, res) => {
       alias: step.intent.position_step ?? step.trigger, state: 'waiting', side: 'Bid', comparison: '≥', level: '1.10100'}));
     return json({...savedPlanBody(), issues: [], holdings, steps, immediate: [], review_digest: 'c'.repeat(64)});
   }
+  if(process.env.MOBILE_ALL_HOURS && url.pathname==='/api/trading/approve-entry')
+    return json({detail:{code:'VERSION_CONFLICT',message:'计划版本已变化'}},409);
   if (process.env.MOBILE_START_RECOVERY && url.pathname.endsWith('/approve-and-start')) return json({},503);
   if (process.env.MOBILE_START_RECOVERY && url.pathname.endsWith('/requests/lookup')) {
     savedPlan.state='active';
@@ -632,6 +634,12 @@ const server = http.createServer(async (req, res) => {
       await selectSide('做空');
       await moduleTrigger('entry').click();
       await editor.getByLabel('挂单目标价').fill('1.07300');
+      await reviewPlan().click();
+      await expect(editor).toContainText('请填写初始止损');
+      await expect(editor.getByRole('button',{name:/批准/})).toHaveCount(0);
+      assert.equal(savedPlan.spec.steps.length,0);
+      await editor.getByRole('button',{name:'返回修改'}).last().click();
+      await editor.getByLabel('挂单目标价').fill('1.07300');
       await editor.getByLabel('初始止损（必填）').fill('1.07600');
       const metrics=editor.locator('.entry-metrics');
       await expect(metrics).toContainText('0.03 手');
@@ -670,6 +678,12 @@ const server = http.createServer(async (req, res) => {
       assert.equal(saves.at(-1).body.entry_terms.days,30);
       assert.equal(saves.at(-1).body.plan_id,'plan-entry');
       assert(!requests.some(r=>r.path.includes('approve-entry')));
+      if(out)await page.screenshot({path:path.join(out,'review.png')});
+      await editor.getByRole('button',{name:'批准计划'}).click();
+      await expect(editor).toContainText('已重新核验');
+      assert.equal(requests.filter(r=>r.path.includes('approve-entry')).length,1);
+      assert.equal(requests.filter(r=>r.path.endsWith('/preview-entry')).length,2);
+      assert(!requests.some(r=>r.path.endsWith('/control') || r.path.endsWith('/approve-and-start')));
       assert.deepEqual(errors,[]);
       console.log('closed market estimate, unresolved editor, reverify and ATR20 passed');
       return;

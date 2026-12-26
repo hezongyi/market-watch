@@ -137,6 +137,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const [multiplier, setMultiplier] = useState(form?.multiplier ?? ((signal?.multiplier) ?? ("0.3")));
   const [compare, setCompare] = useState(form?.compare ?? ((signal?.direction) ?? ("")));
   const [queue,setQueue] = useState<ExitQueue>();
+  const [priorThreshold,setPriorThreshold] = useState<string>();
   const [blockedReview,setBlockedReview] = useState("");
   const [estimate, setEstimate] = useState("");
   const [pendingKind, setPendingKind] = useState(form?.pendingKind ?? ((original?.order_type?.split("_")[1]) ?? ("auto")));
@@ -563,30 +564,52 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     return saved;
   }
 
+  async function holdForReview(message:string) {
+    await saveInputs();
+    setDraftSaved(true);
+    setActivation(undefined);
+    setBlockedReview(message+"。草稿已保存，请补齐后重新核验。");
+    setStage("review");
+  }
+
   async function saveForReview() {
+    if (extended && !plan?.approved_version && mode!=="sma20_v1") {
+      const missing = [
+        !instrument && "缺少券商合约",
+        (capture || curve || onClose || offset) && !source && "等待自建行情源",
+        sourceChanged && source && "行情版本已变更，请确认新版本",
+        !capture && !derived && "请选择挂单方式",
+        !capture && !(Number(sl)>0) && "请填写初始止损",
+        !capture && !curve && !(Number(target)>0) && "请填写目标价",
+        mode==="trend" && points.length!==2 && "请确认两个趋势线锚点",
+      ].filter(Boolean);
+      if(missing.length) return holdForReview(missing.join(" · "));
+    }
     let saved:Plan;
     try {
       saved = await saveDraft();
     } catch (e) {
       if(!extended || plan?.approved_version || !(e instanceof ApiError) ||
         !["ANALYSIS_INPUT_PENDING","DRAWING_BINDING_CHANGED","SOURCE_BINDING_CHANGED","INSTRUMENT_CHANGED"].includes(e.code)) throw e;
-      const pending=await saveInputs();
-      if(!pending.spec.entry_draft_v1) throw e;
-      setDraftSaved(true);
-      setBlockedReview(e.code==="ANALYSIS_INPUT_PENDING"?"等待已确认参考柱与指标。草稿已保存，可稍后重新核验。":errorMessage(e));
-      setStage("review");
-      return;
+      return holdForReview(e.code==="ANALYSIS_INPUT_PENDING"?"等待已确认参考柱与指标":errorMessage(e));
     }
     setDraftSaved(true);
     const preview = await trading.previewEntry(account.id, saved.id);
     if (preview.plan_id !== saved.id || preview.version !== saved.version || preview.digest !== saved.digest) {
-      throw new Error("计划已更新，请从计划页重新审阅");
+      setActivation(undefined);
+      setBlockedReview("版本已变化 · 当前 v"+saved.version+"，最新 v"+preview.version+"。请从计划页重新打开核对。");
+      setStage("review");
+      return;
     }
     setBlockedReview("");
     if (preview.issues.length) {
       const problem=preview.steps?.find(s => s.error?.message)?.error?.message || preview.issues.join("、");
       if(!extended)throw new Error(problem);
-      setBlockedReview(problem);
+      if(preview.issues.includes("SOURCE_BINDING_CHANGED") && saved.spec.steps[0]?.condition?.signal?.multiplier) {
+        setPriorThreshold(saved.spec.steps[0].intent.price);
+        savedEdit.current = -1;
+        setBlockedReview(problem+"。重新核验将按已确认参考柱生成新版本，请核对新门槛。");
+      } else setBlockedReview(problem);
     }
     setActivation(preview.activation);
     setQueue(preview.exit_queue);
@@ -613,7 +636,17 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     if (busy || !online) return;
     setBusy(true);
     setError("");
-    try { await fn(); } catch (e) { setError(errorMessage(e)); }
+    try { await fn(); } catch (e) {
+      if(stage==="review" && plan && !plan.approved_version && !blockedReview && e instanceof ApiError &&
+          ["REVIEW_CHANGED","VERSION_CONFLICT","SOURCE_BINDING_CHANGED"].includes(e.code)) {
+        setActivation(undefined);
+        setBlockedReview("审阅已失效，请重新核验");
+        try {
+          await saveForReview();
+          setError("已重新核验，尚未批准。请确认最新条件。");
+        } catch (refreshError) { setError(errorMessage(refreshError)); }
+      } else setError(errorMessage(e));
+    }
     finally { setBusy(false); }
   }
 
@@ -725,6 +758,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   if (stage === "review" && plan) {
     if (blockedReview) return layout(<div className="mobile-trading entry-approval">
       <ReviewNotice title={blockedReview}/>
+      {sourceChanged && <p>原行情版本 {confirmedSource} · 当前 {source?.revision_id ?? "不可用"}</p>}
       {plan.spec.entry_draft_v1 ? <><h3>{plan.spec.title}</h3>
         <p>{symbol} · {side==="buy"?"做多":"做空"} · {timeframe} · {phrase}</p>
         <p>基准价 {target || "待定"} · 止损 {sl || "待定"}{offset && " · "+multiplier+" × ATR"+atrPeriod}</p>
@@ -733,6 +767,9 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     </div>, <><Button variant="outline" disabled={busy} onClick={back}>返回修改</Button>
       <Button disabled={busy||!online} onClick={()=>void perform(saveForReview)}>重新核验</Button></>);
     return layout(<div className="mobile-trading entry-approval">
+      {priorThreshold && plan.spec.steps[0]?.condition?.signal?.multiplier && <p>
+        原门槛 {priorThreshold} · 本次门槛 {plan.spec.steps[0].intent.price}
+      </p>}
       {plan.entry_summary && <p>{plan.entry_summary.text}</p>}
       {estimate && <p>{estimate}</p>}
       <p className="more-description">{budget?"按批准预算与手数上限动态计算":"固定手数"} · 执行前核验风险{!capture&&!onClose?" · 仅挂单，越价需核对":""}</p>
@@ -919,6 +956,9 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
               {preview.estimate?.reward&&" · 止盈 "+preview.estimate.reward}</span>
             </div>
           </div>
+          {useServerAtr && offsetData?.end && preview.atr && <small className="entry-reference">
+            参考柱收盘 {displayTime(offsetData.end)} · ATR{atrPeriod} {displayLevel(preview.atr)} · 偏移 {displayLevel(Math.abs(preview.entry-Number(target)))}
+          </small>}
           {useServerAtr && !preview.atr && <small className="entry-reference">{offsetData?.message || "等待已确认 ATR，仍可保存草稿"}</small>}
           {preview.estimate?.indicative && <small className="entry-reference">按单笔预算试算{preview.estimate.stamp ? " · 参考 "+displayTime(preview.estimate.stamp,true) : ""} · 执行前复核</small>}
           <TradingDisclosure title="有效期" meta={durationText}>
@@ -941,7 +981,8 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
             </div>
             <small className="entry-reference">{["EURUSD","USDCAD"].includes(symbol) ?
               "点差 "+Number((Number(spread)*10000).toFixed(2))+" pip"+(capture||onClose?" · 市价偏离 "+Number((Number(deviation)*10000).toFixed(2))+" pip":"")+" · 输入价格差" : "按品种价格差填写"}
-              {!capture&&!onClose&&" · 挂单越价不自动转市价"}</small>
+              {!capture&&!onClose&&" · 挂单越价不自动转市价"}
+              {offset&&!onClose&&" · 自建与券商报价差不得超过 "+deviation}</small>
           </TradingDisclosure>
           {entryEnabled && <Button type="button" variant="plain" className="entry-remove" disabled={busy} onClick={() => {
             setEntryEnabled(false);

@@ -188,7 +188,7 @@ def confirmed_atr(db, page, bar, stamp, *, atr_period=14):
     atr = Decimal(str(value["values"]["value"]))
     if not atr.is_finite() or atr <= 0:
         fail("ANALYSIS_INPUT_PENDING", f"Source ATR{atr_period} is unavailable")
-    return {"confirmed_at": right, "bar": bar, "atr": str(atr), "run_id": selected.id,
+    return {"confirmed_at": right, "bar": bar, "atr": str(atr), "run_id": selected.id, "run_input_revision": selected.input_revision,
             "revision_id": page["revision_id"], "input_revision": page["input_revision"],
             "history_version_id": page["history_version_id"], "history_revision": page["history_revision"],
             "algorithm": selected.algorithm}

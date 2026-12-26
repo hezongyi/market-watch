@@ -104,7 +104,9 @@ export function PlanSummary({ spec, remaining, showTitle = true }: { spec: Spec;
       <dl className="mobile-facts">
         {step.condition?.signal && <>
           <div><dt>入场依据</dt><dd>{step.condition.signal.timeframe} · 自建行情 · {step.condition.signal.basis==="trend"?"趋势线":step.condition.signal.basis==="sma20_v1"?"SMA20":"基准价 "+step.condition.signal.base}</dd></div>
-          {step.condition.signal.multiplier && <div><dt>价格偏移</dt><dd>{step.condition.signal.multiplier} × ATR{step.condition.signal.offset_atr_period??14} · {step.condition.signal.reference?.atr}</dd></div>}
+          {step.condition.signal.multiplier && <div><dt>价格偏移</dt><dd>{step.condition.signal.multiplier} × ATR{step.condition.signal.offset_atr_period??14}{step.condition.signal.reference?.atr && " · "+step.condition.signal.reference.atr}</dd></div>}
+          {step.condition.signal.reference?.evidence && <div><dt>参考柱收盘</dt>
+            <dd>{displayTime(step.condition.signal.reference.evidence.end)}</dd></div>}
           <div><dt>执行条件</dt><dd>{step.intent.order_type?.endsWith("_stop") ? "券商触价" :
             step.condition.signal.basis && step.condition.signal.basis!=="price" ?
             `收盘${step.condition.signal.direction==="above"?"上穿":"下穿"}后市价执行 · ${step.condition.signal.window_minutes} 分钟内` :
@@ -239,6 +241,15 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
     catch (e) {
       const message = errorMessage(e);
       const code = e instanceof ApiError ? e.code : message;
+      if (deferredDraft && ["approveOnly","approve"].includes(name) &&
+          ["REVIEW_CHANGED","VERSION_CONFLICT","SOURCE_BINDING_CHANGED"].includes(code)) {
+        delete keys.current[action];
+        setEntryReview(undefined);
+        setReviewAttempt(n=>n+1);
+        changed();
+        setError("原审阅已失效，请核对最新条件后再次确认。");
+        return;
+      }
       setError(code.split("、").includes("DEVIATION_LIMIT") ? "报价已超出允许偏差。请先更新报价，再审阅并批准。" : message);
     }
     finally { setBusy(false); busyChanged?.(false); }
@@ -296,6 +307,7 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
     review?.orders.filter(o => o.status === "position").length === 1;
   const reviewKey = JSON.stringify([accountId, plan.id, plan.version, plan.digest]);
   const [entryReview,setEntryReview] = useState<{key:string; message:string; valid:boolean;activation?:import("./trading").Activation;queue?:ExitQueue}>();
+  const [reviewAttempt, setReviewAttempt] = useState(0);
   const currentReview = entryReview?.key === reviewKey ? entryReview : undefined;
   useEffect(() => {
     setEntryReview(undefined);
@@ -312,7 +324,7 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
       if (active) setEntryReview({key:reviewKey,message:errorMessage(error),valid:false});
     });
     return () => {active=false;};
-  },[accountId,plan.id,plan.version,plan.digest,reviewKey,deferredDraft,initial,waitingForApproval,online]);
+  },[accountId,plan.id,plan.version,plan.digest,reviewKey,deferredDraft,initial,waitingForApproval,online,reviewAttempt]);
   const amendmentKey = JSON.stringify([accountId, plan.id]);
   const [restoredAttempt, setRestoredAttempt] = useState<PendingAmendment>();
   useEffect(() => {

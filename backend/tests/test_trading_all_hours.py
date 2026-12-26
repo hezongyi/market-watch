@@ -148,6 +148,7 @@ def test_format_gate(database):
 
     with database.begin() as db:
         owner = db.get(Preference, runtime_health.key("trading_management"))
+        db.get(Preference, workflow.MINIMUM_FORMAT_KEY).value = {"minimum": 2}
         owner.value = {**owner.value, "checked_at": now_ms(), "watermark": {"workflow": 2}}
         db.flush()
         with pytest.raises(CapabilityError):
@@ -156,6 +157,12 @@ def test_format_gate(database):
         db.flush()
         workflow.require_format(db, 3)
         assert db.get(Preference, workflow.MINIMUM_FORMAT_KEY).value["minimum"] == 3
+        with pytest.raises(CapabilityError):
+            workflow.require_format(db, 4)
+        owner.value = {**owner.value, "watermark": {"workflow": 4}}
+        db.flush()
+        workflow.require_format(db, 4)
+        assert db.get(Preference, workflow.MINIMUM_FORMAT_KEY).value["minimum"] == 4
 
 
 @pytest.mark.parametrize("period", [2, 7, 14, 20, 50, 200])
@@ -249,3 +256,84 @@ def test_plain_pending_never_gains_gap_authority(kind, pips):
             entry_signal.check_pending_side(request, quote, at)
         assert err.value.code == "ENTRY_LEVEL_PASSED"
     assert request == dict(order_type=kind, price=str(target))
+
+
+def test_offset_proof_is_stable_across_append_but_rejects_revisions(monkeypatch):
+    sample = dict(bar=dict(start=1, end=2, high="1.2", low="1", close="1.1"),
+                  algorithm="wilder", run_id="run-a", input_revision=7, run_input_revision=6,
+                  history_revision=1, atr="0.002")
+    proof = entry_signal.offset_evidence(sample, 20)
+    assert proof["input_revision"] == 6
+    frozen = s.FrozenOffset(start=1, atr="0.002", history_revision="1", evidence=proof)
+    source = s.PriceSignal(**signal(20), reference=frozen)
+    newer = dict(sample, run_id="run-b", input_revision=10, run_input_revision=9)
+    monkeypatch.setattr(inputs, "candle_capture_bar", lambda *args, **kwargs: newer)
+    entry_signal.verify_offset(None, source, 10)
+    for key, changed in (("algorithm", "changed"), ("history_revision", 8),
+                         ("bar", dict(sample["bar"], high="1.3")), ("atr", "0.003")):
+        newer[key] = changed
+        with pytest.raises(CapabilityError) as err:
+            entry_signal.verify_offset(None, source, 10)
+        assert err.value.code == "SOURCE_BINDING_CHANGED"
+        newer[key] = sample[key]
+
+
+@pytest.mark.parametrize("payload", [
+    {"rules": [{"action": "all", "command_id": "untrusted"}]},
+    {"rules": [{"action": "stop", "managed_exit": {"approved": True}}]},
+    {"scale": {"policy": {"once": {"approval": "never"}}}},
+    {"recipe": {"body": {"slots": [], "steps": [{"intent": {"command": {}}, "condition": {}}]}}},
+])
+def test_editor_rejects_unexpected_nested_keys(payload):
+    body = form()
+    body["entry_draft_v1"].update(payload)
+    with pytest.raises(ValidationError):
+        s.PlanSpec.model_validate(body)
+
+
+def test_market_wait_reasons_do_not_change_approval(database, account_id, monkeypatch):
+    from alerts.trading import entry_session
+
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        acct.snapshot = {**acct.snapshot, "split_pending_expiry_v1": True, "pending_expiry_receipt_v1": True}
+        saved = service.save_plan(db, acct, query(acct, pending_spec()))
+        row = service.plan(db, acct, saved["id"])
+        for expected, closed, ask, age in [("MARKET_CLOSED", True, "1.1", 0),
+                                          ("QUOTE_STALE", False, "1.1", 60000),
+                                          ("SPREAD_LIMIT", False, "1.12", 0),
+                                          (None, False, "1.10001", 0)]:
+            monkeypatch.setattr(entry_session, "closed", lambda *args, value=closed: value)
+            quote = dict(bid="1.1", ask=ask, observed_at=now_ms()-age)
+            acct.snapshot = {**acct.snapshot, "quotes": {"EURUSD": quote}}
+            reviewed = entry_preparation.review(db, acct, row)
+            assert reviewed["can_approve"], reviewed["issues"]
+            if expected:
+                assert reviewed["waiting"][0] == expected
+            else:
+                assert not set(reviewed["waiting"]) & {"MARKET_CLOSED", "SPREAD_LIMIT", "QUOTE_STALE"}
+        assert not db.scalar(select(m.Command))
+
+
+def test_stale_snapshot_review_does_not_claim_available_capacity(database, account_id):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        acct.observed_at = now_ms() - 86400000
+        acct.snapshot = {**acct.snapshot, "split_pending_expiry_v1": True, "pending_expiry_receipt_v1": True}
+        saved = service.save_plan(db, acct, query(acct, pending_spec()))
+        row = service.plan(db, acct, saved["id"])
+        result = entry_preparation.review(db, acct, row)
+        assert result["can_approve"] and not result["issues"]
+        assert result["steps"][0]["estimate_basis"] == "ACCOUNT_RISK_UNKNOWN"
+        assert "available" not in result["steps"][0]
+
+
+def test_incomplete_duration_can_be_saved_but_not_approved():
+    body = form()
+    body["entry_draft_v1"]["days"] = ""
+    assert not s.PlanSpec.model_validate(body).steps
+    for extra in ({"recipe": {"name": {}, "body": {"slots": [], "steps": []}}},
+                  {"scale": {"policy": {"daily": "limit"}}}):
+        body["entry_draft_v1"] = {**form()["entry_draft_v1"], **extra}
+        with pytest.raises(ValidationError):
+            s.PlanSpec.model_validate(body)

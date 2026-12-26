@@ -110,9 +110,9 @@ def review(db, acct, row, *, estimate=True):
                 if source.multiplier:
                     from .entry_signal import verify_offset
                     verify_offset(db, source, at)
-                if source.offset_atr_period is not None:
+                if source.offset_atr_period is not None or (source.reference and source.reference.evidence):
                     from .workflow_actions import require_capability
-                    require_capability(db, minimum=3)
+                    require_capability(db, minimum=4 if source.reference and source.reference.evidence else 3)
                 result["next_close"] = next_close(db, spec.steps[0], at, spec.entry_deadline)
             validate(db, acct, spec, at, result, configuration_only=True)
             if kind == "split":
@@ -170,6 +170,10 @@ def review(db, acct, row, *, estimate=True):
     result["can_start"] = bool(acct.enabled and not result["issues"]
                                and not unavailable(db, revision.spec, acct.id))
     result["waiting"] = list(blockers(acct, now_ms()))
+    if kind in {"pending", "signal", "capture"} and not result["issues"]:
+        from .entry_session import market_wait
+        if reason := market_wait(db, acct, spec.steps[0], now_ms()):
+            result["waiting"].insert(0, reason)
     return result
 
 
@@ -274,9 +278,9 @@ def approve(db, acct, q):
         from .workflow_actions import record
         record(db,row,replaced=row.approved_version,add=None)
     signal = spec.steps[0].condition.signal
-    if signal and signal.offset_atr_period is not None:
+    if signal and (signal.offset_atr_period is not None or (signal.reference and signal.reference.evidence)):
         from .workflow_actions import require_format
-        require_format(db, 3)
+        require_format(db, 4 if signal.reference and signal.reference.evidence else 3)
     revision.approved_at = at
     row.approved_version = row.version
     row.state = "approved"

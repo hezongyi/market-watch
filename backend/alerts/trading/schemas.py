@@ -322,7 +322,17 @@ class ManagedExitTrigger(Input):
     window_minutes: int = Field(default=30, ge=1, le=1440)
 
 
+class OffsetEvidence(Input):
+    algorithm: str = Field(min_length=1, max_length=160)
+    run_id: str = Field(min_length=1, max_length=256)
+    input_revision: int = Field(ge=0)
+    end: int = Field(gt=0)
+    period: int = Field(ge=2, le=200)
+    candle_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class FrozenOffset(Input):
+    evidence: OffsetEvidence | None = Field(default=None, exclude_if=lambda v: v is None)
     start: int = Field(ge=0)
     atr: str = Field(max_length=64)
     history_revision: str = Field(max_length=128)
@@ -688,6 +698,75 @@ class ManagementRules(Input):
         return self
 
 
+def draft_keys(value, keys):
+    if not isinstance(value, dict) or value.keys() - set(keys.split()):
+        raise ValueError("Invalid editor fields")
+
+
+def draft_scalars(obj, nested=()):
+    if any(v is not None and not isinstance(v, (str, bool, int))
+           for k, v in obj.items() if k not in nested):
+        raise ValueError("Invalid editor field type")
+
+
+def check_editor_shapes(draft):
+    for rule in draft.rules:
+        draft_keys(rule, "exit_window_seconds exit_offset group_key templateFrame portions defensive "
+                   "unit value action percent stop tp lots afterEntry managed_kind managed_exit "
+                   "retain_broker_tp targetTicket targetLabel group triggerTicket groupTickets targetLots")
+        draft_scalars(rule, ("managed_exit", "exit_offset", "groupTickets", "targetLots"))
+        tickets = rule.get("groupTickets", [])
+        lots = rule.get("targetLots", {})
+        if (not isinstance(tickets, list) or not all(isinstance(t, str) for t in tickets)
+                or not isinstance(lots, dict) or not all(isinstance(v, str) for v in lots.values())):
+            raise ValueError("Invalid position selection")
+        if not isinstance(rule.get("action"), str):
+            raise ValueError("Invalid draft action")
+        if rule.get("managed_exit") is not None:
+            ManagedExitTrigger.model_validate(rule["managed_exit"])
+        if rule.get("exit_offset") is not None:
+            draft_keys(rule["exit_offset"], " ".join(ExitOffset.model_fields))
+    if draft.scale is not None:
+        draft_keys(draft.scale, "policy maximum coverStops coverAll templateFrame curve threshold unit "
+                   "lots stop limit until deadline closeR exitMode sizing protection")
+        draft_scalars(draft.scale, ("curve", "policy"))
+        if draft.scale.get("curve") is not None:
+            ManagedExitTrigger.model_validate(draft.scale["curve"])
+        policy = draft.scale.get("policy")
+        if policy is not None:
+            draft_keys(policy, " ".join(ScalePolicy.model_fields))
+            draft_scalars(policy, ("once", "ladder", "protect", "flatten"))
+            if policy.get("once") is not None:
+                draft_keys(policy["once"], " ".join(ScaleReversal.model_fields))
+                draft_scalars(policy["once"])
+            for name in ("ladder", "protect", "flatten"):
+                values = policy.get(name, [] if name != "ladder" else None)
+                if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+                    raise ValueError("Invalid scale list")
+    if draft.recipe is not None:
+        draft_keys(draft.recipe, "template_id version name body author archived created_at")
+        if (not isinstance(draft.recipe.get("name"), str)
+                or not isinstance(draft.recipe.get("template_id"), str)
+                or type(draft.recipe.get("version")) is not int or draft.recipe["version"] < 1):
+            raise ValueError("Invalid template identity")
+        body = draft.recipe.get("body")
+        draft_keys(body, "slots steps required management_end")
+        if not isinstance(body.get("steps"), list) or not isinstance(body.get("slots"), list):
+            raise ValueError("Invalid draft recipe")
+        for step in body["steps"]:
+            draft_keys(step, "id module intent condition requires_break_even priority portions defensive "
+                       "trigger targets after dependency")
+            draft_keys(step.get("intent"), "action order_type original_fraction close_remaining small_share_policy "
+                       "sl_policy sizing entry_policy position_step")
+            draft_scalars(step["intent"])
+            draft_keys(step.get("condition"), "kind source threshold scale exit_shape protection_shape entry_shape")
+            shape = step["condition"].get("entry_shape")
+            if shape is not None:
+                draft_keys(shape, "basis direction timeframe multiplier offset_atr_period max_chase_atr "
+                           "window_minutes trigger protect_fill")
+                draft_scalars(shape)
+
+
 class EntryDraft(Input):
     """Editor inputs only. Never parsed as a step or an executable order."""
     symbol: Identifier
@@ -713,7 +792,7 @@ class EntryDraft(Input):
     multiplier: Price | Literal[""]
     atrPeriod: str = Field(pattern=r"^[0-9]{0,3}$")
     hours: str = Field(pattern=r"^(saved|[0-9]{1,3})$")
-    days: str = Field(pattern=r"^(saved|until_flat|[0-9]{1,3})$")
+    days: str = Field(pattern=r"^(saved|until_flat|[0-9]{1,3})?$")
     entry: int | None = Field(None, gt=0)
     management: int | None = Field(None, gt=0)
     points: list[ExitLinePoint] = Field(max_length=2)
@@ -726,9 +805,7 @@ class EntryDraft(Input):
     def bounded(self):
         if len(self.model_dump_json()) > 65536:
             raise ValueError("Draft is too large")
-        if self.recipe and (not isinstance(self.recipe.get("body"), dict)
-                            or not isinstance(self.recipe["body"].get("steps"), list)):
-            raise ValueError("Invalid draft recipe")
+        check_editor_shapes(self)
         return self
 
 

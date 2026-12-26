@@ -53,3 +53,17 @@ def require_pending(db, acct, step, at):
     quote = acct.snapshot.get("quotes", {}).get(step.intent.symbol)
     if not quote or not 0 <= at - quote["observed_at"] <= FRESH_MS:
         fail("QUOTE_STALE", "等待有效交易报价")
+
+
+def market_wait(db, acct, step, at):
+    """Explain a review snapshot only. Do not authorize or consume an entry."""
+    from decimal import Decimal
+
+    if closed(db, acct, step, at):
+        return "MARKET_CLOSED"
+    quote = acct.snapshot.get("quotes", {}).get(step.intent.symbol)
+    if not quote or not 0 <= at - quote["observed_at"] <= FRESH_MS:
+        return "QUOTE_STALE"
+    if Decimal(quote["ask"]) - Decimal(quote["bid"]) > Decimal(step.intent.max_spread):
+        return "SPREAD_LIMIT"
+    return None

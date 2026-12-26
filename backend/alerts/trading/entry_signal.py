@@ -156,6 +156,16 @@ def offset_preview(db, acct, q, at):
     return dict(period=q.period, atr=ref["atr"], end=bar["end"], revision_id=q.revision_id)
 
 
+def offset_evidence(sample, period):
+    from .domain import digest
+
+    bar = sample["bar"]
+    return dict(algorithm=sample["algorithm"], run_id=sample["run_id"],
+                input_revision=sample.get("run_input_revision", sample["input_revision"]),
+                end=bar["end"], period=period,
+                candle_digest=digest([bar[k] for k in ("start", "end", "high", "low", "close")]))
+
+
 def bind(db, acct, step, body, at, plan_id=None):
     from ..history_retention import lock_reference_values
     from ..mt4_continuation import sources
@@ -215,8 +225,10 @@ def bind(db, acct, step, body, at, plan_id=None):
             bar = latest_complete_bar(db, source, candles(db, source, symbol, at, 2), at)
         reference = candle_capture_bar(db, source, bar["start"], at=at, atr_period=source.offset_atr_period or 14)
         atr = reference["atr"]
-        body["condition"]["signal"]["reference"] = {
-            "start": bar["start"], "atr": str(atr), "history_revision": str(reference["history_revision"])}
+        frozen = {"start": bar["start"], "atr": str(atr), "history_revision": str(reference["history_revision"])}
+        if not btc:
+            frozen["evidence"] = offset_evidence(reference, source.offset_atr_period or 14)
+        body["condition"]["signal"]["reference"] = frozen
     body["intent"]["price"] = threshold(source.base, source.direction, contract(acct, step.intent),
                                           atr=atr, multiplier=source.multiplier)
 
@@ -290,6 +302,11 @@ def verify_offset(db, source, at):
     if not old:
         fail("ANALYSIS_INPUT_PENDING", "缺少获批的 ATR 参考柱")
     check = candle_capture_bar(db, source, old.start, at=at, atr_period=source.offset_atr_period or 14)
+    if old.evidence:
+        # Appended candles can advance the job/revision without changing this prefix.
+        current = offset_evidence(check, source.offset_atr_period or 14)
+        if any(current[k] != getattr(old.evidence, k) for k in ("algorithm", "period", "end", "candle_digest")):
+            fail("SOURCE_BINDING_CHANGED", "ATR 算法或参考柱已变化，请重新审阅")
     if Decimal(check["atr"]) != Decimal(old.atr) or str(check["history_revision"]) != old.history_revision:
         fail("SOURCE_BINDING_CHANGED", "已冻结 ATR 依据发生变化，请重新审阅")
 

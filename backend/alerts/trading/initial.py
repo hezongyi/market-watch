@@ -106,6 +106,11 @@ def review_budget(acct, spec, entry, rule, at):
     payload = intent.model_dump()
     fixed = intent.sizing == "fixed_lots_v1"
     try:
+        if (not acct.observed_at or not 0 <= at - acct.observed_at <= FRESH_MS
+                or not 0 <= at - acct.snapshot.get("captured_at", 0) <= FRESH_MS
+                or not acct.snapshot.get("complete") or "orders" not in acct.snapshot):
+            # A stale portfolio cannot prove either available capacity or exhaustion.
+            fail("ACCOUNT_RISK_UNKNOWN", "账户敞口待执行前复核")
         if fixed:
             check_entry_risk(acct, spec, entry, payload, at)
         return budget_entry(acct, spec, entry, payload, at)
