@@ -523,6 +523,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     const selectable=eligible && opening?.status==="closed" && !opening.reason;
     if(eligible && !selectable && (policyDirty || (plan?.spec.opening_policy_v3??plan?.spec.opening_policy_v2) || choice.strategy!=="original_only"))
       throw new Error(opening?.reason||"开市策略待核验，请确认最新时段后再审阅");
+    if(selectable && choice.dispatch_until!=null && choice.dispatch_until<=Date.now()) throw new Error("请选择未来有效的最晚派发时间");
     if(selectable && (choice.strategy==="chase"||choice.strategy==="improve") && !opening.market)
       throw new Error("当前终端无法核验市价偏离，请重新选择开市策略");
     return persist(spec,selectable ? {...choice,clock:opening.clock} : undefined);

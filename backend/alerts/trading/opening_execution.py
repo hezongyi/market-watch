@@ -149,7 +149,13 @@ def update(db, acct, plan, spec, prep, at):
     if p.get("clock"):
         from .opening_clock import resolve
 
-        if old.get("ordinary") or old.get("terminal"):
+        if old.get("terminal"):
+            return old
+        if old.get("ordinary") and at >= p["deadline"]:
+            state = dict(old, terminal="skip", reason="OPENING_TIMEOUT")
+            prep.value = {**prep.value, "opening": state}
+            return state
+        if old.get("ordinary"):
             return old
         state = resolve(db, acct, p, old, prep.value.get("started_at"), at)
         if (
@@ -180,13 +186,24 @@ def update(db, acct, plan, spec, prep, at):
         state = replay(
             p, old, tape, at, D(spec.steps[0].intent.max_spread), acct.snapshot.get("captured_at")
         )
+    if p.get("clock") and state.get("ordinary") and at >= p["deadline"]:
+        state.update(terminal="skip", reason="OPENING_TIMEOUT")
     if state.get("uncertain") and state.get("terminal") == "skip":
         state.update(terminal="review", reason="OPENING_SPREAD_UNCERTAIN")
     if state != old:
         prep.value = {**prep.value, "opening": state}
         if any(
             state.get(k) != old.get(k)
-            for k in ("branch", "candidate", "start", "window", "first", "terminal", "ordinary")
+            for k in (
+                "expected",
+                "branch",
+                "candidate",
+                "start",
+                "window",
+                "first",
+                "terminal",
+                "ordinary",
+            )
         ):
             event(db, acct, "opening_observed", state, plan_id=plan.id)
     return state
@@ -440,7 +457,18 @@ def monitor_retest(db, acct, plan, spec, preparation, cmd, at):
                 tape.get("tradable") is None
                 or not all(tape["tradable"][cursor - tape["sequence"] + len(tape["ticks"]) :])
                 or not session
-                or session["phase"] != "open"
+                or session["phase"] not in {"open", "waiting", "confirming"}
+                or p["symbol"] not in acct.snapshot["broker_sessions"].get("symbols", {})
+                or not session.get("trade")
+                or not session.get("quote")
+                or not acct.snapshot.get("broker_online")
+                or not acct.snapshot.get("ea_online")
+                or not 0 <= at - acct.snapshot["captured_at"] <= FRESH_MS
+                or not 0 <= at - session["observed_at"] <= 7200000
+                or not any(
+                    i["symbol"] == p["symbol"] and i["trade_allowed"]
+                    for i in acct.snapshot.get("instruments", [])
+                )
                 or (session["next_boundary"] and session["next_boundary"] < until)
                 or any(a < until and b > start for a, b in exceptions(db, p["symbol"]))
                 or p["symbol"] in acct.snapshot.get("broker_halts", {})
@@ -504,9 +532,9 @@ def preflight(db, acct, plan, spec, prep, at, inflight):
     from .service import event
 
     p = getattr(spec, "opening_policy_v3", None) or spec.opening_policy_v2
-    expected = p.get("expected") or p.get("start")
-    if at < expected - 60000 or at - prep.value.get("checked_opening", 0) < (
-        60000 if at >= expected else 5000
+    expected = prep.value.get("opening", {}).get("expected", p.get("expected") or p.get("start"))
+    if (expected and at < expected - 60000) or at - prep.value.get("checked_opening", 0) < (
+        60000 if not expected or at >= expected else 5000
     ):
         return
     snap = acct.snapshot

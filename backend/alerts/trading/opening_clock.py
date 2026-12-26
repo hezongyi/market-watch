@@ -2,7 +2,8 @@
 
 from decimal import Decimal
 
-from .broker_sessions import exceptions, schedule, status
+from ..storage import Preference
+from .broker_sessions import exceptions, native_window, schedule, status
 from .domain import FRESH_MS, fail
 
 
@@ -74,6 +75,21 @@ def resolve(db, acct, p, old, activated, at):
     if not 0 <= at - captured <= FRESH_MS or not 0 <= at - session["observed_at"] <= 7200000:
         return state if at < state.get("window", p["deadline"]) else review()
     periods = exceptions(db, symbol)
+    if (
+        not state.get("candidate")
+        and session["phase"] == "closed"
+        and (
+            state.get("forecast_revision") != session.get("revision")
+            or at >= state.get("forecast_check", 0)
+        )
+    ):
+        forecast = native_window(acct, symbol, at, db)
+        if forecast and forecast[0] == p["closed_at"]:
+            state.update(
+                expected=forecast[1],
+                forecast_revision=session.get("revision"),
+                forecast_check=at + 60000,
+            )
     if "start" in state:
         first = state["start"]
         if session["phase"] == "closed" and at < state["window"]:
@@ -119,6 +135,23 @@ def resolve(db, acct, p, old, activated, at):
             or second >= until
             or not 0 < Decimal(bid) <= Decimal(ask)
         ):
+            return review()
+        # Account lock serializes first publication. Never borrow another plan's
+        # continuity: each reader must independently prove exactly the same path.
+        key = "oms.recovery." + p["closure_id"]
+        facts = dict(
+            epoch=tape["epoch"],
+            since=tape["since"],
+            first=candidate,
+            second=[second, bid, ask],
+            cursor=state["cursor"] + 2,
+        )
+        shared = db.get(Preference, key)
+        if shared is None:
+            shared = Preference(key=key, value=facts)
+            db.add(shared)
+            db.flush()
+        elif shared.value != facts:
             return review()
         state.update(start=first, confirmed_at=second)
     if until <= first:

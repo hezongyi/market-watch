@@ -365,6 +365,8 @@ def dispatch(db, acct, generation):
     guard = None
     if opening and cmd.step_id == rev.spec["steps"][0]["id"] and preparation:
         state = preparation.value.get("opening", {})
+        if opening.get("clock"):
+            cmd.expires_at = min(cmd.expires_at, opening["deadline"])
         if not state.get("ordinary"):
             if opening.get("clock"):
                 if not state.get("window") or state.get("terminal"):

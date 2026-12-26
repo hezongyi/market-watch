@@ -651,6 +651,9 @@ const server = http.createServer(async (req, res) => {
       assert.equal(savedPlan.spec.opening_policy_v3.clock,'first_recovery_v1');
       assert.equal(savedPlan.spec.opening_policy_v3.window,undefined);
       assert.equal(savedPlan.spec.opening_policy_v3.choice.strategy,'original_only');
+      await area.locator('summary').click();
+      await area.getByLabel('最晚派发时间',{exact:true}).fill('2036-12-28T12:00');
+      await area.locator('summary').click();
       await pick(area.getByRole('combobox',{name:'开市执行策略'}),'允许追入');
       await pick(area.getByRole('combobox',{name:'超出追入范围'}),'超出范围等待回踩');
       await expect(area.getByLabel('最大接受跳空')).toHaveValue('0.5');
@@ -658,6 +661,7 @@ const server = http.createServer(async (req, res) => {
       await editor.getByRole('button',{name:'重新核验开市策略'}).click();
       await expect(area).toContainText('回踩挂 Sell Limit 1.06600');
       assert.equal(savedPlan.spec.opening_policy_v3.choice.overflow,'retest');
+      assert(savedPlan.spec.opening_policy_v3.choice.dispatch_until>now);
       const out=process.env.MOBILE_TRADING_OUTPUT;
       for(const width of [375,412]) for(const theme of ['light','dark']) for(const size of [14,21]){
         await page.setViewportSize({width,height:width===375?710:840});

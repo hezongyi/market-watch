@@ -169,7 +169,9 @@ def test_rounded_thresholds():
         sample(choice=dict(COMBO, distance="0.000001"))
 
 
-def opening_ready(database, account_id, monkeypatch, prices, *, competing=False, recovery=False):
+def opening_ready(
+    database, account_id, monkeypatch, prices, *, competing=False, recovery=False, cutoff=False
+):
     at = now_ms()
     start = at + 10000
     ref = dict(source="mt4", bid="1.07000", ask="1.07010", at=at - 3600000)
@@ -210,7 +212,10 @@ def opening_ready(database, account_id, monkeypatch, prices, *, competing=False,
     with database.begin() as db:
         acct = service.account(db, account_id)
         role = db.get(Preference, runtime_health.key("trading_management"))
-        role.value = {**role.value, "watermark": {"workflow": 6 if recovery else 5}}
+        role.value = {
+            **role.value,
+            "watermark": {"workflow": 7 if cutoff else 6 if recovery else 5},
+        }
         if recovery:
             from alerts.trading import opening_clock
 
@@ -236,7 +241,13 @@ def opening_ready(database, account_id, monkeypatch, prices, *, competing=False,
                 expected_version=0,
                 idempotency_key=f"weekend-{n}",
                 spec=body,
-                opening_choice=dict(COMBO, clock="first_recovery_v1") if recovery else COMBO,
+                opening_choice=dict(
+                    COMBO,
+                    clock="first_recovery_v1",
+                    dispatch_until=start + 70000 if cutoff else None,
+                )
+                if recovery
+                else COMBO,
             )
             draft = service.save_plan(db, acct, q)
             plan = db.get(m.Plan, draft["id"])
@@ -270,7 +281,12 @@ def opening_ready(database, account_id, monkeypatch, prices, *, competing=False,
                 {
                     "broker_sessions": dict(
                         observed_at=last,
-                        states={"EURUSD": dict(phase="open", next_boundary=start + 400000)},
+                        symbols={"EURUSD": {}},
+                        states={
+                            "EURUSD": dict(
+                                trade=True, quote=True, phase="open", next_boundary=start + 400000
+                            )
+                        },
                     )
                 }
                 if recovery
@@ -640,3 +656,66 @@ def test_fast_pending_fill(database, account_id, monkeypatch, tmp_path, prices, 
         management.tick(db, acct)
         assert not bridge.dispatch(db, acct, 1)
         assert len(list(db.scalars(select(m.Command)))) == 1
+
+
+def test_earlier_cutoff_fences_old_executor(database, account_id, monkeypatch):
+    from alerts.trading import workflow_actions as workflow
+
+    pid, _, start, _ = opening_ready(
+        database, account_id, monkeypatch, [14, 15], recovery=True, cutoff=True
+    )
+    with database.begin() as db:
+        rev = db.get(m.Revision, (pid, 1))
+        assert rev.spec["opening_policy_v3"]["deadline"] == start + 70000
+        assert rev.spec["entry_deadline"] > start + 70000
+        assert db.get(Preference, workflow.MINIMUM_FORMAT_KEY).value["minimum"] == 7
+        monkeypatch.setattr(workflow, "WORKFLOW_FORMAT", 6)
+        with pytest.raises(RuntimeError, match="Unsupported"):
+            workflow.check_execution_format(db)
+        monkeypatch.setattr(workflow, "WORKFLOW_FORMAT", 7)
+        workflow.check_execution_format(db)
+        acct = service.account(db, account_id)
+        management.tick(db, acct)
+        frame = bridge.dispatch(db, acct, acct.generation)
+        assert frame["payload"]["pending_until"] == start + 70000
+        assert bridge.dispatch(db, acct, acct.generation) is None
+
+
+def test_observation_comparison_does_not_invent_fills():
+    from scripts.acceptance.oms_opening_compare import compare
+
+    rows = []
+    for choice in [
+        dict(strategy="original_only"),
+        dict(strategy="chase", distance="0.2"),
+        dict(strategy="retest", maximum="0.5"),
+        COMBO,
+    ]:
+        p, _ = sample(choice=choice)
+        p.update(expected=START - 50000, deadline=START + 400000, symbol="EURUSD")
+        for prices in ([-1, -1], [5, 5], [15, 15], [26, 26]):
+            rows.append(
+                dict(
+                    policy=p,
+                    tape=tape(prices),
+                    start=START,
+                    confirmed_at=START + 1,
+                    captured_at=START + 2,
+                    verified=True,
+                    max_spread=str(SPREAD),
+                    session_end=START + 500000,
+                )
+            )
+    report = compare([*rows, {"policy": p}])["EURUSD"]
+    assert report["verified"] == 16 and report["missing_rate"] == 1 / 17
+    assert report["price_paths"] == {
+        "original": 4,
+        "market": 2,
+        "retest": 3,
+        "OPENING_TOUCHED": 3,
+        "OPENING_BEYOND_LIMIT": 4,
+    }
+    first = report["samples"][0]
+    assert first["fixed"]["window"] == START + 250000
+    assert first["recovery"]["window"] == START + 300000
+    assert "risk_delta" not in first and "duplicate_dispatches" not in first

@@ -2,6 +2,7 @@ export const pendingSide:Record<string,string> = {
   buy_stop:"Buy Stop", sell_stop:"Sell Stop", buy_limit:"Buy Limit", sell_limit:"Sell Limit",
 };
 export type OpeningChoice = {
+  dispatch_until?:number;
   clock?:"first_recovery_v1";
   strategy:"original_only"|"chase"|"improve"|"retest";
   overflow?:"skip"|"retest";

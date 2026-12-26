@@ -191,7 +191,19 @@ def test_bad_tape_does_not_claim_coverage():
         OpeningTape(epoch="one", since=SAT, sequence=1, ticks=[[S, "1", "2"]], tradable=[])
 
 
-@pytest.mark.parametrize("reason", ["stopped", "shortened", "inactive", "exception", "missing"])
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "stopped",
+        "shortened",
+        "inactive",
+        "exception",
+        "missing",
+        "absent_symbol",
+        "waiting",
+        "confirming",
+    ],
+)
 def test_retest_is_cancelled_when_execution_session_is_lost(database, reason, monkeypatch):
     monkeypatch.setattr("alerts.trading.service.event", lambda *a, **k: None)
     with database.begin() as db:
@@ -202,7 +214,12 @@ def test_retest_is_cancelled_when_execution_session_is_lost(database, reason, mo
         )
         session = acct.snapshot["broker_sessions"]["states"][NAME]
         assert session["phase"] == "open"
-        if reason == "stopped":
+        if reason in {"waiting", "confirming"}:
+            session["phase"] = reason
+        elif reason == "absent_symbol":
+            session["phase"] = "waiting"
+            del acct.snapshot["broker_sessions"]["symbols"][NAME]
+        elif reason == "stopped":
             session["phase"] = "closed"
         elif reason == "shortened":
             session["next_boundary"] = S + 60000
@@ -235,7 +252,10 @@ def test_retest_is_cancelled_when_execution_session_is_lost(database, reason, mo
             cmd,
             S + 1000,
         )
-        assert prep.value["retest_cancel"] == S + 1000
+        if reason in {"waiting", "confirming"}:
+            assert "retest_cancel" not in prep.value
+        else:
+            assert prep.value["retest_cancel"] == S + 1000
 
 
 def test_mt4_closed_refusal_blocks_only_new_risk_in_affected_symbol(database):
@@ -342,3 +362,85 @@ def test_final_tick_sealed_across_weekend_and_same_second_update(database):
         acct.snapshot = saved
         sessions.retain_quotes(acct, weekend_snap, 2)
         assert weekend_snap["last_verified_quotes"][NAME] == saved["last_verified_quotes"][NAME]
+
+
+@pytest.mark.parametrize("delay", [0, 2000])
+def test_single_batch_and_shared_recovery(database, delay):
+    with database.begin() as db:
+        acct, p, state = weekend(db)
+        ticks = [[S, "1.06800", "1.06810"], [S + delay, "1.06801", "1.06811"]]
+        publish(db, acct, S + delay, ticks)
+        first = opening_clock.resolve(db, acct, p, state, SAT, S + delay)
+        other = opening_clock.resolve(
+            db, acct, dict(p, deadline=S + 60000), state, SAT + 1, S + delay
+        )
+        assert first["start"] == other["start"] == S
+        assert first["confirmed_at"] == other["confirmed_at"] == S + delay
+        assert first["window"] == S + 300000 and other["window"] == S + 60000
+        ticks[0][1] = "1.06799"
+        publish(db, acct, S + delay, ticks)
+        assert opening_clock.resolve(db, acct, p, state, SAT, S + delay)["terminal"] == "review"
+
+
+def test_user_cutoff_also_caps_ordinary_fallback(database):
+    with database.begin() as db:
+        acct, p, state = weekend(db)
+        prep = SimpleNamespace(value={"opening": dict(state, ordinary=True)})
+        result = opening_execution.update(
+            db, acct, None, SimpleNamespace(opening_policy_v3=p), prep, p["deadline"]
+        )
+        assert result["terminal"] == "skip" and result["reason"] == "OPENING_TIMEOUT"
+
+
+def test_revised_forecast_preserves_only_same_closure(monkeypatch):
+    from alerts.capabilities.context import CapabilityError
+
+    p = dict(
+        choice=dict(strategy="original_only", clock="first_recovery_v1"),
+        clock="first_recovery_v1",
+        expected=E,
+        closure_id="same",
+        source=dict(session_revision="v1"),
+        price="1.06700",
+    )
+    current = dict(p, expected=E + 60000, source=dict(session_revision="v2"))
+    monkeypatch.setattr(opening_policy, "build", lambda *args, **kwargs: dict(current))
+    spec = SimpleNamespace(opening_policy=p)
+    opening_policy.verify(None, None, spec, SAT)
+    for key, value in [("closure_id", "another"), ("price", "1.06701")]:
+        current[key] = value
+        with pytest.raises(CapabilityError):
+            opening_policy.verify(None, None, spec, SAT)
+        current[key] = p[key]
+
+
+def test_recovery_without_forecast_still_requires_two_ticks(database):
+    with database.begin() as db:
+        acct, p, state = weekend(db)
+        p["expected"] = state["expected"] = None
+        ticks = [[S, "1.06800", "1.06810"]]
+        publish(db, acct, S, ticks)
+        state = opening_clock.resolve(db, acct, p, state, SAT, S)
+        assert "start" not in state
+        ticks.append([S + 2000, "1.06801", "1.06811"])
+        publish(db, acct, S + 2000, ticks)
+        state = opening_clock.resolve(db, acct, p, state, SAT, S + 2000)
+        assert state["start"] == S and state["window"] == S + 300000
+
+
+@pytest.mark.parametrize("fault", ["reconnected", "overflow", "epoch", "nontradable"])
+def test_batch_requires_continuity(database, fault):
+    with database.begin() as db:
+        acct, _, _ = weekend(db)
+        if fault == "reconnected":
+            acct.sequence = 0
+        publish(
+            db,
+            acct,
+            S + 10,
+            [[S, "1.06700", "1.06710"], [S + 10, "1.06701", "1.06711"]],
+            flags=[fault != "nontradable", True],
+            epoch="two" if fault == "epoch" else "one",
+            seq=5 if fault == "overflow" else 2,
+        )
+        assert sessions.status(acct, NAME, S + 10)["phase"] != "open"

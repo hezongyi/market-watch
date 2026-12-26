@@ -287,7 +287,11 @@ def approve(db, acct, q):
         require_format(db, 4 if signal.reference and signal.reference.evidence else 3)
     if spec.opening_policy:
         from .workflow_actions import require_format
-        require_format(db, 6 if spec.opening_policy_v3 else 5)
+        minimum = 6 if spec.opening_policy_v3 else 5
+        if spec.opening_policy_v3 and (not spec.opening_policy_v3.get("expected")
+                                       or spec.opening_policy_v3["choice"].get("dispatch_until") is not None):
+            minimum = 7
+        require_format(db, minimum)
     revision.approved_at = at
     row.approved_version = row.version
     row.state = "approved"

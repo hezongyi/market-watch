@@ -170,6 +170,33 @@ def sync(db, acct, snap, raw):
             and Decimal(ticks[-1][1]) == Decimal(price["bid"])
             and Decimal(ticks[-1][2]) == Decimal(price["ask"])
         )
+        # A single bridge snapshot can contain two new, independent OnTick events.
+        batch = bool(
+            valid
+            and prior
+            and len(ticks) >= 2
+            and tape["epoch"] == prior["epoch"]
+            and tape["since"] == prior["since"]
+            and acct.sequence
+            and 2 <= tape["sequence"] - prior["sequence"] <= len(ticks)
+            and (tape.get("tradable") or [])[-2:] == [True, True]
+            and 0 <= at - ticks[-2][0] <= FRESH_MS
+            and ticks[-2][0] <= ticks[-1][0] == stamp
+            and 0 < Decimal(ticks[-2][1]) <= Decimal(ticks[-2][2])
+            and Decimal(ticks[-1][1]) == Decimal(price["bid"])
+            and Decimal(ticks[-1][2]) == Decimal(price["ask"])
+        )
+        if batch:
+            earlier = schedule(acct.identity, data, symbol, ticks[-2][0], project=True)
+            batch = (
+                earlier["trade"]
+                and earlier["quote"]
+                and earlier["next_boundary"] == state["next_boundary"]
+                and not any(
+                    sym == symbol and start <= at and end > ticks[-2][0]
+                    for sym, start, end in closures
+                )
+            )
         if (
             not state["trade"]
             or not state["quote"]
@@ -178,7 +205,7 @@ def sync(db, acct, snap, raw):
             phase = "closed"
         elif not valid:
             phase = "waiting"
-        elif (
+        elif batch or (
             prev.get("phase") in ("open", "confirming")
             and prev.get("revision") == version
             and prev.get("next_boundary") == state["next_boundary"]
@@ -284,6 +311,8 @@ def native_window(acct, symbol, at, db=None):
     transitions = [(t, opened(t)) for t in sorted(edges) if opened(t - 1) != opened(t)]
     close = max((t for t, o in transitions if t <= at and not o), default=None)
     start = min((t for t, o in transitions if t > at and o), default=None)
+    if close and not start:
+        return close, None, None
     if close and start:
         return close, start, min((t for t, o in transitions if t > start and not o), default=None)
 

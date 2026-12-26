@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { displayTime } from "../displayTime";
+import { dateTimeInput, wallTimeCandidates } from "../../time/chartTime";
+import { displayTime, displayZone } from "../displayTime";
 import MobileSelect from "../MobileSelect";
 import { Input } from "../components/ui/input";
 import { Field, FieldLabel } from "../components/ui/field";
@@ -33,18 +34,33 @@ export function OpeningReview({context,policy,stop,choice,change,estimates,disab
   const retest=choice.strategy==="retest"||choice.overflow==="retest";
   const types=["original_only",...(context?.market?[stop?"chase":"improve"]:[]),...(stop&&context?.retest_available!==false?["retest"]:[])];
   const ref=policy?.reference??context?.reference;
+  const forecast=policy?.expected??policy?.start??context?.start;
   const number=(label:string,value:string,set:(s:string)=>void)=><Field>
     <FieldLabel>{label}</FieldLabel><Input aria-label={label} disabled={disabled} value={value}
       inputMode="decimal" autoComplete="off" onChange={e=>set(e.target.value)}/></Field>;
   return <section aria-label="开市执行策略" className="opening-review">
     <strong>开市执行策略</strong>
-    <small>预计开市 {displayTime(policy?.expected??policy?.start??context?.start,true)}</small>
+    <small>{forecast?"预计开市 "+displayTime(forecast,true):"预计开市时间待确认，恢复交易后开始计时"}</small>
     {ref&&<small>{ref.source==="close"?"自建收盘价 "+ref.close:"MT4 "+ref.bid+" / "+ref.ask} · {displayTime(ref.at,true)}</small>}
     {context?.reason&&!policy?<p>{context.reason}</p>:<>
       {!disabled&&context&&!context.reason&&<>
         <MobileSelect label="开市执行策略" value={choice.strategy} items={items(types)}
-          onChange={v=>change({strategy:v as OpeningChoice["strategy"],unit:"R",
+          onChange={v=>change({dispatch_until:choice.dispatch_until,strategy:v as OpeningChoice["strategy"],unit:"R",
             ...(["chase","improve"].includes(v)?{distance:"0.2"}:v==="retest"?{maximum:"0.5"}:{})})}/>
+        {context.clock&&<details>
+          <summary>最晚派发时间 · {choice.dispatch_until&&choice.dispatch_until>0?displayTime(choice.dispatch_until,true):"跟随计划"}</summary>
+          <Field><FieldLabel>最晚派发时间（{displayZone()}）</FieldLabel>
+            <Input aria-label="最晚派发时间" type="datetime-local"
+              value={choice.dispatch_until&&choice.dispatch_until>0?dateTimeInput(choice.dispatch_until,displayZone()):""}
+              onChange={e=>{
+                const raw=e.target.value;
+                const times=wallTimeCandidates(raw,displayZone());
+                change({...choice,dispatch_until:raw?(times.length===1?times[0]:-1):undefined});
+              }}/>
+          </Field>
+          {choice.dispatch_until===-1&&<p role="alert">该时刻不存在或重复，请另选时间。</p>}
+          <small>仅可提前截止。已提交的原挂单仍按原到期时间管理。</small>
+        </details>}
         {!context.market&&<small>终端未验证市价偏离上限，暂不开放市价入场。</small>}
         {(market||retest)&&<>
           <div className="trading-field-pair">

@@ -194,7 +194,7 @@ def _context(db, acct, symbol, at, *, fixed=False):
     )
     reason = None
     try:
-        require_capability(db, minimum=6 if native else 5)
+        require_capability(db, minimum=7 if native and not start else 6 if native else 5)
     except CapabilityError:
         reason = "等待支持开市策略的值守进程"
     if (
@@ -338,6 +338,11 @@ def build(db, acct, spec, choice, at, *, legacy_review=False):
         unit = D(atr["atr"])
     result = freeze(choice, order, D(rule["tick_size"]), unit)
     deadline = spec.bounded(spec.entry_deadline or spec.expires_at)
+    if choice.dispatch_until is not None:
+        from .workflow_actions import require_capability
+
+        require_capability(db, minimum=7)
+        deadline = min(deadline, choice.dispatch_until)
     expiry = min(ctx["end"] or deadline, deadline)
     if deadline <= at or (not choice.clock and expiry <= ctx["start"]):
         fail("OPENING_POLICY", "入场期限须覆盖下次开市")
@@ -378,6 +383,17 @@ def verify(db, acct, spec, at):
             legacy_review=not policy.get("clock"),
         )
         if policy.get("clock"):
+            # build has revalidated the current closure, reference and capabilities.
+            # Keep the approved schedule provenance when only forecast hours move.
+            if (
+                check["expected"] != policy["expected"]
+                and check["closure_id"] == policy["closure_id"]
+            ):
+                if "session_revision" in policy["source"] and "session_revision" in check["source"]:
+                    check["source"] = {
+                        **check["source"],
+                        "session_revision": policy["source"]["session_revision"],
+                    }
             check["expected"] = policy["expected"]
         if check != policy:
             fail("OPENING_POLICY", "开市参数或证据已变化，请重新审阅")

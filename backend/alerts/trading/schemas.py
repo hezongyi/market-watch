@@ -828,6 +828,7 @@ class EntryDraft(Input):
 
 
 class OpeningChoice(Input):
+    dispatch_until: int | None = Field(default=None, strict=True, gt=0, exclude_if=lambda v:v is None)
     clock: Literal["first_recovery_v1"] | None = Field(default=None, exclude_if=lambda v:v is None)
     strategy: Literal["original_only", "chase", "retest", "improve"]
     overflow: Literal["skip", "retest"] = "skip"
@@ -840,6 +841,8 @@ class OpeningChoice(Input):
 
     @model_validator(mode="after")
     def compatible(self):
+        if self.dispatch_until is not None and not self.clock:
+            raise ValueError("An earlier dispatch cutoff requires first recovery")
         market = self.strategy in {"chase", "improve"}
         if self.overflow == "retest" and self.strategy != "chase":
             raise ValueError("Only Stop chase can convert to a retest")
