@@ -48,11 +48,11 @@ export default function PlanVersions({plan, waiting, expired, unbound, eventDeta
   const current = plan.approved_spec ?? plan.spec;
   const idea = plan.spec.idea?.trim();
   const status = plan.state === "archived" ? "已归档" : !pending ? "已批准" :
-    expired ? "草稿已过期" : unbound ? "等待加入持仓" : waiting ? "待批准" : "未批准";
+    expired ? "草稿已过期" : unbound ? "待加入持仓" : approved ? "修改待批准" : plan.spec.entry_draft_v1 ? "草稿" : waiting ? "待批准" : "草稿";
   const deadline = current.management_end==="until_flat"?"至全部平仓":displayTime(current.expires_at,true);
   const note = ["completed","expired","transferred","released","archived"].includes(plan.state) ? "管理已结束" :
-    plan.state === "stopped" ? "已停止动态管理" :
-    plan.state === "paused_entries" ? "已暂停新增入场" :
+    plan.state === "stopped" ? "管理已停止" :
+    plan.state === "paused_entries" ? "入场已暂停" :
     approved ? "账户沿用已批准的风控上限" : "批准后生效";
   function revision(version:number, spec:Spec, latest:boolean) {
     const draft = latest && pending;

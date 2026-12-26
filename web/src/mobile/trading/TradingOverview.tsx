@@ -68,13 +68,14 @@ export default function TradingOverview({ session, account, online, stale, unava
   const loaded = verifiedRead;
   const count = (value: number, partial: boolean) => !loaded || !online ? "—" : `${partial ? "≥" : ""}${value}`;
   const ordersPartial = (account.page?.next_order_offset != null && account.page.positions_total==null) || !snapshot.complete;
-  const plansPartial = account.page?.next_plan_offset != null;
-  const watchPartial = plansPartial && account.page?.watching_total==null;
+  const plansPartial = account.page?.next_plan_offset != null || !!account.page?.cursor;
+  const counts=account.page?.counts;
+  const watchPartial = plansPartial && counts?.watching==null && account.page?.watching_total==null;
   const partial = ordersPartial || watchPartial;
   const status = partial ? "数据未完整 · 数量按已加载内容显示" : "";
   const conflictedPlans = new Set(Object.keys(snapshot.protection_conflicts || {}).flatMap(ticket => plansForTicket(account.plans, ticket).map(p => p.id)));
-  const attentionPlans = account.plans.filter(p => conflictedPlans.has(p.id) || ["unknown", "review", "blocked"].includes(planPresentation(p).tone));
-  const watchingCount = account.plans.filter(p => ["active", "expiring"].includes(p.state) && ["watching", "waiting"].includes(p.supervision?.status || "")).length;
+  const attentionPlans = account.plans.filter(p => (!p.workflow && conflictedPlans.has(p.id)) || planPresentation(p).group==="attention");
+  const watchingCount = account.plans.filter(p => planPresentation(p).group==="watch").length;
   if (account.identity.environment==="archived") return <>
     <section className="trading-archive-overview" aria-label="归档账户">
       <strong>{account.archive_account_ids?"全部归档账户":"账户已归档"}</strong>
@@ -97,15 +98,15 @@ export default function TradingOverview({ session, account, online, stale, unava
         <div key={label}><dt>{label}</dt><dd>{amount == null ? "—" : money(amount)}</dd></div>)}</dl>
     </section>
     <section className="trading-runtime-summary" aria-label="OMS运行摘要" data-stale={stale || undefined}>
-      <button type="button" disabled={!online} onClick={openPlans}><strong>{count(account.page?.watching_total??watchingCount, watchPartial)}</strong><span>值守计划</span></button>
+      <button type="button" disabled={!online} onClick={openPlans}><strong>{count(counts?.watching??account.page?.watching_total??watchingCount, watchPartial)}</strong><span>值守计划</span></button>
       <button type="button" disabled={!online} onClick={() => openOrders("position")}><strong>{count(account.page?.positions_total??snapshot.orders.filter(o => o.status === "position").length, ordersPartial)}</strong><span>持仓</span></button>
       <button type="button" disabled={!online} onClick={() => openOrders("pending")}><strong>{count(account.page?.pending_total??snapshot.orders.filter(o => o.status === "pending").length, ordersPartial)}</strong><span>挂单</span></button>
     </section>
     <EquityChart key={account.id} session={session} accountId={account.id} currency={currency} active={active && online} year={risk?.calendar_year ?? risk?.year ?? new Date().getFullYear()}
       refresh={refresh} complete={!!risk?.hour_complete} hour={Math.floor((snapshot.captured_at || 0) / 3600000)} stale={stale} />
     {monthly}
-    {attentionPlans.length > 0 && <button className="trading-attention-summary" type="button" disabled={!online} onClick={openAttention}>
-      <strong>需要处理 {attentionPlans.length}{plansPartial ? "+" : ""} 项</strong><span>{attentionPlans.slice(0, 2).map(p => conflictedPlans.has(p.id) ? "券商保护待核对" : planPresentation(p).detail).join(" · ")}</span>
+    {(counts?.processing??attentionPlans.length) > 0 && <button className="trading-attention-summary" type="button" disabled={!online} onClick={openAttention}>
+      <strong>需要处理 {counts?.processing??attentionPlans.length}{plansPartial && !counts ? "+" : ""} 项</strong><span>{attentionPlans.slice(0, 2).map(p => conflictedPlans.has(p.id) ? "券商保护待核对" : planPresentation(p).detail).join(" · ")}</span>
     </button>}
     <MobileSheet title={confirm ? "恢复本账户开仓？" : "真实权益与年度回撤"} open={details} dismissible={!busy} close={close}>
       <div className="mobile-trading equity-detail">

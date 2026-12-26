@@ -1,3 +1,5 @@
+import {StatusExplanation} from "./PlanStatusHelp";
+import {historyLabel} from "./planStatus";
 import PlanVersions from "./PlanVersions";
 import {ScaleReview} from "./ScalePolicyEditor";
 import ExitQueueReview, { type ExitQueue } from "./ExitQueueReview";
@@ -33,7 +35,7 @@ import { actions, orderTypes, phases, trading, type CaptureSource, type Order, t
 
 const reasons: Record<string, string> = {
   CAPTURE_EVIDENCE_GAP: "行情观测有缺段，无法确认首次突破",
-  SPREAD_LIMIT: "等待点差回落", RESULT_UNKNOWN: "等待券商核对回执", QUOTE_STALE: "等待最新报价",
+  SPREAD_LIMIT: "等待点差回落", RESULT_UNKNOWN: "等待券商核对回执", QUOTE_STALE: "等待有效报价",
   PENDING_DISTANCE: "等待满足挂单距离", PROTECTION_DISTANCE: "等待满足保护距离", DEPENDENCY_PENDING: "等待订单同步",
   ANALYSIS_INPUT_PENDING: "等待行情确认", market_chase_limit: "已超过追入上限，本次未入场",
   trigger_candle_unavailable: "成交时间待核对，保留原止损", pending_cancel_failed: "撤单未确认，请核对券商挂单",
@@ -291,7 +293,7 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
   const step = (plan.approved_spec ?? plan.spec).steps.find(s => s.intent.action === "open");
   const side = step?.intent.order_type?.split("_")[0];
   const context = [accountLabel, side === "buy" ? "做多" : side === "sell" ? "做空" : undefined, step?.condition?.capture?.timeframe ?? step?.condition?.signal?.timeframe].filter(Boolean).join(" · ");
-  const label = tone === "paused" && paused ? "已暂停新增入场" : tone === "paused" && stopped ? "已停止动态管理" : presentation.label;
+  const label = presentation.label;
   const reason = reasons[w?.waiting_for || w?.reason || ""];
   const next = presentation.detail === plan.spec.title ? undefined : presentation.detail;
   const approvedNext = hasApprovedRevision && plan.state === "active" && (plan.supervision?.next_action || w?.next);
@@ -445,6 +447,13 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
   const changeControl=(name:string,rule?:string)=>void act(rule?name+"/"+rule:name,async key=>{
     updated(await trading.workflowControl(accountId,plan,name,key,rule));
   },true);
+  const showHistory=!!(replay || plan.state==="archived" || (plan.state==="completed" && tone==="ended" && review?.complete && !review.orders.length));
+  const statusLine=<div className="oms-current-status">
+    <StatusExplanation key={accountId+":"+plan.id} plan={plan} replay={replay} cached={cached||!online}/>
+    {presentation.note && <small>{presentation.note}</small>}
+    {presentation.key==="transferred" && plan.workflow?.transfer_targets?.map((id,i)=>
+      <Button key={id} variant="plain" onClick={()=>openPlan(id)}>查看接收计划{(plan.workflow?.transfer_targets?.length??0)>1?" "+(i+1):""}</Button>)}
+  </div>;
   return <div className="mobile-trading plan-sheet">
     <MobileSheet open={page === "manage"} title="计划管理" description={accountLabel + " · v" + plan.version}
       className="plan-management-menu" close={back} dismissible={!busy}>
@@ -505,16 +514,17 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
         {error && <p role="alert">{error}</p>}
       </div>
     </MobileSheet>
-    {replay || plan.state === "archived" || (plan.state==="completed" && tone==="ended" && review?.complete && !review.orders.length) ?
-      <section aria-label="计划状态"><CompletedPlan key={accountId+":"+plan.id} accountId={accountId} planId={plan.id}
-        status={replay?.outcome || label}
+    {(overview || showHistory) && statusLine}
+    {showHistory ?
+      <section aria-label="计划状态">{plan.state==="archived" && <small className="plan-sheet-muted">已归档</small>}<CompletedPlan key={accountId+":"+plan.id} accountId={accountId} planId={plan.id}
+        status={(replay && historyLabel(replay)) || label}
         currency={currency} online={online} initial={replay} openPlan={openPlan}/></section> :
     overview ? <PlanOverview cached={cached} plan={plan} currency={currency} navigate={navigate}
       onAdd={presentation.single && editable ? ()=>navigate("edit") : undefined} disabled={disabled||busy}/> :
     <section className="oms-overview" aria-label="计划状态">
       <div className="hero plan-sheet-status" data-tone={tone}>
         <div className="plan-sheet-meta"><span>{context}</span><span>v{plan.version}</span></div>
-        <strong className="focusTitle plan-status" data-tone={tone}>{label}</strong>
+        {statusLine}
         {tone === "unknown" ? <>
           <p role="alert">先在 MT4 核对当前订单和历史。确认前请勿重复提交。</p>
           {plan.supervision?.command_id || plan.commands.some(command => command.state === "unknown") ?
@@ -523,11 +533,11 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
             <Button variant="outline" onClick={openLogs}>打开交易日志</Button>}
         </> : expiredDraft ? <p>{displayTime(deadline)} 已过期。草稿未获批准，也未发送交易指令。</p> :
           archiveExpired ? <p>{displayTime(plan.approved_spec?.expires_at)} 已到期。{plan.commands.some(c => c.payload.action === "open" && c.state === "rejected") && "券商拒绝了入场。"}无关联持仓、挂单或未决回执。</p> :
-          plan.workflow?.quality ? <p>{next}</p> :
+          plan.workflow?.quality && group!=="ended" && tone!=="review" ? <p>{next}</p> :
           tone === "review" || tone === "blocked" ? <p role="alert">{tone === "review" && reason ? reason : next}</p> :
           paused ? <p>暂停新增入场。已有持仓的管理规则继续有效。</p> :
           stopped ? <p>OMS 已停止动态管理。券商已有订单和止损止盈继续有效。</p> :
-          group === "watch" && next ? <p><span className="plan-sheet-muted">下一步</span> {next}
+          (group === "watch" || presentation.key==="managed") && next ? <p><span className="plan-sheet-muted">下一步</span> {next}
             {presentation.at != null && <time>预计 {displayTime(presentation.at, true)}</time>}</p> : null}
         {hasApprovedRevision && <p className="plan-sheet-muted">v{plan.version} {draftExpired ? "草稿已过期" : "待批准"} · 当前批准版本 v{plan.approved_version}
           {tone === "draft" && approvedNext && <><br />当前版本下一步 · {approvedNext}</>}</p>}

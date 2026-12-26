@@ -30,14 +30,14 @@ export default function OrderManagement({order, plans, disabled, openPlan, edit,
       {row((pending?"挂单来源":"开仓来源")+" · "+(source?title(source):source===null?"外部订单":linked.length?"见关联计划":"待核对"),
         [prior && "原票 #"+prior,order.open_time||order.broker_time].filter(Boolean).join(" · "),source,true)}
       {manager ? row((stopped?"管理已停止":"当前管理")+" · "+title(manager),
-        [version && "v"+version,stopped?"重新核对后恢复":host?.supervision?.next_action || host?.watch?.next || "查看计划规则"].filter(Boolean).join(" · "),manager) :
+        [version && "v"+version,stopped?"重新核对后恢复":host?planPresentation(host).detail:"查看计划规则"].filter(Boolean).join(" · "),manager) :
         !linked.length && row("未托管",pending?"成交后可以加入计划":"仅保留券商订单设置")}
       {Array.from(previous,id=>row("曾管理 · "+title(id),"",id))}
       {linked.map(plan=>{
         const conflict=Object.hasOwn(plan.broker_review?.protection_conflicts||{},order.ticket);
         const state=plan.watch?.protection_status;
         const protection=conflict?"券商保护待核对":state==="done"?"计划保护已确认":state==="sent"?"计划保护等待券商确认":state==="no_improvement"?"保留现有止损":"保护状态见计划详情";
-        return row("关联计划 · "+plan.spec.title,"OMS 下一步 · "+(plan.supervision?.next_action || plan.watch?.next || planPresentation(plan).detail)+"\n计划保护 · "+protection,plan.id);
+        return row("关联计划 · "+plan.spec.title,"OMS 下一步 · "+(planPresentation(plan).detail)+"\n计划保护 · "+protection,plan.id);
       })}
       {manager && !pending && <div className="ticket-manage-actions">
         {canEdit && <button disabled={disabled} onClick={()=>edit(manager)}>调整规则</button>}

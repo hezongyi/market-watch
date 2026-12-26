@@ -6,7 +6,7 @@ import { ruleAction, ruleCondition, ruleQuery, waitingRules } from "./PlanOvervi
 import { actions, eventLabels, phases, type Plan, type RuleFact, type Step, type TradingEvent } from "./trading";
 
 const controls: Record<string, string> = {
-  activate: "已启用值守", pause_entries: "已暂停新增入场", stop_management: "已停止动态管理",
+  activate: "已启用值守", pause_entries: "入场已暂停", stop_management: "管理已停止",
 };
 
 const scaleStates: Record<string, string> = {
@@ -43,7 +43,7 @@ function eventLabel(event: TradingEvent, plan: Plan) {
 const reasons:Record<string,string>={
   REDUCTION_PRIORITY:"减仓优先，本次不再加仓",CLOSE_PRIORITY:"清仓优先，跳过重复动作",
   GROUP_EXIT_PRIORITY:"整组退出优先",MANUAL_REDUCTION:"已按手工减仓更新余量，冲突规则停用",
-  verified_flat:"券商已确认全部平仓",QUOTE_STALE:"报价已过期，等待新报价",
+  verified_flat:"券商已确认全部平仓",QUOTE_STALE:"等待有效报价",
   RESULT_UNKNOWN:"回执待核对，请勿重复提交",ALREADY_PROTECTED:"已有止损提供同等或更强保护",
 };
 

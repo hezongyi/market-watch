@@ -350,6 +350,12 @@ jobs:
           timeout 2m node tests/mobile-light-chart-stream.browser.cjs
           timeout 2m node tests/mobile-light-chart-resume.browser.cjs
 
+      - name: Plan status labels and contextual help
+        working-directory: web
+        run: |
+          node tests/mobile-plan-presentation.cjs
+          timeout 4m env MOBILE_PLAN_STATUS=1 node tests/mobile-trading.browser.cjs
+
       - name: Mobile trading browser acceptance
         working-directory: web
         run: timeout 15m node tests/mobile-trading.browser.cjs

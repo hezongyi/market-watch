@@ -1,3 +1,4 @@
+import {ruleLabels} from "./planStatus";
 import { useState, type CSSProperties } from "react";
 import { CircleCheck, Clock3, BookOpen, ChevronRight, History, LogIn, LogOut, Layers, ShieldCheck } from "lucide-react";
 import { Button } from "../components/ui/button";
@@ -16,8 +17,9 @@ import "./plan-overview.css";
 const modules = [
   ["entry","入场",LogIn],["protection","保护",ShieldCheck],["add","加仓",Layers],["exit","平仓",LogOut],
 ] as const;
-const labels:Record<string,string> = {...phases,completed:"已完成",waiting:"等待中",paused:"已暂停",
-  queued:"排队中",skipped:"仓位已平 · 未触发",deferred:"等待前置",stale:"报价过期",unverified:"待核对",interrupted:"已中断"};
+const labels:Record<string,string> = {...phases,...ruleLabels,
+  queued:"执行中",accepted:"执行中",dispatched:"等待回执",executing:"等待回执",
+  unknown:"待核对",stale:"等待有效报价"};
 function status(rule:RuleFact) {
   if(rule.quantity_issue)return "手数待核对";
   if(rule.reason==="MANUAL_REDUCTION")return "手工减仓已停用";
@@ -158,7 +160,7 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
   const reveal=(r:RuleFact)=>navigate("rule", ruleQuery(r));
   return <div className="oms-overview">
     {!rulesOnly && <section className="hero" aria-label="计划状态">
-      {plan.state==="paused_entries" && <div className="pause-note">已暂停新增入场 · 已有持仓的管理规则继续有效</div>}
+      {plan.state==="paused_entries" && <div className="pause-note">入场已暂停 · 已有持仓的管理规则继续有效</div>}
       {onAdd ? <div className="focus">
         <span className="spread"><span className="trade-gain">入场已完成</span><small>MT4 已确认</small></span>
         <strong className="focusTitle">仅券商止损</strong>

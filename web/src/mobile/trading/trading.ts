@@ -78,6 +78,7 @@ export type ManualImpact = {impact_digest?:string;manual_impacts?:{step_id:strin
 type EntrySummary = {text:string; basis:string; side:string; symbol:string; timeframe?:string|null; trigger:string; deadline?:number|null};
 type AllocationAmounts = { baseline:string; confirmed:string; pending:string; remaining:string; other_closed:string; verified:boolean };
 export type Workflow = {
+  transfer_targets?:string[]; outcome_code?:string|null; position_conflict?:boolean; managing?:boolean; active_version?:number|null;freshness?:"fresh"|"stale";
   quality?:{reason:string;message:string;requires_review:boolean;checked_at?:number|null;next_check?:number|null;bar_start?:number|null;repair?:string|null};
   actions?:{action:string;available:boolean;reason:string;resolution:string;target:string}[];
   control_seq:number;controls_enabled:boolean;entry_cancelled:boolean;add_control?:string;add_rules?:Record<string,string>;phase:string; group:"processing"|"watching"|"ended"; primary_action:string; running:boolean;
@@ -167,7 +168,6 @@ export function accountMode(account: Account) {
   return account.identity.environment === "live" ? "实盘" : "模拟";
 }
 
-export const planPhases: Record<string, string> = { released:"已解除托管", transferred:"已转交", completed: "已完成", draft: "草稿", approved: "已批准", active: "管理中", paused_entries: "已暂停新增", expiring: "到期处理中", expired: "已到期", stopped: "管理已停止", archived: "已归档" };
 export const blockerLabels: Record<string, string> = { RESULT_UNKNOWN: "存在未知结果，请用 MT4 核对", ACCOUNT_DISABLED: "账户尚未启用", BRIDGE_OFFLINE: "桥接离线", SNAPSHOT_STALE: "账户状态已过期", EA_ONLINE: "EA 离线", BROKER_ONLINE: "券商离线", TRADING_ALLOWED: "终端交易许可关闭", COMPLETE: "账户遍历不完整", SNAPSHOT_ERRORS: "终端读取异常", DEMO_ONLY: "仅允许模拟账户" };
 export const eventLabels: Record<string, string> = { scale_updated:"加仓状态更新", scale_fill_extended:"加仓成交量已核实", position_closed_by_broker:"券商已确认全部平仓", group_exit_started:"整组退出已开始", rule_skipped:"已跳过冲突动作", management_released:"已解除托管", position_received:"已接管持仓", position_transferred:"持仓已转交", handoff_completed:"交接完成", plan_applied: "已批准并应用修改", plan_completed: "计划已完成", capture_protected: "保护止损已确认", capture_protection_noop: "保留原止损", equity_reference_changed: "年度回撤基准已更新", equity_entries_paused: "年度回撤触线，已暂停开仓", equity_entries_resumed: "已手动恢复开仓", plan_reactivated: "计划重新激活", execution_enabled: "账户交易已开启", execution_disabled: "账户交易已关闭", entry_skipped: "手数不足，已跳过入场", broker_exit_observed: "已见平仓记录，余量待核对", protection_changed: "券商保护异常，已暂停新增风险", broker_entry_filled: "挂单已成交", broker_ticket_closed: "券商历史已平仓", broker_partial_exit: "券商历史分批平仓", broker_order_cancelled: "券商历史挂单已撤销", command_accepted: "指令已受理", command_dispatched: "指令已发送", command_unknown: "交易结果未知", command_succeeded: "券商已确认", command_rejected: "交易已拒绝", command_expired: "指令已过期", bridge_receipt: "终端回报", management_blocked: "管理已停止", management_triggered: "管理条件触发", plan_saved: "计划已保存", plan_approved: "计划已批准", plan_control: "计划控制", plan_expired: "计划已到期", plan_archived: "计划已归档", expiry_cancel_skipped: "到期核对：入场已非挂单" };
 export const phases: Record<string, string> = { accepted: "已受理", dispatched: "已发送，等待终端", executing: "终端处理中",
@@ -438,29 +438,6 @@ export const trading = {
       `/trading/plans?account_id=${encodeURIComponent(account_id)}&plan_offset=${offset}`, undefined, signal),
   events: (account_id: string, signal?: AbortSignal, before?: string) => api<{ items: TradingEvent[]; next_cursor: string | null }>(`/trading/events?account_id=${encodeURIComponent(account_id)}${before ? `&before=${encodeURIComponent(before)}` : ""}`, undefined, signal),
 };
-
-export function watchPhase(plan: Plan) {
-  const status = plan.supervision?.status;
-  if (status === "interrupted") return "值守中断";
-  if (status === "waiting") return plan.supervision?.reason === "EXECUTION_NOT_READY" ? "等待执行" : "等待条件";
-  if (status === "unknown") return "回执待核对";
-  if (status === "pending") return "等待回执";
-  if (status === "watching" && !plan.watch) return "值守中";
-  const watch = plan.watch;
-  if (!watch || !["active", "paused_entries", "expiring"].includes(plan.state)) return planPhases[plan.state] || plan.state;
-  if (watch.waiting_for === "RESULT_UNKNOWN") return "回执待核对";
-  if (watch.waiting_for) return "等待恢复";
-  if (watch.status === "needs_review") return "需要核对";
-  if (watch.status === "canceling") return "等待撤单确认";
-  if (watch.protection_status === "sent") return "等待保护确认";
-  if (watch.protection_status === "done") return "保护已确认";
-  if (watch.protection_status === "no_improvement") return "持仓中 · 保留原止损";
-  if (watch.status === "managing") return "持仓托管中";
-  if (watch.filled) return "等待突破柱收盘";
-  if (plan.state === "paused_entries") return "已暂停入场";
-  const phases: Record<string, string> = { pending: "已挂单", entry_sent: "等待券商确认", updating: "更新挂单中", market_catchup: "核对补入条件" };
-  return phases[watch.status || ""] || "值守中";
-}
 
 export type ReleaseReview = {
   version:number; digest:string; review_digest:string;
