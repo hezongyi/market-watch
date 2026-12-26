@@ -65,6 +65,8 @@ def binding(db, acct, symbol):
     profile = inst.calendar_profile if inst else None
     if not profile or profile.get("revision") != target.identity.get("calendar_version"):
         return None
+    if "shadow" in profile["revision"].lower():
+        return None
     verify_session_identity(profile, target.identity)
     calendar = calendar_from(rev.rules["aggregation_calendar"], profile, explicit=True)
     return rev, calendar, closures_from(profile), digest(profile)
@@ -125,14 +127,19 @@ def context(db, acct, symbol, at):
     close, start, end = bounds
     snap = acct.snapshot
     quote = snap.get("quotes", {}).get(symbol)
-    if not quote or not quote.get("observed_at"):
-        quote = snap.get("last_verified_quotes", {}).get(symbol)
+    # A stale terminal row must not hide the last trusted two-sided observation.
+    retained = snap.get("last_verified_quotes", {}).get(symbol)
+    quote = max(
+        (
+            q
+            for q in (quote, retained)
+            if q and close - 15 * MIN <= q["observed_at"] < close and D(q["ask"]) >= D(q["bid"]) > 0
+        ),
+        key=lambda q: q["observed_at"],
+        default=None,
+    )
     ref = None
-    if (
-        quote
-        and close - 15 * MIN <= quote["observed_at"] < close
-        and D(quote["ask"]) >= D(quote["bid"]) > 0
-    ):
+    if quote:
         ref = dict(source="mt4", bid=quote["bid"], ask=quote["ask"], at=quote["observed_at"])
     if not ref:
         try:

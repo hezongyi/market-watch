@@ -87,11 +87,21 @@ def replay(p, previous, tape, at, spread, captured_at=None):
     ):
         state.update(terminal="review", reason="OPENING_INCOMPLETE")
         return state
+    if cursor is not None and cursor > base and state.get("tail"):
+        stamp, bid, ask = tape["ticks"][cursor - base - 1]
+        if state["tail"] != [stamp, fmt(D(bid)), fmt(D(ask))]:
+            state.update(terminal="review", reason="OPENING_INCOMPLETE")
+            return state
     for stamp, bid, ask in tape["ticks"][0 if cursor is None else cursor - base :]:
-        if stamp > at or stamp < state.get("stamp", 0):
+        if (
+            stamp > at
+            or stamp < state.get("stamp", tape["since"])
+            or (captured_at and stamp > captured_at)
+        ):
             state.update(terminal="review", reason="OPENING_INCOMPLETE")
             break
         state["stamp"] = stamp
+        state["tail"] = [stamp, fmt(D(bid)), fmt(D(ask))]
         observe(p, state, stamp, D(bid), D(ask), spread)
     state.update(cursor=seq, epoch=tape["epoch"])
     if at >= p["window"] and not state.get("terminal"):
@@ -179,6 +189,15 @@ def reprice(p, state, intent, q):
     return terms
 
 
+def same_partition(p, reference, execution):
+    """Touch, last permitted chase price and invalidation must agree on both feeds."""
+    levels = {D(p["price"]), D(p["limit"])}
+    for key in ("retest", "boundary"):
+        if p.get(key):
+            levels.add(D(p[key]))
+    return all(reference.compare(level) == execution.compare(level) for level in levels)
+
+
 def prepare(db, acct, plan, spec, prep, at):
     from .entry_session import require_pending
     from .entry_signal import check_pending_side
@@ -234,7 +253,7 @@ def prepare(db, acct, plan, spec, prep, at):
             or ref["observed_at"] < p["start"]
             or (
                 abs(D(ref[side]) - q) > D(step.intent.max_deviation)
-                or (D(ref[side]) - D(p["price"])) * (q - D(p["price"])) < 0
+                or not same_partition(p, D(ref[side]), q)
             )
         ):
             fail("OPENING_WAIT", "等待自建行情和券商报价一致")

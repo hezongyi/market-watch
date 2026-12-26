@@ -119,6 +119,9 @@ def test_ordering_and_window():
     t = tape([-1, -1])
     state = engine.replay(p, {}, t, START + 50, SPREAD)
     assert engine.replay(p, state, t, START + 51, SPREAD) == state
+    for altered in [tape([-1, 26]), tape([-1, 26, -1])]:
+        assert engine.replay(p, state, altered, START + 51, SPREAD)["terminal"] == "review"
+    assert engine.replay(p, {}, t, START + 51, SPREAD, START)["terminal"] == "review"
     assert engine.replay(p, state, t, p["window"], SPREAD)["terminal"] == "review"
     full = tape([-1, -1], offset=2)
     full["ticks"][-1][0] = p["window"] - 1
@@ -171,10 +174,12 @@ def test_rounded_thresholds():
         ([-20, -15], "sell_stop"),
         ([4, 5], "sell"),
         ([14, 15], "sell_limit"),
+        ([-20, -15, 14, 15], "sell_limit"),
+        ([-20, -15, 4, 5], "sell"),
         ([26, 27], "expired"),
     ],
 )
-def test_approved_opening_dispatch(database, account_id, monkeypatch, prices, expected):
+def test_approved_opening_dispatch(database, account_id, monkeypatch, prices, expected, tmp_path):
     at = now_ms()
     start = at + 10000
     ref = dict(source="mt4", bid="1.07000", ask="1.07010", at=at - 3600000)
@@ -242,7 +247,7 @@ def test_approved_opening_dispatch(database, account_id, monkeypatch, prices, ex
         assert not db.scalar(select(m.Command))
         for mod in [bridge, management, service, entry_preparation]:
             monkeypatch.setattr(mod, "now_ms", lambda: start + 10)
-        t = tape(prices)
+        t = tape(prices[:2])
         t["since"] = at
         for item in t["ticks"]:
             item[0] += start - START
@@ -261,11 +266,86 @@ def test_approved_opening_dispatch(database, account_id, monkeypatch, prices, ex
             return
         cmd = db.scalar(select(m.Command))
         assert cmd, [(e.kind, e.payload) for e in db.scalars(select(m.Event))]
+        if len(prices) > 2:
+            assert cmd.payload["order_type"] == "sell_stop"
+            t = tape(prices)
+            t["since"] = at
+            for item in t["ticks"]:
+                item[0] += start - START
+            last, bid, ask = t["ticks"][-1]
+            acct.snapshot = {
+                **acct.snapshot,
+                "opening_tapes": {"EURUSD": t},
+                "captured_at": last,
+                "quotes": {
+                    "EURUSD": dict(bid=bid, ask=ask, observed_at=last, broker_time="native")
+                },
+            }
+            acct.observed_at = last
+            db.flush()
+            db.expire_all()
         frame = bridge.dispatch(db, acct, acct.generation)
         assert frame, cmd.result
         assert frame["payload"]["order_type"] == expected
-        assert frame["opening_guard"]["cursor"] == 2
+        assert frame["opening_guard"]["cursor"] == len(prices)
         assert not bridge.dispatch(db, acct, acct.generation)
+
+        if expected != "sell_limit":
+            return
+        from test_trading_commands import snapshot
+
+        from adapters.mt4.agent.mock import MockTerminal
+
+        terminal = MockTerminal(tmp_path / "opening.db", snapshot().model_dump())
+        try:
+            receipt = s.Receipt.model_validate(terminal.execute(frame))
+            bridge.receipt(db, acct, 1, receipt)
+            bridge.receipt(db, acct, 1, receipt)
+            assert cmd.state == "succeeded", cmd.result
+            snap = terminal.snapshot()
+        finally:
+            terminal.close()
+
+        def publish():
+            snap.update(
+                sequence=acct.sequence + 1,
+                captured_at=start + 10,
+                opening_agent_v2=True,
+                opening_tapes={"EURUSD": t},
+                quotes=acct.snapshot["quotes"],
+            )
+            bridge.sync(db, acct, 1, s.Snapshot.model_validate(snap))
+            db.flush()
+
+        publish()
+        management.tick(db, acct)
+        view = service.plan_view(db, plan)
+        assert view["watch"]["expires_at"] == frame["payload"]["pending_until"]
+        assert "等待回踩成交" in view["watch"]["next"]
+        assert "Sell Limit" in view["watch"]["next"]
+        t["ticks"].append([start + 5, "1.06440", "1.06450"])
+        t["sequence"] += 1
+        publish()
+        management.tick(db, acct)
+        cancel = bridge.dispatch(db, acct, 1)
+        assert cancel and cancel["payload"]["action"] == "cancel"
+        rejection = s.Receipt(
+            command_id=cancel["command_id"],
+            state="rejected",
+            evidence={"reason": "ticket already filled"},
+        )
+        bridge.receipt(db, acct, 1, rejection)
+        bridge.receipt(db, acct, 1, rejection)
+        snap["orders"][0].update(status="position", order_type="sell", open_price="1.06600")
+        publish()
+        management.tick(db, acct)
+        pos = db.scalar(select(m.Position))
+        assert pos and pos.ticket == cmd.id
+        assert D(pos.anchor["open_price"]) == D("1.066")
+        assert D(pos.anchor.get("risk_sl", pos.anchor["sl"])) - D(pos.anchor["open_price"]) == D(
+            ".006"
+        )
+        assert len([c for c in db.scalars(select(m.Command)) if c.payload["action"] == "open"]) == 1
 
 
 def test_calendar_weekend_and_dst():
@@ -302,6 +382,20 @@ def test_calendar_weekend_and_dst():
         ms("2026-03-09T21:00"),
     )
     assert policy.interval(calendar, (), ms("2026-03-09T10:00")) is None
+    from alerts.calendar_profile import Closure
+
+    holiday = Closure(
+        reason="fixture",
+        source="https://example.org/synthetic",
+        start=datetime.fromisoformat("2026-12-24T19:00+00:00"),
+        end=datetime.fromisoformat("2026-12-27T23:00+00:00"),
+    )
+    assert policy.interval(calendar, (holiday,), ms("2026-12-25T12:00")) == (
+        ms("2026-12-24T19:00"),
+        ms("2026-12-27T23:00"),
+        ms("2026-12-28T22:00"),
+    )
+    assert policy.interval(calendar, (), ms("2027-01-02T12:00")) is None
 
 
 def test_wide_spread_waits_and_does_not_erase_boundary():
@@ -427,3 +521,22 @@ def test_neighbouring_parameters(distance, maximum, minutes):
         t["ticks"][1][0] = p["window"]
         state = engine.replay(p, {}, t, p["window"], SPREAD, p["window"])
         assert state.get("terminal") in {"skip", "review"}
+
+
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_sources_must_agree_at_each_transition(direction):
+    tick = D("0.00001")
+    for choice, stop in (
+        (COMBO, True),
+        (dict(strategy="improve", distance="0.2"), False),
+        (dict(strategy="retest", maximum="0.5"), True),
+    ):
+        p, _ = sample(direction, choice, stop)
+        for name in ("price", "limit", "boundary", "retest"):
+            if not p.get(name):
+                continue
+            level = D(p[name])
+            assert engine.same_partition(p, level, level)
+            assert not engine.same_partition(p, level - tick, level + tick)
+            assert not engine.same_partition(p, level, level + tick)
+            assert engine.same_partition(p, level + tick, level + 2 * tick)

@@ -9,7 +9,8 @@ from .domain import FRESH_MS, fail
 
 
 def closed(db, acct, step, at):
-    from .market_binding import selected
+    from ..market_contracts import DatasetIdentity
+    from .market_binding import belongs, selected
 
     symbol = step.intent.symbol
     binding = step.condition.signal or step.condition.capture
@@ -23,6 +24,8 @@ def closed(db, acct, step, at):
         target = db.get(MarketDataset, mapping.target_dataset_id) if mapping else None
         if not target or target.identity["source"] != "mt4":
             return False
+        if not belongs(acct.id, acct.identity, symbol, DatasetIdentity.model_validate(target.identity)):
+            return False
     else:
         pair = selected(db, acct, symbol, ready=False)
         if not pair:
@@ -31,6 +34,8 @@ def closed(db, acct, step, at):
     inst = db.get(Instrument, target.instrument_id)
     profile = inst.calendar_profile if inst else None
     if not profile or profile.get("revision") != target.identity.get("calendar_version"):
+        return False
+    if "shadow" in profile["revision"].lower():
         return False
     try:
         verify_session_identity(profile, target.identity)
