@@ -287,6 +287,12 @@ def observe(db, acct, plan, spec, step, started, at):
         _state(db, plan, step, {"cursor": cursor, "input_waiting": None, "frozen_trigger": signal,
                                  "next_check": capture_period(at, source.timeframe, source.calendar)[1]})
         db.flush()
+    if signal and step.initial_stop_v1 and not evidence.get("frozen_stop") and at<signal["execution_deadline"]:
+        from .candle_stop import resolve_entry
+        try:
+            resolve_entry(db,acct,plan,step,at,signal)
+        except CapabilityError as error:
+            _state(db,plan,step,{"input_waiting":error.code})
     if signal and at >= signal["execution_deadline"]:
         if source.quality:
             _state(db,plan,step,dict(quality_reason="ENTRY_WINDOW_MISSED",quality_review=False,next_check=None,checked_at=at))
@@ -393,6 +399,10 @@ def observe_capture_close(db, acct, plan, spec, step, started, at, state):
         sample = candle_capture_bar(db, source, left, at=at)
         signal = freeze(sample["bar"], levels["entry"], direction, sample["atr"],
                         started=started, cutoff=spec.entry_deadline, window_ms=300000)
+        if signal and (step.initial_stop_v1 or step.capture_fixed_sl):
+            from .candle_stop import for_step
+            root=for_step(db,acct,step,at,signal_at=end)
+            levels.update(initial_sl=root["sl"],stop_evidence=root)
         from .market_decisions import close_result
         close_result(db, acct, plan, step, source, at, min(spec.entry_deadline, end + 300000),
                      sample, levels["entry"], signal, reference_start=prior["bar"]["start"],

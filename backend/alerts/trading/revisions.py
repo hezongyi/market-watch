@@ -463,6 +463,11 @@ def apply(db, acct, plan, q):
                 version=plan.version, command_id=item["command_id"], evidence=evidence))
     from .protection import inherit_progress
     inherit_progress(db, plan, spec, (plan.id, plan.approved_version))
+    from .entry_preparation import check_stop_account, uses_stop
+    check_stop_account(acct,spec)
+    if uses_stop(spec):
+        from .workflow_actions import require_format
+        require_format(db,8)
     revision.approved_at = at
     plan.approved_version = plan.version
     from .workflow_actions import advance_if_tracked
@@ -477,7 +482,7 @@ def apply(db, acct, plan, q):
 def bind_run(db, acct, plan, step, cmd, evidence):
     if step.module=="entry":
         ordinal = 1
-        if step.condition.capture:
+        if step.condition.capture or step.initial_stop_v1:
             from sqlalchemy import func
             ordinal += db.scalar(select(func.max(m.RuleRun.ordinal)).where(m.RuleRun.account_id == acct.id,
                 m.RuleRun.rule_id == step.rule_id, m.RuleRun.target_id == plan.id)) or 0
@@ -521,8 +526,8 @@ def verify_run(db, acct, cmd):
                 if cmd.step_id == "entry-cancel-remainder" and not spec.split_entry:
                     fail("MANAGEMENT_CONFLICT", "没有获批的拆票余量")
                 opening = spec.steps[int(cmd.step_id == "entry-cancel-remainder")]
-                entry = db.scalar(select(m.Command).where(m.Command.plan_id == cmd.plan_id,
-                    m.Command.version == cmd.version, m.Command.step_id == opening.id))
+                from .order_target import entry_command
+                entry = entry_command(db,cmd.plan_id,cmd.version,opening.id)
                 if (entry and entry.state == "succeeded"
                         and ((entry.result or {}).get("order") or {}).get("ticket") == cmd.payload.get("ticket")):
                     return

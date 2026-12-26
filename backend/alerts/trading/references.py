@@ -12,7 +12,11 @@ def bindings(spec):
     if opening := (spec.get("opening_policy_v3") or spec.get("opening_policy_v2")):
         yield opening["source"]
     for step in spec["steps"]:
+        if step.get("stop_source"):
+            yield {**step["stop_source"],"timeframe": step["initial_stop_v1"]["timeframe"]}
         condition = step.get("condition") or {}
+        if (condition.get("scale") or {}).get("initial_stop_v1") and condition.get("market"):
+            yield {**condition["market"],"timeframe": condition["scale"]["initial_stop_v1"]["timeframe"]}
         candle = (condition.get("managed_exit") or {}).get("candle")
         if candle:
             yield candle

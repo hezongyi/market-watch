@@ -307,6 +307,19 @@ def observe(db, acct, plan, spec, step, state, at, cache):
         bars(db, step, "repeat", policy.repeat, state, at, tick, cache)
     candidate = sig.choose(state, step, at, spec.add_deadline)
     if candidate:
+        if policy.initial_stop_v1:
+            from .candle_stop import for_step
+            locked = candidate["kind"]=="market"
+            slot=state[candidate["mode"]]
+            root=slot.get("frozen_stop") if locked else None
+            if not root:
+                close=locked and (candidate["mode"]!="once" or policy.once.confirmation!="intrabar")
+                root=for_step(db,acct,step,at,signal_at=candidate["at"] if close else None)
+                if locked:
+                    slot["frozen_stop"]=root
+            candidate=dict(candidate,target=dict(candidate["target"],sl=root["sl"]),stop_evidence=root)
+            if state.get("pending") and D(state["pending"]["sl"])!=D(root["sl"]):
+                state.setdefault("cancel","RESIZE")
         state["candidate"] = candidate
         state["status"] = "ready"
     elif state.get("pending"):
@@ -666,6 +679,16 @@ def validate(db, acct, plan, spec, step, state, request, payload, at):
 
     check_approval(db, spec.model_dump())
     check_pending_window(acct.identity, payload, at)
+    if step.condition.scale.initial_stop_v1:
+        from .candle_stop import check_distance, for_step
+        if "resize_cursor" in request:
+            from .candle_pending import verify_gap
+            if request["kind"]=="market":
+                fail("CAPTURE_EVIDENCE_GAP","撤换过程中触发，需核对加仓")
+            verify_gap(acct,payload,request["resize_cursor"],at)
+        if request["kind"]!="market" and D(for_step(db,acct,step,at)["sl"])!=D(payload["sl"]):
+            fail("PROTECTION_DISTANCE","加仓参考止损已变化")
+        check_distance(step.condition.scale.initial_stop_v1,{**base(step),"order_type":step.intent.order_type,**payload},contract(acct,step.intent))
     if plan.state != "active" or state.get("stopped") or state.get("paused") or state.get("cancel"):
         fail("ENTRIES_PAUSED", "加仓已停止")
     if at >= min(spec.add_deadline, request["deadline"]):
@@ -792,6 +815,11 @@ def validate(db, acct, plan, spec, step, state, request, payload, at):
         * usd_tick_value(acct, rule, at)
         / D(rule["tick_size"])
     )
+    if policy.initial_stop_v1:
+        from .opening_policy import commission_rate, fee_usd
+        loss+=fee_usd(acct,{"fee_per_lot":commission_rate(acct,intent.symbol)},lots,at)
+        if D(rule["margin_per_lot"])<=0 or D(acct.snapshot["free_margin"])<lots*D(rule["margin_per_lot"]):
+            fail("MARGIN_LIMIT","加仓可用保证金不足")
     if loss <= 0 or loss > D(intent.max_loss_usd):
         fail("RISK_LIMIT", "加仓风险超出单笔授权")
     if loss + grouped > D(spec.group_budget_usd) or loss + total > D(spec.max_account_risk_usd):
@@ -915,6 +943,8 @@ def collect(db, acct, plans, at):
             except CapabilityError as error:
                 state["reason"] = error.code
                 state["status"] = "waiting" if error.code in WAIT else "needs_review"
+                if step.condition.scale.initial_stop_v1 and state.get("pending") and error.code in {"ANALYSIS_INPUT_PENDING","SOURCE_BINDING_CHANGED","QUOTE_STALE"}:
+                    state.setdefault("cancel","RESIZE")
                 if error.code in {"POSITION_CLOSED", "MANAGEMENT_CONFLICT"}:
                     sig.stop(state, error.code, at)
                     if state.get("pending"):
@@ -953,6 +983,9 @@ def issue(db, acct, plan, spec, step, state, at):
     if pending and cancel:
         payload.update(action="cancel")
         request = dict(state["request"], cancel=cancel)
+        if step.condition.scale.initial_stop_v1 and cancel=="RESIZE":
+            from .candle_pending import cursor
+            state["resize_cursor"]=cursor(acct,step.intent.symbol)
         deadline = at + 30000
     else:
         if not candidate or cancel or state.get("reason") or plan.state != "active":
@@ -999,6 +1032,8 @@ def issue(db, acct, plan, spec, step, state, at):
                 payload["pending_until"] = deadline
                 request["deadline"] = deadline
             payload.update(action="open", price=price, sl=sl, order_type=order_type, lots=lots)
+        if "resize_cursor" in state:
+            request["resize_cursor"]=state["resize_cursor"]
         request["risk"] = validate(db, acct, plan, spec, step, state, request, payload, at)
     seq = state.get("seq", 0) + 1
     key = (
@@ -1035,6 +1070,7 @@ def issue(db, acct, plan, spec, step, state, at):
     )
     if not pending:
         state["opening"] = cmd.id
+        state.pop("resize_cursor",None)
     return cmd
 
 

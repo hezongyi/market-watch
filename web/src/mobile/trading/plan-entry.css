@@ -58,6 +58,8 @@
   padding: 3px;
   gap: 3px;
 }
+.mobile-trading .entry-segment.candle-shift { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); min-width:0; }
+.mobile-trading .candle-shift [data-slot="toggle-group-item"] {padding-inline:0;min-width:0;}
 .plan-entry-page .entry-side {
   background: var(--surface);
   border: 1px solid var(--line);

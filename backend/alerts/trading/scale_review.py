@@ -328,6 +328,13 @@ def estimate(db, acct, q):
             D(policy.fraction),
             policy.fixed_sl,
         )
+        if policy.initial_stop_v1:
+            from .candle_stop import for_step
+            target=None
+            root=for_step(db,acct,step,at,preview=True)
+            result["stop_evidence"]=root
+            target=levels(bar,data["atr14"],d,policy.daily if scenario=="daily" else "breakout",
+                          tick,D(policy.offset) if scenario=="daily" else D(".3"),D(policy.fraction),root["sl"])
         result["reference"] = target
     except CapabilityError as exc:
         result["source_issue"] = exc.code

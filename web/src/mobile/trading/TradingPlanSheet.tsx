@@ -1,3 +1,4 @@
+import {stopText} from "./CandleStopFields";
 import { openingSummary } from "./opening";
 import {useStatusExplanation} from "./PlanStatusHelp";
 import {historyLabel} from "./planStatus";
@@ -129,12 +130,12 @@ export function PlanSummary({ spec, remaining, showTitle = true }: { spec: Spec;
         {step.condition?.signal?.quality?.policy==="unverified" ? <div><dt>参考价</dt><dd>待核验</dd></div> : step.intent.price != null && <div><dt>价格 / 市价参考</dt><dd>{step.intent.price}</dd></div>}
         {step.condition?.capture ? <>
           <div><dt>{step.condition.capture.trigger==="close"?"收盘确认":"滚动挂单"}</dt><dd>{step.condition.capture.timeframe} {step.intent.order_type==="buy_stop"?"前高 +":"前低 −"} 0.3 ATR14</dd></div>
-          <div><dt>初始止损</dt><dd>{step.intent.order_type==="buy_stop"?"前低 −":"前高 +"} 0.3 × ATR14</dd></div>
+          <div><dt>初始止损</dt><dd>{step.initial_stop_v1?stopText(step.initial_stop_v1,step.intent.order_type==="buy_stop"):step.capture_fixed_sl??(step.intent.order_type==="buy_stop"?"前低 − 0.3 × ATR14":"前高 + 0.3 × ATR14")}</dd></div>
           <div><dt>最大追入</dt><dd>{step.condition.capture.max_chase_atr} × ATR14</dd></div>
           <div><dt>保护一次</dt><dd>{spec.schema_version===2 && !step.condition.capture.protect_fill?"未启用":step.intent.order_type==="buy_stop"?"成交柱低点 − 0.3 ATR14（只收紧）":"成交柱高点 + 0.3 ATR14（只收紧）"}</dd></div>
           <div><dt>止盈</dt><dd>{step.intent.tp || "未设置"}</dd></div>
           <div><dt>日界线</dt><dd>{step.condition.capture.calendar === "ny17" ? "纽约 17:00" : "UTC 00:00"}</dd></div>
-        </> : !step.intent.position_step && <div><dt>止损 / 止盈</dt><dd>{step.intent.sl === "0" ? "清除" : step.intent.sl ?? "保持"} / {step.intent.tp === "0" ? "清除" : step.intent.tp ?? (step.intent.action === "open" ? "未设置" : "保持")}</dd></div>}
+        </> : !step.intent.position_step && <div><dt>止损 / 止盈</dt><dd>{step.initial_stop_v1?stopText(step.initial_stop_v1,!!step.intent.order_type?.startsWith("buy")):step.intent.sl === "0" ? "清除" : step.intent.sl ?? "保持"} / {step.intent.tp === "0" ? "清除" : step.intent.tp ?? (step.intent.action === "open" ? "未设置" : "保持")}</dd></div>}
 
         <div><dt>单步风险上限</dt><dd>{step.intent.max_loss_usd} USD</dd></div>
         {!step.condition?.capture && !step.condition?.signal && <div><dt>触发</dt><dd>{conditionText(step)}</dd></div>}
@@ -176,7 +177,7 @@ function PlanReviewFacts({ spec }: { spec: Spec }) {
       [type, conditionText(entry), intent.price && `参考价 ${price(intent.price)}`].filter(Boolean).join(" · ")}</dd></div>}
     {(spec.opening_policy_v3??spec.opening_policy_v2) && <div><dt>开市策略</dt><dd>{openingSummary((spec.opening_policy_v3??spec.opening_policy_v2)!)}</dd></div>}
     {spec.attached && <div><dt>接管持仓</dt><dd>{spec.attached.symbol} · #{spec.attached.ticket}</dd></div>}
-    {intent && (capture || intent.sl) && <div><dt>初始止损</dt><dd>{capture ? (intent.order_type==="buy_stop"?"前低 − 0.3 × ATR14":"前高 + 0.3 × ATR14") : price(intent.sl)}</dd></div>}
+    {intent && (capture || intent.sl || entry?.initial_stop_v1) && <div><dt>初始止损</dt><dd>{entry?.initial_stop_v1?stopText(entry.initial_stop_v1,!!intent.order_type?.startsWith("buy")):entry?.capture_fixed_sl??(capture ? (intent.order_type==="buy_stop"?"前低 − 0.3 × ATR14":"前高 + 0.3 × ATR14") : price(intent.sl))}</dd></div>}
     {!!management.length && <div><dt>管理动作</dt><dd>{management.join(" · ")}</dd></div>}
     <div><dt>风险上限</dt><dd>{price(spec.max_account_risk_usd)} USD</dd></div>
     <div><dt>{capture || spec.entry_deadline ? "停止新入场" : "有效至"}</dt><dd>{displayTime(spec.entry_deadline || spec.expires_at)}</dd></div>

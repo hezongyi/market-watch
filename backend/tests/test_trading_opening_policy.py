@@ -170,7 +170,7 @@ def test_rounded_thresholds():
 
 
 def opening_ready(
-    database, account_id, monkeypatch, prices, *, competing=False, recovery=False, cutoff=False
+    database, account_id, monkeypatch, prices, *, competing=False, recovery=False, cutoff=False, dynamic=False
 ):
     at = now_ms()
     start = at + 10000
@@ -209,12 +209,22 @@ def opening_ready(
     body["steps"][0]["intent"].update(
         order_type="sell_stop", price="1.06700", sl="1.07200", tp="1.05000"
     )
+    if dynamic:
+        from alerts.trading import candle_stop
+        from test_trading_candle_initial import POLICY
+        entry=body["steps"][0]
+        entry["initial_stop_v1"]=dict(POLICY,shift=1)
+        entry["intent"].pop("sl")
+        entry["intent"]["entry_policy"]="candle_initial_v1"
+        source=s.MarketBinding(composite_id="source",revision_id="rev",calendar="ny17",history_version_id="hist",mapping_id="m")
+        monkeypatch.setattr(candle_stop,"binding",lambda *a,**kw:source)
+        monkeypatch.setattr(candle_stop,"resolve",lambda *args,**kw:dict(sl="1.07200",high="1.07140",low="1.06600",start=1,end=2,as_of=now_ms()))
     with database.begin() as db:
         acct = service.account(db, account_id)
         role = db.get(Preference, runtime_health.key("trading_management"))
         role.value = {
             **role.value,
-            "watermark": {"workflow": 7 if cutoff else 6 if recovery else 5},
+            "watermark": {"workflow": 8 if dynamic else 7 if cutoff else 6 if recovery else 5},
         }
         if recovery:
             from alerts.trading import opening_clock
@@ -312,11 +322,11 @@ def opening_ready(
         ([26, 27], "expired"),
     ],
 )
-@pytest.mark.parametrize("recovery", [False, True])
+@pytest.mark.parametrize("recovery,dynamic", [(False,False),(True,False),(True,True)])
 def test_approved_opening_dispatch(
-    database, account_id, monkeypatch, prices, expected, tmp_path, recovery
+    database, account_id, monkeypatch, prices, expected, tmp_path, recovery,dynamic
 ):
-    pid, at, start, t = opening_ready(database, account_id, monkeypatch, prices, recovery=recovery)
+    pid, at, start, t = opening_ready(database, account_id, monkeypatch, prices, recovery=recovery,dynamic=dynamic)
     with database.begin() as db:
         acct = service.account(db, account_id)
         plan = db.get(m.Plan, pid)

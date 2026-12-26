@@ -50,8 +50,8 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
         return "stop"
     if row and row.evidence.get("confirmed"):
         return None
-    cmd = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
-        m.Command.version == plan.approved_version, m.Command.step_id == entry.id))
+    from .order_target import entry_command
+    cmd = entry_command(db,plan.id,plan.approved_version,entry.id)
     if cmd is None:
         return "wait" if not preparation and entry.intent.order_type not in {"buy", "sell"} else None
     if cmd.state in {"accepted", "dispatched", "executing", "unknown"}:
@@ -108,11 +108,14 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
                 preparation.value = {**preparation.value, "retest_cancel":at}
                 event(db, acct, "opening_retest_invalid", {"ticket":ticket}, plan_id=plan.id)
             cancel_due = True
+    if entry.initial_stop_v1 and row and row.evidence.get("stop_cancel"):
+        from .candle_pending import replace
+        return replace(db,acct,plan,spec,entry,cmd,row.evidence,at,cutoff,cancel_due,preparation)
     live = next((o for o in acct.snapshot.get("orders", []) if o.get("ticket") == ticket), None)
     cancel_step = "entry-cancel-remainder" if leg == 1 else "entry-cancel"
     cancel = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
         m.Command.version == plan.approved_version, m.Command.step_id == cancel_step))
-    if spec.opening_policy and cancel and live and live["status"] == "position":
+    if (entry.initial_stop_v1 or (spec.opening_policy and cancel)) and live and live["status"] == "position":
         from .reconciliation import matches
         if matches(order,live,command_id=cmd.id):
             event(db,acct,"opening_cancel_fill",{"ticket":ticket},plan_id=plan.id,
@@ -160,6 +163,10 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
             return "stop"
         paused = plan.state == "paused_entries" and leg is None and at < cutoff
         if at < cutoff and not cancel_due and not paused:
+            if entry.initial_stop_v1:
+                from .candle_pending import maintain
+                if maintain(db,acct,plan,spec,entry,cmd,live,at):
+                    return "wait"
             _state(db, plan, entry, dict(status="pending_entry", ticket=ticket,
                 order_type=order.get("order_type"), entry=order.get("open_price"),
                 initial_sl=order.get("sl"), lots=order.get("lots"), filled=False,

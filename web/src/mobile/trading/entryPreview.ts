@@ -20,7 +20,7 @@ type Inputs = {
   timeframe: string;
   points: ExitLinePoint[];
   target: string;
-  sl: string;
+  sl: string; overrideStop?:boolean;
   tp: string;
   offset: boolean;
   atrPeriod?: number;
@@ -75,7 +75,7 @@ export function entryPreview(p: Inputs, bars: PlanBar[]) {
   if (capture) {
     const bar = last && side && (p.timeframe !== "M1" || last.complete) ? last : undefined;
     entry = shifted(Number(sign > 0 ? bar?.high : bar?.low), sign, 0.3);
-    stop = shifted(Number(sign > 0 ? bar?.low : bar?.high), -sign, 0.3);
+    if(!p.overrideStop)stop = shifted(Number(sign > 0 ? bar?.low : bar?.high), -sign, 0.3);
   } else if (trend) {
     entry = trendAt(bars, points, bars.length - 1) ?? NaN;
   } else if (mode === "sma20_v1") {

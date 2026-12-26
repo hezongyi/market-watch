@@ -9,7 +9,7 @@ from .opening_policy import binding, fmt
 def crossed_invalid(p, bid, ask):
     d = p["direction"]
     exit_price = bid if d == 1 else ask
-    return d * (exit_price - D(p["sl"])) <= 0 or bool(
+    return (p.get("sl") is not None and d * (exit_price - D(p["sl"])) <= 0) or bool(
         D(p["tp"]) and d * (exit_price - D(p["tp"])) >= 0
     )
 
@@ -384,6 +384,9 @@ def adjust_dispatch(db, acct, plan, spec, prep, cmd, at):
             if state.get("branch") == "retest"
             else spec.bounded(spec.entry_deadline or spec.expires_at)
         )
+    if step.initial_stop_v1:
+        from .candle_stop import resolve_entry
+        payload["sl"]=resolve_entry(db,acct,plan,step,at)["sl"]
     budget = budget_entry(acct, spec, step, payload, at)
     prep.value = {**prep.value, "opening_budget": budget}
     payload["lots"] = budget["lots"]
@@ -414,7 +417,7 @@ def cancel_retest(p, order, snapshot, at):
         return False
     bid, ask = D(quote["bid"]), D(quote["ask"])
     q = ask if p["direction"] == 1 else bid
-    return reached(p, bid, ask, q)
+    return reached({**p,"sl":order["sl"]} if p.get("dynamic_stop") else p, bid, ask, q)
 
 
 def reached(p, bid, ask, q):
@@ -440,6 +443,8 @@ def monitor_retest(db, acct, plan, spec, preparation, cmd, at):
     ):
         return
     p = getattr(spec, "opening_policy_v3", None) or spec.opening_policy_v2
+    if p.get("dynamic_stop"):
+        p={**p,"sl":cmd.payload["sl"]}
     tape = acct.snapshot.get("opening_tapes", {}).get(p["symbol"])
     from .broker_sessions import exceptions, status
 
@@ -514,7 +519,7 @@ def fill_violation(policy, payload, price):
     actual = D(price)
     if payload["order_type"].endswith("_limit") and d * (actual - D(payload["price"])) > 0:
         return "opening_price_outside_approved_limit"
-    risk = d * (actual - D(policy["sl"]))
+    risk = d * (actual - D(payload["sl"] if policy.get("dynamic_stop") else policy["sl"]))
     if risk <= 0:
         return "opening_invalid_stop_direction"
     reward = d * (D(policy["tp"]) - actual)

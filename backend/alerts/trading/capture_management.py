@@ -112,6 +112,10 @@ def observe_prepared(db, acct, plan, spec, step, started_at, at):
             row.evidence = state
             return
         sample = capture_sample(step, contract(acct, step.intent), candle_capture_sample(db, binding, at=at))
+        if step.initial_stop_v1 or step.capture_fixed_sl:
+            from .candle_stop import for_step
+            root=for_step(db,acct,step,at)
+            sample.update(initial_sl=root["sl"],stop_evidence=root)
         seen_at = sample["observed_at"]
         prior = state.get("observed_source")
         if sample["reference_end"] != sample["current_bar_start"]:
@@ -133,7 +137,7 @@ def observe_prepared(db, acct, plan, spec, step, started_at, at):
             if not reference or not _reached(step, bid, price(reference["entry"], rule, up=_side(step) == "buy")):
                 continue
             entry = price(reference["entry"], rule, up=_side(step) == "buy")
-            stop = price(reference["initial_sl"], rule, up=_side(step) == "sell")
+            stop = price(sample["initial_sl"] if step.initial_stop_v1 else reference["initial_sl"], rule, up=_side(step) == "sell")
             state.update(frozen_trigger={"source": reference, "entry": entry, "initial_sl": stop,
                          "observed_at": seen_at, "quote": sample["quote"], "bar_start": sample["current_bar_start"]})
             break
@@ -382,6 +386,8 @@ def _advance(db, acct, plan, spec, step, state, at, defer_stop=False):
                          reference_start=source["reference_start"], status="market_catchup")
             return _catchup(db, acct, plan, spec, step, state, bid, at, cutoff)
         if state.get("input_waiting") or not state.get("observed_source"):
+            if live and step.initial_stop_v1:
+                return _cancel(db,acct,plan,spec,step,state,live,"resize")
             state["waiting_for"] = state.get("input_waiting") or "ANALYSIS_INPUT_PENDING"
             return False
     return _roll(db, acct, plan, spec, step, state, live, bid, at, cutoff,
@@ -453,13 +459,23 @@ def _roll(db, acct, plan, spec, step, state, live, bid, at, cutoff, *, observed=
     if live and state["reference_start"] > raw["reference_start"]:
         fail("SOURCE_BINDING_CHANGED", "Reference regressed")
     same = live and state["reference_start"] == raw["reference_start"]
+    if step.initial_stop_v1 or step.capture_fixed_sl:
+        from .candle_stop import for_step
+        root=for_step(db,acct,step,at)
+        raw=dict(raw,initial_sl=root["sl"],stop_evidence=root)
+        same=False  # Account capacity can change even when the candle does not.
     if live and (same or _reached(step, bid, state["entry"])):
         target = state
     else:
         if spec.schema_version == 2:
             from .order_target import budget_entry
             payload = {"price": raw["entry"], "sl": raw["initial_sl"]}
-            lots = budget_entry(acct, spec, step, payload, at, replacing=live)["lots"]
+            try:
+                lots = budget_entry(acct, spec, step, payload, at, replacing=live)["lots"]
+            except CapabilityError:
+                if live and (step.initial_stop_v1 or step.capture_fixed_sl):
+                    return _cancel(db,acct,plan,spec,step,state,live,"resize")
+                raise
             target = {**raw, "lots": lots}
         else:
             target = short_target(acct, step.intent, raw, at)
@@ -477,7 +493,7 @@ def _roll(db, acct, plan, spec, step, state, live, bid, at, cutoff, *, observed=
         return False
     if same:
         return False
-    if live and Decimal(live["lots"]) != Decimal(data["lots"]):
+    if live and (Decimal(live["lots"]) != Decimal(data["lots"]) or (step.initial_stop_v1 and Decimal(live["sl"]) != Decimal(data["initial_sl"]))):
         return _cancel(db, acct, plan, spec, step, state, live, "resize")
     if not live:
         payload = _intent_base(step)

@@ -482,7 +482,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
   }
   const scaleEditor = scaleOrder &&
     (composer ? selected.length===1 || !!scaleTarget : !!scale || selected.length===1) &&
-    <ScaleInRules limits={{account:account.id,tick:account.snapshot.instruments?.find(i=>i.symbol===scaleOrder.symbol)?.tick_size,version:account.snapshot.instruments?.find(i=>i.symbol===scaleOrder.symbol)?.version??"",spread,deviation,loss,risk:budget}} source={ruleContext.source} key={`${scaleOrder.ticket}:${scaleVersion}`} order={scaleOrder} disabled={blocked}
+    <ScaleInRules limits={{candle:account.candle_stop_v1,account:account.id,tick:account.snapshot.instruments?.find(i=>i.symbol===scaleOrder.symbol)?.tick_size,version:account.snapshot.instruments?.find(i=>i.symbol===scaleOrder.symbol)?.version??"",spread,deviation,loss,risk:budget}} source={ruleContext.source} key={`${scaleOrder.ticket}:${scaleVersion}`} order={scaleOrder} disabled={blocked}
       valueAtStart={scale} change={v=>{
         touch();
         if(recipe && (!v || !scale || v.unit!==scale.unit || v.protection!==scale.protection ||

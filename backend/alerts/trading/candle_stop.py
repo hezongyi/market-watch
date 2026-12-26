@@ -1,0 +1,434 @@
+"""Plan-only initial stops. Keep the price trigger and its ATR independent."""
+
+from decimal import Decimal as D
+from types import SimpleNamespace
+
+from ..capabilities.context import CapabilityError
+from ..composite_series import period, read_window
+from ..storage import CompositeRevision
+from . import inputs, market_basis
+from .domain import fail
+from .order_target import contract, price
+from .schemas import MarketBinding
+
+
+def level(bar, side, tick, multiple, atr=None):
+    high, low = D(str(bar["high"])), D(str(bar["low"]))
+    if not 0 < low <= high or bar.get("session_conflict"):
+        fail("ANALYSIS_INPUT_PENDING", "等待有效的参考 K 线")
+    if D(multiple) and (not atr or D(atr) <= 0):
+        fail("ANALYSIS_INPUT_PENDING", "等待已确认 ATR")
+    buffer = D(multiple) * D(atr or 0)
+    sell = side.startswith("sell")
+    raw = high + buffer if sell else low - buffer
+    result = price(raw, {"tick_size": tick}, up=sell)
+    if D(result) <= 0:
+        fail("PROTECTION_DISTANCE", "止损价格必须为正")
+    return result
+
+
+def binding(db, acct, symbol, policy, *, lock=False):
+    from ..history_retention import lock_reference_values
+    from .btc_feed import PREFIX
+    from .service import check_terminal
+
+    if policy.timeframe == "M1" and acct.identity["environment"] != "demo":
+        fail("DEMO_POLICY", "M1 止损仅用于模拟账户")
+    source = market_basis.sources(db, acct, {symbol}).get(symbol)
+    if not source or source["composite_id"].startswith(PREFIX):
+        fail("SOURCE_BINDING_CHANGED", "该品种尚无支持 K 线止损的自建行情")
+    rev = db.get(CompositeRevision, source["revision_id"])
+    if not rev:
+        fail("SOURCE_BINDING_CHANGED", "行情版本不存在")
+    check_terminal(db, acct, rev, symbol)
+    if lock:
+        lock_reference_values(db, {"composite_revision_id": rev.id})
+    return MarketBinding.model_validate(
+        {**source, "mapping_id": rev.mapping_id, "history_version_id": rev.history_version_id}
+    )
+
+
+def bind(db, acct, body):
+    for data in body["steps"]:
+        from .schemas import Step
+
+        step = Step.model_validate(data)
+        policy = step.initial_stop_v1 or (
+            step.condition.scale and step.condition.scale.initial_stop_v1
+        )
+        if not policy:
+            continue
+        source = binding(db, acct, step.intent.symbol, policy, lock=True)
+        for other in (
+            step.stop_source,
+            step.condition.signal,
+            step.condition.capture,
+            step.condition.market,
+        ):
+            if other and any(
+                getattr(other, key) != getattr(source, key)
+                for key in ("calendar", "composite_id", "revision_id")
+            ):
+                fail("SOURCE_BINDING_CHANGED", "止损与触发行情不一致，请重新预览")
+        if step.initial_stop_v1:
+            data["stop_source"] = source.model_dump(exclude_none=True)
+
+
+def forming(db, source, start, end, at, signal_at, sample):
+    """Read the whole observed bucket. At a different timeframe's close, cut at t exactly."""
+    if signal_at and signal_at > start:
+        # Don't include the first tick of the minute after the signal.
+        page = read_window(
+            db, source.composite_id, "M1", start, signal_at, revision_id=source.revision_id, now=at
+        )
+        bars = page["bars"]
+        from .managed_exit import scheduled_bars
+
+        minute = SimpleNamespace(**{**vars(source), "timeframe": "M1"})
+        if (
+            not bars
+            or any(not b["complete"] or b["session_conflict"] for b in bars)
+            or list(scheduled_bars(db, minute, start, signal_at))
+            != [(b["start"], b["end"]) for b in bars]
+        ):
+            fail("ANALYSIS_INPUT_PENDING", "等待确认时刻之前的分钟行情")
+        return dict(
+            start=start,
+            end=end,
+            open=bars[0].get("open"),
+            close=bars[-1].get("close"),
+            high=str(max(D(x["high"]) for x in bars)),
+            low=str(min(D(x["low"]) for x in bars)),
+            observed_at=signal_at,
+            input_revision=page["input_revision"],
+        )
+    page = read_window(
+        db,
+        source.composite_id,
+        source.timeframe,
+        start,
+        end,
+        revision_id=source.revision_id,
+        provisional=True,
+        now=at,
+    )
+    bar = next((b for b in page["bars"] if b["start"] == start and b["end"] == end), None)
+    if not bar or not bar["display_coverage_complete"] or bar["session_conflict"]:
+        fail("ANALYSIS_INPUT_PENDING", "等待当前 K 线从开盘至今的完整观测")
+    observations = [o for seg in bar["segments"] for o in seg["provisional_minutes"]]
+    if (
+        not observations
+        or max(o["observed_at"] for o in observations) != sample["observed_at"]
+        or (sample.get("epoch") is not None and observations[-1]["epoch"] != sample["epoch"])
+        or not start <= sample["observed_at"] < end
+        or not D(bar["low"]) <= D(sample["value"]) <= D(bar["high"])
+        or any(
+            o["observed_at"] > at or o["epoch"] != observations[-1]["epoch"] for o in observations
+        )
+    ):
+        fail("ANALYSIS_INPUT_PENDING", "等待同一连接的最新 K 线极值")
+    if sample.get("source_time") is not None:
+        from sqlalchemy import select
+
+        from ..storage import ObservedMinute, RealtimeMapping
+
+        minute = observations[-1]["minute"]
+        if (
+            not minute["start"] <= sample["source_time"] < minute["end"]
+            or D(minute["close"]) != D(sample["value"])
+            or sample["source_time"] > at
+        ):
+            fail("ANALYSIS_INPUT_PENDING", "等待报价与分钟行情同步")
+        dataset = db.get(RealtimeMapping, source.mapping_id).target_dataset_id
+        if (
+            db.scalar(
+                select(ObservedMinute.start)
+                .where(
+                    ObservedMinute.dataset_id == dataset,
+                    ObservedMinute.start.in_([o["minute"]["start"] for o in observations]),
+                    ObservedMinute.epoch != sample["epoch"],
+                )
+                .limit(1)
+            )
+            is not None
+        ):
+            fail("ANALYSIS_INPUT_PENDING", "等待重连所在分钟确认")
+    if signal_at == start:
+        if not observations or observations[0]["minute"]["start"] != start:
+            fail("ANALYSIS_INPUT_PENDING", "无法核实新柱首个观测")
+        # Only the opening print is knowable on the first tick of the next bar.
+        if not bar.get("open"):
+            fail("ANALYSIS_INPUT_PENDING", "等待开盘首价")
+        bar = dict.fromkeys(("open", "high", "low", "close"), bar["open"])
+    return dict(
+        start=start,
+        end=end,
+        open=bar.get("open"),
+        close=bar.get("close"),
+        high=bar["high"],
+        low=bar["low"],
+        observed_at=sample["observed_at"],
+        input_revision=page["input_revision"],
+        epoch=observations[-1]["epoch"],
+    )
+
+
+def resolve(db, acct, symbol, side, rule, policy, bound, at, *, signal_at=None, preview=False):
+    from ..composite_quotes import sampled_observation
+    from .protection import reference
+
+    if not bound or binding(db, acct, symbol, policy) != bound:
+        fail("SOURCE_BINDING_CHANGED", "止损行情绑定已改变")
+    source = SimpleNamespace(**bound.model_dump(), timeframe=policy.timeframe)
+    start, end = period(
+        signal_at if signal_at is not None else at, policy.timeframe, source.calendar
+    )
+    if signal_at is not None and signal_at > at:
+        fail("ANALYSIS_INPUT_PENDING", "确认时刻尚未到达")
+    sample = None
+    if not preview or not policy.shift:
+        live, terminal = inputs.observation(db, db.get(CompositeRevision, source.revision_id), at)
+        sample = sampled_observation(live)
+        quote = live.get("quote") or {}
+        if terminal and sample and quote.get("received_at"):
+            if quote.get("connection_epoch") != live.get("connection_epoch"):
+                fail("ANALYSIS_INPUT_PENDING", "等待当前连接的报价")
+            sample = {
+                **sample,
+                "observed_at": quote["received_at"],
+                "epoch": quote.get("connection_epoch"),
+                "source_time": quote["source_time"],
+            }
+        if (
+            not sample
+            or not live.get("confirmed_tail_ready")
+            or not 0 <= at - sample["observed_at"] <= 15000
+            or not terminal
+            and (
+                live.get("market_session") != "scheduled_open" or not live.get("calendar_verified")
+            )
+        ):
+            fail("ANALYSIS_INPUT_PENDING", "等待自建行情恢复")
+    key = (
+        acct.id,
+        source.revision_id,
+        policy.timeframe,
+        start,
+        policy.shift,
+        policy.atr_period,
+        policy.atr_multiple,
+        symbol,
+        signal_at,
+        sample and sample["observed_at"],
+        sample and sample.get("epoch"),
+        preview,
+    )
+    cache = db.info.setdefault("initial_stop_samples", {})
+    hit = cache.get(key)
+    if hit and 0 <= at - hit[0] < 1000:
+        evidence = hit[1]
+    else:
+        evidence = dict(
+            revision_id=source.revision_id,
+            timeframe=policy.timeframe,
+            shift=policy.shift,
+            calendar=source.calendar,
+            as_of=signal_at or at,
+        )
+        if policy.shift or D(policy.atr_multiple):
+            closed = inputs.confirmed_page(
+                db, db.get(CompositeRevision, source.revision_id), source, start, at
+            )
+            bars = [b for b in closed["bars"] if b["end"] <= start]
+            if len(bars) < max(1, policy.shift):
+                fail("ANALYSIS_INPUT_PENDING", "等待已确认参考柱")
+            bar, latest = reference(db, source, bars, max(0, policy.shift - 1), start)
+            if D(policy.atr_multiple):
+                atr = inputs.candle_capture_bar(
+                    db, source, latest["start"], at=at, atr_period=policy.atr_period
+                )
+                if (
+                    atr["bar"]["end"] != latest["end"]
+                    or atr["bar"]["high"] != latest["high"]
+                    or atr["bar"]["low"] != latest["low"]
+                ):
+                    fail("ANALYSIS_INPUT_PENDING", "ATR 与参考行情不一致")
+                evidence.update(atr=str(atr["atr"]), atr_end=latest["end"], run_id=atr["run_id"])
+            if policy.shift:
+                evidence.update(
+                    start=bar["start"],
+                    end=bar["end"],
+                    high=str(bar["high"]),
+                    low=str(bar["low"]),
+                    input_revision=closed["input_revision"],
+                    observed_at=bar["end"],
+                )
+        if not policy.shift:
+            try:
+                evidence.update(forming(db, source, start, end, at, signal_at, sample))
+            except ValueError as exc:
+                fail("ANALYSIS_INPUT_PENDING", str(exc))
+        if len(cache) > 128:
+            cache.clear()
+        cache[key] = (at, evidence)
+    return {
+        **evidence,
+        "sl": level(evidence, side, rule["tick_size"], policy.atr_multiple, evidence.get("atr")),
+    }
+
+
+def for_step(db, acct, step, at, *, signal_at=None, preview=False):
+    if step.capture_fixed_sl:
+        return {"sl": step.capture_fixed_sl}
+    policy = step.initial_stop_v1 or step.condition.scale.initial_stop_v1
+    bound = step.stop_source or step.condition.market
+    return resolve(
+        db,
+        acct,
+        step.intent.symbol,
+        step.intent.order_type,
+        contract(acct, step.intent),
+        policy,
+        bound,
+        at,
+        signal_at=signal_at,
+        preview=preview,
+    )
+
+
+def check_distance(policy, payload, rule):
+    sign = 1 if payload["order_type"].startswith("buy") else -1
+    slip = D(payload.get("max_deviation", 0)) if payload["order_type"] in {"buy", "sell"} else D(0)
+    gap = sign * (D(payload["price"]) - D(payload["sl"])) - slip
+    minimum = max(
+        D(policy.minimum_distance or 0), D(rule["stop_distance"]), D(rule["freeze_distance"])
+    )
+    take = D(payload.get("tp") or 0)
+    if take and sign * (take - D(payload["price"])) - slip <= 0:
+        fail("PROTECTION_DISTANCE", "最差允许成交价格已触及止盈")
+    if gap <= 0 or gap < minimum:
+        fail("PROTECTION_DISTANCE", "止损方向或距离不满足要求，等待新价格")
+
+
+def estimate(db, acct, spec, step, at):
+    from .order_target import budget_entry
+
+    try:
+        evidence = for_step(db, acct, step, at, preview=True)
+        payload = {**step.intent.model_dump(exclude_none=True), "sl": evidence["sl"]}
+        return dict(
+            stop=evidence["sl"],
+            stop_evidence=evidence,
+            **budget_entry(acct, spec, step, payload, at),
+        )
+    except CapabilityError as exc:
+        if exc.code in {"SOURCE_BINDING_CHANGED", "DEMO_POLICY"}:
+            raise
+        return dict(estimate_unavailable=exc.code)
+
+
+def resolve_entry(db, acct, plan, step, at, signal=None):
+    from . import models as m
+    from .pending_entry import _state
+
+    row = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
+    state = row.evidence if row else {}
+    close = step.intent.order_type in {"buy", "sell"}
+    if close and state.get("frozen_stop"):
+        if binding(db, acct, step.intent.symbol, step.initial_stop_v1) != step.stop_source:
+            fail("SOURCE_BINDING_CHANGED", "已确认止损的行情绑定已变化")
+        return state["frozen_stop"]
+    signal_at = signal["observed_at"] if close else None
+    evidence = for_step(db, acct, step, at, signal_at=signal_at)
+    prior = state.get("stop_evidence")
+    if prior and (
+        prior["start"] > evidence["start"]
+        or (
+            prior["start"] == evidence["start"]
+            and (D(prior["high"]) > D(evidence["high"]) or D(prior["low"]) < D(evidence["low"]))
+        )
+    ):
+        fail("SOURCE_BINDING_CHANGED", "参考 K 线极值回退，请核对行情")
+    if not close:
+        from .market_basis import reference_quote
+
+        reference = reference_quote(
+            db, acct, step.intent.symbol, step.stop_source.model_dump(exclude_none=True), at
+        )
+        quote = acct.snapshot.get("quotes", {}).get(step.intent.symbol)
+        if not quote or abs(D(reference["bid"]) - D(quote["bid"])) > D(step.intent.max_deviation):
+            fail("ANALYSIS_INPUT_PENDING", "等待自建与券商报价一致")
+    if close:
+        _state(db, plan, step, {"frozen_stop": evidence})
+    elif not prior or any(
+        prior.get(k) != evidence.get(k) for k in ("sl", "start", "high", "low", "atr")
+    ):
+        _state(db, plan, step, {"stop_evidence": evidence})
+    return evidence
+
+
+def recheck(db, acct, plan, spec, cmd, at):
+    from . import models as m
+    from .entry_session import require_pending
+    from .entry_signal import check_pending_side, verify_source
+    from .order_target import budget_entry
+    from .service import event
+
+    step = spec.steps[0]
+    if not step.initial_stop_v1 or cmd.payload["action"] != "open" or cmd.generation is not None:
+        return
+    row = db.get(m.ConditionState, (plan.id, cmd.version, step.id))
+    facts = row.evidence if row else {}
+    if cmd.step_id != step.id and cmd.id != facts.get("entry_command_id"):
+        return
+    payload = cmd.payload.copy()
+    if step.condition.capture:
+        if payload["order_type"] in {"buy", "sell"}:
+            return
+        evidence = for_step(db, acct, step, at)
+        if D(evidence["sl"]) != D(payload["sl"]):
+            fail("CAPTURE_REQUOTE", "捕捉止损改变，请重新核对")
+    else:
+        if payload["order_type"] not in {"buy", "sell"}:
+            require_pending(db, acct, step, at)
+            check_pending_side(payload, acct.snapshot["quotes"].get(step.intent.symbol), at)
+        if cmd.step_id != step.id:
+            from .candle_pending import verify_gap
+
+            verify_gap(acct, payload, facts.get("stop_cursor"), at)
+            if spec.opening_policy:
+                from .entry_preparation import prepared
+
+                prep = prepared(db, plan)
+                if (
+                    not prep
+                    or at >= spec.opening_policy["deadline"]
+                    or prep.value.get("retest_cancel")
+                ):
+                    fail("PLAN_EXPIRED", "开市授权已截止")
+                if (
+                    prep.value.get("opening_dispatch", {}).get("branch") == "retest"
+                    and at >= prep.value["opening"]["window"]
+                ):
+                    fail("PLAN_EXPIRED", "回踩挂单窗口已截止")
+        if step.condition.signal and cmd.step_id != step.id:
+            from .entry_quality import require_grant
+
+            require_grant(db, acct, step, at, plan.id)
+            verify_source(db, acct, step, at)
+        evidence = resolve_entry(db, acct, plan, step, at, facts.get("frozen_trigger"))
+        payload["sl"] = evidence["sl"]
+    budget = budget_entry(acct, spec, step, payload, at)
+    if step.condition.capture and D(payload["lots"]) != D(budget["lots"]):
+        fail("CAPTURE_REQUOTE", "捕捉手数改变，请重新核对")
+    payload["lots"] = budget["lots"]
+    if payload != cmd.payload:
+        cmd.payload = payload
+        event(
+            db,
+            acct,
+            "initial_stop_repriced",
+            dict(stop=evidence, budget=budget),
+            plan_id=plan.id,
+            command_id=cmd.id,
+        )

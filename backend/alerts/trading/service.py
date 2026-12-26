@@ -464,7 +464,7 @@ def state(db, acct, query=None, *, workflow_view=False):
             sources["BTCUSD"] = btc
     from .boundaries import catalog
     from .entry_signal import indicators
-    return {**account_summary(acct), "entry_editor_v1": True, "opening_editor_v2": True, "stop_indicators":catalog(db,acct,exit_sources), "entry_indicators": indicators(db, acct, exit_sources), "capture_sources": sources, "exit_sources": exit_sources,
+    return {**account_summary(acct), "candle_stop_v1": acct.identity["environment"]=="demo", "entry_editor_v1": True, "opening_editor_v2": True, "stop_indicators":catalog(db,acct,exit_sources), "entry_indicators": indicators(db, acct, exit_sources), "capture_sources": sources, "exit_sources": exit_sources,
             "archive_first_year": int(first_order[:4]) if first_order else None,
             "unknown_commands":[dict(id=c.id,plan_id=c.plan_id,symbol=c.payload.get("symbol")) for c in unresolved],
             "direct_entry": direct_entry_info(db, acct),
@@ -624,6 +624,11 @@ def plan_view(db, row, *, with_broker_review=True):
                 and c.step_id == first["id"] and c.state == "succeeded"
                 and ((c.result or {}).get("order") or {}).get("status") == "pending"), None)
             entry_state = next((c for c in conditions if c.step_id == first["id"]), None)
+            if first.get("initial_stop_v1") and entry_state:
+                latest=entry_state.evidence.get("entry_command_id")
+                if latest:
+                    entry_cmd=next((c for c in commands if c.id==latest and c.state=="succeeded"
+                        and ((c.result or {}).get("order") or {}).get("status")=="pending"),None)
             if entry_cmd and not (entry_state and entry_state.evidence.get("anchor")):
                 pending_entry = (first, entry_cmd, entry_state.evidence if entry_state else {})
     if capture_step or (approved or revision).spec.get("attached") or managed or pending_entry:
@@ -811,7 +816,11 @@ def save_plan(db, acct, q):
         from .entry_signal import bind
         bind_draft(db,acct,row,q.spec.steps[0],spec["steps"][0],now_ms(),bind)
     if q.spec.schema_version == 2:
+        from .candle_stop import bind as bind_stops
+        from .entry_preparation import check_stop_account
         from .revisions import identify
+        check_stop_account(acct,q.spec)
+        bind_stops(db,acct,spec)
         identify(db, row, spec)
     if q.spec.opening_policy_v2 is not None or q.spec.opening_policy_v3 is not None:
         fail("OPENING_POLICY", "开市授权必须由服务端生成")
@@ -1217,6 +1226,13 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
         terms, observation = prepare(db, acct, row, spec, preparation, now_ms())
         payload.update(terms)
         trigger_evidence = {**(trigger_evidence or {}), "opening":observation}
+    if step.initial_stop_v1:
+        from .candle_stop import resolve_entry
+        if not prepared_entry:
+            fail("CONDITION_REQUIRED","动态止损需要批准并启动值守")
+        stop = resolve_entry(db,acct,row,step,now_ms(),trigger_evidence)
+        payload.update(sl=stop["sl"],entry_policy="fixed_v1")
+        trigger_evidence={**(trigger_evidence or {}),"initial_stop":stop}
     pending_order = payload.get("order_type") in {"buy_limit", "sell_limit", "buy_stop", "sell_stop"}
     if spec.schema_version == 2 and pending_order:
         if prepared_entry and not spec.split_entry and preparation.value.get("pending_policy") == "review_on_touch_v1":
@@ -1233,7 +1249,7 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
         from .group_risk import evaluate
         payload, budget = evaluate(db, acct, row, spec, step)
         trigger_evidence = {**(trigger_evidence or {}), "budget":budget}
-    elif prepared_entry and spec.schema_version == 2 and (spec.opening_policy or step.intent.sizing == "risk_budget_usd_v1"):
+    elif prepared_entry and spec.schema_version == 2 and (step.initial_stop_v1 or spec.opening_policy or step.intent.sizing == "risk_budget_usd_v1"):
         from .order_target import budget_entry
         budget = budget_entry(acct, spec, step, payload, now_ms())
         payload["lots"] = budget["lots"]

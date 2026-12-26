@@ -56,6 +56,36 @@ def entry_command(db, plan_id, version, step_id):
                      m.Command.version == version, m.Command.step_id == step_id))
 
 
+def logical_entry(db, revision, cmd):
+    steps = revision.spec.get("steps", [])
+    if not steps:
+        return False
+    first = steps[0]
+    if first["id"] == cmd.step_id:
+        return True
+    if first.get("initial_stop_v1") or first.get("capture_fixed_sl"):
+        return entry_command(db,cmd.plan_id,cmd.version,first["id"]) is cmd
+    return False
+
+
+def entry_cost(db,acct,revision,cmd):
+    if not revision:
+        return None
+    if not logical_entry(db,revision,cmd):
+        from .opening_policy import commission_rate
+        if any(((s.get("condition") or {}).get("scale") or {}).get("initial_stop_v1") for s in revision.spec.get("steps",[])):
+            return {"fee_per_lot":str(commission_rate(acct,cmd.payload["symbol"]))}
+        return None
+    policy = revision.spec.get("opening_policy_v3") or revision.spec.get("opening_policy_v2")
+    if policy:
+        return policy
+    first=revision.spec["steps"][0]
+    if first.get("initial_stop_v1") or first.get("capture_fixed_sl"):
+        from .opening_policy import commission_rate
+        return {"fee_per_lot":str(commission_rate(acct,cmd.payload["symbol"]))}
+    return None
+
+
 def broker_offset(snapshot):
     clock = snapshot.get("broker_clock")
     if not clock:
@@ -107,9 +137,22 @@ def budget_entry(acct, spec, step, payload, at, *, replacing=None):
     unit, _ = entry_exposure(acct, intent, {**payload, "lots": "1"}, rule, at)
     fee = Decimal(0)
     cap = Decimal(intent.lots)
-    if spec.opening_policy and step.module=="entry":
-        from .opening_policy import fee_usd
-        fee=fee_usd(acct,spec.opening_policy,1,at)
+    dynamic = getattr(step,"initial_stop_v1",None)
+    if dynamic:
+        from .candle_stop import check_distance
+        terms={**intent.model_dump(exclude_none=True),**payload}
+        check_distance(dynamic,terms,rule)
+        if spec.opening_policy:
+            from .opening_execution import fill_violation
+            sign=spec.opening_policy["direction"]
+            worst=Decimal(terms["price"])
+            if terms["order_type"] in {"buy","sell"}:
+                worst+=sign*Decimal(terms["max_deviation"])
+            if fill_violation(spec.opening_policy,terms,worst):
+                fail("PROTECTION_DISTANCE","动态止损不满足开市最低收益风险比")
+    if (spec.opening_policy or dynamic or getattr(step,"capture_fixed_sl",None)) and step.module=="entry":
+        from .opening_policy import commission_rate, fee_usd
+        fee=fee_usd(acct,spec.opening_policy or {"fee_per_lot":commission_rate(acct,intent.symbol)},1,at)
         unit+=fee
         margin=Decimal(rule["margin_per_lot"])
         free=Decimal(acct.snapshot["free_margin"])

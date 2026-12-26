@@ -760,7 +760,15 @@ def test_v2_capture_order(capture_setup, monkeypatch, side, trigger, protect_fil
     capture_order(capture_setup, monkeypatch, side, trigger, protect_fill)
 
 
-def capture_order(capture_setup, monkeypatch, side, trigger, protect_fill, add=None, *, workflow=False):
+@pytest.mark.parametrize("side",["buy","sell"])
+@pytest.mark.parametrize("trigger",["intrabar","close"])
+@pytest.mark.parametrize("stop",["formula","fixed"])
+def test_independent_stop(capture_setup,monkeypatch,side,trigger,stop):
+    _,frame,_=capture_order(capture_setup,monkeypatch,side,trigger,False,stop=stop)
+    assert Decimal(frame["payload"]["sl"])==Decimal("1.08500" if side=="buy" else "1.11500")
+
+
+def capture_order(capture_setup, monkeypatch, side, trigger, protect_fill, add=None, *, workflow=False,stop=None):
     from alerts.trading import capture_management, entry_preparation, entry_signal, inputs
     from alerts.trading.candle_capture import capture_period
     from test_trading_entry_modes import start_deferred
@@ -777,6 +785,23 @@ def capture_order(capture_setup, monkeypatch, side, trigger, protect_fill, add=N
     body["schema_version"] = 2
     step = body["steps"][0]
     step["module"] = "entry"
+    if stop:
+        from alerts import runtime_health
+        from alerts.storage import Preference
+        from alerts.trading import candle_stop
+        from alerts.trading.schemas import MarketBinding
+        from test_trading_candle_initial import POLICY
+        role=db.get(Preference,runtime_health.key("trading_management"))
+        role.value={**role.value,"watermark":{"workflow":8}}
+        sl="1.08500" if side=="buy" else "1.11500"
+        if stop=="formula":
+            source=step["condition"]["capture"]
+            binding=MarketBinding(**{k:source[k] for k in ("composite_id","revision_id","calendar")},history_version_id="history")
+            monkeypatch.setattr(candle_stop,"binding",lambda *a,**kw:binding)
+            monkeypatch.setattr(candle_stop,"resolve",lambda *a,**kw:dict(sl=sl))
+            step["initial_stop_v1"]=dict(POLICY,shift=1)
+        else:
+            step["capture_fixed_sl"]=sl
     step["intent"].update(order_type=side+"_stop", entry_policy="candle_capture_v2")
     step["condition"]["capture"].update(trigger=trigger, max_chase_atr="0.3", protect_fill=protect_fill)
     sample = samples[0]
@@ -819,8 +844,11 @@ def capture_order(capture_setup, monkeypatch, side, trigger, protect_fill, add=N
             digest=draft["digest"],idempotency_key="workflow-capture",**{k:token[k] for k in ("token","expires")})
         approved=wa.start(db,acct,q,ctx)
     else:
-        assert Decimal(estimate["lots"]) == Decimal("0.04")
-        assert Decimal(estimate["worst_risk"]) == Decimal("47.2" if trigger == "close" else "46.4")
+        if stop:
+            assert estimate["stop"]==sl
+        else:
+            assert Decimal(estimate["lots"]) == Decimal("0.04")
+            assert Decimal(estimate["worst_risk"]) == Decimal("47.2" if trigger == "close" else "46.4")
         sample["reference_end"] -= 1
         waiting = entry_preparation.review(db, acct, plan)
         assert not waiting["issues"] and waiting["steps"][0]["estimate_unavailable"] == "ANALYSIS_INPUT_PENDING"

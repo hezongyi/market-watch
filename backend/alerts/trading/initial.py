@@ -15,7 +15,7 @@ from .supervision import require_runtime
 
 def check_entry_risk(acct, spec, step, payload, at=None):
     """Worst executable price under the approved deviation must fit every budget."""
-    if (step.module != "entry" or step.intent.action != "open"
+    if (payload.get("action","open")!="open" or step.module != "entry" or step.intent.action != "open"
             or step.intent.entry_policy in {"candle_capture_v1", "candle_capture_v2"}
             or (step.intent.sizing != "fixed_lots_v1" and spec.schema_version != 2)):
         return
@@ -163,6 +163,21 @@ def validate(db,acct,spec,at,result, *, configuration_only=False):
     opening = spec.steps[:2] if spec.split_entry else [first]
     for entry in opening:
         intent = entry.intent
+        if entry.initial_stop_v1:
+            from .candle_stop import estimate as estimate_stop
+            from .domain import check_order_grid
+            if not configuration_only:
+                fail("ENTRY_REQUIRED","动态止损须使用入场值守")
+            check_order_grid(intent.model_dump(exclude_none=True),rule)
+            if intent.tp and Decimal(intent.tp) and (Decimal(intent.tp)-Decimal(intent.price))*(1 if intent.order_type.startswith("buy") else -1)<=0:
+                fail("PROTECTION_DISTANCE","止盈须在获利侧")
+            if intent.sizing=="fixed_lots_v1":
+                check_exit_sizes(spec,entry.id,Decimal(intent.lots),rule)
+            result["immediate"].append(entry.id)
+            result["steps"].append(dict(step_id=entry.id,module="entry",state="estimate",tp=intent.tp,
+                price=intent.price,order_type=intent.order_type,initial_stop_v1=entry.initial_stop_v1.model_dump(),
+                **estimate_stop(db,acct,spec,entry,at)))
+            continue
         if configuration_only:
             from .domain import check_order_grid
 

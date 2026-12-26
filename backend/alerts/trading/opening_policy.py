@@ -248,14 +248,14 @@ def _context(db, acct, symbol, at, *, fixed=False):
 
 
 def freeze(choice, order, tick, unit):
-    p, sl = D(order.price), D(order.sl)
+    p, sl = D(order.price), D(order.sl) if order.sl else None
     d = 1 if order.order_type.startswith("buy") else -1
     stop = order.order_type.endswith("_stop")
     if (choice.strategy == "improve" and stop) or (
         choice.strategy in {"chase", "retest"} and not stop
     ):
         fail("OPENING_POLICY", "请核对挂单类型与开市策略")
-    if d * (p - sl) <= 0 or p % tick:
+    if (sl is not None and d * (p - sl) <= 0) or p % tick:
         fail("OPENING_POLICY", "请核对原始止损和入场价格步长")
 
     def distance(v):
@@ -277,18 +277,18 @@ def freeze(choice, order, tick, unit):
     worst = limit if stop else p
     if tp and d * (tp - worst) <= 0:
         fail("OPENING_POLICY", "允许追入边界须在固定止盈之前")
-    if choice.min_rr and (not tp or d * (tp - worst) < D(choice.min_rr) * abs(worst - sl)):
+    if choice.min_rr and (not tp or (sl is not None and d * (tp - worst) < D(choice.min_rr) * abs(worst - sl))):
         fail("OPENING_POLICY", "需要固定止盈且满足最低收益风险比")
     return dict(
         choice=choice.model_dump(exclude_none=True),
         price=fmt(p),
-        sl=fmt(sl),
+        sl=fmt(sl) if sl is not None else None,
         tp=fmt(tp),
         order_type=order.order_type,
         direction=d,
         stop=stop,
         tick=fmt(tick),
-        risk=fmt(abs(p - sl)),
+        risk=fmt(abs(p - sl)) if sl is not None else None,
         a=fmt(a),
         b=fmt(b),
         limit=fmt(limit),
@@ -324,7 +324,17 @@ def build(db, acct, spec, choice, at, *, legacy_review=False):
     if (D(order.price) - q) * (1 if order.order_type in {"buy_stop", "sell_limit"} else -1) <= 0:
         fail("OPENING_POLICY", "挂单方向与休市前报价不符，请核对")
     rule = contract(acct, order)
-    unit = abs(D(order.price) - D(order.sl))
+    unit = abs(D(order.price) - D(order.sl)) if order.sl else D(0)
+    if step.initial_stop_v1:
+        if not choice.clock or not step.stop_source or step.stop_source.revision_id!=ctx["source"]["revision_id"]:
+            fail("OPENING_POLICY","动态止损需要相同自建行情与首次恢复时钟")
+        if choice.unit=="R" and (choice.distance or choice.maximum):
+            if not step.initial_stop_v1.shift:
+                fail("OPENING_POLICY","休市时尚无当前 K 线，请使用 pip 或 ATR")
+            from .candle_stop import for_step
+            root=for_step(db,acct,step,at,preview=True)
+            order=order.model_copy(update={"sl":root["sl"]})
+            unit=abs(D(order.price)-D(order.sl))
     evidence = None
     if choice.unit == "pip":
         if not ctx["pip"]:
@@ -337,6 +347,10 @@ def build(db, acct, spec, choice, at, *, legacy_review=False):
         evidence = dict(run=atr["run_id"], bar=bar["start"], end=bar["end"], value=atr["atr"])
         unit = D(atr["atr"])
     result = freeze(choice, order, D(rule["tick_size"]), unit)
+    if step.initial_stop_v1:
+        result.update(dynamic_stop=True,sl=None)
+        if order.sl:
+            result["risk_reference"]={k:v for k,v in root.items() if k not in {"as_of","input_revision","run_id"}}
     deadline = spec.bounded(spec.entry_deadline or spec.expires_at)
     if choice.dispatch_until is not None:
         from .workflow_actions import require_capability
@@ -415,6 +429,9 @@ def estimates(acct, spec, at):
         if name == "market" and not policy["stop"]:
             price = policy["price"]
         row = dict(branch=name, price=price)
+        if policy.get("dynamic_stop"):
+            rows.append({**row,"unavailable":"DYNAMIC_STOP"})
+            continue
         if D(policy["tp"]):
             row["rr"] = fmt(abs(D(policy["tp"]) - D(price)) / abs(D(price) - D(policy["sl"])))
         try:

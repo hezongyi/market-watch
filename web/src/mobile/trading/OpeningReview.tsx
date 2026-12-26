@@ -25,7 +25,7 @@ const labels:Record<string,string>={original:"原挂单",market:"市价上限试
 const strategies:Record<string,string>={original_only:"仅按原价",chase:"允许追入",improve:"允许改善成交",retest:"等待回踩"};
 const items=(values:string[])=>values.map(value=>({value,label:strategies[value]??value}));
 
-export function OpeningReview({context,policy,stop,choice,change,estimates,disabled,dirty,tp}:{
+export function OpeningReview({noRiskUnit,context,policy,stop,choice,change,estimates,disabled,dirty,tp}:{noRiskUnit?:boolean;
   context?:OpeningContext;policy?:OpeningPolicy;stop:boolean;choice:OpeningChoice;change(v:OpeningChoice):void;
   estimates?:OpeningEstimate[];disabled:boolean;dirty:boolean;tp:boolean;
 }) {
@@ -45,7 +45,7 @@ export function OpeningReview({context,policy,stop,choice,change,estimates,disab
     {context?.reason&&!policy?<p>{context.reason}</p>:<>
       {!disabled&&context&&!context.reason&&<>
         <MobileSelect label="开市执行策略" value={choice.strategy} items={items(types)}
-          onChange={v=>change({dispatch_until:choice.dispatch_until,strategy:v as OpeningChoice["strategy"],unit:"R",
+          onChange={v=>change({dispatch_until:choice.dispatch_until,strategy:v as OpeningChoice["strategy"],...(noRiskUnit&&["chase","improve","retest"].includes(v)?{unit:"ATR" as const,timeframe:"H4",period:14}:{unit:"R" as const}),
             ...(["chase","improve"].includes(v)?{distance:"0.2"}:v==="retest"?{maximum:"0.5"}:{})})}/>
         {context.clock&&<details>
           <summary>最晚派发时间 · {choice.dispatch_until&&choice.dispatch_until>0?displayTime(choice.dispatch_until,true):"跟随计划"}</summary>
@@ -66,7 +66,7 @@ export function OpeningReview({context,policy,stop,choice,change,estimates,disab
           <div className="trading-field-pair">
             {market?number(stop?"最大追入":"最大改善",choice.distance??"",distance=>change({...choice,distance})):
               number("最大接受跳空",choice.maximum??"",maximum=>change({...choice,maximum}))}
-            <Field><FieldLabel>距离单位</FieldLabel><MobileSelect label="距离单位" items={items(["R",...(context.pip?["pip"]:[]),"ATR"])}
+            <Field><FieldLabel>距离单位</FieldLabel><MobileSelect label="距离单位" items={items([...(noRiskUnit?[]:["R"]),...(context.pip?["pip"]:[]),"ATR"])}
               value={choice.unit??"R"} onChange={v=>change({...choice,unit:v as OpeningChoice["unit"],
                 timeframe:v==="ATR"?"H4":undefined,period:v==="ATR"?14:undefined,
                 distance:market?(v==="pip"?"10":"0.2"):undefined,maximum:retest?(v==="pip"?"25":"0.5"):undefined})}/></Field>

@@ -53,21 +53,29 @@ def compatible_entry(ctx, operation):
                 current = service.plan(db, acct, q.plan_id)
                 if db.get(m.Revision, (current.id, current.version)).spec.get("opening_policy_v2"):
                     fail("CLIENT_UPDATE_REQUIRED", "请更新应用后再审阅开市策略")
-        if not getattr(ctx, "entry_editor", False) or not ctx.entry_v2 or not getattr(ctx,"exit_v2",False) or not getattr(ctx,"scale_v1",False) or not getattr(ctx,"workflow",False):
+        if not getattr(ctx, "candle_stop_v1", False) or not getattr(ctx, "entry_editor", False) or not ctx.entry_v2 or not getattr(ctx,"exit_v2",False) or not getattr(ctx,"scale_v1",False) or not getattr(ctx,"workflow",False):
             specs = []
             if getattr(q, "spec", None):
                 specs.append(q.spec.model_dump())
-            if q.plan_id:
+            if getattr(q,"plan_id",None):
                 plan = service.plan(db, acct, q.plan_id)
                 for version in {plan.version, plan.approved_version} - {None}:
                     specs.append(db.get(m.Revision, (plan.id, version)).spec)
+            if not getattr(ctx,"candle_stop_v1",False):
+                def new_stop(value):
+                    if isinstance(value,dict):
+                        return any((key in {"initial_stop_v1","capture_fixed_sl","capture_fixed","atr_period"} and item is not None)
+                                   or new_stop(item) for key,item in value.items())
+                    return isinstance(value,list) and any(new_stop(item) for item in value)
+                if new_stop(specs):
+                    fail("CLIENT_UPDATE_REQUIRED","请更新应用后再编辑或批准 K 线止损")
             if not getattr(ctx, "entry_editor", False) and (
                 getattr(q, "entry_terms", None) or any(spec.get("entry_draft_v1") or any(
                     ((step.get("condition") or {}).get("signal") or {}).get("offset_atr_period") is not None
                     for step in spec["steps"]) for spec in specs)
             ):
                 fail("CLIENT_UPDATE_REQUIRED","请更新应用后再编辑或批准此入场规则")
-            if not getattr(ctx,"workflow",False) and q.plan_id and db.get(m.PlanControl,q.plan_id):
+            if not getattr(ctx,"workflow",False) and getattr(q,"plan_id",None) and db.get(m.PlanControl,q.plan_id):
                 fail("CLIENT_UPDATE_REQUIRED","请更新应用后再操作此值守计划")
             if not getattr(ctx,"workflow",False) and any(spec.get("management_end")=="until_flat" for spec in specs):
                 fail("CLIENT_UPDATE_REQUIRED","请更新应用后再操作持续管理计划")
@@ -78,7 +86,7 @@ def compatible_entry(ctx, operation):
                     step.get("exit_window_seconds") or step.get("group_key")
                     for spec in specs for step in [*spec["steps"], *((spec.get("management_rules") or {}).get("rules") or [])]):
                 fail("CLIENT_UPDATE_REQUIRED","请更新应用后再操作此平仓规则")
-            if not ctx.entry_v2 and any((step.get("condition") or {}).get("signal") or
+            if not getattr(ctx,"entry_v2",False) and any((step.get("condition") or {}).get("signal") or
                    step["intent"].get("entry_policy") == "candle_capture_v2"
                    for spec in specs for step in spec["steps"]):
                 fail("CLIENT_UPDATE_REQUIRED", "请更新应用后再操作此入场规则")
@@ -92,6 +100,7 @@ def router(authenticated):
         # still required per bound demo account and is created by the operator CLI.
         return SimpleNamespace(agent_id="mobile-session", session=_csrf, workflow=request.headers.get("X-OMS-Workflow") == "1",
                                opening_v2=request.headers.get("X-OMS-Opening") in {"2","3"},
+                               candle_stop_v1=request.headers.get("X-OMS-Candle-Stop")=="1",
                                opening_v3=request.headers.get("X-OMS-Opening") == "3",
                                entry_editor=request.headers.get("X-OMS-Entry-Editor") == "1",
                                entry_v2=request.headers.get("X-OMS-Entry") == "2",
@@ -297,6 +306,21 @@ def router(authenticated):
             return service.preview(db, acct, service.plan(db, acct, q.plan_id))
 
         return invoke(read)
+
+    @routes.post("/entry-stop")
+    def entry_stop(q: s.StopPreview, ctx=Depends(mobile_context)):
+        from .candle_stop import binding, resolve
+        def run(db):
+            acct = service.review_account(db, q.account_id, ctx)
+            source = binding(db, acct, q.symbol, q.initial_stop_v1)
+            rule = next((r for r in acct.snapshot.get("instruments",[]) if r["symbol"]==q.symbol),None)
+            if not rule or source.revision_id!=q.revision_id:
+                return {"pending":True,"message":"请刷新合约和自建行情"}
+            try:
+                return resolve(db,acct,q.symbol,q.side,rule,q.initial_stop_v1,source,now_ms(),preview=True)
+            except CapabilityError as error:
+                return {"pending":True,"message":error.result()["message"]}
+        return invoke(run)
 
     @routes.post("/entry-offset")
     def entry_offset(q: s.OffsetPreview, ctx=Depends(mobile_context)):
