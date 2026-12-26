@@ -7,6 +7,7 @@ async function tests() {
     stdin: {
       contents: `
  export * from "./src/mobile/light/model"
+ export * from "./src/mobile/light/readouts"
  export * from "./src/mobile/trading/chartDraft"
  export {tradeItems} from "./src/mobile/light/Trading"
  export {trendAt} from "./src/mobile/trading/PlanCandleChart"
@@ -73,6 +74,29 @@ async function tests() {
     row(sunday, sunday + 4 * hour),
     row(sunday + 4 * hour, sunday + 8 * hour),
   ];
+  const { volumeLabel, studyReadout, studyDigits } = mod.exports;
+  assert.equal(
+    volumeLabel({ volume_kind: "price_count", volume_unit: "quotes" }),
+    "报价次数",
+  );
+  assert.equal(volumeLabel({ volume_kind: "tick_count" }), "价格变动次数");
+  assert.equal(
+    volumeLabel({ volume_kind: "base", volume_unit: "BTC" }),
+    "成交量 · BTC",
+  );
+  assert.equal(volumeLabel({}), "来源量");
+  assert.equal(studyDigits("RSI", 5), 2);
+  const band = {
+    study: { name: "BBANDS" },
+    meta: { series: ["upper", "middle", "lower"].map((key) => ({ key })) },
+    offsets: {},
+    rows: [{ time: friday, values: [102, null, 98] }],
+  };
+  assert.equal(
+    studyReadout(band, bars, bars[0], 2),
+    "上轨 102.00  ·  下轨 98.00",
+  );
+  assert.equal(studyReadout(band, bars, bars[1], 2), "—");
   const page = {
     ...src,
     basis: "bid",
@@ -96,13 +120,11 @@ async function tests() {
   assert.throws(() => checkedBars([...bars, bars[0]]));
   assert.throws(() => checkedBars([{ ...bars[0], high: "90" }]));
   const older = [row(friday - hour, friday), bars[0]];
-  const points = bars
-    .slice(0, 2)
-    .map((b, i) => ({
-      start: b.start,
-      field: "price",
-      price: i ? "103.00" : "99.00",
-    }));
+  const points = bars.slice(0, 2).map((b, i) => ({
+    start: b.start,
+    field: "price",
+    price: i ? "103.00" : "99.00",
+  }));
   const drawing = {
     points,
     original: bars.slice(0, 2).map(stamp),

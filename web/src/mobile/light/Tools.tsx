@@ -278,6 +278,7 @@ export function Studies({
   focus,
   enlarge,
   fallback,
+  amountLabel,
   available,
 }: {
   modifying: (v: boolean) => void;
@@ -287,6 +288,7 @@ export function Studies({
   focus?: string;
   enlarge: (id?: string) => void;
   fallback: () => void;
+  amountLabel: string;
   available: boolean;
 }) {
   const [query, search] = useState(""),
@@ -335,9 +337,12 @@ export function Studies({
       {!query && (
         <>
           <div className="lc-row">
-            <span>成交量{available ? "" : " · 暂无来源量"}</span>
+            <span>
+              {amountLabel}
+              {available ? "" : " · 暂无来源量"}
+            </span>
             <Switch
-              aria-label="成交量"
+              aria-label={amountLabel}
               disabled={!available && !layout.volume}
               checked={layout.volume}
               onCheckedChange={(volume) => change({ ...layout, volume })}

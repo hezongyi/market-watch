@@ -1,3 +1,4 @@
+import { studyDigits } from "./readouts";
 import {
   LineSeries,
   HistogramSeries,
@@ -39,6 +40,7 @@ export function panePlots(
     const sub = meta.pane === "sub";
     if (sub) pane++;
     const name = study.name;
+    const precision = studyDigits(name, digits);
     const count =
       name === "NR4_NR7_BREAKOUT_V1"
         ? 0
@@ -73,7 +75,21 @@ export function panePlots(
               ? String(study.inputs.sma_color || ink[0])
               : ink[i % ink.length];
       const series = hist
-        ? add(chart.addSeries(HistogramSeries, { ...options, color }, pane))
+        ? add(
+            chart.addSeries(
+              HistogramSeries,
+              {
+                ...options,
+                color,
+                priceFormat: {
+                  type: "price",
+                  precision,
+                  minMove: 10 ** -precision,
+                },
+              },
+              pane,
+            ),
+          )
         : add(
             chart.addSeries(
               LineSeries,
@@ -90,9 +106,8 @@ export function panePlots(
                   : {}),
                 priceFormat: {
                   type: "price",
-                  precision: sub ? Math.max(2, Math.min(6, digits)) : digits,
-                  minMove:
-                    10 ** -(sub ? Math.max(2, Math.min(6, digits)) : digits),
+                  precision,
+                  minMove: 10 ** -precision,
                 },
               },
               pane,

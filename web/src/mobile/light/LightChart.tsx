@@ -1,3 +1,4 @@
+import { studyReadout, volumeLabel } from "./readouts";
 import { useChartTrading } from "./Trading";
 import { ChartAlerts } from "./Alerts";
 import {
@@ -43,7 +44,6 @@ import {
   useStudies,
 } from "./indicators";
 import {
-  barTime,
   defaults,
   frameOf,
   resolutions,
@@ -741,15 +741,24 @@ const Workspace = forwardRef<
             </button>
           </div>
         ) : null}
-        {supported.length > 0 && (
+        {(supported.length > 0 || layout.volume) && (
           <div className="lc-values">
+            {layout.volume && (
+              <button onClick={() => open("studies")}>
+                {volumeLabel(page, meta)} {bar?.volume ?? "—"}
+              </button>
+            )}
             {plots.map((o) => (
               <button key={o.study.id} onClick={() => open("studies")}>
-                {o.study.name}{" "}
-                {o.rows
-                  .find((r) => last && r.time === barTime(current || last))
-                  ?.values.find((v) => v != null)
-                  ?.toFixed(digits)}
+                {o.study.name}
+                {plots.filter((x) => x.study.name === o.study.name).length > 1
+                  ? " (" +
+                    Object.values(o.study.params).slice(0, 3).join(",") +
+                    ")"
+                  : ""}{" "}
+                <b>
+                  {studyReadout(o, page?.bars || [], current || last, digits)}
+                </b>
               </button>
             ))}
             {waiting.length > 0 && (
@@ -826,6 +835,7 @@ const Workspace = forwardRef<
                     open(undefined);
                   }}
                   fallback={fallback}
+                  amountLabel={volumeLabel(page, meta)}
                   available={!!page?.bars.some((b) => b.volume != null)}
                 />
               ))}

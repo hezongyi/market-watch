@@ -91,9 +91,13 @@ run(async ({ hooks, create, seed, base, errors }) => {
     order = a.snapshot.orders[0];
   hooks.handle = async (path, q, json, url) => {
     if (path === "/api/trading/state") {
+      if (revision === 4) {
+        json({ detail: "不可访问" }, 403);
+        return true;
+      }
       const second = url.searchParams.get("order_offset") === "1";
       const orders =
-        revision === 1
+        revision !== 2
           ? second
             ? [
                 {
@@ -109,10 +113,10 @@ run(async ({ hooks, create, seed, base, errors }) => {
           : [{ ...order, lots: "0.04", sl: "99.5" }];
       json({
         ...a,
-        generation: revision,
+        generation: revision === 3 && second ? 4 : revision,
         page: {
-          orders_total: revision === 1 ? 2 : 1,
-          next_order_offset: !second && revision === 1 ? 1 : null,
+          orders_total: revision !== 2 ? 2 : 1,
+          next_order_offset: !second && revision !== 2 ? 1 : null,
           snapshot: "v",
           group_cursors: { watching: "plans" },
         },
@@ -124,7 +128,7 @@ run(async ({ hooks, create, seed, base, errors }) => {
       json({
         page: { snapshot: "v", cursor: null },
         plans:
-          revision === 1
+          revision !== 2
             ? [
                 {
                   id: "second",
@@ -165,6 +169,17 @@ run(async ({ hooks, create, seed, base, errors }) => {
   await expect(p.getByText(/券商止损 99.50/)).toBeVisible({ timeout: 20000 });
   await expect(p.getByText(/挂单多 100|分页目标/)).toHaveCount(0);
   await expect(p.getByText(/多均价/)).toContainText("0.04 手");
+  revision = 3;
+  await expect(p.getByText(/账户正在更新/))
+    .toBeVisible({ timeout: 25000 })
+    .catch(async (e) => {
+      console.error(await p.locator("body").innerText());
+      throw e;
+    });
+  await expect(p.getByText(/多均价|挂单多|分页目标|券商止损/)).toHaveCount(0);
+  revision = 4;
+  await expect(p.locator(".lc-account")).toHaveCount(0, { timeout: 25000 });
+  await expect(p.getByText(/分页目标|0000/)).toHaveCount(0);
   assert.deepEqual(errors, []);
   console.log(
     "Empty history, wrong source, late response, corrupt layout temporary fallback, paginated orders, partial close, cancellation and revised stop passed",

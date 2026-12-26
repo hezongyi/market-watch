@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type MutableRefObject } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from "react";
 import { api, errorMessage } from "../../api";
 import { validIndicatorRead } from "../../advanced/indicatorRequests";
 import {
@@ -60,6 +66,18 @@ export function useCatalog(visible: boolean) {
   }, [visible, retry]);
   return { value, error, retry: () => again((n) => n + 1) };
 }
+function demand(client: string, op: string, rows: unknown[]) {
+  for (let i = 0; i < rows.length; i += 64)
+    void api(
+      "/charts/indicator-demands/" + op,
+      {
+        client,
+        [op === "update" ? "leases" : "consumers"]: rows.slice(i, i + 64),
+      },
+      AbortSignal.timeout(10000),
+    ).catch(() => {});
+}
+
 export function useStudies(
   symbol: string,
   frame: string,
@@ -83,9 +101,41 @@ export function useStudies(
   }>({ table: {}, signature: "" });
   const [retry, again] = useState(0);
   const recovering = useRef(0);
-  const owner = useRef(crypto.randomUUID());
+  // Keep the same consumer identity until its last visible instance leaves.
+  // A new price snapshot advances generation, fencing late lease updates.
+  type Slot = { id: string; generation: number; lease?: unknown; ready?: Read };
+  const slots = useRef(new Map<string, Slot>());
+  const snapshot = useRef<Page | undefined>(undefined);
   const epoch = useRef(0);
-  useEffect(() => {
+  const scope = JSON.stringify([client, symbol, frame]);
+  useLayoutEffect(
+    () => () => {
+      demand(
+        client,
+        "release",
+        Array.from(slots.current.values(), ({ id, generation }) => ({
+          id,
+          generation,
+        })),
+      );
+      slots.current.clear();
+      snapshot.current = undefined;
+    },
+    [scope],
+  );
+  useLayoutEffect(() => {
+    const active = new Set(
+      page ? specs.map((s) => keyOf(s.name, s.params)) : [],
+    );
+    const removed = [];
+    for (const [key, slot] of slots.current) {
+      if (active.has(key)) continue;
+      removed.push({ id: slot.id, generation: slot.generation });
+      slots.current.delete(key);
+    }
+    demand(client, "release", removed);
+    const changed = snapshot.current !== page;
+    snapshot.current = page;
     if (!page || !specs.length) {
       settled.current = Promise.resolve();
       return;
@@ -120,34 +170,36 @@ export function useStudies(
       return response;
     });
     const generation = ++epoch.current;
-    const consumers = specs.map((spec, i) => ({
-      id: "light:" + owner.current + ":" + i,
-      spec,
-      generation,
-    }));
-    const leases = new Map<string, unknown>();
-    const demand = (op: string, rows: unknown[]) => {
-      for (let i = 0; i < rows.length; i += 64)
-        void api(
-          "/charts/indicator-demands/" + op,
-          {
-            client,
-            [op === "update" ? "leases" : "consumers"]: rows.slice(i, i + 64),
-          },
-          AbortSignal.timeout(10000),
-        ).catch(() => {});
-    };
-    const renewal = setInterval(
-      () => demand("update", [...leases.values()]),
-      10000,
-    );
+    const table: Table = {};
+    const consumers = specs.flatMap((spec) => {
+      const key = keyOf(spec.name, spec.params);
+      const old = slots.current.get(key);
+      if (!changed && old?.ready) {
+        table[key] = old.ready;
+        return [];
+      }
+      const id = old?.id ?? "light:" + crypto.randomUUID();
+      slots.current.set(key, { id, generation });
+      return [{ id, generation, spec }];
+    });
+    set({ page, signature, table: { ...table } });
+    const renew = () =>
+      demand(
+        client,
+        "update",
+        Array.from(slots.current.values()).flatMap((slot) =>
+          slot.lease ? [slot.lease] : [],
+        ),
+      );
+    const renewal = setInterval(renew, 10000);
     const queue = new Map<string, () => void>();
     let poll: ReturnType<typeof setTimeout> | undefined;
     const timers = new Set<ReturnType<typeof setTimeout>>();
-    const table: Table = {};
     function update(key: string, value: Read) {
       if (!current()) return;
       table[key] = value;
+      const slot = slots.current.get(key);
+      if (slot && value.parts) slot.ready = value;
       set({ page, signature, table: { ...table } });
     }
     async function run(
@@ -193,13 +245,13 @@ export function useStudies(
           if (!result) throw Error("未收到指标结果");
           const progress = result.calculation;
           if (progress?.run_id && resultPage.bars.length) {
-            leases.set(consumer.id, {
+            slots.current.get(key)!.lease = {
               run_id: progress.run_id,
               snapshot_id: base.display_snapshot_id || null,
               start: resultPage.bars[0].start,
               end: resultPage.bars.at(-1)!.end,
               consumer,
-            });
+            };
           }
           if (
             progress?.status === "failed" ||
@@ -214,6 +266,7 @@ export function useStudies(
                 !progress.visible_complete &&
                 progress.display_status !== "complete"))
           ) {
+            if (attempt >= 12) throw Error("等待指标计算超时，请重试");
             update(key, { pending: true });
             queue.set(key, () => void run(consumer, base, attempt + 1));
             // Coalesce pending retries in one turn so chartIndicatorReadBatch can group them.
@@ -268,20 +321,32 @@ export function useStudies(
         update(key, { error: errorMessage(e) });
       }
     }
-    settled.current = Promise.all(consumers.map((c) => run(c, page))).then(
-      () => {
-        if (current()) demand("update", [...leases.values()]);
-      },
-    );
+    // Keep only the latest pending candle during rapid updates.
+    const pace =
+      changed && consumers.length
+        ? new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 120);
+            signal.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(timer);
+                resolve();
+              },
+              { once: true },
+            );
+          })
+        : Promise.resolve();
+    settled.current = Promise.all([
+      pace,
+      ...consumers.map((c) => run(c, page)),
+    ]).then(() => {
+      if (current()) renew();
+    });
     return () => {
       controller.abort();
       clearInterval(renewal);
       clearTimeout(poll);
       timers.forEach(clearTimeout);
-      demand(
-        "release",
-        consumers.map(({ id, generation }) => ({ id, generation })),
-      );
     };
   }, [symbol, frame, page, signature, client, retry]);
   return {

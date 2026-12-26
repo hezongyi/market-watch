@@ -94,6 +94,7 @@ export default function Surface(props: Props) {
       },
       handleScroll: { vertTouchDrag: true },
       rightPriceScale: {
+        alignLabels: true,
         borderVisible: false,
         scaleMargins: { top: 0.12, bottom: 0.12 },
       },
@@ -126,15 +127,59 @@ export default function Surface(props: Props) {
         {
           renderer: () => ({
             draw(target) {
-              target.useMediaCoordinateSpace(({ context }) =>
+              target.useMediaCoordinateSpace(({ context, mediaSize }) => {
                 paint(
                   context,
                   chart,
                   series,
                   live.current.plots,
                   live.current.bars,
-                ),
-              );
+                );
+                const rows = live.current.levels
+                  .flatMap((level) => {
+                    if (!level.open || level.at != null) return [];
+                    const y = series.priceToCoordinate(level.price);
+                    return y == null || y < 0 || y > mediaSize.height
+                      ? []
+                      : [{ y: Number(y), level }];
+                  })
+                  .sort((a, b) => a.y - b.y);
+                // Keep all actual price lines, even when nearby captions share one row.
+                context.save();
+                context.font = "600 11px system-ui";
+                context.textBaseline = "middle";
+                context.textAlign = "left";
+                for (let i = 0; i < rows.length;) {
+                  const { level, y } = rows[i++];
+                  const top = Math.max(11, Math.min(y, mediaSize.height - 11));
+                  const labels = [level.label];
+                  while (
+                    i < rows.length &&
+                    Math.min(rows[i].y, mediaSize.height - 11) - top < 21
+                  )
+                    labels.push(rows[i++].level.label);
+                  const text =
+                    labels.length === 1
+                      ? level.label
+                      : level.label.split(" ")[0] +
+                        " 等 " +
+                        labels.length +
+                        " 项";
+                  const width = Math.min(
+                    mediaSize.width * 0.52,
+                    context.measureText(text).width + 14,
+                  );
+                  context.fillStyle = "#111827e8";
+                  context.beginPath();
+                  context.roundRect(5, top - 9, width, 18, 4);
+                  context.fill();
+                  context.fillStyle = level.color;
+                  context.fillRect(6, top - 6, 3, 12);
+                  context.fillStyle = "#f8fafc";
+                  context.fillText(text, 12, top, width - 10);
+                }
+                context.restore();
+              });
             },
           }),
         },
@@ -355,7 +400,7 @@ export default function Surface(props: Props) {
       return [
         series.createPriceLine({
           price: l.price,
-          title: l.label,
+          title: l.open ? "" : l.label,
           lineWidth: 1,
           lineStyle: l.dashed ? 2 : 0,
           color: l.color,

@@ -347,6 +347,8 @@ jobs:
           node tests/mobile-light-chart.cjs
           timeout 4m node tests/mobile-light-chart.browser.cjs
           timeout 2m node tests/mobile-light-chart-recovery.browser.cjs
+          timeout 2m node tests/mobile-light-chart-stream.browser.cjs
+          timeout 2m node tests/mobile-light-chart-resume.browser.cjs
 
       - name: Mobile trading browser acceptance
         working-directory: web

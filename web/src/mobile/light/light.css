@@ -370,3 +370,12 @@
 .lc .lc-quotes {
   container-type: inline-size;
 }
+.lc-values b {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  font-weight: 550;
+}
+.lc-values button + button {
+  border-inline-start: 1px solid var(--border);
+  padding-inline-start: 10px;
+}

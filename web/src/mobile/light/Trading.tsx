@@ -169,8 +169,15 @@ export function tradeItems(
       const detail = [
         spec.title,
         condition,
+        data && "timeframe" in data ? String(data.timeframe) : null,
         n.fraction ||
-          (amount ? amount + " 手" : n.count ? n.count + " 笔" : null),
+          (n.close_remaining
+            ? "平余仓"
+            : amount
+              ? amount + " 手"
+              : n.count
+                ? n.count + " 笔"
+                : null),
       ]
         .filter(Boolean)
         .join(" · ");
@@ -240,7 +247,10 @@ async function readLayer(id: string, signal: AbortSignal) {
     account.plans.some((p) => p.account_id && p.account_id !== id)
   )
     throw Error("计划快照不一致");
-  if (account.page?.next_order_offset != null)
+  if (
+    account.page?.next_order_offset != null ||
+    account.page?.orders_total != null
+  )
     account.snapshot.orders = await readOrderPages(account, signal);
   return account;
 }
@@ -303,6 +313,17 @@ export function useChartTrading(
         }
       } catch (e) {
         if (!signal.aborted) {
+          if (
+            [401, 403, 404].includes(Number((e as { status?: number }).status))
+          ) {
+            setAccounts([]);
+            inspect(undefined);
+            select("");
+            enable(false);
+            direction(undefined);
+            pick([]);
+            show(undefined);
+          }
           set(undefined);
           fail(errorMessage(e));
         }
@@ -317,7 +338,7 @@ export function useChartTrading(
       controller.abort();
       clearTimeout(timer);
     };
-  }, [load, id, attempt, enabled]);
+  }, [load, id, attempt, enabled, session, symbol]);
   useEffect(() => {
     if (!active) {
       inspect(undefined);
@@ -444,9 +465,10 @@ export function useChartTrading(
     show(undefined);
     navigate("/trading", { state: { draftToken: token } });
   }
-  const order = complete
-    ? orders.find((o) => o.ticket === ticket && o.symbol === code)
-    : undefined;
+  const order =
+    complete && !problem
+      ? orders.find((o) => o.ticket === ticket && o.symbol === code)
+      : undefined;
   const alternative =
     account?.exit_sources?.[code] ?? account?.capture_sources?.[code];
   const title = panel === "draft" ? "用于新建计划" : "交易图层";
@@ -485,6 +507,8 @@ export function useChartTrading(
                 <button
                   className="lc-row"
                   onClick={() => {
+                    setAccounts([]);
+                    inspect(undefined);
                     select("");
                     set(undefined);
                     direction(undefined);

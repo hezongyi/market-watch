@@ -40,11 +40,14 @@ export type Meta = {
   series_kind: string;
   calendar?: string;
   volume_kind?: string;
+  volume_unit?: string;
   created?: boolean;
   composite_id?: string;
   realtime_enabled?: boolean;
 };
 export type Page = {
+  volume_kind?: string;
+  volume_unit?: string;
   bars: Bar[];
   timeframe?: string;
   series_kind?: string;

@@ -54,7 +54,11 @@ export function useFeed(
     return () => document.removeEventListener("visibilitychange", changed);
   }, []);
   useEffect(() => {
-    if (!active || !foreground) return;
+    if (!active || !foreground) {
+      // Never enable trading or bind studies to a cached frame on resume.
+      setFeed((last) => (last.stale ? last : { ...last, stale: true }));
+      return;
+    }
     const keep = feed.key === key ? feed.page : undefined;
     const q = source(symbol, frame),
       composite = q.series_kind === "composite",
@@ -145,6 +149,7 @@ export function useFeed(
       accept(_, event: MarketEvent) {
         if (
           !current() ||
+          disconnected ||
           !page ||
           !event.bars?.length ||
           event.as_of < (page.as_of ?? 0)
@@ -215,6 +220,8 @@ export function useFeed(
         await new Promise<void>((resolve) =>
           requestAnimationFrame(() => resolve()),
         );
+        // Coalesce bursts while the indicator read settles. Bare candles
+        // retain their frame-rate path.
         await settled.current;
       },
       report(_, error, reload) {
@@ -247,6 +254,10 @@ export function useFeed(
         restart();
         return;
       }
+      if (event.type === "bars" && disconnected) {
+        restart();
+        return;
+      }
       if (event.type === "bars")
         batches.enqueue(key, connection, event, current);
       if (
@@ -262,15 +273,15 @@ export function useFeed(
       }
       if (event.type === "status" && !event.error && disconnected) restart();
     }
-    async function load() {
+    async function load(prefetched?: Page) {
       try {
         if (!current()) return;
-        clock.mark("行情请求");
-        const p = await fetchPage();
+        if (!prefetched) clock.mark("行情请求");
+        const p = prefetched ?? (await fetchPage());
         if (!current()) return;
-        clock.mark("行情返回");
+        if (!prefetched) clock.mark("行情返回");
         if (p.pending?.length && !p.bars.length) {
-          timer = setTimeout(load, 1800);
+          timer = setTimeout(() => void load(), 1800);
           return;
         }
         if (!p.bars.length) throw Error("暂无可显示的行情");
@@ -362,6 +373,7 @@ export function useFeed(
             break;
           }
           if (p.bars[0].start >= first) throw Error("历史行情未向前推进");
+          checkPage(q, p, page);
           page = {
             ...page,
             bars: mergeBars(page.bars, p.bars, true),
@@ -400,11 +412,20 @@ export function useFeed(
       fallback: undefined,
       loading: false,
     });
+    // Revalidate the previous view in parallel with metadata on resume.
+    // Neither response may publish data before the other has been checked.
+    const prefetch = async () => {
+      clock.mark("行情请求");
+      const result = await fetchPage();
+      if (current()) clock.mark("行情返回");
+      return result;
+    };
     void Promise.all([
       api<Meta>("/market-data/resolve", q, signal),
       history.load(),
+      keep && feed.meta?.frames?.includes(frame) ? prefetch() : undefined,
     ])
-      .then(([value]) => {
+      .then(([value, , prefetched]) => {
         if (!current()) return;
         meta = value;
         if (
@@ -428,7 +449,13 @@ export function useFeed(
           return;
         }
         clock.mark("配置");
-        return load();
+        if (
+          prefetched?.calendar &&
+          meta.calendar &&
+          prefetched.calendar !== meta.calendar
+        )
+          throw Error("行情日历已变更");
+        return load(prefetched);
       })
       .catch(fail);
     return () => {

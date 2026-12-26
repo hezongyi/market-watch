@@ -113,7 +113,7 @@ let mobileTimezone = "Asia/Shanghai";
 let mobileMode = false, mobileSaveTimer, mobileSaving, mobileCrosshair = false;
 // The SHA-verified native chartSaved handler reads this after the async save
 // adapter completes, so saving A cannot acknowledge a later edit B.
-globalThis.MWNativeSave = { hasUnsavedChanges: () => dirty };
+const saveOwner = globalThis.MWNativeSave = { hasUnsavedChanges: () => dirty };
 function markWorkspaceDirty() {
   if (nativeReadonly || !ready || loading) return;
   dirty = true;
@@ -3589,6 +3589,11 @@ async function update(m) {
 function disposeChart() {
   for(const timer of mobileRefreshes.values())clearTimeout(timer);
   mobileRefreshes.clear();mobileHistoryUpdates.clear();mobileCachedSeries.clear();
+  for (const resource of [progressivePages, swingDisplay, squeezeDisplay,
+    studyTemplates, indicatorPicker, mobileEventLocation])
+    ignoreTeardownFailure(() => resource?.dispose());
+  indicatorBindings.clear();
+  managedSessions.clear();
   ignoreTeardownFailure(() => mobileReadiness?.dispose()); mobileReadiness=undefined;
   ignoreTeardownFailure(() => mobileHeaderEntry?.dispose());
   mobileHeaderEntry = undefined;
@@ -3633,8 +3638,19 @@ const adapter = {
     pending.clear();requests.splice(0).forEach(entry=>entry.reject(Object.assign(Error("图表已关闭"),{code:"HISTORY_CANCELLED"})));
     clearInterval(poll);clearInterval(progressivePoll);
     ignoreTeardownFailure(() => dataCenter?.dispose());
-    // The owner removes this runtime's iframe after dispose. Calling the vendor
-    // widget's remove() here can touch APIs already torn down with that iframe.
+    // The mobile host disposes in a layout effect, while the widget's iframe
+    // is still connected. Let the vendor release its window identity first.
+    if (mobileMode) {
+      ignoreTeardownFailure(() => widget?.remove());
+      // These bindings are allocated by the mobile adapter on each mount.
+      // A late dispose must never detach the next adapter.
+      if (globalThis.MWNativeSave === saveOwner) {
+        for (const key of ["MWNativeSave","MWChartMaximize","MWBarRangeMapping",
+          "MWSyncCoordinator","MWNativeNavigation","MWBarRangeRenderer","MWNativeSync",
+          "MWNativeIndicatorResults","MWWatchlistLayout","MWNativeReserve",
+          "nativeAlertShell","nativeNotificationSurface"]) delete globalThis[key];
+      }
+    }
   },
 };
 return adapter;

@@ -138,6 +138,11 @@ async function run(test) {
       res.writeHead(200, { "Content-Type": "text/event-stream" });
       res.write("event: heartbeat\ndata: {}\n\n");
       hooks.streams.push(res);
+      const heartbeat = setInterval(
+        () => res.write("event: heartbeat\ndata: {}\n\n"),
+        3000,
+      );
+      res.once("close", () => clearInterval(heartbeat));
     } else if (path === "/api/trading/accounts/summary")
       json({ items: [account] });
     else if (path === "/api/trading/state") json(account);

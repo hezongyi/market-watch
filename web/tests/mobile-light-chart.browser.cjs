@@ -205,8 +205,26 @@ run(async ({ base, create, seed, requests, errors, hooks, priceRules }) => {
     }
     await click("告警");
     await shot("alert");
+    const attempts = [];
+    await p.route("**/api/chart-alerts", async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      attempts.push(route.request().postDataJSON());
+      if (attempts.length === 1) {
+        await route.fetch();
+        return route.abort("timedout");
+      }
+      // Idempotent server returns the original committed row.
+      return route.fulfill({ json: priceRules.at(-1) });
+    });
     await click("创建告警");
+    await click("核查同一次提交");
+    assert.equal(attempts.length, 2);
+    assert.deepEqual(attempts[0], attempts[1]);
+    assert(attempts[0].request_id);
+    await expect(p.getByText("核查同一次提交")).toHaveCount(0);
+
     await expect.poll(() => priceRules.length).toBe(2);
+    await p.unroute("**/api/chart-alerts");
     await p.reload();
     await ready();
     await click("图表工具");
