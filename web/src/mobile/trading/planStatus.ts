@@ -92,6 +92,7 @@ export const statuses = {
   draftExpired: ["attention", "draft", "草稿已过期", "未批准的计划已超过有效期，没有发单。", "调整有效期或归档。"],
   start: ["attention", "draft", "待启动", "计划已获批准，尚未启动值守。", "核对启动条件并启动值守。"],
   closed: ["ended", "ended", "已平仓", "关联持仓已全部平仓，管理已结束。", "查看成交和复盘结果。"],
+  opening_skipped: ["ended","ended","开市未成交","开市价格或等待时间超出授权范围。","查看开市记录。"],
   unfilled: ["ended", "ended", "到期未成交", "入场期限已过，未建立仓位。", "查看未触发原因。"],
   user_cancelled: ["ended", "ended", "已取消", "入场已经主动取消，未成交。", "查看取消记录。"],
   withdrawn: ["ended", "ended", "已撤单", "券商挂单已撤销，未成交，计划已结束。", "查看撤单记录。"],

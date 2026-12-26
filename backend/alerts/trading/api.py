@@ -39,6 +39,13 @@ def compatible_entry(ctx, operation):
 
     @wraps(operation)
     def checked(db, acct, q):
+        if not getattr(ctx, "opening_v2", False):
+            if getattr(q, "opening_choice", None):
+                fail("CLIENT_UPDATE_REQUIRED", "请更新应用后再选择开市策略")
+            if getattr(q, "plan_id", None) and isinstance(q, (s.ApprovePlan, s.SavePlan)):
+                current = service.plan(db, acct, q.plan_id)
+                if db.get(m.Revision, (current.id, current.version)).spec.get("opening_policy_v2"):
+                    fail("CLIENT_UPDATE_REQUIRED", "请更新应用后再审阅开市策略")
         if not getattr(ctx, "entry_editor", False) or not ctx.entry_v2 or not getattr(ctx,"exit_v2",False) or not getattr(ctx,"scale_v1",False) or not getattr(ctx,"workflow",False):
             specs = []
             if getattr(q, "spec", None):
@@ -77,6 +84,7 @@ def router(authenticated):
         # The personal app has one authenticated subject; its explicit Grant is
         # still required per bound demo account and is created by the operator CLI.
         return SimpleNamespace(agent_id="mobile-session", session=_csrf, workflow=request.headers.get("X-OMS-Workflow") == "1",
+                               opening_v2=request.headers.get("X-OMS-Opening") == "2",
                                entry_editor=request.headers.get("X-OMS-Entry-Editor") == "1",
                                entry_v2=request.headers.get("X-OMS-Entry") == "2",
                                exit_v2=request.headers.get("X-OMS-Exit") == "2",
@@ -297,6 +305,11 @@ def router(authenticated):
                 raise
 
         return invoke(run)
+
+    @routes.post("/opening-context")
+    def opening_context(q: s.OpeningContext, ctx=Depends(mobile_context)):
+        from .opening_policy import context
+        return invoke(lambda db: context(db, service.review_account(db, q.account_id, ctx), q.symbol, now_ms()))
 
     @routes.post("/preview-entry")
     def preview_entry(q: s.PlanQuery, ctx=Depends(mobile_context)):

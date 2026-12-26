@@ -41,6 +41,10 @@ function eventLabel(event: TradingEvent, plan: Plan) {
 }
 
 const reasons:Record<string,string>={
+  OPENING_INCOMPLETE:"开市报价序列不完整，需核对",OPENING_SPREAD_UNCERTAIN:"点差异常，穿价顺序待核对",
+  OPENING_INVALID:"已到达交易失效边界",OPENING_RETURNED:"价格已返回，错过本次入场",
+  OPENING_BEYOND_LIMIT:"越价超过授权上限",OPENING_TOUCHED:"未挂出前已触价",
+  OPENING_TIMEOUT:"开市处理窗口已结束",opening_skipped:"未成交，开市机会已结束",
   REDUCTION_PRIORITY:"减仓优先，本次不再加仓",CLOSE_PRIORITY:"清仓优先，跳过重复动作",
   GROUP_EXIT_PRIORITY:"整组退出优先",MANUAL_REDUCTION:"已按手工减仓更新余量，冲突规则停用",
   verified_flat:"券商已确认全部平仓",QUOTE_STALE:"等待有效报价",
@@ -75,6 +79,14 @@ function protectionFacts(plan:Plan, event:TradingEvent) {
 function decision(e:TradingEvent, plan:Plan){
   const p=e.payload??{};
   const facts:string[]=[];
+  if(e.kind.startsWith("opening_")){
+    const branch:Record<string,string>={market:"市价入场",retest:"回踩挂单",original:"原价挂单",wait:"等待回踩条件"};
+    if(branch[String(p.branch)])facts.push(branch[String(p.branch)]);
+    const quote=p.last??p.quote;
+    if(Array.isArray(quote)) facts.push("Bid "+price(quote[1])+" · Ask "+price(quote[2]));
+    if(typeof p.peak==="string")facts.push("最大越价 "+price(p.peak));
+    if(typeof p.price==="string")facts.push("参考价 "+price(p.price));
+  }
   if (e.kind === "scale_updated") {
     const order = p.scale_order as {ticket?:string; lots?:string; price?:string; sl?:string} | undefined;
     const target = p.scale_target as {price?:string; sl?:string; atr?:string} | undefined;

@@ -99,6 +99,8 @@ def view(db, plan, spec, watch, commands):
         next_action = "等待点差回落"
     elif reason == "ANALYSIS_INPUT_PENDING":
         next_action = "等待行情核验"
+    elif reason == "OPENING_WAIT":
+        next_action = "等待开市报价稳定并核对入场边界"
     elif reason == "MARKET_CLOSED":
         next_action = "等待开市后核验挂单条件"
     elif reason == "PENDING_EXPIRY_UNVERIFIED":

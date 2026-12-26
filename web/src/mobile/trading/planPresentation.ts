@@ -1,3 +1,4 @@
+import { pendingSide } from "./opening";
 import {
   ruleLabels,
   withdrawalLabel,
@@ -13,6 +14,7 @@ import { actions, type Plan, type Step, type Workflow } from "./trading";
 export const reasons: Record<string, string> = {
   trading_management: "交易管理进程未就绪",
   mt4_continuation: "MT4 行情接续未就绪",
+  OPENING_WAIT:"等待开市报价稳定并核对入场边界",
   MARKET_CLOSED: "等待开市后核验挂单条件",
   PENDING_EXPIRY_UNVERIFIED: "等待 MT4 确认挂单到期能力",
   CHECK_PENDING: "等待本计划下一次检查",
@@ -383,14 +385,8 @@ export function planPresentation(p: Plan): Presentation {
     view.detail = details.join("；") || progress;
   } else if (key === "observing") {
     const entry = p.approved_spec?.steps.find((s) => s.intent.action === "open")?.intent;
-    const kinds: Record<string, string> = {
-      buy_stop: "买入止损单",
-      sell_stop: "卖出止损单",
-      buy_limit: "买入限价单",
-      sell_limit: "卖出限价单",
-    };
-    const kind = entry?.order_type && kinds[entry.order_type];
-    const pending = entry?.price && kind ? "待挂" + kind + " · " + entry.price : undefined;
+    const kind = entry?.order_type && pendingSide[entry.order_type];
+    const pending = entry?.price && kind ? "待挂 " + kind + " · " + entry.price : undefined;
     view.detail =
       p.approved_entry_summary?.text ||
       pending ||

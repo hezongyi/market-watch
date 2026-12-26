@@ -106,7 +106,18 @@ class CashOperation(Input):
     amount: Price
 
 
+class OpeningTape(Input):
+    epoch: Identifier
+    since: int = Field(gt=0)
+    sequence: int = Field(ge=0)
+    ticks: list[tuple[int, Price, Price]] = Field(max_length=256)
+    bounded_market: bool = False
+
+
 class Snapshot(Input):
+    opening_agent_v2: bool = False
+    opening_tapes: dict[Identifier, OpeningTape] = Field(default_factory=dict, max_length=16)
+
     mt4_minutes: dict[Literal["EURUSD", "XAUUSD", "USDCAD", "BTCUSD"],
                       Annotated[list[tuple[int, Price, Price, Price, Price]], Field(max_length=2880)]] = Field(default_factory=dict)
     btc_minutes: list[tuple[int, Price, Price, Price, Price]] = Field(default_factory=list, max_length=2880)
@@ -809,7 +820,36 @@ class EntryDraft(Input):
         return self
 
 
+class OpeningChoice(Input):
+    strategy: Literal["original_only", "chase", "retest", "improve"]
+    overflow: Literal["skip", "retest"] = "skip"
+    unit: Literal["R", "pip", "ATR"] = "R"
+    distance: Price | None = None
+    maximum: Price | None = None
+    timeframe: Literal["H1", "H4", "D1"] | None = None
+    period: int | None = Field(None, ge=2, le=100)
+    min_rr: Price | None = None
+
+    @model_validator(mode="after")
+    def compatible(self):
+        market = self.strategy in {"chase", "improve"}
+        if self.overflow == "retest" and self.strategy != "chase":
+            raise ValueError("Only Stop chase can convert to a retest")
+        retest = self.strategy == "retest" or self.overflow == "retest"
+        if market != (self.distance is not None) or retest != (self.maximum is not None):
+            raise ValueError("Check authorized opening distances")
+        if not (market or retest) and self.unit != "R":
+            raise ValueError("No units for original orders")
+        if (self.unit == "ATR") != (self.timeframe is not None) or (self.unit == "ATR") != (self.period is not None):
+            raise ValueError("Provide timeframe and period only for ATR")
+        if any(v is not None and Decimal(v) <= 0 for v in (self.distance, self.maximum, self.min_rr)):
+            raise ValueError("Opening limits must be positive")
+        return self
+
+
 class PlanSpec(Input):
+    opening_policy_v2: dict | None = Field(default=None, exclude_if=lambda v:v is None)
+
     entry_draft_v1: EntryDraft | None = Field(default=None, exclude_if=lambda v:v is None)
     pending_scale: Step | None = Field(default=None, exclude_if=lambda v:v is None)
     management_rules: ManagementRules | None = None
@@ -1211,7 +1251,13 @@ class EntryTerms(Input):
     days: Literal[1, 3, 7, 14, 30, 60, 90, 180, 365] | None = None
 
 
+class OpeningContext(AccountQuery):
+    symbol: Identifier
+
+
 class SavePlan(AccountQuery):
+    opening_choice: OpeningChoice | None = Field(default=None, exclude_if=lambda v:v is None)
+
     entry_terms: EntryTerms | None = Field(default=None, exclude_if=lambda v:v is None)
     idempotency_key: Identifier
     plan_id: Identifier | None = None

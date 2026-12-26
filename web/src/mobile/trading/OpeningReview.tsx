@@ -1,0 +1,81 @@
+import { useEffect, useState } from "react";
+import { displayTime } from "../displayTime";
+import MobileSelect from "../MobileSelect";
+import { Input } from "../components/ui/input";
+import { Field, FieldLabel } from "../components/ui/field";
+import { trading } from "./trading";
+import { openingSummary, type OpeningChoice, type OpeningContext, type OpeningEstimate, type OpeningPolicy } from "./opening";
+
+export function useOpeningContext(account:string,symbol:string,enabled:boolean) {
+  const key=account+"/"+symbol;
+  const [data,set]=useState<{key:string;value:OpeningContext}>();
+  useEffect(()=>{
+    set(undefined);
+    if(!enabled||!symbol)return;
+    let alive=true;
+    trading.openingContext(account,symbol).then(value=>{if(alive)set({key,value});})
+      .catch(()=>{if(alive)set({key,value:{status:"unknown"}});});
+    return ()=>{alive=false;};
+  },[key,enabled,account,symbol]);
+  return enabled&&data?.key===key?data.value:undefined;
+}
+
+const labels:Record<string,string>={original:"原挂单",market:"市价上限试算",retest:"回踩单"};
+const strategies:Record<string,string>={original_only:"仅按原价",chase:"允许追入",improve:"允许改善成交",retest:"等待回踩"};
+const items=(values:string[])=>values.map(value=>({value,label:strategies[value]??value}));
+
+export function OpeningReview({context,policy,stop,choice,change,estimates,disabled,dirty,tp}:{
+  context?:OpeningContext;policy?:OpeningPolicy;stop:boolean;choice:OpeningChoice;change(v:OpeningChoice):void;
+  estimates?:OpeningEstimate[];disabled:boolean;dirty:boolean;tp:boolean;
+}) {
+  if(!policy && context?.status!=="closed")return null;
+  const market=choice.strategy==="chase"||choice.strategy==="improve";
+  const retest=choice.strategy==="retest"||choice.overflow==="retest";
+  const types=["original_only",...(context?.market?[stop?"chase":"improve"]:[]),...(stop?["retest"]:[])];
+  const ref=policy?.reference??context?.reference;
+  const number=(label:string,value:string,set:(s:string)=>void)=><Field>
+    <FieldLabel>{label}</FieldLabel><Input aria-label={label} disabled={disabled} value={value}
+      inputMode="decimal" autoComplete="off" onChange={e=>set(e.target.value)}/></Field>;
+  return <section aria-label="开市执行策略" className="opening-review">
+    <strong>开市执行策略</strong>
+    <small>预计开市 {displayTime(policy?.start??context?.start,true)}</small>
+    {ref&&<small>{ref.source==="close"?"自建收盘价 "+ref.close:"MT4 "+ref.bid+" / "+ref.ask} · {displayTime(ref.at,true)}</small>}
+    {context?.reason&&!policy?<p>{context.reason}</p>:<>
+      {!disabled&&context&&!context.reason&&<>
+        <MobileSelect label="开市执行策略" value={choice.strategy} items={items(types)}
+          onChange={v=>change({strategy:v as OpeningChoice["strategy"],unit:"R",
+            ...(["chase","improve"].includes(v)?{distance:"0.2"}:v==="retest"?{maximum:"0.5"}:{})})}/>
+        {!context.market&&<small>终端未验证市价偏离上限，暂不开放市价入场。</small>}
+        {(market||retest)&&<>
+          <div className="trading-field-pair">
+            {market?number(stop?"最大追入":"最大改善",choice.distance??"",distance=>change({...choice,distance})):
+              number("最大接受跳空",choice.maximum??"",maximum=>change({...choice,maximum}))}
+            <Field><FieldLabel>距离单位</FieldLabel><MobileSelect label="距离单位" items={items(["R",...(context.pip?["pip"]:[]),"ATR"])}
+              value={choice.unit??"R"} onChange={v=>change({...choice,unit:v as OpeningChoice["unit"],
+                timeframe:v==="ATR"?"H4":undefined,period:v==="ATR"?14:undefined,
+                distance:market?(v==="pip"?"10":"0.2"):undefined,maximum:retest?(v==="pip"?"25":"0.5"):undefined})}/></Field>
+          </div>
+          {choice.unit==="ATR"&&<div className="trading-field-pair">
+            <Field><FieldLabel>参考周期</FieldLabel><MobileSelect label="参考周期" value={choice.timeframe??"H4"} items={items(["H1","H4","D1"])}
+              onChange={v=>change({...choice,timeframe:v as OpeningChoice["timeframe"]})}/></Field>
+            {number("ATR 周期",String(choice.period||""),v=>change({...choice,period:Number(v)}))}
+          </div>}
+          {choice.strategy==="chase"&&<>
+            <MobileSelect label="超出追入范围" value={choice.overflow??"skip"}
+              items={[{value:"skip",label:"超出范围放弃"},{value:"retest",label:"超出范围等待回踩"}]}
+              onChange={v=>change({...choice,overflow:v as OpeningChoice["overflow"],maximum:v==="retest"?(choice.unit==="pip"?"25":"0.5"):undefined})}/>
+            {retest&&number("最大接受跳空",choice.maximum??"",maximum=>change({...choice,maximum}))}
+          </>}
+          {tp&&number("最低收益风险比（可选）",choice.min_rr??"",v=>change({...choice,min_rr:v||undefined}))}
+        </>}
+      </>}
+      {dirty?<p>重新核验后查看价格边界和预计手数。</p>:policy&&<>
+        <p>{openingSummary(policy)}</p>
+        {policy.choice.unit==="ATR"&&<small>{policy.choice.timeframe} ATR{policy.choice.period} · {policy.unit}</small>}
+        <small>开市处理至 {displayTime(policy.window,true)}{policy.retest&&" · 回踩单至 "+displayTime(policy.until,true)}</small>
+        {estimates?.map(r=><small key={r.branch}>{labels[r.branch]} · {r.price} · {r.lots?`${r.lots} 手 · ${Number(r.worst_risk).toFixed(2)} USD`:"等待风险核验"}{r.rr&&" · "+Number(r.rr).toFixed(2)+"R"}</small>)}
+        <small>券商挂单可能跳空成交。成交后按实际入场价与初始止损计算 R。</small>
+      </>}
+    </>}
+  </section>;
+}

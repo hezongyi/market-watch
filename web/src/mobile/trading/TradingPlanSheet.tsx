@@ -1,3 +1,4 @@
+import { openingSummary } from "./opening";
 import {useStatusExplanation} from "./PlanStatusHelp";
 import {historyLabel} from "./planStatus";
 import PlanVersions from "./PlanVersions";
@@ -89,12 +90,11 @@ function stepActionText(intent: Spec["steps"][number]["intent"]) {
 
 export function PlanSummary({ spec, remaining, showTitle = true }: { spec: Spec; remaining?:string; showTitle?: boolean }) {
   const entryTypeLabel = (step: Step) => {
-    const pending: Record<string, string> = { buy_limit: "回落买入", buy_stop: "突破买入",
-      sell_limit: "反弹卖出", sell_stop: "跌破卖出" };
-    return step.module === "entry" && pending[step.intent.order_type || ""] || orderTypes.find(t => t.value === step.intent.order_type)?.label || step.intent.order_type;
+    return orderTypes.find(t => t.value === step.intent.order_type)?.label || step.intent.order_type;
   };
   return <section className="trading-summary">
     {showTitle && <h3>{spec.title}</h3>}
+    {spec.opening_policy_v2 && <p>开市策略 · {openingSummary(spec.opening_policy_v2)}</p>}
     <dl className="mobile-facts">{spec.entry_deadline && <div><dt>停止新入场</dt><dd>{displayTime(spec.entry_deadline)}{remaining && <><br/>{remaining}</>}</dd></div>}<div><dt>{spec.entry_deadline ? "持仓管理截止" : spec.steps.some(s => s.condition?.capture) ? "停止新入场" : "有效至"}</dt><dd>{spec.management_end==="until_flat"?"至全部平仓":displayTime(spec.expires_at)}</dd></div>
       <div><dt>账户累计风险上限</dt><dd>{spec.max_account_risk_usd} USD</dd></div></dl>
     {spec.add_deadline && <p>加仓截止 {displayTime(spec.add_deadline)} · 最多 {spec.max_adds} 次 · 组上限 {spec.group_budget_usd} USD</p>}
@@ -168,14 +168,13 @@ function PlanReviewFacts({ spec }: { spec: Spec }) {
   const entry = spec.steps.find(step => step.intent.action === "open");
   const intent = entry?.intent;
   const capture = entry?.condition?.capture;
-  const plain: Record<string, string> = { buy_limit: "回落买入", buy_stop: "突破买入",
-    sell_limit: "反弹卖出", sell_stop: "跌破卖出" };
-  const type = (entry?.module === "entry" && plain[intent?.order_type || ""]) || orderTypes.find(t => t.value === intent?.order_type)?.label;
+  const type = orderTypes.find(t => t.value === intent?.order_type)?.label;
   const management = [...new Set(spec.steps.filter(step => step.intent.action !== "open").map(step => stepActionText(step.intent)))];
   if (capture && (spec.schema_version!==2 || capture.protect_fill)) management.unshift("成交柱收盘后检查一次保护止损");
   return <dl className="plan-sheet-facts">
     {entry && intent && <div><dt>入场条件</dt><dd>{capture ? `${capture.timeframe} ${intent.order_type==="buy_stop"?"前高 +":"前低 −"} 0.3 × ATR14 · ${capture.trigger==="close"?"收盘确认后市价执行":"滚动挂单"}` :
       [type, conditionText(entry), intent.price && `参考价 ${price(intent.price)}`].filter(Boolean).join(" · ")}</dd></div>}
+    {spec.opening_policy_v2 && <div><dt>开市策略</dt><dd>{openingSummary(spec.opening_policy_v2)}</dd></div>}
     {spec.attached && <div><dt>接管持仓</dt><dd>{spec.attached.symbol} · #{spec.attached.ticket}</dd></div>}
     {intent && (capture || intent.sl) && <div><dt>初始止损</dt><dd>{capture ? (intent.order_type==="buy_stop"?"前低 − 0.3 × ATR14":"前高 + 0.3 × ATR14") : price(intent.sl)}</dd></div>}
     {!!management.length && <div><dt>管理动作</dt><dd>{management.join(" · ")}</dd></div>}

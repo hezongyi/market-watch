@@ -139,6 +139,8 @@ const server = http.createServer(async (req, res) => {
     const cursor = Number(url.searchParams.get('cursor') || 0);
     return json({items: cursor ? [] : templates, next_cursor: null});
   }
+  if (url.pathname === '/api/trading/opening-context') return json({status:'closed',start:now+3600000,
+    reference:{source:'mt4',bid:'1.07000',ask:'1.07010',at:now-86400000},market:true,pip:'0.0001'});
   if (url.pathname === '/api/trading/plans' && req.method === 'POST') {
     if(process.env.MOBILE_ALL_HOURS && body.spec.steps.length && rejectOffset){
       rejectOffset=false;
@@ -146,6 +148,13 @@ const server = http.createServer(async (req, res) => {
     }
     savedVersion = (process.env.MOBILE_ALL_HOURS || body.spec.management_rules || process.env.MOBILE_QUALITY) ? body.expected_version + 1 : 1;
     savedPlan = {spec: body.spec};
+    if(process.env.MOBILE_OPENING_ONLY){
+      savedVersion=body.expected_version+1;
+      const choice=body.opening_choice;
+      if(choice)savedPlan.spec.opening_policy_v2={choice,order_type:'sell_stop',symbol:'EURUSD',start:now+3600000,
+        window:now+3900000,until:now+86400000,limit:'1.06600',...(choice.overflow==='retest'?{retest:'1.06600',boundary:'1.06450'}:{}),
+        reference:{source:'mt4',bid:'1.07000',ask:'1.07010',at:now-86400000}};
+    }
     if(process.env.MOBILE_QUALITY && savedVersion===1){
       savedPlan.spec.steps[0].condition.signal.quality={policy:'unverified',reason:'TAIL_MISSING'};
     }
@@ -620,6 +629,47 @@ const server = http.createServer(async (req, res) => {
       assert.equal(requests.filter(r => r.path === '/api/trading/control').length, 1);
       assert.deepEqual(errors, []);
       console.log('single entry mobile review, approval and explicit supervision passed');
+      return;
+    }
+    if (process.env.MOBILE_OPENING_ONLY) {
+      account.entry_editor_v1=account.opening_editor_v2=true;
+      quote.observed_at=now-86400000;
+      await page.reload();
+      await plansTab.tap();
+      await createPlan.tap();
+      await dialog().getByRole('button',{name:/^新建计划/}).click();
+      await selectSide('做空');
+      await moduleTrigger('entry').click();
+      await expect(editor).toContainText('MT4 休市参考');
+      await editor.getByLabel('挂单目标价').fill('1.06700');
+      await editor.getByLabel('初始止损（必填）').fill('1.07200');
+      await expect(editor).toContainText('Sell Stop');
+      await reviewPlan().click();
+      const area=editor.locator('.opening-review');
+      await expect(area).toContainText('仅按原价');
+      assert.equal(savedPlan.spec.opening_policy_v2.choice.strategy,'original_only');
+      await pick(area.getByRole('combobox',{name:'开市执行策略'}),'允许追入');
+      await pick(area.getByRole('combobox',{name:'超出追入范围'}),'超出范围等待回踩');
+      await expect(area.getByLabel('最大接受跳空')).toHaveValue('0.5');
+      await expect(editor.getByRole('button',{name:/批准/})).toHaveCount(0);
+      await editor.getByRole('button',{name:'重新核验开市策略'}).click();
+      await expect(area).toContainText('回踩挂 Sell Limit 1.06600');
+      assert.equal(savedPlan.spec.opening_policy_v2.choice.overflow,'retest');
+      const out=process.env.MOBILE_TRADING_OUTPUT;
+      for(const width of [375,412]) for(const theme of ['light','dark']) for(const size of [14,21]){
+        await page.setViewportSize({width,height:width===375?710:840});
+        await page.evaluate(([theme,size])=>{
+          document.documentElement.style.fontSize=size+'px';
+          document.querySelector('.mobile-app').dataset.theme=theme;
+        },[theme,size]);
+        await area.evaluate(e=>e.scrollIntoView({block:'start'}));
+        await page.waitForTimeout(450);
+        assert(await area.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+        if(out)await page.screenshot({path:path.join(out,width+'-'+theme+'-'+size+'.png')});
+      }
+      assert(!requests.some(r=>r.path.includes('approve-entry')));
+      assert.deepEqual(errors,[]);
+      console.log('Opening policy re-review and eight layouts passed');
       return;
     }
     if (process.env.MOBILE_ALL_HOURS) {
@@ -1158,9 +1208,9 @@ const server = http.createServer(async (req, res) => {
     await editor.getByLabel('初始止损（必填）', {exact: true}).fill('1.09500');
     await pick(editor.getByRole('combobox', {name:'手数方式'}), '固定手数');
     await editor.getByLabel('手数', {exact: true}).fill('0.02');
-    await expect(editor).toContainText('价格回落到 1.09800 时买入');
+    await expect(editor).toContainText('Buy Limit · 1.09800');
     // Keep the chosen limit type stable while capturing the twelve layouts.
-    await pick(editor.getByLabel('挂单方式'),'回落买入');
+    await pick(editor.getByLabel('挂单方式'),'Buy Limit');
     await templateAction.click();
     await expect(editor).toHaveAccessibleName('套用模板');
     await back();
@@ -1323,8 +1373,8 @@ const server = http.createServer(async (req, res) => {
     await editor.getByLabel('手数', {exact: true}).fill('0.02');
     await expect(editor).toContainText('暂无最新报价，请手动选择挂单方式');
     await editor.getByLabel('挂单方式').click();
-    await page.getByRole('option',{name: '突破买入'}).click();
-    await expect(editor).toContainText('价格突破 1.10200 时买入');
+    await page.getByRole('option',{name: 'Buy Stop'}).click();
+    await expect(editor).toContainText('Buy Stop · 1.10200');
     await editor.getByText('有效期',{exact:true}).click();
     const duration=editor.locator('#plan-days');
     await expect(duration).toContainText('请重新选择');

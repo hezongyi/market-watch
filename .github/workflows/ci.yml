@@ -369,6 +369,7 @@ jobs:
         run: |
           node tests/trade-chart-data.cjs
           timeout 5m env MOBILE_ENTRY_PREVIEW=1 node tests/mobile-entry-modes.browser.cjs
+          timeout 5m env MOBILE_OPENING_ONLY=1 node tests/mobile-entry-modes.browser.cjs
 
       - name: Pending candle verification and draft recovery
         working-directory: web

@@ -375,7 +375,7 @@ def confirmed_cancellation(db, acct, row, spec, commands):
     )
 
 
-WORKFLOW_FORMAT = 4
+WORKFLOW_FORMAT = 5
 MINIMUM_FORMAT_KEY = "oms.minimum_workflow_format"
 
 

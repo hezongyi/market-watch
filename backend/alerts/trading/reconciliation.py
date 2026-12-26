@@ -175,6 +175,9 @@ def record_snapshot(db, acct, snapshot, *, check_protection=True):
                         if risk is None and amounts[ticket] > Decimal(budget.payload["max_loss_usd"]):
                             risk = "fill_exceeds_step_budget"
                         opening_revision = db.get(m.Revision, (opening.plan_id, opening.version))
+                        if not risk and opening_revision.spec.get("opening_policy_v2") and opening.step_id == opening_revision.spec["steps"][0]["id"]:
+                            from .opening_execution import fill_violation
+                            risk = fill_violation(opening_revision.spec["opening_policy_v2"], opening.payload, live_order["open_price"])
                         group_budget = opening_revision.spec.get("group_budget_usd")
                         if risk is None and group_budget:
                             group_risk = amounts[ticket]

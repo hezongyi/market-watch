@@ -54,6 +54,8 @@ class FileTerminal:
         snap = json.loads(path.read_text(encoding="utf-8-sig"))
         if snap["identity"] != self.identity or snap["identity"]["environment"] not in {"demo", "live"}:
             raise ValueError("MT4 terminal identity mismatch")
+        if snap.get("opening_tapes"):
+            snap["opening_agent_v2"] = True
         snap["file_ticket_identity_v1"] = True
         return snap
 
@@ -92,6 +94,16 @@ class FileTerminal:
             if not snap.get(capability) or not snap.get("pending_expiry_receipt_v1"):
                 raise ValueError("Terminal does not support verified native deadlines")
             fields.append(action["pending_until"] // 1000)
+        if guard := frame.get("opening_guard"):
+            tape = snap.get("opening_tapes", {}).get(action["symbol"])
+            if (action["action"] != "open" or not tape or guard["epoch"] != tape["epoch"]
+                    or guard["cursor"] > tape["sequence"]
+                    or (guard["branch"] == "market" and not tape.get("bounded_market"))):
+                raise PreconditionChanged("Opening evidence unavailable")
+            if len(fields) == 27:
+                fields.append(0)
+            fields.extend([guard["epoch"], guard["cursor"], guard["branch"], guard["price"],
+                           guard["limit"], guard.get("boundary") or "0"])
         values = [str(v) for v in fields]
         if any(any(c in v for c in "\t\r\n") for v in values):
             raise ValueError("Invalid terminal protocol delimiter")

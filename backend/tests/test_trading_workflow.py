@@ -675,7 +675,7 @@ def test_account_disable_invalidates_reviews_without_enrolling_legacy(database):
         assert not db.get(m.PlanControl, legacy.id)
 
 
-@pytest.mark.parametrize("minimum", [5, 0, None, True, "1"])
+@pytest.mark.parametrize("minimum", [6, 0, None, True, "1"])
 def test_incompatible_worker_cannot_claim_role(database, monkeypatch, minimum):
     from alerts import runtime_health
     from alerts.storage import Preference

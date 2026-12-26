@@ -9,6 +9,8 @@ from .domain import ACTIVE, fail
 
 
 def bindings(spec):
+    if opening := spec.get("opening_policy_v2"):
+        yield opening["source"]
     for step in spec["steps"]:
         condition = step.get("condition") or {}
         candle = (condition.get("managed_exit") or {}).get("candle")
@@ -43,6 +45,9 @@ def requirements(db, accounts=None):
     if accounts is not None:
         query = query.where(m.Revision.account_id.in_(accounts))
     for revision in db.scalars(query):
+        if opening := revision.spec.get("opening_policy_v2"):
+            yield Requirement(revision.account_id, revision.plan_id, revision.version, revision.spec["steps"][0]["id"],
+                              opening["choice"].get("timeframe") or "M1", opening["source"])
         for step in revision.spec["steps"]:
             for binding in bindings({"steps": [step]}):
                 yield Requirement(revision.account_id, revision.plan_id, revision.version,

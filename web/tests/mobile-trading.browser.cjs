@@ -3115,7 +3115,7 @@ const server = http.createServer(async (req, res) => {
     ['最大提交点差', '0.00030'], ['允许亏损 USD', '200'], ['账户累计风险上限 USD', '400']])
     await editor.getByLabel(label, { exact: true }).fill(value);
   await editor.getByRole('combobox',{name:'挂单方式'}).click();
-  await page.getByRole('option',{name:'回落买入'}).click();
+  await page.getByRole('option',{name:'Buy Limit'}).click();
   await page.setViewportSize({ width: 375, height: 480 });
   await editor.getByRole('button', { name: '审阅计划' }).scrollIntoViewIfNeeded(); await shot('form-short');
   failSave = true; await editor.getByRole('button', { name: '审阅计划' }).click();

@@ -12,8 +12,6 @@ def closed(db, acct, step, at):
     from .market_binding import selected
 
     symbol = step.intent.symbol
-    if symbol not in {"EURUSD", "USDCAD", "XAUUSD"}:
-        return False
     binding = step.condition.signal or step.condition.capture
     if binding:
         from ..storage import CompositeRevision

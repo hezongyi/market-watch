@@ -12,6 +12,7 @@ vm.runInNewContext(ts.transpileModule(source, {compilerOptions:{
   module:ts.ModuleKind.CommonJS, target:ts.ScriptTarget.ES2022,
 }}).outputText, {exports:api,require(name){
   if(name==='./planStatus')return status;
+  if(name==='./opening'){const exports={};vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/mobile/trading/opening.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports});return exports;}
   if(name==='../displayTime')return {displayTime:String};
   assert.equal(name,'./trading');
   return {actions:{open:'入场',close:'平仓'},planPhases:{},watchPhase:()=>''};
