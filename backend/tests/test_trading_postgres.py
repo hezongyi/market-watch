@@ -1221,3 +1221,47 @@ def test_all_hours_draft_replay_and_review_without_bridge(pg):
     for name, durations in samples.items():
         ordered = sorted(durations)
         print(name, "ms P50/P95", round(ordered[9]*1000, 2), round(ordered[18]*1000, 2))
+
+
+@pytest.mark.parametrize("competing", [False, True])
+def test_opening_dispatch_is_unique_across_workers_and_restart(pg, monkeypatch, competing):
+    from alerts.storage import Preference
+    from alerts.trading import management
+    from alerts.trading.workflow_actions import MINIMUM_FORMAT_KEY
+    from conftest import trading_heartbeats
+    from test_trading_opening_policy import opening_ready
+
+    engine, factory = pg
+    Base.metadata.create_all(engine)
+    trading_heartbeats(factory)
+    snap = snapshot()
+    with factory.begin() as db:
+        db.add(Preference(key=MINIMUM_FORMAT_KEY, value={"minimum": 1}))
+        acct = m.Account(identity=snap.identity.model_dump(), token_hash=bridge.digest_token("opening"),
+                         enabled=True, snapshot=snap.model_dump(), observed_at=snap.captured_at,
+                         generation=1, sequence=1)
+        db.add(acct)
+        db.flush()
+        aid = acct.id
+    pid, _, _, _ = opening_ready(factory, aid, monkeypatch, [14, 15], competing=competing)
+    gate = threading.Barrier(2)
+
+    def run(_):
+        gate.wait(timeout=10)
+        with factory.begin() as db:
+            acct = service.account(db, aid)
+            management.tick(db, acct)
+            return bridge.dispatch(db, acct, 1)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        frames = [f for f in pool.map(run, range(2)) if f]
+    assert len(frames) == 1
+    assert frames[0]["opening_guard"]["branch"] == "retest"
+    engine.dispose()
+    with factory.begin() as db:
+        acct = service.account(db, aid)
+        management.tick(db, acct)
+        assert bridge.dispatch(db, acct, 1) is None
+        cmd, = db.scalars(select(m.Command)).all()
+        assert db.get(Preference, MINIMUM_FORMAT_KEY).value["minimum"] == 5
+        assert cmd.plan_id == pid and cmd.id == frames[0]["command_id"]

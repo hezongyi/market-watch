@@ -168,18 +168,7 @@ def test_rounded_thresholds():
         sample(choice=dict(COMBO, distance="0.000001"))
 
 
-@pytest.mark.parametrize(
-    "prices,expected",
-    [
-        ([-20, -15], "sell_stop"),
-        ([4, 5], "sell"),
-        ([14, 15], "sell_limit"),
-        ([-20, -15, 14, 15], "sell_limit"),
-        ([-20, -15, 4, 5], "sell"),
-        ([26, 27], "expired"),
-    ],
-)
-def test_approved_opening_dispatch(database, account_id, monkeypatch, prices, expected, tmp_path):
+def opening_ready(database, account_id, monkeypatch, prices, *, competing=False):
     at = now_ms()
     start = at + 10000
     ref = dict(source="mt4", bid="1.07000", ask="1.07010", at=at - 3600000)
@@ -219,30 +208,33 @@ def test_approved_opening_dispatch(database, account_id, monkeypatch, prices, ex
         acct = service.account(db, account_id)
         role = db.get(Preference, runtime_health.key("trading_management"))
         role.value = {**role.value, "watermark": {"workflow": 5}}
-        q = s.SavePlan(
-            account_id=account_id,
-            expected_version=0,
-            idempotency_key="weekend",
-            spec=body,
-            opening_choice=COMBO,
-        )
-        draft = service.save_plan(db, acct, q)
-        plan = db.get(m.Plan, draft["id"])
-        check = entry_preparation.review(db, acct, plan)
-        assert not check["issues"], check["steps"]
-        assert len(check["opening_estimates"]) == 3
-        approved = entry_preparation.approve(
-            db,
-            acct,
-            s.ApprovePlan(
-                account_id=acct.id,
-                plan_id=plan.id,
-                version=1,
-                digest=draft["digest"],
-                idempotency_key="approve",
-            ),
-        )
-        start_deferred(db, acct, approved)
+        for n in range(2 if competing else 1):
+            if n:
+                body["entry_deadline"] = start + 120000
+            q = s.SavePlan(
+                account_id=account_id,
+                expected_version=0,
+                idempotency_key=f"weekend-{n}",
+                spec=body,
+                opening_choice=COMBO,
+            )
+            draft = service.save_plan(db, acct, q)
+            plan = db.get(m.Plan, draft["id"])
+            check = entry_preparation.review(db, acct, plan)
+            assert not check["issues"], check["steps"]
+            assert len(check["opening_estimates"]) == 3
+            approved = entry_preparation.approve(
+                db,
+                acct,
+                s.ApprovePlan(
+                    account_id=acct.id,
+                    plan_id=plan.id,
+                    version=1,
+                    digest=draft["digest"],
+                    idempotency_key=f"approve-{n}",
+                ),
+            )
+            start_deferred(db, acct, approved)
         management.tick(db, acct)
         assert not db.scalar(select(m.Command))
         for mod in [bridge, management, service, entry_preparation]:
@@ -260,6 +252,25 @@ def test_approved_opening_dispatch(database, account_id, monkeypatch, prices, ex
             "captured_at": last,
         }
         acct.observed_at = last
+        return plan.id, at, start, t
+
+
+@pytest.mark.parametrize(
+    "prices,expected",
+    [
+        ([-20, -15], "sell_stop"),
+        ([4, 5], "sell"),
+        ([14, 15], "sell_limit"),
+        ([-20, -15, 14, 15], "sell_limit"),
+        ([-20, -15, 4, 5], "sell"),
+        ([26, 27], "expired"),
+    ],
+)
+def test_approved_opening_dispatch(database, account_id, monkeypatch, prices, expected, tmp_path):
+    pid, at, start, t = opening_ready(database, account_id, monkeypatch, prices)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        plan = db.get(m.Plan, pid)
         management.tick(db, acct)
         if expected == "expired":
             assert plan.state == "expired" and not db.scalar(select(m.Command))
@@ -341,6 +352,11 @@ def test_approved_opening_dispatch(database, account_id, monkeypatch, prices, ex
         management.tick(db, acct)
         pos = db.scalar(select(m.Position))
         assert pos and pos.ticket == cmd.id
+        from alerts.trading.revisions import r_level
+
+        tightened = dict(pos.anchor, risk_sl=pos.anchor["sl"], sl=pos.anchor["open_price"])
+        assert r_level(tightened, 1) == D("1.06000")
+        assert r_level(tightened, 2) == D("1.05400")
         assert D(pos.anchor["open_price"]) == D("1.066")
         assert D(pos.anchor.get("risk_sl", pos.anchor["sl"])) - D(pos.anchor["open_price"]) == D(
             ".006"
@@ -540,3 +556,42 @@ def test_sources_must_agree_at_each_transition(direction):
             assert not engine.same_partition(p, level - tick, level + tick)
             assert not engine.same_partition(p, level, level + tick)
             assert engine.same_partition(p, level + tick, level + 2 * tick)
+
+
+@pytest.mark.parametrize(
+    "prices,changes,violation",
+    [
+        ([14, 15], {}, None),
+        ([14, 15], {"open_price": "1.06599"}, "opening_price_outside_approved_limit"),
+        ([14, 15], {"sl": "0"}, "initial_protection_missing"),
+        ([14, 15], {"lots": "0.01"}, "opening_quantity_or_direction_changed"),
+        ([-5, -4], {"open_price": "1.06000"}, "filled_risk_outside_approved_limit"),
+    ],
+)
+def test_fast_pending_fill(database, account_id, monkeypatch, tmp_path, prices, changes, violation):
+    from test_trading_commands import snapshot
+
+    from adapters.mt4.agent.mock import MockTerminal
+
+    opening_ready(database, account_id, monkeypatch, prices)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        management.tick(db, acct)
+        frame = bridge.dispatch(db, acct, 1)
+        terminal = MockTerminal(tmp_path / "fast.db", snapshot().model_dump())
+        try:
+            raw = terminal.execute(frame)
+        finally:
+            terminal.close()
+        raw["evidence"]["order"].update(status="position", order_type="sell", **changes)
+        receipt = s.Receipt.model_validate(raw)
+        bridge.receipt(db, acct, 1, receipt)
+        cmd = db.get(m.Command, frame["command_id"])
+        if violation:
+            assert cmd.state == "unknown"
+            assert violation in cmd.result["protection_violations"]
+        else:
+            assert cmd.state == "succeeded", cmd.result
+        management.tick(db, acct)
+        assert not bridge.dispatch(db, acct, 1)
+        assert len(list(db.scalars(select(m.Command)))) == 1
