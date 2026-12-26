@@ -310,11 +310,82 @@ def check_distance(policy, payload, rule):
         fail("PROTECTION_DISTANCE", "止损方向或距离不满足要求，等待新价格")
 
 
+def display_stop(db, acct, symbol, side, rule, policy, bound, at):
+    """Illustration only. No caller in approval, opening boundaries or dispatch."""
+    from ..composite_chart import chart_page
+    from ..live_window import lower_bound
+    from ..observed_indicators import ObservedState
+    from .broker_sessions import status
+
+    try:
+        return resolve(db, acct, symbol, side, rule, policy, bound, at, preview=True)
+    except CapabilityError as error:
+        if (
+            error.code != "ANALYSIS_INPUT_PENDING"
+            or (status(acct, symbol, at) or {}).get("phase") != "closed"
+        ):
+            raise
+    rev = db.get(CompositeRevision, bound.revision_id)
+    before = period(at, policy.timeframe, bound.calendar)[0]
+    try:
+        page = chart_page(
+            db,
+            bound.composite_id,
+            policy.timeframe,
+            before=before,
+            count=max(20, policy.atr_period * 3 + 2),
+            revision_id=bound.revision_id,
+            now=at,
+            retained=rev.seam < lower_bound(at),
+        )
+    except ValueError:
+        fail("ANALYSIS_INPUT_PENDING", "等待历史参考柱")
+    rows = page["bars"]
+    if len(rows) < max(1, policy.shift) or any(
+        b["end"] > before or not b.get("source_confirmed") or b.get("session_conflict")
+        for b in rows[-max(1, policy.shift) :]
+    ):
+        fail("ANALYSIS_INPUT_PENDING", "等待上一交易时段数据")
+    bar = rows[-max(1, policy.shift)]
+    atr = None
+    if D(policy.atr_multiple):
+        observed = ObservedState({"name": "ATR", "params": {"period": policy.atr_period}})
+        data = rows if policy.shift else rows[:-1]
+        values = None
+        for row in data:
+            values = observed.step(row)
+        if not values or not observed.initialized(values):
+            fail("ANALYSIS_INPUT_PENDING", "历史 ATR 样本不足")
+        atr = str(values["value"])
+    return dict(
+        historical=True,
+        pending=True,
+        revision_id=bound.revision_id,
+        as_of=rows[-1]["end"],
+        start=bar["start"],
+        end=bar["end"],
+        high=bar["high"],
+        low=bar["low"],
+        atr=atr,
+        sl=level(bar, side, rule["tick_size"], policy.atr_multiple, atr),
+        message="历史试算，开市后重新核验",
+    )
+
+
 def estimate(db, acct, spec, step, at):
     from .order_target import budget_entry
 
     try:
-        evidence = for_step(db, acct, step, at, preview=True)
+        evidence = display_stop(
+            db,
+            acct,
+            step.intent.symbol,
+            step.intent.order_type,
+            contract(acct, step.intent),
+            step.initial_stop_v1,
+            step.stop_source,
+            at,
+        )
         payload = {**step.intent.model_dump(exclude_none=True), "sl": evidence["sl"]}
         return dict(
             stop=evidence["sl"],

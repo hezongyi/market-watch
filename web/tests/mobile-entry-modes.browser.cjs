@@ -666,6 +666,7 @@ const server = http.createServer(async (req, res) => {
       }
       await editor.getByText('指定止损价',{exact:true}).click();
       await expect(editor.getByLabel('初始止损（必填）')).toHaveValue('1.10900');
+      await editor.getByLabel('初始止损（必填）').fill('');
       await editor.getByText('K 线止损',{exact:true}).click();
       await reviewPlan().click();
       await expect.poll(()=>savedPlan?.spec?.steps?.length).toBeGreaterThan(0);

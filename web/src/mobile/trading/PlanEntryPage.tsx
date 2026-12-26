@@ -631,7 +631,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
         (capture || curve || onClose || offset) && !source && "等待自建行情源",
         sourceChanged && source && "行情版本已变更，请确认新版本",
         !capture && !derived && "请选择挂单方式",
-        !capture && !(Number(sl)>0) && "请填写初始止损",
+        !stopRule && (!capture||!legacy) && !(Number(sl)>0) && "请填写初始止损",
         !capture && !curve && !(Number(target)>0) && "请填写目标价",
         mode==="trend" && points.length!==2 && "请确认两个趋势线锚点",
       ].filter(Boolean);
@@ -1008,7 +1008,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                 <CandleStopFields value={stopRule} frames={[...entryFrames]} disabled={busy} change={setStop}/>
                 <div className="entry-reference">
                   <div>{stopText(stopRule,side==="buy")}{root&&(side==="buy"?root.low:root.high)?" · 极值 "+(side==="buy"?root.low:root.high):""} → <strong>{displayLevel(+effectiveSL)}</strong></div>
-                  <small>{root?.start&&root.end?"试算 · "+displayTime(root.start,true)+" – "+displayTime(root.end,true):root?.message??"等待参考 K 线，仍可保存草稿"}</small>
+                  <small>{root?.start&&root.end?(root.historical?"历史试算 · 开市后重算 · ":"试算 · ")+displayTime(root.start,true)+" – "+displayTime(root.end,true):root?.message??"等待参考 K 线，仍可保存草稿"}</small>
                   {timeframe!==stopRule.timeframe&&<Button type="button" variant="ghost" onClick={()=>setShowRoot(!showRoot)}>{separate?"返回入场周期":"看止损周期"}</Button>}
                 </div>
               </>}

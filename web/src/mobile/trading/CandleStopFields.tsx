@@ -29,6 +29,7 @@ export function stopText(p: CandleStop, buy: boolean) {
 }
 
 type Evidence = {
+  historical?: boolean;
   sl?: string;
   start?: number;
   end?: number;
@@ -69,6 +70,7 @@ export function useStopPrice(
     let timer = window.setTimeout(read, 250);
     async function read() {
       if (controller.signal.aborted) return;
+      let delay = JSON.parse(key).initial_stop_v1.shift ? 15000 : 3000;
       if (!document.hidden) {
         try {
           const value = await api<Evidence>(
@@ -76,6 +78,7 @@ export function useStopPrice(
             JSON.parse(key),
             controller.signal,
           );
+          if(value.historical)delay=60000;
           if (!controller.signal.aborted) set({ key, value });
         } catch (e) {
           if (!controller.signal.aborted)
@@ -85,7 +88,7 @@ export function useStopPrice(
       if (!controller.signal.aborted)
         timer = window.setTimeout(
           read,
-          JSON.parse(key).initial_stop_v1.shift ? 15000 : 3000,
+          delay,
         );
     }
     return () => {

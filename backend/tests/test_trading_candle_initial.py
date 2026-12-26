@@ -334,3 +334,95 @@ def test_cross_period_close_uses_only_prior_minutes(monkeypatch):
     rows.pop(3)
     with pytest.raises(CapabilityError):
         sample()
+
+
+@pytest.mark.parametrize(
+    "case", ["unknown", "manual", "same_lots", "late_snapshot", "gap", "crossed", "paused"]
+)
+def test_replace_barriers(database, account_id, monkeypatch, tmp_path, case):
+    terminal = MockTerminal(tmp_path / "risk.db", snapshot().model_dump())
+    try:
+        with database.begin() as db:
+            facts = ready(db, service.account(db, account_id), monkeypatch)
+        original, _ = roundtrip(database, account_id, terminal)
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            tape(acct, 1)
+            if case == "manual":
+                acct.snapshot["orders"][0]["sl"] = "1.10700"
+            facts.update(sl="1.10470", high="1.10410")
+            management.tick(db, acct)
+            db.flush()
+            if case == "manual":
+                assert db.scalar(select(m.Plan)).state == "stopped"
+                assert len(list(db.scalars(select(m.Command)))) == 1
+                return
+            if case == "unknown":
+                cancel = db.scalar(select(m.Command).where(m.Command.id != original["command_id"]))
+                cancel.state = "unknown"
+                management.tick(db, acct)
+                assert len(list(db.scalars(select(m.Command)))) == 2
+                return
+        cancellation, _ = roundtrip(database, account_id, terminal)
+        assert cancellation["payload"]["action"] == "cancel"
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            tape(acct, 5 if case == "gap" else 2)
+            if case == "late_snapshot":
+                acct.snapshot["captured_at"] = db.get(
+                    m.Command, cancellation["command_id"]
+                ).updated_at
+            if case == "crossed":
+                acct.snapshot["opening_tapes"]["EURUSD"]["ticks"][-1][1:] = ["1.10300", "1.10310"]
+            if case == "paused":
+                db.scalar(select(m.Plan)).state = "paused_entries"
+            management.tick(db, acct)
+            db.flush()
+            opens = [c for c in db.scalars(select(m.Command)) if c.payload["action"] == "open"]
+            if case == "same_lots":
+                assert len(opens) == 2
+                second = next(c for c in opens if c.id != original["command_id"])
+                assert second.payload["lots"] == original["payload"]["lots"]
+                assert second.payload["sl"] == "1.10470"
+                assert second.payload["tp"] == original["payload"]["tp"]
+                assert second.payload["pending_until"] == original["payload"]["pending_until"]
+            else:
+                assert len(opens) == 1
+    finally:
+        terminal.close()
+
+
+def test_historical_stop_is_display_only(monkeypatch):
+    from alerts import composite_chart
+    from alerts.trading import broker_sessions
+
+    def pending(*a, **kw):
+        raise CapabilityError("ANALYSIS_INPUT_PENDING", "waiting")
+
+    monkeypatch.setattr(candle_stop, "resolve", pending)
+    monkeypatch.setattr(broker_sessions, "status", lambda *a: dict(phase="closed"))
+    rows = [
+        dict(
+            start=n * 3600000,
+            end=(n + 1) * 3600000,
+            open="2",
+            close="2",
+            high="3",
+            low="1",
+            complete=False,
+            time_closed=True,
+            source_confirmed=True,
+        )
+        for n in range(18)
+    ]
+    monkeypatch.setattr(composite_chart, "chart_page", lambda *a, **kw: dict(bars=rows))
+    db = SimpleNamespace(get=lambda *a: SimpleNamespace(seam=0))
+    policy = s.CandleInitialStopV1(**dict(POLICY, timeframe="H1"))
+    args = db, None, "EURUSD", "sell", dict(tick_size="0.01"), policy, SOURCE, 24 * 3600000
+    sample = candle_stop.display_stop(*args)
+    assert sample["historical"] and sample["pending"] and D(sample["sl"]) == D("3.6")
+    with pytest.raises(CapabilityError):
+        candle_stop.resolve(*args)
+    monkeypatch.setattr(broker_sessions, "status", lambda *a: dict(phase="open"))
+    with pytest.raises(CapabilityError):
+        candle_stop.display_stop(*args)

@@ -416,7 +416,7 @@ export const trading = {
       confirm_entry,approved_version: p.approved_version ?? 0, digest: p.digest, review_digest, idempotency_key: key }),
   openingContext:(account_id:string,symbol:string)=>api<import("./opening").OpeningContext>("/trading/opening-context",{account_id,symbol}),
   previewEntry: (account_id: string, plan_id: string) =>
-    api<{opening_estimates?:import("./opening").OpeningEstimate[];waiting?:string[];activation?:Activation;exit_queue?:AmendmentReview["exit_queue"];plan_id: string; version: number; digest: string; issues: string[]; next_close?: number; split_budget?:SplitBudget; steps?: {lots?:string; worst_risk?:string; estimated_at?:number; reference_end?:number; estimate_unavailable?:string; estimate_basis?:string; error?: {message: string}}[]}>("/trading/preview-entry", {account_id, plan_id}),
+    api<{opening_estimates?:import("./opening").OpeningEstimate[];waiting?:string[];activation?:Activation;exit_queue?:AmendmentReview["exit_queue"];plan_id: string; version: number; digest: string; issues: string[]; next_close?: number; split_budget?:SplitBudget; steps?: {stop_evidence?:{historical?:boolean;end:number};stop?:string;lots?:string; worst_risk?:string; estimated_at?:number; reference_end?:number; estimate_unavailable?:string; estimate_basis?:string; error?: {message: string}}[]}>("/trading/preview-entry", {account_id, plan_id}),
   approveEntry: (account_id: string, p: Plan, idempotency_key: string) =>
     planWrite("/trading/approve-entry", {control_seq:p.approved_version?p.workflow?.control_seq:undefined,account_id, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key}),
   reviewPortion:(account_id:string,p:Plan,step_id:string,command_id:string)=>api<PortionReview>("/trading/portion-review",

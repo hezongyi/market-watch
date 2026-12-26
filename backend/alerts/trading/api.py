@@ -309,7 +309,7 @@ def router(authenticated):
 
     @routes.post("/entry-stop")
     def entry_stop(q: s.StopPreview, ctx=Depends(mobile_context)):
-        from .candle_stop import binding, resolve
+        from .candle_stop import binding, display_stop
         def run(db):
             acct = service.review_account(db, q.account_id, ctx)
             source = binding(db, acct, q.symbol, q.initial_stop_v1)
@@ -317,7 +317,7 @@ def router(authenticated):
             if not rule or source.revision_id!=q.revision_id:
                 return {"pending":True,"message":"请刷新合约和自建行情"}
             try:
-                return resolve(db,acct,q.symbol,q.side,rule,q.initial_stop_v1,source,now_ms(),preview=True)
+                return display_stop(db,acct,q.symbol,q.side,rule,q.initial_stop_v1,source,now_ms())
             except CapabilityError as error:
                 return {"pending":True,"message":error.result()["message"]}
         return invoke(run)
