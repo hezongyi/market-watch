@@ -117,3 +117,12 @@ docker exec -it mw-dev-api-1 python -m alerts.trading.admin enable-demo \
 3. 仅当前图表品种可验证 OnTick。启用 EnableOpeningObservations 前确认原生到期及回执、服务器时钟、开市前连接和上一时段双边报价。在隔离环境查验 opening_agent_v2、epoch、sequence、128 条环形缓冲的断档检测和重连。不能把其他品种的轮询当逐笔记录。
 4. VerifiedOpeningDeviation 还要求 INSTANT 执行模式和券商偏离上限实测。未验证禁止启用。先验证原价、撤单抢成交和过期，再逐项放开回踩和市价策略。
 5. 回退时先停止新策略审批及新增入场，逐单核对已派未决和挂单。保留新版对账、撤单和持仓保护直到存量结束，再回退组件。不要直接用旧 worker 接管新策略。
+
+### 自动读取 MT4 合约时段（EA 1.111）
+
+- EA 编译目录需要 BrokerSessions.mqh。终端启动、检测到重连以及每小时调用 SymbolInfoSessionTrade 和 SymbolInfoSessionQuote，按券商墙钟写入 MWBridge/sessions.json。星期日编号 0。查询某天的下一段时服务器可返回 4051，按该天枚举结束处理。整周没有有效数据的品种不推断为全天开放。
+- 一起更新代理 agent.py、files.py，使用专属控制器重启。代理核对完整账户身份，检查文件大小及时间，在快照信封中携带 sessions。旧版网关忽略该字段。检查数据库 trading_accounts.snapshot 的 broker_sessions.states 和 observed_at。已接入后缺表或表过期时，新挂单等待恢复；首次未接入的旧终端沿用原有核验。新交易商必须单独核实服务器时区。
+- 当前识别 Dukascopy Bank SA 且服务器及账户环境相符的 Demo、Live。依据[券商 MT4 说明](https://www.dukascopy.com/swiss/english/forex/mt4-accounts/)，以纽约本地时间加七小时计算服务器时间。每个合约单独生成版本。周末缓存的 TimeCurrent 不用于推断时区。next_boundary 是常规时段边界，不保证节假日准时开市。
+- 交易和值守进程分别使用行情状态和原有授权。新挂单要等报价和交易时段重合、两次不同时间戳的新报价及合约允许交易。报价倒退、失联、重新连接或时段变化会重新确认。开市策略冲突转核对。周表不能授予追入权限。
+- 交易 worker 独立访问 Dukascopy Trading Breaks Calendar 的公开数据接口，沿用 market_proxy，查询未来 30 天并回看 7 天。只采纳可识别的精确合约与毫秒时段用于禁止新增入场。保留未结束窗口。成功、403 和 429 后至少间隔 24 小时，其他失败后至少 6 小时。检查 preferences 的 oms.sessions.dukascopy.breaks.v1 与运行日志 broker_calendar_unavailable。空表、非预期格式或网络失败均不证明已开市。
+- 回退时先关闭新入场并核对在途命令。保留支持新格式的网关和 worker 负责存量保护。单独回退代理会导致已接入账户等待时段数据，须恢复同版的 EA、代理和有效的时段文件后再开新入场。整套回退到 e6d98be6 前，先核对所有带 session_revision 的已批准计划均已结束或已安全移交，旧代码不能执行尚有时段约束的新授权。不得清空交易流水或手动篡改快照恢复交易。
