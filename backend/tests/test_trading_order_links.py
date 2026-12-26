@@ -435,7 +435,7 @@ def test_workflow_and_history_keep_transfer_result_after_void():
 
 
 def test_withdrawal_evidence_and_unknown_end():
-    from alerts.trading.plan_outcome import withdrawal_reason, matches_outcome
+    from alerts.trading.plan_outcome import matches_outcome, withdrawal_reason
     assert not matches_outcome(dict(outcome_code="ended", traded=False), "unfilled")
     payload = {"ticket": "123", "entry_cancelled": True}
     fact = dict(ticket="123", confirmed=True, filled=False, reason="entry_cancelled")
