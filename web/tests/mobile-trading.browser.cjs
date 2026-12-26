@@ -200,6 +200,7 @@ const projected = process.env.MW_TEST_PROJECTIONS === '1' || !!process.env.MOBIL
 if (process.env.MOBILE_EXIT_PICKER_ONLY) account.exit_sources={EURUSD:{composite_id:'composite-fixture',revision_id:'revision-fixture',calendar:'utc0'}};
 const accountsPath = projected ? '/api/trading/accounts/summary' : '/api/trading/accounts';
 const connectionCaptureOverride = new Map();
+let statusDetailGate;
 const server = http.createServer(async (req, res) => {
  const url = new URL(req.url, 'http://localhost'); let raw = ''; for await (const c of req) raw += c;
  const json = (v, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)); };
@@ -665,6 +666,7 @@ const server = http.createServer(async (req, res) => {
  if (process.env.MOBILE_PLAN_UI_ONLY && url.pathname.startsWith('/api/trading/plans/'))
   return json([...account.plans, ...archived.plans].find(item=>item.id===url.pathname.split('/').at(-1)));
  if (url.pathname.startsWith('/api/trading/plans/')) {
+  if(statusDetailGate && url.pathname.endsWith('/plan-fixture')) await statusDetailGate;
   const item=account.plans.find(item=>item.id===url.pathname.split('/').at(-1));
   return url.searchParams.get('account_id')===account.id && item ? json({...item,account_id:account.id}) : json({detail:'Unknown plan on this account'},404);
  }
@@ -872,9 +874,22 @@ const server = http.createServer(async (req, res) => {
    assert.equal(await glossary.evaluate(el=>el.closest('.mobile-full-page').getBoundingClientRect().top),0);
    await back();
    await expect(glossary).toHaveCount(0);
+   let releaseDetail;
+   statusDetailGate=new Promise(resolve=>{releaseDetail=resolve;});
    await rows.last().click();
    const trigger=planPage.getByRole('button',{name:'状态说明：管理持仓'});
    await expect(trigger).toBeVisible();
+   await trigger.click();
+   await expect(page.locator('.oms-explanation')).toBeVisible();
+   plan.rules=[{step_id:'guard',module:'protection',ticket:'12345678',label:'保本',entry:'1.10000',initial_sl:'1.10300',level:'1.09700',side:'Ask',price_places:5,comparison:'≤',state:'waiting'}];
+   plan.broker_review.complete=true;
+   plan.broker_review.orders[0].status='position';
+   releaseDetail();
+   await expect(planPage.locator('div.oms-overview > section.hero')).toBeAttached();
+   await settle();
+   await expect(page.locator('.oms-explanation')).toBeVisible();
+   await back();
+   await expect(page.locator('.oms-explanation')).toHaveCount(0);
    await capture('detail',planScroll);
    await trigger.click();
    await expect(page.locator('.oms-explanation')).toContainText('已确认 1/1 笔');

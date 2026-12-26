@@ -1,4 +1,4 @@
-import {StatusExplanation} from "./PlanStatusHelp";
+import {useStatusExplanation} from "./PlanStatusHelp";
 import {historyLabel} from "./planStatus";
 import PlanVersions from "./PlanVersions";
 import {ScaleReview} from "./ScalePolicyEditor";
@@ -258,6 +258,8 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
   }
   const { watch: w, broker_review: review } = plan;
   const presentation = planPresentation(plan);
+  // The trigger moves when the full overview replaces the summary. Keep its dialogs mounted.
+  const statusHelp = useStatusExplanation({plan, replay, cached: cached || !online});
   const { tone, group } = presentation;
   const remaining = useEntryRemaining(plan.spec.entry_deadline);
   const now = Date.now();
@@ -449,7 +451,7 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
   },true);
   const showHistory=!!(replay || plan.state==="archived" || (plan.state==="completed" && tone==="ended" && review?.complete && !review.orders.length));
   const statusLine=<div className="oms-current-status">
-    <StatusExplanation key={accountId+":"+plan.id} plan={plan} replay={replay} cached={cached||!online}/>
+    {statusHelp.trigger}
     {presentation.note && <small>{presentation.note}</small>}
     {presentation.key==="transferred" && plan.workflow?.transfer_targets?.map((id,i)=>
       <Button key={id} variant="plain" onClick={()=>openPlan(id)}>查看接收计划{(plan.workflow?.transfer_targets?.length??0)>1?" "+(i+1):""}</Button>)}
@@ -514,6 +516,7 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
         {error && <p role="alert">{error}</p>}
       </div>
     </MobileSheet>
+    {statusHelp.overlays}
     {(overview || showHistory) && statusLine}
     {showHistory ?
       <section aria-label="计划状态">{plan.state==="archived" && <small className="plan-sheet-muted">已归档</small>}<CompletedPlan key={accountId+":"+plan.id} accountId={accountId} planId={plan.id}

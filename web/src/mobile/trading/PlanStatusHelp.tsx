@@ -145,7 +145,7 @@ export function PlanHelpButton({ account }: { account?: Account }) {
   );
 }
 
-export function StatusExplanation({ plan, replay, cached }: { plan: Plan; replay?: PlanHistory; cached?: boolean }) {
+export function useStatusExplanation({ plan, replay, cached }: { plan: Plan; replay?: PlanHistory; cached?: boolean }) {
   const [open, setOpen] = useState(false);
   const [focus, setFocus] = useState<StatusKey>();
   const pending = useRef<StatusKey | undefined>(undefined);
@@ -163,8 +163,8 @@ export function StatusExplanation({ plan, replay, cached }: { plan: Plan; replay
   const primary = w?.actions?.find((a) => a.action === w.primary_action);
   const advice = revision && key === "managed" ? "请审阅待批准的修改。" : action;
   const blocked = primary && !primary.available && primary.reason === "account_disabled";
-  return (
-    <>
+  return {
+    trigger: (
       <Button
         ref={trigger}
         variant="plain"
@@ -177,6 +177,8 @@ export function StatusExplanation({ plan, replay, cached }: { plan: Plan; replay
         <StatusMark code={key} />
         <CircleHelp size={16} aria-hidden="true" />
       </Button>
+    ),
+    overlays: (<>
       <MobileSheet
         title={label}
         open={open}
@@ -248,6 +250,6 @@ export function StatusExplanation({ plan, replay, cached }: { plan: Plan; replay
       <MobileFullPage title="计划状态说明" open={!!focus} close={() => setFocus(undefined)} onClosed={restore}>
         {focus && <Glossary focus={focus} />}
       </MobileFullPage>
-    </>
-  );
+    </>),
+  };
 }
