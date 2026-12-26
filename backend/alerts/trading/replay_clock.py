@@ -1,6 +1,6 @@
 """Read-only chart chronology. Never use these timestamps for execution."""
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DUKA = "Dukascopy MT4 (New York +7h)"

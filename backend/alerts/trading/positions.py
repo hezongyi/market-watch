@@ -374,7 +374,7 @@ def enrich_orders(db, acct, orders):
             m.Position.status == "open", m.Position.ticket.in_(tickets))).all()
     openings = current_openings(db, acct, (p for p,g in pairs))
     from .archive import broker_fact, natural_key
-    from .replay_clock import replay_zone, event_ms
+    from .replay_clock import event_ms, replay_zone
     zone = replay_zone(acct.identity)
     recorded = {r.id: r.facts for r in db.scalars(select(m.ArchiveOrder).where(
         m.ArchiveOrder.account_id == acct.id, m.ArchiveOrder.ticket.in_(tickets),
