@@ -191,7 +191,7 @@ def next_action(plan, spec, state, commands, conditions):
         if order.get("status") == "pending":
             cutoff = entry.payload.get("pending_until") or cutoff
             label = order["order_type"].replace("_", " ").title()
-            retest = spec.get("opening_policy_v2") and first["intent"]["order_type"].endswith("_stop") and order["order_type"].endswith("_limit")
+            retest = (spec.get("opening_policy_v3") or spec.get("opening_policy_v2")) and first["intent"]["order_type"].endswith("_stop") and order["order_type"].endswith("_limit")
             action = "等待回踩成交" if retest else "等待挂单成交"
             if now_ms() >= cutoff:
                 return {"next": "到期撤单"}

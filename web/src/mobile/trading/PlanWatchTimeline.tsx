@@ -80,6 +80,18 @@ function decision(e:TradingEvent, plan:Plan){
   const p=e.payload??{};
   const facts:string[]=[];
   if(e.kind.startsWith("opening_")){
+    if(Array.isArray(p.checks))facts.push(p.checks.length?"等待核验 · "+p.checks.join("、"):"预检通过，派发前再次核验");
+    if(typeof p.expected==="number")facts.push("预计开市 "+displayTime(p.expected,true));
+    if(typeof p.start==="number")facts.push((p.confirmed_at?"首次恢复交易 ":"预计开市 ")+displayTime(p.start,true));
+    if(typeof p.confirmed_at==="number")facts.push("确认 "+displayTime(p.confirmed_at,true));
+    else if(Array.isArray(p.candidate))facts.push("收到首笔报价，等待确认 "+displayTime(p.candidate[0],true));
+    if(typeof p.window==="number")facts.push("开市处理至 "+displayTime(p.window,true));
+    if(typeof p.until==="number"&&(!p.confirmed_at||p.branch==="retest"))facts.push("挂单截止 "+displayTime(p.until,true));
+    if(typeof p.order_type==="string")facts.push(p.order_type.split("_").map(s=>s[0]?.toUpperCase()+s.slice(1)).join(" "));
+    if(typeof p.lots==="string")facts.push(p.lots+" 手");
+    if(typeof p.worst_risk==="string")facts.push("预计风险 "+Number(p.worst_risk).toFixed(2)+" USD");
+    if(typeof p.spread==="string")facts.push("点差 "+price(p.spread));
+    if(Array.isArray(p.ambiguous))facts.push("异常报价 "+price(p.ambiguous[1])+" / "+price(p.ambiguous[2]));
     const branch:Record<string,string>={market:"市价入场",retest:"回踩挂单",original:"原价挂单",wait:"等待回踩条件"};
     if(branch[String(p.branch)])facts.push(branch[String(p.branch)]);
     const quote=p.last??p.quote;

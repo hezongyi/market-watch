@@ -415,7 +415,7 @@ def state(db, acct, query=None, *, workflow_view=False):
     query = query or StateQuery(account_id=acct.id)
     snap = dict(acct.snapshot)
     from .equity import view as equity_view
-    for key in ("identity", "cash_operations", "broker_clock", "equity_risk", "opening_tapes", "opening_agent_v2", "last_verified_quotes", "broker_sessions"):
+    for key in ("identity", "cash_operations", "broker_clock", "equity_risk", "opening_tapes", "opening_agent_v2", "last_verified_quotes", "broker_sessions","broker_halts","opening_fee_rates"):
         snap.pop(key, None)
     all_orders = snap.get("orders", [])
     all_history = snap.get("history", [])
@@ -546,7 +546,7 @@ def plan_view(db, row, *, with_broker_review=True):
     if with_broker_review:
         review["timeline"] = [{"id": e.id, "kind": e.kind, "observed_at": e.observed_at,
                                "command_id": e.command_id, "payload": {k: e.payload[k] for k in
-                               (("branch","first","last","quote","peak","order_type","price","limit","boundary")
+                               (("branch","first","last","quote","peak","order_type","price","limit","boundary","checks","start","window","until","lots","worst_risk","spread","ambiguous")
                                 if e.kind.startswith("opening_") else ()) +
                                (("status", "used_lots", "scale_order", "scale_target") if e.kind == "scale_updated" else ()) +
                                ("step_id", "ticket", "control", "reason", "handoff_id", "from_plan", "to_plan", "position_id",
@@ -813,7 +813,7 @@ def save_plan(db, acct, q):
     if q.spec.schema_version == 2:
         from .revisions import identify
         identify(db, row, spec)
-    if q.spec.opening_policy_v2 is not None:
+    if q.spec.opening_policy_v2 is not None or q.spec.opening_policy_v3 is not None:
         fail("OPENING_POLICY", "开市授权必须由服务端生成")
     if q.opening_choice:
         from ..history_retention import lock_reference_values
@@ -821,7 +821,7 @@ def save_plan(db, acct, q):
         if row.approved_version or row.state != "draft":
             fail("OPENING_POLICY", "开市策略仅适用于首次审批")
         policy = build(db, acct, PlanSpec.model_validate(spec), q.opening_choice, now_ms())
-        spec["opening_policy_v2"] = policy
+        spec["opening_policy_v3" if q.opening_choice.clock else "opening_policy_v2"] = policy
         lock_reference_values(db, {"composite_revision_id": policy["source"]["revision_id"]})
     # Explicit source references also participate in normal history reclamation fences.
     for index, step in enumerate(q.spec.steps):
@@ -1212,7 +1212,7 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
     if prepared_entry and spec.split_entry:
         from .entry_preparation import check_split_entry
         check_split_entry(db, acct, row, spec, step.id, now_ms())
-    if spec.opening_policy_v2 and step.module == "entry":
+    if spec.opening_policy and step.module == "entry":
         from .opening_execution import prepare
         terms, observation = prepare(db, acct, row, spec, preparation, now_ms())
         payload.update(terms)
@@ -1224,7 +1224,7 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
             from .entry_signal import check_pending_side
             require_pending(db, acct, step, now_ms())
             check_pending_side(payload, acct.snapshot["quotes"].get(step.intent.symbol), now_ms())
-        payload["pending_until"] = (spec.opening_policy_v2["until"] if spec.opening_policy_v2
+        payload["pending_until"] = ((observation.get("until") or spec.opening_policy.get("until")) if spec.opening_policy
             and prepared_entry and observation.get("branch") == "retest" else cutoff)
     elif (payload.get("order_type") == "sell_stop" and acct.snapshot.get("pending_expiry_v1")
             and acct.snapshot.get("pending_expiry_receipt_v1")):
@@ -1233,7 +1233,7 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
         from .group_risk import evaluate
         payload, budget = evaluate(db, acct, row, spec, step)
         trigger_evidence = {**(trigger_evidence or {}), "budget":budget}
-    elif prepared_entry and spec.schema_version == 2 and step.intent.sizing == "risk_budget_usd_v1":
+    elif prepared_entry and spec.schema_version == 2 and (spec.opening_policy or step.intent.sizing == "risk_budget_usd_v1"):
         from .order_target import budget_entry
         budget = budget_entry(acct, spec, step, payload, now_ms())
         payload["lots"] = budget["lots"]

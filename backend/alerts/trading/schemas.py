@@ -112,6 +112,13 @@ class OpeningTape(Input):
     sequence: int = Field(ge=0)
     ticks: list[tuple[int, Price, Price]] = Field(max_length=256)
     bounded_market: bool = False
+    tradable: list[Annotated[bool, Field(strict=True)]] | None = Field(None,max_length=256)
+
+    @model_validator(mode="after")
+    def validate_tape(self):
+        if self.sequence < len(self.ticks) or (self.tradable is not None and len(self.tradable)!=len(self.ticks)):
+            raise ValueError("Opening tape cursor or flags do not match observations")
+        return self
 
 
 class Snapshot(Input):
@@ -821,6 +828,7 @@ class EntryDraft(Input):
 
 
 class OpeningChoice(Input):
+    clock: Literal["first_recovery_v1"] | None = Field(default=None, exclude_if=lambda v:v is None)
     strategy: Literal["original_only", "chase", "retest", "improve"]
     overflow: Literal["skip", "retest"] = "skip"
     unit: Literal["R", "pip", "ATR"] = "R"
@@ -848,6 +856,21 @@ class OpeningChoice(Input):
 
 
 class PlanSpec(Input):
+    opening_policy_v3: dict | None = Field(default=None, exclude_if=lambda v:v is None)
+
+    @property
+    def opening_policy(self):
+        return self.opening_policy_v3 or self.opening_policy_v2
+
+    @model_validator(mode="after")
+    def opening_version(self):
+        if self.opening_policy_v3 is not None and (
+            self.opening_policy_v2 is not None
+            or self.opening_policy_v3.get("clock") != "first_recovery_v1"
+        ):
+            raise ValueError("Invalid opening authorization")
+        return self
+
     opening_policy_v2: dict | None = Field(default=None, exclude_if=lambda v:v is None)
 
     entry_draft_v1: EntryDraft | None = Field(default=None, exclude_if=lambda v:v is None)

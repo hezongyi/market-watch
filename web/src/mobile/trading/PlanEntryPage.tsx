@@ -194,7 +194,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const direction = compare || (side === "buy" ? "above" : "below");
   const eligible=!!account.opening_editor_v2 && (entryEnabled||editingEntry) && mode==="pending" && !onClose;
   const opening=useOpeningContext(account.id,symbol,eligible&&online&&!plan?.approved_version);
-  const [choice,setChoice]=useState<OpeningChoice>(initialDraft?.spec.opening_policy_v2?.choice??{strategy:"original_only"});
+  const [choice,setChoice]=useState<OpeningChoice>((initialDraft?.spec.opening_policy_v3??initialDraft?.spec.opening_policy_v2)?.choice??{strategy:"original_only"});
   const [policyDirty,setPolicyDirty]=useState(false);
   const [openingEstimates,setOpeningEstimates]=useState<OpeningEstimate[]>();
   const reference=opening?.reference;
@@ -521,11 +521,11 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       spec.idea = restored.spec.idea;
     }
     const selectable=eligible && opening?.status==="closed" && !opening.reason;
-    if(eligible && !selectable && (policyDirty || plan?.spec.opening_policy_v2 || choice.strategy!=="original_only"))
+    if(eligible && !selectable && (policyDirty || (plan?.spec.opening_policy_v3??plan?.spec.opening_policy_v2) || choice.strategy!=="original_only"))
       throw new Error(opening?.reason||"开市策略待核验，请确认最新时段后再审阅");
     if(selectable && (choice.strategy==="chase"||choice.strategy==="improve") && !opening.market)
       throw new Error("当前终端无法核验市价偏离，请重新选择开市策略");
-    return persist(spec,selectable ? choice : undefined);
+    return persist(spec,selectable ? {...choice,clock:opening.clock} : undefined);
   }
 
   async function persist(spec: Spec,opening_choice?:OpeningChoice) {
@@ -585,7 +585,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
 
   async function saveForReview() {
     if (eligible && !opening && !plan?.approved_version) throw new Error("正在读取开市时段，请稍后重新审阅");
-    if (eligible && opening?.status==="closed" && !opening.reason && !plan?.spec.opening_policy_v2
+    if (eligible && opening?.status==="closed" && !opening.reason && !(plan?.spec.opening_policy_v3??plan?.spec.opening_policy_v2)
         && savedEdit.current===editVersion.current) editVersion.current++;
     if (extended && !plan?.approved_version && mode!=="sma20_v1") {
       const missing = [
@@ -788,8 +788,8 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       </p>}
       {plan.entry_summary && <p>{plan.entry_summary.text}</p>}
       {estimate && <p>{estimate}</p>}
-      <p className="more-description">{budget?"按批准预算与手数上限动态计算":"固定手数"} · 执行前核验风险{!capture&&!onClose&&!plan.spec.opening_policy_v2?" · "+(opening?.reason??"仅挂单，越价需核对"):""}</p>
-      {eligible&&<OpeningReview context={opening} policy={plan.spec.opening_policy_v2}
+      <p className="more-description">{budget?"按批准预算与手数上限动态计算":"固定手数"} · 执行前核验风险{!capture&&!onClose&&!(plan.spec.opening_policy_v3??plan.spec.opening_policy_v2)&&opening?.status!=="closed"?" · "+(opening?.reason??"仅挂单，越价需核对"):""}</p>
+      {eligible&&<OpeningReview context={opening} policy={(plan.spec.opening_policy_v3??plan.spec.opening_policy_v2)}
         stop={!!plan.spec.steps[0]?.intent.order_type?.endsWith("_stop")} choice={choice} estimates={openingEstimates}
         disabled={busy||!!plan.approved_version} dirty={policyDirty} tp={!!tp}
         change={v=>{setChoice(v);setPolicyDirty(true);touch();}}/>}
@@ -1003,7 +1003,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
             </div>
             <small className="entry-reference">{["EURUSD","USDCAD"].includes(symbol) ?
               "点差 "+Number((Number(spread)*10000).toFixed(2))+" pip"+(capture||onClose?" · 市价偏离 "+Number((Number(deviation)*10000).toFixed(2))+" pip":"")+" · 输入价格差" : "按品种价格差填写"}
-              {!capture&&!onClose&&(opening?.status==="closed"&&!opening.reason?" · 审阅时选择开市策略":" · 挂单越价不自动转市价")}
+              {!capture&&!onClose&&(opening?.status==="closed"&&!opening.reason?" · 审阅时选择开市策略":opening?.status==="closed"?" · 休市，按原价挂单，越价需核对":" · 挂单越价不自动转市价")}
               {offset&&!onClose&&" · 自建与券商报价差不得超过 "+deviation}</small>
           </TradingDisclosure>
           {entryEnabled && <Button type="button" variant="plain" className="entry-remove" disabled={busy} onClick={() => {

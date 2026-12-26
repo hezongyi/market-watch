@@ -94,7 +94,7 @@ export function PlanSummary({ spec, remaining, showTitle = true }: { spec: Spec;
   };
   return <section className="trading-summary">
     {showTitle && <h3>{spec.title}</h3>}
-    {spec.opening_policy_v2 && <p>开市策略 · {openingSummary(spec.opening_policy_v2)}</p>}
+    {(spec.opening_policy_v3??spec.opening_policy_v2) && <p>开市策略 · {openingSummary((spec.opening_policy_v3??spec.opening_policy_v2)!)}</p>}
     <dl className="mobile-facts">{spec.entry_deadline && <div><dt>停止新入场</dt><dd>{displayTime(spec.entry_deadline)}{remaining && <><br/>{remaining}</>}</dd></div>}<div><dt>{spec.entry_deadline ? "持仓管理截止" : spec.steps.some(s => s.condition?.capture) ? "停止新入场" : "有效至"}</dt><dd>{spec.management_end==="until_flat"?"至全部平仓":displayTime(spec.expires_at)}</dd></div>
       <div><dt>账户累计风险上限</dt><dd>{spec.max_account_risk_usd} USD</dd></div></dl>
     {spec.add_deadline && <p>加仓截止 {displayTime(spec.add_deadline)} · 最多 {spec.max_adds} 次 · 组上限 {spec.group_budget_usd} USD</p>}
@@ -174,7 +174,7 @@ function PlanReviewFacts({ spec }: { spec: Spec }) {
   return <dl className="plan-sheet-facts">
     {entry && intent && <div><dt>入场条件</dt><dd>{capture ? `${capture.timeframe} ${intent.order_type==="buy_stop"?"前高 +":"前低 −"} 0.3 × ATR14 · ${capture.trigger==="close"?"收盘确认后市价执行":"滚动挂单"}` :
       [type, conditionText(entry), intent.price && `参考价 ${price(intent.price)}`].filter(Boolean).join(" · ")}</dd></div>}
-    {spec.opening_policy_v2 && <div><dt>开市策略</dt><dd>{openingSummary(spec.opening_policy_v2)}</dd></div>}
+    {(spec.opening_policy_v3??spec.opening_policy_v2) && <div><dt>开市策略</dt><dd>{openingSummary((spec.opening_policy_v3??spec.opening_policy_v2)!)}</dd></div>}
     {spec.attached && <div><dt>接管持仓</dt><dd>{spec.attached.symbol} · #{spec.attached.ticket}</dd></div>}
     {intent && (capture || intent.sl) && <div><dt>初始止损</dt><dd>{capture ? (intent.order_type==="buy_stop"?"前低 − 0.3 × ATR14":"前高 + 0.3 × ATR14") : price(intent.sl)}</dd></div>}
     {!!management.length && <div><dt>管理动作</dt><dd>{management.join(" · ")}</dd></div>}

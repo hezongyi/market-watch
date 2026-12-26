@@ -154,6 +154,22 @@ def sync(db, acct, snap, raw):
                     sym == symbol and start <= at and end > stamp for sym, start, end in closures
                 )
             )
+        # Same-second OnTick events have different ring cursors. A new snapshot alone
+        # cannot confirm identical timestamps, especially after reconnect.
+        tape = snap.get("opening_tapes", {}).get(symbol) or {}
+        prior = acct.snapshot.get("opening_tapes", {}).get(symbol) or {}
+        ticks = tape.get("ticks", [])
+        sequenced = bool(
+            prior
+            and len(ticks) >= 2
+            and tape.get("epoch") == prior.get("epoch")
+            and tape["sequence"] > prior["sequence"]
+            and (tape.get("tradable") or [])[-2:] == [True, True]
+            and ticks[-2][0] == ticks[-1][0] == stamp
+            and valid
+            and Decimal(ticks[-1][1]) == Decimal(price["bid"])
+            and Decimal(ticks[-1][2]) == Decimal(price["ask"])
+        )
         if (
             not state["trade"]
             or not state["quote"]
@@ -170,7 +186,7 @@ def sync(db, acct, snap, raw):
             and 0 <= at - acct.snapshot["captured_at"] <= FRESH_MS
             and stamp >= prev["stamp"]
             and stamp - prev["stamp"] <= FRESH_MS
-            and (prev["phase"] == "open" or stamp > prev["stamp"])
+            and (prev["phase"] == "open" or stamp > prev["stamp"] or sequenced)
         ):
             phase = "open"
         else:
@@ -218,3 +234,133 @@ def conflicts(db, acct, symbol, start, end, at, expected=None):
         or not projected["quote"]
         or bool(projected["next_boundary"] and projected["next_boundary"] < end)
     )
+
+
+def exceptions(db, symbol):
+    from .session_exceptions import KEY
+
+    row = db.get(Preference, KEY) if db is not None else None
+    return [
+        (a, b)
+        for name, a, b in (row.value["windows"] if row and row.value.get("windows") else [])
+        if name == symbol
+    ]
+
+
+def native_window(acct, symbol, at, db=None):
+    """Union weekly closures and confirmed exceptions, including contiguous holidays."""
+    state = status(acct, symbol, at)
+    if not state or state["phase"] != "closed" or not dukascopy(acct.identity):
+        return None
+    data = acct.snapshot["broker_sessions"]
+    rows = data["symbols"].get(symbol)
+    if not rows:
+        return None
+    wall = instant(at).astimezone(NY).replace(tzinfo=None) + timedelta(hours=7)
+    sunday = wall.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(
+        days=(wall.weekday() + 1) % 7
+    )
+    periods = exceptions(db, symbol)
+    edges = {t for pair in periods for t in pair}
+    for times in rows.values():
+        for edge in {v % 604800 for pair in times for v in pair}:
+            if active(times, (edge - 1) % 604800) == active(times, edge):
+                continue
+            for week in range(-2, 4):
+                t = sunday + timedelta(weeks=week, seconds=edge, hours=-7)
+                dt = t.replace(tzinfo=NY)
+                if dt.utcoffset() != dt.replace(fold=1).utcoffset():
+                    return None
+                edges.add(int(dt.timestamp() * 1000))
+
+    def opened(t):
+        active_now = schedule(acct.identity, data, symbol, t, project=True)
+        return (
+            active_now["trade"] and active_now["quote"] and not any(a <= t < b for a, b in periods)
+        )
+
+    if opened(at):
+        return None
+    transitions = [(t, opened(t)) for t in sorted(edges) if opened(t - 1) != opened(t)]
+    close = max((t for t, o in transitions if t <= at and not o), default=None)
+    start = min((t for t, o in transitions if t > at and o), default=None)
+    if close and start:
+        return close, start, min((t for t, o in transitions if t > start and not o), default=None)
+
+
+def carry_halts(acct, snap):
+    """A 132 veto belongs to one account/symbol, never to the protection path."""
+    halted = {}
+    for symbol, old in acct.snapshot.get("broker_halts", {}).items():
+        state = snap.get("broker_sessions", {}).get("states", {}).get(symbol, {})
+        allowed = next(
+            (i["trade_allowed"] for i in snap["instruments"] if i["symbol"] == symbol), None
+        )
+        current = dict(old)
+        if snap["captured_at"] > old["at"] and snap["broker_online"] and snap["ea_online"]:
+            if state.get("phase") == "closed" or allowed is False:
+                current["closed"] = True
+            elif (
+                current.get("closed")
+                and state.get("phase") == "open"
+                and allowed
+                and state.get("stamp", 0) > old["at"]
+            ):
+                continue
+        halted[symbol] = current
+    if halted:
+        snap["broker_halts"] = halted
+
+
+def retain_quotes(acct, snap, generation):
+    """Keep the newest verified pair, including the final tick in a close-boundary snapshot."""
+    retained = dict(acct.snapshot.get("last_verified_quotes", {}))
+    data = snap.get("broker_sessions", {})
+    if snap["broker_online"] and snap["ea_online"]:
+        for symbol, quote in snap["quotes"].items():
+            stamp = quote["observed_at"]
+            previous = retained.get(symbol, {})
+            if (
+                not stamp
+                or stamp < previous.get("observed_at", 0)
+                or not 0 <= snap["captured_at"] - stamp <= FRESH_MS
+            ):
+                continue
+            tape = snap["opening_tapes"].get(symbol, {})
+            if stamp == previous.get("observed_at") and not (
+                tape.get("epoch")
+                and tape["epoch"] == previous.get("epoch")
+                and tape["sequence"] > (previous.get("cursor") or 0)
+            ):
+                continue
+            state = data.get("states", {}).get(symbol)
+            if state and state["phase"] != "open":
+                old = acct.snapshot.get("broker_sessions", {}).get("states", {}).get(symbol, {})
+                boundary = old.get("next_boundary")
+                if not (
+                    state["phase"] == "closed"
+                    and old.get("phase") == "open"
+                    and boundary
+                    and stamp < boundary <= snap["captured_at"]
+                    and old.get("revision") == state["revision"]
+                ):
+                    continue
+            if tape.get("tradable") is not None:
+                if not tape["tradable"] or not tape["tradable"][-1]:
+                    continue
+                tick, bid, ask = tape["ticks"][-1]
+                if (
+                    tick != stamp
+                    or Decimal(bid) != Decimal(quote["bid"])
+                    or Decimal(ask) != Decimal(quote["ask"])
+                ):
+                    continue
+            retained[symbol] = dict(
+                quote,
+                generation=generation,
+                sequence=snap["sequence"],
+                epoch=tape.get("epoch"),
+                cursor=tape.get("sequence"),
+            )
+    if retained:
+        snap["last_verified_quotes"] = retained

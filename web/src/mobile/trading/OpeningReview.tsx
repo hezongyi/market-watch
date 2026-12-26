@@ -31,14 +31,14 @@ export function OpeningReview({context,policy,stop,choice,change,estimates,disab
   if(!policy && context?.status!=="closed")return null;
   const market=choice.strategy==="chase"||choice.strategy==="improve";
   const retest=choice.strategy==="retest"||choice.overflow==="retest";
-  const types=["original_only",...(context?.market?[stop?"chase":"improve"]:[]),...(stop?["retest"]:[])];
+  const types=["original_only",...(context?.market?[stop?"chase":"improve"]:[]),...(stop&&context?.retest_available!==false?["retest"]:[])];
   const ref=policy?.reference??context?.reference;
   const number=(label:string,value:string,set:(s:string)=>void)=><Field>
     <FieldLabel>{label}</FieldLabel><Input aria-label={label} disabled={disabled} value={value}
       inputMode="decimal" autoComplete="off" onChange={e=>set(e.target.value)}/></Field>;
   return <section aria-label="开市执行策略" className="opening-review">
     <strong>开市执行策略</strong>
-    <small>预计开市 {displayTime(policy?.start??context?.start,true)}</small>
+    <small>预计开市 {displayTime(policy?.expected??policy?.start??context?.start,true)}</small>
     {ref&&<small>{ref.source==="close"?"自建收盘价 "+ref.close:"MT4 "+ref.bid+" / "+ref.ask} · {displayTime(ref.at,true)}</small>}
     {context?.reason&&!policy?<p>{context.reason}</p>:<>
       {!disabled&&context&&!context.reason&&<>
@@ -60,7 +60,7 @@ export function OpeningReview({context,policy,stop,choice,change,estimates,disab
               onChange={v=>change({...choice,timeframe:v as OpeningChoice["timeframe"]})}/></Field>
             {number("ATR 周期",String(choice.period||""),v=>change({...choice,period:Number(v)}))}
           </div>}
-          {choice.strategy==="chase"&&<>
+          {choice.strategy==="chase"&&context.retest_available!==false&&<>
             <MobileSelect label="超出追入范围" value={choice.overflow??"skip"}
               items={[{value:"skip",label:"超出范围放弃"},{value:"retest",label:"超出范围等待回踩"}]}
               onChange={v=>change({...choice,overflow:v as OpeningChoice["overflow"],maximum:v==="retest"?(choice.unit==="pip"?"25":"0.5"):undefined})}/>
@@ -72,8 +72,9 @@ export function OpeningReview({context,policy,stop,choice,change,estimates,disab
       {dirty?<p>重新核验后查看价格边界和预计手数。</p>:policy&&<>
         <p>{openingSummary(policy)}</p>
         {policy.choice.unit==="ATR"&&<small>{policy.choice.timeframe} ATR{policy.choice.period} · {policy.unit}</small>}
-        <small>开市处理至 {displayTime(policy.window,true)}{policy.retest&&" · 回踩单至 "+displayTime(policy.until,true)}</small>
-        {estimates?.map(r=><small key={r.branch}>{labels[r.branch]} · {r.price} · {r.lots?`${r.lots} 手 · ${Number(r.worst_risk).toFixed(2)} USD`:"等待风险核验"}{r.rr&&" · "+Number(r.rr).toFixed(2)+"R"}</small>)}
+        {policy.clock?<small>最晚执行至 {displayTime(policy.deadline,true)}{policy.retest&&" · 回踩单最迟在本时段结束或计划截止时到期，以较早者为准"}</small>:
+        <small>开市处理至 {displayTime(policy.window,true)}{policy.retest&&" · 回踩单至 "+displayTime(policy.until,true)}</small>}
+        {estimates?.map(r=><small key={r.branch}>{labels[r.branch]} · {r.price} · {r.lots?`${r.lots} 手 · ${Number(r.worst_risk).toFixed(2)} USD`:"等待风险核验"}{r.fee_usd&&"（含历史佣金估算 "+Number(r.fee_usd).toFixed(2)+" USD）"}{r.rr&&" · "+Number(r.rr).toFixed(2)+"R"}</small>)}
         <small>券商挂单可能跳空成交。成交后按实际入场价与初始止损计算 R。</small>
       </>}
     </>}

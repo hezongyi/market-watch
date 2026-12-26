@@ -105,7 +105,21 @@ def budget_entry(acct, spec, step, payload, at, *, replacing=None):
     if spec.group_budget_usd:
         available = min(available, Decimal(spec.group_budget_usd))
     unit, _ = entry_exposure(acct, intent, {**payload, "lots": "1"}, rule, at)
-    lots = size(rule, available, unit, Decimal(intent.lots), intent.sizing == "risk_budget_usd_v1")
+    fee = Decimal(0)
+    cap = Decimal(intent.lots)
+    if spec.opening_policy and step.module=="entry":
+        from .opening_policy import fee_usd
+        fee=fee_usd(acct,spec.opening_policy,1,at)
+        unit+=fee
+        margin=Decimal(rule["margin_per_lot"])
+        free=Decimal(acct.snapshot["free_margin"])
+        if margin<=0 or free<margin*Decimal(rule["lot_min"]):
+            fail("MARGIN_LIMIT","可用保证金不足")
+        if intent.sizing=="risk_budget_usd_v1":
+            cap=min(cap,free/margin)
+        elif cap*margin>free:
+            fail("MARGIN_LIMIT","固定手数超过可用保证金")
+    lots = size(rule, available, unit, cap, intent.sizing == "risk_budget_usd_v1")
     check_exit_sizes(spec, step.id, lots, rule)
-    return {"lots": format(lots, "f"), "worst_risk": format(unit * lots, "f"),
+    return {**({"fee_usd":format(fee*lots,"f")} if fee else {}), "lots": format(lots, "f"), "worst_risk": format(unit * lots, "f"),
             "available": format(available, "f"), "account_risk": format(total, "f")}

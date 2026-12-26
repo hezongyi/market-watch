@@ -54,6 +54,7 @@ def tape(prices, side=-1, offset=0):
         sequence=len(rows) + offset,
         ticks=rows,
         bounded_market=True,
+        tradable=[True] * len(rows),
     )
 
 
@@ -168,7 +169,7 @@ def test_rounded_thresholds():
         sample(choice=dict(COMBO, distance="0.000001"))
 
 
-def opening_ready(database, account_id, monkeypatch, prices, *, competing=False):
+def opening_ready(database, account_id, monkeypatch, prices, *, competing=False, recovery=False):
     at = now_ms()
     start = at + 10000
     ref = dict(source="mt4", bid="1.07000", ask="1.07010", at=at - 3600000)
@@ -182,9 +183,11 @@ def opening_ready(database, account_id, monkeypatch, prices, *, competing=False)
     monkeypatch.setattr(
         policy,
         "context",
-        lambda *a: dict(
+        lambda *a, **kw: dict(
             status="closed",
-            start=start,
+            start=at + 1000 if recovery else start,
+            close=at - 3600000,
+            **({"clock": "first_recovery_v1"} if recovery else {}),
             end=start + 1000000,
             reference=ref,
             source=src,
@@ -207,7 +210,24 @@ def opening_ready(database, account_id, monkeypatch, prices, *, competing=False)
     with database.begin() as db:
         acct = service.account(db, account_id)
         role = db.get(Preference, runtime_health.key("trading_management"))
-        role.value = {**role.value, "watermark": {"workflow": 5}}
+        role.value = {**role.value, "watermark": {"workflow": 6 if recovery else 5}}
+        if recovery:
+            from alerts.trading import opening_clock
+
+            monkeypatch.setattr(
+                opening_clock,
+                "schedule",
+                lambda *args, **kwargs: dict(trade=True, quote=True, next_boundary=start + 400000),
+            )
+            session = dict(
+                observed_at=at, states={"EURUSD": dict(phase="closed", next_boundary=start)}
+            )
+            acct.snapshot = {
+                **acct.snapshot,
+                "broker_sessions": session,
+                "opening_agent_v2": True,
+                "opening_tapes": {"EURUSD": {**tape([]), "since": at}},
+            }
         for n in range(2 if competing else 1):
             if n:
                 body["entry_deadline"] = start + 120000
@@ -216,7 +236,7 @@ def opening_ready(database, account_id, monkeypatch, prices, *, competing=False)
                 expected_version=0,
                 idempotency_key=f"weekend-{n}",
                 spec=body,
-                opening_choice=COMBO,
+                opening_choice=dict(COMBO, clock="first_recovery_v1") if recovery else COMBO,
             )
             draft = service.save_plan(db, acct, q)
             plan = db.get(m.Plan, draft["id"])
@@ -246,6 +266,16 @@ def opening_ready(database, account_id, monkeypatch, prices, *, competing=False)
         last, bid, ask = t["ticks"][-1]
         acct.snapshot = {
             **acct.snapshot,
+            **(
+                {
+                    "broker_sessions": dict(
+                        observed_at=last,
+                        states={"EURUSD": dict(phase="open", next_boundary=start + 400000)},
+                    )
+                }
+                if recovery
+                else {}
+            ),
             "opening_agent_v2": True,
             "opening_tapes": {"EURUSD": t},
             "quotes": {"EURUSD": dict(bid=bid, ask=ask, observed_at=last, broker_time="native")},
@@ -266,8 +296,11 @@ def opening_ready(database, account_id, monkeypatch, prices, *, competing=False)
         ([26, 27], "expired"),
     ],
 )
-def test_approved_opening_dispatch(database, account_id, monkeypatch, prices, expected, tmp_path):
-    pid, at, start, t = opening_ready(database, account_id, monkeypatch, prices)
+@pytest.mark.parametrize("recovery", [False, True])
+def test_approved_opening_dispatch(
+    database, account_id, monkeypatch, prices, expected, tmp_path, recovery
+):
+    pid, at, start, t = opening_ready(database, account_id, monkeypatch, prices, recovery=recovery)
     with database.begin() as db:
         acct = service.account(db, account_id)
         plan = db.get(m.Plan, pid)
@@ -299,6 +332,13 @@ def test_approved_opening_dispatch(database, account_id, monkeypatch, prices, ex
         assert frame, cmd.result
         assert frame["payload"]["order_type"] == expected
         assert frame["opening_guard"]["cursor"] == len(prices)
+        if recovery:
+            p = db.get(m.Revision, (pid, 1)).spec["opening_policy_v3"]
+            assert "window" not in p and "start" not in p and p["expected"] < start
+            facts = entry_preparation.prepared(db, plan).value["opening"]
+            assert facts["start"] == start and facts["window"] == start + 300000
+            if expected == "sell_limit":
+                assert frame["payload"]["pending_until"] == start + 400000
         assert not bridge.dispatch(db, acct, acct.generation)
 
         if expected != "sell_limit":
@@ -325,7 +365,11 @@ def test_approved_opening_dispatch(database, account_id, monkeypatch, prices, ex
                 opening_tapes={"EURUSD": t},
                 quotes=acct.snapshot["quotes"],
             )
+            session = acct.snapshot.get("broker_sessions")
             bridge.sync(db, acct, 1, s.Snapshot.model_validate(snap))
+            if recovery:
+                # MockTerminal has no native broker session file.
+                acct.snapshot = {**acct.snapshot, "broker_sessions": session}
             db.flush()
 
         publish()
@@ -335,6 +379,7 @@ def test_approved_opening_dispatch(database, account_id, monkeypatch, prices, ex
         assert "等待回踩成交" in view["watch"]["next"]
         assert "Sell Limit" in view["watch"]["next"]
         t["ticks"].append([start + 5, "1.06440", "1.06450"])
+        t["tradable"].append(True)
         t["sequence"] += 1
         publish()
         management.tick(db, acct)

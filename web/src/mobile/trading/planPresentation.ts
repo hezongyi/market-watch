@@ -387,7 +387,17 @@ export function planPresentation(p: Plan): Presentation {
     const entry = p.approved_spec?.steps.find((s) => s.intent.action === "open")?.intent;
     const kind = entry?.order_type && pendingSide[entry.order_type];
     const pending = entry?.price && kind ? "待挂 " + kind + " · " + entry.price : undefined;
+    const clock=p.entry_preparation?.opening;
+    const moment=Date.now();
+    const recovery=clock?.deadline && !clock.terminal && !clock.ordinary && moment<clock.deadline ?
+      clock.window && clock.start ?
+        (moment>=clock.window?"开市窗口已结束，正在核对":
+        qualityTime(clock.start,true)+" 已恢复 · "+(p.supervision?.reason==="SPREAD_LIMIT"?"等待点差收窄":clock.branch==="retest"?"等待回踩挂单":pending||"核验入场条件")+" · "+qualityTime(clock.window,true)+" 前有效")
+      :clock.candidate?"已收到首笔报价，等待确认":
+        "等待恢复交易 · "+(clock.expected && moment<clock.expected?"预计 "+qualityTime(clock.expected,true):"尚未开始计时，最晚等到 "+qualityTime(clock.deadline,true))
+      :undefined;
     view.detail =
+      recovery ||
       p.approved_entry_summary?.text ||
       pending ||
       p.watch?.next ||
@@ -399,7 +409,7 @@ export function planPresentation(p: Plan): Presentation {
   else if (key === "rejected" && base.key === "rejected") view.detail = base.detail;
   else if (key === "renewal") view.detail = "仍有 " + w.positions + " 笔持仓 · 动态管理已停止";
   else if (key === "paused" && w.pending) view.detail = "仍有挂单，撤单确认前可能成交";
-  else if (key === "pending") view.detail = "等待成交或撤单确认";
+  else if (key === "pending") view.detail = p.entry_preparation?.opening?.branch==="retest" && p.watch?.next ? p.watch.next : "等待成交或撤单确认";
   if (key === "candidate" && (p.spec.entry_deadline ?? draftDeadline(p)) <= Date.now())
     view.detail = "修改稿已过期，请调整期限后重新审阅";
   if (key === "reconcile" && base.key === "reconcile" && base.detail) view.detail = base.detail;

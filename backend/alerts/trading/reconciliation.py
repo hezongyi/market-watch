@@ -120,13 +120,15 @@ def snapshot_exposure(snapshot):
             unavailable[ticket] = "contract_unavailable"
             continue
         try:
+            from .money import reserved_fee
             value = usd_tick_value(account, rule, snapshot["captured_at"])
+            fee = reserved_fee(account,order,snapshot["captured_at"])
         except CapabilityError as error:
             unavailable[ticket] = "fill_fx_unavailable" if error.code.startswith("FX_") else "contract_unavailable"
             continue
         distance = (Decimal(order["open_price"]) - Decimal(order["sl"])) * (
             1 if order["order_type"].startswith("buy") else -1)
-        exposure[ticket] = max(Decimal(0), distance) * Decimal(order["lots"]) * value / Decimal(rule["tick_size"])
+        exposure[ticket] = fee + max(Decimal(0), distance) * Decimal(order["lots"]) * value / Decimal(rule["tick_size"])
     return exposure, unavailable
 
 
@@ -141,6 +143,18 @@ def record_snapshot(db, acct, snapshot, *, check_protection=True):
         groups[cmd.plan_id].append(cmd)
     # A modify may be explicitly approved in a separate ticket-based plan.
     all_commands = [c for commands in groups.values() for c in commands]
+    if check_protection:
+        # Compute once for all open tickets so account exposure is independent of group iteration order.
+        rates={}
+        active_tickets={o["ticket"] for o in snapshot["orders"]}
+        for cmd in all_commands:
+            ticket=((cmd.result or {}).get("order") or {}).get("ticket")
+            if cmd.payload["action"]!="open" or ticket not in active_tickets:
+                continue
+            origin=db.get(m.Revision,(cmd.plan_id,cmd.version))
+            if origin and origin.spec.get("opening_policy_v3") and origin.spec["steps"][0]["id"]==cmd.step_id:
+                rates[ticket]=origin.spec["opening_policy_v3"]["fee_per_lot"]
+        snapshot["opening_fee_rates"]=rates
     protection, pending_modifies = {}, defaultdict(list)
     for cmd in sorted(all_commands, key=lambda c: (c.updated_at, c.id)):
         result = cmd.result or {}
@@ -175,9 +189,9 @@ def record_snapshot(db, acct, snapshot, *, check_protection=True):
                         if risk is None and amounts[ticket] > Decimal(budget.payload["max_loss_usd"]):
                             risk = "fill_exceeds_step_budget"
                         opening_revision = db.get(m.Revision, (opening.plan_id, opening.version))
-                        if not risk and opening_revision.spec.get("opening_policy_v2") and opening.step_id == opening_revision.spec["steps"][0]["id"]:
+                        if not risk and (opening_revision.spec.get("opening_policy_v3") or opening_revision.spec.get("opening_policy_v2")) and opening.step_id == opening_revision.spec["steps"][0]["id"]:
                             from .opening_execution import fill_violation
-                            risk = fill_violation(opening_revision.spec["opening_policy_v2"], opening.payload, live_order["open_price"])
+                            risk = fill_violation((opening_revision.spec.get("opening_policy_v3") or opening_revision.spec.get("opening_policy_v2")), opening.payload, live_order["open_price"])
                         group_budget = opening_revision.spec.get("group_budget_usd")
                         if risk is None and group_budget:
                             group_risk = amounts[ticket]

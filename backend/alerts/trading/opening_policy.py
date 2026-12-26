@@ -63,7 +63,15 @@ def binding(db, acct, symbol):
     rev, target = pair
     inst = db.get(Instrument, target.instrument_id)
     profile = inst.calendar_profile if inst else None
-    if not profile or profile.get("revision") != target.identity.get("calendar_version"):
+    from .market_binding import LEGACY
+
+    if target.identity.get("calendar_version") == LEGACY and symbol in acct.snapshot.get(
+        "broker_sessions", {}
+    ).get("states", {}):
+        return rev, None, (), digest([rev.id, LEGACY])
+    if not profile:
+        return None
+    if profile.get("revision") != target.identity.get("calendar_version"):
         return None
     if "shadow" in profile["revision"].lower():
         return None
@@ -108,11 +116,11 @@ def reference_only(db, acct, symbol, at, rev=None):
     return result
 
 
-def context(db, acct, symbol, at):
+def context(db, acct, symbol, at, *, fixed=False):
     from .broker_sessions import conflicts, status
     from .session_exceptions import closure
 
-    result = _context(db, acct, symbol, at)
+    result = _context(db, acct, symbol, at, fixed=fixed)
     session = status(acct, symbol, at)
     if session:
         result["broker_session"] = session
@@ -120,16 +128,22 @@ def context(db, acct, symbol, at):
             result["reason"] = "MT4 常规休市，恢复报价后核验原挂单，越价需核对"
         if result["status"] == "closed":
             result["source"]["session_revision"] = session["revision"]
-    if result["status"] == "closed" and conflicts(
-        db, acct, symbol, result["start"], min(result["end"], result["start"] + 300000), at
+    if (
+        result["status"] == "closed"
+        and not result.get("clock")
+        and conflicts(
+            db, acct, symbol, result["start"], min(result["end"], result["start"] + 300000), at
+        )
     ):
         result["reason"] = "开市窗口与券商交易时段不一致，越价需核对"
     if db is not None and (end := closure(db, acct, symbol, at)):
-        result.update(holiday_until=end, reason="券商特殊休市，恢复报价后核验原挂单，越价需核对")
+        result.update(holiday_until=end)
+        if not result.get("clock"):
+            result["reason"] = "券商特殊休市，恢复报价后核验原挂单，越价需核对"
     return result
 
 
-def _context(db, acct, symbol, at):
+def _context(db, acct, symbol, at, *, fixed=False):
     from .workflow_actions import require_capability
 
     quote = acct.snapshot.get("quotes", {}).get(symbol)
@@ -140,7 +154,10 @@ def _context(db, acct, symbol, at):
         if not source:
             return reference_only(db, acct, symbol, at)
         rev, calendar, closures, version = source
-        bounds = interval(calendar, closures, at // MIN * MIN)
+        from .broker_sessions import native_window
+
+        native = None if fixed else native_window(acct, symbol, at, db)
+        bounds = native or (interval(calendar, closures, at // MIN * MIN) if calendar else None)
     except (CapabilityError, ValueError):
         return {"status": "unknown"}
     if not bounds:
@@ -177,15 +194,41 @@ def _context(db, acct, symbol, at):
     )
     reason = None
     try:
-        require_capability(db, minimum=5)
+        require_capability(db, minimum=6 if native else 5)
     except CapabilityError:
         reason = "等待支持开市策略的值守进程"
-    if not snap.get("opening_agent_v2") or not tape or not pending:
+    if (
+        not snap.get("opening_agent_v2")
+        or not tape
+        or not pending
+        or (native and tape.get("tradable") is None)
+    ):
         reason = "当前终端未验证连续报价或原生挂单到期，越价需核对"
+    if (
+        native
+        and tape
+        and tape.get("tradable") is not None
+        and any(
+            t >= close and allowed
+            for (t, _, _), allowed in zip(tape["ticks"], tape["tradable"], strict=True)
+        )
+    ):
+        reason = "休市期间出现可交易报价，时段待核对"
+    if not ref:
+        ref = reference_only(db, acct, symbol, at, rev).get("reference")
+    if native and (
+        not snap.get("broker_online")
+        or not snap.get("ea_online")
+        or symbol in snap.get("broker_halts", {})
+    ):
+        reason = "等待本品种的交易状态恢复，越价需核对"
+    if not native and not fixed:
+        reason = "未核实本账户的实际交易时段，按原价挂单，越价需核对"
     if not ref or ref["source"] != "mt4":
-        reason = "缺少上一时段券商双边报价，越价需核对"
+        reason = "缺少上一时段券商双边报价，按原价挂单，越价需核对"
     return dict(
         status="closed",
+        **(dict(clock="first_recovery_v1", retest_available=bool(end)) if native else {}),
         start=start,
         end=end,
         close=close,
@@ -254,7 +297,7 @@ def freeze(choice, order, tick, unit):
     )
 
 
-def build(db, acct, spec, choice, at):
+def build(db, acct, spec, choice, at, *, legacy_review=False):
     from ..storage import CompositeRevision
     from .entry_preparation import mode
     from .inputs import confirmed_atr
@@ -265,9 +308,13 @@ def build(db, acct, spec, choice, at):
     order = step.intent
     if order.order_type not in {"buy_stop", "sell_stop", "buy_limit", "sell_limit"}:
         fail("OPENING_POLICY", "开市策略仅适用于挂单")
-    ctx = context(db, acct, order.symbol, at)
+    ctx = context(db, acct, order.symbol, at, fixed=legacy_review)
     if ctx["status"] != "closed" or ctx["reason"]:
         fail("OPENING_POLICY", ctx.get("reason") or "休市时段已改变，请重新审阅")
+    if choice.clock != ctx.get("clock"):
+        fail("OPENING_POLICY", "开市计时方式已变化，请更新应用并重新审阅")
+    if choice.maximum and not ctx["end"]:
+        fail("OPENING_POLICY", "无法确认本次交易时段结束，不支持回踩委托")
     if choice.distance and not ctx["market"]:
         fail("OPENING_POLICY", "当前执行通道不支持限定市价偏离")
     if step.condition.signal and step.condition.signal.revision_id != ctx["source"]["revision_id"]:
@@ -290,8 +337,9 @@ def build(db, acct, spec, choice, at):
         evidence = dict(run=atr["run_id"], bar=bar["start"], end=bar["end"], value=atr["atr"])
         unit = D(atr["atr"])
     result = freeze(choice, order, D(rule["tick_size"]), unit)
-    expiry = min(ctx["end"], spec.bounded(spec.entry_deadline or spec.expires_at))
-    if expiry <= ctx["start"]:
+    deadline = spec.bounded(spec.entry_deadline or spec.expires_at)
+    expiry = min(ctx["end"] or deadline, deadline)
+    if deadline <= at or (not choice.clock and expiry <= ctx["start"]):
         fail("OPENING_POLICY", "入场期限须覆盖下次开市")
     return dict(
         **result,
@@ -299,9 +347,18 @@ def build(db, acct, spec, choice, at):
         identity=digest(acct.identity),
         symbol=order.symbol,
         version=order.rule_version,
-        start=ctx["start"],
-        window=min(ctx["start"] + 300000, expiry),
-        until=expiry,
+        **(
+            dict(
+                clock=choice.clock,
+                expected=ctx["start"],
+                deadline=deadline,
+                closure_id=digest([acct.id, acct.identity, order.symbol, ctx["close"]]),
+                closed_at=ctx["close"],
+                fee_per_lot=fmt(commission_rate(acct, order.symbol)),
+            )
+            if choice.clock
+            else dict(start=ctx["start"], window=min(ctx["start"] + 300000, expiry), until=expiry)
+        ),
         reference=ref,
         source=ctx["source"],
         unit=fmt(unit),
@@ -310,16 +367,26 @@ def build(db, acct, spec, choice, at):
 
 
 def verify(db, acct, spec, at):
-    policy = spec.opening_policy_v2
+    policy = spec.opening_policy
     if policy:
-        if build(db, acct, spec, OpeningChoice.model_validate(policy["choice"]), at) != policy:
+        check = build(
+            db,
+            acct,
+            spec,
+            OpeningChoice.model_validate(policy["choice"]),
+            at,
+            legacy_review=not policy.get("clock"),
+        )
+        if policy.get("clock"):
+            check["expected"] = policy["expected"]
+        if check != policy:
             fail("OPENING_POLICY", "开市参数或证据已变化，请重新审阅")
 
 
 def estimates(acct, spec, at):
     from .order_target import budget_entry
 
-    policy, step = spec.opening_policy_v2, spec.steps[0]
+    policy, step = spec.opening_policy, spec.steps[0]
     rows = []
     for name, price in (
         ("original", policy["price"]),
@@ -340,3 +407,26 @@ def estimates(acct, spec, at):
             row["unavailable"] = error.code
         rows.append(row)
     return rows
+
+
+def commission_rate(acct, symbol):
+    """Conservative observed round-trip charge per lot, in deposit currency."""
+    return max(
+        (
+            abs(D(o["commission"])) / D(o["lots"])
+            for o in acct.snapshot.get("history", [])
+            if o.get("symbol") == symbol
+            and o.get("status") == "closed"
+            and o.get("commission")
+            and D(o["commission"]) < 0
+            and D(o["lots"]) > 0
+        ),
+        default=D(0),
+    )
+
+
+def fee_usd(acct, policy, lots, at, charged="0"):
+    from .money import usd_rate
+
+    native = max(D(policy.get("fee_per_lot", "0")) * D(lots), max(D(0), -D(charged or "0")))
+    return native * usd_rate(acct, at) if native else D(0)

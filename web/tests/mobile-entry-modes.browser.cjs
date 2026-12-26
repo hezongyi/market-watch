@@ -139,7 +139,7 @@ const server = http.createServer(async (req, res) => {
     const cursor = Number(url.searchParams.get('cursor') || 0);
     return json({items: cursor ? [] : templates, next_cursor: null});
   }
-  if (url.pathname === '/api/trading/opening-context') return json({status:'closed',start:now+3600000,
+  if (url.pathname === '/api/trading/opening-context') return json({status:'closed',clock:'first_recovery_v1',start:now+3600000,
     reference:{source:'mt4',bid:'1.07000',ask:'1.07010',at:now-86400000},market:true,pip:'0.0001'});
   if (url.pathname === '/api/trading/plans' && req.method === 'POST') {
     if(process.env.MOBILE_ALL_HOURS && body.spec.steps.length && rejectOffset){
@@ -151,8 +151,8 @@ const server = http.createServer(async (req, res) => {
     if(process.env.MOBILE_OPENING_ONLY){
       savedVersion=body.expected_version+1;
       const choice=body.opening_choice;
-      if(choice)savedPlan.spec.opening_policy_v2={choice,order_type:'sell_stop',symbol:'EURUSD',start:now+3600000,
-        window:now+3900000,until:now+86400000,limit:'1.06600',...(choice.overflow==='retest'?{retest:'1.06600',boundary:'1.06450'}:{}),
+      if(choice)savedPlan.spec.opening_policy_v3={choice,clock:choice.clock,order_type:'sell_stop',symbol:'EURUSD',expected:now+3600000,
+        deadline:now+86400000,limit:'1.06600',...(choice.overflow==='retest'?{retest:'1.06600',boundary:'1.06450'}:{}),
         reference:{source:'mt4',bid:'1.07000',ask:'1.07010',at:now-86400000}};
     }
     if(process.env.MOBILE_QUALITY && savedVersion===1){
@@ -172,7 +172,7 @@ const server = http.createServer(async (req, res) => {
   }
   if(url.pathname==='/api/trading/entry-offset')return json({atr:'0.00200',end:now-86400000});
   if (url.pathname === '/api/trading/preview-entry') {
-    const activation = process.env.MOBILE_START_RECOVERY || (savedPlan.spec.steps[0].condition?.capture && !process.env.MOBILE_PROTECTION_REOPEN) ? {enabled:true,token:'review',expires:Date.now()+300000} : undefined;
+    const activation = process.env.MOBILE_OPENING_ONLY || process.env.MOBILE_START_RECOVERY || (savedPlan.spec.steps[0].condition?.capture && !process.env.MOBILE_PROTECTION_REOPEN) ? {enabled:true,token:'review',expires:Date.now()+300000} : undefined;
     if (savedPlan.spec.split_entry) return json({issues: [], version:1, digest:'a'.repeat(64),
       split_budget:{status:'estimated', initial_risk_usd:'11.50', account_risk_usd:'25.50', margin:'50', currency:'USD'}});
     return json({activation,plan_id:'plan-entry', issues: [], version: savedVersion, approved_version: null, digest: 'a'.repeat(64),
@@ -647,14 +647,17 @@ const server = http.createServer(async (req, res) => {
       await reviewPlan().click();
       const area=editor.locator('.opening-review');
       await expect(area).toContainText('仅按原价');
-      assert.equal(savedPlan.spec.opening_policy_v2.choice.strategy,'original_only');
+      await expect(area).toContainText('首次恢复交易起最多 5 分钟');
+      assert.equal(savedPlan.spec.opening_policy_v3.clock,'first_recovery_v1');
+      assert.equal(savedPlan.spec.opening_policy_v3.window,undefined);
+      assert.equal(savedPlan.spec.opening_policy_v3.choice.strategy,'original_only');
       await pick(area.getByRole('combobox',{name:'开市执行策略'}),'允许追入');
       await pick(area.getByRole('combobox',{name:'超出追入范围'}),'超出范围等待回踩');
       await expect(area.getByLabel('最大接受跳空')).toHaveValue('0.5');
       await expect(editor.getByRole('button',{name:/批准/})).toHaveCount(0);
       await editor.getByRole('button',{name:'重新核验开市策略'}).click();
       await expect(area).toContainText('回踩挂 Sell Limit 1.06600');
-      assert.equal(savedPlan.spec.opening_policy_v2.choice.overflow,'retest');
+      assert.equal(savedPlan.spec.opening_policy_v3.choice.overflow,'retest');
       const out=process.env.MOBILE_TRADING_OUTPUT;
       for(const width of [375,412]) for(const theme of ['light','dark']) for(const size of [14,21]){
         await page.setViewportSize({width,height:width===375?710:840});
@@ -669,7 +672,12 @@ const server = http.createServer(async (req, res) => {
       }
       assert(!requests.some(r=>r.path.includes('approve-entry')));
       assert.deepEqual(errors,[]);
-      console.log('Opening policy re-review and eight layouts passed');
+      await editor.getByRole("button",{name:"批准并启动值守"}).click();
+      await expect.poll(()=>requests.filter(r=>r.path.endsWith("/approve-and-start")).length).toBe(1);
+      await expect.poll(()=>savedPlan.state).toBe("active");
+      assert.equal(savedPlan.spec.opening_policy_v3.choice.overflow,"retest");
+      assert.deepEqual(errors,[]);
+      console.log('Opening policy re-review, eight layouts and approval/start passed');
       return;
     }
     if (process.env.MOBILE_ALL_HOURS) {

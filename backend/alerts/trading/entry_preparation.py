@@ -156,7 +156,7 @@ def review(db, acct, row, *, estimate=True):
                         or step.intent.protection_policy != "bounded_risk_v1"
                         or (step.intent.sl is not None and Decimal(step.intent.sl) <= 0)):
                     fail("UNSUPPORTED_RULE", "成交后规则须绑定本次入场并保留止损")
-        if spec.opening_policy_v2:
+        if spec.opening_policy:
             from .opening_policy import estimates, verify
             verify(db, acct, spec, at)
             result["opening_estimates"] = estimates(acct, spec, at)
@@ -285,14 +285,14 @@ def approve(db, acct, q):
     if signal and (signal.offset_atr_period is not None or (signal.reference and signal.reference.evidence)):
         from .workflow_actions import require_format
         require_format(db, 4 if signal.reference and signal.reference.evidence else 3)
-    if spec.opening_policy_v2:
+    if spec.opening_policy:
         from .workflow_actions import require_format
-        require_format(db, 5)
+        require_format(db, 6 if spec.opening_policy_v3 else 5)
     revision.approved_at = at
     row.approved_version = row.version
     row.state = "approved"
     db.add(Preference(key=preference_key(row, row.version),
-                      value={"mode": mode(spec), "started_at": None, "pending_policy": "opening_policy_v2" if spec.opening_policy_v2 else "review_on_touch_v1"}))
+                      value={"mode": mode(spec), "started_at": None, "pending_policy": "opening_policy_v3" if spec.opening_policy_v3 else "opening_policy_v2" if spec.opening_policy else "review_on_touch_v1"}))
     db.flush()
     event(db, acct, "plan_approved", {"version": row.version, "digest": revision.digest,
           "approved_by": "mobile-session", "approval_channel": "session_csrf"}, plan_id=row.id)
@@ -316,12 +316,15 @@ def start(db, acct, row, spec, preparation):
         require_admission(db, acct, spec.steps[0])
         from .entry_quality import require_grant
         require_grant(db,acct,spec.steps[0],at,row.id)
-    if spec.opening_policy_v2 and not db.scalar(select(m.Command.id).where(
+    if spec.opening_policy and not db.scalar(select(m.Command.id).where(
             m.Command.plan_id == row.id, m.Command.version == row.approved_version).limit(1)):
         from .opening_policy import verify
         if row.state != "approved" or preparation.value["started_at"] is not None:
             fail("OPENING_POLICY", "开市授权已暂停，请重新制定计划")
         verify(db, acct, spec, at)
+        if spec.opening_policy_v3:
+            from .opening_clock import anchor
+            preparation.value={**preparation.value,"opening":anchor(acct,spec.opening_policy_v3,at)}
     if preparation.value["started_at"] is None:
         from .entry_signal import next_close
         next_close(db, spec.steps[0], at, spec.entry_deadline)

@@ -4,6 +4,7 @@ import pytest
 from alerts.capabilities.context import CapabilityError
 from alerts.trading import models as m
 from alerts.trading import workflow
+from alerts.trading.workflow_actions import WORKFLOW_FORMAT
 from sqlalchemy import event
 from test_trading_commands import snapshot
 from test_trading_mcp import trading_client as trading_client
@@ -675,7 +676,7 @@ def test_account_disable_invalidates_reviews_without_enrolling_legacy(database):
         assert not db.get(m.PlanControl, legacy.id)
 
 
-@pytest.mark.parametrize("minimum", [6, 0, None, True, "1"])
+@pytest.mark.parametrize("minimum", [WORKFLOW_FORMAT + 1, 0, None, True, "1"])
 def test_incompatible_worker_cannot_claim_role(database, monkeypatch, minimum):
     from alerts import runtime_health
     from alerts.storage import Preference

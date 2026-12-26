@@ -1224,7 +1224,8 @@ def test_all_hours_draft_replay_and_review_without_bridge(pg):
 
 
 @pytest.mark.parametrize("competing", [False, True])
-def test_opening_dispatch_is_unique_across_workers_and_restart(pg, monkeypatch, competing):
+@pytest.mark.parametrize("recovery", [False, True])
+def test_opening_dispatch_is_unique_across_workers_and_restart(pg, monkeypatch, competing, recovery):
     from alerts.storage import Preference
     from alerts.trading import management
     from alerts.trading.workflow_actions import MINIMUM_FORMAT_KEY
@@ -1243,7 +1244,7 @@ def test_opening_dispatch_is_unique_across_workers_and_restart(pg, monkeypatch, 
         db.add(acct)
         db.flush()
         aid = acct.id
-    pid, _, _, _ = opening_ready(factory, aid, monkeypatch, [14, 15], competing=competing)
+    pid, _, _, _ = opening_ready(factory, aid, monkeypatch, [14, 15], competing=competing, recovery=recovery)
     gate = threading.Barrier(2)
 
     def run(_):
@@ -1263,5 +1264,5 @@ def test_opening_dispatch_is_unique_across_workers_and_restart(pg, monkeypatch, 
         management.tick(db, acct)
         assert bridge.dispatch(db, acct, 1) is None
         cmd, = db.scalars(select(m.Command)).all()
-        assert db.get(Preference, MINIMUM_FORMAT_KEY).value["minimum"] == 5
+        assert db.get(Preference, MINIMUM_FORMAT_KEY).value["minimum"] == (6 if recovery else 5)
         assert cmd.plan_id == pid and cmd.id == frames[0]["command_id"]

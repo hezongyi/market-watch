@@ -29,3 +29,12 @@ def usd_tick_value(account, rule, at):
             raise CapabilityError("INSTRUMENT_CHANGED", "Linear USD BTC contract is unavailable")
         return Decimal(rule["tick_size"]) * size
     return Decimal(rule["tick_value"]) * usd_rate(account, at)
+
+
+def reserved_fee(account, order, at):
+    """Preserve the approved round-trip cost through pending-to-position conversion."""
+    rate = account.snapshot.get("opening_fee_rates", {}).get(order["ticket"])
+    if rate is None:
+        return Decimal(0)
+    native = max(Decimal(rate) * Decimal(order["lots"]), -Decimal(order.get("commission") or 0))
+    return native * usd_rate(account, at) if native else Decimal(0)

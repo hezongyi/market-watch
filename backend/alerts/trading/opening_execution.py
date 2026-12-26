@@ -41,8 +41,23 @@ def observe(p, state, stamp, bid, ask, spread):
         alternate = ((bid if d == 1 else ask) - D(p["price"])) * d * (1 if p["stop"] else -1)
         for threshold in {D(0), D(p["a"]), D(p["b"])}:
             if min(x, alternate) <= threshold <= max(x, alternate):
-                state["uncertain"] = True
+                # A single ambiguous first touch can converge to the same chase decision
+                # only if neither interpretation can have crossed A, returned, or hit B.
+                safe = (
+                    not state.get("uncertain")
+                    and not state.get("touched")
+                    and p["choice"]["strategy"] in {"chase", "improve"}
+                    and min(x, alternate) <= 0 <= max(x, alternate) < D(p["a"])
+                )
+                state.update(
+                    uncertain=True, recoverable=safe, ambiguous=[stamp, fmt(bid), fmt(ask)]
+                )
                 return
+    if state.get("recoverable"):
+        if wide or not 0 < x < D(p["a"]):
+            state["recoverable"] = False
+        elif state["stable"] >= 2:
+            state["converged"] = True
     if x < 0 and not state.get("touched"):
         return
     if x < 0:
@@ -126,12 +141,33 @@ def replay(p, previous, tape, at, spread, captured_at=None):
 def update(db, acct, plan, spec, prep, at):
     from .service import event
 
-    p = spec.opening_policy_v2
+    p = getattr(spec, "opening_policy_v3", None) or spec.opening_policy_v2
     tape = acct.snapshot.get("opening_tapes", {}).get(p["symbol"])
     old = prep.value.get("opening", {})
     from .broker_sessions import conflicts
 
-    if (
+    if p.get("clock"):
+        from .opening_clock import resolve
+
+        if old.get("ordinary") or old.get("terminal"):
+            return old
+        state = resolve(db, acct, p, old, prep.value.get("started_at"), at)
+        if (
+            state.get("start")
+            and not state.get("terminal")
+            and tape
+            and acct.snapshot.get("broker_online")
+            and acct.snapshot.get("ea_online")
+        ):
+            state = replay(
+                {**p, **state},
+                state,
+                tape,
+                at,
+                D(spec.steps[0].intent.max_spread),
+                acct.snapshot.get("captured_at"),
+            )
+    elif (
         at >= p["start"]
         and not old.get("ordinary")
         and not old.get("terminal")
@@ -148,7 +184,10 @@ def update(db, acct, plan, spec, prep, at):
         state.update(terminal="review", reason="OPENING_SPREAD_UNCERTAIN")
     if state != old:
         prep.value = {**prep.value, "opening": state}
-        if any(state.get(k) != old.get(k) for k in ("branch", "first", "terminal", "ordinary")):
+        if any(
+            state.get(k) != old.get(k)
+            for k in ("branch", "candidate", "start", "window", "first", "terminal", "ordinary")
+        ):
             event(db, acct, "opening_observed", state, plan_id=plan.id)
     return state
 
@@ -215,25 +254,35 @@ def prepare(db, acct, plan, spec, prep, at):
     from .entry_signal import check_pending_side
     from .market_basis import reference_quote
 
-    p = spec.opening_policy_v2
+    p = getattr(spec, "opening_policy_v3", None) or spec.opening_policy_v2
     step = spec.steps[0]
     if (
         not prep
-        or prep.value.get("pending_policy") != "opening_policy_v2"
+        or prep.value.get("pending_policy")
+        != ("opening_policy_v3" if p.get("clock") else "opening_policy_v2")
         or (
             not prep.value.get("started_at")
-            or prep.value["started_at"] >= p["start"]
+            or prep.value["started_at"] >= (p.get("deadline") or p.get("start"))
             or p["account"] != acct.id
             or digest(acct.identity) != p["identity"]
         )
     ):
         fail("OPENING_POLICY", "开市授权与当前账户或时段不一致")
+    if p.get("clock"):
+        state = update(db, acct, plan, spec, prep, at)
+        if state.get("terminal"):
+            fail("OPENING_ENDED", "开市机会已结束或需核对")
+        if not state.get("start"):
+            fail("OPENING_WAIT", "等待首次恢复交易")
+        p = {**p, **{k: state[k] for k in ("start", "window", "until")}}
     if at < p["start"]:
         fail("MARKET_CLOSED", "等待开市")
     from .broker_sessions import status
 
     session = status(acct, p["symbol"], at)
-    if p["source"].get("session_revision"):
+    if p.get("clock") and (not session or session["phase"] != "open"):
+        fail("OPENING_WAIT", "等待本品种恢复交易")
+    if not p.get("clock") and p["source"].get("session_revision"):
         if not session:
             fail("OPENING_WAIT", "等待 MT4 更新合约时段")
         if session["revision"] != p["source"]["session_revision"]:
@@ -245,7 +294,8 @@ def prepare(db, acct, plan, spec, prep, at):
         or source[3] != p["source"]["calendar_digest"]
     ):
         fail("SOURCE_BINDING_CHANGED", "交易日历或自建行情已更新")
-    state = update(db, acct, plan, spec, prep, at)
+    if not p.get("clock"):
+        state = update(db, acct, plan, spec, prep, at)
     if state.get("terminal"):
         fail("OPENING_ENDED", "开市机会已结束或需核对")
     if at >= p["window"] and not state.get("ordinary"):
@@ -258,7 +308,14 @@ def prepare(db, acct, plan, spec, prep, at):
         if (
             not acct.snapshot.get("opening_agent_v2")
             or not tape
-            or state.get("uncertain")
+            or (
+                state.get("uncertain")
+                and not (
+                    state.get("recoverable")
+                    and state.get("converged")
+                    and state.get("branch") == "market"
+                )
+            )
             or state.get("stable", 0) < 2
             or not 0 <= at - state["last"][0] <= FRESH_MS
             or any(D(state["last"][i]) != D(quote[k]) for i, k in ((1, "bid"), (2, "ask")))
@@ -277,6 +334,14 @@ def prepare(db, acct, plan, spec, prep, at):
             )
         ):
             fail("OPENING_WAIT", "等待自建行情和券商报价一致")
+        if state.get("uncertain"):
+            if ref["observed_at"] < state["last"][0]:
+                fail("OPENING_WAIT", "等待自建行情确认异常点差后的有效报价")
+            from .service import event
+
+            state = {**state, "uncertain": False, "recoverable": False, "recovered_at": at}
+            prep.value = {**prep.value, "opening": state}
+            event(db, acct, "opening_recovered", state, plan_id=plan.id)
     terms = reprice(p, state, step.intent, q)
     if terms["order_type"] not in {"buy", "sell"}:
         check_pending_side(terms, quote, at)
@@ -292,17 +357,18 @@ def adjust_dispatch(db, acct, plan, spec, prep, cmd, at):
     if cmd.generation is not None or cmd.state != "accepted" or plan.state != "active":
         fail("OPENING_POLICY", "开市指令已派发或计划已停用")
     terms, state = prepare(db, acct, plan, spec, prep, at)
-    p = spec.opening_policy_v2
+    p = getattr(spec, "opening_policy_v3", None) or spec.opening_policy_v2
     step = spec.steps[0]
     payload = {**cmd.payload, **terms}
     payload.pop("pending_until", None)
     if terms["order_type"] not in {"buy", "sell"}:
         payload["pending_until"] = (
-            p["until"]
+            (state.get("until") or p.get("until"))
             if state.get("branch") == "retest"
             else spec.bounded(spec.entry_deadline or spec.expires_at)
         )
     budget = budget_entry(acct, spec, step, payload, at)
+    prep.value = {**prep.value, "opening_budget": budget}
     payload["lots"] = budget["lots"]
     check_entry_risk(acct, spec, step, payload, at)
     if payload != cmd.payload:
@@ -356,12 +422,30 @@ def monitor_retest(db, acct, plan, spec, preparation, cmd, at):
         )
     ):
         return
-    p = spec.opening_policy_v2
+    p = getattr(spec, "opening_policy_v3", None) or spec.opening_policy_v2
     tape = acct.snapshot.get("opening_tapes", {}).get(p["symbol"])
+    from .broker_sessions import exceptions, status
+
     cursor = preparation.value.get("retest_cursor", guard["cursor"])
+    session = status(acct, p["symbol"], at) if p.get("clock") else None
+    until = (cmd.payload.get("pending_until") or at) if p.get("clock") else at
+    opening = preparation.value.get("opening", {})
+    start = opening.get("start", at)
     reason = None
     if (
         not tape
+        or (
+            p.get("clock")
+            and (
+                tape.get("tradable") is None
+                or not all(tape["tradable"][cursor - tape["sequence"] + len(tape["ticks"]) :])
+                or not session
+                or session["phase"] != "open"
+                or (session["next_boundary"] and session["next_boundary"] < until)
+                or any(a < until and b > start for a, b in exceptions(db, p["symbol"]))
+                or p["symbol"] in acct.snapshot.get("broker_halts", {})
+            )
+        )
         or tape["epoch"] != guard["epoch"]
         or not 0 <= tape["sequence"] - cursor <= len(tape["ticks"])
     ):
@@ -410,3 +494,83 @@ def fill_violation(policy, payload, price):
     if (D(policy["tp"]) and reward <= 0) or (minimum and reward < minimum * risk):
         return "opening_reward_below_minimum"
     return None
+
+
+def preflight(db, acct, plan, spec, prep, at, inflight):
+    """Non-authorizing last-minute check. Do not reserve funds or send commands."""
+    from ..capabilities.context import CapabilityError
+    from .broker_sessions import conflicts
+    from .opening_policy import estimates
+    from .service import event
+
+    p = getattr(spec, "opening_policy_v3", None) or spec.opening_policy_v2
+    expected = p.get("expected") or p.get("start")
+    if at < expected - 60000 or at - prep.value.get("checked_opening", 0) < (
+        60000 if at >= expected else 5000
+    ):
+        return
+    snap = acct.snapshot
+    issues = []
+    if not acct.enabled or not all(
+        snap.get(k) for k in ("ea_online", "broker_online", "trading_allowed", "complete")
+    ):
+        issues.append("交易权限或连接")
+    if inflight:
+        issues.append("在途指令")
+    tape = snap.get("opening_tapes", {}).get(p["symbol"])
+    if (
+        not tape
+        or not snap.get("opening_agent_v2")
+        or not 0 <= at - snap.get("captured_at", 0) <= FRESH_MS
+    ):
+        issues.append("报价观察")
+    elif D(p["a"]) and not tape["bounded_market"]:
+        issues.append("市价偏离")
+    if not all(
+        snap.get(k)
+        for k in ("pending_expiry_receipt_v1", "pending_expiry_v1", "split_pending_expiry_v1")
+    ):
+        issues.append("挂单到期")
+    try:
+        src = binding(db, acct, p["symbol"])
+        if (
+            not src
+            or src[0].id != p["source"]["revision_id"]
+            or src[3] != p["source"]["calendar_digest"]
+            or (
+                not p.get("clock")
+                and conflicts(
+                    db,
+                    acct,
+                    p["symbol"],
+                    p["start"],
+                    p["window"],
+                    at,
+                    p["source"].get("session_revision"),
+                )
+            )
+        ):
+            issues.append("日历或行情版本")
+        if src and hasattr(src[0], "composite_id"):
+            from .opening_policy import last_bar
+
+            try:
+                _, bar = last_bar(db, src[0], "M1", p["reference"]["at"] + 60000, at)
+                if bar["end"] < p["reference"]["at"] - 900000:
+                    issues.append("行情覆盖")
+            except (ValueError, CapabilityError):
+                issues.append("行情覆盖")
+        rows = estimates(acct, spec, at)
+        if any(r.get("unavailable") for r in rows):
+            issues.append("合约、预算或保证金")
+    except (CapabilityError, ValueError):
+        issues.append("行情或合约")
+    if prep.value.get("opening_checks") != issues:
+        event(
+            db,
+            acct,
+            "opening_preflight",
+            dict(checks=issues, expected=expected, window=p.get("window")),
+            plan_id=plan.id,
+        )
+    prep.value = {**prep.value, "opening_checks": issues, "checked_opening": at}
