@@ -4,11 +4,12 @@ from collections import defaultdict
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from . import models as m
 from .archive_query import net, public
 from .domain import fail
+from .plan_outcome import LEGACY_LABELS, matches_outcome, outcome_code
 from .positions import describe, identity_index, match_archive_detail, realized
 
 
@@ -18,43 +19,15 @@ def _event_stamp(value):
     return datetime.fromtimestamp(value / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _lifecycle(db, plan):
-    """Return the durable end fact for an archived plan, including no-trade plans."""
-    events = list(db.scalars(select(m.Event).where(
-        m.Event.account_id == plan.account_id, m.Event.plan_id == plan.id,
-        m.Event.kind.in_(("plan_completed", "plan_expired", "plan_archived", "management_released", "position_transferred")))
-        .order_by(m.Event.observed_at.desc(), m.Event.id.desc())))
+def _lifecycle(events, revision):
+    """Keep the execution outcome even when the plan was subsequently voided."""
     archive_event = next((event for event in events if event.kind == "plan_archived"), None)
     voided = bool(archive_event and (archive_event.payload or {}).get("reason") == "voided")
     end = next((event for event in events if event.kind != "plan_archived"), archive_event)
     if end is None:
         return None
-    payload = end.payload or {}
-    if voided:
-        outcome = "已作废"
-    elif end.kind == "management_released":
-        outcome = "已解除管理"
-    elif end.kind == "position_transferred":
-        outcome = "已转交"
-    elif end.kind == "plan_archived":
-        outcome = "已归档"
-    elif end.kind == "plan_completed":
-        outcome = "已平仓"
-    elif payload.get("reason") == "entry_refused":
-        outcome = "未成交 · 券商拒绝"
-    elif payload.get("reason") == "user_stopped":
-        outcome = "未成交 · 主动停止"
-    elif payload.get("reason") == "user_cancelled" and not payload.get("ticket"):
-        outcome = "未成交 · 主动取消"
-    elif payload.get("entry_cancelled") or payload.get("reason") == "entry_expired":
-        outcome = "未成交 · 挂单已撤销"
-    elif payload.get("reason") == "entry_deadline":
-        outcome = "未触发 · 到期结束"
-    elif payload.get("reason") == "verified_flat":
-        outcome = "已平仓"
-    else:
-        outcome = "已结束"
-    revision = db.get(m.Revision, (plan.id, plan.approved_version or plan.version))
+    code = outcome_code(end.kind, end.payload or {})
+    outcome = "已作废" if voided else LEGACY_LABELS[code]
     spec = revision.spec if revision else {}
     steps = spec.get("steps", [])
     step = next((step for step in steps if step.get("intent", {}).get("action") == "open"),
@@ -64,7 +37,7 @@ def _lifecycle(db, plan):
             "ended": _event_stamp(end.occurred_at or end.observed_at) if end.kind != "plan_archived" else None,
             "archived_at": _event_stamp(archive_event.observed_at) if archive_event else None,
             "delegated": end.kind in {"management_released","position_transferred"},
-            "outcome": outcome, "symbol": symbol}
+            "outcome": outcome, "outcome_code": code, "voided": voided, "symbol": symbol}
 
 
 def _in_range(value, start, end):
@@ -150,18 +123,33 @@ def history(db, acct, q):
             unlinked += 1
 
     entries = []
-    if not q.include_voided and q.outcome != "voided":
-        for pid, payload in db.execute(select(m.Event.plan_id, m.Event.payload).where(
-                m.Event.account_id == acct.id, m.Event.kind == "plan_archived")):
-            if payload.get("reason") == "voided":
-                plans.pop(pid, None)
-                grouped.pop(pid, None)
+    events = defaultdict(list)
+    for event in db.scalars(select(m.Event).where(
+            m.Event.account_id == acct.id,
+            m.Event.kind.in_(("plan_completed", "plan_expired", "plan_archived",
+                              "management_released", "position_transferred")))
+            .order_by(m.Event.observed_at.desc(), m.Event.id.desc())):
+        events[event.plan_id].append(event)
+        if (not q.include_voided and q.outcome != "voided" and event.kind == "plan_archived"
+                and (event.payload or {}).get("reason") == "voided"):
+            plans.pop(event.plan_id, None)
+            grouped.pop(event.plan_id, None)
+    # Batch the selected revisions. Direct orders without any linked history need no spec.
+    wanted = set(grouped) | {pid for pid, plan in plans.items()
+                             if plan.state in {"archived", "released", "transferred"}}
+    revisions = {r.plan_id: r for r in db.execute(
+        select(m.Revision.plan_id, m.Revision.created_at, m.Revision.spec)
+        .join(m.Plan, m.Plan.id == m.Revision.plan_id)
+        .where(m.Revision.account_id == acct.id, m.Plan.account_id == acct.id,
+               m.Revision.plan_id.in_(wanted),
+               m.Revision.version == func.coalesce(m.Plan.approved_version, m.Plan.version)))}
+
     linked = len({o.id for rows in grouped.values() for o in rows})
     for plan_id, rows in grouped.items():
         plan = plans.get(plan_id)
         if not plan:
             continue
-        meta = _lifecycle(db, plan) if plan.state in {"archived", "released", "transferred", "completed", "expired"} else None
+        meta = _lifecycle(events[plan_id], revisions.get(plan_id)) if plan.state in {"archived", "released", "transferred", "completed", "expired"} else None
         outcome = meta["outcome"] if meta else {
             "released": "已解除管理", "transferred": "已转交", "completed": "已平仓",
             "active": "管理中 · 已有平仓", "paused_entries": "暂停新增 · 已有平仓"
@@ -175,7 +163,7 @@ def history(db, acct, q):
                                         for o in rows) else "managed" if any((plan.id, o.id) in details for o in rows)
                                         else "confirmed",
             "state": plan.state,
-            "title": (db.get(m.Revision, (plan.id, plan.approved_version or plan.version)).spec or {}).get("title"),
+            "title": (revisions[plan_id].spec or {}).get("title") if plan_id in revisions else None,
             "approved_version": plan.approved_version,
             "started": min((row.opened for row in ordered if row.opened), default=None),
             "ended": meta["ended"] if meta else None,
@@ -183,6 +171,10 @@ def history(db, acct, q):
             "last_close_at": max((row.ended for row in ordered if row.ended), default=None),
             "symbol": ordered[0].symbol if len({row.symbol for row in ordered}) == 1 else None,
             "outcome": outcome,
+            "outcome_code": meta["outcome_code"] if meta else {
+                "released": "released", "transferred": "transferred", "completed": "closed",
+            }.get(plan.state, "partial"),
+            "voided": bool(meta and meta["voided"]),
             "traded": True,
             "order_count": len(ordered),
             "net": format(sum((amount for amount, _ in amounts if amount is not None), Decimal(0)), ".10f") if complete_net else None,
@@ -197,20 +189,21 @@ def history(db, acct, q):
 
     # An archived opportunity can be a valid OMS result without a broker close.
     # Keep it in plan history so an untriggered or cancelled watch is reviewable.
+    candidates = [pid for pid, plan in plans.items() if plan.state in {"archived", "transferred", "released"}
+                  and pid not in grouped and pid not in fill_refs]
+    if candidates:
+        for command in db.execute(select(m.Command.plan_id, m.Command.payload, m.Command.result).where(
+                m.Command.account_id == acct.id, m.Command.plan_id.in_(candidates), m.Command.state == "succeeded")):
+            if ((command.payload or {}).get("action") == "open"
+                    and ((command.result or {}).get("order") or {}).get("status") == "position"):
+                fill_refs.add(command.plan_id)
     for plan_id, plan in plans.items():
         if plan.state not in {"archived","transferred","released"} or plan_id in grouped:
             continue
-        meta = _lifecycle(db, plan)
+        meta = _lifecycle(events[plan_id], revisions.get(plan_id))
         if meta is None:
             continue
         has_fill = plan.id in fill_refs
-        if not has_fill:
-            commands = db.scalars(select(m.Command).where(
-                m.Command.account_id == acct.id, m.Command.plan_id == plan.id,
-                m.Command.state == "succeeded")).all()
-            has_fill = any((command.payload or {}).get("action") == "open" and
-                           ((command.result or {}).get("order") or {}).get("status") == "position"
-                           for command in commands)
         if has_fill and not meta["delegated"]:
             continue
         if not _in_range(meta["ended"] or meta["archived_at"], start, end):
@@ -218,27 +211,14 @@ def history(db, acct, q):
         if q.symbol and (meta["symbol"] or "").upper() != q.symbol.upper():
             continue
         entries.append({"plan_id": plan.id, "relation": "none", "state": plan.state,
-                        "title": (db.get(m.Revision, (plan.id, plan.approved_version or plan.version)).spec or {}).get("title"),
+                        "title": (revisions[plan_id].spec or {}).get("title") if plan_id in revisions else None,
                         "approved_version": plan.approved_version, "started": meta["started"],
                         "ended": meta["ended"], "symbol": meta["symbol"], "order_count": 0,
                         "net": None, "net_complete": False, "outcome": meta["outcome"],
+                        "outcome_code": meta["outcome_code"], "voided": meta["voided"],
                         "traded": bool(has_fill), "archived_at": meta["archived_at"], "orders": []})
     if q.outcome:
-        def matches(item):
-            label = item["outcome"]
-            if q.outcome == "unfilled":
-                return label.startswith(("未触发", "未成交")) or (
-                    item.get("traded") is False and label not in {"已作废", "已解除管理", "已转交"})
-            return label in {
-                "closed": {"已平仓"},
-                "cancelled": {"未成交 · 主动停止", "未成交 · 主动取消", "未成交 · 挂单已撤销"},
-                "rejected": {"未成交 · 券商拒绝"},
-                "transferred": {"已转交"},
-                "released": {"已解除管理"},
-                "voided": {"已作废"},
-            }[q.outcome]
-
-        entries = [item for item in entries if matches(item)]
+        entries = [item for item in entries if matches_outcome(item, q.outcome)]
         included = {item["plan_id"] for item in entries}
         grouped = {pid: rows for pid, rows in grouped.items() if pid in included}
         linked = len({row.id for rows in grouped.values() for row in rows})

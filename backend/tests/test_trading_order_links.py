@@ -385,3 +385,50 @@ def test_cancelled_pending_reference_is_not_a_fill():
     item,=history(db,account,PlanHistoryQuery(account_id=account.id))["items"]
     assert not item["traded"] and item["net"] is None and item["outcome"]=="未成交 · 挂单已撤销"
     engine.dispose()
+
+
+def test_status_filter_uses_codes_even_after_translation_and_voiding():
+    from alerts.trading.plan_outcome import matches_outcome, outcome_code
+
+    for reason, code, query in [
+        ("user_cancelled", "user_cancelled", "cancelled"),
+        ("user_stopped", "user_stopped", "cancelled"),
+        ("entry_refused", "entry_refused", "rejected"),
+        ("entry_deadline", "unfilled", "unfilled"),
+        ("verified_flat", "closed", "closed"),
+    ]:
+        assert outcome_code("plan_expired", {"reason": reason}) == code
+        item = dict(outcome_code=code, outcome="翻译不参与筛选")
+        assert matches_outcome(item, query)
+        assert matches_outcome(item, "unfilled") == (code != "closed")
+        assert not matches_outcome(dict(item, voided=True), query)
+        assert matches_outcome(dict(item, voided=True), "voided")
+    assert outcome_code("plan_expired", {"reason": "user_cancelled", "ticket": "1",
+                                          "entry_cancelled": True}) == "withdrawn"
+    assert outcome_code("plan_expired", {}) == "ended"
+    assert not matches_outcome({"outcome_code": "partial"}, "closed")
+
+
+def test_workflow_and_history_keep_transfer_result_after_void():
+    from alerts.trading.workflow import read
+    engine, db, account = setup_db()
+    row = plan(db, account, "old-manager")
+    row.state = "transferred"
+    db.add(m.Event(account_id=account.id, source_key="transfer", plan_id=row.id,
+                   kind="position_transferred", observed_at=1770000000000,
+                   payload={"to_plan": "new-manager", "lots": "0.08"}))
+    db.flush()
+    projected = read(db, account, row.id)[0]["workflow"]
+    assert projected["transfer_targets"] == ["new-manager"]
+    assert projected["outcome_code"] == "transferred"
+    item, = history(db, account, PlanHistoryQuery(account_id=account.id, outcome="transferred"))["items"]
+    assert item["outcome_code"] == projected["outcome_code"]
+    row.state = "archived"
+    db.add(m.Event(account_id=account.id, source_key="void", plan_id=row.id,
+                   kind="plan_archived", observed_at=1770000000100, payload={"reason": "voided"}))
+    db.flush()
+    assert not history(db, account, PlanHistoryQuery(account_id=account.id))["items"]
+    item, = history(db, account, PlanHistoryQuery(account_id=account.id, outcome="voided"))["items"]
+    assert item["voided"] and item["outcome_code"] == "transferred" and item["outcome"] == "已作废"
+    db.close()
+    engine.dispose()

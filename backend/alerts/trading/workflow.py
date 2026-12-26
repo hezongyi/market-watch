@@ -9,6 +9,7 @@ from ..storage import Preference, now_ms
 from . import models as m
 from .domain import ACTIVE, FRESH_MS, digest, fail
 from .entry_signal import summary
+from .plan_outcome import outcome_code
 
 END = {"completed", "expired", "released", "transferred", "archived"}
 END_EVENTS = (
@@ -19,6 +20,13 @@ END_EVENTS = (
     "plan_stopped",
 )
 GROUPS = ("processing", "watching", "ended")
+
+
+def has_management(spec):
+    return any(step.get("module") in ("exit", "protection", "add")
+               or step.get("intent", {}).get("position_step")
+               or ((step.get("condition") or {}).get("capture") or {}).get("protect_fill")
+               for step in spec.get("steps", []))
 
 
 def classify(plan, spec, states, facts, owned, pending, conflict):
@@ -88,15 +96,7 @@ def classify(plan, spec, states, facts, owned, pending, conflict):
     if pending:
         return "watching", "pending", "track"
     if owned:
-        if any(
-            s.get("module") in ("exit", "protection", "add")
-            or s.get("intent", {}).get("position_step")
-            for s in spec.get("steps", [])
-        ) or any(
-            (s.get("condition") or {}).get("capture", {}).get("protect_fill")
-            for s in spec.get("steps", [])
-            if (s.get("condition") or {}).get("capture")
-        ):
+        if has_management(spec):
             return "watching", "managed", "track"
         return "processing", "unmanaged", "adjust"
     if "rejected" in states:
@@ -362,6 +362,7 @@ def read(db, acct, only=None):
         owned[pid].append(pos)
     ended = {}
     outcomes = {}
+    results = {}
     transfers = defaultdict(list)
     releases = defaultdict(list)
     for pid, stamp, seen, kind, payload in db.execute(
@@ -371,12 +372,14 @@ def read(db, acct, only=None):
             m.Event.account_id == acct.id,
             within(m.Event.plan_id, ids),
             m.Event.kind.in_(END_EVENTS),
-        )
+        ).order_by(m.Event.observed_at, m.Event.id)
     ):
         if kind == "position_transferred":
             transfers[pid].append(payload or {})
         elif kind == "management_released":
             releases[pid].extend((payload or {}).get("items") or [])
+        if kind != "plan_stopped":
+            results[pid] = outcome_code(kind, payload or {})
         if kind == "plan_expired" and (payload or {}).get("reason") in (
             "user_stopped",
             "user_cancelled",
@@ -481,6 +484,11 @@ def read(db, acct, only=None):
             account_id=acct.id,
             plan_id=pid,
             group=group,
+            outcome_code=results.get(pid) if group == "ended" else None,
+            transfer_targets=sorted({t["to_plan"] for t in transfers[pid] if t.get("to_plan")})
+            if group == "ended" and results.get(pid) == "transferred" else [],
+            position_conflict=conflict,
+            managing=bool(running and positions and has_management(spec)),
             phase=phase,
             primary_action=action,
             issue_id=issues.get(pid),
