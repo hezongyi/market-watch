@@ -1,3 +1,4 @@
+import AtrFields from "./AtrFields";
 import { RuleChoice } from "./RuleChoice";
 import { RadioGroup, RadioGroupItem } from "../components/ui/radio-group";
 import BoundaryFields from "./BoundaryFields";
@@ -317,10 +318,10 @@ export default function PositionRules({rules, change, disabled, fixed=false, mod
           {full && exit && source && (["above","below"].includes(r.unit??"") && !kind || kind?.startsWith("close_")) && <>
             <RuleChoice disabled={disabled} checked={!!r.exit_offset}
               onChange={checked=>update({exit_offset:checked?{base:r.value??"",multiplier:"0.3",timeframe:"H4"}:undefined,exit_window_seconds:r.exit_window_seconds??(kind?1800:30)})}>ATR14 偏移</RuleChoice>
-            {r.exit_offset && <><MobileSelect label="ATR 周期" value={r.exit_offset.timeframe} disabled={disabled}
+            {r.exit_offset && <><MobileSelect label="参考 K 线周期" value={r.exit_offset.timeframe} disabled={disabled}
               items={["H4","D1"].map(value=>({value,label:value}))} onChange={v=>update({exit_offset:{...r.exit_offset!,reference:undefined,timeframe:v as "H4"|"D1"}})}/>
-              <label>ATR 倍数<Input inputMode="decimal" value={r.exit_offset.multiplier} disabled={disabled}
-                onChange={e=>update({exit_offset:{...r.exit_offset!,reference:undefined,multiplier:e.target.value}})}/></label></>}
+              <AtrFields scope="平仓" period="14" multiple={r.exit_offset.multiplier} disabled={disabled}
+                onMultiple={multiplier=>update({exit_offset:{...r.exit_offset!,reference:undefined,multiplier}})}/></>}
           </>}
           {full && exit && r.exit_window_seconds!=null && <details><summary>更多设置</summary><label>执行窗口（秒）<Input type="number" min={1} max={86400}
             disabled={disabled} value={r.exit_window_seconds||""} onChange={e=>update({exit_window_seconds:Number(e.target.value)})}/></label></details>}

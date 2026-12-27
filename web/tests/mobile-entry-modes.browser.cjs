@@ -452,8 +452,8 @@ const server = http.createServer(async (req, res) => {
           const category=editor.getByRole('combobox',{name:'保护类型'}).last();
           await pick(category,'K 线保护');
           await pick(editor.getByRole('combobox',{name:'确认 K 线周期'}),'D1');
-          await editor.getByLabel('ATR14 缓冲').check();
-          await expect(editor.getByLabel('ATR14 倍数')).toHaveValue('0.3');
+          await editor.getByLabel('ATR 缓冲').check();
+          await expect(editor.getByRole('group',{name:'保护 ATR 参数'}).getByLabel('ATR 倍数',{exact:true})).toHaveValue('0.3');
           await page.evaluate(({theme,font})=>{
             document.querySelector('.mobile-app').dataset.theme=theme;
             document.documentElement.style.fontSize=font+'px';
@@ -648,6 +648,56 @@ const server = http.createServer(async (req, res) => {
       await editor.getByText('K 线止损',{exact:true}).click();
       await editor.getByLabel('2 前两根',{exact:true}).click();
       await editor.getByLabel('止损 ATR 周期',{exact:true}).fill('20');
+      const stopPanel=editor.getByRole('group',{name:'止损 ATR 参数'});
+      const offsetPanel=editor.getByRole('group',{name:'入场 ATR 参数'});
+      await editor.getByRole('button',{name:'ATR 偏移'}).click();
+      await offsetPanel.getByRole('button',{name:'入场常用周期'}).click();
+      await offsetPanel.getByRole('button',{name:'7',exact:true}).click();
+      await offsetPanel.getByRole('button',{name:'入场常用倍数'}).click();
+      await offsetPanel.getByRole('button',{name:'0.5',exact:true}).click();
+      await expect(editor.locator('.entry-offset strong')).toHaveText('1.09700');
+      await expect(stopPanel.getByLabel('止损 ATR 周期',{exact:true})).toHaveValue('20');
+      await expect(stopPanel.getByLabel('止损 ATR 倍数',{exact:true})).toHaveValue('0.3');
+      const plot = await editor.locator('.entry-plot').elementHandle();
+      const chartRoute = '**/composites/exit-fixture/chart?*';
+      let blocked;
+      await page.route(chartRoute,route=>{blocked=route},{times:1});
+      quote.bid='1.09987';
+      quote.observed_at=account.observed_at=account.snapshot.captured_at=Date.now();
+      await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+      await expect.poll(()=>!!blocked).toBe(true);
+      await expect(editor.locator('.entry-chart-meta')).toContainText('Bid 1.09987');
+      await expect(editor.locator('.entry-plot')).toBeVisible();
+      assert(await plot.evaluate(el=>el.isConnected));
+      await blocked.fulfill({status:500,json:{}});
+      await expect(editor.locator('.entry-chart')).toContainText('上次行情');
+      assert(await plot.evaluate(el=>el.isConnected));
+      await editor.getByRole('button',{name:'重新读取 K 线'}).click();
+      await expect(editor.locator('.entry-chart')).toContainText('自建');
+      assert(await plot.evaluate(el=>el.isConnected));
+      const frame=editor.getByRole('combobox',{name:'参考周期',exact:true});
+      await pick(frame,'M1');
+      assert(!(await plot.evaluate(el=>el.isConnected)), 'a different frame must discard the H4 preview');
+      await expect(offsetPanel.locator('input').first()).toBeDisabled();
+      await expect(editor.getByRole('button',{name:'使用 ATR14'})).toBeVisible();
+      await pick(frame,'H4');
+      await expect(offsetPanel.locator('input').first()).toHaveValue('7');
+      await expect(editor.locator('.entry-offset strong')).toHaveText('1.09700');
+      await expect(editor.locator('.entry-calculation[data-stop] strong')).toHaveText('1.10700');
+      if(process.env.MOBILE_TRADING_OUTPUT){
+        const out=process.env.MOBILE_TRADING_OUTPUT;
+        for(const [width,scheme] of [[375,'light'],[412,'dark']]){
+          await page.setViewportSize({width,height:840});
+          await page.evaluate(theme=>document.querySelector('.mobile-app').dataset.theme=theme,scheme);
+          await editor.locator('.entry-offset').evaluate(n=>n.scrollIntoView({block:'center'}));
+          await page.screenshot({path:path.join(out,'both-'+scheme+'.png'),animations:'disabled'});
+        }
+        await stopPanel.getByRole('button',{name:'止损常用倍数'}).click();
+        await stopPanel.evaluate(n=>n.scrollIntoView({block:'center'}));
+        await page.screenshot({path:path.join(out,'quick.png'),animations:'disabled'});
+        await stopPanel.getByRole('button',{name:'0.3',exact:true}).click();
+      }
+      await editor.getByRole('button',{name:'ATR 偏移'}).click();
       await expect(editor).toContainText('1.10700');
       await expect(editor.locator('.entry-metrics')).toContainText('9.08 USD');
       await editor.getByText('执行限制',{exact:true}).click();
@@ -671,7 +721,7 @@ const server = http.createServer(async (req, res) => {
           document.documentElement.style.fontSize=(size*0.14)+'px';
         },{scheme,size});
         await editor.getByLabel('止损 ATR 周期',{exact:true}).evaluate(n=>n.scrollIntoView({block:'center'}));
-        await page.screenshot({path:'/tmp/cst-'+width+'-'+scheme+'-'+size+'.png'});
+        await page.screenshot({animations:'disabled',path:'/tmp/cst-'+width+'-'+scheme+'-'+size+'.png'});
         assert(await editor.locator(".plan-entry-scroll").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
       }
       await editor.getByText('指定止损价',{exact:true}).click();
@@ -1313,6 +1363,9 @@ const server = http.createServer(async (req, res) => {
     await editor.getByLabel('触发值', {exact: true}).fill('1');
     await moduleTrigger('add').click();
     await editor.getByRole('button',{name:'每日挂单',exact:true}).click();
+    const scaleOffset=editor.getByRole('group',{name:'加仓 ATR 参数'});
+    await expect(scaleOffset.getByLabel('ATR 周期',{exact:true})).toBeDisabled();
+    await expect(scaleOffset.getByLabel('ATR 倍数',{exact:true})).toHaveValue('0.3');
     await editor.getByLabel('逐档手数 · 逗号分隔').fill('0.02,0.01');
     await editor.getByLabel('累计手数上限').fill('0.03');
     await editor.getByLabel('组风险上限 USD').fill('30');

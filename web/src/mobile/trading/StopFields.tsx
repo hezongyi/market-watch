@@ -1,3 +1,4 @@
+import AtrFields from "./AtrFields";
 import { RuleChoice } from "./RuleChoice";
 import MobileSelect from "../MobileSelect";
 import { Input } from "../components/ui/input";
@@ -47,10 +48,9 @@ export default function StopFields({rule, update, disabled, symbol}: {
         onChange={v=>set({offset:+v})}/>
       <RuleChoice disabled={disabled} checked={policy.atr!=null}
         onChange={checked=>set({atr:checked?"0.3":undefined,atr_period:undefined})}>ATR 缓冲</RuleChoice>
-      {policy.atr!=null && <label>ATR 倍数<Input required inputMode="decimal" disabled={disabled}
-        value={policy.atr} onChange={e=>set({atr:e.target.value})}/></label>}
-      {policy.atr!=null&&<label>ATR 周期<Input type="number" required min={2} max={200} disabled={disabled}
-        value={(policy.atr_period??14)||""} onChange={e=>set({atr_period:+e.target.value})}/></label>}
+      {policy.atr!=null && <AtrFields scope="保护" disabled={disabled}
+        period={String((policy.atr_period??14)||"")} multiple={policy.atr}
+        onPeriod={v=>set({atr_period:+v})} onMultiple={atr=>set({atr})}/>}
     </>}
   </>;
 }

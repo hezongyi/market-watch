@@ -1,7 +1,7 @@
+import AtrFields from "./AtrFields";
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../../api";
 import MobileSelect from "../MobileSelect";
-import { Input } from "../components/ui/input";
 import { Field, FieldLabel } from "../components/ui/field";
 import { ToggleGroup, ToggleGroupItem } from "../components/ui/toggle-group";
 import type { CandleStop } from "./trading";
@@ -115,7 +115,7 @@ export function CandleStopFields({
 }) {
   return (
     <>
-      <div className="trading-field-pair">
+      <div className="candle-reference">
         <Field>
           <FieldLabel>止损周期</FieldLabel>
           <MobileSelect
@@ -154,32 +154,11 @@ export function CandleStopFields({
             ))}
           </ToggleGroup>
         </Field>
-        <Field>
-          <FieldLabel>ATR 倍数</FieldLabel>
-          <Input
-            aria-label="止损 ATR 倍数"
-            disabled={disabled}
-            inputMode="decimal"
-            value={p.atr_multiple}
-            onChange={(e) => change({ ...p, atr_multiple: e.target.value })}
-          />
-        </Field>
-        <Field>
-          <FieldLabel>ATR 周期</FieldLabel>
-          <Input
-            aria-label="止损 ATR 周期"
-            disabled={
-              disabled || !Number(p.atr_multiple) || p.timeframe === "M1"
-            }
-            inputMode="numeric"
-            value={p.atr_period || ""}
-            onChange={(e) => {
-              if (/^\d{0,3}$/.test(e.target.value))
-                change({ ...p, atr_period: Number(e.target.value) });
-            }}
-          />
-        </Field>
       </div>
+      <AtrFields scope="止损" allowZero disabled={disabled}
+        period={String(p.atr_period || "")} multiple={p.atr_multiple}
+        onPeriod={p.timeframe === "M1" ? undefined : v => change({ ...p, atr_period: Number(v) })}
+        onMultiple={v => change({ ...p, atr_multiple: v })}/>
       {p.timeframe === "M1" && <small>M1 止损仅支持 ATR14，其他周期可调整。</small>}
     </>
   );

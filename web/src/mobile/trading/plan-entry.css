@@ -203,6 +203,7 @@
   color: var(--text);
   font-weight: 550;
 }
+.entry-chart[data-previous] .entry-plot { opacity: .52; }
 .entry-plot {
   display: block;
   width: 100%;
@@ -237,7 +238,7 @@
   margin-block: -9px;
 }
 .entry-editor .entry-extras button,
-.mobile-controls.plan-entry-page .entry-editor :is(#plan-pending-kind, #plan-sizing) {
+.mobile-controls.plan-entry-page .entry-editor :is(#plan-pending-kind, #plan-sizing, .entry-extras #plan-timeframe) {
   width: auto;
   display: flex;
   align-items: center;
@@ -254,7 +255,7 @@
   width: 15px;
   height: 15px;
 }
-.entry-extras #plan-pending-kind {
+.entry-extras :is(#plan-pending-kind, #plan-timeframe) {
   margin-inline-start: auto;
 }
 .entry-editor .entry-budget {
@@ -386,10 +387,10 @@
   }
 }
 
-.mobile-controls.plan-entry-page .entry-editor :is(#plan-pending-kind, #plan-sizing),
+.mobile-controls.plan-entry-page .entry-editor :is(#plan-pending-kind, #plan-sizing, .entry-extras #plan-timeframe),
 .mobile-controls.plan-entry-page
   .entry-editor
-  :is(#plan-pending-kind, #plan-sizing)
+  :is(#plan-pending-kind, #plan-sizing, .entry-extras #plan-timeframe)
   [data-slot="select-value"] {
   flex: none;
   width: fit-content;
@@ -430,24 +431,45 @@
   }
 }
 
-.plan-entry-page .entry-atr-presets {
+.entry-prices > :only-child {
+  grid-column: 1/-1;
+}
+.entry-prices:empty, .entry-extras:empty { display:none }
+.entry-offset {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.entry-calculation {
+  display: grid;
+  gap: 3px;
+  padding: 10px 12px;
+  background: var(--bg);
+  border-radius: 11px;
+  overflow-wrap: anywhere;
+}
+.entry-calculation > div {
   display: flex;
-  gap: 6px;
-  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-weight: 550;
 }
-.plan-entry-page .entry-atr-presets button {
-  flex: 1;
-  min-height: 36px;
-  background: color-mix(in srgb, currentColor 6%, transparent);
-  border: none;
-  border-radius: 12px;
-  color: inherit;
-  font: inherit;
-}
-.plan-entry-page .entry-atr-presets button[aria-pressed=true] {
+.entry-calculation strong {
+  font-size: 1.16rem;
+  font-weight: 650;
   color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
+.entry-calculation[data-stop] strong {color:var(--down)}
+.entry-calculation small {
+  font-size: .88rem;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.entry-calculation time, .entry-minimum {display:block}
+.entry-buffer {display:inline-block; max-width:100%}
+.entry-calculation button {justify-self:start}
 .plan-entry-page .entry-reference {
   display: block;
   line-height: 1.5;

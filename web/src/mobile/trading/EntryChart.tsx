@@ -10,7 +10,7 @@ import type { EntryPreview } from "./entryPreview";
 import type { ExitLinePoint } from "./trading";
 
 type Props = {
-  bars?: PlanBar[]; highlight?:number;
+  bars?: PlanBar[]; previous?: PlanBar[]; highlight?:number;
   timeframe: string;
   symbol: string;
   side: string;
@@ -121,6 +121,7 @@ export default function EntryChart(props: Props) {
   const { bars, symbol, preview, timeframe, side, pick } = props;
   const { quote, reference, atr } = preview;
   if (!symbol) return null;
+  const previous = !bars?.length && props.previous?.length ? props.previous : undefined;
   const buying = side === "buy";
   const price = quote && (buying ? quote.ask : quote.bid);
   return (
@@ -128,6 +129,7 @@ export default function EntryChart(props: Props) {
       <button
         type="button"
         className="entry-chart"
+        data-previous={previous ? true : undefined}
         data-stale={!quote || undefined}
         disabled={!bars?.length && !props.loadError && !props.empty}
         onClick={() => (bars?.length ? setExpanded(true) : props.retry?.())}
@@ -135,14 +137,14 @@ export default function EntryChart(props: Props) {
       >
         <span className="entry-chart-meta">
           <ChartCandlestick size={16} />
-          自建 · {timeframe}
+          {previous ? "上次行情 · 重试" : "自建"} · {timeframe}
           <strong>
             {price ? (buying ? "Ask " : "Bid ") + Number(price).toFixed(preview.digits) : "等待报价"}
           </strong>
-          <Maximize2 size={14} />
+          {!previous && <Maximize2 size={14} />}
         </span>
-        {bars?.length ? (
-          <Plot {...props} />
+        {bars?.length || previous ? (
+          <Plot {...props} bars={previous ?? bars} />
         ) : (
           <span className="entry-no-bars">
             {props.loadError

@@ -1,3 +1,4 @@
+import AtrFields from "./AtrFields";
 import {CandleStopFields,defaultStop} from "./CandleStopFields";
 import { RuleChoice } from "./RuleChoice";
 import "./scale-risk.css";
@@ -422,7 +423,8 @@ export default function ScalePolicyEditor({
             ? field("实体回撤比例", p.fraction, (fraction) =>
                 patch({ fraction }),
               )
-            : field("偏移 × ATR14", p.offset, (offset) => patch({ offset }))}
+            : <AtrFields scope="加仓" period="14" multiple={p.offset} allowZero disabled={disabled}
+                onMultiple={offset=>patch({ offset })}/>}
         </div>
       )}
       {check("周期回撤反转", !!p.repeat, (b) =>

@@ -1,4 +1,5 @@
-import {CandleStopFields,defaultStop,stopText,useStopPrice} from "./CandleStopFields";
+import AtrFields from "./AtrFields";
+import {CandleStopFields,defaultStop,shiftName,stopText,useStopPrice} from "./CandleStopFields";
 import type { CandleStop } from "./trading";
 import { OpeningReview, useOpeningContext } from "./OpeningReview";
 import { pendingSide, type OpeningChoice, type OpeningEstimate } from "./opening";
@@ -18,7 +19,7 @@ import { Field, FieldLabel } from "../components/ui/field";
 import MobileSelect from "../MobileSelect";
 import MobileSheet from "../MobileSheet";
 import { MobileConfirm, useOverlayBack } from "../WatchOverlays";
-import { displayTime } from "../displayTime";
+import { displayLocalTime, displayTime } from "../displayTime";
 
 import { PlanSummary } from "./TradingPlanSheet";
 import { exitSettings, exitSteps, type Rule } from "./PositionRules";
@@ -240,10 +241,10 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     setEntryEnabled(true); touch();
   }
   const separate=!!stopRule&&showRoot&&timeframe!==stopRule.timeframe;
-  const rootChart=useEntryBars(separate&&editingEntry&&online?source:undefined,stopRule?.timeframe??timeframe);
+  const rootChart=useEntryBars(separate&&editingEntry&&online?source:undefined,stopRule?.timeframe??timeframe,undefined,true,{keepPreview:true});
   const sourceChanged = !!confirmedSource && confirmedSource !== source?.revision_id && (capture || onClose || offset || !!stopRule);
   const chartContext=()=>JSON.stringify([formId,account.id,account.identity.environment,initialDraft?.id,editVersion.current,symbol,instrument?.version,instrument?.tick_size,side,mode,timeframe,source?.composite_id,source?.revision_id,source?.calendar]);
-  const {bars,empty:chartEmpty,failed:chartFailed,retry:retryChart}=useEntryBars(editingEntry&&symbol&&online?source:undefined,timeframe,mode==="trend"?points[0]?.start:undefined);
+  const {bars,previous:previousBars,empty:chartEmpty,failed:chartFailed,retry:retryChart}=useEntryBars(editingEntry&&symbol&&online?source:undefined,timeframe,mode==="trend"?points[0]?.start:undefined,true,{keepPreview:true});
   const chartRows=separate?rootChart.bars:bars;
   const matching=separate||stopRule?.timeframe===timeframe;
   const flexible = extended && timeframe!=="M1" && !source?.composite_id.startsWith("mt4-btc:");
@@ -269,7 +270,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const previousRoot=useStopPrice(account.id,symbol,side,comparing&&editingEntry&&online?source?.revision_id:undefined,
     comparing?defaultStop(timeframe,1):undefined,sizing?{...sizing,legacy_capture_sample:true}:undefined);
   const effectiveSL=stopRule?root?.sl??"":sl;
-  const displayBars=matching&&chartRows&&root?.start&&root.end&&root.open&&root.close&&root.high&&root.low&&
+  const displayBars=matching&&chartRows?.length&&root?.start&&root.end&&root.open&&root.close&&root.high&&root.low&&
     root.start>(chartRows.at(-1)?.start??0)?[...chartRows,{start:root.start,end:root.end,open:root.open,close:root.close,
       high:root.high,low:root.low,source_confirmed:false,time_closed:false}]:chartRows;
   const preview=entryPreview({...inputs,sl:effectiveSL},bars??[]);
@@ -956,7 +957,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
               <ToggleGroupItem value="touch">盘中触发</ToggleGroupItem>
               <ToggleGroupItem value="close">收盘确认</ToggleGroupItem>
             </ToggleGroup>}
-            {(capture||onClose||offset)&&<div className="trading-field-pair">
+            {(capture||onClose)&&<div className="trading-field-pair">
               <Field><FieldLabel htmlFor="plan-timeframe">参考周期</FieldLabel>
                 <MobileSelect id="plan-timeframe" label={capture?"回撤周期":"参考周期"} disabled={busy} value={timeframe}
                   onChange={v=>editEntry(setTimeframe,v)} items={(mode==="sma20_v1"?smaFrames:entryFrames).map(value=>({value,label:value}))}/>
@@ -967,16 +968,6 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                 onClose&&<Field><FieldLabel>收盘条件</FieldLabel><MobileSelect label="收盘条件" disabled={busy}
                   value={direction} onChange={v=>editEntry(setCompare,v)}
                   items={[{value:"above",label:curve?"上穿":"高于"},{value:"below",label:curve?"下穿":"低于"}]}/></Field>}
-              {offset&&flexible&&<Field><FieldLabel htmlFor="plan-atr-period">ATR 周期</FieldLabel>
-                <Input id="plan-atr-period" inputMode="numeric" value={atrPeriod} maxLength={3}
-                  disabled={busy} onChange={e=>editEntry(setAtrPeriod,e.target.value.replace(/\D/g,""))}/>
-              </Field>}
-              {offset&&field("plan-offset","ATR"+atrPeriod+" 倍数",multiplier,setMultiplier)}
-              {offset&&flexible&&<div className="entry-atr-presets">
-                {[7,14,20,50].map(n=><button type="button" disabled={busy} key={n} aria-pressed={atrPeriod===String(n)}
-                  onClick={()=>editEntry(setAtrPeriod,String(n))}>{n}</button>)}
-              </div>}
-              {offset&&!flexible&&atrPeriod!=="14"&&<Button type="button" variant="outline" onClick={()=>editEntry(setAtrPeriod,"14")}>使用 ATR14</Button>}
             </div>}
             {sourceChanged&&<Button type="button" variant="outline" disabled={!source||busy}
               onClick={()=>{setPoints([]);edit(setConfirmedSource,source?.revision_id);}}>
@@ -992,7 +983,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                   setPicking(false);
                 }}/>}
             </>}
-            <EntryChart highlight={matching?root?.start:undefined} bars={source&&online?displayBars:[]} symbol={symbol} side={side} timeframe={separate?stopRule!.timeframe:timeframe}
+            <EntryChart previous={separate?rootChart.previous:previousBars} highlight={matching?root?.start:undefined} bars={source&&online?displayBars:[]} symbol={symbol} side={side} timeframe={separate?stopRule!.timeframe:timeframe}
               online={online} source={source} tick={instrument?.tick_size} loadError={separate?rootChart.failed:chartFailed} empty={separate?rootChart.empty:chartEmpty} retry={separate?rootChart.retry:retryChart}
               context={chartContext()}
               base={offset?target:undefined} caption={capture?"回撤捕捉":!onClose&&!offset?"看图周期":undefined}
@@ -1018,7 +1009,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
               </>:<span>请选择持仓方向</span>}
               {timeframe==="M1"&&<small>M1 仅用于模拟账户快速验收。</small>}
             </div>:<>
-              <div className="trading-field-pair">
+              <div className="trading-field-pair entry-prices">
                 {!curve&&field("plan-target",offset||onClose?"基准价":"挂单目标价",target,setTarget)}
                 {!stopRule&&field("plan-sl","初始止损（必填）",sl,setSl)}
                 {curve&&!showTp&&<button type="button" className="entry-add-tp" disabled={busy} onClick={toggleTp}><Plus size={16}/>止盈</button>}
@@ -1028,6 +1019,8 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                 {!curve&&!recipe&&<button type="button" disabled={busy} aria-pressed={offset} onClick={()=>editEntry(setOffset,!offset)}>
                   {offset?<CircleCheck/>:<Plus/>}ATR 偏移</button>}
                 {(!curve||showTp)&&<button type="button" disabled={busy} onClick={toggleTp}>{showTp?<Minus/>:<Plus/>}{showTp?"移除止盈":"止盈"}</button>}
+                {offset&&!onClose&&<MobileSelect id="plan-timeframe" label="参考周期" disabled={busy} value={timeframe}
+                  onChange={v=>editEntry(setTimeframe,v)} items={entryFrames.map(value=>({value,label:value}))}/>}
                 {!onClose&&!offset&&<MobileSelect id="plan-pending-kind" label="挂单方式" disabled={busy||!side} value={pendingKind}
                   onChange={v=>editEntry(setPendingKind,v)} items={[
                     {value:"auto",label:"自动挂单"},
@@ -1035,6 +1028,22 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                   ]}/>}
               </div>
             </>}
+            {offset&&<div className="entry-offset">
+              <AtrFields scope="入场" period={atrPeriod} multiple={multiplier} disabled={busy}
+                onPeriod={flexible?v=>editEntry(setAtrPeriod,v):undefined}
+                onMultiple={v=>editEntry(setMultiplier,v)}/>
+              {!flexible&&atrPeriod!=="14"&&<Button type="button" variant="outline" disabled={busy}
+                onClick={()=>editEntry(setAtrPeriod,"14")}>使用 ATR14</Button>}
+              <div className="entry-calculation">
+                <div><span>{onClose?"确认门槛":"预计挂单价"}</span>
+                  <strong>{side?displayLevel(preview.entry):"—"}</strong></div>
+                {preview.atr?<small>
+                  {timeframe} · ATR{atrPeriod} {displayLevel(preview.atr)}
+                  {side&&preview.entry>0&&<> · {preview.entry>+target?"上移":"下移"} {displayLevel(Math.abs(preview.entry-Number(target)))}</>}
+                  {preview.reference&&<time>参考柱收盘 {displayTime(preview.reference,true)}</time>}
+                </small>:<small>{offsetData?.message||"等待已确认 ATR，仍可保存草稿"}</small>}
+              </div>
+            </div>}
             {mode==="pending"&&!onClose&&!offset&&side&&+target>0&&pendingKind==="auto"&&!derived&&
               <div className="entry-reference" role="status">
                 {referenceQuote?"目标价与参考价重合":"暂无可核验的参考报价"}，可存草稿或指定挂单方式
@@ -1056,9 +1065,14 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
               {capture&&!legacy&&!stopRule&&field("plan-sl","初始止损（必填）",sl,setSl)}
               {stopRule&&<>
                 <CandleStopFields value={stopRule} frames={[...entryFrames]} disabled={busy} change={setStop}/>
-                <div className="entry-reference">
-                  <div>{stopText(stopRule,side==="buy")}{root&&(side==="buy"?root.low:root.high)?" · 极值 "+(side==="buy"?root.low:root.high):""} → <strong>{displayLevel(+effectiveSL)}</strong></div>
-                  <small>{root?.start&&root.end?(root.historical?"历史试算 · 开市后重算 · ":"试算 · ")+displayTime(root.start,true)+" – "+displayTime(root.end,true):root?.message??"等待参考 K 线，仍可保存草稿"}</small>
+                <div className="entry-calculation" data-stop="">
+                  <div><span>预计止损价</span><strong>{displayLevel(+effectiveSL)}</strong></div>
+                  {side&&<small>{stopRule.timeframe} · {shiftName(stopRule.shift)}{side==="buy"?"低点":"高点"} {side==="buy"?root?.low:root?.high}
+                    {+stopRule.atr_multiple>0&&<> <span className="entry-buffer">{side==="buy"?"−":"+"} {stopRule.atr_multiple} × ATR{stopRule.atr_period}</span></>}
+                    {stopRule.minimum_distance&&<span className="entry-minimum">最小距离 {stopRule.minimum_distance}</span>}
+                  </small>}
+                  <small>{root?.start&&root.end?<>{root.historical&&<>历史试算 · 开市后重算<br/></>}
+                    {displayLocalTime(root.start)} – {displayTime(root.end,true)}</>:root?.message??"等待参考 K 线，仍可保存草稿"}</small>
                   {timeframe!==stopRule.timeframe&&<Button type="button" variant="ghost" onClick={()=>setShowRoot(!showRoot)}>{separate?"返回入场周期":"看止损周期"}</Button>}
                 </div>
               </>}
@@ -1086,10 +1100,6 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
               {preview.estimate?.reward&&" · 止盈 "+preview.estimate.reward}</span>
             </div>
           </div>
-          {useServerAtr && offsetData?.end && preview.atr && <small className="entry-reference">
-            参考柱收盘 {displayTime(offsetData.end)} · ATR{atrPeriod} {displayLevel(preview.atr)} · 偏移 {displayLevel(Math.abs(preview.entry-Number(target)))}
-          </small>}
-          {useServerAtr && !preview.atr && <small className="entry-reference">{offsetData?.message || "等待已确认 ATR，仍可保存草稿"}</small>}
           {preview.estimate?.indicative && <small className="entry-reference">按单笔预算试算{preview.estimate.stamp ? " · 参考 "+displayTime(preview.estimate.stamp,true) : ""} · 执行前复核</small>}
           <TradingDisclosure title="有效期" meta={durationText}>
           <div className="trading-field-pair">
