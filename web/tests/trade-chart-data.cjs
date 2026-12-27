@@ -69,3 +69,21 @@ assert.equal(refreshEntryWindow(rows,[b]),undefined);
 assert.equal(refreshEntryWindow(rows,[]),undefined);
 assert.equal(refreshEntryWindow(rows,[{...rows[1],high:"1.4"}])[1].high,"1.4");
 console.log('Entry chart incremental overlap, stale tail and revision checks passed');
+
+for(const [symbol,high,tick,display,increment] of [
+  ['EURUSD','1.075286','0.00001','1.07529','1.07530'],
+  ['XAUUSD','2345.675','0.05','2345.70','2345.75'],
+  ['BTCUSD','80520.025','0.01','80520.03','80520.04'],
+]){
+  const bar={...confirmed,high,open:String(+high-0.02),close:String(+high-0.01),low:String(+high-0.03)};
+  const price=tickPrice(high,tick);
+  assert.equal(price,display,symbol);
+  const proof={frame:'H1',revision:'rev',bar};
+  const selection={...pick,context:symbol,bar,price,viewFrame:'H1',verified:proof};
+  const accept=p=>chart.exports.acceptsEntryPick(p,symbol,tick,[bar],'H4','rev');
+  assert(accept(selection));
+  assert.equal(tickPrice(price,tick,1),increment);
+  assert(!accept({...selection,price:increment}));
+  assert(accept({...selection,mode:'cursor',price:increment}));
+}
+console.log('EURUSD, XAUUSD and BTCUSD tick display, OHLC and manual pick validation passed');

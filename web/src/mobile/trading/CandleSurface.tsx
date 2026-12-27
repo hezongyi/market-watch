@@ -222,8 +222,9 @@ export default function CandleSurface(props: Props) {
             center() {
               const range = scale.getVisibleLogicalRange();
               if (!range || range.to >= latest.current.bars.length - 1) return;
-              return latest.current.bars[Math.max(0, Math.round((range.from + range.to) / 2))]
-                ?.start;
+              const center = scale.coordinateToLogical(scale.width() / 2);
+              if (center == null) return;
+              return latest.current.bars[Math.max(0, Math.round(center))]?.start;
             },
             zoom(factor) {
               latest.current.entry?.navigated();
@@ -365,7 +366,14 @@ export default function CandleSurface(props: Props) {
       const at = view.focus ?? (view.sequence === 0 ? levels.find((l) => l.at)?.at : undefined);
       const i = at === undefined ? -1 : bars.findIndex((b) => b.start <= at && at < b.end);
       const end = i < 0 ? bars.length + 1 : Math.min(bars.length + 1, i + 18);
-      scale.setVisibleLogicalRange({ from: Math.max(-0.5, end - 37), to: Math.max(1, end) });
+      if (i >= 0 && view.sequence > 0 && !latest.current.cursor) {
+        // Center on the same candle even when the older page has not arrived.
+        // Clamping the left edge here would move the center after prepending.
+        const radius = Math.min(18, Math.max(2, Math.floor(bars.length / 2)));
+        scale.setVisibleLogicalRange({ from: i - radius, to: i + radius });
+      } else {
+        scale.setVisibleLogicalRange({ from: Math.max(-0.5, end - 37), to: Math.max(1, end) });
+      }
     } else if (!old.length) {
       const n = bars.length;
       const first = levels.find((l) => l.at)?.at;

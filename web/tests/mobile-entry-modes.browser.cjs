@@ -1096,6 +1096,19 @@ const server = http.createServer(async (req, res) => {
       await finger('touchEnd');
       await page.waitForTimeout(300);
       await expect(plot).toHaveAttribute('data-locked','false');
+      // Inspect the center, exit selection, then round-trip through a sparse
+      // daily window with no matching candle. Never anchor to the nearest day.
+      await tool('十字线').tap();
+      const centerTime=await plot.locator('.trade-meta span').first().innerText();
+      await tool('十字线').tap();
+      await view('D1').tap();
+      await expect(view('D1')).toHaveAttribute('aria-pressed','true');
+      await expect(plot).toHaveAttribute('data-locked','false');
+      await view('H4').tap();
+      await expect(view('H4')).toHaveAttribute('aria-pressed','true');
+      await page.waitForTimeout(200);
+      await tool('十字线').tap();
+      await expect(plot.locator('.trade-meta span').first()).toHaveText(centerTime);
       await tool('定位最新').tap();
       await finger('touchStart');
       await page.waitForTimeout(650);
