@@ -140,3 +140,7 @@ docker exec -it mw-dev-api-1 python -m alerts.trading.admin enable-demo \
 支持提前截止或无预计开市时刻的审批前，先部署能读取工作流格式 7 的网关、API、值守端和配套 Web。普通 v3 仍可按格式 6 运行。新能力首次批准才会提升持久格式下限，升级不修改现有授权。提前截止约束新增派发和回踩到期，已提交的原挂单按原有效期管理。
 
 回退时先停止新审批和新增派发，检查 oms.minimum_workflow_format、未决命令、活动回踩单、存量保护。下限 7 时保留兼容进程处理撤单、保护和对账，禁止降级到格式 6 或手工改低标记。仅在格式兼容且存量安全时才切换旧镜像。不要通过试下单确认开市或打开未经核实的 VerifiedOpeningDeviation。
+
+### Demo 挂单到期换算（EA 1.113）
+
+Demo 将最后报价的服务器时间与 UTC 的差值按 15 分钟网格换算，偏差超过 15 秒或时差超过 14 小时时拒绝新挂单，读取到期时间时返回未知。不得手动改快照绕过核对。实盘换算保持原样。用 Bash 运行 `bash adapters/mt4/ea/tests/expiry-clock.sh` 验证时差边界，需要支持 C++17 的 GCC。另须用 MetaEditor 编译并在 Demo 比对分钟对齐的挂单回执、后续快照及撤单记录。
