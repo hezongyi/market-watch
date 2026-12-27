@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, SlidersHorizontal } from "lucide-react";
+import { api } from "../../api";
 import MobileSheet from "../MobileSheet";
 import { Button } from "../components/ui/button";
 import { displayLocalTime } from "../displayTime";
@@ -53,7 +54,12 @@ export function ChartHelp() {
       >
         <SlidersHorizontal />
       </Button>
-      <MobileSheet title="图表设置" open={open} close={() => set(false)} className="entry-help-sheet">
+      <MobileSheet
+        title="图表设置"
+        open={open}
+        close={() => set(false)}
+        className="entry-help-sheet"
+      >
         <p>切换看图周期不会更改入场或止损规则。图表沿用「更多」中的 K 线配色。</p>
         <p>左右拖动查看历史，双指缩放时间。拖动右侧价格刻度调整高度，双击刻度恢复自动。</p>
         <p>轻点或长按选价，再从图内任意位置拖动十字线。松手保留，轻点跳转。点十字线按钮退出。</p>
@@ -74,11 +80,40 @@ export function ChartHelp() {
     </>
   );
 }
+// Resolve capabilities only while the full entry chart is open. The source
+// revision for actual bars continues to come from the parent plan.
+export function useChartFrames(id: string | undefined, original: string) {
+  const [frames, set] = useState<string[]>();
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    set(undefined);
+    if (!id) return;
+    const controller = new AbortController();
+    api<{ id: string; frames: string[] }>(
+      "/market-data/resolve",
+      { instrument: id, series_kind: "composite", timeframe: original },
+      controller.signal,
+    )
+      .then((meta) => {
+        if (controller.signal.aborted) return;
+        if (meta.id !== id || !Array.isArray(meta.frames)) throw Error("Invalid series");
+        set(Object.keys(intervals).filter((f) => meta.frames.includes(f)));
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) set([]);
+      });
+    return () => controller.abort();
+  }, [id, original, attempt]);
+  return { frames, retry: () => retry((n) => n + 1) };
+}
+
 export function FrameBar({
+  available,
   frame,
   change,
   enabled,
 }: {
+  available: ReturnType<typeof useChartFrames>;
   frame: string;
   change: ChangeView;
   enabled: boolean;
@@ -95,7 +130,7 @@ export function FrameBar({
           type="button"
           aria-label={"查看 " + f}
           aria-pressed={f === frame}
-          disabled={!enabled}
+          disabled={!enabled || !available.frames?.includes(f)}
           onClick={() => change(f)}
         >
           {f}
@@ -105,10 +140,10 @@ export function FrameBar({
         type="button"
         variant="plain"
         disabled={!enabled}
-        aria-label="全部看图周期"
-        onClick={() => set(true)}
+        aria-label={available.frames?.length === 0 ? "重新读取可用周期" : "全部看图周期"}
+        onClick={() => (available.frames?.length === 0 ? available.retry() : set(true))}
       >
-        <ChevronDown />
+        {available.frames?.length === 0 ? "重试" : <ChevronDown />}
       </Button>
       <MobileSheet title="看图周期" open={open} close={() => set(false)}>
         <div className="entry-all-frames">
@@ -117,6 +152,7 @@ export function FrameBar({
               key={f}
               type="button"
               variant="plain"
+              disabled={!enabled || !available.frames?.includes(f)}
               aria-pressed={f === frame}
               onClick={() => {
                 set(false);

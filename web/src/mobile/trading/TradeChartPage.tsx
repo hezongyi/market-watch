@@ -1,6 +1,7 @@
 import {
   ChartHelp,
   FrameBar,
+  useChartFrames,
   EntryLevels,
   distance,
   intervals,
@@ -28,6 +29,7 @@ import { displayDecimal } from "./format";
 import { decimalPlaces } from "./directOpenSizing";
 import {
   selectableBar,
+  refreshEntryWindow,
   signature,
   tickPrice,
   validBars,
@@ -98,7 +100,10 @@ export default function TradeChartPage(p: Props) {
       title={
         p.entry
           ? p.symbol
-          : p.symbol + " · " + p.frame + (p.side === "buy" ? "  多" : p.side === "sell" ? "  空" : "")
+          : p.symbol +
+            " · " +
+            p.frame +
+            (p.side === "buy" ? "  多" : p.side === "sell" ? "  空" : "")
       }
       open={open}
       close={() => setOpen(false)}
@@ -165,6 +170,7 @@ function ChartBody(p: Props) {
     page?: PlanBar[];
     sequence: number;
     focus?: number;
+    historical?: boolean;
   }>({ frame: p.frame, sequence: 0 });
   const [waiting, setWaiting] = useState("");
   const [retryView, setRetry] = useState<ViewRequest>();
@@ -199,17 +205,127 @@ function ChartBody(p: Props) {
         );
   const value = cursor && row ? (mode ? row[mode] : String(cursor.price)) : "";
   const price = tickPrice(value, tick);
+  const available = useChartFrames(
+    p.entry && p.online ? p.source?.composite_id : undefined,
+    p.frame,
+  );
+  const stopBar = frame === p.entry?.stopFrame ? p.entry?.stopBar : undefined;
+  const rootField = p.side === "buy" ? "low" : "high";
+  const rootPrice = Number(stopBar?.[rootField]);
+  const rootMatches =
+    !!stopBar &&
+    rootPrice > 0 &&
+    bars.some(
+      (b) =>
+        b.start === stopBar.start &&
+        b.end === stopBar.end &&
+        !b.session_conflict &&
+        +b[rootField] === rootPrice,
+    );
   const levels = p.levels
     .filter((l) => Number.isFinite(l.price) && l.price > 0)
     .map((l) =>
       p.entry && l.color === "down"
-        ? { ...l, at: frame === p.entry.stopFrame ? p.entry.stopBar?.start : undefined }
+        ? {
+            ...l,
+            at: rootMatches ? stopBar?.start : undefined,
+            markerPrice: rootMatches ? rootPrice : undefined,
+          }
         : p.entry?.atr && l.color === "accent" && p.entry.reference && frame === p.entry.ruleFrame
           ? { ...l, at: p.entry.reference - 1 }
           : l,
     );
   const busy = !!waiting;
   const canView = !!(p.online && active && p.source && p.bars.length && !failed);
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const [retryTail, bumpTail] = useState(0);
+  const lastRetry = useRef(0);
+  const sourceId = p.source?.composite_id,
+    revision = p.source?.revision_id,
+    calendar = p.source?.calendar;
+  useEffect(() => {
+    setRefreshFailed(false);
+    if (
+      !view.page ||
+      view.historical ||
+      !canView ||
+      busy ||
+      retryView ||
+      !sourceId ||
+      !revision ||
+      !calendar ||
+      frame === p.frame
+    )
+      return;
+    const page = view.page;
+    const source = { composite_id: sourceId, revision_id: revision, calendar, timeframe: frame };
+    let timer: number;
+    const abort = new AbortController();
+    const stop = () => {
+      abort.abort();
+      clearTimeout(timer);
+    };
+    const hide = () => {
+      if (document.hidden) stop();
+    };
+    async function update() {
+      if (abort.signal.aborted || document.hidden || !navigator.onLine) return;
+      try {
+        const now = Date.now();
+        const tail = await readBars(source, now, abort.signal, 8);
+        if (abort.signal.aborted) return;
+        const rows =
+          refreshEntryWindow(page, tail) ??
+          refreshEntryWindow(page, await readBars(source, now, abort.signal));
+        if (abort.signal.aborted) return;
+        if (!rows) throw Error("No matching chart window");
+        setRefreshFailed(false);
+        if (rows !== page) {
+          setView((old) => (old.page === page ? { ...old, page: rows } : old));
+          return;
+        }
+      } catch {
+        if (abort.signal.aborted) return;
+        setRefreshFailed(true);
+      }
+      timer = window.setTimeout(update, 60000);
+    }
+    const last = page.at(-1)!;
+    // Check early at calendar boundaries (short months and NY clock changes).
+    // The composite response alone decides whether a candle has actually closed.
+    const span = frame === "MN" ? 28 * 1440 : intervals[frame];
+    const lead = ["D1", "W1", "MN"].includes(frame) ? 60 : 0;
+    const delay = last.end + (span - lead) * 60000 - Date.now() + 3000;
+    const retry = lastRetry.current !== retryTail;
+    lastRetry.current = retryTail;
+    // Monthly spans can exceed the maximum browser timer. Wake locally only
+    // until the estimated boundary, without polling the network in between.
+    const due = Date.now() + (retry ? 0 : delay <= 0 ? 60000 : delay);
+    function schedule() {
+      const left = due - Date.now();
+      timer = left > 86400000
+        ? window.setTimeout(schedule, 86400000)
+        : window.setTimeout(update, Math.max(0, left));
+    }
+    schedule();
+    document.addEventListener("visibilitychange", hide);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", hide);
+    };
+  }, [
+    view.page,
+    view.historical,
+    frame,
+    p.frame,
+    canView,
+    busy,
+    retryView,
+    sourceId,
+    revision,
+    calendar,
+    retryTail,
+  ]);
   // Foreign windows never outlive their originating session on resume.
   useEffect(() => {
     if (p.entry && (!p.online || !p.bars.length || !active)) {
@@ -247,6 +363,10 @@ function ChartBody(p: Props) {
   async function change(frame: string, target?: Focus) {
     const spec = p.entry;
     if (!canView || !spec || !p.source || document.hidden || applied.current) return;
+    if (frame !== p.frame && available.frames && !available.frames.includes(frame)) {
+      warning("当前行情源暂不支持该周期");
+      return;
+    }
     request.current?.abort();
     controller.current?.abort();
     controller.current = null;
@@ -267,7 +387,10 @@ function ChartBody(p: Props) {
           : undefined
         : target === "latest"
           ? undefined
-          : (stop?.start ?? anchorTime.current ?? cursor?.bar.start ?? controls.current?.center?.());
+          : (stop?.start ??
+            anchorTime.current ??
+            cursor?.bar.start ??
+            controls.current?.center?.());
     const abort = new AbortController();
     request.current = abort;
     setWaiting("正在读取 " + frame);
@@ -275,11 +398,12 @@ function ChartBody(p: Props) {
       const source = { ...p.source, timeframe: frame };
       let page = frame === p.frame ? p.bars : await readBars(source, Date.now(), abort.signal);
       if (abort.signal.aborted) return;
-      if (when != null && (!page.length || when < page[0].start)) {
+      const historical = when != null && (!page.length || when < page[0].start);
+      if (historical && when != null) {
         const before = Math.min(Date.now(), when + 22 * intervals[frame] * 60000);
         page = await readBars(source, before, abort.signal);
         // Sparse sessions can have no subsequent 22 bars. Read up to the target close, never bridge a gap.
-        if(!abort.signal.aborted && !page.length && stop?.end && stop.end < before)
+        if (!abort.signal.aborted && !page.length && stop?.end && stop.end < before)
           page = await readBars(source, stop.end, abort.signal);
       }
       if (abort.signal.aborted) return;
@@ -318,10 +442,10 @@ function ChartBody(p: Props) {
         +match[field] === Number(stop[field]);
       const follow = !target && cursor && match;
       setMode(exact ? field : undefined);
-      if (exact && match) setCursor({bar:match,price:Number(match[field])});
-      else if(follow && cursor) setCursor({bar:follow,price:+price || cursor.price});
+      if (exact && match) setCursor({ bar: match, price: Number(match[field]) });
+      else if (follow && cursor) setCursor({ bar: follow, price: +price || cursor.price });
       else setCursor(undefined);
-      anchorTime.current = follow ? when : undefined;
+      anchorTime.current = target ? undefined : when;
       if (stop && !exact) warning("止损参考柱与当前行情不一致");
       else if (when != null && !match) warning("该时段没有对应 K 线，请重新选取");
       setHistory([]);
@@ -332,6 +456,7 @@ function ChartBody(p: Props) {
         page: page === p.bars ? undefined : page,
         sequence: view.sequence + 1,
         focus: nearest?.start,
+        historical,
       });
     } catch {
       if (!abort.signal.aborted) setRetry({ frame, target });
@@ -535,7 +660,12 @@ function ChartBody(p: Props) {
     >
       {p.entry ? (
         <>
-          <FrameBar enabled={canView && !applied.current} frame={frame} change={change} />
+          <FrameBar
+            available={available}
+            enabled={canView && !applied.current}
+            frame={frame}
+            change={change}
+          />
           <div className="trade-meta">
             <span>
               {displayLocalTime(row.start)} {displayOffset(row.start)}
@@ -581,11 +711,21 @@ function ChartBody(p: Props) {
                   digits={digits}
                   entry={
                     p.entry
-                      ? { frame, focus: view.focus, sequence: view.sequence, manual: setManual }
+                      ? {
+                          frame,
+                          focus: view.focus,
+                          sequence: view.sequence,
+                          manual: setManual,
+                          navigated: () => {
+                            anchorTime.current = undefined;
+                          },
+                        }
                       : undefined
                   }
                   points={frame === p.entry?.ruleFrame || !p.entry ? p.points : undefined}
-                  cursor={stale || !cursor ? undefined : price ? { ...cursor, price: +price } : cursor}
+                  cursor={
+                    stale || !cursor ? undefined : price ? { ...cursor, price: +price } : cursor
+                  }
                   select={select}
                   fail={() => setFailed(true)}
                   clipped={setHidden}
@@ -603,6 +743,11 @@ function ChartBody(p: Props) {
             自动
           </button>
         )}
+        {refreshFailed && !retryView && (
+          <button type="button" className="trade-hidden" onClick={() => bumpTail((n) => n + 1)}>
+            刷新 {frame}
+          </button>
+        )}
         {retryView && (
           <button
             type="button"
@@ -612,7 +757,7 @@ function ChartBody(p: Props) {
             重试 {retryView.frame}
           </button>
         )}
-        {hidden && !retryView && olderState !== "error" && (
+        {hidden && !refreshFailed && !retryView && olderState !== "error" && (
           <button
             type="button"
             className="trade-hidden"
@@ -680,10 +825,18 @@ function ChartBody(p: Props) {
         </button>
         {(!p.entry || !selected) && (
           <>
-            <button type="button" aria-label="缩小 K 线" onClick={() => controls.current?.zoom(1.45)}>
+            <button
+              type="button"
+              aria-label="缩小 K 线"
+              onClick={() => controls.current?.zoom(1.45)}
+            >
               <Minus />
             </button>
-            <button type="button" aria-label="放大 K 线" onClick={() => controls.current?.zoom(0.7)}>
+            <button
+              type="button"
+              aria-label="放大 K 线"
+              onClick={() => controls.current?.zoom(0.7)}
+            >
               <Plus />
             </button>
           </>
@@ -730,8 +883,9 @@ function ChartBody(p: Props) {
                       .filter((l) => l.color === "accent" || l.color === "down")
                       .map(
                         (l) =>
-                          "距" +
-                          l.label +
+                          (l.markerPrice && row.start === l.at && mode === rootField
+                            ? "止损偏移"
+                            : "距" + l.label) +
                           " " +
                           distance(p.symbol, l.price - Number(price || value), digits),
                       )
@@ -779,7 +933,9 @@ function ChartBody(p: Props) {
               {levels.map((l) => (
                 <div key={l.label}>
                   <span>{l.label}</span>
-                  <strong style={{ color: "var(--" + l.color + ")" }}>{l.price.toFixed(digits)}</strong>
+                  <strong style={{ color: "var(--" + l.color + ")" }}>
+                    {l.price.toFixed(digits)}
+                  </strong>
                 </div>
               ))}
             </div>

@@ -20,7 +20,13 @@ type Props = {
   clipped?: (v: string) => void;
   controls?: React.MutableRefObject<Commands | undefined>;
   anchor?: boolean;
-  entry?: { frame: string; focus?: number; sequence: number; manual: (yes: boolean) => void };
+  entry?: {
+    navigated: () => void;
+    frame: string;
+    focus?: number;
+    sequence: number;
+    manual: (yes: boolean) => void;
+  };
 };
 export type Commands = {
   zoom: (factor: number) => void;
@@ -104,7 +110,9 @@ export default function CandleSurface(props: Props) {
           priceLineVisible: false,
           lastValueVisible: false,
           borderVisible: false,
-          autoscaleInfoProvider: (original: () => import("lightweight-charts").AutoscaleInfo | null) => {
+          autoscaleInfoProvider: (
+            original: () => import("lightweight-charts").AutoscaleInfo | null,
+          ) => {
             const info = original();
             if (!include.current || !info?.priceRange) return info;
             const { minValue: min, maxValue: max } = info.priceRange;
@@ -168,7 +176,9 @@ export default function CandleSurface(props: Props) {
             cancelAnimationFrame(touchFrame);
             touchFrame = requestAnimationFrame(() => {
               if (pointer.current === "touch")
-                latest.current.select(b && price && price > 0 ? { bar: b, price: +price } : undefined);
+                latest.current.select(
+                  b && price && price > 0 ? { bar: b, price: +price } : undefined,
+                );
             });
           });
         if (!entry)
@@ -212,9 +222,11 @@ export default function CandleSurface(props: Props) {
             center() {
               const range = scale.getVisibleLogicalRange();
               if (!range || range.to >= latest.current.bars.length - 1) return;
-              return latest.current.bars[Math.max(0, Math.round((range.from + range.to) / 2))]?.start;
+              return latest.current.bars[Math.max(0, Math.round((range.from + range.to) / 2))]
+                ?.start;
             },
             zoom(factor) {
+              latest.current.entry?.navigated();
               include.current = false;
               const range = scale.getVisibleLogicalRange();
               if (!range) return;
@@ -327,7 +339,13 @@ export default function CandleSurface(props: Props) {
     const preserve = old.length && range && (range.to < old.length - 1 || latest.current.cursor);
     byTime.current = new Map(bars.map((b) => [b.start, b]));
     series.setData(
-      bars.map((b) => ({ time: time(b), open: +b.open, high: +b.high, low: +b.low, close: +b.close })),
+      bars.map((b) => ({
+        time: time(b),
+        open: +b.open,
+        high: +b.high,
+        low: +b.low,
+        close: +b.close,
+      })),
     );
     const start = points?.length === 2 ? bars.findIndex((b) => b.start === points[0].start) : -1;
     const end = points && trendAt(bars, points, bars.length - 1);
@@ -356,6 +374,10 @@ export default function CandleSurface(props: Props) {
         from: Math.max(0, Math.min(n - 36, startIndex < 0 ? n : startIndex - 3)),
         to: n + 1,
       });
+    } else if (view && !preserve && range && bars.at(-1)?.start !== old.at(-1)?.start) {
+      // Follow newly closed candles without undoing the user's horizontal zoom.
+      const to = bars.length + 1;
+      scale.setVisibleLogicalRange({ from: to - (range.to - range.from), to });
     } else if (preserve && range) {
       const index = Math.max(0, Math.min(old.length - 1, Math.floor(range.to)));
       const nextIndex = bars.findIndex((b) => b.start === old[index].start);
@@ -375,7 +397,7 @@ export default function CandleSurface(props: Props) {
         ? [
             {
               time: time(b),
-              price: l.price,
+              price: l.markerPrice ?? l.price,
               color: css.getPropertyValue("--" + l.color).trim(),
               shape: "circle" as const,
               position: "atPriceMiddle" as const,

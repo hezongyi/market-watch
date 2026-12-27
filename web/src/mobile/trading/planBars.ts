@@ -9,11 +9,12 @@ export async function readBars(
   candle: CaptureSource & { timeframe: string },
   before: number,
   signal: AbortSignal,
+  count = 512,
 ) {
   const query = new URLSearchParams({
     timeframe: candle.timeframe,
     revision_id: candle.revision_id,
-    count: "512",
+    count: String(count),
     before: String(before),
   });
   const page = await api<{

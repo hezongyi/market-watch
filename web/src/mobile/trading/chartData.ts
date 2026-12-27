@@ -1,7 +1,13 @@
 import type { PlanBar } from "./PlanCandleChart";
 import { decimalPlaces, priceOnGrid } from "./directOpenSizing";
 
-export type Level = { label: string; price: number; color: string; at?: number };
+export type Level = {
+  label: string;
+  price: number;
+  color: string;
+  at?: number;
+  markerPrice?: number;
+};
 export type Cursor = { bar: PlanBar; price: number };
 export type PriceField = "target" | "sl" | "tp";
 export type PriceAction = { field: PriceField; label: string; value: string };
@@ -121,4 +127,18 @@ export function acceptsEntryPick(
     signature(proof.bar) === signature(pick.bar) &&
     acceptsPick(pick, context, tick, [proof.bar])
   );
+}
+
+// A tail update must overlap the confirmed window. Never stitch across a missing page.
+export function refreshEntryWindow(current: PlanBar[], tail: PlanBar[]) {
+  const last = current.at(-1);
+  if (!last || !tail.length || !validBars(tail) || tail.at(-1)!.start < last.start) return;
+  const start = current.findIndex((b) => b.start >= tail[0].start);
+  if (start < 0) return;
+  const rows = current.slice(0, start).concat(tail.filter((b) => b.start >= current[0].start));
+  if (!validBars(rows)) return;
+  return rows.length === current.length &&
+    rows.every((b, i) => signature(b) === signature(current[i]))
+    ? current
+    : rows;
 }

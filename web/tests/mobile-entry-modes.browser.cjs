@@ -82,6 +82,7 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/trading/accounts') return json({items: [account]});
   if (url.pathname === '/api/trading/accounts/summary') return json({items: [{...account, plans: []}]});
   if (url.pathname === '/api/trading/state' || url.pathname === '/api/trading/overview') return json(account);
+  if (url.pathname === '/api/market-data/resolve') return json({id:'exit-fixture',frames:['M1','M5','M15','M30','H1','H4','D1','W1','MN']});
   if (url.pathname === '/api/market-data/composites/exit-fixture/chart') {
     const daily=url.searchParams.get('timeframe')==='D1';
     const step = (daily?24:4) * 3600000;
@@ -708,7 +709,8 @@ const server = http.createServer(async (req, res) => {
       await expect(editor.locator('#plan-min-stop')).toHaveValue('0.00125');
       await editor.getByText('执行限制',{exact:true}).click();
       await editor.getByRole('button',{name:'放大价格预览'}).click();
-      await expect(page.locator('.trade-view [data-markers="1"]')).toBeVisible();
+      // A mismatching root must not be plotted at the offset stop price.
+      await expect(page.locator('.trade-view [data-markers="0"]')).toBeVisible();
       await page.locator('.entry-levels').getByRole('button',{name:/止损/}).click();
       await expect(page.locator('.trade-view')).toHaveAttribute('data-locked','false');
       await expect(page.locator('.trade-view')).toContainText('止损参考柱与当前行情不一致');
@@ -743,6 +745,8 @@ const server = http.createServer(async (req, res) => {
       await openRuleChart();
       await expect(ruleChart.locator('[data-view-frame="D1"]')).toBeVisible();
       await expect(ruleChart.locator('output')).toContainText('1.10500');
+      await expect(ruleChart.locator('output')).toContainText('止损偏移 20.6 pip');
+      await expect(ruleChart.locator('[data-markers="1"]')).toBeVisible();
       await back();await expect(ruleChart).toHaveCount(0);
       await page.unroute(stopApi);
       await pick(stopFrame,'H4');
@@ -983,6 +987,34 @@ const server = http.createServer(async (req, res) => {
       await expect(page.getByText('Apache 2.0 许可与声明')).toBeVisible();
       await back();
       await expect(plot).toBeVisible();
+      const minuteRoute=url=>url.pathname.endsWith('/composites/exit-fixture/chart')&&url.searchParams.get('timeframe')==='M15';
+      let stamp;
+      await page.route(minuteRoute,r=>{
+        const query=new URL(r.request().url()).searchParams;
+        const tail=query.get('count')==='8';
+        if(!stamp)stamp=Math.floor(Number(query.get('before'))/1000)*1000;
+        const latest=Number(query.get('before'))>=stamp+2500;
+        const bars=Array.from({length:tail?8:40},(_,i)=>{
+          const end=stamp-(tail?7-i:(latest?39:40)-i)*900000;
+          return {start:end-900000,end,open:'1.09900',high:'1.10200',low:'1.09600',
+            close:end===stamp?'1.10123':'1.10000',source_confirmed:true,time_closed:true};
+        });
+        return r.fulfill({json:{bars}});
+      });
+      await view('M15').tap();
+      await expect(view('M15')).toHaveAttribute('aria-pressed','true');
+      const stable=await plot.locator('.trade-canvas canvas').first().elementHandle();
+      await tool('十字线').tap();
+      const locked=await plot.locator('.trade-canvas').getAttribute('data-price');
+      await expect(plot).toHaveAttribute('data-bar-count','41',{timeout:8000});
+      assert(await stable.evaluate(el=>el.isConnected));
+      await expect(plot.locator('.trade-canvas')).toHaveAttribute('data-price',locked);
+      await tool('定位最新').tap();
+      await expect(plot).toHaveAttribute('data-bar-count','40');
+      await expect(plot.locator('.trade-ohlc')).toContainText('1.10123');
+      await page.unroute(minuteRoute);
+      await view('H4').tap();
+      await expect(view('H4')).toHaveAttribute('aria-pressed','true');
       await tool('全部看图周期').tap();
       await dialog().getByRole('button',{name:'M30',exact:true}).tap();
       await expect(view('M30')).toHaveAttribute('aria-pressed','true');
@@ -1055,6 +1087,7 @@ const server = http.createServer(async (req, res) => {
       await expect(plot).toHaveAttribute('data-locked','false');
       await pinch('touchStart',.3,.5);
       for(let i=1;i<=5;i++)await pinch('touchMove',.3-i*.04,.5+i*.04);
+      await pinch('touchEnd',.1);
       await pinch('touchEnd');
       await page.waitForTimeout(350);
       await expect(plot).toHaveAttribute('data-locked','false');
@@ -1118,8 +1151,14 @@ const server = http.createServer(async (req, res) => {
       await expect(plot).toHaveCount(0);
       await expect(editor.getByLabel('初始止损（必填）')).toHaveValue('1.10500');
       await editor.getByLabel('初始止损（必填）').fill('1.10100');
+      await page.route('**/api/market-data/resolve',r=>r.fulfill({json:{id:'exit-fixture',frames:['H4','M15']}}),{times:1});
       await expand();
       await expect(view('H4')).toHaveAttribute('aria-pressed','true');
+      await expect(view('M15')).toBeEnabled();
+      await expect(view('H1')).toBeDisabled();
+      await tool('全部看图周期').tap();
+      await expect(dialog().getByRole('button',{name:'W1',exact:true})).toBeDisabled();
+      await back();
       await tool('放大 K 线').click();
       await tool('缩小 K 线').click();
       await tool('定位最新').click();

@@ -58,3 +58,14 @@ assert(!entry(foreign,[]));
 assert(!entry({...pick,viewFrame:"H4"},[trendRows[2]]));
 assert(entry({...pick,viewFrame:"H4",verified:{...verified,frame:"H4"}},[trendRows[2]]));
 console.log("Entry chart rejects unverified cross-frame, stale, revised and historical picks");
+
+const {refreshEntryWindow}=chart.exports;
+const rows=[b,{...b,start:2000,end:3000}];
+const nextBar={...b,start:3000,end:4000};
+assert.equal(refreshEntryWindow(rows,[rows[1]]),rows);
+assert.deepEqual(refreshEntryWindow(rows,[rows[1],nextBar]),[...rows,nextBar]);
+assert.equal(refreshEntryWindow(rows,[nextBar]),undefined);
+assert.equal(refreshEntryWindow(rows,[b]),undefined);
+assert.equal(refreshEntryWindow(rows,[]),undefined);
+assert.equal(refreshEntryWindow(rows,[{...rows[1],high:"1.4"}])[1].high,"1.4");
+console.log('Entry chart incremental overlap, stale tail and revision checks passed');

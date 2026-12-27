@@ -3,7 +3,12 @@ import type { Cursor } from "./chartData";
 import type { PlanBar } from "./PlanCandleChart";
 
 type Point = { x: number; y: number };
-type Input = { bars: PlanBar[]; cursor?: Cursor; select: (c?: Cursor) => void };
+type Input = {
+  bars: PlanBar[];
+  cursor?: Cursor;
+  entry?: { navigated: () => void };
+  select: (c?: Cursor) => void;
+};
 type Range = { from: number; to: number };
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
 
@@ -49,7 +54,19 @@ export function entryGestures(
     if (bar && price != null && price > 0) input().select({ bar, price });
     else input().select();
   }
+  let pending: (() => void) | undefined;
+  function flush() {
+    cancelAnimationFrame(frame);
+    const apply = pending;
+    pending = undefined;
+    apply?.();
+  }
+  function schedule(apply: () => void) {
+    if (!pending) frame = requestAnimationFrame(flush);
+    pending = apply;
+  }
   function horizontal(from: number, count: number) {
+    input().entry?.navigated();
     const total = input().bars.length;
     count = clamp(count, Math.min(6, total + 2), Math.max(total + 3, 38));
     from = clamp(from, Math.min(-0.5, total - count), total + 3 - count);
@@ -58,7 +75,12 @@ export function entryGestures(
   function vertical(v: Range, ratio: number, dy = 0) {
     const span = (v.to - v.from) * ratio,
       mid = (v.to + v.from) / 2 + dy;
-    if (!Number.isFinite(span) || span < series.options().priceFormat.minMove * 3 || mid <= span / 2) return;
+    if (
+      !Number.isFinite(span) ||
+      span < series.options().priceFormat.minMove * 3 ||
+      mid <= span / 2
+    )
+      return;
     ps.setVisibleRange({ from: mid - span / 2, to: mid + span / 2 });
     manual(true);
     refresh();
@@ -72,11 +94,16 @@ export function entryGestures(
     el.setPointerCapture(e.pointerId);
     if (fingers.size > 1) {
       cancelAnimationFrame(frame);
+      pending = undefined;
       drag = undefined;
       const [a, b] = fingers.values(),
         center = ts.coordinateToLogical((a.x + b.x) / 2);
       if (center != null)
-        pinch = { center, count: r.to - r.from, size: Math.max(8, Math.hypot(a.x - b.x, a.y - b.y)) };
+        pinch = {
+          center,
+          count: r.to - r.from,
+          size: Math.max(8, Math.hypot(a.x - b.x, a.y - b.y)),
+        };
       return;
     }
     const c = input().cursor;
@@ -111,28 +138,28 @@ export function entryGestures(
         6,
         Math.max(38, input().bars.length + 3),
       );
-      horizontal(pinch.center - ((a.x + b.x) / 2 / width()) * n, n);
+      const from = pinch.center - ((a.x + b.x) / 2 / width()) * n;
+      schedule(() => horizontal(from, n));
       return;
     }
     const d = drag;
     if (!d) return;
     const dx = p.x - d.p.x,
       dy = p.y - d.p.y;
-    if (!d.moved && Math.hypot(dx, dy) < 5) return;
+    if (!d.moved && Math.hypot(dx, dy) < (d.type === "drag" ? 1 : 5)) return;
     clearTimeout(timer);
     d.moved = true;
     const v = d.vertical;
     if (d.type === "axis") {
-      if (v) vertical(v, Math.exp((2.5 * dy) / height()));
+      if (v) schedule(() => vertical(v, Math.exp((2.5 * dy) / height())));
     } else if (d.type === "drag") {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() =>
-        choose(clamp(d.x + dx, 0, width() - 1), clamp(d.y + dy, 0, height() - 1)),
-      );
+      schedule(() => choose(clamp(d.x + dx, 0, width() - 1), clamp(d.y + dy, 0, height() - 1)));
     } else {
       const n = d.range.to - d.range.from;
-      horizontal(d.range.from - (dx / width()) * n, n);
-      if (v && !ps.options().autoScale) vertical(v, 1, ((dy * 0.8) / height()) * (v.to - v.from));
+      schedule(() => {
+        horizontal(d.range.from - (dx / width()) * n, n);
+        if (v && !ps.options().autoScale) vertical(v, 1, ((dy * 0.8) / height()) * (v.to - v.from));
+      });
     }
   }
   function release(e: PointerEvent) {
@@ -144,9 +171,10 @@ export function entryGestures(
       pinch = undefined;
     }
     if (e.type !== "pointerup") {
-      cancelAnimationFrame(frame);
+      cancel();
       return;
     }
+    flush();
     if (!d || d.moved) return;
     if (d.type === "axis") {
       const now = performance.now();
@@ -159,6 +187,7 @@ export function entryGestures(
   function cancel() {
     clearTimeout(timer);
     cancelAnimationFrame(frame);
+    pending = undefined;
     drag = pinch = undefined;
     lastTap = 0;
     for (const id of fingers.keys()) if (el.hasPointerCapture(id)) el.releasePointerCapture(id);
