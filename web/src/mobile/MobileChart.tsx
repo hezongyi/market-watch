@@ -1,3 +1,4 @@
+import {usePalette,overrides} from "./candlePalette";
 import PagePullRefresh from "./PagePullRefresh";
 import { useContext } from "react";
 import { DisplayPreferences } from "./displayPreferences";
@@ -7,6 +8,7 @@ import {
   forwardRef,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -48,6 +50,7 @@ import { useNavigate } from "react-router-dom";
 const timeframes: Record<string, string> = {"1":"M1","5":"M5","15":"M15","30":"M30","60":"H1","240":"H4","1D":"D1","1W":"W1","1M":"MN"};
 
 export type MobileChartHandle = {
+  resolution?():string;
   flush(): Promise<void>;
   back(): Promise<boolean>;
   canLeave(): Promise<boolean>;
@@ -61,6 +64,7 @@ export default forwardRef<
     eventTarget?: AlertChartTarget;
     returnFromEvent(): void;
     returnFromBriefing?: () => void;
+    openLight?:()=>void;
     target?: { symbol: string; resolution: string; token: number };
     theme: "dark" | "light";
     rememberSymbol(ticker: string): void;
@@ -77,6 +81,7 @@ export default forwardRef<
     eventTarget,
     returnFromEvent,
     returnFromBriefing,
+    openLight,
     theme,
     rememberSymbol,
     visible,
@@ -97,6 +102,9 @@ export default forwardRef<
   const [chartOnline,setChartOnline]=useState(false);
   const root = useRef<HTMLDivElement>(null),
     chart = useRef<ChartAdapter | null>(null);
+  const {colors}=usePalette();
+  const paletteRef=useRef(colors);
+  paletteRef.current=colors;
   const callbacks = useRef({ report, theme, rememberSymbol });
   callbacks.current = { report, theme, rememberSymbol };
   const visibility = useRef(visible); visibility.current = visible;
@@ -185,11 +193,12 @@ export default forwardRef<
     await command("flush");
   };
   useImperativeHandle(ref, () => ({
+    resolution:()=>displayTarget.current.resolution,
     flush,
     back: async () => Boolean(await command("back")),
     canLeave: async () => !(await command("can-leave")),
   }));
-  useEffect(() => {
+  useLayoutEffect(() => {
     let stopped = false,
       instance: ChartAdapter | undefined;
     let adapterReady = false;
@@ -307,6 +316,7 @@ export default forwardRef<
               mode: "mobile",
               mobile_client: connection.client,
               mobile_timezone: displayPrefs.current.zone,
+              mobile_colors: overrides(paletteRef.current),
               readonly: false,
               workspace: null,
               document: {
@@ -621,6 +631,9 @@ export default forwardRef<
         theme: theme === "light" ? "Light" : "Dark",
       });
   }, [theme, ready]);
+  useEffect(()=>{
+    if(ready)void chart.current?.update({type:"mobile-command",action:"palette",colors:overrides(colors)});
+  },[ready,colors]);
   useEffect(() => {
     setEventMarkersHidden(false);
     setEventStatus({status:"waiting",reason:""});
@@ -726,6 +739,7 @@ export default forwardRef<
                   <RefreshCw data-icon="inline-start" aria-hidden="true" />
                   重新加载图表
                 </Button>
+                {openLight&&<Button variant="ghost" onClick={openLight}>打开轻量图表</Button>}
               </Alert>
             </div>
           )}

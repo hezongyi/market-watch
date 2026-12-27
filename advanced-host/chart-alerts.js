@@ -408,6 +408,7 @@ function chartAlertBridge({
         actionsFactory.createAction({actionId:"mw-chart-price-summary",label:`盘中 · 一次 · ${context.phone_available?'手机推送':'仅站内记录（手机推送未启用）'}`,disabled:true}),
         actionsFactory.createAction({actionId:"mw-chart-price-settings",label:"更多设置…",onExecute:()=>create({chart,price,context})}),presetAction,...items];
       items=[presetAction,...items];
+      if(mobile&&object?.type==="priceScale")return items;
     }
     const item = actionsFactory.createAction({
       actionId: "mw-chart-alert-create",

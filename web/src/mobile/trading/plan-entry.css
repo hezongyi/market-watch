@@ -1,0 +1,429 @@
+.plan-entry-page:not([data-library]) .trading-full-header {
+  gap: 6px;
+  padding: 8px max(12px, calc((100% - 580px) / 2));
+}
+.plan-entry-page .plan-entry-heading {
+  flex: 1;
+}
+.plan-entry-heading .trading-account-name[data-compact] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  align-items: center;
+}
+.plan-entry-heading .trading-account-broker {
+  font-size: 0.84rem;
+  color: var(--muted);
+  font-weight: 450;
+}
+.plan-entry-page .trading-full-header .plan-template-action {
+  background: transparent;
+  border-color: transparent;
+  color: var(--accent);
+  padding-inline: 3px;
+  gap: 4px;
+  min-height: 42px;
+  font-size: 0.95rem;
+}
+.plan-entry-page:not([data-library]) .plan-entry-scroll {
+  padding: 5px max(14px, calc((100% - 568px) / 2)) 20px;
+}
+.plan-entry-page .plan-editor-scope {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.plan-entry-page .plan-editor-scope #plan-symbol {
+  font-weight: 650;
+  border-radius: 12px;
+  font-size: min(1.12rem, 4.7vw);
+  white-space: nowrap;
+}
+.plan-entry-page .entry-name {
+  font-size: 0.94rem;
+  color: var(--muted);
+  margin-bottom: 10px;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.plan-entry-page .entry-segment,
+.plan-entry-page .entry-modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 100%;
+  min-width: 0;
+  background: var(--bg);
+  border-radius: 11px;
+  padding: 3px;
+  gap: 3px;
+}
+.plan-entry-page .entry-side {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  min-height: 48px;
+}
+.plan-entry-page :is(.entry-modes, .entry-segment) [data-slot="toggle-group-item"] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 38px;
+  height: auto;
+  padding: 4px 0;
+  background: transparent;
+  color: var(--muted);
+  border: none;
+  border-radius: 8px;
+  font-size: 1rem;
+  font-weight: 500;
+}
+.plan-entry-page .entry-segment [aria-pressed="true"],
+.entry-method,
+.entry-explanation {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--button) 22%, var(--surface));
+}
+.plan-entry-page .entry-side [aria-pressed="true"]:first-child {
+  background: color-mix(in srgb, var(--up) 14%, var(--surface));
+  color: var(--up);
+}
+.plan-entry-page .entry-side [aria-pressed="true"]:last-child {
+  background: color-mix(in srgb, var(--down) 15%, var(--surface));
+  color: var(--down);
+}
+.plan-entry-page .entry-modes {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  background: none;
+  padding: 0;
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+}
+.plan-entry-page .entry-modes [data-slot="toggle-group-item"] {
+  flex-direction: column;
+  position: relative;
+  padding: 10px 0;
+  gap: 6px;
+  font-size: 0.94rem;
+  white-space: normal;
+  line-height: 1.35;
+}
+.plan-entry-page .entry-modes [data-slot="toggle-group-item"] svg {
+  width: 21px;
+  height: 21px;
+  stroke-width: 1.8;
+}
+.plan-entry-page .entry-modes [aria-pressed="true"] {
+  color: var(--accent);
+  font-weight: 620;
+}
+.entry-modes [aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 17% -1px;
+  height: 3px;
+  background: currentColor;
+  border-radius: 3px;
+}
+.plan-entry-page .plan-editor-module[data-module="entry"][data-open] {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+}
+.plan-entry-page .plan-editor-module[data-module="entry"][data-open] .plan-editor-trigger {
+  min-height: 48px;
+  padding: 9px 0;
+}
+.entry-method {
+  font-size: 0.87rem;
+  border-radius: 6px;
+  padding: 3px 7px;
+}
+.plan-entry-page .plan-editor-module-body .entry-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 11px;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.mobile-controls .plan-entry-scroll .plan-editor [data-module="entry"] [data-slot="field"] {
+  margin: 0;
+  gap: 5px;
+  min-width: 0;
+}
+.mobile-controls .plan-entry-scroll .plan-editor [data-module="entry"] [data-slot="field-label"] {
+  font-size: 0.94rem;
+}
+.mobile-controls.plan-entry-page
+  .plan-editor
+  .entry-editor
+  :is([data-slot="input"], [data-slot="select-trigger"]) {
+  min-width: 0;
+  width: 100%;
+  border-radius: 10px;
+  min-height: 44px;
+  padding: 8px 10px;
+  background: var(--bg);
+}
+.mobile-controls.plan-entry-page .entry-editor [data-slot="input"] {
+  font-size: 1.15rem;
+  font-weight: 560;
+}
+.entry-editor .trading-field-pair {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.entry-editor .trading-field-pair > :nth-child(3) {
+  grid-column: 1/-1;
+}
+.entry-editor button.entry-chart {
+  display: block;
+  width: 100%;
+  background: var(--bg);
+  padding: 9px 10px 6px;
+  color: var(--muted);
+  border: 0;
+  border-radius: 12px;
+  text-align: start;
+}
+.entry-chart[data-stale] .entry-chart-meta strong {
+  filter: grayscale(1);
+  opacity: 0.75;
+}
+.entry-chart-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 0.86rem;
+}
+.entry-chart-meta strong {
+  margin-left: auto;
+  font-size: 0.92rem;
+  color: var(--text);
+  font-weight: 550;
+}
+.entry-plot {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-top: 4px;
+}
+.entry-no-bars {
+  display: grid;
+  place-items: center;
+  min-height: 62px;
+  font-size: 0.9rem;
+}
+.entry-reference {
+  display: grid;
+  gap: 8px;
+}
+.entry-reference div {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.entry-reference small {
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+.entry-extras {
+  display: flex;
+  align-items: center;
+  gap: 3px 14px;
+  flex-wrap: wrap;
+  margin-block: -9px;
+}
+.entry-editor .entry-extras button,
+.mobile-controls.plan-entry-page .entry-editor :is(#plan-pending-kind, #plan-sizing) {
+  width: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  box-shadow: none;
+  color: var(--accent);
+  background: transparent;
+  padding: 0;
+  min-height: 38px;
+  font-size: 0.94rem;
+}
+.entry-editor .entry-extras svg {
+  width: 15px;
+  height: 15px;
+}
+.entry-extras #plan-pending-kind {
+  margin-inline-start: auto;
+}
+.entry-editor .entry-budget {
+  border-top: 1px solid var(--line);
+  padding-top: 9px;
+}
+.mobile-controls.plan-entry-page .entry-editor #plan-sizing {
+  min-height: 30px;
+  margin-block: -5px;
+  justify-content: flex-start;
+}
+.entry-amount {
+  position: relative;
+  min-width: 0;
+  width: 100%;
+}
+.entry-amount span {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted);
+  font-size: 0.85rem;
+  pointer-events: none;
+}
+.mobile-controls.plan-entry-page .plan-editor .entry-editor .entry-amount input[data-slot="input"] {
+  padding-right: 3rem;
+}
+.entry-metrics {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  color: var(--muted);
+  font-size: 0.87rem;
+}
+.entry-metrics span:nth-child(2) {
+  text-align: center;
+}
+.entry-metrics span:last-child {
+  text-align: end;
+}
+.entry-metrics strong {
+  display: block;
+  margin-top: 3px;
+  color: var(--text);
+  font-size: 1.1rem;
+  font-weight: 600;
+}
+.entry-explanation {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  border-radius: 10px;
+  padding: 10px 12px;
+  line-height: 1.55;
+  font-size: 0.94rem;
+  overflow-wrap: anywhere;
+}
+.entry-explanation svg {
+  flex: none;
+  margin-top: 2px;
+}
+.entry-explanation[data-warning] {
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 10%, var(--surface));
+}
+.plan-entry-page [data-module="entry"] .trading-history {
+  border-top: 0;
+  margin: 0;
+  padding: 0;
+}
+.plan-entry-page [data-module="entry"] .trading-history[open] {
+  padding-bottom: 12px;
+}
+.plan-entry-page [data-module="entry"] .trading-history[open] > div + div {
+  margin-top: 10px;
+}
+.plan-entry-page [data-module="entry"] .trading-history summary {
+  font-size: 1rem;
+  font-weight: 500;
+}
+.plan-entry-page [data-module="entry"] .trading-history summary small {
+  font-size: 0.92rem;
+}
+.plan-entry-page [data-module="entry"] .entry-remove {
+  color: var(--down);
+  padding-inline: 0;
+  min-height: 42px;
+}
+.plan-entry-page:not([data-library]) .plan-entry-actions {
+  border: 0;
+}
+.plan-entry-page:not([data-library]) .plan-entry-actions button {
+  border-radius: 12px;
+}
+.plan-entry-page:not([data-library]) .plan-entry-actions button:last-child {
+  flex-grow: 1.5;
+}
+@media (max-width: 360px) {
+  .plan-entry-page:not([data-library]) .plan-entry-scroll {
+    padding-inline: 9px;
+  }
+  .plan-entry-page .plan-editor-module[data-module="entry"] {
+    padding-inline: 10px;
+  }
+  .plan-entry-page .plan-editor-scope {
+    gap: 6px;
+  }
+  .entry-extras {
+    column-gap: 8px;
+  }
+}
+@media (max-height: 865px) {
+  .plan-entry-page .plan-editor-module-body .entry-editor {
+    gap: 9px;
+  }
+  .plan-entry-page .entry-modes [data-slot="toggle-group-item"] {
+    gap: 4px;
+    padding: 8px 0;
+  }
+}
+@media (max-width: 23rem) {
+  .entry-editor .trading-field-pair {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.3rem), 1fr));
+  }
+  .plan-entry-page .entry-side svg {
+    display: none;
+  }
+}
+
+.mobile-controls.plan-entry-page .entry-editor :is(#plan-pending-kind, #plan-sizing),
+.mobile-controls.plan-entry-page
+  .entry-editor
+  :is(#plan-pending-kind, #plan-sizing)
+  [data-slot="select-value"] {
+  flex: none;
+  width: fit-content;
+  max-width: 100%;
+}
+.mobile-controls.plan-entry-page [data-module="entry"] button.entry-remove {
+  background: transparent;
+  border: 0;
+}
+.mobile-controls.plan-entry-page .entry-editor button.entry-add-tp {
+  display: flex;
+  align-self: end;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  color: var(--accent);
+  background: transparent;
+  min-height: 44px;
+}
+@media (min-width: 365px) {
+  .plan-entry-page:not([data-library]) .trading-full-header:has(.plan-template-action) {
+    display: grid;
+    grid-template-columns: auto 1fr auto auto;
+    row-gap: 0;
+    padding-block: 4px 8px;
+  }
+  .plan-entry-page .trading-full-header:has(.plan-template-action) .plan-entry-heading {
+    display: contents;
+  }
+  .plan-entry-page .trading-full-header:has(.plan-template-action) > :first-child {
+    grid-row: 1/3;
+  }
+  .plan-entry-page .trading-full-header:has(.plan-template-action) .plan-entry-heading > :last-child {
+    grid-column: 2/-1;
+    grid-row: 2;
+  }
+}

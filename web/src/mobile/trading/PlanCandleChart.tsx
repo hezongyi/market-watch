@@ -1,8 +1,10 @@
+import {usePalette,overrides} from "../candlePalette";
+import { trendConflict } from "./chartData";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { prepareChart } from "../../runtime/chart";
 import type { ExitLinePoint } from "./trading";
 
-export type PlanBar = {start:number; end:number; source_confirmed:boolean; time_closed?:boolean; complete?:boolean;
+export type PlanBar = {start:number; end:number; source_confirmed:boolean; time_closed?:boolean; complete?:boolean; session_conflict?:boolean;
   open:string; high:string; low:string; close:string};
 type Chart = {
   createShape(point:{time:number}, options:object):Promise<string>;
@@ -14,7 +16,7 @@ type Widget = {onChartReady(fn:()=>void):void; activeChart():Chart; remove():voi
 
 // OMS projects in confirmed-bar space. A weekend or a missing interval contributes no slope.
 export function trendAt(bars: PlanBar[], points: ExitLinePoint[], index:number) {
-  if(points.length!==2)return;
+  if(points.length!==2 || trendConflict(bars,points[0].start))return;
   const [a,b]=points.map(point=>bars.findIndex(bar=>bar.start===point.start));
   if(a<0 || b<=a || index<a)return;
   const value=+points[0].price+(+points[1].price-+points[0].price)*(index-a)/(b-a);
@@ -32,6 +34,7 @@ type Props = {
   symbol:string; timeframe:string; bars:PlanBar[]; selected:number; points:ExitLinePoint[];
 };
 function FullChart({symbol,timeframe,bars,selected,points,fallback}:Props & {fallback():void}) {
+  const {colors}=usePalette();
   const host=useRef<HTMLDivElement>(null);
   const [chart,setChart]=useState<Chart>();
   const [failed,setFailed]=useState(false);
@@ -56,6 +59,7 @@ function FullChart({symbol,timeframe,bars,selected,points,fallback}:Props & {fal
       if(disposed || !host.current)return;
       widget=new runtime.TradingView.widget({
         container:host.current,library_path:runtime.MW_CHART_LIBRARY_PATH||"/charting_library/",
+        overrides:overrides(colors),settings_overrides:overrides(colors),
         autosize:true, symbol, interval:resolution, locale:"zh",timezone:"Asia/Shanghai",
         theme:host.current.closest('[data-theme="dark"]')?"dark":"light",
         // Match the mobile chart bootstrap. Android WebView rejects blob: subframes.
@@ -87,7 +91,7 @@ function FullChart({symbol,timeframe,bars,selected,points,fallback}:Props & {fal
       liveChart.current=null;
       try { widget?.remove(); } catch { console.warn("Anchor chart cleanup failed"); }
     };
-  },[bars,symbol,timeframe]);
+  },[bars,symbol,timeframe,colors]);
   useEffect(()=>{
     if(!chart || chart!==liveChart.current || !bars[selected])return;
     let stale=false;
@@ -122,6 +126,7 @@ function FullChart({symbol,timeframe,bars,selected,points,fallback}:Props & {fal
 // Render confirmed bars synchronously even if the WebView cannot initialize a widget.
 const zoomLevels=[11,17,27,41,65,97];
 function AnchorPreview({ bars, selected, points, symbol, timeframe, preview=false }: Props & {preview?:boolean}) {
+  const {colors}=usePalette();
   const [zoom,setZoom]=useState(2);
   const pinch=useRef<{distance:number;zoom:number}|null>(null);
   const count=zoomLevels[zoom];
@@ -142,7 +147,7 @@ function AnchorPreview({ bars, selected, points, symbol, timeframe, preview=fals
   const y = (price: number) => high === low ? 123 : 36 + 174 * (high - price) / (high - low);
   const cursor = x(selected - start);
   return <><svg role="img" aria-label={symbol + " " + timeframe + " 已确认 K 线"} data-ready={!preview}
-    viewBox="0 0 360 228" width="100%" height="100%" style={{display:"block",touchAction:"none"}}
+    viewBox="0 0 360 228" width="100%" height="100%" style={{background:colors.paper,color:colors.text,display:"block",touchAction:"none"}}
     onTouchStart={e=>{
       const [a,b]=Array.from(e.touches);
       pinch.current=b?{distance:Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY),zoom}:null;
@@ -167,11 +172,11 @@ function AnchorPreview({ bars, selected, points, symbol, timeframe, preview=fals
     <rect x={cursor-spacing/2} y="25" width={spacing} height="195" fill="#3984ff" opacity=".22"/>
     <path d={`M${cursor} 25v195`} stroke="#3984ff" strokeDasharray="3 2"/>
     {visible.map((bar,i) => {
-      const color = +bar.close >= +bar.open ? "#009688" : "#ef4444";
+      const color = +bar.close >= +bar.open ? colors.up : colors.down;
       return <g key={bar.start} data-bar={bar.start}>
-        <line x1={x(i)} x2={x(i)} y1={y(+bar.high)} y2={y(+bar.low)} stroke={color}/>
+        <line x1={x(i)} x2={x(i)} y1={y(+bar.high)} y2={y(+bar.low)} stroke={color.stroke}/>
         <rect x={x(i)-spacing*.35} y={y(Math.max(+bar.open,+bar.close))} width={spacing*.7}
-          height={Math.max(1,Math.abs(y(+bar.open)-y(+bar.close)))} fill={color}/>
+          height={Math.max(1,Math.abs(y(+bar.open)-y(+bar.close)))} stroke={color.stroke} strokeWidth={colors.outlined?1:0} fill={color.fill}/>
       </g>;
     })}
     <svg y="25" width="274" height="200" overflow="hidden">

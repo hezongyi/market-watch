@@ -1178,6 +1178,8 @@ class ArchiveQuery(Input):
 
 
 class ArchiveDetail(Input):
+    replay_source: str | None = Field(default=None, min_length=1, max_length=64)
+    replay_zone: str | None = Field(default=None, min_length=1, max_length=80)
     account_id: Identifier
     id: str = Field(min_length=64, max_length=64)
 

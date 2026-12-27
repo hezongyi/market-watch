@@ -155,20 +155,20 @@ function mobileAlertEvent(widget, container, send, readRows, readEventBar) {
         await add({time:closed[0],price:Number(target.trade.exit)},{shape:'horizontal_line',text:'',overrides:{linecolor:'#b42318',linestyle:2,linewidth:1,showLabel:false}});
         const stop=Number(target.trade.sl);
         if(stop>0)await add({time:opened[0],price:stop},{shape:'horizontal_line',text:'止损',overrides:{linecolor:'#b54708',textcolor:'#b54708',linestyle:1,linewidth:1,showLabel:true}});
-        // The native first drawing can retain the pre-load logical index as
-        // older bars are inserted. Re-anchor against the accepted candle
-        // times after the drawing batch has finished, rather than reporting
-        // success with an entry line outside the trade's visible range.
-        await new Promise(resolve=>setTimeout(resolve,0));check();
-        for(const {id,point} of created){
-          const shape=chart.getShapeById(id);
-          if(shape.getPoints()[0]?.time!==point.time)shape.setPoints([point]);
-        }
       } else {
         await add({time:row[0]},{shape:'vertical_line',text:projected?'触发位置':target.anchorKind==='evidence-bar'?'判定柱':target.anchorKind==='intrabar-time'?'触发时点':'判定柱待核实',overrides:{linecolor:'#7189ad',linestyle:2,linewidth:1,showLabel:true}});
         const price=Number(target.threshold);
         if(target.leftKind==='price' && Number.isFinite(price))await add({time:row[0],price},{shape:'horizontal_line',text:'当时阈值',overrides:{linecolor:'#7189ad',linestyle:2,linewidth:1,showLabel:true}});
       }
+        // The native first drawing can retain the pre-load logical index as
+        // older bars are inserted. Re-anchor against the accepted candle
+        // times after the drawing batch has finished, rather than reporting
+        // success with an entry line outside the requested range.
+        await new Promise(resolve=>setTimeout(resolve,0));check();
+        for(const {id,point} of created){
+          const shape=chart.getShapeById(id);
+          if(shape.getPoints()[0]?.time!==point.time)shape.setPoints([{...shape.getPoints()[0],...point}]);
+        }
       check();active.locating=false;
       send({type:'mobile-event-location',token:target.token,eventId:target.eventId,...identity(),status:'located',reason:matched?.versionChanged?'行情版本已更新，显示当前历史；条件取自触发记录':target.anchorKind==='approximate-time'?'判定柱待核实':undefined});
     };

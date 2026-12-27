@@ -1,0 +1,226 @@
+{
+  "recoveryMs": [
+    {
+      "mode": "resume",
+      "elapsed": 761,
+      "overlap": 191
+    },
+    {
+      "mode": "return",
+      "elapsed": 547,
+      "overlap": 183
+    },
+    {
+      "mode": "resume",
+      "elapsed": 646,
+      "overlap": 180
+    },
+    {
+      "mode": "return",
+      "elapsed": 420,
+      "overlap": 174
+    },
+    {
+      "mode": "resume",
+      "elapsed": 500,
+      "overlap": 192
+    },
+    {
+      "mode": "return",
+      "elapsed": 414,
+      "overlap": 183
+    },
+    {
+      "mode": "resume",
+      "elapsed": 279,
+      "overlap": 179
+    },
+    {
+      "mode": "return",
+      "elapsed": 328,
+      "overlap": 178
+    },
+    {
+      "mode": "resume",
+      "elapsed": 224,
+      "overlap": 178
+    },
+    {
+      "mode": "return",
+      "elapsed": 357,
+      "overlap": 177
+    },
+    {
+      "mode": "resume",
+      "elapsed": 246,
+      "overlap": 184
+    },
+    {
+      "mode": "return",
+      "elapsed": 662,
+      "overlap": 181
+    },
+    {
+      "mode": "resume",
+      "elapsed": 311,
+      "overlap": 178
+    },
+    {
+      "mode": "return",
+      "elapsed": 369,
+      "overlap": 170
+    },
+    {
+      "mode": "resume",
+      "elapsed": 494,
+      "overlap": 166
+    },
+    {
+      "mode": "return",
+      "elapsed": 828,
+      "overlap": 174
+    },
+    {
+      "mode": "resume",
+      "elapsed": 365,
+      "overlap": 180
+    },
+    {
+      "mode": "return",
+      "elapsed": 430,
+      "overlap": 181
+    },
+    {
+      "mode": "resume",
+      "elapsed": 542,
+      "overlap": 164
+    },
+    {
+      "mode": "return",
+      "elapsed": 400,
+      "overlap": 180
+    }
+  ],
+  "switchHeapBytes": [
+    {
+      "engine": "light",
+      "listeners": 450,
+      "documents": 1,
+      "heap": 11872232
+    },
+    {
+      "engine": "professional",
+      "listeners": 1748,
+      "documents": 2,
+      "heap": 28580564
+    },
+    {
+      "engine": "light",
+      "listeners": 450,
+      "documents": 1,
+      "heap": 13416528
+    },
+    {
+      "engine": "professional",
+      "listeners": 1748,
+      "documents": 2,
+      "heap": 29300132
+    },
+    {
+      "engine": "light",
+      "listeners": 450,
+      "documents": 1,
+      "heap": 14089108
+    },
+    {
+      "engine": "professional",
+      "listeners": 1748,
+      "documents": 2,
+      "heap": 29946552
+    },
+    {
+      "engine": "light",
+      "listeners": 450,
+      "documents": 1,
+      "heap": 14480380
+    },
+    {
+      "engine": "professional",
+      "listeners": 1748,
+      "documents": 2,
+      "heap": 30271332
+    },
+    {
+      "engine": "light",
+      "listeners": 450,
+      "documents": 1,
+      "heap": 15012812
+    },
+    {
+      "engine": "professional",
+      "listeners": 1748,
+      "documents": 2,
+      "heap": 30692160
+    },
+    {
+      "engine": "light",
+      "listeners": 450,
+      "documents": 1,
+      "heap": 15229404
+    },
+    {
+      "engine": "professional",
+      "listeners": 1748,
+      "documents": 2,
+      "heap": 30912432
+    },
+    {
+      "engine": "light",
+      "listeners": 450,
+      "documents": 1,
+      "heap": 15380600
+    },
+    {
+      "engine": "professional",
+      "listeners": 1748,
+      "documents": 2,
+      "heap": 31023528
+    },
+    {
+      "engine": "light",
+      "listeners": 450,
+      "documents": 1,
+      "heap": 15493836
+    },
+    {
+      "engine": "professional",
+      "listeners": 1748,
+      "documents": 2,
+      "heap": 31577224
+    },
+    {
+      "engine": "light",
+      "listeners": 450,
+      "documents": 1,
+      "heap": 16043732
+    },
+    {
+      "engine": "professional",
+      "listeners": 1748,
+      "documents": 2,
+      "heap": 31705928
+    },
+    {
+      "engine": "light",
+      "listeners": 450,
+      "documents": 1,
+      "heap": 16195596
+    },
+    {
+      "engine": "professional",
+      "listeners": 1748,
+      "documents": 2,
+      "heap": 31810212
+    }
+  ]
+}

@@ -108,11 +108,12 @@ const watchlistMetadata = new Map();
 let rangeGuard, edgeGuard, demandReporter, progressivePages, progressivePoll, beforeInitialHistory, initialSymbol;
 let prewarming = false;
 let autoSave, editRevision = 0, manualSavePending = false;
+let mobileColors = {};
 let mobileTimezone = "Asia/Shanghai";
 let mobileMode = false, mobileSaveTimer, mobileSaving, mobileCrosshair = false;
 // The SHA-verified native chartSaved handler reads this after the async save
 // adapter completes, so saving A cannot acknowledge a later edit B.
-globalThis.MWNativeSave = { hasUnsavedChanges: () => dirty };
+const saveOwner = globalThis.MWNativeSave = { hasUnsavedChanges: () => dirty };
 function markWorkspaceDirty() {
   if (nativeReadonly || !ready || loading) return;
   dirty = true;
@@ -2308,7 +2309,11 @@ function snapshot(manual = true) {
       mobileSaveTimer=setTimeout(()=>{void snapshot(false)?.catch(()=>{});},300);
       return Promise.resolve();
     }
-    if (mobileSaving) return mobileSaving.then(() => dirty ? snapshot(false) : undefined);
+    if (mobileSaving) {
+      const queued=mobileSaving.then(() => dirty && !disposed ? snapshot(false) : undefined);
+      queued.catch(()=>{}); // Explicit flush still receives the rejection.
+      return queued;
+    }
     if (!dirty) return Promise.resolve();
     const revision = editRevision, epoch = workspaceEpoch;
     mobileSaving = (async () => {
@@ -2323,7 +2328,7 @@ function snapshot(manual = true) {
       if (revision === editRevision) {
         dirty = false; send({type:'mobile-saved'});
       }
-    })().catch(error => {send({type:'error',error:'本次图表设置未记住：'+String(error)});throw error;})
+    })().catch(error => {if(disposed || epoch!==workspaceEpoch)return;send({type:'error',error:'本次图表设置未记住：'+String(error)});throw error;})
       .finally(() => {mobileSaving = undefined;});
     // Background callers report via observe; explicit flush callers can await rejection.
     mobileSaving.catch(() => {});
@@ -2857,8 +2862,8 @@ function boot(
     autosize: true,
     ...(mobileMode ? {header_widget_buttons_mode: "adaptive", favorites: {intervals: ["5", "60"]}} : {}),
     theme: selectedTheme,
-    overrides: {"mainSeriesProperties.statusViewStyle.showExchange": false},
-    settings_overrides: {"mainSeriesProperties.statusViewStyle.showExchange": false},
+    overrides: {"mainSeriesProperties.statusViewStyle.showExchange": false, ...(mobileMode?mobileColors:{})},
+    settings_overrides: {"mainSeriesProperties.statusViewStyle.showExchange": false, ...(mobileMode?mobileColors:{})},
     saved_data: chartState,
     saved_data_meta_info: workspace
       ? { uid: workspace.id, name: workspace.name, description: workspace.name }
@@ -2930,6 +2935,7 @@ function boot(
     .catch((e) => send({ type: "error", error: String(e) }));
   widget.onChartReady(async () => {
     if (mobileMode) {
+      widget.applyOverrides(mobileColors);
       widget.activeChart().getTimezoneApi().setTimezone(mobileTimezone === "UTC" ? "Etc/UTC" : mobileTimezone);
       await widget.headerReady();
       const report = error => send({type: "error", error: String(error)});
@@ -3428,7 +3434,10 @@ async function update(m) {
   }
   if (m.type === "mobile-command" && mobileMode && ready) {
     try {
-      if (m.action === "timezone") {
+      if (m.action === "palette") {
+        mobileColors=m.colors;
+        widget.applyOverrides(mobileColors);
+      } else if (m.action === "timezone") {
         mobileTimezone = m.zone || "Asia/Shanghai";
         widget.activeChart().getTimezoneApi().setTimezone(mobileTimezone === "UTC" ? "Etc/UTC" : mobileTimezone);
       }
@@ -3538,7 +3547,7 @@ async function update(m) {
     }
   } else if (m.type === "init" && !widget) {
     mobileMode = m.mode === "mobile";
-    if (mobileMode) mobileTimezone = m.mobile_timezone || "Asia/Shanghai";
+    if (mobileMode) {mobileTimezone = m.mobile_timezone || "Asia/Shanghai"; mobileColors=m.mobile_colors || {};}
     if (mobileMode && typeof m.mobile_client === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(m.mobile_client))
       clientId = m.mobile_client;
     requestPolicy.capacity(m.history_load_available);
@@ -3571,6 +3580,7 @@ async function update(m) {
     if (mobileMode && widget.getTheme() === m.theme) return;
     savedDoc.theme = m.theme;
     await widget.changeTheme(m.theme);
+    if(mobileMode)widget.applyOverrides(mobileColors);
     snapshot();
   }
 }
@@ -3579,6 +3589,11 @@ async function update(m) {
 function disposeChart() {
   for(const timer of mobileRefreshes.values())clearTimeout(timer);
   mobileRefreshes.clear();mobileHistoryUpdates.clear();mobileCachedSeries.clear();
+  for (const resource of [progressivePages, swingDisplay, squeezeDisplay,
+    studyTemplates, indicatorPicker, mobileEventLocation])
+    ignoreTeardownFailure(() => resource?.dispose());
+  indicatorBindings.clear();
+  managedSessions.clear();
   ignoreTeardownFailure(() => mobileReadiness?.dispose()); mobileReadiness=undefined;
   ignoreTeardownFailure(() => mobileHeaderEntry?.dispose());
   mobileHeaderEntry = undefined;
@@ -3623,8 +3638,19 @@ const adapter = {
     pending.clear();requests.splice(0).forEach(entry=>entry.reject(Object.assign(Error("图表已关闭"),{code:"HISTORY_CANCELLED"})));
     clearInterval(poll);clearInterval(progressivePoll);
     ignoreTeardownFailure(() => dataCenter?.dispose());
-    // The owner removes this runtime's iframe after dispose. Calling the vendor
-    // widget's remove() here can touch APIs already torn down with that iframe.
+    // The mobile host disposes in a layout effect, while the widget's iframe
+    // is still connected. Let the vendor release its window identity first.
+    if (mobileMode) {
+      ignoreTeardownFailure(() => widget?.remove());
+      // These bindings are allocated by the mobile adapter on each mount.
+      // A late dispose must never detach the next adapter.
+      if (globalThis.MWNativeSave === saveOwner) {
+        for (const key of ["MWNativeSave","MWChartMaximize","MWBarRangeMapping",
+          "MWSyncCoordinator","MWNativeNavigation","MWBarRangeRenderer","MWNativeSync",
+          "MWNativeIndicatorResults","MWWatchlistLayout","MWNativeReserve",
+          "nativeAlertShell","nativeNotificationSurface"]) delete globalThis[key];
+      }
+    }
   },
 };
 return adapter;

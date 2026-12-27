@@ -72,6 +72,7 @@ const server = http.createServer(async (req, res) => {
   if (unavailable && url.pathname.startsWith('/api/trading/')) return json({},503);
   if (freshHoldings && url.pathname.startsWith('/api/trading/')) {
     account.observed_at = account.snapshot.captured_at = Date.now();
+    if(process.env.MOBILE_ENTRY_PREVIEW) quote.observed_at=Date.now();
   }
   if (url.pathname === '/api/settings/mobile-display' && process.env.MOBILE_EXIT_FOLLOWUP==='1')
     return json({timezone:'America/New_York'});
@@ -101,6 +102,23 @@ const server = http.createServer(async (req, res) => {
           low:'1.09600',close:'1.09950',source_confirmed:true,complete:true};
       });
       return json({bars:bars.filter(row=>row.end<=before).slice(-512)});
+    }
+    if(process.env.MOBILE_ENTRY_PREVIEW){
+      const before=Number(url.searchParams.get('before'));
+      if(before<=boundary-36*step){
+        return json({bars:before<boundary-36*step?[]:Array.from({length:512},(_,i)=>({
+          start:before-(512-i)*step,end:before-(511-i)*step,open:'1.07000',high:'1.10500',low:'1.01000',close:'1.08000',
+          complete:true,source_confirmed:true,time_closed:true}))});
+      }
+      const closes=[2,4,1,3,6,4,5,8,6,7,3,1,-2,0,-4,-6,-4,-5,-2,1,-1,2,5,3,4,2,0,-3,-2,-4,-1,1,3,2,1,0];
+      if(process.env.MOBILE_CHART_COLD_WARM)closes.unshift(...Array(476).fill(0));
+      const price=n=>(1.1+n*.0001).toFixed(5);
+      return json({bars:closes.map((c,i)=>{
+        const o=closes[i-1]??0;
+        return {start:boundary-(closes.length-i)*step,end:boundary-(closes.length-1-i)*step,open:price(o),close:price(c),
+          high:price(Math.max(o,c)+1),low:price(Math.min(o,c)-1),source_confirmed:true,time_closed:true,
+          complete:i<closes.length-1,session_conflict:false};
+      })});
     }
     return json({bars:Array.from({length:36}, (_, index) => ({
       start:boundary - (36-index)*step, end:boundary - (35-index)*step,
@@ -236,7 +254,9 @@ const server = http.createServer(async (req, res) => {
   const back = () => page.evaluate(() => dispatchEvent(new Event('mw-mobile-back', {cancelable: true})));
   const moduleTrigger = name => editor.locator(`[data-module="${name}"]`).getByRole('button', {name: /^(入场|保护|加仓|平仓)/});
   const symbolPicker = editor.getByRole('combobox', {name: '品种', exact: true});
-  const sidePicker = editor.getByRole('combobox', {name: '持仓方向', exact: true});
+  const sidePicker = editor.locator('.entry-side');
+  const selectSide = label => sidePicker.getByRole('button',{name:label}).click();
+  const entryMode = label => editor.locator('.entry-modes').getByRole('button',{name:label,exact:true});
   async function pick(field, value) {
     await field.click();
     await page.getByRole('option', {name: value, exact: true}).click();
@@ -402,7 +422,7 @@ const server = http.createServer(async (req, res) => {
           await createPlan.tap();
           await dialog().getByRole('button',{name:/^新建计划/}).click();
           await pick(symbolPicker,'EURUSD');
-          await pick(sidePicker,'空仓');
+          await selectSide('做空');
           await moduleTrigger('protection').click();
           await editor.getByRole('button',{name:'添加保护规则'}).click();
           const action=editor.getByRole('combobox',{name:'执行动作'}).last();
@@ -533,7 +553,10 @@ const server = http.createServer(async (req, res) => {
       await page.getByText('执行细节',{exact:true}).first().click();
       await expect(page.getByText('最大点差 / 偏离').first()).toBeVisible();
       await page.getByRole('button',{name:'编辑草稿'}).click();
-      if(capture)await editor.getByLabel('最大追入距离（ATR 倍数）').fill('0.2');
+      if(capture){
+        await editor.getByText('执行限制',{exact:true}).click();
+        await editor.getByLabel('最大追入距离（ATR 倍数）').fill('0.2');
+      }
       else {
         await expect(editor.getByText('查看或修改趋势线')).toBeVisible();
         await editor.getByLabel('初始止损（必填）').fill('1.10800');
@@ -569,10 +592,11 @@ const server = http.createServer(async (req, res) => {
       await createPlan.tap();
       await dialog().getByRole('button', {name:/^新建计划/}).click();
       await pick(symbolPicker, 'EURUSD');
-      await pick(sidePicker, '多仓');
+      await selectSide('做多');
       await moduleTrigger('entry').click();
       await editor.getByLabel('挂单目标价', {exact:true}).fill('1.09900');
       await editor.getByLabel('初始止损（必填）').fill('1.09800');
+      await editor.getByRole('button',{name:'止盈',exact:true}).click();
       await editor.getByLabel('止盈（选填）').fill('1.10500');
       await editor.getByLabel('手数上限', {exact:true}).fill('0.05');
       await expect(editor.getByText(/止盈手数|市价拆票/)).toHaveCount(0);
@@ -591,6 +615,195 @@ const server = http.createServer(async (req, res) => {
       console.log('single entry mobile review, approval and explicit supervision passed');
       return;
     }
+    if (process.env.MOBILE_ENTRY_PREVIEW) {
+      account.exit_sources={EURUSD:{composite_id:'exit-fixture',revision_id:'r1',calendar:'ny17'}};
+      account.entry_indicators={EURUSD:['H4']};
+      freshHoldings=true;
+      if(process.env.MOBILE_ENTRY_PALETTE)await page.evaluate(()=>localStorage.setItem('mw.mobile.candles.v1',JSON.stringify({id:4,bg:0,reverse:false})));
+      await page.reload();
+      await plansTab.tap();
+      await createPlan.tap();
+      await dialog().getByRole('button',{name:/^新建计划/}).click();
+      await selectSide('做空');
+      await moduleTrigger('entry').click();
+      await expect(editor.locator('.entry-modes button')).toHaveCount(3);
+      await expect(editor.getByText(/SMA20/)).toHaveCount(0);
+      await editor.getByLabel('挂单目标价').fill('1.09900');
+      await editor.getByLabel('初始止损（必填）').fill('1.10100');
+      await expect(editor.locator('.entry-plot')).toBeVisible();
+      if(process.env.MOBILE_ENTRY_PALETTE){
+        await expect(editor.locator('.entry-plot')).toHaveCSS('background-color','rgb(0, 0, 0)');
+        await expect(editor.locator('.entry-plot rect').first()).toHaveAttribute('stroke','#00ff00');
+      }
+      const metrics=editor.locator('.entry-metrics');
+      await expect(metrics).toContainText('0.05 手');
+      await expect(metrics).toContainText('20 pip');
+      await expect(metrics).toContainText('10.00 USD');
+      const out=process.env.MOBILE_TRADING_OUTPUT;
+      if(out)fs.mkdirSync(out,{recursive:true});
+      async function shot(name){
+        if(!out)return;
+        await page.evaluate(()=>document.activeElement.blur());
+        await editor.locator('.plan-entry-scroll').evaluate(el=>el.scrollTop=0);
+        await page.screenshot({animations:'disabled',path:path.join(out,name+'.png')});
+      }
+      if(process.env.MOBILE_CHART_COLD_WARM){
+        await page.setViewportSize({width:375,height:812});
+        const plot=page.locator('.trade-view');
+        const times=[];
+        for(let i=0;i<2;i++){
+          const t=Date.now();
+          await editor.getByRole("button",{name:"放大价格预览"}).tap();
+          await expect(plot.locator(".trade-canvas[data-ready=true]")).toBeVisible();
+          times.push(Date.now()-t);
+          await expect(plot).toHaveAttribute("data-bar-count","512");
+          await back();
+          await expect(plot).toHaveCount(0);
+        }
+        assert.deepEqual(errors,[]);
+        console.log("chart-open-ms",...times);
+        return;
+      }
+      for(const width of [320,375,412])for(const theme of ['light','dark'])for(const font of [14,21]){
+        await page.setViewportSize({width,height:width===412?915:812});
+        await page.evaluate(({theme,font})=>{
+          document.querySelector('.mobile-app').dataset.theme=theme;
+          document.documentElement.style.fontSize=font+'px';
+        },{theme,font});
+        await shot([width,theme,font].join('-'));
+        assert(await editor.locator('.plan-entry-scroll').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'entry editor fits '+width+'/'+font);
+      }
+      await page.evaluate(()=>document.documentElement.style.fontSize='14px');
+      const plot=page.locator('.trade-view');
+      const expand=async()=>{
+        await editor.getByRole('button',{name:'放大价格预览'}).click();
+        await expect(plot.locator('.trade-canvas[data-ready=true]')).toBeVisible();
+      };
+      const previousMetrics=await metrics.innerText();
+      const tool=name=>plot.getByRole('button',{name,exact:true});
+      await expand();
+      await expect(plot).toHaveAttribute('data-bar-count','548');
+      assert.equal(await metrics.innerText(),previousMetrics);
+      for(const width of [320,375,412])for(const theme of ['light','dark'])for(const font of [14,21]){
+        await page.setViewportSize({width,height:width===412?915:812});
+        await page.evaluate(({theme,font})=>{
+          document.querySelector('.mobile-app').dataset.theme=theme;
+          document.documentElement.style.fontSize=font+'px';
+        },{theme,font});
+        await tool('十字线').click();
+        await expect(plot).toHaveAttribute('data-locked','true');
+        await page.waitForTimeout(120);
+        if(out)await page.screenshot({path:path.join(out,`expanded-${width}-${theme}-${font}.png`)});
+        assert(await plot.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'expanded chart fits '+width+'/'+font);
+        await tool('定位最新').click();
+      }
+      await page.evaluate(()=>document.documentElement.style.fontSize='14px');
+      await page.waitForTimeout(150);
+      const touch=await context.newCDPSession(page);
+      const box=await plot.locator('.trade-canvas').boundingBox();
+      const finger=(type,rx=.4)=>touch.send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'?[]:[{x:box.x+box.width*rx,y:box.y+box.height*.48}]});
+      const pinch=(type,...xs)=>touch.send('Input.dispatchTouchEvent',{type,touchPoints:xs.map((x,id)=>({id,x:box.x+box.width*x,y:box.y+box.height*.5}))});
+      await pinch('touchStart',.3,.5);
+      for(let i=1;i<=5;i++)await pinch('touchMove',.3-i*.04,.5+i*.04);
+      await pinch('touchEnd');
+      await page.waitForTimeout(350);
+      await expect(plot).toHaveAttribute('data-locked','false');
+      await finger('touchStart',.15);
+      await finger('touchMove',.55);
+      await finger('touchEnd');
+      await page.waitForTimeout(300);
+      await expect(plot).toHaveAttribute('data-locked','false');
+      await tool('定位最新').tap();
+      await finger('touchStart');
+      await page.waitForTimeout(650);
+      await finger('touchMove',.5);
+      await finger('touchEnd');
+      if(out)await page.screenshot({path:path.join(out,'long-press.png')});
+      await expect(plot).toHaveAttribute('data-locked','true');
+      await plot.locator('.trade-canvas').tap({position:{x:120,y:90}});
+      await expect(plot).toHaveAttribute('data-locked','false');
+      await tool('十字线').click();
+      await expect(plot).toHaveAttribute('data-locked','true');
+      await tool('上一根').click();
+      await tool('下一根').click();
+      await tool('提高一个最小价位').click();
+      if(out)await page.screenshot({path:path.join(out,'cursor.png')});
+      await plot.locator('.trade-ohlc button').nth(1).click();
+      await expect(plot.locator('output')).toContainText('1.10020');
+      await expect(plot.locator('.trade-canvas')).toHaveAttribute('data-price','1.10020');
+      await plot.getByRole('button',{name:/设为止损/}).click();
+      await expect(plot).toHaveCount(0);
+      await expect(editor.getByLabel('初始止损（必填）')).toHaveValue('1.10020');
+      await editor.getByLabel('初始止损（必填）').fill('1.10100');
+      await expand();
+      if(out)await page.screenshot({path:path.join(out,'levels.png')});
+      await tool('放大 K 线').click();
+      await tool('缩小 K 线').click();
+      await tool('定位最新').click();
+      await back();
+      await expect(plot).toHaveCount(0);
+      await editor.getByRole('button',{name:'止盈',exact:true}).click();
+      await editor.getByLabel('止盈（选填）').fill('1.09500');
+      await expect(editor.locator('.entry-explanation')).toContainText('2.00R');
+      await editor.getByRole('button',{name:'移除止盈'}).click();
+      await editor.getByRole('button',{name:'ATR 偏移'}).click();
+      await editor.getByRole('button',{name:'收盘确认',exact:true}).click();
+      await expect(editor.getByLabel('ATR14 倍数')).toHaveValue('0.3');
+      await shot('atr');
+      await expand();
+      await plot.locator('.trade-ohlc button').last().click();
+      await plot.getByRole('button',{name:/设为基准价/}).click();
+      await expect(plot).toHaveCount(0);
+      await expect(editor.getByLabel('基准价',{exact:true})).toHaveValue('1.10000');
+      await expect(editor.getByLabel('ATR14 倍数')).toHaveValue('0.3');
+      await expand();
+      await plot.locator('.trade-ohlc button').nth(2).click();
+      for(let i=0;i<3;i++)await tool("降低一个最小价位").click();
+      await plot.getByRole('button',{name:/设为止损/}).click();
+      await expect(plot.getByText(/止损需高于/)).toBeVisible();
+      await plot.getByRole('button',{name:/设为止盈/}).click();
+      await expect(plot).toHaveCount(0);
+      await expect(editor.getByLabel('止盈（选填）')).toHaveValue('1.09987');
+      await entryMode('回撤捕捉').click();
+      await expect(editor.locator('.entry-reference strong').first()).toHaveText(/^1[.]099/);
+      await shot('capture');
+      await expand();
+      await tool('十字线').click();
+      await expect(plot.locator('.trade-actions')).toHaveCount(0);
+      await back();
+      await expect(plot).toHaveCount(0);
+      await entryMode('趋势线').click();
+      await shot('trend');
+      await expand();
+      await expect(plot.getByText('参考收盘',{exact:false})).toBeVisible();
+      await page.getByRole('button',{name:'编辑锚点'}).click();
+      await expect(page.locator('.anchor-session .trade-canvas')).toBeVisible();
+      await back();
+      await expect(plot).toHaveCount(0);
+      if(process.env.MOBILE_CHART_BENCH){
+        const times=[];
+        for(let i=0;i<20;i++){
+          const t=Date.now();await expand();times.push(Date.now()-t);
+          await back();await expect(plot).toHaveCount(0);
+          await expect(page.locator('.trade-canvas canvas')).toHaveCount(0);
+        }
+        console.log('open-ms',JSON.stringify(times));
+      }
+      await page.reload();
+      await page.getByRole('tab',{name:'订单',exact:true}).click();
+      await page.getByRole('button',{name:'市价开仓',exact:true}).click();
+      await page.locator('.direct-open-page .sell').first().click();
+      await page.getByRole('button',{name:'图表取价'}).click();
+      await expect(plot.locator('.trade-canvas[data-ready=true]')).toBeVisible();
+      await plot.locator('.trade-ohlc button').nth(1).click();
+      await plot.getByRole('button',{name:/设为止损/}).click();
+      await expect(plot).toHaveCount(0);
+      await expect(page.getByRole('textbox',{name:'止损价',exact:true})).toHaveValue('1.10020');
+      assert(!requests.some(r=>r.method==='POST' && r.path.startsWith('/api/trading/')));
+      assert.deepEqual(errors,[]);
+      console.log('entry layout, risk preview and local-only edits passed');
+      return;
+    }
     if (process.env.MOBILE_SMA_ENTRY_ONLY === '1') {
       account.exit_sources = {EURUSD:{composite_id:'sma-fixture',revision_id:'verified-v1',calendar:'ny17'}};
       for (const allowed of [false,true]) {
@@ -600,28 +813,14 @@ const server = http.createServer(async (req, res) => {
         await createPlan.tap();
         await dialog().getByRole('button', {name:/^新建计划/}).click();
         await pick(symbolPicker,'EURUSD');
-        await pick(sidePicker,'空仓');
+        await selectSide('做空');
         await moduleTrigger('entry').click();
-        await editor.getByRole('combobox',{name:'入场方式'}).click();
-        const option=page.getByRole('option',{name:'均线 SMA20'});
-        if(!allowed){
-          await expect(page.getByRole('option',{name:'趋势线'})).toBeVisible();
-          await expect(option).toHaveCount(0);
-          await page.keyboard.press('Escape');
-          continue;
-        }
-        await option.click();
-        await expect(editor.getByRole('combobox',{name:'参考周期'})).toContainText('H1');
-        await editor.getByLabel('初始止损（必填）').fill('1.10700');
-        await reviewPlan().click();
-        await expect(editor).toHaveAccessibleName('审阅计划');
-        const entry=savedPlan.spec.steps[0];
-        assert.equal(entry.condition.signal.basis,'sma20_v1');
-        assert.equal(entry.condition.signal.timeframe,'H1');
-        assert.equal(entry.condition.signal.direction,'below');
-        assert.equal(entry.intent.order_type,'sell');
+        await expect(entryMode('指定价格')).toBeVisible();
+        await expect(entryMode('趋势线')).toBeEnabled();
+        await expect(editor.getByText(/SMA20/)).toHaveCount(0);
+        await expect(editor.locator('.entry-modes button')).toHaveCount(3);
       }
-      console.log('verified-only indicator menu and SMA20 review passed');
+      console.log('SMA20 stays hidden even when the account admits it');
       return;
     }
     if (process.env.MOBILE_MANAGED_EXIT_ONLY === '1' || process.env.MOBILE_LONG_LINE_ONLY === '1') {
@@ -635,7 +834,7 @@ const server = http.createServer(async (req, res) => {
         await createPlan.tap();
         await dialog().getByRole('button', {name:/^新建计划/}).click();
         await pick(symbolPicker, 'EURUSD');
-        await pick(sidePicker, '空仓');
+        await selectSide('做空');
         if(process.env.MOBILE_EXIT_FOLLOWUP==='1'){
           await page.evaluate(theme=>{document.querySelector('.mobile-app').dataset.theme=theme;},scheme);
           if(width===320)await page.evaluate(()=>{document.documentElement.style.fontSize="21px";});
@@ -686,7 +885,7 @@ const server = http.createServer(async (req, res) => {
         }
         if(width===320){
           await moduleTrigger('entry').click();
-          await pick(editor.getByRole('combobox',{name:'入场方式'}),'趋势线');
+          await entryMode('趋势线').click();
           await editor.getByRole('button',{name:'选择趋势线锚点'}).click();
           const line=dialog();
           await expect(line.locator('.plan-candle-chart [data-ready="true"]')).toBeVisible({timeout:15000});
@@ -704,6 +903,7 @@ const server = http.createServer(async (req, res) => {
             await line.getByRole("button",{name:"D1",exact:true}).click();
             await expect(line.locator('.anchor-stage')).toHaveAttribute('aria-busy','false');
             await expect(slider).toHaveValue("3");
+            await line.getByRole("button",{name:"完整图"}).click();
             await expect(line.locator(".plan-candle-chart iframe")).toBeVisible();
             await expect(line.getByRole("button",{name:"使用这条线"})).toBeDisabled();
           }
@@ -772,6 +972,8 @@ const server = http.createServer(async (req, res) => {
         const picker = dialog();
         const chart = picker.locator('.plan-candle-chart [data-ready="true"]');
         await expect(chart).toBeVisible({timeout:15000});
+        await expect(picker.locator(".trade-canvas")).toBeVisible();
+        await picker.getByRole("button",{name:"完整图"}).click();
         await expect(picker.locator(".plan-candle-chart iframe")).toBeVisible();
         await picker.getByRole("button",{name:"简洁图"}).click();
         await expect(chart.locator("[data-bar]")).toHaveCount(27);
@@ -856,7 +1058,7 @@ const server = http.createServer(async (req, res) => {
     await expect(reviewPlan()).toBeDisabled();
     await expect(saveDraft()).toBeDisabled();
     await expect(symbolPicker.locator('[data-slot="select-value"]')).toHaveText('EURUSD');
-    await expect(sidePicker.locator('[data-slot="select-value"]')).toHaveText('选择方向');
+    await expect(sidePicker.locator('[aria-pressed=true]')).toHaveCount(0);
     await expect(sidePicker).toBeInViewport();
     if (process.env.MOBILE_TRADING_OUTPUT) {
       fs.mkdirSync(process.env.MOBILE_TRADING_OUTPUT, {recursive: true});
@@ -877,7 +1079,7 @@ const server = http.createServer(async (req, res) => {
         document.documentElement.style.fontSize = '';
       });
     }
-    await pick(sidePicker, '多仓');
+    await selectSide('做多');
     await moduleTrigger('entry').click();
     await editor.getByLabel('挂单目标价', {exact: true}).fill('1.09800');
     await editor.getByLabel('初始止损（必填）', {exact: true}).fill('1.09500');
@@ -890,10 +1092,11 @@ const server = http.createServer(async (req, res) => {
     await expect(editor).toHaveAccessibleName('套用模板');
     await back();
     await expect(editor.getByLabel('挂单目标价', {exact: true})).toHaveValue('1.09800');
-    await editor.getByRole('combobox', {name: '入场方式'}).click();
-    await expect(page.getByRole('option', {name: '指定价格'})).toBeVisible();
+    await expect(entryMode('指定价格')).toHaveAttribute('aria-pressed','true');
+    await editor.getByRole('button',{name:'编辑计划名称'}).click();
+    await expect(dialog().getByLabel('计划名称')).toBeVisible();
     await back();
-    await expect(page.getByRole('option', {name: '指定价格'})).toHaveCount(0);
+    await expect(dialog()).toHaveCount(0);
     await back();
     await page.getByRole('alertdialog').getByRole('button', {name: '继续编辑'}).click();
     await expect(editor.getByLabel('手数', {exact: true})).toHaveValue('0.02');
@@ -1040,7 +1243,7 @@ const server = http.createServer(async (req, res) => {
     await editor.getByRole('button', {name: '使用模板'}).click();
     await expect(editor).toHaveAccessibleName('新建计划');
     await moduleTrigger('entry').click();
-    await expect(sidePicker.locator('[data-slot="select-value"]')).toHaveText('多仓');
+    await expect(sidePicker.locator('[aria-pressed=true]')).toHaveText('做多');
     await expect(editor).toContainText('已套用模板');
     await editor.getByLabel('挂单目标价', {exact: true}).fill('1.10200');
     await editor.getByLabel('初始止损（必填）', {exact: true}).fill('1.09900');
@@ -1049,6 +1252,7 @@ const server = http.createServer(async (req, res) => {
     await editor.getByLabel('挂单方式').click();
     await page.getByRole('option',{name: '突破买入'}).click();
     await expect(editor).toContainText('价格突破 1.10200 时买入');
+    await editor.getByText('有效期',{exact:true}).click();
     const duration=editor.locator('#plan-days');
     await expect(duration).toContainText('请重新选择');
     await reviewPlan().click();
@@ -1074,10 +1278,10 @@ const server = http.createServer(async (req, res) => {
     await createPlan.tap();
     await dialog().getByRole('button', {name: /^新建计划/}).click();
     await moduleTrigger('entry').click();
-    await editor.getByRole('combobox', {name: '入场方式'}).click();
-    await page.getByRole('option', {name: '回撤捕捉'}).click();
-    await pick(sidePicker, '空仓');
+    await entryMode('回撤捕捉').click();
+    await selectSide('做空');
     await expect(sidePicker).toBeEnabled();
+    await editor.getByText('执行限制',{exact:true}).click();
     await editor.getByLabel('最大追入距离（ATR 倍数）').fill('0.1');
     await editor.getByLabel('手数上限', {exact: true}).fill('0.1');
     await reviewPlan().click();
@@ -1151,7 +1355,7 @@ const server = http.createServer(async (req, res) => {
           await pick(symbolPicker, 'XAUUSD');
           await expect(saveManagement).toBeDisabled();
         }
-        await pick(sidePicker, exitOnly ? '空仓' : '多仓');
+        await selectSide(exitOnly ? '做空' : '做多');
         await saveManagement.click();
         await expect(page.getByRole('region',{name:'计划状态'}).getByText('待加入持仓', {exact: true})).toBeVisible();
         assert.equal(savedPlan.spec.steps.length, 0);
@@ -1171,9 +1375,9 @@ const server = http.createServer(async (req, res) => {
           await page.getByRole('button', {name: '编辑草稿'}).click();
           await expect(editor).toHaveAccessibleName('编辑计划');
           await expect(symbolPicker.locator('[data-slot="select-value"]')).toHaveText('XAUUSD');
-          await expect(sidePicker.locator('[data-slot="select-value"]')).toHaveText('空仓');
+          await expect(sidePicker.locator('[aria-pressed=true]')).toHaveText('做空');
           await pick(symbolPicker, 'EURUSD');
-          await pick(sidePicker, '多仓');
+          await selectSide('做多');
           await saveManagement.click();
           await expect(page.getByRole('region',{name:'计划状态'}).getByText('待加入持仓', {exact: true})).toBeVisible();
           assert.equal(savedPlan.spec.management_rules.side, 'buy');

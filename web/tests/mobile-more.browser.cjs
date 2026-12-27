@@ -81,6 +81,52 @@ const server=http.createServer(async(req,res)=>{
   await expect(page.locator('#mobile-main > .mobile-title')).toHaveCount(0);
   await expect(page.locator('.mobile-more')).not.toContainText('最近通信');
   await expect(page.getByRole('button',{name:/后台通知/})).toContainText('已启用');
+  if(process.env.MOBILE_CANDLE_SETTINGS){
+   const open=()=>page.getByRole('button',{name:/K 线配色/}).click();
+   await open();await settle();
+   await expect(dialog().getByRole('radio')).toHaveCount(5);
+   const capture=async name=>{await settle();await page.screenshot({path:path.join(out,name+'.png')});
+    assert(await dialog().locator('.mobile-drawer-scroll').evaluate(el=>el.scrollWidth<=el.clientWidth+1));};
+   await capture('default');
+   assert(await dialog().locator('.palette-papers button span').evaluateAll(els=>els.length===6 && els.every(el=>el.offsetHeight<1.6*parseFloat(getComputedStyle(el).fontSize))));
+   for(const name of ['Binance 经典','专业蓝白','经典黑白','TradingView 经典','MT4 经典']){
+    const option=dialog().getByRole('radio',{name});await option.click();await expect(option).toBeChecked();
+   }
+   const hero=dialog().locator('.palette-hero');
+   await expect(hero).toHaveCSS('background-color','rgb(0, 0, 0)');
+   await capture('mt4');
+   for(const name of ['纯黑','炭灰','深蓝','雾灰','纯白','自动','深蓝']){
+    const option=dialog().getByRole('button',{name,exact:true});await option.click();await expect(option).toHaveAttribute('aria-pressed','true');
+   }
+   await dialog().getByRole('switch').click();
+   await dialog().getByRole('button',{name:'对比'}).click();
+   await expect(dialog().locator('.palette-grid svg.palette-plot')).toHaveCount(5);
+   await capture('compare');
+   await dialog().locator('.palette-grid label').first().locator('svg.palette-plot').click();
+   await expect(dialog().getByRole('radio',{name:'TradingView 经典'})).toBeChecked();
+   await dialog().locator('.palette-grid label').last().locator('svg.palette-plot').click();
+   await expect(dialog().getByRole('radio',{name:'MT4 经典'})).toBeChecked();
+   await dialog().getByRole('button',{name:'切换浅色模式'}).click();
+   await dialog().getByRole('button',{name:'单图'}).click();
+   await expect(hero).toHaveCSS('background-color','rgb(19, 23, 34)');
+   await close();await page.reload();await open();
+   await expect(dialog().getByRole('radio',{name:'MT4 经典'})).toBeChecked();
+   await expect(dialog().getByRole('switch')).toBeChecked();
+   await expect(hero).toHaveCSS('background-color','rgb(19, 23, 34)');
+   await dialog().getByRole('button',{name:'自动',exact:true}).click();
+   await dialog().getByRole('radio',{name:'TradingView 经典'}).click();
+   await expect(hero).toHaveCSS('background-color','rgb(239, 242, 246)');
+   await capture('light');
+   for(const width of [320,375,412])for(const font of [14,21]){
+    await page.setViewportSize({width,height:width===320?640:812});
+    await page.evaluate(v=>document.documentElement.style.fontSize=v+'px',font);
+    await capture('single-'+width+'-'+font);
+    await dialog().getByRole('button',{name:'对比'}).click();
+    await capture('grid-'+width+'-'+font);
+    await dialog().getByRole('button',{name:'单图'}).click();
+   }
+   await close();assert.deepEqual(errors,[]);console.log('PASS candle settings, five variants, backgrounds, reverse, theme, persistence and layouts');return;
+  }
   if(process.env.MOBILE_MORE_PERF==='1'){
    // The first frame timings are diagnostic only. Bound work, not machine speed.
    await settle();
@@ -99,7 +145,7 @@ const server=http.createServer(async(req,res)=>{
    }));
    await page.reload();await page.locator('.more-title').waitFor();await settle();
    const timings={};
-   for(const [selector,name] of [['.more-timezone','zone'],['#more-services + div > :first-child','connection'],['#more-services + div > :last-child','notifications'],['#more-app + div > :first-child','theme'],['.more-logs-link','logs']]){
+   for(const [selector,name] of [['.more-timezone','zone'],['#more-services + div > :first-child','connection'],['#more-services + div > :last-child','notifications'],['#more-app + div > label','theme'],['.more-logs-link','logs']]){
     timings[name]=await page.locator(selector).evaluate(node=>new Promise(resolve=>{
      const start=performance.now();node.click();requestAnimationFrame(()=>resolve(Math.round(performance.now()-start)));
     }));
@@ -179,7 +225,7 @@ const server=http.createServer(async(req,res)=>{
    const rows=await page.locator('.mobile-setting-row').evaluateAll(els=>els.map(el=>({height:el.getBoundingClientRect().height,width:el.getBoundingClientRect().width,separator:getComputedStyle(el).borderBottomWidth,overflow:el.scrollWidth>el.clientWidth+1})));
    assert(rows.every(r=>r.height>=48&&!r.overflow));const groups=await page.locator('.mobile-setting-group').evaluateAll(els=>els.map(el=>[...el.querySelectorAll('.mobile-setting-row')].map(row=>getComputedStyle(row,'::before').height)).filter(rows=>rows.length));assert(groups.every(rows=>rows[0]==='auto'&&rows.slice(1).every(border=>border==='1px')),'each settings group has separators only between its rows');proof.layouts.push({theme,width,font,rows});
    if(width===320 && font===21){
-    assert(rows[0].height>rows[2].height,'窄屏大字状态说明应换到第二行');
+    assert(rows[0].height>await page.locator('#more-app + div > label').evaluate(el=>el.getBoundingClientRect().height),'窄屏大字状态说明应换到第二行');
     assert(await page.locator('.more-tile small').evaluateAll(nodes=>nodes.every(el=>el.clientHeight<=parseFloat(getComputedStyle(el).lineHeight)+1)),'快捷卡片说明不应出现孤字换行');
    }
    const dataLink=page.locator('.more-data-link');

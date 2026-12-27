@@ -36,6 +36,7 @@ const server=http.createServer(async(req,res)=>{
    let text='';for await(const chunk of req)text+=chunk;
    const query=text?JSON.parse(text):{};requests.push({path:url.pathname,method:req.method});
    const json=(value,status=200)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
+   if(module.exports.mock&&await module.exports.mock(url,query,json,res))return;
    if(url.pathname==='/api/session')return logged?json({csrf:'test-csrf',subject:'admin'}):json({detail:'未登录'},401);
    if(url.pathname==='/api/login'){logged=true;if(delayLogin){pendingLogin=()=>json({csrf:'test-csrf',subject:'admin'});return;}return json({csrf:'test-csrf',subject:'admin'});}
    if(url.pathname==='/api/logout'){logged=false;return json({ok:true});}
@@ -50,7 +51,7 @@ const server=http.createServer(async(req,res)=>{
    if(url.pathname==='/api/charts/history-capabilities')return json({protocol:1,version:'test',mode:'continuous',max_bars:20000,workspace_bars:100000,default_bars:1000,task_seconds:30});
    if(url.pathname==='/api/market-data/resolve')return json({symbol:query.series_kind==='provider'?'AAPL':'EURUSD · 日内观察组合',source:query.series_kind==='provider'?'yahoo':'composite',price_description:'收盘价',source_display:'FXCM',historical_source:'fxcm',name:query.series_kind==='provider'?'苹果':'受控组合',precision:2,calendar:'utc0',asset_type:'CRYPTO',frames:['M1','M5','H1','D1'],created:true,stream:false});
    if(url.pathname==='/api/chart-alerts/presets/previous-day')return json({kind:'previous_day',lower:'98.50',upper:'103.25',reference_date:'2026-11-19',reference_start:now-172800000,reference_end:now-86400000,day_end:Math.floor(now/86400000)*86400000+86400000,expires_at:Math.floor(now/86400000)*86400000+86400001,calendar:'utc0',outside:true,composite_revision_id:'b'.repeat(64),phone_available:true});
-   if(url.pathname==='/api/chart-alerts/page')return json({items:[alertRule],next_cursor:null});
+   if(url.pathname==='/api/chart-alerts/page')return json({items:priceRules,next_cursor:null});
    if(url.pathname==='/api/chart-alerts/fixture-rule')return json(alertRule);
    if(url.pathname==='/api/chart-alerts/capabilities')return json({composite_revision_id:'b'.repeat(64),phone:{available:true,reason:null},sources:[{source:'composite',series_kind:'composite',available:true,atr_frames:['M1','M5','H1','D1'],price_modes:{intrabar:{available:true},close:{available:true}}}]});
    if(url.pathname==='/api/chart-alerts'){
@@ -97,7 +98,8 @@ const server=http.createServer(async(req,res)=>{
 const originalMount=MWChartAdapter.mount;MWChartAdapter.mount=(root,app)=>originalMount(root,{...app,workspace:async(...args)=>{if(window.MW_TEST_SAVE_HOLD)await new Promise(resolve=>window.MW_TEST_RELEASE_SAVE=resolve);const result=await app.workspace(...args);window.MW_TEST_SAVE_COUNT=(window.MW_TEST_SAVE_COUNT||0)+1;return result;}});`);
  res.end(body);
 });
-(async()=>{
+module.exports={server,requests,priceRules,ticker,login(){logged=true;catalogMode='ok'}};
+if(require.main===module)(async()=>{
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE}),context=await browser.newContext({viewport:{width:412,height:915},isMobile:true,hasTouch:true,serviceWorkers:'block'}),page=await context.newPage();
  // Replay the APK navigation policy: a blob iframe is cancelled before its
@@ -308,6 +310,20 @@ const originalMount=MWChartAdapter.mount;MWChartAdapter.mount=(root,app)=>origin
   await page.evaluate(ticker=>new Promise((resolve,reject)=>{const r=indexedDB.open('mw-mobile',2);r.onerror=()=>reject(r.error);r.onsuccess=()=>{const db=r.result,tx=db.transaction('records','readwrite');tx.objectStore('records').put({value:ticker,readAt:Date.now()},[location.origin,'admin',1,'chart-selection']);tx.oncomplete=()=>{db.close();resolve();};tx.onerror=()=>reject(tx.error);};}),ticker);await page.reload();
   await expect(page.getByRole('status',{name:'准备图表'})).toBeVisible();await shot('loading-dark-412');
   catalogMode='ok';releaseCatalog();await widgetReady();await expect(page.locator('.mobile-chart-canvas iframe')).toHaveAttribute('src',/\/charting_library_[a-f0-9]+\/sameorigin\.html$/);await shot('chart-dark-412');
+  if(process.env.MOBILE_CHART_PALETTE){
+   await page.getByRole('link',{name:'更多',exact:true}).click();
+   await page.getByRole('button',{name:/K 线配色/}).click();
+   await page.getByRole('radio',{name:'MT4 经典'}).click();
+   await page.getByRole('button',{name:'关闭',exact:true}).last().click();
+   await page.getByRole('link',{name:'图表',exact:true}).click();await widgetReady();
+   const colors=()=>page.evaluate(()=>new Promise(resolve=>MW_TEST_WIDGET.save(d=>{
+    const chart=d.charts[0],pane=chart.panes[0],style=pane.sources.find(s=>s.type==='MainSeries').state.candleStyle;
+    resolve([style.upColor,style.downColor,style.wickUpColor,chart.chartProperties.paneProperties.background]);
+   })));
+   await shot('mt4');const expected=['#000000','#ffffff','#00ff00','#000000'];assert.deepEqual(await colors(),expected);
+   await page.reload();await widgetReady();await shot('restored');
+   assert.deepEqual(await colors(),expected);assert.deepEqual(errors,[]);return;
+  }
   if(process.env.MOBILE_CHART_PULL_ONLY){
     const toolbar=native().locator('.mw-mobile-header-row').first();
     await expect(toolbar).toBeVisible();

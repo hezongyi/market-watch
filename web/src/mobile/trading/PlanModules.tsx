@@ -15,24 +15,25 @@ const modules = {
 export type PlanModuleName = keyof typeof modules;
 
 // The RuleRow from the v2.3 preview, with a Base UI trigger for the live form.
-function RuleRow({ name, summary, disabled }: {
-  name: PlanModuleName; summary?: string; disabled?: boolean;
+function RuleRow({ name, summary, disabled, badge }: {
+  name: PlanModuleName; summary?: string; disabled?: boolean; badge?: string;
 }) {
   const { title, icon: Icon } = modules[name];
   return <CollapsibleTrigger className="plan-editor-trigger" disabled={disabled}>
     <span className="plan-rule-glyph"><Icon size={19} strokeWidth={1.8} aria-hidden="true" /></span>
-    <span className="plan-rule-copy"><strong>{title}</strong><small>{summary || "未设置"}</small></span>
-    {!summary && <span className="plan-rule-value" aria-hidden="true">添加</span>}
+    <span className="plan-rule-copy"><strong>{title}</strong>{!badge && <small>{summary || "未设置"}</small>}</span>
+    {badge && <span className="entry-method">{badge}</span>}
+    {!badge && !summary && <span className="plan-rule-value" aria-hidden="true">添加</span>}
     <ChevronDown className="trading-entry-chevron" size={16} strokeWidth={1.8} aria-hidden="true" />
   </CollapsibleTrigger>;
 }
 
-export function PlanModule({ name, summary, open, onToggle, disabled, children }: {
+export function PlanModule({ name, summary, open, onToggle, disabled, badge, children }: {
   name: PlanModuleName; summary?: string; open: boolean; onToggle(open: boolean): void;
-  disabled?: boolean; children: ReactNode;
+  disabled?: boolean; badge?: string; children: ReactNode;
 }) {
   return <Collapsible className="plan-editor-module" data-module={name} open={open} onOpenChange={onToggle}>
-    <RuleRow name={name} summary={summary} disabled={disabled} />
+    <RuleRow badge={open?badge:undefined} name={name} summary={summary} disabled={disabled} />
     <CollapsibleContent className="plan-editor-module-body">{children}</CollapsibleContent>
   </Collapsible>;
 }

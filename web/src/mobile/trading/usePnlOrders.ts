@@ -13,34 +13,68 @@ export function usePnlOrders(account: Account | undefined, active: boolean) {
     setError("");
     void (async () => {
       try {
-        const first = await trading.state(account.id, "order_offset", 0, controller.signal);
-        if(first.id!==account.id)throw new Error("订单账户不符");
-        const orders = [...first.snapshot.orders];
-        let offset = first.page?.next_order_offset;
-        while (offset != null) {
-          const next = await trading.state(account.id, "order_offset", offset, controller.signal);
-          if (next.id!==account.id || next.generation !== first.generation || next.observed_at !== first.observed_at || next.snapshot.captured_at !== first.snapshot.captured_at)
-            throw new Error("账户正在更新，稍后重试");
-          orders.push(...next.snapshot.orders);
-          const following = next.page?.next_order_offset;
-          if (following != null && following <= offset) throw new Error("订单分页未能继续，请重试");
-          offset = following;
-        }
-        if (new Set(orders.map(order=>order.ticket)).size!==orders.length)
-          throw new Error("订单分页重复，请重试");
-        if (first.page && orders.length !== first.page.orders_total) throw new Error("订单尚未读取完整，请重试");
-        if (!controller.signal.aborted) setSaved({...first, snapshot: {...first.snapshot, orders}});
-      } catch (e) {if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "未能读取全部订单");}
+        const first = await trading.state(
+          account.id,
+          "order_offset",
+          0,
+          controller.signal,
+        );
+        if (first.id !== account.id) throw new Error("订单账户不符");
+        const orders = await readOrderPages(first, controller.signal);
+        if (!controller.signal.aborted)
+          setSaved({ ...first, snapshot: { ...first.snapshot, orders } });
+      } catch (e) {
+        if (!controller.signal.aborted)
+          setError(e instanceof Error ? e.message : "未能读取全部订单");
+      }
     })();
     return () => controller.abort();
   }, [active, account, paged, retry]);
-  const source = paged ? saved?.id === account?.id ? saved : undefined : account;
-  const outdated = paged && (!source || source.generation !== account?.generation
-    || (source.observed_at ?? 0) < (account?.observed_at ?? 0)
-    || (source.snapshot.captured_at ?? 0) < (account?.snapshot.captured_at ?? 0));
-  return {orders: source?.snapshot.orders ?? account?.snapshot.orders ?? [], complete: !!source,
+  const source = paged
+    ? saved?.id === account?.id
+      ? saved
+      : undefined
+    : account;
+  const outdated =
+    paged &&
+    (!source ||
+      source.generation !== account?.generation ||
+      (source.observed_at ?? 0) < (account?.observed_at ?? 0) ||
+      (source.snapshot.captured_at ?? 0) <
+        (account?.snapshot.captured_at ?? 0));
+  return {
+    orders: source?.snapshot.orders ?? account?.snapshot.orders ?? [],
+    complete: !!source,
     snapshot: source?.snapshot,
-    observedAt: source?.observed_at, snapshotComplete: source?.snapshot.complete,
+    observedAt: source?.observed_at,
+    snapshotComplete: source?.snapshot.complete,
     outdated,
-    error: paged ? error : "", retry: () => setRetry(value => value + 1)};
+    error: paged ? error : "",
+    retry: () => setRetry((value) => value + 1),
+  };
+}
+
+export async function readOrderPages(first: Account, signal: AbortSignal) {
+  const orders = [...first.snapshot.orders];
+  let offset = first.page?.next_order_offset;
+  while (offset != null) {
+    const next = await trading.state(first.id, "order_offset", offset, signal);
+    if (
+      next.id !== first.id ||
+      next.generation !== first.generation ||
+      next.observed_at !== first.observed_at ||
+      next.snapshot.captured_at !== first.snapshot.captured_at
+    )
+      throw new Error("账户正在更新，稍后重试");
+    orders.push(...next.snapshot.orders);
+    const following = next.page?.next_order_offset;
+    if (following != null && following <= offset)
+      throw new Error("订单分页未能继续，请重试");
+    offset = following;
+  }
+  if (new Set(orders.map((order) => order.ticket)).size !== orders.length)
+    throw new Error("订单分页重复，请重试");
+  if (first.page && orders.length !== first.page.orders_total)
+    throw new Error("订单尚未读取完整，请重试");
+  return orders;
 }

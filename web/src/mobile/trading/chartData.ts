@@ -1,0 +1,80 @@
+import type { PlanBar } from "./PlanCandleChart";
+import { decimalPlaces, priceOnGrid } from "./directOpenSizing";
+
+export type Level = { label: string; price: number; color: string; at?: number };
+export type Cursor = { bar: PlanBar; price: number };
+export type PriceField = "target" | "sl" | "tp";
+export type PriceAction = { field: PriceField; label: string; value: string };
+
+export function tickPrice(raw: string, step: string, delta = 0) {
+  if (!/^\d+(\.\d+)?$/.test(raw) || !/^\d+(\.\d+)?$/.test(step) || !(+step > 0)) return "";
+  const dp = decimalPlaces(step);
+  if (dp > 10) return "";
+  const digits = Math.max(dp, raw.split(".")[1]?.length ?? 0);
+  const integer = (s: string) => {
+    const [a, b = ""] = s.split(".");
+    return BigInt(a + b.padEnd(digits, "0").slice(0, digits));
+  };
+  const tick = integer(step);
+  const units = (integer(raw) + tick / 2n) / tick + BigInt(delta);
+  if (units <= 0n) return "";
+  const scaled = ((units * tick) / 10n ** BigInt(digits - dp)).toString().padStart(dp + 1, "0");
+  const value = dp ? scaled.slice(0, -dp) + "." + scaled.slice(-dp) : scaled;
+  return priceOnGrid(value, +step) ? value : "";
+}
+
+export function validBars(rows: PlanBar[]) {
+  return rows.every(
+    (b, i) =>
+      Number.isSafeInteger(b.start) &&
+      b.start % 1000 === 0 &&
+      b.end > b.start &&
+      (!i || rows[i - 1].start < b.start) &&
+      [b.open, b.high, b.low, b.close].every(
+        (p) => Number.isFinite(+p) && +p > 0 && +p >= +b.low && +p <= +b.high,
+      ),
+  );
+}
+export function signature(b: PlanBar) {
+  return JSON.stringify([b.start, b.end, b.open, b.high, b.low, b.close, b.session_conflict, b.complete]);
+}
+
+export function selectableBar(row: PlanBar) {
+  return (
+    row.source_confirmed &&
+    row.time_closed !== false &&
+    !row.session_conflict &&
+    row.end <= Date.now() &&
+    validBars([row])
+  );
+}
+
+export type PricePick = {
+  context: string;
+  field: PriceField;
+  price: string;
+  bar: PlanBar;
+  mode: "open" | "high" | "low" | "close" | "cursor";
+};
+export type ApplyPick = (pick: PricePick) => boolean;
+
+// Validate again against the receiving form. Historical picks may predate its 512-row window.
+export function acceptsPick(pick: PricePick, context: string, tick: string | undefined, rows?: PlanBar[]) {
+  const { bar, price, mode } = pick;
+  if (!tick || context !== pick.context || !selectableBar(bar) || tickPrice(price, tick) !== price)
+    return false;
+  if (mode !== "cursor" && tickPrice(bar[mode], tick) !== price) return false;
+  if (rows && (!rows.length || bar.start >= rows[0].start)) {
+    const current = rows.find((row) => row.start === bar.start);
+    if (!current || signature(current) !== signature(bar) || !selectableBar(current)) return false;
+  }
+  return true;
+}
+export function trendConflict(bars: PlanBar[], start: number | undefined) {
+  return start !== undefined && bars.some((b) => b.start >= start && b.session_conflict);
+}
+
+export function anchorMatches(row:PlanBar,point:import('./trading').ExitLinePoint){
+ return row.start===point.start&&Number(point.price)>0&&Number.isFinite(+point.price)&&
+ (point.field==="price"||Number(row[point.field])===Number(point.price))
+}
