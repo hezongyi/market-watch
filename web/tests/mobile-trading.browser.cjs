@@ -2996,7 +2996,8 @@ const server = http.createServer(async (req, res) => {
   await editor.getByRole('button',{name:'做多',exact:true}).click();
   await editor.locator('[data-module="entry"] .plan-editor-trigger').click();
   await editor.getByText('执行限制',{exact:true}).click();
-  await expect(editor.getByLabel('最大点差')).toBeVisible();
+  await expect(editor.getByLabel('最大提交点差')).toBeVisible();
+  await expect(editor.getByLabel('最大成交偏离')).toHaveCount(0);
   await shot('order-entry');
   await editor.getByRole('combobox',{name:'手数方式'}).click();
   await page.getByRole('option',{name:'固定手数'}).click();
@@ -3007,7 +3008,7 @@ const server = http.createServer(async (req, res) => {
   await expect(editor.getByLabel('手数', { exact: true })).toHaveValue('0.10');
   await editor.getByRole('button',{name:'止盈',exact:true}).click();
   for (const [label, value] of [['挂单目标价', '1.09800'], ['初始止损（必填）', '1.09000'], ['止盈（选填）', '1.12000'],
-    ['最大点差', '0.00030'], ['最大成交偏离', '0.00020'], ['允许亏损 USD', '200'], ['账户累计风险上限 USD', '400']])
+    ['最大提交点差', '0.00030'], ['允许亏损 USD', '200'], ['账户累计风险上限 USD', '400']])
     await editor.getByLabel(label, { exact: true }).fill(value);
   await editor.getByRole('combobox',{name:'挂单方式'}).click();
   await page.getByRole('option',{name:'回落买入'}).click();
