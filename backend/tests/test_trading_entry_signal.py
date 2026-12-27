@@ -193,3 +193,72 @@ def test_sma_equal_close_does_not_cross_by_float_noise():
     previous, current = sma_pair(bars)
     assert current == 1
     assert not confirmed("1", current, "above", previous="1", prior_level=previous)
+
+
+@pytest.mark.parametrize("side,base,shifted", [("sell","1.07500","1.07399"),("buy","1.07800","1.07901")])
+def test_capture_entry_buffer_independent_of_legacy_stop(side, base, shifted):
+    from alerts.trading.schemas import CandleCapture
+    source = dict(composite_id="test", revision_id="rev", timeframe="H4", calendar="ny17", max_chase_atr="0.3")
+    old = CandleCapture(**source)
+    assert "entry_offset_v1" not in old.model_dump()
+    default = capture_levels(BAR, "0.001", side, RULE)
+    for option, expected in [({"enabled":False},base), ({"enabled":True,"period":20,"multiplier":"0.5"},shifted)]:
+        binding = CandleCapture(**source,entry_offset_v1=option)
+        result = capture_levels(BAR,"0.001",side,RULE,offset=binding.entry_offset_v1,offset_atr="0.00201")
+        assert result == dict(default, entry=expected)
+    for bad in [dict(enabled=False,period=7), dict(enabled=True,period=201,multiplier="1"),
+                dict(enabled=True,period=20,multiplier="0")]:
+        with pytest.raises(ValueError):
+            CandleCapture(**source,entry_offset_v1=bad)
+
+
+def test_capture_evidence_allows_later_run_but_not_same_bar_revision():
+    from alerts.trading.entry_signal import check_capture_evidence
+    evidence = dict(algorithm="wilder", run_id="a", input_revision=1, period=20, end=10, candle_digest="x")
+    prior = dict(offset_atr="0.010", offset_evidence=evidence)
+    current = dict(offset_atr="0.01", offset_evidence=dict(evidence, run_id="b", input_revision=2))
+    check_capture_evidence(prior, current)
+    for changed in [{},dict(current,offset_atr="0.011"),dict(current,offset_evidence=dict(evidence,candle_digest="y"))]:
+        with pytest.raises(CapabilityError):
+            check_capture_evidence(prior, changed)
+
+
+def test_trend_preview_checks_account_contract_bars_and_calendar(monkeypatch):
+    from alerts.trading import managed_exit, market_basis
+    from alerts.trading.schemas import TrendPreview
+
+    binding=dict(composite_id="c",revision_id="r",calendar="ny17")
+    account=SimpleNamespace(identity={"environment":"demo"},snapshot={
+        "instruments":[{"symbol":"EURUSD","tick_size":"0.00001"}]})
+    bars=[dict(BAR,start=t,end=t+1,open="1.076",close="1.076") for t in (1,2,15,16)]
+    query=TrendPreview(account_id="a",symbol="EURUSD",module="entry",timeframe="H4",**binding,
+        points=[dict(start=1,price="1.075",field="low"),dict(start=15,price="1.077",field="price")],
+        latest=16,count=4,tick="0.00001",ohlc=[[bars[i][k] for k in ("open","high","low","close")] for i in (0,2)])
+    monkeypatch.setattr(market_basis,"sources",lambda *_:{"EURUSD":binding})
+    monkeypatch.setattr(managed_exit,"candles_covering",lambda *_:bars)
+    monkeypatch.setattr(managed_exit,"latest_complete_bar",lambda *a:bars[-1])
+    monkeypatch.setattr(managed_exit,"scheduled_bars",lambda *_:iter(()))
+    def verify(**changes):
+        return managed_exit.preview_trend(None,account,query.model_copy(update=changes),17)
+    for name in ("entry","exit","protection","add"):
+        assert Decimal(verify(module=name)["value"])==Decimal("1.078")
+    for change in [dict(count=5),dict(latest=15),dict(calendar="utc0"),dict(revision_id="other"),
+                   dict(module="add",timeframe="H1"),dict(tick="0.01")]:
+        with pytest.raises(CapabilityError):
+            verify(**change)
+    account.identity["environment"]="live"
+    with pytest.raises(CapabilityError):
+        verify(timeframe="M1")
+    for price in ("1.077001","0","-1","0.00001"):
+        with pytest.raises(CapabilityError):
+            verify(points=[query.points[0],query.points[1].model_copy(update={"price":price})])
+    for key,value in [("session_conflict",True),("complete",False),("source_confirmed",False),("open","1.077")]:
+        old=bars[2]
+        bars[2]={**old,key:value}
+        with pytest.raises(CapabilityError):
+            verify()
+        bars[2]=old
+    monkeypatch.setattr(managed_exit,"scheduled_bars",lambda *_:iter([(3,4)]))
+    with pytest.raises(CapabilityError) as err:
+        verify()
+    assert err.value.code=="ANALYSIS_INPUT_PENDING"

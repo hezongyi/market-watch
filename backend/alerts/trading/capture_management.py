@@ -44,6 +44,12 @@ def _state(db, plan, step):
 
 def _calculation(sample, budget):
     root = (sample or {}).get("stop_evidence")
+    source = (sample or {}).get("source")
+    buffer = (sample or {}).get("entry_buffer")
+    if not buffer and isinstance(source, dict):
+        buffer = source.get("entry_buffer")
+    if buffer:
+        return {"entry_buffer":buffer, "budget":budget, **({"initial_stop":root} if root else {})}
     return {"initial_stop": root, "budget": budget} if root else None
 
 
@@ -127,6 +133,9 @@ def observe_prepared(db, acct, plan, spec, step, started_at, at):
             fail("ANALYSIS_INPUT_PENDING", "等待当前周期之前的收盘 K 线确认")
         if not max(started_at, sample["current_bar_start"]) <= seen_at <= at:
             fail("ANALYSIS_INPUT_PENDING", "等待启用后第一笔可验证行情")
+        if binding.entry_offset_v1 and prior and prior["reference_start"] == sample["reference_start"]:
+            from .entry_signal import check_capture_reference
+            check_capture_reference(prior, sample)
         if prior and seen_at < prior["observed_at"]:
             fail("SOURCE_BINDING_CHANGED", "行情观测时间倒退")
         initial_period = capture_period(started_at, binding.timeframe, binding.calendar)[0]
@@ -419,6 +428,8 @@ def verify_breakout(db, step, frozen, at):
 
     prior = frozen["source"]
     current = candle_capture_bar(db, step.condition.capture, prior["reference_start"], at=at)
+    from .entry_signal import verify_capture_offset
+    verify_capture_offset(db, step.condition.capture, current, prior, at)
     if (current["history_revision"] != prior.get("history_revision")
             or Decimal(current["atr"]) != Decimal(prior["atr14"])
             or any(Decimal(str(current["bar"][k])) != Decimal(str(prior["reference_bar"][k]))
@@ -462,7 +473,8 @@ def _roll(db, acct, plan, spec, step, state, live, bid, at, cutoff, *, observed=
     from .inputs import candle_capture_sample
 
     binding = step.condition.capture
-    raw = observed if observed is not None else candle_capture_sample(db, binding, at=at)
+    from .entry_signal import capture_sample
+    raw = observed if observed is not None else capture_sample(step, contract(acct, step.intent), candle_capture_sample(db, binding, at=at))
     if abs(Decimal(raw["quote"]) - Decimal(acct.snapshot["quotes"][step.intent.symbol]["bid"])) > Decimal(step.intent.max_deviation):
         fail("capture_quote_mapping_deviation", "Broker quote differs from approved source")
     if live and state["reference_start"] > raw["reference_start"]:
@@ -534,7 +546,7 @@ def _roll(db, acct, plan, spec, step, state, live, bid, at, cutoff, *, observed=
 def _protection_evidence(state):
     bar = state.get("breakout_bar") or {}
     return {**{key: state[key] for key in ("breakout_atr", "protection_sl", "protection_revision") if key in state},
-            "breakout_bar": {key: bar[key] for key in ("source_confirmed", "start", "end", "high") if key in bar}}
+            "breakout_bar": {key: bar[key] for key in ("source_confirmed", "start", "end", "high","low") if key in bar}}
 
 
 def _protect(db, acct, plan, spec, step, state, live, at, defer_stop=False):
@@ -576,7 +588,7 @@ def _protect(db, acct, plan, spec, step, state, live, at, defer_stop=False):
                  (spec.schema_version == 2 and at_least_as_tight(expected_sl)))):
             if state.get("protection_status") != "done":
                 event(db, acct, "capture_protected", {"ticket": ticket, "sl": live["sl"], "step_id": step.id,
-                      "version": protection_cmd.version, "protection_evidence": _protection_evidence(state)},
+                      "version": protection_cmd.version, "side":_side(step), "protection_evidence": _protection_evidence(state)},
                       plan_id=plan.id, command_id=protection_cmd.id)
             state.update(protection_status="done", status="managing")
         elif acct.snapshot.get("reconcile_next_snapshot"):
@@ -609,7 +621,7 @@ def _protect(db, acct, plan, spec, step, state, live, at, defer_stop=False):
         state.update(protection_status="no_improvement", status="managing")
         event(db, acct, "capture_protection_noop", {"ticket": ticket, "current_sl": live["sl"],
               "target_sl": target, "step_id": step.id, "version": plan.approved_version,
-              "protection_evidence": _protection_evidence(state)}, plan_id=plan.id)
+              "side":_side(step), "protection_evidence": _protection_evidence(state)}, plan_id=plan.id)
         return False
     if defer_stop:
         state.update(protection_status="candidate")

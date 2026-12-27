@@ -19,7 +19,7 @@ def entry_shape(condition):
             "basis", "direction", "timeframe", "multiplier", "offset_atr_period", "max_chase_atr", "window_minutes"
         }, exclude_none=True)
     if condition.capture:
-        return condition.capture.model_dump(include={"trigger", "timeframe", "protect_fill", "max_chase_atr"})
+        return condition.capture.model_dump(include={"trigger", "timeframe", "protect_fill", "max_chase_atr", "entry_offset_v1"})
     return None
 
 

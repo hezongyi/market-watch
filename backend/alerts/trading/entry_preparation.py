@@ -26,16 +26,50 @@ def require_single_entry(spec: PlanSpec):
         fail("SINGLE_ENTRY_REQUIRED", "拆票入场已关闭，请另建单票计划，分批退出可使用平仓规则")
 
 
+def _protection_rules(spec):
+    for step in spec.steps:
+        guard = step.condition.managed_exit
+        if guard and guard.protection:
+            yield step.intent.position_step, guard
+    # Unbound plan templates have no executable step until a position is added.
+    management = getattr(spec, "management_rules", None)
+    if management:
+        for rule in management.rules:
+            guard = rule.managed_exit
+            if guard and guard.protection:
+                yield None, guard
+
+
 def uses_stop(spec):
     return any(s.initial_stop_v1 or s.capture_fixed_sl or
-               (s.condition.scale and s.condition.scale.initial_stop_v1) or
-               (s.condition.managed_exit and s.condition.managed_exit.protection and
-                s.condition.managed_exit.protection.atr_period) for s in spec.steps)
+               (s.condition.scale and s.condition.scale.initial_stop_v1) for s in spec.steps) or any(
+        guard.protection.atr_period for _, guard in _protection_rules(spec))
 
 
-def check_stop_account(acct,spec):
-    if uses_stop(spec) and acct.identity.get("environment")!="demo":
-        fail("DEMO_POLICY","K 线初始止损和自定义保护 ATR 暂仅供模拟账户验收")
+def rule_format(spec):
+    if (any(s.condition.capture and s.condition.capture.entry_offset_v1 for s in spec.steps)
+            or any(g.candle and g.candle.timeframe in ("H1", "M1") for _, g in _protection_rules(spec))):
+        return 9
+    return 8 if uses_stop(spec) else None
+
+
+def check_stop_account(acct, spec, *, inherited=None, admission=True):
+    legacy = {step.id: step.condition.capture.timeframe for step in spec.steps
+              if step.condition.capture and step.condition.capture.protect_fill}
+    seen = {(alias, frame, 1, 0, Decimal("0.3"), 14) for alias, frame in {**legacy, **(inherited or {})}.items()}
+    for alias, guard in _protection_rules(spec):
+        p = guard.protection
+        if not p.once_at:
+            continue
+        frame = guard.candle.timeframe
+        if frame == "M1" and acct.identity.get("environment") != "demo":
+            fail("DEMO_POLICY", "M1 一次保护仅支持模拟账户")
+        key = (alias, frame, p.once_at, p.offset, Decimal(p.atr) if p.atr else None, p.atr_period or 14)
+        if admission and key in seen:
+            fail("DUPLICATE_PROTECTION", "该持仓已设置相同的一次保护")
+        seen.add(key)
+    if uses_stop(spec) and acct.identity.get("environment") != "demo":
+        fail("DEMO_POLICY", "K 线初始止损和自定义保护 ATR 暂仅供模拟账户验收")
 
 
 def mode(spec):
@@ -80,6 +114,8 @@ def capture_estimate(db, acct, spec, step, at):
         sample = capture_sample(step, contract(acct, step.intent), candle_capture_sample(db, source, at=at))
         if sample["reference_end"] != sample["current_bar_start"]:
             fail("ANALYSIS_INPUT_PENDING", "等待最新参考柱确认")
+        if "entry_buffer" in sample:
+            result["entry_buffer"] = sample["entry_buffer"]
         payload = {"price": sample["entry"], "sl": sample["initial_sl"]}
         if step.initial_stop_v1 or step.capture_fixed_sl:
             from .candle_stop import for_step
@@ -116,9 +152,11 @@ def review(db, acct, row, *, estimate=True):
         if at >= (spec.entry_deadline or spec.expires_at):
             fail("ENTRY_DEADLINE", "已超过入场期限")
         check_stop_account(acct,spec)
-        if uses_stop(spec):
+        if minimum := rule_format(spec):
             from .workflow_actions import require_capability
-            require_capability(db,minimum=8)
+            require_capability(db,minimum=minimum)
+        from .managed_exit import verify_plan_trends
+        verify_plan_trends(db, acct, spec, at)
         if kind in {"pending", "split", "signal"}:
             if kind == "signal":
                 from .entry_quality import review as quality_review
@@ -165,11 +203,6 @@ def review(db, acct, row, *, estimate=True):
                 if trigger := step.condition.managed_exit:
                     result["steps"].append(dict(step_id=step.id, module=step.module, state="deferred",
                         trigger_kind=step.condition.kind, exit_condition=trigger.model_dump(exclude_none=True)))
-                    if (trigger.protection and trigger.protection.once_at == 1 and not trigger.protection.offset
-                            and trigger.protection.atr and Decimal(trigger.protection.atr)==Decimal("0.3")
-                            and first.condition.capture.protect_fill
-                            and first.condition.capture.timeframe==trigger.candle.timeframe):
-                        fail("DUPLICATE_PROTECTION","成交柱一次保护已在入场规则启用")
                 if (step.intent.position_step != first.id or step.intent.symbol != first.intent.symbol
                         or step.intent.rule_version != first.intent.rule_version or step.intent.price is not None
                         or step.intent.protection_policy != "bounded_risk_v1"
@@ -301,9 +334,9 @@ def approve(db, acct, q):
         from .workflow_actions import record
         record(db,row,replaced=row.approved_version,add=None)
     check_stop_account(acct,spec)
-    if uses_stop(spec):
+    if minimum := rule_format(spec):
         from .workflow_actions import require_format
-        require_format(db,8)
+        require_format(db, minimum)
     signal = spec.steps[0].condition.signal
     if signal and (signal.offset_atr_period is not None or (signal.reference and signal.reference.evidence)):
         from .workflow_actions import require_format

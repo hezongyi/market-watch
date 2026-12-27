@@ -518,3 +518,340 @@ def test_sma_replay_rejects_gaps_and_counts_strict_crossings():
     assert compare(bars,lambda left,right: False)["latest_ready"]
     bars[2]["complete"]=False
     assert compare(bars,lambda left,right: False)["incomplete"]==2
+
+
+@pytest.mark.parametrize("frame", ["H1","M1"])
+def test_short_frame_scoped_to_once_only(frame):
+    from types import SimpleNamespace as NS
+
+    from alerts.trading.entry_preparation import check_stop_account, rule_format
+    from alerts.trading.schemas import ManagedExitTrigger
+    candle=dict(timeframe=frame,calendar="ny17",revision_id="r",composite_id="c")
+    base=dict(mode="candle",start="immediate",atr="0.3")
+    with pytest.raises(ValueError):
+        ManagedExitTrigger(candle=candle,protection=base)
+    with pytest.raises(ValueError):
+        ManagedExitTrigger(candle=candle,boundary=dict(basis="trend",direction="above",confirmation="cross"))
+    guard=ManagedExitTrigger(candle=candle,protection=dict(base,once_at=1))
+    condition=NS(capture=None,managed_exit=guard,scale=None)
+    step=NS(condition=condition,initial_stop_v1=None,capture_fixed_sl=None,intent=NS(position_step="entry"))
+    spec=NS(steps=[step])
+    assert rule_format(spec)==9
+    check_stop_account(NS(identity={"environment":"demo"}),spec)
+    if frame=="M1":
+        with pytest.raises(CapabilityError):
+            check_stop_account(NS(identity={"environment":"live"}),spec)
+    with pytest.raises(CapabilityError) as err:
+        check_stop_account(NS(identity={"environment":"demo"}),NS(steps=[step,step]))
+    assert err.value.code=="DUPLICATE_PROTECTION"
+
+
+@pytest.mark.parametrize("order_type,stop,expected", [
+    ("sell","1.10300","1.10131"),("buy","1.09600","1.09869"),
+    ("sell","1.10131",None),("buy","1.09900",None)])
+def test_once_uses_original_m1_after_two_new_closes(database,account_id,monkeypatch,order_type,stop,expected):
+    from types import SimpleNamespace as NS
+
+    from alerts.trading import inputs, managed_exit, protection
+    from alerts.trading import models as m
+    from alerts.trading.schemas import Condition
+    from sqlalchemy import select
+
+    end=1_800_000_000_000
+    start=end-60_000
+    at=end+123_000
+    source=dict(composite_id="eur",revision_id="v1",calendar="ny17")
+    c=Condition(kind="protection_v1",source="managed_exit_v1",market=dict(source,history_version_id="h"),managed_exit=dict(
+        candle=dict(source,timeframe="M1"),protection=dict(mode="candle",atr="0.3",once_at=1)))
+    step=NS(id="protect",condition=c,intent=NS(symbol="EURUSD"),rule_id="guard")
+    bar=dict(start=start,end=end,high="1.10100",low="1.09900",source_confirmed=True,complete=True)
+    monkeypatch.setattr(managed_exit,"scheduled_bars",lambda db,src,a,b: (
+        (t,t+60000) for t in range(a-a%60000,b-59999,60000)))
+    def candles(db,src,symbol,now,count,*,before=None):
+        assert before==end and now==at
+        return [bar]
+    monkeypatch.setattr(managed_exit,"candles",candles)
+    monkeypatch.setattr(inputs,"candle_capture_bar",lambda *a,**kw:dict(bar=bar,atr="0.00101"))
+    with database.begin() as db:
+        acct=service.account(db,account_id)
+        plan=m.Plan(account_id=acct.id,state="active",version=1,approved_version=1)
+        db.add(plan)
+        db.flush()
+        db.add(m.Revision(account_id=acct.id,plan_id=plan.id,version=1,approved_at=start-1000,spec={},digest="v1"))
+        db.flush()
+        pos=NS(id="logical",ticket="35",anchor=dict(SHORT,order_type=order_type,sl=stop,filled_at_utc=start))
+        order=dict(pos.anchor,tp="1.14000",ticket="35")
+        def check(when):
+            return protection.candidate(db,acct,plan,step,pos,order,RULE,"signal",when)
+        assert not check(end-1)
+        target=check(at)
+        if expected:
+            assert target["stop"]==expected
+            assert check(at+1)==target
+            order.update(ticket="36", sl="1.10200" if order_type=="sell" else "1.09700")
+            new = check(at+2)
+            assert new["ticket"]=="36" and new["previous_sl"]==order["sl"] and new["stop"]==expected
+        else:
+            assert not target and not check(at+1800000)
+        proof=db.scalar(select(m.Event).where(m.Event.kind=="protection_frozen")).payload
+        assert proof["bar_end"]==end and proof["ticket"]=="35" and proof["once_at"]==1
+        assert proof["low"]=="1.09900" and proof["high"]=="1.10100" and proof["atr_period"]==14
+        assert proof["atr_multiplier"]=="0.3" and proof["side"]==order_type
+
+
+def test_ambiguous_or_conflicting_fill_times_block_once():
+    from types import SimpleNamespace as NS
+
+    from alerts.trading.protection import nth_close
+
+    for tz,anchor in [
+            (None,dict(open_time="2026.12.07 10:00:00")),
+            ("America/New_York",dict(open_time="2026.11.01 01:15:00")),
+            ("America/New_York",dict(open_time="2026.03.08 02:15:00")),
+            ("UTC",dict(open_time="2026.12.07 10:00:03",filled_at_utc=1_700_000_000_000))]:
+        with pytest.raises(CapabilityError) as exc:
+            nth_close(None,NS(identity={"archive_timezone":tz} if tz else {}),None,anchor,1,1_800_000_000_000)
+        assert exc.value.code=="FILL_TIME_UNKNOWN"
+
+
+@pytest.mark.parametrize("outcome", [
+    "preserved", "confirmed", "expired", "rejected", "unknown", "delayed_snapshot",
+    "distance", "missed", "frozen_transfer", "distance_expired", "frozen_missed",
+    "both_ready", "only_wider",
+])
+def test_guard_settlement_survives_handoff_and_restart(database, account_id, monkeypatch, tmp_path, outcome):
+    """Actual dispatcher, terminal receipt and snapshot, with a deterministic closed candle."""
+    from alerts import history_retention
+    from alerts.storage import now_ms
+    from alerts.trading import inputs, managed_exit, positions, protection, schemas
+    from alerts.trading import models as m
+    from sqlalchemy import select
+    from test_trading_handoff import prepare, transfer_spec
+
+    from adapters.mt4.agent.mock import MockTerminal
+
+    keep = outcome == "preserved"
+    source = dict(composite_id="eur", revision_id="rev", calendar="utc0")
+    frame = dict(source, timeframe="H1")
+    end = now_ms() - 1000
+    bar = dict(start=end-3600000, end=end, high="1.10300" if keep else "1.10100",
+               low="1.09700", source_confirmed=True, complete=True)
+    closed = False
+
+    def bind(db, acct, spec, **kwargs):
+        for step in spec["steps"]:
+            step["condition"]["market"] = dict(source, history_version_id="history")
+
+    def scheduled(db, candle, left, right):
+        if closed and outcome == "missed" and candle.timeframe == "H1":
+            yield bar["start"] - 1800000, end - 1800000
+        elif closed and left < end <= right:
+            yield bar["start"], end
+
+    monkeypatch.setattr(history_retention, "lock_reference_values", lambda *a, **k: None)
+    monkeypatch.setattr(market_basis, "bind_levels", bind)
+    monkeypatch.setattr(service, "check_terminal", lambda *a: None)
+    monkeypatch.setattr(managed_exit, "scheduled_bars", scheduled)
+    monkeypatch.setattr(market_basis, "reference_quote", lambda db, acct, sym, binding, at: acct.snapshot["quotes"][sym])
+    monkeypatch.setattr(managed_exit, "candles", lambda *a, **k:[bar])
+    monkeypatch.setattr(inputs, "candle_capture_bar", lambda *a, **k:dict(bar=bar, atr="0.00101"))
+    steps = [dict(id="guard", module="protection", condition=dict(kind="protection_v1", source="managed_exit_v1",
+                  managed_exit=dict(candle=frame, protection=dict(mode="candle", once_at=1, atr="0.3"))),
+                  intent=action("p0", action="modify", sl_policy="confirmed_trail_v1"))]
+    if outcome in {"missed", "both_ready", "only_wider"}:
+        from copy import deepcopy
+
+        sibling = deepcopy(steps[0])
+        sibling["id"] = "other"
+        sibling["condition"]["managed_exit"]["candle"]["timeframe"] = "H4"
+        if outcome != "missed":
+            sibling["condition"]["managed_exit"]["protection"]["atr"] = "0.5"
+        steps.append(sibling)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        from alerts import runtime_health
+        from alerts.storage import Preference
+        from alerts.trading.workflow_actions import require_capability
+
+        role = db.get(Preference, runtime_health.key("trading_management"))
+        role.value = {**role.value, "watermark": {"workflow": 8}}
+        with pytest.raises(CapabilityError) as exc:
+            require_capability(db, minimum=9)
+        assert exc.value.code == "CLIENT_UPDATE_REQUIRED"
+        role.value = {**role.value, "watermark": {"workflow": 9}}
+        from datetime import UTC
+
+        from alerts.trading import monthly
+        monkeypatch.setattr(monthly, "zone", lambda account:UTC)
+        initial, target = install(db, acct, [position("10", "0.30", tp="1.04000")], steps)
+        revision = db.get(m.Revision, (target.plan_id, 1))
+        revision.approved_at = bar["start"]
+        step = schemas.PlanSpec.model_validate(revision.spec).steps[0]
+        logical = db.scalar(select(m.Position.id))
+        closed = True
+        quote(acct, "1.10133" if outcome in {"frozen_transfer", "frozen_missed"} else "1.09800")
+        management.tick(db, acct)
+        if outcome == "missed":
+            plan = db.get(m.Plan, target.plan_id)
+            assert plan.state == "active"
+            fact = db.get(m.ConditionState, (plan.id, 1, "guard")).evidence
+            assert fact["consumed"] and not fact["confirmed"] and fact["status"]=="needs_review"
+            assert fact["reason"]=="EXIT_WINDOW_MISSED"
+            assert protection.settled_once(db, acct, step, logical)["state"] == "expired"
+            view = service.plan_view(db,plan)
+            assert [r["state"] for r in view["rules"] if r["step_id"]=="guard"] == ["expired"]
+            assert sum(e["kind"]=="protection_missed" for e in view["timeline"]) == 1
+            assert bridge.dispatch(db, acct, 1)["payload"]["sl"]=="1.10131"
+            return
+        if outcome in {"frozen_transfer", "frozen_missed"}:
+            assert not db.scalar(select(m.Command))
+            if outcome == "frozen_missed":
+                from alerts.trading import domain
+                plan = db.get(m.Plan, target.plan_id)
+                pos = db.get(m.Position, logical)
+                identity = domain.digest([step.rule_id, logical])
+                for when in (end+1800000, end+1801000):
+                    assert not protection.candidate(db,acct,plan,step,pos,acct.snapshot["orders"][0],RULE,identity,when)
+                assert protection.settled_once(db,acct,step,logical)["state"]=="expired"
+                assert len(list(db.scalars(select(m.Event).where(m.Event.kind=="protection_missed")))) == 1
+                return
+            order, = positions.list_positions(db, acct, schemas.PositionQuery(account_id=acct.id))["items"]
+            other = transfer_spec(order)
+            other["steps"] = [{**steps[0], "id":"alias", "intent":dict(steps[0]["intent"],position_step="p1")}]
+            replacement = prepare(db,acct,other)
+            service.apply_plan(db,acct,replacement)
+            quote(acct,"1.09800")
+            management.tick(db,acct)
+            assert bridge.dispatch(db,acct,1)["payload"]["sl"] == "1.10131"
+            assert len(list(db.scalars(select(m.Event).where(m.Event.kind=="protection_frozen")))) == 1
+            return
+        if outcome in {"distance", "distance_expired", "both_ready", "only_wider"}:
+            from alerts.trading.commands import blocking
+
+            queued = db.scalar(select(m.Command))
+            quote(acct,"1.10133")
+            assert not bridge.dispatch(db, acct, 1)
+            assert queued.state == "accepted" and queued.generation is None
+            assert queued.expires_at == min(end+1800000, revision.spec["expires_at"])
+            assert queued.expires_at > now_ms()+30000
+            assert not blocking(db, acct.id, include_waiting_entries=False)
+            assert blocking(db, acct.id) == queued.id
+            assert not bridge.dispatch(db, acct, 1)
+            if outcome in {"both_ready", "only_wider"}:
+                # H1 is locally too close; H4 can be registered. H1 may
+                # become eligible again just before final dispatch.
+                monkeypatch.setattr(management, "now_ms", lambda: end+8000)
+                management.tick(db,acct)
+                assert len(list(db.scalars(select(m.Command))))==2
+                if outcome == "both_ready":
+                    quote(acct,"1.09800")
+                write = bridge.dispatch(db,acct,1)
+                assert write["payload"]["sl"] == ("1.10131" if outcome=="both_ready" else "1.10151")
+                assert not bridge.dispatch(db,acct,1)
+                term = MockTerminal(tmp_path/"race.db", initial)
+                try:
+                    receipt = term.execute(write)
+                    assert receipt["state"] == "succeeded"
+                    bridge.receipt(db, acct, 1, schemas.Receipt.model_validate(receipt))
+                    assert not bridge.dispatch(db,acct,1)
+                    assert len(list(db.scalars(select(m.Command).where(m.Command.state=="accepted"))))==1
+                    snap = term.snapshot()
+                    snap["sequence"] = acct.sequence+1
+                    bridge.sync(db,acct,1,schemas.Snapshot.model_validate(snap))
+                    quote(acct,"1.09800")
+                    after = bridge.dispatch(db,acct,1)
+                    if outcome=="both_ready":
+                        assert not after
+                        assert not list(db.scalars(select(m.Command).where(m.Command.state=="rejected")))
+                        assert all(r["state"]=="completed" for r in service.plan_view(db,db.get(m.Plan,target.plan_id))["rules"])
+                    else:
+                        assert after and after["command_id"]==queued.id and after["payload"]["sl"]=="1.10131"
+                        second = term.execute(after)
+                        assert second["state"]=="succeeded"
+                        assert second["evidence"]["order"]["tp"]=="1.04000"
+                    assert not bridge.dispatch(db,acct,1)
+                finally:
+                    term.close()
+                return
+            if outcome == "distance_expired":
+                monkeypatch.setattr(bridge,"now_ms",lambda: end+1800000)
+                bridge.expire_commands(db,acct)
+                assert queued.state=="expired" and queued.generation is None
+                assert db.get(m.ConditionState, (target.plan_id,1,"guard")).evidence["status"]=="needs_review"
+                assert protection.settled_once(db,acct,step,logical)["state"]=="expired"
+                return
+            quote(acct,"1.09800")
+        if outcome == "expired":
+            queued = db.scalar(select(m.Command))
+            assert queued.generation is None
+            queued.expires_at = now_ms() - 1
+        cmd = bridge.dispatch(db, acct, 1)
+        if outcome in {"rejected", "unknown"}:
+            bridge.receipt(db, acct, 1, schemas.Receipt(command_id=cmd["command_id"], state=outcome,
+                           evidence={"reason": "fixture"}))
+        if outcome == "unknown":
+            with pytest.raises(CapabilityError, match="尚未核实"):
+                protection.settled_once(db, acct, step, logical)
+            assert not bridge.dispatch(db, acct, 1)
+            return
+        if outcome in {"expired", "rejected"}:
+            result = protection.settled_once(db, acct, step, logical)
+            assert result["state"] == outcome
+            order, = positions.list_positions(db, acct, schemas.PositionQuery(account_id=acct.id))["items"]
+            other = transfer_spec(order)
+            replacement = prepare(db, acct, other)
+            service.apply_plan(db, acct, replacement)
+            assert len(list(db.scalars(select(m.Command)))) == 1
+            return
+        if keep:
+            assert cmd is None
+        else:
+            assert cmd and cmd["payload"]["sl"] == "1.10131"
+            if outcome == "distance":
+                assert cmd["command_id"] == queued.id
+                assert cmd["expires_at"] <= now_ms()+30000
+            with pytest.raises(CapabilityError, match="尚未核实"):
+                protection.settled_once(db, acct, step, logical)
+        assert not bridge.dispatch(db, acct, 1)
+
+    if not keep:
+        terminal = MockTerminal(tmp_path / "guard.db", initial)
+        receipt = terminal.execute(cmd)
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            bridge.receipt(db, acct, 1, schemas.Receipt.model_validate(receipt))
+            with pytest.raises(CapabilityError, match="尚未核实"):
+                protection.settled_once(db, acct, step, logical)
+            if outcome == "delayed_snapshot":
+                import time
+                time.sleep(0.002)
+                delayed = terminal.snapshot()
+                delayed["sequence"] = acct.sequence + 1
+                delayed["orders"][0]["sl"] = "1.10300"
+                bridge.sync(db, acct, 1, schemas.Snapshot.model_validate(delayed))
+                with pytest.raises(CapabilityError, match="尚未核实"):
+                    protection.settled_once(db, acct, step, logical)
+            snap = terminal.snapshot()
+            snap["sequence"] = acct.sequence + 1
+            bridge.sync(db, acct, 1, schemas.Snapshot.model_validate(snap))
+        terminal.close()
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        result = protection.settled_once(db, acct, step, logical)
+        assert result["state"] == "completed" and bool(result["command_id"]) != keep
+        assert acct.snapshot["orders"][0]["tp"] == "1.04000"
+        management.tick(db, acct)
+        assert not bridge.dispatch(db, acct, 1)
+        view = service.plan_view(db, db.get(m.Plan,target.plan_id))
+        assert view["rules"][0]["state"] == "completed"
+        order, = positions.list_positions(db, acct, schemas.PositionQuery(account_id=acct.id))["items"]
+        other = transfer_spec(order)
+        other["steps"] = [{**steps[0], "id":"alias", "intent":dict(steps[0]["intent"],position_step="p1")}]
+        next_plan = prepare(db, acct, other)
+        service.apply_plan(db, acct, next_plan)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        management.tick(db, acct)
+        assert not bridge.dispatch(db, acct, 1)
+        assert len(list(db.scalars(select(m.Command)))) == (0 if keep else 1)
+        assert db.get(m.ConditionState, (next_plan.plan_id,1,"alias")).evidence["consumed"]

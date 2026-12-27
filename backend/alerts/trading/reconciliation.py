@@ -157,17 +157,20 @@ def record_snapshot(db, acct, snapshot, *, check_protection=True):
             if costs and "fee_per_lot" in costs:
                 rates[ticket]=costs["fee_per_lot"]
         snapshot["opening_fee_rates"]=rates
-    protection, pending_modifies = {}, defaultdict(list)
+    protection, pending_modifies, latest = {}, defaultdict(list), {}
     for cmd in sorted(all_commands, key=lambda c: (c.updated_at, c.id)):
         result = cmd.result or {}
         order = result.get("remaining_order") or result.get("order") or {}
         if order.get("status") in {"position", "pending"}:
             protection[order["ticket"]] = order
+            latest[order["ticket"]] = cmd
         if order.get("status") == "pending" and cmd.payload["action"] == "modify":
             pending_modifies[order["ticket"]].append((order, cmd))
     in_flight = {
         payload.get("ticket") for payload in db.scalars(select(m.Command.payload).where(
             m.Command.account_id == acct.id, m.Command.state.in_(ACTIVE)))}
+    if check_protection:
+        _confirm_late_guards(db, acct, snapshot, latest, in_flight)
     conflicts = {}
     exposure = None
     prior_conflicts = acct.snapshot.get("protection_conflicts", {})
@@ -265,3 +268,26 @@ def record_snapshot(db, acct, snapshot, *, check_protection=True):
                       key=kind + ":" + digest(history_key(order)), plan_id=plan_id, command_id=cmd.id)
     if check_protection:
         snapshot["protection_conflicts"] = conflicts
+
+
+def _confirm_late_guards(db, acct, snap, latest, in_flight):
+    """An early snapshot can still show the old SL after a successful receipt."""
+    from .domain import order_hash
+    from .revisions import owner
+
+    for current in snap["orders"]:
+        ticket = current["ticket"]
+        cmd = latest.get(ticket)
+        if (ticket in in_flight or current["status"] != "position" or not cmd
+                or cmd.payload["action"] != "modify" or not cmd.step_id.startswith("trail_")
+                or snap["captured_at"] <= cmd.updated_at or cmd.result.get("snapshot_confirmed_at")
+                or not cmd.result.get("order") or order_hash(current) != order_hash(cmd.result["order"])):
+            continue
+        run = db.scalar(select(m.RuleRun).where(m.RuleRun.command_id == cmd.id, m.RuleRun.account_id == acct.id))
+        if not run or not run.evidence.get("once_at") or run.evidence.get("occurrence") != cmd.intent_hash:
+            continue
+        grant = owner(db, acct, run.position_id)
+        pos = db.get(m.Position, run.position_id)
+        if (grant and grant.plan_id == cmd.plan_id and grant.version == cmd.version
+                and grant.generation == run.generation and pos and pos.ticket == ticket):
+            cmd.result = {**cmd.result, "snapshot_confirmed_at": snap["captured_at"]}

@@ -189,7 +189,7 @@ def recheck_entry(db, acct, cmd, rev):
 
     spec = PlanSpec.model_validate(rev.spec)
     from .entry_preparation import check_stop_account
-    check_stop_account(acct,spec)
+    check_stop_account(acct, spec, admission=False)
     if spec.schema_version == 2:
         from .scale_engine import dispatch as dispatch_scale
         if dispatch_scale(db,acct,cmd,spec):
@@ -250,7 +250,11 @@ def recheck_entry(db, acct, cmd, rev):
                 fail("ENTRY_WINDOW_MISSED", "等待获批收盘信号")
             verify_source(db, acct, step, at, frozen)
             return
-        sample = capture_sample(step, contract(acct, step.intent), candle_capture_sample(db, step.condition.capture, at=at))
+        sample = candle_capture_sample(db, step.condition.capture, at=at)
+        if step.condition.capture.entry_offset_v1 and not evidence.get("frozen_trigger"):
+            from .entry_signal import check_capture_reference
+            check_capture_reference(prior, sample)
+        sample = capture_sample(step, contract(acct, step.intent), sample)
         side = step.intent.order_type.split("_")[0]
         from .entry_preparation import prepared
         preparation = prepared(db, db.get(m.Plan, cmd.plan_id))
@@ -333,6 +337,24 @@ def _publish_candidate(db, acct, plan, rev, registered, candidate):
     return new
 
 
+def _once_guard(db, cmd):
+    if cmd.generation is not None or not cmd.step_id.startswith("trail_") or cmd.payload["action"] != "modify":
+        return None
+    proof = db.scalar(select(m.RuleRun.evidence).where(m.RuleRun.command_id == cmd.id,
+                                                       m.RuleRun.account_id == cmd.account_id))
+    if proof and proof.get("once_at") and proof.get("occurrence") == cmd.intent_hash:
+        return proof
+    return None
+
+
+def _expire_queued(db, acct, cmd, at):
+    cmd.state, cmd.updated_at = "expired", at
+    if proof := _once_guard(db, cmd):
+        from .protection import mark_missed
+
+        mark_missed(db, acct, cmd.plan_id, cmd.version, proof["parent_step"], proof, command_id=cmd.id)
+
+
 def dispatch(db, acct, generation):
     fence(acct, generation)
     # A reconnect starts a new sequence. Do not evaluate queued orders using
@@ -342,13 +364,12 @@ def dispatch(db, acct, generation):
     if db.scalar(select(m.Command.id).where(m.Command.account_id == acct.id,
                        m.Command.state.in_({"unknown", "dispatched", "executing"}))):
         return None
-    from .coordination import next_command
+    from .coordination import GUARD_WAITS, next_command
     cmd = next_command(db, acct)
     if not cmd:
         return None
     if cmd.expires_at <= now_ms():
-        cmd.state = "expired"
-        cmd.updated_at = now_ms()
+        _expire_queued(db, acct, cmd, now_ms())
         return None
     plan = db.get(m.Plan, cmd.plan_id)
     from .entry_preparation import WAITABLE, prepared
@@ -375,6 +396,10 @@ def dispatch(db, acct, generation):
         if rev.spec.get("schema_version") == 2:
             from .revisions import verify_run
             verify_run(db, acct, cmd)
+            if proof := _once_guard(db, cmd):
+                from .protection import revalidate_guard
+                if not revalidate_guard(db, acct, cmd, proof, now_ms()):
+                    return None
         elif cmd.payload.get("ticket"):
             from .manual import check_approval
             from .schemas import PlanSpec
@@ -402,6 +427,16 @@ def dispatch(db, acct, generation):
             cmd.expires_at=dispatch_limit(db,acct,cmd,rev,now_ms())
     except CapabilityError as error:
         cmd = registered
+        if error.code in GUARD_WAITS and (
+                proof := _once_guard(db, cmd)):
+            # Keep the single unsent reservation. Only a local precondition
+            # may wait; a sent, unknown or broker-rejected command never retries.
+            if (cmd.result or {}).get("waiting_guard") != error.code:
+                cmd.result = {"waiting_guard": error.code}
+                event(db, acct, "protection_waiting", {"reason": error.code, "step_id": proof["parent_step"],
+                      "ticket": cmd.payload["ticket"]}, command_id=cmd.id, plan_id=cmd.plan_id,
+                      key=f"guard-wait:{cmd.id}:{error.code}")
+            return None
         if preparation and error.code == "OPENING_ENDED":
             from .opening_execution import finish
             from .schemas import PlanSpec
@@ -442,10 +477,12 @@ def dispatch(db, acct, generation):
                          price=opening["price"], limit=opening["limit"], boundary=opening["boundary"])
     dispatched_at = now_ms()
     if dispatched_at >= cmd.expires_at:
-        registered.state, registered.updated_at = "expired", dispatched_at
+        _expire_queued(db, acct, registered, dispatched_at)
         return None
-    if preparation:
+    if preparation or _once_guard(db, cmd):
         cmd.expires_at = min(cmd.expires_at, dispatched_at + 30_000)
+    if (cmd.result or {}).get("waiting_guard"):
+        cmd.result = None
     if cmd is not registered:
         try:
             cmd = _publish_candidate(db, acct, plan, rev, registered, cmd)
@@ -670,6 +707,8 @@ def receipt(db, acct, generation, body):
 def expire_commands(db, acct):
     for cmd in db.scalars(select(m.Command).where(m.Command.account_id == acct.id,
                                m.Command.state.in_(ACTIVE - {"unknown"}), m.Command.expires_at <= now_ms())):
-        cmd.state = "expired" if cmd.state == "accepted" else "unknown"
-        cmd.updated_at = now_ms()
+        if cmd.state == "accepted":
+            _expire_queued(db, acct, cmd, now_ms())
+        else:
+            cmd.state, cmd.updated_at = "unknown", now_ms()
         event(db, acct, "command_" + cmd.state, {"reason": "deadline"}, command_id=cmd.id, plan_id=cmd.plan_id)

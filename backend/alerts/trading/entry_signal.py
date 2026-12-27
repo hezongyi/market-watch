@@ -22,13 +22,18 @@ def threshold(base, direction, rule, *, atr=None, multiplier=None):
     return result
 
 
-def capture_levels(bar, atr, side, rule):
+def capture_levels(bar, atr, side, rule, *, offset=None, offset_atr=None):
     if (bar.get("source_confirmed") is not True or not bar.get("complete")
             or bar.get("session_conflict") or Decimal(str(bar["low"])) > Decimal(str(bar["high"]))):
         fail("ANALYSIS_INPUT_PENDING", "等待参考柱确认")
     high = threshold(str(bar["high"]), "above", rule, atr=atr, multiplier="0.3")
     low = threshold(str(bar["low"]), "below", rule, atr=atr, multiplier="0.3")
     entry, stop = (high, low) if side == "buy" else (low, high)
+    # Keep the legacy protective stop independent from the entry distance.
+    if offset is not None:
+        buy = side == "buy"
+        entry = threshold(str(bar["high" if buy else "low"]), "above" if buy else "below", rule,
+                          atr=offset_atr if offset.period != 14 else atr, multiplier=offset.multiplier)
     return {"entry": entry, "initial_sl": stop}
 
 
@@ -199,6 +204,9 @@ def bind(db, acct, step, body, at, plan_id=None):
         fail("SOURCE_BINDING_CHANGED", "自建行情版本不匹配")
     source = source.model_copy(update={"history_version_id": history, "mapping_id": mapping})
     body["condition"]["signal"] = source.model_dump(exclude={"reference","quality"})
+    if source.points:
+        from .managed_exit import check_trend_grid
+        check_trend_grid(source.points, Decimal(contract(acct,step.intent)["tick_size"]))
     policy = grant(db,acct,plan_id,step,at)
     if policy:
         level,stamp=bind_policy(db,source,symbol,at,policy,plan_id)
@@ -368,11 +376,77 @@ def verify_source(db, acct, step, at, signal=None):
     return {"source_bid": bid, "broker_bid": quote["bid"], "observed_at": sample["observed_at"]}
 
 
+def capture_offset_sample(db, source, sample, at):
+    """Bind optional ATR to the exact reference candle, never to the signal candle."""
+    from .inputs import candle_capture_bar
+    opt = getattr(source, "entry_offset_v1", None)
+    if not opt or not opt.enabled or opt.period == 14:
+        return {}
+    bar = sample["bar"]
+    extra = candle_capture_bar(db, source, bar["start"], at=at, atr_period=opt.period)
+    if (any(extra.get(k) != sample.get(k) for k in ("history_revision", "revision_id", "history_version_id"))
+            or any(extra["bar"].get(k) != bar.get(k) for k in
+                   ("start", "end", "open", "high", "low", "close", "complete", "source_confirmed", "session_conflict"))):
+        fail("SOURCE_BINDING_CHANGED", "回撤偏移与参考柱不一致")
+    return {"offset_atr": extra["atr"], "offset_evidence": offset_evidence(extra, opt.period)}
+
+
+def verify_capture_offset(db, source, current, prior, at):
+    if getattr(source, "entry_offset_v1", None):
+        check_capture_reference(prior, {**current, **capture_offset_sample(db, source, current, at)})
+
+
+def check_capture_reference(prior, sample):
+    """Recheck the same confirmed candle even if price, SL and ATR did not move."""
+    from decimal import InvalidOperation
+
+    def reference(s):
+        bar = s.get("reference_bar") or s["bar"]
+        if (not bar.get("complete") or not bar.get("source_confirmed") or bar.get("session_conflict")
+                or bar["end"] <= bar["start"]):
+            fail("SOURCE_BINDING_CHANGED", "原回撤参考柱已失去确认")
+        return (s["revision_id"], s.get("history_version_id"), s["history_revision"],
+                bar["start"], bar["end"], Decimal(s.get("atr14") or s["atr"]),
+                Decimal(str(bar["open"])) if "open" in bar else None,
+                *(Decimal(str(bar[k])) for k in ("high", "low", "close")))
+
+    try:
+        if reference(prior) != reference(sample):
+            fail("SOURCE_BINDING_CHANGED", "同一回撤参考柱已修订")
+        check_capture_evidence(prior, sample)
+    except (InvalidOperation, KeyError, TypeError):
+        fail("SOURCE_BINDING_CHANGED", "回撤参考依据不完整")
+
+
+def check_capture_evidence(prior, sample):
+    # New runs may include later bars without revising the approved sample.
+    old, new = prior.get("offset_evidence"), sample.get("offset_evidence")
+    if old is None and new is None:
+        return
+    if (not old or not new or not prior.get("offset_atr") or not sample.get("offset_atr")
+            or Decimal(prior["offset_atr"]) != Decimal(sample["offset_atr"])
+            or any(old.get(k) != new[k] for k in ("algorithm","period","end","candle_digest"))):
+        fail("SOURCE_BINDING_CHANGED", "回撤入场偏移依据已变化")
+
+
+def entry_buffer(source, sample, side, rule, entry):
+    opt = getattr(source, "entry_offset_v1", None)
+    if opt is None:
+        return {}
+    bar = sample.get("reference_bar") or sample["bar"]
+    atr = (sample.get("atr14") or sample.get("atr")) if opt.period == 14 else sample.get("offset_atr")
+    return {"entry_buffer": dict(**opt.model_dump(), reference_start=bar["start"], reference_end=bar["end"],
+        base=bar["high" if side=="buy" else "low"], side=side, threshold=entry, tick=rule["tick_size"],
+        atr=atr, evidence=sample.get("offset_evidence"))}
+
+
 def capture_sample(step, rule, sample):
     if step.intent.entry_policy != "candle_capture_v2":
         return sample
     side = step.intent.order_type.split("_")[0]
-    return {**sample, **capture_levels(sample["reference_bar"], sample["atr14"], side, rule)}
+    levels = capture_levels(sample["reference_bar"], sample["atr14"], side, rule,
+            offset=getattr(step.condition.capture, "entry_offset_v1", None), offset_atr=sample.get("offset_atr"))
+    return {**sample, **levels, **entry_buffer(step.condition.capture,sample,side,rule,levels["entry"])}
 
 
 def observe_capture_close(db, acct, plan, spec, step, started, at, state):
@@ -395,7 +469,14 @@ def observe_capture_close(db, acct, plan, spec, step, started, at, state):
             if not recent:
                 fail("ANALYSIS_INPUT_PENDING", "等待前一根已确认柱")
             prior = candle_capture_bar(db, source, recent[-1][0], at=at)
-        levels = capture_levels(prior["bar"], prior["atr"], side, rule)
+        if state.get("reference") and getattr(source, "entry_offset_v1", None):
+            # The previous signal bar has now become the threshold reference.
+            current = candle_capture_bar(db, source, prior["bar"]["start"], at=at)
+            check_capture_reference(prior, current)
+        prior = {**prior, **capture_offset_sample(db, source, prior, at)}
+        levels = capture_levels(prior["bar"], prior["atr"], side, rule,
+                                offset=getattr(source, "entry_offset_v1", None), offset_atr=prior.get("offset_atr"))
+        levels.update(entry_buffer(source,prior,side,rule,levels["entry"]))
         sample = candle_capture_bar(db, source, left, at=at)
         signal = freeze(sample["bar"], levels["entry"], direction, sample["atr"],
                         started=started, cutoff=spec.entry_deadline, window_ms=300000)
@@ -406,7 +487,7 @@ def observe_capture_close(db, acct, plan, spec, step, started, at, state):
         from .market_decisions import close_result
         close_result(db, acct, plan, step, source, at, min(spec.entry_deadline, end + 300000),
                      sample, levels["entry"], signal, reference_start=prior["bar"]["start"],
-                     initial_sl=levels["initial_sl"])
+                     initial_sl=levels["initial_sl"], **entry_buffer(source,prior,side,rule,levels["entry"]))
         state.update(cursor=end, reference=sample)
         if signal:
             signal.update(history_revision=sample["history_revision"], revision_id=source.revision_id,
@@ -479,7 +560,10 @@ def summary(spec):
     basis = "capture" if capture else source.get("basis", "price")
     close = capture.get("trigger") == "close" if capture else bool(signal and kind in {"buy", "sell"})
     if capture:
-        level = "前高 + 0.3 ATR14" if side == "buy" else "前低 − 0.3 ATR14"
+        opt = capture.get("entry_offset_v1") or dict(enabled=True, multiplier="0.3", period=14)
+        level = "前高" if side == "buy" else "前低"
+        if opt["enabled"]:
+            level += (" + " if side=="buy" else " − ") + f"{opt['multiplier']} ATR{opt['period']}"
         trigger = ("收盘高于" if side == "buy" else "收盘低于") if close else "滚动挂单"
     elif close:
         above = signal["direction"] == "above"
@@ -523,6 +607,7 @@ def verify_capture_reference(db, source, signal, at):
     reference = signal["source"]
     bar = reference["bar"]
     current = candle_capture_bar(db, source, bar["start"], at=at)
+    verify_capture_offset(db, source, current, reference, at)
     if (current["history_revision"] != reference["history_revision"]
             or Decimal(current["atr"]) != Decimal(reference["atr"])
             or any(Decimal(str(current["bar"][k])) != Decimal(str(bar[k])) for k in ("low", "high"))):

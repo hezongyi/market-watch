@@ -4,7 +4,12 @@ from decimal import Decimal
 
 from sqlalchemy import select
 
+from ..capabilities.context import CapabilityError
+from ..storage import now_ms
 from . import models as m
+from .domain import check_intent
+
+GUARD_WAITS = {"DEPENDENCY_PENDING", "PROTECTION_DISTANCE", "QUOTE_STALE", "SPREAD_LIMIT", "NOT_READY"}
 
 
 def tier(action, *, group=False, flatten=False, tighten=False, add=False, reprice=False):
@@ -46,8 +51,25 @@ def next_command(db, acct):
         .where(m.Command.account_id == acct.id, m.Command.state == "accepted")
     )
     orders = {o["ticket"]: o for o in acct.snapshot.get("orders", [])}
-    pair = min(rows, key=lambda item: priority(item[0], orders, item[1]), default=None)
-    return pair[0] if pair else None
+    queue = sorted(rows, key=lambda item: priority(item[0], orders, item[1]))
+    if not queue:
+        return None
+    if len(queue) == 1:
+        return queue[0][0]
+    at = now_ms()
+    for cmd, _ in queue:
+        if not (cmd.result or {}).get("waiting_guard") or cmd.generation is not None or at >= cmd.expires_at:
+            return cmd
+        # Use the current market, not the last preflight status, to arbitrate
+        # competing stops. Dispatch still validates ownership and all limits.
+        revision = db.get(m.Revision, (cmd.plan_id, cmd.version))
+        try:
+            check_intent(acct, cmd.payload, at, risk_limit=revision.spec["max_account_risk_usd"])
+        except CapabilityError as error:
+            if error.code in GUARD_WAITS:
+                continue
+        return cmd
+    return None
 
 
 def pending_risk(db, acct, plan):

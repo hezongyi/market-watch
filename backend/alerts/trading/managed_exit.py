@@ -69,6 +69,83 @@ def trend_price(bars, points):
     return line_value(line, len(bars) - 1)
 
 
+def check_trend_grid(points, tick):
+    if (tick <= 0 or len(points) != 2 or points[0].start >= points[1].start
+            or any(Decimal(p.price) <= 0 or Decimal(p.price) % tick for p in points)):
+        fail("DRAWING_BINDING_CHANGED", "请按合约最小变动价位选择两个先后有序的锚点")
+
+
+def trend_window(db, source, bars, points, at):
+    """Count actual confirmed bars. Only consult the calendar for holes."""
+    rows = [b for b in bars if b["start"] >= points[0].start]
+    if len(rows)<2 or rows[0]["start"]!=points[0].start:
+        fail("DRAWING_BINDING_CHANGED", "趋势线起点已不在确认行情中")
+    if (any(not b.get("complete") or not b.get("source_confirmed") or b.get("session_conflict")
+            or b.get("time_closed") is False or b["end"] > at or b["end"] <= b["start"] for b in rows)
+            or any(a["end"] > b["start"] or (a["end"] < b["start"]
+                   and next(scheduled_bars(db,source,a["end"],b["start"]),None))
+                   for a,b in zip(rows,rows[1:]))):
+        fail("ANALYSIS_INPUT_PENDING", "趋势线区间有缺失、冲突或未确认的交易柱")
+    latest_complete_bar(db, source, rows, at)
+    value = trend_price(rows, points)
+    if value is None or value <= 0:
+        fail("DRAWING_BINDING_CHANGED", "最新收盘线值须大于零")
+    return rows, value
+
+
+def verify_plan_trends(db, acct, spec, at):
+    """Recheck draft anchors at review and again at approval against current data."""
+    from .order_target import contract
+
+    cache = set()
+    for step in spec.steps:
+        signal = step.condition.signal
+        guard = step.condition.managed_exit
+        if signal and signal.points and not signal.quality:
+            source, points = signal, signal.points
+        elif guard and guard.points:
+            source, points = guard.candle, guard.points
+        else:
+            # Grants with a quality policy use entry_quality.review instead.
+            continue
+        tick = Decimal(contract(acct, step.intent)["tick_size"])
+        key = (source.composite_id, source.revision_id, source.calendar, source.timeframe,
+               step.intent.symbol, tick, tuple((p.start, p.field, p.price) for p in points))
+        if key not in cache:
+            check_trend_grid(points, tick)
+            bars = candles_covering(db, source, step.intent.symbol, at, points[0].start)
+            trend_window(db, source, bars, points, at)
+            cache.add(key)
+
+
+def preview_trend(db, acct, q, at):
+    """Read-only validation for the four editors. No order, draft or subscription."""
+    from .market_basis import sources
+
+    rule = next((r for r in acct.snapshot.get("instruments", []) if r["symbol"] == q.symbol), None)
+    if not rule or Decimal(rule["tick_size"]) != Decimal(q.tick):
+        fail("INSTRUMENT_CHANGED","合约精度已变化，请重新核对")
+    if q.module != "entry" and q.timeframe not in ("H4","D1"):
+        fail("UNSUPPORTED_RULE","此规则只支持 H4 和 D1")
+    if q.timeframe == "M1" and acct.identity.get("environment") != "demo":
+        fail("DEMO_POLICY","M1 仅支持模拟账户")
+    check_trend_grid(q.points, Decimal(q.tick))
+    source = sources(db,acct,{q.symbol}).get(q.symbol)
+    if (not source or q.composite_id.startswith("mt4-btc:") or
+            any(source[k] != getattr(q,k) for k in ("composite_id","revision_id","calendar"))):
+        fail("SOURCE_BINDING_CHANGED","行情来源或修订已变化，请重新核对")
+    bars = candles_covering(db,q,q.symbol,at,q.points[0].start)
+    rows, value = trend_window(db,q,bars,q.points,at)
+    if len(rows) != q.count or rows[-1]["start"] != q.latest:
+        fail("DRAWING_BINDING_CHANGED","已确认柱已变化，请刷新后重新核对")
+    by_time = {b["start"]: b for b in rows}
+    for p, prices in zip(q.points, q.ohlc, strict=True):
+        if any(Decimal(str(by_time[p.start][k])) != Decimal(v)
+               for k,v in zip(("open","high","low","close"),prices,strict=True)):
+            fail("DRAWING_BINDING_CHANGED","锚点行情已修订，请重新选择")
+    return dict(value=format(value,"f"),latest=q.latest,count=q.count,revision_id=q.revision_id,timeframe=q.timeframe)
+
+
 def scheduled_bars(db, source, start, end):
     from ..calendar_profile import closures_from
     from ..composite_series import period
@@ -424,7 +501,8 @@ def submit_trail(db, acct, plan, spec, step, evidence, at):
         cmd = register(db, acct, plan, spec, step.model_copy(update={"intent": intent, "rule_id": occurrence[:36]}),
                        resolve_position(db, acct, plan.id, plan.approved_version, intent), at=at,
                        request_id=key, command_step="trail_" + occurrence[:32], intent_hash=occurrence,
-                       deadline=spec.bounded(evidence["execution_deadline"]), evidence=evidence)
+                       deadline=spec.bounded(evidence["execution_deadline"]), evidence=evidence,
+                       wait_before_send=bool(evidence.get("once_at")))
     except CapabilityError as error:
         if error.code not in {"PROTECTION_DISTANCE", "ALREADY_PROTECTED"}:
             raise

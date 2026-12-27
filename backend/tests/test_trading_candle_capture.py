@@ -491,7 +491,7 @@ def test_approved_capture_enqueues_one_broker_stop_with_computed_risk_size(captu
             "protection_revision": "breakout-v1",
             "breakout_bar": {"start": current_sample[0]["current_bar_start"],
                              "end": current_sample[0]["current_bar_end"],
-                             "high": "1.092000", "source_confirmed": True},
+                             "high": "1.092000", "low": "1.087000", "source_confirmed": True},
         }
         assert db.query(m.Command).count() == 5
 
@@ -768,7 +768,53 @@ def test_independent_stop(capture_setup,monkeypatch,side,trigger,stop):
     assert Decimal(frame["payload"]["sl"])==Decimal("1.08500" if side=="buy" else "1.11500")
 
 
-def capture_order(capture_setup, monkeypatch, side, trigger, protect_fill, add=None, *, workflow=False,stop=None):
+@pytest.mark.parametrize("side",["buy","sell"])
+@pytest.mark.parametrize("trigger",["intrabar","close"])
+@pytest.mark.parametrize("offset", [dict(enabled=False),dict(enabled=True,period=14,multiplier="0.3"),
+                                    dict(enabled=True,period=20,multiplier="0.5")])
+def test_offset_command_and_evidence(capture_setup,monkeypatch,side,trigger,offset):
+    db, *_ = capture_setup
+    plan, frame, _ = capture_order(capture_setup,monkeypatch,side,trigger,False,stop="fixed",offset=offset)
+    history = service.plan_view(db, plan)["timeline"]
+    proof, = [item["payload"]["entry_buffer"] for item in history if item["kind"]=="command_accepted"]
+    assert proof["side"]==side and proof["enabled"]==offset["enabled"]
+    if offset.get("period")==20:
+        assert proof["evidence"]["period"]==20 and proof["evidence"]["run_id"]=="atr-20"
+    padding = Decimal({None:"0",14:"0.0003",20:"0.0004"}[offset.get("period")])
+    expected = Decimal(proof["base"]) + (padding if side=="buy" else -padding)
+    assert Decimal(proof["threshold"])==expected
+    if trigger=="intrabar":
+        assert Decimal(frame["payload"]["price"])==expected
+    assert Decimal(frame["payload"]["sl"])==Decimal("1.08500" if side=="buy" else "1.11500")
+
+
+@pytest.mark.parametrize("change", ["history", "high", "close", "open", "unconfirmed"])
+@pytest.mark.parametrize("offset", [dict(enabled=False), dict(enabled=True, period=14, multiplier="0.3")])
+def test_capture_ref_revision_blocks_dispatch(capture_setup, monkeypatch, offset, change):
+    _, cmd, _ = capture_order(capture_setup, monkeypatch, "sell", "intrabar", False,
+                              stop="fixed", offset=offset, revision=change)
+    assert cmd.generation is None and cmd.state == "rejected"
+    assert cmd.result["code"] == "SOURCE_BINDING_CHANGED"
+
+
+def test_untriggered_capture_projects_only_the_entry_buffer(capture_setup, monkeypatch):
+    from alerts.trading import market_decisions, schemas
+    db, acct, *_ = capture_setup
+    plan, _, at = capture_order(capture_setup, monkeypatch, "sell", "intrabar", False,
+                                stop="fixed", offset={"enabled": False})
+    step = schemas.PlanSpec.model_validate(db.get(m.Revision, (plan.id, 1)).spec).steps[0]
+    monkeypatch.setattr(market_decisions.settings, "oms_compute_pairs", {f"{acct.id}:EURUSD"})
+    proof = dict(enabled=False, base="1.09000", side="sell", threshold="1.09000")
+    market_decisions.close_result(db, acct, plan, step, step.condition.capture, at, at+1000,
+        {"bar": dict(start=at-14400000, end=at, close="1.10000")}, "1.09000", None,
+        entry_buffer=proof, unrelated="private")
+    checked, = [e["payload"] for e in service.plan_view(db, plan)["timeline"] if e["kind"]=="market_close_checked"]
+    assert checked["outcome"] == "no_cross" and checked["entry_buffer"] == proof
+    assert "evidence" not in checked and "unrelated" not in checked
+
+
+def capture_order(capture_setup, monkeypatch, side, trigger, protect_fill, add=None, *,
+                  workflow=False, stop=None, offset=None, revision=None, guard=None):
     from alerts.trading import capture_management, entry_preparation, entry_signal, inputs
     from alerts.trading.candle_capture import capture_period
     from test_trading_entry_modes import start_deferred
@@ -792,7 +838,7 @@ def capture_order(capture_setup, monkeypatch, side, trigger, protect_fill, add=N
         from alerts.trading.schemas import MarketBinding
         from test_trading_candle_initial import POLICY
         role=db.get(Preference,runtime_health.key("trading_management"))
-        role.value={**role.value,"watermark":{"workflow":8}}
+        role.value={**role.value,"watermark":{"workflow":9 if offset else 8}}
         sl="1.08500" if side=="buy" else "1.11500"
         if stop=="formula":
             source=step["condition"]["capture"]
@@ -808,6 +854,12 @@ def capture_order(capture_setup, monkeypatch, side, trigger, protect_fill, add=N
     sample.update(observed_at=at, reference_start=start-14_400_000, reference_end=start,
                   current_bar_start=start, current_bar_end=end)
     sample["reference_bar"].update(complete=True)
+    if offset:
+        step["condition"]["capture"].update(entry_offset_v1=offset)
+        sample["reference_bar"].update(start=start-14_400_000,end=start,close="1.10000",open="1.10010")
+        if offset.get("period")==20:
+            sample.update(offset_atr="0.00080",offset_evidence=entry_signal.offset_evidence(dict(
+                bar=sample["reference_bar"],algorithm="talib",input_revision=1,run_id="atr-20"),20))
     acct.snapshot = {**acct.snapshot, "split_pending_expiry_v1": True}
     if trigger == "close":
         monkeypatch.setattr(entry_signal, "verify_source", lambda *args: {})
@@ -817,8 +869,12 @@ def capture_order(capture_setup, monkeypatch, side, trigger, protect_fill, add=N
             bar = dict(start=left, end=start if left != start else at+1, complete=True,
                        source_confirmed=True, high="1.09900" if side == "buy" else "1.10500",
                        low="1.09800" if side == "buy" else "1.10100", close="1.10000")
-            return {"bar": bar, "atr": "0.00100", "history_revision": 1}
+            period=kwargs.get("atr_period",14)
+            return {"bar": bar, "atr": "0.00080" if period==20 else "0.00100", "history_revision": 1,
+                    "algorithm":"talib","run_id":f"atr-{period}","input_revision":1,"revision_id":sample["revision_id"]}
         monkeypatch.setattr(inputs, "candle_capture_bar", read_bar)
+    if guard:
+        body["steps"].append(guard)
     if add:
         body.update(entry_deadline=at+60000, add_deadline=at+3600000, max_adds=5,
                     group_budget_usd="100", max_account_risk_usd="150")
@@ -871,6 +927,15 @@ def capture_order(capture_setup, monkeypatch, side, trigger, protect_fill, add=N
     assert cmd, state.evidence
     assert cmd.payload["order_type"] == (side if trigger == "close" else side+"_stop")
     assert (Decimal(cmd.payload["sl"]) < Decimal(cmd.payload["price"])) == (side == "buy")
+    if revision:
+        if revision == "history":
+            sample["history_revision"] = "source-v2"
+        elif revision == "unconfirmed":
+            sample["reference_bar"]["source_confirmed"] = False
+        else:
+            sample["reference_bar"][revision] = "1.10030"
+        assert not bridge.dispatch(db, acct, 1)
+        return plan, cmd, at
     frame = bridge.dispatch(db, acct, 1)
     assert frame["command_id"] == cmd.id
     return plan, frame, at
@@ -1139,6 +1204,13 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side, lo
             assert (
                 db.get(m.ConditionState, (plan.id, 1, "entry")).evidence["protection_status"] == "done"
             )
+        # Only the actual fill has the legacy, read-only protection projection.
+        before_edit = service.plan_view(db, plan, with_broker_review=True)
+        holding, = before_edit["managed_positions"]
+        assert holding["original_fill_guard"]["version"] == 1
+        assert holding["original_fill_guard"]["timeframe"] == before_edit["approved_spec"]["steps"][0]["condition"]["capture"]["timeframe"]
+        if not carry_guard:
+            assert holding["original_fill_guard"]["status"] == "done"
         from alerts.trading import scale_engine as engine
         from test_trading_handoff import prepare
         from test_trading_scale import bar, step
@@ -1248,6 +1320,13 @@ def test_workflow_capture_handoff(capture_setup, monkeypatch, tmp_path, side, lo
         compare_workflow(2)
         initial = read("trading_get_plan", plan_id=plan.id)
         assert initial["workflow"]["positions"] == 2
+        projections = [item for item in initial["managed_positions"] if item.get("original_fill_guard")]
+        if carry_guard:
+            original, = projections
+            assert original["position_id"] == pos.id
+            assert original["original_fill_guard"] == dict(version=1, timeframe=holding["original_fill_guard"]["timeframe"], status="done")
+        else:
+            assert not projections
         assert Decimal(initial["workflow"]["remaining"]) == Decimal(".15")
         totals = []
         for i in range(2):
@@ -1369,3 +1448,126 @@ def test_workflow_same_h4_input_reuses_confirmed_atr_for_sixty_seconds(database,
             result = confirmed_atr(db, page, bar, bar["end"]+second*1000)
             assert result["run_id"] == ident and Decimal(result["atr"]) > 0
         assert not jobs.indicator_tick(ident,raise_errors=True)
+
+
+@pytest.mark.parametrize("side", ["sell", "buy"])
+def test_custom_close_capture_with_independent_fill_guard(capture_setup, monkeypatch, tmp_path, side):
+    """One approved version from ATR20 close through a later H1 protection and final snapshot."""
+    from datetime import UTC
+
+    from alerts.storage import Preference
+    from alerts.trading import (
+        capture_management,
+        inputs,
+        managed_exit,
+        market_basis,
+        monthly,
+        schemas,
+    )
+    from alerts.trading import workflow_actions as wa
+    from test_trading_managed_exit import action
+    from test_trading_revisions import quote
+
+    from adapters.mt4.agent.mock import MockTerminal
+
+    db, acct, prior, *_ = capture_setup
+    source = prior["spec"]["steps"][0]["condition"]["capture"]
+    mapping = {k: source[k] for k in ("composite_id", "revision_id", "calendar")}
+    monkeypatch.setattr(market_basis, "sources", lambda *a: {"EURUSD": mapping})
+    monkeypatch.setattr(monthly, "zone", lambda *a: UTC)
+    policy = dict(mode="candle", start="immediate", once_at=1, offset=0, atr="0.3")
+    guard = dict(id="guard", module="protection",
+                 condition=dict(kind="protection_v1", source="managed_exit_v1",
+                     managed_exit=dict(candle=dict(mapping, timeframe="H1"), protection=policy)),
+                 intent=action("entry", action="modify", sl_policy="confirmed_trail_v1"))
+    monkeypatch.setattr(managed_exit, "candles", lambda *a, **kw: [])
+    plan, frame, at = capture_order(capture_setup, monkeypatch, side, "close", False, stop="fixed",
+        offset=dict(enabled=True, period=20, multiplier="0.5"), guard=guard)
+    assert db.get(Preference,wa.MINIMUM_FORMAT_KEY).value["minimum"] == 9
+    with monkeypatch.context() as old_reader:
+        old_reader.setattr(wa, "WORKFLOW_FORMAT", 8)
+        with pytest.raises(RuntimeError, match="Unsupported OMS execution format"):
+            wa.check_execution_format(db)
+    wa.check_execution_format(db)
+    assert frame["payload"]["order_type"] == side
+    assert Decimal(frame["payload"]["sl"]) == Decimal("1.115" if side=="sell" else "1.085")
+    terminal = MockTerminal(tmp_path / "combined.db", acct.snapshot, broker_time="2026.12.21 10:00:03")
+    def confirm(frame):
+        receipt = terminal.execute(frame)
+        assert receipt["state"] == "succeeded", receipt
+        bridge.receipt(db,acct,1,schemas.Receipt.model_validate(receipt))
+        snap = terminal.snapshot()
+        snap.update(sequence=acct.sequence+1, captured_at=now_ms())
+        bridge.sync(db,acct,1,schemas.Snapshot.model_validate(snap))
+    try:
+        confirm(frame)
+        bar = dict(start=at-3599500, end=at+500, high="1.10100", low="1.09900", complete=True, source_confirmed=True)
+        for module in (management, capture_management):
+            monkeypatch.setattr(module, "now_ms", lambda: max(at+1000, now_ms()))
+        monkeypatch.setattr(managed_exit,"candles",lambda *a, **kw:[bar])
+        monkeypatch.setattr(managed_exit,"scheduled_bars",lambda db,src,left,right:
+            iter([(bar["start"],bar["end"])]) if left < bar["end"] <= right else iter(()))
+        monkeypatch.setattr(inputs, "candle_capture_bar", lambda *a, **kw: dict(bar=bar,atr="0.00101"))
+        quote(acct, "1.09600" if side=="sell" else "1.10400")
+        plan.state = "paused_entries"
+        management.tick(db,acct)
+        modification = bridge.dispatch(db, acct, 1)
+        assert modification and modification["payload"]["action"]=="modify", service.plan_view(db, plan)["rules"]
+        assert modification["payload"]["sl"]==("1.10131" if side=="sell" else "1.09869")
+        confirm(modification)
+        db.flush()
+        db.expire_all()
+        management.tick(db,acct)
+        assert not bridge.dispatch(db,acct,1)
+        view = service.plan_view(db, plan)
+        assert len(view["commands"]) == 2
+        assert view["rules"][0]["state"] == "completed", (
+            view["rules"],view["broker_review"],[c["result"] for c in view["commands"]],acct.snapshot.get("reconcile_next_snapshot"))
+        history = view["timeline"]
+        proof, = [e["payload"] for e in history if e["kind"]=="protection_frozen"]
+        assert proof["atr_period"]==14 and proof["timeframe"]=="H1"
+        opening, = [e["payload"]["entry_buffer"] for e in history if e["kind"]=="command_accepted"
+                    and "entry_buffer" in e["payload"]]
+        assert opening["period"]==20 and opening["multiplier"]=="0.5"
+    finally:
+        terminal.close()
+
+
+def test_mcp_capture_draft_roundtrip_and_old_mobile_rewrite(capture_setup):
+    from time import monotonic
+
+    from alerts.capabilities.actions import build_registry
+    from alerts.capabilities.context import CallContext, CapabilityError
+    from alerts.trading import api
+
+    db, acct, prior, *_ = capture_setup
+    ctx = CallContext("capture-designer", "fixture", frozenset({"trading:read", "trading:write"}),
+                      "test", monotonic()+60)
+    registry = build_registry()
+    db.add(m.Grant(agent_id=ctx.agent_id, account_id=acct.id, write=True))
+    db.flush()
+
+    def call(name, **params):
+        cap = registry.resolve(name, ctx.scopes)
+        return cap.handler(ctx, cap.input_model(account_id=acct.id, **params), db)
+
+    spec = deepcopy(prior["spec"])
+    spec.update(schema_version=2)
+    entry = spec["steps"][0]
+    entry["module"] = "entry"
+    entry["intent"]["entry_policy"] = "candle_capture_v2"
+    offset = dict(enabled=True, period=20, multiplier="0.5")
+    entry["condition"]["capture"]["entry_offset_v1"] = offset
+    draft = call("trading_save_plan", spec=spec, expected_version=0, idempotency_key="new-mcp-capture")
+    detail = call("trading_get_plan", plan_id=draft["id"])
+    assert detail["spec"]["steps"][0]["condition"]["capture"]["entry_offset_v1"] == offset
+    assert not detail["approved_version"] and not detail["commands"]
+    del entry["condition"]["capture"]["entry_offset_v1"]
+    q = SavePlan(account_id=acct.id, plan_id=draft["id"], spec=spec, expected_version=draft["version"],
+                 idempotency_key="old-mobile-edit")
+    old = SimpleNamespace(opening_v3=True, opening_v2=True, workflow=True, entry_v2=True,
+                          exit_v2=True, scale_v1=True, entry_editor=True, candle_stop_v1=True)
+    with pytest.raises(CapabilityError) as exc:
+        api.compatible_entry(old, service.save_plan)(db, acct, q)
+    assert exc.value.code=="CLIENT_UPDATE_REQUIRED"
+    assert db.get(m.Plan,draft["id"]).version == draft["version"]

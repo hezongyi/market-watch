@@ -291,6 +291,11 @@ def prior_rules(db, acct, pos, grant, selected=None, *, for_management_rules=Fal
         if (step.trigger or step.intent.position_step) not in aliases:
             continue
         state = states.get(step.id, {})
+        from .protection import settled_once
+        if outcome := settled_once(db, acct, step, pos.id):
+            rules[same_action(step, for_management_rules=for_management_rules, positions=mapped)] = dict(
+                step_id=step.id, rule_id=step.rule_id, module=step.module, **outcome)
+            continue
         command = db.scalar(select(m.Command).where(m.Command.account_id == acct.id,
             m.Command.plan_id == grant.plan_id, m.Command.version == grant.version, m.Command.step_id == step.id))
         if command and command.state in {"rejected","expired"}:
@@ -391,6 +396,17 @@ def review_batch(db, acct, plan, spec, at, result):
         return result
     completed, seen, scale_groups = set(), set(), set()
     try:
+        from .entry_preparation import check_stop_account
+        inherited = {}
+        for alias, item in selected.items():
+            if guard := item.get("fill_guard"):
+                origin = db.get(m.Revision,(plan.id,guard["version"]))
+                cap = next((s.condition.capture for s in PlanSpec.model_validate(origin.spec).steps
+                            if s.id == guard["step_id"]), None) if origin else None
+                if not cap:
+                    fail("RECONCILIATION_REQUIRED", "原成交柱保护来源待核对")
+                inherited[alias] = cap.timeframe
+        check_stop_account(acct,spec,inherited=inherited)
         for step in spec.steps:
             if step.targets:
                 from .group_exit import preview
@@ -489,6 +505,9 @@ def review_batch(db, acct, plan, spec, at, result):
                     check.update(state="completed", command_id=cmd.id)
                     completed.add(step.id)
                     continue
+            if (old and old["state"] in {"rejected", "expired"} and step.condition.managed_exit
+                    and step.condition.managed_exit.protection and step.condition.managed_exit.protection.once_at):
+                fail("RULE_CONSUMED", "原一次保护已拒绝或过期，请移除或重新设置条件")
             if old and old["state"] == "completed":
                 check.update(state="completed", command_id=old["command_id"])
                 completed.add(step.id)
@@ -496,7 +515,7 @@ def review_batch(db, acct, plan, spec, at, result):
             if old:
                 old["state"] = "kept"
             remaining[alias] = revisions.check_action(acct, at, anchors[alias], orders[alias],
-                step, remaining[alias], completed, check, result, db=db)
+                step, remaining[alias], completed, check, result, db=db, position_id=spec.positions.get(alias))
         if set(orders) != {a for a,k in seen}:
             fail("INCOMPLETE_SCOPE", "每笔持仓都需要明确管理规则")
     except CapabilityError as err:
@@ -585,11 +604,6 @@ def accept_batch(db, acct, plan, revision, check):
             source_plan = db.get(m.Plan, pid)
             if source_plan.state != "direct":
                 source_plan.state = "transferred"
-    from .entry_preparation import check_stop_account, uses_stop
-    check_stop_account(acct,spec)
-    if uses_stop(spec):
-        from .workflow_actions import require_format
-        require_format(db,8)
     revision.approved_at = at
     plan.approved_version = plan.version
     advance_if_tracked(db, plan)
