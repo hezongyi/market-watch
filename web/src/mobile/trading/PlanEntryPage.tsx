@@ -3,7 +3,7 @@ import {CandleStopFields,defaultStop,shiftName,stopText,useStopPrice} from "./Ca
 import type { CandleStop } from "./trading";
 import { OpeningReview, useOpeningContext } from "./OpeningReview";
 import { pendingSide, type OpeningChoice, type OpeningEstimate } from "./opening";
-import { acceptsPick } from "./chartData";
+import { acceptsEntryPick } from "./chartData";
 import { ReviewNotice } from "./ReviewNotice";
 import ExitQueueReview, { type ExitQueue } from "./ExitQueueReview";
 import { rebindRules, rebindScale } from "./recipeBinding";
@@ -270,9 +270,9 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const previousRoot=useStopPrice(account.id,symbol,side,comparing&&editingEntry&&online?source?.revision_id:undefined,
     comparing?defaultStop(timeframe,1):undefined,sizing?{...sizing,legacy_capture_sample:true}:undefined);
   const effectiveSL=stopRule?root?.sl??"":sl;
-  const displayBars=matching&&chartRows?.length&&root?.start&&root.end&&root.open&&root.close&&root.high&&root.low&&
-    root.start>(chartRows.at(-1)?.start??0)?[...chartRows,{start:root.start,end:root.end,open:root.open,close:root.close,
-      high:root.high,low:root.low,source_confirmed:false,time_closed:false}]:chartRows;
+  const stopBar=root?.start&&root.end&&root.open&&root.close&&root.high&&root.low?{start:root.start,end:root.end,open:root.open,close:root.close,
+      high:root.high,low:root.low,source_confirmed:false,time_closed:false}:undefined;
+  const displayBars=matching&&chartRows?.length&&stopBar&&stopBar.start>chartRows.at(-1)!.start?[...chartRows,stopBar]:chartRows;
   const preview=entryPreview({...inputs,sl:effectiveSL},bars??[]);
   if(stopRule&&sizing&&preview.estimate){
     const metrics=preview.estimate;
@@ -983,7 +983,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                   setPicking(false);
                 }}/>}
             </>}
-            <EntryChart previous={separate?rootChart.previous:previousBars} highlight={matching?root?.start:undefined} bars={source&&online?displayBars:[]} symbol={symbol} side={side} timeframe={separate?stopRule!.timeframe:timeframe}
+            <EntryChart ruleFrame={timeframe} stopFrame={stopRule?.timeframe} stopBar={stopRule?stopBar??root:undefined} previous={separate?rootChart.previous:previousBars} highlight={matching?root?.start:undefined} bars={source&&online?displayBars:[]} symbol={symbol} side={side} timeframe={separate?stopRule!.timeframe:timeframe}
               online={online} source={source} tick={instrument?.tick_size} loadError={separate?rootChart.failed:chartFailed} empty={separate?rootChart.empty:chartEmpty} retry={separate?rootChart.retry:retryChart}
               context={chartContext()}
               base={offset?target:undefined} caption={capture?"回撤捕捉":!onClose&&!offset?"看图周期":undefined}
@@ -992,7 +992,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                 ...(!stopRule?[{field:"sl" as const,label:"止损",value:sl}]:[]),{field:"tp",label:"止盈",value:tp}]}
               apply={pick=>{
                 const {field,price:value}=pick;
-                if(separate||(stopRule&&field==="sl")||!online||busy||!side||capture||mode==="sma20_v1"||(curve&&field==="target")||!bars||!acceptsPick(pick,chartContext(),instrument?.tick_size,bars))return false;
+                if(separate||(stopRule&&field==="sl")||!online||busy||!side||capture||mode==="sma20_v1"||(curve&&field==="target")||!bars||!source||!acceptsEntryPick(pick,chartContext(),instrument?.tick_size,bars,timeframe,source.revision_id))return false;
                 if(field==="tp")setShowTp(true);
                 if(({target,sl,tp})[field]!==value)editEntry(({target:setTarget,sl:setSl,tp:setTp})[field],value);
                 if(!matchMedia("(prefers-reduced-motion: reduce)").matches)window.setTimeout(()=>page.current?.querySelector("#plan-"+field)?.animate?.(

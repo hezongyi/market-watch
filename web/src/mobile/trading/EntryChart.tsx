@@ -1,16 +1,21 @@
-import {usePalette} from "../candlePalette";
+import { usePalette } from "../candlePalette";
 import { useState } from "react";
 import { ChartCandlestick, Maximize2 } from "lucide-react";
 import TradeChartPage from "./TradeChartPage";
 import type { PriceAction, ApplyPick } from "./chartData";
 import type { CaptureSource } from "./trading";
-import { displayTime } from "../displayTime";
+
 import { trendAt, type PlanBar } from "./PlanCandleChart";
 import type { EntryPreview } from "./entryPreview";
 import type { ExitLinePoint } from "./trading";
 
 type Props = {
-  bars?: PlanBar[]; previous?: PlanBar[]; highlight?:number;
+  bars?: PlanBar[];
+  previous?: PlanBar[];
+  highlight?: number;
+  ruleFrame: string;
+  stopFrame?: string;
+  stopBar?: Partial<PlanBar>;
   timeframe: string;
   symbol: string;
   side: string;
@@ -31,7 +36,7 @@ type Props = {
 };
 
 function Plot({ bars, highlight, preview, points, large = false }: Props & { large?: boolean }) {
-  const {colors}=usePalette();
+  const { colors } = usePalette();
   if (!bars?.length) return null;
   const rows = bars.slice(-36);
   const first = bars.length - rows.length;
@@ -58,7 +63,13 @@ function Plot({ bars, highlight, preview, points, large = false }: Props & { lar
   const y = (price: number) => (high === low ? h / 2 : 12 + ((high - price) / (high - low)) * (h - 24));
   let bottom = -10;
   return (
-    <svg viewBox={"0 0 320 " + h} className="entry-plot" style={{background:colors.paper,borderRadius:8}} role="img" aria-label={highlight?"K 线与初始止损参考价":"已收盘 K 线与入场参考价"}>
+    <svg
+      viewBox={"0 0 320 " + h}
+      className="entry-plot"
+      style={{ background: colors.paper, borderRadius: 8 }}
+      role="img"
+      aria-label={highlight ? "K 线与初始止损参考价" : "已收盘 K 线与入场参考价"}
+    >
       {[1, 2, 3, 4].map((i) => (
         <path key={i} d={"M0 " + (h * i) / 5 + "H320"} stroke={colors.grid} opacity=".45" />
       ))}
@@ -69,7 +80,9 @@ function Plot({ bars, highlight, preview, points, large = false }: Props & { lar
           end = y(+bar.close);
         return (
           <g key={bar.start}>
-            {bar.start===highlight&&<rect x={center-3} y={0} width="6" height={h} fill="var(--accent)" opacity=".25"/>}
+            {bar.start === highlight && (
+              <rect x={center - 3} y={0} width="6" height={h} fill="var(--accent)" opacity=".25" />
+            )}
             <line x1={center} x2={center} y1={y(+bar.high)} y2={y(+bar.low)} stroke={color.stroke} />
             <rect
               x={center - 2}
@@ -77,7 +90,9 @@ function Plot({ bars, highlight, preview, points, large = false }: Props & { lar
               width="4"
               height={Math.max(1.3, Math.abs(end - top))}
               rx=".6"
-              stroke={color.stroke} strokeWidth={colors.outlined?1:0} fill={color.fill}
+              stroke={color.stroke}
+              strokeWidth={colors.outlined ? 1 : 0}
+              fill={color.fill}
             />
           </g>
         );
@@ -119,7 +134,7 @@ function Plot({ bars, highlight, preview, points, large = false }: Props & { lar
 export default function EntryChart(props: Props) {
   const [expanded, setExpanded] = useState(false);
   const { bars, symbol, preview, timeframe, side, pick } = props;
-  const { quote, reference, atr } = preview;
+  const { quote } = preview;
   if (!symbol) return null;
   const previous = !bars?.length && props.previous?.length ? props.previous : undefined;
   const buying = side === "buy";
@@ -157,7 +172,18 @@ export default function EntryChart(props: Props) {
       </button>
       {expanded && (
         <TradeChartPage
+          entry={{
+            ruleFrame: props.ruleFrame,
+            stopFrame: props.stopFrame,
+            stopBar: props.stopBar,
+            reference: preview.reference,
+            atr: preview.atr,
+            period: preview.atrPeriod,
+            gap: preview.estimate?.gap,
+            reward: preview.estimate?.reward,
+          }}
           symbol={symbol}
+          retry={props.retry}
           frame={timeframe}
           side={side}
           bars={bars ?? []}
@@ -179,26 +205,11 @@ export default function EntryChart(props: Props) {
               color: "accent",
             },
             { label: "基准", price: Number(props.base), color: "muted" },
-            { label: "止损", price: preview.stop, color: "down", at:props.highlight },
+            { label: "止损", price: preview.stop, color: "down", at: props.highlight },
             { label: "止盈", price: preview.take, color: "up" },
             { label: buying ? "Ask" : "Bid", price: side ? Number(price) : 0, color: "muted" },
           ]}
           fallback={<Plot {...props} large />}
-          info={
-            <>
-              {(props.loadError || props.empty) && (
-                <button type="button" onClick={props.retry}>
-                  {props.empty ? "暂无已确认 K 线" : "读取失败"} · 重试
-                </button>
-              )}
-              {props.highlight&&<span>止损参考 {displayTime(props.highlight,true)}</span>}
-              {!props.highlight&&reference && <span>参考收盘 {displayTime(reference, true)}</span>}
-              {atr && <span>ATR{preview.atrPeriod} · {Number(atr.toPrecision(6))}</span>}
-              {preview.estimate?.gap && <span>止损 {preview.estimate.gap}</span>}
-              {preview.estimate?.reward && <span>止盈 {preview.estimate.reward}</span>}
-              {!props.actions.length && <span>规则自动计算 · 仅供查看</span>}
-            </>
-          }
         />
       )}
     </>

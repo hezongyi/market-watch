@@ -1,5 +1,6 @@
-import {useChartGesture} from "../chartGesture";
-import {usePalette} from "../candlePalette";
+import { entryGestures } from "./entryChartGesture";
+import { useChartGesture } from "../chartGesture";
+import { usePalette } from "../candlePalette";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { displayLocalTime, displayOffset, displayZone } from "../displayTime";
 import { trendAt, type PlanBar } from "./PlanCandleChart";
@@ -19,8 +20,16 @@ type Props = {
   clipped?: (v: string) => void;
   controls?: React.MutableRefObject<Commands | undefined>;
   anchor?: boolean;
+  entry?: { frame: string; focus?: number; sequence: number; manual: (yes: boolean) => void };
 };
-export type Commands = { zoom: (factor: number) => void; reset: (all: boolean) => void; inspect: () => void };
+export type Commands = {
+  zoom: (factor: number) => void;
+  reset: (all: boolean) => void;
+  inspect: () => void;
+  center?: () => number | undefined;
+  auto?: () => void;
+  fit?: () => void;
+};
 const time = (b: PlanBar) => (b.start / 1000) as UTCTimestamp;
 const millis = (t: Time) => Number(t) * 1000;
 
@@ -35,14 +44,20 @@ export default function CandleSurface(props: Props) {
     markers: import("lightweight-charts").ISeriesMarkersPluginApi<Time>;
     refresh: () => void;
   }>();
-  const {colors}=usePalette();
+  const { colors } = usePalette();
   const [theme, setTheme] = useState(0);
   const [layout, resized] = useState(0);
   const { bars, levels, points, cursor, digits, anchor } = props;
   const labels = useRef<import("lightweight-charts").IPriceLine[]>([]);
   const byTime = useRef(new Map<number, PlanBar>());
   // Pointer movement during a pinch or pan must never select a candle.
-  const {pointer,down,handlers}=useChartGesture(()=>{if(!anchor && cursor) props.select()});
+  const { pointer, down, handlers } = useChartGesture(() => {
+    if (!anchor && cursor) props.select();
+  });
+  const gestures = useRef<ReturnType<typeof entryGestures> | undefined>(undefined);
+  const lastPosition = useRef<number | undefined>(undefined);
+  const previousFrame = useRef<number | undefined>(undefined);
+  const [projection, reproject] = useState(0);
   const previous = useRef<PlanBar[]>([]);
   const include = useRef(true),
     all = useRef(false);
@@ -62,14 +77,16 @@ export default function CandleSurface(props: Props) {
     void import("lightweight-charts")
       .then((lib) => {
         if (disposed) return;
+        const entry = !!latest.current.entry;
         const api = (chart = lib.createChart(el, {
           autoSize: true,
-          layout: { attributionLogo: true },
+          layout: { attributionLogo: !entry },
           crosshair: { mode: lib.CrosshairMode.Normal },
           trackingMode: { exitMode: lib.TrackingModeExitMode.OnNextTap },
-          handleScroll: { vertTouchDrag: false },
-          handleScale: { pinch: true },
+          handleScroll: entry ? false : { vertTouchDrag: false },
+          handleScale: entry ? false : { pinch: true },
           rightPriceScale: {
+            minimumWidth: entry ? 58 : 0,
             borderVisible: false,
             scaleMargins: { top: 0.1, bottom: 0.1 },
             alignLabels: true,
@@ -91,7 +108,14 @@ export default function CandleSurface(props: Props) {
             const info = original();
             if (!include.current || !info?.priceRange) return info;
             const { minValue: min, maxValue: max } = info.priceRange;
-            const prices = latest.current.levels.map((l) => l.price);
+            const prices = latest.current.levels
+              .map((l) => l.price)
+              .filter(
+                (price) =>
+                  !entry ||
+                  all.current ||
+                  (price >= min - (max - min) * 0.5 && price <= max + (max - min) * 0.5),
+              );
             const low = Math.min(min, ...prices),
               high = Math.max(max, ...prices);
             if (all.current || high - low <= 3 * Math.max(max - min, 10 ** -latest.current.digits))
@@ -123,41 +147,73 @@ export default function CandleSurface(props: Props) {
                 : [];
             });
             p.clipped?.(hidden.join(" "));
-            if (p.cursor && !p.anchor) {
+            if (entry && p.cursor) reproject((n) => n + 1);
+            if (!entry && p.cursor && !p.anchor) {
               const x = scale.timeToCoordinate(time(p.cursor.bar));
               if (x === null || x < 0 || x > scale.width()) p.select();
             }
           });
         };
         scale.subscribeVisibleLogicalRangeChange(refresh);
-        api.subscribeCrosshairMove((e) => {
-          if (!e.sourceEvent || pointer.current !== "touch" || performance.now() - down.current.at < 200)
-            return;
-          const b = e.time && byTime.current.get(millis(e.time)),
-            price = e.point && series.coordinateToPrice(e.point.y);
-          cancelAnimationFrame(touchFrame);
-          touchFrame = requestAnimationFrame(() => {
-            if (pointer.current === "touch")
-              latest.current.select(b && price && price > 0 ? { bar: b, price: +price } : undefined);
+        if (!entry)
+          api.subscribeCrosshairMove((e) => {
+            if (
+              !e.sourceEvent ||
+              pointer.current !== "touch" ||
+              performance.now() - down.current.at < 200
+            )
+              return;
+            const b = e.time && byTime.current.get(millis(e.time)),
+              price = e.point && series.coordinateToPrice(e.point.y);
+            cancelAnimationFrame(touchFrame);
+            touchFrame = requestAnimationFrame(() => {
+              if (pointer.current === "touch")
+                latest.current.select(b && price && price > 0 ? { bar: b, price: +price } : undefined);
+            });
           });
-        });
-        api.subscribeClick((e) => {
-          if (pointer.current === "pan") return;
-          cancelAnimationFrame(touchFrame);
-          if (!e.point || !e.time) {
-            if (!latest.current.anchor) latest.current.select();
-            return;
-          }
-          if (latest.current.cursor && !latest.current.anchor) {
-            latest.current.select();
-            return;
-          }
-          const bar = byTime.current.get(millis(e.time)),
-            price = series.coordinateToPrice(e.point.y);
-          if (bar && price && price > 0) latest.current.select({ bar, price: +price });
-        });
+        if (!entry)
+          api.subscribeClick((e) => {
+            if (pointer.current === "pan") return;
+            cancelAnimationFrame(touchFrame);
+            if (!e.point || !e.time) {
+              if (!latest.current.anchor) latest.current.select();
+              return;
+            }
+            if (latest.current.cursor && !latest.current.anchor) {
+              latest.current.select();
+              return;
+            }
+            const bar = byTime.current.get(millis(e.time)),
+              price = series.coordinateToPrice(e.point.y);
+            if (bar && price && price > 0) latest.current.select({ bar, price: +price });
+          });
+        function auto(show = false) {
+          include.current = true;
+          all.current = show;
+          api.priceScale("right").setAutoScale(true);
+          latest.current.entry?.manual(false);
+          series.applyOptions({});
+          refresh();
+        }
+        if (entry)
+          gestures.current = entryGestures(
+            el,
+            api,
+            series,
+            () => latest.current,
+            () => auto(),
+            refresh,
+            (yes) => latest.current.entry?.manual(yes),
+          );
         if (latest.current.controls)
           latest.current.controls.current = {
+            auto: () => auto(),
+            fit: () => auto(true),
+            center() {
+              const range = scale.getVisibleLogicalRange();
+              if (!range || range.to >= latest.current.bars.length - 1) return;
+              return latest.current.bars[Math.max(0, Math.round((range.from + range.to) / 2))]?.start;
+            },
             zoom(factor) {
               include.current = false;
               const range = scale.getVisibleLogicalRange();
@@ -166,11 +222,14 @@ export default function CandleSurface(props: Props) {
                 Math.max(6, (range.to - range.from) * factor),
                 Math.max(36, latest.current.bars.length + 4),
               );
-              const pivot = latest.current.cursor ? scale.timeToIndex(time(latest.current.cursor.bar)) : null;
+              const pivot = latest.current.cursor
+                ? scale.timeToIndex(time(latest.current.cursor.bar))
+                : null;
               const end = pivot === null ? +range.to : pivot + count / 2;
               scale.setVisibleLogicalRange({ from: end - count, to: end });
             },
             reset(show) {
+              if (entry) auto(show);
               all.current = show;
               include.current = true;
               api.priceScale("right").applyOptions({ autoScale: true });
@@ -181,10 +240,14 @@ export default function CandleSurface(props: Props) {
             },
             inspect() {
               const rows = latest.current.bars;
-              const i = Math.min(
-                rows.length - 1,
-                Math.floor(scale.getVisibleLogicalRange()?.to ?? rows.length),
-              );
+              const center = scale.coordinateToLogical(scale.width() / 2);
+              const i =
+                entry && center != null
+                  ? Math.max(0, Math.min(rows.length - 1, Math.round(center)))
+                  : Math.min(
+                      rows.length - 1,
+                      Math.floor(scale.getVisibleLogicalRange()?.to ?? rows.length),
+                    );
               if (rows[i]) latest.current.select({ bar: rows[i], price: +rows[i].close });
             },
           };
@@ -204,6 +267,7 @@ export default function CandleSurface(props: Props) {
       observer.disconnect();
       cancelAnimationFrame(frame);
       cancelAnimationFrame(touchFrame);
+      gestures.current?.dispose();
       chart?.remove();
       if (latest.current.controls) latest.current.controls.current = undefined;
     };
@@ -220,9 +284,22 @@ export default function CandleSurface(props: Props) {
       },
       grid: { vertLines: { visible: false }, horzLines: { color: colors.grid } },
       localization: {
-        timeFormatter: (t: Time) => displayLocalTime(millis(t)) + " " + displayOffset(millis(t)),
+        timeFormatter: (t: Time) =>
+          latest.current.entry
+            ? displayLocalTime(millis(t)).slice(-11)
+            : displayLocalTime(millis(t)) + " " + displayOffset(millis(t)),
       },
-      timeScale: { tickMarkFormatter: (t: Time) => displayLocalTime(millis(t)).slice(-11) },
+      timeScale: {
+        tickMarkFormatter: (t: Time) => {
+          const label = displayLocalTime(millis(t)).slice(-11);
+          const view = latest.current.entry;
+          return !view
+            ? label
+            : ["D1", "W1", "MN", "H4"].includes(view.frame)
+              ? label.slice(0, 5)
+              : label.slice(-5);
+        },
+      },
       crosshair: {
         vertLine: { color: colors.axis, visible: !!cursor, labelVisible: !!cursor },
         horzLine: { color: colors.axis, visible: !!cursor, labelVisible: false },
@@ -231,14 +308,16 @@ export default function CandleSurface(props: Props) {
     const priceFormat = { type: "price" as const, precision: digits, minMove: 10 ** -digits };
     series.applyOptions({
       priceFormat,
-      borderVisible:colors.outlined,borderUpColor:colors.up.stroke,borderDownColor:colors.down.stroke,
+      borderVisible: colors.outlined,
+      borderUpColor: colors.up.stroke,
+      borderDownColor: colors.down.stroke,
       upColor: colors.up.fill,
       wickUpColor: colors.up.stroke,
       downColor: colors.down.fill,
       wickDownColor: colors.down.stroke,
     });
     trend.applyOptions({ priceFormat, color: style.getPropertyValue("--accent").trim() });
-  }, [engine, colors, theme, digits, zone, !!cursor]);
+  }, [engine, colors, theme, digits, zone, !!cursor, props.entry?.frame]);
   useLayoutEffect(() => {
     if (!engine) return;
     const { series, chart, trend, refresh } = engine;
@@ -260,7 +339,16 @@ export default function CandleSurface(props: Props) {
           ]
         : [],
     );
-    if (!old.length) {
+    const view = latest.current.entry;
+    if (view && previousFrame.current !== view.sequence) {
+      gestures.current?.cancel();
+      previousFrame.current = view.sequence;
+      latest.current.controls?.current?.auto?.();
+      const at = view.focus ?? (view.sequence === 0 ? levels.find((l) => l.at)?.at : undefined);
+      const i = at === undefined ? -1 : bars.findIndex((b) => b.start <= at && at < b.end);
+      const end = i < 0 ? bars.length + 1 : Math.min(bars.length + 1, i + 18);
+      scale.setVisibleLogicalRange({ from: Math.max(-0.5, end - 37), to: Math.max(1, end) });
+    } else if (!old.length) {
       const n = bars.length;
       const first = levels.find((l) => l.at)?.at;
       const startIndex = first ? bars.findIndex((b) => b.start <= first && first < b.end) : -1;
@@ -276,7 +364,7 @@ export default function CandleSurface(props: Props) {
     }
     previous.current = bars;
     refresh();
-  }, [bars, engine, points]);
+  }, [bars, engine, points, props.entry?.sequence]);
   const levelKey = JSON.stringify(levels);
   useLayoutEffect(() => {
     if (!engine) return;
@@ -339,21 +427,40 @@ export default function CandleSurface(props: Props) {
       if (show !== line.options().axisLabelVisible) line.applyOptions({ axisLabelVisible: show });
     }
     if (!cursor) {
+      lastPosition.current = undefined;
       chart.clearCrosshairPosition();
       return;
     }
     const scale = chart.timeScale(),
       stamp = time(cursor.bar);
     const x = scale.timeToCoordinate(stamp);
-    if (x != null && (x < 0 || x > scale.width())) {
+    if (
+      x != null &&
+      (x < 0 || x > scale.width()) &&
+      (!latest.current.entry || cursor.bar.start !== lastPosition.current)
+    ) {
       const i = bars.findIndex((b) => b.start === cursor.bar.start);
       if (i >= 0) scale.setVisibleLogicalRange({ from: i - 18, to: i + 18 });
     }
+    lastPosition.current = cursor.bar.start;
     // Keep the exact selected tick. The native label converts the rounded
     // pixel coordinate back to price, which can differ by several ticks.
     const position = () => {
       chart.setCrosshairPosition(cursor.price, stamp, series);
       const px = series.priceToCoordinate(cursor.price);
+      if (latest.current.entry) {
+        const cx = scale.timeToCoordinate(stamp);
+        ref.current?.style.setProperty("--cursor-x", (cx ?? -50) + "px");
+        if (ref.current)
+          ref.current.dataset.inview = String(
+            cx != null &&
+              cx >= 0 &&
+              cx <= scale.width() &&
+              px != null &&
+              px >= 0 &&
+              px < chart.panes()[0].getHeight(),
+          );
+      }
       if (px !== null)
         ref.current?.style.setProperty(
           "--cursor-y",
@@ -364,19 +471,20 @@ export default function CandleSurface(props: Props) {
     // Canvas autoscale is resolved on the following frame after a resize.
     const frame = requestAnimationFrame(position);
     return () => cancelAnimationFrame(frame);
-  }, [engine, cursor?.bar.start, cursor?.price, bars, levelKey, theme, layout]);
+  }, [engine, cursor?.bar.start, cursor?.price, bars, levelKey, theme, layout, projection]);
   return (
     <div
       className="trade-canvas"
       ref={ref}
       data-price={cursor?.price.toFixed(digits)}
       data-ready={!!engine}
+      data-view-frame={props.entry?.frame}
       data-base-ui-swipe-ignore
-      {...handlers}
-      onWheel={() => (include.current = false)}
-      onTouchMove={() => (include.current = false)}
+      {...(props.entry ? {} : handlers)}
+      onWheel={props.entry ? undefined : () => (include.current = false)}
+      onTouchMove={props.entry ? undefined : () => (include.current = false)}
       onPointerMove={(e) => {
-        if (e.buttons) include.current = false;
+        if (!props.entry && e.buttons) include.current = false;
       }}
     />
   );

@@ -36,7 +36,18 @@ export function validBars(rows: PlanBar[]) {
   );
 }
 export function signature(b: PlanBar) {
-  return JSON.stringify([b.start, b.end, b.open, b.high, b.low, b.close, b.session_conflict, b.complete]);
+  return JSON.stringify([
+    b.start,
+    b.end,
+    b.open,
+    b.high,
+    b.low,
+    b.close,
+    b.session_conflict,
+    b.complete,
+    b.source_confirmed,
+    b.time_closed,
+  ]);
 }
 
 export function selectableBar(row: PlanBar) {
@@ -51,6 +62,8 @@ export function selectableBar(row: PlanBar) {
 
 export type PricePick = {
   context: string;
+  viewFrame?: string;
+  verified?: { frame: string; revision: string; bar: PlanBar };
   field: PriceField;
   price: string;
   bar: PlanBar;
@@ -59,7 +72,12 @@ export type PricePick = {
 export type ApplyPick = (pick: PricePick) => boolean;
 
 // Validate again against the receiving form. Historical picks may predate its 512-row window.
-export function acceptsPick(pick: PricePick, context: string, tick: string | undefined, rows?: PlanBar[]) {
+export function acceptsPick(
+  pick: PricePick,
+  context: string,
+  tick: string | undefined,
+  rows?: PlanBar[],
+) {
   const { bar, price, mode } = pick;
   if (!tick || context !== pick.context || !selectableBar(bar) || tickPrice(price, tick) !== price)
     return false;
@@ -74,7 +92,33 @@ export function trendConflict(bars: PlanBar[], start: number | undefined) {
   return start !== undefined && bars.some((b) => b.start >= start && b.session_conflict);
 }
 
-export function anchorMatches(row:PlanBar,point:import('./trading').ExitLinePoint){
- return row.start===point.start&&Number(point.price)>0&&Number.isFinite(+point.price)&&
- (point.field==="price"||Number(row[point.field])===Number(point.price))
+export function anchorMatches(row: PlanBar, point: import("./trading").ExitLinePoint) {
+  return (
+    row.start === point.start &&
+    Number(point.price) > 0 &&
+    Number.isFinite(+point.price) &&
+    (point.field === "price" || Number(row[point.field]) === Number(point.price))
+  );
+}
+
+// Outside the original window an independently fetched same-frame observation is mandatory.
+export function acceptsEntryPick(
+  pick: PricePick,
+  context: string,
+  tick: string | undefined,
+  rows: PlanBar[],
+  frame: string,
+  revision: string,
+) {
+  if (!pick.viewFrame || !rows.length) return false;
+  if (pick.viewFrame === frame && pick.bar.start >= rows[0].start)
+    return acceptsPick(pick, context, tick, rows);
+  const proof = pick.verified;
+  return (
+    !!proof &&
+    proof.frame === pick.viewFrame &&
+    proof.revision === revision &&
+    signature(proof.bar) === signature(pick.bar) &&
+    acceptsPick(pick, context, tick, [proof.bar])
+  );
 }

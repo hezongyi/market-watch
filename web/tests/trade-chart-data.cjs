@@ -44,3 +44,17 @@ assert(!acceptsPick({...pick,price:"1.31"},"demo-v1","0.01",[confirmed]));
 const trendRows=[confirmed,{...confirmed,start:3000,end:4000,session_conflict:true},{...confirmed,start:6000,end:7000}];
 assert(trendConflict(trendRows,1000));
 assert(!trendConflict(trendRows,6000));
+
+const entry=(p,series=[confirmed])=>chart.exports.acceptsEntryPick(p,"demo-v1","0.01",series,"H4","source-1");
+assert(entry({...pick,viewFrame:"H4"}));
+assert(!entry({...pick,viewFrame:"D1"}));
+const verified={frame:"D1",revision:"source-1",bar:confirmed};
+const foreign={...pick,viewFrame:"D1",verified};
+assert(entry(foreign));
+for(const change of [{revision:"source-2"},{frame:"H4"},{bar:{...confirmed,time_closed:false}},{bar:{...confirmed,close:"1.21"}}]){
+  assert(!entry({...foreign,verified:{...verified,...change}}));
+}
+assert(!entry(foreign,[]));
+assert(!entry({...pick,viewFrame:"H4"},[trendRows[2]]));
+assert(entry({...pick,viewFrame:"H4",verified:{...verified,frame:"H4"}},[trendRows[2]]));
+console.log("Entry chart rejects unverified cross-frame, stale, revised and historical picks");
