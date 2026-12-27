@@ -241,6 +241,10 @@ def observe(db, acct, plan, spec, step, started, at):
                     cross = {"previous": str(prior["close"]), "prior_level": str(baseline)}
                 signal = freeze(sample["bar"], level, source.direction, sample["atr"], **cross,
                                 started=started, cutoff=spec.entry_deadline, window_ms=source.window_minutes * 60000)
+                from .market_decisions import close_result
+                close_result(db, acct, plan, step, source, at,
+                             min(spec.entry_deadline, end + source.window_minutes * 60000),
+                             sample, level, signal, **cross)
                 cursor = end
                 if signal:
                     signal.update(revision_id=source.revision_id, history_revision=sample["history_revision"], **cross)
@@ -345,6 +349,10 @@ def observe_capture_close(db, acct, plan, spec, step, started, at, state):
         sample = candle_capture_bar(db, source, left, at=at)
         signal = freeze(sample["bar"], levels["entry"], direction, sample["atr"],
                         started=started, cutoff=spec.entry_deadline, window_ms=300000)
+        from .market_decisions import close_result
+        close_result(db, acct, plan, step, source, at, min(spec.entry_deadline, end + 300000),
+                     sample, levels["entry"], signal, reference_start=prior["bar"]["start"],
+                     initial_sl=levels["initial_sl"])
         state.update(cursor=end, reference=sample)
         if signal:
             signal.update(history_revision=sample["history_revision"], revision_id=source.revision_id,

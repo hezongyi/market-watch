@@ -247,6 +247,7 @@ def advance_trend(db, step, checkpoint, left, end, at, account_id=None):
 def observe_entry(db, acct, plan, spec, step, started, at, evidence):
     from .candle_capture import capture_period
     from .entry_signal import periods
+    from .market_decisions import record
     from .quality_repair import enqueue
 
     source = step.condition.signal
@@ -323,8 +324,11 @@ def observe_entry(db, acct, plan, spec, step, started, at, evidence):
                 signal = {**candidate, "execution_deadline": deadline}
                 if at < deadline:
                     signal.update(with_atr(db, source, candidate, at))
+                record(db, acct, plan, step, source, at, end, deadline,
+                       "hit" if at < deadline else "missed", signal)
                 cursor = end
                 break
+            record(db, acct, plan, step, source, at, end, deadline, "no_cross", current)
             checkpoint = current if source.points else None
             cursor = end
             left = end = None
@@ -340,6 +344,13 @@ def observe_entry(db, acct, plan, spec, step, started, at, evidence):
         )
         if repair in ("outside_window", "limited"):
             state.update(quality_review=True, next_check=None)
+        notify = state["quality_review"] or at - state["first_wait_at"] >= 60000
+        state["market_notice"] = bool(notify or evidence.get("market_notice"))
+        if notify and not evidence.get("market_notice"):
+            record(db, acct, plan, step, source, at, end, deadline, "blocked", state,
+                   notice="market_rule_blocked")
+        elif not evidence.get("quality_reason"):
+            record(db, acct, plan, step, source, at, end, deadline, "waiting", state)
         if (
             evidence.get("quality_reason") != state["quality_reason"]
             or evidence.get("quality_review") != state["quality_review"]
@@ -360,11 +371,15 @@ def observe_entry(db, acct, plan, spec, step, started, at, evidence):
             },
         )
         return
+    if evidence.get("market_notice") and cursor > evidence.get("cursor", started):
+        record(db, acct, plan, step, source, at, evidence.get("pending_end"), deadline,
+               "recovered", {"input_revision": evaluated}, notice="market_rule_recovered")
     _state(
         db,
         plan,
         step,
         dict(
+            market_notice=False,
             cursor=cursor,
             quality_checkpoint=checkpoint,
             evaluated_revision=evaluated,

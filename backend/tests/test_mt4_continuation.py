@@ -117,3 +117,41 @@ def test_late_terminal_m1_backfill_fills_minutes_before_confirmed_tail(database,
         assert db.get(CompositeMinute, (live_revision.id, start)) is not None
         assert db.get(CompositeMinute, (live_revision.id, start + 60000)) is not None
         assert db.get(CompositeMinute, (live_revision.id, late[0])) is not None
+
+        head = db.get(CompositeMinute, (live_revision.id, start))
+        old = head.source_revision_id
+        revised = [*earlier[0][:-1], "1.09992"]
+        save_minutes(db, acct.id, [revised], next_at + 60000, "EURUSD")
+        acct.snapshot["captured_at"] += 60000
+        monkeypatch.setattr(mt4_continuation, "now_ms", lambda: next_at + 60000)
+        mt4_continuation.publish_all(db)
+        db.flush()
+        assert head.source_revision_id != old
+
+
+def test_same_second_price_change_and_repeated_heartbeat(database, monkeypatch):
+    from alerts.storage import LiveState
+
+    other = ready(database, monkeypatch)
+    with database.begin() as db:
+        start = db.get(CompositeRevision, other).seam
+        at = start + 61000
+        acct = Account(identity=dict(environment="demo", broker="Dukascopy", server="demo"),
+            token_hash="demo", generation=1, sequence=1, snapshot=dict(captured_at=at,
+            broker_online=True, ea_online=True, instruments=[dict(symbol="EURUSD", tick_size="0.00001")],
+            quotes={"EURUSD": dict(bid="1.10000", ask="1.10010", observed_at=at)}))
+        db.add(acct)
+        db.flush()
+        mt4_continuation.register(db, db.get(MarketDataset, identity().key), acct)
+        db.flush()
+        target = mt4_continuation.identity_for(acct.id, acct.identity, "EURUSD")
+        state = db.get(LiveState, target.key)
+        base = state.revision
+        for seq, bid in enumerate(("1.10000", "1.10009", "1.10000", "1.10000"), 1):
+            acct.snapshot["quotes"]["EURUSD"]["bid"] = bid
+            acct.snapshot["captured_at"] = at + seq * 100
+            mt4_continuation.publish(db, acct.id, acct.identity, acct.snapshot, 1, seq,
+                                     state, target, at + seq * 100)
+            assert state.revision == base + min(seq, 3)
+        assert state.quote["received_at"] == at + 300
+        assert not mt4_continuation.snapshot(target.model_dump(), state, at + 15001, True)["quote_ready"]

@@ -145,6 +145,17 @@ def test_fixed_input_reconstruction_across_seam(monkeypatch, seam):
         bars[0][key] = wrong
         assert read().reason == "REVISION_MISMATCH"
         bars[0] = old
+    with monkeypatch.context() as changed:
+        def audit():
+            return read_quality(None, binding, bars, 60 * MINUTE, audit_calendar=True,
+                                context=("private", seam, 7, (profile, profile), 0, 60 * MINUTE))[0]
+        changed.setattr("alerts.domain.scheduled_open", lambda t, *a, **kw: t.minute != 4)
+        bars[0]["expected_minutes"] = 60
+        assert audit().grade == "A"
+        bars[0].update(expected_minutes=59, complete=True)
+        changed.setattr("alerts.domain.scheduled_open", lambda t, *a, **kw: t.minute != 5)
+        assert audit().reason == "CALENDAR_CONFLICT"
+        bars[0].update(expected_minutes=60, complete=False)
     raw[1]["high"] = "15"
     assert read().grade == "C"
 

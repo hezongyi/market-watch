@@ -2,6 +2,17 @@
 
 本指南用于把一个新的 Dukascopy MT4 模拟或实盘账户接入 Market Watch。每个券商账户使用独立的 MT4 portable 安装、终端任务、EA 绑定、桥接令牌和执行 journal。模拟与实盘隔离。实盘查看连接可以先完成，交易许可保持关闭。
 
+## 开发实例的 Windows 主机
+
+从 Ubuntu 使用 `ssh win-think`。2026-12-24 核验的局域网地址为 `192.168.7.19`，操作前用 `ssh -G win-think` 核对当前地址，并核实任务可执行路径与账户绑定。
+
+| 环境 | MT4 终端任务 | 桥接任务 |
+| --- | --- | --- |
+| 模拟 | MarketWatch-MT4-Demo-20261206 | MarketWatch-MT4-Bridge-20261206 |
+| 实盘 | MarketWatch-MT4-Live | MarketWatch-MT4-Live-Bridge |
+
+长期值守的终端与桥接任务都应核对 `Settings.ExecutionTimeLimit`，设为 `PT0S`（无限时）。默认 `PT72H` 可在运行三天后停止终端。若桥接反复握手但快照过期，先核对终端进程、任务上次启动时间和终端日志。确认身份、持仓和未决命令后，仅启动已停止且无对应进程的任务。用同一连接代次内持续递增的后端 sequence 和新鲜的 captured_at 验收。
+
 ## 接入顺序
 
 ### 1. 核对账户身份
@@ -94,3 +105,7 @@ docker exec -it mw-dev-api-1 python -m alerts.trading.admin enable-demo \
 记录 account ID、环境、脱敏后的账户尾号、币种、服务器、终端目录、bridge agent 状态、快照采样时间和三层许可状态。不要记录密码、完整 token、完整登录号或原始私有配置。
 
 如果本次只做连接验收，确认没有下单，并记录后端执行许可最终状态。模拟交易权限启用与实际提交模拟订单是两项不同操作。
+
+## 可选的独立 Demo 行情入口
+
+已配置的开发实例可按[独立值守手册](../../docs/runbooks/oms-market-data-v3.md)准备 Demo 行情。先核对账户身份、当前路由和品种白名单。单独接入不改变交易授权。新旧入口互斥，旧连接需自然退出。普通账户仍使用原入口。安装支持历史补数的 EA 时同时核对 MinuteHistory.mqh、QuoteClock.mqh、Agent 的 minutes.py 和协议能力，先在独立模拟安装目录编译、验证，禁止覆盖实盘目录。历史补数失败时保留缺失记录，不可通过复制其他账户的分钟或放宽时效恢复值守。

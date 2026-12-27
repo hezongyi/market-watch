@@ -91,7 +91,7 @@ def quote_loop(stop):
         stop.wait(1)
 
 
-def loop(stop):
+def loop(stop, compute_wake=None):
     from .quality_repair import pump
 
     repair, repair_due = None, 0
@@ -161,6 +161,8 @@ def loop(stop):
                     },
                 )
             if wake.wait(0.2 if due else 1, stop) == "notification":
+                if compute_wake is not None:
+                    compute_wake.set()
                 stop.wait(0.05)
                 targets = wake.drain_targets() if hasattr(wake, "drain_targets") else None
                 for ident in due:
@@ -183,16 +185,30 @@ def run(*, stop=None, handle_signals=True):
         for reporter in reporters.values():
             reporter.claim(db)
 
+    from threading import Event
+    compute_wake = Event()
+
     def execute(shared_stop):
         with runtime_health.reporting(reporters["trading_management"]):
-            loop(shared_stop)
+            if "oms_compute" in reporters:
+                loop(shared_stop, compute_wake)
+            else:
+                loop(shared_stop)
 
     def quotes(shared_stop):
         with runtime_health.reporting(reporters["mt4_continuation"]):
             quote_loop(shared_stop)
 
+    def compute(shared_stop):
+        from .market_compute import run as compute_loop
+        with runtime_health.reporting(reporters["oms_compute"]):
+            compute_loop(shared_stop, compute_wake)
+
+    loops = (Loop("trading_management", execute), Loop("mt4_continuation", quotes))
+    if "oms_compute" in reporters:
+        loops += (Loop("oms_compute", compute),)
     run_group(
-        (Loop("trading_management", execute), Loop("mt4_continuation", quotes)),
+        loops,
         stop=stop,
         handle_signals=handle_signals,
         on_state=lambda role, state, error: reporters[role].record(

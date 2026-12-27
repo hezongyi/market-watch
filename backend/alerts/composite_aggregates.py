@@ -69,6 +69,8 @@ def claim(revision_id=None, timeframe=None, *, runtime_only=False):
             CompositePreparation, CompositePreparation.revision_id == CompositeRevision.id).where(
             unfrozen(), ~select(CompositeAggregateTask.revision_id).where(
                 CompositeAggregateTask.revision_id == CompositeRevision.id).exists())
+        if revision_id:
+            missing = missing.where(CompositeRevision.id == revision_id)
         if runtime_only:
             missing = missing.where(CompositeRevision.id.in_(eligible))
         missing = missing.limit(20)
@@ -103,8 +105,9 @@ def claim(revision_id=None, timeframe=None, *, runtime_only=False):
             buckets = sorted({period(item["start"], task.timeframe, revision.rules["aggregation_calendar"])
                               for item in event.input_manifest["minutes"]})
         selected = []
+        span = 4 if task.timeframe in ("H1", "H4", "D1") else 32
         for pair in buckets[task.offset:task.offset + MAX_BUCKETS]:
-            if selected and pair[1] - selected[0][0] > 32 * 86400000:
+            if selected and pair[1] - selected[0][0] > span * 86400000:
                 break
             selected.append(pair)
         if not selected:
@@ -121,10 +124,17 @@ def build(ownership, *, realtime=None, prepared=None):
     with transaction() as db:
         # Inputs are immutable; reading while new confirmations arrive cannot
         # move this task's selected version or its fixed historical parent.
+        from .live_window import lower_bound
+        from .trading.references import pinned
+        retained = (ownership["timeframe"] in ("H1", "H4", "D1")
+                    and ownership["buckets"][0][0] < lower_bound()
+                    and ownership["revision_id"] in pinned(db))
+        if retained:
+            realtime = prepared = None
         result = read_window(db, ownership["composite_id"], ownership["timeframe"],
             ownership["buckets"][0][0], ownership["buckets"][-1][1],
             revision_id=ownership["revision_id"], input_revision=ownership["input_revision"],
-            provisional=False, permission_scope=ownership["permission_scope"], realtime=realtime, prepared=prepared)
+            provisional=False, permission_scope=ownership["permission_scope"], realtime=realtime, prepared=prepared, retained=retained)
         from .price_alert_confirmation import covered, facts
         from .storage import RealtimeMapping
 

@@ -23,6 +23,8 @@ def compose(*args, **kwargs):
         files += ['-f', REPO / 'deploy/ubuntu/compose.development.source.yaml']
     if (STATE / 'frontend-mode').exists():
         files += ['-f', REPO / 'deploy/ubuntu/compose.development.frontend.yaml']
+    if (STATE / 'gateway-mode').exists():
+        files += ['-f', STATE / 'gateway' / 'compose.json']
     return run(['docker', 'compose', '--env-file', STATE / 'compose.env', '-p', 'mw-dev', *files, *args], **kwargs)
 
 
@@ -84,6 +86,8 @@ def main():
     if not (STATE / 'compose.env').is_file():
         parser.error(f'Prepare private configuration in {STATE} first')
     allowed = {'api', 'market-runtime', 'data-worker', 'notification-worker', 'trading-worker', 'web', 'tls', 'postgres', 'ntfy', 'frontend'}
+    gateway = ['oms-gateway'] if (STATE / 'gateway-mode').exists() else []
+    allowed.update(gateway)
     if set(args.services) - allowed:
         parser.error('Unknown service')
     if args.command == 'up':
@@ -127,7 +131,7 @@ def main():
     elif args.command == 'migrate':
         backup()
         # Leave writers stopped if migration fails; do not hide incompatible schema.
-        compose('stop', 'api', 'market-runtime', 'data-worker', 'notification-worker', 'trading-worker')
+        compose('stop', 'api', 'market-runtime', 'data-worker', 'notification-worker', 'trading-worker', *gateway)
         compose('run', '--rm', '--no-deps', 'migrate')
         compose('up', '-d', '--no-build')
     elif args.command == 'credentials':
