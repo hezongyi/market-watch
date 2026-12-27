@@ -54,7 +54,9 @@ export function PlanRuleModule({ name, rules, change, open, onToggle, disabled, 
   const condition = first?.managed_kind ? [triggerNames[first.managed_kind],first.managed_exit?.candle?.timeframe,first.value].filter(Boolean).join(" ")
     : first?.value && (first.unit === "r" ? `${first.value}R` : `${first.unit === "below" ? "≤" : "≥"} ${first.value}`);
   const summary = first && [condition, action, sectionRules.length > 1 && `共 ${sectionRules.length} 条`].filter(Boolean).join(" · ");
-  return <PlanModule name={name} summary={summary} open={open} onToggle={onToggle} disabled={disabled}>
+  const inherited=name==="protection"&&context?.inheritedGuard;
+  const text=inherited?["原成交柱保护 "+inherited,summary].filter(Boolean).join(" · "):summary;
+  return <PlanModule name={name} summary={text} open={open} onToggle={onToggle} disabled={disabled}>
     <PositionRules fixed module={name} rules={sectionRules} disabled={!!disabled} context={context}
       change={next => {
         let index = 0;

@@ -1,6 +1,7 @@
 import { usePalette } from "../candlePalette";
 import { useState } from "react";
-import { ChartCandlestick, Maximize2 } from "lucide-react";
+import { Button } from "../components/ui/button";
+import { ChartCandlestick, Maximize2, Waypoints, Pencil } from "lucide-react";
 import TradeChartPage from "./TradeChartPage";
 import type { PriceAction, ApplyPick } from "./chartData";
 import type { CaptureSource } from "./trading";
@@ -19,7 +20,8 @@ type Props = {
   timeframe: string;
   symbol: string;
   side: string;
-  preview: EntryPreview;
+  preview: Pick<EntryPreview, "entry" | "stop" | "take" | "digits"> & Partial<EntryPreview>;
+  lineSummary?: string;
   points?: ExitLinePoint[];
   source?: CaptureSource;
   tick?: string;
@@ -51,9 +53,7 @@ function Plot({ bars, highlight, preview, points, large = false }: Props & { lar
   const marks = points?.map((p) => bars.findIndex((bar) => bar.start === p.start)) ?? [];
   const start = Math.max(first, marks[0] ?? first);
   const from = points && trendAt(bars, points, start);
-  const prices = rows
-    .flatMap((row) => [Number(row.low), Number(row.high)])
-    .concat(levels.map((l) => l.price));
+  const prices = rows.flatMap((row) => [Number(row.low), Number(row.high)]).concat(levels.map((l) => l.price));
   if (from != null) prices.push(from);
   const low = Math.min(...prices),
     high = Math.max(...prices);
@@ -103,7 +103,20 @@ function Plot({ bars, highlight, preview, points, large = false }: Props & { lar
           {marks.map(
             (m, i) =>
               m >= first && (
-                <circle key={m} cx={x(m)} cy={y(Number(points![i].price))} r="3" fill="var(--bg)" />
+                <g key={m}>
+                  <circle cx={x(m)} cy={y(Number(points![i].price))} r="3" fill="var(--accent)" />
+                  <text
+                    x={Math.max(8, x(m))}
+                    textAnchor="middle"
+                    stroke="none"
+                    fill="var(--accent)"
+                    fontSize="12"
+                    fontWeight="700"
+                    y={y(Number(points![i].price)) + (y(Number(points![i].price)) < 20 ? 16 : -7)}
+                  >
+                    {i ? "B" : "A"}
+                  </text>
+                </g>
               ),
           )}
         </g>
@@ -139,37 +152,79 @@ export default function EntryChart(props: Props) {
   const previous = !bars?.length && props.previous?.length ? props.previous : undefined;
   const buying = side === "buy";
   const price = quote && (buying ? quote.ask : quote.bid);
-  return (
-    <>
-      <button
-        type="button"
-        className="entry-chart"
-        data-previous={previous ? true : undefined}
-        data-stale={!quote || undefined}
-        disabled={!bars?.length && !props.loadError && !props.empty}
-        onClick={() => (bars?.length ? setExpanded(true) : props.retry?.())}
-        aria-label={props.loadError || props.empty ? "重新读取 K 线" : "放大价格预览"}
-      >
-        <span className="entry-chart-meta">
-          <ChartCandlestick size={16} />
-          {previous ? "上次行情 · 重试" : "自建"} · {timeframe}
+  const line = props.lineSummary;
+  const exists = props.points?.length === 2;
+  const thumbnail = (
+    <button
+      type="button"
+      className="entry-chart"
+      data-previous={previous ? true : undefined}
+      data-stale={!quote || undefined}
+      disabled={!bars?.length && !props.loadError && !props.empty}
+      onClick={() => (bars?.length ? setExpanded(true) : props.retry?.())}
+      aria-label={props.loadError || props.empty ? "重新读取 K 线" : "放大价格预览"}
+    >
+      <span className="entry-chart-meta">
+        <ChartCandlestick size={16} />
+        {previous ? "上次行情 · 重试" : "自建"} · {timeframe}
+        {!line && (
           <strong>
             {price ? (buying ? "Ask " : "Bid ") + Number(price).toFixed(preview.digits) : "等待报价"}
           </strong>
-          {!previous && <Maximize2 size={14} />}
-        </span>
-        {bars?.length || previous ? (
-          <Plot {...props} bars={previous ?? bars} />
-        ) : (
-          <span className="entry-no-bars">
-            {props.loadError
-              ? "加载失败 · 点此重试"
-              : props.empty
-                ? "暂无已确认 K 线 · 点此重试"
-                : "正在读取 K 线…"}
-          </span>
         )}
-      </button>
+        {!previous && <Maximize2 size={14} />}
+      </span>
+      {bars?.length || previous ? (
+        <Plot {...props} bars={previous ?? bars} />
+      ) : (
+        <span className="entry-no-bars">
+          {props.loadError
+            ? "加载失败 · 点此重试"
+            : props.empty
+              ? "暂无已确认 K 线 · 点此重试"
+              : "正在读取 K 线…"}
+        </span>
+      )}
+    </button>
+  );
+  return (
+    <>
+      {line ? (
+        <div className="trend-thumb" data-line={exists}>
+          {thumbnail}
+          <Button
+            type="button"
+            variant="plain"
+            className="trend-edit-action"
+            disabled={!pick}
+            onClick={pick}
+            aria-label={exists ? "编辑趋势线" : "设置趋势线"}
+          >
+            {exists ? (
+              <>
+                <Pencil />
+                编辑
+              </>
+            ) : (
+              <>
+                <Waypoints />
+                设置趋势线
+              </>
+            )}
+          </Button>
+          <small>
+            {exists && (
+              <b>
+                最新收盘线值{" "}
+                {preview.entry > 0 && bars?.length ? preview.entry.toFixed(preview.digits) : "待核对"} ·{" "}
+              </b>
+            )}
+            {timeframe} {line}
+          </small>
+        </div>
+      ) : (
+        thumbnail
+      )}
       {expanded && (
         <TradeChartPage
           entry={{

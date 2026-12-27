@@ -87,3 +87,24 @@ for(const [symbol,high,tick,display,increment] of [
   assert(accept({...selection,mode:'cursor',price:increment}));
 }
 console.log('EURUSD, XAUUSD and BTCUSD tick display, OHLC and manual pick validation passed');
+
+const lineRows = [
+  {...confirmed,complete:true},
+  {...confirmed,start:3000,end:4000,complete:true},
+  {...confirmed,start:6000,end:7000,complete:true},
+];
+const A = {start:1000,field:"low",price:"1.05"};
+const B = {start:3000,field:"price",price:"1.20"};
+const {lineProblem,anchorPrice} = chart.exports;
+assert.equal(anchorPrice("1.2000","0.05"),"1.20");
+for(const input of ["1.229", "1.21", "0", "1e2", "-1", "NaN", ".01", "1.12345678901"])
+  assert.equal(anchorPrice(input,"0.05"),"");
+assert.equal(lineProblem(lineRows,[A,B],"0.01"),"");
+for(const pair of [[A,A],[B,A],[{...A,price:"1.07"},B],[A,{...B,price:"0.001"}]]){
+  assert(lineProblem(lineRows,pair,"0.01"));
+}
+for(const change of [{complete:false},{complete:undefined},{session_conflict:true},{source_confirmed:false}]){
+  assert(lineProblem([...lineRows.slice(0,2),{...lineRows[2],...change}],[A,B],"0.01"));
+}
+assert(lineProblem(lineRows,[A,B],"0.01",[signature({...lineRows[0],close:"1.25"})]));
+console.log("Trend anchors require two ordered, exact, confirmed prices on the same revision");

@@ -1,11 +1,10 @@
-import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import MobileSelect from "../MobileSelect";
 import type { Rule } from "./PositionRules";
 import type { Boundary } from "./trading";
 
-export default function BoundaryFields({rule, update, disabled, draw, approved}:{
-  rule:Rule;update:(patch:Partial<Rule>)=>void;disabled:boolean;draw:()=>void;approved?:string[];
+export default function BoundaryFields({rule, update, disabled, approved}:{
+  rule:Rule;update:(patch:Partial<Rule>)=>void;disabled:boolean;approved?:string[];
 }) {
   const trigger=rule.managed_exit!;
   const b=trigger.boundary!;
@@ -29,8 +28,6 @@ export default function BoundaryFields({rule, update, disabled, draw, approved}:
       items={options} onChange={v=>patch({confirmation:v as Boundary["confirmation"]})}/>}
     {b.confirmation==="retest" && <label>等待回踩根数<Input disabled={disabled} required type="number" min={1} max={12}
       value={b.retest_bars??3} onChange={e=>patch({retest_bars:+e.target.value})}/></label>}
-    {b.basis==="trend" && <Button type="button" variant="outline" disabled={disabled} onClick={draw}>
-      {trigger.points?.length===2?"查看或修改趋势线":"在图表上画"}</Button>}
     {b.basis==="sma9_v1" && <small>使用已确认收盘的 SMA9</small>}
     {b.stop && <>
       <MobileSelect label="止损目标" disabled={disabled} value={b.stop}

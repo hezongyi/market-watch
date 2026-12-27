@@ -8,6 +8,7 @@ import {
   priceOnGrid,
 } from "./directOpenSizing";
 import { trendAt, type PlanBar } from "./PlanCandleChart";
+import { selectableBar } from "./chartData";
 export { useEntryBars } from "./planBars";
 import type { Account, ExitLinePoint } from "./trading";
 
@@ -22,7 +23,7 @@ type Inputs = {
   target: string;
   sl: string; overrideStop?:boolean;
   tp: string;
-  offset: boolean;
+  offset: boolean; captureOffset?:boolean;
   atrPeriod?: number;
   authoritative?: {atr?:string; end?:number};
   multiplier: string;
@@ -60,22 +61,33 @@ export function entryPreview(p: Inputs, bars: PlanBar[]) {
   const last = bars.at(-1);
   const capture = mode === "capture",
     trend = mode === "trend";
-  const atrPeriod = p.offset ? p.atrPeriod ?? 14 : 14;
-  const atr = p.offset && p.authoritative ? Number(p.authoritative.atr) || undefined :
-    capture || (p.offset && atrPeriod === 14) ? previewAtr(bars, p.timeframe) : undefined;
+  const atrPeriod = p.offset || capture ? p.atrPeriod ?? 14 : 14;
+  const atr = capture && p.captureOffset===false ? undefined : p.authoritative ?
+    (!capture || p.authoritative.end===last?.end ? Number(p.authoritative.atr)||undefined : undefined) :
+    (capture || p.offset) && atrPeriod===14 ? previewAtr(bars,p.timeframe) : undefined;
   const sign = side === "buy" ? 1 : -1;
-  function shifted(base: number, dir: number, mult: number) {
-    if (!atr || !(tick > 0 && base > 0 && mult > 0)) return NaN;
-    const ticks = (base + dir * mult * atr) / tick;
+  function shifted(base: number, dir: number, mult: number, atrValue=atr) {
+    if (!atrValue || !(tick > 0 && base > 0 && mult > 0)) return NaN;
+    const ticks = (base + dir * mult * atrValue) / tick;
     return (dir > 0 ? Math.ceil(ticks - 1e-8) : Math.floor(ticks + 1e-8)) * tick;
   }
   let entry = Number(p.target),
     stop = Number(p.sl);
   const take = capture ? 0 : Number(p.tp);
+  let captureProblem: string | undefined;
   if (capture) {
-    const bar = last && side && (p.timeframe !== "M1" || last.complete) ? last : undefined;
-    entry = shifted(Number(sign > 0 ? bar?.high : bar?.low), sign, 0.3);
-    if(!p.overrideStop)stop = shifted(Number(sign > 0 ? bar?.low : bar?.high), -sign, 0.3);
+    const bar = last?.complete === true && selectableBar(last) && side ? last : undefined;
+    const base = sign > 0 ? bar?.high : bar?.low;
+    if (!bar) captureProblem = "等待有效参考柱，仍可保存草稿";
+    else if (!(tick > 0)) captureProblem = "等待合约规格";
+    else if (p.captureOffset === false && !priceOnGrid(base!, tick))
+      captureProblem = "参考价不符合合约精度";
+    else if (p.captureOffset && (!Number.isInteger(atrPeriod) || atrPeriod < 2 || atrPeriod > 200 ||
+      (p.timeframe === "M1" && atrPeriod !== 14) || !/^\d{1,18}(\.\d{1,10})?$/.test(p.multiplier) || !(+p.multiplier > 0)))
+      captureProblem = "请核对 ATR 周期和倍数";
+    entry = captureProblem ? NaN : p.captureOffset===false ? Number(base) :
+      shifted(Number(base), sign, p.captureOffset ? Number(p.multiplier) : 0.3);
+    if(!p.overrideStop)stop = shifted(Number(sign > 0 ? bar?.low : bar?.high), -sign, 0.3,previewAtr(bars,p.timeframe)??NaN);
   } else if (trend) {
     entry = trendAt(bars, points, bars.length - 1) ?? NaN;
   } else if (mode === "sma20_v1") {
@@ -83,7 +95,7 @@ export function entryPreview(p: Inputs, bars: PlanBar[]) {
   } else if (p.offset) {
     entry = shifted(entry, p.above ? 1 : -1, Number(p.multiplier));
   }
-  const levels = { entry, stop, take, atr, atrPeriod, digits, reference: p.authoritative?.end ?? last?.end };
+  const levels = { entry, stop, take, atr, atrPeriod, digits, captureProblem, reference: capture ? last?.end : p.authoritative?.end ?? last?.end };
   const quote = snapshot.quotes?.[symbol];
   const now = Date.now();
   const ready = p.online && fresh(quote, now);
@@ -99,7 +111,7 @@ export function entryPreview(p: Inputs, bars: PlanBar[]) {
     };
     if (!rule || !(tick > 0)) return { ...geometry, error: "等待合约规格" };
     if (mode === "pending" && !p.offset && !priceOnGrid(p.target, tick)) return { error: "请核对目标价精度" };
-    if (!capture && (!priceOnGrid(p.sl, tick) || (p.tp && !priceOnGrid(p.tp, tick))))
+    if (((!capture || p.overrideStop) && !priceOnGrid(p.sl, tick)) || (!capture && p.tp && !priceOnGrid(p.tp, tick)))
       return { error: "请核对止损止盈精度" };
     if (gap <= 0) return { error: "初始止损需" + (sign > 0 ? "低于" : "高于") + "参考入场价" };
     if (take && profit <= 0) return { error: "止盈需" + (sign > 0 ? "高于" : "低于") + "参考入场价" };

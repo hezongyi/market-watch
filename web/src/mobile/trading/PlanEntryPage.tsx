@@ -1,4 +1,4 @@
-import AtrFields from "./AtrFields";
+import AtrFields, { AtrToggle } from "./AtrFields";
 import {CandleStopFields,defaultStop,shiftName,stopText,useStopPrice} from "./CandleStopFields";
 import type { CandleStop } from "./trading";
 import { OpeningReview, useOpeningContext } from "./OpeningReview";
@@ -32,7 +32,8 @@ import TradingDisclosure from "./TradingDisclosure";
 import type { ManagementPlanDraft } from "./HoldingHandoff";
 import { trading, type Account, type Plan, type Recipe, type Spec, type Step } from "./trading";
 
-import ExitLinePicker from "./ExitLinePicker";
+import TrendLineEditor from "./TrendLineEditor";
+import {RuleFrame} from "./TrendCard";
 import type {ExitLinePoint} from "./trading";
 import { entryPreview, useEntryBars, type EntryMode } from "./entryPreview";
 import EntryChart from "./EntryChart";
@@ -142,6 +143,10 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const [showTp,setShowTp]=useState(form?.showTp ?? (!!original?.tp));
   const [protectFill, setProtectFill] = useState(form?.protectFill ?? ((captureRule?.protect_fill) ?? (false)));
   const [onClose, setOnClose] = useState(form?.onClose ?? (!!preset?.points || ((restored ? captureRule?.trigger==="close" || (!!signal && !original?.order_type?.endsWith("_stop")) : undefined) ?? (false))));
+  const savedBuffer=captureRule?.entry_offset_v1;
+  const [captureOffset,setCaptureOffset]=useState(form?.captureOffset??savedBuffer?.enabled??true);
+  const [capturePeriod,setCapturePeriod]=useState(form?.capturePeriod??String(savedBuffer?.enabled?savedBuffer.period:14));
+  const [captureMultiple,setCaptureMultiple]=useState(form?.captureMultiple??(savedBuffer?.enabled?savedBuffer.multiplier:"0.3"));
   const [offset, setOffset] = useState(form?.offset ?? (!!signal?.multiplier));
   const [atrPeriod,setAtrPeriod] = useState(form?.atrPeriod ?? String(signal?.offset_atr_period ?? 14));
   const [multiplier, setMultiplier] = useState(form?.multiplier ?? ((signal?.multiplier) ?? ("0.3")));
@@ -195,7 +200,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const smaFrames=account.entry_indicators?.[symbol] ?? [];
   const signalSource = account.exit_sources?.[symbol] ?? captureSource;
   const [confirmedSource, setConfirmedSource] = useState(form?.source_revision ?? initialDraft?.spec.steps[0]?.stop_source?.revision_id ?? signal?.revision_id ?? captureRule?.revision_id);
-  const anchorKeyFor = (frame:string) => JSON.stringify([symbol,side,frame,mode,signalSource?.revision_id]);
+  const anchorKeyFor = (frame:string) => JSON.stringify([account.id,symbol,side,frame,mode]);
   const anchorKey = anchorKeyFor(timeframe);
   const entryFrames = [...(account.identity.environment==="demo"?["M1"]:[]),"H1","H4","D1"];
   const previousAnchorKey = useRef(anchorKey);
@@ -206,6 +211,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     }
   },[anchorKey]);
   const direction = compare || (side === "buy" ? "above" : "below");
+  const lineSummary=mode==="trend"?`收盘${direction==="above"?"上穿":"下穿"}后市价${side==="buy"?"买入":"卖出"}`:undefined;
   const eligible=!!account.opening_editor_v2 && (entryEnabled||editingEntry) && mode==="pending" && !onClose;
   const opening=useOpeningContext(account.id,symbol,eligible&&online&&!plan?.approved_version);
   const [choice,setChoice]=useState<OpeningChoice>((initialDraft?.spec.opening_policy_v3??initialDraft?.spec.opening_policy_v2)?.choice??{strategy:"original_only"});
@@ -248,13 +254,20 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const chartRows=separate?rootChart.bars:bars;
   const matching=separate||stopRule?.timeframe===timeframe;
   const flexible = extended && timeframe!=="M1" && !source?.composite_id.startsWith("mt4-btc:");
-  const useServerAtr = offset && flexible;
+  const bufferPeriod=capture?capturePeriod:atrPeriod;
+  const bufferMultiple=capture?captureMultiple:multiplier;
+  const configurable=extended&&!source?.composite_id.startsWith("mt4-btc:");
+  const needsOriginalBuffer = capture && !configurable &&
+    (!captureOffset || Number(capturePeriod)!==14 || Number(captureMultiple)!==0.3);
+  const invalidSource = sourceChanged || needsOriginalBuffer;
+  const useServerAtr = (capture?captureOffset:offset) && flexible && !invalidSource;
   const offsetData = useEntryOffset(useServerAtr && editingEntry && online,account.id,symbol,
-    source?.revision_id,timeframe,Number(atrPeriod),bars?.at(-1)?.end);
-  const inputs={account,symbol,side,mode,timeframe,points,target,sl,overrideStop:!legacy,tp,offset,multiplier,
-    atrPeriod:Number(atrPeriod),authoritative:useServerAtr ? offsetData ?? {} : undefined,
+    source?.revision_id,timeframe,Number(bufferPeriod),bars?.at(-1)?.end);
+  const inputs={account,symbol,side,mode,timeframe,points,target,sl,overrideStop:!legacy,tp,offset,captureOffset,multiplier:bufferMultiple,
+    atrPeriod:Number(bufferPeriod),authoritative:useServerAtr ? offsetData ?? {} : undefined,
     above:onClose?direction==="above":side==="buy",onClose,deviation,budget,lots,loss,risk,groupLimit:scale?.limit,online};
-  const referenceEntry=stopRule?entryPreview(inputs,bars??[]).entry:0;
+  const calculationBars=invalidSource||!online ? [] : bars??[];
+  const referenceEntry=stopRule?entryPreview(inputs,calculationBars).entry:0;
   const validDecimal=(v:string)=>/^\d{1,18}(\.\d{1,10})?$/.test(v)&&+v>0;
   const sizing=instrument&&Number.isFinite(referenceEntry)&&referenceEntry>0&&
     [lots,loss,risk,deviation,...(!capture&&tp?[tp]:[]),...(scale?.limit?[scale.limit]:[])].every(validDecimal)?
@@ -273,7 +286,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const stopBar=root?.start&&root.end&&root.open&&root.close&&root.high&&root.low?{start:root.start,end:root.end,open:root.open,close:root.close,
       high:root.high,low:root.low,source_confirmed:false,time_closed:false}:undefined;
   const displayBars=matching&&chartRows?.length&&stopBar&&stopBar.start>chartRows.at(-1)!.start?[...chartRows,stopBar]:chartRows;
-  const preview=entryPreview({...inputs,sl:effectiveSL},bars??[]);
+  const preview=entryPreview({...inputs,sl:effectiveSL},calculationBars);
   if(stopRule&&sizing&&preview.estimate){
     const metrics=preview.estimate;
     metrics.lots=root?.budget?String(+root.budget.lots):undefined;
@@ -281,6 +294,8 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     if(root?.budget_error)metrics.error=root.budget_error;
     if(root?.budget)metrics.indicative=false;
   }
+  const baseBar=bars?.at(-1);
+  const captureBase=Number(side==="buy"?baseBar?.high:baseBar?.low);
   const displayLevel=(n:number)=>Number.isFinite(n)&&n>0?n.toFixed(preview.digits):"—";
   const method=onClose?"收盘后市价":capture?"滚动挂单":offset?"突破挂单":pendingSide[derived]||"券商挂单";
   const selectable=templates?.filter(availableTemplate);
@@ -347,7 +362,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   function editEntry<T>(setter: (value: T) => void, value: T) {
     if(Object.is(setter,setSl))setStopMode("fixed");
     if (recipe?.body.steps[0]?.condition?.entry_shape &&
-        [setCompare,setTimeframe,setAtrPeriod,setMultiplier,setOnClose,setProtectFill,setChase,setBudget].some(field=>Object.is(field,setter)))
+        [setCaptureOffset,setCapturePeriod,setCaptureMultiple,setCompare,setTimeframe,setAtrPeriod,setMultiplier,setOnClose,setProtectFill,setChase,setBudget].some(field=>Object.is(field,setter)))
       setRecipe(undefined);
     setEntryEnabled(true);
     edit(setter, value);
@@ -439,6 +454,10 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     setMode(shape?.basis==="trend" ? shape.basis :
       entry?.condition?.kind==="candle_capture" ? "capture" : "pending");
     setOnClose(!!shape && (shape.trigger==="close" || ["buy","sell"].includes(entry.intent.order_type??"")));
+    const buf=shape?.entry_offset_v1;
+    setCaptureOffset(buf?.enabled??true);
+    setCapturePeriod(String(buf?.enabled?buf.period:14));
+    setCaptureMultiple(buf?.enabled?buf.multiplier:"0.3");
     setOffset(!!shape?.multiplier);
     setTimeframe(shape?.timeframe ?? "H4");
     setCompare(shape?.direction ?? "");
@@ -467,7 +486,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     return persist({schema_version:2, title:title.trim() || symbol+" · 入场计划", steps:[], expires_at:null,
       max_account_risk_usd:risk, idea:initialDraft?.spec.idea, notify_ntfy:initialDraft?.spec.notify_ntfy ?? true, entry_draft_v1:{
         window_minutes:form?.window_minutes ?? signal?.window_minutes ?? 5,
-        symbol,side,mode,timeframe,pendingKind,compare,onClose,offset,protectFill,budget,showTp,
+        symbol,side,mode,timeframe,pendingKind,compare,onClose,offset,protectFill,captureOffset,capturePeriod,captureMultiple,budget,showTp,
         initial_stop_v1:stopRule,capture_fixed:capture&&!legacy&&!stopRule||undefined,target,sl,tp,lots,loss,spread,deviation,chase,multiplier,atrPeriod,hours,days,
         ...deadlines.current,points,source_revision:confirmedSource ?? source?.revision_id,rules,scale,recipe,
       }});
@@ -516,6 +535,9 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     setError("");
     if (!(Number(lots) > 0)) throw new Error(capture ? "请填写手数上限" : "请填写手数");
     if (capture) {
+      if(needsOriginalBuffer)throw new Error("当前行情来源仅支持 0.3 × ATR14");
+      if(captureOffset&&(!/^\d+$/.test(capturePeriod)||+capturePeriod<2||+capturePeriod>200||(!flexible&&+capturePeriod!==14)||!validDecimal(captureMultiple)))
+        throw new Error("请核对回撤 ATR 周期及倍数");
       if (!captureSource) throw new Error("此品种没有唯一可用的自建行情源");
       if (!(Number(chase) > 0)) throw new Error("请填写最大追入距离（ATR 倍数）");
     } else {
@@ -547,7 +569,11 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
         steps: [{
           id: "entry", module:"entry", initial_stop_v1:stopRule,capture_fixed_sl:!legacy&&!stopRule?sl:undefined,
           condition: { kind: "candle_capture", source: "candle_capture_v1",
-            capture: { ...captureSource!, timeframe, max_chase_atr: chase, trigger:onClose?"close":"intrabar", protect_fill:protectFill } },
+            capture: { ...captureSource!, timeframe,
+              entry_offset_v1:!configurable?undefined:!captureOffset?{enabled:false}:
+                (+capturePeriod===14&&+captureMultiple===0.3&&!recipe?.body.steps[0]?.condition?.entry_shape?.entry_offset_v1&&!savedBuffer?.enabled)?
+                undefined:{enabled:true,period:+capturePeriod,multiplier:captureMultiple},
+              max_chase_atr: chase, trigger:onClose?"close":"intrabar", protect_fill:protectFill } },
           intent: { action: "open", symbol, rule_version: instrument.version, max_spread: spread,
             max_deviation: deviation, max_loss_usd: loss, order_type: side + "_stop", lots,
             sizing: budget?"risk_budget_usd_v1":"fixed_lots_v1", entry_policy: "candle_capture_v2" },
@@ -757,6 +783,10 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
 
   function changeMode(next:string){
     if(next===mode||!(next==="pending"||next==="capture"||next==="trend"))return;
+    if(capture&&protectFill){
+      setError("原成交柱保护与入场绑定，请先在保护规则中转为独立保护");
+      return;
+    }
     if(next==="capture"&&scale&&!scale.policy){
       setError("请先移除加仓规则，再改为回撤捕捉");
       return;
@@ -959,26 +989,29 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
             </ToggleGroup>}
             {(capture||onClose)&&<div className="trading-field-pair">
               <Field><FieldLabel htmlFor="plan-timeframe">参考周期</FieldLabel>
-                <MobileSelect id="plan-timeframe" label={capture?"回撤周期":"参考周期"} disabled={busy} value={timeframe}
+                <RuleFrame hasLine={mode==="trend"&&points.length===2} id="plan-timeframe" label={capture?"回撤周期":"参考周期"} disabled={busy||capture&&protectFill} value={timeframe}
                   onChange={v=>editEntry(setTimeframe,v)} items={(mode==="sma20_v1"?smaFrames:entryFrames).map(value=>({value,label:value}))}/>
               </Field>
-              {capture?<Field><FieldLabel>成交柱保护</FieldLabel><MobileSelect label="成交柱保护" disabled={busy}
-                value={protectFill?"once":"off"} onChange={v=>editEntry(setProtectFill,v==="once")}
-                items={[{value:"off",label:"不调整"},{value:"once",label:"仅收紧一次"}]}/></Field>:
-                onClose&&<Field><FieldLabel>收盘条件</FieldLabel><MobileSelect label="收盘条件" disabled={busy}
+              {!capture&&onClose&&<Field><FieldLabel>收盘条件</FieldLabel><MobileSelect label="收盘条件" disabled={busy}
                   value={direction} onChange={v=>editEntry(setCompare,v)}
                   items={[{value:"above",label:curve?"上穿":"高于"},{value:"below",label:curve?"下穿":"低于"}]}/></Field>}
             </div>}
+            {capture&&protectFill&&<small>原成交柱保护与本周期绑定。调整周期前，请先在保护规则中转为独立保护。</small>}
             {sourceChanged&&<Button type="button" variant="outline" disabled={!source||busy}
               onClick={()=>{setPoints([]);edit(setConfirmedSource,source?.revision_id);}}>
               {source?"行情版本已变更，确认新版本并清空旧锚点":"等待原行情版本"}</Button>}
             {mode==="trend"&&signalSource&&<>
-              <Button type="button" variant="outline" disabled={!side||busy} onClick={()=>setPicking(true)}>
-                <Waypoints size={17}/>{points.length===2?"查看或修改趋势线":"选择趋势线锚点"}</Button>
-              {picking&&<ExitLinePicker symbol={symbol} side={side} candle={{...signalSource,timeframe}} value={points}
+              {separate&&<EntryChart symbol={symbol} side={side} ruleFrame={timeframe} timeframe={timeframe}
+                bars={bars} previous={previousBars} source={signalSource} tick={instrument?.tick_size} online={online}
+                preview={preview} points={points} context={chartContext()} actions={[]} retry={retryChart} loadError={chartFailed}
+                empty={chartEmpty} lineSummary={lineSummary} pick={side&&!busy&&!sourceChanged?()=>setPicking(true):undefined}/>}
+              {picking&&<TrendLineEditor symbol={symbol} side={side} candle={{...signalSource,timeframe}} value={points}
+                accountId={account.id} tick={instrument?.tick_size} identity={chartContext()} module="entry"
+                summary={lineSummary!} direction={direction==="above"?"above":"below"} online={online&&!busy&&!sourceChanged} snapshot={bars??previousBars}
                 frames={entryFrames} close={()=>setPicking(false)} apply={(value,frame)=>{
                   previousAnchorKey.current=anchorKeyFor(frame);
                   if(frame!==timeframe)editEntry(setTimeframe,frame);
+                  setConfirmedSource(signalSource.revision_id);
                   editEntry(setPoints,value);
                   setPicking(false);
                 }}/>}
@@ -1000,10 +1033,26 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                 return true;
               }}
               preview={preview} points={!separate&&mode==="trend"?points:undefined}
-              pick={!separate&&mode==="trend"&&side&&signalSource&&!busy?()=>setPicking(true):undefined}/>
-            {capture?<div className="entry-reference">
+              lineSummary={!separate?lineSummary:undefined}
+              pick={!separate&&mode==="trend"&&side&&signalSource&&!busy&&!sourceChanged?()=>setPicking(true):undefined}/>
+            {capture?<div className="entry-offset capture-offset">
               {side?<>
-                <div>{side==="buy"?"前高 +":"前低 −"} 0.3 ATR14 <strong>{displayLevel(preview.entry)}</strong></div>
+                <div>参考柱{side==="buy"?"高点":"低点"} <strong>{displayLevel(captureBase)}</strong></div>
+                <AtrToggle label="ATR 偏移" checked={captureOffset} disabled={busy||!configurable} onChange={v=>editEntry(setCaptureOffset,v)}/>
+                {captureOffset&&<AtrFields scope="入场" disabled={busy||!configurable} period={capturePeriod} multiple={captureMultiple}
+                  onPeriod={flexible?v=>editEntry(setCapturePeriod,v):undefined} onMultiple={v=>editEntry(setCaptureMultiple,v)}/>}
+                {needsOriginalBuffer&&<Button type="button" variant="outline" disabled={busy} onClick={()=>{
+                  setRecipe(undefined);
+                  setCapturePeriod("14");
+                  setCaptureMultiple("0.3");
+                  editEntry(setCaptureOffset,true);
+                }}>使用原规则 0.3 × ATR14</Button>}
+                {configurable&&!flexible&&captureOffset&&+capturePeriod!==14&&<Button type="button" variant="outline" disabled={busy} onClick={()=>editEntry(setCapturePeriod,"14")}>使用 ATR14</Button>}
+                <div className="entry-calculation" data-calculated={preview.entry>0}><div><span>{onClose?"确认门槛":"预计挂单价"}</span>
+                  <strong>{displayLevel(preview.entry)}</strong></div>
+                  <small>{needsOriginalBuffer?"当前行情来源仅支持原规则，请确认后再试算":preview.captureProblem?preview.captureProblem:!captureOffset?"无偏移":preview.atr&&preview.entry>0?
+                    (side==="buy"?"+ ":"− ")+(pipPlaces?(Math.abs(preview.entry-captureBase)*10**pipPlaces).toFixed(1)+" pip":displayLevel(Math.abs(preview.entry-captureBase))):
+                    offsetData?.message||"等待已确认 ATR，仍可保存草稿"}</small></div>
                 {legacy&&<div>止损 · {side==="buy"?"前低 −":"前高 +"} 0.3 ATR14 <strong>{displayLevel(preview.stop)}</strong></div>}
                 {preview.reference&&<small>试算 · 参考柱收盘 {displayTime(preview.reference,true)}</small>}
               </>:<span>请选择持仓方向</span>}
@@ -1138,7 +1187,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
               {!capture&&!onClose&&(opening?.status==="closed"&&!opening.reason?" · 审阅时选择开市策略":opening?.status==="closed"?" · 休市，按原价挂单，越价需核对":" · 挂单越价不自动转市价")}
               {offset&&!onClose&&" · 自建与券商报价差不得超过 "+deviation}</small>
           </TradingDisclosure>
-          {entryEnabled && <Button type="button" variant="plain" className="entry-remove" disabled={busy} onClick={() => {
+          {entryEnabled && <Button type="button" variant="plain" className="entry-remove" disabled={busy||capture&&protectFill} onClick={() => {
             setEntryEnabled(false);
             setRecipe(undefined);
             setOpenModule(undefined);
@@ -1146,7 +1195,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
           }}>移除入场</Button>}
         </PlanModule>
         <PlanRuleModule name="protection" rules={rules} change={editRules}
-          context={{unbound:!entryEnabled,symbol,side,indicators:account.stop_indicators?.[symbol],source:account.exit_sources?.[symbol],currency:account.identity.currency,legacyCapture:entryEnabled && capture}}
+          context={{accountId:account.id,tick:instrument?.tick_size,online,unbound:!entryEnabled,symbol,side,indicators:account.stop_indicators?.[symbol],source:account.exit_sources?.[symbol],currency:account.identity.currency,legacyCapture:entryEnabled && capture,guardFrame:entryEnabled&&(capture||curve||onClose||offset)?timeframe:"H4",demo:account.identity.environment==="demo",inheritedGuard:entryEnabled&&capture&&protectFill?timeframe:undefined,convertGuard:()=>editEntry(setProtectFill,false)}}
           open={openModule === "protection"} onToggle={moduleToggle("protection")} disabled={busy} />
         {rules.some(r=>r.portions) && <p className="more-description">{rules.filter(r=>r.portions).length} 条条件 · 先触发的 {rules.find(r=>r.portions)?.portions} 条各平 1 份</p>}
         <PlanModule name="add" summary={scaleSummary(scale)} open={openModule === "add"} onToggle={moduleToggle("add")} disabled={busy || !!draftRules}>
@@ -1159,7 +1208,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
               disabled={busy} valueAtStart={scale} change={editScale} />}
         </PlanModule>
         <PlanRuleModule name="exit" rules={rules} change={editRules}
-          context={{lotStep:instrument?.lot_step,lotMin:instrument?.lot_min,entryLots:entryEnabled && !budget?lots:undefined,unbound:!entryEnabled,symbol,side,indicators:account.stop_indicators?.[symbol],source:account.exit_sources?.[symbol],currency:account.identity.currency,legacyCapture:entryEnabled && capture}}
+          context={{accountId:account.id,tick:instrument?.tick_size,online,lotStep:instrument?.lot_step,lotMin:instrument?.lot_min,entryLots:entryEnabled && !budget?lots:undefined,unbound:!entryEnabled,symbol,side,indicators:account.stop_indicators?.[symbol],source:account.exit_sources?.[symbol],currency:account.identity.currency,legacyCapture:entryEnabled && capture}}
           open={openModule === "exit"} onToggle={moduleToggle("exit")} disabled={busy} />
       </div>
       {draftSaved && <p role="status" className="more-description">{needsVerification?"草稿已保存 · 行情待核验，恢复后请重新核验":"草稿已保存"}</p>}

@@ -142,3 +142,31 @@ export function refreshEntryWindow(current: PlanBar[], tail: PlanBar[]) {
     ? current
     : rows;
 }
+
+// Snap trailing zeroes for display only. A manual anchor must already be on
+// the contract's grid, including instruments whose tick isn't a power of ten.
+export function anchorPrice(raw: string, tick: string) {
+  if (!priceOnGrid(raw, +tick)) return "";
+  const price = tickPrice(raw,tick);
+  const normalize = (value: string) => {
+    const [whole, fraction=""] = value.split(".");
+    return whole.replace(/^0+(?=\d)/,"")+"."+fraction.replace(/0+$/,"");
+  };
+  return price && normalize(price)===normalize(raw) ? price : "";
+}
+
+export function lineProblem(
+  rows: PlanBar[], points: import("./trading").ExitLinePoint[], tick: string,
+  evidence: (string | undefined)[] = [],
+) {
+  if (points.length!==2 || points[0].start>=points[1].start) return "终点 B 须晚于起点 A";
+  for (const [i,point] of points.entries()) {
+    const row=rows.find(b=>b.start===point.start);
+    if (!row || !anchorMatches(row,point) || !anchorPrice(point.price,tick) ||
+        (evidence[i] && signature(row)!==evidence[i]))
+      return (i ? "终点 B" : "起点 A")+" 行情或价格已变化，请重选";
+  }
+  if (rows.some(b=>b.start>=points[0].start && (b.complete!==true || !selectableBar(b))))
+    return "区间有未确认或冲突的 K 线";
+  return "";
+}

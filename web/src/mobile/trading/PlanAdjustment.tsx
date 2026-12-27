@@ -1,3 +1,4 @@
+import { stopSummary } from "./StopFields";
 import { ReviewNotice } from "./ReviewNotice";
 import ExitQueueReview from "./ExitQueueReview";
 import { rebindRules } from "./recipeBinding";
@@ -33,7 +34,7 @@ function ruleValues(step:Step) {
   return [
     ["触发",c && [triggerNames[c.kind]??({at_or_above:"≥",at_or_below:"≤",immediate:"立即"} as Record<string,string>)[c.kind],
       c.managed_exit?.candle?.timeframe,c.threshold && c.threshold+(c.source==="mt4_r_v1"?"R":"")].filter(Boolean).join(" ")],
-    ["止损",i.sl_policy==="entry_break_even_v1"?"保本":i.sl_policy==="confirmed_trail_v1"?"跟随确认 K 线":i.sl],
+    ["止损",c?.managed_exit?.protection ? stopSummary(c.managed_exit.protection) : i.sl_policy==="entry_break_even_v1"?"保本":i.sl_policy==="confirmed_trail_v1"?"跟随确认 K 线":i.sl],
     ["止盈",i.tp==="0"?"清除":i.tp],
     ["平仓",i.close_remaining?"全部余仓":step.portions?"每次 1/"+step.portions:fraction?"原仓 "+fraction:i.action==="close"&&i.lots?i.lots+" 手":undefined]
   ] as const;

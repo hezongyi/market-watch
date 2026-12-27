@@ -48,7 +48,22 @@ if(process.env.MOBILE_OVERVIEW_ONLY){
  plan.rules=['guard','half'].map((step_id,i)=>({step_id,module:i?'exit':'protection',ticket:'12345678',
    label:i?'减仓':'保本',entry:'1.10000',initial_sl:'1.10300',level:i?'1.09400':'1.09700',side:'Ask',price_places:5,close_lots:i?'0.05':undefined,
    comparison:'≤',state:i?'waiting':'completed',quote:'1.09550',observed_at:Date.now(),progress_r:'1.5'}));
+ if(process.env.MOBILE_GUARD_PROJECTION){
+  plan.managed_positions[0].original_fill_guard={version:1,timeframe:"H1",status:"no_improvement"};
+  plan.rules=plan.rules.filter(r=>r.module!=="protection");
+ }
  plan.timeline=[{id:'noop',kind:'capture_protection_noop',payload:{ticket:'12345678',current_sl:'1.10300',target_sl:'1.10400'},observed_at:Date.now()},{id:'receipt',kind:'command_succeeded',payload:{},observed_at:Date.now()}];
+ if(process.env.MOBILE_GUARD_PROJECTION){
+  for(const confirmed of [false,true]){
+   const id=confirmed?"confirmed":"pending";
+   const stamp=Date.now()-(confirmed?3600000:60000);
+   plan.commands.push({id,step_id:'protect-'+id,state:'succeeded',
+    result:confirmed?{snapshot_confirmed_at:stamp+500}:{},payload:{action:'modify',sl:'1.10100',ticket:'12345678'}});
+   plan.timeline.push({id:'guard-'+id,command_id:id,kind:'trail_triggered',observed_at:stamp,
+    payload:{side:'sell',timeframe:'H1',once_at:1,bar_end:stamp,observed_at:stamp,execution_deadline:stamp+1800000,
+     high:'1.10100',previous_sl:'1.10300',stop:'1.10100',atr_multiplier:null}});
+  }
+ }
 }
 if(process.env.MOBILE_VERSIONS_ONLY){
  if(process.env.MOBILE_TEMPLATE_SOURCE){
@@ -81,6 +96,7 @@ if(process.env.MOBILE_PLAN_LAYOUT_ONLY){
   broker_review:{...review,complete:true,orders:account.snapshot.orders},watch:{status:'managing',filled:true}});
 }
 if (process.env.MOBILE_AMENDMENT_ONLY) {
+ account.exit_sources={EURUSD:{composite_id:'composite-fixture',revision_id:'revision-fixture',calendar:'ny17'}};
  account.snapshot.orders[0].lots='0.120000000';
  const original={...spec,steps:[spec.steps[0]]};
  Object.assign(plan,{approved_version:1,state:'approved',spec:original,approved_spec:original,
@@ -1363,6 +1379,34 @@ const server = http.createServer(async (req, res) => {
      console.log("Version history passed");
      return;
     }
+    if(process.env.MOBILE_GUARD_PROJECTION){
+     const protection=dialog().locator(".rule button").filter({hasText:"保护"}).first();
+     await expect(protection).toContainText("原成交柱保护");
+     await expect(protection).toContainText("保留原止损");
+     await protection.click();
+     await expect(dialog()).toContainText("H1 · 只收紧一次");
+     await expect(dialog()).toContainText("成交柱高点 + 0.3 × ATR14");
+     await expect(dialog()).toContainText("原成交柱保护 · v1");
+     await expect(dialog().locator(".rule-detail-action")).toHaveText("查看关联订单");
+     await shot("original-guard");
+     await page.goBack();
+     await button(/过程记录/).click();
+     const rows=dialog().getByRole("button",{name:/已提交保护止损/});
+     await expect(rows).toHaveCount(2);
+     for(const [index,expected] of ["终端已回执，等待券商快照","券商已确认"].entries()){
+      await rows.nth(index).click();
+      const evidence=dialog().locator(".plan-rule-evidence");
+      await expect(evidence).toContainText("无 ATR 缓冲");
+      await expect(evidence).toContainText("柱高 1.10100");
+      await expect(evidence).toContainText(expected);
+      if(!index)await expect(evidence).not.toContainText("券商已确认");
+      await shot("guard-evidence-"+index);
+      await page.goBack();
+     }
+     assert.deepEqual(errors,[]);
+     console.log("Legacy guard remains read-only against the actual holding");
+     return;
+    }
     if(process.env.MOBILE_RULE_DETAILS){
      for(const name of ["入场","保护","加仓","平仓"]){
       await dialog().locator(".rule button").filter({hasText:name}).first().click();
@@ -1432,7 +1476,8 @@ const server = http.createServer(async (req, res) => {
     await screens('timeline');
     await dialog().getByRole('button',{name:/保留原止损/}).click();
     await expect(dialog()).toContainText('候选价没有收紧风险');
-    await expect(dialog()).toContainText('ATR14 当时未记录');
+    await expect(dialog()).toContainText('取价方向 当时未记录 · ATR14 当时未记录');
+    await expect(dialog()).not.toContainText(/柱高|柱低|向上取整|向下取整/);
     if(process.env.MOBILE_PARITY)await screens('proof');else await shot('timeline-proof');
     const back=()=>page.evaluate(()=>window.dispatchEvent(new Event('mw-mobile-back',{cancelable:true})));
     await back();
@@ -1762,6 +1807,13 @@ const server = http.createServer(async (req, res) => {
    await close();
    await button("计划管理").click();
    await button('调整计划').click();
+   await dialog().getByRole('button',{name:/成交柱保护 · H4/}).click();
+   const guardFrame=dialog().getByRole('combobox',{name:'确认 K 线周期'});
+   await guardFrame.click();
+   await page.getByRole('option',{name:'M1',exact:true}).click();
+   await expect(guardFrame).toContainText('M1');
+   await expect(dialog().getByLabel('成交后第几次收盘')).toHaveValue('1');
+   await dialog().getByRole('button',{name:'删除规则 1'}).click();
    await button('从我的模板添加').click();
    await dialog().getByRole('button',{name:/保本示例/}).click();
    await dialog().getByLabel('触发值',{exact:true}).fill('1.10750');
@@ -2373,7 +2425,7 @@ const server = http.createServer(async (req, res) => {
    for (const [id,value] of [['spread','0.00030'],['deviation','0.00020'],['loss','50'],['risk','100']])
      await dialog().locator('#trade-'+id).fill(value);
    await dialog().getByRole('button',{name:'保存并审阅'}).click();
-   await expect(dialog().getByText('保护一次')).toBeVisible();
+   await expect(dialog().getByText('原成交柱保护')).toBeVisible();
    await shot('capture-review');
    await dialog().getByRole('button',{name:/批准并启用/}).click();
    await expect(dialog().getByRole('status')).toContainText('计划已启用');

@@ -1,5 +1,5 @@
 import { RuleChoice } from "./RuleChoice";
-import ExitLinePicker from "./ExitLinePicker";
+import TrendCard,{RuleFrame} from "./TrendCard";
 import { useState } from "react";
 import { Input } from "../components/ui/input";
 import MobileSelect from "../MobileSelect";
@@ -66,7 +66,6 @@ export default function ScaleInRules({order,change,disabled,valueAtStart,source,
   valueAtStart?:ScaleIn;order:Basis;change(value:ScaleIn|undefined):void;disabled:boolean;
 }){
   const [value,setValue]=useState(valueAtStart??emptyScale);
-  const [drawing,setDrawing]=useState(false);
   const [active,setActive]=useState(!!valueAtStart);
   function update(patch:Partial<ScaleIn>){
     const next={...value,...patch,...(patch.deadline!==undefined?{until:undefined}:{})}; setValue(next); change(next);
@@ -92,13 +91,14 @@ export default function ScaleInRules({order,change,disabled,valueAtStart,source,
             boundary:{basis:"trend",confirmation:"close",direction:order.order_type==="buy"?"above":"below"}}:undefined})}
           items={[{value:"r",label:"原仓盈利 ≥ R"},{value:"price",label:order.order_type==="buy"?"Bid ≥":"Ask ≤"},...(source?[{value:"trend",label:"趋势线收盘穿越"}]:[])]}/>
         {value.curve?.candle ? <>
-          <MobileSelect label="加仓周期" disabled={disabled} value={value.curve.candle.timeframe}
+          <RuleFrame hasLine={value.curve.points?.length===2} label="加仓周期" disabled={disabled} value={value.curve.candle.timeframe}
             items={["H4","D1"].map(v=>({label:v,value:v}))}
             onChange={v=>update({curve:{...value.curve,candle:{...value.curve!.candle!,timeframe:v as "H4"|"D1"},points:undefined}})}/>
-          <button type="button" disabled={disabled} onClick={()=>setDrawing(true)}>选择趋势线锚点</button>
-          {drawing && <ExitLinePicker symbol={order.symbol} side={order.order_type} candle={value.curve.candle}
-            value={value.curve.points??[]} close={()=>setDrawing(false)}
-            apply={(points,frame)=>{update({curve:{...value.curve,candle:{...value.curve!.candle!,timeframe:frame as "H4"|"D1"},points}});setDrawing(false);}}/>}
+          <TrendCard symbol={order.symbol} side={order.order_type} candle={value.curve.candle}
+            accountId={limits?.account??""} tick={limits?.tick} identity={JSON.stringify([order.ticket,source,limits?.version])} disabled={disabled}
+            value={value.curve.points??[]} module="add" direction={value.curve.boundary?.direction??"below"}
+            summary={"收盘"+(value.curve.boundary?.direction==="above"?"上穿":"下穿")+"后按市价加仓 · 须已保本"}
+            apply={(points,frame)=>update({curve:{...value.curve,candle:{...value.curve!.candle!,timeframe:frame as "H4"|"D1"},points}})}/>
           <small>收盘{order.order_type==="buy"?"上":"下"}穿后 5 分钟内按市价加仓，须已保本。</small>
         </>:field("threshold","加仓触发值")}
         <MobileSelect label="加仓数量" value={value.sizing} disabled={disabled} onChange={sizing=>update({sizing})}

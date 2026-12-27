@@ -1,3 +1,4 @@
+import { stopSummary } from "./StopFields";
 import {ruleLabels} from "./planStatus";
 import { useState, type CSSProperties } from "react";
 import { CircleCheck, Clock3, BookOpen, ChevronRight, History, LogIn, LogOut, Layers, ShieldCheck } from "lucide-react";
@@ -21,6 +22,14 @@ const modules = [
 const labels:Record<string,string> = {...phases,...ruleLabels,
   queued:"执行中",accepted:"执行中",dispatched:"等待回执",executing:"等待回执",
   unknown:"待核对",stale:"等待有效报价"};
+function originalGuardStatus(state: string) {
+  const names: Record<string, string> = {
+    waiting: "等待收盘", candidate: "等待收紧", sent: "等待券商确认",
+    done: "已确认", no_improvement: "保留原止损", disabled: "已停用",
+  };
+  return names[state] ?? "待核对";
+}
+
 function status(rule:RuleFact) {
   if(rule.quantity_issue)return "手数待核对";
   if(rule.reason==="MANUAL_REDUCTION")return "手工减仓已停用";
@@ -74,8 +83,9 @@ export function ruleCondition(rule: RuleFact) {
   }
   if (config?.protection) {
     const p = config.protection;
+    if (p.once_at) return [config.candle?.timeframe, stopSummary(p)].filter(Boolean).join(" · ");
     return [config.candle?.timeframe, {immediate:"立即启动",above:"价格 ≥",below:"价格 ≤",r:"达到"}[p.start],
-      rule.level, p.mode==="candle" && ("偏移 "+(p.offset??0)),p.atr && p.atr+" × ATR"].filter(Boolean).join(" · ");
+      rule.level, p.mode==="candle" && ("偏移 "+(p.offset??0)),p.atr && p.atr+" × ATR"+(p.atr_period??14)].filter(Boolean).join(" · ");
   }
   if (rule.trigger_kind) return [rule.exit_condition?.candle?.timeframe, triggerNames[rule.trigger_kind],
     rule.level, rule.exit_condition?.execute_at && displayTime(rule.exit_condition.execute_at),
@@ -205,21 +215,25 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
         const scales=key==="add" ? scaleSteps(plan,ticket) : [];
         const scaleLabels=[...new Set(scales.map(s=>scaleStatus(plan,s)))];
         const identity = plan.managed_positions?.find(item => item.ticket === ticket);
+        const originalGuard = key==="protection" ? identity?.original_fill_guard : undefined;
         const external = identity?.source_plan_id === null;
         const sourceLabel = external ? "已接管" : identity?.source_plan_id && identity.source_plan_id !== plan.id ? "来源计划成交" : "已成交";
         const openRule = () => {
           const query = new URLSearchParams({module:key});
           if (identity?.position_id) query.set("position", identity.position_id);
           else query.set("ticket", ticket);
-          if (items.length === 1) query.set("step", items[0].step_id);
+          if (items.length === 1 && !originalGuard) query.set("step", items[0].step_id);
           navigate("rule", query);
         };
-        const hint=onAdd&&key==="protection"?"券商止损 "+ticketPrice(current.sl):entry?ticketPrice(current.open_price)+" · "+displayDecimal(current.lots,2)+" 手":key==="protection"&&protectedNow&&rule&&["succeeded","completed"].includes(rule.state)&&items.length===1?((Number(current.sl)===Number(current.open_price)?"保本":"已保护")+" · 止损 "+ticketPrice(current.sl)):items.map(r=>
+        const ruleHint=onAdd&&key==="protection"?"券商止损 "+ticketPrice(current.sl):entry?ticketPrice(current.open_price)+" · "+displayDecimal(current.lots,2)+" 手":key==="protection"&&protectedNow&&rule&&["succeeded","completed"].includes(rule.state)&&items.length===1?((Number(current.sl)===Number(current.open_price)?"保本":"已保护")+" · 止损 "+ticketPrice(current.sl)):items.map(r=>
           (targetR(r,plan)?targetR(r,plan)+"R":ruleCondition(r))+" "+describe(r,plan)).join(" · ");
+        const hint = originalGuard ? [
+          "原成交柱保护 · "+originalGuard.timeframe, rule && originalGuardStatus(originalGuard.status), ruleHint,
+        ].filter(Boolean).join(" · ") : ruleHint;
         return <div className="rule" key={key}>
           <button className="row" type="button" data-tone={entry||["succeeded","completed"].includes(rule?.state)?"done":rule?.state} onClick={openRule}>
             <Icon size={19}/><span><b>{title}</b>{hint&&<small>{hint}</small>}</span>
-            <span className="rowVal">{entry?sourceLabel:rule?status(rule):scaleLabels.length?(scaleLabels.length===1?scaleLabels[0]:"查看各规则"):"未设置"}</span><ChevronRight size={16}/>
+            <span className="rowVal">{entry?sourceLabel:rule?status(rule):originalGuard?originalGuardStatus(originalGuard.status):scaleLabels.length?(scaleLabels.length===1?scaleLabels[0]:"查看各规则"):"未设置"}</span><ChevronRight size={16}/>
           </button>
         </div>;
       })}
@@ -274,13 +288,17 @@ export function PlanRuleDetail({ plan, params, navigate, footer, openOrder, disa
   const risk = order && Number(initial)>0 ? Math.abs(Number(order.open_price)-Number(initial)) : 0;
   const progress = related.filter(r=>r.progress_r!=null).sort((a,b)=>(b.observed_at??0)-(a.observed_at??0))[0]?.progress_r;
   const entry = module === "entry";
-  const locked = entry || (module === "protection" && rules.length>0 && rules.every(r=>["completed","succeeded"].includes(r.state)));
+  const originalGuard = module==="protection" && !step
+    ? plan.managed_positions?.find(item=>item.ticket===ticket)?.original_fill_guard : undefined;
+  const originalOnly = !!originalGuard && !rules.length;
+  const locked = entry || originalOnly || (module === "protection" && rules.length>0 && rules.every(r=>["completed","succeeded"].includes(r.state)));
   const scale = module==="add" ? scaleSteps(plan,ticket).filter(s=>!step || s.id===step) : undefined;
-  const configured = !!(rules.length || matching.length || scale?.length);
+  const configured = !!(originalGuard || rules.length || matching.length || scale?.length);
   const action = active && [targetR(active,plan) ? targetR(active,plan)+"R" : "",describe(active,plan)].filter(Boolean).join(" ");
-  const summary = entry ? (identity?.source_plan_id===null?"已接管":"已成交") : active ? status(active)+" · "+action : configured?"已设置":"未设置";
+  const summary = entry ? (identity?.source_plan_id===null?"已接管":"已成交") : active ? status(active)+" · "+action : originalGuard ? originalGuardStatus(originalGuard.status) : configured?"已设置":"未设置";
   const needsHandoff = module==="add" && !batch;
   const note = entry ? "成交事实已锁定，调整规则和转交都不会重新开仓。" :
+    originalOnly ? "按原批准版本执行。这里只显示保护依据，不会重复设置止损。" :
     locked ? "保护规则已完成，风险基准仍沿用原始止损。" :
     needsHandoff && !configured ? "此持仓需通过转交管理添加加仓规则。审阅并批准后才会生效。" :
     !configured ? (module==="add" ? "追加仓位需要设置加仓条件和独立的初始止损。" : "可在调整计划中添加规则，审阅并批准后生效。") :
@@ -319,6 +337,14 @@ export function PlanRuleDetail({ plan, params, navigate, footer, openOrder, disa
         {last && <p>上次执行 · {scaleReason(last.reason)} · {displayTime(last.at,true)}</p>}
         <ScaleSummary step={item}/></div>;
     })}
+    {originalGuard && order && <section>
+      <h3>原成交柱保护 · v{originalGuard.version}</h3>
+      <dl>
+        {fact("触发条件",originalGuard.timeframe+" · 只收紧一次")}
+        {fact("保护依据",order.order_type==="buy"?"成交柱低点 − 0.3 × ATR14":"成交柱高点 + 0.3 × ATR14")}
+        {fact("保护状态",originalGuardStatus(originalGuard.status))}
+      </dl>
+    </section>}
     {rules.map(rule => <section key={rule.step_id + ":" + (rule.position_id || rule.ticket)}>
       <h3>{["completed","succeeded"].includes(rule.state)?"执行记录":"触发依据"}{rules.length>1 && " · "+status(rule)}</h3>
       <dl>

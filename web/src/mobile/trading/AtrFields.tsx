@@ -1,12 +1,26 @@
 import { useId, useState } from "react";
-import { ChevronDown, LockKeyhole } from "lucide-react";
+import { ChevronDown, LockKeyhole, SlidersHorizontal } from "lucide-react";
 import { Button } from "../components/ui/button";
 import {
   InputGroup,
   InputGroupButton,
   InputGroupInput,
 } from "../components/ui/input-group";
+import { Switch } from "../components/ui/switch";
 import "./atr-fields.css";
+
+export function AtrToggle({ label, checked, disabled, onChange }: {
+  label: string;
+  checked: boolean;
+  disabled: boolean;
+  onChange(value: boolean): void;
+}) {
+  return <label className="atr-toggle">
+    <SlidersHorizontal size={18} />
+    <span>{label}</span>
+    <Switch aria-label={label} checked={checked} disabled={disabled} onCheckedChange={onChange} />
+  </label>;
+}
 
 type Props = {
   scope: "入场" | "止损" | "保护" | "加仓" | "平仓";

@@ -5,13 +5,13 @@ import {historyLabel} from "./planStatus";
 import PlanVersions from "./PlanVersions";
 import {ScaleReview} from "./ScalePolicyEditor";
 import ExitQueueReview, { type ExitQueue } from "./ExitQueueReview";
-import { stopSummary } from "./StopFields";
+import { protectionName, stopSummary } from "./StopFields";
 import { entryEstimate, useEntryRemaining } from "./entryReview";
 import { restoreEntry } from "./entryDraft";
 import CompletedPlan from "./CompletedPlan";
 import type { PlanHistory } from "./PlanHistoryPanel";
 import PlanHoldings from "./PlanHoldings";
-import { confirmInitial } from "./trading";
+import { captureText, confirmInitial } from "./trading";
 import ManualReview, { requiresImpactCheck } from "./ManualReview";
 import type { ManualImpact, PendingAmendment, TradingSession } from "./trading";
 import {ScaleSummary,ScaleProgress} from "./ScaleSummary";
@@ -62,7 +62,7 @@ function conditionText(step: Spec["steps"][number]) {
     const duration=step.exit_window_seconds ? "窗口 "+step.exit_window_seconds+" 秒":undefined;
     if(c.managed_exit.drawdown_r)return c.threshold+"R 启动 · 回撤 "+c.managed_exit.drawdown_r+"R · "+duration;
     if (p) return [candle?.timeframe,p.start==="immediate"?"立即启动":p.start==="r"?`盈利达到 ${c.threshold}R`:
-      `价格 ${p.start==="above"?"≥":"≤"} ${c.threshold}`,stopSummary(p),candle?"30 分钟内":"30 秒内"].filter(Boolean).join(" · ");
+      `价格 ${p.start==="above"?"≥":"≤"} ${c.threshold}`,stopSummary(p),p.once_at?"最晚在指定收盘后 30 分钟内执行，超时需核对":candle?"30 分钟内":"30 秒内"].filter(Boolean).join(" · ");
     if (b) return [candle?.timeframe,b.basis==="trend"?"趋势线":b.basis==="price"?b.price:"SMA9",
       b.direction==="above"?"向上":"向下",{touch:"触线",cross:"盘中穿越",close:"收盘确认",retest:`确认后 ${b.retest_bars??3} 根内回踩`}[b.confirmation],
       b.stop==="entry"?"移至入场价":b.stop==="fixed"?"收紧至 "+b.target:b.stop==="lock"?`锁定 ${b.target}R`:
@@ -80,7 +80,9 @@ function conditionText(step: Spec["steps"][number]) {
 
 const triggers: Record<string, string> = { immediate: "立即执行", cross_above: "上穿", cross_below: "下穿", expiry: "到期", drawing_cross: "穿越画线" };
 
-function stepActionText(intent: Spec["steps"][number]["intent"]) {
+function stepActionText({intent, condition}: Step) {
+  const policy = condition?.managed_exit?.protection;
+  if (policy) return protectionName(policy);
   if (intent.action === "modify" && intent.tp != null) return Number(intent.tp) ? "设置券商止盈" : "清除券商止盈";
   if (intent.sl_policy === "confirmed_trail_v1") return "移动保护";
   if (intent.sl_policy === "entry_break_even_v1") return "移至保本";
@@ -103,7 +105,7 @@ export function PlanSummary({ spec, remaining, showTitle = true }: { spec: Spec;
     {spec.steps.map((step, index) => step.condition?.scale?<ScaleSummary step={step} key={step.id}/>:<section className="trading-step" key={step.id}>
       {step.intent.protection_policy === "explicit_clear_sl_demo_v1" && <p role="alert">此旧计划要求清除止损，已禁止执行。</p>}
       {!step.condition?.capture && <h4><span>{index + 1}</span>{spec.split_entry && index < 2
-        ? (index === 0 ? "券商止盈票" : "余量票") : stepActionText(step.intent)} · {step.intent.symbol}</h4>}
+        ? (index === 0 ? "券商止盈票" : "余量票") : stepActionText(step)} · {step.intent.symbol}</h4>}
       <dl className="mobile-facts">
         {step.condition?.signal && <>
           <div><dt>入场依据</dt><dd>{step.condition.signal.timeframe} · 自建行情 · {step.condition.signal.basis==="trend"?"趋势线":step.condition.signal.basis==="sma20_v1"?"SMA20":"基准价 "+step.condition.signal.base}</dd></div>
@@ -129,10 +131,10 @@ export function PlanSummary({ spec, remaining, showTitle = true }: { spec: Spec;
               "持仓 "+(Object.keys(spec.positions).indexOf(step.intent.position_step)+1) : `跟踪入场步骤 ${step.intent.position_step}` : step.intent.ticket}</dd></div>}
         {step.condition?.signal?.quality?.policy==="unverified" ? <div><dt>参考价</dt><dd>待核验</dd></div> : step.intent.price != null && <div><dt>价格 / 市价参考</dt><dd>{step.intent.price}</dd></div>}
         {step.condition?.capture ? <>
-          <div><dt>{step.condition.capture.trigger==="close"?"收盘确认":"滚动挂单"}</dt><dd>{step.condition.capture.timeframe} {step.intent.order_type==="buy_stop"?"前高 +":"前低 −"} 0.3 ATR14</dd></div>
+          <div><dt>{step.condition.capture.trigger==="close"?"收盘确认":"滚动挂单"}</dt><dd>{step.condition.capture.timeframe} {captureText(!!step.intent.order_type?.startsWith("buy"),step.condition.capture.entry_offset_v1)}</dd></div>
           <div><dt>初始止损</dt><dd>{step.initial_stop_v1?stopText(step.initial_stop_v1,step.intent.order_type==="buy_stop"):step.capture_fixed_sl??(step.intent.order_type==="buy_stop"?"前低 − 0.3 × ATR14":"前高 + 0.3 × ATR14")}</dd></div>
           <div><dt>最大追入</dt><dd>{step.condition.capture.max_chase_atr} × ATR14</dd></div>
-          <div><dt>保护一次</dt><dd>{spec.schema_version===2 && !step.condition.capture.protect_fill?"未启用":step.intent.order_type==="buy_stop"?"成交柱低点 − 0.3 ATR14（只收紧）":"成交柱高点 + 0.3 ATR14（只收紧）"}</dd></div>
+          {(spec.schema_version!==2||step.condition.capture.protect_fill)&&<div><dt>原成交柱保护</dt><dd>{step.intent.order_type==="buy_stop"?"成交柱低点 − 0.3 ATR14（只收紧）":"成交柱高点 + 0.3 ATR14（只收紧）"}</dd></div>}
           <div><dt>止盈</dt><dd>{step.intent.tp || "未设置"}</dd></div>
           <div><dt>日界线</dt><dd>{step.condition.capture.calendar === "ny17" ? "纽约 17:00" : "UTC 00:00"}</dd></div>
         </> : !step.intent.position_step && <div><dt>止损 / 止盈</dt><dd>{step.initial_stop_v1?stopText(step.initial_stop_v1,!!step.intent.order_type?.startsWith("buy")):step.intent.sl === "0" ? "清除" : step.intent.sl ?? "保持"} / {step.intent.tp === "0" ? "清除" : step.intent.tp ?? (step.intent.action === "open" ? "未设置" : "保持")}</dd></div>}
@@ -170,10 +172,10 @@ function PlanReviewFacts({ spec }: { spec: Spec }) {
   const intent = entry?.intent;
   const capture = entry?.condition?.capture;
   const type = orderTypes.find(t => t.value === intent?.order_type)?.label;
-  const management = [...new Set(spec.steps.filter(step => step.intent.action !== "open").map(step => stepActionText(step.intent)))];
+  const management = [...new Set(spec.steps.filter(step => step.intent.action !== "open").map(step => stepActionText(step)))];
   if (capture && (spec.schema_version!==2 || capture.protect_fill)) management.unshift("成交柱收盘后检查一次保护止损");
   return <dl className="plan-sheet-facts">
-    {entry && intent && <div><dt>入场条件</dt><dd>{capture ? `${capture.timeframe} ${intent.order_type==="buy_stop"?"前高 +":"前低 −"} 0.3 × ATR14 · ${capture.trigger==="close"?"收盘确认后市价执行":"滚动挂单"}` :
+    {entry && intent && <div><dt>入场条件</dt><dd>{capture ? `${capture.timeframe} ${captureText(!!intent.order_type?.startsWith("buy"),capture.entry_offset_v1)} · ${capture.trigger==="close"?"收盘确认后市价执行":"滚动挂单"}` :
       [type, conditionText(entry), intent.price && `参考价 ${price(intent.price)}`].filter(Boolean).join(" · ")}</dd></div>}
     {(spec.opening_policy_v3??spec.opening_policy_v2) && <div><dt>开市策略</dt><dd>{openingSummary((spec.opening_policy_v3??spec.opening_policy_v2)!)}</dd></div>}
     {spec.attached && <div><dt>接管持仓</dt><dd>{spec.attached.symbol} · #{spec.attached.ticket}</dd></div>}
@@ -213,8 +215,8 @@ function ManagementRow({icon: Icon, title, hint, danger, disabled, onClick}: {
   </button>;
 }
 
-export default function TradingPlanSheet({ instruments, cached,online,page,params,footer,sourceNames,replay,holdingExpansion,holdingKey,back,navigate,currency, exitSources, openPlan, manage, editDraft, accountLabel, accountIdentity, accountId, plan, disabled, draftDisabled, changed, updated, busyChanged, dirtyChanged, openOrder, openLogs, session }: {
-  instruments?:{symbol:string;tick_size?:string}[];cached?:boolean;online:boolean;page:PlanPage; params: URLSearchParams; sourceNames: Record<string, string>; footer: HTMLDivElement | null; back():void; navigate(page:PlanPage, params?: URLSearchParams):void; currency:string; openPlan(id:string):void; manage?(action:"edit"|"review"|"join"|"transfer",ticket?:string):void; accountLabel: string; accountIdentity: React.ReactNode; accountId: string; plan: Plan; disabled: boolean; draftDisabled: boolean; changed(): void; updated(plan: Plan): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
+export default function TradingPlanSheet({ demo, instruments, cached,online,page,params,footer,sourceNames,replay,holdingExpansion,holdingKey,back,navigate,currency, exitSources, openPlan, manage, editDraft, accountLabel, accountIdentity, accountId, plan, disabled, draftDisabled, changed, updated, busyChanged, dirtyChanged, openOrder, openLogs, session }: {
+  demo:boolean;instruments?:{symbol:string;tick_size?:string}[];cached?:boolean;online:boolean;page:PlanPage; params: URLSearchParams; sourceNames: Record<string, string>; footer: HTMLDivElement | null; back():void; navigate(page:PlanPage, params?: URLSearchParams):void; currency:string; openPlan(id:string):void; manage?(action:"edit"|"review"|"join"|"transfer",ticket?:string):void; accountLabel: string; accountIdentity: React.ReactNode; accountId: string; plan: Plan; disabled: boolean; draftDisabled: boolean; changed(): void; updated(plan: Plan): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
   editDraft(plan: Plan): void;
   replay?: PlanHistory;
   holdingExpansion: Map<string, boolean>;
@@ -358,8 +360,10 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
   </div>;
   if (page === "edit") return <PlanAdjustment focusModule={params.get("module")} footer={footer} summary={spec => <PlanSummary spec={spec} showTitle={false}/>}
     plan={plan} accountId={accountId} accountIdentity={accountIdentity} attempt={pendingAmendment}
-    ruleContext={review?.orders[0] && {symbol:review.orders[0].symbol,side:review.orders[0].order_type,
-      source:exitSources?.[review.orders[0].symbol],currency,
+    ruleContext={review?.orders[0] && {accountId,online,tick:instruments?.find(i=>i.symbol===review.orders[0].symbol)?.tick_size,symbol:review.orders[0].symbol,side:review.orders[0].order_type,
+      source:exitSources?.[review.orders[0].symbol],currency,demo,
+      guardFrame:step?.condition?.capture?.timeframe??step?.condition?.signal?.timeframe??"H4",
+      inheritedGuard:plan.managed_positions?.find(p=>p.ticket===review.orders[0].ticket)?.original_fill_guard?.timeframe,
       targets:[{value:review.orders[0].ticket,label:`#${review.orders[0].ticket}`}]}}
     remember={async attempt => {
       if (!attempt) setRestoredAttempt(undefined);
@@ -579,9 +583,11 @@ export default function TradingPlanSheet({ instruments, cached,online,page,param
     {unbound && plan.spec.management_rules && <section className="plan-detail-card">
       <strong>{plan.spec.management_rules.symbol} · {plan.spec.management_rules.side === "buy" ? "多仓" : "空仓"}</strong>
       {plan.spec.management_rules.rules.map((rule,index) => <p key={index}>
+        {rule.managed_exit?.protection ?
+          [rule.managed_exit.candle?.timeframe, stopSummary(rule.managed_exit.protection)].filter(Boolean).join(" · ") : <>
         {rule.unit === "r" ? `盈利 ≥ ${rule.value}R` : `价格 ${rule.unit === "above" ? "≥" : "≤"} ${rule.value}`}
         {" · "}{rule.action === "be" ? "移至保本" : rule.action === "stop" ? "收紧至 " + rule.stop :
-          rule.action === "all" ? "平全部余仓" : "平原仓 " + rule.percent + "%"}
+          rule.action === "all" ? "平全部余仓" : "平原仓 " + rule.percent + "%"}</>}
       </p>)}
     </section>}
     {waitingForApproval && <ManualReview review={impact} checked={checked} acknowledge={v=>setAccepted(v?impact?.impact_digest:undefined)}

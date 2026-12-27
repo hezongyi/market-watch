@@ -5,9 +5,15 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { displayLocalTime, displayOffset, displayZone } from "../displayTime";
 import { trendAt, type PlanBar } from "./PlanCandleChart";
 import type { ExitLinePoint } from "./trading";
-import type { Cursor, Level } from "./chartData";
+import { signature, type Cursor, type Level } from "./chartData";
 import type { IChartApi, ISeriesApi, UTCTimestamp, Time } from "lightweight-charts";
 
+export type PlotView = {
+  stamp: number;
+  from: number;
+  to: number;
+  scale?: { from: number; to: number };
+};
 type Props = {
   bars: PlanBar[];
   levels: Level[];
@@ -20,6 +26,7 @@ type Props = {
   clipped?: (v: string) => void;
   controls?: React.MutableRefObject<Commands | undefined>;
   anchor?: boolean;
+  editing?: { candidate?: number; view?: PlotView; ready(): void };
   entry?: {
     navigated: () => void;
     frame: string;
@@ -33,6 +40,7 @@ export type Commands = {
   reset: (all: boolean) => void;
   inspect: () => void;
   center?: () => number | undefined;
+  snapshot?: () => PlotView | undefined;
   auto?: () => void;
   fit?: () => void;
 };
@@ -110,9 +118,7 @@ export default function CandleSurface(props: Props) {
           priceLineVisible: false,
           lastValueVisible: false,
           borderVisible: false,
-          autoscaleInfoProvider: (
-            original: () => import("lightweight-charts").AutoscaleInfo | null,
-          ) => {
+          autoscaleInfoProvider: (original: () => import("lightweight-charts").AutoscaleInfo | null) => {
             const info = original();
             if (!include.current || !info?.priceRange) return info;
             const { minValue: min, maxValue: max } = info.priceRange;
@@ -155,7 +161,7 @@ export default function CandleSurface(props: Props) {
                 : [];
             });
             p.clipped?.(hidden.join(" "));
-            if (entry && p.cursor) reproject((n) => n + 1);
+            if (entry && (p.cursor || p.editing)) reproject((n) => n + 1);
             if (!entry && p.cursor && !p.anchor) {
               const x = scale.timeToCoordinate(time(p.cursor.bar));
               if (x === null || x < 0 || x > scale.width()) p.select();
@@ -165,20 +171,14 @@ export default function CandleSurface(props: Props) {
         scale.subscribeVisibleLogicalRangeChange(refresh);
         if (!entry)
           api.subscribeCrosshairMove((e) => {
-            if (
-              !e.sourceEvent ||
-              pointer.current !== "touch" ||
-              performance.now() - down.current.at < 200
-            )
+            if (!e.sourceEvent || pointer.current !== "touch" || performance.now() - down.current.at < 200)
               return;
             const b = e.time && byTime.current.get(millis(e.time)),
               price = e.point && series.coordinateToPrice(e.point.y);
             cancelAnimationFrame(touchFrame);
             touchFrame = requestAnimationFrame(() => {
               if (pointer.current === "touch")
-                latest.current.select(
-                  b && price && price > 0 ? { bar: b, price: +price } : undefined,
-                );
+                latest.current.select(b && price && price > 0 ? { bar: b, price: +price } : undefined);
             });
           });
         if (!entry)
@@ -219,6 +219,19 @@ export default function CandleSurface(props: Props) {
           latest.current.controls.current = {
             auto: () => auto(),
             fit: () => auto(true),
+            snapshot() {
+              const range = scale.getVisibleLogicalRange();
+              const rows = latest.current.bars;
+              if (!range || !rows.length) return;
+              const i = Math.max(0, Math.min(rows.length - 1, Math.round((range.from + range.to) / 2)));
+              const ps = api.priceScale("right");
+              return {
+                stamp: rows[i].start,
+                from: range.from - i,
+                to: range.to - i,
+                scale: ps.options().autoScale ? undefined : (ps.getVisibleRange() ?? undefined),
+              };
+            },
             center() {
               const range = scale.getVisibleLogicalRange();
               if (!range || range.to >= latest.current.bars.length - 1) return;
@@ -235,9 +248,7 @@ export default function CandleSurface(props: Props) {
                 Math.max(6, (range.to - range.from) * factor),
                 Math.max(36, latest.current.bars.length + 4),
               );
-              const pivot = latest.current.cursor
-                ? scale.timeToIndex(time(latest.current.cursor.bar))
-                : null;
+              const pivot = latest.current.cursor ? scale.timeToIndex(time(latest.current.cursor.bar)) : null;
               const end = pivot === null ? +range.to : pivot + count / 2;
               scale.setVisibleLogicalRange({ from: end - count, to: end });
             },
@@ -257,10 +268,7 @@ export default function CandleSurface(props: Props) {
               const i =
                 entry && center != null
                   ? Math.max(0, Math.min(rows.length - 1, Math.round(center)))
-                  : Math.min(
-                      rows.length - 1,
-                      Math.floor(scale.getVisibleLogicalRange()?.to ?? rows.length),
-                    );
+                  : Math.min(rows.length - 1, Math.floor(scale.getVisibleLogicalRange()?.to ?? rows.length));
               if (rows[i]) latest.current.select({ bar: rows[i], price: +rows[i].close });
             },
           };
@@ -333,31 +341,33 @@ export default function CandleSurface(props: Props) {
   }, [engine, colors, theme, digits, zone, !!cursor, props.entry?.frame]);
   useLayoutEffect(() => {
     if (!engine) return;
-    const { series, chart, trend, refresh } = engine;
+    const { series, chart, refresh } = engine;
     const scale = chart.timeScale(),
       old = previous.current,
       range = scale.getVisibleLogicalRange();
     const preserve = old.length && range && (range.to < old.length - 1 || latest.current.cursor);
-    byTime.current = new Map(bars.map((b) => [b.start, b]));
-    series.setData(
-      bars.map((b) => ({
-        time: time(b),
-        open: +b.open,
-        high: +b.high,
-        low: +b.low,
-        close: +b.close,
-      })),
-    );
-    const start = points?.length === 2 ? bars.findIndex((b) => b.start === points[0].start) : -1;
-    const end = points && trendAt(bars, points, bars.length - 1);
-    trend.setData(
-      start >= 0 && end && points
-        ? [
-            { time: time(bars[start]), value: +points[0].price },
-            { time: time(bars[bars.length - 1]), value: end },
-          ]
-        : [],
-    );
+    const ohlc = (b: PlanBar) => ({
+      time: time(b),
+      open: +b.open,
+      high: +b.high,
+      low: +b.low,
+      close: +b.close,
+    });
+    if (old !== bars) {
+      const append =
+        old.length > 0 &&
+        bars.length >= old.length &&
+        old.every((b, i) => b === bars[i] || signature(b) === signature(bars[i]));
+      if (append) {
+        for (const b of bars.slice(old.length)) {
+          series.update(ohlc(b));
+          byTime.current.set(b.start, b);
+        }
+      } else {
+        byTime.current = new Map(bars.map((b) => [b.start, b]));
+        series.setData(bars.map(ohlc));
+      }
+    }
     const view = latest.current.entry;
     if (view && previousFrame.current !== view.sequence) {
       gestures.current?.cancel();
@@ -366,7 +376,16 @@ export default function CandleSurface(props: Props) {
       const at = view.focus ?? (view.sequence === 0 ? levels.find((l) => l.at)?.at : undefined);
       const i = at === undefined ? -1 : bars.findIndex((b) => b.start <= at && at < b.end);
       const end = i < 0 ? bars.length + 1 : Math.min(bars.length + 1, i + 18);
-      if (i >= 0 && view.sequence > 0 && !latest.current.cursor) {
+      const saved = latest.current.editing?.view;
+      const position = saved && bars.findIndex((b) => b.start === saved.stamp);
+      if (saved && position != null && position >= 0) {
+        scale.setVisibleLogicalRange({ from: position + saved.from, to: position + saved.to });
+        if (saved.scale) {
+          chart.priceScale("right").setAutoScale(false);
+          chart.priceScale("right").setVisibleRange(saved.scale);
+          view.manual(true);
+        }
+      } else if (i >= 0 && view.sequence > 0 && !latest.current.cursor) {
         // Center on the same candle even when the older page has not arrived.
         // Clamping the left edge here would move the center after prepending.
         const radius = Math.min(18, Math.max(2, Math.floor(bars.length / 2)));
@@ -393,8 +412,26 @@ export default function CandleSurface(props: Props) {
       scale.setVisibleLogicalRange({ from: range.from + offset, to: range.to + offset });
     }
     previous.current = bars;
+    latest.current.editing?.ready();
     refresh();
-  }, [bars, engine, points, props.entry?.sequence]);
+  }, [bars, engine, props.entry?.sequence]);
+  const pointKey = JSON.stringify(points);
+  useLayoutEffect(() => {
+    if (!engine) return;
+    const { trend, refresh } = engine;
+    const start = points?.length === 2 ? bars.findIndex((b) => b.start === points[0].start) : -1;
+    const end = points && trendAt(bars, points, bars.length - 1);
+    trend.applyOptions({ lineStyle: props.editing?.candidate != null ? 2 : 0 });
+    trend.setData(
+      start >= 0 && end && end > 0 && points
+        ? [
+            { time: time(bars[start]), value: +points[0].price },
+            { time: time(bars[bars.length - 1]), value: end },
+          ]
+        : [],
+    );
+    refresh();
+  }, [engine, bars, pointKey, props.editing?.candidate]);
   const levelKey = JSON.stringify(levels);
   useLayoutEffect(() => {
     if (!engine) return;
@@ -413,7 +450,7 @@ export default function CandleSurface(props: Props) {
           ]
         : [];
     });
-    for (const p of points ?? []) {
+    for (const p of props.editing ? [] : (points ?? [])) {
       const b = byTime.current.get(p.start);
       if (b)
         marks.push({
@@ -426,7 +463,7 @@ export default function CandleSurface(props: Props) {
     }
     engine.markers.setMarkers(marks.sort((a, b) => a.time - b.time));
     ref.current!.dataset.markers = String(marks.length);
-  }, [engine, levelKey, bars, points, theme]);
+  }, [engine, levelKey, bars, pointKey, theme, !!props.editing]);
   useLayoutEffect(() => {
     if (!engine) return;
     const { chart, series, refresh } = engine;
@@ -502,20 +539,58 @@ export default function CandleSurface(props: Props) {
     const frame = requestAnimationFrame(position);
     return () => cancelAnimationFrame(frame);
   }, [engine, cursor?.bar.start, cursor?.price, bars, levelKey, theme, layout, projection]);
+  // The chart owns its canvas. HTML markers are projected from UTC time and
+  // price, never read back as order data.
+  const overlay = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!engine || !props.editing || !overlay.current) return;
+    const { chart, series } = engine,
+      scale = chart.timeScale(),
+      layer = overlay.current;
+    const position = () => {
+      const height = chart.panes()[0].getHeight();
+      Array.from(layer.children).forEach((element, i) => {
+        const el = element as HTMLElement,
+          point = points?.[i];
+        const x = point ? scale.timeToCoordinate((point.start / 1000) as UTCTimestamp) : null;
+        const y = point ? series.priceToCoordinate(+point.price) : null;
+        el.hidden = x == null || y == null || x < 0 || x > scale.width() || y < 0 || y > height;
+        if (!el.hidden) {
+          el.style.left = x + "px";
+          el.style.top = y + "px";
+          el.dataset.below = String(y! < 30);
+        }
+      });
+    };
+    position();
+    const frame = requestAnimationFrame(position);
+    return () => cancelAnimationFrame(frame);
+  }, [engine, pointKey, layout, projection, bars, !!props.editing]);
   return (
-    <div
-      className="trade-canvas"
-      ref={ref}
-      data-price={cursor?.price.toFixed(digits)}
-      data-ready={!!engine}
-      data-view-frame={props.entry?.frame}
-      data-base-ui-swipe-ignore
-      {...(props.entry ? {} : handlers)}
-      onWheel={props.entry ? undefined : () => (include.current = false)}
-      onTouchMove={props.entry ? undefined : () => (include.current = false)}
-      onPointerMove={(e) => {
-        if (!props.entry && e.buttons) include.current = false;
-      }}
-    />
+    <>
+      <div
+        className="trade-canvas"
+        ref={ref}
+        data-price={cursor?.price.toFixed(digits)}
+        data-ready={!!engine}
+        data-view-frame={props.entry?.frame}
+        data-base-ui-swipe-ignore
+        {...(props.entry ? {} : handlers)}
+        onWheel={props.entry ? undefined : () => (include.current = false)}
+        onTouchMove={props.entry ? undefined : () => (include.current = false)}
+        onPointerMove={(e) => {
+          if (!props.entry && e.buttons) include.current = false;
+        }}
+      />
+      {props.editing && (
+        <div className="trend-marks" ref={overlay} aria-hidden>
+          {["A", "B"].map((name, i) => (
+            <span key={name} data-candidate={i === props.editing?.candidate}>
+              <b>{name}</b>
+            </span>
+          ))}
+        </div>
+      )}
+    </>
   );
 }
