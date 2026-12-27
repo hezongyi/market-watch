@@ -76,7 +76,8 @@ export function entryPreview(p: Inputs, bars: PlanBar[]) {
   const take = capture ? 0 : Number(p.tp);
   let captureProblem: string | undefined;
   if (capture) {
-    const bar = last?.complete === true && selectableBar(last) && side ? last : undefined;
+    const observed = p.timeframe !== "M1" && last?.time_closed === true && (last.observed_minutes ?? 0) > 0;
+    const bar = last && (last.complete === true || observed) && selectableBar(last) && side ? last : undefined;
     const base = sign > 0 ? bar?.high : bar?.low;
     if (!bar) captureProblem = "等待有效参考柱，仍可保存草稿";
     else if (!(tick > 0)) captureProblem = "等待合约规格";

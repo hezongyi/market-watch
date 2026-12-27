@@ -800,6 +800,11 @@ const server = http.createServer(async (req, res) => {
         await expect(threshold).toHaveText('—');
         await expect(editor.locator('.entry-metrics')).not.toContainText('0.01 手');
       }
+      captureLastBar={complete:false,time_closed:true,observed_minutes:45};
+      await pick(frame,"H4");
+      await expect(offsetPanel).toContainText("45 根 M1");
+      await expect(threshold).toHaveText("1.09600");
+      await pick(frame,"H1");
       captureLastBar={};
       await pick(frame,'H4');
       await expect(threshold).toHaveText('1.09600');

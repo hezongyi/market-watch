@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { prepareChart } from "../../runtime/chart";
 import type { ExitLinePoint } from "./trading";
 
-export type PlanBar = {start:number; end:number; source_confirmed:boolean; time_closed?:boolean; complete?:boolean; session_conflict?:boolean;
+export type PlanBar = {start:number; end:number; source_confirmed:boolean; observed_minutes?:number; time_closed?:boolean; complete?:boolean; session_conflict?:boolean;
   open:string; high:string; low:string; close:string};
 type Chart = {
   createShape(point:{time:number}, options:object):Promise<string>;

@@ -156,7 +156,13 @@ def offset_preview(db, acct, q, at):
         fail("SOURCE_BINDING_CHANGED", "请重新核对自建行情")
     binding = SimpleNamespace(**{"mapping_id": None, "history_version_id": None,
                                  **source, "timeframe": q.timeframe})
-    bar = latest_complete_bar(db, binding, candles(db, binding, q.symbol, at, 2), at)
+    # A preview uses actual confirmed observations. Never change execution coverage.
+    bars = candles(db, binding, q.symbol, at, 2)
+    bar = bars[-1] if bars else {}
+    if not (q.timeframe in {"H1", "H4", "D1"} and bar.get("time_closed") is True
+            and bar.get("source_confirmed") is True and not bar.get("session_conflict")
+            and bar.get("observed_minutes", 0) > 0 and bar["end"] <= at):
+        bar = latest_complete_bar(db, binding, bars, at)
     ref = candle_capture_bar(db, binding, bar["start"], at=at, atr_period=q.period)
     return dict(period=q.period, atr=ref["atr"], end=bar["end"], revision_id=q.revision_id)
 

@@ -1054,7 +1054,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                     (side==="buy"?"+ ":"− ")+(pipPlaces?(Math.abs(preview.entry-captureBase)*10**pipPlaces).toFixed(1)+" pip":displayLevel(Math.abs(preview.entry-captureBase))):
                     offsetData?.message||"等待已确认 ATR，仍可保存草稿"}</small></div>
                 {legacy&&<div>止损 · {side==="buy"?"前低 −":"前高 +"} 0.3 ATR14 <strong>{displayLevel(preview.stop)}</strong></div>}
-                {preview.reference&&<small>试算 · 参考柱收盘 {displayTime(preview.reference,true)}</small>}
+                {preview.reference&&<small>试算 · 参考柱收盘 {displayTime(preview.reference,true)}{baseBar?.end===preview.reference && !baseBar.complete && !!baseBar.observed_minutes && ` · ${baseBar.observed_minutes} 根 M1`}</small>}
               </>:<span>请选择持仓方向</span>}
               {timeframe==="M1"&&<small>M1 仅用于模拟账户快速验收。</small>}
             </div>:<>

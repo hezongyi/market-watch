@@ -1571,3 +1571,27 @@ def test_mcp_capture_draft_roundtrip_and_old_mobile_rewrite(capture_setup):
         api.compatible_entry(old, service.save_plan)(db, acct, q)
     assert exc.value.code=="CLIENT_UPDATE_REQUIRED"
     assert db.get(m.Plan,draft["id"]).version == draft["version"]
+
+
+@pytest.mark.parametrize("minutes", [1, 39, 45])
+def test_sparse_h1_offset_preview_does_not_authorize_entry(monkeypatch, minutes):
+    from alerts.capabilities.context import CapabilityError
+    from alerts.trading import entry_signal, inputs, managed_exit, market_basis
+
+    acct = SimpleNamespace(snapshot={"instruments": [{"symbol": "EURUSD"}]})
+    q = SimpleNamespace(symbol="EURUSD", timeframe="H1", revision_id="r", period=20)
+    source = dict(revision_id="r", composite_id="feed", calendar="utc0")
+    bar = dict(start=0, end=3600000, time_closed=True, source_confirmed=True,
+               complete=False, observed_minutes=minutes, high="1.10", low="1.09")
+    monkeypatch.setattr(market_basis, "sources", lambda *a: {"EURUSD": source})
+    monkeypatch.setattr(managed_exit, "candles", lambda *a: [bar])
+    def read(db, binding, start, *, at, atr_period):
+        assert (binding.timeframe, start, atr_period) == ("H1", 0, 20)
+        return {"atr": "0.001"}
+    monkeypatch.setattr(inputs, "candle_capture_bar", read)
+    assert entry_signal.offset_preview(None, acct, q, 3600000)["atr"] == "0.001"
+    with pytest.raises(CapabilityError):
+        entry_signal.capture_levels(bar, "0.001", "sell", {})
+    bar["session_conflict"] = True
+    with pytest.raises(CapabilityError):
+        entry_signal.offset_preview(None, acct, q, 3600000)
