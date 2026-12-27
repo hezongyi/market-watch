@@ -8,7 +8,7 @@ from alerts.capabilities.context import CapabilityError
 from alerts.trading import api, revisions, templates
 from alerts.trading.domain import digest
 from alerts.trading.entry_signal import summary
-from alerts.trading.schemas import EntryDraft, PlanSpec
+from alerts.trading.schemas import CandleCapture, EntryDraft, PlanSpec
 from pydantic import ValidationError
 
 
@@ -47,6 +47,42 @@ def test_capture_contract_unchanged(version, explicit, signature, expected):
     assert revisions.signature(model.steps[0]) == signature
     assert digest([model.model_dump(exclude_unset=True), recipe, summary(data)]) == expected
     assert "entry_offset_v1" not in model.model_dump_json()
+
+
+@pytest.mark.parametrize("period", [2, 200])
+def test_capture_accepts_period_endpoints_without_replacing_atr14(period):
+    source = capture_example(2)["steps"][0]["condition"]["capture"]
+    offset = dict(enabled=True, period=period, multiplier="0.5")
+    capture = CandleCapture(**source, entry_offset_v1=offset)
+    assert capture.model_dump()["entry_offset_v1"] == offset
+    assert (capture.period, capture.multiplier, capture.max_chase_atr) == (14, "0.3", "0.3")
+
+
+@pytest.mark.parametrize("changes", [
+    dict(period=1), dict(period=201), dict(period=14.5), dict(period="14"),
+    dict(multiplier="0"), dict(multiplier="-0.3"), dict(multiplier="NaN"),
+    dict(multiplier="0.12345678901"), dict(enabled=False),
+])
+def test_capture_rejects_invalid_offsets_instead_of_neutralizing_them(changes):
+    source = capture_example(2)["steps"][0]["condition"]["capture"]
+    offset = dict(enabled=True, period=14, multiplier="0.3")
+    with pytest.raises(ValidationError):
+        CandleCapture(**source, entry_offset_v1={**offset, **changes})
+
+
+def test_capture_offset_source_capabilities():
+    source = capture_example(2)["steps"][0]["condition"]["capture"]
+    m1 = dict(source, timeframe="M1")
+    supported = dict(enabled=True, period=14, multiplier="0.5")
+    custom = dict(supported, period=20)
+    assert CandleCapture(**m1, entry_offset_v1=supported).entry_offset_v1.period == 14
+    with pytest.raises(ValidationError, match="ATR14"):
+        CandleCapture(**m1, entry_offset_v1=custom)
+    btc = dict(source, composite_id="mt4-btc:demo")
+    assert "entry_offset_v1" not in CandleCapture(**btc).model_dump()
+    for offset in (custom, dict(enabled=False)):
+        with pytest.raises(ValidationError, match="原回撤参数"):
+            CandleCapture(**btc, entry_offset_v1=offset)
 
 
 def legacy_writer(model):

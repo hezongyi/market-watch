@@ -84,6 +84,43 @@ def test_session_csrf_account_grant_and_mcp_cannot_self_approve(trading_client, 
         write_operation(ctx, save, save.input_model.model_validate({**query, "idempotency_key": "other"}))
 
 
+def test_trend_preview_http_is_read_only_and_checks_both_anchors(trading_client, database, monkeypatch):
+    from decimal import Decimal
+
+    from alerts.trading import managed_exit, market_basis
+    from sqlalchemy import select
+
+    client, aid = trading_client
+    with database.begin() as db:
+        db.get(m.Grant, ("mobile-session", aid)).write = False
+    client.cookies.set("session", "browser")
+    headers = {"X-CSRF-Token": "csrf"}
+    binding = dict(composite_id="eur", revision_id="r", calendar="ny17")
+    bars = [dict(start=i, end=i+1, open="1.07550", high="1.07800", low="1.07500", close="1.07700",
+                 complete=True, source_confirmed=True) for i in range(1, 5)]
+    monkeypatch.setattr(market_basis, "sources", lambda *_: {"EURUSD": binding})
+    monkeypatch.setattr(managed_exit, "candles_covering", lambda *_: bars)
+    monkeypatch.setattr(managed_exit, "scheduled_bars", lambda *_: iter(()))
+    body = dict(account_id=aid, symbol="EURUSD", module="entry", timeframe="H4", **binding,
+                points=[dict(start=1, field="low", price="1.07500"), dict(start=3, field="price", price="1.07700")],
+                tick="0.00001", latest=4, count=4,
+                ohlc=[[bars[i][k] for k in ("open", "high", "low", "close")] for i in (0, 2)])
+    path = "/api/trading/trend-preview"
+    for module in ("entry", "protection", "add", "exit"):
+        result = client.post(path, headers=headers, json=dict(body, module=module))
+        assert result.status_code == 200, result.text
+        projection = result.json()
+        assert Decimal(projection.pop("value")) == Decimal("1.07800")
+        assert projection == dict(timeframe="H4", latest=4, count=4, revision_id="r")
+    bars[2]["open"] = "1.07551"  # A manual price still depends on its original candle.
+    changed = client.post(path, headers=headers, json=body)
+    assert changed.status_code == 409 and changed.json()["detail"]["code"] == "DRAWING_BINDING_CHANGED"
+    with database.begin() as db:
+        assert db.scalar(select(m.Plan.id)) is None and db.scalar(select(m.Command.id)) is None
+        db.delete(db.get(m.Grant, ("mobile-session", aid)))
+    assert client.post(path, headers=headers, json=body).status_code == 403
+
+
 def test_state_read_uses_unlocked_account_authorization(trading_client, monkeypatch):
     from alerts.storage import now_ms
     from alerts.trading import service

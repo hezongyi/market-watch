@@ -599,6 +599,49 @@ def test_once_uses_original_m1_after_two_new_closes(database,account_id,monkeypa
         assert proof["atr_multiplier"]=="0.3" and proof["side"]==order_type
 
 
+@pytest.mark.parametrize("frame, fill, number, close, maintenance", [
+    ("H4", "09:59:59", 1, 10, False),
+    ("H4", "10:00:00", 1, 14, False),
+    ("H4", "10:00:03", 1, 14, False),
+    ("H4", "10:00:03", 2, 18, False),
+    ("H4", "09:59:59", 2, 18, True),
+    ("H1", "10:00:03", 1, 11, False),
+    ("D1", "10:00:03", 1, 22, False),
+])
+def test_guard_uses_actual_fill_and_only_scheduled_closes(frame, fill, number, close, maintenance):
+    """Exercise the real NY17 calendar, changing from history to live at the 10:00 boundary."""
+    from datetime import UTC, datetime
+    from types import SimpleNamespace as NS
+
+    from alerts.storage import (
+        CompositeRevision,
+        HistoryVersion,
+        Instrument,
+        MarketDataset,
+        RealtimeMapping,
+    )
+    from alerts.trading.protection import nth_close
+
+    def hour(value):
+        return int(datetime(2026, 12, 7, value, tzinfo=UTC).timestamp() * 1000)
+
+    closure = dict(start="2026-12-07T10:00:00Z", end="2026-12-07T14:00:00Z",
+                   kind="maintenance", reason="fixture", source="https://example.org/schedule")
+    rows = {
+        (CompositeRevision, "r"): NS(history_version_id="h", mapping_id="m", seam=hour(10)),
+        (HistoryVersion, "h"): NS(manifest={}),
+        (RealtimeMapping, "m"): NS(target_dataset_id="t"),
+        (MarketDataset, "t"): NS(instrument_id="eur"),
+        (Instrument, "eur"): NS(calendar_profile=dict(revision="1", closures=[closure] if maintenance else [])),
+    }
+    db = NS(get=lambda model, key: rows[model, key])
+    source = NS(calendar="ny17", revision_id="r", timeframe=frame)
+    account = NS(identity={"archive_timezone": "UTC"})
+    order = dict(open_time=f"2026.12.07 {fill}")
+    assert nth_close(db, account, source, order, number, hour(close)-1) is None
+    assert nth_close(db, account, source, order, number, hour(close)) == hour(close)
+
+
 def test_ambiguous_or_conflicting_fill_times_block_once():
     from types import SimpleNamespace as NS
 
