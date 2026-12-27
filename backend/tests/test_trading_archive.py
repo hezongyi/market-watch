@@ -589,6 +589,7 @@ def test_history_symbols_follow_type_and_date_scope_without_pagination():
 
 def test_replay_reads_execution_revision_and_ignores_management():
     from types import SimpleNamespace as Record
+
     from alerts.trading.archive_query import _entry_sources
 
     acct, row = Record(id="account"), Record(symbol="EURUSD")
@@ -608,8 +609,9 @@ def test_replay_reads_execution_revision_and_ignores_management():
 
 
 def test_replay_duka_us_clock_and_verified_evidence():
-    from alerts.trading.replay_clock import replay_zone, replay_ms, observed_clock, event_ms
     from datetime import datetime
+
+    from alerts.trading.replay_clock import event_ms, observed_clock, replay_ms, replay_zone
     acct = dict(broker="Dukascopy Bank SA", environment="demo", server="Dukascopy-DEMO-1")
     zone = replay_zone(acct)
     assert replay_zone({**acct, "server": "unknown"}) is None
@@ -630,7 +632,7 @@ def test_replay_duka_us_clock_and_verified_evidence():
 
 def test_replay_keeps_raw_bridge_evidence_and_pins_open_and_close():
     from alerts.trading.archive import capture
-    from alerts.trading.replay_clock import replay_zone, replay_ms
+    from alerts.trading.replay_clock import replay_ms, replay_zone
     assert replay_zone({"archive_timezone": "bad"}, "UTC") == "UTC"
     engine, db, account = setup_db()
     order = dict(ticket="31", symbol="EURUSD", order_type="sell", lots="0.1",

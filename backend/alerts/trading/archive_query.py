@@ -348,8 +348,15 @@ def _entry_sources(db, acct, row, references):
 
 
 def chart_facts(db, acct, row, references=(), replay_source=None, replay_zone=None):
-    from ..storage import Instrument, MarketComposite, CompositeRevision, MarketDataset, RealtimeMapping
-    from .replay_clock import event_ms, replay_zone as account_zone
+    from ..storage import (
+        CompositeRevision,
+        Instrument,
+        MarketComposite,
+        MarketDataset,
+        RealtimeMapping,
+    )
+    from .replay_clock import event_ms
+    from .replay_clock import replay_zone as account_zone
 
     # Managed IDs such as EURUSD can remain after their feed has been retired.
     # The same display symbol's current composite uses its full MWC identity.
