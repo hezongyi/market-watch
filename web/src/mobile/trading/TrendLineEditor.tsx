@@ -535,7 +535,9 @@ export default function TrendLineEditor(props: TrendProps & { close(): void }) {
                   controls={controls}
                   levels={[]}
                   editing={{
-                    candidate: done ? undefined : editing,
+                    // A gap invalidates the projection, not the confirmed anchors.
+                    anchors: stable ? (invalid ? points : preview) : undefined,
+                    candidate: done || invalid ? undefined : editing,
                     view: draft.view,
                     ready: () => setChartReady(true),
                   }}

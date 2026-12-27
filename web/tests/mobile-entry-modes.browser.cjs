@@ -541,8 +541,19 @@ const server = http.createServer(async (req, res) => {
       await button('D1').click();
       await ready();
       await expect(plot).toHaveAttribute('data-rows','4');
+      await plot.press('Home');
+      await button('确认起点 A').click();
+      // The last daily candle is incomplete. Retain both valid anchors for
+      // inspection without projecting a line or allowing it to be applied.
+      await expect(line.locator('.trend-hint')).toContainText('区间有未确认');
+      await expect(primary).toBeDisabled();
+      const markers=line.locator('.trend-marks span');
+      await expect(markers.nth(0)).toBeVisible();
+      await expect(markers.nth(1)).toBeVisible();
       await button('最新').tap();
       await expect(line.locator('.trend-hint')).toContainText('完整且已确认');
+      await expect(markers.nth(0)).toBeVisible();
+      await expect(markers.nth(1)).toBeHidden();
       await button('H4').click();
       await ready();
       await expect(primary).toHaveText('确认终点 B');

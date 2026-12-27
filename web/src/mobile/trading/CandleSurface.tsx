@@ -26,7 +26,7 @@ type Props = {
   clipped?: (v: string) => void;
   controls?: React.MutableRefObject<Commands | undefined>;
   anchor?: boolean;
-  editing?: { candidate?: number; view?: PlotView; ready(): void };
+  editing?: { anchors?: ExitLinePoint[]; candidate?: number; view?: PlotView; ready(): void };
   entry?: {
     navigated: () => void;
     frame: string;
@@ -542,6 +542,8 @@ export default function CandleSurface(props: Props) {
   // The chart owns its canvas. HTML markers are projected from UTC time and
   // price, never read back as order data.
   const overlay = useRef<HTMLDivElement>(null);
+  const anchors = props.editing?.anchors;
+  const anchorKey = JSON.stringify(anchors);
   useLayoutEffect(() => {
     if (!engine || !props.editing || !overlay.current) return;
     const { chart, series } = engine,
@@ -551,7 +553,7 @@ export default function CandleSurface(props: Props) {
       const height = chart.panes()[0].getHeight();
       Array.from(layer.children).forEach((element, i) => {
         const el = element as HTMLElement,
-          point = points?.[i];
+          point = anchors?.[i];
         const x = point ? scale.timeToCoordinate((point.start / 1000) as UTCTimestamp) : null;
         const y = point ? series.priceToCoordinate(+point.price) : null;
         el.hidden = x == null || y == null || x < 0 || x > scale.width() || y < 0 || y > height;
@@ -565,7 +567,7 @@ export default function CandleSurface(props: Props) {
     position();
     const frame = requestAnimationFrame(position);
     return () => cancelAnimationFrame(frame);
-  }, [engine, pointKey, layout, projection, bars, !!props.editing]);
+  }, [engine, anchorKey, layout, projection, bars, !!props.editing]);
   return (
     <>
       <div
