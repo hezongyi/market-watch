@@ -1018,12 +1018,23 @@ const server = http.createServer(async (req, res) => {
           document.querySelector('.mobile-app').dataset.theme=theme;
           document.documentElement.style.fontSize=font+'px';
         },{theme,font});
-        await page.waitForTimeout(100);
-        const height=(await plot.locator('.trade-plot').boundingBox()).height;
+        // Finish the viewport/font transition before measuring the effect of selection.
+        const height=await plot.locator('.trade-plot').evaluate(async el=>{
+          await document.fonts.ready;
+          let last=-1, stable=0;
+          for(let i=0;i<90;i++){
+            await new Promise(requestAnimationFrame);
+            const h=el.getBoundingClientRect().height;
+            stable=h===last && h>0 ? stable+1 : 0;
+            if(stable>=4)return h;
+            last=h;
+          }
+          throw new Error('Chart layout did not settle before selection');
+        });
         await tool('十字线').click();
         await expect(plot).toHaveAttribute('data-locked','true');
         await page.waitForTimeout(120);
-        assert(Math.abs((await plot.locator('.trade-plot').boundingBox()).height-height)<=1,'stable height');
+        assert(Math.abs((await plot.locator('.trade-plot').boundingBox()).height-height)<=1,'stable height '+width+'/'+theme+'/'+font);
         if(out)await page.screenshot({path:path.join(out,`expanded-${width}-${theme}-${font}.png`)});
         assert(await plot.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'expanded chart fits '+width+'/'+font);
         assert(await plot.evaluate(el=>['.entry-frames','.trade-bottom'].every(selector=>{
