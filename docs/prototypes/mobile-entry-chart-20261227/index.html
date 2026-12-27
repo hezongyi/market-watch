@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <title>入场看图 · Market Watch 交互预览</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <button aria-label="返回入场规则" id="back" data-icon="back"></button> <strong>EURUSD</strong
+        ><b class="tag">空</b><small>模拟预览</small>
+        <button aria-label="图表设置" id="settings" data-icon="sliders"></button>
+      </header>
+      <nav id="frames" aria-label="看图周期"></nav>
+      <section class="readout">
+        <div class="meta"><span id="stamp"></span><span id="swing"></span></div>
+        <div id="ohlc"></div>
+      </section>
+      <div id="plot">
+        <div id="host"></div>
+        <div id="times"></div>
+        <div id="marks"></div>
+        <div id="cursor" hidden>
+          <i id="x"></i><i id="y"></i><i id="dot"></i><span id="py"></span><span id="px"></span>
+        </div>
+        <div id="touch" aria-label="图表手势区"></div>
+        <button id="axis" hidden>自动</button>
+        <div id="note" role="status" hidden></div>
+      </div>
+      <div id="tools">
+        <button id="inspect" aria-label="十字线" data-icon="cross"></button>
+        <button id="left"></button><button id="right"></button>
+        <button id="fit" aria-label="显示全部价位" data-icon="fit"></button>
+        <button id="latest" aria-label="定位最新" data-icon="latest"></button>
+      </div>
+      <footer>
+        <div id="summary">
+          <div id="prices"></div>
+          <div class="detail"><span id="risk"></span><span id="reward"></span></div>
+        </div>
+        <div id="picking" hidden>
+          <div class="fine">
+            <button aria-label="降低一个最小价位" id="dec" data-icon="minus"></button>
+            <div><output id="price"></output><small id="distance"></small></div>
+            <button aria-label="提高一个最小价位" id="inc" data-icon="plus"></button>
+          </div>
+          <div id="actions"></div>
+        </div>
+      </footer>
+      <dialog id="sheet">
+        <div class="sheethead">
+          <strong id="title"></strong><button aria-label="关闭" data-icon="close" id="dismiss"></button>
+        </div>
+        <div id="content"></div>
+      </dialog>
+      <template id="license"
+        ><p>
+          <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer"
+            >TradingView Lightweight Charts™</a
+          >
+          5.4.0<br />© 2025 TradingView, Inc.
+        </p>
+        <pre>__LICENSE__</pre>
+      </template>
+    </main>
+    <script src="lightweight-charts.standalone.production.js"></script>
+    <script src="chart.js"></script>
+  </body>
+</html>
