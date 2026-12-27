@@ -247,3 +247,47 @@
   > :is([data-slot="drawer-overlay"], [data-slot="drawer-viewport"]) {
   z-index: 66;
 }
+
+@media (orientation: landscape) and (min-width: 568px) and (max-height: 540px) {
+  .mobile-controls .entry-view {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(260px, 42%, 315px);
+    grid-template-rows: auto auto 1fr auto auto;
+    column-gap: 8px;
+    height: 100%;
+  }
+  .entry-view .entry-frames {
+    grid-area: 1 / 1 / 2 / 2;
+  }
+  .entry-view .trade-plot {
+    grid-area: 2 / 1 / 6 / 2;
+    min-height: 135px;
+  }
+  .entry-view > :is(.trade-meta, .trade-ohlc, .trade-tools, .trade-bottom) {
+    grid-column: 2;
+    min-width: 0;
+  }
+  .entry-view .trade-meta {
+    grid-row: 1;
+    font-size: min(0.9rem, 13px);
+  }
+  .mobile-controls .entry-view .trade-ohlc button,
+  .entry-view .trade-ohlc span,
+  .mobile-controls .entry-view .trade-actions button,
+  .entry-view .trade-price small,
+  .entry-view .entry-levels span,
+  .entry-view .trade-info {
+    font-size: min(0.95rem, 13px);
+  }
+  .mobile-controls .entry-view .entry-levels button,
+  .mobile-controls .entry-view .entry-frames button[data-slot="button"],
+  .entry-view .trade-price output {
+    font-size: min(1.1rem, 15px);
+  }
+  .entry-view .trade-tools {
+    grid-row: 4;
+  }
+  .entry-view .trade-bottom {
+    grid-row: 5;
+  }
+}

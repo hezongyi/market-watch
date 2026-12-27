@@ -1012,8 +1012,8 @@ const server = http.createServer(async (req, res) => {
       await expect(view('H4')).toHaveAttribute('aria-pressed','true');
       await expect(plot).toHaveAttribute('data-bar-count','548');
       assert.equal(await metrics.innerText(),previousMetrics);
-      for(const width of [320,375,412])for(const theme of ['light','dark'])for(const font of [14,21]){
-        await page.setViewportSize({width,height:width===412?915:812});
+      for(const width of [320,375,360,812,412])for(const theme of ['light','dark'])for(const font of [14,21]){
+        await page.setViewportSize({width,height:width===812?375:width===360?568:width===412?915:812});
         await page.evaluate(({theme,font})=>{
           document.querySelector('.mobile-app').dataset.theme=theme;
           document.documentElement.style.fontSize=font+'px';
@@ -1026,6 +1026,10 @@ const server = http.createServer(async (req, res) => {
         assert(Math.abs((await plot.locator('.trade-plot').boundingBox()).height-height)<=1,'stable height');
         if(out)await page.screenshot({path:path.join(out,`expanded-${width}-${theme}-${font}.png`)});
         assert(await plot.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'expanded chart fits '+width+'/'+font);
+        assert(await plot.evaluate(el=>['.entry-frames','.trade-bottom'].every(selector=>{
+          const r=el.querySelector(selector).getBoundingClientRect();
+          return r.top>=0 && r.bottom<=innerHeight;
+        })),'controls within viewport '+width);
         await tool('定位最新').click();
       }
       await page.evaluate(()=>document.documentElement.style.fontSize='14px');
@@ -1034,6 +1038,10 @@ const server = http.createServer(async (req, res) => {
       const box=await plot.locator('.trade-canvas').boundingBox();
       const finger=(type,rx=.4)=>touch.send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'?[]:[{x:box.x+box.width*rx,y:box.y+box.height*.48}]});
       const pinch=(type,...xs)=>touch.send('Input.dispatchTouchEvent',{type,touchPoints:xs.map((x,id)=>({id,x:box.x+box.width*x,y:box.y+box.height*.5}))});
+      await finger('touchStart');
+      await touch.send('Input.dispatchTouchEvent',{type:'touchCancel',touchPoints:[]});
+      await page.waitForTimeout(400);
+      await expect(plot).toHaveAttribute('data-locked','false');
       await pinch('touchStart',.3,.5);
       for(let i=1;i<=5;i++)await pinch('touchMove',.3-i*.04,.5+i*.04);
       await pinch('touchEnd');
