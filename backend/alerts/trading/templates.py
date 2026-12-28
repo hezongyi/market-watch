@@ -16,7 +16,7 @@ def module_of(step):
 def entry_shape(condition):
     if condition.signal:
         return condition.signal.model_dump(include={
-            "basis", "direction", "timeframe", "multiplier", "max_chase_atr", "window_minutes"
+            "basis", "direction", "timeframe", "multiplier", "offset_atr_period", "max_chase_atr", "window_minutes"
         }, exclude_none=True)
     if condition.capture:
         return condition.capture.model_dump(include={"trigger", "timeframe", "protect_fill", "max_chase_atr"})

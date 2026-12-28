@@ -237,7 +237,7 @@ def test_capture_sample_uses_latest_confirmed_candle_and_shared_atr14(database, 
         return page
 
     monkeypatch.setattr(composite_chart, "chart_page", capture_page)
-    atr_run = SimpleNamespace(status="complete", id="shared-atr14", algorithm="talib")
+    atr_run = SimpleNamespace(status="complete", id="shared-atr14", algorithm="talib", input_revision=1)
     monkeypatch.setattr(fixed_indicators, "request", lambda *args, **kwargs: atr_run)
     monkeypatch.setattr(fixed_indicators, "outputs", lambda db, run, start, end: [{
         "start": start, "initialized": True, "values": {"value": "0.00400"}}])

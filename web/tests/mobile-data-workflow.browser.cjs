@@ -733,7 +733,12 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     await page.goto(`http://127.0.0.1:${server.address().port}/m/data`);
-    await page.getByLabel("密码", { exact: true }).fill("fixture");
+    // A startup navigation can replace the form. Retry only fixture input, never submit twice.
+    const loginPassword = page.getByLabel("密码", { exact: true });
+    await expect(async () => {
+      await loginPassword.fill("fixture", { timeout: 2000 });
+      await expect(loginPassword).toHaveValue("fixture", { timeout: 500 });
+    }).toPass({ timeout: 10000 });
     await page.getByRole("button", { name: "登录", exact: true }).click();
     await expect(
       page.getByText("还没有自建行情", { exact: true }),

@@ -98,8 +98,8 @@ def confirmed_page(db, revision, binding, before, at):
         fail("ANALYSIS_INPUT_PENDING", str(error))
 
 
-def candle_capture_bar(db, binding, start, *, at):
-    """Read one confirmed source candle and its shared ATR14 output."""
+def candle_capture_bar(db, binding, start, *, at, atr_period=14):
+    """Read one confirmed source candle and its shared ATR output."""
     from . import btc_feed
     if binding.composite_id.startswith(btc_feed.PREFIX):
         return btc_feed.closed(db, binding, start, at)
@@ -113,17 +113,16 @@ def candle_capture_bar(db, binding, start, *, at):
             binding.mapping_id and binding.mapping_id != revision.mapping_id):
         fail("SOURCE_BINDING_CHANGED", "Pinned capture history/mapping changed")
     left, right = period(start, binding.timeframe, binding.calendar)
-    # ATR14 needs a full confirmed lookback; requesting only the target candle
-    # plus one neighbor leaves the shared indicator permanently uninitialized.
+    # The chart page locates the target. H1/H4/D1 use the full-origin job below.
     page = confirmed_page(db, revision, binding, right, at)
     bar = next((item for item in page["bars"] if item["start"] == left and
                 item["end"] == right and item.get("source_confirmed") is True), None)
     if left != start or not bar or right > at:
         fail("ANALYSIS_INPUT_PENDING", "Requested capture candle is not confirmed and closed")
-    return confirmed_atr(db, page, bar, right)
+    return confirmed_atr(db, page, bar, right, atr_period=atr_period)
 
 
-def confirmed_atr(db, page, bar, stamp):
+def confirmed_atr(db, page, bar, stamp, *, atr_period=14):
     """Both reference and protection use the same confirmed inputs."""
     left, right = bar["start"], bar["end"]
     # M1 is an accelerated *demo-only* acceptance mode. Replaying the entire
@@ -137,16 +136,16 @@ def confirmed_atr(db, page, bar, stamp):
         bars = [item for item in page.get("bars", [])
                 if item.get("source_confirmed") is True and item.get("complete") is True]
         if len(bars) < 15 or not any(item.get("start") == left for item in bars):
-            fail("ANALYSIS_INPUT_PENDING", "Source ATR14 is warming up")
+            fail("ANALYSIS_INPUT_PENDING", f"Source ATR{atr_period} is warming up")
         result = calculate(bars, {"name": "ATR", "params": {"period": 14}})
         values = result["series"][0]["values"]
         index = next((i for i, item in enumerate(bars) if item["start"] == left), None)
         raw = values[index]["value"] if index is not None else None
         if raw is None:
-            fail("ANALYSIS_INPUT_PENDING", "Source ATR14 is warming up")
+            fail("ANALYSIS_INPUT_PENDING", f"Source ATR{atr_period} is warming up")
         atr = Decimal(str(raw))
         if not atr.is_finite() or atr <= 0:
-            fail("ANALYSIS_INPUT_PENDING", "Source ATR14 is unavailable")
+            fail("ANALYSIS_INPUT_PENDING", f"Source ATR{atr_period} is unavailable")
         return {"confirmed_at": right, "bar": bar, "atr": str(atr),
                 "run_id": f"m1-window:{page['revision_id']}:{right}",
                 "revision_id": page["revision_id"], "input_revision": page["input_revision"],
@@ -158,7 +157,7 @@ def confirmed_atr(db, page, bar, stamp):
     from ..fixed_indicators import outputs
     from ..storage import CompositeMinuteInput, FixedIndicatorRun
 
-    run = atr_job(db, page, stamp)
+    run = atr_job(db, page, stamp, atr_period=atr_period)
     selected = run if run.status == "complete" else None
     if selected is None:
         # Live M1 arrivals advance the composite input revision every minute.
@@ -185,11 +184,11 @@ def confirmed_atr(db, page, bar, stamp):
     rows = outputs(db, selected, left, right) if selected is not None else []
     value = next((item for item in rows if item["start"] == left and item.get("initialized")), None)
     if not value:
-        fail("ANALYSIS_INPUT_PENDING", "Source ATR14 is warming up")
+        fail("ANALYSIS_INPUT_PENDING", f"Source ATR{atr_period} is warming up")
     atr = Decimal(str(value["values"]["value"]))
     if not atr.is_finite() or atr <= 0:
-        fail("ANALYSIS_INPUT_PENDING", "Source ATR14 is unavailable")
-    return {"confirmed_at": right, "bar": bar, "atr": str(atr), "run_id": selected.id,
+        fail("ANALYSIS_INPUT_PENDING", f"Source ATR{atr_period} is unavailable")
+    return {"confirmed_at": right, "bar": bar, "atr": str(atr), "run_id": selected.id, "run_input_revision": selected.input_revision,
             "revision_id": page["revision_id"], "input_revision": page["input_revision"],
             "history_version_id": page["history_version_id"], "history_revision": page["history_revision"],
             "algorithm": selected.algorithm}
@@ -238,7 +237,7 @@ def candle_capture_sample(db, binding, *, at):
             "history_revision": latest["history_revision"], "indicator_run_id": latest["run_id"],
             "indicator_algorithm": latest["algorithm"]}
 
-def atr_job(db, page, stamp):
+def atr_job(db, page, stamp, *, atr_period=14):
     """Never wait for ordinary indicator capacity inside an account transaction."""
     from ..config import settings
     from ..fixed_indicators import request
@@ -250,7 +249,7 @@ def atr_job(db, page, stamp):
         rev == page["revision_id"] and frame == page["timeframe"]
         for _, rev, frame in targets(db, settings.oms_compute_pairs))
     try:
-        job = request(db, page, {"name": "ATR", "params": {"period": 14}},
+        job = request(db, page, {"name": "ATR", "params": {"period": atr_period}},
                       stamp=stamp, input_policy=OBSERVED, trading=scoped, nonblocking=True)
     except DemandCapacity:
         fail("ANALYSIS_INPUT_PENDING", "交易指标正在等待计算容量")

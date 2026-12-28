@@ -23,6 +23,8 @@ type Inputs = {
   sl: string;
   tp: string;
   offset: boolean;
+  atrPeriod?: number;
+  authoritative?: {atr?:string; end?:number};
   multiplier: string;
   above: boolean;
   onClose: boolean;
@@ -58,7 +60,9 @@ export function entryPreview(p: Inputs, bars: PlanBar[]) {
   const last = bars.at(-1);
   const capture = mode === "capture",
     trend = mode === "trend";
-  const atr = capture || p.offset ? previewAtr(bars, p.timeframe) : undefined;
+  const atrPeriod = p.offset ? p.atrPeriod ?? 14 : 14;
+  const atr = p.offset && p.authoritative ? Number(p.authoritative.atr) || undefined :
+    capture || (p.offset && atrPeriod === 14) ? previewAtr(bars, p.timeframe) : undefined;
   const sign = side === "buy" ? 1 : -1;
   function shifted(base: number, dir: number, mult: number) {
     if (!atr || !(tick > 0 && base > 0 && mult > 0)) return NaN;
@@ -79,40 +83,53 @@ export function entryPreview(p: Inputs, bars: PlanBar[]) {
   } else if (p.offset) {
     entry = shifted(entry, p.above ? 1 : -1, Number(p.multiplier));
   }
-  const levels = { entry, stop, take, atr, digits, reference: last?.end };
+  const levels = { entry, stop, take, atr, atrPeriod, digits, reference: p.authoritative?.end ?? last?.end };
   const quote = snapshot.quotes?.[symbol];
   const now = Date.now();
   const ready = p.online && fresh(quote, now);
-  function size() {
-    if (!side || !rule || !(entry > 0 && stop > 0 && tick > 0) || !ready) return;
+  function size(): {lots?:string; risk?:string; gap?:string; reward?:string; error?:string; indicative?:boolean; stamp?:number} | undefined {
+    if (!side || !(entry > 0 && stop > 0)) return;
+    const gap = (entry - stop) * sign;
+    const profit = (take - entry) * sign;
+    const slip = p.onClose ? Number(p.deviation) : 0;
+    const distance = gap + slip;
+    const geometry = {
+      gap: gap > 0 ? Number((gap / distanceSize(symbol)).toFixed(2)) + " " + distanceUnit(symbol) : undefined,
+      reward: take && profit > slip && gap > 0 ? ((profit - slip) / distance).toFixed(2) + "R" : undefined,
+    };
+    if (!rule || !(tick > 0)) return { ...geometry, error: "等待合约规格" };
     if (mode === "pending" && !p.offset && !priceOnGrid(p.target, tick)) return { error: "请核对目标价精度" };
     if (!capture && (!priceOnGrid(p.sl, tick) || (p.tp && !priceOnGrid(p.tp, tick))))
       return { error: "请核对止损止盈精度" };
-    const gap = (entry - stop) * sign;
-    const profit = (take - entry) * sign;
     if (gap <= 0) return { error: "初始止损需" + (sign > 0 ? "低于" : "高于") + "参考入场价" };
     if (take && profit <= 0) return { error: "止盈需" + (sign > 0 ? "高于" : "低于") + "参考入场价" };
-    const valuation = dollarTick(rule, account.identity.currency, snapshot.usd_chf_quote, now);
-    if ("error" in valuation) return { error: valuation.error };
-    const distance = gap + (p.onClose ? Number(p.deviation) : 0);
+    const fx = snapshot.usd_chf_quote;
+    const useFx = account.identity.currency === "CHF" && symbol !== "BTCUSD";
+    const referenceFx = useFx && fx && fx.observed_at > 0 && fx.observed_at <= now && +fx.ask >= +fx.bid && +fx.bid > 0 ? fx : undefined;
+    const valuation = dollarTick(rule, account.identity.currency, referenceFx, referenceFx?.observed_at ?? now);
+    if ("error" in valuation) return { ...geometry, error: valuation.error };
     const cost = (distance / tick) * valuation.tickUsd;
     const step = Number(rule.lot_step),
       min = Number(rule.lot_min),
       max = Number(rule.lot_max);
+    const exposure = account.direct_entry?.current_risk_usd;
+    const known = ready && exposure != null && Number.isFinite(+exposure) && +exposure >= 0 &&
+      account.observed_at != null && now >= account.observed_at && now - account.observed_at <= 15000;
     const limit = Math.min(
       +p.loss,
-      +p.risk - Number(account.direct_entry?.current_risk_usd ?? 0),
+      known ? +p.risk - Number(exposure) : +p.risk,
       Number(p.groupLimit || p.risk),
     );
-    if (!(min > 0 && step > 0 && max >= min && cost > 0 && +p.lots > 0 && +p.loss > 0 && +p.risk > 0)) return;
+    if (!(min > 0 && step > 0 && max >= min && cost > 0 && +p.lots > 0 && +p.loss > 0 && +p.risk > 0)) return geometry;
     const lots = p.budget ? Math.floor(Math.min(limit / cost, +p.lots, max) / step + 1e-9) * step : +p.lots;
     if (lots < min - 1e-9 || lots > max + 1e-9 || Math.abs(lots / step - Math.round(lots / step)) > 1e-6)
-      return { error: p.budget ? "可用额度或手数上限不足最小手数" : "请核对手数范围和步长" };
+      return { ...geometry, error: p.budget ? "可用额度或手数上限不足最小手数" : "请核对手数范围和步长" };
     return {
       lots: lots.toFixed(decimalPlaces(rule.lot_step)),
       risk: (cost * lots).toFixed(2),
-      gap: Number((gap / distanceSize(symbol)).toFixed(2)) + " " + distanceUnit(symbol),
-      reward: take ? (profit / distance).toFixed(2) + "R" : undefined,
+      ...geometry,
+      indicative: !known || (useFx && !fresh(fx, now)),
+      stamp: useFx && !fresh(fx, now) ? referenceFx?.observed_at : quote?.observed_at,
       error: cost * lots > limit + 1e-8 ? "预计风险超过可用额度" : undefined,
     };
   }

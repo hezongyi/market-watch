@@ -93,6 +93,16 @@ def view(db, plan, spec, watch, commands):
                    "interrupted": "等待值守进程恢复"}.get(status, watch.get("next"))
     if reason == "EXECUTION_NOT_READY":
         next_action = "等待券商执行条件恢复"
+    elif reason == "QUOTE_STALE":
+        next_action = "等待有效交易报价"
+    elif reason == "SPREAD_LIMIT":
+        next_action = "等待点差回落"
+    elif reason == "ANALYSIS_INPUT_PENDING":
+        next_action = "等待行情核验"
+    elif reason == "MARKET_CLOSED":
+        next_action = "等待开市后核验挂单条件"
+    elif reason == "PENDING_EXPIRY_UNVERIFIED":
+        next_action = "等待 MT4 确认挂单到期能力"
     elif reason == "BROKER_ACTION_BLOCKED":
         next_action = "核对计划关联的持仓或到期待撤挂单"
     return dict(status=status, reason=reason, last_checked_at=checked,

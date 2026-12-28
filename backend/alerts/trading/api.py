@@ -1,6 +1,8 @@
 """Session/CSRF protected browser routes and a separately authenticated WSS bridge."""
 
+import logging
 from types import SimpleNamespace
+from uuid import uuid4
 
 from fastapi import (
     APIRouter,
@@ -37,7 +39,7 @@ def compatible_entry(ctx, operation):
 
     @wraps(operation)
     def checked(db, acct, q):
-        if not ctx.entry_v2 or not getattr(ctx,"exit_v2",False) or not getattr(ctx,"scale_v1",False) or not getattr(ctx,"workflow",False):
+        if not getattr(ctx, "entry_editor", False) or not ctx.entry_v2 or not getattr(ctx,"exit_v2",False) or not getattr(ctx,"scale_v1",False) or not getattr(ctx,"workflow",False):
             specs = []
             if getattr(q, "spec", None):
                 specs.append(q.spec.model_dump())
@@ -45,6 +47,12 @@ def compatible_entry(ctx, operation):
                 plan = service.plan(db, acct, q.plan_id)
                 for version in {plan.version, plan.approved_version} - {None}:
                     specs.append(db.get(m.Revision, (plan.id, version)).spec)
+            if not getattr(ctx, "entry_editor", False) and (
+                getattr(q, "entry_terms", None) or any(spec.get("entry_draft_v1") or any(
+                    ((step.get("condition") or {}).get("signal") or {}).get("offset_atr_period") is not None
+                    for step in spec["steps"]) for spec in specs)
+            ):
+                fail("CLIENT_UPDATE_REQUIRED","请更新应用后再编辑或批准此入场规则")
             if not getattr(ctx,"workflow",False) and q.plan_id and db.get(m.PlanControl,q.plan_id):
                 fail("CLIENT_UPDATE_REQUIRED","请更新应用后再操作此值守计划")
             if not getattr(ctx,"workflow",False) and any(spec.get("management_end")=="until_flat" for spec in specs):
@@ -69,6 +77,7 @@ def router(authenticated):
         # The personal app has one authenticated subject; its explicit Grant is
         # still required per bound demo account and is created by the operator CLI.
         return SimpleNamespace(agent_id="mobile-session", session=_csrf, workflow=request.headers.get("X-OMS-Workflow") == "1",
+                               entry_editor=request.headers.get("X-OMS-Entry-Editor") == "1",
                                entry_v2=request.headers.get("X-OMS-Entry") == "2",
                                exit_v2=request.headers.get("X-OMS-Exit") == "2",
                                scale_v1=request.headers.get("X-OMS-Scale") == "1")
@@ -214,7 +223,18 @@ def router(authenticated):
                                      allow_unknown=bool(mode(q.spec)))
             return tracked(ctx, db, locked, q, compatible_entry(ctx, service.save_plan))
 
-        return invoke(write)
+        try:
+            return invoke(write)
+        except HTTPException as error:
+            ref = uuid4().hex[:12]
+            code = error.detail.get("code") if isinstance(error.detail, dict) else None
+            first = q.spec.steps[0] if q.spec.steps else None
+            logging.getLogger(__name__).warning(
+                "plan_save ref=%s status=%s code=%s kind=%s offset=%s at_ms=%s",
+                ref, error.status_code, code, mode(q.spec),
+                bool(first and first.condition.signal and first.condition.signal.multiplier), now_ms())
+            error.headers = {**(error.headers or {}), "X-Request-ID": ref}
+            raise
 
     @routes.get("/direct-open")
     def direct_open_state(response: Response, q: s.AccountQuery = Depends(),
@@ -261,6 +281,22 @@ def router(authenticated):
             return service.preview(db, acct, service.plan(db, acct, q.plan_id))
 
         return invoke(read)
+
+    @routes.post("/entry-offset")
+    def entry_offset(q: s.OffsetPreview, ctx=Depends(mobile_context)):
+        from .entry_signal import offset_preview
+
+        def run(db):
+            acct = service.review_account(db, q.account_id, ctx)
+            try:
+                return offset_preview(db, acct, q, now_ms())
+            except CapabilityError as error:
+                # The pending indicator request must commit, even before a draft exists.
+                if error.code == "ANALYSIS_INPUT_PENDING":
+                    return {"pending": True, "message": f"等待 ATR{q.period} 与参考柱核验，仍可保存草稿"}
+                raise
+
+        return invoke(run)
 
     @routes.post("/preview-entry")
     def preview_entry(q: s.PlanQuery, ctx=Depends(mobile_context)):

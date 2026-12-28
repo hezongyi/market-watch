@@ -238,14 +238,14 @@ def publish_all(db, account_id=None):
     return ends
 
 
-def sources(db, acct):
+def sources(db, acct, *, ready=True):
     from .trading.market_binding import selected
 
     result = {}
     for symbol in SYMBOLS.values():
         if symbol == "BTCUSD":
             continue
-        pair = selected(db, acct, symbol)
+        pair = selected(db, acct, symbol, ready=ready)
         if pair:
             r, _ = pair
             result[symbol] = dict(composite_id=r.composite_id, revision_id=r.id,

@@ -198,6 +198,8 @@ def recheck_entry(db, acct, cmd, rev):
         from .entry_signal import check_pending_side
         approval = prepared(db, db.get(m.Plan, cmd.plan_id))
         if approval and approval.value.get("pending_policy") == "review_on_touch_v1":
+            from .entry_session import require_pending
+            require_pending(db, acct, spec.steps[0], at)
             check_pending_side(cmd.payload, acct.snapshot["quotes"].get(cmd.payload["symbol"]), at)
     if at >= (spec.entry_deadline or spec.expires_at):
         fail("PLAN_EXPIRED", "Entry deadline passed before dispatch")

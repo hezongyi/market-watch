@@ -43,14 +43,22 @@ type Watch = { next?: string; next_at?: number; current_sl?: string; status?: st
 export type Step = { exit_window_seconds?:number; exit_offset?:{base:string;multiplier:string;timeframe:"H4"|"D1";reference?:{atr:string;start:number;history_revision:string}}; portions?:number; defensive?:true; priority?:number; targets?:string[]; trigger?:string; exit_scope?:"selected_positions";
   target_lots?:Record<string,string>; retain_broker_tp?:boolean;
   requires_break_even?:boolean; rule_id?: string; module?: "entry" | "protection" | "add" | "exit"; id: string; after?: string;
-  condition?: { market?:CaptureSource; scale?:import("./ScalePolicyEditor").Policy; exit_shape?:{seconds:number;scope?:"selected_positions";offset?:{multiplier:string;timeframe:"H4"|"D1"};timeframe?:"H4"|"D1";drawdown_r?:string;after_bars?:number;below_r?:string}; protection_shape?:{protection?:StopPolicy;boundary?:Boundary;timeframe?:"H4"|"D1"}; entry_shape?: {basis?:"price"|"trend"|"sma20_v1"; direction?:string; trigger?:string;
-    protect_fill?:boolean; timeframe:string; multiplier?:string; max_chase_atr:string; window_minutes?:number}; signal?: CaptureSource & { quality?:{policy:string;reason?:string}; timeframe: string; direction: string; basis?: string; points?:ExitLinePoint[]; base?: string; multiplier?: string;
-    max_chase_atr: string; window_minutes: number; reference?: {atr:string;start:number} }; capture?: CaptureSource & { trigger?:string; protect_fill?:boolean; timeframe: string; max_chase_atr: string }; kind: string; source?: string; threshold?: string;
+  condition?: { market?:CaptureSource; scale?:import("./ScalePolicyEditor").Policy; exit_shape?:{seconds:number;scope?:"selected_positions";offset?:{multiplier:string;timeframe:"H4"|"D1"};timeframe?:"H4"|"D1";drawdown_r?:string;after_bars?:number;below_r?:string}; protection_shape?:{protection?:StopPolicy;boundary?:Boundary;timeframe?:"H4"|"D1"}; entry_shape?: {offset_atr_period?:number; basis?:"price"|"trend"|"sma20_v1"; direction?:string; trigger?:string;
+    protect_fill?:boolean; timeframe:string; multiplier?:string; max_chase_atr:string; window_minutes?:number}; signal?: CaptureSource & { offset_atr_period?:number; quality?:{policy:string;reason?:string}; timeframe: string; direction: string; basis?: string; points?:ExitLinePoint[]; base?: string; multiplier?: string;
+    max_chase_atr: string; window_minutes: number; reference?: {atr:string;start:number;evidence?:{end:number;algorithm:string;period:number;input_revision:number;run_id:string}} }; capture?: CaptureSource & { trigger?:string; protect_fill?:boolean; timeframe: string; max_chase_atr: string }; kind: string; source?: string; threshold?: string;
     managed_exit?:ManagedExitTrigger; drawing?: {alert_id: string; version: number; mode: string};
     dynamic?: {stop_buffer?: string; composite_id: string; revision_id: string; calendar: string; boundary: string; direction: string; root_policy: string } }; intent: Intent };
 export type Recipe = {template_id:string; version:number; name:string; body:{management_end?:"until_flat";slots:string[]; steps:(Step & {dependency?:string;priority?:number})[]}};
 export type ManagementRules = { symbol:string; side:"buy"|"sell"; hours:number; rules:import("./PositionRules").Rule[] };
-export type Spec = { pending_scale?:Step; management_rules?:ManagementRules; idea?:string; group_external?:boolean; split_entry?:"broker_tp_v1";
+export type EntryForm = {
+  symbol:string; side:"buy"|"sell"; mode:import("./entryPreview").EntryMode; timeframe:string;
+  window_minutes?:number; pendingKind:string; compare:string; onClose:boolean; offset:boolean; protectFill:boolean; budget:boolean;
+  showTp:boolean; target:string; sl:string; tp:string; lots:string; loss:string; spread:string;
+  deviation:string; chase:string; multiplier:string; atrPeriod:string; hours:string; days:string;
+  entry?:number; management?:number; source_revision?:string; points:ExitLinePoint[];
+  rules:import("./PositionRules").Rule[]; scale?:import("./ScaleInRules").ScaleIn; recipe?:Recipe;
+};
+export type Spec = { entry_draft_v1?:EntryForm; pending_scale?:Step; management_rules?:ManagementRules; idea?:string; group_external?:boolean; split_entry?:"broker_tp_v1";
   template_source?: {template_id:string;version:number;instances?:string[][]};
   positions?:Record<string,string>; max_adds?:number; group_budget_usd?:string; add_deadline?:number;
   external?:Record<string,{ticket:string;symbol:string;expected_order_hash:string;lots_basis:"adoption";risk_basis:string;original_sl?:string}>;
@@ -114,7 +122,7 @@ export type EquityPeriod = "30" | "3m" | "6m" | "year";
 export type EquityHistory = { series?:string; annual?: { peak: string; peak_at: number } | null; start: number; end: number; years: number[]; items: EquityDay[] };
 type DirectEntry = { enabled: boolean; risk_usd: string; account_risk_usd: string; current_risk_usd?: string | null;
   daily_limit: number; used: number; remaining: number; reset_at?: number };
-export type Account = { unknown_commands?:{id:string;plan_id:string;symbol?:string}[]; stop_indicators?:Record<string,string[]>; entry_indicators?:Record<string,string[]>; capture_sources?: Record<string, CaptureSource>; exit_sources?: Record<string, CaptureSource>; generation?: number; equity_risk?: EquityRisk; id: string; display_login?: string; enabled?: boolean; archive_first_year?: number | null; archive_account_ids?: string[]; identity: { broker: string; server: string; login: string; environment: string; currency: string };
+export type Account = { entry_editor_v1?:boolean; unknown_commands?:{id:string;plan_id:string;symbol?:string}[]; stop_indicators?:Record<string,string[]>; entry_indicators?:Record<string,string[]>; capture_sources?: Record<string, CaptureSource>; exit_sources?: Record<string, CaptureSource>; generation?: number; equity_risk?: EquityRisk; id: string; display_login?: string; enabled?: boolean; archive_first_year?: number | null; archive_account_ids?: string[]; identity: { broker: string; server: string; login: string; environment: string; currency: string };
   direct_entry?: DirectEntry;
   page?: { group_cursors?:Record<string,string|null>;cursor?:string|null;snapshot?:string;counts?:Record<Workflow["group"],number>;positions_total?:number;pending_total?:number;watching_total?:number;orders_total: number; history_total: number; plans_total: number; next_order_offset: number | null; next_history_offset: number | null; next_plan_offset: number | null };
   observed_at: number | null; blockers: string[]; plans: Plan[];
@@ -313,7 +321,14 @@ type PlanRequest={account_id:string;plan_id?:string;idempotency_key:string;[key:
 async function planWrite<T=Plan>(path:string, body:PlanRequest):Promise<T>{
   const profile=await lastProfile(window.location.origin);
   if(!profile)throw Error("请先核对登录状态");
-  const intent=JSON.stringify([profile.subject,path,{...body,idempotency_key:undefined}]);
+  // Relative terms belong to the intent. Client-generated deadline placeholders
+  // must survive a restart verbatim for the server to match the original request.
+  const terms=path==="/trading/plans" ? body.entry_terms as {hours?:number;days?:number}|undefined : undefined;
+  const spec=body.spec as Spec;
+  const stable=terms ? {...body,spec:{...spec,
+    entry_deadline:terms.hours ? undefined : spec.entry_deadline,
+    expires_at:terms.days ? undefined : spec.expires_at}} : body;
+  const intent=JSON.stringify([profile.subject,path,{...stable,idempotency_key:undefined}]);
   const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(intent));
   const name="oms-write/"+Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,"0")).join("");
   async function recover(planId?:string,commandId?:string):Promise<T>{
@@ -326,8 +341,11 @@ async function planWrite<T=Plan>(path:string, body:PlanRequest):Promise<T>{
   }
   async function send(){
     if(!profile || !profileActive(profile))throw Error("会话已结束");
-    const prior=(await readSnapshot<string>(profile,name))?.value;
-    const request={...body,idempotency_key:prior || body.idempotency_key};
+    type Retry={key:string;entry_deadline?:number|null;expires_at:number|null};
+    const prior=(await readSnapshot<string|Retry>(profile,name))?.value;
+    const retry=typeof prior==="object" ? prior : undefined;
+    const request={...body,idempotency_key:(typeof prior==="string"?prior:retry?.key) || body.idempotency_key,
+      ...(terms && retry ? {spec:{...spec,entry_deadline:retry.entry_deadline,expires_at:retry.expires_at}} : {})};
     const clear=()=>dropSnapshot(profile,name).catch(()=>{});
     if(prior){
       const receipt=await api<{found:boolean;plan_id:string;command_id?:string}>("/trading/requests/lookup",request);
@@ -337,7 +355,8 @@ async function planWrite<T=Plan>(path:string, body:PlanRequest):Promise<T>{
         return latest;
       }
     }
-    await writeSnapshot(profile,name,request.idempotency_key);
+    await writeSnapshot(profile,name,terms ? retry ?? {key:request.idempotency_key,
+      entry_deadline:spec.entry_deadline,expires_at:spec.expires_at} : request.idempotency_key);
     if(!profileActive(profile))throw Error("会话已结束");
     try{
       const result=await api<T>(path,request);
@@ -395,7 +414,7 @@ export const trading = {
     planWrite(`/trading/plans/${encodeURIComponent(p.id)}/apply`, { account_id, plan_id: p.id, version: p.version,
       confirm_entry,approved_version: p.approved_version ?? 0, digest: p.digest, review_digest, idempotency_key: key }),
   previewEntry: (account_id: string, plan_id: string) =>
-    api<{activation?:Activation;exit_queue?:AmendmentReview["exit_queue"];plan_id: string; version: number; digest: string; issues: string[]; next_close?: number; split_budget?:SplitBudget; steps?: {lots?:string; worst_risk?:string; estimated_at?:number; reference_end?:number; estimate_unavailable?:string; error?: {message: string}}[]}>("/trading/preview-entry", {account_id, plan_id}),
+    api<{waiting?:string[];activation?:Activation;exit_queue?:AmendmentReview["exit_queue"];plan_id: string; version: number; digest: string; issues: string[]; next_close?: number; split_budget?:SplitBudget; steps?: {lots?:string; worst_risk?:string; estimated_at?:number; reference_end?:number; estimate_unavailable?:string; estimate_basis?:string; error?: {message: string}}[]}>("/trading/preview-entry", {account_id, plan_id}),
   approveEntry: (account_id: string, p: Plan, idempotency_key: string) =>
     planWrite("/trading/approve-entry", {control_seq:p.approved_version?p.workflow?.control_seq:undefined,account_id, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key}),
   reviewPortion:(account_id:string,p:Plan,step_id:string,command_id:string)=>api<PortionReview>("/trading/portion-review",

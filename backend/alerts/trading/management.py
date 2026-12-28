@@ -262,6 +262,7 @@ def tick(db, acct):
     plans = list(db.scalars(select(m.Plan).where(m.Plan.account_id == acct.id,
         m.Plan.state.in_({"approved", "active", "paused_entries", "expiring", "expired"})).order_by(m.Plan.id)))
     preparations = {}
+    closed_entries = set()
     for plan in plans:
         if plan.state == "expired" or not (preparation := prepared(db, plan)):
             continue
@@ -270,6 +271,15 @@ def tick(db, acct):
         if expire_unsent(db, acct, plan, spec, at) or plan.state == "approved":
             continue
         first = spec.steps[0]
+        if (plan.state == "active" and not spec.split_entry and not first.condition.capture
+                and first.intent.order_type in {"buy_stop","buy_limit","sell_stop","sell_limit"}
+                and not db.scalar(select(m.Command.id).where(m.Command.plan_id == plan.id,
+                    m.Command.version == plan.approved_version).limit(1))):
+            from .entry_session import closed
+            if closed(db, acct, first, at):
+                closed_entries.add(plan.id)
+                record(db, plan, reason="MARKET_CLOSED")
+                continue
         baseline = preparation.value.get("resumed_at") or preparation.value["started_at"]
         if first.condition.signal and baseline is not None and plan.state == "active":
             from .entry_signal import observe
@@ -327,7 +337,7 @@ def tick(db, acct):
     new_captures = []
     waiting_entry = blocking(db, acct.id)
     for plan in plans:
-        if plan.state in {"approved","stopped"}:
+        if plan.id in closed_entries or plan.state in {"approved","stopped"}:
             continue
         preparation = preparations.get(plan.id)
         if plan.state == "expired" and preparation and not db.scalar(select(m.Command.id).where(

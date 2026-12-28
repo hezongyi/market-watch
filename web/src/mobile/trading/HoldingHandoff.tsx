@@ -111,7 +111,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
   const [replacePortions,setReplacePortions]=useState(false);
   const [combine,setCombine]=useState(false);
   const [untilFlat,setUntilFlat]=useState(start.source?.approved_spec?.management_end==="until_flat" || start.source?.spec.management_end==="until_flat");
-  const [hours,setHours]=useState(composer?.hours ?? "24");
+  const [hours,setHours]=useState(composer?.hours ?? "720");
   const [title,setTitle]=useState(composer?.title ?? "");
   const [recipe,setRecipe]=useState<Recipe>();
   const [scaleTarget,setScaleTarget]=useState<string>();

@@ -10,7 +10,12 @@ def sources(db, acct, symbols):
     from .service import capture_sources
 
     selected = capture_sources(db, symbols, calendars=("ny17", "utc0"))
-    selected.update(terminal(db, acct))
+    from .market_binding import candidates
+    bindings = terminal(db, acct, ready=False)
+    for symbol in set(symbols) - bindings.keys():
+        if symbol in {"EURUSD","XAUUSD","USDCAD"} and next(candidates(db,acct,symbol,ready=False),None):
+            selected.pop(symbol, None)
+    selected.update(bindings)
     if "BTCUSD" in symbols and (btc := source(db, acct)):
         selected["BTCUSD"] = btc
     return selected
