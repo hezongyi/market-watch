@@ -525,7 +525,7 @@ def test_short_frame_scoped_to_once_only(frame):
     from types import SimpleNamespace as NS
 
     from alerts.trading.entry_preparation import check_stop_account, rule_format
-    from alerts.trading.schemas import ManagedExitTrigger
+    from alerts.trading.schemas import Condition, ManagedExitTrigger
     candle=dict(timeframe=frame,calendar="ny17",revision_id="r",composite_id="c")
     base=dict(mode="candle",start="immediate",atr="0.3")
     with pytest.raises(ValueError):
@@ -533,7 +533,7 @@ def test_short_frame_scoped_to_once_only(frame):
     with pytest.raises(ValueError):
         ManagedExitTrigger(candle=candle,boundary=dict(basis="trend",direction="above",confirmation="cross"))
     guard=ManagedExitTrigger(candle=candle,protection=dict(base,once_at=1))
-    condition=NS(capture=None,managed_exit=guard,scale=None)
+    condition = Condition(kind="protection_v1", source="managed_exit_v1", managed_exit=guard)
     step=NS(condition=condition,initial_stop_v1=None,capture_fixed_sl=None,intent=NS(position_step="entry"))
     spec=NS(steps=[step])
     assert rule_format(spec)==9
