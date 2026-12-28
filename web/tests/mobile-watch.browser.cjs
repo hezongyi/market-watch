@@ -85,7 +85,13 @@ const server=http.createServer(async(req,res)=>{
  page.on('pageerror',error=>errors.push(error.message));
  try{
   await page.goto('http://127.0.0.1:'+server.address().port+'/m/');
-  await page.getByLabel('密码',{exact:true}).fill('test');await page.getByRole('button',{name:'登录',exact:true}).click();
+  // A startup navigation can replace the form. Retry only fixture input, never submit twice.
+  const loginPassword = page.getByLabel("密码", { exact: true });
+  await expect(async () => {
+    await loginPassword.fill("test", { timeout: 2000 });
+    await expect(loginPassword).toHaveValue("test", { timeout: 500 });
+  }).toPass({ timeout: 10000 });
+  await page.getByRole("button", { name: "登录", exact: true }).click();
   await expect(page.locator('.mobile-watch-row')).toHaveCount(2);
   await expect(page.locator('.mobile-watch-price').first()).toContainText('123.45');
   await expect(page.locator('.mobile-sse')).toHaveCount(0);
