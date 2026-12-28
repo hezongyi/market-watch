@@ -574,7 +574,7 @@ def test_unchanged_dynamic_order_avoids_repeated_dispatch(database, account_id, 
 
 
 def test_stop_illustration_without_provisional_m1_is_not_execution_evidence(monkeypatch):
-    bar = dict(start=0, end=14400000, low="1.068", high="1.069", source_confirmed=True,
+    bar = dict(start=0, end=14400000, open="1.0685", low="1.068", high="1.069", source_confirmed=True,
                observed_minutes=38, display_coverage_complete=False, session_conflict=False)
     monkeypatch.setattr(candle_stop, "read_window", lambda *a, **kw: dict(bars=[bar], input_revision=8))
     source = SimpleNamespace(composite_id="feed", revision_id="r", timeframe="H4")
@@ -582,6 +582,9 @@ def test_stop_illustration_without_provisional_m1_is_not_execution_evidence(monk
     args = None, source, 0, bar["end"], 2400000, None, sample
     result = candle_stop.forming(*args, illustration=True)
     assert result["high"] == "1.070" and result["low"] == "1.068"
+    assert result["open"] == bar["open"] and result["close"] == sample["value"]
+    assert D(candle_stop.level(result, "sell", "0.00001", "0.3", "0.001908986")) == D("1.07058")
+    assert D(candle_stop.level(result, "buy", "0.00001", "0.3", "0.001908986")) == D("1.06742")
     with pytest.raises(CapabilityError):
         candle_stop.forming(*args)
     bar["session_conflict"] = True

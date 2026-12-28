@@ -115,3 +115,23 @@ for(const change of [{complete:false},{complete:undefined},{session_conflict:tru
 }
 assert(lineProblem(lineRows,[A,B],"0.01",[signature({...lineRows[0],close:"1.25"})]));
 console.log("Trend anchors require two ordered, exact, confirmed prices on the same revision");
+
+// Live preview must not modify the confirmed series or make a forming bar pickable.
+{
+  const { withStopCandle, selectableBar } = chart.exports;
+  const history = [confirmed];
+  const stop = { ...b, start: 2000, end: 3000 };
+  const display = withStopCandle(history, stop);
+  assert.equal(history.length, 1);
+  assert.equal(display.length, 2);
+  assert.equal(display[1].high, stop.high);
+  const { stopReference } = chart.exports;
+  assert.equal(stopReference(display, stop, "sell"), stop.start);
+  assert.equal(stopReference(display, {...stop, high:"1.31"}, "sell"), undefined);
+  assert.equal(stopReference(display, {...stop, low:"1.01"}, "buy"), undefined);
+  assert.equal(stopReference(display, {...stop,end:4000}, "buy"), undefined);
+  assert.equal(selectableBar(display[1]), false);
+  assert.equal(withStopCandle(display, stop), display);
+  for (const patch of [{start:1000}, {open:undefined}, {low:"0"}, {close:"9"}, {session_conflict:true}])
+    assert.equal(withStopCandle(history, {...stop,...patch}), history);
+}

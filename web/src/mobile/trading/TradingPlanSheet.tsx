@@ -462,6 +462,27 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
     {presentation.key==="transferred" && plan.workflow?.transfer_targets?.map((id,i)=>
       <Button key={id} variant="plain" onClick={()=>openPlan(id)}>查看接收计划{(plan.workflow?.transfer_targets?.length??0)>1?" "+(i+1):""}</Button>)}
   </div>;
+  const statusCard=<div className="hero plan-sheet-status" data-tone={tone}>
+        <div className="plan-sheet-meta"><span>{context}</span><span>v{plan.version}</span></div>
+        {statusLine}
+        {tone === "unknown" ? <>
+          <p role="alert">先在 MT4 核对当前订单和历史。确认前请勿重复提交。</p>
+          {plan.supervision?.command_id || plan.commands.some(command => command.state === "unknown") ?
+            <Button variant="outline" onClick={() => navigate("event", new URLSearchParams({command: plan.supervision?.command_id ??
+              plan.commands.find(command => command.state === "unknown")!.id}))}>核对原指令</Button> :
+            <Button variant="outline" onClick={openLogs}>打开交易日志</Button>}
+        </> : expiredDraft ? <p>{displayTime(deadline)} 已过期。草稿未获批准，也未发送交易指令。</p> :
+          archiveExpired ? <p>{displayTime(plan.approved_spec?.expires_at)} 已到期。{plan.commands.some(c => c.payload.action === "open" && c.state === "rejected") && "券商拒绝了入场。"}无关联持仓、挂单或未决回执。</p> :
+          plan.workflow?.quality && group!=="ended" && tone!=="review" ? <p>{next}</p> :
+          tone === "review" || tone === "blocked" ? <p role="alert">{tone === "review" && reason ? reason : next}</p> :
+          paused ? <p>暂停新增入场。已有持仓的管理规则继续有效。</p> :
+          stopped ? <p>OMS 已停止动态管理。券商已有订单和止损止盈继续有效。</p> :
+          (group === "watch" || presentation.key==="managed") && next ? <p className="plan-next"><span className="plan-sheet-muted">下一步</span>{" "}
+            {next.split(" · ").map((part,i)=><span className="next-phrase" key={i}>{i>0 && " · "}{part}</span>)}
+            {presentation.at != null && <time>预计 {displayTime(presentation.at, true)}</time>}</p> : null}
+        {hasApprovedRevision && <p className="plan-sheet-muted">v{plan.version} {draftExpired ? "草稿已过期" : "待批准"} · 当前批准版本 v{plan.approved_version}
+          {tone === "draft" && approvedNext && <><br />当前版本下一步 · {approvedNext}</>}</p>}
+      </div>;
   return <div className="mobile-trading plan-sheet">
     <MobileSheet open={page === "manage"} title="计划管理" description={accountLabel + " · v" + plan.version}
       className="plan-management-menu" close={back} dismissible={!busy}>
@@ -530,28 +551,10 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
         currency={currency} online={online} initial={replay} openPlan={openPlan}/></section> :
     overview ? <PlanOverview cached={cached} plan={plan} currency={currency} navigate={navigate}
       onAdd={presentation.single && editable ? ()=>navigate("edit") : undefined} disabled={disabled||busy}/> :
-    <section className="oms-overview" aria-label="计划状态">
-      <div className="hero plan-sheet-status" data-tone={tone}>
-        <div className="plan-sheet-meta"><span>{context}</span><span>v{plan.version}</span></div>
-        {statusLine}
-        {tone === "unknown" ? <>
-          <p role="alert">先在 MT4 核对当前订单和历史。确认前请勿重复提交。</p>
-          {plan.supervision?.command_id || plan.commands.some(command => command.state === "unknown") ?
-            <Button variant="outline" onClick={() => navigate("event", new URLSearchParams({command: plan.supervision?.command_id ??
-              plan.commands.find(command => command.state === "unknown")!.id}))}>核对原指令</Button> :
-            <Button variant="outline" onClick={openLogs}>打开交易日志</Button>}
-        </> : expiredDraft ? <p>{displayTime(deadline)} 已过期。草稿未获批准，也未发送交易指令。</p> :
-          archiveExpired ? <p>{displayTime(plan.approved_spec?.expires_at)} 已到期。{plan.commands.some(c => c.payload.action === "open" && c.state === "rejected") && "券商拒绝了入场。"}无关联持仓、挂单或未决回执。</p> :
-          plan.workflow?.quality && group!=="ended" && tone!=="review" ? <p>{next}</p> :
-          tone === "review" || tone === "blocked" ? <p role="alert">{tone === "review" && reason ? reason : next}</p> :
-          paused ? <p>暂停新增入场。已有持仓的管理规则继续有效。</p> :
-          stopped ? <p>OMS 已停止动态管理。券商已有订单和止损止盈继续有效。</p> :
-          (group === "watch" || presentation.key==="managed") && next ? <p><span className="plan-sheet-muted">下一步</span> {next}
-            {presentation.at != null && <time>预计 {displayTime(presentation.at, true)}</time>}</p> : null}
-        {hasApprovedRevision && <p className="plan-sheet-muted">v{plan.version} {draftExpired ? "草稿已过期" : "待批准"} · 当前批准版本 v{plan.approved_version}
-          {tone === "draft" && approvedNext && <><br />当前版本下一步 · {approvedNext}</>}</p>}
-      </div>
-    </section>}
+    !filledEntry && !terminal && !unapprovedRevision && step?.module==="entry" && plan.approved_spec && !positions.length && !stopped ?
+      <EntryWatch plan={plan} account={account} step={step} live={online&&!cached} pending={!!review?.orders.length}
+        header={statusCard} summary={spec=><PlanSummary spec={spec} showTitle={false}/>}/> :
+    <section className="oms-overview" aria-label="计划状态">{statusCard}</section>}
 
     <ScaleProgress plan={plan}/>
     {!terminal && (waitingForApproval ? plan.spec : plan.approved_spec)?.steps.filter(s=>s.condition?.scale).map(s=>{
@@ -563,10 +566,6 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
     })}
     <ScaleSummary step={plan.spec.pending_scale}/>
     {!overview && <AllocationSummary plan={plan}/>}
-    {!overview && !showHistory && !filledEntry && !terminal && !unapprovedRevision &&
-      step?.module==="entry" && plan.approved_spec && !positions.length && !stopped &&
-      <EntryWatch plan={plan} account={account} step={step} live={online&&!cached} pending={!!review?.orders.length}
-        summary={spec=><PlanSummary spec={spec} showTitle={false}/>}/>}
     {review && !unbound && <div className="trading-review plan-sheet-review">
       {Object.entries(review.quantity_difference).map(([ticket, lots]) => <p role="alert" key={ticket}>#{ticket} 数量待核对，差额 {lots} 手</p>)}
       {Object.keys(review.protection_conflicts).map(ticket => <p role="alert" key={ticket}>#{ticket} 保护与确认值不一致</p>)}

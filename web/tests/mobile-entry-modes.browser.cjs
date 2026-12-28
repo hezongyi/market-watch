@@ -1137,6 +1137,14 @@ const server = http.createServer(async (req, res) => {
       await page.route(stopApi,r=>r.fulfill({json:{...rootBar,start:boundary,end:boundary+14400000}}));
       await editor.getByLabel('0 当前',{exact:true}).click();
       await expect(editor.locator('.entry-calculation[data-stop] strong')).toHaveText('1.10705');
+      const thumbnail = editor.locator('.entry-plot');
+      await expect(thumbnail.locator('[data-reference]')).toHaveCount(1);
+      assert(await thumbnail.evaluate(plot => {
+        const wick = plot.querySelector('[data-reference] line');
+        const marker = plot.querySelector('[data-level="止损"] circle');
+        return marker && marker.cx.baseVal.value === wick.x1.baseVal.value &&
+          marker.cy.baseVal.value < wick.y1.baseVal.value;
+      }), 'Sell stop must sit above the high of the illustrated forming bar');
       await openRuleChart();
       await expect(ruleChart).toContainText('参考柱 · 仅供查看');
       await expect(ruleChart.locator('.trade-actions button').first()).toBeDisabled();

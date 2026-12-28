@@ -121,7 +121,9 @@ def forming(db, source, start, end, at, signal_at, sample, *, illustration=False
             and start <= sample["observed_at"] <= at < end
             and start <= sample.get("source_time", sample["observed_at"]) <= at):
         bid = D(sample["value"])
-        return dict(start=start, end=end, high=str(max(D(bar["high"]), bid)),
+        # Keep the preview candle and the illustrated stop on the same sample.
+        return dict(start=start, end=end, open=bar.get("open"), close=str(bid),
+                    high=str(max(D(bar["high"]), bid)),
                     low=str(min(D(bar["low"]), bid)), observed_at=sample["observed_at"],
                     input_revision=page["input_revision"])
     if not bar or not bar["display_coverage_complete"] or bar["session_conflict"]:

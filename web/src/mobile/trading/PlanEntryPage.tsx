@@ -252,7 +252,6 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const chartContext=()=>JSON.stringify([formId,account.id,account.identity.environment,initialDraft?.id,editVersion.current,symbol,instrument?.version,instrument?.tick_size,side,mode,timeframe,source?.composite_id,source?.revision_id,source?.calendar]);
   const {bars,previous:previousBars,empty:chartEmpty,failed:chartFailed,retry:retryChart}=useEntryBars(editingEntry&&symbol&&online?source:undefined,timeframe,mode==="trend"?points[0]?.start:undefined,true,{keepPreview:true});
   const chartRows=separate?rootChart.bars:bars;
-  const matching=separate||stopRule?.timeframe===timeframe;
   const flexible = extended && timeframe!=="M1" && !source?.composite_id.startsWith("mt4-btc:");
   const bufferPeriod=capture?capturePeriod:atrPeriod;
   const bufferMultiple=capture?captureMultiple:multiplier;
@@ -283,9 +282,6 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const previousRoot=useStopPrice(account.id,symbol,side,comparing&&editingEntry&&online?source?.revision_id:undefined,
     comparing?defaultStop(timeframe,1):undefined,sizing?{...sizing,legacy_capture_sample:true}:undefined);
   const effectiveSL=stopRule?root?.sl??"":sl;
-  const stopBar=root?.start&&root.end&&root.open&&root.close&&root.high&&root.low?{start:root.start,end:root.end,open:root.open,close:root.close,
-      high:root.high,low:root.low,source_confirmed:false,time_closed:false}:undefined;
-  const displayBars=matching&&chartRows?.length&&stopBar&&stopBar.start>chartRows.at(-1)!.start?[...chartRows,stopBar]:chartRows;
   const preview=entryPreview({...inputs,sl:effectiveSL},calculationBars);
   if(stopRule&&sizing&&preview.estimate){
     const metrics=preview.estimate;
@@ -1020,7 +1016,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                   setPicking(false);
                 }}/>}
             </>}
-            <EntryChart ruleFrame={timeframe} stopFrame={stopRule?.timeframe} stopBar={stopRule?stopBar??root:undefined} previous={separate?rootChart.previous:previousBars} highlight={matching?root?.start:undefined} bars={source&&online?displayBars:[]} symbol={symbol} side={side} timeframe={separate?stopRule!.timeframe:timeframe}
+            <EntryChart ruleFrame={timeframe} stopFrame={stopRule?.timeframe} stopBar={stopRule?root:undefined} previous={separate?rootChart.previous:previousBars} bars={source&&online?chartRows:[]} symbol={symbol} side={side} timeframe={separate?stopRule!.timeframe:timeframe}
               online={online} source={source} tick={instrument?.tick_size} loadError={separate?rootChart.failed:chartFailed} empty={separate?rootChart.empty:chartEmpty} retry={separate?rootChart.retry:retryChart}
               context={chartContext()}
               base={offset?target:undefined} caption={capture?"回撤捕捉":!onClose&&!offset?"看图周期":undefined}

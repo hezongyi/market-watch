@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
-import { displayTime } from "../displayTime";
+import { displayLocalTime, displayTime } from "../displayTime";
 import { stopText, useStopPrice } from "./CandleStopFields";
 import { distanceSize, distanceUnit } from "./directOpenSizing";
 import EntryChart from "./EntryChart";
@@ -17,10 +17,11 @@ type Props = {
   step: Step;
   live: boolean;
   pending: boolean;
+  header: ReactNode;
   summary(spec: Spec): ReactNode;
 };
 
-export default function EntryWatch({account, plan, step, live, pending, summary}: Props) {
+export default function EntryWatch({account, plan, step, live, pending, header, summary}: Props) {
   const [expanded, setExpanded] = useState("");
   const spec = plan.approved_spec!;
   const order = step.intent;
@@ -64,13 +65,15 @@ export default function EntryWatch({account, plan, step, live, pending, summary}
         portions:s.portions, original_fraction:s.intent.original_fraction, lots:s.intent.lots,
       })),
   } : undefined;
-  const root = useStopPrice(account.id,symbol,side,live ? step.stop_source?.revision_id : undefined,
+  const sample = useStopPrice(account.id,symbol,side,live && !frozen ? step.stop_source?.revision_id : undefined,
     step.initial_stop_v1,sizing);
-  const preview = entryPreview({...inputs,sl:root?.sl ?? inputs.sl},bars);
+  const root: typeof sample = frozen ? evidence?.frozen_stop ?? frozen.stop_evidence : sample;
+  const preview = entryPreview({...inputs,sl:step.initial_stop_v1 ? root?.sl ?? "" : inputs.sl},bars);
   const px = (value?:number|string)=>Number(value)>0 ? Number(value).toFixed(preview.digits) : "—";
   const quote = preview.quote;
-  const bid = Number(quote?.bid);
-  const distance = Math.abs(bid-entry)/distanceSize(symbol);
+  const ask = side==="buy" && !market && !capture;
+  const currentPrice = Number(ask ? quote?.ask : quote?.bid);
+  const distance = Math.abs(currentPrice-entry)/distanceSize(symbol);
   const line = trend ? trendAt(bars,points,bars.length-1) : undefined;
   const nextLine = trend && last ? trendAt(bars,points,bars.length) : undefined;
   const supervision = plan.supervision;
@@ -82,42 +85,58 @@ export default function EntryWatch({account, plan, step, live, pending, summary}
   const waiting = evidence?.input_waiting;
   const tick = account.snapshot.instruments?.find(i=>i.symbol===symbol)?.tick_size;
   const ruleText = plan.approved_entry_summary?.text ?? plan.entry_summary?.text;
+  const stop = step.initial_stop_v1;
+  const base = side==="buy" ? root?.low : root?.high;
+  const gap = base && preview.stop>0 ? (preview.stop-Number(base))/distanceSize(symbol) : undefined;
+  const timing = frozen?.execution_deadline ?? (active ? closeAt : undefined);
+  const title = frozen ? "执行窗口截止" : waiting ? "下次重试" : "下次评估";
   return <div className="oms-overview entry-watch" aria-label="入场值守">
-    <section className="hero">
-      <div className="focus">
-        <div className="spread"><b className="kicker">{pending?"等待成交":frozen?"收盘已触发":"入场条件"}</b>
-          <small>{!live?"上次记录":waiting?"等待核验":supervision?.status==="watching"?"值守中":""}</small></div>
+    <section className="hero watch-card" aria-label="计划状态">
+      {header}
+      <div className="watch-block">
         <div className="entry-watch-prices">
-          <span><small>当前 Bid</small><strong>{px(bid)}</strong></span>
-          <span><small>{frozen?"触发门槛":trend?"收盘参考门槛":"参考入场"}</small><strong>{px(entry)}</strong></span>
+          <span><small>当前 {ask?"Ask":"Bid"}</small><strong>{px(currentPrice)}</strong></span>
+          <span><small>{frozen?"触发门槛":trend?"参考门槛":"参考入场"}</small><strong>{px(entry)}</strong></span>
           <span><small>距门槛</small><strong>{Number.isFinite(distance)&&entry>0?distance.toFixed(1)+" "+distanceUnit(symbol):"—"}</strong></span>
         </div>
-        {trend && <small>{frame} 趋势线 {px(line)}{signal?.multiplier &&
-          (inputs.above?" + ":" − ")+signal.multiplier+" × ATR"+period} · 每根收盘重算</small>}
-        {nextLine && !frozen && <p>下一根线价 {px(nextLine)}{signal?.multiplier?" · 偏移按届时 ATR 计算":""}</p>}
-        {waiting && <p role="status">{evidence.input_reason || reasons[waiting] || "等待行情核验"}</p>}
-        {active && closeAt && !frozen && <p>{waiting?"下次重试":"下次评估"}　{displayTime(closeAt,true)}</p>}
-        {frozen?.execution_deadline && <p>执行窗口截止　{displayTime(frozen.execution_deadline,true)}</p>}
-        {supervision?.last_checked_at && <small>最近检查 {displayTime(supervision.last_checked_at,true)}</small>}
-        {evidence?.evaluated_close ? <p>最近评估 {displayTime(evidence.evaluated_close,true)} · 收盘 {px(evidence.evaluated_price)} · 门槛 {px(evidence.evaluated_level)}</p>
-          : active && signal && market && !frozen && !waiting && <small> · 等待首次收盘评估</small>}
-        {evidence?.skipped_close && <p>{displayTime(evidence.skipped_close,true)} 未执行 · {evidence.skipped_reason}</p>}
+        {source && live && <EntryChart symbol={symbol} timeframe={frame} ruleFrame={frame} side={side}
+          bars={chart.bars} previous={chart.previous} loadError={chart.failed} empty={chart.empty} retry={chart.retry}
+          points={trend?points:undefined} source={source} tick={tick} context={plan.id+":"+plan.approved_version}
+          stopBar={root} stopFrame={stop?.timeframe}
+          online={live} actions={[]} preview={{...preview,entry}}/>}
+        {trend && !frozen && <div className="watch-line"><span>收盘线价 {px(line)}</span>
+          {nextLine && <span>下一根线价 {px(nextLine)}</span>}</div>}
       </div>
-      {source && live && <EntryChart symbol={symbol} timeframe={frame} ruleFrame={frame} side={side}
-        bars={chart.bars} previous={chart.previous} loadError={chart.failed} empty={chart.empty} retry={chart.retry}
-        points={trend?points:undefined} source={source} tick={tick} context={plan.id+":"+plan.approved_version}
-        online={live} actions={[]} preview={{...preview,entry}}/>}
-      <div className="focus">
-        <div className="spread"><b>入场预估</b><small>单笔上限 {order.max_loss_usd} USD</small></div>
+      <div className="watch-block">
         <div className="entry-watch-prices">
           <span><small>预计手数</small><strong>{lots?Number(lots):"—"}</strong></span>
-          <span><small>初始止损</small><strong>{px(preview.stop)}</strong></span>
+          <span><small>{stop ? frozen ? "锁定止损" : "试算止损" : "初始止损"}</small><strong>{px(preview.stop)}</strong></span>
           <span><small>风险 · USD</small><strong>{risk?Number(risk).toFixed(2):"—"}</strong></span>
         </div>
-        {step.initial_stop_v1 && <small>{stopText(step.initial_stop_v1,side==="buy")}</small>}
-        {(root?.message || root?.budget_error) && <p>{root.message || root.budget_error}</p>}
-        {spec.entry_deadline && <p>入场截止　{displayTime(spec.entry_deadline,true)}</p>}
+        {stop && <div className="watch-line"><span>{stopText(stop,side==="buy")}</span></div>}
+        {stop && base && <div className="watch-line"><span>{root?.historical?"历史":""}{side==="buy"?"低点":"高点"} {px(base)}</span>
+          {gap!=null && <span>{gap===0?"偏移":gap>0?"向上":"向下"} {Math.abs(gap).toFixed(1)} {distanceUnit(symbol)}</span>}</div>}
+        {(root?.message || root?.budget_error) && <p role="status">{root.message || root.budget_error}</p>}
       </div>
+      {waiting && <p role="status">{evidence.input_reason || reasons[waiting] || "等待行情核验"}</p>}
+      {evidence?.skipped_close && <p>{displayTime(evidence.skipped_close,true)} 未执行 · {evidence.skipped_reason}</p>}
+      <details className="watch-checks">
+        <summary><span>{live?"值守检查":"上次记录"}</span>
+          <span>{timing ? title+" "+displayLocalTime(timing) : supervision?.last_checked_at ? "最近检查 "+displayLocalTime(supervision.last_checked_at) : ""}</span><ChevronRight size={16}/></summary>
+        <dl>
+          {supervision?.last_checked_at && <div><dt>最近检查</dt><dd>{displayTime(supervision.last_checked_at,true)}</dd></div>}
+          {evidence?.evaluated_close ? <>
+            <div><dt>最近评估</dt><dd>{displayTime(evidence.evaluated_at ?? evidence.evaluated_close,true)}</dd></div>
+            <div><dt>收盘 / 门槛</dt><dd>{px(evidence.evaluated_price)} / {px(evidence.evaluated_level)}</dd></div>
+          </> : active && signal && market && !frozen && !waiting && <div><dt>最近评估</dt><dd>等待首次收盘评估</dd></div>}
+          {timing && <div><dt>{title}</dt><dd>{displayTime(timing,true)}</dd></div>}
+          {trend && !frozen && <div><dt>门槛更新</dt><dd>每根 {frame} 收盘重算{signal?.multiplier?"，使用当时 ATR"+period:""}</dd></div>}
+          {stop && !stop.shift && signal && market && !frozen && <div><dt>止损取值</dt><dd>触发时按当时的 {stop.timeframe} 当前柱锁定</dd></div>}
+          {stop && root?.atr && <div><dt>止损 ATR{stop.atr_period}</dt><dd>{px(root.atr)}</dd></div>}
+          <div><dt>单笔上限</dt><dd>{order.max_loss_usd} USD</dd></div>
+          {spec.entry_deadline && <div><dt>入场截止</dt><dd>{displayTime(spec.entry_deadline,true)}</dd></div>}
+        </dl>
+      </details>
     </section>
     <div className="spread"><strong>计划规则</strong><small>当前 v{plan.approved_version}</small></div>
     <section className="group">

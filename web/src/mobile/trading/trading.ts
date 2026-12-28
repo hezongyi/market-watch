@@ -48,6 +48,7 @@ export function captureText(buy:boolean,opt?:CaptureOffset) {
   return opt?.enabled===false?base+"（无偏移）":
     base+(buy?" + ":" − ")+(opt?.multiplier??"0.3")+" × ATR"+(opt?.period??14);
 }
+type StopSample = {sl:string;start:number;end:number;high:string;low:string;open?:string;close?:string;atr?:string};
 export type Step = {initial_stop_v1?:CandleStop;stop_source?:CaptureSource;capture_fixed_sl?:string;capture_fixed?:boolean; exit_window_seconds?:number; exit_offset?:{base:string;multiplier:string;timeframe:"H4"|"D1";reference?:{atr:string;start:number;history_revision:string}}; portions?:number; defensive?:true; priority?:number; targets?:string[]; trigger?:string; exit_scope?:"selected_positions";
   target_lots?:Record<string,string>; retain_broker_tp?:boolean;
   requires_break_even?:boolean; rule_id?: string; module?: "entry" | "protection" | "add" | "exit"; id: string; after?: string;
@@ -118,7 +119,8 @@ export type Plan = {
   spec: Spec; conditions?: { step_id: string; version: number; evidence: {
     next_check?:number; input_waiting?:string; input_reason?:string; evaluated_close?:number; evaluated_at?:number;
     evaluated_level?:string; evaluated_price?:string; skipped_close?:number; skipped_reason?:string;
-    frozen_trigger?:{threshold?:string;observed_at?:number;execution_deadline?:number};
+    frozen_stop?:StopSample;
+    frozen_trigger?:{stop_evidence?:StopSample;threshold?:string;observed_at?:number;execution_deadline?:number};
     status?:string; stopped?:boolean; daily?:{target?:import("./scaleDisplay").ScaleTarget};once?:{target?:import("./scaleDisplay").ScaleTarget};repeat?:{target?:import("./scaleDisplay").ScaleTarget};
     last_result?:{reason:string;at:number;target?:import("./scaleDisplay").ScaleTarget};
     reference?:string; count?:number; used_lots?:string; reservation?:{lots:string;risk?:string;count:number}; partial?:{remaining:string}; command?:string; request?:{lots:string;risk:string};

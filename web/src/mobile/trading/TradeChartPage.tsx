@@ -33,6 +33,8 @@ import {
   signature,
   tickPrice,
   validBars,
+  withStopCandle,
+  stopReference,
   type Cursor,
   type Level,
   type PriceAction,
@@ -211,26 +213,12 @@ function ChartBody(p: Props) {
   );
   const stopBar = frame === p.entry?.stopFrame ? p.entry?.stopBar : undefined;
   const rootField = p.side === "buy" ? "low" : "high";
-  const rootPrice = Number(stopBar?.[rootField]);
-  const rootMatches =
-    !!stopBar &&
-    rootPrice > 0 &&
-    bars.some(
-      (b) =>
-        b.start === stopBar.start &&
-        b.end === stopBar.end &&
-        !b.session_conflict &&
-        +b[rootField] === rootPrice,
-    );
+  const referenceStart = stopReference(bars, stopBar, p.side);
   const levels = p.levels
     .filter((l) => Number.isFinite(l.price) && l.price > 0)
     .map((l) =>
       p.entry && l.color === "down"
-        ? {
-            ...l,
-            at: rootMatches ? stopBar?.start : undefined,
-            markerPrice: rootMatches ? rootPrice : undefined,
-          }
+        ? { ...l, at: referenceStart }
         : p.entry?.atr && l.color === "accent" && p.entry.reference && frame === p.entry.ruleFrame
           ? { ...l, at: p.entry.reference - 1 }
           : l,
@@ -407,22 +395,7 @@ function ChartBody(p: Props) {
           page = await readBars(source, stop.end, abort.signal);
       }
       if (abort.signal.aborted) return;
-      if (
-        stop?.start &&
-        stop.end &&
-        stop.open &&
-        stop.close &&
-        stop.high &&
-        stop.low &&
-        page.length &&
-        stop.start >= page.at(-1)!.end
-      ) {
-        const { start, end, open, close, high, low } = stop;
-        page = [
-          ...page,
-          { start, end, open, close, high, low, time_closed: false, source_confirmed: false },
-        ];
-      }
+      page = withStopCandle(page, stop) ?? page;
       if (!page.length || !validBars(page)) throw Error("Invalid chart window");
       const match = when == null ? undefined : page.find((b) => b.start <= when && when < b.end);
       const nearest =
@@ -883,7 +856,7 @@ function ChartBody(p: Props) {
                       .filter((l) => l.color === "accent" || l.color === "down")
                       .map(
                         (l) =>
-                          (l.markerPrice && row.start === l.at && mode === rootField
+                          (l.color === "down" && row.start === l.at && mode === rootField
                             ? "止损偏移"
                             : "距" + l.label) +
                           " " +

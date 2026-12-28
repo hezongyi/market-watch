@@ -208,16 +208,55 @@ button.metrics:not([data-slot]) {
 }
 
 .plan-sheet .oms-overview.entry-watch {
-  .entry-watch-prices {
-    display:grid;
-    grid-template-columns:repeat(3,minmax(0,1fr));
-    gap:6px;
-    margin:12px 0;
+  .watch-card { background:var(--surface); }
+  .watch-card .plan-sheet-status {
+    border:0; border-radius:0; gap:4px;
+    background:linear-gradient(155deg,var(--soft),transparent);
+    padding:14px 16px;
   }
-  .entry-watch-prices strong {display:block; margin-top:4px; font-size:clamp(14px,4.6cqw,19px);}
-  .entry-watch-prices span:last-child {text-align:right;}
-  .focus p {margin:8px 0 0; font-size:.91em;}
-  button.entry-chart {display:block; width:100%; padding:10px 14px; background:var(--surface);}
-  .entry-chart-meta strong {display:none;}
-  .proof {min-width:0;}
+  .watch-card:has([data-tone="unknown"],[data-tone="review"]) {
+    border-color:color-mix(in srgb,var(--down) 35%,var(--line));
+  }
+  .plan-next .next-phrase { display:inline-block; max-width:100%; vertical-align:top; }
+  .plan-next .next-phrase + .next-phrase { margin-inline-start:.26em; }
+  .watch-block, .watch-checks { margin:0 16px; border-top:1px solid var(--line); }
+  .watch-block { padding:13px 0; }
+  .entry-watch-prices {
+    display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px;
+  }
+  .entry-watch-prices strong {
+    display:block; margin-top:4px; font-size:1.08em; font-weight:560;
+  }
+  .entry-watch-prices span:nth-child(2) { text-align:center; }
+  .entry-watch-prices span:last-child { text-align:right; }
+  .watch-line, .watch-checks dl > div {
+    display:flex; flex-wrap:wrap; justify-content:space-between; gap:3px 8px;
+  }
+  .watch-line, .watch-checks, .entry-chart-meta, .entry-watch-prices small {
+    color:var(--muted); font-size:.91em; line-height:1.45;
+  }
+  .watch-line { margin-top:8px; }
+  .watch-line + .watch-line { margin-top:3px; }
+  .watch-block p, .watch-card > p { margin:8px 0 0; font-size:.94em; }
+  .watch-card > p { margin:0 16px 12px; }
+  .watch-checks summary {
+    display:flex; align-items:center; gap:6px; min-height:46px; cursor:pointer; list-style:none;
+  }
+  .watch-checks summary::-webkit-details-marker { display:none; }
+  .watch-checks summary span:first-child { color:var(--text); flex:none; }
+  .watch-checks summary span+span { margin-inline-start:auto; text-align:end; }
+  .watch-checks svg { flex:none; }
+  .watch-checks[open] svg { transform:rotate(90deg); }
+  .watch-checks dl { display:grid; gap:7px; margin:0 0 14px; }
+  .watch-checks dd { color:var(--text); text-align:end; margin:0 0 0 auto; }
+  button.entry-chart { display:block; width:100%; padding:0; margin-top:14px; }
+  .entry-chart-meta strong { display:none; }
+  .entry-chart-meta svg:last-child { margin-left:auto; }
+  .entry-plot { margin-top:6px; }
+  .proof { min-width:0; }
+  @container (max-width: 20em) {
+    .entry-watch-prices { grid-template-columns:1fr; gap:6px; }
+    .entry-watch-prices span { display:flex; justify-content:space-between; gap:6px; align-items:baseline; }
+    .entry-watch-prices strong { margin:0; }
+  }
 }

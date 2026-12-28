@@ -6,7 +6,6 @@ export type Level = {
   price: number;
   color: string;
   at?: number;
-  markerPrice?: number;
 };
 export type Cursor = { bar: PlanBar; price: number };
 export type PriceField = "target" | "sl" | "tp";
@@ -41,6 +40,23 @@ export function validBars(rows: PlanBar[]) {
       ),
   );
 }
+// Only the chart may see the forming candle. ATR, triggers and picks use confirmed rows.
+export function withStopCandle(rows: PlanBar[] | undefined, stop?: Partial<PlanBar>) {
+  const last = rows?.at(-1);
+  if (!rows || !last || !stop || stop.session_conflict) return rows;
+  const { start, end, open, high, low, close } = stop;
+  if (!start || !end || start < last.end || !open || !high || !low || !close) return rows;
+  const candle = { start, end, open, high, low, close, source_confirmed: false, time_closed: false };
+  return validBars([candle]) ? [...rows, candle] : rows;
+}
+
+export function stopReference(bars: PlanBar[], stop: Partial<PlanBar> | undefined, side?: string) {
+  const field = side === "buy" ? "low" : "high";
+  if (!stop || !(Number(stop[field]) > 0)) return;
+  return bars.find(b => b.start === stop.start && b.end === stop.end &&
+    !b.session_conflict && +b[field] === Number(stop[field]))?.start;
+}
+
 export function signature(b: PlanBar) {
   return JSON.stringify([
     b.start,

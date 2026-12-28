@@ -442,7 +442,7 @@ export default function CandleSurface(props: Props) {
         ? [
             {
               time: time(b),
-              price: l.markerPrice ?? l.price,
+              price: l.price,
               color: css.getPropertyValue("--" + l.color).trim(),
               shape: "circle" as const,
               position: "atPriceMiddle" as const,
