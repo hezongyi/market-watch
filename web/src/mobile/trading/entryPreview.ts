@@ -63,7 +63,7 @@ export function entryPreview(p: Inputs, bars: PlanBar[]) {
     trend = mode === "trend";
   const atrPeriod = p.offset || capture ? p.atrPeriod ?? 14 : 14;
   const atr = capture && p.captureOffset===false ? undefined : p.authoritative ?
-    (!capture || p.authoritative.end===last?.end ? Number(p.authoritative.atr)||undefined : undefined) :
+    ((!capture && !trend) || p.authoritative.end===last?.end ? Number(p.authoritative.atr)||undefined : undefined) :
     (capture || p.offset) && atrPeriod===14 ? previewAtr(bars,p.timeframe) : undefined;
   const sign = side === "buy" ? 1 : -1;
   function shifted(base: number, dir: number, mult: number, atrValue=atr) {
@@ -90,7 +90,11 @@ export function entryPreview(p: Inputs, bars: PlanBar[]) {
       shifted(Number(base), sign, p.captureOffset ? Number(p.multiplier) : 0.3);
     if(!p.overrideStop)stop = shifted(Number(sign > 0 ? bar?.low : bar?.high), -sign, 0.3,previewAtr(bars,p.timeframe)??NaN);
   } else if (trend) {
-    entry = trendAt(bars, points, bars.length - 1) ?? NaN;
+    const line = trendAt(bars, points, bars.length - 1) ?? NaN;
+    const direction = p.above ? 1 : -1;
+    const ticks = line / tick;
+    entry = p.offset ? shifted(line, direction, Number(p.multiplier)) :
+      (p.above ? Math.ceil(ticks - 1e-8) : Math.floor(ticks + 1e-8)) * tick;
   } else if (mode === "sma20_v1") {
     entry = bars.length >= 20 ? bars.slice(-20).reduce((sum, b) => sum + Number(b.close), 0) / 20 : NaN;
   } else if (p.offset) {

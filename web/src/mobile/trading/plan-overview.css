@@ -206,3 +206,18 @@ button.metrics:not([data-slot]) {
   >small { margin-bottom:10px; }
   >div { border-top:1px solid var(--line); padding:12px 0; }
 }
+
+.plan-sheet .oms-overview.entry-watch {
+  .entry-watch-prices {
+    display:grid;
+    grid-template-columns:repeat(3,minmax(0,1fr));
+    gap:6px;
+    margin:12px 0;
+  }
+  .entry-watch-prices strong {display:block; margin-top:4px; font-size:clamp(14px,4.6cqw,19px);}
+  .entry-watch-prices span:last-child {text-align:right;}
+  .focus p {margin:8px 0 0; font-size:.91em;}
+  button.entry-chart {display:block; width:100%; padding:10px 14px; background:var(--surface);}
+  .entry-chart-meta strong {display:none;}
+  .proof {min-width:0;}
+}

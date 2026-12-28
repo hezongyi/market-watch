@@ -215,8 +215,10 @@ function ManagementRow({icon: Icon, title, hint, danger, disabled, onClick}: {
   </button>;
 }
 
-export default function TradingPlanSheet({ demo, instruments, cached,online,page,params,footer,sourceNames,replay,holdingExpansion,holdingKey,back,navigate,currency, exitSources, openPlan, manage, editDraft, accountLabel, accountIdentity, accountId, plan, disabled, draftDisabled, changed, updated, busyChanged, dirtyChanged, openOrder, openLogs, session }: {
-  demo:boolean;instruments?:{symbol:string;tick_size?:string}[];cached?:boolean;online:boolean;page:PlanPage; params: URLSearchParams; sourceNames: Record<string, string>; footer: HTMLDivElement | null; back():void; navigate(page:PlanPage, params?: URLSearchParams):void; currency:string; openPlan(id:string):void; manage?(action:"edit"|"review"|"join"|"transfer",ticket?:string):void; accountLabel: string; accountIdentity: React.ReactNode; accountId: string; plan: Plan; disabled: boolean; draftDisabled: boolean; changed(): void; updated(plan: Plan): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
+import EntryWatch from "./EntryWatch";
+
+export default function TradingPlanSheet({ account, demo, instruments, cached,online,page,params,footer,sourceNames,replay,holdingExpansion,holdingKey,back,navigate,currency, exitSources, openPlan, manage, editDraft, accountLabel, accountIdentity, accountId, plan, disabled, draftDisabled, changed, updated, busyChanged, dirtyChanged, openOrder, openLogs, session }: {
+  account:import("./trading").Account;demo:boolean;instruments?:{symbol:string;tick_size?:string}[];cached?:boolean;online:boolean;page:PlanPage; params: URLSearchParams; sourceNames: Record<string, string>; footer: HTMLDivElement | null; back():void; navigate(page:PlanPage, params?: URLSearchParams):void; currency:string; openPlan(id:string):void; manage?(action:"edit"|"review"|"join"|"transfer",ticket?:string):void; accountLabel: string; accountIdentity: React.ReactNode; accountId: string; plan: Plan; disabled: boolean; draftDisabled: boolean; changed(): void; updated(plan: Plan): void; busyChanged?(busy: boolean): void; dirtyChanged?(dirty: boolean): void; openOrder(order: Order): void; openLogs(): void;
   editDraft(plan: Plan): void;
   replay?: PlanHistory;
   holdingExpansion: Map<string, boolean>;
@@ -561,6 +563,10 @@ export default function TradingPlanSheet({ demo, instruments, cached,online,page
     })}
     <ScaleSummary step={plan.spec.pending_scale}/>
     {!overview && <AllocationSummary plan={plan}/>}
+    {!overview && !showHistory && !filledEntry && !terminal && !unapprovedRevision &&
+      step?.module==="entry" && plan.approved_spec && !positions.length && !stopped &&
+      <EntryWatch plan={plan} account={account} step={step} live={online&&!cached} pending={!!review?.orders.length}
+        summary={spec=><PlanSummary spec={spec} showTitle={false}/>}/>}
     {review && !unbound && <div className="trading-review plan-sheet-review">
       {Object.entries(review.quantity_difference).map(([ticket, lots]) => <p role="alert" key={ticket}>#{ticket} 数量待核对，差额 {lots} 手</p>)}
       {Object.keys(review.protection_conflicts).map(ticket => <p role="alert" key={ticket}>#{ticket} 保护与确认值不一致</p>)}
@@ -607,7 +613,7 @@ export default function TradingPlanSheet({ demo, instruments, cached,online,page
       {(w.protection_sl || protectionNote) && <div><dt>{w.protection_sl ? "保护参考价" : "保护止损"}</dt>
         <dd>{w.protection_sl && price(w.protection_sl)}{protectionNote && <small>{protectionNote}</small>}</dd></div>}
     </dl>}
-    {review && !review.orders.length && review.complete && !waitingForApproval && group === "watch" &&
+    {review && !review.orders.length && review.complete && !waitingForApproval && step?.module!=="entry" && group === "watch" &&
       <p className="plan-sheet-muted plan-sheet-empty">最近券商快照中没有可确认的关联持仓或挂单。</p>}
 
     {!overview && <div className="oms-overview">

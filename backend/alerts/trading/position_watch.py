@@ -175,6 +175,9 @@ def next_action(plan, spec, state, commands, conditions):
         if signal.get("basis") in {"trend", "sma20_v1"}:
             comparison = "上穿" if signal["direction"] == "above" else "下穿"
             target = "趋势线" if signal["basis"] == "trend" else "SMA20"
+            if signal.get("multiplier"):
+                target += (" + " if signal["direction"] == "above" else " − ") + (
+                    f"{signal['multiplier']} × ATR{signal.get('offset_atr_period') or 14}")
         return {"next": f"等待 {signal['timeframe']} 收盘{comparison} {target} 后市价{action}",
                 "next_at": min(period(now_ms(), signal["timeframe"], signal["calendar"])[1], cutoff)}
     if (first and first.get("module") == "entry"

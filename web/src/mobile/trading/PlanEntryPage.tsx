@@ -937,6 +937,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     capture?(onClose?timeframe+" 收盘"+(side==="buy"?"高于门槛后市价买入":"低于门槛后市价卖出"):
       timeframe+" 每次收盘更新"+(side==="buy"?"买入":"卖出")+"挂单，首次突破后停止更新"):
     mode==="trend"&&points.length!==2?"请选择两个趋势线锚点":
+    mode==="trend"?phrase+(offset?" · 每根收盘重算 "+multiplier+" × ATR"+atrPeriod+" 偏移":""):
     offset?timeframe+" "+(onClose?"收盘"+(direction==="above"?"高于":"低于"):"突破挂单")+" "+displayLevel(preview.entry)+(side==="buy"?" 买入":" 卖出"):
     phrase||(hasRecentQuote?"填写目标价，或手动选择挂单方式。":"暂无最新报价，请手动选择挂单方式。");
   const hasRules = entryEnabled || rules.length > 0 || !!scale;
@@ -1068,7 +1069,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                 {showTp&&field("plan-tp","止盈（选填）",tp,setTp,false)}
               </div>
               <div className="entry-extras">
-                {!curve&&!recipe&&<button type="button" disabled={busy} aria-pressed={offset} onClick={()=>editEntry(setOffset,!offset)}>
+                {mode!=="sma20_v1"&&!recipe&&<button type="button" disabled={busy} aria-pressed={offset} onClick={()=>editEntry(setOffset,!offset)}>
                   {offset?<CircleCheck/>:<Plus/>}ATR 偏移</button>}
                 {(!curve||showTp)&&<button type="button" disabled={busy} onClick={toggleTp}>{showTp?<Minus/>:<Plus/>}{showTp?"移除止盈":"止盈"}</button>}
                 {offset&&!onClose&&<MobileSelect id="plan-timeframe" label="参考周期" disabled={busy} value={timeframe}
@@ -1091,7 +1092,8 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                   <strong>{side?displayLevel(preview.entry):"—"}</strong></div>
                 {preview.atr?<small>
                   {timeframe} · ATR{atrPeriod} {displayLevel(preview.atr)}
-                  {side&&preview.entry>0&&<> · {preview.entry>+target?"上移":"下移"} {displayLevel(Math.abs(preview.entry-Number(target)))}</>}
+                  {mode==="trend"&&<> · 每根收盘重算，{direction==="above"?"线上加":"线下减"} {multiplier} × ATR{atrPeriod}</>}
+                  {!curve&&side&&preview.entry>0&&<> · {preview.entry>+target?"上移":"下移"} {displayLevel(Math.abs(preview.entry-Number(target)))}</>}
                   {preview.reference&&<time>参考柱收盘 {displayTime(preview.reference,true)}</time>}
                 </small>:<small>{offsetData?.message||"等待已确认 ATR，仍可保存草稿"}</small>}
               </div>

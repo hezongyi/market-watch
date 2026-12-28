@@ -47,6 +47,9 @@ def uses_stop(spec):
 
 
 def rule_format(spec):
+    if any(s.condition.signal and s.condition.signal.points and s.condition.signal.multiplier
+           for s in spec.steps):
+        return 10
     if (any(s.condition.capture and s.condition.capture.entry_offset_v1 for s in spec.steps)
             or any(g.candle and g.candle.timeframe in ("H1", "M1") for _, g in _protection_rules(spec))):
         return 9
@@ -168,7 +171,7 @@ def review(db, acct, row, *, estimate=True):
                 require_admission(db, acct, spec.steps[0])
                 quality_review(db,acct,row.id,spec.steps[0],at)
                 source = spec.steps[0].condition.signal
-                if source.multiplier:
+                if source.basis == "price" and source.multiplier:
                     from .entry_signal import verify_offset
                     verify_offset(db, source, at)
                 if source.offset_atr_period is not None or (source.reference and source.reference.evidence):

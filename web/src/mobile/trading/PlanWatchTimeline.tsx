@@ -221,6 +221,11 @@ function groupAction(group: PendingGroup, plan: Plan): string {
 
 function checkSummary(plan: Plan): string | undefined {
   const status = plan.supervision?.status;
+  const entry = plan.approved_spec?.steps[0];
+  const state = plan.conditions?.find(c=>c.version===plan.approved_version && c.step_id===entry?.id)?.evidence;
+  if (entry?.condition?.signal && state?.next_check && !state.frozen_trigger &&
+      (status==="watching" || status==="waiting") && !plan.commands.some(c=>c.version===plan.approved_version && c.step_id===entry.id))
+    return (state.input_waiting?"下次重试 ":"下次评估 ")+displayLocalTime(state.next_check);
   if (status === "watching" || status === "waiting")
     return "持续监控，行情或计划事件到达后检查";
   if (status === "interrupted") return "值守恢复后继续检查";

@@ -490,10 +490,10 @@ class PriceSignal(Input):
                 raise ValueError("ATR period requires a price offset")
             if self.offset_atr_period != 14 and (self.timeframe == "M1" or self.composite_id.startswith("mt4-btc:")):
                 raise ValueError("该行情组合目前只支持 ATR14")
-        if self.reference and self.multiplier is None:
+        if self.reference and (self.multiplier is None or self.basis != "price"):
             raise ValueError("Only ATR offsets allow a frozen reference")
-        if (self.basis == "price") != (self.base is not None) or (self.basis != "price" and self.multiplier):
-            raise ValueError("Only fixed prices allow a base and ATR offset")
+        if (self.basis == "price") != (self.base is not None) or (self.basis == "sma20_v1" and self.multiplier):
+            raise ValueError("Invalid base or ATR offset for this entry mode")
         if (self.basis == "trend") != bool(self.points) or (self.points and (len(self.points) != 2
                 or self.points[0].start >= self.points[1].start or any(Decimal(p.price) <= 0 for p in self.points))):
             raise ValueError("Expected two ordered trend anchors")
@@ -1058,7 +1058,7 @@ class PlanSpec(Input):
                     or self.positions or self.external or self.attached or not self.entry_deadline
                     or step.module != "entry" or step.after or step.intent.action != "open"
                     or step.intent.order_type not in {"buy", "sell", "buy_stop", "sell_stop"}
-                    or (step.intent.order_type.endswith("_stop") and (not signal.multiplier
+                    or (step.intent.order_type.endswith("_stop") and (signal.basis != "price" or not signal.multiplier
                         or (signal.direction == "above") != (step.intent.order_type == "buy_stop")))):
                 raise ValueError("Invalid supervised price entry")
         if self.split_entry:

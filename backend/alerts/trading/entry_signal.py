@@ -51,11 +51,14 @@ def confirmed(close, level, direction, *, previous=None, prior_level=None):
     return sign * (Decimal(str(previous)) - Decimal(prior_level)) <= 0
 
 
-def freeze(close_bar, level, direction, atr, *, started, cutoff, window_ms, **cross):
+def freeze(close_bar, level, direction, atr, *, started, cutoff, window_ms, trend=False, **cross):
+    from .managed_exit import confirmed_observation
+
     end = close_bar["end"]
     if not started < end < cutoff:
         return None
-    if (not close_bar.get("complete") or close_bar.get("source_confirmed") is not True
+    usable = confirmed_observation(close_bar, end) if trend else close_bar.get("complete")
+    if (not usable or close_bar.get("source_confirmed") is not True
             or close_bar.get("session_conflict") or Decimal(atr) <= 0):
         fail("ANALYSIS_INPUT_PENDING", "等待信号柱和 ATR 确认")
     if not confirmed(close_bar["close"], level, direction, **cross):
@@ -180,6 +183,41 @@ def offset_evidence(sample, period):
                 candle_digest=digest([bar[k] for k in ("start", "end", "high", "low", "close")]))
 
 
+def trend_threshold(db, source, bar, line, at):
+    """The offset belongs to this close only. ATR14 for chase limits stays independent."""
+    from .inputs import candle_capture_bar
+
+    if not source.multiplier:
+        return line
+    sample = candle_capture_bar(db, source, bar["start"], at=at, atr_period=source.offset_atr_period or 14)
+    if any(sample["bar"].get(k) != bar.get(k) for k in ("start", "end", "high", "low", "close")):
+        fail("SOURCE_BINDING_CHANGED", "趋势线和 ATR 参考柱不一致")
+    distance = Decimal(sample["atr"]) * Decimal(source.multiplier)
+    value = line + distance if source.direction == "above" else line - distance
+    if distance <= 0 or value <= 0:
+        fail("PRICE_STEP", "请核对趋势线和 ATR 偏移")
+    return value
+
+
+def trend_cross(db, source, symbol, end, at, rule):
+    from .managed_exit import candles_covering, trend_price, trend_window
+
+    bars = candles_covering(db, source, symbol, end, source.points[0].start)
+    rows, line = trend_window(db, source, bars, source.points, end, drawing=True)
+    prior, current = rows[-2:]
+    if current["end"] != end or prior["start"] < source.points[1].start:
+        fail("ANALYSIS_INPUT_PENDING", "等待锚点之后的收盘柱")
+    if prior["end"] < current["start"] and next(periods(db, source, prior["end"], current["start"]), None):
+        fail("ANALYSIS_INPUT_PENDING", "相邻两根收盘柱之间缺少交易时段")
+    baseline = trend_price(rows[:-1], source.points)
+
+    def boundary(bar, value):
+        raw = trend_threshold(db, source, bar, value, at)
+        return Decimal(price(raw, rule, up=source.direction == "above"))
+
+    return prior, current, boundary(prior, baseline), boundary(current, line)
+
+
 def bind(db, acct, step, body, at, plan_id=None):
     from ..history_retention import lock_reference_values
     from ..mt4_continuation import sources
@@ -231,6 +269,7 @@ def bind(db, acct, step, body, at, plan_id=None):
         bars = candles_covering(db, source, symbol, at, source.points[0].start)
         rows, level = trend_window(db, source, bars, source.points, at, drawing=True)
         check_latest_period(db, source, rows[-1], at)
+        level = trend_threshold(db, source, rows[-1], level, at)
         body["intent"]["price"] = price(level, contract(acct, step.intent), up=source.direction == "above")
         return
     if source.basis != "price":
@@ -287,6 +326,8 @@ def observe(db, acct, plan, spec, step, started, at):
         cursor = evidence.get("cursor", started)
         if at < evidence.get("next_check", 0):
             return
+        evaluation = {}
+        end = None
         try:
             for left, end in periods(db, source, cursor, at):
                 sample = candle_capture_bar(db, source, left, at=at)
@@ -294,33 +335,47 @@ def observe(db, acct, plan, spec, step, started, at):
                     fail("ANALYSIS_INPUT_PENDING", "等待正确周期收盘")
                 level, cross = step.intent.price, {}
                 if source.basis != "price":
-                    prior, current, baseline, level = curve(db, source, step.intent.symbol, end)
+                    if source.points:
+                        from .order_target import contract
+                        prior, current, baseline, level = trend_cross(
+                            db, source, step.intent.symbol, end, at, contract(acct, step.intent))
+                    else:
+                        prior, current, baseline, level = curve(db, source, step.intent.symbol, end)
                     if baseline is None or current["start"] != left or current["close"] != sample["bar"]["close"]:
                         fail("ANALYSIS_INPUT_PENDING", "等待一致的穿越前值")
                     cross = {"previous": str(prior["close"]), "prior_level": str(baseline)}
-                signal = freeze(sample["bar"], level, source.direction, sample["atr"], **cross,
+                signal = freeze(sample["bar"], level, source.direction, sample["atr"], trend=bool(source.points), **cross,
                                 started=started, cutoff=spec.entry_deadline, window_ms=source.window_minutes * 60000)
                 from .market_decisions import close_result
                 close_result(db, acct, plan, step, source, at,
                              min(spec.entry_deadline, end + source.window_minutes * 60000),
                              sample, level, signal, **cross)
                 cursor = end
+                evaluation = dict(evaluated_close=end, evaluated_price=str(sample["bar"]["close"]),
+                                  evaluated_level=str(level), evaluated_at=at)
                 if signal:
                     signal.update(revision_id=source.revision_id, history_revision=sample["history_revision"], **cross)
                     break
         except CapabilityError as error:
-            _state(db, plan, step, {"cursor": cursor, "input_waiting": error.code, "next_check": at + 5000})
+            # A missing close cannot authorize a trade. Once its window expires,
+            # advance to the next independent crossing and keep the skipped close visible.
+            if end is not None and source.points and error.code == "ANALYSIS_INPUT_PENDING" and at >= end + source.window_minutes * 60000:
+                evaluation.update(skipped_close=end, skipped_reason=error.message)
+                cursor = end
+            _state(db, plan, step, {**evaluation, "cursor": cursor, "input_waiting": error.code,
+                                    "input_reason": error.message, "next_check": at + 5000})
             return
         from .candle_capture import capture_period
-        _state(db, plan, step, {"cursor": cursor, "input_waiting": None, "frozen_trigger": signal,
+        _state(db, plan, step, {**evaluation, "cursor": cursor, "input_waiting": None, "input_reason": None, "frozen_trigger": signal,
                                  "next_check": capture_period(at, source.timeframe, source.calendar)[1]})
         db.flush()
     if signal and step.initial_stop_v1 and not evidence.get("frozen_stop") and at<signal["execution_deadline"]:
         from .candle_stop import resolve_entry
         try:
             resolve_entry(db,acct,plan,step,at,signal)
+            _state(db, plan, step, {"input_waiting": None, "input_reason": None})
         except CapabilityError as error:
-            _state(db,plan,step,{"input_waiting":error.code})
+            _state(db,plan,step,{"input_waiting":error.code,"input_reason":error.message})
     if signal and at >= signal["execution_deadline"]:
         if source.quality:
             _state(db,plan,step,dict(quality_reason="ENTRY_WINDOW_MISSED",quality_review=False,next_check=None,checked_at=at))
@@ -386,10 +441,19 @@ def verify_source(db, acct, step, at, signal=None):
             verify_frozen(db,step,signal,at)
             return {"source_bid": bid, "broker_bid": quote["bid"], "observed_at": sample["observed_at"]}
         elif getattr(source, "basis", "price") != "price":
-            prior, _, baseline, level = curve(db, source, step.intent.symbol, signal["observed_at"])
+            if source.points:
+                from .order_target import contract
+                prior, _, baseline, level = trend_cross(
+                    db, source, step.intent.symbol, signal["observed_at"], at, contract(acct, step.intent))
+            else:
+                prior, _, baseline, level = curve(db, source, step.intent.symbol, signal["observed_at"])
             if str(level) != signal["threshold"] or str(baseline) != signal["prior_level"] or str(prior["close"]) != signal["previous"]:
                 fail("SOURCE_BINDING_CHANGED", "穿越依据已变更")
         check = candle_capture_bar(db, source, signal["start"], at=at)
+        if getattr(source, "points", None):
+            from .managed_exit import confirmed_observation
+            if not confirmed_observation(check["bar"], at) or check["bar"]["end"] != signal["observed_at"]:
+                fail("SOURCE_BINDING_CHANGED", "触发柱已失去确认")
         if (check["history_revision"] != signal["history_revision"] or Decimal(check["atr"]) != Decimal(signal["atr14"])
                 or Decimal(str(check["bar"]["close"])) != Decimal(signal["close"])):
             fail("SOURCE_BINDING_CHANGED", "已确认信号依据发生变化")
@@ -599,7 +663,9 @@ def summary(spec):
     else:
         return None
     execution = "市价" if close else "券商触价"
-    if signal and signal.get("multiplier") and signal.get("offset_atr_period"):
+    if basis == "trend" and signal.get("multiplier"):
+        level += (" + " if above else " − ") + f"{signal['multiplier']} × ATR{signal.get('offset_atr_period') or 14}"
+    elif signal and signal.get("multiplier") and signal.get("offset_atr_period"):
         level += f"（{signal['multiplier']} × ATR{signal.get('offset_atr_period') or 14}）"
     quality = source.get("quality")
     return dict(**({"quality":quality} if quality else {}),basis=basis, side=side, symbol=intent["symbol"], timeframe=frame,

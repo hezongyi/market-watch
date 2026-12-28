@@ -16,7 +16,7 @@ import { triggerNames } from "./PositionRules";
 import type { PlanPage } from "./planRoute";
 import "./plan-overview.css";
 
-const modules = [
+export const modules = [
   ["entry","入场",LogIn],["protection","保护",ShieldCheck],["add","加仓",Layers],["exit","平仓",LogOut],
 ] as const;
 const labels:Record<string,string> = {...phases,...ruleLabels,

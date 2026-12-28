@@ -773,6 +773,17 @@ def plan_view(db, row, *, with_broker_review=True):
             review["entry_preparation"] = preparation.value
         from .supervision import view
         review["supervision"] = view(db, row, approved.spec, review.get("watch", {}), commands)
+        first = next(iter(approved.spec.get("steps", [])), None)
+        if (first and (first.get("condition") or {}).get("signal")
+                and first["intent"].get("order_type") in {"buy", "sell"}
+                and not any(c.version == row.approved_version and c.step_id == first["id"] for c in commands)):
+            evidence = next((c.evidence for c in conditions if c.step_id == first["id"]), {})
+            supervision = review["supervision"]
+            supervision["last_evaluated_at"] = evidence.get("evaluated_at") or (
+                evidence.get("frozen_trigger") or {}).get("observed_at")
+            if evidence.get("input_waiting") and supervision["status"] == "watching":
+                supervision.update(status="waiting", reason=evidence["input_waiting"],
+                                   next_action=evidence.get("input_reason") or "等待行情核验")
     if with_broker_review:
         from .workflow import read
         if projected := read(db, account_row, row.id):
