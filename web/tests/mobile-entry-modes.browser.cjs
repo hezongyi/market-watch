@@ -543,15 +543,15 @@ const server = http.createServer(async (req, res) => {
       await expect(plot).toHaveAttribute('data-rows','4');
       await plot.press('Home');
       await button('确认起点 A').click();
-      // The last daily candle is incomplete. Retain both valid anchors for
+      // The last daily candle lacks observation evidence. Retain both valid anchors for
       // inspection without projecting a line or allowing it to be applied.
-      await expect(line.locator('.trend-hint')).toContainText('区间有未确认');
+      await expect(line.locator('.trend-hint')).toContainText('从 A 到最新收盘有未确认');
       await expect(primary).toBeDisabled();
       const markers=line.locator('.trend-marks span');
       await expect(markers.nth(0)).toBeVisible();
       await expect(markers.nth(1)).toBeVisible();
       await button('最新').tap();
-      await expect(line.locator('.trend-hint')).toContainText('完整且已确认');
+      await expect(line.locator('.trend-hint')).toContainText('已收盘、来源已确认');
       await expect(markers.nth(0)).toBeVisible();
       await expect(markers.nth(1)).toBeHidden();
       await button('H4').click();

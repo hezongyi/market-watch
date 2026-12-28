@@ -103,6 +103,13 @@ assert.equal(lineProblem(lineRows,[A,B],"0.01"),"");
 for(const pair of [[A,A],[B,A],[{...A,price:"1.07"},B],[A,{...B,price:"0.001"}]]){
   assert(lineProblem(lineRows,pair,"0.01"));
 }
+const sparseRows = lineRows.map((b,i)=>({...b,start:i*14400000,end:(i+1)*14400000,
+  complete:false,time_closed:true,observed_minutes:91}));
+const sparsePair = [A,B].map((p,i)=>({...p,start:sparseRows[i].start}));
+assert.equal(lineProblem(sparseRows,sparsePair,"0.01"),"");
+for(const change of [{observed_minutes:0},{time_closed:false},{session_conflict:true},{source_confirmed:false}]){
+  assert(lineProblem([...sparseRows.slice(0,2),{...sparseRows[2],...change}],sparsePair,"0.01"));
+}
 for(const change of [{complete:false},{complete:undefined},{session_conflict:true},{source_confirmed:false}]){
   assert(lineProblem([...lineRows.slice(0,2),{...lineRows[2],...change}],[A,B],"0.01"));
 }

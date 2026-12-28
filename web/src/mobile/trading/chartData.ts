@@ -51,6 +51,7 @@ export function signature(b: PlanBar) {
     b.close,
     b.session_conflict,
     b.complete,
+    b.observed_minutes,
     b.source_confirmed,
     b.time_closed,
   ]);
@@ -155,6 +156,12 @@ export function anchorPrice(raw: string, tick: string) {
   return price && normalize(price)===normalize(raw) ? price : "";
 }
 
+export function selectableTrendBar(bar: PlanBar) {
+  const observed = bar.complete === false && bar.time_closed === true &&
+    bar.end - bar.start > 60_000 && (bar.observed_minutes ?? 0) > 0;
+  return (bar.complete === true || observed) && selectableBar(bar);
+}
+
 export function lineProblem(
   rows: PlanBar[], points: import("./trading").ExitLinePoint[], tick: string,
   evidence: (string | undefined)[] = [],
@@ -166,7 +173,7 @@ export function lineProblem(
         (evidence[i] && signature(row)!==evidence[i]))
       return (i ? "终点 B" : "起点 A")+" 行情或价格已变化，请重选";
   }
-  if (rows.some(b=>b.start>=points[0].start && (b.complete!==true || !selectableBar(b))))
-    return "区间有未确认或冲突的 K 线";
+  if (rows.some(b=>b.start>=points[0].start && !selectableTrendBar(b)))
+    return "从 A 到最新收盘有未确认或冲突的 K 线";
   return "";
 }

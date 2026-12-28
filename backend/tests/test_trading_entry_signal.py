@@ -236,7 +236,6 @@ def test_trend_preview_checks_account_contract_bars_and_calendar(monkeypatch):
         latest=16,count=4,tick="0.00001",ohlc=[[bars[i][k] for k in ("open","high","low","close")] for i in (0,2)])
     monkeypatch.setattr(market_basis,"sources",lambda *_:{"EURUSD":binding})
     monkeypatch.setattr(managed_exit,"candles_covering",lambda *_:bars)
-    monkeypatch.setattr(managed_exit,"latest_complete_bar",lambda *a:bars[-1])
     monkeypatch.setattr(managed_exit,"scheduled_bars",lambda *_:iter(()))
     def verify(**changes):
         return managed_exit.preview_trend(None,account,query.model_copy(update=changes),17)
@@ -259,6 +258,28 @@ def test_trend_preview_checks_account_contract_bars_and_calendar(monkeypatch):
             verify()
         bars[2]=old
     monkeypatch.setattr(managed_exit,"scheduled_bars",lambda *_:iter([(3,4)]))
+    assert verify()["count"] == 4
     with pytest.raises(CapabilityError) as err:
-        verify()
+        managed_exit.trend_window(None, query, bars, query.points, 17)
     assert err.value.code=="ANALYSIS_INPUT_PENDING"
+
+
+def test_sparse_trend_uses_confirmed_observations_without_weakening_execution(monkeypatch):
+    from alerts.trading import managed_exit
+
+    width = 14_400_000
+    bars = [dict(BAR, start=i*width, end=(i+1)*width, time_closed=True, complete=False,
+                 observed_minutes=n, open="1.076", close="1.076") for i,n in enumerate((91,52,45,239))]
+    points = [SimpleNamespace(start=bars[i]["start"], field="low", price="1.075") for i in (0,2)]
+    source = SimpleNamespace(timeframe="H4", calendar="ny17")
+    monkeypatch.setattr(managed_exit, "scheduled_bars", lambda *_: iter(()))
+    at = bars[-1]["end"]
+    for drawing in (True,False):
+        rows, value = managed_exit.trend_window(None, source, bars, points, at, drawing=drawing)
+        assert len(rows) == 4 and value == Decimal("1.075")
+    with pytest.raises(CapabilityError):
+        managed_exit.latest_complete_bar(None, source, bars, at)
+    for change in (dict(observed_minutes=0), dict(time_closed=False), dict(session_conflict=True),
+                   dict(source_confirmed=False), dict(end=at+1)):
+        with pytest.raises(CapabilityError):
+            managed_exit.trend_window(None, source, bars[:-1]+[{**bars[-1],**change}], points, at, drawing=True)

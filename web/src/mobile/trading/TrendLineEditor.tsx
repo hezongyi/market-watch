@@ -16,7 +16,7 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { displayLocalTime, displayOffset } from "../displayTime";
 import { decimalPlaces } from "./directOpenSizing";
-import { anchorPrice, lineProblem, selectableBar, signature } from "./chartData";
+import { anchorPrice, lineProblem, selectableTrendBar, signature } from "./chartData";
 import CandleSurface, { type Commands, type PlotView } from "./CandleSurface";
 import { ChartBoundary } from "./TradeChartPage";
 import { trendAt, type PlanBar } from "./PlanCandleChart";
@@ -246,8 +246,8 @@ export default function TrendLineEditor(props: TrendProps & { close(): void }) {
       ? "等待合约精度或账户信息"
       : !frames.includes(frame)
         ? "该周期未开放"
-        : !done && (!bar || bar.complete !== true || !selectableBar(bar))
-          ? "请选择完整且已确认的交易柱"
+        : !done && (!bar || !selectableTrendBar(bar))
+          ? "请选择已收盘、来源已确认且无冲突的 K 线"
           : !done && !price
             ? "请输入大于零的价格，最小变动 " + Number(tick)
             : editing === 0 && bar && (currentIndex === last || bar.start >= (points[1]?.start ?? Infinity))

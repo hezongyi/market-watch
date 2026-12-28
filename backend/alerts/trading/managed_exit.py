@@ -75,18 +75,28 @@ def check_trend_grid(points, tick):
         fail("DRAWING_BINDING_CHANGED", "请按合约最小变动价位选择两个先后有序的锚点")
 
 
-def trend_window(db, source, bars, points, at):
+def observed_trend_bar(bar):
+    return bar.get("complete") is True or (
+        bar.get("complete") is False and bar.get("time_closed") is True
+        and bar["end"] - bar["start"] > 60_000 and (bar.get("observed_minutes") or 0) > 0
+    )
+
+
+def trend_window(db, source, bars, points, at, *, drawing=False):
     """Count actual confirmed bars. Only consult the calendar for holes."""
     rows = [b for b in bars if b["start"] >= points[0].start]
     if len(rows)<2 or rows[0]["start"]!=points[0].start:
         fail("DRAWING_BINDING_CHANGED", "趋势线起点已不在确认行情中")
-    if (any(not b.get("complete") or not b.get("source_confirmed") or b.get("session_conflict")
+    if (any(not observed_trend_bar(b) or b.get("source_confirmed") is not True or b.get("session_conflict")
             or b.get("time_closed") is False or b["end"] > at or b["end"] <= b["start"] for b in rows)
-            or any(a["end"] > b["start"] or (a["end"] < b["start"]
-                   and next(scheduled_bars(db,source,a["end"],b["start"]),None))
-                   for a,b in zip(rows,rows[1:]))):
-        fail("ANALYSIS_INPUT_PENDING", "趋势线区间有缺失、冲突或未确认的交易柱")
-    latest_complete_bar(db, source, rows, at)
+            or any(a["end"] > b["start"] for a,b in zip(rows,rows[1:]))):
+        fail("ANALYSIS_INPUT_PENDING", "趋势线区间有冲突或未确认的交易柱")
+    # Drawing projects over observed bars. Review still checks missing scheduled periods.
+    if not drawing:
+        for a, b in zip(rows, rows[1:]):
+            if a["end"] < b["start"] and next(scheduled_bars(db,source,a["end"],b["start"]),None):
+                fail("ANALYSIS_INPUT_PENDING", "趋势线区间缺少交易柱")
+        check_latest_period(db, source, rows[-1], at)
     value = trend_price(rows, points)
     if value is None or value <= 0:
         fail("DRAWING_BINDING_CHANGED", "最新收盘线值须大于零")
@@ -135,7 +145,7 @@ def preview_trend(db, acct, q, at):
             any(source[k] != getattr(q,k) for k in ("composite_id","revision_id","calendar"))):
         fail("SOURCE_BINDING_CHANGED","行情来源或修订已变化，请重新核对")
     bars = candles_covering(db,q,q.symbol,at,q.points[0].start)
-    rows, value = trend_window(db,q,bars,q.points,at)
+    rows, value = trend_window(db,q,bars,q.points,at,drawing=True)
     if len(rows) != q.count or rows[-1]["start"] != q.latest:
         fail("DRAWING_BINDING_CHANGED","已确认柱已变化，请刷新后重新核对")
     by_time = {b["start"]: b for b in rows}
@@ -176,14 +186,19 @@ def scheduled_bars(db, source, start, end):
         cursor = right
 
 
-def latest_complete_bar(db, source, bars, at):
+def check_latest_period(db, source, bar, at):
     from ..composite_series import period
 
-    bar = bars[-1] if bars else {}
     current = period(at, source.timeframe, source.calendar)[0]
-    if (not bar.get("complete") or not bar.get("source_confirmed")
-            or bar.get("session_conflict") or any(scheduled_bars(db, source, bar["end"], current))):
+    if any(scheduled_bars(db, source, bar["end"], current)):
         fail("ANALYSIS_INPUT_PENDING", "等待最新收盘 K 线确认")
+
+
+def latest_complete_bar(db, source, bars, at):
+    bar = bars[-1] if bars else {}
+    if not bar.get("complete") or not bar.get("source_confirmed") or bar.get("session_conflict"):
+        fail("ANALYSIS_INPUT_PENDING", "等待最新收盘 K 线确认")
+    check_latest_period(db, source, bar, at)
     return bar
 
 
