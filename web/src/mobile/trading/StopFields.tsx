@@ -1,3 +1,4 @@
+import AtrFields from "./AtrFields";
 import { RuleChoice } from "./RuleChoice";
 import MobileSelect from "../MobileSelect";
 import { Input } from "../components/ui/input";
@@ -10,7 +11,7 @@ export function stopSummary(p: StopPolicy) {
   if (p.mode === "lock") return `锁定盈利 ${p.lock_r}R`;
   if (p.mode === "distance") return `跟踪价差 ${p.distance}`;
   return [p.once_at ? `成交后第 ${p.once_at} 根收盘` : "每根收盘",
-    p.offset ? `前 ${p.offset} 根` : "本根", p.atr && `${p.atr} × ATR14`].filter(Boolean).join(" · ");
+    p.offset ? `第 ${p.offset+1} 根已收盘柱` : "刚收盘", p.atr && `${p.atr} × ATR${p.atr_period??14}`].filter(Boolean).join(" · ");
 }
 
 export default function StopFields({rule, update, disabled, symbol}: {
@@ -43,12 +44,13 @@ export default function StopFields({rule, update, disabled, symbol}: {
       {policy.once_at!=null && <label>成交后第几次收盘<Input type="number" required min={1} max={120}
         disabled={disabled} value={policy.once_at||""} onChange={e=>set({once_at:+e.target.value})}/></label>}
       <MobileSelect label="参考柱" disabled={disabled} value={String(policy.offset??0)}
-        items={[0,1,2,3].map(n=>({value:String(n),label:n?`前 ${n} 根`:"刚收盘的 K 线"}))}
+        items={[0,1,2,3].map(n=>({value:String(n),label:n?`${n+1} · 第 ${n+1} 根已收盘柱`:"1 · 刚收盘的 K 线"}))}
         onChange={v=>set({offset:+v})}/>
       <RuleChoice disabled={disabled} checked={policy.atr!=null}
-        onChange={checked=>set({atr:checked?"0.3":undefined})}>ATR14 缓冲</RuleChoice>
-      {policy.atr!=null && <label>ATR14 倍数<Input required inputMode="decimal" disabled={disabled}
-        value={policy.atr} onChange={e=>set({atr:e.target.value})}/></label>}
+        onChange={checked=>set({atr:checked?"0.3":undefined,atr_period:undefined})}>ATR 缓冲</RuleChoice>
+      {policy.atr!=null && <AtrFields scope="保护" disabled={disabled}
+        period={String((policy.atr_period??14)||"")} multiple={policy.atr}
+        onPeriod={v=>set({atr_period:+v})} onMultiple={atr=>set({atr})}/>}
     </>}
   </>;
 }

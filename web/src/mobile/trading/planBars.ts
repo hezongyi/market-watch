@@ -37,10 +37,12 @@ export function useEntryBars(
   timeframe: string,
   first?: number,
   enabled = true,
+  { keepPreview = false } = {},
 ) {
   const [page, setPage] = useState<{
     key: string;
     bars: Bar[];
+    previous?: Bar[];
     failed: boolean;
   }>();
   const [attempt, setAttempt] = useState(0);
@@ -57,7 +59,9 @@ export function useEntryBars(
     let timer: number;
     async function load() {
       if (document.hidden || !navigator.onLine || controller.signal.aborted) return;
-      setPage(undefined);
+      // Only the entry thumbnail keeps its snapshot while refreshing. The
+      // order chart and line picker must still invalidate their selection.
+      if (!keepPreview) setPage(undefined);
       let bars: Bar[] = [];
       let failed = false;
       try {
@@ -83,7 +87,12 @@ export function useEntryBars(
         bars = [];
       }
       if (controller.signal.aborted) return;
-      setPage({ key, bars, failed });
+      // On failure keep only an inert thumbnail. Never give it to price picking,
+      // the full chart, ATR calculation or risk estimates as fresh bars.
+      setPage(old => ({
+        key, bars, failed,
+        previous: keepPreview && failed && old?.key === key ? old.previous ?? old.bars : undefined,
+      }));
       const last = bars.at(-1);
       const delay = last ? last.end + (last.end - last.start) - Date.now() + 3000 : 0;
       timer = window.setTimeout(load, Math.min(3600000, delay > 0 ? Math.max(delay, 3000) : 60000));
@@ -108,9 +117,10 @@ export function useEntryBars(
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [enabled, id, revision, calendar, timeframe, first, key, attempt]);
+  }, [enabled, keepPreview, id, revision, calendar, timeframe, first, key, attempt]);
   return {
     bars: enabled && page?.key === key ? page.bars : undefined,
+    previous: enabled && page?.key === key ? page.previous : undefined,
     empty: enabled && page?.key === key && !page.failed && !page.bars.length,
     failed: enabled && page?.key === key && page.failed,
     retry: () => setAttempt((n) => n + 1),

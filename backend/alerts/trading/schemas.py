@@ -281,7 +281,48 @@ class ExitLinePoint(Input):
     price: Price
 
 
+class CandleInitialStopV1(Input):
+    kind: Literal["candle"]
+    timeframe: Literal["M1", "H1", "H4", "D1"]
+    shift: int = Field(ge=0, le=3, strict=True)
+    atr_period: int = Field(ge=2, le=200, strict=True)
+    atr_multiple: Price
+    minimum_distance: Price | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def limits(self):
+        if Decimal(self.atr_multiple) < 0 or (
+            self.minimum_distance is not None and Decimal(self.minimum_distance) <= 0
+        ):
+            raise ValueError("ATR 倍数不能为负，最小止损距离须为正")
+        if self.timeframe == "M1" and self.atr_period != 14 and Decimal(self.atr_multiple):
+            raise ValueError("模拟 M1 只支持 ATR14")
+        return self
+
+
+class CandleIntent(Action):
+    """Plan only. Never accepted by Action or the broker command interface."""
+    entry_policy: Literal["candle_initial_v1"]
+    action: Literal["open"]
+    order_type: OrderType
+    price: Price
+    lots: Price
+    sl: None = None
+
+    @model_validator(mode="after")
+    def shape(self):
+        if self.ticket or self.position_step or self.expected_identity or self.expected_order_hash or (
+            self.sl_policy != "fixed_v1" or self.protection_policy != "bounded_risk_v1"
+            or self.close_remaining or self.original_fraction or self.small_share_policy != "skip_entry"
+            or self.pending_until or min(map(Decimal, (self.price, self.lots, self.max_spread,
+                self.max_deviation, self.max_loss_usd))) <= 0
+        ):
+            raise ValueError("K 线止损只能用于独立入场计划")
+        return self
+
+
 class StopProtection(Input):
+    atr_period: int | None = Field(default=None, ge=2, le=200, strict=True, exclude_if=lambda v:v is None)
     mode: Literal["lock", "cost", "candle", "distance"]
     start: Literal["immediate", "r", "above", "below"] = "immediate"
     lock_r: Price | None = None
@@ -297,6 +338,8 @@ class StopProtection(Input):
                 raise ValueError("Expected one positive stop parameter")
         if self.mode != "candle" and (self.offset or self.atr is not None or self.once_at):
             raise ValueError("Reference bars require candle protection")
+        if self.atr_period and (self.mode != "candle" or not self.atr):
+            raise ValueError("只有 K 线止损缓冲允许指定 ATR 周期")
         if self.atr is not None and Decimal(self.atr) <= 0:
             raise ValueError("ATR buffer must be positive")
         if self.mode in {"lock", "cost"} and self.start == "immediate":
@@ -448,6 +491,7 @@ class ScaleReversal(Input):
 
 
 class ScalePolicy(Input):
+    initial_stop_v1: CandleInitialStopV1 | None = Field(default=None, exclude_if=lambda v:v is None)
     version: Literal["scale_v1"]
     once: ScaleReversal | None = None
     daily: Literal["breakout", "limit"] | None = None
@@ -465,6 +509,8 @@ class ScalePolicy(Input):
 
     @model_validator(mode="after")
     def check(self):
+        if self.fixed_sl and self.initial_stop_v1:
+            raise ValueError("请选择一种加仓止损方式")
         long_term = bool(self.daily or self.repeat)
         if not long_term and not self.once:
             raise ValueError("请选择加仓方式")
@@ -610,10 +656,20 @@ class Step(Input):
     id: str = Field(min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_-]+$")
     after: str | None = None
     condition: Condition = Field(default_factory=Condition)
-    intent: Action | ScaleIntent
+    initial_stop_v1: CandleInitialStopV1 | None = Field(default=None, exclude_if=lambda v:v is None)
+    capture_fixed_sl: Price | None = Field(default=None, exclude_if=lambda v:v is None)
+    stop_source: MarketBinding | None = Field(default=None, exclude_if=lambda v:v is None)
+    intent: Action | ScaleIntent | CandleIntent
 
     @model_validator(mode="after")
     def scale_step(self):
+        capture = self.condition.capture and self.intent.entry_policy == "candle_capture_v2"
+        if self.capture_fixed_sl is not None and (not capture or self.initial_stop_v1 or Decimal(self.capture_fixed_sl)<=0):
+            raise ValueError("固定捕捉止损与 K 线止损不能同时使用")
+        if self.stop_source and not self.initial_stop_v1:
+            raise ValueError("止损行情缺少规则")
+        if not capture and bool(self.initial_stop_v1) != isinstance(self.intent, CandleIntent):
+            raise ValueError("初始止损与入场方式不匹配")
         if bool(self.condition.scale) != isinstance(self.intent, ScaleIntent):
             raise ValueError("加仓公式和操作不匹配")
         if self.condition.scale and (self.module != "add" or self.targets or self.after
@@ -753,7 +809,9 @@ def check_editor_shapes(draft):
         policy = draft.scale.get("policy")
         if policy is not None:
             draft_keys(policy, " ".join(ScalePolicy.model_fields))
-            draft_scalars(policy, ("once", "ladder", "protect", "flatten"))
+            if policy.get("initial_stop_v1"):
+                StopDraft.model_validate(policy["initial_stop_v1"])
+            draft_scalars(policy, ("initial_stop_v1", "once", "ladder", "protect", "flatten"))
             if policy.get("once") is not None:
                 draft_keys(policy["once"], " ".join(ScaleReversal.model_fields))
                 draft_scalars(policy["once"])
@@ -773,7 +831,7 @@ def check_editor_shapes(draft):
             raise ValueError("Invalid draft recipe")
         for step in body["steps"]:
             draft_keys(step, "id module intent condition requires_break_even priority portions defensive "
-                       "trigger targets after dependency")
+                       "trigger targets after dependency initial_stop_v1 capture_fixed")
             draft_keys(step.get("intent"), "action order_type original_fraction close_remaining small_share_policy "
                        "sl_policy sizing entry_policy position_step")
             draft_scalars(step["intent"])
@@ -785,13 +843,24 @@ def check_editor_shapes(draft):
                 draft_scalars(shape)
 
 
+class StopDraft(Input):
+    # Permit partially typed values only on the non-executable editor path.
+    kind: Literal["candle"]
+    timeframe: Literal["M1","H1","H4","D1"]
+    shift: int = Field(ge=0,le=3,strict=True)
+    atr_period: int = Field(ge=0,le=999,strict=True)
+    atr_multiple: str = Field(max_length=32,pattern=r"^\d*\.?\d*$")
+    minimum_distance: str | None = Field(default=None,max_length=32,pattern=r"^\d*\.?\d*$",exclude_if=lambda v:v is None)
+
+
 class EntryDraft(Input):
-    """Editor inputs only. Never parsed as a step or an executable order."""
+    capture_fixed: bool | None = Field(default=None, exclude_if=lambda v:v is None)
     symbol: Identifier
     side: Literal["buy", "sell"]
     mode: Literal["pending", "capture", "trend"]
     timeframe: Literal["M1", "H1", "H4", "D1"]
     window_minutes: int = Field(default=5, ge=1, le=60)
+    initial_stop_v1: StopDraft | None = Field(default=None, exclude_if=lambda v:v is None)
     pendingKind: Literal["auto", "stop", "limit"]
     compare: Literal["", "above", "below"]
     onClose: bool
@@ -927,6 +996,14 @@ class PlanSpec(Input):
         elif not self.expires_at:
             raise ValueError("固定期限须指定管理截止")
         for step in self.steps:
+            if (step.initial_stop_v1 or step.capture_fixed_sl) and (
+                self.schema_version != 2 or step is not self.steps[0] or self.split_entry or not self.entry_deadline
+                or self.positions or self.attached or self.external or step.module != "entry"
+                or step.after or step.trigger or step.targets or step.condition.kind not in {"immediate","price_signal","candle_capture"}
+                or (step.condition.kind=="immediate" and step.intent.order_type in {"buy","sell"})
+                or (step.condition.signal and step.condition.signal.basis=="sma20_v1")
+            ):
+                raise ValueError("K 线初始止损需要单票入场条件和期限")
             signal = step.condition.signal
             if signal and (self.schema_version != 2 or self.steps[0] is not step or self.split_entry
                     or self.positions or self.external or self.attached or not self.entry_deadline
@@ -1195,6 +1272,45 @@ class PlanSpec(Input):
 
 class AccountQuery(Input):
     account_id: Identifier
+
+
+class PreviewExit(Input):
+    portions: int | None = Field(default=None, ge=2, le=10, strict=True)
+    lots: Price | None = None
+    original_fraction: Price | Literal["1/3", "2/3"] | None = None
+
+    @model_validator(mode="after")
+    def valid_size(self):
+        if sum(v is not None for v in (self.portions, self.lots, self.original_fraction)) != 1:
+            raise ValueError("选择一种分批数量")
+        if self.lots is not None and Decimal(self.lots) <= 0:
+            raise ValueError("平仓手数须为正")
+        if self.original_fraction is not None and not 0 < Fraction(self.original_fraction) <= 1:
+            raise ValueError("平仓比例无效")
+        return self
+
+
+class StopSizing(Input):
+    legacy_capture_sample: bool = False
+    exits: list[PreviewExit] = Field(default_factory=list, max_length=100)
+    price: Price
+    lots: Price
+    max_loss_usd: Price
+    max_account_risk_usd: Price
+    max_deviation: Price
+    group_budget_usd: Price | None = None
+    tp: Price | None = None
+    market: bool
+    dynamic: bool
+    rule_version: Identifier
+
+
+class StopPreview(AccountQuery):
+    sizing: StopSizing | None = None
+    symbol: Identifier
+    revision_id: Identifier
+    side: Literal["buy","sell"]
+    initial_stop_v1: CandleInitialStopV1
 
 
 class OffsetPreview(AccountQuery):

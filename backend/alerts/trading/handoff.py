@@ -585,6 +585,11 @@ def accept_batch(db, acct, plan, revision, check):
             source_plan = db.get(m.Plan, pid)
             if source_plan.state != "direct":
                 source_plan.state = "transferred"
+    from .entry_preparation import check_stop_account, uses_stop
+    check_stop_account(acct,spec)
+    if uses_stop(spec):
+        from .workflow_actions import require_format
+        require_format(db,8)
     revision.approved_at = at
     plan.approved_version = plan.version
     advance_if_tracked(db, plan)

@@ -41,6 +41,9 @@ def stop_price(policy, anchor, order, rule, *, bar=None, atr=None, extreme=None)
             fail("PRICE_STEP", "跟踪距离不符合合约精度")
         raw = extreme - sign * distance
     else:
+        if "high" in bar and "low" in bar:
+            from .candle_stop import level
+            return Decimal(level(bar,anchor["order_type"],tick,policy.atr or "0",atr))
         raw = Decimal(str(bar["low" if sign == 1 else "high"]))
         if policy.atr:
             if atr is None or Decimal(atr) <= 0:
@@ -192,7 +195,7 @@ def candidate(db, acct, plan, step, pos, order, rule, identity, at):
             facts.update(observed_at=observed, bar_start=bar["start"], bar_end=bar["end"], **source.model_dump())
             if policy.atr:
                 binding = SimpleNamespace(**c.market.model_dump(), timeframe=source.timeframe)
-                sample = candle_capture_bar(db, binding, bar["start"], at=at)
+                sample = candle_capture_bar(db, binding, bar["start"], at=at, **({"atr_period":policy.atr_period} if policy.atr_period else {}))
                 if sample["bar"]["end"] != bar["end"] or any(
                         Decimal(str(sample["bar"][k])) != Decimal(str(bar[k])) for k in ("low", "high")):
                     fail("ANALYSIS_INPUT_PENDING", "参考柱行情已变更")

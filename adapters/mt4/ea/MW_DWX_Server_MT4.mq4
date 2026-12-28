@@ -4,7 +4,7 @@
 // Project changes: exact demo binding, atomic snapshots, durable UUID journal,
 // generation/deadline fencing, ticket preconditions, omitted protection retention.
 #property strict
-#property version "1.112"
+#property version "1.113"
 #include "QuoteClock.mqh"
 
 input string TerminalId = "SET-ISOLATED-DEMO-ID";
@@ -68,8 +68,20 @@ string QuoteJson(string s) {
    return "{\"bid\":"+N(MarketInfo(s,MODE_BID))+",\"ask\":"+N(MarketInfo(s,MODE_ASK))+
       ",\"observed_at\":"+IntegerToString(QuoteObservedAt(s))+",\"broker_time\":"+Q(TimeToString(native,TIME_DATE|TIME_SECONDS))+"}";
 }
+// TimeCurrent is the last quote time. Quotes can be seconds apart even
+// while connected. Use the same timezone grid and freshness as MinuteHistory.
+bool DemoBrokerOffset(long server,long utc,long &offset) {
+   long delta=server-utc;
+   offset=(long)MathRound((double)delta/900)*900;
+   return MathAbs((double)offset)<=50400 && MathAbs((double)(delta-offset))<=15;
+}
 long UtcExpirationMillis(datetime expiration) {
    if(expiration<=0) return 0;
+   if(BoundEnvironment=="demo") {
+      long offset;
+      if(!DemoBrokerOffset((long)TimeCurrent(),(long)TimeGMT(),offset)) return 0;
+      return ((long)expiration-offset)*1000;
+   }
    // MT4 reports OrderExpiration in broker-server time. Map it using the
    // broker/UTC clock pair observed in the same snapshot.
    return ((long)TimeGMT()+(long)expiration-(long)TimeCurrent())*1000;
@@ -261,7 +273,13 @@ void Execute() {
       if(remaining<=0 || action!="open" || type<OP_BUYLIMIT || type>OP_SELLSTOP) {
          RejectPreflight(id,hash,generation,"invalid pending deadline");return;
       }
-      expiry=(datetime)((long)TimeCurrent()+remaining);
+      if(BoundEnvironment=="demo") {
+         long offset;
+         if(!DemoBrokerOffset((long)TimeCurrent(),(long)TimeGMT(),offset)) {
+            RejectPreflight(id,hash,generation,"broker clock unavailable");return;
+         }
+         expiry=(datetime)(StringToInteger(p[27])+offset);
+      } else expiry=(datetime)((long)TimeCurrent()+remaining);
    }
    if(action!="open") {
       if(!OrderSelect(ticket,SELECT_BY_TICKET) || OrderCloseTime()!=0 || OrderSymbol()!=s ||

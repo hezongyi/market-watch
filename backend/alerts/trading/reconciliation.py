@@ -142,6 +142,7 @@ def record_snapshot(db, acct, snapshot, *, check_protection=True):
             m.Command.account_id == acct.id, m.Plan.state != "archived", m.Command.state == "succeeded")):
         groups[cmd.plan_id].append(cmd)
     # A modify may be explicitly approved in a separate ticket-based plan.
+    from .order_target import entry_cost, logical_entry
     all_commands = [c for commands in groups.values() for c in commands]
     if check_protection:
         # Compute once for all open tickets so account exposure is independent of group iteration order.
@@ -152,8 +153,9 @@ def record_snapshot(db, acct, snapshot, *, check_protection=True):
             if cmd.payload["action"]!="open" or ticket not in active_tickets:
                 continue
             origin=db.get(m.Revision,(cmd.plan_id,cmd.version))
-            if origin and origin.spec.get("opening_policy_v3") and origin.spec["steps"][0]["id"]==cmd.step_id:
-                rates[ticket]=origin.spec["opening_policy_v3"]["fee_per_lot"]
+            costs=entry_cost(db,acct,origin,cmd)
+            if costs and "fee_per_lot" in costs:
+                rates[ticket]=costs["fee_per_lot"]
         snapshot["opening_fee_rates"]=rates
     protection, pending_modifies = {}, defaultdict(list)
     for cmd in sorted(all_commands, key=lambda c: (c.updated_at, c.id)):
@@ -189,7 +191,7 @@ def record_snapshot(db, acct, snapshot, *, check_protection=True):
                         if risk is None and amounts[ticket] > Decimal(budget.payload["max_loss_usd"]):
                             risk = "fill_exceeds_step_budget"
                         opening_revision = db.get(m.Revision, (opening.plan_id, opening.version))
-                        if not risk and (opening_revision.spec.get("opening_policy_v3") or opening_revision.spec.get("opening_policy_v2")) and opening.step_id == opening_revision.spec["steps"][0]["id"]:
+                        if not risk and (opening_revision.spec.get("opening_policy_v3") or opening_revision.spec.get("opening_policy_v2")) and logical_entry(db,opening_revision,opening):
                             from .opening_execution import fill_violation
                             risk = fill_violation((opening_revision.spec.get("opening_policy_v3") or opening_revision.spec.get("opening_policy_v2")), opening.payload, live_order["open_price"])
                         group_budget = opening_revision.spec.get("group_budget_usd")

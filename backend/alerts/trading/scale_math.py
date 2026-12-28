@@ -21,7 +21,7 @@ def quantity(lots, rule):
     return lots
 
 
-def levels(bar, atr, d, mode, tick, offset=D("0.3"), fraction=D("0.5"), fixed=None):
+def levels(bar, atr, d, mode, tick, offset=D("0.3"), fraction=D("0.5"), fixed=None, *, defer_stop=False):
     high, low, opening, close = (D(str(bar[k])) for k in ("high", "low", "open", "close"))
     atr = D(atr)
     if not 0 < low <= min(opening, close) <= max(opening, close) <= high or atr <= 0:
@@ -34,12 +34,14 @@ def levels(bar, atr, d, mode, tick, offset=D("0.3"), fraction=D("0.5"), fixed=No
     else:
         edge = high if d == 1 else low
         price = align(edge + d * offset * atr, tick, d > 0)
-    stop = D(fixed) if fixed else align((low if d == 1 else high) - d * D(".3") * atr, tick, d < 0)
-    if min(price, stop) <= 0 or stop % tick or d * (price - stop) <= 0:
+    if price <= 0:
+        fail("PROTECTION_DISTANCE", "加仓价格不合法")
+    stop = None if defer_stop else D(fixed) if fixed else align((low if d == 1 else high) - d * D(".3") * atr, tick, d < 0)
+    if stop is not None and (stop <= 0 or stop % tick or d * (price - stop) <= 0):
         fail("PROTECTION_DISTANCE", "加仓止损方向或精度不合法")
     return dict(
         price=fmt(price),
-        sl=fmt(stop),
+        **({"sl": fmt(stop)} if stop is not None else {}),
         atr=fmt(atr),
         start=bar["start"],
         end=bar["end"],

@@ -42,7 +42,12 @@ def _state(db, plan, step):
     return row
 
 
-def _enqueue(db, acct, plan, spec, step, payload, key, *, expires_at, first=False):
+def _calculation(sample, budget):
+    root = (sample or {}).get("stop_evidence")
+    return {"initial_stop": root, "budget": budget} if root else None
+
+
+def _enqueue(db, acct, plan, spec, step, payload, key, *, expires_at, first=False, calculation=None):
     suffix = hashlib.sha256(key.encode()).hexdigest()[:12]
     command_step = step.id if first else f"{step.id[:22]}_c{suffix}"
     request_id = f"capture:{plan.id}:{plan.approved_version}:{suffix}"
@@ -62,7 +67,7 @@ def _enqueue(db, acct, plan, spec, step, payload, key, *, expires_at, first=Fals
         fail("DEPENDENCY_PENDING", "等待另一个指令核对")
     return register(db, acct, plan, spec, step, normalized, at=now_ms(), request_id=request_id,
                     command_step=command_step, intent_hash=expected, deadline=expires_at,
-                    evidence={"capture_key": key},
+                    evidence={"capture_key": key, **(calculation or {})},
                     wait_before_send=bool(prepared(db, plan) and normalized.get("order_type") in {"buy", "sell"}))
 
 
@@ -112,6 +117,10 @@ def observe_prepared(db, acct, plan, spec, step, started_at, at):
             row.evidence = state
             return
         sample = capture_sample(step, contract(acct, step.intent), candle_capture_sample(db, binding, at=at))
+        if step.initial_stop_v1 or step.capture_fixed_sl:
+            from .candle_stop import for_step
+            root=for_step(db,acct,step,at)
+            sample.update(initial_sl=root["sl"],stop_evidence=root)
         seen_at = sample["observed_at"]
         prior = state.get("observed_source")
         if sample["reference_end"] != sample["current_bar_start"]:
@@ -133,8 +142,8 @@ def observe_prepared(db, acct, plan, spec, step, started_at, at):
             if not reference or not _reached(step, bid, price(reference["entry"], rule, up=_side(step) == "buy")):
                 continue
             entry = price(reference["entry"], rule, up=_side(step) == "buy")
-            stop = price(reference["initial_sl"], rule, up=_side(step) == "sell")
-            state.update(frozen_trigger={"source": reference, "entry": entry, "initial_sl": stop,
+            stop = price(sample["initial_sl"] if step.initial_stop_v1 else reference["initial_sl"], rule, up=_side(step) == "sell")
+            state.update(frozen_trigger={"source": reference, "stop_evidence": sample.get("stop_evidence"), "entry": entry, "initial_sl": stop,
                          "observed_at": seen_at, "quote": sample["quote"], "bar_start": sample["current_bar_start"]})
             break
         state["observed_source"] = sample
@@ -359,8 +368,10 @@ def _advance(db, acct, plan, spec, step, state, at, defer_stop=False):
         terms = market_terms(signal, quote, contract(acct, step.intent), step.intent,
                              step.condition.capture.max_chase_atr, at)
         payload = {**_market_payload(acct, step, signal["initial_sl"], step.intent.lots), **terms}
-        payload["lots"] = budget_entry(acct, spec, step, payload, at)["lots"]
-        cmd = _enqueue(db, acct, plan, spec, step, payload, "confirmed-close", expires_at=signal["execution_deadline"], first=True)
+        budget = budget_entry(acct, spec, step, payload, at)
+        payload["lots"] = budget["lots"]
+        cmd = _enqueue(db, acct, plan, spec, step, payload, "confirmed-close", expires_at=signal["execution_deadline"], first=True,
+                       calculation=_calculation(signal, budget))
         state.update(status="entry_sent", entry_command_id=cmd.id, entry_type=_side(step),
                      lots=payload["lots"], broker_offset=broker_offset(snap), submitted_at=at)
         return True
@@ -382,6 +393,8 @@ def _advance(db, acct, plan, spec, step, state, at, defer_stop=False):
                          reference_start=source["reference_start"], status="market_catchup")
             return _catchup(db, acct, plan, spec, step, state, bid, at, cutoff)
         if state.get("input_waiting") or not state.get("observed_source"):
+            if live and step.initial_stop_v1:
+                return _cancel(db,acct,plan,spec,step,state,live,"resize")
             state["waiting_for"] = state.get("input_waiting") or "ANALYSIS_INPUT_PENDING"
             return False
     return _roll(db, acct, plan, spec, step, state, live, bid, at, cutoff,
@@ -430,14 +443,16 @@ def _catchup(db, acct, plan, spec, step, state, bid, at, cutoff):
     if spec.schema_version == 2:
         from .order_target import budget_entry
         terms = {"price": str(bid), "sl": state["initial_sl"], "order_type": _side(step), "max_deviation": str(deviation)}
-        lots = budget_entry(acct, spec, step, terms, at)["lots"]
+        budget = budget_entry(acct, spec, step, terms, at)
+        lots = budget["lots"]
     else:
         lots = risk_size(acct, step.intent, bid - deviation, state["initial_sl"], at)
     payload = _market_payload(acct, step, state["initial_sl"], lots)
     payload["max_deviation"] = format(deviation, "f")
     cmd = _enqueue(db, acct, plan, spec, step, payload,
                    f"market:{state['trigger_bar_start']}:{state['trigger_entry']}:{state.get('retired_id', 'first')}",
-                   expires_at=cutoff)
+                   expires_at=cutoff, calculation=_calculation(state.get("frozen_trigger") or state.get("source"), budget)
+                   if spec.schema_version == 2 else None)
     state.update(status="entry_sent", entry_command_id=cmd.id, entry_type=_side(step), lots=lots,
                  broker_offset=broker_offset(acct.snapshot), submitted_at=at)
     return True
@@ -452,14 +467,27 @@ def _roll(db, acct, plan, spec, step, state, live, bid, at, cutoff, *, observed=
         fail("capture_quote_mapping_deviation", "Broker quote differs from approved source")
     if live and state["reference_start"] > raw["reference_start"]:
         fail("SOURCE_BINDING_CHANGED", "Reference regressed")
+    calculation = None
     same = live and state["reference_start"] == raw["reference_start"]
+    if step.initial_stop_v1 or step.capture_fixed_sl:
+        from .candle_stop import for_step
+        root=for_step(db,acct,step,at)
+        raw=dict(raw,initial_sl=root["sl"],stop_evidence=root)
+        same=False  # Account capacity can change even when the candle does not.
     if live and (same or _reached(step, bid, state["entry"])):
         target = state
     else:
         if spec.schema_version == 2:
             from .order_target import budget_entry
             payload = {"price": raw["entry"], "sl": raw["initial_sl"]}
-            lots = budget_entry(acct, spec, step, payload, at, replacing=live)["lots"]
+            try:
+                budget = budget_entry(acct, spec, step, payload, at, replacing=live)
+                lots = budget["lots"]
+                calculation = _calculation(raw, budget)
+            except CapabilityError:
+                if live and (step.initial_stop_v1 or step.capture_fixed_sl):
+                    return _cancel(db,acct,plan,spec,step,state,live,"resize")
+                raise
             target = {**raw, "lots": lots}
         else:
             target = short_target(acct, step.intent, raw, at)
@@ -477,7 +505,7 @@ def _roll(db, acct, plan, spec, step, state, live, bid, at, cutoff, *, observed=
         return False
     if same:
         return False
-    if live and Decimal(live["lots"]) != Decimal(data["lots"]):
+    if live and (Decimal(live["lots"]) != Decimal(data["lots"]) or (step.initial_stop_v1 and Decimal(live["sl"]) != Decimal(data["initial_sl"]))):
         return _cancel(db, acct, plan, spec, step, state, live, "resize")
     if not live:
         payload = _intent_base(step)
@@ -487,7 +515,7 @@ def _roll(db, acct, plan, spec, step, state, live, bid, at, cutoff, *, observed=
             fail("PENDING_EXPIRY_UNVERIFIED", "当前 MT4 桥接尚不能核验券商原生挂单到期时间")
         payload["pending_until"] = cutoff
         cmd = _enqueue(db, acct, plan, spec, step, payload, f"entry:{state.get('retired_id', 'first')}",
-                       expires_at=cutoff, first=not state.get("retired_id"))
+                       expires_at=cutoff, first=not state.get("retired_id"), calculation=calculation)
         state.update(status="entry_sent", entry_command_id=cmd.id, entry_type=step.intent.order_type,
                      broker_offset=broker_offset(acct.snapshot), submitted_at=at, native_deadline=payload.get("pending_until"))
     else:
@@ -496,7 +524,7 @@ def _roll(db, acct, plan, spec, step, state, live, bid, at, cutoff, *, observed=
             return False
         payload = _action_for_ticket(acct, step, live["ticket"], "modify", price=data["entry"], sl=data["initial_sl"])
         cmd = _enqueue(db, acct, plan, spec, step, payload,
-                       f"roll:{live['ticket']}:{data['reference_start']}", expires_at=cutoff)
+                       f"roll:{live['ticket']}:{data['reference_start']}", expires_at=cutoff, calculation=calculation)
         state.update(status="updating", update_command_id=cmd.id, pending_update=dict(source=raw, **data))
         return True
     state.update(source=raw, **data)

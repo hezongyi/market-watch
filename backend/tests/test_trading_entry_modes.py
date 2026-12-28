@@ -605,7 +605,7 @@ def test_pending_budget_submission(database, account_id):
         assert bridge.dispatch(db, acct, 1)
 
 
-@pytest.mark.parametrize("basis", ["price", "sma20_v1"])
+@pytest.mark.parametrize("basis", ["price", "sma20_v1","dynamic"])
 def test_close_signal_once(database, account_id, monkeypatch, tmp_path, basis):
     from alerts.trading import entry_signal, inputs
 
@@ -616,6 +616,20 @@ def test_close_signal_once(database, account_id, monkeypatch, tmp_path, basis):
     first["condition"] = dict(kind="price_signal", source="price_signal_v1",
         signal=dict(direction="below", base="1.10000", timeframe="H4", composite_id="test",
                     revision_id="test", calendar="ny17"))
+    if basis=="dynamic":
+        from alerts import runtime_health
+        from alerts.storage import Preference
+        from alerts.trading import candle_stop
+        from test_trading_candle_initial import POLICY
+        first["initial_stop_v1"]=dict(POLICY,shift=1)
+        first["intent"].pop("sl")
+        first["intent"]["entry_policy"]="candle_initial_v1"
+        source=s.MarketBinding(composite_id="test",revision_id="test",calendar="ny17",history_version_id="hist",mapping_id="m")
+        monkeypatch.setattr(candle_stop,"binding",lambda *a,**kw:source)
+        monkeypatch.setattr(candle_stop,"resolve",lambda *args,**kw:dict(sl="1.10400",start=1,end=kw.get("signal_at")))
+        with database.begin() as db:
+            role=db.get(Preference,runtime_health.key("trading_management"))
+            role.value={**role.value,"watermark":{"workflow":8}}
     if basis == "sma20_v1":
         monkeypatch.setattr(entry_signal, "indicator_admission", lambda *a, **kw: True)
         from alerts.trading import managed_exit
@@ -675,7 +689,9 @@ def test_close_signal_once(database, account_id, monkeypatch, tmp_path, basis):
         assert cmd.payload["price"] == acct.snapshot["quotes"]["EURUSD"]["bid"]
         assert cmd.payload["sl"] == "1.10400"
         assert db.get(m.ConditionState, (plan.id, 1, "entry")).evidence["frozen_trigger"]["start"] == start
-        assert service.plan_view(db, plan)["approved_entry_summary"]["basis"] == basis
+        assert service.plan_view(db, plan)["approved_entry_summary"]["basis"] == ("price" if basis=="dynamic" else basis)
+        if basis=="dynamic":
+            assert db.get(m.ConditionState,(plan.id,1,"entry")).evidence["frozen_stop"]["end"]==start+1
     terminal = MockTerminal(tmp_path / "signal.db", snapshot().model_dump())
     try:
         frame, receipt = roundtrip(database, account_id, terminal)

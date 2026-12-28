@@ -121,6 +121,9 @@ def walk(policy, d, tick, last, gap, remaining, amounts, days, *, minutes=None):
 
 
 def replay(db, step, at, count, tick, last, gap, remaining, amounts):
+    if step.condition.scale.initial_stop_v1:
+        from .domain import fail
+        fail("REPLAY_DYNAMIC_STOP", "日线回放无法还原盘中独立止损，使用风险试算")
     binding = source(step, "D1")
     dates = list(periods(db, binding, at - (count * 2 + 10) * 86400000, at))[-count - 1 :]
     samples = []

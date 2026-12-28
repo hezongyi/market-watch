@@ -119,6 +119,12 @@ def recipe(spec, modules):
             fields.add("drawing")
         rule = dict(id=aliases[step.id],module=module_of(step),intent=action,condition=signal,
                     requires_break_even=step.requires_break_even,priority=step.priority)
+        if step.initial_stop_v1:
+            rule["initial_stop_v1"] = step.initial_stop_v1.model_dump(exclude_none=True)
+            fields.add("market_revision")
+        if step.capture_fixed_sl:
+            rule["capture_fixed"] = True
+            fields.add("sl")
         if step.portions:
             rule["portions"] = step.portions
         if step.defensive:
@@ -236,6 +242,9 @@ def verify_instance(body,steps):
             fail("TEMPLATE_INCOMPLETE","加仓公式与模板不一致")
         if exit_shape(step) != signal.get("exit_shape"):
             fail("TEMPLATE_INCOMPLETE","平仓窗口、范围或参数与模板不一致")
+        if ((step.initial_stop_v1.model_dump(exclude_none=True) if step.initial_stop_v1 else None)
+                != rule.get("initial_stop_v1") or bool(step.capture_fixed_sl) != bool(rule.get("capture_fixed"))):
+            fail("TEMPLATE_INCOMPLETE","初始止损与模板不一致")
         if entry_shape(step.condition) != signal.get("entry_shape"):
             fail("TEMPLATE_INCOMPLETE", "入场信号与模板不一致，请重新绑定")
         same_order_type=step.intent.order_type==intent.get("order_type")

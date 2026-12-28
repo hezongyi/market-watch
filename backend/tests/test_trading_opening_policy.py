@@ -170,7 +170,7 @@ def test_rounded_thresholds():
 
 
 def opening_ready(
-    database, account_id, monkeypatch, prices, *, competing=False, recovery=False, cutoff=False
+    database, account_id, monkeypatch, prices, *, competing=False, recovery=False, cutoff=False, dynamic=False
 ):
     at = now_ms()
     start = at + 10000
@@ -209,12 +209,22 @@ def opening_ready(
     body["steps"][0]["intent"].update(
         order_type="sell_stop", price="1.06700", sl="1.07200", tp="1.05000"
     )
+    if dynamic:
+        from alerts.trading import candle_stop
+        from test_trading_candle_initial import POLICY
+        entry=body["steps"][0]
+        entry["initial_stop_v1"]=dict(POLICY,shift=1)
+        entry["intent"].pop("sl")
+        entry["intent"]["entry_policy"]="candle_initial_v1"
+        source=s.MarketBinding(composite_id="source",revision_id="rev",calendar="ny17",history_version_id="hist",mapping_id="m")
+        monkeypatch.setattr(candle_stop,"binding",lambda *a,**kw:source)
+        monkeypatch.setattr(candle_stop,"resolve",lambda *args,**kw:dict(sl="1.07200",high="1.07140",low="1.06600",start=1,end=2,as_of=now_ms()))
     with database.begin() as db:
         acct = service.account(db, account_id)
         role = db.get(Preference, runtime_health.key("trading_management"))
         role.value = {
             **role.value,
-            "watermark": {"workflow": 7 if cutoff else 6 if recovery else 5},
+            "watermark": {"workflow": 8 if dynamic else 7 if cutoff else 6 if recovery else 5},
         }
         if recovery:
             from alerts.trading import opening_clock
@@ -254,6 +264,9 @@ def opening_ready(
             check = entry_preparation.review(db, acct, plan)
             assert not check["issues"], check["steps"]
             assert len(check["opening_estimates"]) == 3
+            if dynamic:
+                assert all(r["sl"] == "1.07200" and r["lots"] and r["worst_risk"] and r["rr"]
+                           for r in check["opening_estimates"])
             approved = entry_preparation.approve(
                 db,
                 acct,
@@ -312,11 +325,11 @@ def opening_ready(
         ([26, 27], "expired"),
     ],
 )
-@pytest.mark.parametrize("recovery", [False, True])
+@pytest.mark.parametrize("recovery,dynamic", [(False,False),(True,False),(True,True)])
 def test_approved_opening_dispatch(
-    database, account_id, monkeypatch, prices, expected, tmp_path, recovery
+    database, account_id, monkeypatch, prices, expected, tmp_path, recovery,dynamic
 ):
-    pid, at, start, t = opening_ready(database, account_id, monkeypatch, prices, recovery=recovery)
+    pid, at, start, t = opening_ready(database, account_id, monkeypatch, prices, recovery=recovery,dynamic=dynamic)
     with database.begin() as db:
         acct = service.account(db, account_id)
         plan = db.get(m.Plan, pid)
@@ -346,6 +359,12 @@ def test_approved_opening_dispatch(
             db.expire_all()
         frame = bridge.dispatch(db, acct, acct.generation)
         assert frame, cmd.result
+        if frame["command_id"] != cmd.id:
+            assert cmd.generation is None and cmd.state == "expired"
+            assert cmd.result["reason"] == "SUPERSEDED_BEFORE_DISPATCH"
+            previous = cmd
+            cmd = db.get(m.Command, frame["command_id"])
+            assert cmd.request_id == "reprice:" + previous.id
         assert frame["payload"]["order_type"] == expected
         assert frame["opening_guard"]["cursor"] == len(prices)
         if recovery:
@@ -422,7 +441,10 @@ def test_approved_opening_dispatch(
         assert D(pos.anchor.get("risk_sl", pos.anchor["sl"])) - D(pos.anchor["open_price"]) == D(
             ".006"
         )
-        assert len([c for c in db.scalars(select(m.Command)) if c.payload["action"] == "open"]) == 1
+        opens = [c for c in db.scalars(select(m.Command)) if c.payload["action"] == "open"]
+        assert [c.id for c in opens if c.generation is not None] == [frame["command_id"]]
+        assert all(c.state == "expired" and c.result["reason"] == "SUPERSEDED_BEFORE_DISPATCH"
+                   for c in opens if c.generation is None)
 
 
 def test_calendar_weekend_and_dst():

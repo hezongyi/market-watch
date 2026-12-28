@@ -1,3 +1,5 @@
+import AtrFields from "./AtrFields";
+import {CandleStopFields,defaultStop} from "./CandleStopFields";
 import { RuleChoice } from "./RuleChoice";
 import "./scale-risk.css";
 import { ScaleBasis, scaleUnit, type ScaleTarget } from "./scaleDisplay";
@@ -28,11 +30,13 @@ export type Policy = {
   stop_at?: string;
   total_lots: string;
   ladder: string[];
+  initial_stop_v1?: import("./trading").CandleStop;
   fixed_sl?: string;
   protect?: string[];
   flatten?: string[];
 };
 export type Limits = {
+  candle?: boolean;
   tick?: string;
   account: string;
   version: string;
@@ -419,7 +423,8 @@ export default function ScalePolicyEditor({
             ? field("实体回撤比例", p.fraction, (fraction) =>
                 patch({ fraction }),
               )
-            : field("偏移 × ATR14", p.offset, (offset) => patch({ offset }))}
+            : <AtrFields scope="加仓" period="14" multiple={p.offset} allowZero disabled={disabled}
+                onMultiple={offset=>patch({ offset })}/>}
         </div>
       )}
       {check("周期回撤反转", !!p.repeat, (b) =>
@@ -492,12 +497,16 @@ export default function ScalePolicyEditor({
           update({ maximum }),
         )}
         {field("组风险上限 USD", v.limit, (limit) => update({ limit }))}
-        {field("固定止损（可选）", p.fixed_sl, (fixed_sl) =>
+        {!p.initial_stop_v1&&field("固定止损（可选）", p.fixed_sl, (fixed_sl) =>
           patch({ fixed_sl }),
         )}
       </div>
+      {limits?.candle&&<RuleChoice disabled={disabled} checked={!!p.initial_stop_v1}
+        onChange={enabled=>patch({initial_stop_v1:enabled?defaultStop("H4",1):undefined,fixed_sl:undefined})}>独立 K 线止损</RuleChoice>}
+      {p.initial_stop_v1&&<CandleStopFields value={p.initial_stop_v1} frames={["H1","H4","D1"]} disabled={disabled}
+        change={initial_stop_v1=>patch({initial_stop_v1})}/>}
       <small>
-        默认在参考柱外 0.3 ATR14 设置止损。确认后市价执行限 5 分钟，追入不超过
+        {!p.initial_stop_v1&&!p.fixed_sl&&"默认在参考柱外 0.3 ATR14 设置止损。"}确认后市价执行限 5 分钟，追入不超过
         0.3 ATR。
       </small>
       <strong>何时停</strong>
@@ -562,6 +571,7 @@ export default function ScalePolicyEditor({
 
 export function scaleReason(code: string) {
   const labels: Record<string, string> = {
+    REPLAY_DYNAMIC_STOP: "日线回放无法还原独立止损，请查看风险试算",
     REJECTED: "券商已拒绝",
     LOT_STEP: "手数不符合步长",
     COVERAGE_UNKNOWN: "行情覆盖待核对",

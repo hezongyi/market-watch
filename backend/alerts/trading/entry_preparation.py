@@ -26,6 +26,18 @@ def require_single_entry(spec: PlanSpec):
         fail("SINGLE_ENTRY_REQUIRED", "拆票入场已关闭，请另建单票计划，分批退出可使用平仓规则")
 
 
+def uses_stop(spec):
+    return any(s.initial_stop_v1 or s.capture_fixed_sl or
+               (s.condition.scale and s.condition.scale.initial_stop_v1) or
+               (s.condition.managed_exit and s.condition.managed_exit.protection and
+                s.condition.managed_exit.protection.atr_period) for s in spec.steps)
+
+
+def check_stop_account(acct,spec):
+    if uses_stop(spec) and acct.identity.get("environment")!="demo":
+        fail("DEMO_POLICY","K 线初始止损和自定义保护 ATR 暂仅供模拟账户验收")
+
+
 def mode(spec):
     if not spec.steps or spec.attached or spec.external or spec.positions:
         return None
@@ -69,6 +81,9 @@ def capture_estimate(db, acct, spec, step, at):
         if sample["reference_end"] != sample["current_bar_start"]:
             fail("ANALYSIS_INPUT_PENDING", "等待最新参考柱确认")
         payload = {"price": sample["entry"], "sl": sample["initial_sl"]}
+        if step.initial_stop_v1 or step.capture_fixed_sl:
+            from .candle_stop import for_step
+            payload["sl"]=for_step(db,acct,step,at,preview=True)["sl"]
         if source.trigger == "close":
             payload["order_type"] = step.intent.order_type.split("_")[0]
         result.update(reference_end=sample["reference_end"], price=payload["price"], stop=payload["sl"])
@@ -100,6 +115,10 @@ def review(db, acct, row, *, estimate=True):
         at = now_ms()
         if at >= (spec.entry_deadline or spec.expires_at):
             fail("ENTRY_DEADLINE", "已超过入场期限")
+        check_stop_account(acct,spec)
+        if uses_stop(spec):
+            from .workflow_actions import require_capability
+            require_capability(db,minimum=8)
         if kind in {"pending", "split", "signal"}:
             if kind == "signal":
                 from .entry_quality import review as quality_review
@@ -159,7 +178,7 @@ def review(db, acct, row, *, estimate=True):
         if spec.opening_policy:
             from .opening_policy import estimates, verify
             verify(db, acct, spec, at)
-            result["opening_estimates"] = estimates(acct, spec, at)
+            result["opening_estimates"] = estimates(acct, spec, at, db=db)
         from .references import check_approval
         check_approval(db, revision.spec)
     except CapabilityError as error:
@@ -281,6 +300,10 @@ def approve(db, acct, q):
             fail("VERSION_CONFLICT","值守状态已变化，请重新审阅")
         from .workflow_actions import record
         record(db,row,replaced=row.approved_version,add=None)
+    check_stop_account(acct,spec)
+    if uses_stop(spec):
+        from .workflow_actions import require_format
+        require_format(db,8)
     signal = spec.steps[0].condition.signal
     if signal and (signal.offset_atr_period is not None or (signal.reference and signal.reference.evidence)):
         from .workflow_actions import require_format

@@ -114,6 +114,24 @@ def register(db, acct, plan, spec, step, payload, *, at, request_id, command_ste
     if run:
         db.add(run)
         db.flush()
-    event(db, acct, "command_accepted", {"state": "accepted", **evidence},
+    accepted = {"state": "accepted", **evidence}
+    accepted.update(stop_record(evidence, payload, step.intent.max_loss_usd))
+    event(db, acct, "command_accepted", accepted,
           plan_id=plan.id, command_id=cmd.id)
     return cmd
+
+
+def stop_record(evidence, payload, limit):
+    scale = evidence.get("scale") or {}
+    trigger = evidence.get("trigger_evidence") or evidence
+    root = trigger.get("initial_stop") or scale.get("stop_evidence")
+    if payload["action"] in {"open", "modify"} and isinstance(root, dict) and root.get("sl"):
+        budget = trigger.get("budget") or {}
+        return {"stop_calculation": {
+            **{key: root[key] for key in ("start", "end", "high", "low", "atr", "atr_end",
+                "shift", "timeframe", "revision_id", "as_of", "sl") if key in root},
+            "lots": payload.get("lots") or budget.get("lots") or scale.get("lots"),
+            "risk": budget.get("worst_risk") or scale.get("risk"),
+            "limit": payload.get("max_loss_usd") or limit,
+        }}
+    return {}

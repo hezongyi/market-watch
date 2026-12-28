@@ -152,6 +152,7 @@ const server = http.createServer(async (req, res) => {
       savedVersion=body.expected_version+1;
       const choice=body.opening_choice;
       if(choice)savedPlan.spec.opening_policy_v3={choice,clock:choice.clock,order_type:'sell_stop',symbol:'EURUSD',expected:now+3600000,
+        ...(body.spec.steps[0].initial_stop_v1?{dynamic_stop:true,risk_reference:{sl:'1.10700',end:now-86400000},risk:'0.04000',a:'0.00100'}:{}),
         deadline:now+86400000,limit:'1.06600',...(choice.overflow==='retest'?{retest:'1.06600',boundary:'1.06450'}:{}),
         reference:{source:'mt4',bid:'1.07000',ask:'1.07010',at:now-86400000}};
     }
@@ -170,12 +171,14 @@ const server = http.createServer(async (req, res) => {
       current:{giveback:'6',floating:'0', stopped:'-5',risk:'5'},allocation:{reachable:'0.03',paths:[{count:2,lots:'0.03',includes_once:false}]},
       rows:[{lots:'0.02',price:'1.101',sl:'1.098',before:{giveback:'6'},after:{average:'1.100',lots:'0.03',giveback:'12',risk:'11',after:'-6',stopped:'-11'},remaining:'19'}]});
   }
+  if(url.pathname==='/api/trading/entry-stop')return json({budget:{lots:'0.01',worst_risk:'9.08'},sl:'1.10700',start:(Math.floor(now/14400000)-2)*14400000,end:(Math.floor(now/14400000)-1)*14400000,high:'1.10640',low:'1.09800'});
   if(url.pathname==='/api/trading/entry-offset')return json({atr:'0.00200',end:now-86400000});
   if (url.pathname === '/api/trading/preview-entry') {
     const activation = process.env.MOBILE_OPENING_ONLY || process.env.MOBILE_START_RECOVERY || (savedPlan.spec.steps[0].condition?.capture && !process.env.MOBILE_PROTECTION_REOPEN) ? {enabled:true,token:'review',expires:Date.now()+300000} : undefined;
     if (savedPlan.spec.split_entry) return json({issues: [], version:1, digest:'a'.repeat(64),
       split_budget:{status:'estimated', initial_risk_usd:'11.50', account_risk_usd:'25.50', margin:'50', currency:'USD'}});
-    return json({activation,plan_id:'plan-entry', issues: [], version: savedVersion, approved_version: null, digest: 'a'.repeat(64),
+    return json({activation,...(savedPlan.spec.opening_policy_v3?.dynamic_stop?{opening_estimates:[
+      {branch:'original',sl:'1.10700',price:'1.06700',lots:'0.01',worst_risk:'40.08',historical:true}]}:{}),plan_id:'plan-entry', issues: [], version: savedVersion, approved_version: null, digest: 'a'.repeat(64),
       ...(process.env.MOBILE_PROTECTION_REOPEN==='shared'?{exit_queue:{maximum:2,remaining_portions:2,
         rules:[{step_id:'profit',targets:1,ahead:1,commands:1,seconds:30,default_seconds:30,
           suggested_seconds:30,source:'composite',max_spread:'0.1',max_deviation:'0.2'}]}}:{}),
@@ -449,8 +452,8 @@ const server = http.createServer(async (req, res) => {
           const category=editor.getByRole('combobox',{name:'保护类型'}).last();
           await pick(category,'K 线保护');
           await pick(editor.getByRole('combobox',{name:'确认 K 线周期'}),'D1');
-          await editor.getByLabel('ATR14 缓冲').check();
-          await expect(editor.getByLabel('ATR14 倍数')).toHaveValue('0.3');
+          await editor.getByLabel('ATR 缓冲').check();
+          await expect(editor.getByRole('group',{name:'保护 ATR 参数'}).getByLabel('ATR 倍数',{exact:true})).toHaveValue('0.3');
           await page.evaluate(({theme,font})=>{
             document.querySelector('.mobile-app').dataset.theme=theme;
             document.documentElement.style.fontSize=font+'px';
@@ -631,8 +634,115 @@ const server = http.createServer(async (req, res) => {
       console.log('single entry mobile review, approval and explicit supervision passed');
       return;
     }
+    if (process.env.MOBILE_CANDLE_ONLY) {
+      account.candle_stop_v1=account.entry_editor_v1=true;
+      account.exit_sources={EURUSD:{composite_id:'exit-fixture',revision_id:'approved-source',calendar:'ny17'}};
+      await page.reload();
+      await plansTab.tap();
+      await createPlan.tap();
+      await dialog().getByRole('button',{name:/^新建计划/}).click();
+      await selectSide('做空');
+      await moduleTrigger('entry').click();
+      await editor.getByLabel('挂单目标价').fill('1.09800');
+      await editor.getByLabel('初始止损（必填）').fill('1.10900');
+      await editor.getByText('K 线止损',{exact:true}).click();
+      await editor.getByLabel('2 前两根',{exact:true}).click();
+      await editor.getByLabel('止损 ATR 周期',{exact:true}).fill('20');
+      const stopPanel=editor.getByRole('group',{name:'止损 ATR 参数'});
+      const offsetPanel=editor.getByRole('group',{name:'入场 ATR 参数'});
+      await editor.getByRole('button',{name:'ATR 偏移'}).click();
+      await offsetPanel.getByRole('button',{name:'入场常用周期'}).click();
+      await offsetPanel.getByRole('button',{name:'7',exact:true}).click();
+      await offsetPanel.getByRole('button',{name:'入场常用倍数'}).click();
+      await offsetPanel.getByRole('button',{name:'0.5',exact:true}).click();
+      await expect(editor.locator('.entry-offset strong')).toHaveText('1.09700');
+      await expect(stopPanel.getByLabel('止损 ATR 周期',{exact:true})).toHaveValue('20');
+      await expect(stopPanel.getByLabel('止损 ATR 倍数',{exact:true})).toHaveValue('0.3');
+      const plot = await editor.locator('.entry-plot').elementHandle();
+      const chartRoute = '**/composites/exit-fixture/chart?*';
+      let blocked;
+      await page.route(chartRoute,route=>{blocked=route},{times:1});
+      quote.bid='1.09987';
+      quote.observed_at=account.observed_at=account.snapshot.captured_at=Date.now();
+      await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+      await expect.poll(()=>!!blocked).toBe(true);
+      await expect(editor.locator('.entry-chart-meta')).toContainText('Bid 1.09987');
+      await expect(editor.locator('.entry-plot')).toBeVisible();
+      assert(await plot.evaluate(el=>el.isConnected));
+      await blocked.fulfill({status:500,json:{}});
+      await expect(editor.locator('.entry-chart')).toContainText('上次行情');
+      assert(await plot.evaluate(el=>el.isConnected));
+      await editor.getByRole('button',{name:'重新读取 K 线'}).click();
+      await expect(editor.locator('.entry-chart')).toContainText('自建');
+      assert(await plot.evaluate(el=>el.isConnected));
+      const frame=editor.getByRole('combobox',{name:'参考周期',exact:true});
+      await pick(frame,'M1');
+      assert(!(await plot.evaluate(el=>el.isConnected)), 'a different frame must discard the H4 preview');
+      await expect(offsetPanel.locator('input').first()).toBeDisabled();
+      await expect(editor.getByRole('button',{name:'使用 ATR14'})).toBeVisible();
+      await pick(frame,'H4');
+      await expect(offsetPanel.locator('input').first()).toHaveValue('7');
+      await expect(editor.locator('.entry-offset strong')).toHaveText('1.09700');
+      await expect(editor.locator('.entry-calculation[data-stop] strong')).toHaveText('1.10700');
+      if(process.env.MOBILE_TRADING_OUTPUT){
+        const out=process.env.MOBILE_TRADING_OUTPUT;
+        for(const [width,scheme] of [[375,'light'],[412,'dark']]){
+          await page.setViewportSize({width,height:840});
+          await page.evaluate(theme=>document.querySelector('.mobile-app').dataset.theme=theme,scheme);
+          await editor.locator('.entry-offset').evaluate(n=>n.scrollIntoView({block:'center'}));
+          await page.screenshot({path:path.join(out,'both-'+scheme+'.png'),animations:'disabled'});
+        }
+        await stopPanel.getByRole('button',{name:'止损常用倍数'}).click();
+        await stopPanel.evaluate(n=>n.scrollIntoView({block:'center'}));
+        await page.screenshot({path:path.join(out,'quick.png'),animations:'disabled'});
+        await stopPanel.getByRole('button',{name:'0.3',exact:true}).click();
+      }
+      await editor.getByRole('button',{name:'ATR 偏移'}).click();
+      await expect(editor).toContainText('1.10700');
+      await expect(editor.locator('.entry-metrics')).toContainText('9.08 USD');
+      await editor.getByText('执行限制',{exact:true}).click();
+      const units=editor.getByRole('combobox',{name:'止损距离单位'});
+      await pick(units,'pip');
+      await editor.locator('#plan-min-stop').fill('12.5');
+      await pick(units,'价差');
+      await expect(editor.locator('#plan-min-stop')).toHaveValue('0.00125');
+      await editor.getByText('执行限制',{exact:true}).click();
+      await editor.getByRole('button',{name:'放大价格预览'}).click();
+      await expect(page.locator('.trade-view [data-markers="1"]')).toBeVisible();
+      await page.getByRole('button',{name:'十字线',exact:true}).click();
+      await page.screenshot({path:'/tmp/cst-chart.png'});
+      await back();
+      await expect(page.locator('.trade-view')).toHaveCount(0);
+      for(const width of [375,412])for(const scheme of ['light','dark'])for(const size of [100,150]){
+        await page.setViewportSize({width,height:750});
+        await page.emulateMedia({colorScheme:scheme});
+        await page.evaluate(({scheme,size})=>{
+          document.querySelector('.mobile-app').dataset.theme=scheme;
+          document.documentElement.style.fontSize=(size*0.14)+'px';
+        },{scheme,size});
+        await editor.getByLabel('止损 ATR 周期',{exact:true}).evaluate(n=>n.scrollIntoView({block:'center'}));
+        await page.screenshot({animations:'disabled',path:'/tmp/cst-'+width+'-'+scheme+'-'+size+'.png'});
+        assert(await editor.locator(".plan-entry-scroll").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+      }
+      await editor.getByText('指定止损价',{exact:true}).click();
+      await expect(editor.getByLabel('初始止损（必填）')).toHaveValue('1.10900');
+      await editor.getByLabel('初始止损（必填）').fill('');
+      await editor.getByText('K 线止损',{exact:true}).click();
+      await reviewPlan().click();
+      await expect.poll(()=>savedPlan?.spec?.steps?.length).toBeGreaterThan(0);
+      assert.equal(savedPlan.spec.steps[0].initial_stop_v1.minimum_distance,'0.00125');
+      assert.equal(savedPlan.spec.steps[0].initial_stop_v1.shift,2);
+      assert.equal(savedPlan.spec.steps[0].initial_stop_v1.atr_period,20);
+      assert(!savedPlan.spec.steps[0].intent.sl);
+      console.log('candle stop editor passed');
+      return;
+    }
     if (process.env.MOBILE_OPENING_ONLY) {
       account.entry_editor_v1=account.opening_editor_v2=true;
+      if(process.env.MOBILE_DYNAMIC_OPEN){
+        account.candle_stop_v1=true;
+        account.exit_sources={EURUSD:{composite_id:'exit-fixture',revision_id:'approved-source',calendar:'ny17'}};
+      }
       quote.observed_at=now-86400000;
       await page.reload();
       await plansTab.tap();
@@ -644,6 +754,10 @@ const server = http.createServer(async (req, res) => {
       await editor.getByLabel('挂单目标价').fill('1.06700');
       await editor.getByLabel('初始止损（必填）').fill('1.07200');
       await expect(editor).toContainText('Sell Stop');
+      if(process.env.MOBILE_DYNAMIC_OPEN){
+        await editor.getByText('K 线止损',{exact:true}).click();
+        await editor.getByLabel('1 上一根',{exact:true}).click();
+      }
       await reviewPlan().click();
       const area=editor.locator('.opening-review');
       await expect(area).toContainText('仅按原价');
@@ -660,6 +774,14 @@ const server = http.createServer(async (req, res) => {
       await expect(editor.getByRole('button',{name:/批准/})).toHaveCount(0);
       await editor.getByRole('button',{name:'重新核验开市策略'}).click();
       await expect(area).toContainText('回踩挂 Sell Limit 1.06600');
+      if(process.env.MOBILE_DYNAMIC_OPEN){
+        await expect(area).toContainText('1R 价差 0.04000');
+        await expect(area).toContainText('追入上限 0.00100');
+        await expect(area).toContainText('历史样本仅供试算');
+        await expect(area).toContainText('40.08 USD');
+        console.log('dynamic opening review passed');
+        return;
+      }
       assert.equal(savedPlan.spec.opening_policy_v3.choice.overflow,'retest');
       assert(savedPlan.spec.opening_policy_v3.choice.dispatch_until>now);
       const out=process.env.MOBILE_TRADING_OUTPUT;
@@ -1241,6 +1363,9 @@ const server = http.createServer(async (req, res) => {
     await editor.getByLabel('触发值', {exact: true}).fill('1');
     await moduleTrigger('add').click();
     await editor.getByRole('button',{name:'每日挂单',exact:true}).click();
+    const scaleOffset=editor.getByRole('group',{name:'加仓 ATR 参数'});
+    await expect(scaleOffset.getByLabel('ATR 周期',{exact:true})).toBeDisabled();
+    await expect(scaleOffset.getByLabel('ATR 倍数',{exact:true})).toHaveValue('0.3');
     await editor.getByLabel('逐档手数 · 逗号分隔').fill('0.02,0.01');
     await editor.getByLabel('累计手数上限').fill('0.03');
     await editor.getByLabel('组风险上限 USD').fill('30');

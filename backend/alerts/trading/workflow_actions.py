@@ -350,6 +350,26 @@ def confirmed_cancellation(db, acct, row, spec, commands):
     commands = [c for c in commands if c.version == row.approved_version]
     state = db.get(m.ConditionState, (row.id, row.approved_version, spec.steps[0].id))
     facts = state.evidence if state else {}
+    if spec.steps[0].initial_stop_v1 and len(commands)>2:
+        from .pending_entry import cancellation_matches
+        from .reconciliation import inventory
+        successors = {c.id for c in commands if c.state == "succeeded" and c.payload["action"] == "open"}
+        replaced = {run.evidence.get("supersedes") for run in db.scalars(select(m.RuleRun).where(
+            m.RuleRun.account_id == acct.id, m.RuleRun.plan_id == row.id,
+            m.RuleRun.version == row.approved_version, m.RuleRun.command_id.in_(successors)))}
+        commands = [c for c in commands if not (
+            c.state == "expired" and c.generation is None and c.id in replaced
+            and (c.result or {}).get("reason") == "SUPERSEDED_BEFORE_DISPATCH")]
+        if inventory(commands,acct.snapshot)[3] or any(c.state!="succeeded" for c in commands):
+            return False
+        for opening in [c for c in commands if c.payload["action"]=="open"]:
+            ticket=((opening.result or {}).get("order") or {}).get("ticket")
+            if not ticket or ticket==facts.get("ticket"):
+                continue
+            matches=[c for c in commands if c.payload["action"]=="cancel" and c.payload.get("ticket")==ticket]
+            if len(matches)!=1 or not cancellation_matches(opening,matches[0]):
+                return False
+            commands=[c for c in commands if c not in (opening,matches[0])]
     if len(commands) != 2 or not facts.get("confirmed") or facts.get("reason") != "entry_cancelled":
         return False
     if blockers(acct, now_ms()) or acct.snapshot.get("reconcile_next_snapshot"):
@@ -375,7 +395,7 @@ def confirmed_cancellation(db, acct, row, spec, commands):
     )
 
 
-WORKFLOW_FORMAT = 7
+WORKFLOW_FORMAT = 8
 MINIMUM_FORMAT_KEY = "oms.minimum_workflow_format"
 
 

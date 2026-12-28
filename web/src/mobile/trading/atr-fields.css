@@ -1,0 +1,103 @@
+.atr-fields,
+.candle-reference {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 6px 10px;
+  min-width: 0;
+  grid-column: 1/-1;
+  font-variant-numeric: tabular-nums;
+}
+.candle-reference {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.65fr);
+}
+.mobile-controls .atr-fields .atr-control {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+}
+.mobile-controls .atr-fields .atr-control label {
+  display: block;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.94rem;
+  line-height: 1.4;
+  font-weight: 500;
+}
+.mobile-controls .atr-control [data-slot="input-group"] {
+  display: flex;
+  align-items: center;
+  background: var(--bg);
+  min-height: 44px;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--text);
+  padding: 0;
+}
+.mobile-controls .atr-control [data-slot="input-group"]:focus-within {
+  border-color: var(--accent);
+}
+.mobile-controls
+  .atr-fields
+  .atr-control
+  input[data-slot="input-group-control"] {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  min-height: 42px;
+  padding: 5px 0 5px 10px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: 1.15rem;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+}
+.mobile-controls
+  .atr-fields
+  .atr-control
+  input[data-slot="input-group-control"]:focus {
+  outline: none;
+  box-shadow: none;
+}
+.mobile-controls .atr-control [data-slot="input-group"] > svg {
+  margin-inline: 12px;
+  color: var(--muted);
+}
+.mobile-controls .atr-fields .atr-control button {
+  padding: 0;
+  width: 42px;
+  min-height: 42px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+}
+.atr-control button[aria-expanded="true"] svg {
+  color: var(--accent);
+  transform: rotate(180deg);
+}
+.atr-fields .atr-choices {
+  grid-column: 1/-1;
+  display: flex;
+  gap: 4px;
+}
+.mobile-controls .atr-fields .atr-choices button {
+  flex: 1;
+  padding: 0;
+  min-width: 0;
+  min-height: 40px;
+  background: var(--bg);
+  border: 0;
+  border-radius: 9px;
+  font-size: 1rem;
+  color: var(--text);
+}
+.mobile-controls .atr-fields .atr-choices button[aria-pressed="true"] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+.atr-fields .atr-invalid {
+  grid-column: 1/-1;
+  color: var(--warning);
+}

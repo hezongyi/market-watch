@@ -185,7 +185,7 @@ def test_scale_review_and_estimate(database, account_id, tmp_path, market, monke
     terminal.close()
 
 
-@pytest.mark.parametrize("termination", ["workflow_pause", "workflow_stop", "paused_reprice", "stop", "closed", "pause", "gap", "budget", "race", "partial", "partial_cancel", "partial_closed", "partial_both", "partial_protected", "partial_offline", "missing", "expired", "conflicting", "rewritten"])
+@pytest.mark.parametrize("termination", ["dynamic", "workflow_pause", "workflow_stop", "paused_reprice", "stop", "closed", "pause", "gap", "budget", "race", "partial", "partial_cancel", "partial_closed", "partial_both", "partial_protected", "partial_offline", "missing", "expired", "conflicting", "rewritten"])
 def test_daily_roundtrip(database, account_id, tmp_path, market, monkeypatch, termination):
     from alerts.trading import management
     from alerts.trading import scale_engine as engine
@@ -193,7 +193,20 @@ def test_daily_roundtrip(database, account_id, tmp_path, market, monkeypatch, te
     from test_trading_revisions import quote
 
     terminal = MockTerminal(tmp_path / "daily.db", snapshot().model_dump())
-    q = arm(database, account_id, terminal)
+    if termination=="dynamic":
+        from alerts import runtime_health
+        from alerts.storage import Preference
+        from alerts.trading import candle_stop
+        from test_trading_candle_initial import POLICY
+        source=s.MarketBinding(composite_id="mt4-btc:test",revision_id="rev",calendar="utc0",history_version_id="rev")
+        monkeypatch.setattr(candle_stop,"binding",lambda *a,**kw:source)
+        monkeypatch.setattr(candle_stop,"resolve",lambda *args,**kw:dict(sl="1.09980"))
+        with database.begin() as db:
+            role=db.get(Preference,runtime_health.key("trading_management"))
+            role.value={**role.value,"watermark":{"workflow":8}}
+        q=arm(database,account_id,terminal,initial_stop_v1=POLICY)
+    else:
+        q = arm(database, account_id, terminal)
     day = now_ms() - 500
     monkeypatch.setattr(engine, "capture_period", lambda *a: (day, day + 86400000))
     monkeypatch.setattr(engine, "prior", lambda *a: day - 60000)
@@ -223,6 +236,11 @@ def test_daily_roundtrip(database, account_id, tmp_path, market, monkeypatch, te
     state = tick("1.09700")
     assert state["status"] == "submitted", state
     assert tick("1.09700")["command"] == state["command"]
+    if termination=="dynamic":
+        frame,_=roundtrip(database,account_id,terminal)
+        assert frame["payload"]["sl"]=="1.09980"
+        terminal.close()
+        return
     if termination.startswith("workflow_"):
         from alerts.trading import bridge, workflow_actions
 

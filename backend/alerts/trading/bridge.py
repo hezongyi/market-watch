@@ -188,12 +188,15 @@ def recheck_entry(db, acct, cmd, rev):
     from .schemas import PlanSpec
 
     spec = PlanSpec.model_validate(rev.spec)
+    from .entry_preparation import check_stop_account
+    check_stop_account(acct,spec)
     if spec.schema_version == 2:
         from .scale_engine import dispatch as dispatch_scale
         if dispatch_scale(db,acct,cmd,spec):
             return
         from .group_risk import check_dispatch
-        check_dispatch(db,acct,db.get(m.Plan,cmd.plan_id),cmd,spec)
+        if not spec.steps or not spec.steps[0].initial_stop_v1 or cmd.step_id in {s.id for s in spec.steps if s.module=="add"}:
+            check_dispatch(db,acct,db.get(m.Plan,cmd.plan_id),cmd,spec)
         if any(s.module == "add" and s.id == cmd.step_id for s in spec.steps):
             return
     at = now_ms()
@@ -202,6 +205,10 @@ def recheck_entry(db, acct, cmd, rev):
         from .opening_execution import adjust_dispatch
         plan = db.get(m.Plan, cmd.plan_id)
         adjust_dispatch(db, acct, plan, spec, prepared(db,plan), cmd, at)
+    if spec.steps and spec.steps[0].initial_stop_v1:
+        from .candle_stop import recheck
+        recheck(db,acct,db.get(m.Plan,cmd.plan_id),spec,cmd,at)
+        check_dispatch(db,acct,db.get(m.Plan,cmd.plan_id),cmd,spec)
     if (spec.schema_version == 2 and not spec.split_entry and spec.steps and spec.steps[0].module == "entry"
             and not spec.steps[0].condition.capture and cmd.step_id == spec.steps[0].id
             and cmd.payload.get("order_type") in {"buy_limit", "buy_stop", "sell_limit", "sell_stop"}):
@@ -271,9 +278,59 @@ def recheck_entry(db, acct, cmd, rev):
         from .capture_management import _reached
         if preparation and _reached(step, Decimal(sample["quote"]), cmd.payload["price"]):
             fail("ANALYSIS_INPUT_PENDING", "等待值守线程核对首次突破")
+        if step.initial_stop_v1 or step.capture_fixed_sl:
+            from .candle_stop import for_step
+            sample["initial_sl"]=for_step(db,acct,step,at)["sl"]
         if any(prior.get(k) != sample.get(k) for k in
                ("reference_start", "reference_end", "entry", "initial_sl", "atr14", "revision_id")):
             fail("SOURCE_BINDING_CHANGED", "Capture reference changed before dispatch")
+
+
+def _checked_command(db, acct, plan, rev, registered):
+    """Only the detached candidate may change. Retire and replace atomically."""
+    from .order_target import logical_entry
+
+    first = (rev.spec.get("steps") or [{}])[0]
+    if not (first.get("initial_stop_v1") and registered.payload["action"] == "open"
+            and logical_entry(db, rev, registered)):
+        recheck_entry(db, acct, registered, rev)
+        return registered
+    if registered.generation is not None or registered.state != "accepted":
+        fail("RECONCILIATION_REQUIRED", "原指令可能已派发，请先核对")
+    candidate = m.Command(**{c.name: getattr(registered, c.name)
+                             for c in m.Command.__table__.columns})
+    candidate.payload = registered.payload.copy()
+    recheck_entry(db, acct, candidate, rev)
+    if candidate.payload == registered.payload:
+        registered.stop_calculation = getattr(candidate, "stop_calculation", None)
+        return registered
+    return candidate
+
+
+def _publish_candidate(db, acct, plan, rev, registered, candidate):
+    from .commands import register
+    from .pending_entry import _state
+    from .schemas import PlanSpec
+
+    spec = PlanSpec.model_validate(rev.spec)
+    step = spec.steps[0]
+    at = now_ms()
+    if at >= candidate.expires_at:
+        fail("PLAN_EXPIRED", "重算期间已超过派发时限")
+    with db.begin_nested():
+        registered.state = "expired"
+        registered.updated_at = at
+        registered.result = {"reason": "SUPERSEDED_BEFORE_DISPATCH"}
+        suffix = digest([registered.id, candidate.payload])[:24]
+        new = register(db, acct, plan, spec, step, candidate.payload, at=at,
+                       request_id="reprice:" + registered.id, command_step="reprice_" + suffix,
+                       intent_hash=digest(candidate.payload), deadline=candidate.expires_at,
+                       evidence={"supersedes": registered.id, **getattr(candidate, "stop_calculation", {})}, wait_before_send=True)
+        _state(db, plan, step, {"entry_command_id": new.id})
+        event(db, acct, "initial_stop_superseded",
+              {"previous": registered.id, "sl": new.payload["sl"], "lots": new.payload["lots"]},
+              command_id=new.id, plan_id=plan.id)
+    return new
 
 
 def dispatch(db, acct, generation):
@@ -308,6 +365,7 @@ def dispatch(db, acct, generation):
         return None
     rev = db.get(m.Revision, (cmd.plan_id, cmd.version))
     from ..capabilities.context import CapabilityError
+    registered = cmd
     try:
         if plan.approved_version != cmd.version:
             fail("NOT_APPROVED", "Approved version changed")
@@ -337,12 +395,13 @@ def dispatch(db, acct, generation):
             if unresolved_quantity(db, acct):
                 fail("RECONCILIATION_REQUIRED", "账户有加仓余量待核对，暂停新增风险")
             require_runtime(db, rev.spec, acct.id)
-            recheck_entry(db, acct, cmd, rev)
+            cmd = _checked_command(db, acct, plan, rev, cmd)
         check_intent(acct, cmd.payload, now_ms(), risk_limit=rev.spec["max_account_risk_usd"])
         if adds_risk(cmd.payload):
             from .entry_quality import dispatch_limit
             cmd.expires_at=dispatch_limit(db,acct,cmd,rev,now_ms())
     except CapabilityError as error:
+        cmd = registered
         if preparation and error.code == "OPENING_ENDED":
             from .opening_execution import finish
             from .schemas import PlanSpec
@@ -363,7 +422,11 @@ def dispatch(db, acct, generation):
         return None
     opening = (rev.spec.get("opening_policy_v3") or rev.spec.get("opening_policy_v2"))
     guard = None
-    if opening and cmd.step_id == rev.spec["steps"][0]["id"] and preparation:
+    if opening and preparation and cmd.payload["action"]=="open" and (
+            cmd.step_id == rev.spec["steps"][0]["id"] or (rev.spec["steps"][0].get("initial_stop_v1")
+            and preparation.value.get("opening_dispatch",{}).get("branch")=="retest"
+            and cmd.payload.get("order_type","").endswith("_limit")
+            and cmd.payload.get("price")==opening["retest"])):
         state = preparation.value.get("opening", {})
         if opening.get("clock"):
             cmd.expires_at = min(cmd.expires_at, opening["deadline"])
@@ -379,10 +442,17 @@ def dispatch(db, acct, generation):
                          price=opening["price"], limit=opening["limit"], boundary=opening["boundary"])
     dispatched_at = now_ms()
     if dispatched_at >= cmd.expires_at:
-        cmd.state, cmd.updated_at = "expired", dispatched_at
+        registered.state, registered.updated_at = "expired", dispatched_at
         return None
     if preparation:
         cmd.expires_at = min(cmd.expires_at, dispatched_at + 30_000)
+    if cmd is not registered:
+        try:
+            cmd = _publish_candidate(db, acct, plan, rev, registered, cmd)
+        except CapabilityError as error:
+            registered.state, registered.result, registered.updated_at = "rejected", error.result(), now_ms()
+            event(db, acct, "command_rejected", error.result(), command_id=registered.id, plan_id=plan.id)
+            return None
     if guard:
         preparation.value = {**preparation.value, "opening_dispatch":guard}
         event(db, acct, "opening_dispatch", {**guard, "quote":state["last"], "payload":cmd.payload,
@@ -392,7 +462,9 @@ def dispatch(db, acct, generation):
               "worst_risk":preparation.value.get("opening_budget",{}).get("worst_risk")},
               plan_id=plan.id, command_id=cmd.id)
     cmd.state, cmd.generation, cmd.updated_at = "dispatched", generation, dispatched_at
-    event(db, acct, "command_dispatched", {"generation": generation}, command_id=cmd.id, plan_id=cmd.plan_id)
+    from .commands import stop_record
+    audit = stop_record(getattr(cmd, "stop_calculation", None) or {}, cmd.payload, None)
+    event(db, acct, "command_dispatched", {"generation": generation, **audit}, command_id=cmd.id, plan_id=cmd.plan_id)
     return {"type": "command", **({"opening_guard":guard} if guard else {}), "command_id": cmd.id, "request_id": cmd.request_id,
             "intent_hash": digest(cmd.payload), "generation": generation, "identity": acct.identity,
             "expires_at": cmd.expires_at, "max_account_risk_usd": rev.spec["max_account_risk_usd"], "payload": cmd.payload}
@@ -501,7 +573,7 @@ def receipt(db, acct, generation, body):
                 and fact.order_type==cmd.payload["order_type"].split("_")[0]
                 and pending_fill_matches(fact.model_dump(),cmd.id)
                 and (origin := db.get(m.Revision,(cmd.plan_id,cmd.version)))
-                and (origin.spec.get("opening_policy_v3") or origin.spec.get("opening_policy_v2")))
+                and (origin.spec.get("opening_policy_v3") or origin.spec.get("opening_policy_v2") or origin.spec["steps"][0].get("initial_stop_v1")))
             if (fact.order_type != cmd.payload["order_type"] and not immediate_fill) or D(fact.lots) != D(cmd.payload["lots"]):
                 violations.append("opening_quantity_or_direction_changed")
             if D(fact.sl) <= 0:
@@ -513,7 +585,8 @@ def receipt(db, acct, generation, body):
             market = cmd.payload["order_type"] in {"buy", "sell"}
             if fact.status == "position" and cmd.plan_id:
                 revision = db.get(m.Revision, (cmd.plan_id, cmd.version))
-                if revision and (revision.spec.get("opening_policy_v3") or revision.spec.get("opening_policy_v2")) and cmd.step_id == revision.spec["steps"][0]["id"]:
+                from .order_target import logical_entry
+                if revision and (revision.spec.get("opening_policy_v3") or revision.spec.get("opening_policy_v2")) and logical_entry(db,revision,cmd):
                     from .opening_execution import fill_violation
                     violation = fill_violation((revision.spec.get("opening_policy_v3") or revision.spec.get("opening_policy_v2")), cmd.payload, fact.open_price)
                     if violation:
@@ -535,9 +608,10 @@ def receipt(db, acct, generation, body):
                     risk = max(D(0), (D(fact.open_price) - D(fact.sl)) * (1 if fact.order_type.startswith("buy") else -1))
                     risk = risk / D(rule["tick_size"]) * D(fact.lots) * rate
                     revision = db.get(m.Revision,(cmd.plan_id,cmd.version))
-                    if (revision.spec.get("opening_policy_v3") or revision.spec.get("opening_policy_v2")) and revision.spec["steps"][0]["id"]==cmd.step_id:
+                    from .order_target import entry_cost
+                    if costs:=entry_cost(db,acct,revision,cmd):
                         from .opening_policy import fee_usd
-                        risk+=fee_usd(acct,(revision.spec.get("opening_policy_v3") or revision.spec.get("opening_policy_v2")),fact.lots,now_ms(),fact.commission)
+                        risk+=fee_usd(acct,costs,fact.lots,now_ms(),fact.commission)
                     if risk > D(cmd.payload["max_loss_usd"]):
                         violations.append("filled_risk_outside_approved_limit")
                     total = risk

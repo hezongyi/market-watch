@@ -88,10 +88,17 @@ def require_grant(db, acct, step, at, plan_id=None):
 def dispatch_limit(db, acct, cmd, rev, at):
     from .schemas import PlanSpec
 
+    logical_id = cmd.step_id
+    first = (rev.spec.get("steps") or [{}])[0]
+    if first.get("initial_stop_v1") and cmd.payload["action"] == "open":
+        from .order_target import entry_command
+        current = entry_command(db, cmd.plan_id, cmd.version, first["id"])
+        if current and current.id == cmd.id:
+            logical_id = first["id"]
     for item in rev.spec.get("steps", []):
         signal = (item.get("condition") or {}).get("signal") or {}
-        if item.get("id") == cmd.step_id and signal.get("quality"):
-            step = next(s for s in PlanSpec.model_validate(rev.spec).steps if s.id == cmd.step_id)
+        if item.get("id") == logical_id and signal.get("quality"):
+            step = next(s for s in PlanSpec.model_validate(rev.spec).steps if s.id == logical_id)
             require_grant(db, acct, step, at, cmd.plan_id)
             row = db.get(
                 Preference,

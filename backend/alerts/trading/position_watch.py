@@ -145,6 +145,12 @@ def next_action(plan, spec, state, commands, conditions):
         return {"next": "核对原指令结果"}
     if plan.state not in {"active", "expiring", "paused_entries"}:
         return {}
+    if state.get("stop_cancel"):
+        if state.get("status")=="needs_review":
+            return {"next":"撤换结果待核对，请检查原挂单和成交记录"}
+        if state.get("cancelling"):
+            return {"next":"正在核对旧单，确认撤销后再挂"}
+        return {"next":"原挂单已撤，等待止损和手数满足执行条件"}
     if any(c.state in ACTIVE for c in commands):
         return {"next": "等待券商回执"}
     if state.get("status") == "needs_review":
@@ -176,7 +182,7 @@ def next_action(plan, spec, state, commands, conditions):
             and first["intent"].get("order_type") not in {"buy", "sell"}
             and not (first.get("condition") or {}).get("capture")):
         entry = next((c for c in commands if c.version == plan.approved_version
-                      and c.step_id == first["id"]), None)
+                      and (c.id==state["entry_command_id"] if state.get("entry_command_id") else c.step_id == first["id"])), None)
         cancel = next((c for c in commands if c.version == plan.approved_version
                        and c.step_id == "entry-cancel"), None)
         if cancel and cancel.state in ACTIVE:
@@ -195,6 +201,10 @@ def next_action(plan, spec, state, commands, conditions):
             action = "等待回踩成交" if retest else "等待挂单成交"
             if now_ms() >= cutoff:
                 return {"next": "到期撤单"}
+            if root:=first.get("initial_stop_v1"):
+                ref=["当前","上一根","前两根","前三根"][root["shift"]]
+                return {"next":f"{action} · 已挂 {label} {order['open_price']} · {order['lots']} 手，止损 {order['sl']}，随 {root['timeframe']} {ref} K 线更新",
+                        "next_at":cutoff}
             return {"next": f"{action} · #{order['ticket']} {label} @ {order['open_price']}",
                     "next_at": cutoff}
     capture = next((s["condition"]["capture"] for s in spec["steps"]

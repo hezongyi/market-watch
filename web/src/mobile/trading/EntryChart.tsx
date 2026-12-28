@@ -10,7 +10,7 @@ import type { EntryPreview } from "./entryPreview";
 import type { ExitLinePoint } from "./trading";
 
 type Props = {
-  bars?: PlanBar[];
+  bars?: PlanBar[]; previous?: PlanBar[]; highlight?:number;
   timeframe: string;
   symbol: string;
   side: string;
@@ -30,7 +30,7 @@ type Props = {
   pick?: () => void;
 };
 
-function Plot({ bars, preview, points, large = false }: Props & { large?: boolean }) {
+function Plot({ bars, highlight, preview, points, large = false }: Props & { large?: boolean }) {
   const {colors}=usePalette();
   if (!bars?.length) return null;
   const rows = bars.slice(-36);
@@ -58,7 +58,7 @@ function Plot({ bars, preview, points, large = false }: Props & { large?: boolea
   const y = (price: number) => (high === low ? h / 2 : 12 + ((high - price) / (high - low)) * (h - 24));
   let bottom = -10;
   return (
-    <svg viewBox={"0 0 320 " + h} className="entry-plot" style={{background:colors.paper,borderRadius:8}} role="img" aria-label="已收盘 K 线与入场参考价">
+    <svg viewBox={"0 0 320 " + h} className="entry-plot" style={{background:colors.paper,borderRadius:8}} role="img" aria-label={highlight?"K 线与初始止损参考价":"已收盘 K 线与入场参考价"}>
       {[1, 2, 3, 4].map((i) => (
         <path key={i} d={"M0 " + (h * i) / 5 + "H320"} stroke={colors.grid} opacity=".45" />
       ))}
@@ -69,6 +69,7 @@ function Plot({ bars, preview, points, large = false }: Props & { large?: boolea
           end = y(+bar.close);
         return (
           <g key={bar.start}>
+            {bar.start===highlight&&<rect x={center-3} y={0} width="6" height={h} fill="var(--accent)" opacity=".25"/>}
             <line x1={center} x2={center} y1={y(+bar.high)} y2={y(+bar.low)} stroke={color.stroke} />
             <rect
               x={center - 2}
@@ -120,6 +121,7 @@ export default function EntryChart(props: Props) {
   const { bars, symbol, preview, timeframe, side, pick } = props;
   const { quote, reference, atr } = preview;
   if (!symbol) return null;
+  const previous = !bars?.length && props.previous?.length ? props.previous : undefined;
   const buying = side === "buy";
   const price = quote && (buying ? quote.ask : quote.bid);
   return (
@@ -127,6 +129,7 @@ export default function EntryChart(props: Props) {
       <button
         type="button"
         className="entry-chart"
+        data-previous={previous ? true : undefined}
         data-stale={!quote || undefined}
         disabled={!bars?.length && !props.loadError && !props.empty}
         onClick={() => (bars?.length ? setExpanded(true) : props.retry?.())}
@@ -134,14 +137,14 @@ export default function EntryChart(props: Props) {
       >
         <span className="entry-chart-meta">
           <ChartCandlestick size={16} />
-          自建 · {timeframe}
+          {previous ? "上次行情 · 重试" : "自建"} · {timeframe}
           <strong>
             {price ? (buying ? "Ask " : "Bid ") + Number(price).toFixed(preview.digits) : "等待报价"}
           </strong>
-          <Maximize2 size={14} />
+          {!previous && <Maximize2 size={14} />}
         </span>
-        {bars?.length ? (
-          <Plot {...props} />
+        {bars?.length || previous ? (
+          <Plot {...props} bars={previous ?? bars} />
         ) : (
           <span className="entry-no-bars">
             {props.loadError
@@ -176,7 +179,7 @@ export default function EntryChart(props: Props) {
               color: "accent",
             },
             { label: "基准", price: Number(props.base), color: "muted" },
-            { label: "止损", price: preview.stop, color: "down" },
+            { label: "止损", price: preview.stop, color: "down", at:props.highlight },
             { label: "止盈", price: preview.take, color: "up" },
             { label: buying ? "Ask" : "Bid", price: side ? Number(price) : 0, color: "muted" },
           ]}
@@ -188,7 +191,8 @@ export default function EntryChart(props: Props) {
                   {props.empty ? "暂无已确认 K 线" : "读取失败"} · 重试
                 </button>
               )}
-              {reference && <span>参考收盘 {displayTime(reference, true)}</span>}
+              {props.highlight&&<span>止损参考 {displayTime(props.highlight,true)}</span>}
+              {!props.highlight&&reference && <span>参考收盘 {displayTime(reference, true)}</span>}
               {atr && <span>ATR{preview.atrPeriod} · {Number(atr.toPrecision(6))}</span>}
               {preview.estimate?.gap && <span>止损 {preview.estimate.gap}</span>}
               {preview.estimate?.reward && <span>止盈 {preview.estimate.reward}</span>}

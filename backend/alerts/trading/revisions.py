@@ -157,7 +157,27 @@ def inspect_position(db, acct, plan, candidate):
         fail("ENTRY_LOCKED", "已成交入场和账户风险限额已锁定")
     commands = list(db.scalars(select(m.Command).where(m.Command.plan_id == plan.id)))
     opened = [c for c in commands if c.payload["action"] == "open"]
-    if len(opened) != 1 or opened[0].step_id != entry.id or opened[0].state != "succeeded":
+    if entry.initial_stop_v1:
+        from .pending_entry import cancellation_matches
+        runs = {r.command_id: r for r in db.scalars(select(m.RuleRun).where(
+            m.RuleRun.account_id == acct.id, m.RuleRun.plan_id == plan.id,
+            m.RuleRun.rule_id == entry.rule_id))}
+        superseded = {runs[c.id].evidence.get("supersedes") for c in opened
+                      if c.state == "succeeded" and c.id in runs}
+        active = []
+        for c in opened:
+            if c.id not in runs or runs[c.id].evidence.get("capture_parent") != entry.id:
+                fail("ENTRY_UNCONFIRMED", "入场指令来源不一致")
+            if (c.id in superseded and c.generation is None and c.state == "expired"
+                    and (c.result or {}).get("reason") == "SUPERSEDED_BEFORE_DISPATCH"):
+                continue
+            if c.state == "succeeded" and any(
+                    x.state == "succeeded" and x.payload["action"] == "cancel"
+                    and x.version == c.version and cancellation_matches(c, x) for x in commands):
+                continue
+            active.append(c)
+        opened = active
+    if len(opened) != 1 or (not entry.initial_stop_v1 and opened[0].step_id != entry.id) or opened[0].state != "succeeded":
         fail("ENTRY_UNCONFIRMED", "需唯一且已核实的原始成交")
     source = opened[0]
     anchor = filled_order(db, acct, source)
@@ -177,6 +197,8 @@ def inspect_position(db, acct, plan, candidate):
     from .positions import require_unclaimed
     require_unclaimed(db,acct,ticket,plan.id)
     pos = db.scalar(select(m.Position).where(m.Position.account_id == acct.id, m.Position.origin_key == source.id))
+    if entry.initial_stop_v1 and not pos:
+        fail("ENTRY_UNCONFIRMED", "尚未确认实际入场持仓")
     if not pos and db.scalar(select(m.Position.id).where(m.Position.account_id==acct.id,
             m.Position.ticket==ticket,m.Position.status!="closed")):
         fail("MANAGEMENT_CONFLICT","此持仓已有交易组，请核对管理权")
@@ -351,7 +373,8 @@ def review(db, acct, plan):
         after = {logical_signature(st, candidate_aliases) for st in candidate.steps}
         result["removed"] = [name for key, name in before.items() if key not in after]
         inherited = completed_legacy(db, source, candidate)
-        completed = {source.step_id}
+        entry_alias = next(st.id for st in candidate.steps if st.module == "entry")
+        completed = {entry_alias}
         remaining = Decimal(order["lots"])
         for step in candidate.steps:
             check = dict(step_id=step.id, rule_id=step.rule_id, module=step.module)
@@ -361,7 +384,7 @@ def review(db, acct, plan):
                 check.update(state="filled", command_id=source.id)
                 continue
             broker_tp = step.module == "protection" and step.intent.action == "modify" and step.intent.tp is not None and step.condition.kind == "immediate"
-            if (step.intent.position_step != source.step_id or
+            if (step.intent.position_step != entry_alias or
                     not supported(step)
                     or step.module not in {"exit","protection"}):
                 fail("UNSUPPORTED_RULE", "仅支持已成交订单的价位或 R 条件保护和平仓")
@@ -463,6 +486,11 @@ def apply(db, acct, plan, q):
                 version=plan.version, command_id=item["command_id"], evidence=evidence))
     from .protection import inherit_progress
     inherit_progress(db, plan, spec, (plan.id, plan.approved_version))
+    from .entry_preparation import check_stop_account, uses_stop
+    check_stop_account(acct,spec)
+    if uses_stop(spec):
+        from .workflow_actions import require_format
+        require_format(db,8)
     revision.approved_at = at
     plan.approved_version = plan.version
     from .workflow_actions import advance_if_tracked
@@ -477,7 +505,7 @@ def apply(db, acct, plan, q):
 def bind_run(db, acct, plan, step, cmd, evidence):
     if step.module=="entry":
         ordinal = 1
-        if step.condition.capture:
+        if step.condition.capture or step.initial_stop_v1:
             from sqlalchemy import func
             ordinal += db.scalar(select(func.max(m.RuleRun.ordinal)).where(m.RuleRun.account_id == acct.id,
                 m.RuleRun.rule_id == step.rule_id, m.RuleRun.target_id == plan.id)) or 0
@@ -521,8 +549,8 @@ def verify_run(db, acct, cmd):
                 if cmd.step_id == "entry-cancel-remainder" and not spec.split_entry:
                     fail("MANAGEMENT_CONFLICT", "没有获批的拆票余量")
                 opening = spec.steps[int(cmd.step_id == "entry-cancel-remainder")]
-                entry = db.scalar(select(m.Command).where(m.Command.plan_id == cmd.plan_id,
-                    m.Command.version == cmd.version, m.Command.step_id == opening.id))
+                from .order_target import entry_command
+                entry = entry_command(db,cmd.plan_id,cmd.version,opening.id)
                 if (entry and entry.state == "succeeded"
                         and ((entry.result or {}).get("order") or {}).get("ticket") == cmd.payload.get("ticket")):
                     return

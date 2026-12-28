@@ -182,8 +182,7 @@ def expiry_actions(db, acct, plan, spec, *, entry_closed, ended, capture):
             if command or db.scalar(select(m.Event.id).where(m.Event.account_id == acct.id, m.Event.source_key == skip_key)):
                 continue
             ref = expiry.intent.position_step
-            entry = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
-                m.Command.version == plan.approved_version, m.Command.step_id == ref)) if ref else None
+            entry = entry_command(db, plan.id, plan.approved_version, ref) if ref else None
             target = expiry.intent.ticket or ((entry.result or {}).get("order") or {}).get("ticket") if entry else expiry.intent.ticket
             live = next((o for o in acct.snapshot["orders"] if o["ticket"] == target), None)
             terminal_history = any(o["ticket"] == target and o["status"] in {"cancelled", "closed"}
@@ -273,8 +272,7 @@ def tick(db, acct):
         first = spec.steps[0]
         if plan.state == "active" and spec.opening_policy:
             from .opening_execution import finish, update
-            opening_cmd = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
-                m.Command.version == plan.approved_version, m.Command.step_id == first.id))
+            opening_cmd = entry_command(db,plan.id,plan.approved_version,first.id)
             if opening_cmd and opening_cmd.generation is not None:
                 from .opening_execution import monitor_retest
                 monitor_retest(db, acct, plan, spec, preparation, opening_cmd, at)
@@ -497,8 +495,7 @@ def tick(db, acct):
                     continue
             dependency = None
             if step.after:
-                prerequisite = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
-                    m.Command.version == plan.approved_version, m.Command.step_id == step.after))
+                prerequisite = entry_command(db, plan.id, plan.approved_version, step.after)
                 dependency = prerequisite if prerequisite and prerequisite.state == "succeeded" else None
                 inherited = db.get(m.ConditionState, (plan.id, plan.approved_version, step.after))
                 if not dependency and not (inherited and inherited.evidence.get("confirmed")):
@@ -876,7 +873,8 @@ def tick(db, acct):
             return
         except CapabilityError as error:
             if (plan.id in preparations and (step.id == spec.steps[0].id or spec.split_entry and step.module == "entry") and
-                    error.code in WAITABLE | {"PROTECTION_DISTANCE", "ANALYSIS_INPUT_PENDING", "SOURCE_NOT_READY"}):
+                    (error.code in WAITABLE | {"PROTECTION_DISTANCE", "ANALYSIS_INPUT_PENDING", "SOURCE_NOT_READY"}
+                    or (step.initial_stop_v1 and error.code in {"GROUP_RISK_LIMIT","SHARE_UNEXECUTABLE","LOT_STEP","LOT_REMAINDER"}))):
                 record(db, plan, reason=error.code)
                 continue
             if spec.split_entry and step.id == spec.steps[1].id:

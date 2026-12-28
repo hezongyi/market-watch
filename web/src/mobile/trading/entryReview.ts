@@ -9,6 +9,8 @@ export function entryEstimate(preview: Awaited<ReturnType<typeof trading.preview
   const dynamic = first?.estimated_at;
   const unavailable = first?.estimate_unavailable;
   return [
+    first?.stop_evidence?.historical && "历史试算 · 参考柱结束 "+displayTime(first.stop_evidence.end,true)+" · 开市后重算",
+    first?.stop_evidence && first.stop && "预计止损 "+first.stop,
     first?.lots && first.worst_risk && `预计 ${displayDecimal(first.lots, 2)} 手 · 风险 ${money(first.worst_risk)} USD`,
     first?.estimate_basis && "按单笔预算试算，执行前复核账户风险",
     preview.waiting?.length && (reasons[preview.waiting[0]] ?? "按计划条件审阅，等待交易条件恢复后核验"),

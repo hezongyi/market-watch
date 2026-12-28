@@ -318,6 +318,12 @@ def estimate(db, acct, q):
         if not bar.get("source_confirmed") or not bar.get("complete") or bar.get("session_conflict"):
             fail("ANALYSIS_INPUT_PENDING", "等待完整参考柱")
         result.update(atr=data["atr14"], bar_end=data["reference_end"])
+        fixed = policy.fixed_sl
+        if policy.initial_stop_v1:
+            from .candle_stop import for_step
+            root = for_step(db, acct, step, at, preview=True)
+            result["stop_evidence"] = root
+            fixed = root["sl"]
         target = levels(
             data["reference_bar"],
             data["atr14"],
@@ -326,7 +332,7 @@ def estimate(db, acct, q):
             tick,
             D(policy.offset) if scenario == "daily" else D(".3"),
             D(policy.fraction),
-            policy.fixed_sl,
+            fixed,
         )
         result["reference"] = target
     except CapabilityError as exc:

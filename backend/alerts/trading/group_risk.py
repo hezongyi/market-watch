@@ -152,6 +152,10 @@ def check_dispatch(db, acct, plan, cmd, spec):
         evaluate(db,acct,plan,spec,step,dispatched=cmd.payload)
     elif spec.group_budget_usd:
         entry = next((s for s in spec.steps if s.id==cmd.step_id and s.module=="entry"), None)
+        if not entry and spec.steps and (spec.steps[0].initial_stop_v1 or spec.steps[0].capture_fixed_sl):
+            from .order_target import entry_command
+            if getattr(entry_command(db,plan.id,cmd.version,spec.steps[0].id), "id", None) == cmd.id:
+                entry=spec.steps[0]
         if entry:
             from .initial import check_entry_risk
             check_entry_risk(acct, spec, entry, cmd.payload, now_ms())
