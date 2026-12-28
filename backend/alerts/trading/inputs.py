@@ -223,9 +223,9 @@ def candle_capture_sample(db, binding, *, at):
     latest = confirmed_atr(db, page, bar, current_start)
     reference = latest["bar"]
     from .candle_capture import levels
-
+    from .entry_signal import capture_offset_sample
     prices = levels(reference, latest["atr"])
-    return {"source": "candle_capture_v1", "observed_at": sample["observed_at"],
+    return {**capture_offset_sample(db, binding, latest, at), "source": "candle_capture_v1", "observed_at": sample["observed_at"],
             "quote": str(sample["value"]), "epoch": live["connection_epoch"],
             "mode": sample["observation_mode"], "timeframe": binding.timeframe,
             "calendar": binding.calendar, "reference_start": reference["start"],

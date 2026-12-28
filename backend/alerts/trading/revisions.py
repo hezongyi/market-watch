@@ -233,7 +233,7 @@ def completed_legacy(db, source, candidate):
     return completed
 
 
-def check_action(acct, at, anchor, order, step, remaining, completed, check, result, *, db=None):
+def check_action(acct, at, anchor, order, step, remaining, completed, check, result, *, db=None, position_id=None):
     from . import managed_exit
     rule = contract(acct, step.intent)
     preserve = False
@@ -250,7 +250,7 @@ def check_action(acct, at, anchor, order, step, remaining, completed, check, res
         return remaining
     if step.condition.kind == "protection_v1":
         from .protection import review
-        review(db, acct, step, anchor, order, rule, at, check)
+        review(db, acct, step, anchor, order, rule, at, check, position_id=position_id)
         return remaining
     if step.condition.kind == "trail_after_r":
         stop = anchor.get("risk_sl", anchor["sl"])
@@ -340,6 +340,17 @@ def review(db, acct, plan):
     if candidate.split_entry:
         result["issues"] = ["SPLIT_ENTRY_REQUIRES_PREPARATION"]
         return result
+    from .entry_preparation import check_stop_account, rule_format
+    try:
+        from .managed_exit import verify_plan_trends
+        check_stop_account(acct, candidate)
+        verify_plan_trends(db, acct, candidate, at)
+        if minimum := rule_format(candidate):
+            from .workflow_actions import require_capability
+            require_capability(db, minimum=minimum)
+    except CapabilityError as err:
+        issues.append(err.code)
+        return result
     if candidate.external or candidate.positions:
         from .handoff import review_batch
         return review_batch(db, acct, plan, candidate, at, result)
@@ -392,6 +403,13 @@ def review(db, acct, plan):
                 check.update(level_details(anchor, step))
             else:
                 check.update(label="券商止盈", tp=step.intent.tp, current_tp=order["tp"], lots=order["lots"])
+            from .protection import settled_once
+            if outcome := settled_once(db, acct, step, pos.id if pos else None):
+                if outcome["state"] != "completed":
+                    fail("RULE_CONSUMED", "原一次保护已拒绝或过期，请移除或重新设置条件")
+                completed.add(step.id)
+                check.update(**outcome)
+                continue
             run = db.scalar(select(m.RuleRun).where(m.RuleRun.account_id == acct.id,
                 m.RuleRun.rule_id == step.rule_id, m.RuleRun.plan_id == plan.id))
             if run or step.id in inherited:
@@ -408,7 +426,8 @@ def review(db, acct, plan):
                 amounts = quantities(remaining, step.portions, contract(acct,step.intent))
                 check.update(state="waiting", lots=str(amounts[0]), schedule=[str(v) for v in amounts])
                 continue
-            remaining = check_action(acct, at, anchor, order, step, remaining, completed, check, result, db=db)
+            remaining = check_action(acct, at, anchor, order, step, remaining, completed, check, result,
+                                     db=db, position_id=pos.id if pos else None)
     except CapabilityError as err:
         issues.append(err.code)
         return result
@@ -436,6 +455,11 @@ def apply(db, acct, plan, q):
     from .references import check_approval
     check_approval(db, revision.spec)
     spec = PlanSpec.model_validate(revision.spec)
+    from .entry_preparation import check_stop_account, rule_format
+    check_stop_account(acct,spec)
+    if minimum := rule_format(spec):
+        from .workflow_actions import require_format
+        require_format(db, minimum)
     if spec.external or spec.positions:
         from .handoff import accept_batch
         return accept_batch(db, acct, plan, revision, check)
@@ -467,7 +491,7 @@ def apply(db, acct, plan, q):
                         generation=generation, started_at=at))
     db.flush()
     for item in check["steps"]:
-        if item["state"] == "preserved":
+        if item["state"] == "preserved" or (item["state"] == "completed" and not item.get("command_id")):
             db.add(m.ConditionState(plan_id=plan.id, version=plan.version, step_id=item["step_id"],
                 evidence={"consumed": True, "confirmed": True, "reason": "ALREADY_PROTECTED", "stop": order["sl"]}))
         if not item.get("command_id"):
@@ -486,11 +510,6 @@ def apply(db, acct, plan, q):
                 version=plan.version, command_id=item["command_id"], evidence=evidence))
     from .protection import inherit_progress
     inherit_progress(db, plan, spec, (plan.id, plan.approved_version))
-    from .entry_preparation import check_stop_account, uses_stop
-    check_stop_account(acct,spec)
-    if uses_stop(spec):
-        from .workflow_actions import require_format
-        require_format(db,8)
     revision.approved_at = at
     plan.approved_version = plan.version
     from .workflow_actions import advance_if_tracked
@@ -706,6 +725,8 @@ def rule_details(plan, spec, commands, conditions, owned, snapshot, review, clos
             modification = by_id.get(trail.get("command_id"))
             if modification:
                 trail["state"] = modification.state
+                if modification.state == "accepted" and (modification.result or {}).get("waiting_guard"):
+                    trail.update(state="waiting", reason=modification.result["waiting_guard"])
                 if modification.state == "succeeded":
                     result = modification.result or {}
                     broker = result.get("order")
@@ -720,8 +741,12 @@ def rule_details(plan, spec, commands, conditions, owned, snapshot, review, clos
                     trail["state"] = "confirmed" if live or (flat and verified) else "unverified"
                     if flat and verified:
                         state = "completed"
-                if trail["state"] in {"rejected", "expired", "unknown", "unverified"}:
-                    state = trail["state"]
+            if trail["state"] in {"rejected", "expired", "unknown", "unverified"}:
+                state = trail["state"]
+            trigger = step.condition.managed_exit
+            if (trigger and trigger.protection and trigger.protection.once_at
+                    and trail["state"] in {"confirmed","preserved"}):
+                state = "completed"
             fields["trail"] = trail
         if fact.get("targets"):
             fields["targets"] = fact["targets"]

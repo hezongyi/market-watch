@@ -175,6 +175,9 @@ def next_action(plan, spec, state, commands, conditions):
         if signal.get("basis") in {"trend", "sma20_v1"}:
             comparison = "上穿" if signal["direction"] == "above" else "下穿"
             target = "趋势线" if signal["basis"] == "trend" else "SMA20"
+            if signal.get("multiplier"):
+                target += (" + " if signal["direction"] == "above" else " − ") + (
+                    f"{signal['multiplier']} × ATR{signal.get('offset_atr_period') or 14}")
         return {"next": f"等待 {signal['timeframe']} 收盘{comparison} {target} 后市价{action}",
                 "next_at": min(period(now_ms(), signal["timeframe"], signal["calendar"])[1], cutoff)}
     if (first and first.get("module") == "entry"
@@ -221,7 +224,9 @@ def next_action(plan, spec, state, commands, conditions):
                 if frozen:
                     return {"next": "收盘突破已确认，等待市价执行", "next_at": frozen["execution_deadline"]}
                 action = "上破前高后买入" if first["intent"]["order_type"] == "buy_stop" else "下破前低后卖出"
-                return {"next": f"等待 {capture['timeframe']} 收盘{action} · 含 0.3 ATR",
+                opt = capture.get("entry_offset_v1") or dict(enabled=True, multiplier="0.3",period=14)
+                label = f"含 {opt['multiplier']} ATR{opt['period']}" if opt["enabled"] else "无偏移"
+                return {"next": f"等待 {capture['timeframe']} 收盘{action} · {label}",
                         "next_at": min(period(now_ms(), capture["timeframe"], capture["calendar"])[1], cutoff)}
             if state.get("triggered"):
                 return {"next": "核对补入条件"}

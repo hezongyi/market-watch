@@ -618,7 +618,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
               if (result.id === plan.id) backFromPlan();
               else pushPlan(result.id, "main", undefined, result, true);
             }} />;
-        return <TradingPlanSheet instruments={account.snapshot.instruments} key={planCacheKey(account.id, plan.id)} session={session} cached={!!cached || !detail.fresh}
+        return <TradingPlanSheet account={account} demo={account.identity.environment==="demo"} instruments={account.snapshot.instruments} key={planCacheKey(account.id, plan.id)} session={session} cached={!!cached || !detail.fresh}
           online={online} page={route.page} params={routeParams} footer={footer}
           replay={replayRecords.current.get(location.state?.replayKey)}
           holdingExpansion={expandedHoldings.current} holdingKey={location.key}

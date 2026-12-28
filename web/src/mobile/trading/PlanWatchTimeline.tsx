@@ -3,7 +3,7 @@ import { displayLocalTime, displayOffset, displayTime } from "../displayTime";
 import { displayDecimal, price } from "./format";
 import { Button } from "../components/ui/button";
 import { ruleAction, ruleCondition, ruleQuery, waitingRules } from "./PlanOverview";
-import { actions, eventLabels, phases, type Plan, type RuleFact, type Step, type TradingEvent } from "./trading";
+import { actions, eventLabels, phases, type Command, type Plan, type RuleFact, type Step, type TradingEvent } from "./trading";
 
 const controls: Record<string, string> = {
   activate: "已启用值守", pause_entries: "入场已暂停", stop_management: "管理已停止",
@@ -32,11 +32,19 @@ function scaleLabel(event: TradingEvent) {
   return scaleReasons[reason] || scaleStates[status];
 }
 
+function waitingGuardSnapshot(plan: Plan, cmd: Command) {
+  return cmd.state === "succeeded" && cmd.payload.action === "modify" &&
+    !cmd.result?.snapshot_confirmed_at && plan.timeline?.some(e =>
+      e.command_id === cmd.id && e.kind === "trail_triggered" && e.payload.once_at);
+}
+
 function eventLabel(event: TradingEvent, plan: Plan) {
   if (event.kind === "scale_updated") return scaleLabel(event) || "加仓状态更新";
   const control = event.kind === "plan_control" && controls[String(event.payload?.control)];
   const command = event.command_id && plan.commands.find(c => c.id === event.command_id);
   const action = command && actions[command.payload.action];
+  if (event.kind === "command_succeeded" && command && waitingGuardSnapshot(plan, command))
+    return "终端已回执，等待券商快照";
   return (control || eventLabels[event.kind] || event.kind) + (action ? " · " + action : "");
 }
 
@@ -66,12 +74,16 @@ function protectionFacts(plan:Plan, event:TradingEvent) {
   const evidence = saved ?? (rows?.length === 1 ? rows[0].evidence : undefined);
   const bar=evidence?.breakout_bar;
   const confirmed=bar?.source_confirmed===true;
-  const high=confirmed&&bar.high!=null?String(bar.high):missing;
+  const side=event.payload.side??step?.intent.order_type?.split("_")[0];
+  const knownSide=side==="buy" || side==="sell";
+  const buy=side==="buy";
+  const value=buy?bar?.low:bar?.high;
+  const level=knownSide ? (buy?"柱低 ":"柱高 ")+(confirmed&&value!=null?String(value):missing) : "取价方向 "+missing;
   const period=confirmed&&bar.start!=null&&bar.end!=null?displayTime(bar.start,true)+" 至 "+displayTime(bar.end,true):missing;
   const atr=confirmed ? evidence?.breakout_atr : undefined;
-  const items=["成交柱 "+period, "柱高 "+high+" · ATR14 "+(atr??missing)];
-  if ((saved || step?.intent.order_type?.startsWith("sell")) && confirmed && atr && evidence?.protection_sl)
-    items.push("柱高 + 0.3 × ATR14，按最小报价单位向上取整至 "+price(evidence.protection_sl));
+  const items=["成交柱 "+period, level+" · ATR14 "+(atr??missing)];
+  if (knownSide && confirmed && value!=null && atr && evidence?.protection_sl)
+    items.push((buy?"柱低 − 0.3 × ATR14，按最小报价单位向下取整至 ":"柱高 + 0.3 × ATR14，按最小报价单位向上取整至 ")+price(evidence.protection_sl));
   if(evidence?.protection_revision!=null)items.push("保护行情修订 "+evidence.protection_revision);
   return items;
 }
@@ -79,6 +91,34 @@ function protectionFacts(plan:Plan, event:TradingEvent) {
 function decision(e:TradingEvent, plan:Plan, detail=false){
   const p=e.payload??{};
   const facts:string[]=[];
+  const buffer=p.entry_buffer as {side:string;base:string;threshold:string;enabled:boolean;multiplier?:string;period?:number;atr?:string;reference_end:number}|undefined;
+  if(buffer){
+    facts.push(`参考柱 ${displayTime(buffer.reference_end,true)} · ${buffer.side==="buy"?"高":"低"} ${buffer.base}`);
+    facts.push((buffer.enabled?`${buffer.multiplier} × ATR${buffer.period}（${buffer.atr}）`:"无偏移")+" · 门槛 "+buffer.threshold);
+  }
+  if(e.kind==="market_close_checked"&&p.outcome)
+    facts.push(({no_cross:"收盘未越过门槛",hit:"收盘已越过门槛",missed:"已错过执行窗口"} as Record<string,string>)[String(p.outcome)]??"已检查");
+  if(e.kind==="guard_revalidated")
+    facts.push("已确认止损 "+p.current_sl+" · 待收紧至 "+p.target_sl);
+  if(e.kind==="protection_waiting")
+    facts.push("尚未派发，原窗口内继续核对，不延长至下一根 K 线。");
+  if(e.kind==="protection_missed")
+    facts.push("本次已超过执行期限，未改止损。请核对持仓，其他规则继续值守。");
+  if(["trail_preserved","trail_triggered","protection_frozen","protection_missed"].includes(e.kind) && (p.bar_end || p.once_at)){
+    const time=(v:unknown)=>typeof v==="number" ? displayTime(v,true) : "当时未记录";
+    if(p.once_at)facts.push(`成交后第 ${p.once_at} 次收盘 · ${time(p.observed_at)} · 最晚 ${time(p.execution_deadline)}`);
+    if(p.bar_end){
+      const level=p.side==="buy" ? "柱低 "+(p.low??"当时未记录") :
+        p.side==="sell" ? "柱高 "+(p.high??"当时未记录") : "取价方向当时未记录";
+      facts.push([p.timeframe,"参考柱 "+time(p.bar_end),level].filter(Boolean).join(" · "));
+      if(p.atr)facts.push(p.atr_multiplier&&p.atr_period?`${p.atr_multiplier} × ATR${p.atr_period}（${p.atr}）`:"ATR "+p.atr+" · 参数当时未记录");
+      else if(p.atr_multiplier===null)facts.push("无 ATR 缓冲");
+    }
+    facts.push("原止损 "+(p.previous_sl??"当时未记录")+" · 候选 "+(p.stop??"当时未记录"));
+    if(e.kind==="trail_preserved")facts.push("候选价未改善保护，保留原止损"+(p.once_at?"，本次检查已结束":""));
+    const cmd=e.command_id&&plan.commands.find(item=>item.id===e.command_id);
+    if(cmd)facts.push(waitingGuardSnapshot(plan,cmd)?"终端已回执，等待券商快照":phases[cmd.state]??"等待核实回执");
+  }
   if(e.kind.startsWith("opening_")){
     if(Array.isArray(p.checks))facts.push(p.checks.length?"等待核验 · "+p.checks.join("、"):"预检通过，派发前再次核验");
     if(typeof p.expected==="number")facts.push("预计开市 "+displayTime(p.expected,true));
@@ -138,7 +178,7 @@ function decision(e:TradingEvent, plan:Plan, detail=false){
   return facts;
 }
 
-const warnings = new Set(["command_unknown", "command_rejected", "management_blocked", "protection_changed", "capture_protection_noop"]);
+const warnings = new Set(["protection_missed", "command_unknown", "command_rejected", "management_blocked", "protection_changed", "capture_protection_noop"]);
 
 type PendingGroup = { rules: RuleFact[]; step?: Step };
 
@@ -181,6 +221,11 @@ function groupAction(group: PendingGroup, plan: Plan): string {
 
 function checkSummary(plan: Plan): string | undefined {
   const status = plan.supervision?.status;
+  const entry = plan.approved_spec?.steps[0];
+  const state = plan.conditions?.find(c=>c.version===plan.approved_version && c.step_id===entry?.id)?.evidence;
+  if (entry?.condition?.signal && state?.next_check && !state.frozen_trigger &&
+      (status==="watching" || status==="waiting") && !plan.commands.some(c=>c.version===plan.approved_version && c.step_id===entry.id))
+    return (state.input_waiting?"下次重试 ":"下次评估 ")+displayLocalTime(state.next_check);
   if (status === "watching" || status === "waiting")
     return "持续监控，行情或计划事件到达后检查";
   if (status === "interrupted") return "值守恢复后继续检查";
@@ -273,7 +318,7 @@ export function PlanEventDetail({ plan, params, openPlan }: { plan: Plan; params
     </section>
     {command && <section className="plan-detail-card">
       <h3>原指令与回执</h3>
-      <p>{actions[command.payload.action]} · {phases[command.state] ?? command.state}</p>
+      <p>{actions[command.payload.action]} · {waitingGuardSnapshot(plan,command)?"等待券商快照":phases[command.state] ?? command.state}</p>
       {command.state === "unknown" && <p>等待按原指令核对，切勿重复提交。</p>}
       <p className="trading-hash">{command.id}</p>
       <dl className="mobile-facts">

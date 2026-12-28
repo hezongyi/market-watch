@@ -75,7 +75,7 @@ def bind(db, acct, body):
             data["stop_source"] = source.model_dump(exclude_none=True)
 
 
-def forming(db, source, start, end, at, signal_at, sample):
+def forming(db, source, start, end, at, signal_at, sample, *, illustration=False):
     """Read the whole observed bucket. At a different timeframe's close, cut at t exactly."""
     if signal_at and signal_at > start:
         # Don't include the first tick of the minute after the signal.
@@ -114,6 +114,18 @@ def forming(db, source, start, end, at, signal_at, sample):
         now=at,
     )
     bar = next((b for b in page["bars"] if b["start"] == start and b["end"] == end), None)
+    # Some MT4 feeds publish closed M1 and a fresh bid, without provisional M1.
+    # This estimate must never supply an executable or frozen stop.
+    if (illustration and bar and bar.get("source_confirmed") is True
+            and not bar.get("session_conflict") and (bar.get("observed_minutes") or 0) > 0
+            and start <= sample["observed_at"] <= at < end
+            and start <= sample.get("source_time", sample["observed_at"]) <= at):
+        bid = D(sample["value"])
+        # Keep the preview candle and the illustrated stop on the same sample.
+        return dict(start=start, end=end, open=bar.get("open"), close=str(bid),
+                    high=str(max(D(bar["high"]), bid)),
+                    low=str(min(D(bar["low"]), bid)), observed_at=sample["observed_at"],
+                    input_revision=page["input_revision"])
     if not bar or not bar["display_coverage_complete"] or bar["session_conflict"]:
         fail("ANALYSIS_INPUT_PENDING", "等待当前 K 线从开盘至今的完整观测")
     observations = [o for seg in bar["segments"] for o in seg["provisional_minutes"]]
@@ -174,7 +186,7 @@ def forming(db, source, start, end, at, signal_at, sample):
     )
 
 
-def resolve(db, acct, symbol, side, rule, policy, bound, at, *, signal_at=None, preview=False):
+def resolve(db, acct, symbol, side, rule, policy, bound, at, *, signal_at=None, preview=False, illustration=False):
     from ..composite_quotes import sampled_observation
     from .protection import reference
 
@@ -223,6 +235,7 @@ def resolve(db, acct, symbol, side, rule, policy, bound, at, *, signal_at=None, 
         sample and sample["observed_at"],
         sample and sample.get("epoch"),
         preview,
+        illustration,
     )
     cache = db.info.setdefault("initial_stop_samples", {})
     hit = cache.get(key)
@@ -243,7 +256,11 @@ def resolve(db, acct, symbol, side, rule, policy, bound, at, *, signal_at=None, 
             bars = [b for b in closed["bars"] if b["end"] <= start]
             if len(bars) < max(1, policy.shift):
                 fail("ANALYSIS_INPUT_PENDING", "等待已确认参考柱")
-            bar, latest = reference(db, source, bars, max(0, policy.shift - 1), start)
+            if illustration and policy.timeframe in {"H1", "H4", "D1"}:
+                from .managed_exit import review_reference
+                bar, latest = review_reference(db, source, bars, max(0, policy.shift - 1), start)
+            else:
+                bar, latest = reference(db, source, bars, max(0, policy.shift - 1), start)
             if D(policy.atr_multiple):
                 atr = inputs.candle_capture_bar(
                     db, source, latest["start"], at=at, atr_period=policy.atr_period
@@ -266,7 +283,7 @@ def resolve(db, acct, symbol, side, rule, policy, bound, at, *, signal_at=None, 
                 )
         if not policy.shift:
             try:
-                evidence.update(forming(db, source, start, end, at, signal_at, sample))
+                evidence.update(forming(db, source, start, end, at, signal_at, sample, illustration=illustration))
             except ValueError as exc:
                 fail("ANALYSIS_INPUT_PENDING", str(exc))
         if len(cache) > 128:
@@ -319,7 +336,7 @@ def display_stop(db, acct, symbol, side, rule, policy, bound, at):
     from .broker_sessions import status
 
     try:
-        return resolve(db, acct, symbol, side, rule, policy, bound, at, preview=True)
+        return resolve(db, acct, symbol, side, rule, policy, bound, at, preview=True, illustration=True)
     except CapabilityError as error:
         if (
             error.code != "ANALYSIS_INPUT_PENDING"

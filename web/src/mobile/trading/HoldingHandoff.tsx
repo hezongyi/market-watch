@@ -206,7 +206,8 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
     return [rule.portions && selected.length>1 && !rule.group?{...rule,group:true}:rule];
   });
   const needsRisk=(rule:Rule)=>rule.managed_kind==="drawdown_r" || rule.unit==="r" || rule.action==="trail" || rule.managed_exit?.below_r!=null;
-  const ruleContext={symbol:first?.symbol,side:first?.order_type,currency:account.identity.currency,
+  const ruleContext={accountId:account.id,tick:account.snapshot?.instruments?.find(x=>x.symbol===first?.symbol)?.tick_size,
+    demo:account.identity.environment==="demo",guardFrame:"H4",symbol:first?.symbol,side:first?.order_type,currency:account.identity.currency,
     indicators:first ? account.stop_indicators?.[first.symbol]:undefined,
     source:first ? account.exit_sources?.[first.symbol] : undefined,
     lotStep:account.snapshot?.instruments?.find(x=>x.symbol===first?.symbol)?.lot_step,

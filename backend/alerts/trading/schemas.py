@@ -242,7 +242,23 @@ class CompositeATR(Input):
     input_policy: Literal["observed_valid_bars_v1"] = "observed_valid_bars_v1"
 
 
+class CaptureOffset(Input):
+    enabled: bool = Field(strict=True)
+    period: int | None = Field(default=None, ge=2, le=200, strict=True, exclude_if=lambda v:v is None)
+    multiplier: Price | None = Field(default=None, exclude_if=lambda v:v is None)
+
+    @model_validator(mode="after")
+    def complete(self):
+        if self.enabled:
+            if not self.period or not self.multiplier or Decimal(self.multiplier) <= 0:
+                raise ValueError("回撤入场需要有效的 ATR 周期和正倍数")
+        elif self.model_fields_set != {"enabled"}:
+            raise ValueError("关闭偏移后不能提交额外参数")
+        return self
+
+
 class CandleCapture(Input):
+    entry_offset_v1: CaptureOffset | None = Field(default=None, exclude_if=lambda v:v is None)
     trigger: Literal["intrabar", "close"] = "intrabar"
     protect_fill: bool = Field(default=False, strict=True)
     composite_id: Identifier
@@ -257,6 +273,11 @@ class CandleCapture(Input):
 
     @model_validator(mode="after")
     def bounded_chase(self):
+        opt = self.entry_offset_v1
+        if opt and self.composite_id.startswith("mt4-btc:"):
+            raise ValueError("当前来源仅支持原回撤参数")
+        if opt and opt.enabled and self.timeframe=="M1" and opt.period!=14:
+            raise ValueError("模拟 M1 只支持 ATR14")
         if Decimal(self.max_chase_atr) <= 0:
             raise ValueError("A positive maximum chase distance in ATR units is required")
         return self
@@ -371,11 +392,25 @@ class Boundary(Input):
         return self
 
 
+class OnceCandleSource(ExitCandleSource):
+    timeframe: Literal["M1","H1"]
+
+
 class ManagedExitTrigger(Input):
     drawdown_r: Price | None = Field(default=None, exclude_if=lambda v:v is None)
     boundary: Boundary | None = Field(default=None, exclude_if=lambda v:v is None)
     protection: StopProtection | None = Field(default=None, exclude_if=lambda v: v is None)
-    candle: ExitCandleSource | None = None
+    candle: ExitCandleSource | OnceCandleSource | None = None
+
+    @model_validator(mode="after")
+    def short_once_only(self):
+        if isinstance(self.candle, OnceCandleSource):
+            policy = self.protection
+            if (not policy or policy.mode != "candle" or not policy.once_at
+                    or self.candle.timeframe=="M1" and policy.atr_period not in (None,14)):
+                raise ValueError("短周期仅支持 K 线一次保护，模拟 M1 只支持 ATR14")
+        return self
+
     execute_at: int | None = Field(default=None, gt=0)
     after_bars: int | None = Field(default=None, ge=1, le=120)
     below_r: Price | None = None
@@ -455,10 +490,10 @@ class PriceSignal(Input):
                 raise ValueError("ATR period requires a price offset")
             if self.offset_atr_period != 14 and (self.timeframe == "M1" or self.composite_id.startswith("mt4-btc:")):
                 raise ValueError("该行情组合目前只支持 ATR14")
-        if self.reference and self.multiplier is None:
+        if self.reference and (self.multiplier is None or self.basis != "price"):
             raise ValueError("Only ATR offsets allow a frozen reference")
-        if (self.basis == "price") != (self.base is not None) or (self.basis != "price" and self.multiplier):
-            raise ValueError("Only fixed prices allow a base and ATR offset")
+        if (self.basis == "price") != (self.base is not None) or (self.basis == "sma20_v1" and self.multiplier):
+            raise ValueError("Invalid base or ATR offset for this entry mode")
         if (self.basis == "trend") != bool(self.points) or (self.points and (len(self.points) != 2
                 or self.points[0].start >= self.points[1].start or any(Decimal(p.price) <= 0 for p in self.points))):
             raise ValueError("Expected two ordered trend anchors")
@@ -836,11 +871,22 @@ def check_editor_shapes(draft):
                        "sl_policy sizing entry_policy position_step")
             draft_scalars(step["intent"])
             draft_keys(step.get("condition"), "kind source threshold scale exit_shape protection_shape entry_shape")
+            guard = step["condition"].get("protection_shape")
+            if guard is not None:
+                draft_keys(guard, "timeframe protection boundary")
+                draft_scalars(guard, ("protection", "boundary"))
+                if "protection" in guard:
+                    StopProtection.model_validate(guard["protection"])
+                if "boundary" in guard:
+                    draft_keys(guard["boundary"], "basis direction confirmation retest_bars stop target price")
+                    draft_scalars(guard["boundary"])
             shape = step["condition"].get("entry_shape")
             if shape is not None:
                 draft_keys(shape, "basis direction timeframe multiplier offset_atr_period max_chase_atr "
-                           "window_minutes trigger protect_fill")
-                draft_scalars(shape)
+                           "window_minutes trigger protect_fill entry_offset_v1")
+                if "entry_offset_v1" in shape:
+                    CaptureOffset.model_validate(shape["entry_offset_v1"])
+                draft_scalars({k:v for k,v in shape.items() if k!="entry_offset_v1"})
 
 
 class StopDraft(Input):
@@ -854,6 +900,9 @@ class StopDraft(Input):
 
 
 class EntryDraft(Input):
+    captureOffset: bool = True
+    capturePeriod: str = Field(default="14", pattern=r"^[0-9]{0,3}$")
+    captureMultiple: str = Field(default="0.3", max_length=29, pattern=r"^[0-9]*[.]?[0-9]*$")
     capture_fixed: bool | None = Field(default=None, exclude_if=lambda v:v is None)
     symbol: Identifier
     side: Literal["buy", "sell"]
@@ -1009,7 +1058,7 @@ class PlanSpec(Input):
                     or self.positions or self.external or self.attached or not self.entry_deadline
                     or step.module != "entry" or step.after or step.intent.action != "open"
                     or step.intent.order_type not in {"buy", "sell", "buy_stop", "sell_stop"}
-                    or (step.intent.order_type.endswith("_stop") and (not signal.multiplier
+                    or (step.intent.order_type.endswith("_stop") and (signal.basis != "price" or not signal.multiplier
                         or (signal.direction == "above") != (step.intent.order_type == "buy_stop")))):
                 raise ValueError("Invalid supervised price entry")
         if self.split_entry:
@@ -1190,7 +1239,7 @@ class PlanSpec(Input):
                             or step.after or step.trigger or step.targets or step.intent.action != "open"
                             or step.intent.tp is not None or step.intent.position_step):
                         raise ValueError("Expected an independent capture entry")
-                elif (step.condition.capture.trigger != "intrabar" or step.condition.capture.protect_fill
+                elif (step.condition.capture.entry_offset_v1 or step.condition.capture.trigger != "intrabar" or step.condition.capture.protect_fill
                         or step.after or step.intent.tp is not None or step.intent.action != "open" or step.intent.entry_policy != "candle_capture_v1" or
                         step.intent.order_type != "sell_stop" or step.intent.position_step):
                     raise ValueError("Candle capture requires one standalone dynamic short entry")
@@ -1311,6 +1360,20 @@ class StopPreview(AccountQuery):
     revision_id: Identifier
     side: Literal["buy","sell"]
     initial_stop_v1: CandleInitialStopV1
+
+
+class TrendPreview(AccountQuery):
+    symbol: Identifier
+    module: Literal["entry", "protection", "add", "exit"]
+    composite_id: Identifier
+    revision_id: Identifier
+    calendar: Literal["utc0", "ny17"]
+    timeframe: Literal["M1", "H1", "H4", "D1"]
+    tick: Price
+    points: list[ExitLinePoint] = Field(min_length=2, max_length=2)
+    ohlc: list[tuple[Price, Price, Price, Price]] = Field(min_length=2, max_length=2)
+    latest: int = Field(ge=0, strict=True)
+    count: int = Field(ge=2, strict=True)
 
 
 class OffsetPreview(AccountQuery):

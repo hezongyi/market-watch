@@ -1,0 +1,294 @@
+.mobile-controls .mobile-full-page:has(.entry-view) > .mobile-drawer-header {
+  min-height: 48px;
+  padding-block: 2px;
+  gap: 4px;
+}
+.mobile-controls .entry-chart-help {
+  margin-left: auto;
+  min-height: 44px;
+  min-width: 44px;
+  background: none;
+  color: var(--text);
+}
+.entry-chart-help svg {
+  width: 20px;
+  height: 20px;
+}
+.entry-help-sheet p {
+  line-height: 1.65;
+  color: var(--muted);
+}
+.entry-help-sheet a {
+  color: var(--accent);
+}
+.mobile-controls .entry-view {
+  gap: 0;
+}
+.entry-frames,
+.entry-all-frames,
+.entry-levels {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: center;
+}
+.entry-frames {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  border-bottom: 1px solid var(--line);
+}
+.mobile-controls .entry-all-frames button {
+  height: 44px;
+}
+.mobile-controls .entry-all-frames button[aria-pressed="true"] {
+  background: var(--selected);
+  color: var(--accent);
+}
+.entry-frames button[aria-pressed="true"]::after {
+  position: absolute;
+  content: "";
+  bottom: 0;
+  left: 26%;
+  right: 26%;
+  height: 3px;
+  border-radius: 4px;
+  background: currentColor;
+}
+.entry-view .trade-meta {
+  font-size: min(0.9rem, 3.5vw);
+  padding: 6px 2px 1px;
+}
+.mobile-controls .entry-view .trade-ohlc {
+  background: none;
+  padding: 0 0 5px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.mobile-controls .entry-view .trade-ohlc button {
+  font-size: min(1rem, 3.85vw);
+  gap: 0;
+  line-height:1.45;
+}
+.entry-view .trade-ohlc span {
+  font-size: min(0.86rem, 3.6vw);
+}
+.mobile-controls .entry-view .trade-tools {
+  border: none;
+  justify-content: space-around;
+  padding-block: 4px;
+}
+.entry-view .trade-tools button[aria-label="十字线"] {
+  order: -1;
+}
+.entry-view .trade-plot {
+  border-radius: 14px;
+}
+.entry-view .trade-canvas > div {
+  pointer-events: none;
+}
+.entry-view .trade-canvas[data-price][data-inview="true"]::before {
+  content: "";
+  position: absolute;
+  z-index: 3;
+  left: var(--cursor-x);
+  top: var(--cursor-y);
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--bg);
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: var(--accent);
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 18%, transparent);
+  pointer-events: none;
+}
+.entry-view .trade-canvas[data-inview="false"]::after {
+  display: none;
+}
+.mobile-controls .entry-view .entry-auto,
+.mobile-controls .entry-view .trade-hidden {
+  position: absolute;
+  top: 0;
+  z-index: 4;
+  padding: 0 8px;
+  font-size: min(0.9rem, 3.6vw);
+  background: var(--selected);
+  color: var(--accent);
+}
+.mobile-controls .entry-view .entry-auto {
+  left: 0;
+}
+.mobile-controls .entry-view .trade-hidden {
+  left: auto;
+  right: 0;
+  max-width: 78%;
+}
+.mobile-controls .entry-view .trade-bottom {
+  position: relative;
+  height: max(114px, 6rem);
+  min-height: 0;
+  flex: none;
+  gap: 5px;
+  padding: 6px;
+  justify-content: space-evenly;
+}
+.entry-view .trade-bottom > [role="status"] {
+  position: absolute;
+  bottom: calc(100% + 62px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 94%;
+  z-index: 6;
+  pointer-events: none;
+  background: var(--text);
+  color: var(--bg);
+  padding: 5px 10px;
+  border-radius: 12px;
+  font-size: min(0.92rem, 3.6vw);
+}
+.mobile-controls .entry-view .entry-levels button {
+  flex-direction: column;
+  min-width: 0;
+  gap: 3px;
+  opacity: 1;
+  font-size: min(1.16rem, 4.4vw);
+}
+.entry-levels span {
+  font-size: min(0.9rem, 3.5vw);
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+}
+.entry-view .trade-info {
+  font-size: min(0.9rem, 3.45vw);
+  border-top: 1px solid var(--line);
+  min-height: 35px;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+.mobile-controls .entry-view .trade-info button {
+  min-height: 40px;
+  color: var(--accent);
+}
+.mobile-controls .entry-view .trade-actions button {
+  font-size: min(0.96rem, 3.8vw);
+  padding: 2px;
+}
+.entry-view .trade-price output {
+  font-size: min(1.2rem, 4.6vw);
+}
+.entry-view .trade-price small {
+  font-size: min(0.82rem, 3.3vw);
+  font-weight: 400;
+  display: block;
+  color: var(--muted);
+}
+@media (max-height: 700px) {
+  .mobile-controls .entry-view .trade-tools {
+    padding: 0;
+  }
+  .mobile-controls .entry-view .trade-bottom {
+    height: 108px;
+  }
+}
+.mobile-controls .entry-view .entry-frames button[data-slot="button"] {
+  position: relative;
+  font-size: min(1.02rem, 4.5vw);
+  color: var(--muted);
+  font-weight: 550;
+}
+.mobile-controls .entry-view .entry-frames button[data-slot][aria-pressed="true"] {
+  background: transparent;
+  color: var(--accent);
+}
+.mobile-controls .mobile-full-page .entry-chart-help[data-slot="button"] {
+  border: 0;
+  box-shadow: none;
+  background: none;
+}
+.entry-side {
+  font-size: min(0.92rem, 3.7vw);
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--down);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  border-radius: 6px;
+  padding: 2px 6px;
+}
+.entry-side[data-side="buy"] {
+  color: var(--up);
+}
+.entry-view[data-readonly] .trade-canvas {
+  filter: grayscale(1);
+  opacity: 0.6;
+}
+.mobile-controls .entry-view .trade-hidden[data-bottom="true"] {
+  top: auto;
+  bottom: 24px;
+}
+.mobile-controls .entry-view .trade-hidden {
+  font-size: min(0.85rem, 3.2vw);
+  min-height: 34px;
+}
+.mobile-controls .entry-view .trade-actions .entry-auto-stop {
+  background: var(--surface2);
+  color: var(--muted);
+  opacity: 1;
+}
+.entry-view .trade-actions [data-field="target"] {
+  order: -1;
+}
+.mobile-controls .mobile-full-page:has(.entry-view) > .mobile-drawer-header h2 {
+  font-size: min(1.29rem, 5.4vw);
+  white-space: nowrap;
+}
+.mobile-controls .mobile-full-page:has(.entry-view) .trade-edit {
+  font-size: min(0.98rem, 3.6vw);
+}
+/* Both the backdrop and its viewport must sit above the level-65 full chart. */
+[data-slot="drawer-portal"]:has(.entry-help-sheet, .entry-all-frames)
+  > :is([data-slot="drawer-overlay"], [data-slot="drawer-viewport"]) {
+  z-index: 66;
+}
+
+@media (orientation: landscape) and (min-width: 568px) and (max-height: 540px) {
+  .mobile-controls .entry-view {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(260px, 42%, 315px);
+    grid-template-rows: auto auto 1fr auto auto;
+    column-gap: 8px;
+    height: 100%;
+  }
+  .entry-view .entry-frames {
+    grid-area: 1 / 1 / 2 / 2;
+  }
+  .entry-view .trade-plot {
+    grid-area: 2 / 1 / 6 / 2;
+    min-height: 135px;
+  }
+  .entry-view > :is(.trade-meta, .trade-ohlc, .trade-tools, .trade-bottom) {
+    grid-column: 2;
+    min-width: 0;
+  }
+  .entry-view .trade-meta {
+    grid-row: 1;
+    font-size: min(0.9rem, 13px);
+  }
+  .mobile-controls .entry-view .trade-ohlc button,
+  .entry-view .trade-ohlc span,
+  .mobile-controls .entry-view .trade-actions button,
+  .mobile-controls .entry-view .trade-actions span,
+  .entry-view .trade-price small,
+  .entry-view .entry-levels span,
+  .entry-view .trade-info {
+    font-size: min(0.95rem, 13px);
+  }
+  .mobile-controls .entry-view .entry-levels button,
+  .mobile-controls .entry-view .entry-frames button[data-slot="button"],
+  .entry-view .trade-price output {
+    font-size: min(1.1rem, 15px);
+  }
+  .entry-view .trade-tools {
+    grid-row: 4;
+  }
+  .entry-view .trade-bottom {
+    grid-row: 5;
+  }
+}

@@ -9,26 +9,34 @@ export async function readBars(
   candle: CaptureSource & { timeframe: string },
   before: number,
   signal: AbortSignal,
+  count = 512,
 ) {
   const query = new URLSearchParams({
     timeframe: candle.timeframe,
     revision_id: candle.revision_id,
-    count: "512",
+    count: String(count),
     before: String(before),
   });
-  const page = await api<{ bars: Bar[]; composite_id?: string; revision_id?: string }>(
+  const page = await api<{
+    bars: Bar[];
+    composite_id?: string;
+    revision_id?: string;
+    timeframe?: string;
+  }>(
     `/market-data/composites/${encodeURIComponent(candle.composite_id)}/chart?${query}`,
     undefined,
     signal,
   );
   if (
+    (page.timeframe && page.timeframe !== candle.timeframe) ||
     (page.composite_id && page.composite_id !== candle.composite_id) ||
     (page.revision_id && page.revision_id !== candle.revision_id)
   ) {
     throw Error("行情版本已变化，请重新读取");
   }
   return page.bars.filter(
-    (row) => row.source_confirmed && row.time_closed !== false && row.end <= before && row.start < row.end,
+    (row) =>
+      row.source_confirmed && row.time_closed !== false && row.end <= before && row.start < row.end,
   );
 }
 
@@ -46,7 +54,13 @@ export function useEntryBars(
     failed: boolean;
   }>();
   const [attempt, setAttempt] = useState(0);
-  const key = JSON.stringify([source?.composite_id, source?.revision_id, source?.calendar, timeframe, first]);
+  const key = JSON.stringify([
+    source?.composite_id,
+    source?.revision_id,
+    source?.calendar,
+    timeframe,
+    first,
+  ]);
   const id = source?.composite_id,
     revision = source?.revision_id,
     calendar = source?.calendar;
@@ -89,9 +103,11 @@ export function useEntryBars(
       if (controller.signal.aborted) return;
       // On failure keep only an inert thumbnail. Never give it to price picking,
       // the full chart, ATR calculation or risk estimates as fresh bars.
-      setPage(old => ({
-        key, bars, failed,
-        previous: keepPreview && failed && old?.key === key ? old.previous ?? old.bars : undefined,
+      setPage((old) => ({
+        key,
+        bars,
+        failed,
+        previous: keepPreview && failed && old?.key === key ? (old.previous ?? old.bars) : undefined,
       }));
       const last = bars.at(-1);
       const delay = last ? last.end + (last.end - last.start) - Date.now() + 3000 : 0;

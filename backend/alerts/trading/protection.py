@@ -67,8 +67,10 @@ def nth_close(db, acct, source, anchor, count, at):
     from .archive import stamp
     from .monthly import instant, zone
 
-    filled = anchor.get("filled_at_utc") or instant(stamp(anchor.get("open_time") or anchor.get("broker_time")), zone(acct))
-    if filled is None or filled > at:
+    native = stamp(anchor.get("open_time") or anchor.get("broker_time"))
+    converted = instant(native, zone(acct))
+    filled = anchor.get("filled_at_utc") or converted
+    if filled is None or filled > at or (converted is not None and converted != filled):
         fail("FILL_TIME_UNKNOWN", "等待核实实际成交时间")
     periods = list(islice(exits.scheduled_bars(db, source, filled, at), count))
     return periods[-1][1] if len(periods) == count else None
@@ -85,7 +87,11 @@ def reference(db, source, bars, offset, at):
     return window[0], latest
 
 
-def review(db, acct, step, anchor, order, rule, at, check):
+def _event(db, acct, name):
+    return db.scalar(select(m.Event).where(m.Event.account_id == acct.id, m.Event.source_key == name))
+
+
+def review(db, acct, step, anchor, order, rule, at, check, *, position_id=None):
     c = step.condition
     policy = c.managed_exit.protection
     if not c.market:
@@ -94,8 +100,19 @@ def review(db, acct, step, anchor, order, rule, at, check):
         fail("ORIGINAL_R_UNKNOWN","保护需要原始风险")
     check.update(state="waiting", stop=order["sl"], current_tp=order["tp"],
                  protection=policy.model_dump(exclude_none=True))
-    if policy.once_at and nth_close(db, acct, c.managed_exit.candle, anchor, policy.once_at, at):
-        fail("EXIT_WINDOW_MISSED", "指定收盘已过，请选择后续收盘")
+    if policy.once_at:
+        end = nth_close(db, acct, c.managed_exit.candle, anchor, policy.once_at, at)
+        if end:
+            # Only an unchanged rule may carry its original frozen decision forward.
+            identity = digest([step.rule_id, position_id])
+            frozen = _event(db, acct, "protection:" + identity) if position_id and step.rule_id else None
+            fact = frozen.payload if frozen else {}
+            occurrence = digest([identity, "once"])
+            if (fact.get("position_id") != position_id or fact.get("observed_at") != end
+                    or fact.get("occurrence") != occurrence or at >= fact.get("execution_deadline", 0)
+                    or _event(db, acct, "trail:" + occurrence)):
+                fail("EXIT_WINDOW_MISSED", "指定收盘已过，请选择后续收盘")
+            check.update(stop=fact["stop"], execution_deadline=fact["execution_deadline"], observed_at=end)
     if policy.mode == "candle" and policy.start == "immediate":
         return
     quote = level_quote(db, acct, step, None, at)
@@ -107,6 +124,27 @@ def review(db, acct, step, anchor, order, rule, at, check):
             check["stop"] = format(price, "f")
         if hit:
             check["state"] = "preserved" if side(anchor)*(price-Decimal(order["sl"])) <= 0 else "immediate"
+
+
+def mark_missed(db, acct, plan_id, version, step_id, facts, *, command_id=None):
+    """Consume this occurrence only. Never stop independent risk-reducing actions."""
+    from .service import event
+
+    key = (plan_id, version, step_id)
+    row = db.get(m.ConditionState, key)
+    if not row:
+        row = m.ConditionState(plan_id=plan_id, version=version, step_id=step_id, evidence={})
+        db.add(row)
+    reason = "EXIT_WINDOW_MISSED"
+    trail = {**facts, "parent_step": step_id, "state": "expired", "reason": reason}
+    if command_id:
+        trail["command_id"] = command_id
+    row.evidence = {**row.evidence, "consumed": True, "confirmed": False,
+                    "reason": reason, "status": "needs_review", "trail": trail}
+    prefix = "missed:" if command_id else "trail:"
+    event(db, acct, "protection_missed", trail, key=prefix + facts["occurrence"],
+          plan_id=plan_id, command_id=command_id)
+    db.flush()
 
 
 def candidate(db, acct, plan, step, pos, order, rule, identity, at):
@@ -124,14 +162,17 @@ def candidate(db, acct, plan, step, pos, order, rule, identity, at):
     once = bool(policy.once_at or policy.mode in {"lock", "cost"})
     key = "protection:" + identity
     def read(name):
-        return db.scalar(select(m.Event).where(m.Event.account_id == acct.id, m.Event.source_key == name))
+        return _event(db, acct, name)
 
+    if once and read("trail:" + digest([identity, "once"])):
+        return None
     frozen = read(key) if once else None
     if frozen:
-        result = frozen.payload
-        if read("trail:" + result["occurrence"]):
-            return None
+        result = {**frozen.payload, "parent_step": step.id, "ticket": order["ticket"],
+                  "previous_sl": order["sl"], "tp": order["tp"]}
         if at >= result["execution_deadline"]:
+            if policy.once_at:
+                return mark_missed(db, acct, plan.id, plan.approved_version, step.id, result)
             fail("EXIT_WINDOW_MISSED", "一次保护已超过执行期限")
     else:
         start = max(db.get(m.Revision, (plan.id, plan.approved_version)).approved_at,
@@ -185,20 +226,31 @@ def candidate(db, acct, plan, step, pos, order, rule, identity, at):
                 if not end:
                     return None
                 if end <= start or at >= end + 1800000:
-                    fail("EXIT_WINDOW_MISSED", "指定收盘已过")
-            bars = exits.candles(db, source, step.intent.symbol, at, policy.offset + 2)
-            bar, latest = reference(db, source, bars, policy.offset, at)
+                    return mark_missed(db, acct, plan.id, plan.approved_version, step.id, dict(
+                        **facts, **source.model_dump(exclude={"revision_id"}), position_id=pos.id,
+                        occurrence=digest([identity, "once"]), once_at=policy.once_at, offset=policy.offset,
+                        observed_at=end, execution_deadline=end+1800000, ticket=order["ticket"],
+                        previous_sl=order["sl"], tp=order["tp"], side=pos.anchor["order_type"]))
+            # A short disruption can span multiple M1 closes. Read the approved
+            # close, while using the actual clock for readiness and expiry.
+            window = {"before": end} if policy.once_at else {}
+            bars = exits.candles(db, source, step.intent.symbol, at, policy.offset + 2, **window)
+            bar, latest = reference(db, source, bars, policy.offset, end if policy.once_at else at)
             observed = latest["end"]
             if observed <= start or at >= observed + 1800000 or (policy.once_at and end != observed):
                 return None
             args["bar"] = bar
-            facts.update(observed_at=observed, bar_start=bar["start"], bar_end=bar["end"], **source.model_dump())
+            facts.update(observed_at=observed, bar_start=bar["start"], bar_end=bar["end"],
+                         high=str(bar["high"]), low=str(bar["low"]), side=pos.anchor["order_type"],
+                         ticket=order["ticket"], once_at=policy.once_at, offset=policy.offset,
+                         atr_multiplier=policy.atr, **source.model_dump())
             if policy.atr:
                 binding = SimpleNamespace(**c.market.model_dump(), timeframe=source.timeframe)
                 sample = candle_capture_bar(db, binding, bar["start"], at=at, **({"atr_period":policy.atr_period} if policy.atr_period else {}))
                 if sample["bar"]["end"] != bar["end"] or any(
                         Decimal(str(sample["bar"][k])) != Decimal(str(bar[k])) for k in ("low", "high")):
                     fail("ANALYSIS_INPUT_PENDING", "参考柱行情已变更")
+                facts["atr_period"] = policy.atr_period or 14
                 args["atr"] = facts["atr"] = sample["atr"]
         target = stop_price(policy, pos.anchor, order, rule, **args)
         marker = "once" if once else str(target) if policy.mode == "distance" else observed
@@ -220,6 +272,72 @@ def candidate(db, acct, plan, step, pos, order, rule, identity, at):
         exits.remember_trail(db, plan, step, {**result, "state": "preserved"})
         return None
     return result
+
+
+def revalidate_guard(db, acct, cmd, proof, at):
+    """Handle an intervening *verified* tighten before an unsent candle guard.
+
+    verify_run has already checked assignment generation, current ticket and
+    exact broker snapshot. Only the previous SL can advance on that same order.
+    The authorized target, TP, quantity and occurrence never change.
+    """
+    from .domain import order_hash
+    from .service import event
+
+    order = next((o for o in acct.snapshot["orders"] if o["ticket"] == cmd.payload["ticket"]), None)
+    if not order or order_hash(order) == cmd.payload["expected_order_hash"]:
+        return True
+    row = db.get(m.ConditionState, (cmd.plan_id, cmd.version, proof["parent_step"]))
+    if not row or (row.evidence.get("trail") or {}).get("command_id") != cmd.id:
+        fail("MANAGEMENT_CONFLICT", "挂起保护记录与原指令不一致")
+    old_sl = row.evidence["trail"].get("previous_sl")
+    if (not old_sl or not proof.get("stop") or order["status"] != "position"
+            or order_hash({**order, "sl": old_sl}) != cmd.payload["expected_order_hash"]
+            or side(order) * (Decimal(order["sl"]) - Decimal(old_sl)) <= 0
+            or Decimal(cmd.payload["sl"]) != Decimal(proof["stop"])):
+        fail("TICKET_CONFLICT", "挂起保护的原持仓已变化，请核对")
+    facts = {**row.evidence["trail"], "previous_sl": order["sl"]}
+    if side(order) * (Decimal(proof["stop"]) - Decimal(order["sl"])) <= 0:
+        cmd.state, cmd.updated_at = "expired", at
+        cmd.result = {"reason": "ALREADY_PROTECTED", "preserved": True}
+        facts.pop("command_id", None)
+        facts.update(state="preserved", reason="ALREADY_PROTECTED")
+        row.evidence = {**row.evidence, "consumed": True, "confirmed": True, "trail": facts}
+        event(db, acct, "trail_preserved", facts, key="preserved:" + cmd.id, plan_id=cmd.plan_id)
+        return False
+    cmd.payload = {**cmd.payload, "expected_order_hash": order_hash(order)}
+    row.evidence = {**row.evidence, "trail": facts}
+    event(db, acct, "guard_revalidated", {"current_sl": order["sl"], "target_sl": proof["stop"],
+          "ticket": order["ticket"]}, plan_id=cmd.plan_id, command_id=cmd.id)
+    return True
+
+
+def settled_once(db, acct, step, position_id):
+    """Trail commands are keyed by occurrence, not by the editable step alias."""
+    guard = step.condition.managed_exit
+    if not position_id or not step.rule_id or not guard or not guard.protection or not guard.protection.once_at:
+        return None
+    occurrence = digest([digest([step.rule_id, position_id]), "once"])
+    done = db.scalar(select(m.Event).where(m.Event.account_id == acct.id, m.Event.source_key == "trail:" + occurrence))
+    if not done:
+        return None
+    if done.payload.get("position_id") != position_id:
+        fail("RECONCILIATION_REQUIRED", "一次保护持仓不一致")
+    if done.kind == "protection_missed":
+        return {"state": "expired", "command_id": None}
+    if done.kind == "trail_preserved":
+        return {"state":"completed", "command_id":None}
+    cmd = db.get(m.Command, done.command_id) if done.command_id else None
+    if not cmd or cmd.account_id != acct.id or cmd.intent_hash != occurrence:
+        fail("RECONCILIATION_REQUIRED", "一次保护指令不匹配")
+    if cmd.state == "expired" and cmd.generation is None and (cmd.result or {}).get("preserved") is True:
+        return {"state": "completed", "command_id": None}
+    from .triggers import command_outcome
+    if command_outcome(cmd) in {"not_sent", "rejected"}:
+        return {"state": cmd.state, "command_id": cmd.id}
+    if cmd.state != "succeeded" or not (cmd.result or {}).get("snapshot_confirmed_at"):
+        fail("RECONCILIATION_REQUIRED", "一次保护尚未核实，请先核对原指令")
+    return {"state":"completed", "command_id":cmd.id}
 
 
 def observe_inflight(db, acct, plans, at):

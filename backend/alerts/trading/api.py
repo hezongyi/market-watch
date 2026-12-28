@@ -53,7 +53,7 @@ def compatible_entry(ctx, operation):
                 current = service.plan(db, acct, q.plan_id)
                 if db.get(m.Revision, (current.id, current.version)).spec.get("opening_policy_v2"):
                     fail("CLIENT_UPDATE_REQUIRED", "请更新应用后再审阅开市策略")
-        if not getattr(ctx, "candle_stop_v1", False) or not getattr(ctx, "entry_editor", False) or not ctx.entry_v2 or not getattr(ctx,"exit_v2",False) or not getattr(ctx,"scale_v1",False) or not getattr(ctx,"workflow",False):
+        if not getattr(ctx,"capture_offset",False) or not getattr(ctx, "candle_stop_v1", False) or not getattr(ctx, "entry_editor", False) or not ctx.entry_v2 or not getattr(ctx,"exit_v2",False) or not getattr(ctx,"scale_v1",False) or not getattr(ctx,"workflow",False):
             specs = []
             if getattr(q, "spec", None):
                 specs.append(q.spec.model_dump())
@@ -61,6 +61,25 @@ def compatible_entry(ctx, operation):
                 plan = service.plan(db, acct, q.plan_id)
                 for version in {plan.version, plan.approved_version} - {None}:
                     specs.append(db.get(m.Revision, (plan.id, version)).spec)
+            if not getattr(ctx, "capture_offset", False):
+                for spec in specs:
+                    draft = spec.get("entry_draft_v1") or {}
+                    for step in [*spec.get("steps", []), *((spec.get("management_rules") or {}).get("rules") or []),
+                                 *draft.get("rules", [])]:
+                        trigger = (step.get("condition") or step).get("managed_exit") or {}
+                        if (trigger.get("protection") and (trigger.get("candle") or {}).get("timeframe") in {"H1","M1"}):
+                            fail("CLIENT_UPDATE_REQUIRED","请更新应用后再编辑或批准短周期一次保护")
+                    template = ((draft.get("recipe") or {}).get("body") or {}).get("steps", [])
+                    for step in template:
+                        condition = step.get("condition") or {}
+                        if ((condition.get("entry_shape") or {}).get("entry_offset_v1")
+                                or (condition.get("protection_shape") or {}).get("timeframe") in {"H1", "M1"}):
+                            fail("CLIENT_UPDATE_REQUIRED", "请更新应用后再编辑或批准此规则模板")
+                    if (draft.get("captureOffset", True) is False or draft.get("capturePeriod", "14") != "14"
+                            or draft.get("captureMultiple","0.3") != "0.3"
+                            or any(((st.get("condition") or {}).get("capture") or {}).get("entry_offset_v1")
+                                   for st in spec.get("steps", []))):
+                        fail("CLIENT_UPDATE_REQUIRED","请更新应用后再编辑或批准回撤偏移")
             if not getattr(ctx,"candle_stop_v1",False):
                 def new_stop(value):
                     if isinstance(value,dict):
@@ -100,6 +119,7 @@ def router(authenticated):
         # still required per bound demo account and is created by the operator CLI.
         return SimpleNamespace(agent_id="mobile-session", session=_csrf, workflow=request.headers.get("X-OMS-Workflow") == "1",
                                opening_v2=request.headers.get("X-OMS-Opening") in {"2","3"},
+                               capture_offset=request.headers.get("X-OMS-Capture-Offset")=="1",
                                candle_stop_v1=request.headers.get("X-OMS-Candle-Stop")=="1",
                                opening_v3=request.headers.get("X-OMS-Opening") == "3",
                                entry_editor=request.headers.get("X-OMS-Entry-Editor") == "1",
@@ -312,6 +332,12 @@ def router(authenticated):
         from .candle_stop import preview_stop
 
         return invoke(lambda db: preview_stop(db, service.review_account(db, q.account_id, ctx), q))
+
+    @routes.post("/trend-preview")
+    def trend_preview(q: s.TrendPreview, ctx=Depends(mobile_context)):
+        from .managed_exit import preview_trend
+
+        return invoke(lambda db: preview_trend(db, service.review_account(db, q.account_id, ctx), q, now_ms()))
 
     @routes.post("/entry-offset")
     def entry_offset(q: s.OffsetPreview, ctx=Depends(mobile_context)):

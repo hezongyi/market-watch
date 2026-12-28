@@ -36,7 +36,7 @@ export function bindRecipe(item:Recipe, marketSide?:string, slotTargets:Record<s
       if(add.condition?.scale)scale.policy={...add.condition.scale,total_lots:"",ladder:[]};
       if(add.condition?.protection_shape?.boundary?.basis==="trend"){
         scale.unit="trend";
-        scale.templateFrame=add.condition.protection_shape.timeframe;
+        scale.templateFrame=scaleFrame(add.condition.protection_shape.timeframe);
         scale.curve={boundary:add.condition.protection_shape.boundary};
       }
       const exit=others[0];
@@ -74,7 +74,7 @@ export function bindRecipe(item:Recipe, marketSide?:string, slotTargets:Record<s
       if(c.scale)scale.policy={...c.scale,total_lots:"",ladder:[]};
       if(c.protection_shape?.boundary?.basis==="trend"){
         scale.unit="trend";
-        scale.templateFrame=c.protection_shape.timeframe;
+        scale.templateFrame=scaleFrame(c.protection_shape.timeframe);
         scale.curve={boundary:c.protection_shape.boundary};
       }
       addId=s.id;
@@ -133,6 +133,12 @@ export function rebindRules(rules: Rule[], source?:CaptureSource) {
 export function rebindScale(scale?:ScaleIn, source?:CaptureSource):ScaleIn|undefined {
   if(scale?.unit!=="trend")return scale;
   const timeframe=scale.templateFrame??scale.curve?.candle?.timeframe??"H4";
+  if(timeframe!=="H4"&&timeframe!=="D1")throw new Error("加仓趋势线仅支持 H4 或 D1");
   return {...scale,templateFrame:source?undefined:timeframe,curve:{boundary:scale.curve?.boundary,
     candle:source?{...source,timeframe}:undefined}};
+}
+
+function scaleFrame(frame?:string) {
+  if (frame==="H4" || frame==="D1" || frame===undefined) return frame;
+  throw Error("加仓趋势线仅支持 H4 或 D1");
 }

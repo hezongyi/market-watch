@@ -93,9 +93,10 @@ def event(db, acct, kind, payload, *, plan_id=None, command_id=None, key=None, o
     results = {"handoff_completed": "模拟持仓已转交", "plan_completed": "模拟计划已平仓", "broker_entry_filled": "模拟挂单已成交",
                "plan_expired": "模拟计划已到期", "capture_protected": "模拟持仓保护已确认"}
     results["market_rule_recovered"] = "行情已恢复，计划已重新评估"
-    if kind in results or kind in {"market_rule_blocked", "command_succeeded", "command_rejected", "command_unknown", "management_blocked", "protection_changed", "broker_action_blocked"}:
+    if kind in results or kind in {"protection_missed", "market_rule_blocked", "command_succeeded", "command_rejected", "command_unknown", "management_blocked", "protection_changed", "broker_action_blocked"}:
         from ..storage import Notification, Outbox
-        labels = {**results, "market_rule_blocked": "行情缺口影响计划，请核对值守记录", "command_succeeded": "券商已确认模拟交易", "command_rejected": "模拟交易已拒绝",
+        labels = {**results, "protection_missed": "一次保护已过执行期限，请核对原止损",
+                  "market_rule_blocked": "行情缺口影响计划，请核对值守记录", "command_succeeded": "券商已确认模拟交易", "command_rejected": "模拟交易已拒绝",
                   "command_unknown": "模拟交易结果未知，请用 MT4 核对", "management_blocked": "模拟计划管理已停止",
                   "protection_changed": "券商保护与计划不一致，已暂停新增入场",
                   "broker_action_blocked": "计划的券商操作受阻，请核对持仓或挂单"}
@@ -532,6 +533,34 @@ def is_database_only_archive(db, acct, plan_id, version):
             and row.state in {"draft", "archived"})
 
 
+def _original_fill_guards(db, plan, approved, conditions):
+    """Read only. Never add a second rule, or attach an entry guard to a scale-in."""
+    frames = {}
+    guards = {}
+    for condition in conditions:
+        evidence = condition.evidence
+        position = evidence.get("position_id")
+        if not position or evidence.get("transferred_to"):
+            continue
+        inherited = evidence.get("fill_guard")
+        version = inherited["version"] if inherited else plan.approved_version
+        if version not in frames:
+            revision = approved if version == plan.approved_version else db.get(m.Revision, (plan.id, version))
+            steps = revision.spec["steps"] if revision else []
+            frames[version] = {
+                step["id"]: capture["timeframe"] for step in steps
+                if (capture := (step.get("condition") or {}).get("capture")) and capture.get("protect_fill")
+            }
+        step_id = inherited["step_id"] if inherited else condition.step_id
+        if frame := frames[version].get(step_id):
+            state = inherited["state"] if inherited else evidence
+            status = state.get("protection_status") or "waiting"
+            if state.get("status") == "needs_review" or evidence.get("guard_waiting"):
+                status = "needs_review"
+            guards[position] = dict(timeframe=frame, version=version, status=status)
+    return guards
+
+
 def plan_view(db, row, *, with_broker_review=True):
     from .entry_signal import summary
     from .reconciliation import broker_review
@@ -545,13 +574,23 @@ def plan_view(db, row, *, with_broker_review=True):
     review = {"broker_review": broker_review(account_row, commands)} if with_broker_review else {}
     if with_broker_review:
         review["timeline"] = [{"id": e.id, "kind": e.kind, "observed_at": e.observed_at,
-                               "command_id": e.command_id, "payload": {k: e.payload[k] for k in
+                               "command_id": e.command_id, "payload": {
+                               **({"entry_buffer": e.payload["evidence"]["entry_buffer"]}
+                                  if e.kind == "market_close_checked" and
+                                  (e.payload.get("evidence") or {}).get("entry_buffer") else {}),
+                               **{k: e.payload[k] for k in
                                (("branch","first","last","quote","peak","order_type","price","limit","boundary","checks","start","window","until","lots","worst_risk","spread","ambiguous")
                                 if e.kind.startswith("opening_") else ()) +
+                               (("outcome", "close_at") if e.kind == "market_close_checked" else ()) +
                                (("lots", "previous") if e.kind.startswith("initial_stop_") else ()) +
                                (("status", "used_lots", "scale_order", "scale_target") if e.kind == "scale_updated" else ()) +
-                               ("stop_calculation", "step_id", "ticket", "control", "reason", "handoff_id", "from_plan", "to_plan", "position_id",
-                                "current_sl", "target_sl", "sl", "version", "protection_evidence") if k in e.payload}}
+                               (("side",) if e.kind in {"capture_protected", "capture_protection_noop"} else ()) +
+                               (("bar_start", "bar_end", "high", "low", "side", "timeframe", "once_at",
+                                 "offset", "atr", "atr_period", "atr_multiplier", "previous_sl",
+                                 "stop", "parent_step", "observed_at", "execution_deadline")
+                                if e.kind in {"trail_triggered", "trail_preserved", "protection_missed", "protection_frozen"} else ()) +
+                               ("entry_buffer", "stop_calculation", "step_id", "ticket", "control", "reason", "handoff_id", "from_plan", "to_plan", "position_id",
+                                "current_sl", "target_sl", "sl", "version", "protection_evidence") if k in e.payload}}}
                               for e in db.scalars(select(m.Event).where(m.Event.plan_id == row.id,
                                   m.Event.account_id == row.account_id).order_by(m.Event.observed_at.desc(),
                                   m.Event.id.desc()))]
@@ -572,11 +611,13 @@ def plan_view(db, row, *, with_broker_review=True):
                        m.Position.account_id == row.account_id)).all()
             index = identity_index(db, account_row) if owned else None
             review["managed_positions"] = []
+            guards = _original_fill_guards(db, row, approved, conditions)
             for p in owned:
                 info = describe(index, p)
                 active = next((g for g in info["assignments"] if g["ended_at"] is None), None)
                 review["managed_positions"].append(dict(
                     position_id=p.id, ticket=p.ticket, source_plan_id=p.source_plan_id,
+                    **({"original_fill_guard": guards[p.id]} if p.id in guards else {}),
                     original_lots=p.anchor["lots"],
                     initial_sl=p.anchor.get("risk_sl", p.anchor["sl"]),
                     risk_basis=p.anchor.get("risk_basis", "entry" if p.source_plan_id else "adoption"),
@@ -732,6 +773,17 @@ def plan_view(db, row, *, with_broker_review=True):
             review["entry_preparation"] = preparation.value
         from .supervision import view
         review["supervision"] = view(db, row, approved.spec, review.get("watch", {}), commands)
+        first = next(iter(approved.spec.get("steps", [])), None)
+        if (first and (first.get("condition") or {}).get("signal")
+                and first["intent"].get("order_type") in {"buy", "sell"}
+                and not any(c.version == row.approved_version and c.step_id == first["id"] for c in commands)):
+            evidence = next((c.evidence for c in conditions if c.step_id == first["id"]), {})
+            supervision = review["supervision"]
+            supervision["last_evaluated_at"] = evidence.get("evaluated_at") or (
+                evidence.get("frozen_trigger") or {}).get("observed_at")
+            if evidence.get("input_waiting") and supervision["status"] == "watching":
+                supervision.update(status="waiting", reason=evidence["input_waiting"],
+                                   next_action=evidence.get("input_reason") or "等待行情核验")
     if with_broker_review:
         from .workflow import read
         if projected := read(db, account_row, row.id):
@@ -853,12 +905,14 @@ def save_plan(db, acct, q):
         if trigger and trigger.candle:
             from ..history_retention import lock_reference_values
             from ..storage import CompositeRevision
-            from .managed_exit import candles, candles_covering, trend_price
+            from .managed_exit import candles, candles_covering, check_trend_grid, trend_window
 
             bars = (candles_covering(db, trigger.candle, step.intent.symbol, now_ms(), trigger.points[0].start)
                     if trigger.points else candles(db, trigger.candle, step.intent.symbol, now_ms(), 1))
             if trigger.points:
-                trend_price(bars, trigger.points)
+                from .order_target import contract
+                check_trend_grid(trigger.points,Decimal(contract(acct, step.intent)["tick_size"]))
+                trend_window(db,trigger.candle,bars,trigger.points,now_ms())
             check_terminal(db, acct, db.get(CompositeRevision, trigger.candle.revision_id), step.intent.symbol)
             lock_reference_values(db, {"composite_revision_id": trigger.candle.revision_id})
         if step.exit_window_seconds and trigger and trigger.execute_at:

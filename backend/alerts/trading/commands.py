@@ -24,7 +24,10 @@ def blocking(db, account_id, *, include_waiting_entries=True):
             m.RuleRun.account_id == m.Command.account_id, m.RuleRun.command_id == m.Command.id,
             m.RuleRun.evidence["scale"]["parent"].as_string().is_not(None),
         ).exists()
-        waiting = ((opening & prepared) | ((opening | amendment) & scale))
+        # A frozen candle guard that failed *local* distance preflight has
+        # never reached the bridge. Let independent exposure reductions run.
+        guard = m.Command.result["waiting_guard"].as_string().is_not(None)
+        waiting = ((opening & prepared) | ((opening | amendment) & scale) | guard)
         query = query.where(~((m.Command.state == "accepted") & m.Command.generation.is_(None) & waiting))
     return db.scalar(query.order_by((m.Command.state == "unknown").desc()).limit(1))
 

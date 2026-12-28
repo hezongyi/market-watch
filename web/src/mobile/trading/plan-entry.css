@@ -503,3 +503,29 @@
   min-height: 44px;
   white-space: normal;
 }
+
+.capture-offset > div:first-child {
+  display:flex;
+  justify-content:space-between;
+  color:var(--muted);
+}
+.capture-offset > small { color:var(--muted); }
+.trading-watch-rules .fill-preset {
+  background:color-mix(in srgb,var(--accent) 9%,transparent);
+  color:var(--accent);
+  width:100%;
+  min-width:0;
+  height:auto;
+  white-space:normal;
+  overflow-wrap:anywhere;
+  min-height:48px;
+}
+.capture-offset .entry-calculation[data-calculated=true] {
+  background: var(--selected);
+  color: var(--accent);
+  grid-template-columns: 1fr auto;
+  align-items: center;
+}
+.capture-offset .entry-calculation[data-calculated=true] div {display:grid; gap:2px; font-size:.92rem;}
+.capture-offset .entry-calculation[data-calculated=true] strong {font-size:1.38rem;white-space:nowrap;}
+.capture-offset .entry-calculation[data-calculated=true] small {color:inherit;font-size:1rem;}
