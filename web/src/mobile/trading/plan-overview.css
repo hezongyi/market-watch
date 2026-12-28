@@ -217,8 +217,10 @@ button.metrics:not([data-slot]) {
   .watch-card:has([data-tone="unknown"],[data-tone="review"]) {
     border-color:color-mix(in srgb,var(--down) 35%,var(--line));
   }
-  .plan-next .next-phrase { display:inline-block; max-width:100%; vertical-align:top; }
-  .plan-next .next-phrase + .next-phrase { margin-inline-start:.26em; }
+  .plan-next { display:grid; grid-template-columns:auto minmax(0,1fr); column-gap:10px; }
+  .plan-next .next-clause { display:inline-block; max-width:100%; vertical-align:top; }
+  .plan-next .next-clause + .next-clause { margin-inline-start:.25em; }
+  .plan-next time { grid-column:2; }
   .watch-block, .watch-checks { margin:0 16px; border-top:1px solid var(--line); }
   .watch-block { padding:13px 0; }
   .entry-watch-prices {

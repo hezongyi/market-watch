@@ -478,7 +478,8 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
           paused ? <p>暂停新增入场。已有持仓的管理规则继续有效。</p> :
           stopped ? <p>OMS 已停止动态管理。券商已有订单和止损止盈继续有效。</p> :
           (group === "watch" || presentation.key==="managed") && next ? <p className="plan-next"><span className="plan-sheet-muted">下一步</span>{" "}
-            {next.split(" · ").map((part,i)=><span className="next-phrase" key={i}>{i>0 && " · "}{part}</span>)}
+            <span>{next.split(" · ").map((part,index)=>
+              <span className="next-clause" key={index}>{index>0 && " · "}{part}</span>)}</span>
             {presentation.at != null && <time>预计 {displayTime(presentation.at, true)}</time>}</p> : null}
         {hasApprovedRevision && <p className="plan-sheet-muted">v{plan.version} {draftExpired ? "草稿已过期" : "待批准"} · 当前批准版本 v{plan.approved_version}
           {tone === "draft" && approvedNext && <><br />当前版本下一步 · {approvedNext}</>}</p>}

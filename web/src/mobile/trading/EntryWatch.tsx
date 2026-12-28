@@ -39,7 +39,8 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
   const buffer = capture?.entry_offset_v1;
   const period = signal?.offset_atr_period ?? (buffer?.enabled ? buffer.period : 14);
   const useAtr = (trend && !!signal?.multiplier) || (!!capture && buffer?.enabled !== false);
-  const atr = useEntryOffset(live && useAtr && frame !== "M1", account.id, symbol,
+  const needsAtr = useAtr && frame !== "M1";
+  const atr = useEntryOffset(live && needsAtr && !!last, account.id, symbol,
     source?.revision_id, frame, period, last?.end);
   const evidence = plan.conditions?.find(c=>c.version===plan.approved_version && c.step_id===step.id)?.evidence;
   const frozen = evidence?.frozen_trigger;
@@ -49,7 +50,7 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
     mode:trend ? "trend" : capture ? "capture" : "pending",
     overrideStop:!!(step.initial_stop_v1 || step.capture_fixed_sl), tp:order.tp ?? "",
     offset:trend && !!signal?.multiplier, captureOffset:buffer?.enabled ?? true,
-    atrPeriod:period, authoritative:useAtr && frame!=="M1" ? atr ?? {} : undefined,
+    atrPeriod:period, authoritative:needsAtr ? atr ?? {} : undefined,
     multiplier:signal?.multiplier ?? (buffer?.enabled ? buffer.multiplier : "0.3"), above:signal?.direction==="above",
     onClose:market || capture?.trigger==="close", deviation:order.max_deviation,
     budget:order.sizing==="risk_budget_usd_v1", lots:order.lots ?? "", loss:order.max_loss_usd,
@@ -65,7 +66,11 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
         portions:s.portions, original_fraction:s.intent.original_fraction, lots:s.intent.lots,
       })),
   } : undefined;
-  const sample = useStopPrice(account.id,symbol,side,live && !frozen ? step.stop_source?.revision_id : undefined,
+  // Wait for the first entry estimate so the initial stop and sizing arrive together.
+  // On unavailable inputs the stop is still useful on its own.
+  const loadingEntry = (trend || capture) && !!source && !chart.failed && !chart.empty &&
+    (!last || (needsAtr && !atr));
+  const sample = useStopPrice(account.id,symbol,side,live && !frozen && !loadingEntry ? step.stop_source?.revision_id : undefined,
     step.initial_stop_v1,sizing);
   const root: typeof sample = frozen ? evidence?.frozen_stop ?? frozen.stop_evidence : sample;
   const preview = entryPreview({...inputs,sl:step.initial_stop_v1 ? root?.sl ?? "" : inputs.sl},bars);
@@ -118,6 +123,7 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
           {gap!=null && <span>{gap===0?"偏移":gap>0?"向上":"向下"} {Math.abs(gap).toFixed(1)} {distanceUnit(symbol)}</span>}</div>}
         {(root?.message || root?.budget_error) && <p role="status">{root.message || root.budget_error}</p>}
       </div>
+      {!waiting && atr?.message && <p role="status">{atr.message}</p>}
       {waiting && <p role="status">{evidence.input_reason || reasons[waiting] || "等待行情核验"}</p>}
       {evidence?.skipped_close && <p>{displayTime(evidence.skipped_close,true)} 未执行 · {evidence.skipped_reason}</p>}
       <details className="watch-checks">
