@@ -99,11 +99,36 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
         return None
     ticket = order.get("ticket")
     cutoff = (spec.entry_deadline or spec.expires_at)
+    if spec.opening_policy:
+        from .opening_execution import cancel_retest
+        cutoff = min(cutoff, cmd.payload.get("pending_until") or cutoff)
+        if preparation and (preparation.value.get("retest_cancel") or
+                            cancel_retest(spec.opening_policy, order, acct.snapshot, at)):
+            if not preparation.value.get("retest_cancel"):
+                preparation.value = {**preparation.value, "retest_cancel":at}
+                event(db, acct, "opening_retest_invalid", {"ticket":ticket}, plan_id=plan.id)
+            cancel_due = True
     live = next((o for o in acct.snapshot.get("orders", []) if o.get("ticket") == ticket), None)
     cancel_step = "entry-cancel-remainder" if leg == 1 else "entry-cancel"
     cancel = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
         m.Command.version == plan.approved_version, m.Command.step_id == cancel_step))
+    if spec.opening_policy and cancel and live and live["status"] == "position":
+        from .reconciliation import matches
+        if matches(order,live,command_id=cmd.id):
+            event(db,acct,"opening_cancel_fill",{"ticket":ticket},plan_id=plan.id,
+                  key=f"cancel-fill:{cmd.id}")
+            return None
+        _state(db,plan,entry,dict(status="needs_review",reason="TICKET_CONFLICT",ticket=ticket))
+        return "stop"
     if cancel and cancel.state == "succeeded":
+        if spec.opening_policy and (live or acct.snapshot.get("reconcile_next_snapshot")
+                or not acct.snapshot.get("complete") or acct.snapshot.get("errors")
+                or acct.snapshot.get("captured_at",0)<=cancel.updated_at):
+            return "wait"
+        if spec.opening_policy and any(o["ticket"]==ticket and o["status"]=="closed"
+                                         for o in acct.snapshot.get("history", [])):
+            _state(db,plan,entry,dict(status="needs_review", reason="CANCEL_QUANTITY_CONFLICT",ticket=ticket))
+            return "stop"
         if not cancellation_matches(cmd, cancel):
             _state(db, plan, entry, dict(status="needs_review", reason="CANCEL_QUANTITY_CONFLICT",
                 ticket=ticket, command_id=cancel.id, filled=False, confirmed=False))

@@ -189,9 +189,13 @@ def next_action(plan, spec, state, commands, conditions):
             return {"next": "入场被拒，请核对原因"}
         order = ((entry.result or {}).get("order") or {}) if entry else {}
         if order.get("status") == "pending":
+            cutoff = entry.payload.get("pending_until") or cutoff
+            label = order["order_type"].replace("_", " ").title()
+            retest = (spec.get("opening_policy_v3") or spec.get("opening_policy_v2")) and first["intent"]["order_type"].endswith("_stop") and order["order_type"].endswith("_limit")
+            action = "等待回踩成交" if retest else "等待挂单成交"
             if now_ms() >= cutoff:
                 return {"next": "到期撤单"}
-            return {"next": f"等待挂单成交 · #{order['ticket']} {order['order_type']} @ {order['open_price']}",
+            return {"next": f"{action} · #{order['ticket']} {label} @ {order['open_price']}",
                     "next_at": cutoff}
     capture = next((s["condition"]["capture"] for s in spec["steps"]
                     if (s.get("condition") or {}).get("capture")), None)

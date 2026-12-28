@@ -385,3 +385,82 @@ def test_cancelled_pending_reference_is_not_a_fill():
     item,=history(db,account,PlanHistoryQuery(account_id=account.id))["items"]
     assert not item["traded"] and item["net"] is None and item["outcome"]=="未成交 · 挂单已撤销"
     engine.dispose()
+
+
+def test_status_filter_uses_codes_even_after_translation_and_voiding():
+    from alerts.trading.plan_outcome import matches_outcome, outcome_code
+
+    for reason, code, query in [
+        ("user_cancelled", "user_cancelled", "cancelled"),
+        ("user_stopped", "user_stopped", "cancelled"),
+        ("entry_refused", "entry_refused", "rejected"),
+        ("entry_deadline", "unfilled", "unfilled"),
+        ("verified_flat", "closed", "closed"),
+    ]:
+        assert outcome_code("plan_expired", {"reason": reason}) == code
+        item = dict(outcome_code=code, outcome="翻译不参与筛选")
+        assert matches_outcome(item, query)
+        assert matches_outcome(item, "unfilled") == (code != "closed")
+        assert not matches_outcome(dict(item, voided=True), query)
+        assert matches_outcome(dict(item, voided=True), "voided")
+    assert outcome_code("plan_expired", {"reason": "user_cancelled", "ticket": "1",
+                                          "entry_cancelled": True}) == "withdrawn"
+    assert outcome_code("plan_expired", {}) == "ended"
+    assert not matches_outcome({"outcome_code": "partial"}, "closed")
+
+
+def test_workflow_and_history_keep_transfer_result_after_void():
+    from alerts.trading.workflow import read
+    engine, db, account = setup_db()
+    row = plan(db, account, "old-manager")
+    row.state = "transferred"
+    db.add(m.Event(account_id=account.id, source_key="transfer", plan_id=row.id,
+                   kind="position_transferred", observed_at=1770000000000,
+                   payload={"to_plan": "new-manager", "lots": "0.08"}))
+    db.flush()
+    projected = read(db, account, row.id)[0]["workflow"]
+    assert projected["transfer_targets"] == ["new-manager"]
+    assert projected["outcome_code"] == "transferred"
+    item, = history(db, account, PlanHistoryQuery(account_id=account.id, outcome="transferred"))["items"]
+    assert item["outcome_code"] == projected["outcome_code"]
+    row.state = "archived"
+    db.add(m.Event(account_id=account.id, source_key="void", plan_id=row.id,
+                   kind="plan_archived", observed_at=1770000000100, payload={"reason": "voided"}))
+    db.flush()
+    assert not history(db, account, PlanHistoryQuery(account_id=account.id))["items"]
+    item, = history(db, account, PlanHistoryQuery(account_id=account.id, outcome="voided"))["items"]
+    assert item["voided"] and item["outcome_code"] == "transferred" and item["outcome"] == "已作废"
+    db.close()
+    engine.dispose()
+
+
+def test_withdrawal_evidence_and_unknown_end():
+    from alerts.trading.plan_outcome import matches_outcome, withdrawal_reason
+    assert not matches_outcome(dict(outcome_code="ended", traded=False), "unfilled")
+    payload = {"ticket": "123", "entry_cancelled": True}
+    fact = dict(ticket="123", confirmed=True, filled=False, reason="entry_cancelled")
+    assert withdrawal_reason(payload, [fact], {}, 1) is None
+    assert withdrawal_reason(payload, [fact], {"cancel_entry": 2}, 1) is None
+    assert withdrawal_reason(payload, [fact], {"cancel_entry": 1}, 1) == "manual"
+    assert withdrawal_reason(payload, [dict(fact, reason="entry_expired")], {}, 1) == "deadline"
+    assert withdrawal_reason(payload, [dict(fact, ticket="999")], {"cancel_entry": 1}, 1) is None
+
+
+def test_deadline_withdrawal_survives_archival_in_history_and_workflow():
+    from alerts.trading.workflow import read
+    engine, db, account = setup_db()
+    row = plan(db, account, "cancelled-entry")
+    row.state = "expired"
+    db.add(m.ConditionState(plan_id=row.id, version=1, step_id="entry",
+                            evidence=dict(ticket="7", reason="entry_expired", confirmed=True, filled=False)))
+    db.add(m.Event(account_id=account.id, source_key="cancelled", plan_id=row.id,
+                   kind="plan_expired", observed_at=1770000000000, payload={"entry_cancelled": True, "ticket": "7"}))
+    db.flush()
+    assert read(db, account, row.id)[0]["workflow"]["withdrawal_reason"] == "deadline"
+    row.state = "archived"
+    db.add(m.Event(account_id=account.id, source_key="archive", plan_id=row.id,
+                   kind="plan_archived", observed_at=1770000001000, payload={}))
+    db.flush()
+    item, = history(db, account, PlanHistoryQuery(account_id=account.id, outcome="cancelled"))["items"]
+    assert item["withdrawal_reason"] == "deadline"
+    engine.dispose()

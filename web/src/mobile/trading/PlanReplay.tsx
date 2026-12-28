@@ -1,3 +1,4 @@
+import {historyLabel} from "./planStatus";
 import { ChevronRight } from "lucide-react";
 import { displayTime } from "../displayTime";
 import { displayDecimal, money, price } from "./format";
@@ -45,7 +46,7 @@ export default function PlanReplay({plan,currency,select,openPlan,scoped=false}:
   return <section className="plan-replay" aria-label="按计划复盘">
     <div className="replay-summary"><small>{scoped?"筛选范围内 · ":""}已实现净盈亏 {currency}</small>
       <strong className="history-net" data-sign={complete?Math.sign(Number(plan.net)):0}>{plan.traded === false ? "无成交" : complete ? amount(plan.net!) : "净额待核对"}</strong>
-      <small>{plan.outcome || (positions.length?positions.length+" 笔持仓 · ":"")+plan.order_count+" 次退出"}
+      <small>{historyLabel(plan) || (positions.length?positions.length+" 笔持仓 · ":"")+plan.order_count+" 次退出"}
         {complete || plan.traded === false ? "" : " · 费用信息不完整"}</small>
     </div>
     {(positions.length > 0 || plan.orders.length > 0) && <h3>交易过程</h3>}

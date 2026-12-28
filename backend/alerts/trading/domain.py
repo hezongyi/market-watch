@@ -75,6 +75,8 @@ def check_intent(account, payload, at, *, risk_limit, preview_only=False):
         fail("NOT_READY", ", ".join(blocked))
     snap = account.snapshot
     from .supervision import adds_risk
+    if not preview_only and adds_risk(payload) and intent.symbol in snap.get("broker_halts",{}):
+        fail("MARKET_CLOSED","券商已返回休市，等待该品种确认恢复交易")
     if adds_risk(payload) and snap.get("reconcile_next_snapshot"):
         fail("DEPENDENCY_PENDING", "Waiting for a broker capture after the previous receipt")
     if adds_risk(payload) and snap.get("protection_conflicts"):
@@ -162,6 +164,8 @@ def check_intent(account, payload, at, *, risk_limit, preview_only=False):
                 if repair:
                     continue
                 fail("ACCOUNT_RISK_UNKNOWN", "All active account exposure needs known protection/rules")
+            from .money import reserved_fee
+            total += reserved_fee(account,row,at)
             total += (max(D(0), (D(row["open_price"]) - D(row["sl"])) * (1 if row["order_type"].startswith("buy") else -1)) /
                       D(contract["tick_size"]) * usd_tick_value(account, contract, at) * D(row["lots"]))
         if not tighten_only and total > D(risk_limit):

@@ -1,3 +1,5 @@
+import { OpeningReview, useOpeningContext } from "./OpeningReview";
+import { pendingSide, type OpeningChoice, type OpeningEstimate } from "./opening";
 import { acceptsPick } from "./chartData";
 import { ReviewNotice } from "./ReviewNotice";
 import ExitQueueReview, { type ExitQueue } from "./ExitQueueReview";
@@ -47,9 +49,6 @@ const defaults: Record<string, { spread: string; deviation: string }> = {
   USDCAD: { spread: "0.00035", deviation: "0.00020" },
   BTCUSD: { spread: "75", deviation: "50" },
 };
-const pendingSide: Record<string, string> = {
-  buy_limit: "回落买入", buy_stop: "突破买入", sell_limit: "反弹卖出", sell_stop: "跌破卖出",
-};
 const hoursOptions = ["1", "4", "12", "24", "48", "72", "168", "336", "720"];
 const dayOptions = ["30", "60", "90", "180", "365"];
 
@@ -69,10 +68,7 @@ function pendingType(side: "buy" | "sell", target: string, quote?: { bid: string
 
 function pendingPhrase(type: string, target: string) {
   if (!target || !pendingSide[type]) return "";
-  if (type === "buy_limit") return `价格回落到 ${target} 时买入`;
-  if (type === "buy_stop") return `价格突破 ${target} 时买入`;
-  if (type === "sell_limit") return `价格反弹到 ${target} 时卖出`;
-  return `价格跌破 ${target} 时卖出`;
+  return pendingSide[type]+" · "+target;
 }
 
 function templateSide(recipe?: Recipe) {
@@ -165,7 +161,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const keys = useRef({ save: crypto.randomUUID(), approve: crypto.randomUUID(), submit: crypto.randomUUID(),
-    version: -1, request: undefined as { account_id: string; plan_id?: string; expected_version: number; idempotency_key: string; entry_terms?:{hours?:number;days?:number}; spec: Spec } | undefined });
+    version: -1, request: undefined as { account_id: string; plan_id?: string; expected_version: number; idempotency_key: string; opening_choice?:OpeningChoice; entry_terms?:{hours?:number;days?:number}; spec: Spec } | undefined });
   const editVersion = useRef(0);
   const savedEdit = useRef(-1);
   const [dirty, setDirty] = useState(!!preset);
@@ -196,7 +192,14 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     }
   },[anchorKey]);
   const direction = compare || (side === "buy" ? "above" : "below");
-  const referenceQuote = quote && quote.observed_at > 0 && quote.observed_at <= Date.now() &&
+  const eligible=!!account.opening_editor_v2 && (entryEnabled||editingEntry) && mode==="pending" && !onClose;
+  const opening=useOpeningContext(account.id,symbol,eligible&&online&&!plan?.approved_version);
+  const [choice,setChoice]=useState<OpeningChoice>((initialDraft?.spec.opening_policy_v3??initialDraft?.spec.opening_policy_v2)?.choice??{strategy:"original_only"});
+  const [policyDirty,setPolicyDirty]=useState(false);
+  const [openingEstimates,setOpeningEstimates]=useState<OpeningEstimate[]>();
+  const reference=opening?.reference;
+  const referenceQuote = reference ? {bid:reference.bid??reference.close!,ask:reference.ask??reference.close!}
+    : quote && (!account.opening_editor_v2||hasRecentQuote) && quote.observed_at > 0 && quote.observed_at <= Date.now() &&
     +quote.bid > 0 && +quote.ask >= +quote.bid ? quote : undefined;
   const derived = !side ? "" : onClose ? side : offset ? side + "_stop" : pendingKind === "auto" ? pendingType(side, target, referenceQuote)
     : `${side}_${pendingKind}`;
@@ -270,6 +273,9 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
 
   function edit<T>(setter: (value: T) => void, value: T) {
     setter(value);
+    if(stage==="form" && (Object.is(setter,setSymbol)||Object.is(setter,setSide)||Object.is(setter,setMode)||Object.is(setter,setPendingKind))){
+      setChoice({strategy:"original_only"});setPolicyDirty(false);
+    }
     touch();
   }
 
@@ -514,10 +520,16 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       spec.notify_ntfy = restored.spec.notify_ntfy;
       spec.idea = restored.spec.idea;
     }
-    return persist(spec);
+    const selectable=eligible && opening?.status==="closed" && !opening.reason;
+    if(eligible && !selectable && (policyDirty || (plan?.spec.opening_policy_v3??plan?.spec.opening_policy_v2) || choice.strategy!=="original_only"))
+      throw new Error(opening?.reason||"开市策略待核验，请确认最新时段后再审阅");
+    if(selectable && choice.dispatch_until!=null && choice.dispatch_until<=Date.now()) throw new Error("请选择未来有效的最晚派发时间");
+    if(selectable && (choice.strategy==="chase"||choice.strategy==="improve") && !opening.market)
+      throw new Error("当前终端无法核验市价偏离，请重新选择开市策略");
+    return persist(spec,selectable ? {...choice,clock:opening.clock} : undefined);
   }
 
-  async function persist(spec: Spec) {
+  async function persist(spec: Spec,opening_choice?:OpeningChoice) {
     const pending=keys.current.request;
     if (pending && (keys.current.version!==editVersion.current ||
         !!pending.spec.entry_draft_v1!==!!spec.entry_draft_v1)) {
@@ -534,7 +546,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       keys.current.approve = crypto.randomUUID();
       keys.current.submit = crypto.randomUUID();
       keys.current.request = { account_id: account.id, plan_id: plan?.id, expected_version: plan?.version ?? 0,
-        idempotency_key: keys.current.save, spec,
+        idempotency_key: keys.current.save, spec, opening_choice,
         ...(extended && spec.entry_deadline && !plan?.approved_version && (hours!=="saved" || days!=="saved")
           ? {entry_terms:{hours:deadlines.current.entry?undefined:Number(hours),
               days:deadlines.current.management||days==="until_flat"?undefined:Number(days)}} : {}) };
@@ -573,6 +585,9 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   }
 
   async function saveForReview() {
+    if (eligible && !opening && !plan?.approved_version) throw new Error("正在读取开市时段，请稍后重新审阅");
+    if (eligible && opening?.status==="closed" && !opening.reason && !(plan?.spec.opening_policy_v3??plan?.spec.opening_policy_v2)
+        && savedEdit.current===editVersion.current) editVersion.current++;
     if (extended && !plan?.approved_version && mode!=="sma20_v1") {
       const missing = [
         !instrument && "缺少券商合约",
@@ -595,6 +610,8 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     }
     setDraftSaved(true);
     const preview = await trading.previewEntry(account.id, saved.id);
+    setOpeningEstimates(preview.opening_estimates);
+    setPolicyDirty(false);
     if (preview.plan_id !== saved.id || preview.version !== saved.version || preview.digest !== saved.digest) {
       setActivation(undefined);
       setBlockedReview("版本已变化 · 当前 v"+saved.version+"，最新 v"+preview.version+"。请从计划页重新打开核对。");
@@ -772,7 +789,11 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       </p>}
       {plan.entry_summary && <p>{plan.entry_summary.text}</p>}
       {estimate && <p>{estimate}</p>}
-      <p className="more-description">{budget?"按批准预算与手数上限动态计算":"固定手数"} · 执行前核验风险{!capture&&!onClose?" · 仅挂单，越价需核对":""}</p>
+      <p className="more-description">{budget?"按批准预算与手数上限动态计算":"固定手数"} · 执行前核验风险{!capture&&!onClose&&!(plan.spec.opening_policy_v3??plan.spec.opening_policy_v2)&&opening?.status!=="closed"?" · "+(opening?.reason??"仅挂单，越价需核对"):""}</p>
+      {eligible&&<OpeningReview context={opening} policy={(plan.spec.opening_policy_v3??plan.spec.opening_policy_v2)}
+        stop={!!plan.spec.steps[0]?.intent.order_type?.endsWith("_stop")} choice={choice} estimates={openingEstimates}
+        disabled={busy||!!plan.approved_version} dirty={policyDirty} tp={!!tp}
+        change={v=>{setChoice(v);setPolicyDirty(true);touch();}}/>}
       <ExitQueueReview queue={queue}/>
       <PlanSummary spec={plan.spec} remaining={remaining} />
       {plan.spec.steps.filter(s=>s.condition?.scale).map(s=>
@@ -783,7 +804,8 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       </p>}
       {result && <ReviewNotice title={result}/>}
       {error && <ReviewNotice title={error} tone="error"/>}
-    </div>, result ? undefined : plan.approved_version===plan.version
+    </div>, result ? undefined : policyDirty ?
+      <Button disabled={busy||!online} onClick={()=>void perform(saveForReview)}>重新核验开市策略</Button> : plan.approved_version===plan.version
       ? <Button disabled={expired || busy || !online} onClick={() => void perform(enable)}>启动值守</Button>
       : activation?.enabled ? <>
         <Button variant="outline" disabled={expired || busy || !online} onClick={()=>void perform(approve)}>仅批准</Button>
@@ -934,6 +956,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                   ]}/>}
               </div>
             </>}
+            {reference&&<small className="entry-reference">{reference.source==="close"?"自建 M1 收盘价":"MT4 休市参考"} {reference.close??(side==="buy"?reference.ask:reference.bid)} · {displayTime(reference.at,true)}</small>}
             <div className="trading-field-pair entry-budget">
               <Field>
                 <MobileSelect id="plan-sizing" label="手数方式" disabled={busy||!!recipe}
@@ -981,7 +1004,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
             </div>
             <small className="entry-reference">{["EURUSD","USDCAD"].includes(symbol) ?
               "点差 "+Number((Number(spread)*10000).toFixed(2))+" pip"+(capture||onClose?" · 市价偏离 "+Number((Number(deviation)*10000).toFixed(2))+" pip":"")+" · 输入价格差" : "按品种价格差填写"}
-              {!capture&&!onClose&&" · 挂单越价不自动转市价"}
+              {!capture&&!onClose&&(opening?.status==="closed"&&!opening.reason?" · 审阅时选择开市策略":opening?.status==="closed"?" · 休市，按原价挂单，越价需核对":" · 挂单越价不自动转市价")}
               {offset&&!onClose&&" · 自建与券商报价差不得超过 "+deviation}</small>
           </TradingDisclosure>
           {entryEnabled && <Button type="button" variant="plain" className="entry-remove" disabled={busy} onClick={() => {

@@ -44,6 +44,8 @@ def exposure(acct, group_tickets, at):
         sign = 1 if order["order_type"].startswith("buy") else -1
         distance = max(D(0), sign * (D(order["open_price"]) - D(order["sl"])))
         loss = distance * D(order["lots"]) * usd_tick_value(acct, rule, at) / D(rule["tick_size"])
+        from .money import reserved_fee
+        loss += reserved_fee(acct,order,at)
         total += loss
         if order["ticket"] in group_tickets:
             grouped += loss

@@ -481,7 +481,7 @@ def summary(spec):
             trigger = "收盘上穿" if above else "收盘下穿"
     elif kind in {"buy_limit", "buy_stop", "sell_limit", "sell_stop"}:
         level = intent["price"]
-        trigger = {"buy_limit": "回落至", "buy_stop": "突破至", "sell_limit": "反弹至", "sell_stop": "跌破至"}[kind]
+        trigger = {"buy_limit": "Buy Limit", "buy_stop": "Buy Stop", "sell_limit": "Sell Limit", "sell_stop": "Sell Stop"}[kind]
     else:
         return None
     execution = "市价" if close else "券商触价"
