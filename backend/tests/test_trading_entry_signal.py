@@ -283,3 +283,74 @@ def test_sparse_trend_uses_confirmed_observations_without_weakening_execution(mo
                    dict(source_confirmed=False), dict(end=at+1)):
         with pytest.raises(CapabilityError):
             managed_exit.trend_window(None, source, bars[:-1]+[{**bars[-1],**change}], points, at, drawing=True)
+
+
+def test_entry_review_uses_confirmed_h4_without_authorizing_sparse_capture(monkeypatch):
+    from alerts.trading import entry_signal, managed_exit
+    source = SimpleNamespace(timeframe="H4", calendar="ny17")
+    at = 14_400_000
+    bar = dict(BAR, start=0, end=at, complete=False, time_closed=True, observed_minutes=232)
+    monkeypatch.setattr(managed_exit, "scheduled_bars", lambda *_: iter(()))
+    assert managed_exit.review_reference(None, source, [bar], 0, at) == (bar, bar)
+    args = bar, "0.001", "sell", {"tick_size": "0.00001"}
+    assert Decimal(entry_signal.capture_levels(*args, estimate_at=at)["entry"]) == Decimal("1.07470")
+    with pytest.raises(CapabilityError):
+        entry_signal.capture_levels(*args)
+    for change in (dict(observed_minutes=0), dict(source_confirmed=False), dict(session_conflict=True)):
+        with pytest.raises(CapabilityError):
+            managed_exit.review_reference(None, source, [{**bar, **change}], 0, at)
+    monkeypatch.setattr(managed_exit, "scheduled_bars", lambda *_: iter([(at, at*2)]))
+    with pytest.raises(CapabilityError):
+        managed_exit.review_reference(None, source, [bar], 0, at*2)
+
+
+def test_entry_review_projects_over_observed_history_and_checks_latest(monkeypatch):
+    from alerts.trading import managed_exit, order_target
+    width = 14400000
+    bars = [dict(BAR, start=i*width, end=(i+1)*width, time_closed=True,
+                 complete=False, observed_minutes=232) for i in (0, 15, 16)]
+    points = [SimpleNamespace(start=b["start"], price="1.075", field="low") for b in bars[:2]]
+    source = SimpleNamespace(points=points, timeframe="H4", calendar="ny17", quality=None,
+                             composite_id="feed", revision_id="rev")
+    step = SimpleNamespace(condition=SimpleNamespace(signal=source, managed_exit=None),
+                           module="entry", intent=SimpleNamespace(symbol="EURUSD"))
+    spec = SimpleNamespace(steps=[step])
+    monkeypatch.setattr(order_target, "contract", lambda *_: {"tick_size":"0.00001"})
+    monkeypatch.setattr(managed_exit, "candles_covering", lambda *_: bars)
+    monkeypatch.setattr(managed_exit, "scheduled_bars",
+                        lambda db, src, start, end: iter([(start,end)] if start < end else []))
+    monkeypatch.setattr("alerts.composite_series.period", lambda at, *_: (at, at+width))
+    managed_exit.verify_plan_trends(None, None, spec, 17*width)
+    with pytest.raises(CapabilityError):
+        managed_exit.verify_plan_trends(None, None, spec, 18*width)
+
+
+@pytest.mark.parametrize("direction,prior,latest", [
+    ("above", "1.10300", "1.10600"),
+    ("below", "1.09900", "1.09800"),
+])
+def test_dynamic_trend_uses_each_closes_own_atr(monkeypatch, direction, prior, latest):
+    from alerts.trading import entry_signal, inputs, managed_exit
+    from alerts.trading.schemas import PriceSignal
+
+    width = 14400000
+    rows = [dict(BAR, start=i*width, end=(i+1)*width, complete=False, time_closed=True,
+                 observed_minutes=232, low="1.090", high="1.110", close="1.102") for i in range(3)]
+    source = PriceSignal(basis="trend", composite_id="c", revision_id="r", calendar="ny17",
+                         timeframe="H4", direction=direction, multiplier="0.5", offset_atr_period=20,
+                         points=[dict(start=0, field="price", price="1.10000"),
+                                 dict(start=width, field="price", price="1.10100")])
+    monkeypatch.setattr(managed_exit, "candles_covering", lambda *_: rows)
+
+    def sample(db, binding, start, *, at, atr_period):
+        assert atr_period == 20
+        return dict(bar=rows[start//width], atr="0.004" if start == width else "0.008")
+
+    monkeypatch.setattr(inputs, "candle_capture_bar", sample)
+    args = None, source, "EURUSD", width*3, width*3+1000, {"tick_size":"0.00001"}
+    assert entry_signal.trend_cross(*args)[2:] == (Decimal(prior), Decimal(latest))
+    plain = source.model_copy(update={"multiplier": None, "offset_atr_period": None})
+    assert entry_signal.trend_cross(None, plain, *args[2:])[2:] == (Decimal("1.101"), Decimal("1.102"))
+    rows[-1]["session_conflict"] = True
+    with pytest.raises(CapabilityError):
+        entry_signal.trend_cross(*args)

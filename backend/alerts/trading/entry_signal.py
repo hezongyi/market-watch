@@ -22,8 +22,11 @@ def threshold(base, direction, rule, *, atr=None, multiplier=None):
     return result
 
 
-def capture_levels(bar, atr, side, rule, *, offset=None, offset_atr=None):
-    if (bar.get("source_confirmed") is not True or not bar.get("complete")
+def capture_levels(bar, atr, side, rule, *, offset=None, offset_atr=None, estimate_at=None):
+    from .managed_exit import confirmed_observation
+
+    observed = estimate_at is not None and confirmed_observation(bar, estimate_at)
+    if (bar.get("source_confirmed") is not True or not (observed or bar.get("complete"))
             or bar.get("session_conflict") or Decimal(str(bar["low"])) > Decimal(str(bar["high"]))):
         fail("ANALYSIS_INPUT_PENDING", "等待参考柱确认")
     high = threshold(str(bar["high"]), "above", rule, atr=atr, multiplier="0.3")
@@ -222,6 +225,14 @@ def bind(db, acct, step, body, at, plan_id=None):
         else:
             body["intent"]["price"]=threshold(source.base,source.direction,contract(acct,step.intent))
         return
+    if source.points and not btc:
+        from .managed_exit import candles_covering, check_latest_period, trend_window
+
+        bars = candles_covering(db, source, symbol, at, source.points[0].start)
+        rows, level = trend_window(db, source, bars, source.points, at, drawing=True)
+        check_latest_period(db, source, rows[-1], at)
+        body["intent"]["price"] = price(level, contract(acct, step.intent), up=source.direction == "above")
+        return
     if source.basis != "price":
         if btc:
             fail("SOURCE_BINDING_CHANGED", "该行情源暂不支持趋势线与指标")
@@ -235,6 +246,9 @@ def bind(db, acct, step, body, at, plan_id=None):
             from .candle_capture import capture_period
             end = capture_period(at, source.timeframe, source.calendar)[0]
             bar = btc_feed.bars(db, source, end)[-1]
+        elif source.timeframe in {"H1", "H4", "D1"}:
+            from .managed_exit import review_reference
+            bar, _ = review_reference(db, source, candles(db, source, symbol, at, 2), 0, at)
         else:
             bar = latest_complete_bar(db, source, candles(db, source, symbol, at, 2), at)
         reference = candle_capture_bar(db, source, bar["start"], at=at, atr_period=source.offset_atr_period or 14)
@@ -446,11 +460,11 @@ def entry_buffer(source, sample, side, rule, entry):
         atr=atr, evidence=sample.get("offset_evidence"))}
 
 
-def capture_sample(step, rule, sample):
+def capture_sample(step, rule, sample, *, estimate_at=None):
     if step.intent.entry_policy != "candle_capture_v2":
         return sample
     side = step.intent.order_type.split("_")[0]
-    levels = capture_levels(sample["reference_bar"], sample["atr14"], side, rule,
+    levels = capture_levels(sample["reference_bar"], sample["atr14"], side, rule, estimate_at=estimate_at,
             offset=getattr(step.condition.capture, "entry_offset_v1", None), offset_atr=sample.get("offset_atr"))
     return {**sample, **levels, **entry_buffer(step.condition.capture,sample,side,rule,levels["entry"])}
 

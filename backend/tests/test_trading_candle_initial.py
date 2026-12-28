@@ -571,3 +571,19 @@ def test_unchanged_dynamic_order_avoids_repeated_dispatch(database, account_id, 
             print("stable mock cycles=50 replacement=0 p95_ms=%.2f" % sorted(elapsed)[47])
     finally:
         terminal.close()
+
+
+def test_stop_illustration_without_provisional_m1_is_not_execution_evidence(monkeypatch):
+    bar = dict(start=0, end=14400000, low="1.068", high="1.069", source_confirmed=True,
+               observed_minutes=38, display_coverage_complete=False, session_conflict=False)
+    monkeypatch.setattr(candle_stop, "read_window", lambda *a, **kw: dict(bars=[bar], input_revision=8))
+    source = SimpleNamespace(composite_id="feed", revision_id="r", timeframe="H4")
+    sample = dict(value="1.070", observed_at=2399000, source_time=2398000)
+    args = None, source, 0, bar["end"], 2400000, None, sample
+    result = candle_stop.forming(*args, illustration=True)
+    assert result["high"] == "1.070" and result["low"] == "1.068"
+    with pytest.raises(CapabilityError):
+        candle_stop.forming(*args)
+    bar["session_conflict"] = True
+    with pytest.raises(CapabilityError):
+        candle_stop.forming(*args, illustration=True)

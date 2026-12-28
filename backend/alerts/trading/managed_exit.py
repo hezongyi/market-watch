@@ -75,11 +75,25 @@ def check_trend_grid(points, tick):
         fail("DRAWING_BINDING_CHANGED", "请按合约最小变动价位选择两个先后有序的锚点")
 
 
-def observed_trend_bar(bar):
+def confirmed_observation(bar, at):
+    if (bar.get("source_confirmed") is not True or bar.get("session_conflict")
+            or bar.get("time_closed") is False or not bar["start"] < bar["end"] <= at):
+        return False
     return bar.get("complete") is True or (
         bar.get("complete") is False and bar.get("time_closed") is True
         and bar["end"] - bar["start"] > 60_000 and (bar.get("observed_minutes") or 0) > 0
     )
+
+
+def review_reference(db, source, bars, offset, at):
+    """Use real closed observations for the draft, retaining the latest-period check."""
+    window = bars[-offset-1:]
+    if len(window) != offset+1 or any(not confirmed_observation(b, at) for b in window):
+        fail("ANALYSIS_INPUT_PENDING", f"{source.timeframe} 参考柱尚未确认或存在行情冲突")
+    if any(a["end"] > b["start"] for a, b in zip(window, window[1:])):
+        fail("ANALYSIS_INPUT_PENDING", "参考柱时间重叠，请刷新行情")
+    check_latest_period(db, source, window[-1], at)
+    return window[0], window[-1]
 
 
 def trend_window(db, source, bars, points, at, *, drawing=False):
@@ -87,8 +101,7 @@ def trend_window(db, source, bars, points, at, *, drawing=False):
     rows = [b for b in bars if b["start"] >= points[0].start]
     if len(rows)<2 or rows[0]["start"]!=points[0].start:
         fail("DRAWING_BINDING_CHANGED", "趋势线起点已不在确认行情中")
-    if (any(not observed_trend_bar(b) or b.get("source_confirmed") is not True or b.get("session_conflict")
-            or b.get("time_closed") is False or b["end"] > at or b["end"] <= b["start"] for b in rows)
+    if (any(not confirmed_observation(b, at) for b in rows)
             or any(a["end"] > b["start"] for a,b in zip(rows,rows[1:]))):
         fail("ANALYSIS_INPUT_PENDING", "趋势线区间有冲突或未确认的交易柱")
     # Drawing projects over observed bars. Review still checks missing scheduled periods.
@@ -119,12 +132,16 @@ def verify_plan_trends(db, acct, spec, at):
             # Grants with a quality policy use entry_quality.review instead.
             continue
         tick = Decimal(contract(acct, step.intent)["tick_size"])
-        key = (source.composite_id, source.revision_id, source.calendar, source.timeframe,
+        key = (step.module, source.composite_id, source.revision_id, source.calendar, source.timeframe,
                step.intent.symbol, tick, tuple((p.start, p.field, p.price) for p in points))
         if key not in cache:
             check_trend_grid(points, tick)
             bars = candles_covering(db, source, step.intent.symbol, at, points[0].start)
-            trend_window(db, source, bars, points, at)
+            # Entry projects over observed trading bars, just like its editor.
+            entry = bool(signal and signal.points and step.module == "entry")
+            rows, _ = trend_window(db, source, bars, points, at, drawing=entry)
+            if entry:
+                check_latest_period(db, source, rows[-1], at)
             cache.add(key)
 
 

@@ -709,7 +709,10 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     } catch (e) {
       if(!extended || plan?.approved_version || !(e instanceof ApiError) ||
         !["ANALYSIS_INPUT_PENDING","DRAWING_BINDING_CHANGED","SOURCE_BINDING_CHANGED","INSTRUMENT_CHANGED"].includes(e.code)) throw e;
-      return holdForReview(e.code==="ANALYSIS_INPUT_PENDING"?"等待已确认参考柱与指标":errorMessage(e));
+      const message = errorMessage(e);
+      return holdForReview(e.code==="ANALYSIS_INPUT_PENDING" && !/[一-鿿]/.test(message)
+        ? timeframe+" · "+(offset ? "等待 ATR"+atrPeriod+" 参考柱确认" : "等待参考行情确认")
+        : message);
     }
     setDraftSaved(true);
     const preview = await trading.previewEntry(account.id, saved.id);

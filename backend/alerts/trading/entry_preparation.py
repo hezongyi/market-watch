@@ -111,15 +111,19 @@ def capture_estimate(db, acct, spec, step, at):
     source = step.condition.capture
     result = dict(step_id=step.id, module="entry", state="estimate", estimated_at=at)
     try:
-        sample = capture_sample(step, contract(acct, step.intent), candle_capture_sample(db, source, at=at))
+        rule = contract(acct, step.intent)
+        sample = capture_sample(step, rule, candle_capture_sample(db, source, at=at), estimate_at=at)
         if sample["reference_end"] != sample["current_bar_start"]:
             fail("ANALYSIS_INPUT_PENDING", "等待最新参考柱确认")
         if "entry_buffer" in sample:
             result["entry_buffer"] = sample["entry_buffer"]
         payload = {"price": sample["entry"], "sl": sample["initial_sl"]}
-        if step.initial_stop_v1 or step.capture_fixed_sl:
-            from .candle_stop import for_step
-            payload["sl"]=for_step(db,acct,step,at,preview=True)["sl"]
+        if step.initial_stop_v1:
+            from .candle_stop import display_stop
+            payload["sl"] = display_stop(db, acct, step.intent.symbol, step.intent.order_type,
+                                         rule, step.initial_stop_v1, step.stop_source, at)["sl"]
+        elif step.capture_fixed_sl:
+            payload["sl"] = step.capture_fixed_sl
         if source.trigger == "close":
             payload["order_type"] = step.intent.order_type.split("_")[0]
         result.update(reference_end=sample["reference_end"], price=payload["price"], stop=payload["sl"])
