@@ -434,7 +434,20 @@ def test_rolling_supervision(database, account_id, monkeypatch, tmp_path, expire
 
 
 @pytest.mark.parametrize(
-    "scenario", ["valid", "gap", "peak", "stale", "window", "boundary", "generation"]
+    "scenario",
+    [
+        "valid",
+        "gap",
+        "peak",
+        "stale",
+        "window",
+        "boundary",
+        "generation",
+        "returned",
+        "first",
+        "unsupported",
+        "epoch",
+    ],
 )
 def test_stop_chase_evidence(scenario):
     from types import SimpleNamespace
@@ -455,10 +468,10 @@ def test_stop_chase_evidence(scenario):
         tape = dict(
             ticks=ticks,
             tradable=[True] * len(ticks),
-            epoch="x",
+            epoch="y" if passed and scenario == "epoch" else "x",
             since=1,
             sequence=len(ticks),
-            bounded_market=True,
+            bounded_market=scenario != "unsupported",
         )
         if scenario == "gap" and passed:
             tape["sequence"] += 1
@@ -479,7 +492,10 @@ def test_stop_chase_evidence(scenario):
         result = observe(acct, prep, step, payload, Decimal("0.00001"), stamp, 1, passed)
         return payload, result
 
-    sample(1000, "1.10001", False)
+    if scenario != "first":
+        sample(1000, "1.10001", False)
+    if scenario == "returned":
+        ticks.extend([[1300, "1.09990", "1.10000"], [1500, "1.10001", "1.10011"]])
     if scenario == "valid":
         payload, result = sample(2000, "1.09990", True)
         assert payload["order_type"] == "sell" and "pending_until" not in payload
@@ -716,3 +732,33 @@ def test_rolling_workers_serialize(pg, monkeypatch):
         management.tick(db, acct)
         assert bridge.dispatch(db, acct, 1) is None
         assert len(list(db.scalars(select(m.Command)))) == 1
+
+
+@pytest.mark.parametrize("second, expected", [("1.07000", "1.07000"), ("1.07001", "1.07002")])
+def test_closed_period_projection_and_binding(monkeypatch, second, expected):
+    from alerts.capabilities.context import CapabilityError
+
+    body = rolling_spec("buy_stop")
+    signal = body["steps"][0]["condition"]["signal"]
+    signal.pop("multiplier")
+    signal["points"][1].update(price=second)
+    source = PlanSpec.model_validate(body).steps[0].condition.signal
+    bars = [
+        dict(start=i, end=i + 1, high=second, complete=True, source_confirmed=True)
+        for i in (1, 2, 5)
+    ]
+    monkeypatch.setattr(managed_exit, "check_latest_period", lambda *_: None)
+    monkeypatch.setattr(managed_exit, "scheduled_bars", lambda *_: iter(()))
+
+    def project():
+        return entry_signal.rolling_target(None, source, bars, 6, {"tick_size": "0.00001"})
+
+    assert Decimal(project()["price"]) == Decimal(expected)
+    monkeypatch.setattr(managed_exit, "scheduled_bars", lambda *_: iter([(3, 4)]))
+    with pytest.raises(CapabilityError, match="缺少交易柱"):
+        project()
+    monkeypatch.setattr(managed_exit, "scheduled_bars", lambda *_: iter(()))
+    source.points[1].field = "high"
+    bars[-1]["high"] = "1.09"
+    with pytest.raises(CapabilityError, match="锚点价格"):
+        project()
