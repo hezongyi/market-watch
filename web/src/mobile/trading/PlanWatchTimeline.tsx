@@ -48,7 +48,18 @@ function eventLabel(event: TradingEvent, plan: Plan) {
   return (control || eventLabels[event.kind] || event.kind) + (action ? " · " + action : "");
 }
 
+const incidentLabels:Record<string,string>={
+  unknown:"交易结果待核对", offline:"值守连接中断", missing_sl:"持仓缺少止损",
+  coverage:"实时分钟观测中断", expiring:"持仓管理将在 24 小时内到期",
+  expired:"管理已到期，仍有持仓，请核对券商止损并决定是否续管",
+  cancel:"挂单未撤销", risk:"持仓风险超限", fill_guard:"成交柱保护待核对",
+};
+
 const reasons:Record<string,string>={
+  account_execution_disabled:"账户已关闭执行权限",
+  TREND_COVERAGE_UNKNOWN:"行情观察中断，暂停入场并补查失效条件",
+  TREND_INVALIDATED:"已满足失效条件，不再入场", TREND_MISSED:"已错过入场机会",
+  STOP_REPLACE:"挂单目标或止损已变化",
   OPENING_INCOMPLETE:"开市报价序列不完整，需核对",OPENING_SPREAD_UNCERTAIN:"点差异常，穿价顺序待核对",
   OPENING_INVALID:"已到达交易失效边界",OPENING_RETURNED:"价格已返回，错过本次入场",
   OPENING_BEYOND_LIMIT:"越价超过授权上限",OPENING_TOUCHED:"未挂出前已触价",
@@ -166,7 +177,11 @@ function decision(e:TradingEvent, plan:Plan, detail=false){
   if(e.kind==="plan_control" && p.control==="activate" && p.version===plan.approved_version &&
     plan.approved_entry_summary) facts.push(plan.approved_entry_summary.text);
   if(typeof p.ticket==="string") facts.push("#"+p.ticket);
-  if(typeof p.reason==="string")facts.push(reasons[p.reason] ?? p.reason);
+  if(typeof p.reason==="string"){
+    const incident=e.kind==="workflow_issue" || e.kind==="workflow_recovered";
+    const label=incident ? incidentLabels[p.reason] : reasons[p.reason];
+    facts.push(e.kind==="workflow_recovered" ? "已解除此前提醒 · "+(label??p.reason) : label??p.reason);
+  }
   if(e.kind==="capture_protection_noop" && typeof p.current_sl==="string" && typeof p.target_sl==="string"){
     facts.push("原止损 "+price(p.current_sl)+"，候选止损 "+price(p.target_sl));
     facts.push("候选价没有收紧风险，本次保留原止损，单次保护检查已结束。");
@@ -284,7 +299,7 @@ export default function PlanWatchTimeline({ plan, openEvent, openRule, openRules
         </button>
       </li>)}
       {events.map(event => {
-        const warning = warnings.has(event.kind) || (event.kind === "scale_updated" &&
+        const warning = event.kind==="workflow_issue" || warnings.has(event.kind) || (event.kind === "scale_updated" &&
           (event.payload.status === "needs_review" || ["PARTIAL_FILL", "FILL_REVIEW", "REJECTED", "COVERAGE_UNKNOWN"].includes(String(event.payload.reason))));
         const Icon = warning ? CircleAlert : CircleCheck;
         const facts = decision(event, plan);
