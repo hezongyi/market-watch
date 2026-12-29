@@ -307,7 +307,8 @@ def tick(db, acct):
                 record(db, plan, reason="MARKET_CLOSED")
                 continue
         baseline = preparation.value.get("resumed_at") or preparation.value["started_at"]
-        if first.condition.signal and baseline is not None and plan.state == "active":
+        if (first.condition.signal and not first.condition.signal.trend_pending_v1
+                and baseline is not None and plan.state == "active"):
             from .entry_signal import observe
             observe(db, acct, plan, spec, first, baseline, at)
         if first.condition.capture and baseline is not None:

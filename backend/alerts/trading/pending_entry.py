@@ -163,7 +163,7 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
             return "stop"
         paused = plan.state == "paused_entries" and leg is None and at < cutoff
         if at < cutoff and not cancel_due and not paused:
-            if entry.initial_stop_v1:
+            if entry.initial_stop_v1 or (entry.condition.signal and entry.condition.signal.trend_pending_v1):
                 from .candle_pending import maintain
                 if maintain(db,acct,plan,spec,entry,cmd,live,at):
                     return "wait"

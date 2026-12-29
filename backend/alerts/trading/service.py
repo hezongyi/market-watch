@@ -890,6 +890,8 @@ def save_plan(db, acct, q):
     if q.spec.opening_policy_v2 is not None or q.spec.opening_policy_v3 is not None:
         fail("OPENING_POLICY", "开市授权必须由服务端生成")
     if q.opening_choice:
+        if q.spec.steps and q.spec.steps[0].condition.signal and q.spec.steps[0].condition.signal.trend_pending_v1:
+            fail("OPENING_POLICY", "滚动挂单不能使用固定价开市授权")
         from ..history_retention import lock_reference_values
         from .opening_policy import build
         if row.approved_version or row.state != "draft":
@@ -1265,6 +1267,16 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
     if step.condition.capture:
         fail("CONDITION_REQUIRED", "Only the capture controller may submit dynamic entries")
     prepared_entry = bool(preparation and (step.id == spec.steps[0].id or spec.split_entry and step.module == "entry"))
+    if step.condition.signal and step.condition.signal.trend_pending_v1:
+        from .trend_pending import target
+        if not triggered or not prepared_entry:
+            fail("CONDITION_REQUIRED", "趋势线挂单须由值守执行")
+        payload, evidence = target(db, acct, row, spec, step, now_ms())
+        return command_view(register(
+            db, acct, row, spec, step, payload, at=now_ms(), request_id=q.idempotency_key,
+            command_step=step.id, intent_hash=expected, deadline=evidence["execution_deadline"],
+            evidence={"trigger_evidence": evidence},
+        ))
     if step.condition.signal:
         from .entry_signal import market_terms, verify_source
         from .order_target import contract

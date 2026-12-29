@@ -47,6 +47,8 @@ def uses_stop(spec):
 
 
 def rule_format(spec):
+    if any(s.condition.signal and s.condition.signal.trend_pending_v1 for s in spec.steps):
+        return 11
     if any(s.condition.signal and s.condition.signal.points and s.condition.signal.multiplier
            for s in spec.steps):
         return 10

@@ -53,7 +53,7 @@ def compatible_entry(ctx, operation):
                 current = service.plan(db, acct, q.plan_id)
                 if db.get(m.Revision, (current.id, current.version)).spec.get("opening_policy_v2"):
                     fail("CLIENT_UPDATE_REQUIRED", "请更新应用后再审阅开市策略")
-        if not getattr(ctx,"capture_offset",False) or not getattr(ctx, "candle_stop_v1", False) or not getattr(ctx, "entry_editor", False) or not ctx.entry_v2 or not getattr(ctx,"exit_v2",False) or not getattr(ctx,"scale_v1",False) or not getattr(ctx,"workflow",False):
+        if not getattr(ctx,"trend_pending",False) or not getattr(ctx,"capture_offset",False) or not getattr(ctx, "candle_stop_v1", False) or not getattr(ctx, "entry_editor", False) or not ctx.entry_v2 or not getattr(ctx,"exit_v2",False) or not getattr(ctx,"scale_v1",False) or not getattr(ctx,"workflow",False):
             specs = []
             if getattr(q, "spec", None):
                 specs.append(q.spec.model_dump())
@@ -61,6 +61,17 @@ def compatible_entry(ctx, operation):
                 plan = service.plan(db, acct, q.plan_id)
                 for version in {plan.version, plan.approved_version} - {None}:
                     specs.append(db.get(m.Revision, (plan.id, version)).spec)
+            if not getattr(ctx, "trend_pending", False):
+                for spec in specs:
+                    draft = spec.get("entry_draft_v1") or {}
+                    recipe = ((draft.get("recipe") or {}).get("body") or {}).get("steps", [])
+                    for step in [*spec.get("steps", []), *recipe]:
+                        condition = step.get("condition") or {}
+                        signal = condition.get("signal") or condition.get("entry_shape") or {}
+                        if signal.get("trend_pending_v1"):
+                            fail("CLIENT_UPDATE_REQUIRED", "请更新应用后再操作趋势线滚动挂单")
+                    if draft.get("trend_pending_v1"):
+                        fail("CLIENT_UPDATE_REQUIRED", "请更新应用后再编辑趋势线滚动挂单")
             if not getattr(ctx, "capture_offset", False):
                 for spec in specs:
                     draft = spec.get("entry_draft_v1") or {}
@@ -119,6 +130,7 @@ def router(authenticated):
         # still required per bound demo account and is created by the operator CLI.
         return SimpleNamespace(agent_id="mobile-session", session=_csrf, workflow=request.headers.get("X-OMS-Workflow") == "1",
                                opening_v2=request.headers.get("X-OMS-Opening") in {"2","3"},
+                               trend_pending=request.headers.get("X-OMS-Trend-Pending") == "1",
                                capture_offset=request.headers.get("X-OMS-Capture-Offset")=="1",
                                candle_stop_v1=request.headers.get("X-OMS-Candle-Stop")=="1",
                                opening_v3=request.headers.get("X-OMS-Opening") == "3",

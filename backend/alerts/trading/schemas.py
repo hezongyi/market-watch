@@ -465,7 +465,37 @@ class EntryQuality(Input):
     bar_start: int | None = None
 
 
+class TrendInvalidation(Input):
+    price: Price
+    direction: Literal["above", "below"]
+    confirmation: Literal["touch", "close"]
+    timeframe: Literal["H1", "H4", "D1"] | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def check_level(self):
+        if Decimal(self.price) <= 0 or (self.confirmation == "close") != bool(self.timeframe):
+            raise ValueError("失效价必须为正，仅收盘确认需要周期")
+        return self
+
+
+class TrendPending(Input):
+    missed: Literal["wait", "end", "chase"]
+    max_chase_r: Price | None = Field(default=None, exclude_if=lambda v: v is None)
+    window_minutes: int | None = Field(default=None, strict=True, ge=1, le=60, exclude_if=lambda v: v is None)
+    invalidation: TrendInvalidation | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def check_chase(self):
+        if self.missed == "chase":
+            if not self.window_minutes or Decimal(self.max_chase_r or "0") <= 0:
+                raise ValueError("请指定追入窗口和最大追入 R")
+        elif self.max_chase_r is not None or self.window_minutes is not None:
+            raise ValueError("未选择追入时不能携带追入参数")
+        return self
+
+
 class PriceSignal(Input):
+    trend_pending_v1: TrendPending | None = Field(default=None, exclude_if=lambda v: v is None)
     offset_atr_period: int | None = Field(default=None, ge=2, le=200, strict=True, exclude_if=lambda v:v is None)
     quality: EntryQuality | None = None
     basis: Literal["price", "trend", "sma20_v1"] = "price"
@@ -485,6 +515,11 @@ class PriceSignal(Input):
 
     @model_validator(mode="after")
     def positive(self):
+        if self.trend_pending_v1 and (
+            self.basis != "trend" or self.quality or self.reference or self.max_chase_atr != "0.3"
+            or self.window_minutes != 5 or self.composite_id.startswith("mt4-btc:")
+        ):
+            raise ValueError("滚动挂单仅支持独立趋势线规则")
         if self.offset_atr_period is not None:
             if not self.multiplier:
                 raise ValueError("ATR period requires a price offset")
@@ -883,10 +918,12 @@ def check_editor_shapes(draft):
             shape = step["condition"].get("entry_shape")
             if shape is not None:
                 draft_keys(shape, "basis direction timeframe multiplier offset_atr_period max_chase_atr "
-                           "window_minutes trigger protect_fill entry_offset_v1")
+                           "window_minutes trigger protect_fill entry_offset_v1 trend_pending_v1")
                 if "entry_offset_v1" in shape:
                     CaptureOffset.model_validate(shape["entry_offset_v1"])
-                draft_scalars({k:v for k,v in shape.items() if k!="entry_offset_v1"})
+                if "trend_pending_v1" in shape and shape["trend_pending_v1"] != {"missed": "wait"}:
+                    raise ValueError("模板须重新确认追入与失效条件")
+                draft_scalars({k:v for k,v in shape.items() if k not in {"entry_offset_v1", "trend_pending_v1"}})
 
 
 class StopDraft(Input):
@@ -900,6 +937,7 @@ class StopDraft(Input):
 
 
 class EntryDraft(Input):
+    trend_pending_v1: TrendPending | None = Field(default=None, exclude_if=lambda v: v is None)
     captureOffset: bool = True
     capturePeriod: str = Field(default="14", pattern=r"^[0-9]{0,3}$")
     captureMultiple: str = Field(default="0.3", max_length=29, pattern=r"^[0-9]*[.]?[0-9]*$")
@@ -941,6 +979,8 @@ class EntryDraft(Input):
     def bounded(self):
         if len(self.model_dump_json()) > 65536:
             raise ValueError("Draft is too large")
+        if self.trend_pending_v1 and (self.mode != "trend" or self.onClose):
+            raise ValueError("滚动挂单草稿与入场方式冲突")
         check_editor_shapes(self)
         return self
 
@@ -1056,10 +1096,23 @@ class PlanSpec(Input):
             signal = step.condition.signal
             if signal and (self.schema_version != 2 or self.steps[0] is not step or self.split_entry
                     or self.positions or self.external or self.attached or not self.entry_deadline
-                    or step.module != "entry" or step.after or step.intent.action != "open"
-                    or step.intent.order_type not in {"buy", "sell", "buy_stop", "sell_stop"}
-                    or (step.intent.order_type.endswith("_stop") and (signal.basis != "price" or not signal.multiplier
-                        or (signal.direction == "above") != (step.intent.order_type == "buy_stop")))):
+                    or step.module != "entry" or step.after or step.intent.action != "open"):
+                raise ValueError("Invalid supervised price entry")
+            if not signal:
+                continue
+            kind = step.intent.order_type
+            rolling = signal.trend_pending_v1
+            if rolling:
+                if (self.opening_policy or step.targets or step.trigger or step.intent.pending_until
+                        or kind not in {"buy_stop", "sell_stop", "buy_limit", "sell_limit"}
+                        or (signal.direction == "above") != (kind in {"buy_stop", "sell_limit"})
+                        or (rolling.missed == "chase" and kind.endswith("_limit"))
+                        or sum(s.module == "entry" for s in self.steps) != 1):
+                    raise ValueError("趋势线挂单类型、方向或执行策略不匹配")
+            elif kind not in {"buy", "sell"} and (
+                kind not in {"buy_stop", "sell_stop"} or signal.basis != "price" or not signal.multiplier
+                or (signal.direction == "above") != (kind == "buy_stop")
+            ):
                 raise ValueError("Invalid supervised price entry")
         if self.split_entry:
             opening = [step for step in self.steps if step.module == "entry"]

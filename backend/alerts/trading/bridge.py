@@ -200,6 +200,17 @@ def recheck_entry(db, acct, cmd, rev):
         if any(s.module == "add" and s.id == cmd.step_id for s in spec.steps):
             return
     at = now_ms()
+    if (spec.steps and spec.steps[0].condition.signal and spec.steps[0].condition.signal.trend_pending_v1
+            and cmd.payload["action"] == "open"):
+        from .order_target import logical_entry
+        from .trend_pending import recheck
+        if not logical_entry(db, rev, cmd):
+            fail("RECONCILIATION_REQUIRED", "趋势线委托与当前入场记录不一致")
+        plan = db.get(m.Plan, cmd.plan_id)
+        recheck(db, acct, plan, spec, cmd, at)
+        if spec.steps[0].initial_stop_v1:
+            check_dispatch(db, acct, plan, cmd, spec)
+        return
     if spec.opening_policy and cmd.step_id == spec.steps[0].id:
         from .entry_preparation import prepared
         from .opening_execution import adjust_dispatch

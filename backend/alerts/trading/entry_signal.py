@@ -101,7 +101,7 @@ def periods(db, source, start, end):
 def next_close(db, step, at, cutoff):
     source = step.condition.signal or step.condition.capture
     if not source or (step.condition.capture and source.trigger != "close") or (
-            step.condition.signal and step.intent.order_type.endswith("_stop")):
+            step.condition.signal and step.intent.order_type not in {"buy", "sell"}):
         return None
     next_bar = next(periods(db, source, at, max(at + 14 * 86400000, min(cutoff, at + 366 * 86400000))), None)
     if not next_bar or next_bar[1] >= cutoff:
@@ -199,6 +199,23 @@ def trend_threshold(db, source, bar, line, at):
     return value
 
 
+def rolling_target(db, source, bars, at, rule):
+    """Project exactly one trading bar beyond the last confirmed observation."""
+    from .managed_exit import trend_price, trend_window
+
+    rows, _ = trend_window(db, source, bars, source.points, at)
+    level = trend_price(rows, source.points, project_next=True)
+    if level is None or level <= 0:
+        fail("DRAWING_BINDING_CHANGED", "当前趋势线投影须大于零")
+    bar = rows[-1]
+    raw = trend_threshold(db, source, bar, level, at)
+    target = price(raw, rule, up=source.direction == "above")
+    if Decimal(target) <= 0:
+        fail("PRICE_STEP", "挂单目标必须为正")
+    return dict(price=target, line=format(level, "f"), offset=format(raw - level, "f"),
+                reference_end=bar["end"], revision_id=source.revision_id)
+
+
 def trend_cross(db, source, symbol, end, at, rule):
     from .managed_exit import candles_covering, trend_price, trend_window
 
@@ -267,6 +284,9 @@ def bind(db, acct, step, body, at, plan_id=None):
         from .managed_exit import candles_covering, check_latest_period, trend_window
 
         bars = candles_covering(db, source, symbol, at, source.points[0].start)
+        if source.trend_pending_v1:
+            body["intent"]["price"] = rolling_target(db, source, bars, at, contract(acct, step.intent))["price"]
+            return
         rows, level = trend_window(db, source, bars, source.points, at, drawing=True)
         check_latest_period(db, source, rows[-1], at)
         level = trend_threshold(db, source, rows[-1], level, at)
@@ -309,7 +329,7 @@ def observe(db, acct, plan, spec, step, started, at):
     from .pending_entry import _state
     from .service import event
 
-    if step.intent.order_type.endswith("_stop") or db.scalar(select(m.Command.id).where(
+    if step.intent.order_type not in {"buy", "sell"} or db.scalar(select(m.Command.id).where(
             m.Command.plan_id == plan.id, m.Command.version == plan.approved_version,
             m.Command.step_id == step.id)):
         return
@@ -657,6 +677,10 @@ def summary(spec):
         else:
             level = "趋势线" if basis == "trend" else "SMA20"
             trigger = "收盘上穿" if above else "收盘下穿"
+    elif signal and signal.get("trend_pending_v1"):
+        above = signal["direction"] == "above"
+        level = "趋势线"
+        trigger = "滚动挂单 " + kind.replace("_", " ").title()
     elif kind in {"buy_limit", "buy_stop", "sell_limit", "sell_stop"}:
         level = intent["price"]
         trigger = {"buy_limit": "Buy Limit", "buy_stop": "Buy Stop", "sell_limit": "Sell Limit", "sell_stop": "Sell Stop"}[kind]

@@ -14,6 +14,9 @@ from .service import event
 
 
 def target(db, acct, plan, spec, step, opening, at, live=None):
+    if step.condition.signal and step.condition.signal.trend_pending_v1:
+        from .trend_pending import target as rolling_target
+        return rolling_target(db, acct, plan, spec, step, at, live)
     payload = opening.payload.copy()
     evidence = resolve_entry(db, acct, plan, step, at)
     payload["sl"] = evidence["sl"]
@@ -72,7 +75,8 @@ def maintain(db, acct, plan, spec, step, opening, live, at):
     try:
         check_pending_side(opening.payload, acct.snapshot["quotes"].get(step.intent.symbol), at)
         payload, _ = target(db, acct, plan, spec, step, opening, at, live)
-        if all(D(payload[k]) == D(live[k]) for k in ("sl", "lots")):
+        if (D(payload["price"]) == D(live["open_price"])
+                and all(D(payload[k]) == D(live[k]) for k in ("sl", "lots"))):
             return False
     except CapabilityError as error:
         if error.code == "ENTRY_LEVEL_PASSED":
@@ -161,7 +165,7 @@ def replace(db, acct, plan, spec, step, opening, facts, at, cutoff, cancel_due, 
             require_pending(db, acct, step, at)
             payload, calculation = target(db, acct, plan, spec, step, opening, at)
             new = _enqueue(
-                db, acct, plan, spec, step, payload, "stop-replace:" + cancel.id, expires_at=cutoff, calculation=calculation
+                db, acct, plan, spec, step, payload, "stop-replace:" + cancel.id, expires_at=calculation.get("execution_deadline", cutoff), calculation=calculation
             )
             _state(
                 db,

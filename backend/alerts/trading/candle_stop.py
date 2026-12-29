@@ -319,7 +319,7 @@ def check_distance(policy, payload, rule):
     slip = D(payload.get("max_deviation", 0)) if payload["order_type"] in {"buy", "sell"} else D(0)
     gap = sign * (D(payload["price"]) - D(payload["sl"])) - slip
     minimum = max(
-        D(policy.minimum_distance or 0), D(rule["stop_distance"]), D(rule["freeze_distance"])
+        D(policy.minimum_distance or 0) if policy else D(0), D(rule["stop_distance"]), D(rule["freeze_distance"])
     )
     take = D(payload.get("tp") or 0)
     if take and sign * (take - D(payload["price"])) - slip <= 0:

@@ -56,6 +56,11 @@ def entry_command(db, plan_id, version, step_id):
                      m.Command.version == version, m.Command.step_id == step_id))
 
 
+def tracked_entry(first):
+    signal = (first.get("condition") or {}).get("signal") or {}
+    return bool(first.get("initial_stop_v1") or first.get("capture_fixed_sl") or signal.get("trend_pending_v1"))
+
+
 def logical_entry(db, revision, cmd):
     steps = revision.spec.get("steps", [])
     if not steps:
@@ -63,7 +68,7 @@ def logical_entry(db, revision, cmd):
     first = steps[0]
     if first["id"] == cmd.step_id:
         return True
-    if first.get("initial_stop_v1") or first.get("capture_fixed_sl"):
+    if tracked_entry(first):
         return entry_command(db,cmd.plan_id,cmd.version,first["id"]) is cmd
     return False
 
@@ -80,7 +85,7 @@ def entry_cost(db,acct,revision,cmd):
     if policy:
         return policy
     first=revision.spec["steps"][0]
-    if first.get("initial_stop_v1") or first.get("capture_fixed_sl"):
+    if tracked_entry(first):
         from .opening_policy import commission_rate
         return {"fee_per_lot":str(commission_rate(acct,cmd.payload["symbol"]))}
     return None
@@ -138,7 +143,18 @@ def budget_entry(acct, spec, step, payload, at, *, replacing=None):
     fee = Decimal(0)
     cap = Decimal(intent.lots)
     dynamic = getattr(step,"initial_stop_v1",None)
-    if dynamic:
+    signal = getattr(getattr(step, "condition", None), "signal", None)
+    rolling = getattr(signal, "trend_pending_v1", None)
+    details = {}
+    if rolling:
+        from .candle_stop import check_distance
+        check_distance(dynamic, {**intent.model_dump(exclude_none=True), **payload}, rule)
+        if replacing and intent.sizing == "risk_budget_usd_v1" and (
+            Decimal(payload["price"]) == Decimal(replacing["open_price"])
+            and Decimal(payload["sl"]) == Decimal(replacing["sl"])
+        ):
+            cap = min(cap, Decimal(replacing["lots"]))
+    if dynamic and not rolling:
         from .candle_stop import check_distance
         terms={**intent.model_dump(exclude_none=True),**payload}
         check_distance(dynamic,terms,rule)
@@ -150,7 +166,7 @@ def budget_entry(acct, spec, step, payload, at, *, replacing=None):
                 worst+=sign*Decimal(terms["max_deviation"])
             if fill_violation(spec.opening_policy,terms,worst):
                 fail("PROTECTION_DISTANCE","动态止损不满足开市最低收益风险比")
-    if (spec.opening_policy or dynamic or getattr(step,"capture_fixed_sl",None)) and step.module=="entry":
+    if (rolling or spec.opening_policy or dynamic or getattr(step,"capture_fixed_sl",None)) and step.module=="entry":
         from .opening_policy import commission_rate, fee_usd
         fee=fee_usd(acct,spec.opening_policy or {"fee_per_lot":commission_rate(acct,intent.symbol)},1,at)
         unit+=fee
@@ -163,6 +179,19 @@ def budget_entry(acct, spec, step, payload, at, *, replacing=None):
         elif cap*margin>free:
             fail("MARGIN_LIMIT","固定手数超过可用保证金")
     lots = size(rule, available, unit, cap, intent.sizing == "risk_budget_usd_v1")
+    if rolling:
+        limits = {"account": Decimal(spec.max_account_risk_usd) - total,
+                  "entry": Decimal(intent.max_loss_usd)}
+        if spec.group_budget_usd:
+            limits["group"] = Decimal(spec.group_budget_usd)
+        if intent.sizing == "risk_budget_usd_v1":
+            limits.update(margin=free / margin * unit, contract=Decimal(rule["lot_max"]) * unit,
+                          volume=Decimal(intent.lots) * unit)
+        details = dict(estimated_at=at, fee_per_lot_usd=format(fee, "f"),
+                       fee_basis="history" if fee else "unknown",
+                       loss_per_lot_usd=format(unit, "f"),
+                       stop_distance=format(abs(Decimal(payload["price"]) - Decimal(payload["sl"])), "f"),
+                       limiting_factor=min(limits, key=limits.get) if intent.sizing == "risk_budget_usd_v1" else "fixed")
     check_exit_sizes(spec, step.id, lots, rule)
-    return {**({"fee_usd":format(fee*lots,"f")} if fee else {}), "lots": format(lots, "f"), "worst_risk": format(unit * lots, "f"),
+    return {**details, **({"fee_usd":format(fee*lots,"f")} if fee else {}), "lots": format(lots, "f"), "worst_risk": format(unit * lots, "f"),
             "available": format(available, "f"), "account_risk": format(total, "f")}

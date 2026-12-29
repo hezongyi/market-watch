@@ -50,7 +50,7 @@ def candles_covering(db, source, symbol, at, start):
     return bars
 
 
-def trend_price(bars, points):
+def trend_price(bars, points, *, project_next=False):
     from ..chart_alert_domain import Line, LinePoint, line_value
 
     starts = {bar["start"]: i for i, bar in enumerate(bars)}
@@ -66,7 +66,7 @@ def trend_price(bars, points):
     if any(bar.get("source_confirmed") is not True for bar in bars[anchors[0].index:]):
         fail("ANALYSIS_INPUT_PENDING", "等待画线跨度内行情确认")
     line = Line(kind="trend_line", points=anchors, extend_right=True)
-    return line_value(line, len(bars) - 1)
+    return line_value(line, len(bars) if project_next else len(bars) - 1)
 
 
 def check_trend_grid(points, tick):
