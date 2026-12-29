@@ -176,7 +176,7 @@ def test_rolling_budget(kind, risk):
         budget_entry(acct, spec, step, dict(payload, tp="1.07"), snap["captured_at"])
 
 
-@pytest.mark.parametrize("scenario", ["replace", "fill", "wide", "stale", "retry", "unknown"])
+@pytest.mark.parametrize("scenario", ["replace", "fill", "wide", "stale", "retry", "unknown", "gap"])
 def test_fixed_roll_cancel_barrier(database, account_id, tmp_path, monkeypatch, scenario):
     from alerts.storage import now_ms
     from alerts.trading import models as m
@@ -195,7 +195,9 @@ def test_fixed_roll_cancel_barrier(database, account_id, tmp_path, monkeypatch, 
     spec = PlanSpec.model_validate(rolling_spec("sell_limit"))
 
     def changed(*args):
-        return dict(frame["payload"], price="1.10300"), {"execution_deadline": now_ms() + 20000}
+        return dict(frame["payload"], price="1.10300"), {
+            "execution_deadline": now_ms() + 20000, "period_end": now_ms()+60000,
+            "budget": {"worst_risk":"2.00"}}
 
     monkeypatch.setattr(trend_pending, "target", changed)
     with database.begin() as db:
@@ -268,6 +270,18 @@ def test_fixed_roll_cancel_barrier(database, account_id, tmp_path, monkeypatch, 
             quotes={"EURUSD": quote},
         )
         monkeypatch.setattr("alerts.trading.entry_session.require_pending", lambda *_: None)
+        if scenario == "gap":
+            from types import SimpleNamespace
+            state = db.get(m.ConditionState, (plan_id, 1, "entry"))
+            state.evidence = dict(state.evidence, reason="TREND_COVERAGE_UNKNOWN")
+            prep = SimpleNamespace(value={"invalidation":{"terminal":"TREND_COVERAGE_UNKNOWN"}})
+            for terminal, expected in [("TREND_COVERAGE_UNKNOWN","paused_entries"),
+                                       ("TREND_INVALIDATED","expired")]:
+                prep.value["invalidation"]["terminal"] = terminal
+                assert pending_entry.manage(db, acct, plan, spec, stamp, preparation=prep) == "stop"
+                assert plan.state == expected
+                assert entry_command(db, plan_id, 1, "entry").id == frame["command_id"]
+            return
         assert pending_entry.manage(db, acct, plan, spec, stamp) == "wait"
         new = entry_command(db, plan_id, 1, "entry")
         from types import SimpleNamespace
@@ -298,6 +312,8 @@ def test_confirmation_grace_uses_bar_boundary(monkeypatch, age):
     monkeypatch.setattr(
         candle_pending, "target", lambda *_: domain.fail("ANALYSIS_INPUT_PENDING", "等待确认")
     )
+    history = []
+    monkeypatch.setattr(candle_pending,"event", lambda *a,**kw: history.append(a[2]))
     monkeypatch.setattr(candle_pending, "_state", lambda *args: events.append(args[-1]))
     monkeypatch.setattr(candle_pending, "_enqueue", lambda *a, **kw: SimpleNamespace(id="cancel"))
     monkeypatch.setattr(candle_pending, "_action_for_ticket", lambda *_: {})
@@ -313,6 +329,7 @@ def test_confirmation_grace_uses_bar_boundary(monkeypatch, age):
         100000 + age,
     )
     assert bool(events[-1].get("stop_cancel")) == (age >= 30000)
+    assert history == (["rolling_cancel"] if age >= 30000 else [])
 
 
 def test_current_generation_and_environment(database, account_id):

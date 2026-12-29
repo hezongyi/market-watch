@@ -431,8 +431,8 @@ def dispatch(db, acct, generation):
             else:
                 from .positions import require_unclaimed
                 require_unclaimed(db,acct,cmd.payload["ticket"],plan.id)
-        if not all(acct.snapshot.get(flag) for flag in
-                   ("ticket_identity_v1", "file_ticket_identity_v1", "pending_fill_identity_v1")):
+        from .pending_capabilities import ticket_identity
+        if not ticket_identity(acct.snapshot):
             # Do not consume a queued protection or cancellation during a rolling upgrade.
             if not adds_risk(cmd.payload):
                 return None

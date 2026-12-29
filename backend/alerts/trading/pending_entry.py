@@ -89,6 +89,14 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
                   plan_id=plan.id, command_id=cmd.id, key=f"entry-refused:{cmd.id}")
             return "stop"
         code = (cmd.result or {}).get("code") or ("entry_command_expired" if cmd.state == "expired" else "entry_command_failed")
+        if (leg is None and entry.condition.signal and cmd.generation is None
+                and code in {"SOURCE_BINDING_CHANGED", "DRAWING_BINDING_CHANGED"}):
+            plan.state = "paused_entries"
+            _state(db, plan, entry, dict(status="needs_review",reason=code,command_id=cmd.id))
+            event(db, acct, "management_blocked",
+                  dict(code=code, message=result.get("message"), step_id=entry.id),
+                  plan_id=plan.id, key="entry-review:" + cmd.id)
+            return None
         if not row or row.evidence.get("status") != "entry_failed":
             if leg is None:
                 plan.state = "stopped"

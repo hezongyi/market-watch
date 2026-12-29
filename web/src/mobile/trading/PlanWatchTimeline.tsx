@@ -96,6 +96,9 @@ function decision(e:TradingEvent, plan:Plan, detail=false){
     facts.push(`参考柱 ${displayTime(buffer.reference_end,true)} · ${buffer.side==="buy"?"高":"低"} ${buffer.base}`);
     facts.push((buffer.enabled?`${buffer.multiplier} × ATR${buffer.period}（${buffer.atr}）`:"无偏移")+" · 门槛 "+buffer.threshold);
   }
+  if(e.kind==="rolling_reprice")facts.push("改价至 "+p.price+"，等待券商确认");
+  if(e.kind==="rolling_cancel")facts.push("撤单确认前原票仍可能成交");
+  if(e.kind==="trend_chase_dispatch")facts.push("触价 "+p.price+" · 最差成交边界 "+p.limit);
   if(e.kind==="market_close_checked"&&p.outcome)
     facts.push(({no_cross:"收盘未越过门槛",hit:"收盘已越过门槛，成交以券商回执为准",waiting:"等待收盘确认",missed:"已错过执行窗口"} as Record<string,string>)[String(p.outcome)]??"已检查");
   if(e.kind==="market_close_checked" && p.close!=null)

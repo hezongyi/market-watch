@@ -208,6 +208,7 @@ def rolling_target(db, source, bars, at, rule):
     if level is None or level <= 0:
         fail("DRAWING_BINDING_CHANGED", "当前趋势线投影须大于零")
     bar = rows[-1]
+    require_close_tail(db, source, {"bar": bar})
     raw = trend_threshold(db, source, bar, level, at)
     target = price(raw, rule, up=source.direction == "above")
     if Decimal(target) <= 0:
@@ -322,18 +323,23 @@ def bind(db, acct, step, body, at, plan_id=None):
 
 def require_close_tail(db, source, sample):
     """A sparse candle can be closed while its last tradable M1 is still in flight."""
-    from sqlalchemy import select
-    from ..storage import CompositeMinuteInput as Minute
+    from ..composite_series import read_window
     from .managed_exit import scheduled_bars
     bar = sample["bar"]
     if bar.get("complete"):
         return
     minute = source.model_copy(update={"timeframe": "M1"})
-    periods = list(scheduled_bars(db, minute, bar["start"], bar["end"]))
-    last = periods[-1][0] if periods else None
-    if last is None or db.scalar(select(Minute.start).where(
-            Minute.revision_id == source.revision_id, Minute.start == last,
-            Minute.input_revision <= sample["input_revision"]).limit(1)) is None:
+    last = next(iter(reversed(list(scheduled_bars(db, minute, bar["start"], bar["end"])))), None)
+    if not last:
+        fail("ANALYSIS_INPUT_PENDING", "等待尾分钟日历确认")
+    try:
+        page = read_window(db, source.composite_id, "M1", *last,
+                           revision_id=source.revision_id,
+                           input_revision=bar.get("input_revision", sample.get("input_revision")))
+    except ValueError:
+        fail("ANALYSIS_INPUT_PENDING", "等待尾分钟行情版本确认")
+    if not any(b["complete"] and not b.get("session_conflict") and
+               (b["start"], b["end"]) == last for b in page["bars"]):
         fail("ANALYSIS_INPUT_PENDING", "等待收盘尾分钟确认")
 
 
@@ -394,6 +400,8 @@ def observe(db, acct, plan, spec, step, started, at):
                             db, source, step.intent.symbol, end, at, contract(acct, step.intent))
                     else:
                         prior, current, baseline, level = curve(db, source, step.intent.symbol, end)
+                    if source.points:
+                        require_close_tail(db, source, {**sample, "bar": prior})
                     if baseline is None or current["start"] != left or current["close"] != sample["bar"]["close"]:
                         fail("ANALYSIS_INPUT_PENDING", "等待一致的穿越前值")
                     cross = {"previous": str(prior["close"]), "prior_level": str(baseline)}

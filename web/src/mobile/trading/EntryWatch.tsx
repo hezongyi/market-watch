@@ -57,7 +57,10 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
     budget:order.sizing==="risk_budget_usd_v1", lots:order.lots ?? "", loss:order.max_loss_usd,
     risk:spec.max_account_risk_usd, groupLimit:spec.group_budget_usd, online:live,
   };
-  const entry = Number(frozen?.threshold ?? entryPreview(inputs,bars).entry);
+  const broker = rolling ? plan.watch?.broker : undefined;
+  const target = rolling ? plan.watch?.target : undefined;
+  const hasTicket = rolling && !!plan.watch?.ticket;
+  const entry = Number(target?.price ?? frozen?.threshold ?? entryPreview(inputs,bars).entry);
   const sizing = entry>0 && Number.isFinite(entry) ? {
     price:entry.toFixed(10), rule_version:order.rule_version, market:inputs.onClose, dynamic:inputs.budget,
     lots:inputs.lots, max_loss_usd:inputs.loss, max_account_risk_usd:inputs.risk,
@@ -83,11 +86,11 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
   const line = trend ? trendAt(bars,points,bars.length-1) : undefined;
   const nextLine = trend && last ? trendAt(bars,points,bars.length) : undefined;
   const supervision = plan.supervision;
-  const closeAt = evidence?.next_check;
+  const closeAt = rolling ? plan.watch?.next_at : evidence?.next_check;
   const active = plan.state==="active";
   const estimate = step.initial_stop_v1 || rolling ? root?.budget : undefined;
-  const lots = estimate?.lots ?? (!step.initial_stop_v1 ? preview.estimate?.lots : undefined);
-  const risk = estimate?.worst_risk ?? (!step.initial_stop_v1 ? preview.estimate?.risk : undefined);
+  const lots = hasTicket ? target?.lots : estimate?.lots ?? (!rolling && !step.initial_stop_v1 ? preview.estimate?.lots : undefined);
+  const risk = hasTicket ? target?.risk : estimate?.worst_risk ?? (!rolling && !step.initial_stop_v1 ? preview.estimate?.risk : undefined);
   const waiting = evidence?.input_waiting;
   const tick = account.snapshot.instruments?.find(i=>i.symbol===symbol)?.tick_size;
   const ruleText = plan.approved_entry_summary?.text ?? plan.entry_summary?.text;
@@ -101,8 +104,12 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
       {header}
       {rolling&&plan.watch?.ticket&&<div className="watch-block">
         <strong>{plan.watch.cancelling?"正在撤单":plan.watch.reprice_id?"正在改价":"券商挂单"} · {plan.watch.ticket}</strong>
-        <div className="watch-line"><span>挂单价 {px(plan.watch.entry)}</span>
-        <span>止损 {px(plan.watch.initial_sl)}</span><span>{plan.watch.lots} 手</span></div>
+        {broker ? <div className="watch-line"><span>已挂 {px(broker.price)}</span>
+          <span>止损 {px(broker.sl)}</span><span>{Number(broker.lots)} 手</span>
+          <span>预计风险 {Number(broker.risk).toFixed(2)} USD · 含预留费 {Number(broker.fee).toFixed(2)}</span>
+          <span>核实于 {displayLocalTime(broker.at)} · 确认撤换前仍可能成交</span></div>
+          : <p role="status">待核对券商票据，勿重复提交</p>}
+        {plan.watch.reason && <p>{reasons[plan.watch.reason] ?? plan.watch.reason}</p>}
       </div>}
       <div className="watch-block">
         <div className="entry-watch-prices">
@@ -113,17 +120,22 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
         {source && live && <EntryChart symbol={symbol} timeframe={frame} ruleFrame={frame} side={side}
           bars={chart.bars} previous={chart.previous} loadError={chart.failed} empty={chart.empty} retry={chart.retry}
           points={trend?points:undefined} source={source} tick={tick} context={plan.id+":"+plan.approved_version}
+          broker={broker} execution={rolling ? {side:ask?"Ask":"Bid",price:currentPrice}:undefined}
           stopBar={root} stopFrame={stop?.timeframe}
-          online={live} actions={[]} preview={{...preview,entry}}/>}
+          online={live} actions={[]} preview={{...preview,entry,stop:target?Number(target.sl):preview.stop}}/>}
         {trend && !frozen && <div className="watch-line"><span>收盘线价 {px(line)}</span>
           {nextLine && <span>下一根线价 {px(nextLine)}</span>}</div>}
       </div>
       <div className="watch-block">
         <div className="entry-watch-prices">
           <span><small>预计手数</small><strong>{lots?Number(lots):"—"}</strong></span>
-          <span><small>{stop ? frozen ? "锁定止损" : "试算止损" : "初始止损"}</small><strong>{px(preview.stop)}</strong></span>
-          <span><small>风险 · USD</small><strong>{risk?Number(risk).toFixed(2):"—"}</strong></span>
+          <span><small>{stop ? frozen ? "锁定止损" : "试算止损" : "初始止损"}</small><strong>{px(target?.sl ?? preview.stop)}</strong></span>
+          <span><small>{rolling?"目标风险":"风险"} · USD</small><strong>{risk?Number(risk).toFixed(2):"—"}</strong></span>
         </div>
+        {target && <div className="watch-line">试算于 {displayLocalTime(target.at)} · 预计费用 {target.fee ? Number(target.fee).toFixed(2)+" USD" : "待核实"}
+          <span>可用预算 {Number(target.available).toFixed(2)} USD · 其他风险 {Number(target.account_risk).toFixed(2)} USD</span>
+          <span>限制因素 {({account:"账户额度",entry:"单笔额度",group:"交易组额度",fixed:"固定手数",margin:"保证金",contract:"合约上限",volume:"手数上限"} as Record<string,string>)[target.factor??""]??"待核实"}</span></div>}
+        {hasTicket && !target && <p>等待核实替换后的风险和手数</p>}
         {stop && <div className="watch-line"><span>{stopText(stop,side==="buy")}</span></div>}
         {stop && base && <div className="watch-line"><span>{root?.historical?"历史":""}{side==="buy"?"低点":"高点"} {px(base)}</span>
           {gap!=null && <span>{gap===0?"偏移":gap>0?"向上":"向下"} {Math.abs(gap).toFixed(1)} {distanceUnit(symbol)}</span>}</div>}

@@ -570,6 +570,28 @@ def _original_fill_guards(db, plan, approved, conditions):
     return guards
 
 
+def pending_risk(acct, order, at):
+    from .group_risk import exposure
+    from .money import reserved_fee
+    from .reconciliation import matches
+
+    snap = acct.snapshot
+    if (not acct.sequence or not snap.get("complete") or snap.get("errors")
+            or snap.get("reconcile_next_snapshot") or not 0 <= at-snap["captured_at"] <= FRESH_MS):
+        return None
+    tickets = [o for o in snap["orders"] if o["ticket"] == order["ticket"]]
+    if len(tickets) != 1 or tickets[0]["status"] != "pending" or not matches(order,tickets[0]):
+        return None
+    live = tickets[0]
+    try:
+        _, risk = exposure(acct,{order["ticket"]},at)
+        fee = reserved_fee(acct,live,at)
+    except CapabilityError:
+        return None
+    return dict(price=live["open_price"], sl=live["sl"], lots=live["lots"],
+                risk=format(risk,"f"),fee=format(fee,"f"),at=snap["captured_at"])
+
+
 def plan_view(db, row, *, with_broker_review=True):
     from .entry_signal import summary
     from .reconciliation import broker_review
@@ -595,6 +617,7 @@ def plan_view(db, row, *, with_broker_review=True):
                                **{k: e.payload[k] for k in
                                (("branch","first","last","quote","peak","order_type","price","limit","boundary","checks","start","window","until","lots","worst_risk","spread","ambiguous")
                                 if e.kind.startswith("opening_") else ()) +
+                               (("price","limit") if e.kind in {"rolling_reprice","trend_chase_dispatch"} else ()) +
                                (("outcome", "close_at", "deadline", "checked_at") if e.kind == "market_close_checked" else ()) +
                                (("lots", "previous") if e.kind.startswith("initial_stop_") else ()) +
                                (("status", "used_lots", "scale_order", "scale_target") if e.kind == "scale_updated" else ()) +
@@ -731,6 +754,16 @@ def plan_view(db, row, *, with_broker_review=True):
                            "trigger_bar_start", "filled", "ticket", "protection_sl", "protection_status", "native_deadline", "current_sl",
                            "reason", "waiting_for", "order_type", "expires_at", "reprice_id", "cancelling", "cancel_command_id") if k in evidence}
         if pending_entry and not managed:
+            if with_broker_review and evidence.get("ticket") and (
+                    (first.get("condition") or {}).get("signal") or {}).get("trend_pending_v1"):
+                stamp = now_ms()
+                watch = review["watch"]
+                watch["broker"] = pending_risk(account_row,order,stamp)
+                estimate = evidence.get("rolling_estimate") or {}
+                if (watch["broker"] and estimate.get("ticket") == order["ticket"]
+                        and 0 <= stamp - estimate["at"] < FRESH_MS
+                        and stamp < estimate["period_end"]):
+                    watch["target"] = estimate
             root = evidence.get("stop_evidence") or {}
             if root.get("sl") and root.get("observed_at"):
                 review["watch"].update(candidate_sl=root["sl"], candidate_at=root["observed_at"])

@@ -247,6 +247,7 @@ def invalidated(db, step, started, comparison, at):
             continue
         if period not in observed:
             fail("ANALYSIS_INPUT_PENDING", "等待失效周期收盘确认")
+        entry_signal.require_close_tail(db, bound, {"bar": observed[period]})
         if reached(observed[period]["close"]):
             return True
     return False
@@ -276,25 +277,31 @@ def consume(db, acct, plan, step, reason):
 def proven_touch(bars, rule, start, end):
     above = rule.direction == "above"
     for bar in bars:
-        if (start <= bar["start"] < bar["end"] <= end and bar.get("complete")
-                and managed_exit.confirmed_observation(bar, end)):
+        if (
+            start <= bar["start"] < bar["end"] <= end
+            and bar.get("complete")
+            and managed_exit.confirmed_observation(bar, end)
+        ):
             value = Decimal(str(bar["high" if above else "low"]))
-            if (value >= Decimal(rule.price) if above else value <= Decimal(rule.price)):
+            if value >= Decimal(rule.price) if above else value <= Decimal(rule.price):
                 return True
     return False
 
 
 def recover_touch(db, source, rule, start, end):
     from ..composite_series import read_window
+
     left = (start + 59999) // 60000 * 60000
     right = end // 60000 * 60000
     # Never treat a partial boundary minute as proof. Missing data cannot clear a gap.
-    # Limit work under the account lock to the retained terminal recovery horizon.
-    left = max(left, right - 3 * 86400000)
+    from ..live_window import lower_bound
+
+    left = max(left, (lower_bound(end) + 59999) // 60000 * 60000)
     while left < right:
         stop = min(right, left + 86400000)
-        page = read_window(db, source.composite_id, "M1", left, stop,
-                           revision_id=source.revision_id, now=end)
+        page = read_window(
+            db, source.composite_id, "M1", left, stop, revision_id=source.revision_id, now=end
+        )
         if proven_touch(page["bars"], rule, left, stop):
             return True
         left = stop
@@ -315,6 +322,29 @@ def watch_invalidation(db, prep, step, at):
         return
     prior = prep.value.get("invalidation") or {}
     if prior.get("terminal"):
+        if prior.get("gap_start") is not None and at >= prior.get("retry_at", 0):
+            try:
+                rev = db.get(CompositeRevision, source.revision_id)
+                if (
+                    rev
+                    and rev.mapping_id == source.mapping_id
+                    and rev.history_version_id == source.history_version_id
+                    and recover_touch(
+                        db, source, policy.invalidation, prior["gap_start"], prior["observed_at"]
+                    )
+                ):
+                    prep.value = {
+                        **prep.value,
+                        "invalidation": dict(
+                            terminal="TREND_INVALIDATED",
+                            checked_at=at,
+                            observed_at=prior["observed_at"],
+                        ),
+                    }
+                    return
+            except (ValueError, CapabilityError):
+                pass
+            prep.value = {**prep.value, "invalidation": dict(prior, retry_at=at + 60000)}
         return
     started = prep.value["started_at"]
     try:
@@ -360,9 +390,10 @@ def watch_invalidation(db, prep, step, at):
                     )
                 )
             ):
-                state["terminal"] = "TREND_COVERAGE_UNKNOWN"
+                state.update(terminal="TREND_COVERAGE_UNKNOWN", gap_start=last, retry_at=at + 5000)
                 try:
                     if recover_touch(db, source, policy.invalidation, last, sample["observed_at"]):
+                        state.pop("gap_start")
                         state["terminal"] = "TREND_INVALIDATED"
                 except (ValueError, CapabilityError):
                     pass  # Keep the gap terminal even if history cannot be read.

@@ -20,6 +20,12 @@ def observe(acct, prep, step, payload, tick, at, start, passed):
     index = 2 if direction == 1 else 1
     level, stop = D(payload["price"]), D(payload["sl"])
     frozen = old.get("window")
+    if frozen:
+        if at >= frozen:
+            fail("TREND_MISSED", "追入窗口已结束")
+        # Recheck the original crossing, even after the next projection or stop update.
+        level, stop, start = D(old["price"]), D(old["sl"]), old["start"]
+        passed = direction * (D(quote["ask" if direction == 1 else "bid"]) - level) >= 0
 
     def save(path):
         prep.value = {**prep.value, "rolling_path": path}
@@ -27,7 +33,7 @@ def observe(acct, prep, step, payload, tick, at, start, passed):
     def uncertain():
         save({})
         if frozen:
-            fail("TREND_MISSED", "追入期间证据中断")
+            fail("ENTRY_LEVEL_PASSED", "追入证据中断，等待回到可挂单侧")
         if passed:
             fail("ENTRY_LEVEL_PASSED", "等待重新回到挂单侧")
 
@@ -39,6 +45,7 @@ def observe(acct, prep, step, payload, tick, at, start, passed):
         or len(flags) != len(ticks)
         or not flags[-1]
         or not tape.get("since")
+        or tape["since"] > ticks[-1][0]
         or not 0 <= at - ticks[-1][0] <= FRESH_MS
         or ticks[-1][0] > snap["captured_at"]
         or any(D(ticks[-1][i]) != D(quote[k]) for i, k in ((1, "bid"), (2, "ask")))
@@ -87,9 +94,14 @@ def observe(acct, prep, step, payload, tick, at, start, passed):
     allowed = (abs(level - stop) * D(policy.max_chase_r) / tick).to_integral_value(
         rounding=ROUND_FLOOR
     ) * tick
-    window = None
+    if frozen and old.get("limit"):
+        allowed = min(allowed, direction * (D(old["limit"]) - level))
+    window = frozen
     previous = ticks[offset][0]
     for i in range(offset, len(ticks)):
+        if frozen and i == offset and not old.get("touched_at"):
+            # Legacy frozen paths retain a pre-crossing cursor. Replay it in full.
+            window = None
         stamp, bid, ask = ticks[i]
         bid, ask = D(bid), D(ask)
         if (
@@ -110,7 +122,17 @@ def observe(acct, prep, step, payload, tick, at, start, passed):
         return None
     if not window or (frozen and window != frozen):
         return uncertain()
-    save(dict(old, window=window))
+    save(
+        dict(
+            old,
+            window=window,
+            cursor=seq,
+            tail=list(ticks[-1]),
+            touched_at=window - policy.window_minutes * 60000,
+            risk=str(abs(level - stop)),
+            limit=format(level + direction * allowed, "f"),
+        )
+    )
     market = D(ticks[-1][index])
     remaining = min(D(payload["max_deviation"]), allowed - direction * (market - level))
     if remaining < tick:

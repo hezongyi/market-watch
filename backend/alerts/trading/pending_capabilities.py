@@ -1,9 +1,15 @@
 """Report broker evidence separately from authorisation to use it."""
 
+from decimal import Decimal
+
 from ..config import settings
 from .domain import FRESH_MS, blockers, fail
 
 IDENTITY = ("ticket_identity_v1", "file_ticket_identity_v1", "pending_fill_identity_v1")
+
+
+def ticket_identity(snapshot):
+    return all(snapshot.get(key) for key in IDENTITY)
 
 
 def missing(snapshot, kind):
@@ -90,6 +96,12 @@ def report(acct, at, sources=None):
             and bounded(snap, symbol)
             and tape.get("tradable")
             and tape["tradable"][-1]
+            and tape.get("since")
+            and tape["since"] <= tape["ticks"][-1][0]
+            and all(
+                Decimal(tape["ticks"][-1][i]) == Decimal(quote[k])
+                for i, k in ((1, "bid"), (2, "ask"))
+            )
             and tape["ticks"][-1][0] <= snap["captured_at"]
             and any(k.endswith("_stop") for k in kinds)
             and 0 <= at - tape["ticks"][-1][0] <= FRESH_MS
@@ -112,8 +124,8 @@ def report(acct, at, sources=None):
             )
             if available
             else [],
-            can_cancel=bool(permitted and snap.get("ticket_identity_v1")),
-            can_protect=bool(permitted and snap.get("ticket_identity_v1")),
+            can_cancel=bool(permitted and ticket_identity(snap)),
+            can_protect=bool(permitted and ticket_identity(snap)),
             reason=(
                 "品种尚未开放"
                 if not supported

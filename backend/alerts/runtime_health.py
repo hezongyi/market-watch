@@ -66,6 +66,7 @@ def expected_roles():
     return (tuple(f"market:{role}" for role in market)
             + tuple(f"data:{role}" for role in data_roles() if role != "data_ownership")
             + tuple(f"notifications:{role}" for role in NOTIFICATION_ROLES)
+            + (("notifications:oms_inspection",) if settings.trading_runtime_enabled else ())
             + tuple(f"trading:{role}" for role in trading_roles()))
 
 

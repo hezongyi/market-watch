@@ -169,8 +169,11 @@ def next_action(plan, spec, state, commands, conditions):
             return {"next": "请核对挂单与券商记录"}
         if state.get("reason") == "ENTRY_LEVEL_PASSED":
             return {"next": "等待价格回到可挂单侧"}
-        if not state.get("ticket") and plan.state == "active":
-            return {"next": "等待趋势线滚动挂单条件满足"}
+        if plan.state == "active":
+            following = min(period(now_ms(),signal["timeframe"],signal["calendar"])[1],
+                            cutoff // 60000 * 60000)
+            return {"next": "持续核对原票，换柱更新目标" if state.get("ticket") else "等待趋势线滚动挂单条件满足",
+                    "next_at":following}
     if signal and not state.get("anchor") and not any(c.step_id == first["id"] for c in commands):
         if plan.state == "paused_entries":
             return {"next": "已暂停入场"}

@@ -126,10 +126,12 @@ def forming(db, source, start, end, at, signal_at, sample, *, illustration=False
                     high=str(max(D(bar["high"]), bid)),
                     low=str(min(D(bar["low"]), bid)), observed_at=sample["observed_at"],
                     input_revision=page["input_revision"])
-    if not illustration:
+    if not illustration and getattr(source, "mapping_id", None):
+        from sqlalchemy import select
+
         from ..storage import Preference, RealtimeMapping
         target = db.get(RealtimeMapping, source.mapping_id)
-        if target and db.get(Preference, "display_capacity:" + target.target_dataset_id):
+        if target and db.scalar(select(Preference.key).where(Preference.key == "display_capacity:" + target.target_dataset_id)):
             fail("ANALYSIS_INPUT_PENDING", "实时分钟观测容量已满，等待恢复当前柱覆盖，禁止新增风险")
     if not bar or not bar["display_coverage_complete"] or bar["session_conflict"]:
         fail("ANALYSIS_INPUT_PENDING", "等待当前 K 线从开盘至今的完整观测")

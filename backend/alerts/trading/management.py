@@ -879,6 +879,9 @@ def tick(db, acct):
             event(db, acct, "management_triggered", {"step_id": step.id}, plan_id=plan.id, command_id=command["id"])
             return
         except CapabilityError as error:
+            if error.code == "TREND_COVERAGE_UNKNOWN" and plan.id in preparations:
+                record(db, plan, reason=error.code)
+                continue
             if error.code in {"TREND_INVALIDATED", "TREND_MISSED", "TREND_WINDOW_SHORT"}:
                 from .trend_pending import consume
                 consume(db, acct, plan, step, error.code)

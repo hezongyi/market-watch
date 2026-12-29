@@ -49,7 +49,11 @@ def test_legacy_close_waits_for_final_minute(monkeypatch):
     source = PlanSpec.model_validate(rolling_spec()).steps[0].condition.signal
     end = 1798567200000
     monkeypatch.setattr(managed_exit, "scheduled_bars", lambda *args: [(end - 60000, end)])
-    db = NS(scalar=lambda *_: None)
+    from alerts import composite_series
+
+    page = {"bars": []}
+    monkeypatch.setattr(composite_series, "read_window", lambda *a, **kw: page)
+    db = NS()
     sample = dict(
         input_revision=2728,
         bar=dict(
@@ -64,6 +68,8 @@ def test_legacy_close_waits_for_final_minute(monkeypatch):
     )
     with pytest.raises(CapabilityError, match="尾"):
         entry_signal.require_close_tail(db, source, sample)
+    page["bars"] = [dict(start=end - 60000, end=end, complete=True)]
+    entry_signal.require_close_tail(db, source, sample)
     sample["bar"].update(complete=True, observed_minutes=240, close="1.06339")
     entry_signal.require_close_tail(db, source, sample)
 
@@ -217,3 +223,277 @@ def test_eurusd_protection_through_seven_days(database, account_id, monkeypatch,
         else:
             assert not commands and notices().count("expired") == 1
             assert db.get(m.Plan, request.plan_id).state == "expired"
+
+
+def test_chase_cross_period_original_ceiling():
+    from decimal import Decimal
+    from alerts.trading.trend_chase import observe
+
+    step = PlanSpec.model_validate(
+        rolling_spec(missed="chase", max_chase_r="0.2", window_minutes=5)
+    ).steps[0]
+    prep = NS(value=dict(started_at=1))
+    ticks = []
+
+    def check(at, bid, start, price, sl):
+        ask = str(Decimal(bid) + Decimal("0.00010"))
+        ticks.append([at, bid, ask])
+        tape = dict(
+            epoch="a",
+            since=1,
+            ticks=ticks,
+            tradable=[True] * len(ticks),
+            sequence=len(ticks),
+            bounded_market=True,
+        )
+        acct = NS(
+            generation=3,
+            snapshot=dict(
+                trend_guard_v1=True,
+                opening_agent_v2=True,
+                captured_at=at,
+                quotes={"EURUSD": dict(bid=bid, ask=ask)},
+                opening_tapes={"EURUSD": tape},
+            ),
+        )
+        payload = dict(
+            step.intent.model_dump(),
+            price=price,
+            sl=sl,
+            pending_until=500000,
+            max_deviation="0.0002",
+        )
+        return observe(
+            acct, prep, step, payload, Decimal("0.00001"), at, start, Decimal(bid) <= Decimal(price)
+        )
+
+    check(1000, "1.10010", 1, "1.10000", "1.10100")
+    first = check(2000, "1.09990", 1, "1.10000", "1.10100")
+    next_bar = check(3000, "1.09990", 2500, "1.09900", "1.10200")
+    assert next_bar["guard"]["limit"] == first["guard"]["limit"] == "1.09980"
+    assert next_bar["window"] == first["window"] == 302000
+    with pytest.raises(CapabilityError, match="超限"):
+        check(4000, "1.09979", 2500, "1.09900", "1.10200")
+
+
+@pytest.mark.parametrize("outcome", ["send", "revised", "missing", "invalidated"])
+def test_eurusd_h4_tail_to_dispatch(database, account_id, monkeypatch, outcome):
+    from alerts import composite_quotes, storage, runtime_health
+    from alerts.trading import (
+        candle_stop,
+        managed_exit,
+        inputs,
+        management,
+        bridge,
+        models as m,
+        references,
+    )
+    from test_trading_entry_modes import prepare_deferred, start_deferred
+    from test_trading_candle_initial import SOURCE, POLICY
+    from decimal import Decimal
+
+    now = storage.now_ms()
+    from alerts import composite_series
+
+    monkeypatch.setattr(composite_series, "read_window", lambda *a, **kw: dict(bars=[]))
+    end = now - 2000
+    left = end - 14400000
+    body = rolling_spec()
+    body.update(entry_deadline=now + 600000, expires_at=now + 900000)
+    body["steps"] = body["steps"][:1]
+    step = body["steps"][0]
+    signal = step["condition"]["signal"]
+    signal.pop("trend_pending_v1")
+    signal.update(SOURCE.model_dump(), window_minutes=5, max_chase_atr="0.3")
+    step["intent"].update(
+        order_type="sell",
+        price="1.06575",
+        sizing="risk_budget_usd_v1",
+        lots="0.1",
+        max_loss_usd="15",
+        entry_policy="candle_initial_v1",
+    )
+    step["intent"].pop("sl")
+    step["intent"].pop("tp")
+    step["initial_stop_v1"] = POLICY
+    bar = dict(
+        start=left,
+        end=end,
+        close="1.06337",
+        low="1.06310",
+        high="1.06841",
+        observed_minutes=239,
+        time_closed=True,
+        source_confirmed=True,
+        complete=False,
+    )
+    sample = dict(
+        bar=bar,
+        atr="0.0021189836384287275",
+        history_revision="early",
+        input_revision=2728,
+        revision_id="R",
+        history_version_id="H",
+        algorithm="atr14",
+    )
+    prior = dict(start=left - 14400000, end=left, close="1.06713", complete=True)
+    monkeypatch.setattr(entry_signal, "bind", lambda *a: None)
+    monkeypatch.setattr(managed_exit, "verify_plan_trends", lambda *a: None)
+    monkeypatch.setattr(references, "check_approval", lambda *a: None)
+    monkeypatch.setattr(candle_stop, "binding", lambda *a, **kw: SOURCE)
+    monkeypatch.setattr(entry_signal, "periods", lambda *a: iter([(left, end)]))
+    monkeypatch.setattr(managed_exit, "scheduled_bars", lambda *a: iter([(end - 60000, end)]))
+    monkeypatch.setattr(entry_signal, "trend_cross", lambda *a: (prior, bar, "1.06582", "1.06575"))
+    monkeypatch.setattr(inputs, "candle_capture_bar", lambda *a, **kw: sample)
+    monkeypatch.setattr(inputs, "observation", lambda *a: (dict(confirmed_tail_ready=True), True))
+    monkeypatch.setattr(
+        composite_quotes, "sampled_observation", lambda _: dict(value="1.06338", observed_at=now)
+    )
+    monkeypatch.setattr(
+        candle_stop,
+        "resolve",
+        lambda *a, **kw: dict(
+            start=end,
+            high="1.06338",
+            low="1.06338",
+            sl=candle_stop.level(
+                dict(high="1.06338", low="1.06338"), "sell", "0.00001", "0.3", sample["atr"]
+            ),
+        ),
+    )
+    from sqlalchemy.orm import Session
+
+    original = Session.get
+
+    def get(self, cls, key, *args, **kwargs):
+        if cls is storage.CompositeRevision and key == "R":
+            return NS(id="R", mapping_id="M", history_version_id="H")
+        return original(self, cls, key, *args, **kwargs)
+
+    monkeypatch.setattr(Session, "get", get)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        acct.snapshot = dict(
+            acct.snapshot,
+            quotes={
+                "EURUSD": dict(bid="1.06338", ask="1.06348", observed_at=now, broker_time="native")
+            },
+        )
+        role = db.get(storage.Preference, runtime_health.key("trading_management"))
+        role.value = {**role.value, "watermark": {"workflow": 11}}
+        saved = prepare_deferred(db, acct, body)
+        start_deferred(db, acct, saved)
+        plan = db.get(m.Plan, saved["id"])
+        from alerts.trading.entry_preparation import prepared
+
+        prep = prepared(db, plan)
+        prep.value = dict(prep.value, started_at=left)
+        management.tick(db, acct)
+        db.flush()
+        state = db.get(m.ConditionState, (plan.id, 1, "entry")).evidence
+        assert not state.get("frozen_trigger") and state["cursor"] == left
+        assert not db.scalar(select(m.Command))
+    if outcome != "missing":
+        bar.update(
+            complete=True,
+            observed_minutes=240,
+            close="1.06580" if outcome == "invalidated" else "1.06339",
+        )
+        sample.update(input_revision=2729, history_revision="final")
+    monkeypatch.setattr(
+        management, "now_ms", lambda: end + (300000 if outcome == "missing" else 8000)
+    )
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        management.tick(db, acct)
+        db.flush()
+        if outcome in ("invalidated", "missing"):
+            assert not db.scalar(select(m.Command))
+            assert db.get(m.ConditionState, (plan.id, 1, "entry")).evidence["cursor"] == end
+            return
+        (cmd,) = db.scalars(select(m.Command))
+        assert Decimal(cmd.payload["sl"]) == Decimal("1.06402")
+        assert cmd.expires_at <= end + 300000
+    sample.update(input_revision=2730, history_revision="append")
+    if outcome == "revised":
+        bar["close"] = "1.06590"
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        frame = bridge.dispatch(db, acct, 1)
+        if outcome == "revised":
+            assert frame is None
+            management.tick(db, acct)
+            assert db.get(m.Plan, plan.id).state == "paused_entries"
+        else:
+            assert frame and frame["payload"]["order_type"] == "sell"
+        assert bridge.dispatch(db, acct, 1) is None
+        assert len(list(db.scalars(select(m.Command)))) == 1
+
+
+def test_ticket_risk_uses_verified_broker_price_and_fee_once():
+    from decimal import Decimal
+
+    order = dict(
+        ticket="T",
+        symbol="EURUSD",
+        broker_time="1",
+        status="pending",
+        open_price="1.10200",
+        sl="1.10400",
+        lots="0.02",
+        order_type="sell_limit",
+    )
+    live = dict(order, open_price="1.10300")
+    snap = dict(
+        complete=True,
+        captured_at=100,
+        orders=[live],
+        opening_fee_rates={"T": "8"},
+        instruments=[dict(symbol="EURUSD", tick_size="0.00001", tick_value="1")],
+    )
+    acct = NS(snapshot=snap, identity={"currency": "USD"}, sequence=1)
+    result = service.pending_risk(acct, order, 100)
+    assert result["price"] == live["open_price"]
+    assert Decimal(result["risk"]) == Decimal("2.16")
+    assert Decimal(result["fee"]) == Decimal("0.16")
+    assert service.pending_risk(acct, order, 100000) is None
+    live.update(broker_time="2")
+    assert service.pending_risk(acct, order, 100) is None
+
+
+def test_sparse_invalidation_waits_for_tail(monkeypatch):
+    from alerts.trading import managed_exit
+    from alerts import composite_series
+
+    step = PlanSpec.model_validate(
+        rolling_spec(
+            invalidation=dict(price="1.10", direction="above", confirmation="close", timeframe="H4")
+        )
+    ).steps[0]
+    end = 14400000
+    bar = dict(
+        start=0,
+        end=end,
+        source_confirmed=True,
+        time_closed=True,
+        complete=False,
+        observed_minutes=239,
+        close="1.11",
+        input_revision=101,
+    )
+    monkeypatch.setattr(managed_exit, "candles_covering", lambda *a: [bar])
+    monkeypatch.setattr(
+        managed_exit,
+        "scheduled_bars",
+        lambda db, s, *a: [(end - 60000 if s.timeframe == "M1" else 0, end)],
+    )
+
+    def window(*args, **kw):
+        assert kw["input_revision"] == 101
+        return dict(bars=[])
+
+    monkeypatch.setattr(composite_series, "read_window", window)
+    with pytest.raises(CapabilityError, match="尾"):
+        trend_pending.invalidated(None, step, 0, {}, end)
+    bar.update(complete=True, close="1.09")
+    assert not trend_pending.invalidated(None, step, 0, {}, end)

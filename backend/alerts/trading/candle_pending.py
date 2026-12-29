@@ -107,6 +107,26 @@ def maintain(db, acct, plan, spec, step, opening, live, at):
         )
         original = False
         payload, calculation = target(db, acct, plan, spec, step, opening, at, live)
+        if rolling_entry(step) and calculation.get("budget"):
+            budget = calculation["budget"]
+            estimate = dict(
+                price=payload["price"],
+                sl=payload["sl"],
+                lots=payload["lots"],
+                risk=budget["worst_risk"],
+                fee=budget.get("fee_usd"),
+                factor=budget.get("limiting_factor"),
+                ticket=ticket,
+                available=budget.get("available"),
+                account_risk=budget.get("account_risk"),
+                period_end=calculation["period_end"],
+            )
+            previous = facts.get("rolling_estimate") or {}
+            if (
+                any(previous.get(k) != v for k, v in estimate.items())
+                or at - previous.get("at", 0) >= 10000
+            ):
+                _state(db, plan, step, dict(rolling_estimate=dict(estimate, at=at)))
         if D(payload["price"]) == D(live["open_price"]) and all(
             D(payload[k]) == D(live[k]) for k in ("sl", "lots")
         ):
@@ -131,6 +151,14 @@ def maintain(db, acct, plan, spec, step, opening, live, at):
                 calculation=calculation,
             )
             _state(db, plan, step, dict(status="pending_entry", ticket=ticket, reprice_id=edit.id))
+            event(
+                db,
+                acct,
+                "rolling_reprice",
+                dict(ticket=ticket, price=payload["price"], reason="STOP_REPLACE"),
+                plan_id=plan.id,
+                command_id=edit.id,
+            )
             return True
     except CapabilityError as error:
         if original and error.code == "ENTRY_LEVEL_PASSED":
@@ -155,6 +183,15 @@ def maintain(db, acct, plan, spec, step, opening, live, at):
         "stop-cancel:" + opening.id,
         expires_at=at + 30000,
     )
+    if rolling_entry(step):
+        event(
+            db,
+            acct,
+            "rolling_cancel",
+            dict(ticket=ticket, reason=reason),
+            plan_id=plan.id,
+            command_id=cancel.id,
+        )
     _state(
         db,
         plan,
@@ -259,7 +296,12 @@ def replace(db, acct, plan, spec, step, opening, facts, at, cutoff, cancel_due, 
             "retry-cancel:" + cancel.id,
             expires_at=at + 30000,
         )
-        _state(db, plan, step, dict(stop_cancel=retry.id, cancelling=True, retried_cancel_ticket=ticket))
+        _state(
+            db,
+            plan,
+            step,
+            dict(stop_cancel=retry.id, cancelling=True, retried_cancel_ticket=ticket),
+        )
         return "wait"
     reason = None
     if (
@@ -270,10 +312,20 @@ def replace(db, acct, plan, spec, step, opening, facts, at, cutoff, cancel_due, 
     ):
         reason = "CANCEL_QUANTITY_CONFLICT"
     elif rolling_entry(step) and facts.get("reason") == "TREND_COVERAGE_UNKNOWN":
-        plan.state = "stopped"
+        status = preparation.value.get("invalidation") if preparation else None
+        if (status or {}).get("terminal") == "TREND_INVALIDATED":
+            from .trend_pending import consume
+
+            consume(db, acct, plan, step, "TREND_INVALIDATED")
+            return "stop"
+        plan.state = "paused_entries" if at < cutoff else "stopped"
         _state(db, plan, step, dict(status="needs_review", cancelling=False))
         return "stop"
-    elif rolling_entry(step) and facts.get("reason") in {"TREND_INVALIDATED", "TREND_MISSED", "TREND_WINDOW_SHORT"}:
+    elif rolling_entry(step) and facts.get("reason") in {
+        "TREND_INVALIDATED",
+        "TREND_MISSED",
+        "TREND_WINDOW_SHORT",
+    }:
         from .trend_pending import consume
 
         consume(db, acct, plan, step, facts["reason"])
@@ -345,7 +397,11 @@ def replace(db, acct, plan, spec, step, opening, facts, at, cutoff, cancel_due, 
             from .entry_preparation import WAITABLE
 
             reason = error.code
-            if rolling_entry(step) and reason in {"TREND_INVALIDATED", "TREND_MISSED", "TREND_WINDOW_SHORT"}:
+            if rolling_entry(step) and reason in {
+                "TREND_INVALIDATED",
+                "TREND_MISSED",
+                "TREND_WINDOW_SHORT",
+            }:
                 from .trend_pending import consume
 
                 consume(db, acct, plan, step, reason)
