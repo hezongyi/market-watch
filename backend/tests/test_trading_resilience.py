@@ -534,3 +534,52 @@ def test_sparse_tail_from_immutable_history(database, monkeypatch):
         check(120000)
         with pytest.raises(CapabilityError, match="尾"):
             check(180000)
+
+
+def test_chase_manifest_requires_last_execution_quote(database, account_id, monkeypatch):
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        monkeypatch.setattr(pending_capabilities, "admission", lambda _: True)
+        snap = acct.snapshot
+        q = snap["quotes"]["EURUSD"]
+        at = snap["captured_at"]
+        tape = dict(
+            bounded_market=True,
+            tradable=[True],
+            ticks=[[at, q["bid"], q["ask"]]],
+            since=at - 10,
+            epoch="a",
+            sequence=1,
+        )
+        acct.snapshot = dict(
+            snap, trend_guard_v1=True, opening_agent_v2=True, opening_tapes={"EURUSD": tape}
+        )
+        step = PlanSpec.model_validate(
+            rolling_spec(missed="chase", max_chase_r="0.2", window_minutes=5)
+        ).steps[0]
+        pending_capabilities.require_admission(acct, step)
+        tape["ticks"][0][1] = "0.10"
+        sym = pending_capabilities.report(acct, at)["symbols"]["EURUSD"]
+        assert not sym["can_chase"] and sym["can_submit"]
+        with pytest.raises(CapabilityError, match="追入"):
+            pending_capabilities.require_admission(acct, step)
+
+
+def test_unsent_gap_never_resubmits(monkeypatch):
+    from alerts.trading import pending_entry
+
+    plan = NS(id="p", approved_version=1, state="active")
+    prior = NS(plan_id="p", version=1, account_id="a")
+
+    def interrupted(*args):
+        raise CapabilityError("TREND_COVERAGE_UNKNOWN", "等待补查")
+
+    states = []
+    monkeypatch.setattr(trend_pending, "target", interrupted)
+    monkeypatch.setattr(pending_entry, "_state", lambda *a: states.append(a[-1]))
+    for _ in range(2):
+        assert (
+            trend_pending.refresh_unsent(None, NS(id="a"), plan, None, None, prior, 100) == "wait"
+        )
+    assert plan.state == "active"
+    assert all(s["reason"] == "TREND_COVERAGE_UNKNOWN" for s in states)
