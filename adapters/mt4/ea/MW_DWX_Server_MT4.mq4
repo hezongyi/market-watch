@@ -227,7 +227,7 @@ bool RecoverCancellation(string &p[]) {
 void Execute() {
    string text=Read("command.tsv"); if(text=="") return;
    string p[]; int fields=StringSplit(text,'\t',p);
-   if(fields!=27 && fields!=28 && fields!=29 && fields!=34) return;
+   if(fields!=27 && fields!=28 && fields!=29 && fields!=30 && fields!=34) return;
    string id=p[1],hash=p[2];
    if(StringLen(id)!=36 || StringFind(id,"\\")>=0 || StringFind(id,"/")>=0) return;
    if(FileIsExist(root+id+".result.json")) {
@@ -264,7 +264,7 @@ void Execute() {
    int ticket=(int)StringToInteger(p[16]); double lots=StringToDouble(p[12]);
    double price=StringToDouble(p[13]),sl=StringToDouble(p[14]),tp=StringToDouble(p[15]);
    double originalLots=0; datetime expiry=0;
-   if((action=="open")==(fields==29)) {RejectPreflight(id,hash,generation,"ticket identity required");return;}
+   if((action=="open")==(fields==29 || fields==30)) {RejectPreflight(id,hash,generation,"ticket identity required");return;}
    if(fields==34 && !OpeningGuard(p,type,bid,ask,deviation)) {
       RejectPreflight(id,hash,generation,"opening conditions changed");return;
    }
@@ -289,6 +289,10 @@ void Execute() {
          RejectPreflight(id,hash,generation,"ticket precondition changed");return;
       }
       type=OrderType(); originalLots=OrderLots(); expiry=OrderExpiration();
+      if(fields==30 && (action!="modify" || type<2 || p[13]=="" || expiry<=0 ||
+         StringToInteger(p[29])<=0 || UtcExpirationMillis(expiry)!=StringToInteger(p[29]))) {
+         RejectPreflight(id,hash,generation,"pending expiry changed");return;
+      }
       if(p[13]=="") price=OrderOpenPrice();
       if(p[14]=="") sl=OrderStopLoss();
       if(p[15]=="") tp=OrderTakeProfit();
@@ -357,7 +361,7 @@ void Execute() {
       double freeze=MarketInfo(s,MODE_FREEZELEVEL)*point;
       double minimumGap=MathMax(freeze,MarketInfo(s,MODE_STOPLEVEL)*point);
       if(!OrderSelect(ticket,SELECT_BY_TICKET) || OrderType()!=type || OrderCloseTime()!=0 ||
-         OrderExpiration()!=expiry || OrderSymbol()!=s || OrderLots()!=originalLots ||
+         OrderExpiration()!=expiry || (fields==30 && UtcExpirationMillis(expiry)!=StringToInteger(p[29])) || OrderSymbol()!=s || OrderLots()!=originalLots ||
          MathAbs(OrderOpenPrice()-StringToDouble(p[18]))>tick/2 ||
          MathAbs(OrderStopLoss()-StringToDouble(p[19]))>tick/2 ||
          MathAbs(OrderTakeProfit()-StringToDouble(p[20]))>tick/2 ||

@@ -89,6 +89,9 @@ def check_intent(account, payload, at, *, risk_limit, preview_only=False):
     if intent.action != "open":
         if not ticket or order_hash(ticket) != intent.expected_order_hash:
             fail("TICKET_CONFLICT", "Ticket changed or is missing; review current broker facts")
+        if intent.expected_expiration is not None and (
+                ticket["status"] != "pending" or ticket.get("expiration") != intent.expected_expiration):
+            fail("TICKET_CONFLICT", "原票到期时间已变化")
         if ticket["symbol"] != intent.symbol:
             fail("TICKET_CONFLICT", "Ticket belongs to a different symbol")
         if intent.action == "close" and ticket["status"] != "position":

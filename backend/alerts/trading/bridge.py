@@ -459,7 +459,8 @@ def dispatch(db, acct, generation):
                       "ticket": cmd.payload["ticket"]}, command_id=cmd.id, plan_id=cmd.plan_id,
                       key=f"guard-wait:{cmd.id}:{error.code}")
             return None
-        if error.code in {"TREND_INVALIDATED", "TREND_MISSED"} and cmd.payload["action"] == "modify":
+        if preparation and error.code in {"TREND_INVALIDATED", "TREND_MISSED"} and cmd.payload["action"] == "modify":
+            preparation.value = {**preparation.value, "rolling_terminal": error.code}
             cmd.state, cmd.result, cmd.updated_at = "expired", error.result(), now_ms()
             return None
         if (preparation and error.code in {"TREND_INVALIDATED", "TREND_MISSED"}
@@ -628,6 +629,7 @@ def receipt(db, acct, generation, body):
             run = db.scalar(select(m.RuleRun).where(m.RuleRun.command_id == cmd.id))
             expected = run.evidence.get("expected_modification") if run else None
             if expected and (fact.ticket != expected["ticket"] or fact.status != expected["status"]
+                    or (cmd.payload.get("expected_expiration") and fact.expiration != cmd.payload["expected_expiration"])
                     or any(Decimal(getattr(fact, key)) != Decimal(expected[key])
                            for key in ("lots", "open_price", "sl", "tp"))):
                 cmd.state, cmd.updated_at = "unknown", now_ms()

@@ -27,12 +27,14 @@ def target(db, acct, plan, spec, step, at, live=None):
     until = spec.entry_deadline // 60000 * 60000
     if at >= until:
         fail("ENTRY_DEADLINE", "已达到券商挂单截止时间")
-    if policy.invalidation or policy.missed == "chase":
+    if policy.invalidation or policy.missed != "wait":
         from .entry_preparation import prepared
 
         prep = prepared(db, plan)
         if not prep or not prep.value.get("started_at"):
             fail("NOT_APPROVED", "缺少值守起点")
+        if prep.value.get("rolling_terminal"):
+            fail(prep.value["rolling_terminal"], "改价前已错过本次机会")
         watch_invalidation(db, prep, step, at)
         status = prep.value.get("invalidation") or {}
         if status.get("terminal"):
@@ -293,14 +295,31 @@ def watch_invalidation(db, prep, step, at):
                 or not 0 <= at - obs["observed_at"] <= FRESH_MS
             ):
                 fail("ANALYSIS_INPUT_PENDING", "等待失效报价")
-            sample = dict(observed_at=obs["observed_at"], source_bid=str(obs["value"]))
+            sample = dict(
+                observed_at=obs["observed_at"],
+                source_bid=str(obs["value"]),
+                epoch=live.get("connection_epoch"),
+                revision=live.get("live_revision"),
+            )
         hit = invalidated(db, step, started, sample, at)
         state = dict(sample, checked_at=at)
         if hit:
             state["terminal"] = "TREND_INVALIDATED"
         elif sample:
             last = prior.get("observed_at", started)
-            if sample["observed_at"] < last or sample["observed_at"] - last > FRESH_MS:
+            if (
+                sample["observed_at"] < last
+                or sample["observed_at"] - last > FRESH_MS
+                or sample["revision"] is None
+                or sample["epoch"] is None
+                or (
+                    "revision" in prior
+                    and (
+                        prior["epoch"] != sample["epoch"]
+                        or sample["revision"] - prior["revision"] not in (0, 1)
+                    )
+                )
+            ):
                 state["terminal"] = "TREND_COVERAGE_UNKNOWN"
     except CapabilityError as error:
         state = dict(prior, waiting=error.code)

@@ -270,7 +270,14 @@ def test_confirmation_grace_uses_bar_boundary(monkeypatch, age):
     monkeypatch.setattr(candle_pending, "_action_for_ticket", lambda *_: {})
     monkeypatch.setattr("alerts.trading.candle_capture.capture_period", lambda *_: (100000, 200000))
     assert candle_pending.maintain(
-        None, acct, None, spec, spec.steps[0], opening, order, 100000 + age
+        SimpleNamespace(get=lambda *_: None),
+        acct,
+        SimpleNamespace(id="plan", approved_version=1),
+        spec,
+        spec.steps[0],
+        opening,
+        order,
+        100000 + age,
     )
     assert bool(events[-1].get("stop_cancel")) == (age >= 30000)
 
@@ -297,7 +304,7 @@ def test_current_generation_and_environment(database, account_id):
         assert "split_pending_expiry_v1" in caps.report(acct, at)["missing"]["buy_stop"]
 
 
-@pytest.mark.parametrize("expire", [False, True, "modify"])
+@pytest.mark.parametrize("expire", [False, True, "modify", "missed"])
 def test_rolling_supervision(database, account_id, monkeypatch, tmp_path, expire):
     from alerts import runtime_health
 
@@ -320,14 +327,17 @@ def test_rolling_supervision(database, account_id, monkeypatch, tmp_path, expire
     line = {"price": "1.10200"}
     monkeypatch.setattr(trend_pending, "projection", lambda *args: line.copy())
     snap = snapshot().model_dump()
-    snap["trend_guard_v1"] = expire == "modify"
+    snap["trend_guard_v1"] = expire in ("modify", "missed")
+    snap["agent_build"] = "rolling-2"
     terminal = MockTerminal(tmp_path / "supervision.db", snap)
     with database.begin() as db:
         heartbeat = db.get(Preference, runtime_health.key("trading_management"))
         heartbeat.value = {**heartbeat.value, "watermark": {"workflow": 11}}
         acct = service.account(db, account_id)
         acct.snapshot = dict(acct.snapshot, gateway_workflow=11)
-        approved = prepare_deferred(db, acct, rolling_spec("sell_limit"))
+        approved = prepare_deferred(
+            db, acct, rolling_spec("sell_limit", missed="end" if expire == "missed" else "wait")
+        )
         assert not db.scalar(select(m.Command))
         start_deferred(db, acct, approved)
         management.tick(db, acct)
@@ -348,11 +358,47 @@ def test_rolling_supervision(database, account_id, monkeypatch, tmp_path, expire
     with database.begin() as db:
         acct = service.account(db, account_id)
         management.tick(db, acct)
+    if expire == "missed":
+        from alerts.trading import bridge
+
+        line["price"] = "1.09900"
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            assert bridge.dispatch(db, acct, 1) is None
+            line["price"] = "1.10300"
+            management.tick(db, acct)
+        cancel, _ = roundtrip(database, account_id, terminal)
+        assert cancel["payload"]["action"] == "cancel"
+        with database.begin() as db:
+            from alerts.trading import schemas
+
+            acct = service.account(db, account_id)
+            snap = dict(terminal.snapshot(), sequence=acct.sequence + 1)
+            bridge.sync(db, acct, 1, schemas.Snapshot.model_validate(snap))
+            management.tick(db, acct)
+            assert db.get(m.Plan, approved["id"]).state == "expired"
+        return
     cancel, _ = roundtrip(database, account_id, terminal)
     if expire == "modify":
         assert cancel["payload"]["action"] == "modify"
         assert cancel["payload"]["ticket"] == frame["command_id"]
         assert terminal.snapshot()["orders"][0]["open_price"] == line["price"]
+        from adapters.mt4.agent.files import FileTerminal, PreconditionChanged
+
+        snap = terminal.snapshot()
+        order = snap["orders"][0]
+        order["open_price"] = frame["payload"]["price"]
+        agent = FileTerminal(tmp_path, snap["identity"])
+        monkeypatch.setattr(agent, "snapshot", lambda: snap)
+        expiry = order["expiration"]
+        order["expiration"] = expiry + 60000
+        with pytest.raises(PreconditionChanged):
+            agent.execute(cancel)
+        assert not (tmp_path / "command.tsv").exists()
+        order["expiration"] = expiry
+        agent.execute(cancel)
+        fields = (tmp_path / "command.tsv").read_text().strip().split("\t")
+        assert len(fields) == 30 and int(fields[29]) == expiry
         with database.begin() as db:
             acct = service.account(db, account_id)
             management.tick(db, acct)
@@ -536,3 +582,29 @@ def test_rolling_preview_fixed(database, account_id, monkeypatch):
         assert result["trend"]["price"] == "1.10200"
         assert Decimal(result["budget"]["worst_risk"]) == 4
         assert request.sizing.price == "1.00000"
+
+
+def test_touch_gap_is_sticky(monkeypatch):
+    from types import SimpleNamespace
+
+    from alerts import composite_quotes
+    from alerts.trading import trend_pending
+
+    step = PlanSpec.model_validate(
+        rolling_spec(invalidation=dict(price="1.12", direction="above", confirmation="touch"))
+    ).steps[0]
+    prep = SimpleNamespace(value={"started_at": 10})
+    revision = SimpleNamespace(mapping_id=None, history_version_id=None)
+    db = SimpleNamespace(get=lambda *_: revision)
+    live = dict(
+        confirmed_tail_ready=True, connection_epoch=1, live_revision=1, observed_at=11, value="1.10"
+    )
+    monkeypatch.setattr(inputs, "observation", lambda *_: (live, True))
+    monkeypatch.setattr(composite_quotes, "sampled_observation", lambda sample: sample)
+    trend_pending.watch_invalidation(db, prep, step, 11)
+    live.update(live_revision=3, observed_at=13)
+    trend_pending.watch_invalidation(db, prep, step, 13)
+    assert prep.value["invalidation"]["terminal"] == "TREND_COVERAGE_UNKNOWN"
+    live.update(live_revision=4, observed_at=14)
+    trend_pending.watch_invalidation(db, prep, step, 14)
+    assert prep.value["invalidation"]["terminal"] == "TREND_COVERAGE_UNKNOWN"

@@ -60,7 +60,7 @@ def maintain(db, acct, plan, spec, step, opening, live, at):
     prior = opening.result["order"]
     ticket = prior["ticket"]
     facts = {}
-    if rolling_entry(step) and db is not None:
+    if rolling_entry(step):
         row = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
         facts = row.evidence if row else {}
         if facts.get("verified_price"):
@@ -122,7 +122,10 @@ def maintain(db, acct, plan, spec, step, opening, live, at):
                 plan,
                 spec,
                 step,
-                _action_for_ticket(acct, step, ticket, "modify", price=payload["price"]),
+                dict(
+                    _action_for_ticket(acct, step, ticket, "modify", price=payload["price"]),
+                    expected_expiration=payload["pending_until"],
+                ),
                 "reprice:" + (facts.get("last_edit") or opening.id),
                 expires_at=calculation["execution_deadline"],
                 calculation=calculation,
@@ -200,10 +203,22 @@ def replace(db, acct, plan, spec, step, opening, facts, at, cutoff, cancel_due, 
         and cancel.state in {"expired", "rejected"}
         and matches(opening.result["order"], live, command_id=opening.id)
     ):
-        from .domain import order_hash
+        from .domain import digest, order_hash
 
+        result = cancel.result or {}
+        proven_refusal = (
+            cancel.state == "rejected"
+            and result.get("journal_recovered") is True
+            and not result.get("order")
+            and result.get("intent_hash") == digest(cancel.payload)
+            and (
+                result.get("not_submitted")
+                or result.get("reason")
+                in {"MT4 error 132", "MT4 error 133", "MT4 error 145", "MT4 error 146"}
+            )
+        )
         if cancel.payload["expected_order_hash"] != order_hash(live) or (
-            cancel.generation is not None and not (cancel.result or {}).get("not_submitted")
+            cancel.generation is not None and not proven_refusal
         ):
             _state(db, plan, step, dict(status="needs_review", reason="CANCEL_UNVERIFIED"))
             return "wait"
@@ -341,6 +356,7 @@ def can_reprice(acct, step, live, payload, at):
 
     if (
         not acct.snapshot.get("trend_guard_v1")
+        or acct.snapshot.get("agent_build") != "rolling-2"
         or live["status"] != "pending"
         or live.get("expiration") != payload.get("pending_until")
         or any(D(live[k]) != D(payload.get(k) or 0) for k in ("sl", "tp", "lots"))
@@ -379,6 +395,7 @@ def recheck_modify(db, acct, cmd, spec, at):
     payload, evidence = target(db, acct, plan, spec, step, opening, at, live)
     if (
         not can_reprice(acct, step, live, payload, at)
+        or payload["pending_until"] != cmd.payload.get("expected_expiration")
         or D(payload["price"]) != D(cmd.payload["price"])
         or cmd.expires_at > evidence["execution_deadline"]
     ):

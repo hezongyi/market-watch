@@ -167,6 +167,7 @@ class Action(Input):
     rule_version: Identifier
     order_type: OrderType | None = None
     ticket: Identifier | None = None
+    expected_expiration: int | None = Field(None, gt=0, strict=True, exclude_if=lambda v:v is None)
     expected_identity: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     expected_order_hash: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     position_step: str | None = Field(default=None, max_length=40)
@@ -188,6 +189,9 @@ class Action(Input):
 
     @model_validator(mode="after")
     def shape(self):
+        if self.expected_expiration is not None and (self.action != "modify" or not self.ticket
+                or not self.price or self.expected_expiration % 1000):
+            raise ValueError("Only ticket repricing accepts an exact native expiry")
         if any(Decimal(getattr(self, f)) <= 0 for f in ("max_spread", "max_deviation", "max_loss_usd")):
             raise ValueError("Explicit positive spread, deviation and risk limits required")
         if self.pending_until is not None and (self.action != "open" or self.order_type not in {
