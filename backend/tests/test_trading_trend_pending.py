@@ -176,7 +176,7 @@ def test_rolling_budget(kind, risk):
         budget_entry(acct, spec, step, dict(payload, tp="1.07"), snap["captured_at"])
 
 
-@pytest.mark.parametrize("scenario", ["replace", "fill", "wide", "stale"])
+@pytest.mark.parametrize("scenario", ["replace", "fill", "wide", "stale", "retry", "unknown"])
 def test_fixed_roll_cancel_barrier(database, account_id, tmp_path, monkeypatch, scenario):
     from alerts.storage import now_ms
     from alerts.trading import models as m
@@ -219,6 +219,37 @@ def test_fixed_roll_cancel_barrier(database, account_id, tmp_path, monkeypatch, 
             acct.snapshot = dict(acct.snapshot, orders=[filled])
             assert pending_entry.manage(db, acct, plan, spec, now_ms()) is None
             assert entry_command(db, plan_id, 1, "entry").id == frame["command_id"]
+            return
+        if scenario in ("retry", "unknown"):
+            from alerts.trading.domain import digest
+            from sqlalchemy import select
+
+            def refuse(command):
+                command.state = "rejected"
+                command.generation = 1
+                command.updated_at = now_ms() - 31000
+                command.result = dict(
+                    journal_recovered=scenario == "retry",
+                    reason="MT4 error 146",
+                    intent_hash=digest(command.payload),
+                )
+                db.flush()
+
+            state = db.get(m.ConditionState, (plan_id, 1, "entry"))
+            cancel_id = state.evidence["stop_cancel"]
+            refuse(db.get(m.Command, cancel_id))
+            assert pending_entry.manage(db, acct, plan, spec, now_ms()) == "wait"
+            if scenario == "unknown":
+                assert state.evidence["reason"] == "CANCEL_UNVERIFIED"
+                assert state.evidence["stop_cancel"] == cancel_id
+                return
+            retry = db.get(m.Command, state.evidence["stop_cancel"])
+            assert retry.id != cancel_id and retry.payload["action"] == "cancel"
+            refuse(retry)
+            for _ in range(3):
+                assert pending_entry.manage(db, acct, plan, spec, now_ms()) == "wait"
+            assert state.evidence["reason"] == "CANCEL_RETRY_EXHAUSTED"
+            assert len(list(db.scalars(select(m.Command)))) == 3
             return
     cancel, receipt = roundtrip(database, aid, terminal)
     assert cancel["payload"]["action"] == "cancel"
@@ -306,7 +337,9 @@ def test_current_generation_and_environment(database, account_id):
         assert "split_pending_expiry_v1" in caps.report(acct, at)["missing"]["buy_stop"]
 
 
-@pytest.mark.parametrize("expire", [False, True, "modify", "missed"])
+@pytest.mark.parametrize(
+    "expire", [False, True, "modify", "missed", "manual", "rollback", "rollback_fill", "same"]
+)
 def test_rolling_supervision(database, account_id, monkeypatch, tmp_path, expire):
     from alerts import runtime_health
 
@@ -357,6 +390,43 @@ def test_rolling_supervision(database, account_id, monkeypatch, tmp_path, expire
             assert prior.generation is None and prior.state == "expired"
     frame, _ = roundtrip(database, account_id, terminal)
     assert frame["payload"]["price"] == line["price"]
+    if expire in ("manual", "rollback", "rollback_fill", "same"):
+        from alerts.trading import bridge, schemas
+
+        if expire.startswith("rollback"):
+            monkeypatch.setattr(settings, "oms_trend_pending_accounts", frozenset())
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            snap = dict(terminal.snapshot(), sequence=acct.sequence + 1)
+            if expire == "manual":
+                snap["orders"][0]["open_price"] = "1.10500"
+            if expire == "rollback_fill":
+                snap["orders"][0].update(status="position", order_type="sell")
+            bridge.sync(db, acct, 1, schemas.Snapshot.model_validate(snap))
+            for _ in range(3):
+                management.tick(db, acct)
+            commands = [c for c in db.scalars(select(m.Command)) if c.state != "expired"]
+            actions = sorted(c.payload["action"] for c in commands)
+            if expire == "rollback_fill":
+                assert actions == ["modify", "open"]
+                assert len(list(db.scalars(select(m.Position)))) == 1
+            elif expire == "rollback":
+                assert actions == ["cancel", "open"]
+            else:
+                assert actions == ["open"]
+                plan = db.get(m.Plan, approved["id"])
+                assert plan.state == ("stopped" if expire == "manual" else "active")
+        if expire == "rollback":
+            cancel, _ = roundtrip(database, account_id, terminal)
+            assert cancel["payload"]["action"] == "cancel"
+            with database.begin() as db:
+                acct = service.account(db, account_id)
+                snap = dict(terminal.snapshot(), sequence=acct.sequence + 1)
+                bridge.sync(db, acct, 1, schemas.Snapshot.model_validate(snap))
+                management.tick(db, acct)
+                assert bridge.dispatch(db, acct, 1) is None
+                assert not snap["orders"]
+        return
     line["price"] = "1.10300"
     with database.begin() as db:
         acct = service.account(db, account_id)
