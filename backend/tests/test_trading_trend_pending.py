@@ -176,7 +176,7 @@ def test_rolling_budget(kind, risk):
         budget_entry(acct, spec, step, dict(payload, tp="1.07"), snap["captured_at"])
 
 
-@pytest.mark.parametrize("scenario", ["replace", "fill", "wide", "stale", "retry", "unknown", "gap"])
+@pytest.mark.parametrize("scenario", ["replace", "fill", "wide", "stale", "retry", "unknown", "gap", "late_gap"])
 def test_fixed_roll_cancel_barrier(database, account_id, tmp_path, monkeypatch, scenario):
     from alerts.storage import now_ms
     from alerts.trading import models as m
@@ -270,10 +270,16 @@ def test_fixed_roll_cancel_barrier(database, account_id, tmp_path, monkeypatch, 
             quotes={"EURUSD": quote},
         )
         monkeypatch.setattr("alerts.trading.entry_session.require_pending", lambda *_: None)
-        if scenario == "gap":
+        if scenario in {"gap","late_gap"}:
             from types import SimpleNamespace
             state = db.get(m.ConditionState, (plan_id, 1, "entry"))
-            state.evidence = dict(state.evidence, reason="TREND_COVERAGE_UNKNOWN")
+            if scenario == "gap":
+                state.evidence = dict(state.evidence, reason="TREND_COVERAGE_UNKNOWN")
+            else:
+                def interrupted(*args):
+                    from alerts.capabilities.context import CapabilityError
+                    raise CapabilityError("TREND_COVERAGE_UNKNOWN","等待补查")
+                monkeypatch.setattr(trend_pending,"target",interrupted)
             prep = SimpleNamespace(value={"invalidation":{"terminal":"TREND_COVERAGE_UNKNOWN"}})
             for terminal, expected in [("TREND_COVERAGE_UNKNOWN","paused_entries"),
                                        ("TREND_INVALIDATED","expired")]:

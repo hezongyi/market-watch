@@ -200,6 +200,7 @@ def refresh_unsent(db, acct, plan, spec, step, prior, at):
             consume(db, acct, plan, step, error.code)
             return "stop"
         if error.code in WAITABLE | {
+            "TREND_COVERAGE_UNKNOWN",
             "ANALYSIS_INPUT_PENDING",
             "SOURCE_NOT_READY",
             "ENTRY_LEVEL_PASSED",

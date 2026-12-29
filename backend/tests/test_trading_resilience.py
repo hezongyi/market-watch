@@ -3,20 +3,21 @@
 from types import SimpleNamespace as NS
 
 import pytest
-from sqlalchemy import select
-from alerts.storage import Notification
 from alerts.capabilities.context import CapabilityError
+from alerts.storage import Notification
 from alerts.trading import (
     entry_signal,
     pending_capabilities,
     service,
-    workflow_issues,
     trend_pending,
+    workflow_issues,
 )
 from alerts.trading.schemas import PlanSpec
-from test_trading_postgres import pg as pg, seed
-from test_trading_trend_pending import rolling_spec
+from sqlalchemy import select
 from test_trading_entry_modes import account_id as account_id
+from test_trading_postgres import pg as pg
+from test_trading_postgres import seed
+from test_trading_trend_pending import rolling_spec
 
 
 def test_resolution_timestamp_pg(pg):
@@ -105,10 +106,11 @@ def test_gap_touch_only_inside_interval():
 
 
 def test_terminal_reservation_after_global_saturation(pg):
-    from alerts import mt4_continuation as mt, display_observations as obs
-    from alerts.storage import Base, ObservedMinute, now_ms
+    from alerts import display_observations as obs
+    from alerts import mt4_continuation as mt
     from alerts.market_datasets import register_dataset
-    from sqlalchemy import insert, func
+    from alerts.storage import Base, ObservedMinute, now_ms
+    from sqlalchemy import func, insert
 
     engine, factory = pg
     Base.metadata.create_all(engine)
@@ -177,7 +179,8 @@ def test_failure_detail(database, account_id):
 @pytest.mark.parametrize("continuous", [False, True])
 def test_eurusd_protection_through_seven_days(database, account_id, monkeypatch, continuous):
     from alerts import storage
-    from alerts.trading import management, models as m
+    from alerts.trading import management
+    from alerts.trading import models as m
     from test_trading_handoff import external_order, external_spec, prepare
 
     with database.begin() as db:
@@ -194,10 +197,13 @@ def test_eurusd_protection_through_seven_days(database, account_id, monkeypatch,
         service.apply_plan(db, acct, request)
         workflow_issues.scan(db, acct, end - 3600000)
         db.flush()
-        notices = lambda: [
-            e.payload["reason"]
-            for e in db.scalars(select(m.Event).where(m.Event.kind == "workflow_issue"))
-        ]
+
+        def notices():
+            return [
+                e.payload["reason"]
+                for e in db.scalars(select(m.Event).where(m.Event.kind == "workflow_issue"))
+            ]
+
         assert ("expiring" in notices()) != continuous
     with database.begin() as db:
         at = end + 1000
@@ -227,6 +233,7 @@ def test_eurusd_protection_through_seven_days(database, account_id, monkeypatch,
 
 def test_chase_cross_period_original_ceiling():
     from decimal import Decimal
+
     from alerts.trading.trend_chase import observe
 
     step = PlanSpec.model_validate(
@@ -278,19 +285,22 @@ def test_chase_cross_period_original_ceiling():
 
 @pytest.mark.parametrize("outcome", ["send", "revised", "missing", "invalidated"])
 def test_eurusd_h4_tail_to_dispatch(database, account_id, monkeypatch, outcome):
-    from alerts import composite_quotes, storage, runtime_health
+    from decimal import Decimal
+
+    from alerts import composite_quotes, runtime_health, storage
     from alerts.trading import (
-        candle_stop,
-        managed_exit,
-        inputs,
-        management,
         bridge,
-        models as m,
+        candle_stop,
+        inputs,
+        managed_exit,
+        management,
         references,
     )
+    from alerts.trading import (
+        models as m,
+    )
+    from test_trading_candle_initial import POLICY, SOURCE
     from test_trading_entry_modes import prepare_deferred, start_deferred
-    from test_trading_candle_initial import SOURCE, POLICY
-    from decimal import Decimal
 
     now = storage.now_ms()
     from alerts import composite_series
@@ -462,8 +472,8 @@ def test_ticket_risk_uses_verified_broker_price_and_fee_once():
 
 
 def test_sparse_invalidation_waits_for_tail(monkeypatch):
-    from alerts.trading import managed_exit
     from alerts import composite_series
+    from alerts.trading import managed_exit
 
     step = PlanSpec.model_validate(
         rolling_spec(
@@ -497,3 +507,30 @@ def test_sparse_invalidation_waits_for_tail(monkeypatch):
         trend_pending.invalidated(None, step, 0, {}, end)
     bar.update(complete=True, close="1.09")
     assert not trend_pending.invalidated(None, step, 0, {}, end)
+
+
+def test_sparse_tail_from_immutable_history(database, monkeypatch):
+    from alerts.storage import CompositeRevision
+    from test_composite_preparation import ready
+    from test_trading_candle_initial import SOURCE
+
+    revision_id = ready(database, monkeypatch)
+    with database.begin() as db:
+        revision = db.get(CompositeRevision, revision_id)
+        source = SOURCE.model_copy(
+            update=dict(
+                composite_id=revision.composite_id,
+                revision_id=revision_id,
+                calendar=revision.rules["aggregation_calendar"],
+            )
+        )
+        assert revision.seam > 180000
+
+        def check(end):
+            entry_signal.require_close_tail(
+                db, source, dict(bar=dict(start=0, end=end, complete=False, input_revision=0))
+            )
+
+        check(120000)
+        with pytest.raises(CapabilityError, match="尾"):
+            check(180000)

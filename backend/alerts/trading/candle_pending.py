@@ -397,6 +397,10 @@ def replace(db, acct, plan, spec, step, opening, facts, at, cutoff, cancel_due, 
             from .entry_preparation import WAITABLE
 
             reason = error.code
+            if rolling_entry(step) and reason == "TREND_COVERAGE_UNKNOWN":
+                plan.state = "paused_entries"
+                _state(db, plan, step, dict(status="needs_review", cancelling=False, reason=reason))
+                return "stop"
             if rolling_entry(step) and reason in {
                 "TREND_INVALIDATED",
                 "TREND_MISSED",

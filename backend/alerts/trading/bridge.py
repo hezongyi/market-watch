@@ -470,7 +470,7 @@ def dispatch(db, acct, generation):
             cmd.state, cmd.result, cmd.updated_at = "expired", error.result(), now_ms()
             consume(db, acct, plan, PlanSpec.model_validate(rev.spec).steps[0], error.code)
             return None
-        if (preparation and error.code == "ENTRY_LEVEL_PASSED" and cmd.generation is None
+        if (preparation and error.code in {"ENTRY_LEVEL_PASSED", "TREND_COVERAGE_UNKNOWN"} and cmd.generation is None
                 and cmd.payload["action"] == "open" and
                 ((rev.spec["steps"][0].get("condition") or {}).get("signal") or {}).get("trend_pending_v1")):
             cmd.state, cmd.result, cmd.updated_at = "expired", {"code": "CAPTURE_REQUOTE"}, now_ms()

@@ -114,7 +114,7 @@ def scan(db, acct, at):
         if send:
             db.add(Outbox(notification_id=ident))
 
-    from ..storage import RealtimeMapping, ObservedMinute
+    from ..storage import ObservedMinute, RealtimeMapping
     for pid, spec in specs.items():
         if pid not in supervising:
             continue
