@@ -15,6 +15,8 @@ from alerts.trading.schemas import PlanSpec
 from pydantic import ValidationError
 from test_trading_entry_modes import account_id as account_id
 from test_trading_entry_modes import pending_spec
+from test_trading_mcp import trading_client as trading_client
+from test_trading_postgres import pg as pg
 
 
 def rolling_spec(kind="sell_stop", **policy):
@@ -608,3 +610,109 @@ def test_touch_gap_is_sticky(monkeypatch):
     live.update(live_revision=4, observed_at=14)
     trend_pending.watch_invalidation(db, prep, step, 14)
     assert prep.value["invalidation"]["terminal"] == "TREND_COVERAGE_UNKNOWN"
+
+
+def test_http_legacy_cannot_remove_rolling(trading_client, monkeypatch):
+    client, aid = trading_client
+    client.cookies.set("session", "browser")
+    headers = {
+        "X-CSRF-Token": "csrf",
+        **{
+            "X-OMS-" + name: value
+            for name, value in (
+                ("Entry", "2"),
+                ("Exit", "2"),
+                ("Entry-Editor", "1"),
+                ("Opening", "3"),
+                ("Workflow", "1"),
+                ("Scale", "1"),
+                ("Candle-Stop", "1"),
+                ("Capture-Offset", "1"),
+            )
+        },
+    }
+    query = dict(
+        account_id=aid,
+        expected_version=0,
+        spec=rolling_spec("sell_limit"),
+        idempotency_key="legacy",
+    )
+    path = "/api/trading/plans"
+    result = client.post(path, json=query, headers=headers)
+    assert result.status_code == 409 and result.json()["detail"]["code"] == "CLIENT_UPDATE_REQUIRED"
+    monkeypatch.setattr(entry_signal, "bind", lambda *a, **kw: None)
+    result = client.post(
+        path,
+        json=dict(query, idempotency_key="modern"),
+        headers={**headers, "X-OMS-Trend-Pending": "1"},
+    )
+    assert result.status_code == 200, result.text
+    legacy = dict(
+        query,
+        expected_version=1,
+        plan_id=result.json()["id"],
+        spec=pending_spec(),
+        idempotency_key="remove",
+    )
+    result = client.post(path, json=legacy, headers=headers)
+    assert result.status_code == 409 and result.json()["detail"]["code"] == "CLIENT_UPDATE_REQUIRED"
+
+
+def test_rolling_workers_serialize(pg, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from alerts import runtime_health
+    from alerts.config import settings
+    from alerts.storage import Base, Preference
+    from alerts.trading import bridge, management, service, trend_pending
+    from alerts.trading import models as m
+    from conftest import trading_heartbeats
+    from sqlalchemy import select
+    from test_trading_commands import snapshot
+    from test_trading_entry_modes import prepare_deferred, start_deferred
+
+    engine, factory = pg
+    Base.metadata.create_all(engine)
+    trading_heartbeats(factory)
+    monkeypatch.setattr(entry_signal, "bind", lambda *a, **kw: None)
+    monkeypatch.setattr(managed_exit, "verify_plan_trends", lambda *a, **kw: None)
+    monkeypatch.setattr(entry_signal, "verify_source", lambda *a: {"bid": "1.10000"})
+    monkeypatch.setattr(trend_pending, "projection", lambda *_: {"price": "1.10200"})
+    with factory.begin() as db:
+        snap = snapshot()
+        db.merge(Preference(key="oms.minimum_workflow_format", value={"minimum": 1}))
+        heartbeat = db.get(Preference, runtime_health.key("trading_management"))
+        heartbeat.value = {**heartbeat.value, "watermark": {"workflow": 11}}
+        acct = m.Account(
+            identity=snap.identity.model_dump(),
+            token_hash=bridge.digest_token("fixture"),
+            enabled=True,
+            snapshot=dict(snap.model_dump(), gateway_workflow=11),
+            observed_at=snap.captured_at,
+            generation=1,
+            sequence=1,
+        )
+        db.add(acct)
+        db.flush()
+        aid = acct.id
+        monkeypatch.setattr(settings, "oms_trend_pending_accounts", frozenset({aid}))
+        approved = prepare_deferred(db, acct, rolling_spec("sell_limit"))
+        start_deferred(db, acct, approved)
+    barrier = Barrier(2, timeout=15)
+
+    def worker(_):
+        barrier.wait()
+        with factory.begin() as db:
+            acct = service.account(db, aid)
+            management.tick(db, acct)
+            return bridge.dispatch(db, acct, 1)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        frames = [f for f in pool.map(worker, range(2)) if f]
+    assert len(frames) == 1
+    with factory.begin() as db:
+        acct = service.account(db, aid)
+        management.tick(db, acct)
+        assert bridge.dispatch(db, acct, 1) is None
+        assert len(list(db.scalars(select(m.Command)))) == 1
