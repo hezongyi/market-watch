@@ -511,7 +511,13 @@ const server = http.createServer(async (req, res) => {
         const trigger=editor.getByRole('button',{name:'滚动挂单',exact:true});
         await expect(trigger).toHaveAttribute('aria-pressed','true');
         await expect(editor.getByText(/当前值守版本仅支持保存草稿/)).toBeVisible();
-        await shot('rolling-entry');
+        for (const width of [320,375,412]) {
+          for (const theme of ['dark','light']) {
+            await changeTheme(width,theme,16);
+            assert(await editor.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+            await shot('rolling-'+width+'-'+theme);
+          }
+        }
         await editor.getByRole('button',{name:'收盘确认',exact:true}).click();
         await expect(trigger).toHaveAttribute('aria-pressed','false');
         await trigger.click();

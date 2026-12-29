@@ -6,12 +6,11 @@ from sqlalchemy import select
 
 from ..storage import now_ms
 from . import models as m
-from .order_target import managed_pending
 from .domain import FRESH_MS, check_intent, fail
 from .handoff import verified_order
 from .market_basis import level_quote
 from .money import usd_tick_value
-from .order_target import contract
+from .order_target import contract, managed_pending
 from .position_watch import level_observation
 from .revisions import level_details, owner
 

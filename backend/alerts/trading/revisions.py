@@ -6,10 +6,9 @@ from sqlalchemy import select
 from ..capabilities.context import CapabilityError
 from ..storage import now_ms, uid
 from . import models as m
-from .order_target import managed_pending
 from .domain import ACTIVE, blockers, digest, fail, order_hash
 from .market_basis import level_quote
-from .order_target import contract
+from .order_target import contract, managed_pending
 from .position_watch import level_observation
 from .schemas import PlanSpec
 
@@ -346,6 +345,9 @@ def review(db, acct, plan):
         from .managed_exit import verify_plan_trends
         check_stop_account(acct, candidate)
         verify_plan_trends(db, acct, candidate, at)
+        if rule_format(candidate) == 11 and not plan.approved_version:
+            from .pending_capabilities import require_admission
+            require_admission(acct, candidate.steps[0])
         if minimum := rule_format(candidate):
             from .workflow_actions import require_capability
             require_capability(db, minimum=minimum)

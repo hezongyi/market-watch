@@ -242,6 +242,7 @@ function LogContent({ open, online, initialScope = "local", records, tradingSess
   }
   const local = useVisibleRows(rows.length, filter + ":" + localSearch);
   const events = useVisibleRows(matchingEvents.length, accountId + ":" + search);
+  const status = accounts.find(a=>a.id===accountId)?.trend_pending;
   return (
       <div className="mobile-logs">
         <ToggleGroup value={[scope]} onValueChange={value => value[0] && setScope(value[0] as "local" | "trading")} aria-label="日志类型">
@@ -348,6 +349,17 @@ function LogContent({ open, online, initialScope = "local", records, tradingSess
             value: account.id,
             label: `${account.identity.broker || "历史账户"} · ${account.display_login ?? account.identity.login} · ${account.identity.environment === "archived" ? "已归档" : account.identity.environment === "live" ? "实盘" : "模拟"} ${account.identity.currency}`,
           }))} onChange={value => setAccountId(value)} />
+          {status&&<details className="trading-history" key={accountId}>
+            <summary>账户能力 · {status.admitted?"已开放滚动挂单":"未开放滚动挂单"}</summary>
+            <p>EA {status.ea_build||"未知"} · Agent {status.agent_build||"未知"} · 网关格式 {status.gateway??"未知"}</p>
+            <p>{online&&status.current?"最近完整快照":"等待当前连接核验"} · {status.captured_at?new Date(status.captured_at).toLocaleString():"时间未知"}</p>
+            {!!status.blockers?.length&&<p>执行限制 · {status.blockers.join("、")}</p>}
+            {Object.entries(status.missing).map(([kind,missing])=>
+              <p key={kind}>{kind.replace("_"," ")} · {missing.length?"待核实 "+missing.join("、"):"票据和到期能力已上报"}</p>)}
+            {Object.entries(status.symbols??{}).map(([symbol,r])=><p key={symbol}>
+              {symbol} · {r.trade_allowed?"合约可交易":"合约许可待核实"} · {r.tape?"有逐笔记录":"缺少逐笔记录"} · {r.bounded_market?"已上报偏离保护":"追入受限"}
+            </p>)}
+          </details>}
           <InputGroup>
             <InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon>
             <InputGroupInput type="search" aria-label="搜索交易事件" placeholder="搜索交易事件"

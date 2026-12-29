@@ -667,7 +667,8 @@ def plan_view(db, row, *, with_broker_review=True):
                 and c.step_id == first["id"] and c.state == "succeeded"
                 and ((c.result or {}).get("order") or {}).get("status") == "pending"), None)
             entry_state = next((c for c in conditions if c.step_id == first["id"]), None)
-            if first.get("initial_stop_v1") and entry_state:
+            from .order_target import tracked_entry
+            if tracked_entry(first) and entry_state:
                 latest=entry_state.evidence.get("entry_command_id")
                 if latest:
                     entry_cmd=next((c for c in commands if c.id==latest and c.state=="succeeded"
@@ -696,7 +697,7 @@ def plan_view(db, row, *, with_broker_review=True):
             prior_status = evidence.get("status")
             cancel = next((c for c in commands if c.version == row.approved_version
                            and c.step_id == "entry-cancel"), None)
-            evidence = {**evidence, "status": "pending_entry", "entry": order["open_price"],
+            evidence = {**evidence, "status": "pending_entry", "entry": evidence.get("verified_price") or order["open_price"],
                         "initial_sl": order.get("sl"), "lots": order["lots"],
                         "ticket": order["ticket"], "filled": False,
                         "order_type": order["order_type"],
@@ -715,7 +716,7 @@ def plan_view(db, row, *, with_broker_review=True):
                 review["broker_review"]["next_steps"] = []
         review["watch"] = {k: evidence[k] for k in ("status", "entry", "initial_sl", "lots", "reference_start",
                            "trigger_bar_start", "filled", "ticket", "protection_sl", "protection_status", "native_deadline", "current_sl",
-                           "reason", "waiting_for", "order_type", "expires_at", "cancelling", "cancel_command_id") if k in evidence}
+                           "reason", "waiting_for", "order_type", "expires_at", "reprice_id", "cancelling", "cancel_command_id") if k in evidence}
         if pending_entry and not managed:
             root = evidence.get("stop_evidence") or {}
             if root.get("sl") and root.get("observed_at"):

@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     oms_demo_baselines: frozenset[str] = frozenset()
     oms_compute_pairs: frozenset[str] = frozenset()
     oms_recovery_pairs: frozenset[str] = frozenset()
+    oms_trend_pending_accounts: frozenset[str] = frozenset()
     oms_gateway_accounts: frozenset[str] = frozenset()
     # Product-level limits for the explicit "market open" execution shortcut.
     direct_entry_daily_limit: int = Field(default=2, ge=0, le=100)

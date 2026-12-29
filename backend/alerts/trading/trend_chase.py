@@ -1,6 +1,7 @@
 """A Stop may become a market order only after an observed broker crossing."""
 
-from decimal import ROUND_FLOOR, Decimal as D
+from decimal import ROUND_FLOOR
+from decimal import Decimal as D
 
 from .domain import FRESH_MS, fail
 
@@ -30,50 +31,104 @@ def observe(acct, prep, step, payload, tick, at, start, passed):
         if passed:
             fail("ENTRY_LEVEL_PASSED", "等待重新回到挂单侧")
 
-    if (not snap.get("opening_agent_v2") or not tape.get("bounded_market") or not ticks
-            or len(flags) != len(ticks) or not flags[-1] or not tape.get("since")
-            or not 0 <= at - ticks[-1][0] <= FRESH_MS or ticks[-1][0] > snap["captured_at"]
-            or any(D(ticks[-1][i]) != D(quote[k]) for i, k in ((1, "bid"), (2, "ask")))):
+    if (
+        not snap.get("trend_guard_v1")
+        or not snap.get("opening_agent_v2")
+        or not tape.get("bounded_market")
+        or not ticks
+        or len(flags) != len(ticks)
+        or not flags[-1]
+        or not tape.get("since")
+        or not 0 <= at - ticks[-1][0] <= FRESH_MS
+        or ticks[-1][0] > snap["captured_at"]
+        or any(D(ticks[-1][i]) != D(quote[k]) for i, k in ((1, "bid"), (2, "ask")))
+    ):
         return uncertain()
     seq = tape["sequence"]
-    if not passed:
+    same = (
+        old
+        and old["generation"] == generation
+        and old["epoch"] == tape["epoch"]
+        and old["start"] == start
+        and D(old["price"]) == level
+    )
+    if not passed and not same:
         if frozen:
             fail("TREND_MISSED", "追入期间价格已返回")
-        save(dict(epoch=tape["epoch"], generation=generation, cursor=seq, tail=list(ticks[-1]),
-                  price=payload["price"], sl=payload["sl"], start=start))
+        save(
+            dict(
+                epoch=tape["epoch"],
+                generation=generation,
+                cursor=seq,
+                tail=list(ticks[-1]),
+                price=payload["price"],
+                sl=payload["sl"],
+                start=start,
+            )
+        )
         return None
     base = seq - len(ticks)
-    if (not old or old["generation"] != generation or old["epoch"] != tape["epoch"]
-            or old["start"] != start or D(old["price"]) != level or D(old["sl"]) != stop
-            or not base < old["cursor"] <= seq or direction * (level-stop) <= 0):
+    if (
+        not old
+        or old["generation"] != generation
+        or old["epoch"] != tape["epoch"]
+        or old["start"] != start
+        or D(old["price"]) != level
+        or D(old["sl"]) != stop
+        or not base < old["cursor"] <= seq
+        or direction * (level - stop) <= 0
+    ):
         return uncertain()
     offset = old["cursor"] - base - 1
-    if list(ticks[offset]) != old["tail"] or ticks[offset][0] < max(start, prep.value.get("resumed_at") or prep.value["started_at"]):
+    if list(ticks[offset]) != old["tail"] or ticks[offset][0] < max(
+        start, prep.value.get("resumed_at") or prep.value["started_at"]
+    ):
         return uncertain()
-    allowed = (abs(level-stop)*D(policy.max_chase_r)/tick).to_integral_value(rounding=ROUND_FLOOR)*tick
+    allowed = (abs(level - stop) * D(policy.max_chase_r) / tick).to_integral_value(
+        rounding=ROUND_FLOOR
+    ) * tick
     window = None
     previous = ticks[offset][0]
     for i in range(offset, len(ticks)):
         stamp, bid, ask = ticks[i]
         bid, ask = D(bid), D(ask)
-        if (not flags[i] or not previous <= stamp <= previous+FRESH_MS or not 0 < bid <= ask
-                or ask-bid > D(payload["max_spread"])):
+        if (
+            not flags[i]
+            or not previous <= stamp <= previous + FRESH_MS
+            or not 0 < bid <= ask
+            or ask - bid > D(payload["max_spread"])
+        ):
             return uncertain()
         previous = stamp
-        distance = direction*(D(ticks[i][index])-level)
+        distance = direction * (D(ticks[i][index]) - level)
         if distance >= 0 and not window:
-            window = stamp + policy.window_minutes*60000
+            window = stamp + policy.window_minutes * 60000
         if window and (distance < 0 or distance > allowed or at >= window):
             fail("TREND_MISSED", "追入价格返回、超限或超时")
+    if not passed and not window and not frozen:
+        save(dict(old, cursor=seq, tail=list(ticks[-1])))
+        return None
     if not window or (frozen and window != frozen):
         return uncertain()
     save(dict(old, window=window))
     market = D(ticks[-1][index])
-    remaining = min(D(payload["max_deviation"]), allowed-direction*(market-level))
+    remaining = min(D(payload["max_deviation"]), allowed - direction * (market - level))
     if remaining < tick:
         fail("TREND_MISSED", "追入偏离不足一个最小变动单位")
     payload.pop("pending_until")
-    payload.update(order_type=payload["order_type"].split("_")[0], price=format(market, "f"),
-                   max_deviation=format(remaining, "f"))
-    return dict(window=window, guard=dict(epoch=tape["epoch"], cursor=seq, branch="market",
-                price=format(level, "f"), limit=format(level+direction*allowed, "f"), boundary="0"))
+    payload.update(
+        order_type=payload["order_type"].split("_")[0],
+        price=format(market, "f"),
+        max_deviation=format(remaining, "f"),
+    )
+    return dict(
+        window=window,
+        guard=dict(
+            epoch=tape["epoch"],
+            cursor=seq,
+            branch="market",
+            price=format(level, "f"),
+            limit=format(level + direction * allowed, "f"),
+            boundary="0",
+        ),
+    )

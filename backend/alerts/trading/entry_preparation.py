@@ -161,6 +161,9 @@ def review(db, acct, row, *, estimate=True):
         if at >= (spec.entry_deadline or spec.expires_at):
             fail("ENTRY_DEADLINE", "已超过入场期限")
         check_stop_account(acct,spec)
+        if rule_format(spec) == 11:
+            from .pending_capabilities import require_admission as require_rolling
+            require_rolling(acct, spec.steps[0])
         if minimum := rule_format(spec):
             from .workflow_actions import require_capability
             require_capability(db,minimum=minimum)

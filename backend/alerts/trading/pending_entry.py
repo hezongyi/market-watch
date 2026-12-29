@@ -4,8 +4,8 @@ from sqlalchemy import select
 
 from ..storage import uid
 from . import models as m
-from .order_target import managed_pending, rolling_entry
 from .domain import ACTIVE, check_intent, digest, order_hash
+from .order_target import managed_pending, rolling_entry
 from .service import event
 
 
@@ -108,6 +108,8 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
         return None
     ticket = order.get("ticket")
     cutoff = (spec.entry_deadline or spec.expires_at)
+    if rolling_entry(entry):
+        cutoff = min(cutoff, cmd.payload.get("pending_until") or cutoff)
     if spec.opening_policy:
         from .opening_execution import cancel_retest
         cutoff = min(cutoff, cmd.payload.get("pending_until") or cutoff)
@@ -177,7 +179,7 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
                 if maintain(db,acct,plan,spec,entry,cmd,live,at):
                     return "wait"
             _state(db, plan, entry, dict(status="pending_entry", ticket=ticket,
-                order_type=order.get("order_type"), entry=order.get("open_price"),
+                order_type=order.get("order_type"), entry=live.get("open_price"),
                 initial_sl=order.get("sl"), lots=order.get("lots"), filled=False,
                 expires_at=cutoff, reason=None))
             from .supervision import record
@@ -202,7 +204,7 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
         db.add(cancel)
         db.flush()
         _state(db, plan, entry, dict(status="pending_entry", ticket=ticket,
-            order_type=order.get("order_type"), entry=order.get("open_price"),
+            order_type=order.get("order_type"), entry=live.get("open_price"),
             initial_sl=order.get("sl"), lots=order.get("lots"), filled=False,
             cancelling=True, expires_at=cutoff,
             reason="ENTRY_PAUSED" if paused else "GROUP_EXIT_PRIORITY" if cancel_due else "ENTRY_EXPIRED"))

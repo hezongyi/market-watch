@@ -270,6 +270,9 @@ def tick(db, acct):
         if expire_unsent(db, acct, plan, spec, at) or plan.state == "approved":
             continue
         first = spec.steps[0]
+        if first.condition.signal and first.condition.signal.trend_pending_v1:
+            from .trend_pending import watch_invalidation
+            watch_invalidation(db, preparation, first, at)
         if plan.state == "active" and spec.opening_policy:
             from .opening_execution import finish, update
             opening_cmd = entry_command(db,plan.id,plan.approved_version,first.id)

@@ -29,6 +29,7 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
   const side = order.order_type?.startsWith("buy") ? "buy" : "sell";
   const signal = step.condition?.signal;
   const capture = step.condition?.capture;
+  const rolling = !!signal?.trend_pending_v1;
   const trend = signal?.basis === "trend";
   const source = signal ?? capture ?? step.stop_source ?? account.capture_sources?.[symbol];
   const frame = signal?.timeframe ?? capture?.timeframe ?? step.initial_stop_v1?.timeframe ?? "H4";
@@ -70,8 +71,8 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
   // On unavailable inputs the stop is still useful on its own.
   const loadingEntry = (trend || capture) && !!source && !chart.failed && !chart.empty &&
     (!last || (needsAtr && !atr));
-  const sample = useStopPrice(account.id,symbol,side,live && !frozen && !loadingEntry ? step.stop_source?.revision_id : undefined,
-    step.initial_stop_v1,sizing);
+  const sample = useStopPrice(account.id,symbol,side,live && !frozen && !loadingEntry ? step.stop_source?.revision_id ?? (rolling?signal?.revision_id:undefined) : undefined,
+    step.initial_stop_v1,sizing,rolling?signal:undefined,rolling?order.sl:undefined);
   const root: typeof sample = frozen ? evidence?.frozen_stop ?? frozen.stop_evidence : sample;
   const preview = entryPreview({...inputs,sl:step.initial_stop_v1 ? root?.sl ?? "" : inputs.sl},bars);
   const px = (value?:number|string)=>Number(value)>0 ? Number(value).toFixed(preview.digits) : "—";
@@ -84,7 +85,7 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
   const supervision = plan.supervision;
   const closeAt = evidence?.next_check;
   const active = plan.state==="active";
-  const estimate = step.initial_stop_v1 ? root?.budget : undefined;
+  const estimate = step.initial_stop_v1 || rolling ? root?.budget : undefined;
   const lots = estimate?.lots ?? (!step.initial_stop_v1 ? preview.estimate?.lots : undefined);
   const risk = estimate?.worst_risk ?? (!step.initial_stop_v1 ? preview.estimate?.risk : undefined);
   const waiting = evidence?.input_waiting;
@@ -98,10 +99,15 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
   return <div className="oms-overview entry-watch" aria-label="入场值守">
     <section className="hero watch-card" aria-label="计划状态">
       {header}
+      {rolling&&plan.watch?.ticket&&<div className="watch-block">
+        <strong>{plan.watch.cancelling?"正在撤单":plan.watch.reprice_id?"正在改价":"券商挂单"} · {plan.watch.ticket}</strong>
+        <div className="watch-line"><span>挂单价 {px(plan.watch.entry)}</span>
+        <span>止损 {px(plan.watch.initial_sl)}</span><span>{plan.watch.lots} 手</span></div>
+      </div>}
       <div className="watch-block">
         <div className="entry-watch-prices">
           <span><small>当前 {ask?"Ask":"Bid"}</small><strong>{px(currentPrice)}</strong></span>
-          <span><small>{frozen?"触发门槛":trend?"参考门槛":"参考入场"}</small><strong>{px(entry)}</strong></span>
+          <span><small>{rolling?"目标试算":frozen?"触发门槛":trend?"参考门槛":"参考入场"}</small><strong>{px(entry)}</strong></span>
           <span><small>距门槛</small><strong>{Number.isFinite(distance)&&entry>0?distance.toFixed(1)+" "+distanceUnit(symbol):"—"}</strong></span>
         </div>
         {source && live && <EntryChart symbol={symbol} timeframe={frame} ruleFrame={frame} side={side}

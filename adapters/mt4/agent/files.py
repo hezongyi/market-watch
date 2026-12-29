@@ -56,6 +56,7 @@ class FileTerminal:
             raise ValueError("MT4 terminal identity mismatch")
         if snap.get("opening_tapes"):
             snap["opening_agent_v2"] = True
+        snap["agent_build"] = "rolling-1"
         snap["file_ticket_identity_v1"] = True
         return snap
 

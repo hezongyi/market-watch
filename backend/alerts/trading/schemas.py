@@ -122,6 +122,9 @@ class OpeningTape(Input):
 
 
 class Snapshot(Input):
+    ea_build: Identifier | None = None
+    agent_build: Identifier | None = None
+    trend_guard_v1: bool = False
     opening_agent_v2: bool = False
     opening_tapes: dict[Identifier, OpeningTape] = Field(default_factory=dict, max_length=16)
 
@@ -1412,7 +1415,20 @@ class StopPreview(AccountQuery):
     symbol: Identifier
     revision_id: Identifier
     side: Literal["buy","sell"]
-    initial_stop_v1: CandleInitialStopV1
+    initial_stop_v1: CandleInitialStopV1 | None = None
+    fixed_sl: Price | None = None
+    rolling: PriceSignal | None = None
+
+    @model_validator(mode="after")
+    def check_preview(self):
+        if bool(self.initial_stop_v1) == bool(self.fixed_sl):
+            raise ValueError("请选择一种初始止损")
+        if self.fixed_sl and (not self.rolling or Decimal(self.fixed_sl) <= 0):
+            raise ValueError("固定止损试算需要滚动规则和正止损价")
+        if self.rolling and (not self.rolling.trend_pending_v1 or not self.sizing or self.sizing.market
+                             or self.sizing.legacy_capture_sample):
+            raise ValueError("滚动试算需要挂单参数")
+        return self
 
 
 class TrendPreview(AccountQuery):

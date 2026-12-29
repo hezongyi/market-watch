@@ -280,7 +280,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     atrPeriod:Number(bufferPeriod),authoritative:useServerAtr ? offsetData ?? {} : undefined,
     above:onClose||rolling?direction==="above":side==="buy",onClose,deviation,budget,lots,loss,risk,groupLimit:scale?.limit,online};
   const calculationBars=invalidSource||!online ? [] : bars??[];
-  const referenceEntry=stopRule?entryPreview(inputs,calculationBars).entry:0;
+  const referenceEntry=stopRule||rolling?entryPreview(inputs,calculationBars).entry:0;
   const validDecimal=(v:string)=>/^\d{1,18}(\.\d{1,10})?$/.test(v)&&+v>0;
   const sizing=instrument&&Number.isFinite(referenceEntry)&&referenceEntry>0&&
     [lots,loss,risk,deviation,...(!capture&&tp?[tp]:[]),...(scale?.limit?[scale.limit]:[])].every(validDecimal)?
@@ -291,13 +291,17 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       undefined).filter(Boolean),rule_version:instrument.version,market:onClose,dynamic:budget,price:referenceEntry.toFixed(10),
       lots,max_loss_usd:loss,max_account_risk_usd:risk,max_deviation:deviation,
       tp:capture?undefined:tp||undefined,group_budget_usd:scale?.limit||undefined}:undefined;
-  const root=useStopPrice(account.id,symbol,side,editingEntry&&online&&stopEnabled?source?.revision_id:undefined,stopRule,sizing);
+  const rollingSource=rolling&&signalSource&&points.length===2?{...signalSource,timeframe,points,basis:"trend",direction,
+    trend_pending_v1:rollingPolicy,...(offset?{multiplier,offset_atr_period:Number(atrPeriod)}:{})}:undefined;
+  const root=useStopPrice(account.id,symbol,side,editingEntry&&online&&(stopEnabled||rolling)?source?.revision_id:undefined,
+    stopRule,sizing,rollingSource,rolling?sl:undefined);
   const comparing=compareLegacy&&capture&&!!stopRule;
   const previousRoot=useStopPrice(account.id,symbol,side,comparing&&editingEntry&&online?source?.revision_id:undefined,
     comparing?defaultStop(timeframe,1):undefined,sizing?{...sizing,legacy_capture_sample:true}:undefined);
   const effectiveSL=stopRule?root?.sl??"":sl;
   const preview=entryPreview({...inputs,sl:effectiveSL},calculationBars);
-  if(stopRule&&sizing&&preview.estimate){
+  if(rolling&&root?.trend)preview.entry=Number(root.trend.price);
+  if((stopRule||rolling)&&sizing&&preview.estimate){
     const metrics=preview.estimate;
     metrics.lots=root?.budget?String(+root.budget.lots):undefined;
     metrics.risk=root?.budget?Number(root.budget.worst_risk).toFixed(2):undefined;
@@ -1007,7 +1011,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
               <ToggleGroupItem value="touch">{curve?"滚动挂单":"盘中触发"}</ToggleGroupItem>
               <ToggleGroupItem value="close">收盘确认</ToggleGroupItem>
             </ToggleGroup>}
-            {rolling&&<p className="more-description">{account.trend_pending && account.trend_pending.format<11?"当前值守版本仅支持保存草稿。":""}换柱后重算目标，撤换期间可能错过成交。断线时原挂单仍可能成交。</p>}
+            {rolling&&<p className="more-description">{account.trend_pending && (!account.trend_pending.admitted||account.trend_pending.format<11)?"当前值守版本仅支持保存草稿。":""}换柱后重算目标，撤换期间可能错过成交。断线时原挂单仍可能成交。</p>}
             {(capture||onClose||rolling)&&<div className="trading-field-pair">
               {rolling&&<MobileSelect label="挂单方式" disabled={busy||!side} value={pendingKind==="limit"?"limit":"stop"}
                 onChange={v=>editEntry(setPendingKind,v)} items={["stop","limit"].map(value=>({value,label:pendingSide[side+"_"+value]||value}))}/>}
@@ -1173,6 +1177,8 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
               {preview.estimate?.reward&&" · 止盈 "+preview.estimate.reward}</span>
             </div>
           </div>
+          {rolling&&root?.budget?.limiting_factor==="account"&&<small className="entry-reference">
+            账户剩余 {Number(root.budget.available).toFixed(2)} USD，最多 {Number(root.budget.lots)} 手</small>}
           {preview.estimate?.indicative && <small className="entry-reference">按单笔预算试算{preview.estimate.stamp ? " · 参考 "+displayTime(preview.estimate.stamp,true) : ""} · 执行前复核</small>}
           {rolling&&<TradingDisclosure title="错过入场与失效" meta={missed==="wait"?"等待重新满足":missed==="end"?"错过即结束":"有限追入"}>
             <MobileSelect label="错过入场" disabled={busy} value={missed}
