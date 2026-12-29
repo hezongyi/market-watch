@@ -91,7 +91,7 @@ class FileTerminal:
                 raise PreconditionChanged("Terminal upgrade required for ticket identity")
             fields.extend([order["open_time"], order["order_type"]])
             if expected := action.get("expected_expiration"):
-                if (not snap.get("trend_guard_v1") or action["action"] != "modify"
+                if (not snap.get("pending_modify_expiry_v1") or action["action"] != "modify"
                         or order["status"] != "pending" or order.get("expiration") != expected):
                     raise PreconditionChanged("Pending expiry or terminal capability changed")
                 fields.append(expected)

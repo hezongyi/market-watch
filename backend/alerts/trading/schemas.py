@@ -125,6 +125,7 @@ class Snapshot(Input):
     ea_build: Identifier | None = None
     agent_build: Identifier | None = None
     trend_guard_v1: bool = False
+    pending_modify_expiry_v1: bool = False
     opening_agent_v2: bool = False
     opening_tapes: dict[Identifier, OpeningTape] = Field(default_factory=dict, max_length=16)
 

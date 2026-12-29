@@ -171,6 +171,26 @@ def maintain(db, acct, plan, spec, step, opening, live, at):
     return True
 
 
+def cancel_ready(db, acct, step, live, reason, at):
+    from .domain import blockers
+    from .entry_session import closed
+
+    snap = acct.snapshot
+    symbol = step.intent.symbol
+    rule = next((r for r in snap["instruments"] if r["symbol"] == symbol), None)
+    if not rule or not rule["trade_allowed"] or blockers(acct, at):
+        return False
+    if symbol in snap.get("broker_halts", {}) or closed(db, acct, step, at):
+        return False
+    if reason == "MT4 error 145":
+        quote = snap["quotes"].get(symbol)
+        if not quote or not 0 <= at - quote["observed_at"] <= FRESH_MS:
+            return False
+        market = D(quote["ask" if live["order_type"].startswith("buy") else "bid"])
+        return abs(market - D(live["open_price"])) > D(rule["freeze_distance"])
+    return True
+
+
 def replace(db, acct, plan, spec, step, opening, facts, at, cutoff, cancel_due, preparation):
     from .entry_session import require_pending
     from .pending_entry import _finish_cancel
@@ -222,7 +242,12 @@ def replace(db, acct, plan, spec, step, opening, facts, at, cutoff, cancel_due, 
         ):
             _state(db, plan, step, dict(status="needs_review", reason="CANCEL_UNVERIFIED"))
             return "wait"
-        if at - cancel.updated_at < 30000:
+        if facts.get("retried_cancel_ticket") == ticket:
+            _state(db, plan, step, dict(status="needs_review", reason="CANCEL_RETRY_EXHAUSTED"))
+            return "wait"
+        if at - cancel.updated_at < 30000 or not cancel_ready(
+            db, acct, step, live, result.get("reason"), at
+        ):
             return "wait"
         retry = _enqueue(
             db,
@@ -234,7 +259,7 @@ def replace(db, acct, plan, spec, step, opening, facts, at, cutoff, cancel_due, 
             "retry-cancel:" + cancel.id,
             expires_at=at + 30000,
         )
-        _state(db, plan, step, dict(stop_cancel=retry.id, cancelling=True))
+        _state(db, plan, step, dict(stop_cancel=retry.id, cancelling=True, retried_cancel_ticket=ticket))
         return "wait"
     reason = None
     if (
@@ -355,7 +380,7 @@ def can_reprice(acct, step, live, payload, at):
     from .order_target import contract
 
     if (
-        not acct.snapshot.get("trend_guard_v1")
+        not acct.snapshot.get("pending_modify_expiry_v1")
         or acct.snapshot.get("agent_build") != "rolling-2"
         or live["status"] != "pending"
         or live.get("expiration") != payload.get("pending_until")

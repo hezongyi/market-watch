@@ -329,7 +329,8 @@ def test_rolling_supervision(database, account_id, monkeypatch, tmp_path, expire
     line = {"price": "1.10200"}
     monkeypatch.setattr(trend_pending, "projection", lambda *args: line.copy())
     snap = snapshot().model_dump()
-    snap["trend_guard_v1"] = expire in ("modify", "missed")
+    snap["trend_guard_v1"] = True
+    snap["pending_modify_expiry_v1"] = expire in ("modify", "missed")
     snap["agent_build"] = "rolling-2"
     terminal = MockTerminal(tmp_path / "supervision.db", snap)
     with database.begin() as db:
@@ -398,6 +399,10 @@ def test_rolling_supervision(database, account_id, monkeypatch, tmp_path, expire
             agent.execute(cancel)
         assert not (tmp_path / "command.tsv").exists()
         order["expiration"] = expiry
+        snap["pending_modify_expiry_v1"] = False
+        with pytest.raises(PreconditionChanged):
+            agent.execute(cancel)
+        snap["pending_modify_expiry_v1"] = True
         agent.execute(cancel)
         fields = (tmp_path / "command.tsv").read_text().strip().split("\t")
         assert len(fields) == 30 and int(fields[29]) == expiry
@@ -762,3 +767,33 @@ def test_closed_period_projection_and_binding(monkeypatch, second, expected):
     bars[-1]["high"] = "1.09"
     with pytest.raises(CapabilityError, match="锚点价格"):
         project()
+
+
+def test_refusal_recovery(database, account_id, monkeypatch):
+    from alerts.trading import candle_pending, entry_session, service
+
+    step = PlanSpec.model_validate(rolling_spec()).steps[0]
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        snap = acct.snapshot
+        rule = next(r for r in snap["instruments"] if r["symbol"] == "EURUSD")
+        q = snap["quotes"]["EURUSD"]
+        at = acct.observed_at
+        live = dict(order_type="sell_stop", open_price=q["bid"])
+        monkeypatch.setattr(entry_session, "closed", lambda *_: False)
+
+        def ready(code):
+            return candle_pending.cancel_ready(db, acct, step, live, f"MT4 error {code}", at)
+
+        assert not ready(145)
+        live["open_price"] = "1.00000"
+        assert ready(145)
+        snap["broker_halts"] = {"EURUSD": {}}
+        assert not ready(132)
+        snap["broker_halts"] = {}
+        rule["trade_allowed"] = False
+        assert not ready(133)
+        rule["trade_allowed"] = True
+        assert ready(133)
+        monkeypatch.setattr(entry_session, "closed", lambda *_: True)
+        assert not ready(132)
