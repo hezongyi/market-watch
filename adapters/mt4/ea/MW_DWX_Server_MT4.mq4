@@ -259,8 +259,8 @@ void Execute() {
    double bid=MarketInfo(s,MODE_BID),ask=MarketInfo(s,MODE_ASK),point=MarketInfo(s,MODE_POINT);
    double tick=SymbolInfoDouble(s,SYMBOL_TRADE_TICK_SIZE),step=MarketInfo(s,MODE_LOTSTEP),minimum=MarketInfo(s,MODE_MINLOT);
    double spread=StringToDouble(p[21]),deviation=StringToDouble(p[22]),maxLoss=StringToDouble(p[24]);
-   if(ask<=0 || bid<=0 || ask-bid>spread || spread<=0 || deviation<=0 || maxLoss<=0 ||
-      !QuoteFresh(s)) {RejectPreflight(id,hash,generation,"quote/limits invalid");return;}
+   if(spread<=0 || deviation<=0 || maxLoss<=0 ||
+      (action!="cancel" && (ask<=0 || bid<=0 || ask-bid>spread || !QuoteFresh(s)))) {RejectPreflight(id,hash,generation,"quote/limits invalid");return;}
    int ticket=(int)StringToInteger(p[16]); double lots=StringToDouble(p[12]);
    double price=StringToDouble(p[13]),sl=StringToDouble(p[14]),tp=StringToDouble(p[15]);
    double originalLots=0; datetime expiry=0;

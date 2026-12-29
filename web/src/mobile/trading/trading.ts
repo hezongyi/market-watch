@@ -53,7 +53,7 @@ export type Step = {initial_stop_v1?:CandleStop;stop_source?:CaptureSource;captu
   target_lots?:Record<string,string>; retain_broker_tp?:boolean;
   requires_break_even?:boolean; rule_id?: string; module?: "entry" | "protection" | "add" | "exit"; id: string; after?: string;
   condition?: { market?:CaptureSource; scale?:import("./ScalePolicyEditor").Policy; exit_shape?:{seconds:number;scope?:"selected_positions";offset?:{multiplier:string;timeframe:"H4"|"D1"};timeframe?:"H4"|"D1";drawdown_r?:string;after_bars?:number;below_r?:string}; protection_shape?:{protection?:StopPolicy;boundary?:Boundary;timeframe?:"M1"|"H1"|"H4"|"D1"}; entry_shape?: {entry_offset_v1?:CaptureOffset;offset_atr_period?:number; basis?:"price"|"trend"|"sma20_v1"; direction?:string; trigger?:string;
-    protect_fill?:boolean; timeframe:string; multiplier?:string; max_chase_atr:string; window_minutes?:number}; signal?: CaptureSource & { offset_atr_period?:number; quality?:{policy:string;reason?:string}; timeframe: string; direction: string; basis?: string; points?:ExitLinePoint[]; base?: string; multiplier?: string;
+    protect_fill?:boolean; timeframe:string; multiplier?:string; max_chase_atr:string; window_minutes?:number}; signal?: CaptureSource & { trend_pending_v1?:TrendPending; offset_atr_period?:number; quality?:{policy:string;reason?:string}; timeframe: string; direction: string; basis?: string; points?:ExitLinePoint[]; base?: string; multiplier?: string;
     max_chase_atr: string; window_minutes: number; reference?: {atr:string;start:number;evidence?:{end:number;algorithm:string;period:number;input_revision:number;run_id:string}} }; capture?: CaptureSource & { entry_offset_v1?:CaptureOffset;trigger?:string; protect_fill?:boolean; timeframe: string; max_chase_atr: string }; kind: string; source?: string; threshold?: string;
     managed_exit?:ManagedExitTrigger; drawing?: {alert_id: string; version: number; mode: string};
     dynamic?: {stop_buffer?: string; composite_id: string; revision_id: string; calendar: string; boundary: string; direction: string; root_policy: string } }; intent: Intent };
@@ -61,7 +61,7 @@ export type Recipe = {template_id:string; version:number; name:string; body:{man
 export type ManagementRules = { symbol:string; side:"buy"|"sell"; hours:number; rules:import("./PositionRules").Rule[] };
 export type EntryForm = {initial_stop_v1?:CandleStop; capture_fixed?:boolean;
   symbol:string; side:"buy"|"sell"; mode:import("./entryPreview").EntryMode; timeframe:string;
-  window_minutes?:number; pendingKind:string; compare:string; onClose:boolean; offset:boolean; protectFill:boolean; captureOffset?:boolean;capturePeriod?:string;captureMultiple?:string; budget:boolean;
+  window_minutes?:number; trend_pending_v1?:TrendPending; pendingKind:string; compare:string; onClose:boolean; offset:boolean; protectFill:boolean; captureOffset?:boolean;capturePeriod?:string;captureMultiple?:string; budget:boolean;
   showTp:boolean; target:string; sl:string; tp:string; lots:string; loss:string; spread:string;
   deviation:string; chase:string; multiplier:string; atrPeriod:string; hours:string; days:string;
   entry?:number; management?:number; source_revision?:string; points:ExitLinePoint[];
@@ -137,7 +137,9 @@ export type EquityPeriod = "30" | "3m" | "6m" | "year";
 export type EquityHistory = { series?:string; annual?: { peak: string; peak_at: number } | null; start: number; end: number; years: number[]; items: EquityDay[] };
 type DirectEntry = { enabled: boolean; risk_usd: string; account_risk_usd: string; current_risk_usd?: string | null;
   daily_limit: number; used: number; remaining: number; reset_at?: number };
-export type Account = {candle_stop_v1?:boolean; opening_editor_v2?:boolean; entry_editor_v1?:boolean; unknown_commands?:{id:string;plan_id:string;symbol?:string}[]; stop_indicators?:Record<string,string[]>; entry_indicators?:Record<string,string[]>; capture_sources?: Record<string, CaptureSource>; exit_sources?: Record<string, CaptureSource>; generation?: number; equity_risk?: EquityRisk; id: string; display_login?: string; enabled?: boolean; archive_first_year?: number | null; archive_account_ids?: string[]; identity: { broker: string; server: string; login: string; environment: string; currency: string };
+export type TrendPending = {missed:"wait"|"end"|"chase"; max_chase_r?:string; window_minutes?:number;
+  invalidation?:{price:string;direction:"above"|"below";confirmation:"touch"|"close";timeframe?:"H1"|"H4"|"D1"}};
+export type Account = {trend_pending?:{format:number;required:number;current:boolean;missing:Record<string,string[]>};candle_stop_v1?:boolean; opening_editor_v2?:boolean; entry_editor_v1?:boolean; unknown_commands?:{id:string;plan_id:string;symbol?:string}[]; stop_indicators?:Record<string,string[]>; entry_indicators?:Record<string,string[]>; capture_sources?: Record<string, CaptureSource>; exit_sources?: Record<string, CaptureSource>; generation?: number; equity_risk?: EquityRisk; id: string; display_login?: string; enabled?: boolean; archive_first_year?: number | null; archive_account_ids?: string[]; identity: { broker: string; server: string; login: string; environment: string; currency: string };
   direct_entry?: DirectEntry;
   page?: { group_cursors?:Record<string,string|null>;cursor?:string|null;snapshot?:string;counts?:Record<Workflow["group"],number>;positions_total?:number;pending_total?:number;watching_total?:number;orders_total: number; history_total: number; plans_total: number; next_order_offset: number | null; next_history_offset: number | null; next_plan_offset: number | null };
   observed_at: number | null; blockers: string[]; plans: Plan[];

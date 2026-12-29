@@ -85,11 +85,6 @@ def check_intent(account, payload, at, *, risk_limit, preview_only=False):
     quote = snap["quotes"].get(intent.symbol)
     if not rule or not rule["trade_allowed"] or rule["version"] != intent.rule_version:
         fail("INSTRUMENT_CHANGED", "Exact symbol and approved contract version required")
-    if not quote or not 0 <= at - quote["observed_at"] <= FRESH_MS:
-        fail("QUOTE_STALE", "Fresh execution Bid/Ask required")
-    bid, ask = D(quote["bid"]), D(quote["ask"])
-    if ask - bid > D(intent.max_spread):
-        fail("SPREAD_LIMIT", "Spread exceeds the approved limit")
     ticket = next((o for o in snap["orders"] if o["ticket"] == intent.ticket), None)
     if intent.action != "open":
         if not ticket or order_hash(ticket) != intent.expected_order_hash:
@@ -102,6 +97,14 @@ def check_intent(account, payload, at, *, risk_limit, preview_only=False):
             fail("TICKET_CONFLICT", "Only pending orders can be cancelled")
     tick = D(rule["tick_size"])
     check_order_grid(payload, rule)
+    if intent.action == "cancel":
+        return {"symbol": intent.symbol, "quote": quote, "rule_version": rule["version"],
+                "terminal_check_required": True, "account_risk_unknown": False}
+    if not quote or not 0 <= at - quote["observed_at"] <= FRESH_MS:
+        fail("QUOTE_STALE", "Fresh execution Bid/Ask required")
+    bid, ask = D(quote["bid"]), D(quote["ask"])
+    if ask - bid > D(intent.max_spread):
+        fail("SPREAD_LIMIT", "Spread exceeds the approved limit")
     if intent.action == "close":
         lots = D(intent.lots)
         left = D(ticket["lots"]) - lots

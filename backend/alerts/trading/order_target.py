@@ -56,6 +56,14 @@ def entry_command(db, plan_id, version, step_id):
                      m.Command.version == version, m.Command.step_id == step_id))
 
 
+def rolling_entry(step):
+    return bool(step.condition.signal and step.condition.signal.trend_pending_v1)
+
+
+def managed_pending(step):
+    return bool(step.initial_stop_v1 or rolling_entry(step))
+
+
 def tracked_entry(first):
     signal = (first.get("condition") or {}).get("signal") or {}
     return bool(first.get("initial_stop_v1") or first.get("capture_fixed_sl") or signal.get("trend_pending_v1"))
@@ -66,11 +74,11 @@ def logical_entry(db, revision, cmd):
     if not steps:
         return False
     first = steps[0]
-    if first["id"] == cmd.step_id:
-        return True
-    if tracked_entry(first):
-        return entry_command(db,cmd.plan_id,cmd.version,first["id"]) is cmd
-    return False
+    if not tracked_entry(first):
+        return first["id"] == cmd.step_id
+    current = entry_command(db, cmd.plan_id, cmd.version, first["id"])
+    return bool(current and current.id == cmd.id and current.account_id == cmd.account_id
+                and current.plan_id == cmd.plan_id and current.version == cmd.version)
 
 
 def entry_cost(db,acct,revision,cmd):

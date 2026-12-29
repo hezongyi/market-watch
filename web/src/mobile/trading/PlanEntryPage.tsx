@@ -142,7 +142,8 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const [naming,setNaming]=useState(false);
   const [showTp,setShowTp]=useState(form?.showTp ?? (!!original?.tp));
   const [protectFill, setProtectFill] = useState(form?.protectFill ?? ((captureRule?.protect_fill) ?? (false)));
-  const [onClose, setOnClose] = useState(form?.onClose ?? (!!preset?.points || ((restored ? captureRule?.trigger==="close" || (!!signal && !original?.order_type?.endsWith("_stop")) : undefined) ?? (false))));
+  const rollingAvailable = !!account.trend_pending;
+  const [onClose, setOnClose] = useState(form?.onClose ?? (!!preset?.points && !rollingAvailable || ((restored ? captureRule?.trigger==="close" || (!!signal && !signal.trend_pending_v1 && !original?.order_type?.endsWith("_stop")) : undefined) ?? (false))));
   const savedBuffer=captureRule?.entry_offset_v1;
   const [captureOffset,setCaptureOffset]=useState(form?.captureOffset??savedBuffer?.enabled??true);
   const [capturePeriod,setCapturePeriod]=useState(form?.capturePeriod??String(savedBuffer?.enabled?savedBuffer.period:14));
@@ -210,8 +211,21 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       setPoints([]);setPicking(false);
     }
   },[anchorKey]);
-  const direction = compare || (side === "buy" ? "above" : "below");
-  const lineSummary=mode==="trend"?`收盘${direction==="above"?"上穿":"下穿"}后市价${side==="buy"?"买入":"卖出"}`:undefined;
+  const rolling = mode==="trend" && !onClose;
+  const savedRolling = form?.trend_pending_v1 ?? signal?.trend_pending_v1;
+  const [missed,setMissed]=useState(savedRolling?.missed??"wait");
+  const [maxR,setMaxR]=useState(savedRolling?.max_chase_r??"0.2");
+  const [windowMinutes,setWindowMinutes]=useState(String(savedRolling?.window_minutes??5));
+  const [invalidPrice,setInvalidPrice]=useState(savedRolling?.invalidation?.price??"");
+  const [invalidDirection,setInvalidDirection]=useState(savedRolling?.invalidation?.direction??"above");
+  const [invalidFrame,setInvalidFrame]=useState<"H1"|"H4"|"D1"|"touch">(savedRolling?.invalidation?.timeframe??"touch");
+  const rollingPolicy:import("./trading").TrendPending = {
+    missed,...(missed==="chase"?{max_chase_r:maxR,window_minutes:Number(windowMinutes)}:{}),
+    ...(invalidPrice?{invalidation:{price:invalidPrice,direction:invalidDirection,
+      ...(invalidFrame==="touch"?{confirmation:"touch" as const}:{confirmation:"close" as const,timeframe:invalidFrame})}}:{})
+  };
+  const direction = rolling ? ((side==="buy") !== (pendingKind==="limit") ? "above" : "below") : compare || (side === "buy" ? "above" : "below");
+  const lineSummary=rolling ? "滚动挂单 · 每根收盘重算" : mode==="trend"?`收盘${direction==="above"?"上穿":"下穿"}后市价${side==="buy"?"买入":"卖出"}`:undefined;
   const eligible=!!account.opening_editor_v2 && (entryEnabled||editingEntry) && mode==="pending" && !onClose;
   const opening=useOpeningContext(account.id,symbol,eligible&&online&&!plan?.approved_version);
   const [choice,setChoice]=useState<OpeningChoice>((initialDraft?.spec.opening_policy_v3??initialDraft?.spec.opening_policy_v2)?.choice??{strategy:"original_only"});
@@ -221,9 +235,9 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const referenceQuote = reference ? {bid:reference.bid??reference.close!,ask:reference.ask??reference.close!}
     : quote && (!account.opening_editor_v2||hasRecentQuote) && quote.observed_at > 0 && quote.observed_at <= Date.now() &&
     +quote.bid > 0 && +quote.ask >= +quote.bid ? quote : undefined;
-  const derived = !side ? "" : onClose ? side : offset ? side + "_stop" : pendingKind === "auto" ? pendingType(side, target, referenceQuote)
+  const derived = !side ? "" : rolling ? side+(pendingKind==="limit"?"_limit":"_stop") : onClose ? side : offset ? side + "_stop" : pendingKind === "auto" ? pendingType(side, target, referenceQuote)
     : `${side}_${pendingKind}`;
-  const phrase = !side ? "请选择持仓方向" : curve ? `${timeframe} 收盘${direction==="above"?"上穿":"下穿"}${mode==="trend"?"趋势线":"SMA20"}后市价${side==="buy"?"买入":"卖出"}` : onClose ? `${timeframe} 收盘${direction === "above" ? "高于" : "低于"}门槛后市价${side === "buy" ? "买入" : "卖出"}`
+  const phrase = !side ? "请选择持仓方向" : rolling ? `${timeframe} 趋势线滚动挂单 · ${pendingSide[derived]}` : curve ? `${timeframe} 收盘${direction==="above"?"上穿":"下穿"}${mode==="trend"?"趋势线":"SMA20"}后市价${side==="buy"?"买入":"卖出"}` : onClose ? `${timeframe} 收盘${direction === "above" ? "高于" : "低于"}门槛后市价${side === "buy" ? "买入" : "卖出"}`
     : offset ? "在基准价向突破方向偏移 ATR 后挂单" : pendingPhrase(derived, target);
   const source=capture?captureSource:signalSource;
   const savedStop=form?.initial_stop_v1??initialDraft?.spec.steps[0]?.initial_stop_v1;
@@ -248,7 +262,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   }
   const separate=!!stopRule&&showRoot&&timeframe!==stopRule.timeframe;
   const rootChart=useEntryBars(separate&&editingEntry&&online?source:undefined,stopRule?.timeframe??timeframe,undefined,true,{keepPreview:true});
-  const sourceChanged = !!confirmedSource && confirmedSource !== source?.revision_id && (capture || onClose || offset || !!stopRule);
+  const sourceChanged = !!confirmedSource && confirmedSource !== source?.revision_id && (capture || rolling || onClose || offset || !!stopRule);
   const chartContext=()=>JSON.stringify([formId,account.id,account.identity.environment,initialDraft?.id,editVersion.current,symbol,instrument?.version,instrument?.tick_size,side,mode,timeframe,source?.composite_id,source?.revision_id,source?.calendar]);
   const {bars,previous:previousBars,empty:chartEmpty,failed:chartFailed,retry:retryChart}=useEntryBars(editingEntry&&symbol&&online?source:undefined,timeframe,mode==="trend"?points[0]?.start:undefined,true,{keepPreview:true});
   const chartRows=separate?rootChart.bars:bars;
@@ -264,7 +278,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     source?.revision_id,timeframe,Number(bufferPeriod),bars?.at(-1)?.end);
   const inputs={account,symbol,side,mode,timeframe,points,target,sl,overrideStop:!legacy,tp,offset,captureOffset,multiplier:bufferMultiple,
     atrPeriod:Number(bufferPeriod),authoritative:useServerAtr ? offsetData ?? {} : undefined,
-    above:onClose?direction==="above":side==="buy",onClose,deviation,budget,lots,loss,risk,groupLimit:scale?.limit,online};
+    above:onClose||rolling?direction==="above":side==="buy",onClose,deviation,budget,lots,loss,risk,groupLimit:scale?.limit,online};
   const calculationBars=invalidSource||!online ? [] : bars??[];
   const referenceEntry=stopRule?entryPreview(inputs,calculationBars).entry:0;
   const validDecimal=(v:string)=>/^\d{1,18}(\.\d{1,10})?$/.test(v)&&+v>0;
@@ -293,7 +307,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const baseBar=bars?.at(-1);
   const captureBase=Number(side==="buy"?baseBar?.high:baseBar?.low);
   const displayLevel=(n:number)=>Number.isFinite(n)&&n>0?n.toFixed(preview.digits):"—";
-  const method=onClose?"收盘后市价":capture?"滚动挂单":offset?"突破挂单":pendingSide[derived]||"券商挂单";
+  const method=rolling?"趋势线滚动挂单":onClose?"收盘后市价":capture?"滚动挂单":offset?"突破挂单":pendingSide[derived]||"券商挂单";
   const selectable=templates?.filter(availableTemplate);
   const selectedTemplate = selectable?.find(item => item.template_id === pickedTemplate);
   const pageTitle = library==="edit" ? (editTemplate?"编辑模板":"新建模板") : library==="manage" ? "管理模板" : choosingTemplate ? (editing ? "套用模板" : "从模板创建")
@@ -348,6 +362,10 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   }
 
   function edit<T>(setter: (value: T) => void, value: T) {
+    if(Object.is(setter,setSide)||Object.is(setter,setSymbol)||Object.is(setter,setMode)){
+      setMissed("wait");setInvalidPrice("");
+    }
+    if(Object.is(setter,setPendingKind)&&value==="limit"&&missed==="chase")setMissed("wait");
     setter(value);
     if(stage==="form" && (Object.is(setter,setSymbol)||Object.is(setter,setSide)||Object.is(setter,setMode)||Object.is(setter,setPendingKind))){
       setChoice({strategy:"original_only"});setPolicyDirty(false);
@@ -461,7 +479,8 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     setAtrPeriod(String(shape?.offset_atr_period ?? 14));
     setMultiplier(shape?.multiplier ?? "0.3");
     setProtectFill(!!shape?.protect_fill);
-    setPoints([]); setTarget(""); setSl(""); setTp(""); setShowTp(false); setPendingKind("auto");
+    setMissed("wait"); setInvalidPrice("");
+    setPoints([]); setTarget(""); setSl(""); setTp(""); setShowTp(false); setPendingKind(entry?.intent.order_type?.endsWith("_limit")?"limit":"auto");
     if (!deadlines.current.entry && !dirty) setHours("168");
     if (item.body.management_end==="until_flat" && account.identity.environment==="demo") {
       deadlines.current.management=undefined; setDays("");
@@ -482,7 +501,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     return persist({schema_version:2, title:title.trim() || symbol+" · 入场计划", steps:[], expires_at:null,
       max_account_risk_usd:risk, idea:initialDraft?.spec.idea, notify_ntfy:initialDraft?.spec.notify_ntfy ?? true, entry_draft_v1:{
         window_minutes:form?.window_minutes ?? signal?.window_minutes ?? 5,
-        symbol,side,mode,timeframe,pendingKind,compare,onClose,offset,protectFill,captureOffset,capturePeriod,captureMultiple,budget,showTp,
+        symbol,side,mode,timeframe,pendingKind,compare,onClose,...(rolling?{trend_pending_v1:rollingPolicy}:{}),offset,protectFill,captureOffset,capturePeriod,captureMultiple,budget,showTp,
         initial_stop_v1:stopRule,capture_fixed:capture&&!legacy&&!stopRule||undefined,target,sl,tp,lots,loss,spread,deviation,chase,multiplier,atrPeriod,hours,days,
         ...deadlines.current,points,source_revision:confirmedSource ?? source?.revision_id,rules,scale,recipe,
       }});
@@ -580,11 +599,11 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       const intent = { action: "open" as const, symbol, rule_version: instrument.version, order_type: derived,
         lots, ...(budget ? {sizing: "risk_budget_usd_v1"} : {}), price: curve ? (points[1]?.price ?? quote?.bid ?? "") : target, ...(stopRule?{entry_policy:"candle_initial_v1"}:{sl}), max_spread: spread, max_deviation: deviation, max_loss_usd: loss };
       const opening: Step[] = [{ id: "entry", module: "entry", initial_stop_v1:stopRule,intent: {...intent, ...(tp ? {tp} : {})} }];
-      if (onClose || offset) {
+      if (onClose || offset || rolling) {
         if (!signalSource) throw new Error("此品种没有唯一可用的自建行情源");
         opening[0].condition = {kind:"price_signal", source:"price_signal_v1", signal:{
-          ...signalSource, timeframe, ...(curve ? {basis:mode,points} : {base:target}), direction:onClose ? direction : side === "buy" ? "above" : "below",
-          ...(offset ? {multiplier,...(Number(atrPeriod)!==14?{offset_atr_period:Number(atrPeriod)}:{})} : {}), max_chase_atr:chase, window_minutes:recipe?.body.steps[0]?.condition?.entry_shape?.window_minutes ?? form?.window_minutes ?? signal?.window_minutes ?? 5}};
+          ...signalSource, timeframe, ...(curve ? {basis:mode,points} : {base:target}), ...(rolling?{trend_pending_v1:rollingPolicy}:{}), direction:onClose || rolling ? direction : side === "buy" ? "above" : "below",
+          ...(offset ? {multiplier,...(Number(atrPeriod)!==14?{offset_atr_period:Number(atrPeriod)}:{})} : {}), max_chase_atr:rolling?"0.3":chase, window_minutes:rolling?5:recipe?.body.steps[0]?.condition?.entry_shape?.window_minutes ?? form?.window_minutes ?? signal?.window_minutes ?? 5}};
       }
       const exits = exitSteps(rules, { symbol, rule_version: instrument.version, max_spread: spread,
         max_deviation: deviation, max_loss_usd: loss }, "entry");
@@ -795,7 +814,8 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     setOffset(false);
     setProtectFill(false);
     setCompare("");
-    setOnClose(next==="trend");
+    setOnClose(next==="trend"&&!rollingAvailable);
+    if(next==="trend")setPendingKind("stop");
   }
 
   function toggleTp(){
@@ -982,12 +1002,15 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
               <ToggleGroupItem value="trend" disabled={!signalSource||signalSource.composite_id.startsWith("mt4-btc:")}><Waypoints/>趋势线</ToggleGroupItem>
             </ToggleGroup>
             {mode==="sma20_v1"&&<p className="more-description">原计划 · SMA20 收盘确认</p>}
-            {!curve&&(!recipe||capture)&&<ToggleGroup className="entry-segment" aria-label="触发方式" disabled={busy}
+            {(!curve||mode==="trend"&&rollingAvailable)&&(!recipe||capture)&&<ToggleGroup className="entry-segment" aria-label="触发方式" disabled={busy}
               value={[onClose?"close":"touch"]} onValueChange={v=>{if(v.length)editEntry(setOnClose,v[0]==="close")}}>
-              <ToggleGroupItem value="touch">盘中触发</ToggleGroupItem>
+              <ToggleGroupItem value="touch">{curve?"滚动挂单":"盘中触发"}</ToggleGroupItem>
               <ToggleGroupItem value="close">收盘确认</ToggleGroupItem>
             </ToggleGroup>}
-            {(capture||onClose)&&<div className="trading-field-pair">
+            {rolling&&<p className="more-description">{account.trend_pending && account.trend_pending.format<11?"当前值守版本仅支持保存草稿。":""}换柱后重算目标，撤换期间可能错过成交。断线时原挂单仍可能成交。</p>}
+            {(capture||onClose||rolling)&&<div className="trading-field-pair">
+              {rolling&&<MobileSelect label="挂单方式" disabled={busy||!side} value={pendingKind==="limit"?"limit":"stop"}
+                onChange={v=>editEntry(setPendingKind,v)} items={["stop","limit"].map(value=>({value,label:pendingSide[side+"_"+value]||value}))}/>}
               <Field><FieldLabel htmlFor="plan-timeframe">参考周期</FieldLabel>
                 <RuleFrame hasLine={mode==="trend"&&points.length===2} id="plan-timeframe" label={capture?"回撤周期":"参考周期"} disabled={busy||capture&&protectFill} value={timeframe}
                   onChange={v=>editEntry(setTimeframe,v)} items={(mode==="sma20_v1"?smaFrames:entryFrames).map(value=>({value,label:value}))}/>
@@ -1068,9 +1091,9 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                 {mode!=="sma20_v1"&&!recipe&&<button type="button" disabled={busy} aria-pressed={offset} onClick={()=>editEntry(setOffset,!offset)}>
                   {offset?<CircleCheck/>:<Plus/>}ATR 偏移</button>}
                 {(!curve||showTp)&&<button type="button" disabled={busy} onClick={toggleTp}>{showTp?<Minus/>:<Plus/>}{showTp?"移除止盈":"止盈"}</button>}
-                {offset&&!onClose&&<MobileSelect id="plan-timeframe" label="参考周期" disabled={busy} value={timeframe}
+                {offset&&!onClose&&!rolling&&<MobileSelect id="plan-timeframe" label="参考周期" disabled={busy} value={timeframe}
                   onChange={v=>editEntry(setTimeframe,v)} items={entryFrames.map(value=>({value,label:value}))}/>}
-                {!onClose&&!offset&&<MobileSelect id="plan-pending-kind" label="挂单方式" disabled={busy||!side} value={pendingKind}
+                {!onClose&&!offset&&!rolling&&<MobileSelect id="plan-pending-kind" label="挂单方式" disabled={busy||!side} value={pendingKind}
                   onChange={v=>editEntry(setPendingKind,v)} items={[
                     {value:"auto",label:"自动挂单"},
                     ...(side?[{value:"limit",label:pendingSide[side+"_limit"]},{value:"stop",label:pendingSide[side+"_stop"]}]:[])
@@ -1151,6 +1174,25 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
             </div>
           </div>
           {preview.estimate?.indicative && <small className="entry-reference">按单笔预算试算{preview.estimate.stamp ? " · 参考 "+displayTime(preview.estimate.stamp,true) : ""} · 执行前复核</small>}
+          {rolling&&<TradingDisclosure title="错过入场与失效" meta={missed==="wait"?"等待重新满足":missed==="end"?"错过即结束":"有限追入"}>
+            <MobileSelect label="错过入场" disabled={busy} value={missed}
+              onChange={v=>editEntry(setMissed,v as typeof missed)}
+              items={[{value:"wait",label:"等待重新满足"},{value:"end",label:"错过即结束"},
+                ...(pendingKind==="limit"?[]:[{value:"chase",label:"允许有限追入"}])]}/>
+            {missed==="chase"&&<div className="trading-field-pair">
+              {field("trend-max-r","最大追入（R）",maxR,setMaxR)}
+              {field("trend-window","追入窗口（分钟）",windowMinutes,setWindowMinutes)}
+            </div>}
+            {field("trend-invalid","失效价（可选）",invalidPrice,setInvalidPrice,false)}
+            {invalidPrice&&<div className="trading-field-pair">
+              <MobileSelect label="失效方向" disabled={busy} value={invalidDirection}
+                onChange={v=>editEntry(setInvalidDirection,v as typeof invalidDirection)}
+                items={[{value:"above",label:"达到或高于"},{value:"below",label:"达到或低于"}]}/>
+              <MobileSelect label="失效确认" disabled={busy} value={invalidFrame}
+                onChange={v=>editEntry(setInvalidFrame,v as typeof invalidFrame)}
+                items={[{value:"touch",label:"盘中触价"},...["H1","H4","D1"].map(value=>({value,label:value+" 收盘"}))]}/>
+            </div>}
+          </TradingDisclosure>}
           <TradingDisclosure title="有效期" meta={durationText}>
           <div className="trading-field-pair">
             <Field><FieldLabel htmlFor="plan-hours">入场有效期</FieldLabel><MobileSelect id="plan-hours" disabled={busy} label="挂单有效小时"

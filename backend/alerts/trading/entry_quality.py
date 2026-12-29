@@ -90,7 +90,8 @@ def dispatch_limit(db, acct, cmd, rev, at):
 
     logical_id = cmd.step_id
     first = (rev.spec.get("steps") or [{}])[0]
-    if first.get("initial_stop_v1") and cmd.payload["action"] == "open":
+    from .order_target import tracked_entry
+    if tracked_entry(first) and cmd.payload["action"] == "open":
         from .order_target import entry_command
         current = entry_command(db, cmd.plan_id, cmd.version, first["id"])
         if current and current.id == cmd.id:

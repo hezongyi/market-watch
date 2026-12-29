@@ -691,6 +691,12 @@ def summary(spec):
         level += (" + " if above else " − ") + f"{signal['multiplier']} × ATR{signal.get('offset_atr_period') or 14}"
     elif signal and signal.get("multiplier") and signal.get("offset_atr_period"):
         level += f"（{signal['multiplier']} × ATR{signal.get('offset_atr_period') or 14}）"
+    if rolling := (signal or {}).get("trend_pending_v1"):
+        action += " · " + {"wait": "等待重新满足", "end": "错过即结束",
+                         "chase": f"最多追入 {rolling.get('max_chase_r')}R，{rolling.get('window_minutes')} 分钟"}[rolling["missed"]]
+        if invalid := rolling.get("invalidation"):
+            when = "盘中" if invalid["confirmation"] == "touch" else invalid["timeframe"] + " 收盘"
+            action += f" · {when}{'≥' if invalid['direction'] == 'above' else '≤'}{invalid['price']} 失效"
     quality = source.get("quality")
     return dict(**({"quality":quality} if quality else {}),basis=basis, side=side, symbol=intent["symbol"], timeframe=frame,
                 trigger="close" if close else "intrabar", deadline=spec.get("entry_deadline"),

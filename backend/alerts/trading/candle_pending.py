@@ -8,7 +8,7 @@ from .candle_stop import resolve_entry
 from .capture_management import _action_for_ticket, _enqueue
 from .domain import FRESH_MS, fail
 from .entry_signal import check_pending_side
-from .order_target import budget_entry
+from .order_target import budget_entry, rolling_entry
 from .pending_entry import _state, cancellation_matches
 from .service import event
 
@@ -72,16 +72,25 @@ def maintain(db, acct, plan, spec, step, opening, live, at):
         )
         return True
     reason = "STOP_REPLACE"
+    original = True
     try:
         check_pending_side(opening.payload, acct.snapshot["quotes"].get(step.intent.symbol), at)
+        original = False
         payload, _ = target(db, acct, plan, spec, step, opening, at, live)
         if (D(payload["price"]) == D(live["open_price"])
                 and all(D(payload[k]) == D(live[k]) for k in ("sl", "lots"))):
             return False
     except CapabilityError as error:
-        if error.code == "ENTRY_LEVEL_PASSED":
+        if original and error.code == "ENTRY_LEVEL_PASSED":
             # Broker may already have filled. Never race a pending activation.
             return True
+        if rolling_entry(step) and error.code == "ANALYSIS_INPUT_PENDING":
+            from .candle_capture import capture_period
+            source = step.condition.signal
+            start, _ = capture_period(at, source.timeframe, source.calendar)
+            if 0 <= at - start < 30000:
+                _state(db, plan, step, dict(reason=error.code, confirmation_deadline=start + 30000))
+                return True
         reason = error.code
     cancel = _enqueue(
         db,
@@ -142,6 +151,10 @@ def replace(db, acct, plan, spec, step, opening, facts, at, cutoff, cancel_due, 
         or any(o["ticket"] == ticket and o["status"] == "closed" for o in snap["history"])
     ):
         reason = "CANCEL_QUANTITY_CONFLICT"
+    elif rolling_entry(step) and facts.get("reason") in {"TREND_INVALIDATED", "TREND_MISSED"}:
+        from .trend_pending import consume
+        consume(db, acct, plan, step, facts["reason"])
+        return "stop"
     elif (
         cancel_due
         or plan.state != "active"
@@ -161,7 +174,12 @@ def replace(db, acct, plan, spec, step, opening, facts, at, cutoff, cancel_due, 
             ):
                 if at >= preparation.value["opening"]["window"]:
                     fail("OPENING_ENDED", "回踩重挂窗口已过")
-            verify_gap(acct, opening.payload, facts["stop_cursor"], at)
+            if rolling_entry(step) and step.condition.signal.trend_pending_v1.missed == "wait":
+                quote = snap["quotes"].get(step.intent.symbol)
+                if not quote or quote["observed_at"] <= cancel.updated_at:
+                    fail("QUOTE_STALE", "等待撤单确认后的新报价")
+            else:
+                verify_gap(acct, opening.payload, facts["stop_cursor"], at)
             require_pending(db, acct, step, at)
             payload, calculation = target(db, acct, plan, spec, step, opening, at)
             new = _enqueue(
@@ -193,7 +211,11 @@ def replace(db, acct, plan, spec, step, opening, facts, at, cutoff, cancel_due, 
             from .entry_preparation import WAITABLE
 
             reason = error.code
-            if reason in WAITABLE | {
+            if rolling_entry(step) and reason in {"TREND_INVALIDATED", "TREND_MISSED"}:
+                from .trend_pending import consume
+                consume(db, acct, plan, step, reason)
+                return "stop"
+            if (rolling_entry(step) and reason == "ENTRY_LEVEL_PASSED") or reason in WAITABLE | {
                 "PROTECTION_DISTANCE",
                 "ANALYSIS_INPUT_PENDING",
                 "SHARE_UNEXECUTABLE",

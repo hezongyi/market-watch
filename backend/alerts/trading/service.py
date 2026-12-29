@@ -465,7 +465,8 @@ def state(db, acct, query=None, *, workflow_view=False):
             sources["BTCUSD"] = btc
     from .boundaries import catalog
     from .entry_signal import indicators
-    return {**account_summary(acct), "candle_stop_v1": acct.identity["environment"]=="demo", "entry_editor_v1": True, "opening_editor_v2": True, "stop_indicators":catalog(db,acct,exit_sources), "entry_indicators": indicators(db, acct, exit_sources), "capture_sources": sources, "exit_sources": exit_sources,
+    from .pending_capabilities import report
+    return {**account_summary(acct), "trend_pending": report(acct, now_ms()), "candle_stop_v1": acct.identity["environment"]=="demo", "entry_editor_v1": True, "opening_editor_v2": True, "stop_indicators":catalog(db,acct,exit_sources), "entry_indicators": indicators(db, acct, exit_sources), "capture_sources": sources, "exit_sources": exit_sources,
             "archive_first_year": int(first_order[:4]) if first_order else None,
             "unknown_commands":[dict(id=c.id,plan_id=c.plan_id,symbol=c.payload.get("symbol")) for c in unresolved],
             "direct_entry": direct_entry_info(db, acct),

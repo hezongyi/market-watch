@@ -547,6 +547,9 @@ def tick(db, acct):
             if step.condition.signal:
                 if not preparation:
                     continue
+                if step.condition.signal.trend_pending_v1:
+                    ready.append((step, {"observed_at": at}))
+                    continue
                 if step.intent.order_type in {"buy", "sell"}:
                     current = row.evidence.get("frozen_trigger") if row else None
                     if not current or at >= current["execution_deadline"]:
@@ -873,8 +876,14 @@ def tick(db, acct):
             event(db, acct, "management_triggered", {"step_id": step.id}, plan_id=plan.id, command_id=command["id"])
             return
         except CapabilityError as error:
+            if error.code in {"TREND_INVALIDATED", "TREND_MISSED"}:
+                from .trend_pending import consume
+                consume(db, acct, plan, step, error.code)
+                continue
             if (plan.id in preparations and (step.id == spec.steps[0].id or spec.split_entry and step.module == "entry") and
                     (error.code in WAITABLE | {"PROTECTION_DISTANCE", "ANALYSIS_INPUT_PENDING", "SOURCE_NOT_READY"}
+                    or (step.condition.signal and step.condition.signal.trend_pending_v1
+                        and error.code in {"ENTRY_LEVEL_PASSED", "GROUP_RISK_LIMIT", "SHARE_UNEXECUTABLE", "LOT_STEP", "LOT_REMAINDER"})
                     or (step.initial_stop_v1 and error.code in {"GROUP_RISK_LIMIT","SHARE_UNEXECUTABLE","LOT_STEP","LOT_REMAINDER"}))):
                 record(db, plan, reason=error.code)
                 continue

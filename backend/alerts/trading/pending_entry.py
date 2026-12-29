@@ -4,6 +4,7 @@ from sqlalchemy import select
 
 from ..storage import uid
 from . import models as m
+from .order_target import managed_pending, rolling_entry
 from .domain import ACTIVE, check_intent, digest, order_hash
 from .service import event
 
@@ -59,6 +60,14 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
     if (cmd.state=="rejected" and cmd.generation is None and plan.state=="paused_entries"
             and (cmd.result or {}).get("reason")=="ENTRIES_PAUSED"):
         return "wait"
+    if (rolling_entry(entry) and preparation and not cancel_due and cmd.state == "expired"
+            and cmd.generation is None and cmd.payload["action"] == "open"
+            and plan.state == "active" and plan.version == plan.approved_version
+            and at < spec.entry_deadline // 60000 * 60000
+            and not (cmd.result or {}).get("order")
+            and (not cmd.result or cmd.result.get("code") == "CAPTURE_REQUOTE")):
+        from .trend_pending import refresh_unsent
+        return refresh_unsent(db, acct, plan, spec, entry, cmd, at)
     if cmd.state in {"rejected", "expired"}:
         # A final, journaled OrderSend refusal cannot consume a second entry.
         # Preflight changes and ambiguous terminal errors still require review.
@@ -108,14 +117,14 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
                 preparation.value = {**preparation.value, "retest_cancel":at}
                 event(db, acct, "opening_retest_invalid", {"ticket":ticket}, plan_id=plan.id)
             cancel_due = True
-    if entry.initial_stop_v1 and row and row.evidence.get("stop_cancel"):
+    if managed_pending(entry) and row and row.evidence.get("stop_cancel"):
         from .candle_pending import replace
         return replace(db,acct,plan,spec,entry,cmd,row.evidence,at,cutoff,cancel_due,preparation)
     live = next((o for o in acct.snapshot.get("orders", []) if o.get("ticket") == ticket), None)
     cancel_step = "entry-cancel-remainder" if leg == 1 else "entry-cancel"
     cancel = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
         m.Command.version == plan.approved_version, m.Command.step_id == cancel_step))
-    if (entry.initial_stop_v1 or (spec.opening_policy and cancel)) and live and live["status"] == "position":
+    if (managed_pending(entry) or (spec.opening_policy and cancel)) and live and live["status"] == "position":
         from .reconciliation import matches
         if matches(order,live,command_id=cmd.id):
             event(db,acct,"opening_cancel_fill",{"ticket":ticket},plan_id=plan.id,
@@ -163,7 +172,7 @@ def manage(db, acct, plan, spec, at, *, preparation=None, leg=None, cancel_due=F
             return "stop"
         paused = plan.state == "paused_entries" and leg is None and at < cutoff
         if at < cutoff and not cancel_due and not paused:
-            if entry.initial_stop_v1 or (entry.condition.signal and entry.condition.signal.trend_pending_v1):
+            if managed_pending(entry):
                 from .candle_pending import maintain
                 if maintain(db,acct,plan,spec,entry,cmd,live,at):
                     return "wait"

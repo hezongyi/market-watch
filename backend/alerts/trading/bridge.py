@@ -310,6 +310,9 @@ def _checked_command(db, acct, plan, rev, registered):
             and logical_entry(db, rev, registered)):
         recheck_entry(db, acct, registered, rev)
         return registered
+    if ((first.get("condition") or {}).get("signal") or {}).get("trend_pending_v1"):
+        recheck_entry(db, acct, registered, rev)
+        return registered
     if registered.generation is not None or registered.state != "accepted":
         fail("RECONCILIATION_REQUIRED", "原指令可能已派发，请先核对")
     candidate = m.Command(**{c.name: getattr(registered, c.name)
@@ -448,6 +451,13 @@ def dispatch(db, acct, generation):
                       "ticket": cmd.payload["ticket"]}, command_id=cmd.id, plan_id=cmd.plan_id,
                       key=f"guard-wait:{cmd.id}:{error.code}")
             return None
+        if (preparation and error.code in {"TREND_INVALIDATED", "TREND_MISSED"}
+                and cmd.payload["action"] == "open" and cmd.generation is None):
+            from .schemas import PlanSpec
+            from .trend_pending import consume
+            cmd.state, cmd.result, cmd.updated_at = "expired", error.result(), now_ms()
+            consume(db, acct, plan, PlanSpec.model_validate(rev.spec).steps[0], error.code)
+            return None
         if preparation and error.code == "OPENING_ENDED":
             from .opening_execution import finish
             from .schemas import PlanSpec
@@ -509,6 +519,9 @@ def dispatch(db, acct, generation):
               "lots":cmd.payload["lots"],"order_type":cmd.payload["order_type"],"price":cmd.payload["price"],
               "worst_risk":preparation.value.get("opening_budget",{}).get("worst_risk")},
               plan_id=plan.id, command_id=cmd.id)
+    if rolling_guard := getattr(cmd, "rolling_guard", None):
+        guard = rolling_guard
+        event(db, acct, "trend_chase_dispatch", guard, plan_id=plan.id, command_id=cmd.id)
     cmd.state, cmd.generation, cmd.updated_at = "dispatched", generation, dispatched_at
     from .commands import stop_record
     audit = stop_record(getattr(cmd, "stop_calculation", None) or {}, cmd.payload, None)

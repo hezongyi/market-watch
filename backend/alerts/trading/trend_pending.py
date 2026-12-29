@@ -18,27 +18,53 @@ def projection(db, acct, step, at):
 def target(db, acct, plan, spec, step, at, live=None):
     source = step.condition.signal
     policy = source.trend_pending_v1
-    if policy.invalidation or policy.missed != "wait":
-        fail("CONDITION_REQUIRED", "当前执行器尚不支持高级越价或失效策略")
     if plan.state != "active" or plan.version != plan.approved_version or acct.id != plan.account_id:
         fail("NOT_APPROVED", "请核对当前账户与计划版本")
     until = spec.entry_deadline // 60000 * 60000
     if at >= until:
         fail("ENTRY_DEADLINE", "已达到券商挂单截止时间")
+    from .entry_quality import require_grant
+    require_grant(db, acct, step, at, plan.id)
+    from .pending_capabilities import require_current
+    require_current(acct, step.intent.order_type, at)
     require_pending(db, acct, step, at)
     comparison = entry_signal.verify_source(db, acct, step, at)
+    if policy.invalidation or policy.missed == "chase":
+        from .entry_preparation import prepared
+        prep = prepared(db, plan)
+        if not prep or not prep.value.get("started_at"):
+            fail("NOT_APPROVED", "缺少值守起点")
+        if invalidated(db, step, prep.value["started_at"], comparison, at):
+            fail("TREND_INVALIDATED", "趋势线入场条件已失效")
     line = projection(db, acct, step, at)
     start, end = capture_period(at, source.timeframe, source.calendar)
     deadline = min(at + 30000, end, until)
     payload = step.intent.model_dump(mode="json", exclude_unset=True)
     payload.update(price=line["price"], pending_until=until)
-    entry_signal.check_pending_side(payload, acct.snapshot["quotes"].get(step.intent.symbol), at)
+    from ..capabilities.context import CapabilityError
+    passed = False
+    try:
+        entry_signal.check_pending_side(payload, acct.snapshot["quotes"].get(step.intent.symbol), at)
+    except CapabilityError as error:
+        if error.code == "ENTRY_LEVEL_PASSED" and policy.missed == "end":
+            fail("TREND_MISSED", "已越过目标，本次入场结束")
+        if live or error.code != "ENTRY_LEVEL_PASSED" or policy.missed != "chase":
+            raise
+        passed = True
     evidence = dict(trend=line, comparison=comparison, period_start=start, period_end=end)
     if step.initial_stop_v1:
         stop = candle_stop.resolve_entry(db, acct, plan, step, at)
         payload.update(sl=stop["sl"], entry_policy="fixed_v1")
         evidence["initial_stop"] = stop
         deadline = min(deadline, capture_period(at, step.initial_stop_v1.timeframe, step.stop_source.calendar)[1])
+    if policy.missed == "chase":
+        from .trend_chase import observe
+        if live:
+            prep.value = {**prep.value, "rolling_path": {}}
+        elif chase := observe(acct, prep, step, payload, Decimal(contract(acct, step.intent)["tick_size"]),
+                              at, start, passed):
+            evidence["chase"] = chase
+            deadline = min(deadline, chase["window"])
     budget = budget_entry(acct, spec, step, payload, at, replacing=live)
     payload["lots"] = budget["lots"]
     evidence.update(budget=budget, execution_deadline=deadline)
@@ -50,5 +76,100 @@ def recheck(db, acct, plan, spec, cmd, at):
     if (cmd.version != plan.approved_version or not at < cmd.expires_at <= evidence["execution_deadline"]
             or any(payload.get(k) != cmd.payload.get(k) for k in ("symbol", "order_type", "pending_until"))
             or any(Decimal(payload.get(k) or 0) != Decimal(cmd.payload.get(k) or 0)
-                   for k in ("price", "sl", "tp", "lots"))):
+                   for k in ("price", "sl", "tp", "lots", "max_deviation"))):
         fail("CAPTURE_REQUOTE", "趋势线目标或风险额度已变化，等待重新计算")
+    if evidence.get("chase"):
+        cmd.rolling_guard = evidence["chase"]["guard"]
+
+
+def estimate(db, acct, spec, step, at):
+    """Review the projected target without freezing the illustration for dispatch."""
+    from ..capabilities.context import CapabilityError
+    from .entry_preparation import WAITABLE
+
+    intent = step.intent
+    result = dict(step_id=step.id, module="entry", state="estimate", estimated_at=at,
+                  order_type=intent.order_type, tp=intent.tp)
+    try:
+        line = projection(db, acct, step, at)
+        result.update(price=line["price"], trend=line)
+        stop = intent.sl
+        if step.initial_stop_v1:
+            stop = candle_stop.display_stop(db, acct, intent.symbol, intent.order_type,
+                                            contract(acct, intent), step.initial_stop_v1, step.stop_source, at)["sl"]
+        result["stop"] = stop
+        terms = dict(intent.model_dump(exclude_none=True), price=line["price"], sl=stop)
+        result.update(budget_entry(acct, spec, step, terms, at))
+    except CapabilityError as error:
+        if error.code not in WAITABLE | {"ANALYSIS_INPUT_PENDING", "SOURCE_NOT_READY"}:
+            raise
+        result["estimate_unavailable"] = error.code
+    return result
+
+
+def refresh_unsent(db, acct, plan, spec, step, prior, at):
+    """Only a locally expired, never dispatched command may be superseded."""
+    from ..capabilities.context import CapabilityError
+    from .capture_management import _enqueue
+    from .entry_preparation import WAITABLE
+    from .pending_entry import _state
+
+    if prior.plan_id != plan.id or prior.account_id != acct.id or prior.version != plan.approved_version:
+        fail("TICKET_CONFLICT", "入场命令与账户或批准版本不一致")
+    try:
+        payload, evidence = target(db, acct, plan, spec, step, at)
+        new = _enqueue(db, acct, plan, spec, step, payload, "roll-unsent:" + prior.id,
+                       expires_at=evidence["execution_deadline"], calculation=dict(evidence, supersedes=prior.id))
+    except CapabilityError as error:
+        if error.code in {"TREND_INVALIDATED", "TREND_MISSED"}:
+            consume(db, acct, plan, step, error.code)
+            return "stop"
+        if error.code in WAITABLE | {"ANALYSIS_INPUT_PENDING", "SOURCE_NOT_READY", "ENTRY_LEVEL_PASSED",
+                                     "PROTECTION_DISTANCE", "GROUP_RISK_LIMIT", "SHARE_UNEXECUTABLE", "LOT_STEP"}:
+            _state(db, plan, step, dict(status="waiting", reason=error.code))
+            return "wait"
+        plan.state = "stopped"
+        _state(db, plan, step, dict(status="needs_review", reason=error.code))
+        return "stop"
+    prior.result = {"reason": "SUPERSEDED_BEFORE_DISPATCH"}
+    _state(db, plan, step, dict(status="entry_sent", entry_command_id=new.id, reason=None))
+    return "wait"
+
+
+def invalidated(db, step, started, comparison, at):
+    """Use the approved chart, never a broker spread, for invalidation."""
+    source = step.condition.signal
+    rule = source.trend_pending_v1.invalidation
+    if not rule:
+        return False
+
+    def reached(value):
+        price = Decimal(str(value))
+        return price >= Decimal(rule.price) if rule.direction == "above" else price <= Decimal(rule.price)
+
+    if rule.confirmation == "touch":
+        if comparison["observed_at"] < started:
+            fail("ANALYSIS_INPUT_PENDING", "等待启动后的首个有效样本")
+        return reached(comparison["source_bid"])
+    bound = source.model_copy(update={"timeframe": rule.timeframe})
+    bars = managed_exit.candles_covering(db, bound, step.intent.symbol, at, started)
+    observed = {(b["start"], b["end"]): b for b in bars if managed_exit.confirmed_observation(b, at)}
+    for period in managed_exit.scheduled_bars(db, bound, started, at):
+        if period[1] <= started:
+            continue
+        if period not in observed:
+            fail("ANALYSIS_INPUT_PENDING", "等待失效周期收盘确认")
+        if reached(observed[period]["close"]):
+            return True
+    return False
+
+
+def consume(db, acct, plan, step, reason):
+    from .pending_entry import _state
+    from .service import event
+
+    plan.state = "expired"
+    _state(db, plan, step, dict(status="completed", consumed=True, filled=False,
+                                cancelling=False, reason=reason))
+    event(db, acct, "plan_expired", dict(reason=reason), plan_id=plan.id,
+          key=f"rolling-end:{plan.id}:{plan.approved_version}")

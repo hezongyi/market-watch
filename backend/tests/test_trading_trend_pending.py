@@ -13,7 +13,7 @@ from alerts.trading import (
 )
 from alerts.trading.schemas import PlanSpec
 from pydantic import ValidationError
-from test_trading_entry_modes import pending_spec
+from test_trading_entry_modes import account_id as account_id, pending_spec
 
 
 def rolling_spec(kind="sell_stop", **policy):
@@ -109,3 +109,246 @@ def test_rolling_budget(kind, risk):
     assert result["limiting_factor"] == "account"
     with pytest.raises(CapabilityError, match="止盈"):
         budget_entry(acct, spec, step, dict(payload, tp="1.07"), snap["captured_at"])
+
+
+@pytest.mark.parametrize("scenario", ["replace", "fill", "wide", "stale"])
+def test_fixed_roll_cancel_barrier(database, account_id, tmp_path, monkeypatch, scenario):
+    from alerts.storage import now_ms
+    from alerts.trading import models as m, pending_entry, service, trend_pending
+    from alerts.trading.order_target import entry_command
+    from test_trading_commands import snapshot
+    from test_trading_entry_modes import activate_pending, roundtrip
+    from adapters.mt4.agent.mock import MockTerminal
+
+    aid = account_id
+    terminal = MockTerminal(tmp_path / "rolling.db", snapshot().model_dump())
+    # Seed a broker ticket without opening the format-11 approval gate.
+    plan_id = activate_pending(database, aid, terminal)["id"]
+    frame, _ = roundtrip(database, aid, terminal)
+    spec = PlanSpec.model_validate(rolling_spec("sell_limit"))
+
+    def changed(*args):
+        return dict(frame["payload"], price="1.10300"), {"execution_deadline": now_ms()+20000}
+
+    monkeypatch.setattr(trend_pending, "target", changed)
+    with database.begin() as db:
+        acct = service.account(db, aid)
+        plan = db.get(m.Plan, plan_id)
+        spec.steps[0].rule_id = db.get(m.Revision, (plan_id, 1)).spec["steps"][0]["rule_id"]
+        quote = acct.snapshot["quotes"]["EURUSD"]
+        if scenario == "wide":
+            quote["ask"] = "1.15"
+        if scenario == "stale":
+            quote["observed_at"] -= 60000
+        acct.snapshot = dict(acct.snapshot, quotes={"EURUSD": dict(quote)})
+        from sqlalchemy.orm.attributes import flag_modified
+        flag_modified(acct, "snapshot")
+        for _ in range(2):
+            assert pending_entry.manage(db, acct, plan, spec, now_ms()) == "wait"
+        assert entry_command(db, plan_id, 1, "entry").id == frame["command_id"]
+        if scenario == "fill":
+            filled = dict(acct.snapshot["orders"][0], status="position", order_type="sell")
+            acct.snapshot = dict(acct.snapshot, orders=[filled])
+            assert pending_entry.manage(db, acct, plan, spec, now_ms()) is None
+            assert entry_command(db, plan_id, 1, "entry").id == frame["command_id"]
+            return
+    cancel, receipt = roundtrip(database, aid, terminal)
+    assert cancel["payload"]["action"] == "cancel"
+    assert receipt["state"] == "succeeded"
+    with database.begin() as db:
+        acct = service.account(db, aid)
+        plan = db.get(m.Plan, plan_id)
+        spec.steps[0].rule_id = db.get(m.Revision, (plan_id, 1)).spec["steps"][0]["rule_id"]
+        stamp = db.get(m.Command, cancel["command_id"]).updated_at + 1
+        stamp = max(stamp, now_ms())
+        quote = dict(acct.snapshot["quotes"]["EURUSD"], observed_at=stamp)
+        acct.snapshot = dict(acct.snapshot, captured_at=stamp, reconcile_next_snapshot=False,
+                             quotes={"EURUSD": quote})
+        monkeypatch.setattr("alerts.trading.entry_session.require_pending", lambda *_: None)
+        assert pending_entry.manage(db, acct, plan, spec, stamp) == "wait"
+        new = entry_command(db, plan_id, 1, "entry")
+        from alerts.trading.order_target import logical_entry
+        from types import SimpleNamespace
+
+        rev = SimpleNamespace(spec=spec.model_dump())
+        clone = m.Command(**{c.name: getattr(new, c.name) for c in m.Command.__table__.columns})
+        assert logical_entry(db, rev, clone)
+        assert not logical_entry(db, rev, db.get(m.Command, frame["command_id"]))
+        assert new.id != frame["command_id"]
+        assert new.payload["price"] == "1.10300"
+        assert new.payload["tp"] == frame["payload"]["tp"]
+
+
+@pytest.mark.parametrize("age", [29000, 30000, 31000])
+def test_confirmation_grace_uses_bar_boundary(monkeypatch, age):
+    from types import SimpleNamespace
+
+    from alerts.trading import candle_pending, domain
+
+    spec = PlanSpec.model_validate(rolling_spec("sell_limit"))
+    order = dict(ticket="a", lots="0.02", sl="1.104", open_price="1.102", tp="1.098")
+    opening = SimpleNamespace(id="cmd", result=dict(order=order), payload={})
+    acct = SimpleNamespace(snapshot=dict(quotes={}, orders=[order]))
+    events = []
+    monkeypatch.setattr(candle_pending, "check_pending_side", lambda *_: None)
+    monkeypatch.setattr(candle_pending, "target", lambda *_: domain.fail("ANALYSIS_INPUT_PENDING", "等待确认"))
+    monkeypatch.setattr(candle_pending, "_state", lambda *args: events.append(args[-1]))
+    monkeypatch.setattr(candle_pending, "_enqueue", lambda *a, **kw: SimpleNamespace(id="cancel"))
+    monkeypatch.setattr(candle_pending, "_action_for_ticket", lambda *_: {})
+    monkeypatch.setattr("alerts.trading.candle_capture.capture_period", lambda *_: (100000, 200000))
+    assert candle_pending.maintain(None, acct, None, spec, spec.steps[0], opening, order, 100000+age)
+    assert bool(events[-1].get("stop_cancel")) == (age >= 30000)
+
+
+def test_current_generation_and_environment(database, account_id):
+    from alerts.capabilities.context import CapabilityError
+    from alerts.trading import pending_capabilities as caps, service
+
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        at = acct.observed_at
+        demo = caps.report(acct, at)
+        assert demo["current"]
+        acct.identity = dict(acct.identity, environment="live")
+        assert caps.report(acct, at) == demo
+        acct.sequence = 0
+        assert not caps.report(acct, at)["current"]
+        with pytest.raises(CapabilityError, match="完整账户"):
+            caps.require_current(acct, "sell_stop", at)
+        acct.sequence = 1
+        acct.snapshot = dict(acct.snapshot, pending_expiry_v1=True, split_pending_expiry_v1=False)
+        assert not caps.report(acct, at)["missing"]["sell_stop"]
+        assert "split_pending_expiry_v1" in caps.report(acct, at)["missing"]["buy_stop"]
+
+
+@pytest.mark.parametrize("expire", [False, True])
+def test_rolling_supervision(database, account_id, monkeypatch, tmp_path, expire):
+    from alerts import runtime_health
+    from alerts.storage import Preference
+    from alerts.trading import management, service, trend_pending, workflow_actions
+    from alerts.trading import models as m
+    from sqlalchemy import select
+    from test_trading_commands import snapshot
+    from test_trading_entry_modes import prepare_deferred, roundtrip, start_deferred
+    from adapters.mt4.agent.mock import MockTerminal
+
+    # Simulate the upgraded worker only inside the isolated fixture.
+    monkeypatch.setattr(workflow_actions, "WORKFLOW_FORMAT", 11)
+    monkeypatch.setattr(entry_signal, "bind", lambda *a, **kw: None)
+    monkeypatch.setattr(managed_exit, "verify_plan_trends", lambda *a, **kw: None)
+    monkeypatch.setattr(entry_signal, "verify_source", lambda *a: {"bid": "1.10000"})
+    line = {"price": "1.10200"}
+    monkeypatch.setattr(trend_pending, "projection", lambda *args: line.copy())
+    terminal = MockTerminal(tmp_path / "supervision.db", snapshot().model_dump())
+    with database.begin() as db:
+        heartbeat = db.get(Preference, runtime_health.key("trading_management"))
+        heartbeat.value = {**heartbeat.value, "watermark": {"workflow": 11}}
+        acct = service.account(db, account_id)
+        approved = prepare_deferred(db, acct, rolling_spec("sell_limit"))
+        assert not db.scalar(select(m.Command))
+        start_deferred(db, acct, approved)
+        management.tick(db, acct)
+        management.tick(db, acct)
+        assert len(list(db.scalars(select(m.Command)))) == 1
+        if expire:
+            from alerts.trading import bridge
+            prior = db.scalar(select(m.Command))
+            prior.expires_at = 1
+            assert bridge.dispatch(db, acct, 1) is None
+            line["price"] = "1.10210"
+            management.tick(db, acct)
+            assert prior.generation is None and prior.state == "expired"
+    frame, _ = roundtrip(database, account_id, terminal)
+    assert frame["payload"]["price"] == line["price"]
+    line["price"] = "1.10300"
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        management.tick(db, acct)
+    cancel, _ = roundtrip(database, account_id, terminal)
+    assert cancel["payload"]["action"] == "cancel"
+    from alerts.trading import bridge, schemas
+
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        snap = dict(terminal.snapshot(), sequence=acct.sequence+1)
+        bridge.sync(db, acct, 1, schemas.Snapshot.model_validate(snap))
+        management.tick(db, acct)
+        management.tick(db, acct)
+    replacement, _ = roundtrip(database, account_id, terminal)
+    assert replacement["command_id"] != frame["command_id"]
+    assert replacement["payload"]["price"] == line["price"]
+    assert len(terminal.snapshot()["orders"]) == 1
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        snap = dict(terminal.snapshot(), sequence=acct.sequence+1)
+        snap["orders"][0].update(status="position", order_type="sell")
+        bridge.sync(db, acct, 1, schemas.Snapshot.model_validate(snap))
+        management.tick(db, acct)
+        management.tick(db, acct)
+        assert len(list(db.scalars(select(m.Position)))) == 1
+        commands = [c for c in db.scalars(select(m.Command)) if c.state != "expired"]
+        assert sorted(c.payload["action"] for c in commands) == ["cancel", "modify", "open", "open"]
+        guard = next(c for c in commands if c.step_id == "guard")
+        assert guard.payload["ticket"] == replacement["command_id"]
+
+
+@pytest.mark.parametrize("scenario", ["valid", "gap", "peak", "stale", "window", "boundary", "generation"])
+def test_stop_chase_evidence(scenario):
+    from types import SimpleNamespace
+
+    from alerts.capabilities.context import CapabilityError
+    from alerts.trading.trend_chase import observe
+
+    step = PlanSpec.model_validate(rolling_spec("sell_stop", missed="chase", max_chase_r="0.2",
+                                               window_minutes=5)).steps[0]
+    prep = SimpleNamespace(value={"started_at": 1})
+    acct = SimpleNamespace(generation=1)
+    ticks = []
+
+    def sample(stamp, bid, passed):
+        ask = str(Decimal(bid)+Decimal("0.00010"))
+        ticks.append([stamp, bid, ask])
+        tape = dict(ticks=ticks, tradable=[True]*len(ticks), epoch="x", since=1, sequence=len(ticks),
+                    bounded_market=True)
+        if scenario == "gap" and passed:
+            tape["sequence"] += 1
+        acct.snapshot = dict(opening_agent_v2=True, opening_tapes={"EURUSD":tape},
+                             quotes={"EURUSD":dict(bid=bid, ask=ask)}, captured_at=stamp)
+        payload = dict(step.intent.model_dump(), price="1.10000", sl="1.10100",
+                       pending_until=500000, max_deviation="0.00020")
+        result = observe(acct, prep, step, payload, Decimal("0.00001"), stamp, 1, passed)
+        return payload, result
+
+    sample(1000, "1.10001", False)
+    if scenario == "valid":
+        payload, result = sample(2000, "1.09990", True)
+        assert payload["order_type"] == "sell" and "pending_until" not in payload
+        assert Decimal(payload["max_deviation"]) == Decimal("0.00010")
+        assert Decimal(result["guard"]["limit"]) == Decimal("1.09980")
+        return
+    if scenario == "generation":
+        acct.generation += 1
+    if scenario == "peak":
+        ticks.append([1500,"1.09979","1.09989"])
+    if scenario == "window":
+        for stamp in range(2000,302000,10000):
+            ticks.append([stamp,"1.09990","1.10000"])
+    with pytest.raises(CapabilityError) as error:
+        sample({"window":302000,"stale":20000}.get(scenario,2000),
+               "1.09980" if scenario=="boundary" else "1.09990",True)
+    assert error.value.code in {"TREND_MISSED","ENTRY_LEVEL_PASSED"}
+
+
+def test_independent_invalidation(monkeypatch):
+    from alerts.trading.trend_pending import invalidated
+
+    def step(**kwargs):
+        return PlanSpec.model_validate(rolling_spec(invalidation=dict(
+            price="1.10", direction="above", **kwargs))).steps[0]
+
+    comparison = {"observed_at": 110, "source_bid": "1.10"}
+    assert invalidated(None, step(confirmation="touch"), 100, comparison, 120)
+    bars = [dict(start=0, end=110, close="1.10", complete=True, source_confirmed=True)]
+    monkeypatch.setattr(managed_exit, "candles_covering", lambda *_: bars)
+    monkeypatch.setattr(managed_exit, "scheduled_bars", lambda db, bound, *_: [(0,110)] if bound.timeframe=="D1" else [])
+    assert invalidated(None, step(confirmation="close", timeframe="D1"), 100, comparison, 120)
