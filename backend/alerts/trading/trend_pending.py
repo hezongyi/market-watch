@@ -53,7 +53,7 @@ def target(db, acct, plan, spec, step, at, live=None):
     require_grant(db, acct, step, at, plan.id)
     from .pending_capabilities import require_admission, require_current
 
-    require_admission(acct, step)
+    require_admission(acct, step, executing=True)
     require_current(acct, step.intent.order_type, at)
     require_pending(db, acct, step, at)
     comparison = entry_signal.verify_source(db, acct, step, at)
@@ -273,6 +273,34 @@ def consume(db, acct, plan, step, reason):
     )
 
 
+def proven_touch(bars, rule, start, end):
+    above = rule.direction == "above"
+    for bar in bars:
+        if (start <= bar["start"] < bar["end"] <= end and bar.get("complete")
+                and managed_exit.confirmed_observation(bar, end)):
+            value = Decimal(str(bar["high" if above else "low"]))
+            if (value >= Decimal(rule.price) if above else value <= Decimal(rule.price)):
+                return True
+    return False
+
+
+def recover_touch(db, source, rule, start, end):
+    from ..composite_series import read_window
+    left = (start + 59999) // 60000 * 60000
+    right = end // 60000 * 60000
+    # Never treat a partial boundary minute as proof. Missing data cannot clear a gap.
+    # Limit work under the account lock to the retained terminal recovery horizon.
+    left = max(left, right - 3 * 86400000)
+    while left < right:
+        stop = min(right, left + 86400000)
+        page = read_window(db, source.composite_id, "M1", left, stop,
+                           revision_id=source.revision_id, now=end)
+        if proven_touch(page["bars"], rule, left, stop):
+            return True
+        left = stop
+    return False
+
+
 def watch_invalidation(db, prep, step, at):
     """Observe during command waits and disconnections independently of broker permission."""
     from ..capabilities.context import CapabilityError
@@ -333,6 +361,11 @@ def watch_invalidation(db, prep, step, at):
                 )
             ):
                 state["terminal"] = "TREND_COVERAGE_UNKNOWN"
+                try:
+                    if recover_touch(db, source, policy.invalidation, last, sample["observed_at"]):
+                        state["terminal"] = "TREND_INVALIDATED"
+                except (ValueError, CapabilityError):
+                    pass  # Keep the gap terminal even if history cannot be read.
     except CapabilityError as error:
         state = dict(prior, waiting=error.code)
     prep.value = {**prep.value, "invalidation": state}

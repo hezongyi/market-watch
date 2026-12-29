@@ -212,6 +212,8 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     }
   },[anchorKey]);
   const rolling = mode==="trend" && !onClose;
+  const capability = account.trend_pending?.symbols?.[symbol];
+  const canChase = account.trend_pending?.current && capability?.can_chase;
   const savedRolling = form?.trend_pending_v1 ?? signal?.trend_pending_v1;
   const [missed,setMissed]=useState(savedRolling?.missed??"wait");
   const [maxR,setMaxR]=useState(savedRolling?.max_chase_r??"0.2");
@@ -565,6 +567,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       if (!stopRule&&!(Number(sl) > 0)) throw new Error("请填写初始止损");
     }
     if (mode==="sma20_v1" && !smaFrames.includes(timeframe)) throw new Error("该品种和周期尚未通过 SMA20 验收");
+    if (rolling && missed==="chase" && !canChase) throw new Error(capability?.chase_reason || "当前品种无法有限追入，请重新选择");
     if (onClose && !(Number(chase) > 0)) throw new Error("请填写最大追入距离");
     if (!capture && !derived) throw new Error("请选择挂单方式");
     for (const [label, value] of [["单步风险上限", loss], ["账户累计风险上限", risk], ["最大点差", spread], ["最大成交偏离", deviation]])
@@ -1184,7 +1187,8 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
             <MobileSelect label="错过入场" disabled={busy} value={missed}
               onChange={v=>editEntry(setMissed,v as typeof missed)}
               items={[{value:"wait",label:"等待重新满足"},{value:"end",label:"错过即结束"},
-                ...(pendingKind==="limit"?[]:[{value:"chase",label:"允许有限追入"}])]}/>
+                ...(pendingKind==="limit"||!canChase?[]:[{value:"chase",label:"允许有限追入"}])]}/>
+            {pendingKind!=="limit"&&!canChase&&<p role="status">有限追入不可用 · {capability?.chase_reason || "请核对当前连接及品种能力"}</p>}
             {missed==="chase"&&<div className="trading-field-pair">
               {field("trend-max-r","最大追入（R）",maxR,setMaxR)}
               {field("trend-window","追入窗口（分钟）",windowMinutes,setWindowMinutes)}

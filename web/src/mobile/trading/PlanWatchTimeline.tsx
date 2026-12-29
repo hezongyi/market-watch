@@ -97,7 +97,15 @@ function decision(e:TradingEvent, plan:Plan, detail=false){
     facts.push((buffer.enabled?`${buffer.multiplier} × ATR${buffer.period}（${buffer.atr}）`:"无偏移")+" · 门槛 "+buffer.threshold);
   }
   if(e.kind==="market_close_checked"&&p.outcome)
-    facts.push(({no_cross:"收盘未越过门槛",hit:"收盘已越过门槛",missed:"已错过执行窗口"} as Record<string,string>)[String(p.outcome)]??"已检查");
+    facts.push(({no_cross:"收盘未越过门槛",hit:"收盘已越过门槛，成交以券商回执为准",waiting:"等待收盘确认",missed:"已错过执行窗口"} as Record<string,string>)[String(p.outcome)]??"已检查");
+  if(e.kind==="market_close_checked" && p.close!=null)
+    facts.push("收盘 "+p.close+" · 门槛 "+(p.threshold??"待核对")+" · 已观测 "+(p.observed_minutes??"—")+" 分钟");
+  if(typeof p.deadline==="number")facts.push("窗口截止 "+displayTime(p.deadline,true));
+  if(typeof p.message==="string")facts.push(p.message);
+  if(typeof p.code==="string")facts.push(p.code);
+  if(e.kind==="plan_expired"&&p.existing_positions_unchanged)
+    facts.push("到期未改变券商持仓。仍有余仓请核对止损和续管，原计划已停止执行。");
+  if(e.kind==="management_blocked")facts.push("核对原指令和保护状态，再重新审阅计划。");
   if(e.kind==="guard_revalidated")
     facts.push("已确认止损 "+p.current_sl+" · 待收紧至 "+p.target_sl);
   if(e.kind==="protection_waiting")
@@ -155,7 +163,7 @@ function decision(e:TradingEvent, plan:Plan, detail=false){
   if(e.kind==="plan_control" && p.control==="activate" && p.version===plan.approved_version &&
     plan.approved_entry_summary) facts.push(plan.approved_entry_summary.text);
   if(typeof p.ticket==="string") facts.push("#"+p.ticket);
-  if(typeof p.reason==="string" && reasons[p.reason])facts.push(reasons[p.reason]);
+  if(typeof p.reason==="string")facts.push(reasons[p.reason] ?? p.reason);
   if(e.kind==="capture_protection_noop" && typeof p.current_sl==="string" && typeof p.target_sl==="string"){
     facts.push("原止损 "+price(p.current_sl)+"，候选止损 "+price(p.target_sl));
     facts.push("候选价没有收紧风险，本次保留原止损，单次保护检查已结束。");

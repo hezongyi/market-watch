@@ -107,9 +107,11 @@ def event(db, acct, kind, payload, *, plan_id=None, command_id=None, key=None, o
             command = db.get(m.Command, command_id)
             if command and command.payload.get("order_type") != "sell":
                 return
+        if kind == "management_blocked" and plan_row and plan_row.state == "paused_entries":
+            labels[kind] = "模拟计划已暂停入场，请核对依据"
         note = Notification(id=ident, kind="trading", signal_id=None, status="pending" if
             revision and revision.spec.get("notify_ntfy", False) else "recorded", payload={
-                "title": labels[kind] if acct.identity["environment"] == "demo" else labels[kind].replace("模拟", "实盘"), "message": "请打开交易记录核对。确认收到通知不会批准或执行交易。",
+                "title": labels[kind] if acct.identity["environment"] == "demo" else labels[kind].replace("模拟", "实盘"), "message": ((payload.get("message") or "") + " 请打开交易记录核对。确认收到通知不会批准或执行交易。").strip(),
                 "context": {"trading_account_id": acct.id, "plan_id": plan_id, "command_id": command_id,
                             "trading_event_id": ident}, "severity": "info" if kind in results or kind == "command_succeeded" else "warning"})
         db.add(note)
@@ -466,7 +468,13 @@ def state(db, acct, query=None, *, workflow_view=False):
     from .boundaries import catalog
     from .entry_signal import indicators
     from .pending_capabilities import report
-    return {**account_summary(acct), "trend_pending": report(acct, now_ms()), "candle_stop_v1": acct.identity["environment"]=="demo", "entry_editor_v1": True, "opening_editor_v2": True, "stop_indicators":catalog(db,acct,exit_sources), "entry_indicators": indicators(db, acct, exit_sources), "capture_sources": sources, "exit_sources": exit_sources,
+    from .workflow_actions import require_capability
+    try:
+        require_capability(db)
+        continuous = acct.identity["environment"] == "demo"
+    except CapabilityError:
+        continuous = False
+    return {**account_summary(acct), "until_flat_available": continuous, "trend_pending": report(acct, now_ms(), exit_sources), "candle_stop_v1": acct.identity["environment"]=="demo", "entry_editor_v1": True, "opening_editor_v2": True, "stop_indicators":catalog(db,acct,exit_sources), "entry_indicators": indicators(db, acct, exit_sources), "capture_sources": sources, "exit_sources": exit_sources,
             "archive_first_year": int(first_order[:4]) if first_order else None,
             "unknown_commands":[dict(id=c.id,plan_id=c.plan_id,symbol=c.payload.get("symbol")) for c in unresolved],
             "direct_entry": direct_entry_info(db, acct),
@@ -576,13 +584,18 @@ def plan_view(db, row, *, with_broker_review=True):
     if with_broker_review:
         review["timeline"] = [{"id": e.id, "kind": e.kind, "observed_at": e.observed_at,
                                "command_id": e.command_id, "payload": {
+                               **({k: v for k, v in (e.payload.get("evidence") or {}).items()
+                                   if k in {"threshold","close","previous","prior_level","observed_minutes","code","reason"}}
+                                  if e.kind == "market_close_checked" else {}),
+                               **({k: e.payload[k] for k in ("code","message","deadline","existing_positions_unchanged")
+                                   if k in e.payload} if e.kind in {"management_blocked","plan_expired"} else {}),
                                **({"entry_buffer": e.payload["evidence"]["entry_buffer"]}
                                   if e.kind == "market_close_checked" and
                                   (e.payload.get("evidence") or {}).get("entry_buffer") else {}),
                                **{k: e.payload[k] for k in
                                (("branch","first","last","quote","peak","order_type","price","limit","boundary","checks","start","window","until","lots","worst_risk","spread","ambiguous")
                                 if e.kind.startswith("opening_") else ()) +
-                               (("outcome", "close_at") if e.kind == "market_close_checked" else ()) +
+                               (("outcome", "close_at", "deadline", "checked_at") if e.kind == "market_close_checked" else ()) +
                                (("lots", "previous") if e.kind.startswith("initial_stop_") else ()) +
                                (("status", "used_lots", "scale_order", "scale_target") if e.kind == "scale_updated" else ()) +
                                (("side",) if e.kind in {"capture_protected", "capture_protection_noop"} else ()) +

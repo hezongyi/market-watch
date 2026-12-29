@@ -932,7 +932,14 @@ def tick(db, acct):
             if error.code == "ENTRY_LEVEL_PASSED":
                 from .pending_entry import _state
                 _state(db, plan, step, {"status": "needs_review", "reason": error.code})
-            plan.state = "stopped"
+            if (step.condition.signal and step.intent.action == "open"
+                    and error.code in {"SOURCE_BINDING_CHANGED", "DRAWING_BINDING_CHANGED"}):
+                from .pending_entry import _state
+                _state(db, plan, step, dict(status="needs_review", reason=error.code,
+                                            input_reason=error.message, input_waiting=error.code))
+                plan.state = "paused_entries"
+            else:
+                plan.state = "stopped"
             event(db, acct, "management_blocked", error.result(), plan_id=plan.id)
             continue
 

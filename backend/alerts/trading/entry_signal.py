@@ -320,6 +320,37 @@ def bind(db, acct, step, body, at, plan_id=None):
                                           atr=atr, multiplier=source.multiplier)
 
 
+def require_close_tail(db, source, sample):
+    """A sparse candle can be closed while its last tradable M1 is still in flight."""
+    from sqlalchemy import select
+    from ..storage import CompositeMinuteInput as Minute
+    from .managed_exit import scheduled_bars
+    bar = sample["bar"]
+    if bar.get("complete"):
+        return
+    minute = source.model_copy(update={"timeframe": "M1"})
+    periods = list(scheduled_bars(db, minute, bar["start"], bar["end"]))
+    last = periods[-1][0] if periods else None
+    if last is None or db.scalar(select(Minute.start).where(
+            Minute.revision_id == source.revision_id, Minute.start == last,
+            Minute.input_revision <= sample["input_revision"]).limit(1)) is None:
+        fail("ANALYSIS_INPUT_PENDING", "等待收盘尾分钟确认")
+
+
+def history_changed(db, source, signal, check):
+    if not getattr(source, "points", None) or "input_revision" not in signal:
+        return check["history_revision"] != signal["history_revision"]
+    if check["input_revision"] == signal["input_revision"]:
+        return (check["history_revision"] != signal["history_revision"]
+                or check["algorithm"] != signal["algorithm"])
+    from .quality_watch import changed_before
+    return (check["revision_id"] != signal["revision_id"]
+            or check["history_version_id"] != source.history_version_id
+            or check["algorithm"] != signal["algorithm"]
+            or changed_before(db, source, signal["input_revision"], check["input_revision"],
+                              signal["observed_at"]))
+
+
 def observe(db, acct, plan, spec, step, started, at):
     from sqlalchemy import select
 
@@ -353,6 +384,8 @@ def observe(db, acct, plan, spec, step, started, at):
                 sample = candle_capture_bar(db, source, left, at=at)
                 if sample["bar"]["end"] != end:
                     fail("ANALYSIS_INPUT_PENDING", "等待正确周期收盘")
+                if source.points:
+                    require_close_tail(db, source, sample)
                 level, cross = step.intent.price, {}
                 if source.basis != "price":
                     if source.points:
@@ -375,15 +408,23 @@ def observe(db, acct, plan, spec, step, started, at):
                                   evaluated_level=str(level), evaluated_at=at)
                 if signal:
                     signal.update(revision_id=source.revision_id, history_revision=sample["history_revision"], **cross)
+                    if source.points:
+                        signal.update(input_revision=sample["input_revision"], algorithm=sample["algorithm"])
                     break
         except CapabilityError as error:
             # A missing close cannot authorize a trade. Once its window expires,
             # advance to the next independent crossing and keep the skipped close visible.
-            if end is not None and source.points and error.code == "ANALYSIS_INPUT_PENDING" and at >= end + source.window_minutes * 60000:
+            deadline = min(spec.entry_deadline, end + source.window_minutes * 60000) if end else None
+            if deadline and source.points:
+                from .market_decisions import record
+                record(db, acct, plan, step, source, at, end, deadline,
+                       "missed" if at >= deadline else "waiting",
+                       dict(code=error.code, reason=error.message))
+            if deadline and source.points and error.code == "ANALYSIS_INPUT_PENDING" and at >= deadline:
                 evaluation.update(skipped_close=end, skipped_reason=error.message)
                 cursor = end
             _state(db, plan, step, {**evaluation, "cursor": cursor, "input_waiting": error.code,
-                                    "input_reason": error.message, "next_check": at + 5000})
+                                    "input_reason": error.message, "next_check": min(at + 5000, deadline) if deadline and deadline > at else at + 5000})
             return
         from .candle_capture import capture_period
         _state(db, plan, step, {**evaluation, "cursor": cursor, "input_waiting": None, "input_reason": None, "frozen_trigger": signal,
@@ -400,7 +441,8 @@ def observe(db, acct, plan, spec, step, started, at):
         if source.quality:
             _state(db,plan,step,dict(quality_reason="ENTRY_WINDOW_MISSED",quality_review=False,next_check=None,checked_at=at))
         plan.state = "expired"
-        event(db, acct, "plan_expired", {"reason": "ENTRY_WINDOW_MISSED"}, plan_id=plan.id,
+        event(db, acct, "plan_expired", {"reason": "ENTRY_WINDOW_MISSED",
+              "message": evidence.get("input_reason"), "deadline": signal["execution_deadline"]}, plan_id=plan.id,
               key=f"signal-expired:{plan.id}:{plan.approved_version}")
 
 
@@ -474,7 +516,7 @@ def verify_source(db, acct, step, at, signal=None):
             from .managed_exit import confirmed_observation
             if not confirmed_observation(check["bar"], at) or check["bar"]["end"] != signal["observed_at"]:
                 fail("SOURCE_BINDING_CHANGED", "触发柱已失去确认")
-        if (check["history_revision"] != signal["history_revision"] or Decimal(check["atr"]) != Decimal(signal["atr14"])
+        if (history_changed(db, source, signal, check) or Decimal(check["atr"]) != Decimal(signal["atr14"])
                 or Decimal(str(check["bar"]["close"])) != Decimal(signal["close"])):
             fail("SOURCE_BINDING_CHANGED", "已确认信号依据发生变化")
     return {"source_bid": bid, "broker_bid": quote["bid"], "observed_at": sample["observed_at"]}

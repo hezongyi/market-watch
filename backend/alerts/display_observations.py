@@ -25,12 +25,29 @@ def _has_capacity(db, dataset_id, stamp, *, terminal=False):
     admission_lock(db)
     size = db.scalar(select(func.count()).select_from(ObservedMinute).where(
         ObservedMinute.dataset_id == dataset_id))
-    total = db.scalar(select(func.count()).select_from(ObservedMinute))
+    if terminal and size >= 32:
+        # Recheck only this stream's actual confirmations, never age out evidence.
+        from .storage import DatasetSource, SourceMinute
+        source = db.get(DatasetSource, dataset_id)
+        if source:
+            starts = list(db.scalars(select(ObservedMinute.start).where(
+                ObservedMinute.dataset_id == dataset_id,
+                exists(select(SourceMinute.start).where(SourceMinute.source_id == source.source_id,
+                                                        SourceMinute.start == ObservedMinute.start))
+            ).limit(32)))
+            if starts:
+                retire_confirmed(db, source.source_id, starts)
+                size = db.scalar(select(func.count()).select_from(ObservedMinute).where(
+                    ObservedMinute.dataset_id == dataset_id))
+    # Terminal inputs have a separate, bounded allocation per registered stream.
+    # A saturated display feed or another account must not consume this allocation.
+    from .storage import MarketDataset
+    total = 0 if terminal else db.scalar(select(func.count()).select_from(ObservedMinute)
+        .join(MarketDataset, MarketDataset.id == ObservedMinute.dataset_id)
+        .where(MarketDataset.identity["source"].as_string() != "mt4"))
     status_key = 'display_capacity:' + dataset_id
     exhausted = db.get(Preference, status_key)
-    # Reserve a bounded overlap for terminal pushes when the ordinary pool is full.
-    limit = MAX_GLOBAL_MINUTES + (256 if terminal else 0)
-    if size >= (32 if terminal else MAX_MINUTES) or total >= limit:
+    if size >= (32 if terminal else MAX_MINUTES) or (not terminal and total >= MAX_GLOBAL_MINUTES):
         if not exhausted:
             db.add(Audit(kind='display_capacity_exhausted', details={
                 'dataset': dataset_id, 'limit': 32 if terminal else MAX_MINUTES, 'effective_at': stamp}))
