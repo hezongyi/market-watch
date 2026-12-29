@@ -1,11 +1,11 @@
 # OMS 趋势线滚动挂单验收记录 · 2026-12-29 UTC
 
-[实施方案](../plans/2026-12-29-oms-trend-pending.md)第七批尚未签收。基线 03d21bc7，最终执行代码及专项测试 2c023457。没有发布、部署、终端替换或交易操作。
+[实施方案](../plans/2026-12-29-oms-trend-pending.md)第七批尚未签收。基线 03d21bc7，执行代码 2c023457，补充测试 f461c2c2。本轮获准关闭共享实例实盘开关及进行限定模拟交易。已部署开发实例和 Demo 终端。未发布生产，未操作实盘订单。
 
 ## 验证范围
 
 - 隔离源码 2c023457 的 backend/tests/test_trading*.py 三分片分别通过 587、578、48 项，共 1213 项。最后一组启用 OMS_MARKET_LOAD=1，使用隔离 PostgreSQL 14.24，9 条 Alembic path_separator 弃用警告。临时日志 /tmp/oms-2c023457-{0,1,2}.log。
-- [滚动专项](../../backend/tests/test_trading_trend_pending.py)补测后 40 项通过，含双线程独立事务。与全量回归重叠。使用模拟行情、快照、命令与回执，部分用例替换行情和投影函数。复跑需设置 PYTHONPATH=backend:. 和指向独立 *_test 库的 TRADING_TEST_POSTGRES_URL。变更 Python 文件 Ruff 检查通过。
+- [滚动专项](../../backend/tests/test_trading_trend_pending.py)补充测试提交 f461c2c2 共 46 项通过，含双线程独立事务。与全量回归重叠。使用模拟行情、快照、命令与回执，部分用例替换行情和投影函数。复跑需设置 PYTHONPATH=backend:. 和指向独立 *_test 库的 TRADING_TEST_POSTGRES_URL。变更 Python 文件 Ruff 检查通过。
 - npm run build:ui 和完整 npm run build 通过，有分块体积提示。[浏览器脚本](../../web/tests/mobile-entry-modes.browser.cjs)使用 MOBILE_TREND_EDITOR=1，分别打开及省略 MOBILE_ROLLING=1，覆盖新旧两条路径。[滚动界面截图](oms-trend-rolling-20261229.png)。未验物理手机和远端 CI。
 - 重点回归另跑 359 项通过，与上述覆盖重叠。验收镜像 market-watch-api 和 market-watch-web 均为 oms-rolling-2c023457。断网容器导入 API、交易值守和网关，核实格式 11。Web 核实首页、图表资源清单及手机壳版本。两镜像均核实源码标识。首次 Web 构建缺少授权图表库，从本机主工作树复用后重建通过。已停止本轮隔离 PostgreSQL 容器。
 - Windows 临时目录独立编译 EA 1.115，MetaEditor 0 错误、0 警告。Linux 以临时解包的 GCC 11 通过 adapters/mt4/ea/tests/expiry-clock.sh。编译未加载到终端。
@@ -24,27 +24,27 @@
 |T05|部分|缺柱、修订高点拒绝，entry_signal 回归|稀疏 M1 来源更换与连续恢复|
 |T06|部分|rolling_budget 复现 5.16/5.56 USD，rolling_preview_fixed|跨币种动态止损各 shift 对照|
 |T07|部分|workflow_budget 和组风险回归|两个滚动计划争最后额度|
-|T08|部分|rolling_supervision、rolling_workers_serialize 验证一次派发及改价|同价跨多柱零修改长测|
+|T08|部分|rolling_supervision、rolling_workers_serialize 验证一次派发及改价，C 同票改价，G 水平线持续观测无重复开单|多周期组合|
 |T09|部分|fixed_roll_cancel_barrier、rolling_supervision 覆盖撤单屏障和成交接管|同柱极值换量与改价成交并发|
 |T10|部分|PG 双事务仅生成一个命令，gateway_process 回归|断线乱序叠加瞬时平仓|
-|T11|部分|management、workflow 回归|人工改单及暂停换版组合|
+|T11|部分|management、workflow 回归，模拟人工改价后停止自动操作|暂停换版组合|
 |T12|部分|原生期限变动阻断、时钟测试和宽点差回放|券商冻结区与跳空|
 |T13|部分|rolling_supervision 的 missed 分支、首次越价无追入|静止报价跨柱等待恢复|
 |T14|部分|independent_invalidation、touch_gap_is_sticky|失效撤单和成交同刻|
 |T15|部分|320、375、412 px 深浅色及旧编辑器手势回归|真机返回恢复及重复提交|
-|T16|部分|rolling_supervision 换票后只创建一次保护|手机历史、加仓与退出串联|
+|T16|部分|rolling_supervision 换票后只创建一次保护，真实手机网页展示试算和挂单、时间线及 F 成交平仓|加仓与多次退出串联|
 |T17|部分|current_generation_and_environment 同输入切换环境，PG 账户证据回归|双账户同时切换完整预算链路|
 |T18|部分|stop_chase_evidence 覆盖边界、超窗、超限返回、换代、缺能力及断档|EA 末次报价变化动态联验|
-|T19|未验|未取得本轮模拟交易授权，无测试票据|首挂、换价、撤单、自然到期和成交接管|
-|T20|部分|entry_modes、capture、workflow、格式门禁回归|关准入后存量票全生命周期|
+|T19|部分|首挂、同票改价、主动撤单、截止撤单、自然成交及接管平仓均已核实，详见下方券商记录|券商独立自然到期，未关闭 OMS 保护来制造此情形|
+|T20|部分|entry_modes、capture、workflow、格式门禁回归，移除准入后可撤票，遇成交继续保护|全部历史类型跨版本长测|
 |T21|部分|四向目标 1.06690 / 1.06810、无偏移、独立 D1 失效|夏令时及双向 Limit 当前柱 SL|
 |T22|部分|预算与撤换回归|临界额度抖动、每代费用与 TP 对照|
 |T23|部分|rolling_supervision 过期未派发重算|A→B→A 叠加暂停换版|
-|T24|部分|fixed_roll_cancel_barrier 宽点差、旧报价，refusal_recovery 验证休市、冻结与许可恢复|截止后真实拒撤及恢复|
+|T24|部分|fixed_roll_cancel_barrier 宽点差、旧报价，refusal_recovery 验证休市、冻结与许可恢复，拒撤仅重试一次，未知回执不重试|截止后真实拒撤及恢复|
 |T25|部分|新票成交一次接管、PG 成交关联修复回归|截断历史及复用票号|
 |T26|部分|confirmation_grace_uses_bar_boundary 验证 29/30/31 秒，追入断档阻断|断线跨柱并重启|
 |T27|部分|旧端覆盖返回 409、连接序号清零阻断、MCP 回归|热重连时手机诊断刷新|
-|T28|部分|下表只读快照、旧格式拒绝接管和 PG 迁移回退|混合二进制带票回退演练|
+|T28|部分|下表只读快照、新旧镜像带票回退和 PG 迁移回退|全品种权限差异复核|
 
 ## 账户与投放
 
@@ -55,11 +55,43 @@ mw-dev 于 09:54–10:01 UTC 只读检查。API rules-73ec6fa7，交易值守和
 |当前模拟|均有|均有|有|否|1 个 active 计划|
 |实盘|均缺|均缺|缺|未证实可用|enabled 和 trading_allowed 均为真，5 笔订单，0 个 active 计划|
 
-其余品种未逐一核实。许可不代表执行能力。保持实盘只读。共享服务变更可能影响已开启的实盘通道，未切换版本。真实模拟联验需当轮授权，限 Dukascopy 模拟 EURUSD 每次 0.01 手、预计单笔风险不超过 10 USD，仅清理本轮测试单。
+其余品种未逐一核实。许可不代表执行能力。保持实盘只读。共享服务变更可能影响已开启的实盘通道，首次排查时暂缓切换，后续见下节。真实模拟联验已获当轮授权，限 Dukascopy 模拟 EURUSD 每次 0.01 手、预计单笔风险不超过 10 USD，仅清理本轮测试单。
 
 1. 投放前重新核对在管计划、未决命令及实际版本，确认实盘隔离。先升级兼容读取、对账和执行服务，核对工作流 11 心跳、网关快照与终端能力，再验证旧计划。
 2. ALERTS_OMS_TREND_PENDING_ACCOUNTS 默认为空，仅显式加入已验证模拟账户。改价需 pending_modify_expiry_v1 与 rolling-2，缺能力时走撤换。追入另需品种有界市价和连续逐笔证据。
 3. 回退时关闭新增授权及新增风险，逐笔清点在途命令、挂单和持仓。保留格式 11 对账、撤单和保护，核实终态或移交后再评估程序回退。禁止降低数据库格式、清库或删除命令日志。
+
+## 共享开发实例联验 · 13:04 UTC 起
+
+- Ubuntu mw-dev，入口 https://192.168.7.232:18443/m/trading 。通过执行开关服务关闭唯一实盘账户，关闭前核实无在管计划和未决命令。后台 enabled=false，终端 trading_allowed=true，保留 5 笔 EURUSD 原持仓。未替换实盘 EA 和代理，未变动终端 AutoTrading。
+- mw-dev status 核对 API、交易值守、专用网关、Web 都运行 oms-rolling-2c023457。先切换兼容版本，核对现有计划，再只准入当前 Dukascopy 模拟。网关与 API 快照格式均为 11。保留 PostgreSQL 14.24 与 bk70_oms_workflow。已比对重建前后环境变量和密码哈希值，无意外变动。
+- Windows 仅更新 Demo 的 EA 1.115、头文件和代理 files.py。重启 Demo 任务后，旧代理子进程仍持锁，核实安装、父子 PID 和命令后只终止该残留代理，再启动 Demo 桥。新鲜快照上报 rolling-2 及 pending_modify_expiry_v1。EURUSD 有逐笔，bounded_market=false，未启用追入。
+- 真实 TLS 登录后逐账户读取 overview、state、plans/summary、plans、positions、archive/orders、history/plans 以及归档聚合，均返回成功。375 px Chromium 读取真实计划 E 和 C，核对券商价、试算、票号、修改和撤销时间线，无横向溢出。未操作实体手机。
+- 持久入口 mw-dev，启停单项服务用实际 Compose 配置定向 start / stop，更新用 up -d --no-build --no-deps，仅操作目标服务。私有回退记录位于开发目录 updates/oms-rolling-2c023457，含原配置、空准入配置和部署配置。Demo 备份在该安装的 Private/oms-rolling-prior-1229。格式已提升，禁止直接回退旧二进制。不要用备份覆盖后续配置或恢复实盘开关。
+
+### T19 券商记录
+
+通过开发 API 容器内应用服务保存、审阅、批准并启动独立计划，行情、值守、网关、文件代理、EA 与券商全部使用实际 Demo 链路。标题前缀 T19 · EURUSD · 1229-，每次 0.01 手，关闭通知与追入。时间均为 UTC，按计划标题可查命令日志。试算含 0.08 USD 手续费。原有 0.08 手仓位和旧 H4 计划不属于本轮。
+
+|计划|时刻|事实|
+|---|---|---|
+|A|13:11:00–01|跨 M1 边界，短暂 unknown 后经日志确定 deadline expired，not_submitted=true，无券商票，无重发|
+|B、D|13:11:39、13:14:38|MT4 error 3，未产生挂单。剩余期限分别约 5 和 7 分钟，未证实具体原因。保留拒绝记录，未降级为永久挂单|
+|C|13:12:37|票 34742721，Sell Limit 1.07130，SL 1.07430，预计风险 3.08 USD，原生到期 13:28|
+|C|13:13:31|新 M1 确认后同票改至 1.07132，手数、SL 及期限不变，回执与快照一致|
+|C|13:13:58|通过 cancel_entry 撤销，券商回报 cancelled，计划 expired|
+|E|13:15:19|票 34742723，H1 水平线 Sell Limit 1.07131，SL 1.07431，预计风险 3.08 USD，原生到期 13:27|
+|E|13:23:24–36|快照一度超过 15 秒未更新，随后出现撤单确认，重挂被 MT4 error 3 拒绝。计划 stopped，未残留挂单。该轮不计自然到期|
+|F|13:24:20|票 34742943，Sell Limit 1.06668，SL 1.06748，TP 1.06588，预计风险 0.88 USD，退出只绑定本计划首仓|
+|F|13:24:53–59|券商记录自然成交 1.06668，13:24:57 按退出条件平仓 1.06669，13:24:59 回执成功。毛损 0.01、手续费 0.08、隔夜费 0，合计损失 0.09 USD。一个持仓记录、一个平仓命令，余量 0，计划 completed，页面显示已平仓|
+|G|13:25:39|票 34742988，H1 水平线 Sell Limit 1.07172，SL 1.07472，预计风险 3.08 USD，原生到期 13:36|
+|G|13:36:01–09|截止时曾出现 EXECUTION_NOT_READY 和快照超时。恢复后 13:36:06 登记 cancel，Windows 日志显示 13:36:07 发出 delete、13:36:08 已撤，13:36:09 收到券商确认，计划 expired。没有重挂。不能认定券商独立自动到期|
+
+13:36 UTC 复查，本轮 7 个计划均终止，A、B、D、E 为 stopped，C、G 为 expired，F 为 completed。不存在本轮挂单、持仓及未决命令。Demo 保留原 0.08 手仓位、1 个 active 与 1 个 approved 计划，实盘保持执行关闭、原 5 笔持仓。认证手机页面复查 C 已撤单、F 已平仓。两次快照中断和短期限拒绝的根因尚未确定，不能推断固定的券商最短有效期。
+
+### T20、T28 隔离带票回退
+
+在独立内部网络及 PostgreSQL 14.24 空测试库，用三个先后启动的实际容器调用应用代码。行情与订单使用固定测试输入及 MockTerminal。2c023457 从格式 10 批准滚动计划升至 11，挂一票并保留数据库状态。rules-e757c155 的 check_execution_format 拒绝接管。再启 2c023457 且保持准入为空，重建模拟终端快照，对账并撤票，核对共一开一撤，无新派发，最低格式仍为 11。演练后已停止测试数据库和移除隔离网络。
 
 ## Windows 交付文件 SHA256
 
