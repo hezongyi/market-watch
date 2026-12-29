@@ -16,6 +16,7 @@ export const reasons: Record<string, string> = {
   mt4_continuation: "MT4 行情接续未就绪",
   OPENING_WAIT:"等待开市报价稳定并核对入场边界",
   MARKET_CLOSED: "等待开市后核验挂单条件",
+  TREND_WINDOW_SHORT: "模拟挂单按整分钟到期，首次挂单或重挂时须剩余超过十分钟",
   PENDING_EXPIRY_UNVERIFIED: "等待 MT4 确认挂单到期能力",
   CHECK_PENDING: "等待本计划下一次检查",
   QUOTE_STALE: "等待有效报价",

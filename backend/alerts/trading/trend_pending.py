@@ -5,7 +5,7 @@ from decimal import Decimal
 from . import candle_stop, entry_signal, managed_exit
 from .candle_capture import capture_period
 from .domain import fail
-from .entry_session import require_pending
+from .entry_session import check_pending_window, require_pending
 from .order_target import budget_entry, contract
 
 
@@ -13,6 +13,13 @@ def projection(db, acct, step, at):
     source = step.condition.signal
     bars = managed_exit.candles_covering(db, source, step.intent.symbol, at, source.points[0].start)
     return entry_signal.rolling_target(db, source, bars, at, contract(acct, step.intent))
+
+
+def check_open_window(acct, spec, at):
+    until = spec.entry_deadline // 60000 * 60000
+    return check_pending_window(
+        acct.identity, {"action": "open", "pending_until": until}, at, code="TREND_WINDOW_SHORT"
+    )
 
 
 def target(db, acct, plan, spec, step, at, live=None):
@@ -94,6 +101,11 @@ def target(db, acct, plan, spec, step, at, live=None):
         ):
             evidence["chase"] = chase
             deadline = min(deadline, chase["window"])
+    # Bound the EA handoff too. An existing ticket may still be modified or cancelled.
+    if live is None and payload.get("pending_until"):
+        cutoff = check_open_window(acct, spec, at)
+        if cutoff is not None:
+            deadline = min(deadline, cutoff)
     budget = budget_entry(acct, spec, step, payload, at, replacing=live)
     payload["lots"] = budget["lots"]
     evidence.update(budget=budget, execution_deadline=deadline)
@@ -184,7 +196,7 @@ def refresh_unsent(db, acct, plan, spec, step, prior, at):
             calculation=dict(evidence, supersedes=prior.id),
         )
     except CapabilityError as error:
-        if error.code in {"TREND_INVALIDATED", "TREND_MISSED"}:
+        if error.code in {"TREND_INVALIDATED", "TREND_MISSED", "TREND_WINDOW_SHORT"}:
             consume(db, acct, plan, step, error.code)
             return "stop"
         if error.code in WAITABLE | {

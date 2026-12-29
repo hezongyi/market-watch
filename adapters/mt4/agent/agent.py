@@ -20,6 +20,24 @@ from .journal import Journal
 from .reconcile import recover
 
 
+def poll_terminal(terminal, generation):
+    """Retry only the lease and snapshot, never the command mailbox."""
+    for attempt in range(4):
+        stage = "lease"
+        try:
+            terminal.lease(generation)
+            stage = "snapshot"
+            return terminal.snapshot()
+        except OSError as error:
+            # Windows may deny replacement while MT4 has session.tsv open.
+            code = getattr(error, "winerror", None)
+            if code not in (5, 32, 33) or attempt == 3:
+                raise
+            logging.warning("bridge_mailbox_busy utc=%d stage=%s winerror=%d retry=%d",
+                            time.time(), stage, code, attempt + 1)
+            time.sleep(0.025 * (attempt + 1))
+
+
 def run(config):
     parsed = urlparse(config["url"])
     if parsed.scheme != "wss" or parsed.username or parsed.password or parsed.query:
@@ -28,10 +46,12 @@ def run(config):
     terminal = FileTerminal(config["terminal_files"], config["identity"])
     journal = Journal(config["journal_path"])
     while True:
+        stage = "connect"
         try:
             with connect(config["url"], ssl=tls_context,
                          additional_headers={"X-Bridge-Token": config["token"]},
                          max_size=4_000_000, open_timeout=10, close_timeout=5) as ws:
+                stage = "hello"
                 hello = json.loads(ws.recv(timeout=10))
                 if hello.get("protocol") != "mw-mt4-v1":
                     raise ValueError("Protocol mismatch")
@@ -41,8 +61,8 @@ def run(config):
                 pending = None
                 while True:
                     if time.monotonic() - synced >= 1:
-                        terminal.lease(generation)
-                        snap = terminal.snapshot()
+                        stage = "poll"
+                        snap = poll_terminal(terminal, generation)
                         sequence += 1
                         snap["sequence"] = sequence
                         envelope = {"type": "snapshot", "body": snap}
@@ -50,6 +70,7 @@ def run(config):
                             envelope["sessions"] = sessions
                         if recover_m1:
                             envelope["recover_m1"] = pending is None
+                        stage = "publish"
                         ws.send(json.dumps(envelope))
                         if pending:
                             try:
@@ -63,9 +84,11 @@ def run(config):
                                 pending = None
                         synced = time.monotonic()
                     try:
+                        stage = "receive"
                         frame = json.loads(ws.recv(timeout=0.2))
                     except TimeoutError:
                         continue
+                    stage = "handle"
                     if frame["type"] == "command":
                         if frame["generation"] != generation or frame["identity"] != config["identity"]:
                             raise ValueError("Executor identity mismatch")
@@ -110,8 +133,13 @@ def run(config):
                             if result:
                                 journal.save_result(key, result)
                                 ws.send(json.dumps({"type": "receipt", "body": result}))
-        except (OSError, ConnectionClosed, InvalidStatus, InvalidMessage, TimeoutError):
-            logging.warning("Bridge transport unavailable; reconnecting without replay")
+        except (OSError, ConnectionClosed, InvalidStatus, InvalidMessage, TimeoutError) as error:
+            logging.warning(
+                "bridge_reconnect utc=%d stage=%s error=%s winerror=%s ws=%s http=%s",
+                time.time(), stage, type(error).__name__, getattr(error, "winerror", None),
+                getattr(getattr(error, "rcvd", None), "code", None),
+                getattr(getattr(error, "response", None), "status_code", None),
+            )
             time.sleep(5)
 
 

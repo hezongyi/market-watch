@@ -867,3 +867,111 @@ def test_refusal_recovery(database, account_id, monkeypatch):
         assert ready(133)
         monkeypatch.setattr(entry_session, "closed", lambda *_: True)
         assert not ready(132)
+
+
+@pytest.mark.parametrize("remaining", [599, 600, 601])
+def test_demo_rolling_cutoff_is_minute_aligned(remaining):
+    from types import SimpleNamespace
+
+    from alerts.capabilities.context import CapabilityError
+    from alerts.trading import trend_pending
+
+    acct = SimpleNamespace(identity=dict(environment="demo", broker="Dukascopy Bank SA"))
+    spec = SimpleNamespace(entry_deadline=1259999)
+    at = 1200000 - remaining * 1000
+    if remaining <= 600:
+        with pytest.raises(CapabilityError) as exc:
+            trend_pending.check_open_window(acct, spec, at)
+        assert exc.value.code == "TREND_WINDOW_SHORT"
+    else:
+        assert trend_pending.check_open_window(acct, spec, at) == at + 1000
+    acct.identity["environment"] = "live"
+    assert trend_pending.check_open_window(acct, spec, at) is None
+    acct.identity = dict(environment="demo", broker="Other")
+    assert trend_pending.check_open_window(acct, spec, at) is None
+
+
+@pytest.mark.parametrize("phase", ["approve", "start", "queue", "modify", "replace"])
+def test_demo_minimum_expiry(database, account_id, monkeypatch, tmp_path, phase):
+    from alerts import runtime_health
+    from alerts.capabilities.context import CapabilityError
+    from alerts.config import settings
+    from alerts.storage import Preference, now_ms
+    from alerts.trading import bridge, management, schemas, service, trend_pending
+    from alerts.trading import models as m
+    from sqlalchemy import select
+    from test_trading_commands import snapshot
+    from test_trading_entry_modes import prepare_deferred, roundtrip, start_deferred
+
+    from adapters.mt4.agent.mock import MockTerminal
+
+    monkeypatch.setattr(settings, "oms_trend_pending_accounts", frozenset({account_id}))
+    monkeypatch.setattr(entry_signal, "bind", lambda *a, **kw: None)
+    monkeypatch.setattr(managed_exit, "verify_plan_trends", lambda *a, **kw: None)
+    monkeypatch.setattr(entry_signal, "verify_source", lambda *a: {"bid": "1.10000"})
+    line = {"price": "1.10200"}
+    monkeypatch.setattr(trend_pending, "projection", lambda *a: line.copy())
+    snap = snapshot().model_dump()
+    snap["identity"]["broker"] = "Dukascopy Bank SA"
+    snap.update(agent_build="rolling-2", pending_modify_expiry_v1=phase == "modify")
+    terminal = MockTerminal(tmp_path / "expiry.db", snap)
+    body = rolling_spec("sell_limit")
+    cutoff = (now_ms() // 60000 + 2) * 60000
+    body.update(entry_deadline=cutoff + 600000, expires_at=cutoff + 1200000)
+    with database.begin() as db:
+        heartbeat = db.get(Preference, runtime_health.key("trading_management"))
+        heartbeat.value = {**heartbeat.value, "watermark": {"workflow": 11}}
+        acct = service.account(db, account_id)
+        acct.identity = snap["identity"]
+        acct.snapshot = dict(snap, gateway_workflow=11)
+        if phase == "approve":
+            body["entry_deadline"] = now_ms() + 600000
+            with pytest.raises(CapabilityError) as exc:
+                prepare_deferred(db, acct, body)
+            assert exc.value.code == "TREND_WINDOW_SHORT"
+            return
+        approved = prepare_deferred(db, acct, body)
+        if phase == "start":
+            monkeypatch.setattr(entry_preparation, "now_ms", lambda: cutoff)
+            with pytest.raises(CapabilityError) as exc:
+                start_deferred(db, acct, approved)
+            assert exc.value.code == "TREND_WINDOW_SHORT"
+            return
+        start_deferred(db, acct, approved)
+        management.tick(db, acct)
+        cmd = db.scalar(select(m.Command))
+        assert cmd.expires_at <= cutoff and cmd.payload["pending_until"] == cutoff + 600000
+        if phase == "queue":
+            with monkeypatch.context() as late:
+                late.setattr(bridge, "now_ms", lambda: cutoff)
+                assert bridge.dispatch(db, acct, 1) is None
+            assert cmd.generation is None and cmd.state == "expired"
+            return
+    frame, _ = roundtrip(database, account_id, terminal)
+    original = trend_pending.check_open_window
+    monkeypatch.setattr(trend_pending, "check_open_window", lambda a, s, t: original(a, s, cutoff))
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        management.tick(db, acct)
+        assert len(list(db.scalars(select(m.Command)))) == 1
+        line["price"] = "1.10300"
+        management.tick(db, acct)
+    action, _ = roundtrip(database, account_id, terminal)
+    assert action["payload"]["ticket"] == frame["command_id"]
+    if phase == "modify":
+        assert action["payload"]["action"] == "modify"
+        return
+    assert action["payload"]["action"] == "cancel"
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        bridge.sync(
+            db,
+            acct,
+            1,
+            schemas.Snapshot.model_validate(dict(terminal.snapshot(), sequence=acct.sequence + 1)),
+        )
+        management.tick(db, acct)
+        management.tick(db, acct)
+        assert bridge.dispatch(db, acct, 1) is None
+        assert len(list(db.scalars(select(m.Command)))) == 2
+        assert db.get(m.Plan, approved["id"]).state == "expired"

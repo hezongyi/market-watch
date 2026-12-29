@@ -273,7 +273,7 @@ def replace(db, acct, plan, spec, step, opening, facts, at, cutoff, cancel_due, 
         plan.state = "stopped"
         _state(db, plan, step, dict(status="needs_review", cancelling=False))
         return "stop"
-    elif rolling_entry(step) and facts.get("reason") in {"TREND_INVALIDATED", "TREND_MISSED"}:
+    elif rolling_entry(step) and facts.get("reason") in {"TREND_INVALIDATED", "TREND_MISSED", "TREND_WINDOW_SHORT"}:
         from .trend_pending import consume
 
         consume(db, acct, plan, step, facts["reason"])
@@ -345,7 +345,7 @@ def replace(db, acct, plan, spec, step, opening, facts, at, cutoff, cancel_due, 
             from .entry_preparation import WAITABLE
 
             reason = error.code
-            if rolling_entry(step) and reason in {"TREND_INVALIDATED", "TREND_MISSED"}:
+            if rolling_entry(step) and reason in {"TREND_INVALIDATED", "TREND_MISSED", "TREND_WINDOW_SHORT"}:
                 from .trend_pending import consume
 
                 consume(db, acct, plan, step, reason)

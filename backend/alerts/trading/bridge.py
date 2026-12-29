@@ -463,7 +463,7 @@ def dispatch(db, acct, generation):
             preparation.value = {**preparation.value, "rolling_terminal": error.code}
             cmd.state, cmd.result, cmd.updated_at = "expired", error.result(), now_ms()
             return None
-        if (preparation and error.code in {"TREND_INVALIDATED", "TREND_MISSED"}
+        if (preparation and error.code in {"TREND_INVALIDATED", "TREND_MISSED", "TREND_WINDOW_SHORT"}
                 and cmd.payload["action"] == "open" and cmd.generation is None):
             from .schemas import PlanSpec
             from .trend_pending import consume

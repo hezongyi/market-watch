@@ -163,7 +163,9 @@ def review(db, acct, row, *, estimate=True):
         check_stop_account(acct,spec)
         if rule_format(spec) == 11:
             from .pending_capabilities import require_admission as require_rolling
+            from .trend_pending import check_open_window
             require_rolling(acct, spec.steps[0])
+            check_open_window(acct, spec, at)
         if minimum := rule_format(spec):
             from .workflow_actions import require_capability
             require_capability(db,minimum=minimum)
@@ -384,6 +386,9 @@ def start(db, acct, row, spec, preparation):
     if row.state == "stopped" and db.scalar(select(m.Command.id).where(m.Command.plan_id == row.id).limit(1)):
         fail("RECONCILIATION_REQUIRED", "请先核对旧指令")
     if spec.steps[0].condition.signal:
+        if spec.steps[0].condition.signal.trend_pending_v1 and not preparation.value.get("started_at"):
+            from .trend_pending import check_open_window
+            check_open_window(acct, spec, at)
         from .entry_signal import require_admission
         require_admission(db, acct, spec.steps[0])
         from .entry_quality import require_grant
