@@ -237,6 +237,42 @@ export default function TradingPage({ online, target, session, openChart }: { on
     if (!online || chartVisible || directAccountId) { setPulling(false); return; }
     let stopped = false, timer: ReturnType<typeof setTimeout>, activeController: AbortController | undefined;
     const pollInterval = 12_000;
+    let statusTimer: ReturnType<typeof setTimeout>, statusController: AbortController | undefined;
+    function stopStatus() {
+      clearTimeout(statusTimer);
+      statusController?.abort();
+      statusController = undefined;
+    }
+    function sampleStatus(items: Account[]) {
+      const sampledAt = Date.now();
+      setConnectionSamples(previous => Object.fromEntries(items
+        .filter(item => item.identity.environment !== "archived")
+        .map(item => [item.id, advanceConnectionSample(previous[item.id], item.snapshot, sampledAt, item.observed_at)])));
+    }
+    // Keep the two-snapshot connection check independent of slow order/plan reads.
+    function scheduleStatus() {
+      if (stopped || document.hidden) return;
+      statusTimer = setTimeout(async () => {
+        if (stopped || document.hidden) return;
+        const controller = new AbortController();
+        statusController = controller;
+        const timeout = setTimeout(() => controller.abort(), 5000);
+        try {
+          const { items } = await trading.summary(controller.signal);
+          if (!stopped && !controller.signal.aborted) sampleStatus(items);
+        } catch (error) {
+          if (!stopped && !controller.signal.aborted && [401, 403].includes((error as {status?: number}).status ?? 0)) {
+            setConnectionSamples({});
+            setRefresh(value => value + 1);
+            return;
+          }
+          // The connection clock expires old samples during transient failures.
+        } finally {
+          clearTimeout(timeout);
+          if (statusController === controller) scheduleStatus();
+        }
+      }, 3000);
+    }
     function schedule() {
       clearTimeout(timer);
       if (!stopped && !document.hidden) timer = setTimeout(() => void load(), pollInterval);
@@ -245,6 +281,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
       if (stopped || document.hidden || activeController) return;
       const controller = new AbortController();
       activeController = controller;
+      stopStatus();
       try {
         let legacy = false;
         const result = await trading.summary(controller.signal).catch(e => {
@@ -252,6 +289,9 @@ export default function TradingPage({ online, target, session, openChart }: { on
           legacy = true;
           return trading.accounts(controller.signal);
         });
+        if (stopped || controller.signal.aborted) return;
+        sampleStatus(result.items);
+        if (!legacy) scheduleStatus();
         const preference = !stopped && !preferredAccount.current && result.items.length && session.profile
           ? await readSnapshot<string>(session.profile, accountPreference).catch(() => undefined)
           : undefined;
@@ -271,10 +311,6 @@ export default function TradingPage({ online, target, session, openChart }: { on
           return prior ? { ...prior, ...summary, plans: prior.plans,
             snapshot: { ...prior.snapshot, ...summary.snapshot, orders: prior.snapshot.orders } } : summary;
         }));
-        const sampledAt = Date.now();
-        setConnectionSamples(previous => Object.fromEntries(result.items
-          .filter(item => item.identity.environment !== "archived")
-          .map(item => [item.id, advanceConnectionSample(previous[item.id], item.snapshot, sampledAt, item.observed_at)])));
         const id = routeAccount ?? activeAccount.current;
         let detail = result.items.find(a => a.id === id);
         if (!legacy && id && id !== ARCHIVE_ALL_ID && (!routeAccount || sheetOpen || needsPlanOrders)) {
@@ -346,6 +382,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
       } catch (e) {
         if (stopped || controller.signal.aborted) return;
         if ([401, 403].includes((e as {status?: number}).status ?? 0)) {
+          stopStatus();
           setConnectionSamples({});
           session.denyAccounts(); session.histories.clear(); session.events.clear(); session.planDetails.clear();
           setAccounts([]); setVerifiedOrderAccount(undefined); setVerifiedRead(false); setSheetOpen(false);
@@ -354,19 +391,21 @@ export default function TradingPage({ online, target, session, openChart }: { on
         logTradingReadFailure("account snapshot", e);
       }
       finally {
-        if (activeController === controller) activeController = undefined;
-        if (!stopped) { setPulling(false); schedule(); }
+        if (activeController === controller) {
+          activeController = undefined;
+          if (!stopped) { setPulling(false); schedule(); }
+        }
       }
     }
     function visibilityChanged() {
       clearTimeout(timer);
-      if (document.hidden) activeController?.abort();
+      if (document.hidden) { stopStatus(); activeController?.abort(); activeController = undefined; }
       else void load();
     }
     document.addEventListener("visibilitychange", visibilityChanged);
     void load();
     return () => {
-      stopped = true; clearTimeout(timer); activeController?.abort();
+      stopped = true; clearTimeout(timer); stopStatus(); activeController?.abort();
       document.removeEventListener("visibilitychange", visibilityChanged);
     };
   }, [online, refresh, chartVisible, session, tab, accountId, accountsOpen, sheetOpen, directAccountId, routeAccount, needsPlanOrders]);
