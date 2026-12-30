@@ -299,6 +299,7 @@ def mcp_view(data):
 RECOVERABLE = {
     "BRIDGE_OFFLINE", "SNAPSHOT_STALE", "EA_ONLINE", "BROKER_ONLINE",
     "mt4_continuation", "trading_management", "CHECK_PENDING", "COMPLETE", "SNAPSHOT_ERRORS",
+    "QUOTE_STALE", "FX_QUOTE_STALE", "ANALYSIS_INPUT_PENDING", "EXECUTION_NOT_READY",
 }
 
 
@@ -333,6 +334,11 @@ def resolved_failures(commands, links):
 def interruption(acct, at, spec, data, runtime, started):
     if spec.get("expires_at") and at >= spec["expires_at"]:
         return "MANAGEMENT_DUE"
+    reason = data.get("reason")
+    if reason and reason not in RECOVERABLE and reason not in {
+        "MARKET_CLOSED", "OPENING_WAIT", "SPREAD_LIMIT", "PENDING_DISTANCE", "DEPENDENCY_PENDING"
+    }:
+        return reason
     if failures := blockers(acct, at):
         return next((r for r in failures if r not in RECOVERABLE), failures[0])
     if acct.snapshot.get("reconcile_next_snapshot"):
@@ -342,8 +348,7 @@ def interruption(acct, at, spec, data, runtime, started):
     checked = data.get("last_checked_at") or started
     if checked and at - checked >= FRESH_MS:
         return "CHECK_PENDING"
-    reason = data.get("reason")
-    if reason and reason not in {"MARKET_CLOSED", "OPENING_WAIT", "SPREAD_LIMIT", "PENDING_DISTANCE", "DEPENDENCY_PENDING"}:
+    if reason in RECOVERABLE:
         return reason
 
 
@@ -623,7 +628,13 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
             sources = tuple(sorted((b["composite_id"], b["revision_id"]) for b in bindings(spec)))
             if sources not in health:
                 health[sources] = supervision.unavailable(db, spec, acct.id)
-            interruption_reason = interruption(acct, at, spec, data, health[sources],
+            check = data
+            if data.get("reason") and any(
+                f.get("quality_reason") == data["reason"] and f.get("next_check") and not f.get("quality_review")
+                for f in facts[pid].values()
+            ):
+                check = dict(data, reason="ANALYSIS_INPUT_PENDING")
+            interruption_reason = interruption(acct, at, spec, check, health[sources],
                                                approved.approved_at or approved.created_at)
             if phase == "observing" and spec.get("entry_deadline") and at >= spec["entry_deadline"]:
                 interruption_reason = "ENTRY_DEADLINE"
@@ -635,7 +646,7 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
                                   data.get("last_checked_at") or approved.approved_at or approved.created_at]
                         inspection = prefs.get(inspection_key) or {}
                         since = min([at] + [stamp + FRESH_MS for stamp in stamps if stamp])
-                        if not sample and (not inspection.get("last_success_at") or
+                        if sample is None and (not inspection.get("last_success_at") or
                                 at - inspection["last_success_at"] >= inspection.get("stale_after_ms", GRACE_MS)):
                             since = min(since, at - GRACE_MS)
                     group, phase, action = availability_phase(since, at)

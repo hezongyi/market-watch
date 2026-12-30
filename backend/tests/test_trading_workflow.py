@@ -793,7 +793,9 @@ def test_only_verified_closure_can_end(state):
 
 
 @pytest.mark.parametrize("reason", ["BRIDGE_OFFLINE", "EA_ONLINE", "BROKER_ONLINE", "mt4_continuation",
-                                     "trading_management", "SNAPSHOT_STALE", "CHECK_PENDING"])
+                                     "trading_management", "SNAPSHOT_STALE", "CHECK_PENDING", "SNAPSHOT_ERRORS",
+                                     "COMPLETE", "QUOTE_STALE", "FX_QUOTE_STALE", "ANALYSIS_INPUT_PENDING",
+                                     "EXECUTION_NOT_READY"])
 def test_watch_recovers_after_fresh_check(database, monkeypatch, reason):
     from alerts.storage import now_ms
     from alerts.trading import supervision, workflow_issues
@@ -963,3 +965,56 @@ def test_guard_wait_and_transfer_do_not_hide_risk():
     plan.state = "transferred"
     for commands, positions, pending in [(["unknown"], [], False), ([], [1], False), ([], [], True)]:
         assert workflow.classify(plan, {}, commands, [], positions, pending, False, settled=True)[0] == "processing"
+
+
+def test_flapping_before_evaluation_keeps_original_outage(database):
+    from alerts.storage import Notification, now_ms
+    from alerts.trading import workflow_issues
+
+    with database.begin() as db:
+        acct = seed(db, 2)
+        plan = db.query(m.Plan).filter_by(state="active").one()
+        rev = db.get(m.Revision, (plan.id, 1))
+        rev.spec = dict(rev.spec, expires_at=None)
+        start = now_ms()
+
+        def scan(offset, online):
+            at = start + offset
+            acct.observed_at = at
+            acct.snapshot = dict(acct.snapshot, captured_at=at, broker_online=online)
+            from alerts.storage import Preference
+            from alerts.trading.supervision import key
+            db.merge(Preference(key=key(plan), value=dict(last_checked_at=at, reason="MARKET_CLOSED")))
+            db.flush()
+            workflow_issues.scan(db, acct, at)
+            db.flush()
+            return workflow.read(db, acct, plan.id, sample=at)[0]["workflow"]
+
+        assert scan(0, False)["phase"] == "unstable"
+        assert scan(170000, True)["phase"] == "recovering"
+        assert scan(180000, False)["phase"] == "interrupted"
+        assert scan(190000, True)["group"] == "processing"
+        assert scan(200000, False)["watch_gap"]["since"] == start
+        assert db.query(Notification).count() == 1
+        assert db.query(m.Command).count() == 0
+
+
+def test_old_snapshot_and_missing_inspector_do_not_hide_failure(database):
+    from alerts.storage import now_ms
+
+    with database.begin() as db:
+        acct = seed(db, 2)
+        at = now_ms()
+        plan = db.query(m.Plan).filter_by(state="active").one()
+        acct.observed_at = at - 300000
+        assert workflow.read(db, acct, plan.id, sample=at)[0]["workflow"]["group"] == "processing"
+        acct.observed_at = at
+        acct.snapshot = dict(acct.snapshot, broker_online=False)
+        assert workflow.read(db, acct, plan.id)[0]["workflow"]["group"] == "processing"
+
+
+def test_system_pause_with_position_requires_attention():
+    plan = SimpleNamespace(state="paused_entries", approved_version=1, version=1)
+    spec = {"steps": [{"module": "exit"}]}
+    assert workflow.classify(plan, spec, [], [], [1], False, False)[0] == "processing"
+    assert workflow.classify(plan, spec, [], [], [1], False, False, manual_pause=True)[0] == "watching"
