@@ -4,6 +4,9 @@ type Definition = [StatusGroup, StatusTone, string, string, string];
 
 // Shared by compact labels, status sheets and the offline glossary.
 export const statuses = {
+  unstable: ["watch", "waiting", "连接波动", "值守数据暂时不可用，系统正在重试。", "等待连接和计划检查恢复。"],
+  recovering: ["watch", "blocked", "正在恢复", "值守暂时受阻，尚未完成恢复核验。", "系统会自动重试，持续三分钟将提示处理。"],
+  paused_managed: ["watch", "protect", "管理持仓", "入场已暂停，持仓管理继续执行。", "查看当前持仓和保护规则。"],
   observing: [
     "watch",
     "waiting",
@@ -97,12 +100,12 @@ export const statuses = {
   closed: ["ended", "ended", "已平仓", "关联持仓已全部平仓，管理已结束。", "查看成交和复盘结果。"],
   opening_skipped: ["attention","review","开市未成交","开市价格或等待时间超出授权范围。","查看开市记录。"],
   unfilled: ["attention", "review", "到期未成交", "入场期限已过，未建立仓位。", "查看未触发原因。"],
-  user_cancelled: ["attention", "review", "已取消", "入场已经主动取消，未成交。", "查看取消记录。"],
+  user_cancelled: ["ended", "ended", "已取消", "入场已经主动取消，未成交。", "查看取消记录。"],
   withdrawn: ["attention", "review", "已撤单", "券商挂单已撤销，未成交，请核对原因。", "查看撤单记录。"],
-  user_stopped: ["attention", "review", "主动停止", "用户结束了本次值守，未成交。", "查看停止记录。"],
+  user_stopped: ["ended", "ended", "主动停止", "用户结束了本次值守，未成交。", "查看停止记录。"],
   entry_refused: ["attention", "review", "券商拒绝", "券商已确认拒绝入场，请核对原因。", "查看拒绝原因。"],
-  transferred: ["attention", "review", "已转交", "管理权已转出，持仓可能仍在。", "查看接收计划和当前持仓。"],
-  released: ["attention", "review", "已解除托管", "本计划不再管理，持仓可能仍在券商端。", "核对券商持仓及止损止盈。"],
+  transferred: ["ended", "ended", "已转交", "管理权已转出，持仓可能仍在。", "查看接收计划和当前持仓。"],
+  released: ["ended", "ended", "已解除托管", "本计划不再管理，持仓可能仍在券商端。", "核对券商持仓及止损止盈。"],
   ended: ["ended", "ended", "已结束", "计划已结束，缺少更具体的结局证据。", "查看值守记录。"],
 } satisfies Record<string, Definition>;
 export type StatusKey = keyof typeof statuses;

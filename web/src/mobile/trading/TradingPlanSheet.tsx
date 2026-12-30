@@ -556,7 +556,9 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
     {gap && <section className="plan-detail-card" aria-label="中断记录">
       <p>值守中断 · {reasons[gap.reason] || gap.reason}</p>
       <p>{displayTime(gap.since)} 起{gap.recovered_at && "，" + displayTime(gap.recovered_at) + " 恢复核验"}</p>
-      <p>请核对期间的行情和交易记录，确认有无漏执行。确认记录不会补单或改变持仓。</p>
+      {plan.workflow?.phase==="gap_review"
+        ? <p>请核对期间的行情和交易记录，确认有无漏执行。确认记录不会补单或改变持仓。</p>
+        : plan.workflow?.running && <p>{gap.recovered_at ? "连接已恢复，等待计划重新评估。" : "系统正在重试，恢复后会重新检查计划。"}</p>}
       <Button variant="outline" onClick={openLogs}>查看交易日志</Button>
       {actions?.phase==="gap_review" && gap.recovered_at && <Button disabled={draftDisabled||busy}
         onClick={()=>changeControl("review_gap")}>已核对中断记录</Button>}

@@ -66,6 +66,9 @@ def handoff(database, aid, terminal):
         assert source["source_plan_id"] == first.plan_id and source["ticket"] == item["ticket"]
         assert Decimal(source["initial_sl"]) == Decimal("1.10300")
         assert db.get(m.Plan, first.plan_id).state == "transferred"
+        from alerts.trading import workflow
+        previous = workflow.read(db, acct, first.plan_id)[0]["workflow"]
+        assert previous["group"] == "ended" and previous["transfer_targets"] == [target.plan_id]
         with pytest.raises(CapabilityError):
             service.apply_plan(db, acct, rival)
         with pytest.raises(CapabilityError):
@@ -615,7 +618,7 @@ def test_paused_managed_plan_keeps_resume_decision(database, account_id):
         workflow_actions.change(db, acct, s.WorkflowControl(account_id=acct.id, plan_id=q.plan_id,
             version=1, approved_version=1, control_seq=0, control="pause_risk", idempotency_key="pause"))
         w = workflow.read(db, acct)[0]["workflow"]
-        assert w["group"] == "processing" and w["phase"] == "paused"
+        assert w["group"] == "watching" and w["phase"] == "paused_managed"
         assert w["running"] and w["managing"]
         assert any(a["action"] == "resume" and a["available"] for a in w["actions"])
         service.control_plan(db, acct, s.ControlPlan(account_id=acct.id, plan_id=q.plan_id, version=1,

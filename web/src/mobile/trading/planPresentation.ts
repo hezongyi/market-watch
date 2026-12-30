@@ -378,6 +378,7 @@ export function planPresentation(p: Plan): Presentation {
     if (key === "withdrawn") view.note = withdrawalLabel(w.withdrawal_reason);
     return view;
   }
+  if (key === "recovering" && w.watch_gap?.recovered_at) view.detail = "连接已恢复，等待计划重新评估";
   if (key === "interrupted") {
     view.detail = reasons[w.reason_code] || "值守受阻，请核对执行记录（" + w.reason_code + "）";
   }
@@ -422,7 +423,7 @@ export function planPresentation(p: Plan): Presentation {
       pending ||
       p.watch?.next ||
       (!w.last_checked_at ? "等待首次检查" : "等待入场条件");
-  } else if (key === "managed") {
+  } else if (key === "managed" || key === "paused_managed") {
     view.detail =
       phase === "pending" ? "已有挂单，等待成交或撤单确认" : managedAction(p) || p.watch?.next || "等待管理条件";
   } else if (key === "review") view.detail = p.entry_summary?.text || view.detail;
@@ -434,7 +435,7 @@ export function planPresentation(p: Plan): Presentation {
     view.detail = "修改稿已过期，请调整期限后重新审阅";
   if (key === "reconcile" && base.key === "reconcile" && base.detail) view.detail = base.detail;
   if (w.freshness === "stale" && w.pending > 0) notes.push("挂单为上次记录，等待核对");
-  if (key === "managed" && w.positions > 0) {
+  if ((key === "managed" || key === "paused_managed") && w.positions > 0) {
     if (p.state === "paused_entries") notes.push("入场已暂停");
     if (w.remaining == null) notes.push("余量待核对");
     else if (!view.detail.includes("手"))

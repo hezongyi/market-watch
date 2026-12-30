@@ -8,9 +8,10 @@ from ..storage import Notification, Outbox, Preference, uid
 from . import models as m
 from .domain import ACTIVE, blockers, digest
 from .service import event
+from .workflow import GRACE_MS as OFFLINE_MS
 
 UNKNOWN_MS = 60000
-OFFLINE_MS = 120000
+
 TITLES = {
     "attention": "计划需要处理",
     "gap_review": "值守中断，请核对期间的交易机会和执行记录",
@@ -79,6 +80,8 @@ def scan(db, acct, at):
                 command=command,
             )
         )
+        if since is not None and reason == "offline":
+            issue["since"] = min(issue["since"], since)
         current[identity] = issue
         delay = UNKNOWN_MS if reason == "unknown" else OFFLINE_MS if reason == "offline" else 0
         if reason == "coverage":
@@ -171,7 +174,7 @@ def scan(db, acct, at):
         .where(m.Plan.account_id == acct.id, m.Plan.id.in_(specs))
     ):
         guard = (facts.get("fill_guard") or {}).get("state") or {}
-        if guard.get("status") == "needs_review" or facts.get("guard_waiting"):
+        if guard.get("status") == "needs_review" or facts.get("guard_waiting") not in (None, "DEPENDENCY_PENDING"):
             observe(pid, alias, "fill_guard", command=guard.get("protection_command_id"))
     for pid, pos in db.execute(
         select(m.Assignment.plan_id, m.Position)
@@ -198,7 +201,7 @@ def scan(db, acct, at):
             observe(pid, pos.id, "missing_sl")
     if offline:
         for pid in responsible | {
-            pid for pid, spec in specs.items() if (spec.get("entry_deadline") or 0) > at
+            pid for pid, spec in specs.items() if pid in supervising and (spec.get("entry_deadline") or 0) > at
         }:
             spec = specs.get(pid, {})
             limit = min(
@@ -234,8 +237,8 @@ def scan(db, acct, at):
                     (gap["reason"] in RECOVERABLE and w["interruption"] not in RECOVERABLE)):
                 reason = gap["reason"] if gap and gap["reason"] not in RECOVERABLE else w["interruption"]
                 gap = dict(id=uid(), version=version, reason=reason,
-                           since=gap["since"] if gap else at)
-        elif gap and not gap.get("recovered_at") and phase in {"gap_review", "interrupted"}:
+                           since=w["interruption_since"])
+        elif gap and not gap.get("recovered_at") and phase in {"gap_review", "interrupted", "recovering"}:
             gap = dict(gap, recovered_at=at)
         if gap:
             gaps[pid] = gap
@@ -245,18 +248,10 @@ def scan(db, acct, at):
             recovered[pid] = old_gap
         if not acct.enabled and not gap:
             continue
+        if phase in {"unstable", "recovering", "interrupted"} and gap and gap["reason"] in RECOVERABLE:
+            observe(pid, pid, "offline", since=gap["since"])
+            continue
         if w["group"] != "processing" or phase in {"unknown", "renewal", "candidate", "start"}:
-            continue
-        if phase == "interrupted" and not w["interruption"]:
-            # Keep the original incident until the next evaluation. Do not
-            # turn a short broker disconnect into a new attention alert.
-            for identity, old in prior.items():
-                if old["plan"] == pid and old["reason"] in {"offline", "attention", "gap_review"}:
-                    current.setdefault(identity, old)
-            continue
-        if phase == "interrupted" and offline:
-            if not any(i["plan"] == pid and i["reason"] == "offline" for i in current.values()):
-                observe(pid, pid, "offline")
             continue
         if any(i["plan"] == pid and i["reason"] != "expiring" for i in current.values()):
             continue

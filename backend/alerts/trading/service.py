@@ -564,7 +564,7 @@ def _original_fill_guards(db, plan, approved, conditions):
         if frame := frames[version].get(step_id):
             state = inherited["state"] if inherited else evidence
             status = state.get("protection_status") or "waiting"
-            if state.get("status") == "needs_review" or evidence.get("guard_waiting"):
+            if state.get("status") == "needs_review" or evidence.get("guard_waiting") not in (None, "DEPENDENCY_PENDING"):
                 status = "needs_review"
             guards[position] = dict(timeframe=frame, version=version, status=status)
     return guards

@@ -866,13 +866,19 @@ const server = http.createServer(async (req, res) => {
      row('unverified','completed','completed'),
      row('interrupted','active','gap_review',{watch_gap:{id:'gap',since:at-90000,recovered_at:at,reason:'BRIDGE_OFFLINE'}}),
      row('observing','active','observing',{group:'watching'}),
-     row('closed','completed','completed',{group:'ended',outcome_code:'closed',ended_at:at})];
-   account.page={counts:{processing:3,watching:1,ended:1},plans_total:5,snapshot:'groups',group_cursors:{}};
+     row('blip','active','unstable',{group:'watching'}),
+     row('retry','active','recovering',{group:'watching'}),
+     row('managed-pause','paused_entries','paused_managed',{group:'watching',managing:true,positions:1}),
+     row('closed','completed','completed',{group:'ended',outcome_code:'closed',ended_at:at}),
+     row('handed','transferred','transferred',{group:'ended',outcome_code:'transferred',ended_at:at})];
+   account.page={counts:{processing:3,watching:4,ended:2},plans_total:9,snapshot:'groups',group_cursors:{}};
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
    await trade.getByRole('tab',{name:'计划',exact:true}).click();
-   await expect(trade.locator('.trading-plan-row .plan-status')).toHaveText(['到期未成交','结局待核对','中断待核对','等待入场','已平仓']);
+   await expect(trade.locator('.trading-plan-row .plan-status')).toHaveText(['到期未成交','结局待核对','中断待核对','等待入场','连接波动','正在恢复','管理持仓','已平仓','已转交']);
    await expect(trade.getByRole('heading',{name:/需要处理/})).toContainText('3');
-   await expect(trade.getByRole('heading',{name:/已结束/})).toContainText('1');
+   await expect(trade.getByRole('heading',{name:/已结束/})).toContainText('2');
+   await expect(trade.getByRole('heading',{name:/正在值守/})).toContainText('4');
+   await expect(trade.locator('.plan-status').filter({hasText:'正在恢复'})).toHaveAttribute('data-tone','blocked');
    return;
   }
   if(process.env.MOBILE_PLAN_STATUS){

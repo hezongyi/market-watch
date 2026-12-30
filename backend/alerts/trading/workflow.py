@@ -22,7 +22,7 @@ def has_management(spec):
                for step in spec.get("steps", []))
 
 
-def classify(plan, spec, states, facts, owned, pending, conflict, *, verified=False):
+def classify(plan, spec, states, facts, owned, pending, conflict, *, verified=False, settled=False, manual_pause=False):
     """Highest-priority user decision wins. Background work may still be running."""
     state = plan.state
     if "unknown" in states:
@@ -51,8 +51,10 @@ def classify(plan, spec, states, facts, owned, pending, conflict, *, verified=Fa
             return "processing", "candidate", "review"
         return "processing", "reapproval", "adjust"
     if any(
-        f.get("status") == "needs_review"
-        or f.get("guard_waiting")
+        (f.get("status") == "needs_review" and not (
+            settled and state == "expired" and f.get("reason") == "entry_cancelled"
+            and f.get("confirmed") and f.get("consumed") and f.get("filled") is False))
+        or (f.get("guard_waiting") and f["guard_waiting"] != "DEPENDENCY_PENDING")
         or ((f.get("fill_guard") or {}).get("state") or {}).get("status") == "needs_review"
         or f.get("cancellation_conflict")
         or f.get("exit_interrupted")
@@ -65,10 +67,15 @@ def classify(plan, spec, states, facts, owned, pending, conflict, *, verified=Fa
         return "processing", "reconcile", "reconcile"
     if any(f.get("quality_review") for f in facts):
         return "processing", "quality_review", "track"
+    if settled and state in {"expired", "released", "transferred"} and not (owned or pending or active or set(states) & {"rejected", "expired"}):
+        return "ended", state, "review_result"
     if state in END:
         if state == "completed" and verified and plan.approved_version and not set(states) & {"rejected", "expired"}:
             return "ended", state, "review_result"
         return "processing", state, "review_result"
+    if (manual_pause and state == "paused_entries" and owned and plan.approved_version and has_management(spec)
+            and not pending and not set(states) & {"expired", "rejected"}):
+        return "watching", "paused_managed", "resume"
     if state == "paused_entries":
         return "processing", "paused", "reconcile" if pending else "resume"
     if state == "active" and ("expired" in states or "rejected" in states):
@@ -85,7 +92,7 @@ def classify(plan, spec, states, facts, owned, pending, conflict, *, verified=Fa
         if "rejected" in states and not (owned or pending):
             return "processing", "rejected", "review"
         return "processing", "stopped", "reconcile" if pending else "resume"
-    if plan.approved_version and plan.version != plan.approved_version:
+    if state != "active" and plan.approved_version and plan.version != plan.approved_version:
         return "processing", "candidate", "review"
     if state == "draft":
         if not spec.get("steps") and (spec.get("management_rules") or spec.get("pending_scale")):
@@ -237,6 +244,8 @@ def decisions(w, row, spec, prep, enabled):
     if not approved:
         return actions
     if w["candidate_version"]:
+        if primary != "review":
+            offer("review")
         offer("withdraw", *(("unresolved", "reconcile") if blocked else ()))
     if row.state not in ("approved", "active", "paused_entries"):
         return actions
@@ -289,13 +298,43 @@ def mcp_view(data):
 # infer resolution of an execution or protection incident from connectivity.
 RECOVERABLE = {
     "BRIDGE_OFFLINE", "SNAPSHOT_STALE", "EA_ONLINE", "BROKER_ONLINE",
-    "mt4_continuation", "trading_management", "CHECK_PENDING",
+    "mt4_continuation", "trading_management", "CHECK_PENDING", "COMPLETE", "SNAPSHOT_ERRORS",
 }
 
 
+GRACE_MS = 180_000
+
+
+def availability_phase(since, at):
+    elapsed = at - since
+    if elapsed >= GRACE_MS:
+        return "processing", "interrupted", "track"
+    return "watching", "recovering" if elapsed >= 30_000 else "unstable", "track"
+
+
+def resolved_failures(commands, links):
+    """Only follow explicit same-version replacement chains to a verified receipt."""
+    by_id = {c.id: c for c in commands}
+    resolved = set()
+    for cmd in commands:
+        if cmd.state != "succeeded" or not (cmd.result or {}).get("broker_verified"):
+            continue
+        while cmd.id in links:
+            old = by_id.get(links[cmd.id])
+            if (not old or old.id in resolved or old.version != cmd.version
+                    or old.state not in {"rejected", "expired"}
+                    or old.payload.get("action") != cmd.payload.get("action")):
+                break
+            resolved.add(old.id)
+            cmd = old
+    return resolved
+
+
 def interruption(acct, at, spec, data, runtime, started):
+    if spec.get("expires_at") and at >= spec["expires_at"]:
+        return "MANAGEMENT_DUE"
     if failures := blockers(acct, at):
-        return failures[0]
+        return next((r for r in failures if r not in RECOVERABLE), failures[0])
     if acct.snapshot.get("reconcile_next_snapshot"):
         return "SNAPSHOT_STALE"
     if runtime:
@@ -303,8 +342,6 @@ def interruption(acct, at, spec, data, runtime, started):
     checked = data.get("last_checked_at") or started
     if checked and at - checked >= FRESH_MS:
         return "CHECK_PENDING"
-    if spec.get("expires_at") and at >= spec["expires_at"]:
-        return "MANAGEMENT_DUE"
     reason = data.get("reason")
     if reason and reason not in {"MARKET_CLOSED", "OPENING_WAIT", "SPREAD_LIMIT", "PENDING_DISTANCE", "DEPENDENCY_PENDING"}:
         return reason
@@ -366,6 +403,15 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
         .order_by(m.Command.updated_at, m.Command.id)
     ):
         commands[c.plan_id].append(c)
+    links = defaultdict(dict)
+    retry_plans = [pid for pid, cmds in commands.items()
+                   if any(c.state in {"expired", "rejected"} for c in cmds)
+                   and any(c.state == "succeeded" for c in cmds)]
+    if retry_plans:
+        for pid, cid, evidence in db.execute(select(m.RuleRun.plan_id, m.RuleRun.command_id, m.RuleRun.evidence)
+                .where(m.RuleRun.account_id == acct.id, within(m.RuleRun.plan_id, retry_plans))):
+            if prior := evidence.get("supersedes") or evidence.get("retry_of"):
+                links[pid][cid] = prior
     facts = defaultdict(dict)
     for f in db.scalars(
         select(m.ConditionState)
@@ -393,10 +439,34 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
         owned[pid].append(pos)
         if pos.status != "open":
             uncertain.add(pid)
+    pauses = {}
+    paused = [pid for pid, p in plans.items() if p.state == "paused_entries" and owned[pid]]
+    if paused:
+        for pid, kind, data in db.execute(select(m.Event.plan_id, m.Event.kind, m.Event.payload)
+                .where(m.Event.account_id == acct.id, within(m.Event.plan_id, paused),
+                       m.Event.kind.in_(("plan_control", "management_blocked", "plan_applied", "plan_reactivated")))
+                .order_by(m.Event.observed_at, m.Event.kind.desc())):
+            if kind == "plan_control" and data.get("control") not in {"pause_risk", "pause_entries", "activate"}:
+                continue
+            pauses[pid] = (kind == "plan_control" and data.get("version") == plans[pid].approved_version
+                           and data.get("control") in {"pause_risk", "pause_entries"})
+    receipts = set()
+    moved = [pid for pid, p in plans.items() if p.state == "transferred"]
+    if moved:
+        from sqlalchemy.orm import aliased
+        successor = aliased(m.Assignment)
+        receipts = set(db.execute(select(m.Assignment.plan_id, successor.plan_id, successor.position_id,
+                                         successor.handoff_id)
+            .join(successor, (successor.account_id == m.Assignment.account_id)
+                  & (successor.position_id == m.Assignment.position_id)
+                  & (successor.generation == m.Assignment.generation + 1)
+                  & (successor.started_at == m.Assignment.ended_at))
+            .where(m.Assignment.account_id == acct.id, within(m.Assignment.plan_id, moved))))
     ended = {}
     verified = {}
     settlement_tickets = {}
     outcomes = {}
+    confirmed_ends = set()
     withdrawals = {}
     results = {}
     transfers = defaultdict(list)
@@ -422,6 +492,21 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
         approved_revision = revs.get((pid, plans[pid].approved_version))
         if approved_revision and approved_revision.approved_at and seen < approved_revision.approved_at:
             continue
+        payload = payload or {}
+        plan = plans[pid]
+        if plan.approved_version and (
+            (plan.state == "transferred" and kind == "position_transferred"
+             and payload.get("to_plan") not in (None, pid) and payload.get("handoff_id")
+             and (pid, payload["to_plan"], payload.get("position_id"), payload["handoff_id"]) in receipts)
+            or (plan.state == "released" and kind == "management_released" and payload.get("items")
+                and payload.get("plan_id") == pid and approved_revision and payload.get("digest") == approved_revision.digest
+                and payload.get("version") == plan.version and (plan.version == plan.approved_version or
+                    (pid in controls and controls[pid].facts.get("withdrawn") == plan.version)))
+            or (plan.state == "expired" and kind == "plan_expired" and (
+                (payload.get("reason") == "user_stopped" and payload.get("version") == plan.approved_version)
+                or (payload.get("reason") == "user_cancelled" and payload.get("entry_cancelled"))))
+        ):
+            confirmed_ends.add(pid)
         settlement_tickets[pid] = (payload or {}).get("ticket")
         verified[pid] = kind == "plan_completed" and bool(
             (payload or {}).get("ticket") or (payload or {}).get("reason") == "POSITION_CLOSED"
@@ -446,7 +531,9 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
     ]
     issue_key = "oms.issues." + acct.id
     gap_key = "oms.watch_gaps." + acct.id
-    keys.extend([issue_key, gap_key])
+    from ..runtime_health import key as health_key
+    inspection_key = health_key("oms_inspection")
+    keys.extend([issue_key, gap_key, inspection_key])
     prefs = dict(
         db.execute(
             select(Preference.key, Preference.value).where(within(Preference.key, keys))
@@ -469,7 +556,11 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
         spec = (approved or rev).spec
         cmds = commands[pid]
         current = [c for c in cmds if c.version == p.approved_version or c.state in ACTIVE]
-        states = [c.state for c in current]
+        resolved = resolved_failures(current, links[pid]) if pid in links else set()
+        states = [c.state for c in current if c.id not in resolved and not (
+            pid in confirmed_ends and p.state == "expired" and c.state == "rejected"
+            and c.generation is None and (c.result or {}).get("reason") == "ENTRIES_PAUSED"
+        )]
         tickets = {
             ((c.result or {}).get("order") or {}).get("ticket")
             for c in cmds
@@ -508,8 +599,16 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
             rev = approved
         else:
             visible = p
+        withdrawal = withdrawal_reason(
+            withdrawals[pid], facts[pid].values(), flags, p.approved_version
+        ) if results.get(pid) == "withdrawn" else None
+        cancelled = p.state == "expired" and withdrawal == "manual" and bool(p.approved_version)
+        if cancelled:
+            results[pid] = "user_cancelled"
         group, phase, action = classify(
-            visible, spec, states, facts[pid].values(), positions, pending, conflict, verified=verified.get(pid, False)
+            visible, spec, states, facts[pid].values(), positions, pending, conflict,
+            verified=verified.get(pid, False), manual_pause=pauses.get(pid, False),
+            settled=(pid in confirmed_ends or cancelled) and (p.state != "expired" or not tickets.intersection(orders)),
         )
         if phase == "expired" and pid in outcomes:
             phase = outcomes[pid]
@@ -518,7 +617,9 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
         if gap and (gap["id"] == flags.get("reviewed_gap") or gap["version"] != p.approved_version):
             gap = None
         interruption_reason = None
-        if p.state == "active" and approved:
+        since = gap["since"] if gap else at
+        paused_managed = phase == "paused_managed"
+        if (p.state == "active" or paused_managed) and approved:
             sources = tuple(sorted((b["composite_id"], b["revision_id"]) for b in bindings(spec)))
             if sources not in health:
                 health[sources] = supervision.unavailable(db, spec, acct.id)
@@ -527,16 +628,30 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
             if phase == "observing" and spec.get("entry_deadline") and at >= spec["entry_deadline"]:
                 interruption_reason = "ENTRY_DEADLINE"
             if interruption_reason and group == "watching":
-                group, phase, action = "processing", "interrupted", "track"
-        if gap and gap["reason"] in RECOVERABLE and group in ("watching", "ended"):
+                if interruption_reason in RECOVERABLE and (not gap or gap["reason"] in RECOVERABLE):
+                    if not gap:
+                        # A delayed first inspection must not restart the grace period.
+                        stamps = [acct.observed_at, snap.get("captured_at"),
+                                  data.get("last_checked_at") or approved.approved_at or approved.created_at]
+                        inspection = prefs.get(inspection_key) or {}
+                        since = min([at] + [stamp + FRESH_MS for stamp in stamps if stamp])
+                        if not sample and (not inspection.get("last_success_at") or
+                                at - inspection["last_success_at"] >= inspection.get("stale_after_ms", GRACE_MS)):
+                            since = min(since, at - GRACE_MS)
+                    group, phase, action = availability_phase(since, at)
+                else:
+                    group, phase, action = "processing", "interrupted", "track"
+        if not interruption_reason and gap and gap["reason"] in RECOVERABLE and group in ("watching", "ended"):
             # A check during an outage (or a wait-only pass) is insufficient.
             if group == "ended" or (gap.get("recovered_at") and
                                     (data.get("last_evaluated_at") or 0) > gap["recovered_at"]):
                 gap = None
             else:
-                group, phase, action = "processing", "interrupted", "track"
+                group, phase, action = availability_phase(since, at)
+                if group == "watching":
+                    phase = "recovering"
 
-        if gap and group in ("watching", "ended"):
+        if gap and gap["reason"] not in RECOVERABLE and group in ("watching", "ended"):
             group, phase, action = "processing", "gap_review", "track"
         terminal = p.state in END
         prep = prefs.get(f"entry-preparation:{pid}:{p.approved_version}")
@@ -566,9 +681,7 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
             plan_id=pid,
             group=group,
             outcome_code=results.get(pid) if terminal else None,
-            withdrawal_reason=withdrawal_reason(
-                withdrawals[pid], facts[pid].values(), flags, p.approved_version
-            ) if terminal and results.get(pid) == "withdrawn" else None,
+            withdrawal_reason=withdrawal if terminal else None,
             transfer_targets=sorted({t["to_plan"] for t in transfers[pid] if t.get("to_plan")})
             if terminal and results.get(pid) == "transferred" else [],
             position_conflict=conflict,
@@ -586,6 +699,7 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
             control_seq=controls[pid].sequence if pid in controls else 0,
             watch_gap=gap,
             interruption=interruption_reason,
+            interruption_since=since if interruption_reason else None,
             reason_code=interruption_reason or data.get("reason") or phase,
             as_of=at,
             running=running,
