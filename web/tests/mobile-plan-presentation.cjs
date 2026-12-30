@@ -50,7 +50,9 @@ assert.equal(show({state:'draft',approved_version:null,commands:[],
   spec:{...spec,expires_at:Date.now()+60_000,entry_deadline:Date.now()-1}}).label,'草稿已过期');
 const stopped={...plan,state:'stopped',spec:expired,approved_spec:expired,commands:[],
   broker_review:{...review,orders:[],quantity_difference:{},protection_conflicts:{},unresolved_commands:[],unmatched_tickets:[]}};
-assert.equal(api.planPresentation(stopped).detail,'无关联持仓或挂单 · 可归档');
+assert.equal(api.canArchiveExpiredPlan(stopped),true);
+assert.equal(api.planPresentation(stopped).group,'attention');
+assert.equal(api.planPresentation(stopped).label,'结局待核对');
 for(const facts of [{complete:false},{orders:[order]},{unresolved_commands:['unknown']},{unmatched_tickets:['123']}])
   assert.equal(api.canArchiveExpiredPlan({...stopped,broker_review:{...stopped.broker_review,...facts}}),false);
 console.log('Single-entry receipt, expiry, unresolved command, protection and ownership checks passed.');
@@ -104,7 +106,10 @@ assert.equal(present('review','processing',{}, {state:'draft',approved_version:n
 for(const [code,label] of Object.entries({closed:"已平仓",unfilled:"到期未成交",withdrawn:"已撤单",user_stopped:"主动停止",
  user_cancelled:"已取消",entry_refused:"券商拒绝",released:"已解除托管",transferred:"已转交",ended:"已结束"})){
  const record={outcome_code:code,quality:{message:"行情待核验"}};
- assert.equal(present("expired","ended",record).label,label);
+ const unresolved = ["unfilled","withdrawn","entry_refused"].includes(code);
+ const view = present("expired",unresolved ? "processing" : "ended",record,{state:"expired"});
+ assert.equal(view.label,label);
+ assert.equal(view.group,unresolved ? "attention" : "ended");
  assert.equal(status.historyLabel(record),label);
 }
 assert.equal(status.historyLabel({outcome:"已解除管理"}),"已解除托管");
