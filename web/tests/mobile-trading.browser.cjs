@@ -1028,18 +1028,20 @@ const server = http.createServer(async (req, res) => {
    await refreshAccountRead();
    await expect(trade.locator('.trading-assets')).toHaveAttribute('data-stale','true');
    const lamp = trade.locator('.trading-account-trigger .trading-connection-lamp');
-   const checkAnimation = (state, reduced = false) => expect.poll(() => lamp.evaluate(el => {
-    const glow = getComputedStyle(el, '::after');
-    const animation = el.getAnimations({subtree:true}).find(item => item.animationName === glow.animationName);
-    const frames = animation?.effect.getKeyframes();
-    return {state:el.dataset.state, animation:glow.animationName, duration:glow.animationDuration,
-     transform:glow.transform, opacity:frames?.map(frame=>Number(frame.opacity)),
-     fixedGlow:frames?.every(frame=>Object.keys(frame).every(key=>['offset','easing','composite','computedOffset','opacity'].includes(key)))};
-   })).toEqual({state, animation:reduced ? 'none' : 'trading-connection-breath', duration:reduced ? '0s' : '8s',
-    transform:'none', opacity:reduced ? undefined : [.08,.28,.08], fixedGlow:reduced ? undefined : true});
+   const checkAnimation = (state, reduced = false, target = lamp) => {
+    const active = !reduced && ['connected','connecting'].includes(state);
+    return expect.poll(() => target.evaluate(el => {
+     const glow = getComputedStyle(el, '::after');
+     const frames = el.getAnimations({subtree:true}).find(item => item.animationName === glow.animationName)?.effect.getKeyframes();
+     return {state:el.dataset.state, animation:glow.animationName, duration:glow.animationDuration,
+      width:getComputedStyle(el).width, frames:frames?.map(frame=>[Number(frame.opacity),frame.transform])};
+    })).toEqual({state, animation:active ? 'trading-connection-breath' : 'none',
+     duration:active ? (state==='connected' ? '2.8s' : '4s') : '0s', width:'10px',
+     frames:active ? [[.15,'scale(0.6)'],[.55,'scale(1)'],[.15,'scale(0.6)']] : undefined});
+   };
    const shotGlow = async () => {
     const state = await lamp.getAttribute('data-state');
-    for (const [name,time] of [['low',0],['high',4000]]) {
+    for (const [name,time] of [['low',0],['high',1400]]) {
      await lamp.evaluate((el, ms) => {
       const breathing = el.getAnimations({subtree:true}).find(animation=>animation.animationName === 'trading-connection-breath');
       breathing.pause();
@@ -1051,13 +1053,12 @@ const server = http.createServer(async (req, res) => {
     await lamp.evaluate(el => el.getAnimations({subtree:true})
      .find(animation=>animation.animationName === 'trading-connection-breath').play());
    };
-   await checkAnimation('issue');
-   await shotGlow();
+   await checkAnimation('disconnected');
    await page.emulateMedia({reducedMotion:'reduce'});
-   await checkAnimation('issue',true);
-   await shot('header-issue-reduced');
+   await checkAnimation('disconnected',true);
+   await shot('header-disconnected-reduced');
    await page.emulateMedia({reducedMotion:'no-preference'});
-   await shot('header-issue');
+   await shot('header-disconnected');
    assert(await trade.locator('.trading-assets .equity-primary strong').evaluate(el=>{
     const sample=document.createElement('span');sample.style.color='var(--muted)';el.closest('.mobile-app').append(sample);
     const muted=getComputedStyle(sample).color;sample.remove();return getComputedStyle(el).color===muted;
@@ -1092,7 +1093,6 @@ const server = http.createServer(async (req, res) => {
    await checkAnimation('waiting',true);
    await page.emulateMedia({reducedMotion:'no-preference'});
    await close();
-   await shotGlow();
    await shot('header-waiting');
    await expect(trade.getByRole('alert')).toHaveCount(0);
    await page.unroute('**'+accountsPath);
@@ -1175,6 +1175,7 @@ const server = http.createServer(async (req, res) => {
    live.snapshot.broker_online=true;
    await refreshAccountRead();
    await expect(connectivity('实盘')).toHaveAttribute('aria-label','MT4 连接中');
+   await checkAnimation('connecting',false,connectivity('实盘'));
    await refreshAccountRead();
    await expect(connectivity('实盘')).toHaveAttribute('aria-label','MT4 已连接');
    connectionCaptureOverride.set(live.id,Date.now()-31_000);
