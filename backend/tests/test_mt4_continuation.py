@@ -155,3 +155,33 @@ def test_same_second_price_change_and_repeated_heartbeat(database, monkeypatch):
             assert state.revision == base + min(seq, 3)
         assert state.quote["received_at"] == at + 300
         assert not mt4_continuation.snapshot(target.model_dump(), state, at + 15001, True)["quote_ready"]
+
+
+@pytest.mark.parametrize("code,failures,attempts", [
+    ("40P01", 1, 2), ("40001", 1, 2), ("40P01", 2, 2), ("08006", 1, 1), (None, 1, 1),
+])
+def test_quote_retry_only_after_explicit_rollback(monkeypatch, code, failures, attempts):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from alerts.trading import worker
+    from sqlalchemy.exc import OperationalError
+
+    opened, fenced = [], []
+
+    @contextmanager
+    def transaction():
+        opened.append(object())
+        yield opened[-1]
+        if len(opened) <= failures:
+            raise OperationalError(None, None, SimpleNamespace(sqlstate=code))
+
+    monkeypatch.setattr(worker, "transaction", transaction)
+    monkeypatch.setattr(worker.runtime_health, "assert_current", fenced.append)
+    monkeypatch.setattr(mt4_continuation, "publish_all", lambda db, ident: (db, ident))
+    if failures == attempts:
+        with pytest.raises(OperationalError):
+            worker._publish_quotes("demo")
+    else:
+        assert worker._publish_quotes("demo") == (opened[-1], "demo")
+    assert len(opened) == attempts and opened == fenced

@@ -210,14 +210,13 @@ def scan(db, acct, at):
                 default=None,
             )
             observe(pid, pid, "offline", deadline=limit)
-    # Retain the first missed interval until explicit review. A new interruption
-    # invalidates a review opened before it, even for the same approved version.
-    from .workflow import read
+    from .workflow import RECOVERABLE, read
 
     gap_key = "oms.watch_gaps." + acct.id
     stored = db.get(Preference, gap_key)
     previous = stored.value if stored else {}
     gaps = {}
+    recovered = {}
     # The dedicated exposure checks above still cover disabled accounts.
     # Do not replay inactive accounts' terminal histories on each heartbeat.
     scope = None if acct.enabled else supervising | set(previous)
@@ -231,16 +230,29 @@ def scan(db, acct, at):
         specs[pid] = item["approved_spec"] or {}
         gap = w["watch_gap"]
         if w["interruption"]:
-            if not gap or gap.get("recovered_at"):
-                gap = dict(id=uid(), version=version, reason=w["interruption"],
+            if (not gap or gap.get("recovered_at") or
+                    (gap["reason"] in RECOVERABLE and w["interruption"] not in RECOVERABLE)):
+                reason = gap["reason"] if gap and gap["reason"] not in RECOVERABLE else w["interruption"]
+                gap = dict(id=uid(), version=version, reason=reason,
                            since=gap["since"] if gap else at)
-        elif gap and not gap.get("recovered_at") and phase == "gap_review":
+        elif gap and not gap.get("recovered_at") and phase in {"gap_review", "interrupted"}:
             gap = dict(gap, recovered_at=at)
         if gap:
             gaps[pid] = gap
+        elif (old_gap := previous.get(pid)) and old_gap["version"] == version and (
+            old_gap["reason"] in RECOVERABLE and w["group"] in ("watching", "ended")
+        ):
+            recovered[pid] = old_gap
         if not acct.enabled and not gap:
             continue
         if w["group"] != "processing" or phase in {"unknown", "renewal", "candidate", "start"}:
+            continue
+        if phase == "interrupted" and not w["interruption"]:
+            # Keep the original incident until the next evaluation. Do not
+            # turn a short broker disconnect into a new attention alert.
+            for identity, old in prior.items():
+                if old["plan"] == pid and old["reason"] in {"offline", "attention", "gap_review"}:
+                    current.setdefault(identity, old)
             continue
         if phase == "interrupted" and offline:
             if not any(i["plan"] == pid and i["reason"] == "offline" for i in current.values()):
@@ -267,10 +279,19 @@ def scan(db, acct, at):
                 db,
                 acct,
                 "workflow_recovered",
-                dict(old, resolved_at=at),
+                dict(old, resolved_at=at, **(
+                    {"gap": recovered.pop(old["plan"])}
+                    if old["plan"] in recovered and old["reason"] in {"offline", "attention", "gap_review"}
+                    else {}
+                )),
                 plan_id=old["plan"],
                 command_id=old["command"],
             )
+    # Short outages may recover before the alert delay expires.
+    for pid, gap in recovered.items():
+        reason = "offline" if gap["reason"] in {"BRIDGE_OFFLINE", "EA_ONLINE", "BROKER_ONLINE"} else "attention"
+        event(db, acct, "workflow_recovered", dict(reason=reason, gap=gap, since=gap["since"], resolved_at=at),
+              plan_id=pid, key="recovered:" + gap["id"])
     # A receipt can arrive before the very first scan. The initial warning
     # shares its id with the durable command_unknown event, not the escalation.
     warnings = (

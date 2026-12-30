@@ -789,7 +789,42 @@ def test_only_verified_closure_can_end(state):
     assert workflow.classify(plan, {}, [], [{"status": "observing"}], [], False, False, verified=True)[0] == "ended"
 
 
-def test_interruption_survives_reconnect_until_review(database):
+@pytest.mark.parametrize("reason", ["BRIDGE_OFFLINE", "EA_ONLINE", "BROKER_ONLINE", "mt4_continuation",
+                                     "trading_management", "SNAPSHOT_STALE", "CHECK_PENDING"])
+def test_watch_recovers_after_fresh_check(database, monkeypatch, reason):
+    from alerts.storage import now_ms
+    from alerts.trading import supervision, workflow_issues
+
+    with database.begin() as db:
+        acct = seed(db, 2)
+        plan = db.query(m.Plan).filter_by(state="active").one()
+        at = now_ms()
+        def scan():
+            db.flush()
+            workflow_issues.scan(db, acct, at)
+            db.flush()
+            return workflow.read(db, acct, plan.id, sample=at)[0]["workflow"]
+
+        monkeypatch.setattr(supervision, "unavailable", lambda *_: reason)
+        assert scan()["phase"] == "interrupted"
+        monkeypatch.setattr(supervision, "now_ms", lambda: at)
+        at += 100
+        supervision.record(db, plan)
+        monkeypatch.setattr(supervision, "unavailable", lambda *_: None)
+        assert scan()["phase"] == "interrupted"
+        at += 100
+        supervision.record(db, plan, reason="MARKET_CLOSED")
+        assert scan()["phase"] == "interrupted"
+        at += 100
+        supervision.record(db, plan)
+        assert scan()["group"] == "watching"
+        assert scan()["watch_gap"] is None
+        assert db.query(m.Command).count() == 0
+        assert any(e.payload.get("gap", {}).get("reason") == reason for e in
+                   db.query(m.Event).filter_by(kind="workflow_recovered", plan_id=plan.id))
+
+
+def test_non_connection_interruption_survives_reconnect_until_review(database):
     from alerts.storage import Notification, now_ms
     from alerts.trading import schemas, workflow_actions, workflow_issues
 
@@ -811,19 +846,19 @@ def test_interruption_survives_reconnect_until_review(database):
         rev.approved_at = at - 60000
         assert view()["reason_code"] == "CHECK_PENDING"
         rev.approved_at = at
-        acct.observed_at = None
+        acct.enabled = False
         assert scan()["phase"] == "interrupted"
-        acct.observed_at = at
+        acct.enabled = True
         recovered = scan()
         assert recovered["phase"] == "gap_review"
         assert scan()["group"] == "processing"
-        assert db.query(Notification).count() == 1
+        assert db.query(Notification).count() == 2  # disabled, then review required
         q = schemas.WorkflowControl(account_id=acct.id, plan_id=plan.id, control="review_gap",
             gap_id=recovered["watch_gap"]["id"], idempotency_key="review", control_seq=0,
             approved_version=1, version=1)
-        acct.observed_at = None
+        acct.enabled = False
         scan()
-        acct.observed_at = at
+        acct.enabled = True
         again = scan()
         with pytest.raises(CapabilityError):
             workflow_actions.change(db, acct, q)
@@ -859,3 +894,44 @@ def test_expiry_history_is_bounded_and_disabled_account_skips_replay(database, m
         acct.enabled = False
         workflow_issues.scan(db, acct, acct.observed_at)
         assert seen == ["plan_expired"]
+
+
+@pytest.mark.parametrize("outage_ms", [1000, 130000, 400000])
+def test_broker_reconnect_does_not_create_review(database, monkeypatch, outage_ms):
+    from alerts.storage import Notification, now_ms
+    from alerts.trading import supervision, workflow_issues
+
+    with database.begin() as db:
+        acct = seed(db, 2)
+        plan = db.query(m.Plan).filter_by(state="active").one()
+        at = now_ms()
+        rev = db.get(m.Revision, (plan.id, 1))
+        rev.spec = dict(rev.spec, expires_at=at + 300000)
+        monkeypatch.setattr(supervision, "now_ms", lambda: at)
+
+        def scan(online):
+            acct.observed_at = at
+            acct.snapshot = dict(acct.snapshot, broker_online=online, captured_at=at)
+            db.flush()
+            workflow_issues.scan(db, acct, at)
+            db.flush()
+            return workflow.read(db, acct, plan.id, sample=at)[0]["workflow"]
+
+        assert scan(False)["phase"] == "interrupted"
+        at += outage_ms
+        assert scan(False)["phase"] == "interrupted"
+        at += 10
+        supervision.record(db, plan)
+        if outage_ms >= 300000:
+            assert scan(True)["reason_code"] == "MANAGEMENT_DUE"
+            assert scan(True)["group"] == "processing"
+            return
+        assert scan(True)["phase"] == "interrupted"
+        at += 6000
+        supervision.record(db, plan)
+        result = scan(True)
+        assert result["group"] == "watching", (result["phase"], result["reason_code"], result["watch_gap"])
+        assert scan(True)["watch_gap"] is None
+        assert db.query(Notification).count() == int(outage_ms >= 120000)
+        assert db.query(m.Event).filter_by(kind="workflow_recovered", plan_id=plan.id).count() == 1
+        assert db.query(m.Command).count() == 0

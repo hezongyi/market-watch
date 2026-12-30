@@ -285,6 +285,14 @@ def mcp_view(data):
     return data
 
 
+# Only availability failures can clear on a fresh supervision pass. Never
+# infer resolution of an execution or protection incident from connectivity.
+RECOVERABLE = {
+    "BRIDGE_OFFLINE", "SNAPSHOT_STALE", "EA_ONLINE", "BROKER_ONLINE",
+    "mt4_continuation", "trading_management", "CHECK_PENDING",
+}
+
+
 def interruption(acct, at, spec, data, runtime, started):
     if failures := blockers(acct, at):
         return failures[0]
@@ -520,6 +528,14 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
                 interruption_reason = "ENTRY_DEADLINE"
             if interruption_reason and group == "watching":
                 group, phase, action = "processing", "interrupted", "track"
+        if gap and gap["reason"] in RECOVERABLE and group in ("watching", "ended"):
+            # A check during an outage (or a wait-only pass) is insufficient.
+            if group == "ended" or (gap.get("recovered_at") and
+                                    (data.get("last_evaluated_at") or 0) > gap["recovered_at"]):
+                gap = None
+            else:
+                group, phase, action = "processing", "interrupted", "track"
+
         if gap and group in ("watching", "ended"):
             group, phase, action = "processing", "gap_review", "track"
         terminal = p.state in END
