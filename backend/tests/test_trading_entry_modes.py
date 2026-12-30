@@ -259,7 +259,11 @@ def test_split_group_close_disarms_unfilled_sibling(database, account_id, tmp_pa
     terminal.close()
 
 
-def test_pending_entry_waits_then_fills_and_manages(database, account_id, tmp_path):
+def test_pending_entry_waits_then_fills_and_manages(database, account_id, tmp_path, monkeypatch):
+    from alerts.storage import Preference
+    from alerts.trading import supervision, workflow, workflow_issues
+
+    monkeypatch.setattr(supervision, "unavailable", lambda *_: None)
     terminal = MockTerminal(tmp_path / "pending.db", snapshot().model_dump())
     plan = activate_pending(database, account_id, terminal)
     frame, receipt = roundtrip(database, account_id, terminal)
@@ -276,6 +280,33 @@ def test_pending_entry_waits_then_fills_and_manages(database, account_id, tmp_pa
         assert "等待挂单成交" in view["watch"]["next"]
         assert view["broker_review"]["next_steps"] == []
         assert not db.scalar(select(m.Position))
+        db.flush()
+        at = now_ms()
+        key = "oms.watch_gaps." + acct.id
+        legacy = dict(id="legacy", version=1, reason="PENDING_ENTRY", since=at - 200000)
+        db.add(Preference(key=key, value={plan["id"]: legacy}))
+        db.flush()
+
+        def scan():
+            workflow_issues.scan(db, acct, at)
+            db.flush()
+            return workflow.read(db, acct, plan["id"], sample=at)[0]["workflow"]
+
+        for _ in range(2):
+            w = scan()
+            assert (w["group"], w["phase"], w["watch_gap"]) == ("watching", "pending", None)
+            assert not db.get(Preference, key).value
+        assert db.query(m.Event).filter_by(kind="workflow_recovered", plan_id=plan["id"]).count() == 1
+        monkeypatch.setattr(supervision, "unavailable", lambda *_: "trading_management")
+        assert scan()["phase"] == "unstable"
+        monkeypatch.setattr(supervision, "unavailable", lambda *_: None)
+        assert scan()["phase"] == "recovering"
+        at += 6000
+        with monkeypatch.context() as clock:
+            clock.setattr(supervision, "now_ms", lambda: at)
+            management.tick(db, acct)
+            db.flush()
+            assert scan()["phase"] == "pending"
         # Broker converts the pending order to a position while retaining the marker.
         row = terminal.db.execute("SELECT body FROM facts WHERE key='snapshot'").fetchone()
         snap = json.loads(row[0])

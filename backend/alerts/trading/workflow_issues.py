@@ -243,7 +243,7 @@ def scan(db, acct, at):
         if gap:
             gaps[pid] = gap
         elif (old_gap := previous.get(pid)) and old_gap["version"] == version and (
-            old_gap["reason"] in RECOVERABLE and w["group"] in ("watching", "ended")
+            (old_gap["reason"] in RECOVERABLE or old_gap["reason"] == "PENDING_ENTRY") and w["group"] in ("watching", "ended")
         ):
             recovered[pid] = old_gap
         if not acct.enabled and not gap:

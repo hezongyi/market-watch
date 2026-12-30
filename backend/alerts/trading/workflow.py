@@ -303,6 +303,10 @@ RECOVERABLE = {
 }
 
 
+NORMAL_WAITS = {
+    "MARKET_CLOSED", "OPENING_WAIT", "SPREAD_LIMIT", "PENDING_DISTANCE", "DEPENDENCY_PENDING", "PENDING_ENTRY",
+}
+
 GRACE_MS = 180_000
 
 
@@ -335,9 +339,7 @@ def interruption(acct, at, spec, data, runtime, started):
     if spec.get("expires_at") and at >= spec["expires_at"]:
         return "MANAGEMENT_DUE"
     reason = data.get("reason")
-    if reason and reason not in RECOVERABLE and reason not in {
-        "MARKET_CLOSED", "OPENING_WAIT", "SPREAD_LIMIT", "PENDING_DISTANCE", "DEPENDENCY_PENDING"
-    }:
+    if reason and reason not in RECOVERABLE and reason not in NORMAL_WAITS:
         return reason
     if failures := blockers(acct, at):
         return next((r for r in failures if r not in RECOVERABLE), failures[0])
@@ -621,6 +623,9 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
         gap = prefs.get(gap_key, {}).get(pid)
         if gap and (gap["id"] == flags.get("reviewed_gap") or gap["version"] != p.approved_version):
             gap = None
+        # Older inspectors persisted a normal broker wait as an incident.
+        if gap and gap["reason"] == "PENDING_ENTRY":
+            gap = None
         interruption_reason = None
         since = gap["since"] if gap else at
         paused_managed = phase == "paused_managed"
@@ -653,8 +658,12 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
                 else:
                     group, phase, action = "processing", "interrupted", "track"
         if not interruption_reason and gap and gap["reason"] in RECOVERABLE and group in ("watching", "ended"):
-            # A check during an outage (or a wait-only pass) is insufficient.
-            if group == "ended" or (gap.get("recovered_at") and
+            # pending_entry.manage records this only after matching the broker order.
+            matched_pending = (
+                data.get("reason") == "PENDING_ENTRY" and fresh and phase == "pending" and not positions
+                and gap.get("recovered_at") and (data.get("last_checked_at") or 0) > gap["recovered_at"]
+            )
+            if group == "ended" or matched_pending or (gap.get("recovered_at") and
                                     (data.get("last_evaluated_at") or 0) > gap["recovered_at"]):
                 gap = None
             else:
