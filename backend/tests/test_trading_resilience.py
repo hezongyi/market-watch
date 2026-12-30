@@ -559,7 +559,7 @@ def test_chase_manifest_requires_last_execution_quote(database, account_id, monk
         ).steps[0]
         pending_capabilities.require_admission(acct, step)
         tape["ticks"][0][1] = "0.10"
-        sym = pending_capabilities.report(acct, at)["symbols"]["EURUSD"]
+        sym = pending_capabilities.report(acct, max(at, acct.observed_at))["symbols"]["EURUSD"]
         assert not sym["can_chase"] and sym["can_submit"]
         with pytest.raises(CapabilityError, match="追入"):
             pending_capabilities.require_admission(acct, step)
