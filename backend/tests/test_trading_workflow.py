@@ -443,6 +443,8 @@ def test_separate_protection_reference_levels():
     spec = dict(steps=steps)
     levels = workflow.upcoming(spec, facts, owned)
     assert [n["trigger_price"] for n in levels] == ["1.06406", "1.07500"]
+    remaining = workflow.upcoming(spec, facts, owned, {"protect_short"})
+    assert [n["step_id"] for n in remaining] == ["protect_long"]
     facts["short"]["anchor"]["risk_sl"] = None
     assert workflow.upcoming(spec, facts, owned)[0]["trigger_price"] is None
 

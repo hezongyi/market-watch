@@ -182,7 +182,7 @@ def known_lots(rows):
     return str(sum(Decimal(row["lots"]) for row in rows))
 
 
-def upcoming(spec, facts, owned):
+def upcoming(spec, facts, owned, completed_stops=()):
     result = []
     for step in spec.get("steps", []):
         key = step["id"]
@@ -191,6 +191,9 @@ def upcoming(spec, facts, owned):
             continue
         intent = step["intent"]
         module = step.get("module")
+        if (key in completed_stops and not step.get("targets")
+                and intent.get("sl_policy") == "entry_break_even_v1"):
+            continue
         if owned and (module == "entry" or (intent["action"] == "open" and module != "add")):
             continue
         cond = step.get("condition") or {}
@@ -792,7 +795,9 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
             controls_enabled=acct.identity.get("environment") == "demo",
             ended_at=ended.get(pid) if terminal else None,
             outcome=(outcomes.get(pid) or p.state) if terminal else None,
-            next=upcoming(spec, facts[pid], positions) if not terminal else [],
+            next=upcoming(spec, facts[pid], positions, {
+                c.step_id for c in current if c.version == p.approved_version and verified_stop(c)
+            }) if not terminal else [],
             positions=len(positions),
             remaining=str(sum(Decimal(x.remaining_lots) for x in positions)) if positions else None,
             pending=len(pending),
