@@ -90,7 +90,7 @@ export function entryPreview(p: Inputs, bars: PlanBar[]) {
       shifted(Number(base), sign, p.captureOffset ? Number(p.multiplier) : 0.3);
     if(!p.overrideStop)stop = shifted(Number(sign > 0 ? bar?.low : bar?.high), -sign, 0.3,previewAtr(bars,p.timeframe)??NaN);
   } else if (trend) {
-    const line = trendAt(bars, points, bars.length - 1) ?? NaN;
+    const line = trendAt(bars, points, bars.length - (p.onClose ? 1 : 0)) ?? NaN;
     const direction = p.above ? 1 : -1;
     const ticks = line / tick;
     entry = p.offset ? shifted(line, direction, Number(p.multiplier)) :

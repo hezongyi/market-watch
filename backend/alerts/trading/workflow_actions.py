@@ -8,6 +8,7 @@ from ..storage import now_ms
 from . import entry_preparation, service
 from . import models as m
 from .domain import digest, fail
+from .order_target import managed_pending, rolling_entry
 from .supervision import require_runtime
 
 START = "approve_and_start"
@@ -325,7 +326,7 @@ def replacement(db, acct, row, spec):
             )
             and facts.get("status") != "needs_review"
         )
-    if row.state != "paused_entries" or entry_preparation.mode(old) != "pending":
+    if row.state != "paused_entries" or (entry_preparation.mode(old) != "pending" and not rolling_entry(old.steps[0])):
         return False
     if len(commands) == 1:
         c = commands[0]
@@ -342,7 +343,7 @@ def confirmed_cancellation(db, acct, row, spec, commands):
     from .domain import ACTIVE, blockers
 
     if (
-        entry_preparation.mode(spec) != "pending"
+        (entry_preparation.mode(spec) != "pending" and not rolling_entry(spec.steps[0]))
         or any(c.state in ACTIVE for c in commands)
         or db.scalar(select(m.Position.id).where(m.Position.source_plan_id == row.id).limit(1))
     ):
@@ -350,7 +351,10 @@ def confirmed_cancellation(db, acct, row, spec, commands):
     commands = [c for c in commands if c.version == row.approved_version]
     state = db.get(m.ConditionState, (row.id, row.approved_version, spec.steps[0].id))
     facts = state.evidence if state else {}
-    if spec.steps[0].initial_stop_v1 and len(commands)>2:
+    if rolling_entry(spec.steps[0]):
+        commands = [c for c in commands if not (c.payload["action"] == "modify"
+                    and c.payload.get("price") and c.state=="succeeded")]
+    if managed_pending(spec.steps[0]) and len(commands)>2:
         from .pending_entry import cancellation_matches
         from .reconciliation import inventory
         successors = {c.id for c in commands if c.state == "succeeded" and c.payload["action"] == "open"}
@@ -395,7 +399,7 @@ def confirmed_cancellation(db, acct, row, spec, commands):
     )
 
 
-WORKFLOW_FORMAT = 10
+WORKFLOW_FORMAT = 11
 MINIMUM_FORMAT_KEY = "oms.minimum_workflow_format"
 
 

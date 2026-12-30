@@ -150,3 +150,52 @@ def test_result_query_persists_corrected_receipt_without_handoff(tmp_path, monke
     finally:
         for resource in resources:
             resource.close()
+
+
+@pytest.mark.parametrize("code", [5, 32, 33, 112, None])
+def test_terminal_poll_retries_only_transient_windows_locks(monkeypatch, code):
+    calls, waits = [], []
+    monkeypatch.setattr(agent.time, "sleep", waits.append)
+
+    class Terminal:
+        def lease(self, generation):
+            calls.append(generation)
+            if len(calls) < 3:
+                error = OSError("transient")
+                error.winerror = code
+                raise error
+
+        def snapshot(self):
+            return {"sequence": 7}
+
+    if code in (5, 32, 33):
+        assert agent.poll_terminal(Terminal(), 4) == {"sequence": 7}
+        assert calls == [4] * 3
+        assert waits == [0.025, 0.05]
+    else:
+        with pytest.raises(OSError):
+            agent.poll_terminal(Terminal(), 4)
+        assert calls == [4] and not waits
+
+
+def test_snapshot_lock_exhaustion_is_bounded(monkeypatch):
+    waits = []
+    monkeypatch.setattr(agent.time, "sleep", waits.append)
+
+    class Terminal:
+        reads = 0
+
+        def lease(self, generation):
+            assert generation == 7
+
+        def snapshot(self):
+            self.reads += 1
+            error = PermissionError("snapshot in use")
+            error.winerror = 32
+            raise error
+
+    terminal = Terminal()
+    with pytest.raises(PermissionError):
+        agent.poll_terminal(terminal, 7)
+    assert terminal.reads == 4
+    assert sum(waits) == pytest.approx(0.15)

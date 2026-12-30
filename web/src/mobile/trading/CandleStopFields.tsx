@@ -30,7 +30,8 @@ export function stopText(p: CandleStop, buy: boolean) {
 
 type Evidence = {
   historical?: boolean;
-  budget?: {lots:string; worst_risk:string; fee_usd?:string};
+  trend?:{price:string};
+  budget?: {available?:string;limiting_factor?:string;lots:string; worst_risk:string; fee_usd?:string};
   budget_error?: string;
   sl?: string;
   start?: number;
@@ -49,21 +50,22 @@ export function useStopPrice(
   revision_id: string | undefined,
   initial_stop_v1?: CandleStop,
   sizing?: object,
+  rolling?:object, fixed_sl?:string,
 ) {
   const key =
-    initial_stop_v1 &&
+    (initial_stop_v1 || (rolling && sizing && fixed_sl && Number(fixed_sl)>0)) &&
     symbol &&
     side &&
     revision_id &&
-    initial_stop_v1.atr_multiple !== "" &&
+    (!initial_stop_v1 || (initial_stop_v1.atr_multiple !== "" &&
     initial_stop_v1.atr_period >= 2 &&
-    initial_stop_v1.atr_period <= 200
+    initial_stop_v1.atr_period <= 200))
       ? JSON.stringify({
           account_id,
           symbol,
           side,
           revision_id,
-          initial_stop_v1, sizing,
+          initial_stop_v1, sizing, rolling:sizing?rolling:undefined, fixed_sl:initial_stop_v1?undefined:fixed_sl,
         })
       : "";
   const [state, set] = useState<{ key: string; value: Evidence }>();
@@ -73,7 +75,7 @@ export function useStopPrice(
     let timer = window.setTimeout(read, 250);
     async function read() {
       if (controller.signal.aborted) return;
-      let delay = JSON.parse(key).initial_stop_v1.shift ? 15000 : 3000;
+      let delay = JSON.parse(key).initial_stop_v1?.shift ? 15000 : 3000;
       if (!document.hidden) {
         try {
           const value = await api<Evidence>(

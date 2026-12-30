@@ -160,6 +160,20 @@ def next_action(plan, spec, state, commands, conditions):
     cutoff = spec.get("entry_deadline") or spec["expires_at"]
     first = spec.get("steps", [None])[0]
     signal = (first.get("condition") or {}).get("signal") if first else None
+    if signal and signal.get("trend_pending_v1") and not state.get("anchor"):
+        if state.get("cancelling"):
+            return {"next": "等待原票撤单确认"}
+        if state.get("reprice_id"):
+            return {"next": "等待券商确认改价"}
+        if state.get("status") == "needs_review":
+            return {"next": "请核对挂单与券商记录"}
+        if state.get("reason") == "ENTRY_LEVEL_PASSED":
+            return {"next": "等待价格回到可挂单侧"}
+        if plan.state == "active":
+            following = min(period(now_ms(),signal["timeframe"],signal["calendar"])[1],
+                            cutoff // 60000 * 60000)
+            return {"next": "持续核对原票，换柱更新目标" if state.get("ticket") else "等待趋势线滚动挂单条件满足",
+                    "next_at":following}
     if signal and not state.get("anchor") and not any(c.step_id == first["id"] for c in commands):
         if plan.state == "paused_entries":
             return {"next": "已暂停入场"}
@@ -199,6 +213,8 @@ def next_action(plan, spec, state, commands, conditions):
         order = ((entry.result or {}).get("order") or {}) if entry else {}
         if order.get("status") == "pending":
             cutoff = entry.payload.get("pending_until") or cutoff
+            if signal and signal.get("trend_pending_v1") and state.get("verified_price"):
+                order = dict(order, open_price=state["verified_price"])
             label = order["order_type"].replace("_", " ").title()
             retest = (spec.get("opening_policy_v3") or spec.get("opening_policy_v2")) and first["intent"]["order_type"].endswith("_stop") and order["order_type"].endswith("_limit")
             action = "等待回踩成交" if retest else "等待挂单成交"

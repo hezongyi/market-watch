@@ -50,6 +50,22 @@ def closed(db, acct, step, at):
         return False
 
 
+def check_pending_window(identity, payload, at, *, code="PENDING_WINDOW_SHORT"):
+    # Dukascopy MT4 Demo rejected expirations below ten minutes (error 3).
+    # Never extend the approved window or substitute a market order.
+    if (
+        payload.get("action") == "open"
+        and payload.get("pending_until")
+        and identity["environment"] == "demo"
+        and "dukascopy" in identity["broker"].lower()
+    ):
+        cutoff = payload["pending_until"] - 600_000
+        if at >= cutoff:
+            fail(code, "模拟挂单按整分钟到期，首次挂单或重挂时须剩余超过十分钟")
+        return cutoff
+    return None
+
+
 def require_pending(db, acct, step, at):
     """An expired price needs re-observation. Never downgrade to GTC."""
     kind = step.intent.order_type

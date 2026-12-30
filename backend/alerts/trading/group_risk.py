@@ -10,7 +10,7 @@ from .domain import FRESH_MS, check_intent, fail
 from .handoff import verified_order
 from .market_basis import level_quote
 from .money import usd_tick_value
-from .order_target import contract
+from .order_target import contract, managed_pending
 from .position_watch import level_observation
 from .revisions import level_details, owner
 
@@ -152,7 +152,7 @@ def check_dispatch(db, acct, plan, cmd, spec):
         evaluate(db,acct,plan,spec,step,dispatched=cmd.payload)
     elif spec.group_budget_usd:
         entry = next((s for s in spec.steps if s.id==cmd.step_id and s.module=="entry"), None)
-        if not entry and spec.steps and (spec.steps[0].initial_stop_v1 or spec.steps[0].capture_fixed_sl):
+        if not entry and spec.steps and (managed_pending(spec.steps[0]) or spec.steps[0].capture_fixed_sl):
             from .order_target import entry_command
             if getattr(entry_command(db,plan.id,cmd.version,spec.steps[0].id), "id", None) == cmd.id:
                 entry=spec.steps[0]

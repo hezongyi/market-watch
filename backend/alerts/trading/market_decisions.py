@@ -6,9 +6,9 @@ from .service import event
 
 
 def record(db, acct, plan, step, source, at, close, deadline, result, facts, *, notice=None):
-    if not settings.oms_compute_pairs or not getattr(acct, "id", None):
+    if not getattr(acct, "id", None):
         return
-    if (
+    if notice and (
         acct.identity["environment"] != "demo"
         or f"{acct.id}:{step.intent.symbol}" not in settings.oms_compute_pairs
     ):
@@ -44,8 +44,6 @@ def record(db, acct, plan, step, source, at, close, deadline, result, facts, *, 
 
 
 def close_result(db, acct, plan, step, source, at, deadline, sample, level, signal, **extra):
-    if not settings.oms_compute_pairs:
-        return
     bar = sample["bar"]
     data = {
         k: sample.get(k)

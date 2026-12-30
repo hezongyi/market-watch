@@ -20,6 +20,7 @@ LOOP_DEADLINES = {
     "notification_delivery": 60_000,
     "notification_ownership": 60_000,
     "notification_health": 60_000,
+    "oms_inspection": 60_000,
 }
 
 
@@ -72,7 +73,10 @@ def run(*, stop=None, loops=None, handle_signals=True):
     from .storage import bootstrap, engine
 
     bootstrap()
+    from .config import settings
     selected = tuple(loops or build_loops())
+    if settings.trading_runtime_enabled and not loops:
+        selected += (Loop("oms_inspection", run_inspection),)
     with ownership(engine) as verify_ownership:
         boot_id = runtime_health.boot()
         reporters = {
@@ -132,12 +136,21 @@ def run_health(stop):
         error = None
         try:
             inspect_health(startup_grace_until=startup_grace_until)
-            if settings.trading_runtime_enabled:
-                from .trading.workflow_issues import inspect
-                inspect()
         except Exception as exc:
             error = exc
         progress(error=error)
+        stop.wait(15)
+
+
+def run_inspection(stop):
+    from .trading.workflow_issues import inspect
+    while not stop.is_set():
+        try:
+            inspect()
+        except Exception as exc:
+            runtime_health.progress(state="failed", error=exc)
+        else:
+            runtime_health.progress()
         stop.wait(15)
 
 

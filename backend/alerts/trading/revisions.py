@@ -8,7 +8,7 @@ from ..storage import now_ms, uid
 from . import models as m
 from .domain import ACTIVE, blockers, digest, fail, order_hash
 from .market_basis import level_quote
-from .order_target import contract
+from .order_target import contract, managed_pending
 from .position_watch import level_observation
 from .schemas import PlanSpec
 
@@ -157,7 +157,7 @@ def inspect_position(db, acct, plan, candidate):
         fail("ENTRY_LOCKED", "已成交入场和账户风险限额已锁定")
     commands = list(db.scalars(select(m.Command).where(m.Command.plan_id == plan.id)))
     opened = [c for c in commands if c.payload["action"] == "open"]
-    if entry.initial_stop_v1:
+    if managed_pending(entry):
         from .pending_entry import cancellation_matches
         runs = {r.command_id: r for r in db.scalars(select(m.RuleRun).where(
             m.RuleRun.account_id == acct.id, m.RuleRun.plan_id == plan.id,
@@ -177,7 +177,7 @@ def inspect_position(db, acct, plan, candidate):
                 continue
             active.append(c)
         opened = active
-    if len(opened) != 1 or (not entry.initial_stop_v1 and opened[0].step_id != entry.id) or opened[0].state != "succeeded":
+    if len(opened) != 1 or (not managed_pending(entry) and opened[0].step_id != entry.id) or opened[0].state != "succeeded":
         fail("ENTRY_UNCONFIRMED", "需唯一且已核实的原始成交")
     source = opened[0]
     anchor = filled_order(db, acct, source)
@@ -197,7 +197,7 @@ def inspect_position(db, acct, plan, candidate):
     from .positions import require_unclaimed
     require_unclaimed(db,acct,ticket,plan.id)
     pos = db.scalar(select(m.Position).where(m.Position.account_id == acct.id, m.Position.origin_key == source.id))
-    if entry.initial_stop_v1 and not pos:
+    if managed_pending(entry) and not pos:
         fail("ENTRY_UNCONFIRMED", "尚未确认实际入场持仓")
     if not pos and db.scalar(select(m.Position.id).where(m.Position.account_id==acct.id,
             m.Position.ticket==ticket,m.Position.status!="closed")):
@@ -345,6 +345,9 @@ def review(db, acct, plan):
         from .managed_exit import verify_plan_trends
         check_stop_account(acct, candidate)
         verify_plan_trends(db, acct, candidate, at)
+        if rule_format(candidate) == 11 and not plan.approved_version:
+            from .pending_capabilities import require_admission
+            require_admission(acct, candidate.steps[0])
         if minimum := rule_format(candidate):
             from .workflow_actions import require_capability
             require_capability(db, minimum=minimum)
@@ -524,7 +527,7 @@ def apply(db, acct, plan, q):
 def bind_run(db, acct, plan, step, cmd, evidence):
     if step.module=="entry":
         ordinal = 1
-        if step.condition.capture or step.initial_stop_v1:
+        if step.condition.capture or managed_pending(step):
             from sqlalchemy import func
             ordinal += db.scalar(select(func.max(m.RuleRun.ordinal)).where(m.RuleRun.account_id == acct.id,
                 m.RuleRun.rule_id == step.rule_id, m.RuleRun.target_id == plan.id)) or 0

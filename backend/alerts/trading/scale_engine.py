@@ -11,6 +11,7 @@ from . import models as m
 from . import scale_signals as sig
 from .candle_capture import capture_period
 from .domain import ACTIVE, FRESH_MS, digest, fail, order_hash
+from .entry_session import check_pending_window as check_pending_window
 from .group_risk import exposure
 from .handoff import verified_order
 from .inputs import candle_capture_bar
@@ -659,19 +660,6 @@ def base(step):
         max_deviation=i.max_deviation,
         max_loss_usd=i.max_loss_usd,
     )
-
-
-def check_pending_window(identity, payload, at):
-    # Dukascopy MT4 Demo rejected expirations below ten minutes (error 3).
-    # Never extend the approved window or substitute a market order.
-    if (
-        payload.get("action") == "open"
-        and payload.get("pending_until")
-        and identity["environment"] == "demo"
-        and "dukascopy" in identity["broker"].lower()
-        and payload["pending_until"] - at <= 600_000
-    ):
-        fail("PENDING_WINDOW_SHORT", "模拟挂单剩余时间不足，请留出十分钟以上")
 
 
 def validate(db, acct, plan, spec, step, state, request, payload, at):

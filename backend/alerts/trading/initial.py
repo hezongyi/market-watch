@@ -163,6 +163,11 @@ def validate(db,acct,spec,at,result, *, configuration_only=False):
     opening = spec.steps[:2] if spec.split_entry else [first]
     for entry in opening:
         intent = entry.intent
+        if entry.condition.signal and entry.condition.signal.trend_pending_v1:
+            from .trend_pending import estimate as rolling_estimate
+            result["steps"].append(rolling_estimate(db, acct, spec, entry, at))
+            result["immediate"].append(entry.id)
+            continue
         if entry.initial_stop_v1:
             from .candle_stop import estimate as estimate_stop
             from .domain import check_order_grid

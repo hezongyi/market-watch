@@ -73,8 +73,12 @@ bool GuardStream(OpeningStream &t,string &p[],int type,double bid,double ask,dou
    double bound=StringToDouble(p[33]), requested=StringToDouble(p[13]);
    double sl=StringToDouble(p[14]), tp=StringToDouble(p[15]);
    if(level<=0 || sl<=0 || limit<=0) return false;
+   long previous=t.stamp[(int)((cursor-1)%MW_TAPE_SIZE)];
    for(long n=cursor-1;n<=t.sequence;n++) {
       int i=(int)(n%MW_TAPE_SIZE);
+      long observed=n==t.sequence?(long)TimeGMT()*1000:t.stamp[i];
+      if(type<2 && (observed<previous || observed-previous>15000)) return false;
+      previous=observed;
       double b=n==t.sequence?bid:t.bid[i], a=n==t.sequence?ask:t.ask[i];
       double q=buy?a:b, closeSide=buy?b:a;
       if((n<t.sequence && !t.tradable[i]) || b<=0 || a<b || a-b>StringToDouble(p[21]) || d*(closeSide-sl)<=0 ||

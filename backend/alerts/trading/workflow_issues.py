@@ -15,6 +15,8 @@ TITLES = {
     "unknown": "交易结果仍待核对",
     "offline": "值守连接中断",
     "missing_sl": "持仓缺少止损",
+    "coverage": "实时分钟观测中断，当前柱止损等待恢复",
+    "expiring": "持仓管理将在 24 小时内到期，请核对续管",
     "expired": "管理已到期，仍有持仓",
     "cancel": "挂单未撤销",
     "risk": "持仓风险超限",
@@ -35,6 +37,11 @@ def resolve_notice(db, ident, at):
             note.status = "resolved"
 
 
+def unresolved():
+    # PostgreSQL INTEGER cannot hold a millisecond timestamp. Only nullness matters.
+    return Notification.payload["resolved_at"].as_string().is_(None)
+
+
 def scan(db, acct, at):
     key = "oms.issues." + acct.id
     row = db.get(Preference, key, with_for_update=True)
@@ -42,6 +49,7 @@ def scan(db, acct, at):
     current = {}
     offline = bool(set(blockers(acct, at)) - {"ACCOUNT_DISABLED", "TRADING_ALLOWED"})
     orders = {o["ticket"]: o for o in acct.snapshot.get("orders", [])}
+    supervising = set(db.scalars(select(m.Plan.id).where(m.Plan.account_id == acct.id, m.Plan.state == "active")))
     specs = dict(
         db.execute(
             select(m.Plan.id, m.Revision.spec)
@@ -71,6 +79,8 @@ def scan(db, acct, at):
         )
         current[identity] = issue
         delay = UNKNOWN_MS if reason == "unknown" else OFFLINE_MS if reason == "offline" else 0
+        if reason == "coverage":
+            delay = 30000
         if issue.get("notice") or (
             at - issue["since"] < delay and not (deadline and 0 < deadline - at <= 30000)
         ):
@@ -103,6 +113,30 @@ def scan(db, acct, at):
         db.flush()
         if send:
             db.add(Outbox(notification_id=ident))
+
+    from ..storage import ObservedMinute, RealtimeMapping
+    for pid, spec in specs.items():
+        if pid not in supervising:
+            continue
+        for step in spec.get("steps", []):
+            stop = step.get("initial_stop_v1") or {}
+            binding = step.get("stop_source") or {}
+            if stop.get("shift") != 0 or not binding.get("mapping_id"):
+                continue
+            if not spec.get("entry_deadline") or at >= spec["entry_deadline"]:
+                continue
+            mapping = db.get(RealtimeMapping, binding["mapping_id"])
+            if not mapping or offline:
+                continue
+            symbol = step["intent"]["symbol"]
+            quote = acct.snapshot.get("quotes", {}).get(symbol) or {}
+            if not 0 <= at - quote.get("observed_at", 0) <= 15000:
+                continue
+            dataset = mapping.target_dataset_id
+            if db.get(Preference, "display_capacity:" + dataset) or db.scalar(
+                select(ObservedMinute.start).where(ObservedMinute.dataset_id == dataset,
+                    ObservedMinute.observed_at.between(at-30000, at)).limit(1)) is None:
+                observe(pid, symbol, "coverage")
 
     responsible = set()
     for cmd in db.scalars(
@@ -146,6 +180,8 @@ def scan(db, acct, at):
         expiry = specs.get(pid, {}).get("expires_at")
         if expiry and expiry <= at:
             observe(pid, pos.id, "expired")
+        elif expiry and expiry - at <= 86400000:
+            observe(pid, pos.id, "expiring")
         order = orders.get(pos.ticket)
         if (
             not offline
@@ -196,7 +232,7 @@ def scan(db, acct, at):
             m.Event.kind == "command_unknown",
             m.Command.state.in_(["succeeded", "rejected"]),
             Notification.kind == "trading",
-            Notification.payload["resolved_at"].as_integer().is_(None),
+            unresolved(),
         )
     )
     for ident in db.scalars(warnings):
@@ -217,6 +253,12 @@ def inspect():
                 select(m.Account.id).where(m.Account.identity["environment"].as_string() == "demo")
             )
         )
+    errors = []
     for ident in ids:
-        with transaction() as db:
-            scan(db, db.get(m.Account, ident), now_ms())
+        try:
+            with transaction() as db:
+                scan(db, db.get(m.Account, ident), now_ms())
+        except Exception as exc:
+            errors.append(type(exc).__name__)
+    if errors:
+        raise RuntimeError("OMS inspection failed " + ",".join(errors))

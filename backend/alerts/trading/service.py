@@ -107,9 +107,11 @@ def event(db, acct, kind, payload, *, plan_id=None, command_id=None, key=None, o
             command = db.get(m.Command, command_id)
             if command and command.payload.get("order_type") != "sell":
                 return
+        if kind == "management_blocked" and plan_row and plan_row.state == "paused_entries":
+            labels[kind] = "模拟计划已暂停入场，请核对依据"
         note = Notification(id=ident, kind="trading", signal_id=None, status="pending" if
             revision and revision.spec.get("notify_ntfy", False) else "recorded", payload={
-                "title": labels[kind] if acct.identity["environment"] == "demo" else labels[kind].replace("模拟", "实盘"), "message": "请打开交易记录核对。确认收到通知不会批准或执行交易。",
+                "title": labels[kind] if acct.identity["environment"] == "demo" else labels[kind].replace("模拟", "实盘"), "message": ((payload.get("message") or "") + " 请打开交易记录核对。确认收到通知不会批准或执行交易。").strip(),
                 "context": {"trading_account_id": acct.id, "plan_id": plan_id, "command_id": command_id,
                             "trading_event_id": ident}, "severity": "info" if kind in results or kind == "command_succeeded" else "warning"})
         db.add(note)
@@ -465,7 +467,14 @@ def state(db, acct, query=None, *, workflow_view=False):
             sources["BTCUSD"] = btc
     from .boundaries import catalog
     from .entry_signal import indicators
-    return {**account_summary(acct), "candle_stop_v1": acct.identity["environment"]=="demo", "entry_editor_v1": True, "opening_editor_v2": True, "stop_indicators":catalog(db,acct,exit_sources), "entry_indicators": indicators(db, acct, exit_sources), "capture_sources": sources, "exit_sources": exit_sources,
+    from .pending_capabilities import report
+    from .workflow_actions import require_capability
+    try:
+        require_capability(db)
+        continuous = acct.identity["environment"] == "demo"
+    except CapabilityError:
+        continuous = False
+    return {**account_summary(acct), "until_flat_available": continuous, "trend_pending": report(acct, now_ms(), exit_sources), "candle_stop_v1": acct.identity["environment"]=="demo", "entry_editor_v1": True, "opening_editor_v2": True, "stop_indicators":catalog(db,acct,exit_sources), "entry_indicators": indicators(db, acct, exit_sources), "capture_sources": sources, "exit_sources": exit_sources,
             "archive_first_year": int(first_order[:4]) if first_order else None,
             "unknown_commands":[dict(id=c.id,plan_id=c.plan_id,symbol=c.payload.get("symbol")) for c in unresolved],
             "direct_entry": direct_entry_info(db, acct),
@@ -561,6 +570,28 @@ def _original_fill_guards(db, plan, approved, conditions):
     return guards
 
 
+def pending_risk(acct, order, at):
+    from .group_risk import exposure
+    from .money import reserved_fee
+    from .reconciliation import matches
+
+    snap = acct.snapshot
+    if (not acct.sequence or not snap.get("complete") or snap.get("errors")
+            or snap.get("reconcile_next_snapshot") or not 0 <= at-snap["captured_at"] <= FRESH_MS):
+        return None
+    tickets = [o for o in snap["orders"] if o["ticket"] == order["ticket"]]
+    if len(tickets) != 1 or tickets[0]["status"] != "pending" or not matches(order,tickets[0]):
+        return None
+    live = tickets[0]
+    try:
+        _, risk = exposure(acct,{order["ticket"]},at)
+        fee = reserved_fee(acct,live,at)
+    except CapabilityError:
+        return None
+    return dict(price=live["open_price"], sl=live["sl"], lots=live["lots"],
+                risk=format(risk,"f"),fee=format(fee,"f"),at=snap["captured_at"])
+
+
 def plan_view(db, row, *, with_broker_review=True):
     from .entry_signal import summary
     from .reconciliation import broker_review
@@ -575,13 +606,19 @@ def plan_view(db, row, *, with_broker_review=True):
     if with_broker_review:
         review["timeline"] = [{"id": e.id, "kind": e.kind, "observed_at": e.observed_at,
                                "command_id": e.command_id, "payload": {
+                               **({k: v for k, v in (e.payload.get("evidence") or {}).items()
+                                   if k in {"threshold","close","previous","prior_level","observed_minutes","code","reason"}}
+                                  if e.kind == "market_close_checked" else {}),
+                               **({k: e.payload[k] for k in ("code","message","deadline","existing_positions_unchanged")
+                                   if k in e.payload} if e.kind in {"management_blocked","plan_expired"} else {}),
                                **({"entry_buffer": e.payload["evidence"]["entry_buffer"]}
                                   if e.kind == "market_close_checked" and
                                   (e.payload.get("evidence") or {}).get("entry_buffer") else {}),
                                **{k: e.payload[k] for k in
                                (("branch","first","last","quote","peak","order_type","price","limit","boundary","checks","start","window","until","lots","worst_risk","spread","ambiguous")
                                 if e.kind.startswith("opening_") else ()) +
-                               (("outcome", "close_at") if e.kind == "market_close_checked" else ()) +
+                               (("price","limit") if e.kind in {"rolling_reprice","trend_chase_dispatch"} else ()) +
+                               (("outcome", "close_at", "deadline", "checked_at") if e.kind == "market_close_checked" else ()) +
                                (("lots", "previous") if e.kind.startswith("initial_stop_") else ()) +
                                (("status", "used_lots", "scale_order", "scale_target") if e.kind == "scale_updated" else ()) +
                                (("side",) if e.kind in {"capture_protected", "capture_protection_noop"} else ()) +
@@ -666,7 +703,8 @@ def plan_view(db, row, *, with_broker_review=True):
                 and c.step_id == first["id"] and c.state == "succeeded"
                 and ((c.result or {}).get("order") or {}).get("status") == "pending"), None)
             entry_state = next((c for c in conditions if c.step_id == first["id"]), None)
-            if first.get("initial_stop_v1") and entry_state:
+            from .order_target import tracked_entry
+            if tracked_entry(first) and entry_state:
                 latest=entry_state.evidence.get("entry_command_id")
                 if latest:
                     entry_cmd=next((c for c in commands if c.id==latest and c.state=="succeeded"
@@ -695,7 +733,7 @@ def plan_view(db, row, *, with_broker_review=True):
             prior_status = evidence.get("status")
             cancel = next((c for c in commands if c.version == row.approved_version
                            and c.step_id == "entry-cancel"), None)
-            evidence = {**evidence, "status": "pending_entry", "entry": order["open_price"],
+            evidence = {**evidence, "status": "pending_entry", "entry": evidence.get("verified_price") or order["open_price"],
                         "initial_sl": order.get("sl"), "lots": order["lots"],
                         "ticket": order["ticket"], "filled": False,
                         "order_type": order["order_type"],
@@ -714,8 +752,18 @@ def plan_view(db, row, *, with_broker_review=True):
                 review["broker_review"]["next_steps"] = []
         review["watch"] = {k: evidence[k] for k in ("status", "entry", "initial_sl", "lots", "reference_start",
                            "trigger_bar_start", "filled", "ticket", "protection_sl", "protection_status", "native_deadline", "current_sl",
-                           "reason", "waiting_for", "order_type", "expires_at", "cancelling", "cancel_command_id") if k in evidence}
+                           "reason", "waiting_for", "order_type", "expires_at", "reprice_id", "cancelling", "cancel_command_id") if k in evidence}
         if pending_entry and not managed:
+            if with_broker_review and evidence.get("ticket") and (
+                    (first.get("condition") or {}).get("signal") or {}).get("trend_pending_v1"):
+                stamp = now_ms()
+                watch = review["watch"]
+                watch["broker"] = pending_risk(account_row,order,stamp)
+                estimate = evidence.get("rolling_estimate") or {}
+                if (watch["broker"] and estimate.get("ticket") == order["ticket"]
+                        and 0 <= stamp - estimate["at"] < FRESH_MS
+                        and stamp < estimate["period_end"]):
+                    watch["target"] = estimate
             root = evidence.get("stop_evidence") or {}
             if root.get("sl") and root.get("observed_at"):
                 review["watch"].update(candidate_sl=root["sl"], candidate_at=root["observed_at"])
@@ -890,6 +938,8 @@ def save_plan(db, acct, q):
     if q.spec.opening_policy_v2 is not None or q.spec.opening_policy_v3 is not None:
         fail("OPENING_POLICY", "开市授权必须由服务端生成")
     if q.opening_choice:
+        if q.spec.steps and q.spec.steps[0].condition.signal and q.spec.steps[0].condition.signal.trend_pending_v1:
+            fail("OPENING_POLICY", "滚动挂单不能使用固定价开市授权")
         from ..history_retention import lock_reference_values
         from .opening_policy import build
         if row.approved_version or row.state != "draft":
@@ -1265,6 +1315,16 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
     if step.condition.capture:
         fail("CONDITION_REQUIRED", "Only the capture controller may submit dynamic entries")
     prepared_entry = bool(preparation and (step.id == spec.steps[0].id or spec.split_entry and step.module == "entry"))
+    if step.condition.signal and step.condition.signal.trend_pending_v1:
+        from .trend_pending import target
+        if not triggered or not prepared_entry:
+            fail("CONDITION_REQUIRED", "趋势线挂单须由值守执行")
+        payload, evidence = target(db, acct, row, spec, step, now_ms())
+        return command_view(register(
+            db, acct, row, spec, step, payload, at=now_ms(), request_id=q.idempotency_key,
+            command_step=step.id, intent_hash=expected, deadline=evidence["execution_deadline"],
+            evidence={"trigger_evidence": evidence},
+        ))
     if step.condition.signal:
         from .entry_signal import market_terms, verify_source
         from .order_target import contract

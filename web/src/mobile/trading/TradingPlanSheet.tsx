@@ -112,7 +112,14 @@ export function PlanSummary({ spec, remaining, showTitle = true }: { spec: Spec;
           {step.condition.signal.multiplier && <div><dt>价格偏移</dt><dd>{step.condition.signal.multiplier} × ATR{step.condition.signal.offset_atr_period??14}{step.condition.signal.reference?.atr && " · "+step.condition.signal.reference.atr}</dd></div>}
           {step.condition.signal.reference?.evidence && <div><dt>参考柱收盘</dt>
             <dd>{displayTime(step.condition.signal.reference.evidence.end)}</dd></div>}
-          <div><dt>执行条件</dt><dd>{step.intent.order_type?.endsWith("_stop") ? "券商触价" :
+          {step.condition.signal.trend_pending_v1 && <>
+            <div><dt>错过处理</dt><dd>{{wait:"等待重新满足",end:"错过即结束",chase:"有限追入"}[step.condition.signal.trend_pending_v1.missed]}
+            {step.condition.signal.trend_pending_v1.missed==="chase" && ` · 最多 ${step.condition.signal.trend_pending_v1.max_chase_r}R · ${step.condition.signal.trend_pending_v1.window_minutes} 分钟`}</dd></div>
+            {step.condition.signal.trend_pending_v1.invalidation && <div><dt>失效</dt><dd>
+              {step.condition.signal.trend_pending_v1.invalidation.timeframe??"盘中"} {step.condition.signal.trend_pending_v1.invalidation.direction==="above"?"≥":"≤"} {step.condition.signal.trend_pending_v1.invalidation.price}</dd></div>}
+            <div><dt>撤换风险</dt><dd>断线、冻结或撤换期间原票仍可能成交，跳空可超出预计风险。</dd></div>
+          </>}
+          <div><dt>执行条件</dt><dd>{step.condition.signal.trend_pending_v1?"滚动挂单 · 券商触价":step.intent.order_type?.endsWith("_stop") ? "券商触价" :
             step.condition.signal.basis && step.condition.signal.basis!=="price" ?
             `收盘${step.condition.signal.direction==="above"?"上穿":"下穿"}后市价执行 · ${step.condition.signal.window_minutes} 分钟内` :
             `收盘${step.condition.signal.direction==="above"?"高于":"低于"} ${step.intent.price} 后市价执行 · ${step.condition.signal.window_minutes} 分钟内 · 最多追入 ${step.condition.signal.max_chase_atr} ATR14`}</dd></div>

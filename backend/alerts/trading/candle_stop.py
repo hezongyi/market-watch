@@ -126,6 +126,13 @@ def forming(db, source, start, end, at, signal_at, sample, *, illustration=False
                     high=str(max(D(bar["high"]), bid)),
                     low=str(min(D(bar["low"]), bid)), observed_at=sample["observed_at"],
                     input_revision=page["input_revision"])
+    if not illustration and getattr(source, "mapping_id", None):
+        from sqlalchemy import select
+
+        from ..storage import Preference, RealtimeMapping
+        target = db.get(RealtimeMapping, source.mapping_id)
+        if target and db.scalar(select(Preference.key).where(Preference.key == "display_capacity:" + target.target_dataset_id)):
+            fail("ANALYSIS_INPUT_PENDING", "实时分钟观测容量已满，等待恢复当前柱覆盖，禁止新增风险")
     if not bar or not bar["display_coverage_complete"] or bar["session_conflict"]:
         fail("ANALYSIS_INPUT_PENDING", "等待当前 K 线从开盘至今的完整观测")
     observations = [o for seg in bar["segments"] for o in seg["provisional_minutes"]]
@@ -319,7 +326,7 @@ def check_distance(policy, payload, rule):
     slip = D(payload.get("max_deviation", 0)) if payload["order_type"] in {"buy", "sell"} else D(0)
     gap = sign * (D(payload["price"]) - D(payload["sl"])) - slip
     minimum = max(
-        D(policy.minimum_distance or 0), D(rule["stop_distance"]), D(rule["freeze_distance"])
+        D(policy.minimum_distance or 0) if policy else D(0), D(rule["stop_distance"]), D(rule["freeze_distance"])
     )
     take = D(payload.get("tp") or 0)
     if take and sign * (take - D(payload["price"])) - slip <= 0:
@@ -393,20 +400,31 @@ def display_stop(db, acct, symbol, side, rule, policy, bound, at):
 def preview_stop(db, acct, q):
     from ..storage import now_ms
 
-    source = binding(db, acct, q.symbol, q.initial_stop_v1)
+    source = binding(db, acct, q.symbol, q.initial_stop_v1 or q.rolling)
     rule = next((r for r in acct.snapshot.get("instruments", []) if r["symbol"] == q.symbol), None)
     if not rule or source.revision_id != q.revision_id:
         return {"pending": True, "message": "请刷新合约和自建行情"}
     try:
         at = now_ms()
-        evidence = display_stop(db, acct, q.symbol, q.side, rule, q.initial_stop_v1, source, at)
+        evidence = (display_stop(db, acct, q.symbol, q.side, rule, q.initial_stop_v1, source, at)
+                    if q.initial_stop_v1 else {"sl": q.fixed_sl})
+        if q.rolling:
+            from . import entry_signal, managed_exit
+            if any(getattr(q.rolling, k) != getattr(source, k) for k in ("revision_id", "composite_id", "calendar")):
+                fail("SOURCE_BINDING_CHANGED", "趋势线与当前账户行情不匹配")
+            bound = q.rolling.model_copy(update=source.model_dump())
+            managed_exit.check_trend_grid(bound.points, D(rule["tick_size"]))
+            bars = managed_exit.candles_covering(db, bound, q.symbol, at, bound.points[0].start)
+            line = entry_signal.rolling_target(db, bound, bars, at, rule)
+            evidence.update(trend=line, estimated_at=at)
+            q = q.model_copy(update={"sizing": q.sizing.model_copy(update={"price": line["price"]})})
         return preview_budget(acct, q, evidence, at)
     except CapabilityError as error:
         return {"pending": True, "message": error.message}
 
 
 def preview_budget(acct, q, evidence, at):
-    """Quote only. Resolve contract and fees here, never accept client SL or tick value."""
+    """Illustration only. Resolve contract, valuation and fees on the server."""
     from .order_target import budget_entry
     from .schemas import Action
 
@@ -418,13 +436,15 @@ def preview_budget(acct, q, evidence, at):
     if any(D(v) <= 0 for v in (params.price, params.lots, params.max_loss_usd,
                                params.max_account_risk_usd, params.max_deviation)):
         return dict(evidence, budget_error="请补齐手数和风险限制")
+    rolling = getattr(q, "rolling", None)
+    kind = "_limit" if rolling and (rolling.direction == "above") != (q.side == "buy") else "_stop"
     intent = Action(action="open", symbol=q.symbol, rule_version=params.rule_version,
-                    order_type=q.side if params.market else q.side + "_stop",
+                    order_type=q.side if params.market else q.side + kind,
                     price=params.price, sl=evidence["sl"], lots=params.lots, tp=params.tp,
                     max_loss_usd=params.max_loss_usd, max_deviation=params.max_deviation,
                     max_spread=params.max_deviation,
                     sizing="risk_budget_usd_v1" if params.dynamic else "fixed_lots_v1")
-    step = SimpleNamespace(id="entry", module="entry", intent=intent,
+    step = SimpleNamespace(id="entry", module="entry", intent=intent, condition=SimpleNamespace(signal=rolling),
                            initial_stop_v1=None if params.legacy_capture_sample else q.initial_stop_v1)
     spec = SimpleNamespace(steps=[], opening_policy=None, group_budget_usd=params.group_budget_usd,
                            max_account_risk_usd=params.max_account_risk_usd)

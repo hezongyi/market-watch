@@ -270,6 +270,9 @@ def tick(db, acct):
         if expire_unsent(db, acct, plan, spec, at) or plan.state == "approved":
             continue
         first = spec.steps[0]
+        if first.condition.signal and first.condition.signal.trend_pending_v1:
+            from .trend_pending import watch_invalidation
+            watch_invalidation(db, preparation, first, at)
         if plan.state == "active" and spec.opening_policy:
             from .opening_execution import finish, update
             opening_cmd = entry_command(db,plan.id,plan.approved_version,first.id)
@@ -307,7 +310,8 @@ def tick(db, acct):
                 record(db, plan, reason="MARKET_CLOSED")
                 continue
         baseline = preparation.value.get("resumed_at") or preparation.value["started_at"]
-        if first.condition.signal and baseline is not None and plan.state == "active":
+        if (first.condition.signal and not first.condition.signal.trend_pending_v1
+                and baseline is not None and plan.state == "active"):
             from .entry_signal import observe
             observe(db, acct, plan, spec, first, baseline, at)
         if first.condition.capture and baseline is not None:
@@ -545,6 +549,9 @@ def tick(db, acct):
                 continue
             if step.condition.signal:
                 if not preparation:
+                    continue
+                if step.condition.signal.trend_pending_v1:
+                    ready.append((step, {"observed_at": at}))
                     continue
                 if step.intent.order_type in {"buy", "sell"}:
                     current = row.evidence.get("frozen_trigger") if row else None
@@ -872,8 +879,17 @@ def tick(db, acct):
             event(db, acct, "management_triggered", {"step_id": step.id}, plan_id=plan.id, command_id=command["id"])
             return
         except CapabilityError as error:
+            if error.code == "TREND_COVERAGE_UNKNOWN" and plan.id in preparations:
+                record(db, plan, reason=error.code)
+                continue
+            if error.code in {"TREND_INVALIDATED", "TREND_MISSED", "TREND_WINDOW_SHORT"}:
+                from .trend_pending import consume
+                consume(db, acct, plan, step, error.code)
+                continue
             if (plan.id in preparations and (step.id == spec.steps[0].id or spec.split_entry and step.module == "entry") and
                     (error.code in WAITABLE | {"PROTECTION_DISTANCE", "ANALYSIS_INPUT_PENDING", "SOURCE_NOT_READY"}
+                    or (step.condition.signal and step.condition.signal.trend_pending_v1
+                        and error.code in {"ENTRY_LEVEL_PASSED", "GROUP_RISK_LIMIT", "SHARE_UNEXECUTABLE", "LOT_STEP", "LOT_REMAINDER"})
                     or (step.initial_stop_v1 and error.code in {"GROUP_RISK_LIMIT","SHARE_UNEXECUTABLE","LOT_STEP","LOT_REMAINDER"}))):
                 record(db, plan, reason=error.code)
                 continue
@@ -919,7 +935,14 @@ def tick(db, acct):
             if error.code == "ENTRY_LEVEL_PASSED":
                 from .pending_entry import _state
                 _state(db, plan, step, {"status": "needs_review", "reason": error.code})
-            plan.state = "stopped"
+            if (step.condition.signal and step.intent.action == "open"
+                    and error.code in {"SOURCE_BINDING_CHANGED", "DRAWING_BINDING_CHANGED"}):
+                from .pending_entry import _state
+                _state(db, plan, step, dict(status="needs_review", reason=error.code,
+                                            input_reason=error.message, input_waiting=error.code))
+                plan.state = "paused_entries"
+            else:
+                plan.state = "stopped"
             event(db, acct, "management_blocked", error.result(), plan_id=plan.id)
             continue
 

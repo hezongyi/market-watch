@@ -101,7 +101,7 @@ def periods(db, source, start, end):
 def next_close(db, step, at, cutoff):
     source = step.condition.signal or step.condition.capture
     if not source or (step.condition.capture and source.trigger != "close") or (
-            step.condition.signal and step.intent.order_type.endswith("_stop")):
+            step.condition.signal and step.intent.order_type not in {"buy", "sell"}):
         return None
     next_bar = next(periods(db, source, at, max(at + 14 * 86400000, min(cutoff, at + 366 * 86400000))), None)
     if not next_bar or next_bar[1] >= cutoff:
@@ -199,6 +199,24 @@ def trend_threshold(db, source, bar, line, at):
     return value
 
 
+def rolling_target(db, source, bars, at, rule):
+    """Project exactly one trading bar beyond the last confirmed observation."""
+    from .managed_exit import trend_price, trend_window
+
+    rows, _ = trend_window(db, source, bars, source.points, at)
+    level = trend_price(rows, source.points, project_next=True)
+    if level is None or level <= 0:
+        fail("DRAWING_BINDING_CHANGED", "当前趋势线投影须大于零")
+    bar = rows[-1]
+    require_close_tail(db, source, {"bar": bar})
+    raw = trend_threshold(db, source, bar, level, at)
+    target = price(raw, rule, up=source.direction == "above")
+    if Decimal(target) <= 0:
+        fail("PRICE_STEP", "挂单目标必须为正")
+    return dict(price=target, line=format(level, "f"), offset=format(raw - level, "f"),
+                reference_end=bar["end"], revision_id=source.revision_id)
+
+
 def trend_cross(db, source, symbol, end, at, rule):
     from .managed_exit import candles_covering, trend_price, trend_window
 
@@ -267,6 +285,9 @@ def bind(db, acct, step, body, at, plan_id=None):
         from .managed_exit import candles_covering, check_latest_period, trend_window
 
         bars = candles_covering(db, source, symbol, at, source.points[0].start)
+        if source.trend_pending_v1:
+            body["intent"]["price"] = rolling_target(db, source, bars, at, contract(acct, step.intent))["price"]
+            return
         rows, level = trend_window(db, source, bars, source.points, at, drawing=True)
         check_latest_period(db, source, rows[-1], at)
         level = trend_threshold(db, source, rows[-1], level, at)
@@ -300,6 +321,42 @@ def bind(db, acct, step, body, at, plan_id=None):
                                           atr=atr, multiplier=source.multiplier)
 
 
+def require_close_tail(db, source, sample):
+    """A sparse candle can be closed while its last tradable M1 is still in flight."""
+    from ..composite_series import read_window
+    from .managed_exit import scheduled_bars
+    bar = sample["bar"]
+    if bar.get("complete"):
+        return
+    minute = source.model_copy(update={"timeframe": "M1"})
+    last = next(iter(reversed(list(scheduled_bars(db, minute, bar["start"], bar["end"])))), None)
+    if not last:
+        fail("ANALYSIS_INPUT_PENDING", "等待尾分钟日历确认")
+    try:
+        page = read_window(db, source.composite_id, "M1", *last,
+                           revision_id=source.revision_id,
+                           input_revision=bar.get("input_revision", sample.get("input_revision")))
+    except ValueError:
+        fail("ANALYSIS_INPUT_PENDING", "等待尾分钟行情版本确认")
+    if not any(b["complete"] and not b.get("session_conflict") and
+               (b["start"], b["end"]) == last for b in page["bars"]):
+        fail("ANALYSIS_INPUT_PENDING", "等待收盘尾分钟确认")
+
+
+def history_changed(db, source, signal, check):
+    if not getattr(source, "points", None) or "input_revision" not in signal:
+        return check["history_revision"] != signal["history_revision"]
+    if check["input_revision"] == signal["input_revision"]:
+        return (check["history_revision"] != signal["history_revision"]
+                or check["algorithm"] != signal["algorithm"])
+    from .quality_watch import changed_before
+    return (check["revision_id"] != signal["revision_id"]
+            or check["history_version_id"] != source.history_version_id
+            or check["algorithm"] != signal["algorithm"]
+            or changed_before(db, source, signal["input_revision"], check["input_revision"],
+                              signal["observed_at"]))
+
+
 def observe(db, acct, plan, spec, step, started, at):
     from sqlalchemy import select
 
@@ -309,7 +366,7 @@ def observe(db, acct, plan, spec, step, started, at):
     from .pending_entry import _state
     from .service import event
 
-    if step.intent.order_type.endswith("_stop") or db.scalar(select(m.Command.id).where(
+    if step.intent.order_type not in {"buy", "sell"} or db.scalar(select(m.Command.id).where(
             m.Command.plan_id == plan.id, m.Command.version == plan.approved_version,
             m.Command.step_id == step.id)):
         return
@@ -333,6 +390,8 @@ def observe(db, acct, plan, spec, step, started, at):
                 sample = candle_capture_bar(db, source, left, at=at)
                 if sample["bar"]["end"] != end:
                     fail("ANALYSIS_INPUT_PENDING", "等待正确周期收盘")
+                if source.points:
+                    require_close_tail(db, source, sample)
                 level, cross = step.intent.price, {}
                 if source.basis != "price":
                     if source.points:
@@ -341,6 +400,8 @@ def observe(db, acct, plan, spec, step, started, at):
                             db, source, step.intent.symbol, end, at, contract(acct, step.intent))
                     else:
                         prior, current, baseline, level = curve(db, source, step.intent.symbol, end)
+                    if source.points:
+                        require_close_tail(db, source, {**sample, "bar": prior})
                     if baseline is None or current["start"] != left or current["close"] != sample["bar"]["close"]:
                         fail("ANALYSIS_INPUT_PENDING", "等待一致的穿越前值")
                     cross = {"previous": str(prior["close"]), "prior_level": str(baseline)}
@@ -355,15 +416,23 @@ def observe(db, acct, plan, spec, step, started, at):
                                   evaluated_level=str(level), evaluated_at=at)
                 if signal:
                     signal.update(revision_id=source.revision_id, history_revision=sample["history_revision"], **cross)
+                    if source.points:
+                        signal.update(input_revision=sample["input_revision"], algorithm=sample["algorithm"])
                     break
         except CapabilityError as error:
             # A missing close cannot authorize a trade. Once its window expires,
             # advance to the next independent crossing and keep the skipped close visible.
-            if end is not None and source.points and error.code == "ANALYSIS_INPUT_PENDING" and at >= end + source.window_minutes * 60000:
+            deadline = min(spec.entry_deadline, end + source.window_minutes * 60000) if end else None
+            if deadline and source.points:
+                from .market_decisions import record
+                record(db, acct, plan, step, source, at, end, deadline,
+                       "missed" if at >= deadline else "waiting",
+                       dict(code=error.code, reason=error.message))
+            if deadline and source.points and error.code == "ANALYSIS_INPUT_PENDING" and at >= deadline:
                 evaluation.update(skipped_close=end, skipped_reason=error.message)
                 cursor = end
             _state(db, plan, step, {**evaluation, "cursor": cursor, "input_waiting": error.code,
-                                    "input_reason": error.message, "next_check": at + 5000})
+                                    "input_reason": error.message, "next_check": min(at + 5000, deadline) if deadline and deadline > at else at + 5000})
             return
         from .candle_capture import capture_period
         _state(db, plan, step, {**evaluation, "cursor": cursor, "input_waiting": None, "input_reason": None, "frozen_trigger": signal,
@@ -380,7 +449,8 @@ def observe(db, acct, plan, spec, step, started, at):
         if source.quality:
             _state(db,plan,step,dict(quality_reason="ENTRY_WINDOW_MISSED",quality_review=False,next_check=None,checked_at=at))
         plan.state = "expired"
-        event(db, acct, "plan_expired", {"reason": "ENTRY_WINDOW_MISSED"}, plan_id=plan.id,
+        event(db, acct, "plan_expired", {"reason": "ENTRY_WINDOW_MISSED",
+              "message": evidence.get("input_reason"), "deadline": signal["execution_deadline"]}, plan_id=plan.id,
               key=f"signal-expired:{plan.id}:{plan.approved_version}")
 
 
@@ -454,7 +524,7 @@ def verify_source(db, acct, step, at, signal=None):
             from .managed_exit import confirmed_observation
             if not confirmed_observation(check["bar"], at) or check["bar"]["end"] != signal["observed_at"]:
                 fail("SOURCE_BINDING_CHANGED", "触发柱已失去确认")
-        if (check["history_revision"] != signal["history_revision"] or Decimal(check["atr"]) != Decimal(signal["atr14"])
+        if (history_changed(db, source, signal, check) or Decimal(check["atr"]) != Decimal(signal["atr14"])
                 or Decimal(str(check["bar"]["close"])) != Decimal(signal["close"])):
             fail("SOURCE_BINDING_CHANGED", "已确认信号依据发生变化")
     return {"source_bid": bid, "broker_bid": quote["bid"], "observed_at": sample["observed_at"]}
@@ -657,6 +727,10 @@ def summary(spec):
         else:
             level = "趋势线" if basis == "trend" else "SMA20"
             trigger = "收盘上穿" if above else "收盘下穿"
+    elif signal and signal.get("trend_pending_v1"):
+        above = signal["direction"] == "above"
+        level = "趋势线"
+        trigger = "滚动挂单 " + kind.replace("_", " ").title()
     elif kind in {"buy_limit", "buy_stop", "sell_limit", "sell_stop"}:
         level = intent["price"]
         trigger = {"buy_limit": "Buy Limit", "buy_stop": "Buy Stop", "sell_limit": "Sell Limit", "sell_stop": "Sell Stop"}[kind]
@@ -667,6 +741,12 @@ def summary(spec):
         level += (" + " if above else " − ") + f"{signal['multiplier']} × ATR{signal.get('offset_atr_period') or 14}"
     elif signal and signal.get("multiplier") and signal.get("offset_atr_period"):
         level += f"（{signal['multiplier']} × ATR{signal.get('offset_atr_period') or 14}）"
+    if rolling := (signal or {}).get("trend_pending_v1"):
+        action += " · " + {"wait": "等待重新满足", "end": "错过即结束",
+                         "chase": f"最多追入 {rolling.get('max_chase_r')}R，{rolling.get('window_minutes')} 分钟"}[rolling["missed"]]
+        if invalid := rolling.get("invalidation"):
+            when = "盘中" if invalid["confirmation"] == "touch" else invalid["timeframe"] + " 收盘"
+            action += f" · {when}{'≥' if invalid['direction'] == 'above' else '≤'}{invalid['price']} 失效"
     quality = source.get("quality")
     return dict(**({"quality":quality} if quality else {}),basis=basis, side=side, symbol=intent["symbol"], timeframe=frame,
                 trigger="close" if close else "intrabar", deadline=spec.get("entry_deadline"),

@@ -11,6 +11,8 @@ import type { EntryPreview } from "./entryPreview";
 import type { ExitLinePoint } from "./trading";
 
 type Props = {
+  broker?:{price:string;sl:string}|null;
+  execution?:{side:string;price:number};
   bars?: PlanBar[];
   previous?: PlanBar[];
   ruleFrame: string;
@@ -36,14 +38,17 @@ type Props = {
   pick?: () => void;
 };
 
-function Plot({ bars, highlight, preview, points, stopFrame, large = false }: Props & { large?: boolean; highlight?: number }) {
+function Plot({ bars, broker, execution, highlight, preview, points, stopFrame, large = false }: Props & { large?: boolean; highlight?: number }) {
   const { colors } = usePalette();
   if (!bars?.length) return null;
   const rows = bars.slice(-36);
   const first = bars.length - rows.length;
   const { entry, stop, take, digits } = preview;
   const levels = [
-    { price: entry, label: points ? "参考" : "入场", color: "var(--accent)" },
+    ...(broker?[{price:Number(broker.price),label:"已挂",color:"var(--up)"},
+      {price:Number(broker.sl),label:"原损",color:"var(--down)"}]:[]),
+    ...(execution?[{price:execution.price,label:execution.side,color:"var(--accent)"}]:[]),
+    { price: entry, label: execution?"目标":points ? "参考" : "入场", color: "var(--accent)" },
     { price: stop, label: "止损", color: "var(--down)" },
     { price: take, label: "止盈", color: "var(--up)" },
   ]

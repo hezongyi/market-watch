@@ -15,6 +15,12 @@ def module_of(step):
 
 def entry_shape(condition):
     if condition.signal:
+        if condition.signal.trend_pending_v1:
+            shape = condition.signal.model_dump(include={
+                "basis", "direction", "timeframe", "multiplier", "offset_atr_period"
+            }, exclude_none=True)
+            shape["trend_pending_v1"] = {"missed": "wait"}
+            return shape
         return condition.signal.model_dump(include={
             "basis", "direction", "timeframe", "multiplier", "offset_atr_period", "max_chase_atr", "window_minutes"
         }, exclude_none=True)

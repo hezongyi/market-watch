@@ -15,6 +15,7 @@ const instrument = {symbol: 'EURUSD', version: 'v1', lot_min: '0.01', lot_step: 
   lot_max: '100', tick_size: '0.000010000', tick_value: '1', stop_distance: '0.00010',
   freeze_distance: '0.00010', margin_per_lot: '100', trade_allowed: true};
 const account = {
+  ...(process.env.MOBILE_ROLLING?{trend_pending:{format:10,required:11,current:true,missing:{}}}:{}),
   id: 'demo-entry', enabled: true, display_login: '71028456',
   identity: {broker: 'Synthetic Demo', server: 'isolated-demo', login: '••••456', environment: 'demo', currency: 'USD'},
   direct_entry: {enabled: true, risk_usd: '10', account_risk_usd: '50', daily_limit: 2, used: 0, remaining: 2},
@@ -506,6 +507,23 @@ const server = http.createServer(async (req, res) => {
       const primary=line.locator('.trend-primary');
       await newRulePlan();
       await entryMode('趋势线').click();
+      if(process.env.MOBILE_ROLLING){
+        const trigger=editor.getByRole('button',{name:'滚动挂单',exact:true});
+        await expect(trigger).toHaveAttribute('aria-pressed','true');
+        await expect(editor.getByText(/当前值守版本仅支持保存草稿/)).toBeVisible();
+        for (const width of [320,375,412]) {
+          for (const theme of ['dark','light']) {
+            await changeTheme(width,theme,16);
+            assert(await editor.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+            await shot('rolling-'+width+'-'+theme);
+          }
+        }
+        await editor.getByRole('button',{name:'收盘确认',exact:true}).click();
+        await expect(trigger).toHaveAttribute('aria-pressed','false');
+        await trigger.click();
+        await expect(trigger).toHaveAttribute('aria-pressed','true');
+        return;
+      }
       await editor.getByRole('button',{name:'放大价格预览'}).click();
       await dialog().getByRole('button',{name:'编辑锚点'}).click();
       await ready();

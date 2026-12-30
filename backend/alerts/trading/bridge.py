@@ -46,7 +46,10 @@ def sync(db, acct, generation, snapshot, *, sessions=None):
         fail("SNAPSHOT_SEQUENCE", "Snapshot is old or repeated")
     if not 0 <= now_ms() - snapshot.captured_at <= 15_000:
         fail("SNAPSHOT_STALE", "Snapshot capture time must be recent UTC")
+    from .workflow_actions import WORKFLOW_FORMAT
     incoming = snapshot.model_dump(mode="json", exclude_none=False)
+    # Server-owned stamp: clients cannot declare the gateway's reader version.
+    incoming["gateway_workflow"] = WORKFLOW_FORMAT
     from . import broker_sessions
     broker_sessions.sync(db, acct, incoming, sessions)
     broker_sessions.carry_halts(acct,incoming)
@@ -190,6 +193,11 @@ def recheck_entry(db, acct, cmd, rev):
     spec = PlanSpec.model_validate(rev.spec)
     from .entry_preparation import check_stop_account
     check_stop_account(acct, spec, admission=False)
+    if (spec.steps and spec.steps[0].condition.signal and spec.steps[0].condition.signal.trend_pending_v1
+            and cmd.payload["action"] == "modify" and cmd.payload.get("price")):
+        from .candle_pending import recheck_modify
+        recheck_modify(db, acct, cmd, spec, now_ms())
+        return
     if spec.schema_version == 2:
         from .scale_engine import dispatch as dispatch_scale
         if dispatch_scale(db,acct,cmd,spec):
@@ -200,6 +208,17 @@ def recheck_entry(db, acct, cmd, rev):
         if any(s.module == "add" and s.id == cmd.step_id for s in spec.steps):
             return
     at = now_ms()
+    if (spec.steps and spec.steps[0].condition.signal and spec.steps[0].condition.signal.trend_pending_v1
+            and cmd.payload["action"] == "open"):
+        from .order_target import logical_entry
+        from .trend_pending import recheck
+        if not logical_entry(db, rev, cmd):
+            fail("RECONCILIATION_REQUIRED", "趋势线委托与当前入场记录不一致")
+        plan = db.get(m.Plan, cmd.plan_id)
+        recheck(db, acct, plan, spec, cmd, at)
+        if spec.steps[0].initial_stop_v1:
+            check_dispatch(db, acct, plan, cmd, spec)
+        return
     if spec.opening_policy and cmd.step_id == spec.steps[0].id:
         from .entry_preparation import prepared
         from .opening_execution import adjust_dispatch
@@ -297,6 +316,9 @@ def _checked_command(db, acct, plan, rev, registered):
     first = (rev.spec.get("steps") or [{}])[0]
     if not (first.get("initial_stop_v1") and registered.payload["action"] == "open"
             and logical_entry(db, rev, registered)):
+        recheck_entry(db, acct, registered, rev)
+        return registered
+    if ((first.get("condition") or {}).get("signal") or {}).get("trend_pending_v1"):
         recheck_entry(db, acct, registered, rev)
         return registered
     if registered.generation is not None or registered.state != "accepted":
@@ -409,8 +431,8 @@ def dispatch(db, acct, generation):
             else:
                 from .positions import require_unclaimed
                 require_unclaimed(db,acct,cmd.payload["ticket"],plan.id)
-        if not all(acct.snapshot.get(flag) for flag in
-                   ("ticket_identity_v1", "file_ticket_identity_v1", "pending_fill_identity_v1")):
+        from .pending_capabilities import ticket_identity
+        if not ticket_identity(acct.snapshot):
             # Do not consume a queued protection or cancellation during a rolling upgrade.
             if not adds_risk(cmd.payload):
                 return None
@@ -436,6 +458,23 @@ def dispatch(db, acct, generation):
                 event(db, acct, "protection_waiting", {"reason": error.code, "step_id": proof["parent_step"],
                       "ticket": cmd.payload["ticket"]}, command_id=cmd.id, plan_id=cmd.plan_id,
                       key=f"guard-wait:{cmd.id}:{error.code}")
+            return None
+        if preparation and error.code in {"TREND_INVALIDATED", "TREND_MISSED"} and cmd.payload["action"] == "modify":
+            preparation.value = {**preparation.value, "rolling_terminal": error.code}
+            cmd.state, cmd.result, cmd.updated_at = "expired", error.result(), now_ms()
+            return None
+        if (preparation and error.code in {"TREND_INVALIDATED", "TREND_MISSED", "TREND_WINDOW_SHORT"}
+                and cmd.payload["action"] == "open" and cmd.generation is None):
+            from .schemas import PlanSpec
+            from .trend_pending import consume
+            cmd.state, cmd.result, cmd.updated_at = "expired", error.result(), now_ms()
+            consume(db, acct, plan, PlanSpec.model_validate(rev.spec).steps[0], error.code)
+            return None
+        if (preparation and error.code in {"ENTRY_LEVEL_PASSED", "TREND_COVERAGE_UNKNOWN"} and cmd.generation is None
+                and cmd.payload["action"] == "open" and
+                ((rev.spec["steps"][0].get("condition") or {}).get("signal") or {}).get("trend_pending_v1")):
+            cmd.state, cmd.result, cmd.updated_at = "expired", {"code": "CAPTURE_REQUOTE"}, now_ms()
+            event(db, acct, "command_expired", error.result(), command_id=cmd.id, plan_id=cmd.plan_id)
             return None
         if preparation and error.code == "OPENING_ENDED":
             from .opening_execution import finish
@@ -498,6 +537,11 @@ def dispatch(db, acct, generation):
               "lots":cmd.payload["lots"],"order_type":cmd.payload["order_type"],"price":cmd.payload["price"],
               "worst_risk":preparation.value.get("opening_budget",{}).get("worst_risk")},
               plan_id=plan.id, command_id=cmd.id)
+    if preparation and cmd.payload.get("pending_until") and preparation.value.get("rolling_path"):
+        preparation.value = {**preparation.value, "rolling_path": {}}
+    if rolling_guard := getattr(cmd, "rolling_guard", None):
+        guard = rolling_guard
+        event(db, acct, "trend_chase_dispatch", guard, plan_id=plan.id, command_id=cmd.id)
     cmd.state, cmd.generation, cmd.updated_at = "dispatched", generation, dispatched_at
     from .commands import stop_record
     audit = stop_record(getattr(cmd, "stop_calculation", None) or {}, cmd.payload, None)
@@ -585,6 +629,7 @@ def receipt(db, acct, generation, body):
             run = db.scalar(select(m.RuleRun).where(m.RuleRun.command_id == cmd.id))
             expected = run.evidence.get("expected_modification") if run else None
             if expected and (fact.ticket != expected["ticket"] or fact.status != expected["status"]
+                    or (cmd.payload.get("expected_expiration") and fact.expiration != cmd.payload["expected_expiration"])
                     or any(Decimal(getattr(fact, key)) != Decimal(expected[key])
                            for key in ("lots", "open_price", "sl", "tp"))):
                 cmd.state, cmd.updated_at = "unknown", now_ms()
@@ -610,7 +655,8 @@ def receipt(db, acct, generation, body):
                 and fact.order_type==cmd.payload["order_type"].split("_")[0]
                 and pending_fill_matches(fact.model_dump(),cmd.id)
                 and (origin := db.get(m.Revision,(cmd.plan_id,cmd.version)))
-                and (origin.spec.get("opening_policy_v3") or origin.spec.get("opening_policy_v2") or origin.spec["steps"][0].get("initial_stop_v1")))
+                and (origin.spec.get("opening_policy_v3") or origin.spec.get("opening_policy_v2") or origin.spec["steps"][0].get("initial_stop_v1")
+                     or ((origin.spec["steps"][0].get("condition") or {}).get("signal") or {}).get("trend_pending_v1")))
             if (fact.order_type != cmd.payload["order_type"] and not immediate_fill) or D(fact.lots) != D(cmd.payload["lots"]):
                 violations.append("opening_quantity_or_direction_changed")
             if D(fact.sl) <= 0:

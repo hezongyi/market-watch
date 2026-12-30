@@ -24,6 +24,9 @@ def bindings(spec):
             binding = condition.get(name)
             if binding and binding.get("revision_id"):
                 yield binding
+                invalidation = (binding.get("trend_pending_v1") or {}).get("invalidation")
+                if invalidation:
+                    yield {**binding, "timeframe": invalidation.get("timeframe", "M1")}
 
 
 @dataclass(frozen=True)

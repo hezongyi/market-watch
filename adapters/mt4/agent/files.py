@@ -56,6 +56,7 @@ class FileTerminal:
             raise ValueError("MT4 terminal identity mismatch")
         if snap.get("opening_tapes"):
             snap["opening_agent_v2"] = True
+        snap["agent_build"] = "rolling-2"
         snap["file_ticket_identity_v1"] = True
         return snap
 
@@ -89,6 +90,11 @@ class FileTerminal:
             if not snap.get("ticket_identity_v1") or not order.get("open_time"):
                 raise PreconditionChanged("Terminal upgrade required for ticket identity")
             fields.extend([order["open_time"], order["order_type"]])
+            if expected := action.get("expected_expiration"):
+                if (not snap.get("pending_modify_expiry_v1") or action["action"] != "modify"
+                        or order["status"] != "pending" or order.get("expiration") != expected):
+                    raise PreconditionChanged("Pending expiry or terminal capability changed")
+                fields.append(expected)
         elif action.get("pending_until"):
             capability = "pending_expiry_v1" if action["order_type"] == "sell_stop" else "split_pending_expiry_v1"
             if not snap.get(capability) or not snap.get("pending_expiry_receipt_v1"):
