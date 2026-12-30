@@ -92,6 +92,7 @@ export type Workflow = {
   quality?:{reason:string;message:string;requires_review:boolean;checked_at?:number|null;next_check?:number|null;bar_start?:number|null;repair?:string|null};
   actions?:{action:string;available:boolean;reason:string;resolution:string;target:string}[];
   control_seq:number;controls_enabled:boolean;entry_cancelled:boolean;add_control?:string;add_rules?:Record<string,string>;phase:string; group:"processing"|"watching"|"ended"; primary_action:string; running:boolean;
+  watch_gap?:{id:string;since:number;reason:string;recovered_at?:number}|null;
   as_of:number; last_checked_at?:number|null; ended_at:number|null; reason_code:string; positions:number; remaining:string|null;
   protected:number|null; pending:number; in_flight:string[]; candidate_version:number|null;
   next:{rule_id?:string;step_id?:string;lots?:string;fraction?:string;deadline?:number;module?:string;trigger_price?:string|null;reference?:string;sl_policy?:string;reason?:string;condition:NonNullable<Step["condition"]>;action:string;
@@ -448,7 +449,7 @@ export const trading = {
   submit: (account_id: string, p: Plan, step_id: string, key: string) => api<Command>("/trading/commands", { account_id, plan_id: p.id, version: p.approved_version || p.version, step_id, idempotency_key: key }),
   workflowControl:(account_id:string,p:Plan,control:string,idempotency_key:string,rule_id?:string)=>planWrite("/trading/control",{
     account_id,plan_id:p.id,version:p.version,approved_version:p.approved_version,control_seq:p.workflow?.control_seq,
-    control,rule_id,idempotency_key}),
+    control,rule_id,...(control==="review_gap"?{gap_id:p.workflow?.watch_gap?.id}:{}),idempotency_key}),
   control: (account_id: string, p: Plan, control: string, key: string, archive_reason?: "reviewed" | "voided") => planWrite("/trading/control", {
     account_id, plan_id: p.id, version: control === "archive" ? p.approved_version ?? p.version : p.approved_version,
     control_seq:control==="archive"?undefined:p.workflow?.control_seq,control, archive_reason, idempotency_key: key }),

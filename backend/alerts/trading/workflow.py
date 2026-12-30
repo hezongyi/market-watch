@@ -7,7 +7,7 @@ from sqlalchemy import any_, select
 
 from ..storage import Preference, now_ms
 from . import models as m
-from .domain import ACTIVE, FRESH_MS, digest, fail
+from .domain import ACTIVE, FRESH_MS, blockers, digest, fail
 from .entry_signal import summary
 from .plan_outcome import outcome_code, withdrawal_reason
 
@@ -29,7 +29,7 @@ def has_management(spec):
                for step in spec.get("steps", []))
 
 
-def classify(plan, spec, states, facts, owned, pending, conflict):
+def classify(plan, spec, states, facts, owned, pending, conflict, *, verified=False):
     """Highest-priority user decision wins. Background work may still be running."""
     state = plan.state
     if "unknown" in states:
@@ -43,8 +43,6 @@ def classify(plan, spec, states, facts, owned, pending, conflict):
         )
     if conflict or (state in END and (active or pending or owned)):
         return "processing", "reconcile", "reconcile"
-    if state in END:
-        return "ended", state, "review_result"
     if (
         state == "paused_entries"
         and not (active or pending or owned)
@@ -67,18 +65,29 @@ def classify(plan, spec, states, facts, owned, pending, conflict):
         or f.get("exit_interrupted")
         or f.get("portion_blocked")
         or f.get("window_missed")
-        or f.get("reason") == "REFERENCE_CLOSED"
+        or f.get("interrupted")
+        or f.get("reason") in ("REFERENCE_CLOSED", "EXIT_WINDOW_MISSED", "ENTRY_WINDOW_MISSED")
         for f in facts
     ):
         return "processing", "reconcile", "reconcile"
-    if active:
+    if any(f.get("quality_review") for f in facts):
+        return "processing", "quality_review", "track"
+    if state in END:
+        if state == "completed" and verified and plan.approved_version and not set(states) & {"rejected", "expired"}:
+            return "ended", state, "review_result"
+        return "processing", state, "review_result"
+    if state == "paused_entries":
+        return "processing", "paused", "reconcile" if pending else "resume"
+    if state == "active" and ("expired" in states or "rejected" in states):
+        if owned or pending or active or "expired" in states:
+            return "processing", "reconcile", "reconcile"
+        return "processing", "rejected", "review"
+    if active and state == "active" and plan.approved_version:
         return (
             "watching",
             "queued" if all(s not in ("executing", "dispatched") for s in states) else "receipt",
             "track",
         )
-    if state=="active" and not (owned or pending) and any(f.get("quality_review") for f in facts):
-        return "processing","quality_review","track"
     if state == "stopped":
         if "rejected" in states and not (owned or pending):
             return "processing", "rejected", "review"
@@ -91,19 +100,15 @@ def classify(plan, spec, states, facts, owned, pending, conflict):
         return "processing", "review", "review"
     if state == "approved":
         return "processing", "start", "activate"
-    if state == "paused_entries" and not owned:
-        return "processing", "paused", "reconcile" if pending else "resume"
+    if state != "active" or not plan.approved_version:
+        return "processing", "reconcile", "reconcile"
     if pending:
         return "watching", "pending", "track"
     if owned:
         if has_management(spec):
             return "watching", "managed", "track"
         return "processing", "unmanaged", "adjust"
-    if "rejected" in states:
-        return "processing", "rejected", "review"
-    if state in ("active", "expiring"):
-        return "watching", "observing", "track"
-    return "processing", "reconcile", "reconcile"
+    return "watching", "observing", "track"
 
 
 def risk_view(acct, at, fresh, spec, positions, pending):
@@ -231,7 +236,9 @@ def decisions(w, row, spec, prep, enabled):
         execution = ("unresolved", "reconcile")
     primary = w["primary_action"]
     offer(primary, *(execution if primary in ("activate", "resume") else ()))
-    if w["group"] == "ended":
+    if phase == "gap_review":
+        offer("review_gap")
+    if primary == "review_result":
         offer("archive")
         return actions
     if not approved:
@@ -285,7 +292,26 @@ def mcp_view(data):
     return data
 
 
-def read(db, acct, only=None):
+def interruption(acct, at, spec, data, runtime, started):
+    if failures := blockers(acct, at):
+        return failures[0]
+    if acct.snapshot.get("reconcile_next_snapshot"):
+        return "SNAPSHOT_STALE"
+    if runtime:
+        return runtime
+    checked = data.get("last_checked_at") or started
+    if checked and at - checked >= FRESH_MS:
+        return "CHECK_PENDING"
+    if spec.get("expires_at") and at >= spec["expires_at"]:
+        return "MANAGEMENT_DUE"
+    reason = data.get("reason")
+    if reason and reason not in {"MARKET_CLOSED", "OPENING_WAIT", "SPREAD_LIMIT", "PENDING_DISTANCE", "DEPENDENCY_PENDING"}:
+        return reason
+
+
+def read(db, acct, only=None, *, sample=None):
+    from . import supervision
+    from .references import bindings
     from .service import command_view
 
     query = select(m.Plan.id, m.Plan.version, m.Plan.approved_version, m.Plan.state).where(
@@ -318,7 +344,8 @@ def read(db, acct, only=None):
     revs = {
         (r.plan_id, r.version): r
         for r in db.execute(
-            select(m.Revision.plan_id, m.Revision.version, m.Revision.spec, m.Revision.digest)
+            select(m.Revision.plan_id, m.Revision.version, m.Revision.spec, m.Revision.digest,
+                   m.Revision.approved_at, m.Revision.created_at)
             .join(m.Plan, m.Plan.id == m.Revision.plan_id)
             .where(
                 m.Revision.account_id == acct.id,
@@ -348,6 +375,7 @@ def read(db, acct, only=None):
         if f.version == plans[f.plan_id].approved_version:
             facts[f.plan_id][f.step_id] = f.evidence
     owned = defaultdict(list)
+    uncertain = set()
     for pid, pos in db.execute(
         select(m.Assignment.plan_id, m.Position)
         .join(m.Position, m.Position.id == m.Assignment.position_id)
@@ -356,11 +384,15 @@ def read(db, acct, only=None):
             m.Position.account_id == acct.id,
             within(m.Assignment.plan_id, ids),
             m.Assignment.ended_at.is_(None),
-            m.Position.status == "open",
+            m.Position.status != "closed",
         )
     ):
         owned[pid].append(pos)
+        if pos.status != "open":
+            uncertain.add(pid)
     ended = {}
+    verified = {}
+    settlement_tickets = {}
     outcomes = {}
     withdrawals = {}
     results = {}
@@ -379,6 +411,14 @@ def read(db, acct, only=None):
             transfers[pid].append(payload or {})
         elif kind == "management_released":
             releases[pid].extend((payload or {}).get("items") or [])
+        approved_revision = revs.get((pid, plans[pid].approved_version))
+        if approved_revision and approved_revision.approved_at and seen < approved_revision.approved_at:
+            continue
+        settlement_tickets[pid] = (payload or {}).get("ticket")
+        verified[pid] = kind == "plan_completed" and bool(
+            (payload or {}).get("ticket") or (payload or {}).get("reason") == "POSITION_CLOSED"
+            or ((payload or {}).get("reason") == "verified_flat" and payload.get("positions"))
+        )
         if kind != "plan_stopped":
             results[pid] = outcome_code(kind, payload or {})
             if results[pid] == "withdrawn":
@@ -397,7 +437,8 @@ def read(db, acct, only=None):
         if p.approved_version
     ]
     issue_key = "oms.issues." + acct.id
-    keys.append(issue_key)
+    gap_key = "oms.watch_gaps." + acct.id
+    keys.extend([issue_key, gap_key])
     prefs = dict(
         db.execute(
             select(Preference.key, Preference.value).where(within(Preference.key, keys))
@@ -406,7 +447,8 @@ def read(db, acct, only=None):
     issues = {i["plan"]: i["id"] for i in prefs.get(issue_key, {}).values() if i.get("notice")}
     snap = acct.snapshot or {}
     orders = {o["ticket"]: o for o in snap.get("orders", [])}
-    at = now_ms()
+    health = {}
+    at = sample if sample is not None else now_ms()
     fresh = bool(
         snap.get("complete")
         and not snap.get("reconcile_next_snapshot")
@@ -422,7 +464,7 @@ def read(db, acct, only=None):
         states = [c.state for c in current]
         tickets = {
             ((c.result or {}).get("order") or {}).get("ticket")
-            for c in current
+            for c in cmds
             if c.payload.get("action") == "open"
         }
         pending = [
@@ -437,9 +479,12 @@ def read(db, acct, only=None):
             and fresh
             and (
                 protected != len(positions)
+                or any(orders.get(pos.ticket, {}).get("status") != "position"
+                       or Decimal(orders[pos.ticket]["lots"]) != Decimal(pos.remaining_lots) for pos in positions)
                 or any(pos.ticket in (snap.get("protection_conflicts") or {}) for pos in positions)
             )
         )
+        conflict |= pid in uncertain or (p.state == "completed" and (settlement_tickets.get(pid) in orders or bool(tickets.intersection(orders))))
         control = controls.get(pid)
         flags = control.facts if control else {}
         discarded = flags.get("withdrawn") == p.version
@@ -456,11 +501,28 @@ def read(db, acct, only=None):
         else:
             visible = p
         group, phase, action = classify(
-            visible, spec, states, facts[pid].values(), positions, pending, conflict
+            visible, spec, states, facts[pid].values(), positions, pending, conflict, verified=verified.get(pid, False)
         )
         if phase == "expired" and pid in outcomes:
             phase = outcomes[pid]
         data = prefs.get(f"supervision:{pid}:{p.approved_version}", {})
+        gap = prefs.get(gap_key, {}).get(pid)
+        if gap and (gap["id"] == flags.get("reviewed_gap") or gap["version"] != p.approved_version):
+            gap = None
+        interruption_reason = None
+        if p.state == "active" and approved:
+            sources = tuple(sorted((b["composite_id"], b["revision_id"]) for b in bindings(spec)))
+            if sources not in health:
+                health[sources] = supervision.unavailable(db, spec, acct.id)
+            interruption_reason = interruption(acct, at, spec, data, health[sources],
+                                               approved.approved_at or approved.created_at)
+            if phase == "observing" and spec.get("entry_deadline") and at >= spec["entry_deadline"]:
+                interruption_reason = "ENTRY_DEADLINE"
+            if interruption_reason and group == "watching":
+                group, phase, action = "processing", "interrupted", "track"
+        if gap and group in ("watching", "ended"):
+            group, phase, action = "processing", "gap_review", "track"
+        terminal = p.state in END
         prep = prefs.get(f"entry-preparation:{pid}:{p.approved_version}")
         running = p.state in ("active", "expiring") or (
             p.state == "paused_entries" and bool(positions)
@@ -474,7 +536,7 @@ def read(db, acct, only=None):
         ]
         from .quality_watch import describe
         quality = None
-        if phase in ("quality_review","observing") or group=="ended":
+        if phase in ("quality_review","observing") or terminal:
             quality=next((describe(f) for f in facts[pid].values() if f.get("quality_reason")),None)
         if p.state=="draft":
             for step in spec.get("steps",[]):
@@ -487,12 +549,12 @@ def read(db, acct, only=None):
             account_id=acct.id,
             plan_id=pid,
             group=group,
-            outcome_code=results.get(pid) if group == "ended" else None,
+            outcome_code=results.get(pid) if terminal else None,
             withdrawal_reason=withdrawal_reason(
                 withdrawals[pid], facts[pid].values(), flags, p.approved_version
-            ) if group == "ended" and results.get(pid) == "withdrawn" else None,
+            ) if terminal and results.get(pid) == "withdrawn" else None,
             transfer_targets=sorted({t["to_plan"] for t in transfers[pid] if t.get("to_plan")})
-            if group == "ended" and results.get(pid) == "transferred" else [],
+            if terminal and results.get(pid) == "transferred" else [],
             position_conflict=conflict,
             managing=bool(running and positions and has_management(spec)),
             phase=phase,
@@ -506,7 +568,9 @@ def read(db, acct, only=None):
             released_lots=known_lots(releases[pid]),
             in_flight_lots=known_lots([c.payload for c in current if c.state in ACTIVE]),
             control_seq=controls[pid].sequence if pid in controls else 0,
-            reason_code=data.get("reason") or phase,
+            watch_gap=gap,
+            interruption=interruption_reason,
+            reason_code=interruption_reason or data.get("reason") or phase,
             as_of=at,
             running=running,
             version=p.version,
@@ -520,9 +584,9 @@ def read(db, acct, only=None):
             entry_cancelled=flags.get("cancel_entry") == p.approved_version
             and bool(p.approved_version),
             controls_enabled=acct.identity.get("environment") == "demo",
-            ended_at=ended.get(pid) if group == "ended" else None,
-            outcome=phase if group == "ended" else None,
-            next=upcoming(spec, facts[pid], positions) if group != "ended" else [],
+            ended_at=ended.get(pid) if terminal else None,
+            outcome=(outcomes.get(pid) or p.state) if terminal else None,
+            next=upcoming(spec, facts[pid], positions) if not terminal else [],
             positions=len(positions),
             remaining=str(sum(Decimal(x.remaining_lots) for x in positions)) if positions else None,
             pending=len(pending),
@@ -579,7 +643,7 @@ def page(db, acct, *, limit=20, cursor=None, group=None):
         w = row["workflow"]
         if w["group"] == "ended":
             return (2, -(w["ended_at"] or 0), row["id"])
-        rank = 0 if w["phase"] in ("unknown", "reconcile") else 1
+        rank = 0 if w["phase"] in ("unknown", "reconcile", "interrupted", "gap_review", "renewal") else 1
         return (
             rank,
             min(

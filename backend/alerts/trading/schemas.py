@@ -1725,9 +1725,10 @@ class ApproveAndStart(ApprovePlan):
 
 
 class WorkflowControl(PlanQuery):
+    gap_id: Identifier | None = None
     rule_id: Identifier | None = None
     version: int = Field(gt=0)
     approved_version: int = Field(gt=0)
     control_seq: int = Field(ge=0)
-    control: Literal["withdraw", "cancel_entry", "pause_risk", "pause_add", "resume_add", "stop_add"]
+    control: Literal["review_gap", "withdraw", "cancel_entry", "pause_risk", "pause_add", "resume_add", "stop_add"]
     idempotency_key: Identifier

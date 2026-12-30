@@ -12,6 +12,16 @@ import { displayTime as qualityTime } from "../displayTime";
 import { actions, type Plan, type Step, type Workflow } from "./trading";
 
 export const reasons: Record<string, string> = {
+  BRIDGE_OFFLINE: "交易桥接未连接",
+  ACCOUNT_DISABLED: "账户执行已关闭",
+  EA_ONLINE: "MT4 交易程序离线",
+  BROKER_ONLINE: "券商连接中断",
+  TRADING_ALLOWED: "终端暂不允许交易",
+  SNAPSHOT_STALE: "券商快照待刷新",
+  SNAPSHOT_ERRORS: "券商快照异常",
+  COMPLETE: "券商快照不完整",
+  ENTRY_DEADLINE: "入场已到期，等待核对",
+  MANAGEMENT_DUE: "管理已到期，等待核对",
   trading_management: "交易管理进程未就绪",
   mt4_continuation: "MT4 行情接续未就绪",
   OPENING_WAIT:"等待开市报价稳定并核对入场边界",
@@ -328,13 +338,18 @@ export function planPresentation(p: Plan): Presentation {
     return present("reconcile", "分组待确认，数量暂不完整");
   if (phase === "reconcile")
     key = w?.position_conflict || base.key === "positionConflict" ? "positionConflict" : "reconcile";
+  else if (w && group === "attention" && phase !== "renewal" && phase !== "gap_review" &&
+           phase !== "quality_review" && ["completed", "expired", "released", "transferred"].includes(p.state)) {
+    const code = w.outcome_code;
+    key = code && isStatusKey(code) && statuses[code][0] === "attention" ? code : "unfinished";
+  }
   else if (w && group === "ended") {
     const code = w.outcome_code ?? (phase === "completed" ? "closed" : phase);
     key = code && isStatusKey(code) && statuses[code][0] === "ended" ? code : "ended";
   } else if (draft && isUnboundManagement(p)) key = "unbound";
   else if (expiry) key = "draftExpired";
   else if (draft && p.spec.entry_draft_v1) key = "draft";
-  else if (!w) return base;
+  else if (!w) return base.group === "ended" && p.state !== "archived" ? present("unfinished") : base;
   else if (
     phase === "candidate" &&
     w.managing &&
@@ -363,6 +378,10 @@ export function planPresentation(p: Plan): Presentation {
     if (key === "withdrawn") view.note = withdrawalLabel(w.withdrawal_reason);
     return view;
   }
+  if (key === "interrupted") {
+    view.detail = reasons[w.reason_code] || "值守受阻，请核对执行记录（" + w.reason_code + "）";
+  }
+  if (key === "withdrawn") view.note = withdrawalLabel(w.withdrawal_reason);
   const notes: string[] = [];
   const progress = phase === "queued" ? "指令待发送" : phase === "receipt" ? "等待回执" : undefined;
   const commands = p.commands.filter((c) => w.in_flight?.includes(c.id));

@@ -847,7 +847,7 @@ def test_pause_cancels_resting_entry_before_deadline(database, account_id, tmp_p
                         acct.snapshot = {**acct.snapshot, "reconcile_next_snapshot": False}
                         management.tick(db, acct)
                 db.flush()
-                assert workflow.read(db, acct)[0]["workflow"]["group"] == "ended"
+                assert workflow.read(db, acct)[0]["workflow"]["group"] == "processing"
                 assert not bridge.dispatch(db, acct, 1)
     finally:
         terminal.close()
@@ -1048,7 +1048,7 @@ def test_workflow_stop_before_any_submission_is_terminal(database, account_id):
             version=1, control="stop_management", idempotency_key="stop"))
         db.flush()
         w = workflow.read(db, acct)[0]["workflow"]
-        assert (w["group"], w["outcome"]) == ("ended", "user_stopped")
+        assert (w["group"], w["outcome"]) == ("processing", "user_stopped")
         with pytest.raises(CapabilityError):
             service.control_plan(db, acct, s.ControlPlan(account_id=acct.id, plan_id=draft["id"],
                 version=1, control="activate", control_seq=gate.sequence, idempotency_key="retry"))
@@ -1072,5 +1072,5 @@ def test_pending_journal_rejection_outcome(database, account_id, reason, expecte
         db.flush()
         w = workflow.read(db, acct)[0]["workflow"]
         assert w["phase"] == expected
-        assert (w["group"] == "ended") == (reason == "MT4 error 147")
+        assert w["group"] == "processing"
         assert not bridge.dispatch(db, acct, 1)

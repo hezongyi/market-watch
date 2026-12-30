@@ -114,22 +114,7 @@ def view(db, plan, spec, watch, commands):
 
 
 def watching_total(db, account_id):
-    """Match view's watching/waiting states across all pages, without loading plan histories."""
-    from sqlalchemy import select
-
     from . import models as m
-    from .references import bindings
+    from .workflow import read
 
-    pending=select(m.Command.id).where(m.Command.account_id==account_id,
-        m.Command.plan_id==m.Plan.id,m.Command.state.in_(ACTIVE)).exists()
-    specs=db.scalars(select(m.Revision.spec).join(m.Plan,(m.Plan.id==m.Revision.plan_id)&
-        (m.Plan.approved_version==m.Revision.version)).where(m.Plan.account_id==account_id,
-        m.Plan.state.in_(("active","expiring")),~pending))
-    health={}
-    total=0
-    for spec in specs:
-        key=tuple(sorted((b["composite_id"],b["revision_id"]) for b in bindings(spec)))
-        if key not in health:
-            health[key]=unavailable(db,spec,account_id)
-        total+=health[key] is None
-    return total
+    return sum(row["workflow"]["group"] == "watching" for row in read(db, db.get(m.Account, account_id)))

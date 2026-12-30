@@ -91,15 +91,18 @@ export const statuses = {
   review: ["attention", "draft", "待批准", "计划可供审阅，尚未获得执行授权。", "审阅规则和风险，决定是否批准。"],
   draftExpired: ["attention", "draft", "草稿已过期", "未批准的计划已超过有效期，没有发单。", "调整有效期或归档。"],
   start: ["attention", "draft", "待启动", "计划已获批准，尚未启动值守。", "核对启动条件并启动值守。"],
+  interrupted: ["attention", "review", "值守受阻", "暂时无法确认计划能正常执行。", "查看连接、行情和执行记录。"],
+  gap_review: ["attention", "review", "中断待核对", "值守曾中断，期间可能错过入场或保护动作。", "核对中断期间的行情和交易日志。"],
+  unfinished: ["attention", "review", "结局待核对", "缺少正常完成的证据，或仍有执行异常。", "核对执行记录、持仓及平仓结果。"],
   closed: ["ended", "ended", "已平仓", "关联持仓已全部平仓，管理已结束。", "查看成交和复盘结果。"],
-  opening_skipped: ["ended","ended","开市未成交","开市价格或等待时间超出授权范围。","查看开市记录。"],
-  unfilled: ["ended", "ended", "到期未成交", "入场期限已过，未建立仓位。", "查看未触发原因。"],
-  user_cancelled: ["ended", "ended", "已取消", "入场已经主动取消，未成交。", "查看取消记录。"],
-  withdrawn: ["ended", "ended", "已撤单", "券商挂单已撤销，未成交，计划已结束。", "查看撤单记录。"],
-  user_stopped: ["ended", "ended", "主动停止", "用户结束了本次值守，未成交。", "查看停止记录。"],
-  entry_refused: ["ended", "ended", "券商拒绝", "券商已确认拒绝入场，计划已结束。", "查看拒绝原因。"],
-  transferred: ["ended", "ended", "已转交", "管理权已转出，持仓可能仍在。", "查看接收计划和当前持仓。"],
-  released: ["ended", "ended", "已解除托管", "本计划不再管理，持仓可能仍在券商端。", "核对券商持仓及止损止盈。"],
+  opening_skipped: ["attention","review","开市未成交","开市价格或等待时间超出授权范围。","查看开市记录。"],
+  unfilled: ["attention", "review", "到期未成交", "入场期限已过，未建立仓位。", "查看未触发原因。"],
+  user_cancelled: ["attention", "review", "已取消", "入场已经主动取消，未成交。", "查看取消记录。"],
+  withdrawn: ["attention", "review", "已撤单", "券商挂单已撤销，未成交，请核对原因。", "查看撤单记录。"],
+  user_stopped: ["attention", "review", "主动停止", "用户结束了本次值守，未成交。", "查看停止记录。"],
+  entry_refused: ["attention", "review", "券商拒绝", "券商已确认拒绝入场，请核对原因。", "查看拒绝原因。"],
+  transferred: ["attention", "review", "已转交", "管理权已转出，持仓可能仍在。", "查看接收计划和当前持仓。"],
+  released: ["attention", "review", "已解除托管", "本计划不再管理，持仓可能仍在券商端。", "核对券商持仓及止损止盈。"],
   ended: ["ended", "ended", "已结束", "计划已结束，缺少更具体的结局证据。", "查看值守记录。"],
 } satisfies Record<string, Definition>;
 export type StatusKey = keyof typeof statuses;
@@ -124,7 +127,7 @@ export function withdrawalLabel(reason?: string | null) {
 type HistoryResult = { withdrawal_reason?: string | null; outcome_code?: string | null; outcome?: string; voided?: boolean; state?: string };
 export function historyKey(item: HistoryResult) {
   const code = item.outcome_code ?? oldOutcomes[item.outcome ?? ""];
-  return code && isStatusKey(code) && statuses[code][0] === "ended" ? code : undefined;
+  return code && isStatusKey(code) && (code === "opening_skipped" || Object.values(oldOutcomes).includes(code)) ? code : undefined;
 }
 export function historyLabel(item: HistoryResult) {
   const key = historyKey(item);

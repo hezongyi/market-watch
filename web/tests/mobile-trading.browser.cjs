@@ -133,6 +133,7 @@ if (process.env.MOBILE_PLAN_UI_ONLY) {
   spec:{...spec,title:'GBPUSD 值守中断'},supervision:{status:'interrupted',reason:'trading_management',last_checked_at:at-300000,last_evaluated_at:null,next_action:'等待值守进程恢复'}});
  const paused = clean({...plan,id:'paused-fixture',state:'paused_entries',approved_version:1,approved_spec:spec,spec:{...spec,title:'AUDUSD 已暂停'}});
  const ended = clean({...plan,id:'ended-fixture',state:'completed',approved_version:1,approved_spec:spec,spec:{...spec,title:'USDCAD 已完成'},
+  workflow:{group:'ended',phase:'completed',outcome_code:'closed',positions:0,pending:0,in_flight:[],next:[],ended_at:at-3600000},
   timeline:[{id:'event-done',kind:'plan_completed',observed_at:at-3600000,payload:{}}]});
  const protectedPlan = clean({...watching, id:'protect-fixture',
   watch:{filled:true,next:'确认突破柱保护',next_at:at+7200000,protection_status:'sent',protection_sl:'1.09400'},
@@ -854,6 +855,26 @@ const server = http.createServer(async (req, res) => {
   },appearance);
  }
  try {
+  if(process.env.MOBILE_PLAN_GROUPS){
+   dual=true;
+   const at=Date.now();
+   const wf={group:'processing',positions:0,pending:0,in_flight:[],next:[],as_of:at,freshness:'fresh'};
+   const row=(id,state,phase,extra={})=>({...plan,id,state,approved_version:1,approved_spec:spec,
+     broker_review:{...review,quantity_difference:{},orders:[]},workflow:{...wf,phase,...extra}});
+   account.plans=[
+     row('missed','expired','expired',{outcome_code:'unfilled'}),
+     row('unverified','completed','completed'),
+     row('interrupted','active','gap_review',{watch_gap:{id:'gap',since:at-90000,recovered_at:at,reason:'BRIDGE_OFFLINE'}}),
+     row('observing','active','observing',{group:'watching'}),
+     row('closed','completed','completed',{group:'ended',outcome_code:'closed',ended_at:at})];
+   account.page={counts:{processing:3,watching:1,ended:1},plans_total:5,snapshot:'groups',group_cursors:{}};
+   await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+   await trade.getByRole('tab',{name:'计划',exact:true}).click();
+   await expect(trade.locator('.trading-plan-row .plan-status')).toHaveText(['到期未成交','结局待核对','中断待核对','等待入场','已平仓']);
+   await expect(trade.getByRole('heading',{name:/需要处理/})).toContainText('3');
+   await expect(trade.getByRole('heading',{name:/已结束/})).toContainText('1');
+   return;
+  }
   if(process.env.MOBILE_PLAN_STATUS){
    dual=true;
    const workflow={group:'watching',phase:'managed',managing:true,running:true,active_version:1,reason_code:'QUOTE_STALE',

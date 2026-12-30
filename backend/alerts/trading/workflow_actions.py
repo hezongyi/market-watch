@@ -151,6 +151,23 @@ def change(db, acct, q):
 
     row = service.plan(db, acct, q.plan_id, lock=True)
     state = control(db, row)
+    if q.control == "review_gap":
+        from ..storage import Preference
+        from .workflow import read
+
+        db.get(Preference, "oms.watch_gaps." + acct.id, with_for_update=True, populate_existing=True)
+        view = read(db, acct, row.id)[0]["workflow"]
+        gap = view["watch_gap"]
+        if (not view["controls_enabled"] or view["phase"] != "gap_review" or not gap
+                or not gap.get("recovered_at") or gap["id"] != q.gap_id or q.rule_id
+                or row.version != q.version or row.approved_version != q.approved_version
+                or state.sequence != q.control_seq):
+            fail("VERSION_CONFLICT", "值守记录已变化，请刷新后重新核对")
+        record(db, row, reviewed_gap=q.gap_id)
+        service.event(db, acct, "plan_control", dict(control=q.control, gap=gap,
+                      version=row.approved_version, control_seq=state.sequence), plan_id=row.id)
+        db.flush()
+        return service.plan_view(db, row)
     if (
         acct.identity["environment"] != "demo"
         or q.version != row.version

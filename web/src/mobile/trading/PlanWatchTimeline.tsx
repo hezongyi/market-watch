@@ -6,6 +6,7 @@ import { ruleAction, ruleCondition, ruleQuery, waitingRules } from "./PlanOvervi
 import { actions, eventLabels, phases, type Command, type Plan, type RuleFact, type Step, type TradingEvent } from "./trading";
 
 const controls: Record<string, string> = {
+  review_gap: "已核对值守中断记录",
   activate: "已启用值守", pause_entries: "入场已暂停", stop_management: "管理已停止",
 };
 
@@ -49,6 +50,7 @@ function eventLabel(event: TradingEvent, plan: Plan) {
 }
 
 const incidentLabels:Record<string,string>={
+  attention:"计划需要处理",gap_review:"中断记录待核对",
   unknown:"交易结果待核对", offline:"值守连接中断", missing_sl:"持仓缺少止损",
   coverage:"实时分钟观测中断", expiring:"持仓管理将在 24 小时内到期",
   expired:"管理已到期，仍有持仓，请核对券商止损并决定是否续管",

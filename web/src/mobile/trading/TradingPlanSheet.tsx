@@ -462,6 +462,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
   const changeControl=(name:string,rule?:string)=>void act(rule?name+"/"+rule:name,async key=>{
     updated(await trading.workflowControl(accountId,plan,name,key,rule));
   },true);
+  const gap = plan.workflow?.watch_gap;
   const showHistory=!!(replay || plan.state==="archived" || (plan.state==="completed" && tone==="ended" && review?.complete && !review.orders.length));
   const statusLine=<div className="oms-current-status">
     {statusHelp.trigger}
@@ -479,7 +480,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
               plan.commands.find(command => command.state === "unknown")!.id}))}>核对原指令</Button> :
             <Button variant="outline" onClick={openLogs}>打开交易日志</Button>}
         </> : expiredDraft ? <p>{displayTime(deadline)} 已过期。草稿未获批准，也未发送交易指令。</p> :
-          archiveExpired ? <p>{displayTime(plan.approved_spec?.expires_at)} 已到期。{plan.commands.some(c => c.payload.action === "open" && c.state === "rejected") && "券商拒绝了入场。"}无关联持仓、挂单或未决回执。</p> :
+          archiveExpired && !plan.workflow?.outcome_code ? <p>{displayTime(plan.approved_spec?.expires_at)} 已到期。{plan.commands.some(c => c.payload.action === "open" && c.state === "rejected") && "券商拒绝了入场。"}无关联持仓、挂单或未决回执。</p> :
           plan.workflow?.quality && group!=="ended" && tone!=="review" ? <p>{next}</p> :
           tone === "review" || tone === "blocked" ? <p role="alert">{tone === "review" && reason ? reason : next}</p> :
           paused ? <p>暂停新增入场。已有持仓的管理规则继续有效。</p> :
@@ -552,6 +553,14 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
       </div>
     </MobileSheet>
     {statusHelp.overlays}
+    {gap && <section className="plan-detail-card" aria-label="中断记录">
+      <p>值守中断 · {reasons[gap.reason] || gap.reason}</p>
+      <p>{displayTime(gap.since)} 起{gap.recovered_at && "，" + displayTime(gap.recovered_at) + " 恢复核验"}</p>
+      <p>请核对期间的行情和交易记录，确认有无漏执行。确认记录不会补单或改变持仓。</p>
+      <Button variant="outline" onClick={openLogs}>查看交易日志</Button>
+      {actions?.phase==="gap_review" && gap.recovered_at && <Button disabled={draftDisabled||busy}
+        onClick={()=>changeControl("review_gap")}>已核对中断记录</Button>}
+    </section>}
     {(overview || showHistory) && statusLine}
     {showHistory ?
       <section aria-label="计划状态">{plan.state==="archived" && <small className="plan-sheet-muted">已归档</small>}<CompletedPlan key={accountId+":"+plan.id} accountId={accountId} planId={plan.id}

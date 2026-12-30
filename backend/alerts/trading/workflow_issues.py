@@ -12,6 +12,8 @@ from .service import event
 UNKNOWN_MS = 60000
 OFFLINE_MS = 120000
 TITLES = {
+    "attention": "计划需要处理",
+    "gap_review": "值守中断，请核对期间的交易机会和执行记录",
     "unknown": "交易结果仍待核对",
     "offline": "值守连接中断",
     "missing_sl": "持仓缺少止损",
@@ -89,6 +91,10 @@ def scan(db, acct, at):
         issue["notice"] = ident
         event(db, acct, "workflow_issue", issue, plan_id=pid, command_id=command)
         send = specs.get(pid, {}).get("notify_ntfy", False)
+        if reason == "attention" and subject.split(":")[-1] in {
+            "rejected", "entry_refused", "expired", "user_stopped", "user_cancelled", "stopped",
+        }:
+            send = False  # the original trading event already sends its own alert
         db.add(
             Notification(
                 id=ident,
@@ -97,7 +103,7 @@ def scan(db, acct, at):
                 status="pending" if send else "recorded",
                 payload=dict(
                     title=TITLES[reason],
-                    message="请核对原计划和券商记录。",
+                    message=f"计划 {pid[:8]} · 请核对原计划和券商记录。",
                     severity="critical"
                     if reason in {"unknown", "missing_sl", "risk"}
                     else "warning",
@@ -204,6 +210,47 @@ def scan(db, acct, at):
                 default=None,
             )
             observe(pid, pid, "offline", deadline=limit)
+    # Retain the first missed interval until explicit review. A new interruption
+    # invalidates a review opened before it, even for the same approved version.
+    from .workflow import read
+
+    gap_key = "oms.watch_gaps." + acct.id
+    stored = db.get(Preference, gap_key)
+    previous = stored.value if stored else {}
+    gaps = {}
+    for item in read(db, acct, sample=at):
+        pid, w = item["id"], item["workflow"]
+        phase = w["phase"]
+        version = item["approved_version"]
+        if not version:
+            continue
+        specs[pid] = item["approved_spec"] or {}
+        gap = w["watch_gap"]
+        if w["interruption"]:
+            if not gap or gap.get("recovered_at"):
+                gap = dict(id=uid(), version=version, reason=w["interruption"],
+                           since=gap["since"] if gap else at)
+        elif gap and not gap.get("recovered_at") and phase == "gap_review":
+            gap = dict(gap, recovered_at=at)
+        if gap:
+            gaps[pid] = gap
+        if not acct.enabled and not gap:
+            continue
+        if w["group"] != "processing" or phase in {"unknown", "renewal", "candidate", "start"}:
+            continue
+        if phase == "interrupted" and offline:
+            if not any(i["plan"] == pid and i["reason"] == "offline" for i in current.values()):
+                observe(pid, pid, "offline")
+            continue
+        if any(i["plan"] == pid and i["reason"] != "expiring" for i in current.values()):
+            continue
+        observe(pid, f"{version}:{phase}", "gap_review" if phase == "gap_review" else "attention")
+    if gaps != previous:
+        if stored:
+            stored.value = gaps
+        else:
+            db.add(Preference(key=gap_key, value=gaps))
+
     for identity, old in prior.items():
         if identity in current:
             continue
@@ -250,7 +297,7 @@ def inspect():
     with transaction() as db:
         ids = list(
             db.scalars(
-                select(m.Account.id).where(m.Account.identity["environment"].as_string() == "demo")
+                select(m.Account.id).where(m.Account.identity["environment"].as_string().in_(("demo", "live")))
             )
         )
     errors = []
