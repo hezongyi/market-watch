@@ -3,7 +3,7 @@
 from collections import defaultdict
 from decimal import Decimal
 
-from sqlalchemy import any_, select
+from sqlalchemy import any_, func, select, tuple_
 
 from ..storage import Preference, now_ms
 from . import models as m
@@ -398,19 +398,13 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
     events = select(
         m.Event.plan_id, m.Event.occurred_at, m.Event.observed_at, m.Event.kind, m.Event.payload
     ).where(m.Event.account_id == acct.id, within(m.Event.plan_id, ids))
-    latest = (
-        select(m.Event.id)
-        .where(m.Event.account_id == acct.id, m.Event.plan_id == m.Plan.id,
-               m.Event.kind.in_(("plan_completed", "plan_expired", "plan_stopped")))
-        .order_by(m.Event.observed_at.desc(), m.Event.id.desc())
-        .limit(1).correlate(m.Plan).scalar_subquery()
-    )
-    terminal_ids = select(latest).select_from(m.Plan).where(
-        m.Plan.account_id == acct.id, within(m.Plan.id, ids)
-    )
+    lifecycle = m.Event.kind.in_(("plan_completed", "plan_expired", "plan_stopped"))
+    latest = select(m.Event.plan_id, func.max(m.Event.observed_at)).where(
+        m.Event.account_id == acct.id, within(m.Event.plan_id, ids), lifecycle
+    ).group_by(m.Event.plan_id)
     events = events.where(
         m.Event.kind.in_(("position_transferred", "management_released"))
-        | m.Event.id.in_(terminal_ids)
+        | (lifecycle & tuple_(m.Event.plan_id, m.Event.observed_at).in_(latest))
     ).order_by(m.Event.observed_at, m.Event.id)
     for pid, stamp, seen, kind, payload in db.execute(events):
         if kind == "position_transferred":
