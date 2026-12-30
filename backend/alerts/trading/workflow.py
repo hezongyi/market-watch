@@ -12,13 +12,6 @@ from .entry_signal import summary
 from .plan_outcome import outcome_code, withdrawal_reason
 
 END = {"completed", "expired", "released", "transferred", "archived"}
-END_EVENTS = (
-    "plan_completed",
-    "plan_expired",
-    "management_released",
-    "position_transferred",
-    "plan_stopped",
-)
 GROUPS = ("processing", "watching", "ended")
 
 
@@ -309,7 +302,7 @@ def interruption(acct, at, spec, data, runtime, started):
         return reason
 
 
-def read(db, acct, only=None, *, sample=None):
+def read(db, acct, only=None, *, sample=None, plan_ids=None):
     from . import supervision
     from .references import bindings
     from .service import command_view
@@ -322,6 +315,8 @@ def read(db, acct, only=None, *, sample=None):
         if only
         else query.where(m.Plan.state.not_in(("direct", "archived")))
     )
+    if plan_ids is not None:
+        query = query.where(m.Plan.id.in_(plan_ids))
     plans = {p.id: p for p in db.execute(query)}
     if not plans:
         return []
@@ -398,15 +393,26 @@ def read(db, acct, only=None, *, sample=None):
     results = {}
     transfers = defaultdict(list)
     releases = defaultdict(list)
-    for pid, stamp, seen, kind, payload in db.execute(
-        select(
-            m.Event.plan_id, m.Event.occurred_at, m.Event.observed_at, m.Event.kind, m.Event.payload
-        ).where(
-            m.Event.account_id == acct.id,
-            within(m.Event.plan_id, ids),
-            m.Event.kind.in_(END_EVENTS),
-        ).order_by(m.Event.observed_at, m.Event.id)
-    ):
+    # Some legacy plans emitted an expiry event on every tick. Only the latest
+    # terminal result matters, but retain every transfer/release for lot totals.
+    events = select(
+        m.Event.plan_id, m.Event.occurred_at, m.Event.observed_at, m.Event.kind, m.Event.payload
+    ).where(m.Event.account_id == acct.id, within(m.Event.plan_id, ids))
+    latest = (
+        select(m.Event.id)
+        .where(m.Event.account_id == acct.id, m.Event.plan_id == m.Plan.id,
+               m.Event.kind.in_(("plan_completed", "plan_expired", "plan_stopped")))
+        .order_by(m.Event.observed_at.desc(), m.Event.id.desc())
+        .limit(1).correlate(m.Plan).scalar_subquery()
+    )
+    terminal_ids = select(latest).select_from(m.Plan).where(
+        m.Plan.account_id == acct.id, within(m.Plan.id, ids)
+    )
+    events = events.where(
+        m.Event.kind.in_(("position_transferred", "management_released"))
+        | m.Event.id.in_(terminal_ids)
+    ).order_by(m.Event.observed_at, m.Event.id)
+    for pid, stamp, seen, kind, payload in db.execute(events):
         if kind == "position_transferred":
             transfers[pid].append(payload or {})
         elif kind == "management_released":

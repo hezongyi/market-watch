@@ -831,3 +831,31 @@ def test_interruption_survives_reconnect_until_review(database):
         assert scan()["group"] == "watching"
         assert db.query(m.Command).count() == 0
         assert plan.state == "active"
+
+
+def test_expiry_history_is_bounded_and_disabled_account_skips_replay(database, monkeypatch):
+    from alerts.trading import workflow_issues
+
+    with database.begin() as db:
+        acct = seed(db, 2)
+        plan = db.query(m.Plan).filter_by(state="active").one()
+        plan.state = "expired"
+        for i in range(100):
+            db.add(m.Event(account_id=acct.id, plan_id=plan.id, source_key=f"expiry:{i}",
+                           observed_at=i + 1, kind="plan_expired",
+                           payload={"reason": "entry_deadline" if i == 99 else "user_cancelled"}))
+        db.flush()
+        seen = []
+        original = workflow.outcome_code
+
+        def count(kind, payload):
+            seen.append(kind)
+            return original(kind, payload)
+
+        monkeypatch.setattr(workflow, "outcome_code", count)
+        w = workflow.read(db, acct, plan.id)[0]["workflow"]
+        assert seen == ["plan_expired"]
+        assert (w["group"], w["outcome_code"]) == ("processing", "unfilled")
+        acct.enabled = False
+        workflow_issues.scan(db, acct, acct.observed_at)
+        assert seen == ["plan_expired"]

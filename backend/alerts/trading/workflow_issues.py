@@ -218,7 +218,11 @@ def scan(db, acct, at):
     stored = db.get(Preference, gap_key)
     previous = stored.value if stored else {}
     gaps = {}
-    for item in read(db, acct, sample=at):
+    # The dedicated exposure checks above still cover disabled accounts.
+    # Do not replay inactive accounts' terminal histories on each heartbeat.
+    scope = None if acct.enabled else supervising | set(previous)
+    items = read(db, acct, sample=at, plan_ids=scope) if scope is None or scope else ()
+    for item in items:
         pid, w = item["id"], item["workflow"]
         phase = w["phase"]
         version = item["approved_version"]
