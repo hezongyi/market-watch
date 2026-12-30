@@ -435,7 +435,7 @@ export function planPresentation(p: Plan): Presentation {
     view.detail = "修改稿已过期，请调整期限后重新审阅";
   if (key === "reconcile" && base.key === "reconcile" && base.detail) view.detail = base.detail;
   if (w.freshness === "stale" && w.pending > 0) notes.push("挂单为上次记录，等待核对");
-  if ((key === "managed" || key === "paused_managed") && w.positions > 0) {
+  if ((key === "managed" || key === "paused_managed" || key === "fixed_stop") && w.positions > 0) {
     if (p.state === "paused_entries") notes.push("入场已暂停");
     if (w.remaining == null) notes.push("余量待核对");
     else if (!view.detail.includes("手"))

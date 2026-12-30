@@ -15,6 +15,7 @@ export const statuses = {
     "查看入场条件和有效期，留意是否需要重新审阅。",
   ],
   pending: ["watch", "waiting", "已挂单", "券商已确认挂单。撤单确认前仍可能成交。", "等待成交或撤单确认。"],
+  fixed_stop: ["watch", "protect", "固定止损", "券商已确认止损，未设置动态管理规则。", "未设置动态管理 · 查看持仓与止损"],
   managed: [
     "watch",
     "protect",

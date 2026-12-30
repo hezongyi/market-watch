@@ -148,3 +148,7 @@ assert.match(api.versionNote({...active,version:2,spec:{...spec,entry_deadline:1
 assert.equal(status.historyLabel({outcome_code:"withdrawn",withdrawal_reason:"manual"}),"已撤单 · 主动撤单");
 assert.equal(status.historyLabel({outcome_code:"withdrawn",withdrawal_reason:"deadline",voided:true}),"已撤单 · 到期撤单 · 已作废");
 console.log("Market recovery, scoped scale controls, mixed receipts, exit summaries and withdrawal reasons passed.");
+const fixedStop = show({state:'active',workflow:{phase:'fixed_stop',group:'watching',positions:1,remaining:'0.03',protected:1,managing:false}});
+assert.equal(fixedStop.group,'watch');
+assert.equal(fixedStop.label,'固定止损');
+assert.match(fixedStop.detail,/未设置动态管理/);
