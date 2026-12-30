@@ -163,7 +163,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const [budget, setBudget] = useState(form?.budget ?? ((original ? original.sizing==="risk_budget_usd_v1" : undefined) ?? (true)));
   const deadlines = useRef<{entry?: number; management?: number}>({entry:form?.entry ?? restored?.spec.entry_deadline ?? undefined, management:form?.management ?? restored?.spec.expires_at??undefined});
   const [hours, setHours] = useState(form?.hours ?? (restored?"saved":"168"));
-  const [days, setDays] = useState(form?.days ?? (restored?.spec.management_end==="until_flat"?"until_flat":restored?"saved":"30"));
+  const [chosenDays, setDays] = useState(form?.days ?? (restored?.spec.management_end==="until_flat"?"until_flat":restored?"saved":undefined));
   const [timeframe, setTimeframe] = useState(form?.timeframe ?? preset?.frame ?? ((captureRule?.timeframe ?? signal?.timeframe) ?? ("H4")));
   const [chase, setChase] = useState(form?.chase ?? ((signal?.max_chase_atr ?? captureRule?.max_chase_atr) ?? ("0.3")));
   const [loss, setLoss] = useState(form?.loss ?? ((original?.max_loss_usd) ?? ("10")));
@@ -171,6 +171,9 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const [spread, setSpread] = useState(form?.spread ?? ((original?.max_spread) ?? (defaults[symbol]?.spread || "")));
   const [deviation, setDeviation] = useState(form?.deviation ?? ((original?.max_deviation) ?? (defaults[symbol]?.deviation || "")));
   const [rules, setRules] = useState<Rule[]>(form?.rules ?? (restored?.rules ?? draftRules?.rules ?? []));
+  const continuousAvailable = account.identity.environment==="demo" && account.until_flat_available===true;
+  const days = chosenDays ?? (entryEnabled && rules.length && continuousAvailable ? "until_flat" : "30");
+  const draftDays = Number(days) > 0 ? Number(days) : 30;
   const [scale, setScale] = useState<ScaleIn | undefined>(form?.scale ?? (restored?.scale??pendingScale(initialDraft?.spec)));
   const [stage, setStage] = useState<"form" | "review">("form");
   const [plan, setPlan] = useState(initialDraft);
@@ -521,11 +524,11 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     if (!symbol || !side) throw new Error("请选择品种和持仓方向");
     if (!entryEnabled) {
       if(scale?.policy&&!rules.length&&instrument){
-        const spec:Spec={schema_version:2,title:title.trim()||symbol+" · 待加入持仓",steps:[],expires_at:Date.now()+Number(days)*86400000,max_account_risk_usd:risk};
+        const spec:Spec={schema_version:2,title:title.trim()||symbol+" · 待加入持仓",steps:[],expires_at:Date.now()+draftDays*86400000,max_account_risk_usd:risk};
         addScale(spec,"",{symbol,order_type:side,open_price:""},scale,instrument.version,spread,deviation,loss);
         return persist(spec);
       }
-      const duration = Number(managementHours ?? Number(days) * 24);
+      const duration = Number(managementHours ?? draftDays * 24);
       exitSteps(rules, {symbol, rule_version: "", max_spread: "", max_deviation: "", max_loss_usd: ""}, "");
       return persist({
         ...initialDraft?.spec,
@@ -862,7 +865,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
         dirty={managementDirty} dismissible={!managementBusy} close={() => setManagement(false)}
         onClosed={() => { setManagementDirty(false); setManagementBusy(false); }}>
         {management && renderManagement({
-          title, rules, scale, hours: managementHours ?? String(Number(days) * 24), module: openModule, plan, symbol, side,
+          title, rules, scale, hours: managementHours ?? String(draftDays * 24), module: openModule, plan, symbol, side,
           back: draft => {
             setTitle(draft.title);
             setRules(draft.rules);
@@ -1208,7 +1211,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
             <Field><FieldLabel htmlFor="plan-hours">入场有效期</FieldLabel><MobileSelect id="plan-hours" disabled={busy} label="挂单有效小时"
               value={hours} onChange={v => { deadlines.current.entry = undefined; editEntry(setHours, v); }} items={[...(deadlines.current.entry ? [{value:"saved", label:displayTime(deadlines.current.entry)}] : []), ...hoursOptions.map(v => ({ value: v, label: Number(v)>=24?Number(v)/24+" 天":v+" 小时" }))]} /></Field>
             <Field><FieldLabel htmlFor="plan-days">{days==="saved"?"管理截止":"入场截止后管理"}</FieldLabel><MobileSelect id="plan-days" placeholder="请重新选择" disabled={busy} label="管理有效天数"
-              value={days} onChange={v => { deadlines.current.management = undefined; edit(setDays, v); }} items={[...(deadlines.current.management ? [{value:"saved", label:displayTime(deadlines.current.management)}] : []), ...dayOptions.map(v => ({ value: v, label: v + " 天" })),...(account.identity.environment==="demo"?[{value:"until_flat",label:"至全部平仓"}]:[])]} /></Field>
+              value={days} onChange={v => { deadlines.current.management = undefined; edit(setDays, v); }} items={[...(deadlines.current.management ? [{value:"saved", label:displayTime(deadlines.current.management)}] : []), ...dayOptions.map(v => ({ value: v, label: v + " 天" })),...(continuousAvailable || days==="until_flat"?[{value:"until_flat",label:"至全部平仓"}]:[])]} /></Field>
           </div>
           </TradingDisclosure>
           <TradingDisclosure title="执行限制" meta={capture||onClose?"追入 "+chase+" ATR · 点差等":"提交点差 · 风险上限"}>

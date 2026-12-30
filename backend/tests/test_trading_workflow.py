@@ -504,7 +504,8 @@ def test_fill_wins_against_reviewed_replacement(database, tmp_path):
         terminal.close()
 
 
-def test_expired_holdings_renewal_rejects_old_page(database, monkeypatch):
+@pytest.mark.parametrize("continuous", [False, True])
+def test_expired_holdings_renewal_rejects_old_page(database, monkeypatch, continuous):
     from alerts import storage
     from alerts.trading import management, service
     from alerts.trading import schemas as s
@@ -546,12 +547,22 @@ def test_expired_holdings_renewal_rejects_old_page(database, monkeypatch):
             c["step_id"]: c["evidence"]["position_id"] for c in first["conditions"]
         }
         body["expires_at"] = at + 3600000
+        if continuous:
+            body.update(management_end="until_flat", expires_at=None)
         renewal = prepare(db, acct, body, pid=q.plan_id, version=1)
         active = service.apply_plan(db, acct, renewal)
         assert active["state"] == "active" and active["approved_version"] == 2
         with pytest.raises(CapabilityError):
             service.control_plan(db, acct, old)
         assert active["workflow"]["positions"] == 2
+        if continuous:
+            assert active["approved_spec"]["expires_at"] is None
+            assert active["approved_spec"]["management_end"] == "until_flat"
+            at += 90 * 86400000
+            acct.observed_at = at
+            acct.snapshot = {**acct.snapshot, "captured_at": at}
+            management.tick(db, acct)
+            assert db.get(m.Plan, q.plan_id).state == "active"
         assert db.query(m.Assignment).filter_by(ended_at=None).count() == 2
         assert db.query(m.Command).count() == 0
 

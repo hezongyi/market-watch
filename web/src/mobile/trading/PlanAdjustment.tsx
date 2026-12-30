@@ -1,3 +1,4 @@
+import { RuleChoice } from "./RuleChoice";
 import { stopSummary } from "./StopFields";
 import { ReviewNotice } from "./ReviewNotice";
 import ExitQueueReview from "./ExitQueueReview";
@@ -17,6 +18,7 @@ import { trading, type AmendmentReview, type PendingAmendment, type Plan, type R
 import { price } from "./format";
 
 type Props = {
+  continuousAvailable: boolean;
   focusModule?: string | null;
   footer?: HTMLDivElement | null;
   summary(spec: Spec): React.ReactNode; plan: Plan; accountId: string; accountIdentity: React.ReactNode; disabled: boolean; done(result?: Plan): void;
@@ -62,7 +64,8 @@ function AmendmentChanges({before,after}:{before:Spec;after:Spec}){
     add(old,match);
   }
   for(const next of pending)add(undefined,next);
-  if(before.expires_at!==after.expires_at)rows.push(<p key="expiry">管理至 · {displayTime(before.expires_at)} → {displayTime(after.expires_at)}</p>);
+  const end = (spec: Spec) => spec.management_end === "until_flat" ? "全部平仓" : displayTime(spec.expires_at);
+  if(before.expires_at!==after.expires_at)rows.push(<p key="expiry">管理至 · {end(before)} → {end(after)}</p>);
   return rows.length?<section className="amend-changes"><strong>关键变化 · 当前 → 修改后</strong>{rows}</section>:null;
 }
 
@@ -79,7 +82,7 @@ const messages: Record<string, string> = {
   UNSUPPORTED_RULE: "此计划包含暂不支持换版的规则",
 };
 
-export default function PlanAdjustment({ focusModule, footer,plan, accountId, accountIdentity, disabled, done, saved: onSaved, busyChanged, dirtyChanged, summary, attempt, remember, ruleContext}: Props) {
+export default function PlanAdjustment({ continuousAvailable, focusModule, footer,plan, accountId, accountIdentity, disabled, done, saved: onSaved, busyChanged, dirtyChanged, summary, attempt, remember, ruleContext}: Props) {
   const renewal = plan.state==="expired" && plan.workflow?.phase==="renewal";
   const pending = plan.approved_version !== plan.version && (!plan.workflow || !!plan.workflow.candidate_version);
   const [draft, setDraft] = useState<Plan | undefined>(attempt?.draft ?? (pending ? plan : undefined));
@@ -96,6 +99,13 @@ export default function PlanAdjustment({ focusModule, footer,plan, accountId, ac
   const [exit, setExit] = useState("");
   const [share, setShare] = useState("50");
   const [hours, setHours] = useState("");
+  const [continuousChoice, setContinuousChoice] = useState<boolean>();
+  const canContinue = renewal && continuousAvailable && baseSpec.schema_version === 2 && !baseSpec.split_entry &&
+    !!(baseSpec.management_rules || baseSpec.steps.some(s => s.module === "protection" || s.module === "exit")) &&
+    baseSpec.steps.every(s => (s.module !== "entry" || !!baseSpec.entry_deadline) &&
+      (s.module !== "add" || !!baseSpec.add_deadline));
+  const untilFlat = canContinue && (continuousChoice ?? !pending);
+  const duration = untilFlat ? "" : hours;
   const keys = useRef({save: crypto.randomUUID(), apply: attempt?.key ?? crypto.randomUUID()});
   const request = useRef<Spec | undefined>(undefined);
   useEffect(() => {
@@ -135,14 +145,18 @@ export default function PlanAdjustment({ focusModule, footer,plan, accountId, ac
       setEditableIds(rules.flatMap(rule=>rule.original?[rule.original.id]:[]));
       setBaseSpec(saved.spec);
     }
+    if (renewal) setContinuousChoice(saved.spec.management_end === "until_flat");
     resetRequest(); setDraft(undefined); setReview(undefined); setError("");
   }
   const entry = baseSpec.steps.find(s => s.intent.action === "open");
   const holding = plan.broker_review?.orders.find(o => o.status === "position");
-  const invalid = [guard,exit,hours].some(v => v && (!/^\d+(\.\d{1,8})?$/.test(v) || Number(v) <= 0)) ||
+  const invalid = [guard,exit,duration].some(v => v && (!/^\d+(\.\d{1,8})?$/.test(v) || Number(v) <= 0)) ||
     (exit && (!/^\d+$/.test(share) || Number(share) < 1 || Number(share) > 100)) ||
-    (!hours && (baseSpec.expires_at??Infinity) <= Date.now()) || Number(hours) > 8760;
+    (!untilFlat && !hours && (renewal || (baseSpec.expires_at??Infinity) <= Date.now())) || Number(duration) > 8760;
+  const hasChanges = untilFlat || guard || exit || hours || extra.length;
   function candidate(): Spec {
+    const term = untilFlat ? {management_end:"until_flat" as const, expires_at:null}
+      : hours ? {management_end:"fixed" as const, expires_at:Date.now()+Math.round(Number(hours)*3600000)} : {};
     if (renewal && (Object.keys(baseSpec.positions??{}).length || Object.keys(baseSpec.external??{}).length)) {
       const positions:Record<string,string>={};
       for(const alias of [...Object.keys(baseSpec.positions??{}),...Object.keys(baseSpec.external??{})]){
@@ -152,7 +166,7 @@ export default function PlanAdjustment({ focusModule, footer,plan, accountId, ac
       }
       if(new Set(Object.values(positions)).size!==plan.workflow?.positions) throw new Error("请核对全部在管余仓");
       return {...baseSpec,positions,external:undefined,takeover:undefined,group_external:undefined,
-        management_end:"fixed",expires_at:Date.now()+Math.round(Number(hours)*3600000)};
+        ...term};
     }
     if (!entry) throw new Error("无法核对原始入场");
     const {symbol,rule_version,max_loss_usd,max_spread,max_deviation} = entry.intent;
@@ -188,7 +202,7 @@ export default function PlanAdjustment({ focusModule, footer,plan, accountId, ac
     const templateSource = template ? {...template.source,instances:[additions.slice(0,template.count).map(step=>step.id)]}
       : source?.instances?.every(group=>group.every(id=>stepIds.has(id))) ? source : undefined;
     return {...baseSpec,schema_version:2,steps,template_source:templateSource,
-      management_end:hours?"fixed":baseSpec.management_end,expires_at:hours ? Date.now()+Math.round(Number(hours)*3600000) : baseSpec.expires_at};
+      ...term};
   }
   async function run(action:"save"|"preview"|"apply") {
     if (disabled || busy) return;
@@ -225,8 +239,8 @@ export default function PlanAdjustment({ focusModule, footer,plan, accountId, ac
   const [showExit,setShowExit] = useState(focusModule==="exit");
   const actions = <footer className="trading-actions mobile-sheet-actions oms-actions">
       {draft && !uncertain && <Button disabled={busy} variant="outline" onClick={()=>editDraft(draft)}>返回调整</Button>}
-      {!draft && <Button variant="outline" disabled={blocked || !!invalid || !(guard || exit || hours || extra.length)} onClick={() => void run("save")}>保存草稿</Button>}
-      <Button disabled={blocked || (!draft && (!!invalid || !(guard || exit || hours || extra.length)))} onClick={() => void run(review ? "apply":"preview")}>
+      {!draft && <Button variant="outline" disabled={blocked || !!invalid || !hasChanges} onClick={() => void run("save")}>保存草稿</Button>}
+      <Button disabled={blocked || (!draft && (!!invalid || !hasChanges))} onClick={() => void run(review ? "apply":"preview")}>
         {uncertain ? "核对批准结果" : review ? "批准并应用" : "审阅修改"}</Button>
     </footer>;
   return <div className="mobile-trading plan-amend">
@@ -263,7 +277,12 @@ export default function PlanAdjustment({ focusModule, footer,plan, accountId, ac
     </> : <>
       {renewal ? <section className="amend-modules plan-editor-modules" onChange={resetRequest}>
         <p>续管保留原规则及执行进度。到期后至重新批准前，OMS 不执行动态管理。请核对券商止损与止盈。</p>
-        <label>从现在起管理几小时<Input inputMode="decimal" value={hours} placeholder="填写新的管理期限" onChange={e=>setHours(e.target.value)}/></label>
+        {canContinue && <RuleChoice checked={untilFlat} disabled={blocked} onChange={value => {
+          setContinuousChoice(value); resetRequest();
+        }}>持续管理至全部平仓</RuleChoice>}
+        {!untilFlat && <label>从现在起管理几小时<Input inputMode="decimal" value={hours} placeholder="填写新的管理期限"
+          onChange={e=>{setContinuousChoice(false);setHours(e.target.value);}}/></label>}
+        <p>批准后，已满足条件的保本或平仓规则可能立即执行。请先审阅执行影响。</p>
         {summary(baseSpec)}
       </section> : <>
       <section className="amend-modules plan-editor-modules" onChange={resetRequest}>
@@ -275,7 +294,7 @@ export default function PlanAdjustment({ focusModule, footer,plan, accountId, ac
           <label>盈利达到多少 R<Input inputMode="decimal" placeholder="例如 2" value={exit} onChange={e => setExit(e.target.value)}/></label>
           <label>平原仓比例 %<Input inputMode="numeric" value={share} onChange={e => setShare(e.target.value)}/></label>
         </PlanModule>
-        <label>从现在起管理几小时<Input inputMode="decimal" value={hours} placeholder={"保留至 "+displayTime(baseSpec.expires_at)} onChange={e => setHours(e.target.value)}/></label>
+        <label>从现在起管理几小时<Input inputMode="decimal" value={hours} placeholder={baseSpec.management_end==="until_flat"?"留空则持续管理至全部平仓":"保留至 "+displayTime(baseSpec.expires_at)} onChange={e => setHours(e.target.value)}/></label>
       </section>
       {!template && <PlanTemplates accountId={accountId} disabled={blocked} apply={(source,rules)=>{
         setTemplate({source:{template_id:source.template_id,version:source.version},count:rules.length});

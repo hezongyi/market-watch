@@ -176,7 +176,7 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
       {onAdd ? <div className="focus">
         <span className="spread"><span className="trade-gain">入场已完成</span><small>MT4 已确认</small></span>
         <strong className="focusTitle">仅券商止损</strong>
-        <span className="muted">{plan.state==="expired"?"管理期限已过，持仓仍在。请延长期限并审阅规则。":"尚未设置后续动作，可为已成交的持仓添加保护和退出规则。"}</span>
+        <span className="muted">{plan.state==="expired"?"管理已到期，持仓仍在。请审阅原规则并选择如何继续管理。":"尚未设置后续动作，可为已成交的持仓添加保护和退出规则。"}</span>
         <Button variant="outline" className="add-rules" disabled={disabled} onClick={onAdd}>添加管理规则</Button>
       </div> : next ? <button className="focus" type="button" onClick={()=>reveal(next)}>
         <span className="spread"><span className="kicker"><span className="pulse"/>
