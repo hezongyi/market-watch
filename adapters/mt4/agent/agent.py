@@ -31,9 +31,11 @@ def poll_terminal(terminal, generation):
         except OSError as error:
             # Windows may deny replacement while MT4 has session.tsv open.
             code = getattr(error, "winerror", None)
-            if code not in (5, 32, 33) or attempt == 3:
+            # Python file opens can report EACCES without a Win32 code.
+            busy = code in (5, 32, 33) or (code is None and isinstance(error, PermissionError))
+            if not busy or attempt == 3:
                 raise
-            logging.warning("bridge_mailbox_busy utc=%d stage=%s winerror=%d retry=%d",
+            logging.warning("bridge_mailbox_busy utc=%d stage=%s winerror=%s retry=%d",
                             time.time(), stage, code, attempt + 1)
             time.sleep(0.025 * (attempt + 1))
 

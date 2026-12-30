@@ -7,7 +7,7 @@ from sqlalchemy import any_, func, select, tuple_
 
 from ..storage import Preference, now_ms
 from . import models as m
-from .domain import ACTIVE, FRESH_MS, blockers, digest, fail
+from .domain import ACTIVE, FRESH_MS, blockers, digest, fail, verified_stop
 from .entry_signal import summary
 from .plan_outcome import outcome_code, withdrawal_reason
 
@@ -109,6 +109,51 @@ def classify(plan, spec, states, facts, owned, pending, conflict, *, verified=Fa
             return "watching", "managed", "track"
         return "processing", "unmanaged", "adjust"
     return "watching", "observing", "track"
+
+
+def confirmed_fixed_stop(plan, spec, commands, positions, orders):
+    if not plan.approved_version or spec.get("management_rules") or not positions:
+        return False
+    from .positions import same_order
+
+    stops = {}
+    for cmd in commands:
+        result = cmd.result or {}
+        order = result.get("order") or {}
+        if (cmd.version == plan.approved_version and cmd.state == "succeeded"
+                and cmd.payload.get("action") == "open" and result.get("broker_verified") is True
+                and order.get("ticket") and order.get("status") in ("position", "pending")
+                and Decimal(order.get("sl") or 0) == Decimal(cmd.payload.get("sl") or 0) > 0):
+            stops[order["ticket"]] = (cmd.id, Decimal(order["sl"]))
+    return all(pos.source_plan_id == plan.id and pos.ticket in stops
+               and pos.ticket in orders and same_order(pos, orders[pos.ticket], {})
+               and (pos.origin_key, Decimal(orders[pos.ticket].get("sl") or 0)) == stops[pos.ticket]
+               for pos in positions)
+
+
+def confirmed_prior_protection(db, acct, plan, spec, commands, facts, positions, orders, since):
+    # Only retire the old false alarm for a single, already executed stop rule.
+    steps = spec.get("steps", [])
+    if len(positions) != 1 or len(steps) != 1 or steps[0].get("targets"):
+        return False
+    step = steps[0]
+    if (step.get("module") != "protection" or not facts.get(step["id"], {}).get("exit_triggered")
+            or step["intent"].get("sl_policy") != "entry_break_even_v1"):
+        return False
+    edits = [c for c in commands if c.version == plan.approved_version and c.step_id == step["id"]]
+    from .positions import same_order
+
+    ticket = positions[0].ticket
+    if not same_order(positions[0], orders[ticket], {}):
+        return False
+    blocked = db.scalar(select(m.Event.payload).where(
+        m.Event.account_id == acct.id, m.Event.plan_id == plan.id, m.Event.kind == "broker_action_blocked",
+        m.Event.source_key == f"blocked-broker-action:{plan.id}:{plan.approved_version}:protect",
+    ))
+    return (blocked == {"action": "protect", "reason": "EXECUTION_NOT_READY"}
+            and len(edits) == 1 and verified_stop(edits[0]) and edits[0].updated_at <= since
+            and edits[0].payload["ticket"] == ticket
+            and Decimal(orders[ticket]["sl"]) == Decimal(edits[0].payload["sl"]))
 
 
 def risk_view(acct, at, fresh, spec, positions, pending):
@@ -432,8 +477,9 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
             facts[f.plan_id][f.step_id] = f.evidence
     owned = defaultdict(list)
     uncertain = set()
-    for pid, pos in db.execute(
-        select(m.Assignment.plan_id, m.Position)
+    prior_assignments = set()
+    for pid, version, pos in db.execute(
+        select(m.Assignment.plan_id, m.Assignment.version, m.Position)
         .join(m.Position, m.Position.id == m.Assignment.position_id)
         .where(
             m.Assignment.account_id == acct.id,
@@ -444,6 +490,8 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
         )
     ):
         owned[pid].append(pos)
+        if version != plans[pid].approved_version:
+            prior_assignments.add(pid)
         if pos.status != "open":
             uncertain.add(pid)
     pauses = {}
@@ -617,6 +665,9 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
             verified=verified.get(pid, False), manual_pause=pauses.get(pid, False),
             settled=(pid in confirmed_ends or cancelled) and (p.state != "expired" or not tickets.intersection(orders)),
         )
+        if (phase == "unmanaged" and pid not in prior_assignments
+                and confirmed_fixed_stop(p, spec, current, positions, orders)):
+            group, phase, action = "watching", "fixed_stop", "track"
         if phase == "expired" and pid in outcomes:
             phase = outcomes[pid]
         data = prefs.get(f"supervision:{pid}:{p.approved_version}", {})
@@ -671,6 +722,11 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
                 if group == "watching":
                     phase = "recovering"
 
+        if (gap and gap["reason"] == "BROKER_ACTION_BLOCKED" and phase == "managed"
+                and pid not in prior_assignments and not interruption_reason and fresh and gap.get("recovered_at")
+                and (data.get("last_evaluated_at") or 0) > gap["recovered_at"]
+                and confirmed_prior_protection(db, acct, p, spec, current, facts[pid], positions, orders, gap["since"])):
+            gap = None
         if gap and gap["reason"] not in RECOVERABLE and group in ("watching", "ended"):
             group, phase, action = "processing", "gap_review", "track"
         terminal = p.state in END

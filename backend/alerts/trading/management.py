@@ -9,7 +9,7 @@ from ..capabilities.context import CapabilityError
 from ..storage import now_ms
 from . import models as m
 from .conditions import crossing
-from .domain import blockers, fail, order_hash
+from .domain import blockers, fail, order_hash, verified_stop
 from .exits import fractional_lots
 from .market_basis import level_quote
 from .order_target import entry_command
@@ -994,6 +994,14 @@ def note_blocked_exposure(db, acct, plan, at, *, reason="EXECUTION_NOT_READY"):
                     at >= cutoff or plan.state == "paused_entries" or state.get("frozen_trigger")):
                 action = "cancel"
         if not action and state.get("exit_triggered") and not state.get("consumed"):
+            if (step.intent.action == "modify" and not step.targets
+                    and step.intent.sl_policy == "entry_break_even_v1"):
+                edits = db.scalars(select(m.Command).where(
+                    m.Command.account_id == acct.id, m.Command.plan_id == plan.id,
+                    m.Command.version == plan.approved_version, m.Command.step_id == step.id,
+                )).all()
+                if len(edits) == 1 and verified_stop(edits[0]):
+                    continue
             action = "protect" if step.intent.action == "modify" else "close"
         if action:
             break

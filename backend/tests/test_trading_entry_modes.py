@@ -259,13 +259,17 @@ def test_split_group_close_disarms_unfilled_sibling(database, account_id, tmp_pa
     terminal.close()
 
 
-def test_pending_entry_waits_then_fills_and_manages(database, account_id, tmp_path, monkeypatch):
+@pytest.mark.parametrize("fixed", [False, True])
+def test_pending_entry_waits_then_fills_and_manages(database, account_id, tmp_path, monkeypatch, fixed):
     from alerts.storage import Preference
     from alerts.trading import supervision, workflow, workflow_issues
 
     monkeypatch.setattr(supervision, "unavailable", lambda *_: None)
     terminal = MockTerminal(tmp_path / "pending.db", snapshot().model_dump())
-    plan = activate_pending(database, account_id, terminal)
+    body = pending_spec()
+    if fixed:
+        body["steps"] = body["steps"][:1]
+    plan = activate_pending(database, account_id, terminal, body)
     frame, receipt = roundtrip(database, account_id, terminal)
     assert frame["payload"]["order_type"] == "sell_limit"
     assert frame["payload"]["price"] == "1.10200"
@@ -324,7 +328,16 @@ def test_pending_entry_waits_then_fills_and_manages(database, account_id, tmp_pa
         quote(acct, "1.10000")
         management.tick(db, acct)
         view = service.plan_view(db, db.get(m.Plan, plan["id"]))
-        assert view["watch"]["status"] == "managing"
+        if fixed:
+            at = now_ms()
+            w = scan()
+            assert (w["group"], w["phase"], w["managing"]) == ("watching", "fixed_stop", False)
+            acct.snapshot["orders"][0]["sl"] = "1.10500"
+            assert scan()["group"] == "processing"
+            acct.snapshot["orders"][0]["sl"] = "0"
+            assert scan()["phase"] == "reconcile"
+        else:
+            assert view["watch"]["status"] == "managing"
         assert view["managed_positions"][0]["ticket"] == live["ticket"]
     terminal.close()
 

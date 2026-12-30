@@ -148,6 +148,30 @@ def test_break_even_uses_actual_entry_and_r_crossing(database, tmp_path, short):
     with database() as db:
         cmd = db.scalar(select(m.Command).where(m.Command.step_id == 'protect'))
         assert cmd.payload['sl'] == ('1.10000' if short else '1.10010')
+    roundtrip(database, aid, terminal)
+    with database.begin() as db:
+        acct = service.account(db, aid)
+        plan = db.get(m.Plan, p['id'])
+        cmd = db.scalar(select(m.Command).where(m.Command.step_id == 'protect'))
+        assert cmd.state == 'succeeded'
+        assert not management.note_blocked_exposure(db, acct, plan, now_ms())
+        cmd.result = dict(cmd.result, broker_verified=False)
+        assert management.note_blocked_exposure(db, acct, plan, now_ms())
+        db.flush()
+        from alerts.trading.workflow import confirmed_prior_protection
+        positions = list(db.scalars(select(m.Position)))
+        orders = {o["ticket"]: o for o in acct.snapshot["orders"]}
+        spec = {"steps": [{"id": "protect", "module": "protection", "intent": protect}]}
+        facts = {"protect": {"exit_triggered": True}}
+
+        def recovered():
+            return confirmed_prior_protection(db, acct, plan, spec, [cmd], facts, positions, orders, now_ms())
+
+        assert not recovered()
+        cmd.result = dict(cmd.result, broker_verified=True)
+        assert recovered()
+        orders[cmd.payload["ticket"]]["sl"] = "1.12"
+        assert not recovered()
     terminal.close()
 
 

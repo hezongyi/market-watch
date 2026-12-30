@@ -31,6 +31,16 @@ def order_hash(row, *, legacy=False):
     return digest(fields)
 
 
+def verified_stop(cmd):
+    """A confirmed stop edit, never an acceptance or a different broker order."""
+    result = cmd.result or {}
+    order = result.get("order") or {}
+    return (cmd.state == "succeeded" and cmd.payload.get("action") == "modify"
+            and result.get("broker_verified") is True and order.get("status") == "position"
+            and order.get("ticket") and order["ticket"] == cmd.payload.get("ticket")
+            and D(order.get("sl") or 0) == D(cmd.payload.get("sl") or 0) > 0)
+
+
 def blockers(account, at):
     snapshot = account.snapshot
     result = []
