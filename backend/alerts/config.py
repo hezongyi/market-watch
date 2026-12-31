@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     oms_compute_pairs: frozenset[str] = frozenset()
     oms_recovery_pairs: frozenset[str] = frozenset()
     oms_ticket_terms: dict[str, TicketTerms] = Field(default_factory=dict)
+    oms_watch_accounts: frozenset[str] = frozenset()
     oms_touch_accounts: frozenset[str] = frozenset()
     oms_trend_pending_accounts: frozenset[str] = frozenset()
     oms_gateway_accounts: frozenset[str] = frozenset()

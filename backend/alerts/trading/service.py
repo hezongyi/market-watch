@@ -505,7 +505,8 @@ def state(db, acct, query=None, *, workflow_view=False):
     except CapabilityError:
         continuous = False
     from .touch import enabled
-    return {**account_summary(acct), "touch_entry_v1": enabled(acct), "until_flat_available": continuous, "trend_pending": report(acct, now_ms(), exit_sources), "candle_stop_v1": acct.identity["environment"]=="demo", "entry_editor_v1": True, "opening_editor_v2": True, "stop_indicators":catalog(db,acct,exit_sources), "entry_indicators": indicators(db, acct, exit_sources), "capture_sources": sources, "exit_sources": exit_sources,
+    from .watch_policy import enabled as watch_enabled
+    return {**account_summary(acct), "watch_v1": watch_enabled(acct), "touch_entry_v1": enabled(acct), "until_flat_available": continuous, "trend_pending": report(acct, now_ms(), exit_sources), "candle_stop_v1": acct.identity["environment"]=="demo", "entry_editor_v1": True, "opening_editor_v2": True, "stop_indicators":catalog(db,acct,exit_sources), "entry_indicators": indicators(db, acct, exit_sources), "capture_sources": sources, "exit_sources": exit_sources,
             "archive_first_year": int(first_order[:4]) if first_order else None,
             "unknown_commands":[dict(id=c.id,plan_id=c.plan_id,symbol=c.payload.get("symbol")) for c in unresolved],
             "direct_entry": direct_entry_info(db, acct),
@@ -907,7 +908,6 @@ def save_plan(db, acct, q):
 
     require_single_entry(q.spec)
     from .touch import admit
-    admit(acct, q.spec, draft=True)
     if q.spec.touch and q.opening_choice:
         fail("TOUCH_ONLY", "触价挂单不支持开市补入")
     if q.spec.management_end=="until_flat":
@@ -917,6 +917,9 @@ def save_plan(db, acct, q):
         fail("DEMO_POLICY","持续管理当前仅开放模拟账户")
 
     existing = plan(db, acct, q.plan_id, lock=True) if q.plan_id else None
+    previous = (PlanSpec.model_validate(db.get(m.Revision, (existing.id, existing.approved_version)).spec)
+                if existing and existing.approved_version else None)
+    admit(acct, q.spec, draft=True, previous=previous)
     if q.entry_terms:
         terms = q.entry_terms
         if not mode(q.spec) or not q.spec.entry_deadline or (existing and existing.approved_version):

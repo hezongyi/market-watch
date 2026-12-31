@@ -450,7 +450,9 @@ def apply(db, acct, plan, q):
     from .entry_preparation import require_single_entry
     require_single_entry(PlanSpec.model_validate(revision.spec))
     from .touch import admit
-    admit(acct, PlanSpec.model_validate(revision.spec))
+    previous = (PlanSpec.model_validate(db.get(m.Revision, (plan.id, plan.approved_version)).spec)
+                if plan.approved_version else None)
+    admit(acct, PlanSpec.model_validate(revision.spec), previous=previous)
     if revision.spec.get("management_end")=="until_flat":
         from .workflow_actions import require_capability
         require_capability(db)

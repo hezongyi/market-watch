@@ -34,7 +34,9 @@ def require_gtc(acct):
         fail("GTC_UNVERIFIED", "等待 MT4 终端和桥接核实长期挂单能力")
 
 
-def admit(acct, spec, *, draft=False):
+def admit(acct, spec, *, draft=False, previous=None):
+    from .watch_policy import validate
+    validate(acct, spec, previous)
     if not enabled(acct) and any(s.condition.scale and s.condition.scale.parts for s in spec.steps):
         fail("TOUCH_UNAVAILABLE", "当前账户没有开放分票加仓")
     if spec.touch:

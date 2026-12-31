@@ -19,6 +19,10 @@ function RuleRow({ name, summary, disabled, badge }: {
   name: PlanModuleName; summary?: string; disabled?: boolean; badge?: string;
 }) {
   const { title, icon: Icon } = modules[name];
+  if(name==="add" && disabled && summary==="暂不开放")return <div className="plan-editor-trigger" aria-disabled="true">
+    <span className="plan-rule-glyph"><Icon size={19}/></span><span className="plan-rule-copy"><strong>加仓</strong></span>
+    <small>暂不开放</small>
+  </div>;
   return <CollapsibleTrigger className="plan-editor-trigger" disabled={disabled}>
     <span className="plan-rule-glyph"><Icon size={19} strokeWidth={1.8} aria-hidden="true" /></span>
     <span className="plan-rule-copy"><strong>{title}</strong>{!badge && <small>{summary || "未设置"}</small>}</span>

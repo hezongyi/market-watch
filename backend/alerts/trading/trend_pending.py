@@ -60,6 +60,13 @@ def target(db, acct, plan, spec, step, at, live=None):
     require_pending(db, acct, step, at, gtc=spec.touch)
     comparison = entry_signal.verify_source(db, acct, step, at)
     line = projection(db, acct, step, at)
+    from .watch_policy import enabled
+    if enabled(acct) and spec.touch:
+        for guard in spec.steps[1:]:
+            if guard.intent.sl_policy == "entry_break_even_v1" and guard.condition.threshold:
+                direction = 1 if step.intent.order_type == "buy_stop" else -1
+                if (Decimal(guard.condition.threshold) - Decimal(line["price"])) * direction <= 0:
+                    fail("WATCH_POLICY", "保本触发价须位于当前挂价的盈利方向")
     start, end = capture_period(at, source.timeframe, source.calendar)
     deadline = min(at + 30000, end, until or end)
     payload = step.intent.model_dump(mode="json", exclude_unset=True)

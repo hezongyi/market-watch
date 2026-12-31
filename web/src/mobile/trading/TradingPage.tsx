@@ -745,12 +745,12 @@ export default function TradingPage({ online, target, session, openChart }: { on
     }}>
       <div className="trading-entry-section">
         <EntryGroup>
-          <EntryRow icon={Plus} title="新建计划" hint="按需设置入场、保护、加仓和平仓"
+          <EntryRow icon={Plus} title="新建计划" hint={account?.watch_v1?"趋势线触价挂单，可设置保本和止盈":"按需设置入场、保护、加仓和平仓"}
             onClick={() => {pendingCreate.current="new"; setCreateMenu(false);}} />
           <EntryRow icon={Layers} title="已有持仓" hint="选择未托管持仓，交给新计划或已有计划"
             onClick={() => {pendingCreate.current="holding"; setCreateMenu(false);}} />
-          <EntryRow icon={LayoutTemplate} title="从模板创建" hint="选择整份计划，再调整参数"
-            onClick={() => {pendingCreate.current="template"; setCreateMenu(false);}} />
+          {!account?.watch_v1&&<EntryRow icon={LayoutTemplate} title="从模板创建" hint="选择整份计划，再调整参数"
+            onClick={() => {pendingCreate.current="template"; setCreateMenu(false);}} />}
         </EntryGroup>
       </div>
     </MobileSheet>

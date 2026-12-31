@@ -58,7 +58,10 @@ export async function verifyChartIntent(
     account.id !== d.accountId ||
     instrument.version !== d.contract ||
     instrument.tick_size !== d.tick ||
-    !["EURUSD", "USDCAD", "XAUUSD", "BTCUSD"].includes(d.symbol)
+    (account.watch_v1
+      ? !instrument.trade_allowed || !account.trend_pending?.symbols?.[d.symbol]?.gtc?.rolling ||
+        !account.exit_sources?.[d.symbol] || d.points.length !== 2 || d.frame === "M1"
+      : !["EURUSD", "USDCAD", "XAUUSD", "BTCUSD"].includes(d.symbol))
   )
     throw Error("合约已变化，请返回图表重新选择");
   if (
