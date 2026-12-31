@@ -2,6 +2,9 @@ import { useState, useLayoutEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
+  Bell,
+  CircleHelp,
+  RefreshCw,
   ArrowLeft,
   ArrowRight,
   ChevronRight,
@@ -27,124 +30,280 @@ import {
 } from "lucide-react";
 import { splitLots } from "../../../web/src/mobile/trading/lotAllocation";
 
-const version = "MW-v2.14.0-OMS-WATCH · R1";
+const version = "MW-v2.14.0-OMS-WATCH · R2";
 const scenes = [
   ["list", "计划总览", Layers],
   ["edit", "新建计划", Plus],
   ["review", "审阅并启动", ClipboardCheck],
   ["checking", "等待行情核验", Clock3],
   ["waiting", "等待突破", ChartNoAxesCombined],
+  ["rolling", "挂单改价中", RefreshCw],
   ["partial", "部分成交", Waypoints],
+  ["refused", "拒单与未发", TriangleAlert],
   ["held", "持仓保护", ShieldCheck],
   ["safe", "已移至保本", Check],
-  ["offline", "短时断线", WifiOff],
+  ["offline", "账户断线", WifiOff],
   ["unknown", "回执待核对", TriangleAlert],
+  ["missed", "穿线未成交", CircleHelp],
+  ["notice", "通知异常", Bell],
   ["closed", "全部平仓", History],
 ];
 const params = new URLSearchParams(location.search);
 const usd = (n) => n.toFixed(2) + " USD",
-  price = (n) => n.toFixed(5);
-const defaults = (buy = false) => ({
-  buy,
-  symbol: "EURUSD",
-  frame: "H1",
-  lots: "0.06",
-  parts: "3",
-  sl: buy ? "1.06000" : "1.06500",
-  be: buy ? "1.06600" : "1.05900",
-  tp: buy ? "1.07500" : "1.05000",
-  protect: true,
-  profit: false,
-  anchors: [4, 12],
-});
-const model = defaults();
-const samples = [
-  {
-    ...defaults(true),
-    symbol: "USDCAD",
-    entry: 1.4462,
-    lots: "0.05",
-    sl: "1.44340",
-    protect: false,
-    stage: "waiting",
-  },
-  { ...model, entry: 1.0619, sl: "1.06420", stage: "held" },
-  { ...model, entry: 1.0582, lots: "0.05", sl: "1.06010", protect: false, stage: "held" },
-  { ...model, entry: 1.0577, lots: "0.03", sl: "1.06050", protect: false, stage: "held" },
-  { ...model, entry: 1.0698, lots: "0.08", parts: "1", be: "1.06400", sl: "1.07200", stage: "safe" },
-];
-const sizes = (p) => splitLots(p.lots, p.parts, { lot_min: "0.01", lot_step: "0.01", lot_max: "100" });
+  price = (n) => Number(n).toFixed(5);
+const total = (rows) => rows.reduce((a, r) => a + Math.round(+r.lot * 100), 0) / 100;
+const volume = (rows) => total(rows).toFixed(2);
+const cad = (p) => p.symbol === "USDCAD";
+const base = (p) => (cad(p) ? 1.4462 : 1.0625);
 const offset = (i) => ([4, 12].includes(i) ? 0 : [4, -2, 2, -3][i % 4]);
+const point = (p, i) => base(p) + ((p.buy ? -1 : 1) * ((i - 20) * 5 + offset(i) * 3)) / 1e5;
 const projection = (p) => {
   const [a, b] = p.anchors;
-  const sign = p.buy ? -1 : 1;
-  const tick = (i) => 106210 + i * 2 + offset(i);
-  return (106250 + sign * (Math.round(tick(a) + ((20 - a) * (tick(b) - tick(a))) / (b - a)) - 106250)) / 1e5;
+  const ticks = (point(p, a) + ((20 - a) * (point(p, b) - point(p, a))) / (b - a)) * 1e5;
+  return (p.buy ? Math.ceil(ticks - 1e-7) : Math.floor(ticks + 1e-7)) / 1e5;
 };
 const target = (p) => p.entry ?? projection(p);
-const risk = (p) => Math.abs(target(p) - Number(p.sl)) * Number(p.lots) * 100000;
+const quote = (p) => base(p) + (p.buy ? -1 : 1) * 0.0013;
+const side = (p) => (p.buy ? "Ask" : "Bid");
+const due = (p) => ({ H1: "11:00", H4: "12:00", D1: "明日 08:00" })[p.frame];
+const sizes = (p) => splitLots(p.lots, p.parts, { lot_min: "0.01", lot_step: "0.01", lot_max: "100" });
+function defaults(buy = false, symbol = "EURUSD") {
+  const m = base({ symbol }),
+    d = buy ? 1 : -1;
+  return {
+    buy,
+    symbol,
+    frame: "H1",
+    lots: "0.06",
+    parts: "3",
+    sl: price(m - 0.0025 * d),
+    be: price(m + 0.0035 * d),
+    tp: price(m + 0.0125 * d),
+    protect: false,
+    profit: false,
+    anchors: [4, 12],
+  };
+}
+const model = defaults();
+const risk = (p) =>
+  (Math.max(0, (target(p) - Number(p.sl)) * (p.buy ? 1 : -1)) * Number(p.lots) * 100000) /
+  (cad(p) ? 1.4462 : 1);
+const estimate = (p) => risk(p) + Number(p.lots) * 8;
 function issue(p) {
   const ok = (s) => /^\d+(\.\d{1,5})?$/.test(s) && Number(s) > 0;
   const beyond = (a, b) => (p.buy ? +a > +b : +a < +b);
   if (!/^\d+(\.\d{1,2})?$/.test(p.lots) || !sizes(p).length) return "手数按 0.01 递增，份数须为 1 至 10。";
-  if (!ok(p.sl) || !beyond(target(p), p.sl)) return "初始止损必须" + (p.buy ? "低于" : "高于") + "预计挂单价。";
+  if (!p.locked && (!ok(p.sl) || !beyond(target(p), p.sl)))
+    return "初始止损必须" + (p.buy ? "低于" : "高于") + "预计挂单价。";
   if (p.protect && (!ok(p.be) || !beyond(p.be, target(p)))) return "保本触发价须在盈利方向。";
   if (p.profit && (!ok(p.tp) || !beyond(p.tp, p.protect ? p.be : target(p))))
     return "止盈价应在盈利方向，并晚于保本触发。";
-  if (risk(p) + Number(p.lots) * 8 > 30) return "含示例费用的风险超过单步上限 30 USD，请调整手数或止损。";
+  if (estimate(p) > 30.000001) return "含示例费用的风险超过单步上限 30 USD，请调整手数或止损。";
   return "";
 }
+const titleOf = {
+  checking: "等待行情核验",
+  sending: "待券商确认",
+  waiting: "等待突破",
+  rolling: "挂单改价中",
+  partial: "部分成交",
+  remainder: "持仓已平 · 仍有挂单",
+  held: "持仓管理",
+  safe: "已移至保本",
+  offline: "正在重连",
+  unknown: "止损待核对",
+  missed: "穿线未成交",
+  closed: "已结束",
+  cancelled: "已撤销",
+  refused: "部分未挂出",
+  late: "逐票保护",
+};
+const timeView = (m) => String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0");
+function record(p, stage, msg, at = null) {
+  const minute = at ?? Math.max(605, (p.events.at(-1)?.minute ?? 538) + 1);
+  return { ...p, stage, events: [...p.events, { minute, msg }] };
+}
+const rowsFor = (p, state) =>
+  sizes(p).map((lot, i) => ({
+    no: i + 1,
+    lot,
+    state,
+    protect: p.protect,
+    be: p.be,
+    entry: target(p),
+    sl: p.sl,
+    tp: p.profit ? p.tp : null,
+  }));
+function fixture(stage, p = { ...model, protect: true }) {
+  const start = record(
+    { ...p, events: [], tickets: [], revision: 1 },
+    "sending",
+    "计划已批准 · 等待券商确认",
+    539,
+  );
+  if (stage === "sending") return { ...start, events: [{ minute: 605, msg: "计划已批准 · 等待券商确认" }] };
+  if (stage === "checking") return record(start, stage, "缺少 09:00 收盘数据，尚未挂单", 540);
+  if (stage === "missed") {
+    let q = record(start, stage, "挂单距离不足，券商尚无挂单", 541);
+    q = record(q, stage, "09:57 至 10:03 报价记录不完整", 597);
+    return record(q, stage, "图表穿线，核对订单历史后未发现成交", 604);
+  }
+  let q = record(
+    { ...start, tickets: rowsFor(p, "pending") },
+    "waiting",
+    "券商确认 " + sizes(p).length + " 票 GTC 挂单及止损",
+    541,
+  );
+  if (stage === "rolling")
+    return record(
+      { ...q, tickets: q.tickets.map((t) => ({ ...t, entry: t.entry + 0.0002 })) },
+      stage,
+      "换柱后提交改价，等待券商确认",
+      600,
+    );
+  if (p.frame === "H1") q = record(q, "waiting", "换柱复核 · 券商已确认 " + price(target(p)), 600);
+  if (stage === "waiting") return q;
+  const partial = ["partial", "refused"].includes(stage);
+  q = record(
+    { ...q, tickets: q.tickets.map((t, i) => ({ ...t, state: i && partial ? "pending" : "open" })) },
+    partial ? "partial" : "held",
+    partial ? "首票成交，已发出余单提醒" : "成交 " + p.lots + " 手，逐票接管",
+    602,
+  );
+  if (stage === "refused")
+    return record(
+      { ...start, tickets: q.tickets.map((t, i) => ({ ...t, state: ["open", "refused", "unsent"][i] })) },
+      stage,
+      "第一票已成交，第二票被拒，第三票未派发",
+      602,
+    );
+  if (stage === "offline") return record(q, stage, "账户连接中断，开始自动重连", 604);
+  if (stage === "unknown") return record(q, stage, "保本修改已派发，未收到回执", 610);
+  if (["safe", "closed"].includes(stage)) q = protect(q, 610);
+  if (stage === "closed") q = close(q, "手动平仓", 688);
+  return q;
+}
+function protect(p, at) {
+  const tickets = p.tickets.map((t) =>
+    t.state === "open" && t.protect && !t.safe ? { ...t, sl: price(t.entry), safe: true } : t,
+  );
+  return record(
+    { ...p, tickets },
+    tickets.some((t) => t.state === "pending")
+      ? "partial"
+      : tickets.some((t) => t.state === "open" && !t.safe)
+        ? "late"
+        : "safe",
+    "已核实本次触发票的保本止损",
+    at,
+  );
+}
+function close(p, reason, at) {
+  const tickets = p.tickets.map((t) => (t.state === "open" ? { ...t, state: "closed" } : t));
+  const pending = tickets.some((t) => t.state === "pending");
+  return record(
+    { ...p, tickets },
+    pending ? "remainder" : "closed",
+    reason + (pending ? "，仍有挂单，继续值守" : "，已核清全部订单"),
+    at,
+  );
+}
+const samples = [
+  fixture("waiting", { ...defaults(true, "USDCAD"), lots: "0.05", sl: "1.44340" }),
+  fixture("held", { ...model, entry: 1.0619, sl: "1.06420", protect: true }),
+  fixture("held", { ...model, entry: 1.0582, lots: "0.05", sl: "1.06010" }),
+  fixture("held", { ...model, entry: 1.0577, lots: "0.03", sl: "1.06050" }),
+  fixture("safe", {
+    ...model,
+    entry: 1.0698,
+    lots: "0.08",
+    parts: "1",
+    be: "1.06400",
+    sl: "1.07200",
+    protect: true,
+  }),
+];
+const ended = (p) => ["closed", "cancelled"].includes(p.stage);
+const processing = (p) => ["unknown", "refused"].includes(p.stage);
 function facts(p) {
   const s = p.stage,
-    parts = sizes(p),
-    n = parts.length,
-    e = price(target(p)),
-    sl = s === "safe" ? e : p.sl;
-  const waiting = s === "waiting",
-    partial = s === "partial",
+    open = p.tickets.filter((t) => t.state === "open"),
+    pending = p.tickets.filter((t) => t.state === "pending");
+  const safe = open.filter((t) => t.safe).length;
+  const stale = s === "offline",
     unknown = s === "unknown",
-    offline = s === "offline",
-    closed = s === "closed";
-  const qty =
-    s === "checking"
-      ? "尚未挂单 · 目标 " + p.lots + " 手"
-      : waiting
-        ? "已挂 " + p.lots + " 手 · " + n + " 票"
+    wait = s === "waiting",
+    partial = s === "partial";
+  const differing = new Set(open.map((t) => (t.protect ? t.be : null))).size > 1;
+  const avg = open.reduce((v, t) => v + t.entry * Number(t.lot), 0) / total(open);
+  const entry = open.length ? price(avg) : price(pending[0]?.entry ?? target(p));
+  const sl = [...new Set([...open, ...pending].map((t) => t.sl))];
+  const qty = ended(p)
+    ? "余仓 0 手 · 余单 0 票"
+    : s === "sending"
+      ? "已申请 " + p.lots + " 手 · 未确认"
+      : s === "remainder"
+        ? "持仓 0 手 · 仍挂 " + volume(pending) + " 手"
         : partial
-          ? "已成 " + parts[0] + " 手 · 仍挂 " + (+p.lots - Number(parts[0])).toFixed(2) + " 手"
-          : closed
-            ? "余仓 0 手 · 余单 0 票"
-            : (offline ? "上次持仓 " : "持仓 ") + p.lots + " 手 · " + n + " 笔";
-  const title = {
-    checking: "等待行情核验",
-    waiting: "等待突破",
-    held: p.protect ? "等待保本" : "固定止损",
-    safe: "已移至保本",
-    partial: "部分成交",
-    offline: "正在重连",
-    unknown: "止损待核对",
-    closed: "已结束",
-  }[s];
+          ? "已成 " + volume(open) + " 手 · 仍挂 " + volume(pending) + " 手"
+          : open.length
+            ? (stale ? "上次持仓 " : "持仓 ") + volume(open) + " 手 · " + open.length + " 笔"
+            : pending.length
+              ? "已挂 " + volume(pending) + " 手 · " + pending.length + " 票"
+              : "尚未挂单 · 目标 " + p.lots + " 手";
+  const title = s === "held" ? (p.protect ? "等待保本" : "固定止损") : titleOf[s];
   const proof = {
-    waiting: "券商已确认 " + n + " 票挂单及止损",
-    held: n + " 笔持仓均已核实止损",
-    safe: n + " 笔止损已移至各自开仓价",
-    partial: "首票有止损，余单仍可能成交",
+    checking: "缺少最近一根 H1 收盘柱",
+    sending: "指令已提交，挂单尚未核实",
+    rolling: "原挂单仍可能成交",
+    waiting: "券商已确认 " + pending.length + " 票挂单及止损",
+    held: open.length + " 笔持仓均已核实止损",
+    safe: open.length + " 笔止损已移至各自开仓价",
+    partial: safe ? "首票已保本，余票仍按原价挂单" : "首票有止损，余单仍可能成交",
+    remainder: "已平仓，余单仍可能成交",
+    late: safe + " 笔已保本，后成交票独立管理",
     offline: "上次核实于 10:03，当前保护未知",
     unknown: "保本修改回执缺失，当前止损未知",
+    missed: "未发现成交，缺少完整 Bid 证据",
+    refused: "1 票成交 · 1 票被拒 · 1 票未发",
     closed: "已核对平仓历史，无未决指令",
+    cancelled: "撤销已核实，无未决指令",
   }[s];
   const next = {
-    checking: "H1 收盘柱待核验，系统自动复查",
-    waiting: p.frame + " 换柱后复核挂单价",
+    checking: "行情补齐后自动复核，不追市价",
+    sending: "等待原指令回执，禁止重复提交",
+    waiting: p.frame + " 换柱复核 · " + due(p),
+    rolling: "待新回执，改价前仍按原价",
     held: p.protect ? (p.buy ? "Bid ≥ " : "Ask ≤ ") + p.be + " 时移至保本" : "止损固定，不自动移动",
     safe: p.profit ? "等待券商止盈或止损" : "持续管理至全部平仓",
-    partial: "已提醒核对余单，不补挂、不滚动",
+    partial: "保留余单，不补挂、不滚动",
+    remainder: "余单继续核对，不重新入场",
+    late: "按原授权逐票管理，查看各票保护",
     offline: "自动重连并核对，保本可能延迟",
     unknown: "请核对原指令，系统不会重复发送",
+    missed: "等待重新满足，不追市价",
+    refused: "核对拒绝原因，已成交仓位继续管理",
     closed: "本次机会已用完，不再入场",
+    cancelled: "本次入场已取消",
   }[s];
-  return { s, parts, n, e, sl, waiting, partial, unknown, offline, closed, qty, title, proof, next };
+  return {
+    s,
+    differing,
+    qty,
+    title,
+    proof,
+    next,
+    open,
+    pending,
+    safe,
+    entry,
+    sl: sl.length === 1 ? sl[0] : "逐票查看",
+    warn: !["waiting", "held", "safe", "closed", "cancelled"].includes(s),
+    stale,
+    unknown,
+    partial,
+    wait,
+  };
 }
 function Pair({ k, children }) {
   return (
@@ -161,55 +320,87 @@ function Heading({ p }) {
     </strong>
   );
 }
-function Plan({ p, onClick }) {
+function Plan({ p, onClick, stale }) {
   const f = facts(p),
-    warn = f.unknown || f.offline || f.partial || f.s === "checking";
+    old = stale && !ended(p) && !f.stale;
   return (
     <button className="plan" onClick={onClick}>
       <div className="row">
         <Heading p={p} />
-        <span className={"status " + (warn ? "amber" : f.waiting ? "blue" : "green")}>
-          {f.title}
+        <span className={"status " + (old || f.warn ? "amber" : f.wait ? "blue" : "green")}>
+          {old ? "待重新核实" : f.title}
           <ChevronRight size={16} />
         </span>
       </div>
       <div className="row numbers">
-        <b>{f.qty}</b>
+        <b>
+          {old ? "上次 · " : ""}
+          {f.qty}
+        </b>
         <span>
-          {f.s === "checking" ? "上次试算" : f.closed ? "原入场" : f.waiting ? "挂单价" : "入场"} {f.e}
+          {f.open.length ? "入场" : f.pending.length ? "挂单价" : "参考价"} {f.entry}
         </span>
       </div>
       <div className="hint">
-        {warn ? <TriangleAlert size={15} /> : f.waiting ? <Clock3 size={15} /> : <ShieldCheck size={15} />}
+        {old || f.warn ? (
+          <TriangleAlert size={15} />
+        ) : f.wait ? (
+          <Clock3 size={15} />
+        ) : (
+          <ShieldCheck size={15} />
+        )}
         <span>
-          {!warn && !f.closed && "止损 " + f.sl + " · "}
-          {f.next}
+          {old
+            ? "10:03 后未更新 · 当前状态未知"
+            : (f.wait || (f.open.length && !f.unknown && !f.stale) ? "止损 " + f.sl + " · " : "") + f.next}
         </span>
       </div>
+      {f.wait && !old && (
+        <div className="verified">
+          <Check size={14} /> 券商已确认 · 8 秒前
+        </div>
+      )}
     </button>
   );
 }
-function Chart({ p, choose }) {
-  const [a, b] = p.anchors;
-  const y = (i) => 125 - i * 2.5 - offset(i) * 1.25;
-  const x = (i) => 12 + i * 13.6,
-    flip = (v) => (p.buy ? 160 - v : v);
-  const line = (i) => flip(y(a) + ((y(b) - y(a)) * (i - a)) / (b - a));
-  const points = [28, 40, 35, 22, 10, 21, 31, 34, 50, 40, 28, 19, 11, 19, 28, 33, 40, 30, 35, 42];
+function Chart({ p, choose, live }) {
+  const [a, b] = p.anchors,
+    x = (i) => 10 + i * 12.1;
+  const rows = [28, 40, 35, 22, 10, 21, 31, 34, 50, 40, 28, 19, 11, 19, 28, 33, 40, 30, 35, 42].map((h, i) => {
+    const step = (p.buy ? -1 : 1) * 0.00003,
+      start = point(p, i);
+    return [start, start + h * step, start + (h + (i % 3 ? 9 : -8)) * step, start + (h + 12) * step];
+  });
+  const broker = live ? p.tickets.find((t) => t.state === "pending")?.entry : null;
+  const levels = [
+    [side(p), quote(p), "var(--ink)"],
+    [broker ? "实挂" : "目标", broker ?? target(p), "var(--blue)"],
+    ["止损", +p.sl, "var(--red)"],
+    ["止盈", p.profit ? +p.tp : 0, "var(--green)"],
+  ].filter(([, v]) => v > 0);
+  const values = [...rows.flat(), ...levels.map(([, v]) => v), target(p)];
+  const max = Math.max(...values),
+    min = Math.min(...values),
+    y = (v) => 18 + ((max - v) / (max - min)) * 148;
+  levels.sort((a, b) => b[1] - a[1]);
+  const labels = [];
+  for (const [, v] of levels) labels.push(Math.max(y(v), (labels.at(-1) ?? -10) + 19));
+  for (let i = labels.length - 1; i >= 0; i--)
+    labels[i] = Math.min(labels[i], i === labels.length - 1 ? 170 : labels[i + 1] - 19);
   return (
     <svg
+      viewBox="0 0 350 200"
       className="chart"
-      viewBox="0 0 350 181"
       role="img"
-      aria-label="示意 K 线和两个趋势线锚点"
+      aria-label="趋势线、报价、挂单目标与保护价"
       onClick={
         choose
           ? (e) => {
               const rect = e.currentTarget.getBoundingClientRect();
               choose(
-                Math.min(
-                  18,
-                  Math.max(0, Math.round((((e.clientX - rect.left) / rect.width) * 350 - 12) / 13.6)),
+                Math.max(
+                  0,
+                  Math.min(19, Math.round((((e.clientX - rect.left) / rect.width) * 350 - 10) / 12.1)),
                 ),
               );
             }
@@ -217,49 +408,88 @@ function Chart({ p, choose }) {
       }
     >
       {[25, 65, 105, 145].map((v) => (
-        <path key={v} stroke="var(--line)" strokeDasharray="3 4" d={"M0 " + v + "H350"} />
+        <path key={v} stroke="var(--line)" strokeDasharray="3 4" d={"M0 " + v + "H255"} />
       ))}
-      {points.map((h, i) => {
-        let v = flip(y(i) - h),
-          u = flip(y(i) - (points[i - 1] ?? 20) + 3);
-        return (
-          <g key={i} stroke={v < u ? "var(--green)" : "var(--red)"}>
-            <path d={"M" + x(i) + " " + flip(y(i)) + "V" + flip(y(i) - Math.max(h, points[i - 1] ?? 20) - 7)} />
-            <path strokeWidth="7" d={"M" + x(i) + " " + u + "V" + v} />
-          </g>
-        );
-      })}
+      {rows.map(([low, o, c, h], i) => (
+        <g key={i} stroke={c > o ? "var(--green)" : "var(--red)"}>
+          <path d={"M" + x(i) + " " + y(low) + "V" + y(h)} />
+          <path strokeWidth="6" d={"M" + x(i) + " " + y(o) + "V" + y(c)} />
+        </g>
+      ))}
       <path
-        stroke="var(--blue)"
+        d={"M" + x(a) + " " + y(point(p, a)) + "L" + x(20) + " " + y(target(p))}
         strokeWidth="2"
-        fill="none"
-        d={"M" + x(0) + " " + line(0) + "L" + x(20) + " " + line(20)}
+        stroke="var(--blue)"
       />
       {[a, b].map((i, j) => (
         <g key={i}>
-          <circle cx={x(i)} cy={line(i)} r="5" stroke="var(--blue)" strokeWidth="2" fill="var(--card)" />
-          <text x={x(i) - 4} y={line(i) + (p.buy ? -11 : 19)} fill="var(--blue)" fontWeight="700">
+          <circle cx={x(i)} cy={y(point(p, i))} r="4" stroke="var(--blue)" fill="var(--card)" strokeWidth="2" />
+          <text x={x(i) - 4} y={y(point(p, i)) + (p.buy ? -10 : 16)} fill="var(--blue)">
             {j ? "B" : "A"}
           </text>
         </g>
       ))}
-      <rect
-        x="288"
-        y={Math.max(12, Math.min(145, line(20))) - 11}
-        width="62"
-        height="22"
-        rx="4"
-        fill="var(--brand)"
-      />
-      <text x="319" textAnchor="middle" fill="white" y={Math.max(12, Math.min(145, line(20))) + 4}>
-        {price(target(p))}
-      </text>
+      {levels.map(([label, v, color], i) => (
+        <g key={label}>
+          <path stroke={color} strokeDasharray="4 3" opacity=".75" d={"M0 " + y(v) + "H254L265 " + labels[i]} />
+          <text x="348" textAnchor="end" y={labels[i] + 4} fill={color}>
+            {label} {price(v)}
+          </text>
+        </g>
+      ))}
       {[0, 5, 10, 15, 20].map((i) => (
-        <text key={i} x={x(i) - 10} y="175" fill="var(--dim)">
+        <text key={i} x={x(i) - 9} y="195" fill="var(--dim)">
           {i === 20 ? "当前" : "−" + (20 - i) + " 柱"}
         </text>
       ))}
     </svg>
+  );
+}
+function Notify({ bad }) {
+  return (
+    <div className={"notice " + (bad ? "amber" : "")}>
+      <Bell size={15} />
+      <span>{bad ? "外部通知不可用 · 可能收不到提醒" : "执行通知已开启 · 通道正常"}</span>
+    </div>
+  );
+}
+function Health({ offline, bad, checking, attention, unconfirmed }) {
+  const [show, toggle] = useState(false);
+  const warn = offline || bad || checking || attention || unconfirmed;
+  return (
+    <section className="health">
+      <button className="row" onClick={() => toggle(!show)} aria-expanded={show}>
+        <b className={warn ? "amber" : "green"}>
+          <Radio size={17} />{" "}
+          {offline
+            ? "连接中断"
+            : bad
+              ? "通知异常"
+              : checking
+                ? "行情待核验"
+                : attention
+                  ? "有计划待核对"
+                  : unconfirmed
+                    ? "等待券商回执"
+                    : "OMS 值守正常"}
+        </b>
+        <small>
+          {offline ? "上次核对 10:03" : "8 秒前核对"} <ChevronDown size={15} />
+        </small>
+      </button>
+      {show && (
+        <>
+          <Pair k="账户桥接">{offline ? "正在重连" : "在线"}</Pair>
+          <Pair k="执行进程">正常 · 3 秒前</Pair>
+          <Pair k="行情">{checking ? "EURUSD H1 待补齐" : offline ? "券商报价过期" : "更新正常"}</Pair>
+          <Pair k="订单核对">
+            {offline ? "待重连后核实" : attention ? "存在待核对项" : unconfirmed ? "存在在途指令" : "快照完整"}
+          </Pair>
+          <Notify bad={bad} />
+          <p>UTC+8 · 示例时钟。通道正常仅表示可用，不能证明手机已收到通知。</p>
+        </>
+      )}
+    </section>
   );
 }
 function Input({ label, value, set, integer = false }) {
@@ -284,303 +514,600 @@ function Toggle({ label, on, toggle }) {
     </button>
   );
 }
-function Edit({ p, patch, open }) {
+function Frames({ p, patch }) {
+  return (
+    <div className="seg wide">
+      {["H1", "H4", "D1"].map((frame) => (
+        <button
+          key={frame}
+          aria-pressed={p.frame === frame}
+          onClick={() => {
+            if (p.frame !== frame) patch({ frame, anchors: [4, 12] });
+          }}
+        >
+          {frame}
+        </button>
+      ))}
+    </div>
+  );
+}
+function Edit({ p, patch, open, edit, manage, bad }) {
   const parts = sizes(p);
+  function instrument(buy, symbol) {
+    const next = defaults(buy, symbol);
+    patch({ ...next, lots: p.lots, parts: p.parts, profit: p.profit, protect: p.protect });
+  }
   return (
     <>
+      {edit && <p className="callout">当前 v{p.revision} 继续值守。审阅并确认后才应用调整。</p>}
       <section>
-        <div className="row">
+        {edit ? (
           <Heading p={p} />
-          <div className="seg">
-            {[true, false].map((b) => (
-              <button
-                key={String(b)}
-                aria-pressed={b === p.buy}
-                onClick={() =>
-                  patch({
-                    buy: b,
-                    ...Object.fromEntries(
-                      ["sl", "be", "tp"]
-                        .filter((k) => p[k] === defaults(p.buy)[k])
-                        .map((k) => [k, defaults(b)[k]]),
-                    ),
-                  })
-                }
-              >
-                {b ? "做多" : "做空"}
-              </button>
-            ))}
+        ) : (
+          <div className="row">
+            <select aria-label="品种" value={p.symbol} onChange={(e) => instrument(p.buy, e.target.value)}>
+              <option>EURUSD</option>
+              <option>USDCAD</option>
+            </select>
+            <div className="seg">
+              {[true, false].map((b) => (
+                <button
+                  key={String(b)}
+                  aria-pressed={b === p.buy}
+                  onClick={() => {
+                    if (b !== p.buy) instrument(b, p.symbol);
+                  }}
+                >
+                  {b ? "做多" : "做空"}
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
-        <button className="pair link" onClick={open}>
-          趋势线突破 · {p.frame}
-          <span>
-            调整锚点 <ChevronRight size={16} />
-          </span>
-        </button>
-        <Chart p={p} />
-        <Pair k="预计挂单价">
-          {p.buy ? "Buy Stop" : "Sell Stop"} · {price(target(p))}
-        </Pair>
-      </section>
-      <section>
-        <Input label="总手数" value={p.lots} set={(lots) => patch({ lots })} />
-        <Input label="拆分份数" value={p.parts} integer set={(parts) => patch({ parts })} />
-        {parts.length > 0 && (
-          <p className="sub">
-            {parts.length < +p.parts ? "按最小手数减至 " : ""}
-            {parts.length} 票 · {parts.join(" + ")} 手
-          </p>
         )}
-        <Input label="初始止损" value={p.sl} set={(sl) => patch({ sl })} />
+        {!manage ? (
+          <>
+            <Frames p={p} patch={patch} />
+            <button className="pair link" onClick={open}>
+              趋势线突破 · {p.frame}
+              <span>
+                调整锚点 <ChevronRight size={16} />
+              </span>
+            </button>
+            <Chart p={p} />
+            <Pair k={side(p) + " " + price(quote(p))}>
+              {p.buy ? "Buy Stop" : "Sell Stop"} · {price(target(p))}
+            </Pair>
+          </>
+        ) : (
+          <Pair k="实际入场价">{price(target(p))}</Pair>
+        )}
+        {!edit && <p className="sub">演示切换品种或方向时重置示例价格，请重新核对。</p>}
       </section>
       <section>
-        <Toggle label="到价移至保本" on={p.protect} toggle={() => patch({ protect: !p.protect })} />
-        {p.protect && (
+        {edit ? (
+          <Pair k={manage ? "本次在管" : "已定总量"}>
+            {p.lots} 手 · {p.parts} 票
+          </Pair>
+        ) : (
           <>
-            <Input label="保本触发价" value={p.be} set={(be) => patch({ be })} />
-            <p className="sub">{p.buy ? "Bid 上升" : "Ask 下降"}至此价，逐票移至实际开仓价。</p>
+            <Input label="总手数" value={p.lots} set={(lots) => patch({ lots })} />
+            <Input label="拆分份数" value={p.parts} integer set={(parts) => patch({ parts })} />
+            {parts.length > 0 && (
+              <p className="sub">
+                {parts.length < +p.parts ? "按最小手数减至 " : ""}
+                {parts.length} 票 · {parts.join(" + ")} 手
+              </p>
+            )}
+          </>
+        )}
+        {p.locked ? (
+          <Pair k="已保本">保留现有止损</Pair>
+        ) : (
+          <Input label={manage ? "持仓止损" : "初始止损"} value={p.sl} set={(sl) => patch({ sl })} />
+        )}
+      </section>
+      <section>
+        {!p.locked && (
+          <>
+            <Toggle label="到价移至保本" on={p.protect} toggle={() => patch({ protect: !p.protect })} />
+            {p.protect && (
+              <>
+                <Input label="保本触发价" value={p.be} set={(be) => patch({ be })} />
+                <p className="sub">{p.buy ? "Bid 上升" : "Ask 下降"}至此价，逐票移至实际开仓价。</p>
+              </>
+            )}
           </>
         )}
         <Toggle label="固定止盈" on={p.profit} toggle={() => patch({ profit: !p.profit })} />
         {p.profit && <Input label="券商止盈价" value={p.tp} set={(tp) => patch({ tp })} />}
       </section>
-      <p>长期有效 · 持仓管理至全平。示例账户仅演示 EURUSD，切换方向后请核对价格。</p>
+      <Notify bad={bad} />
+      <p>长期有效 · 持仓管理至全平。金额含示例费用，不含滑点。</p>
     </>
   );
 }
-function Review({ p }) {
+function Review({ p, edit, manage, bad }) {
   const f = sizes(p);
   return (
     <>
       <section>
         <Heading p={p} />
-        <p>模拟账户 · 趋势线突破 · 长期挂单</p>
-        <Pair k="目标试算">
-          {p.buy ? "Buy Stop" : "Sell Stop"} {price(target(p))}
-        </Pair>
-        <Pair k="总手数">
+        <p>模拟账户 · {edit ? "调整至 v" + (p.revision + 1) + " · 原版仍生效" : "趋势线突破 · 长期挂单"}</p>
+        {!manage && (
+          <>
+            <Pair k="目标试算">
+              {p.buy ? "Buy Stop" : "Sell Stop"} {price(target(p))}
+            </Pair>
+            <Pair k="触发报价">
+              {side(p)} {price(quote(p))}
+            </Pair>
+            <details>
+              <summary>核对趋势线及行情</summary>
+              <Chart p={p} />
+              <Pair k="锚点 A / B">
+                前 {20 - p.anchors[0]} / {20 - p.anchors[1]} 柱
+              </Pair>
+              <Pair k="行情版本">示例 07 · {p.frame}</Pair>
+            </details>
+          </>
+        )}
+        <Pair k={manage ? "在管手数" : "总手数"}>
           {p.lots} 手 · {f.length} 票
         </Pair>
         <Pair k="逐票手数">{f.join(" / ")}</Pair>
-        <Pair k="固定止损">{p.sl}</Pair>
-        <Pair k="到价保本">{p.protect ? (p.buy ? "Bid ≥ " : "Ask ≤ ") + p.be : "未启用"}</Pair>
+        <Pair k="固定止损">{p.locked ? "保留逐票保本" : p.sl}</Pair>
+        <Pair k="到价保本">
+          {p.locked ? "已执行" : p.protect ? (p.buy ? "Bid ≥ " : "Ask ≤ ") + p.be : "未启用"}
+        </Pair>
         <Pair k="逐票止盈">{p.profit ? p.tp + " · 全部余仓" : "未设置"}</Pair>
+        <Notify bad={bad} />
       </section>
       <section>
         <h3>风险试算</h3>
         <Pair k="止损价差风险">{usd(risk(p))}</Pair>
         <Pair k="示例费用">{usd(+p.lots * 8)}</Pair>
         <Pair k="预计合计">
-          <span className="blue">{usd(risk(p) + p.lots * 8)}</span>
+          <span className="blue">{usd(estimate(p))}</span>
         </Pair>
         <p>
-          示例单步上限 30 USD · 账户上限 50 USD。滑点可能扩大损失。{p.protect ? "保本不含手续费和隔夜费。" : ""}
+          示例单步上限 30 USD · 账户上限 50 USD。{cad(p) ? "按示例汇率 1.44620 折算。" : ""}
+          滑点可能扩大损失。保本不含手续费和隔夜费。
         </p>
       </section>
       <section>
-        <h3>启动后</h3>
-        <p>每根 {p.frame} 收盘后复核挂单。首票成交即停止滚动，余单继续核对，不自动补挂或撤销。</p>
+        <h3>{manage ? "调整范围" : "启动后"}</h3>
+        <p>
+          {manage
+            ? "只调整当前持仓，不改余单。"
+            : "每根 " + p.frame + " 收盘后复核挂单。首票成交即停止滚动，余单继续核对，不自动补挂或撤销。"}
+        </p>
         <p>断线期间原挂单仍可能成交，改价和保本可能延迟。持仓管理至全平。</p>
       </section>
     </>
   );
 }
-function Detail({ p, open }) {
+function Timeline({ p }) {
+  return (
+    <section>
+      <h3>
+        执行记录 <small>示例时间 · UTC+8</small>
+      </h3>
+      {p.events
+        .slice()
+        .reverse()
+        .map(({ minute, msg }, i) => (
+          <div className="event" key={i}>
+            <small>{timeView(minute)}</small>
+            {msg}
+          </div>
+        ))}
+    </section>
+  );
+}
+function Detail({ p, open, bad, stale }) {
   const f = facts(p),
-    warn = f.unknown || f.offline || f.partial || f.s === "checking";
-  if (f.s === "checking")
-    return (
-      <>
-        <section>
-          <div className="row">
-            <Heading p={p} />
-            <b className="amber">{f.title}</b>
-          </div>
-          <h2>{f.qty}</h2>
-          <div className="callout caution">
-            <Clock3 size={18} />
-            <div>
-              <b>缺少最近一根 H1 收盘柱</b>
-              <p>最新已核实至 08:00 · UTC+8。正在补齐 09:00 收盘数据，恢复后自动复核。</p>
-            </div>
-          </div>
-          <Pair k="上次试算">{f.e}</Pair>
-          <Pair k="券商挂单">0 票</Pair>
-          <Pair k="入场保护">计划止损 {p.sl}</Pair>
-          <p>核验通过前不会挂单。若已越过目标价，等待重新满足，不追市价。</p>
-        </section>
-        <section>
-          <h3>过程记录</h3>
-          <div className="event">
-            <small>09:00</small>等待行情源补齐
-          </div>
-          <div className="event">
-            <small>08:59</small>计划已批准
-          </div>
-        </section>
-      </>
-    );
-  const events = [
-    ["08:59", "计划已批准"],
-    ["09:01", "券商确认 " + f.n + " 票挂单，逐票附止损"],
-  ];
-  if (p.frame === "H1") events.push(["10:00", "换柱复核 · 券商已确认 " + f.e]);
-  if (!f.waiting)
-    events.push(["10:02", f.partial ? "首票成交，已发出余单提醒" : "成交 " + p.lots + " 手，已接管"]);
-  if (f.unknown || f.safe || (f.closed && p.protect))
-    events.push(["10:10", f.unknown ? "修改已派发，未收到回执" : "逐票核实保本止损"]);
-  if (f.offline) events.push(["10:04", "连接中断，开始自动重连"]);
-  if (f.closed) events.push(["11:28", p.profit ? "券商止盈，已核清全部订单" : "手动平仓，已核清全部订单"]);
+    live = f.wait || f.s === "rolling",
+    old = stale && !ended(p);
+  const warn = f.warn || old;
+  const tp = [...new Set([...f.open, ...f.pending].map((t) => t.tp ?? "未设置"))];
+  const bePrice = f.unknown ? f.entry + " · 未核实" : f.sl;
   return (
     <>
       <section>
         <div className="row">
           <Heading p={p} />
-          <b className={warn ? "amber" : f.waiting ? "blue" : "green"}>{f.title}</b>
+          <b className={warn ? "amber" : f.wait ? "blue" : "green"}>{old ? "正在重连" : f.title}</b>
         </div>
-        <h2>{f.qty}</h2>
+        <h2>
+          {old && !f.stale ? "上次 · " : ""}
+          {f.qty}
+        </h2>
         <div className={"callout " + (warn ? "caution" : "")}>
           {warn ? <TriangleAlert size={18} /> : <ShieldCheck size={19} />}
           <div>
-            <b>{f.proof}</b>
-            <p>{f.next}</p>
+            <b>{old ? "上次核实于 10:03，当前保护未知" : f.proof}</b>
+            <p>{old ? "自动重连并核对，保本可能延迟" : f.next}</p>
           </div>
         </div>
-        {f.unknown && <p>在终端查看原票的实际止损，再与原指令核对。结果确认前，其他已授权的保护仍继续。</p>}
-        {f.offline && <p>连接恢复后先核对券商快照。无需手动重启计划。</p>}
-        {f.partial && <p>已成交部分继续管理。余单保留在券商，后续成交也会接管。</p>}
-        {f.waiting && <Chart p={p} />}
-        <Pair k={f.waiting ? "券商挂单价" : "实际入场价"}>{f.e}</Pair>
-        <Pair k={f.closed ? "初始止损" : f.unknown ? "申请止损" : f.offline ? "上次止损" : "券商止损"}>
-          {f.unknown ? f.e + " · 未核实" : f.sl}
-        </Pair>
-        {!f.closed && <Pair k="到价保本">{p.protect ? (p.buy ? "Bid ≥ " : "Ask ≤ ") + p.be : "未启用"}</Pair>}
-        <Pair k="固定止盈">{p.profit ? p.tp : "未设置"}</Pair>
-        <button className="pair link" onClick={open}>
-          {f.unknown ? "核对原指令" : "逐票核对"}
-          <span>
-            {f.n} 票 <ChevronRight size={16} />
-          </span>
-        </button>
+        {f.s === "checking" && (
+          <>
+            <p>最新已核实至 08:00 · UTC+8。正在补齐 09:00 收盘数据，恢复后自动复核。</p>
+            <Pair k="上次试算">{f.entry}</Pair>
+            <Pair k="券商挂单">0 票</Pair>
+          </>
+        )}
+        {f.s === "missed" && (
+          <>
+            <Pair k="图表穿线">约 10:00</Pair>
+            <Pair k="上次目标">Sell Stop {f.entry}</Pair>
+            <Pair k="当时挂单">0 票 · 距离不足</Pair>
+            <p>
+              09:57 至 10:03 缺少连续券商报价。图表穿线不能证明 Bid 触发。10:04
+              核对历史未发现成交，待价格回到合法挂单侧。
+            </p>
+          </>
+        )}
+        {f.unknown && <p>指令 #DEMO-07。请核对原票的实际止损，其他可执行保护继续。</p>}
+        {old && <p>连接恢复后先核对券商快照与历史。无需手动重启计划。</p>}
+        {f.partial && <p>已成交部分继续管理。余单留在券商，后续成交逐票接管。</p>}
+        {live && !old && (
+          <>
+            <Chart p={p} live />
+            <Pair k={"当前 " + side(p)}>{price(quote(p))}</Pair>
+            <Pair k="趋势线目标价">{price(target(p))}</Pair>
+            <Pair k="券商实际挂单价">{f.entry}</Pair>
+            <Pair k="距实际挂单触发">{(Math.abs(+f.entry - quote(p)) * 10000).toFixed(1)} pip</Pair>
+            <Pair k="上次 / 下次复核">
+              {p.frame === "H1" ? "10:00" : "08:00"} / {due(p)}
+            </Pair>
+          </>
+        )}
+        {!live && f.open.length > 0 && (
+          <Pair k={f.open.length > 1 ? "实际入场均价" : "实际入场价"}>{f.entry}</Pair>
+        )}
+        {!live && f.pending.length > 0 && <Pair k="余单挂单价">{price(f.pending[0].entry)}</Pair>}
+        {!ended(p) && (
+          <>
+            <Pair k={f.unknown ? "申请止损" : old ? "上次止损" : p.tickets.length ? "券商止损" : "计划止损"}>
+              {p.tickets.length ? bePrice : p.sl}
+            </Pair>
+            <Pair k="到价保本">
+              {f.differing ? "逐票查看" : p.protect ? (p.buy ? "Bid ≥ " : "Ask ≤ ") + p.be : "未启用"}
+            </Pair>
+            <Pair k={old ? "上次止盈" : p.tickets.length ? "券商止盈" : "计划止盈"}>
+              {tp.length > 1
+                ? "逐票查看"
+                : tp[0] && tp[0] !== "未设置"
+                  ? tp[0] + (old ? "" : " · 已核实")
+                  : p.profit
+                    ? p.tp
+                    : "未设置"}
+            </Pair>
+          </>
+        )}
+        {p.tickets.length > 0 && (
+          <button className="pair link" onClick={open}>
+            {f.unknown ? "核对原指令" : "逐票核对"}
+            <span>
+              {p.tickets.length} 票 <ChevronRight size={16} />
+            </span>
+          </button>
+        )}
+        <small>
+          生效版 v{p.revision} · {old ? "数据截至 10:03" : ended(p) ? "历史已核实" : "最近检查 8 秒前"}
+        </small>
+        <Notify bad={bad} />
       </section>
-      <section>
-        <h3>
-          过程记录 <small>示例时间 · UTC+8</small>
-        </h3>
-        {events.reverse().map(([t, msg]) => (
-          <div key={t} className="event">
-            <small>{t}</small>
-            {msg}
-          </div>
-        ))}
-      </section>
-      {f.safe && <p>止损已移至实际开仓价。滑点、手续费及隔夜费仍可能产生亏损。</p>}
+      <Timeline p={p} />
+      {f.safe > 0 && <p>止损已移至实际开仓价。滑点、手续费及隔夜费仍可能产生亏损。</p>}
     </>
   );
 }
-function Tickets({ p }) {
+function Tickets({ p, stale }) {
   const f = facts(p);
   return (
     <>
       <section>
         <Heading p={p} />
         <p>
-          {f.qty} · {f.title}
+          {stale && !f.stale ? "上次 · " : ""}
+          {f.qty} · {stale ? "待重新核实" : f.title}
         </p>
         {f.unknown && (
-          <div className="callout caution">保本指令 #DEMO-07 · 未收到回执，待核对原票。请勿重复提交。</div>
+          <div className="callout caution">保本指令 #DEMO-07 · 未收到回执，请核对原票。禁止重复提交。</div>
         )}
       </section>
-      {f.parts.map((lot, i) => {
-        const pending = f.waiting || (f.partial && i > 0);
-        return (
-          <section key={i}>
-            <div className="row">
-              <b>
-                示例票 0{i + 1} · {lot} 手
-              </b>
-              <span className="blue">
-                {pending ? "已挂单" : f.closed ? "已平仓" : f.offline ? "上次在仓" : "已成交"}
-              </span>
-            </div>
-            <Pair k={pending ? "挂单价" : "开仓价"}>{f.e}</Pair>
-            <Pair k={f.closed ? "初始止损" : "当前止损"}>{f.offline || f.unknown ? "待核实" : f.sl}</Pair>
-            {p.profit && <Pair k="止盈价">{f.unknown || f.offline ? "待核实" : p.tp}</Pair>}
-          </section>
-        );
-      })}
+      {p.tickets.map((t) => (
+        <section key={t.no}>
+          <div className="row">
+            <b>
+              示例票 {String(t.no).padStart(2, "0")} · {t.lot} 手
+            </b>
+            <span className="blue">
+              {stale ? "上次 · " : ""}
+              {
+                {
+                  open: "持仓",
+                  pending: "仍挂",
+                  closed: "已平仓",
+                  cancelled: "已撤",
+                  unsent: "未派发",
+                  refused: "券商拒绝",
+                }[t.state]
+              }
+            </span>
+          </div>
+          {["open", "pending"].includes(t.state) && (
+            <>
+              <Pair k={t.state === "open" ? "开仓价" : "挂单价"}>{price(t.entry)}</Pair>
+              <Pair k="当前止损">{stale || f.unknown ? "待核实" : t.sl + (t.safe ? " · 已保本" : "")}</Pair>
+              <Pair k="券商止盈">{stale ? "待核实" : t.tp ? t.tp + " · 已核实" : "未设置"}</Pair>
+              {!t.safe && t.state === "open" && t.protect && !f.unknown && !stale && (
+                <p>本票独立等待保本条件 · {t.be}</p>
+              )}
+            </>
+          )}
+          {t.state === "refused" && <p>券商拒绝 · 挂单距离不足</p>}
+        </section>
+      ))}
     </>
+  );
+}
+const labels = {
+  confirm: "挂单确认",
+  restore: "行情恢复",
+  roll: "改价确认",
+  fill: "成交",
+  later: "余单成交",
+  protect: "保本",
+  recover: "重连成功",
+  check: "核实成功",
+  close: "平仓",
+  stop: "止损",
+  refuse: "拒单",
+};
+const actionText = { withdraw: "撤销入场", cancel: "撤销剩余挂单", manual: "手动平仓" };
+function advance(p, key, bad) {
+  const f = facts(p);
+  const withRows = (fn, s, msg) => record({ ...p, tickets: p.tickets.map(fn) }, s, msg);
+  switch (key) {
+    case "restore":
+      return record(p, "sending", "行情已补齐，目标复核通过，提交挂单");
+    case "confirm":
+      return record(
+        { ...p, tickets: rowsFor(p, "pending") },
+        "waiting",
+        "券商确认 " + sizes(p).length + " 票 GTC 挂单及止损" + (bad ? "，外部通知不可用" : "，通知已提交"),
+      );
+    case "roll":
+      return withRows(
+        (t) => ({ ...t, entry: target(p) }),
+        "waiting",
+        "改价已确认，逐票核对挂单 " + price(target(p)),
+      );
+    case "fill":
+      return withRows((t) => ({ ...t, state: "open" }), "held", "全部成交，逐票接管并核实初始止损");
+    case "later": {
+      const next = withRows(
+        (t) =>
+          t.state === "pending"
+            ? { ...t, state: "open", entry: +price(t.entry + (f.safe ? (p.buy ? 1 : -1) * 0.00002 : 0)) }
+            : t,
+        "held",
+        "余单成交 " + volume(f.pending) + " 手，按票独立接管",
+      );
+      const ticket = f.pending[0];
+      if (
+        f.safe ||
+        facts(next).differing ||
+        new Set(next.tickets.filter((t) => t.state === "open").map((t) => t.sl)).size > 1
+      )
+        next.stage = "late";
+      return {
+        ...next,
+        protect: ticket.protect,
+        be: ticket.be,
+        sl: ticket.sl,
+        profit: !!ticket.tp,
+        tp: ticket.tp ?? next.tp,
+      };
+    }
+    case "recover":
+      return record(
+        record(p, "offline", "桥接已恢复，正在比对订单及历史"),
+        "held",
+        "已恢复值守 · 核实全部持仓和止损，解除提醒",
+      );
+    case "check":
+      return protect(record(p, "unknown", "核对原指令及最新券商快照，未重复发送"));
+    case "protect":
+      return protect(p);
+    case "manual":
+      return close(p, "手动平仓");
+    case "stop":
+      return close(p, "券商止损");
+    case "close":
+      return close(p, f.open.every((t) => t.tp) ? "券商止盈" : "手动平仓");
+    case "withdraw":
+    case "cancel":
+      return withRows(
+        (t) => (t.state === "pending" ? { ...t, state: "cancelled" } : t),
+        f.open.length ? (f.safe ? "safe" : "held") : "cancelled",
+        "撤销已核实，无在途指令" + (f.open.length ? "，继续管理持仓" : ""),
+      );
+  }
+}
+function demos(p) {
+  const movable = facts(p).open.some((t) => t.protect && !t.safe);
+  return (
+    {
+      checking: ["restore"],
+      sending: ["confirm"],
+      rolling: ["roll"],
+      waiting: ["fill"],
+      partial: [...(movable ? ["protect"] : []), "later", "stop"],
+      remainder: ["later"],
+      held: [p.protect ? "protect" : "close"],
+      late: movable ? ["protect"] : ["close"],
+      safe: ["close"],
+      offline: ["recover"],
+      unknown: ["check"],
+    }[p.stage] ?? []
   );
 }
 function App() {
   const initial = scenes.find(([s]) => s === params.get("scene"))?.[0] ?? "list";
+  const isCase = (s) => !["list", "edit", "review", "notice"].includes(s);
   const [light, theme] = useState(params.has("light")),
     [big, font] = useState(params.has("big"));
   const [screen, go] = useState(initial),
+    [bad, setBad] = useState(initial === "notice"),
     [draft, set] = useState(model),
-    [active, select] = useState({ ...model, stage: initial });
-  const [added, store] = useState(
-      ["list", "edit", "review"].includes(initial) ? null : { ...model, stage: initial },
-    ),
-    [rows, setRows] = useState(samples),
+    [edit, editing] = useState(false);
+  const [rows, setRows] = useState(() => (isCase(initial) ? [fixture(initial), ...samples] : samples));
+  const [index, pick] = useState(0),
     [line, temp] = useState(model),
-    [anchor, which] = useState(0);
+    [anchor, which] = useState(0),
+    [action, ask] = useState("");
   const pane = useRef(null),
     pos = useRef(0),
     editPos = useRef(0);
-  const detail = !["list", "edit", "chart", "review", "tickets"].includes(screen);
-  const current = screen === "tickets" ? active.stage : screen === "chart" ? "edit" : screen;
-  const planList = added ? [added, ...rows] : rows;
+  const active = rows[index],
+    f = facts(active),
+    offline = rows.some((r) => r.stage === "offline");
+  const list = screen === "list" || screen === "notice";
+  const detail = Object.prototype.hasOwnProperty.call(titleOf, screen);
+  const manage = edit && f.open.length > 0;
+  const current =
+    screen === "chart"
+      ? "edit"
+      : scenes.some(([s]) => s === screen)
+        ? screen
+        : ({ sending: "review", late: "held", remainder: "partial", cancelled: "closed", refused: "partial" }[
+            active.stage
+          ] ?? active.stage);
   const groups = [
-    ["需要处理", (p) => p.stage === "unknown"],
-    ["正在值守", (p) => !["unknown", "closed"].includes(p.stage)],
-    ["已结束", (p) => p.stage === "closed"],
+    ["需要处理", processing],
+    ["正在值守", (p) => !processing(p) && !ended(p)],
+    ["已结束", ended],
   ];
   const patch = (values) => set({ ...draft, ...values });
+  function create() {
+    editing(false);
+    set(model);
+    editPos.current = 0;
+    pos.current = pane.current.scrollTop;
+    go("edit");
+  }
   function navigate(s) {
     if (s === "list") {
-      go(s);
+      go("list");
       return;
     }
-    if (s === "edit" || s === "review") {
-      set(model);
-      editPos.current = 0;
-      go(s);
-      return;
-    }
-    const p = { ...model, stage: s };
+    editing(false);
+    setBad(s === "notice");
+    editPos.current = 0;
     pos.current = 0;
-    select(p);
-    store(p);
+    set(model);
+    pick(0);
+    setRows(isCase(s) ? [fixture(s), ...samples] : samples);
     go(s);
   }
-  function advance(s) {
-    const p = { ...(screen === "review" ? draft : active), stage: s };
-    select(p);
-    if (screen !== "review" && rows.includes(active)) setRows(rows.map((row) => (row === active ? p : row)));
-    else store(p);
-    pos.current = 0;
-    go(s);
+  function update(p) {
+    setRows(rows.map((row, i) => (index === i ? p : row)));
+    go(p.stage);
+  }
+  function begin() {
+    const held = f.open.length > 0,
+      t = f.open[0];
+    editing(true);
+    editPos.current = 0;
+    set({
+      ...active,
+      lots: held ? volume(f.open) : active.lots,
+      parts: String(held ? f.open.length : sizes(active).length),
+      locked: !!t?.safe,
+      entry: held ? t.entry : undefined,
+      sl: t?.sl ?? active.sl,
+    });
+    go("edit");
+  }
+  function apply() {
+    if (!edit) {
+      const p = fixture("sending", draft);
+      setRows([p, ...rows]);
+      pick(0);
+      pos.current = 0;
+      go(p.stage);
+      return;
+    }
+    const tickets = active.tickets.map((t) =>
+      t.state === (manage ? "open" : "pending")
+        ? {
+            ...t,
+            entry: manage ? t.entry : target(draft),
+            sl: draft.locked ? t.sl : draft.sl,
+            tp: draft.profit ? draft.tp : null,
+            protect: draft.protect,
+            be: draft.be,
+          }
+        : t,
+    );
+    const revision = active.revision + 1;
+    const p = {
+      ...active,
+      ...draft,
+      revision,
+      tickets,
+      lots: active.lots,
+      parts: active.parts,
+      entry: manage ? active.entry : undefined,
+      locked: undefined,
+    };
+    const changed = record(p, p.stage, "调整已批准，开始核对券商订单");
+    update(
+      record(changed, p.stage, "v" + revision + " 生效 · " + (tickets.length ? "逐票核对完成" : "尚未挂单")),
+    );
+    editing(false);
   }
   useLayoutEffect(() => {
-    pane.current.scrollTop = screen === "list" ? pos.current : screen === "edit" ? editPos.current : 0;
+    pane.current.scrollTop = list ? pos.current : screen === "edit" ? editPos.current : 0;
   }, [screen, active]);
-  const error = issue(draft),
-    next = {
-      checking: "waiting",
-      waiting: "held",
-      partial: "held",
-      held: active.protect ? "safe" : "closed",
-      safe: "closed",
-      offline: "held",
-      unknown: "safe",
-    }[screen];
-  const back = () => go({ review: "edit", chart: "edit", tickets: active.stage }[screen] ?? "list");
-  const title =
-    { list: "交易计划", edit: "新建计划", chart: "趋势线锚点", review: "审阅计划", tickets: "逐票核对" }[
-      screen
-    ] ?? "计划详情";
+  const error =
+    issue(draft) ||
+    (manage && !draft.locked && (draft.buy ? +draft.sl < +f.open[0].sl : +draft.sl > +f.open[0].sl)
+      ? "预览仅演示收紧持仓止损。"
+      : "");
+  const back = () =>
+    go(
+      {
+        review: "edit",
+        chart: "edit",
+        tickets: active.stage,
+        more: active.stage,
+        confirm: "more",
+        edit: edit ? active.stage : "list",
+      }[screen] ?? "list",
+    );
+  const title = list
+    ? "交易计划"
+    : ({
+        edit: edit ? (manage ? "调整保护" : "调整计划") : "新建计划",
+        chart: "趋势线锚点",
+        review: edit ? "审阅调整" : "审阅计划",
+        tickets: "逐票核对",
+        more: "更多操作",
+        confirm: "确认操作",
+      }[screen] ?? "计划详情");
+  const controls = offline
+    ? []
+    : f.pending.length || !f.open.length
+      ? [f.partial || f.s === "remainder" ? "cancel" : "withdraw", ...(f.open.length ? ["manual"] : [])]
+      : ["manual"];
+  const canEdit =
+    !offline &&
+    new Set(f.open.map((t) => t.entry)).size <= 1 &&
+    ["waiting", "held", "safe", "checking", "partial", "missed"].includes(f.s);
   const tools = (
     <div className="tools">
       <button aria-label="切换主题" onClick={() => theme(!light)}>
@@ -595,7 +1122,9 @@ function App() {
           pos.current = 0;
           pane.current.scrollTop = 0;
           setRows(samples);
-          store(null);
+          setBad(false);
+          pick(0);
+          editing(false);
           go("list");
           set(model);
         }}
@@ -632,7 +1161,7 @@ function App() {
       <div className="device">
         <div className="bar">
           <label>
-            v2.14.0 预览 <ChevronDown size={15} />
+            v2.14.0 · R2 <ChevronDown size={15} />
             <select aria-label="预览场景" value={current} onChange={(e) => navigate(e.target.value)}>
               {scenes.map(([s, label]) => (
                 <option key={s} value={s}>
@@ -645,24 +1174,25 @@ function App() {
         </div>
         <article className={big ? "big" : ""} data-screen={screen}>
           <header>
-            {screen !== "list" && (
+            {!list && (
               <button aria-label="返回" onClick={back}>
                 <ArrowLeft />
               </button>
             )}
             <div className="title">{title}</div>
-            {screen === "list" ? (
+            {list ? (
               <>
-                <span className={"account " + (added?.stage === "offline" ? "stale" : "")}>
+                <span className={"account " + (offline ? "stale" : "")}>
                   <i />
                   模拟账户
                 </span>
                 <button
                   aria-label="新建计划"
+                  disabled={offline}
                   className="blue"
                   onClick={() => {
                     pos.current = pane.current.scrollTop;
-                    navigate("edit");
+                    create();
                   }}
                 >
                   <Plus size={26} />
@@ -673,30 +1203,41 @@ function App() {
             )}
           </header>
           <div ref={pane} className="scroll">
-            {screen === "list" && (
+            {list && (
               <>
+                <Health
+                  key={screen}
+                  offline={offline}
+                  bad={bad}
+                  checking={rows.some((p) => p.stage === "checking")}
+                  attention={rows.some(processing)}
+                  unconfirmed={rows.some((p) => ["sending", "rolling"].includes(p.stage))}
+                />
+                {bad && (
+                  <div className="callout caution">
+                    <Bell size={16} />
+                    外部通知不可用。站内仍记录事件，手机可能收不到告警。
+                  </div>
+                )}
                 {groups.map(([name, filter]) => {
-                  const rows = planList.filter(filter);
-                  return rows.length ? (
+                  const items = rows.filter(filter);
+                  return items.length ? (
                     <div key={name}>
                       <div className="group">
                         <b>
-                          {name} <small>{rows.length}</small>
+                          {name} <small>{items.length}</small>
                         </b>
-                        {name === "正在值守" && (
-                          <span>
-                            <Radio size={15} /> {added?.stage === "offline" ? "连接恢复中" : "示例快照"}
-                          </span>
-                        )}
+                        {name === "正在值守" && <small>示例快照 · UTC+8</small>}
                       </div>
                       <section className="rows">
-                        {rows.map((p, i) => (
+                        {items.map((p, i) => (
                           <Plan
-                            p={p}
                             key={i}
+                            p={p}
+                            stale={offline}
                             onClick={() => {
                               pos.current = pane.current.scrollTop;
-                              select(p);
+                              pick(rows.indexOf(p));
                               go(p.stage);
                             }}
                           />
@@ -711,6 +1252,9 @@ function App() {
             {screen === "edit" && (
               <Edit
                 p={draft}
+                edit={edit}
+                manage={manage}
+                bad={bad}
                 patch={patch}
                 open={() => {
                   editPos.current = pane.current.scrollTop;
@@ -760,7 +1304,7 @@ function App() {
                         temp({ ...line, anchors });
                       }}
                     >
-                      {Array.from({ length: 19 }, (_, j) => j)
+                      {Array.from({ length: 20 }, (_, j) => j)
                         .filter((j) => (i ? j >= line.anchors[0] + 3 : j <= line.anchors[1] - 3))
                         .map((j) => (
                           <option value={j} key={j}>
@@ -774,16 +1318,64 @@ function App() {
                 <p>换柱重算，实际价格以券商确认为准。</p>
               </section>
             )}
-            {screen === "review" && <Review p={draft} />}
-            {detail && <Detail p={active} open={() => go("tickets")} />}
-            {screen === "tickets" && <Tickets p={active} />}
+            {screen === "review" && <Review p={draft} edit={edit} manage={manage} bad={bad} />}
+            {detail && (
+              <>
+                <Detail p={active} bad={bad} stale={offline} open={() => go("tickets")} />
+                {f.partial && <p>首票与余单分开管理。撤销余单或手动平仓请进入更多操作。</p>}
+              </>
+            )}
+            {screen === "tickets" && <Tickets p={active} stale={offline} />}
+            {screen === "more" && (
+              <section>
+                <Heading p={active} />
+                <p>{f.qty}</p>
+                {controls.map((key) => (
+                  <button
+                    className="pair red"
+                    key={key}
+                    onClick={() => {
+                      ask(key);
+                      go("confirm");
+                    }}
+                  >
+                    {actionText[key]}
+                    <ChevronRight size={16} />
+                  </button>
+                ))}
+              </section>
+            )}
+            {screen === "confirm" && (
+              <section>
+                <Heading p={active} />
+                <h2>{actionText[action]}</h2>
+                <Pair k="影响范围">
+                  {action === "manual"
+                    ? volume(f.open) + " 手持仓"
+                    : f.pending.length
+                      ? volume(f.pending) + " 手挂单"
+                      : "尚未挂单的入场机会"}
+                </Pair>
+                <p>
+                  {action === "manual"
+                    ? "只平当前持仓。尚有余单时，它们仍可能成交，后台继续值守。"
+                    : "撤销确认前仍可能成交。已有持仓的保护继续生效。"}
+                  本次只模拟操作，不连接交易账户。
+                </p>
+              </section>
+            )}
           </div>
           {screen === "edit" && (
             <footer>
-              {error && (
+              {error ? (
                 <p role="alert" className="amber">
                   {error}
                 </p>
+              ) : (
+                <div className="estimate">
+                  <span>预计风险 · 含费</span>
+                  <b>{usd(estimate(draft))}</b>
+                </div>
               )}
               <button
                 className="primary"
@@ -793,7 +1385,8 @@ function App() {
                   go("review");
                 }}
               >
-                审阅计划 <ArrowRight size={18} />
+                {edit ? "审阅调整" : "审阅计划"}
+                <ArrowRight size={18} />
               </button>
             </footer>
           )}
@@ -812,31 +1405,41 @@ function App() {
           )}
           {screen === "review" && (
             <footer>
-              <button className="primary" onClick={() => advance("waiting")}>
-                模拟批准并启动
+              <button className="primary" onClick={apply}>
+                {edit ? "模拟确认调整" : "模拟批准并启动"}
+              </button>
+            </footer>
+          )}
+          {screen === "confirm" && (
+            <footer className="demo">
+              <button onClick={back}>返回</button>
+              <button className="red" onClick={() => update(advance(active, action))}>
+                模拟确认{actionText[action]}
               </button>
             </footer>
           )}
           {detail && (
-            <footer className="demo">
-              <button onClick={() => go("list")}>回到列表</button>
-              {next && (
-                <button className="blue" onClick={() => advance(next)}>
-                  <Play size={15} />
-                  演示
-                  {
-                    {
-                      checking: "行情恢复",
-                      waiting: "成交",
-                      partial: "余单成交",
-                      held: active.protect ? "保本" : "平仓",
-                      safe: "平仓",
-                      offline: "重连成功",
-                      unknown: "核实成功",
-                    }[screen]
-                  }
-                </button>
-              )}
+            <footer>
+              <div className="actions">
+                {canEdit ? (
+                  <button onClick={begin}>{f.open.length ? "调整保护" : "调整计划"}</button>
+                ) : (
+                  <button onClick={() => go("list")}>回到列表</button>
+                )}
+                {!offline && !ended(active) && !["sending", "rolling", "unknown"].includes(f.s) && (
+                  <button onClick={() => go("more")}>更多操作</button>
+                )}
+                {f.unknown && <button onClick={() => go("tickets")}>核对原指令</button>}
+              </div>
+              <div className="demo">
+                {(!offline || f.stale) &&
+                  demos(active).map((key) => (
+                    <button key={key} className="blue" onClick={() => update(advance(active, key, bad))}>
+                      <Play size={13} />
+                      演示{labels[key]}
+                    </button>
+                  ))}
+              </div>
             </footer>
           )}
         </article>

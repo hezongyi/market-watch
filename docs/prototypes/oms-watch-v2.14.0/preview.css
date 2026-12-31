@@ -542,3 +542,106 @@ footer {
   background: var(--amber);
   box-shadow: none;
 }
+section.health {
+  padding: 0 12px;
+}
+.health button {
+  width: 100%;
+  padding: 6px 0;
+}
+.health p {
+  padding-bottom: 12px;
+}
+.health b {
+  font-weight: 560;
+}
+.verified,
+.notice,
+.estimate,
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.verified {
+  margin-top: 5px;
+  color: var(--green);
+  font-size: 0.86em;
+}
+.notice {
+  font-size: 0.9em;
+  margin: 10px 0;
+  color: var(--dim);
+}
+.notice.amber {
+  color: var(--amber);
+}
+.estimate {
+  justify-content: space-between;
+  margin-bottom: 8px;
+  color: var(--dim);
+  font-size: 0.94em;
+}
+.estimate b {
+  color: var(--ink);
+  font-size: 1.12em;
+}
+.actions button {
+  background: var(--soft);
+  color: var(--blue);
+  border-radius: 11px;
+  flex: 1;
+  text-align: center;
+}
+.actions button:only-child {
+  background: none;
+}
+.demo {
+  justify-content: center;
+  font-size: 0.9em;
+  gap: 4px;
+}
+.demo:empty {
+  display: none;
+}
+.demo button {
+  min-height: 44px;
+}
+summary {
+  display: list-item;
+  padding: 11px 0;
+  color: var(--blue);
+  cursor: pointer;
+}
+.event small {
+  flex: none;
+}
+aside nav {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+}
+aside {
+  width: 320px;
+}
+nav button {
+  padding: 0 9px;
+  gap: 7px;
+  font-size: 13px;
+}
+.plan {
+  padding: 13px 0;
+}
+@media (min-width: 761px) and (max-width: 840px) {
+  main {
+    gap: 16px;
+  }
+}
+@media (max-width: 360px) {
+  .big .demo button {
+    font-size: 0.83em;
+  }
+  .big .seg button {
+    padding: 2px 9px;
+  }
+}
