@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { WatchCard } from "./WatchCard";
+import { useEffect, useState } from "react";
 import { logTradingReadFailure } from "./trading";
 import { StatusMark } from "./PlanStatusHelp";
 import { Button } from "../components/ui/button";
@@ -7,20 +8,21 @@ import { minuteWarning, planPresentation, versionNote } from "./planPresentation
 import type { Plan } from "./trading";
 
 export default function TradingPlanList({
-  plans,
+  plans,account,stale=false,
   counts,
   cursors,
   attentionPlanIds = new Set<string>(),
   countReady = true,
   open,
 }: {
-  plans: Plan[];
+  plans: Plan[]; account?:import("./trading").Account;stale?:boolean;
   cursors?: Record<string, string | null>;
   counts?: Record<"processing" | "watching" | "ended", number>;
   attentionPlanIds?: Set<string>;
   countReady?: boolean;
   open(plan: Plan): void;
 }) {
+  const [filter,setFilter]=useState("");
   const rows = plans.map((plan) => {
     const view = planPresentation(plan);
     return {
@@ -57,7 +59,7 @@ export default function TradingPlanList({
       ordered
         ? items
         : items.sort((a, b) => (group === "ended" ? endedAt(b) - endedAt(a) : priority(a.tone) - priority(b.tone)))
-    ).map((row) => {
+    ).filter(row=>group!=="watch"||!filter||row.plan.workflow?.watch_orders?.some(o=>o.status===filter)).map((row) => {
       const p = row.plan;
       const spec = row.tone === "draft" ? p.spec : p.approved_spec || p.spec;
       const step = spec.steps.find((s) => s.intent.action === "open") || spec.steps[0];
@@ -80,6 +82,7 @@ export default function TradingPlanList({
             <span>{row.detail}</span>
             {row.at ? <time>{displayTime(row.at, true)}</time> : row.risk && <span>风险上限 ${row.risk}</span>}
           </span>
+          {account?.watch_v1&&<WatchCard account={account} plan={p} stale={stale}/>}
           {p.workflow?.minute_backlog && <span className="plan-supplement">{minuteWarning(p.workflow)}</span>}
           {progress&&<span className="plan-supplement">{p.workflow?.reconnecting||p.workflow?.freshness==="stale"?"上次核实 · ":""}已成 {progress.filled} 手 · 已挂 {progress.pending} 手 · 未派发 {progress.unsent} 手</span>}
           {revision && <span>{revision}</span>}
@@ -96,6 +99,10 @@ export default function TradingPlanList({
         <h3>
           {title} <small>{invalid ? "待确认" : (counts?.[scope] ?? (countReady ? items.length : "…"))}</small>
         </h3>
+        {account?.watch_v1&&group==="watch"&&<div className="watch-filters">
+          {["","position","pending"].map((v,i)=><Button key={v} variant="ghost" aria-pressed={filter===v} onClick={()=>setFilter(v)}>{["全部","持仓","挂单"][i]}</Button>)}
+          {cursors?.watching&&<small>筛选已加载计划</small>}
+          {!content.length&&<small>当前没有匹配计划</small>}</div>}
         {content}
         {cursors?.[scope] && <div data-plan-page={scope} aria-hidden="true" />}
       </section>

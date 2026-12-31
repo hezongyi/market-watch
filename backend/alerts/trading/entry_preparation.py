@@ -384,11 +384,12 @@ def approve(db, acct, q):
                                        or spec.opening_policy_v3["choice"].get("dispatch_until") is not None):
             minimum = 7
         require_format(db, minimum)
+    from .watch_policy import enabled as watch_enabled
     revision.approved_at = at
     row.approved_version = row.version
     row.state = "approved"
     db.add(Preference(key=preference_key(row, row.version),
-                      value={"mode": mode(spec), "started_at": None, "pending_policy": "opening_policy_v3" if spec.opening_policy_v3 else "opening_policy_v2" if spec.opening_policy else "review_on_touch_v1"}))
+                      value={"mode": mode(spec), **({"watch_v1": True} if watch_enabled(acct) else {}), "started_at": None, "pending_policy": "opening_policy_v3" if spec.opening_policy_v3 else "opening_policy_v2" if spec.opening_policy else "review_on_touch_v1"}))
     db.flush()
     event(db, acct, "plan_approved", {"version": row.version, "digest": revision.digest,
           "approved_by": "mobile-session", "approval_channel": "session_csrf"}, plan_id=row.id)

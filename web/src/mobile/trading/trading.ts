@@ -91,7 +91,8 @@ export type RuleFact = {exit_window_seconds?:number;exit_offset?:Step["exit_offs
 export type ManualImpact = {impact_digest?:string;manual_impacts?:{step_id:string;ticket:string;manager_title:string;version:number;skipped:{module:string}[]}[]};
 type EntrySummary = {text:string; basis:string; side:string; symbol:string; timeframe?:string|null; trigger:string; deadline?:number|null};
 type AllocationAmounts = { baseline:string; confirmed:string; pending:string; remaining:string; other_closed:string; verified:boolean };
-export type Workflow = { minute_backlog?:{used:number;limit:number;checked_at:number}; touch_progress?:EntryProgress; touch_update?:{evaluated_at?:number;next_due_at?:number;overdue_since?:number;last_confirmed_at?:number}; reconnecting?:boolean;
+export type WatchOrder = Omit<Order,"expected_order_hash">;
+export type Workflow = { interruption?:string|null;in_flight_lots?:string;watch_orders?:WatchOrder[];watch_verified_at?:number;watch_reliable?:boolean; minute_backlog?:{used:number;limit:number;checked_at:number}; touch_progress?:EntryProgress; touch_update?:{target?:{price?:string};evaluated_at?:number;next_due_at?:number;overdue_since?:number;last_confirmed_at?:number}; reconnecting?:boolean;
   withdrawal_reason?:string|null; transfer_targets?:string[]; outcome_code?:string|null; position_conflict?:boolean; managing?:boolean; active_version?:number|null;freshness?:"fresh"|"stale";
   quality?:{reason:string;message:string;requires_review:boolean;checked_at?:number|null;next_check?:number|null;bar_start?:number|null;repair?:string|null};
   actions?:{action:string;available:boolean;reason:string;resolution:string;target:string}[];
@@ -133,7 +134,7 @@ export type Plan = { entry_progress?:EntryProgress;
     pending?:{ticket:string;price:string}; last_fill?:{ticket:string;price:string;lots:string};
     ticket?:string; protection_status?:string; protection_sl?:string; breakout_atr?:string;
     breakout_bar?:{low?:string|number;high?:string|number;start?:number;end?:number;source_confirmed?:boolean};
-    protection_revision?:string|number; targets?:ExitProgress[];exit_triggered?:boolean; position_id?:string; transferred_to?:string; reason?: string; unavailable_at?: number; observed_at?: number; threshold?: string; source?: string } }[]; approved_spec: Spec | null; digest: string; commands: Command[] };
+    protection_revision?:string|number; targets?:ExitProgress[];exit_triggered?:boolean; position_id?:string; transferred_to?:string; reason?: string; unavailable_at?: number; observed_at?: number; threshold?: string; source?: string } }[]; past_approvals?:{version:number;spec:Spec;approved_at:number}[]; approved_spec: Spec | null; digest: string; commands: Command[] };
 export type EquityRisk = { calendar_year?: number; fixed_year?: number | null; years?: number[]; difference?: string | null; paused_at: number | null; hour_complete?: boolean; basis_reason?: string | null; year: number | null; started_at: number | null; peak_at: number | null;
   peak: string | null; adjusted_peak: string | null; paused: boolean; real_equity: string | null;
   percent: string | null; band: "unknown" | "normal" | "watch" | "warning" | "limit"; reason: string | null };
@@ -145,7 +146,7 @@ type DirectEntry = { remaining_slots?:number; fees?:Record<string,{minimum:strin
   daily_limit: number; used: number; remaining: number; reset_at?: number };
 export type TrendPending = {missed:"wait"|"end"|"chase"; max_chase_r?:string; window_minutes?:number;
   invalidation?:{price:string;direction:"above"|"below";confirmation:"touch"|"close";timeframe?:"H1"|"H4"|"D1"}};
-export type Account = {watch_v1?:boolean;watch_health?:{worker?:number|null;notifications:string};touch_entry_v1?:boolean;until_flat_available?:boolean; trend_pending?:{gtc?:{required:number;admitted:boolean;missing:string[];reason?:string|null};format:number;required:number;current:boolean;admitted?:boolean;missing:Record<string,string[]>;
+export type Account = {watch_v1?:boolean;watch_health?:{checked_at?:number;worker?:number|null;notifications:string};touch_entry_v1?:boolean;until_flat_available?:boolean; trend_pending?:{gtc?:{required:number;admitted:boolean;missing:string[];reason?:string|null};format:number;required:number;current:boolean;admitted?:boolean;missing:Record<string,string[]>;
   captured_at?:number;ea_build?:string;agent_build?:string;gateway?:number;blockers?:string[];
   symbols?:Record<string,{gtc?:{kinds:string[];can_submit:boolean;rolling:boolean;reason?:string|null;rolling_reason?:string|null};trade_allowed:boolean;tape:boolean;bounded_market:boolean;can_chase?:boolean;chase_reason?:string;reason?:string;frames?:string[];kinds?:string[];stops?:string[];can_protect?:boolean;can_cancel?:boolean;can_reconcile?:boolean;can_submit?:boolean}>};candle_stop_v1?:boolean; opening_editor_v2?:boolean; entry_editor_v1?:boolean; unknown_commands?:{id:string;plan_id:string;symbol?:string}[]; stop_indicators?:Record<string,string[]>; entry_indicators?:Record<string,string[]>; capture_sources?: Record<string, CaptureSource>; exit_sources?: Record<string, CaptureSource>; generation?: number; equity_risk?: EquityRisk; id: string; display_login?: string; enabled?: boolean; archive_first_year?: number | null; archive_account_ids?: string[]; identity: { broker: string; server: string; login: string; environment: string; currency: string };
   direct_entry?: DirectEntry;

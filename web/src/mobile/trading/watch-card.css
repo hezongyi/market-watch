@@ -1,0 +1,8 @@
+.watch-health,.watch-block { background:var(--selected); padding:10px 12px; border-radius:12px; }
+.watch-health { margin:8px 0; line-height:1.8; }
+.watch-health summary { cursor:pointer; font-weight:600; }
+.watch-card,.watch-block { display:grid; gap:6px; min-width:0; width:100%; overflow-wrap:anywhere; font-size:.875rem; font-variant-numeric:tabular-nums; }
+.watch-prices { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,5em),1fr)); gap:6px; }
+.watch-prices b { display:block; font-size:1rem; }
+.watch-filters { display:flex; gap:6px; flex-wrap:wrap; }
+.watch-filters button[aria-pressed=true] { background:var(--selected); font-weight:700; }

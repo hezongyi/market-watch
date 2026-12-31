@@ -79,3 +79,29 @@ def test_verified_stops_after_quote_gap(database, account_id, broker):
         acct.snapshot["orders"][1]["sl"] = "0"
         db.flush()
         assert view()["group"] == "processing"
+
+
+def test_preview_includes_each_minimum_fee(monkeypatch):
+    from decimal import Decimal
+    from types import SimpleNamespace
+    from alerts.config import TicketTerms
+    from alerts.storage import now_ms
+    from alerts.trading import candle_stop
+    from test_trading_commands import snapshot
+    from test_trading_candle_initial import POLICY
+
+    snap = snapshot()
+    acct = SimpleNamespace(id="demo", snapshot=snap.model_dump(), identity=snap.identity.model_dump())
+    monkeypatch.setattr(settings, "oms_ticket_terms",
+                        {"demo": TicketTerms(order_limit=4, minimum_fee={"EURUSD": "2"})})
+    q = schemas.StopPreview(account_id="demo", symbol="EURUSD", revision_id="R", side="sell",
+        initial_stop_v1=POLICY, sizing=dict(price="1.06700", lots="0.03", max_loss_usd="25",
+        max_account_risk_usd="50", max_deviation="0.00020", market=False, dynamic=False,
+        parts=3, rule_version="v1"))
+    def preview():
+        return candle_stop.preview_budget(acct, q, dict(sl="1.07152"), now_ms())
+    assert Decimal(preview()["budget"]["worst_risk"]) == Decimal("19.56")
+    q.sizing.max_loss_usd = "16"
+    assert preview()["budget_reason"] == "RISK_LIMIT"
+    q.sizing.parts = 1
+    assert Decimal(preview()["budget"]["worst_risk"]) == Decimal("15.56")

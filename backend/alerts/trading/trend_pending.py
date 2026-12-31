@@ -15,6 +15,18 @@ def projection(db, acct, step, at):
     return entry_signal.rolling_target(db, source, bars, at, contract(acct, step.intent))
 
 
+def check_projection(spec, step, line):
+    price = Decimal(line["price"])
+    direction = 1 if step.intent.order_type == "buy_stop" else -1
+    if (price - Decimal(step.intent.sl)) * direction <= 0:
+        fail("PROTECTION_DISTANCE", "固定止损须在当前挂价的亏损方向")
+    if Decimal(step.intent.tp or 0) and (Decimal(step.intent.tp) - price) * direction <= 0:
+        fail("PROTECTION_DISTANCE", "固定止盈须在当前挂价的盈利方向")
+    for guard in spec.steps[1:]:
+        if (Decimal(guard.condition.threshold) - price) * direction <= 0:
+            fail("PROTECTION_DISTANCE", "保本触发价须位于当前挂价的盈利方向")
+
+
 def check_open_window(acct, spec, at):
     if getattr(spec, "touch", False):
         return
@@ -60,13 +72,11 @@ def target(db, acct, plan, spec, step, at, live=None):
     require_pending(db, acct, step, at, gtc=spec.touch)
     comparison = entry_signal.verify_source(db, acct, step, at)
     line = projection(db, acct, step, at)
-    from .watch_policy import enabled
-    if enabled(acct) and spec.touch:
-        for guard in spec.steps[1:]:
-            if guard.intent.sl_policy == "entry_break_even_v1" and guard.condition.threshold:
-                direction = 1 if step.intent.order_type == "buy_stop" else -1
-                if (Decimal(guard.condition.threshold) - Decimal(line["price"])) * direction <= 0:
-                    fail("WATCH_POLICY", "保本触发价须位于当前挂价的盈利方向")
+    if spec.touch:
+        from .entry_preparation import prepared
+        grant = prepared(db, plan)
+        if grant and grant.value.get("watch_v1"):
+            check_projection(spec, step, line)
     start, end = capture_period(at, source.timeframe, source.calendar)
     deadline = min(at + 30000, end, until or end)
     payload = step.intent.model_dump(mode="json", exclude_unset=True)
@@ -155,6 +165,9 @@ def estimate(db, acct, spec, step, at):
     )
     try:
         line = projection(db, acct, step, at)
+        from .watch_policy import enabled
+        if spec.touch and enabled(acct):
+            check_projection(spec, step, line)
         result.update(price=line["price"], trend=line)
         stop = intent.sl
         if step.initial_stop_v1:

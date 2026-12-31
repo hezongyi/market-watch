@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { displayLocalTime, displayTime } from "../displayTime";
 import { stopText, useStopPrice } from "./CandleStopFields";
-import { distanceSize, distanceUnit } from "./directOpenSizing";
+import { fresh, distanceSize, distanceUnit } from "./directOpenSizing";
 import EntryChart from "./EntryChart";
 import { entryPreview, useEntryBars } from "./entryPreview";
 import { trendAt } from "./PlanCandleChart";
@@ -81,8 +81,10 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
   const px = (value?:number|string)=>Number(value)>0 ? Number(value).toFixed(preview.digits) : "—";
   const quote = preview.quote;
   const ask = side==="buy" && !market && (!capture || spec.entry_policy?.mode==="touch_v1");
-  const currentPrice = live ? Number(ask ? quote?.ask : quote?.bid) : NaN;
-  const distance = Math.abs(currentPrice-entry)/distanceSize(symbol);
+  const currentPrice = live && fresh(quote,Date.now()) ? Number(ask ? quote?.ask : quote?.bid) : NaN;
+  const actual=plan.workflow?.watch_orders?.filter(o=>o.status==="pending")??[];
+  const price=actual.length===1&&plan.workflow?.watch_reliable?Number(actual[0].open_price):NaN;
+  const distance = (rolling?(ask?price-currentPrice:currentPrice-price):Math.abs(currentPrice-entry))/distanceSize(symbol);
   const line = trend ? trendAt(bars,points,bars.length-1) : undefined;
   const nextLine = trend && last ? trendAt(bars,points,bars.length) : undefined;
   const supervision = plan.supervision;
@@ -121,7 +123,7 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
         <div className="entry-watch-prices">
           <span><small>当前 {ask?"Ask":"Bid"}</small><strong>{px(currentPrice)}</strong></span>
           <span><small>{rolling?"目标试算":frozen?"触发门槛":trend?"参考门槛":"参考入场"}</small><strong>{px(entry)}</strong></span>
-          <span><small>距门槛</small><strong>{Number.isFinite(distance)&&entry>0?distance.toFixed(1)+" "+distanceUnit(symbol):"—"}</strong></span>
+          <span><small>{rolling?"距实挂":"距门槛"}</small><strong>{rolling&&distance<=0?"待核对":Number.isFinite(distance)&&entry>0?distance.toFixed(1)+" "+distanceUnit(symbol):"—"}</strong></span>
         </div>
         {source && live && <EntryChart symbol={symbol} timeframe={frame} ruleFrame={frame} side={side}
           bars={chart.bars} previous={chart.previous} loadError={chart.failed} empty={chart.empty} retry={chart.retry}

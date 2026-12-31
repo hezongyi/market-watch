@@ -444,6 +444,19 @@ def capture_sources(db, symbols, *, calendars=("ny17", "utc")):
     return {k: v[0] for k, v in result.items() if len(v) == 1}
 
 
+def watch_health(db, acct):
+    from .. import runtime_health, notification_transport
+
+    worker, delivery = runtime_health.summary(db, ("trading_management", "notification_delivery"))
+    mark = worker.get("watermark") or {}
+    last = (mark.get("last_ok") or {}).get(acct.id)
+    reason = notification_transport.phone_reason(db)
+    if not reason and delivery.get("state") not in {"idle", "running", "ok"}:
+        reason = "delivery_unverified"
+    return dict(worker=last if acct.id in mark.get("healthy", []) and worker.get("state") != "stale" else None,
+                notifications=reason or "configured", checked_at=delivery.get("checked_at"))
+
+
 def state(db, acct, query=None, *, workflow_view=False):
     query = query or StateQuery(account_id=acct.id)
     snap = dict(acct.snapshot)
@@ -506,7 +519,7 @@ def state(db, acct, query=None, *, workflow_view=False):
         continuous = False
     from .touch import enabled
     from .watch_policy import enabled as watch_enabled
-    return {**account_summary(acct), "watch_v1": watch_enabled(acct), "touch_entry_v1": enabled(acct), "until_flat_available": continuous, "trend_pending": report(acct, now_ms(), exit_sources), "candle_stop_v1": acct.identity["environment"]=="demo", "entry_editor_v1": True, "opening_editor_v2": True, "stop_indicators":catalog(db,acct,exit_sources), "entry_indicators": indicators(db, acct, exit_sources), "capture_sources": sources, "exit_sources": exit_sources,
+    return {**account_summary(acct), "watch_v1": watch_enabled(acct), **({"watch_health": watch_health(db, acct)} if watch_enabled(acct) else {}), "touch_entry_v1": enabled(acct), "until_flat_available": continuous, "trend_pending": report(acct, now_ms(), exit_sources), "candle_stop_v1": acct.identity["environment"]=="demo", "entry_editor_v1": True, "opening_editor_v2": True, "stop_indicators":catalog(db,acct,exit_sources), "entry_indicators": indicators(db, acct, exit_sources), "capture_sources": sources, "exit_sources": exit_sources,
             "archive_first_year": int(first_order[:4]) if first_order else None,
             "unknown_commands":[dict(id=c.id,plan_id=c.plan_id,symbol=c.payload.get("symbol")) for c in unresolved],
             "direct_entry": direct_entry_info(db, acct),
@@ -865,6 +878,15 @@ def plan_view(db, row, *, with_broker_review=True):
                 supervision.update(status="waiting", reason=evidence["input_waiting"],
                                    next_action=evidence.get("input_reason") or "等待行情核验")
     if with_broker_review:
+        from .watch_policy import enabled as watch_enabled
+        if watch_enabled(account_row) and row.version > 1:
+            review["past_approvals"] = [
+                dict(version=r.version, spec=r.spec, approved_at=r.approved_at)
+                for r in db.scalars(select(m.Revision).where(
+                    m.Revision.account_id == row.account_id, m.Revision.plan_id == row.id,
+                    m.Revision.version < (row.approved_version or 0),
+                    m.Revision.approved_at.is_not(None)).order_by(m.Revision.version.desc()))
+            ]
         from .workflow import read
         if projected := read(db, account_row, row.id):
             review["workflow"] = projected[0]["workflow"]

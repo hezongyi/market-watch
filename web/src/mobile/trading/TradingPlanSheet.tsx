@@ -1,3 +1,4 @@
+import {WatchCard,notificationStatus} from "./WatchCard";
 import {OrderProgress} from "./OrderParts";
 import {stopText} from "./CandleStopFields";
 import { openingSummary } from "./opening";
@@ -577,6 +578,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
         onClick={()=>changeControl("review_gap")}>已核对中断记录</Button>}
     </section>}
     {(overview || showHistory) && statusLine}
+    {account.watch_v1&&!showHistory&&<><WatchCard account={account} plan={plan} detail stale={!!cached||!online}/><small>外部通知 · {notificationStatus(account)}</small></>}
     {showHistory ?
       <section aria-label="计划状态">{plan.state==="archived" && <small className="plan-sheet-muted">已归档</small>}<CompletedPlan key={accountId+":"+plan.id} accountId={accountId} planId={plan.id}
         status={(replay && historyLabel(replay)) || label}

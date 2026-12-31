@@ -529,3 +529,5 @@
 .capture-offset .entry-calculation[data-calculated=true] div {display:grid; gap:2px; font-size:.92rem;}
 .capture-offset .entry-calculation[data-calculated=true] strong {font-size:1.38rem;white-space:nowrap;}
 .capture-offset .entry-calculation[data-calculated=true] small {color:inherit;font-size:1rem;}
+.plan-entry-actions:has(.watch-estimate) { flex-wrap: wrap; }
+.watch-estimate { flex: 1 0 100%; overflow-wrap: anywhere; color: var(--muted); }

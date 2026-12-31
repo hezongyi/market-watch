@@ -1482,6 +1482,7 @@ class PreviewExit(Input):
 
 
 class StopSizing(Input):
+    parts: int | None = Field(None, ge=1, le=10, strict=True)
     legacy_capture_sample: bool = False
     exits: list[PreviewExit] = Field(default_factory=list, max_length=100)
     price: Price
