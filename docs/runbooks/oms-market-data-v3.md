@@ -37,9 +37,9 @@ python scripts/oms_demo_market.py select --account "$DEMO_ID" --symbol EURUSD --
 | 变量 | 作用 |
 |---|---|
 | ALERTS_OMS_DEMO_BASELINES | 每个品种一个已发布历史数据集 ID。收到匹配品种后自动准备新 Demo，不启用交易，不替换已有映射 |
-| ALERTS_OMS_COMPUTE_PAIRS | 每项为 UUID:EURUSD。仅已启用 Demo 且存在同账户同来源实际需求时推进 H1/H4/D1 |
+| ALERTS_OMS_COMPUTE_PAIRS | 使用 `UUID:*` 按账户覆盖所有已绑定品种，也可用 `UUID:EURUSD` 限定品种。仅影响指标计算和相关记录，不改变交易授权。仅已启用 Demo 且存在同账户同来源实际需求时推进 H1/H4/D1 |
 | ALERTS_OMS_GATEWAY_ACCOUNTS | 独立入口允许的 Demo UUID，由覆盖配置生成 |
-| ALERTS_OMS_RECOVERY_PAIRS | 每项为 UUID:EURUSD。仅独立入口与支持协议的模拟终端协商补数 |
+| ALERTS_OMS_RECOVERY_PAIRS | 使用 `UUID:*` 按账户覆盖所有已绑定品种，也可用 `UUID:EURUSD` 限定品种。仅影响指标计算和相关记录，不改变交易授权。仅独立入口与支持协议的模拟终端协商补数 |
 
 每次只变化一个范围。独立计算单并发，额外数据库连接上限 1，网关池 2 无溢出。还需预留迁移、监听及运维连接。普通市场计算与交易计算竞争同一租约，交易最多多用 4 个待算名额。只有失去需求且无有效消费租约的交易预留任务会暂停并保留检查点。回退前应排空专用任务，旧二进制不理解 standby。没有来源标记的旧 pending 交给兼容普通调度处理，禁止批量修改状态。
 

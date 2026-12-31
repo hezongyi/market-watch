@@ -26,6 +26,10 @@ from .models import Account
 from .references import requirements
 
 
+def covers(pairs, account_id, symbol):
+    return f"{account_id}:*" in pairs or f"{account_id}:{symbol}" in pairs
+
+
 def targets(db, pairs):
     accounts = {pair.partition(":")[0] for pair in pairs}
     result = set()
@@ -61,7 +65,7 @@ def targets(db, pairs):
             db.get(MarketDataset, mapping.target_dataset_id).identity
         )
         symbol = identity.provider_symbol
-        if f"{acct.id}:{symbol}" in pairs and belongs(acct.id, acct.identity, symbol, identity):
+        if covers(pairs, acct.id, symbol) and belongs(acct.id, acct.identity, symbol, identity):
             result.add((acct.id, rev.id, demand.timeframe))
     return sorted(result)
 

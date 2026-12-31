@@ -2,6 +2,7 @@
 
 from ..config import settings
 from .domain import digest
+from .market_compute import covers
 from .service import event
 
 
@@ -10,7 +11,7 @@ def record(db, acct, plan, step, source, at, close, deadline, result, facts, *, 
         return
     if notice and (
         acct.identity["environment"] != "demo"
-        or f"{acct.id}:{step.intent.symbol}" not in settings.oms_compute_pairs
+        or not covers(settings.oms_compute_pairs, acct.id, step.intent.symbol)
     ):
         return
     direction = getattr(source, "direction", None)

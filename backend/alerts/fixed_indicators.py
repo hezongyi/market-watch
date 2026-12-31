@@ -165,7 +165,8 @@ def request(db, page, spec, *, stamp=None, input_policy=STRICT, trading=False, n
     existing = db.get(FixedIndicatorRun, ident)
     if existing and existing.status != "standby":
         return existing
-    if trading:
+    if trading or (nonblocking and revision_id and engine.name == "ATR" and input_policy == OBSERVED):
+        # Ordinary OMS requests share work too, without acquiring reserved capacity.
         # An append after a closed boundary cannot change that candle. Keep
         # progressing its exact checkpoint even as further M1 rows arrive.
         prior = db.scalar(select(FixedIndicatorRun).where(
