@@ -108,7 +108,7 @@ def split_exposure_tickets(commands, snapshot):
     return live.keys()
 
 
-def snapshot_exposure(snapshot, account_id=None):
+def snapshot_exposure(snapshot, account_id=None, *, price_risks=None):
     account = SimpleNamespace(id=account_id, snapshot=snapshot, identity=snapshot["identity"])
     rules = {r["symbol"]: r for r in snapshot["instruments"]}
     exposure, unavailable = {}, {}
@@ -128,7 +128,10 @@ def snapshot_exposure(snapshot, account_id=None):
             continue
         distance = (Decimal(order["open_price"]) - Decimal(order["sl"])) * (
             1 if order["order_type"].startswith("buy") else -1)
-        exposure[ticket] = fee + max(Decimal(0), distance) * Decimal(order["lots"]) * value / Decimal(rule["tick_size"])
+        price_risk = max(Decimal(0), distance) * Decimal(order["lots"]) * value / Decimal(rule["tick_size"])
+        exposure[ticket] = fee + price_risk
+        if price_risks is not None:
+            price_risks[ticket] = price_risk
     return exposure, unavailable
 
 
@@ -240,12 +243,21 @@ def record_snapshot(db, acct, snapshot, *, check_protection=True):
                         budget = next((cmd for order, cmd in reversed(pending_modifies[ticket])
                                        if matches(original, order)), opening)
                         if exposure is None:
-                            amounts, unavailable = snapshot_exposure(snapshot, acct.id)
+                            price_risks = {}
+                            amounts, unavailable = snapshot_exposure(snapshot, acct.id, price_risks=price_risks)
                             exposure = sum(amounts.values(), Decimal(0))
                         risk = unavailable.get(ticket)
-                        if risk is None and amounts[ticket] > Decimal(budget.payload["max_loss_usd"]):
-                            risk = "fill_exceeds_step_budget"
                         opening_revision = db.get(m.Revision, (opening.plan_id, opening.version))
+                        # Match the original receipt's step budget. Account and group
+                        # ceilings always use the full exposure, including paid fees.
+                        step_amounts = amounts
+                        if (opening_revision and opening_revision.spec.get("steps")
+                                and not opening.payload.get("gtc")
+                                and ticket not in snapshot["opening_fee_rates"]
+                                and entry_cost(db, acct, opening_revision, opening) is None):
+                            step_amounts = price_risks
+                        if risk is None and step_amounts[ticket] > Decimal(budget.payload["max_loss_usd"]):
+                            risk = "fill_exceeds_step_budget"
                         if not risk and (opening_revision.spec.get("opening_policy_v3") or opening_revision.spec.get("opening_policy_v2")) and logical_entry(db,opening_revision,opening):
                             from .opening_execution import fill_violation
                             risk = fill_violation((opening_revision.spec.get("opening_policy_v3") or opening_revision.spec.get("opening_policy_v2")), opening.payload, live_order["open_price"])
