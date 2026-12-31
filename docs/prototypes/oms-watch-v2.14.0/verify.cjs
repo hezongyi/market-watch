@@ -11,19 +11,25 @@ const assert = require("node:assert/strict");
     page.setDefaultTimeout(2800);
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
+    page.on("console", (m) => {
+      if (m.type() === "error") errors.push(m.text());
+    });
     page.on("request", (r) => {
       if (r.resourceType() !== "document" && /^https?:/.test(r.url())) errors.push(r.url());
     });
     const base = process.argv[2] || "file:///out/index.html";
-    const ui = (s) => page.locator("article " + s);
+    const ui = (s) => page.locator(".device > article " + s);
     const shot = async (name) => page.screenshot({ path: "/out/" + name + ".png" });
     const scene = async (s) => {
       await page.locator(".bar select").selectOption(s);
       await page.locator('[data-screen="' + s + '"]').waitFor();
     };
-    const click = (t) => page.locator("article").getByText(t, { exact: true }).first().click();
-    const label = (t) => page.locator("article").getByLabel(t, { exact: true });
-    const text = async (t) => assert.ok((await page.locator("article").innerText()).includes(t), t);
+    const click = (t) =>
+      t.startsWith("演示")
+        ? page.locator(".simulator").getByText(t, { exact: true }).click()
+        : page.locator(".device > article").getByText(t, { exact: true }).first().click();
+    const label = (t) => page.locator(".device > article").getByLabel(t, { exact: true });
+    const text = async (t) => assert.ok((await page.locator(".device > article").innerText()).includes(t), t);
     const check = async (name) => {
       const overflow = await page.evaluate(() =>
         [...document.querySelectorAll("body,main,article,article *")]
@@ -32,8 +38,13 @@ const assert = require("node:assert/strict");
       );
       assert.deepEqual(overflow, [], name + " " + JSON.stringify(overflow));
     };
+    const history = async (...facts) => {
+      await click("过程记录");
+      for (const fact of facts) await text(fact);
+      await label("返回").click();
+    };
     const checkClosedTickets = async () => {
-      await ui(".link").first().click();
+      await click("查看订单");
       assert.equal(await ui("section").getByText("已平仓", { exact: true }).count(), 3);
       await label("返回").click();
     };
@@ -41,6 +52,11 @@ const assert = require("node:assert/strict");
     await ui(".plan").first().waitFor();
     assert.equal(await ui(".plan").count(), 5);
     await shot("desktop");
+    await click("持仓 4");
+    assert.equal(await ui(".plan").count(), 4);
+    await click("挂单 1");
+    assert.equal(await ui(".plan").count(), 1);
+    await click("全部 5");
     await page.locator("nav button").nth(1).click();
     await shot("desktop-form");
     const expected = {
@@ -54,7 +70,7 @@ const assert = require("node:assert/strict");
       review: "15.48 USD",
       waiting: "已确认 3 票",
       partial: "仍挂 0.04 手",
-      held: "均已核实止损",
+      held: "券商止损已核实",
       safe: "已移至各自开仓价",
       offline: "当前保护未知",
       unknown: "保本修改回执缺失",
@@ -74,6 +90,35 @@ const assert = require("node:assert/strict");
             await check(s + " " + width + " " + big);
             count++;
             if (width === 390 && !big) await shot(s + (light ? "-light" : ""));
+            if (s === "held") {
+              for (const [link, sel, word] of [
+                ["过程记录", ".plan-event-row", "版本 1"],
+                ["交易思路与版本", ".plan-versions summary", "初始止损"],
+                ["查看持仓 · 3", ".oms-holdings summary", "有效止损"],
+              ]) {
+                await click(link);
+                await check(link + "父页");
+                if (width === 390 && !big && !light)
+                  await shot(
+                    link === "过程记录" ? "timeline" : link === "交易思路与版本" ? "versions" : "holdings",
+                  );
+                await ui(sel).first().click();
+                await text(word);
+                await check(link);
+                if (link === "过程记录") await label("返回").click();
+                await label("返回").click();
+              }
+              await click("保护");
+              await check("展开规则");
+              await text("实际成交价");
+              await click("保护");
+            }
+            if (s === "waiting") {
+              await click("查看趋势线");
+              await text("券商实际挂单价");
+              await check("趋势线");
+              await label("返回").click();
+            }
             if (s === "edit") {
               await ui(".link").first().click();
               await check("chart");
@@ -81,7 +126,7 @@ const assert = require("node:assert/strict");
               await click("使用这条趋势线");
             }
             if (s === "unknown") {
-              await ui(".link").first().click();
+              await click("核对原指令");
               await check("tickets");
               await text("DEMO-07");
               if (width === 390 && !big && !light) await shot("tickets");
@@ -98,7 +143,7 @@ const assert = require("node:assert/strict");
     await text("15.48 USD");
     assert.equal(await ui("[role=switch][aria-checked=true]").count(), 0);
     await label("总手数").fill("0.02");
-    await text("减至 2 票");
+    await text("实际 2 份");
     await text("5.16 USD");
     await label("总手数").fill("0.05");
     await text("0.01 + 0.02 + 0.02");
@@ -117,9 +162,9 @@ const assert = require("node:assert/strict");
     await click("审阅计划");
     await click("模拟批准并启动");
     await text("待券商确认");
-    assert.ok(!(await page.locator("article").innerText()).includes("券商已确认"));
+    assert.ok(!(await page.locator(".device > article").innerText()).includes("券商已确认"));
     await click("演示挂单确认");
-    await text("已核实");
+    await text("已确认 3 票");
     await text("H4 换柱");
     await click("演示成交");
     await click("演示保本");
@@ -143,83 +188,97 @@ const assert = require("node:assert/strict");
     await checkClosedTickets();
     await scene("checking");
     await click("演示行情恢复");
-    await text("行情已补齐");
+    await history("行情已补齐");
     await click("演示挂单确认");
-    await text("缺少 09:00");
-    await text("券商已确认 3 票");
+    await history("缺少 09:00");
+    await text("已确认 3 票");
     await scene("partial");
     await click("演示余单成交");
-    await text("持仓 0.06 手");
-    await text("首票成交");
-    await text("余单成交 0.04");
+    await text("持仓 3 笔");
+    await history("首票成交", "余单成交 0.04");
     await scene("rolling");
     await text("1.06270");
     await click("演示改价确认");
-    await text("换柱后提交改价");
-    await text("改价已确认");
+    await history("换柱后提交改价", "改价已确认");
     await scene("offline");
     await click("演示重连成功");
     await text("等待保本");
-    await text("账户连接中断");
-    await text("已恢复值守");
+    await history("账户连接中断", "已恢复值守");
     await scene("unknown");
     await click("演示核实成功");
-    await text("未收到回执");
-    await text("核对原指令及最新");
+    await history("未收到回执", "核对原指令及最新");
     await scene("partial");
     await click("演示保本");
     await click("演示余单成交");
     await text("1 笔已保本");
-    await ui(".link").first().click();
+    await click("查看持仓 · 3");
+    await ui(".oms-holdings footer button").nth(1).click();
     await text("本票独立等待");
     await label("返回").click();
+    await label("返回").click();
     await click("演示保本");
-    await text("3 笔止损已移至");
-    await ui(".link").first().click();
+    await text("已移至各自开仓价");
+    await click("查看持仓 · 3");
+    await ui(".oms-holdings footer button").first().click();
     await text("1.06250 · 已保本");
+    await label("返回").click();
+    await ui(".oms-holdings footer button").nth(1).click();
     await text("1.06248 · 已保本");
+    await label("返回").click();
     await label("返回").click();
     await click("演示平仓");
     await checkClosedTickets();
     await scene("partial");
     await click("演示止损");
     await text("仍挂 0.04");
-    await click("更多操作");
+    await label("计划管理").click();
     await click("撤销剩余挂单");
     await text("0.04 手挂单");
     await click("模拟确认撤销剩余挂单");
     await text("余单 0 票");
     await scene("partial");
-    await click("更多操作");
+    await label("计划管理").click();
     await click("撤销剩余挂单");
     await click("模拟确认撤销剩余挂单");
-    await text("持仓 0.02 手");
-    await text("继续管理持仓");
+    await text("0.02 手");
+    await history("继续管理持仓");
     await scene("waiting");
+    await label("计划管理").click();
     await click("调整计划");
     await click("H4");
     await click("审阅调整");
     await text("原版仍生效");
+    await text("原版 v1 · H1");
+    await text("本次 v2 · H4");
     await click("模拟确认调整");
-    await text("v2 生效");
+    await history("应用修改");
+    await click("交易思路与版本");
+    await text("v2");
+    await ui(".plan-versions button").first().click();
+    await text("版本 1");
+    await text("H1 · 0.06 手");
+    await label("返回").click();
+    await text("版本记录");
+    await label("返回").click();
     await text("H4 换柱");
-    await click("更多操作");
+    await label("计划管理").click();
     await click("撤销入场");
     await click("模拟确认撤销入场");
     await text("撤销已核实");
     await scene("held");
-    await click("调整保护");
+    await click("调整计划");
     await label("持仓止损").fill("1.06400");
     await click("审阅调整");
     await click("模拟确认调整");
     await text("1.06400");
-    await click("更多操作");
+    await label("计划管理").click();
     await click("手动平仓");
     await click("模拟确认手动平仓");
-    await text("已核清全部订单");
+    await history("已核清全部订单");
     await scene("offline");
     await click("回到列表");
-    assert.equal(await ui(".plan").getByText("待重新核实").count(), 5);
+    assert.equal(await ui(".plan").count(), 6);
+    assert.equal(await ui(".plan").getByText("待重新核实").count(), 6);
     assert.ok(await label("新建计划").isDisabled());
     await scene("notice");
     await label("新建计划").click();
@@ -227,10 +286,43 @@ const assert = require("node:assert/strict");
     await text("外部通知不可用");
     await click("模拟批准并启动");
     await click("演示挂单确认");
-    await text("挂单及止损，外部通知不可用");
+    await history("挂单及止损，外部通知不可用");
     await scene("unknown");
     await click("回到列表");
     await text("需要处理");
+    await click("挂单 1");
+    await text("需要处理");
+    await text("止损待核对");
+    await scene("partial");
+    await label("返回").click();
+    await click("持仓 5");
+    await text("部分成交");
+    await click("挂单 2");
+    await text("部分成交");
+    await click("全部 6");
+    assert.equal(await ui(".plan").count(), 6);
+    await scene("edit");
+    await label("减少下单份数").click();
+    await text("0.03 + 0.03");
+    await label("增加下单份数").click();
+    await text("0.02 + 0.02 + 0.02");
+
+    await scene("partial");
+    await click("调整计划");
+    await label("持仓止损").fill("1.06400");
+    await click("审阅调整");
+    await text("不改余单");
+    await click("模拟确认调整");
+    await click("逐票核对");
+    await text("适用版本");
+    await text("v1");
+    await ui(".oms-holdings footer button").first().click();
+    await text("1.06400");
+    await text("v2");
+    await page.goto(base + "?scene=held");
+    await text("等待保本");
+    await page.goto(base + "?scene=waiting");
+    await text("已确认 3 票");
     assert.deepEqual(errors, []);
     console.log("Passed", count, "scene checks plus flow, ticket, chart and desktop checks");
   } finally {

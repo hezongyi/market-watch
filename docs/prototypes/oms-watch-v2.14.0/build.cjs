@@ -1,29 +1,74 @@
-// Offline prototype with synthetic data only.
+// Single-file review artifact. No application entry point, account, network or chart widget.
 const fs = require("node:fs"),
   path = require("node:path");
 const read = (file) => fs.readFileSync(file, "utf8");
 const root = path.resolve(require.resolve("react/package.json"), "../..");
-const bundle = require("esbuild").buildSync({
-  entryPoints: ["preview.jsx"],
-  bundle: true,
-  write: false,
-  minify: true,
-  jsx: "automatic",
-  target: "es2021",
-  nodePaths: [root],
-  define: {
-    "process.env.NODE_ENV": '"production"',
-  },
-}).outputFiles[0].text;
-const license = ["lucide-react", "react", "react-dom"]
-  .map((lib) => read(path.join(root, lib, "LICENSE")))
-  .join("\n");
-fs.writeFileSync(
-  process.argv[2] || "/out/index.html",
-  `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+const trading = path.resolve("../../../web/src/mobile/trading");
+async function build() {
+  const result = await require("esbuild").build({
+    entryPoints: ["preview.jsx"],
+    bundle: true,
+    write: false,
+    minify: true,
+    jsx: "automatic",
+    metafile: true,
+    target: "es2022",
+    nodePaths: [root],
+    alias: Object.fromEntries(
+      ["react", "react-dom", "react-router-dom", "lucide-react"].map((name) => [name, path.join(root, name)]),
+    ),
+    define: { "process.env.NODE_ENV": '"production"' },
+    loader: { ".css": "empty" },
+    plugins: [
+      {
+        name: "offline-views",
+        setup(build) {
+          // Export only the built-in SVG view from EntryChart in memory, never ship the licensed widget.
+          build.onLoad({ filter: /\/EntryChart\.tsx$/ }, ({ path }) => ({
+            loader: "tsx",
+            contents: read(path) + "\nexport { Plot as PreviewPlot };",
+          }));
+          build.onResolve({ filter: /^\./ }, (args) => {
+            if (!args.importer.includes("/web/src/")) return;
+            const f = path.resolve(args.resolveDir, args.path);
+            for (const ext of [".tsx", ".ts"]) {
+              if (fs.existsSync(f + ext)) return { path: f + ext, sideEffects: false };
+            }
+          });
+        },
+      },
+    ],
+  });
+  const bundle = result.outputFiles[0].text;
+  const used = Object.entries(Object.values(result.metafile.outputs)[0].inputs)
+    .filter(([, v]) => v.bytesInOutput > 0)
+    .map(([k]) => k);
+  console.log(used.filter((k) => k.includes("/src/mobile/trading/")));
+  const licenses = new Set();
+  for (const input of used) {
+    const i = input.lastIndexOf("node_modules/");
+    if (i < 0) continue;
+    const components = input.slice(i + 13).split("/");
+    const dir = path.join(root, ...components.slice(0, components[0].startsWith("@") ? 2 : 1));
+    if (!fs.existsSync(dir)) continue;
+    const file = fs.readdirSync(dir).find((n) => /^licen[cs]e(\.\w+)?$/i.test(n));
+    if (file) licenses.add(read(path.join(dir, file)));
+    else console.log("Check notice:", dir);
+  }
+  const css = ["plan-overview", "plan-versions", "plan-full-page", "plan-holdings", "order-parts"]
+    .map((n) => read(path.join(trading, n + ".css")))
+    .join("\n");
+  fs.writeFileSync(
+    process.argv[2] || "/out/index.html",
+    `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="referrer" content="no-referrer"><meta name="robots" content="noindex,nofollow">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
-<title>个人盯盘助手 · MW-v2.14.0-OMS-WATCH · R2</title><link rel="icon" href="data:,">
-<style>${read("preview.css")}</style><body><div id="root"></div><script>${bundle.replace(/<\/script/gi, "<\\/script")}</script><!--${license}--></body></html>`,
-);
+<title>个人盯盘助手 · MW-v2.14.0-OMS-WATCH · R3</title><link rel="icon" href="data:,">
+<style>${read("preview.css")}\n${css}\n${read("parity.css")}</style><body><div id="root"></div><script>${bundle.replace(/<\/script/gi, "<\\/script")}</script><!--${[...licenses].join("\n").replaceAll("-->", "-- >")}--></body></html>`,
+  );
+}
+build().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

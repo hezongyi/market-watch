@@ -100,12 +100,12 @@ nav button,
 .tools,
 .row,
 .pair,
-.group,
-.group span,
+.scroll .group,
+.scroll .group span,
 .account,
 .hint,
 .status,
-header,
+.device > article > header,
 .demo,
 .callout,
 .event,
@@ -128,7 +128,7 @@ header,
   padding: 6px;
   border-radius: 10px;
 }
-h1 {
+aside h1 {
   font-size: 30px;
   margin: 20px 0 2px;
   letter-spacing: -0.02em;
@@ -137,8 +137,8 @@ p,
 small,
 .hint,
 .pair > span:first-child,
-.group span,
-header small {
+.scroll .group span,
+.device > article > header small {
   font-size: 0.89em;
   color: var(--dim);
   font-weight: 450;
@@ -175,7 +175,7 @@ nav button:hover,
   gap: 4px;
 }
 .tools button,
-header button {
+.device > article > header button {
   width: 44px;
   flex: none;
   border-radius: 12px;
@@ -199,7 +199,7 @@ header button {
   box-shadow: 0 18px 75px #070d2226;
   border-radius: 34px;
 }
-article {
+.device > article {
   display: flex;
   flex-direction: column;
   height: min(844px, calc(100dvh - 52px));
@@ -209,10 +209,10 @@ article {
   font-variant-numeric: tabular-nums;
   font-size: 14px;
 }
-.big {
+.device > article.big {
   font-size: 21px;
 }
-header {
+.device > article > header {
   background: var(--card);
   padding: 6px 12px;
   border-bottom: 1px solid var(--line);
@@ -223,7 +223,7 @@ header {
   font-size: 1.22em;
   flex: 1;
 }
-header .title:first-child {
+.device > article > header .title:first-child {
   padding-left: 6px;
 }
 .account {
@@ -246,21 +246,21 @@ header .title:first-child {
 }
 .row,
 .pair,
-.group,
+.scroll .group,
 .demo {
   justify-content: space-between;
   flex-wrap: wrap;
 }
-.group {
+.scroll .group {
   padding: 15px 4px 0;
 }
-.group span {
+.scroll .group span {
   gap: 5px;
 }
-.group small {
+.scroll .group small {
   margin-left: 3px;
 }
-section {
+:where(.plan-body, .scroll, .scroll > div) > section {
   margin: 10px 0 0;
   background: var(--card);
   padding: 14px;
@@ -458,7 +458,7 @@ h3 {
   font-size: 0.94em;
   gap: 14px;
 }
-footer {
+.device > article > footer {
   border-top: 1px solid var(--line);
   padding: 10px 14px max(10px, env(safe-area-inset-bottom));
   background: var(--card);
@@ -513,19 +513,19 @@ footer {
     min-width: 0;
     width: 100%;
   }
-  article {
+  .device > article {
     height: calc(100dvh - 44px);
     border-radius: 0;
   }
 }
 @media (max-width: 360px) {
-  header {
+  .device > article > header {
     padding: 4px 6px;
   }
   .scroll {
     padding-inline: 8px;
   }
-  section {
+  :where(.plan-body, .scroll, .scroll > div) > section {
     padding: 12px;
   }
   section.rows {

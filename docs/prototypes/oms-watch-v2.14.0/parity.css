@@ -1,0 +1,285 @@
+/* Local host styles for the mobile views in the standalone preview. */
+.mobile-app {
+  --accent: var(--blue);
+  --surface: var(--card);
+  --muted: var(--dim);
+  --up: var(--green);
+  --down: var(--red);
+  --text: var(--ink);
+  --warning: var(--amber);
+  --selected: var(--soft);
+}
+.device > article {
+  font-size: 15px;
+}
+.trading-plan-page {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  background: var(--bg);
+  overflow-wrap: anywhere;
+}
+.trading-plan-scroll {
+  overflow: auto;
+  min-height: 0;
+  flex: 1;
+  scrollbar-width: thin;
+  padding-top: 8px;
+}
+.trading-full-header {
+  display: flex;
+  align-items: center;
+  padding-inline: 8px !important;
+}
+.trading-full-header button {
+  width: 40px;
+  color: var(--ink);
+}
+.trading-full-header svg {
+  width: 18px;
+}
+.trading-plan-heading h1 {
+  font-size: 1.17em;
+  line-height: 1.45;
+}
+.trading-plan-heading strong {
+  font-size: 1em;
+}
+.trading-plan-subtitle {
+  font-size: 0.8em;
+}
+.plan-body > section:first-child {
+  margin: 0;
+}
+.plan-sheet .oms-overview .focusTitle {
+  font-size: 1.48em;
+}
+.plan-sheet .oms-overview .metrics {
+  border-top: 1px solid var(--line);
+}
+.plan-sheet .oms-overview .metrics strong {
+  white-space: normal;
+}
+.plan-sheet .oms-overview .graph {
+  display: block;
+  margin-top: 14px;
+  width: 100%;
+}
+.plot svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  stroke-width: 1;
+}
+.graph .spread {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 0.92em;
+}
+.plan-sheet .oms-overview .verify {
+  margin: -9px 0;
+  justify-content: flex-start;
+  font-size: 0.84em;
+  color: var(--dim);
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px;
+}
+.verify svg:first-child {
+  color: var(--green);
+}
+.verify svg.lucide-triangle-alert {
+  color: var(--amber);
+}
+.verify small {
+  margin-left: auto;
+}
+.plan-sheet .oms-overview .liveprice {
+  font-size: 0.89em;
+  color: var(--accent);
+  margin-top: -12px;
+  min-height: 38px;
+  padding-inline: 6px;
+}
+.oms-overview .spread strong {
+  font-size: 1.05em;
+}
+.oms-overview .summary {
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+}
+.oms-overview p {
+  margin: 0;
+}
+.oms-overview .focus p {
+  margin-top: 6px;
+  color: var(--amber);
+}
+.oms-overview .group p,
+.oms-overview .group .pair {
+  margin-block: 6px;
+}
+.mobile-app .oms-parts [role="group"] :is(input, button) {
+  width: 100%;
+  background: var(--bg);
+  border-radius: 9px;
+}
+.mobile-app .oms-parts button {
+  color: var(--accent);
+}
+.mobile-app .oms-parts {
+  font-size: inherit;
+}
+.mobile-app .oms-parts small {
+  font-size: 0.89em;
+}
+.plan-detail-card {
+  background: var(--card);
+  border-radius: 16px;
+}
+.plan-body > .oms-holdings {
+  background: none;
+  padding: 0;
+}
+.plan-body dl {
+  margin: 0;
+}
+.plan-body dd {
+  margin: 0;
+}
+.plan-body .oms-holdings summary {
+  color: inherit;
+}
+.actions {
+  gap: 10px;
+}
+.actions button {
+  min-height: 48px;
+  font-weight: 620;
+  padding: 4px;
+}
+.actions button:last-child {
+  background: var(--brand);
+  color: white;
+  flex: 1.2;
+}
+.device .simulator {
+  font-size: 13px;
+  gap: 4px;
+  min-height: 44px;
+  padding: 0;
+  background: var(--soft);
+}
+.device {
+  position: relative;
+}
+.device:has(.simulator) > article {
+  height: min(800px, calc(100dvh - 96px));
+  border-radius: 28px 28px 0 0;
+}
+.simulator {
+  border-radius: 0 0 28px 28px;
+}
+.device > article > header {
+  background: var(--bg);
+  border: none;
+  padding: 10px 14px;
+}
+.account {
+  font-size: 0.68em;
+  font-weight: 450;
+  color: var(--dim);
+  margin: 3px 0 0 4px;
+}
+.list-title {
+  font-size: 1.05em;
+  font-weight: 650;
+  border-bottom: 1px solid var(--line);
+  padding: 6px 3px 10px;
+}
+.scroll {
+  padding-inline: 16px;
+}
+.scroll .rows {
+  background: none;
+  padding: 0;
+}
+.scroll .group {
+  padding-inline: 0;
+}
+.filters {
+  display: flex;
+  gap: 5px;
+  margin-top: 10px;
+}
+.filters button {
+  min-height: 36px;
+  background: var(--card);
+  color: var(--dim);
+  font-size: 0.9em;
+  padding: 5px 10px;
+  border-radius: 9px;
+}
+.filters button[aria-pressed="true"] {
+  color: var(--blue);
+  background: var(--soft);
+  font-weight: 600;
+}
+.plan .numbers {
+  margin: 4px 0;
+}
+.numbers b {
+  font-size: 1.08em;
+}
+.plan .status {
+  font-size: 0.86em;
+}
+@media (max-width: 760px) {
+  .device:has(.simulator) > article {
+    height: calc(100dvh - 88px);
+    border-radius: 0;
+  }
+  .simulator {
+    border-radius: 0;
+  }
+}
+@media (max-width: 360px) {
+  .trading-plan-scroll,
+  .scroll {
+    padding-inline: 10px;
+  }
+  .filters button {
+    padding: 4px 7px;
+  }
+  .device .simulator button {
+    padding: 0 3px;
+  }
+}
+.plan-sheet .oms-overview small.green,
+.numbers .green {
+  color: var(--green);
+}
+.numbers .red {
+  color: var(--red);
+}
+.plan-sheet .oms-overview small.amber {
+  color: var(--amber);
+}
+.plan-sheet .oms-overview button.liveprice:not([data-slot]) {
+  font-size: 0.89em;
+  color: var(--accent);
+}
+.plan-sheet .oms-overview button.verify:not([data-slot]) {
+  font-size: 0.84em;
+  color: var(--dim);
+}
+.plan-rule-evidence .plan-detail-card {
+  padding: 14px;
+}
+html:has(.mobile-app.big) {
+  font-size: 150%;
+}
+.device > article.big {
+  font-size: 22.5px;
+}
