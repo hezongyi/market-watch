@@ -796,8 +796,25 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
         cancelled = p.state == "expired" and withdrawal == "manual" and bool(p.approved_version)
         if cancelled:
             results[pid] = "user_cancelled"
+        classification = facts[pid]
+        reliable = bool(fresh and snap.get("ea_online") and snap.get("broker_online")
+                        and not snap.get("errors") and len(orders) == len(snap.get("orders", [])))
+        # A historical gap cannot invalidate a subsequently verified complete fill.
+        # Keep the original evidence available to the timeline and supervisor.
+        if touch and positions and reliable and not conflict and not pending:
+            first = spec["steps"][0]["id"]
+            evidence = classification.get(first, {})
+            if (evidence.get("reason") == "CAPTURE_EVIDENCE_GAP"
+                    and evidence.get("status") == "needs_review"
+                    and progress["triggered"] and statuses == {"position"}
+                    and not progress.get("awaiting_snapshot")
+                    and len(parts) == len(owned_tickets) == progress["parts"]
+                    and {part.get("ticket") for part in parts} == owned_tickets
+                    and not any(state in ACTIVE or state in {"unknown", "rejected", "failed"} for state in states)
+                    and touch_stops(db, acct, p, current, positions, orders)):
+                classification = {**classification, first: dict(evidence, status=None)}
         group, phase, action = classify(
-            visible, spec, states, facts[pid].values(), positions, pending, conflict,
+            visible, spec, states, classification.values(), positions, pending, conflict,
             verified=verified.get(pid, False), manual_pause=pauses.get(pid, False),
             settled=(pid in confirmed_ends or cancelled) and (p.state != "expired" or not tickets.intersection(orders)),
         )
@@ -913,7 +930,14 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
                     quality=describe({"quality_bar":stamp.get("bar_start"),"quality_reason":stamp.get("reason") or "QUALITY_UNVERIFIED","quality_review":True})
         pressure = next((backlog[b["mapping_id"]] for b in bindings(spec)
                          if b.get("mapping_id") in backlog), None) if running and backlog else None
+        fields = ("ticket", "symbol", "order_type", "status", "lots", "open_price",
+                  "sl", "tp", "profit", "swap", "commission")
+        selected = {pos.ticket for pos in positions} | {o["ticket"] for o in pending}
         wf = dict(
+            watch_verified_at=snap.get("captured_at"),
+            watch_reliable=reliable and not conflict,
+            watch_orders=[{key: orders[t].get(key) for key in fields}
+                          for t in sorted(selected) if t in orders],
             **({"minute_backlog": pressure} if pressure else {}),
             **({"quality":quality} if quality else {}),
             **({"touch_progress": progress, "touch_update": update, "reconnecting": phase == "reconnecting"} if touch else {}),
