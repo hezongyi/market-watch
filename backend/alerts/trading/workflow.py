@@ -111,6 +111,39 @@ def classify(plan, spec, states, facts, owned, pending, conflict, *, verified=Fa
     return "watching", "observing", "track"
 
 
+def touch_stops(db, acct, plan, commands, positions, orders):
+    """Validate every original fill and any authoritative pre-fill stop changes."""
+    from .positions import current_openings, same_order
+    from .reconciliation import matches
+
+    entries = {}
+    for cmd in commands:
+        result = cmd.result or {}
+        receipt = result.get("order") or {}
+        if (cmd.version != plan.approved_version or cmd.state != "succeeded"
+                or result.get("broker_verified") is not True or not receipt.get("ticket")):
+            continue
+        action = cmd.payload.get("action")
+        if action == "open" and receipt["status"] in {"pending", "position"}:
+            if Decimal(receipt.get("sl") or 0) == Decimal(cmd.payload.get("sl") or 0) > 0:
+                entries[cmd.id] = receipt
+        elif action == "modify" and receipt.get("status") == "pending":
+            for ident, prior in entries.items():
+                if (cmd.payload.get("ticket") == prior["ticket"] and matches(prior, receipt)
+                        and Decimal(receipt.get("sl") or 0) == Decimal(cmd.payload.get("sl") or prior["sl"]) > 0):
+                    entries[ident] = receipt
+    openings = current_openings(db, acct, positions)
+    for pos in positions:
+        entry = entries.get(pos.origin_key)
+        order = orders.get(pos.ticket)
+        if (pos.source_plan_id != plan.id or not entry or not order
+                or not matches(entry, pos.anchor, command_id=pos.origin_key)
+                or not same_order(pos, order, openings)
+                or any(Decimal(order.get(k) or 0) != Decimal(entry.get(k) or 0) for k in ("sl", "tp"))):
+            return False
+    return bool(positions)
+
+
 def confirmed_fixed_stop(plan, spec, commands, positions, orders):
     if not plan.approved_version or spec.get("management_rules") or not positions:
         return False
@@ -347,7 +380,7 @@ def mcp_view(data):
 RECOVERABLE = {
     "BRIDGE_OFFLINE", "SNAPSHOT_STALE", "EA_ONLINE", "BROKER_ONLINE",
     "mt4_continuation", "trading_management", "CHECK_PENDING", "COMPLETE", "SNAPSHOT_ERRORS",
-    "QUOTE_STALE", "FX_QUOTE_STALE", "ANALYSIS_INPUT_PENDING", "EXECUTION_NOT_READY",
+    "TARGET_UPDATE_PENDING", "QUOTE_STALE", "FX_QUOTE_STALE", "ANALYSIS_INPUT_PENDING", "EXECUTION_NOT_READY",
 }
 
 
@@ -358,9 +391,50 @@ NORMAL_WAITS = {
 GRACE_MS = 180_000
 
 
-def availability_phase(since, at):
+def touch_policy(spec):
+    return (spec.get("entry_policy") or {}).get("mode") == "touch_v1"
+
+
+def touch_progress(db, acct, plan):
+    from .touch import progress
+
+    return progress(db, acct, plan)
+
+
+def touch_update(spec, facts, progress, started, at):
+    """Meter the first missed boundary, never the lifetime of a GTC order."""
+    from .candle_capture import capture_period
+
+    entry = spec["steps"][0]
+    evidence = facts.get(entry["id"], {}).get("touch") or {}
+    evaluated = evidence.get("evaluated_at")
+    update = dict(evaluated_at=evaluated, target=evidence.get("target"),
+                  last_confirmed_at=(progress or {}).get("last_confirmed_at"))
+    if evidence.get("triggered") or (progress or {}).get("triggered"):
+        return update
+    condition = entry.get("condition") or {}
+    source = condition.get("signal") or condition.get("capture") or {}
+    stop = entry.get("initial_stop_v1") or {}
+    periods = [(source.get("timeframe"), source.get("calendar")),
+               (stop.get("timeframe"), (entry.get("stop_source") or {}).get("calendar"))]
+    baseline = evaluated or started
+    for frame, calendar in periods:
+        if not frame or not calendar or not baseline:
+            continue
+        due = capture_period(baseline, frame, calendar)[1]
+        current, following = capture_period(at, frame, calendar)
+        update["next_due_at"] = min(following, update.get("next_due_at", following))
+        update["latest_due_at"] = max(current, update.get("latest_due_at", current))
+        if due <= at:
+            update["overdue_since"] = min(due, update.get("overdue_since", due))
+    return update
+
+
+def availability_phase(since, at, *, touch=False):
     elapsed = at - since
     if elapsed >= GRACE_MS:
+        if touch:
+            return "watching", "reconnecting", "track"
         return "processing", "interrupted", "track"
     return "watching", "recovering" if elapsed >= 30_000 else "unstable", "track"
 
@@ -407,7 +481,7 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
     from .references import bindings
     from .service import command_view
 
-    query = select(m.Plan.id, m.Plan.version, m.Plan.approved_version, m.Plan.state).where(
+    query = select(m.Plan.id, m.Plan.account_id, m.Plan.version, m.Plan.approved_version, m.Plan.state).where(
         m.Plan.account_id == acct.id
     )
     query = (
@@ -597,7 +671,8 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
             select(Preference.key, Preference.value).where(within(Preference.key, keys))
         ).all()
     )
-    issues = {i["plan"]: i["id"] for i in prefs.get(issue_key, {}).values() if i.get("notice")}
+    issues = {pid: i["id"] for i in prefs.get(issue_key, {}).values() if i.get("notice")
+              for pid in i.get("plans", [i["plan"]])}
     snap = acct.snapshot or {}
     orders = {o["ticket"]: o for o in snap.get("orders", [])}
     health = {}
@@ -612,9 +687,27 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
         rev = revs[pid, p.version]
         approved = revs.get((pid, p.approved_version))
         spec = (approved or rev).spec
+        touch = bool(approved and touch_policy(spec))
+        progress = touch_progress(db, acct, p) if touch else None
+        if progress and progress.get("last_confirmed_at"):
+            progress = dict(progress, verified_at=progress["last_confirmed_at"])
+        parts = (progress or {}).get("orders", [])
+        statuses = {part["status"] for part in parts}
         cmds = commands[pid]
         current = [c for c in cmds if c.version == p.approved_version or c.state in ACTIVE]
         resolved = resolved_failures(current, links[pid]) if pid in links else set()
+        # Unsent, time-limited dispatches are re-evaluated by the GTC engine.
+        # A dispatched command without a result must always remain visible.
+        if touch:
+            rejected = {part.get("command_id") for part in parts if part["status"] == "rejected"}
+            triggered = progress and progress["triggered"] and statuses.intersection({"position", "closed"})
+            for cmd in current:
+                if cmd.payload.get("action") != "open" or not cmd.payload.get("gtc"):
+                    continue
+                if cmd.state == "expired" and cmd.generation is None:
+                    resolved.add(cmd.id)
+                elif triggered and cmd.state == "rejected" and cmd.id in rejected:
+                    resolved.add(cmd.id)
         states = [c.state for c in current if c.id not in resolved and not (
             pid in confirmed_ends and p.state == "expired" and c.state == "rejected"
             and c.generation is None and (c.result or {}).get("reason") == "ENTRIES_PAUSED"
@@ -624,6 +717,7 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
             for c in cmds
             if c.payload.get("action") == "open"
         }
+        tickets.update(part["ticket"] for part in parts if part.get("ticket") and part["status"] == "pending")
         pending = [
             orders[t] for t in tickets if t in orders and orders[t].get("status") == "pending"
         ]
@@ -642,6 +736,36 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
             )
         )
         conflict |= pid in uncertain or (p.state == "completed" and (settlement_tickets.get(pid) in orders or bool(tickets.intersection(orders))))
+        if touch:
+            if "unknown" in statuses:
+                states.append("unknown")
+            if "active" in statuses and not any(state in ACTIVE for state in states):
+                states.append("accepted")
+            if "rejected" in statuses and not progress["triggered"]:
+                conflict = True
+            if p.state in END and statuses.intersection({"pending", "active", "unknown"}):
+                conflict = True
+            if p.state in {"completed", "expired"} and "position" in statuses:
+                conflict = True
+            if any(Decimal(o.get("sl") or 0) <= 0 or o.get("gtc") is not True or
+                   o.get("expiration") or o["ticket"] in (snap.get("protection_conflicts") or {})
+                   for o in pending):
+                conflict = True
+            if any(pos.ticket in (snap.get("protection_conflicts") or {})
+                   or (pos.ticket in orders and Decimal(orders[pos.ticket].get("sl") or 0) <= 0)
+                   for pos in positions):
+                conflict = True
+            if fresh:
+                owned_tickets = {pos.ticket for pos in positions}
+                handed_off = {item.get("ticket") for item in transfers[pid] + releases[pid]}
+                for part in parts:
+                    ticket = part.get("ticket")
+                    if part["status"] == "position" and ticket not in owned_tickets | handed_off:
+                        conflict = True
+                    if part["status"] == "pending" and orders.get(ticket, {}).get("status") != "pending":
+                        conflict = True
+            if pid in prior_assignments:
+                conflict = True
         control = controls.get(pid)
         flags = control.facts if control else {}
         discarded = flags.get("withdrawn") == p.version
@@ -668,12 +792,19 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
             verified=verified.get(pid, False), manual_pause=pauses.get(pid, False),
             settled=(pid in confirmed_ends or cancelled) and (p.state != "expired" or not tickets.intersection(orders)),
         )
-        if (phase == "unmanaged" and pid not in prior_assignments
-                and confirmed_fixed_stop(p, spec, current, positions, orders)):
+        if touch and positions and not has_management(spec) and phase in {"unmanaged", "pending"}:
+            if touch_stops(db, acct, p, current, positions, orders):
+                group, phase, action = "watching", "fixed_stop", "track"
+            elif fresh:
+                group, phase, action = "processing", "reconcile", "reconcile"
+        elif (phase == "unmanaged" and pid not in prior_assignments
+              and confirmed_fixed_stop(p, spec, current, positions, orders)):
             group, phase, action = "watching", "fixed_stop", "track"
         if phase == "expired" and pid in outcomes:
             phase = outcomes[pid]
         data = prefs.get(f"supervision:{pid}:{p.approved_version}", {})
+        update = (touch_update(spec, facts[pid], progress, approved.approved_at or approved.created_at, at)
+                  if touch else None)
         gap = prefs.get(gap_key, {}).get(pid)
         if gap and (gap["id"] == flags.get("reviewed_gap") or gap["version"] != p.approved_version):
             gap = None
@@ -688,13 +819,22 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
             if sources not in health:
                 health[sources] = supervision.unavailable(db, spec, acct.id)
             check = data
-            if data.get("reason") and any(
+            if touch and data.get("reason") in {"QUOTE_STALE", "FX_QUOTE_STALE", "ANALYSIS_INPUT_PENDING"}:
+                from .broker_sessions import status
+                from .session_exceptions import closure
+                symbol = spec["steps"][0]["intent"]["symbol"]
+                if (status(acct, symbol, at) or {}).get("phase") == "closed" or closure(db, acct, symbol, at):
+                    check = dict(data, reason="MARKET_CLOSED")
+            if check.get("reason") != "MARKET_CLOSED" and data.get("reason") and any(
                 f.get("quality_reason") == data["reason"] and f.get("next_check") and not f.get("quality_review")
                 for f in facts[pid].values()
             ):
                 check = dict(data, reason="ANALYSIS_INPUT_PENDING")
             interruption_reason = interruption(acct, at, spec, check, health[sources],
                                                approved.approved_at or approved.created_at)
+            if (touch and not interruption_reason and update.get("overdue_since")
+                    and check.get("reason") not in {"MARKET_CLOSED", "OPENING_WAIT"}):
+                interruption_reason = "TARGET_UPDATE_PENDING"
             if phase == "observing" and spec.get("entry_deadline") and at >= spec["entry_deadline"]:
                 interruption_reason = "ENTRY_DEADLINE"
             if interruption_reason and group == "watching":
@@ -708,7 +848,9 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
                         if sample is None and (not inspection.get("last_success_at") or
                                 at - inspection["last_success_at"] >= inspection.get("stale_after_ms", GRACE_MS)):
                             since = min(since, at - GRACE_MS)
-                    group, phase, action = availability_phase(since, at)
+                    if interruption_reason == "TARGET_UPDATE_PENDING":
+                        since = min(since, update["overdue_since"])
+                    group, phase, action = availability_phase(since, at, touch=touch)
                 else:
                     group, phase, action = "processing", "interrupted", "track"
         if not interruption_reason and gap and gap["reason"] in RECOVERABLE and group in ("watching", "ended"):
@@ -717,12 +859,16 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
                 data.get("reason") == "PENDING_ENTRY" and fresh and phase == "pending" and not positions
                 and gap.get("recovered_at") and (data.get("last_checked_at") or 0) > gap["recovered_at"]
             )
+            evaluated = data.get("last_evaluated_at") or 0
+            if touch:
+                evaluated = max(evaluated, update.get("evaluated_at") or 0)
             if group == "ended" or matched_pending or (gap.get("recovered_at") and
-                                    (data.get("last_evaluated_at") or 0) > gap["recovered_at"]):
+                                                       evaluated > gap["recovered_at"] and
+                                                       (not touch or (fresh and not any(s in ACTIVE for s in states)))):
                 gap = None
             else:
-                group, phase, action = availability_phase(since, at)
-                if group == "watching":
+                group, phase, action = availability_phase(since, at, touch=touch)
+                if group == "watching" and phase != "reconnecting":
                     phase = "recovering"
 
         if (gap and gap["reason"] == "BROKER_ACTION_BLOCKED" and phase == "managed"
@@ -732,6 +878,8 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
             gap = None
         if gap and gap["reason"] not in RECOVERABLE and group in ("watching", "ended"):
             group, phase, action = "processing", "gap_review", "track"
+        if touch:
+            update["failure_reason"] = interruption_reason or (gap and gap["reason"])
         terminal = p.state in END
         prep = prefs.get(f"entry-preparation:{pid}:{p.approved_version}")
         running = p.state in ("active", "expiring") or (
@@ -756,6 +904,7 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
                     quality=describe({"quality_bar":stamp.get("bar_start"),"quality_reason":stamp.get("reason") or "QUALITY_UNVERIFIED","quality_review":True})
         wf = dict(
             **({"quality":quality} if quality else {}),
+            **({"touch_progress": progress, "touch_update": update, "reconnecting": phase == "reconnecting"} if touch else {}),
             account_id=acct.id,
             plan_id=pid,
             group=group,
