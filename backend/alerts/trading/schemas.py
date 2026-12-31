@@ -80,6 +80,7 @@ class StopValuation(Input):
 
 
 class Order(Input):
+    gtc: bool | None = Field(None, strict=True, exclude_if=lambda v:v is None)
     comment: str | None = None
     open_time: str | None = None
     close_time: str | None = None
@@ -98,6 +99,14 @@ class Order(Input):
     commission: Price = "0"
     swap: Price = "0"
     profit: Price = "0"
+
+
+    @model_validator(mode="after")
+    def verify_gtc(self):
+        if self.gtc and (self.expiration is not None or self.status != "pending" or
+                         self.order_type not in {"buy_limit","sell_limit","buy_stop","sell_stop"}):
+            raise ValueError("长期挂单身份或期限不一致")
+        return self
 
 
 class CashOperation(Input):
@@ -122,6 +131,8 @@ class OpeningTape(Input):
 
 
 class Snapshot(Input):
+    pending_gtc_v1: bool = Field(False, strict=True)
+    file_pending_gtc_v1: bool = Field(False, strict=True)
     ea_build: Identifier | None = None
     agent_build: Identifier | None = None
     trend_guard_v1: bool = False
@@ -163,6 +174,7 @@ class Snapshot(Input):
 
 
 class Action(Input):
+    gtc: bool | None = Field(None, strict=True, exclude_if=lambda v:v is None)
     action: Literal["open", "modify", "cancel", "close"]
     symbol: Literal["EURUSD", "XAUUSD", "USDCAD", "BTCUSD"]
     rule_version: Identifier
@@ -190,6 +202,11 @@ class Action(Input):
 
     @model_validator(mode="after")
     def shape(self):
+        if self.gtc is False or self.gtc and (self.expected_expiration or self.pending_until or not (
+            (self.action == "open" and self.order_type in {"buy_limit","sell_limit","buy_stop","sell_stop"})
+            or (self.action == "modify" and self.ticket and self.price and not self.order_type and not self.lots and self.sl is None and self.tp is None)
+        )):
+            raise ValueError("长期有效仅支持挂单或挂单改价")
         if self.expected_expiration is not None and (self.action != "modify" or not self.ticket
                 or not self.price or self.expected_expiration % 1000):
             raise ValueError("Only ticket repricing accepts an exact native expiry")
@@ -569,6 +586,7 @@ class ScaleReversal(Input):
 
 
 class ScalePolicy(Input):
+    parts: int | None = Field(None, ge=1, le=10, strict=True, exclude_if=lambda v:v is None)
     initial_stop_v1: CandleInitialStopV1 | None = Field(default=None, exclude_if=lambda v:v is None)
     version: Literal["scale_v1"]
     once: ScaleReversal | None = None
@@ -585,8 +603,14 @@ class ScalePolicy(Input):
     protect: list[Identifier] = Field(default_factory=list, max_length=20)
     flatten: list[Identifier] = Field(default_factory=list, max_length=20)
 
+    def require_pending(self):
+        if self.repeat or self.once and (self.once.confirmation != "intrabar" or self.once.catch_up):
+            raise ValueError("仅支持每日挂单或盘中突破挂单加仓，禁止市价补入")
+
     @model_validator(mode="after")
     def check(self):
+        if self.parts:
+            self.require_pending()
         if self.fixed_sl and self.initial_stop_v1:
             raise ValueError("请选择一种加仓止损方式")
         long_term = bool(self.daily or self.repeat)
@@ -1024,7 +1048,27 @@ class OpeningChoice(Input):
         return self
 
 
+class TouchPolicy(Input):
+    mode: Literal["touch_v1"]
+    parts: int = Field(3, ge=1, le=10, strict=True)
+
+
+class ManualPolicy(Input):
+    mode: Literal["manual_v1"]
+    parts: int = Field(1, ge=1, le=10, strict=True)
+
+
 class PlanSpec(Input):
+    entry_policy: TouchPolicy | None = Field(None, exclude_if=lambda v:v is None)
+
+    @property
+    def touch(self):
+        return self.entry_policy is not None
+
+    def entry_due(self, at):
+        cutoff = self.entry_deadline or self.expires_at
+        return cutoff is not None and at >= cutoff
+
     opening_policy_v3: dict | None = Field(default=None, exclude_if=lambda v:v is None)
 
     @property
@@ -1075,18 +1119,41 @@ class PlanSpec(Input):
 
     @model_validator(mode="after")
     def ordered_steps(self):
+        if self.touch:
+            if (self.schema_version != 2 or self.management_end != "until_flat" or self.expires_at
+                    or self.entry_deadline or self.opening_policy or self.split_entry):
+                raise ValueError("新版首仓只支持长期有效的触价挂单")
+            if self.entry_draft_v1:
+                draft = self.entry_draft_v1
+                if draft.onClose or (draft.trend_pending_v1 and draft.trend_pending_v1.missed == "chase"):
+                    raise ValueError("触价草稿不支持收盘确认或追入")
+            elif not self.steps or self.steps[0].module != "entry" or self.steps[0].intent.action != "open":
+                raise ValueError("触价入场必须有首仓")
+            for step in self.steps:
+                signal = step.condition.signal
+                if step.module == "entry" and (
+                    step is not self.steps[0] or step.intent.order_type in {"buy","sell"}
+                    or step.condition.kind not in {"immediate","price_signal","candle_capture"}
+                    or (step.condition.capture and step.condition.capture.trigger != "intrabar")
+                    or (signal and signal.trend_pending_v1 and signal.trend_pending_v1.missed != "wait")
+                ):
+                    raise ValueError("仅支持盘中触价挂单，关闭收盘确认、错过结束和追入")
+                if step.condition.scale:
+                    step.condition.scale.require_pending()
+                if step.module == "add" and not step.condition.scale:
+                    raise ValueError("请改用触价加仓")
         if self.entry_draft_v1:
             if self.schema_version != 2 or self.steps or self.expires_at is not None or (
                 self.model_fields_set - {"entry_draft_v1","title","idea","max_account_risk_usd",
-                                         "notify_ntfy","schema_version","steps","expires_at"}
+                                         "notify_ntfy","schema_version","steps","expires_at","entry_policy","management_end"}
             ):
                 raise ValueError("Unresolved draft cannot carry execution instructions")
             return self
         if self.management_end=="until_flat":
             if (self.schema_version!=2 or self.expires_at is not None or self.split_entry or
-                not (self.management_rules or any(s.module in {"protection","exit"} for s in self.steps))):
+                not (self.touch or self.management_rules or any(s.module in {"protection","exit"} for s in self.steps))):
                 raise ValueError("持续管理须有明确的持仓管理规则")
-            if any(s.module=="entry" for s in self.steps) and not self.entry_deadline:
+            if any(s.module=="entry" for s in self.steps) and (not self.touch and not self.entry_deadline):
                 raise ValueError("入场截止不能为空")
             if any(s.module=="add" for s in self.steps) and not self.add_deadline:
                 raise ValueError("加仓截止不能为空")
@@ -1094,7 +1161,7 @@ class PlanSpec(Input):
             raise ValueError("固定期限须指定管理截止")
         for step in self.steps:
             if (step.initial_stop_v1 or step.capture_fixed_sl) and (
-                self.schema_version != 2 or step is not self.steps[0] or self.split_entry or not self.entry_deadline
+                self.schema_version != 2 or step is not self.steps[0] or self.split_entry or (not self.touch and not self.entry_deadline)
                 or self.positions or self.attached or self.external or step.module != "entry"
                 or step.after or step.trigger or step.targets or step.condition.kind not in {"immediate","price_signal","candle_capture"}
                 or (step.condition.kind=="immediate" and step.intent.order_type in {"buy","sell"})
@@ -1103,7 +1170,7 @@ class PlanSpec(Input):
                 raise ValueError("K 线初始止损需要单票入场条件和期限")
             signal = step.condition.signal
             if signal and (self.schema_version != 2 or self.steps[0] is not step or self.split_entry
-                    or self.positions or self.external or self.attached or not self.entry_deadline
+                    or self.positions or self.external or self.attached or (not self.touch and not self.entry_deadline)
                     or step.module != "entry" or step.after or step.intent.action != "open"):
                 raise ValueError("Invalid supervised price entry")
             if not signal:
@@ -1125,7 +1192,7 @@ class PlanSpec(Input):
         if self.split_entry:
             opening = [step for step in self.steps if step.module == "entry"]
             if (self.schema_version != 2 or self.attached or self.external or self.positions or self.management_rules
-                    or len(opening) != 2 or opening != self.steps[:2] or not self.entry_deadline
+                    or len(opening) != 2 or opening != self.steps[:2] or (not self.touch and not self.entry_deadline)
                     or any(step.id in {"entry-cancel", "entry-cancel-remainder"} for step in self.steps)):
                 raise ValueError("Split entry requires two initial entries and a shared entry deadline")
             first, remainder = (step.intent for step in opening)
@@ -1290,13 +1357,13 @@ class PlanSpec(Input):
                     raise ValueError("ATR threshold direction must match the crossing")
                 if binding.root_policy != "fixed_sl_v1" and (step.intent.action != "open" or step.intent.order_type not in {"buy", "sell"}):
                     raise ValueError("Observed root demo policy only supports protected market entry")
-            if step.intent.pending_until is not None:
+            if step.intent.gtc or step.intent.pending_until is not None:
                 raise ValueError("Native deadlines are derived from the approved plan")
             if step.condition.capture:
                 capture_steps.append(step)
                 if step.intent.entry_policy == "candle_capture_v2":
                     if (self.schema_version != 2 or self.steps[0] is not step or step.module != "entry"
-                            or not self.entry_deadline or self.external or self.positions or self.attached
+                            or (not self.touch and not self.entry_deadline) or self.external or self.positions or self.attached
                             or step.after or step.trigger or step.targets or step.intent.action != "open"
                             or step.intent.tp is not None or step.intent.position_step):
                         raise ValueError("Expected an independent capture entry")
@@ -1558,6 +1625,7 @@ class DirectOpenReview(Input):
 
 
 class DirectOpen(AccountQuery):
+    entry_policy: ManualPolicy | None = Field(None, exclude_if=lambda v:v is None)
     idempotency_key: Identifier
     symbol: Literal["EURUSD", "XAUUSD", "USDCAD", "BTCUSD"]
     order_type: Literal["buy", "sell"]

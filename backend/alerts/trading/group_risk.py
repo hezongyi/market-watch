@@ -180,7 +180,7 @@ def verify_fill(db, acct, cmd, spec, ticket, risk):
     run = db.scalar(select(m.RuleRun).where(m.RuleRun.account_id==acct.id, m.RuleRun.command_id==cmd.id))
     if not run:
         fail("GROUP_RISK_UNKNOWN","缺少执行依据")
-    if spec.get("split_entry"):
+    if spec.get("split_entry") or cmd.payload.get("gtc"):
         from .reconciliation import split_exposure_tickets
 
         commands = list(db.scalars(select(m.Command).where(m.Command.account_id == acct.id,
@@ -193,6 +193,14 @@ def verify_fill(db, acct, cmd, spec, ticket, risk):
         tickets = {verified_order(db,acct,pos)["ticket"] for pos in members}
         if len(tickets)!=len(members) or ticket in tickets or not members:
             fail("GROUP_RISK_UNKNOWN","无法确认交易组持仓")
+        scale = run.evidence.get("scale") or {}
+        if scale.get("batch"):
+            row=db.get(m.ConditionState,(cmd.plan_id,cmd.version,scale["parent"]))
+            if not row:
+                fail("GROUP_RISK_UNKNOWN","加仓批次缺失")
+            live={o["ticket"] for o in acct.snapshot["orders"]}
+            tickets |= {leg["pending"]["ticket"] for leg in row.evidence["batch"]["legs"]
+                        if leg.get("pending") and leg["pending"]["ticket"] in live} - {ticket}
         risk += exposure(acct,tickets,now_ms())[1]
     if risk > D(spec["group_budget_usd"]):
         fail("GROUP_RISK_LIMIT","实际成交后超过交易组风险限额")

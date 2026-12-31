@@ -75,12 +75,12 @@ export default function ScaleInRules({order,change,disabled,valueAtStart,source,
       pattern={name==="deadline"?"[1-9][0-9]{0,3}":"[0-9]+([.][0-9]{1,10})?"}
       value={value[name]} onChange={e=>update({[name]:e.target.value})}/></label>;
   return <section className="scale-in-editor">
-    {!active&&<div className="trading-field-pair">{["回撤反转","每日挂单"].map((label,i)=>
-      <button type="button" disabled={disabled} key={label} onClick={()=>{setActive(true);update({policy:preset(!!i,!!order.ticket),deadline:"168"});}}>{label}</button>)}</div>}
+    {!active&&<div className="trading-field-pair">{[limits?.touch?"盘中突破":"回撤反转","每日挂单"].map((label,i)=>
+      <button type="button" disabled={disabled} key={label} onClick={()=>{setActive(true);update({policy:preset(!!i,!!order.ticket,limits?.touch),deadline:"168"});}}>{label}</button>)}</div>}
     {active&&value.policy?<><ScalePolicyEditor v={value} order={order} update={update} limits={limits} disabled={disabled}/>
      <button type="button" disabled={disabled} onClick={()=>{setActive(false);setValue(emptyScale);change(undefined);}}>移除加仓</button></>:<>
-    <RuleChoice disabled={disabled} checked={active}
-      onChange={checked=>{setActive(checked);change(checked?value:undefined);}}>同向加仓一次</RuleChoice>
+    {(!limits?.touch||active)&&<RuleChoice disabled={disabled||!!limits?.touch&&!active} checked={active}
+      onChange={checked=>{setActive(checked);change(checked?value:undefined);}}>{limits?.touch?"旧版市价加仓（请移除）":"同向加仓一次"}</RuleChoice>}
     {active && <>
       <p>依据{order.ticket?" #"+order.ticket:"本次入场"}，按成交时市价{order.order_type==="buy"?"买入":"卖出"}。加仓有独立止损。</p>
       <RuleChoice checked={value.protection} disabled={disabled||value.unit==="trend"}

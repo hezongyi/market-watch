@@ -134,6 +134,9 @@ def sync(db, acct, generation, snapshot, *, sessions=None):
     acct.snapshot = incoming
     acct.sequence = snapshot.sequence
     acct.observed_at = now_ms()
+    if isinstance(receipt_pending,dict) and receipt_pending.get("direct_part") and not incoming.get("reconcile_next_snapshot"):
+        from .direct_parts import advance
+        advance(db,acct,receipt_pending["direct_part"])
     if any(o["status"] == "pending" for o in incoming["orders"]):
         for cmd in db.scalars(select(m.Command).where(
             m.Command.account_id == acct.id, m.Command.state == "unknown"
@@ -194,6 +197,7 @@ def recheck_entry(db, acct, cmd, rev):
     from .entry_preparation import check_stop_account
     check_stop_account(acct, spec, admission=False)
     if (spec.steps and spec.steps[0].condition.signal and spec.steps[0].condition.signal.trend_pending_v1
+            and not cmd.step_id.startswith("si_")
             and cmd.payload["action"] == "modify" and cmd.payload.get("price")):
         from .candle_pending import recheck_modify
         recheck_modify(db, acct, cmd, spec, now_ms())
@@ -412,6 +416,9 @@ def dispatch(db, acct, generation):
     try:
         if plan.approved_version != cmd.version:
             fail("NOT_APPROVED", "Approved version changed")
+        if plan.state=="direct":
+            from .direct_parts import check
+            check(db,acct,cmd,plan)
         if cmd.payload.get("ticket") and not cmd.payload.get("expected_identity"):
             from .commands import upgrade_target
             cmd.payload = upgrade_target(db,acct,plan,cmd.payload)
@@ -442,8 +449,12 @@ def dispatch(db, acct, generation):
             if unresolved_quantity(db, acct):
                 fail("RECONCILIATION_REQUIRED", "账户有加仓余量待核对，暂停新增风险")
             require_runtime(db, rev.spec, acct.id)
-            cmd = _checked_command(db, acct, plan, rev, cmd)
-        check_intent(acct, cmd.payload, now_ms(), risk_limit=rev.spec["max_account_risk_usd"])
+            if rev.spec.get("entry_policy") and cmd.payload["action"] == "open" and cmd.payload["order_type"] in {"buy", "sell"}:
+                fail("TOUCH_ONLY", "禁止计划市价入场")
+            if not cmd.payload.get("gtc"):
+                cmd = _checked_command(db, acct, plan, rev, cmd)
+        from .touch import available_limit
+        check_intent(acct, cmd.payload, now_ms(), risk_limit=available_limit(db,acct,plan,cmd.payload,rev.spec["max_account_risk_usd"]))
         if adds_risk(cmd.payload):
             from .entry_quality import dispatch_limit
             cmd.expires_at=dispatch_limit(db,acct,cmd,rev,now_ms())
@@ -628,7 +639,7 @@ def receipt(db, acct, generation, body):
         if action == "modify":
             run = db.scalar(select(m.RuleRun).where(m.RuleRun.command_id == cmd.id))
             expected = run.evidence.get("expected_modification") if run else None
-            if expected and (fact.ticket != expected["ticket"] or fact.status != expected["status"]
+            if expected and ((cmd.payload.get("gtc") and not fact.gtc) or fact.ticket != expected["ticket"] or fact.status != expected["status"]
                     or (cmd.payload.get("expected_expiration") and fact.expiration != cmd.payload["expected_expiration"])
                     or any(Decimal(getattr(fact, key)) != Decimal(expected[key])
                            for key in ("lots", "open_price", "sl", "tp"))):
@@ -642,6 +653,8 @@ def receipt(db, acct, generation, body):
             violations = []
             if fact.status not in {"pending", "position"}:
                 violations.append("opening_order_not_active")
+            if cmd.payload.get("gtc") and fact.status == "pending" and not fact.gtc:
+                violations.append("pending_gtc_unverified")
             if cmd.payload.get("pending_until") and fact.status == "pending":
                 expected_expiration = (int(cmd.payload["pending_until"]) // 1000) * 1000
                 expiry_delta = (expected_expiration - fact.expiration) if fact.expiration is not None else None
@@ -651,11 +664,15 @@ def receipt(db, acct, generation, body):
                         acct.identity, expected_expiration, fact.expiration):
                     violations.append("pending_expiration_mismatch")
             from .reconciliation import pending_fill_matches
-            immediate_fill = bool(cmd.payload.get("pending_until") and fact.status=="position"
+            scale_batch = False
+            if cmd.payload.get("pending_until") and fact.status=="position":
+                scale_run = db.scalar(select(m.RuleRun).where(m.RuleRun.command_id==cmd.id))
+                scale_batch = bool(scale_run and (scale_run.evidence.get("scale") or {}).get("batch"))
+            immediate_fill = bool((cmd.payload.get("gtc") or cmd.payload.get("pending_until")) and fact.status=="position"
                 and fact.order_type==cmd.payload["order_type"].split("_")[0]
                 and pending_fill_matches(fact.model_dump(),cmd.id)
                 and (origin := db.get(m.Revision,(cmd.plan_id,cmd.version)))
-                and (origin.spec.get("opening_policy_v3") or origin.spec.get("opening_policy_v2") or origin.spec["steps"][0].get("initial_stop_v1")
+                and (scale_batch or cmd.payload.get("gtc") or origin.spec.get("opening_policy_v3") or origin.spec.get("opening_policy_v2") or origin.spec["steps"][0].get("initial_stop_v1")
                      or ((origin.spec["steps"][0].get("condition") or {}).get("signal") or {}).get("trend_pending_v1")))
             if (fact.order_type != cmd.payload["order_type"] and not immediate_fill) or D(fact.lots) != D(cmd.payload["lots"]):
                 violations.append("opening_quantity_or_direction_changed")
@@ -742,7 +759,10 @@ def receipt(db, acct, generation, body):
         manual_record(db,acct,cmd)
         record_snapshot(db, acct, acct.snapshot, check_protection=False)
         observed_order = body.evidence.get("remaining_order") or body.evidence["order"]
+        direct = (action=="open" and db.get(m.Plan,cmd.plan_id).state=="direct"
+                  and db.get(m.ConditionState,(cmd.plan_id,cmd.version,"entry")))
         acct.snapshot = {**acct.snapshot, "reconcile_next_snapshot": {"at": cmd.updated_at, "order": observed_order,
+                         **({"direct_part":cmd.id} if direct else {}),
                          **({"protection_modify": True, "command_id": cmd.id} if action == "modify" and expected else {})}}
     if changed and body.state != "executing":
         event(db, acct, "command_" + body.state, {"state": body.state, "result": body.evidence},

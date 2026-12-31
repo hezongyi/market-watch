@@ -1,3 +1,4 @@
+import {OrderParts} from "./OrderParts";
 import AtrFields from "./AtrFields";
 import {CandleStopFields,defaultStop} from "./CandleStopFields";
 import { RuleChoice } from "./RuleChoice";
@@ -12,6 +13,7 @@ import type { Spec, Step } from "./trading";
 import type { Basis, ScaleIn } from "./ScaleInRules";
 
 export type Policy = {
+  parts?:number;
   version: "scale_v1";
   cancellation: true;
   once?: {
@@ -36,6 +38,7 @@ export type Policy = {
   flatten?: string[];
 };
 export type Limits = {
+  touch?:boolean;
   candle?: boolean;
   tick?: string;
   account: string;
@@ -54,7 +57,7 @@ const reversal = {
   distance: "1",
   catch_up: false,
 };
-export function preset(daily: boolean, holding: boolean): Policy {
+export function preset(daily: boolean, holding: boolean, touch=false): Policy {
   return {
     version: "scale_v1",
     cancellation: true,
@@ -62,9 +65,10 @@ export function preset(daily: boolean, holding: boolean): Policy {
     fraction: "0.5",
     total_lots: "",
     ladder: [],
+    ...(touch?{parts:3}:{}),
     ...(daily
       ? { daily: "breakout" }
-      : holding
+      : touch ? {once:{...reversal,confirmation:"intrabar"}} : holding
         ? { repeat: "H4" }
         : { once: reversal }),
   };
@@ -249,6 +253,8 @@ export default function ScalePolicyEditor({
   disabled: boolean;
 }) {
   const p = v.policy!;
+  const touch=!!limits?.touch;
+  const [parts,setParts]=useState(String(p.parts??3));
   const [first, setFirst] = useState(""),
     [equal, setEqual] = useState("2"),
     [reduce, setReduce] = useState("0.02");
@@ -356,7 +362,7 @@ export default function ScalePolicyEditor({
     >
       <strong>何时加</strong>
       {check("首仓后一次", !!once, (b) =>
-        patch({ once: b ? reversal : undefined }),
+        patch({ once: b ? touch ? {...reversal,confirmation:"intrabar"} : reversal : undefined }),
       )}
       {once && (
         <>
@@ -371,7 +377,7 @@ export default function ScalePolicyEditor({
                 change({ confirmation, catch_up: false })
               }
               items={[
-                { label: "收盘确认 · 市价", value: "close" },
+                ...(touch?[]:[{ label: "收盘确认 · 市价", value: "close" }]),
                 { label: "盘中突破 · 挂单", value: "intrabar" },
               ]}
             />
@@ -399,7 +405,7 @@ export default function ScalePolicyEditor({
             )}
             {field("首仓比例 ×", once.ratio, (ratio) => change({ ratio }))}
           </div>
-          {once.confirmation === "intrabar" &&
+          {!touch && once.confirmation === "intrabar" &&
             check("越价允许补入", once.catch_up, (catch_up) =>
               change({ catch_up }),
             )}
@@ -427,7 +433,7 @@ export default function ScalePolicyEditor({
                 onMultiple={offset=>patch({ offset })}/>}
         </div>
       )}
-      {check("周期回撤反转", !!p.repeat, (b) =>
+      {(!touch||!!p.repeat)&&check("周期回撤反转", !!p.repeat, (b) =>
         patch({ repeat: b ? "H4" : undefined }),
       )}
       {p.repeat &&
@@ -440,6 +446,7 @@ export default function ScalePolicyEditor({
       )}
       {v.protection && <small>等待原仓保本，可在保护中设置。</small>}
       <strong>加多少</strong>
+      {touch&&<OrderParts value={parts} change={v=>{setParts(v);patch({parts:Number(v)});}} disabled={disabled}/>}
       {(p.daily || p.repeat) && (
         <>
           <details>
@@ -506,8 +513,7 @@ export default function ScalePolicyEditor({
       {p.initial_stop_v1&&<CandleStopFields value={p.initial_stop_v1} frames={["H1","H4","D1"]} disabled={disabled}
         change={initial_stop_v1=>patch({initial_stop_v1})}/>}
       <small>
-        {!p.initial_stop_v1&&!p.fixed_sl&&"默认在参考柱外 0.3 ATR14 设置止损。"}确认后市价执行限 5 分钟，追入不超过
-        0.3 ATR。
+        {!p.initial_stop_v1&&!p.fixed_sl&&"默认在参考柱外 0.3 ATR14 设置止损。"}{touch?"仅触价挂单，越价不补入。":"确认后市价执行限 5 分钟，追入不超过 0.3 ATR。"}
       </small>
       <strong>何时停</strong>
       <div className="trading-field-pair">

@@ -159,7 +159,7 @@ def direct_entry_info(db, acct, at=None, *, include_exposure=False):
         .where(m.Plan.account_id == acct.id, m.Plan.state == "direct",
                m.Command.updated_at >= start, m.Command.updated_at < end)))
     commands = [c for c in commands if c.payload.get("action") == "open"]
-    used = len(commands)
+    used = len({c.plan_id for c in commands})
     limit = settings.direct_entry_daily_limit
     current_risk = None
     risk_known = bool(include_exposure and acct.snapshot.get("complete") and acct.snapshot.get("orders") is not None
@@ -188,6 +188,7 @@ def direct_open_state(db, acct, request_key=None, *, quote_expired=False):
     at = now_ms()
     snap = acct.snapshot
     instruments = [rule for rule in snap.get("instruments", []) if rule["symbol"] in DIRECT_LIMITS]
+    from .direct_parts import view as direct_view
     from .market_basis import shortcuts
     quotes = {symbol: quote for symbol, quote in snap.get("quotes", {}).items() if symbol in DIRECT_LIMITS}
     references = shortcuts(db, acct, set(quotes), at)
@@ -213,7 +214,7 @@ def direct_open_state(db, acct, request_key=None, *, quote_expired=False):
         "direct_entry": direct_entry_info(db, acct, at, include_exposure=True),
         "limits": {symbol: {"spread": spread, "deviation": deviation}
                    for symbol, (spread, deviation) in DIRECT_LIMITS.items()},
-        "blockers": blocked, "command": command_view(command) if command else None,
+        "blockers": blocked, "command": direct_view(db,acct,command) if command else None,
         "request_not_accepted": quote_expired and command is None,
     }
 
@@ -274,6 +275,8 @@ def direct_open(db, acct, q):
     cap = min(Decimal(rule["lot_max"]), Decimal(q.review.lots)) if q.review else Decimal(rule["lot_max"])
     from .group_risk import exposure
     total, _ = exposure(acct, set(), at)
+    from .touch import reserved
+    total += reserved(db,acct)
     available = min(risk_usd, account_limit - total)
     if available < unit * Decimal(rule["lot_min"]) and available < risk_usd:
         fail("ACCOUNT_RISK_LIMIT", "剩余风险额度不足最小手数")
@@ -307,6 +310,9 @@ def direct_open(db, acct, q):
                           digest=digest(spec), created_at=at, approved_at=at)
     db.add(revision)
     db.flush()
+    if q.entry_policy and q.entry_policy.parts>1:
+        from .direct_parts import begin
+        return begin(db,acct,plan,PlanSpec.model_validate(spec),q,rule,at)
     from .schemas import SubmitCommand
     command = submit_command(db, acct, SubmitCommand(account_id=acct.id, plan_id=plan.id,
         version=1, step_id="entry",
@@ -474,7 +480,8 @@ def state(db, acct, query=None, *, workflow_view=False):
         continuous = acct.identity["environment"] == "demo"
     except CapabilityError:
         continuous = False
-    return {**account_summary(acct), "until_flat_available": continuous, "trend_pending": report(acct, now_ms(), exit_sources), "candle_stop_v1": acct.identity["environment"]=="demo", "entry_editor_v1": True, "opening_editor_v2": True, "stop_indicators":catalog(db,acct,exit_sources), "entry_indicators": indicators(db, acct, exit_sources), "capture_sources": sources, "exit_sources": exit_sources,
+    from .touch import enabled
+    return {**account_summary(acct), "touch_entry_v1": enabled(acct), "until_flat_available": continuous, "trend_pending": report(acct, now_ms(), exit_sources), "candle_stop_v1": acct.identity["environment"]=="demo", "entry_editor_v1": True, "opening_editor_v2": True, "stop_indicators":catalog(db,acct,exit_sources), "entry_indicators": indicators(db, acct, exit_sources), "capture_sources": sources, "exit_sources": exit_sources,
             "archive_first_year": int(first_order[:4]) if first_order else None,
             "unknown_commands":[dict(id=c.id,plan_id=c.plan_id,symbol=c.payload.get("symbol")) for c in unresolved],
             "direct_entry": direct_entry_info(db, acct),
@@ -667,7 +674,7 @@ def plan_view(db, row, *, with_broker_review=True):
             by_ticket = {o["ticket"]:o for o in account_row.snapshot.get("orders", [])}
             if owned or approved.spec.get("external") or approved.spec.get("positions"):
                 pending = [o for o in review["broker_review"]["orders"]
-                           if (approved.spec.get("split_entry") or any((s.get("condition") or {}).get("scale") for s in steps)) and o["status"] == "pending"]
+                           if (approved.spec.get("entry_policy") or approved.spec.get("split_entry") or any((s.get("condition") or {}).get("scale") for s in steps)) and o["status"] == "pending"]
                 review["broker_review"]["orders"] = pending + [by_ticket[p.ticket] for p in owned
                     if p.ticket in by_ticket and same_order(p, by_ticket[p.ticket], openings)]
         if approved and any(s.get("portions") for s in steps):
@@ -686,7 +693,7 @@ def plan_view(db, row, *, with_broker_review=True):
         review["broker_review"]["next_steps"] = [
             s["id"] for s in steps if row.state in {"active", "approved", "paused_entries", "expiring"}
             and (s.get("trigger") or s["intent"].get("position_step")) not in moved and s["id"] not in submitted and (not s.get("after") or s["after"] in filled)
-            and (s["intent"]["action"] != "open" or (row.state != "paused_entries" and now_ms() < deadline(s)
+            and (s["intent"]["action"] != "open" or (row.state != "paused_entries" and (deadline(s) is None or now_ms() < deadline(s))
                 and not account_row.snapshot.get("protection_conflicts")))
             and (not s["intent"].get("position_step") or live)]
     capture_step = next((s for s in (approved or revision).spec["steps"]
@@ -838,6 +845,9 @@ def plan_view(db, row, *, with_broker_review=True):
             review["workflow"] = projected[0]["workflow"]
             if approved and row.version != row.approved_version and not review["workflow"]["candidate_version"]:
                 revision = approved
+    if approved and approved.spec.get("entry_policy"):
+        from .touch import progress
+        review["entry_progress"] = progress(db, db.get(m.Account, row.account_id), row)
     return {**review, "id": row.id, "account_id": row.account_id, "version": row.version,
             "approved_version": row.approved_version, "state": row.state,
             "spec": revision.spec, "digest": revision.digest,
@@ -872,6 +882,10 @@ def save_plan(db, acct, q):
     from .entry_preparation import mode, require_single_entry
 
     require_single_entry(q.spec)
+    from .touch import admit
+    admit(acct, q.spec, draft=True)
+    if q.spec.touch and q.opening_choice:
+        fail("TOUCH_ONLY", "触价挂单不支持开市补入")
     if q.spec.management_end=="until_flat":
         from .workflow_actions import require_capability
         require_capability(db)
@@ -916,6 +930,9 @@ def save_plan(db, acct, q):
         fail("VERSION_CONFLICT", "Reload current plan before editing")
     row.version += 1
     spec = q.spec.model_dump(mode="json", exclude_unset=True)
+    if q.spec.touch:
+        spec.setdefault("notify_ntfy", True)
+        spec["entry_policy"] = q.spec.entry_policy.model_dump()
     if q.spec.schema_version == 2:
         from ..config import settings
         from .market_basis import bind_levels
@@ -1050,6 +1067,8 @@ def apply_plan(db, acct, q):
     from .workflow_actions import withdrawn
     if withdrawn(db,row):
         fail("VERSION_CONFLICT","此修改已撤回")
+    if not row.approved_version and db.get(m.Revision,(row.id,row.version)).spec.get("entry_policy"):
+        fail("REVIEW_REQUIRED","触价计划须审阅后启动值守")
     return apply(db, acct, row, q)
 
 
@@ -1059,7 +1078,7 @@ def preview(db, acct, row):
         fail("VERSION_CONFLICT","此修改已撤回")
     spec = db.get(m.Revision, (row.id, row.version)).spec
     first = (spec.get("steps") or [{}])[0]
-    if row.state == "draft" and (spec.get("split_entry") or (first.get("condition") or {}).get("signal")
+    if row.state == "draft" and (spec.get("entry_policy") or spec.get("split_entry") or (first.get("condition") or {}).get("signal")
             or first.get("intent", {}).get("entry_policy") == "candle_capture_v2"
             or (first.get("module") == "entry" and first["intent"].get("sizing") == "risk_budget_usd_v1")):
         from .entry_preparation import review
@@ -1176,6 +1195,8 @@ def approve_plan(db, acct, q):
         return plan_view(db, row)
     from .entry_preparation import require_single_entry
     require_single_entry(PlanSpec.model_validate(rev.spec))
+    from .touch import admit
+    admit(acct, PlanSpec.model_validate(rev.spec))
     if row.approved_version and row.approved_version != q.version:
         fail("APPROVAL_IN_USE", "Create a separate plan while an approved revision has exposure")
     if rev.spec.get("schema_version") == 2:
@@ -1244,6 +1265,8 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
         from .scale_engine import expand
         spec=expand(db,acct,row,spec)
     step = next((s for s in spec.steps if s.id == q.step_id), None)
+    if step and spec.touch and step.module == "entry":
+        fail("CONDITION_REQUIRED", "触价入场由值守统一派发")
     if step and step.condition.scale:
         fail("CONDITION_REQUIRED", "仅可由加仓值守生成具体指令")
     if not step:
@@ -1557,7 +1580,8 @@ def get_command(db, acct, command_id):
     row = db.get(m.Command, command_id)
     if not row or row.account_id != acct.id:
         fail("NOT_FOUND", "Unknown command on this account")
-    return command_view(row)
+    from .direct_parts import view as direct_view
+    return direct_view(db,acct,row)
 
 
 def list_events(db, acct, q):

@@ -336,6 +336,8 @@ export function planPresentation(p: Plan): Presentation {
     return present("unknown", base.tone === "unknown" ? base.detail : undefined);
   if (w && !["processing", "watching", "ended"].includes(w.group))
     return present("reconcile", "分组待确认，数量暂不完整");
+  if (w && group==="watch" && (phase==="reconnecting"||w.reconnecting))
+    return {...present("reconnecting","连接中断，正在重连"), group, at:w.touch_progress?.verified_at??undefined};
   if (phase === "reconcile")
     key = w?.position_conflict || base.key === "positionConflict" ? "positionConflict" : "reconcile";
   else if (w && group === "attention" && phase !== "renewal" && phase !== "gap_review" &&

@@ -47,6 +47,8 @@ def uses_stop(spec):
 
 
 def rule_format(spec):
+    if spec.touch or any(s.condition.scale and s.condition.scale.parts for s in spec.steps):
+        return 12
     if any(s.condition.signal and s.condition.signal.trend_pending_v1 for s in spec.steps):
         return 11
     if any(s.condition.signal and s.condition.signal.points and s.condition.signal.multiplier
@@ -158,13 +160,15 @@ def review(db, acct, row, *, estimate=True):
                         and not replacement(db,acct,row,spec)):
             fail("NOT_ENTRY_DRAFT", "请选择尚未批准的独立挂单、拆票或回撤捕捉草稿")
         at = now_ms()
-        if at >= (spec.entry_deadline or spec.expires_at):
+        if spec.entry_due(at):
             fail("ENTRY_DEADLINE", "已超过入场期限")
+        from .touch import admit
+        admit(acct, spec)
         check_stop_account(acct,spec)
-        if rule_format(spec) == 11:
+        if any(s.condition.signal and s.condition.signal.trend_pending_v1 for s in spec.steps):
             from .pending_capabilities import require_admission as require_rolling
             from .trend_pending import check_open_window
-            require_rolling(acct, spec.steps[0])
+            require_rolling(acct, spec.steps[0], gtc=spec.touch)
             check_open_window(acct, spec, at)
         if minimum := rule_format(spec):
             from .workflow_actions import require_capability
@@ -222,6 +226,12 @@ def review(db, acct, row, *, estimate=True):
                         or step.intent.protection_policy != "bounded_risk_v1"
                         or (step.intent.sl is not None and Decimal(step.intent.sl) <= 0)):
                     fail("UNSUPPORTED_RULE", "成交后规则须绑定本次入场并保留止损")
+        if spec.touch and result["steps"]:
+            from .touch import allocate
+            first = spec.steps[0]
+            estimate_row = result["steps"][0]
+            if lots := estimate_row.get("lots"):
+                estimate_row["allocation"] = allocate(lots, spec.entry_policy.parts, contract(acct, first.intent))
         if spec.opening_policy:
             from .opening_policy import estimates, verify
             verify(db, acct, spec, at)
@@ -335,6 +345,8 @@ def approve(db, acct, q):
     from .service import ensure_mutable
     ensure_mutable(db,acct)
     require_single_entry(spec)
+    from .touch import admit
+    admit(acct, spec)
     check = review(db, acct, row, estimate=False)
     if check["issues"]:
         error = check["steps"][-1]["error"]
@@ -381,7 +393,7 @@ def start(db, acct, row, spec, preparation):
     if row.state not in {"approved", "paused_entries", "stopped"}:
         fail("PLAN_STOPPED", "此计划无法启动值守")
     at = now_ms()
-    if at >= (spec.entry_deadline or spec.expires_at):
+    if spec.entry_due(at):
         fail("ENTRY_DEADLINE", "已超过入场期限")
     if row.state == "stopped" and db.scalar(select(m.Command.id).where(m.Command.plan_id == row.id).limit(1)):
         fail("RECONCILIATION_REQUIRED", "请先核对旧指令")
@@ -428,7 +440,7 @@ def start(db, acct, row, spec, preparation):
 def expire_unsent(db, acct, plan, spec, at):
     from .service import event
 
-    if at < (spec.entry_deadline or spec.expires_at):
+    if not spec.entry_due(at):
         return False
     # A generation marks the irreversible boundary. Accepted commands are
     # expired by the command clock before this check.

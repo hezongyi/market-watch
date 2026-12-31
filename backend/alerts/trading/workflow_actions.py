@@ -197,15 +197,24 @@ def change(db, acct, q):
         if row.state not in {"active", "paused_entries", "approved"}:
             fail("PLAN_STOPPED", "当前无法暂停")
         if action == "cancel_entry":
-            if not entry_preparation.prepared(db, row) or db.scalar(
+            if not entry_preparation.prepared(db, row) or not spec.touch and db.scalar(
                 select(m.Assignment.position_id).where(m.Assignment.plan_id == row.id).limit(1)
             ):
                 fail("PLAN_HAS_EXPOSURE", "已成交，请改为管理持仓")
             updates["cancel_entry"] = row.approved_version
-        row.state = "paused_entries"
-        scale_engine.control(db, acct, row, spec, "pause_entries", now)
+        only_entry = action == "cancel_entry" and spec.touch
+        entry_commands = set()
+        if only_entry:
+            from .touch import state as entry_state
+            batch = entry_state(db,row,spec.steps[0].id) or {}
+            entry_commands = {p.get(key) for p in batch.get("parts", []) for key in ("cmd","modify")}
+        else:
+            row.state = "paused_entries"
+            scale_engine.control(db, acct, row, spec, "pause_entries", now)
         commands = list(db.scalars(select(m.Command).where(m.Command.plan_id == row.id)))
         for cmd in commands:
+            if only_entry and cmd.id not in entry_commands:
+                continue
             if cmd.state == "accepted" and cmd.generation is None and adds_risk(cmd.payload):
                 cmd.state, cmd.updated_at, cmd.result = (
                     "rejected",
@@ -221,7 +230,7 @@ def change(db, acct, q):
                 or (c.version == row.approved_version and c.generation is not None)
                 for c in commands
             )
-            or confirmed_cancellation(db, acct, row, spec, commands)
+            or (not spec.touch and confirmed_cancellation(db, acct, row, spec, commands))
         ):
             row.state = "expired"
             service.event(
@@ -416,7 +425,7 @@ def confirmed_cancellation(db, acct, row, spec, commands):
     )
 
 
-WORKFLOW_FORMAT = 11
+WORKFLOW_FORMAT = 12
 MINIMUM_FORMAT_KEY = "oms.minimum_workflow_format"
 
 

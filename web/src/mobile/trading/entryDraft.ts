@@ -6,7 +6,7 @@ import type { Rule } from "./PositionRules";
 export function restoreEntry(plan?:Plan) {
   const spec=plan?.spec;
   const entry=spec?.steps[0];
-  if (!spec || spec.schema_version!==2 || !spec.entry_deadline || spec.split_entry ||
+  if (!spec || spec.schema_version!==2 || (!spec.entry_deadline && spec.entry_policy?.mode!=="touch_v1") || spec.split_entry ||
       entry?.id!=="entry" || entry.module!=="entry" || entry.intent.entry_policy==="candle_capture_v1" ||
       spec.max_adds && spec.max_adds!==1 && !spec.steps.some(s=>s.condition?.scale)) return;
   const add=spec.steps.find(step=>step.module==="add");

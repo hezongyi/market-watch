@@ -82,6 +82,25 @@ def pending_risk(db, acct, plan):
         .limit(1)
     ):
         return True
+    # Entry evidence may belong to a prior approved version. A missing ticket
+    # cannot release the plan while its opening quantity remains unaccounted.
+    from types import SimpleNamespace
+
+    from .touch import facts
+
+    for version, evidence in db.execute(select(m.ConditionState.version, m.ConditionState.evidence).where(
+            m.ConditionState.plan_id == plan.id)):
+        if not (data := evidence.get("touch")):
+            continue
+        subject = SimpleNamespace(id=plan.id, approved_version=version)
+        for status, order, cmd in facts(db, acct, subject, data):
+            if status in {"pending", "active", "unknown"}:
+                return True
+            if status == "position" and not db.scalar(select(m.Position.id).where(
+                    m.Position.account_id == acct.id, m.Position.source_plan_id == plan.id,
+                    m.Position.origin_key == cmd.id, m.Position.ticket == order["ticket"],
+                    m.Position.status == "open")):
+                return True
     pending = {o["ticket"] for o in acct.snapshot.get("orders", []) if o.get("status") == "pending"}
     return bool(
         pending

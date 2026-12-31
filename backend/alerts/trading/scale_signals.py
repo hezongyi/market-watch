@@ -28,6 +28,7 @@ def finish(state, mode, at, reason):
     if (state.get("resize_for") or [None])[0] == mode:
         state.pop("resize_cursor", None)
         state.pop("resize_for", None)
+        state.pop("resize_batch", None)
     if mode == "daily":
         state["closed_day"] = slot.get("day", state.get("day"))
     elif mode == "once":
@@ -62,6 +63,7 @@ def rollover_allowed(state, step, request, at):
 def resume(state, at):
     state.pop("resize_cursor", None)
     state.pop("resize_for", None)
+    state.pop("resize_batch", None)
     for mode in ("once", "repeat", "daily"):
         slot = state.get(mode, {})
         if slot.get("frozen") or (mode == "daily" and slot):
@@ -293,6 +295,12 @@ def describe(step, state):
             "FLATTEN": "已触发全平",
         }.get(state["stopped"]["reason"], "原仓不再可用")
         return prefix + why + "，停止加仓"
+    if batch := state.get("batch"):
+        pending_parts = [x["pending"] for x in batch["legs"] if x.get("pending")]
+        total = len(batch["legs"][0]["request"]["amounts"])
+        size = sum((D(x["lots"]) for x in pending_parts),D(0))
+        outcome = "已触发，" if batch.get("triggered") else ""
+        return prefix + outcome + f"券商已挂 {len(pending_parts)}/{total} 份，共 {fmt(size)} 手"
     if pending := state.get("pending"):
         tier = ""
         if pending.get("mode") in {"daily", "repeat"} and policy.ladder:

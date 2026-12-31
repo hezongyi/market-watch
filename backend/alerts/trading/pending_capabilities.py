@@ -22,7 +22,7 @@ def missing(snapshot, kind):
 def admission(acct):
     return (
         acct.id in settings.oms_trend_pending_accounts
-        and acct.snapshot.get("gateway_workflow") == 11
+        and acct.snapshot.get("gateway_workflow") in (11, 12)
         and acct.sequence > 0
     )
 
@@ -37,7 +37,7 @@ def bounded(snap, symbol):
     )
 
 
-def require_admission(acct, step, *, executing=False):
+def require_admission(acct, step, *, executing=False, gtc=False):
     if not admission(acct):
         fail("CLIENT_UPDATE_REQUIRED", "此账户尚未开放滚动挂单或网关版本待核实")
     if step.intent.symbol not in {"EURUSD", "XAUUSD", "USDCAD"}:
@@ -51,14 +51,14 @@ def require_admission(acct, step, *, executing=False):
                 "PENDING_EXPIRY_UNVERIFIED",
                 "有限追入需要当前品种的有界市价能力与连续报价，请改选等待或结束",
             )
-    if acct.sequence and missing(acct.snapshot, step.intent.order_type):
+    if not gtc and acct.sequence and missing(acct.snapshot, step.intent.order_type):
         fail("PENDING_EXPIRY_UNVERIFIED", "请先对齐终端挂单与票据核验能力")
 
 
-def require_current(acct, kind, at):
+def require_current(acct, kind, at, *, gtc=False):
     if not acct.sequence or blockers(acct, at) or acct.snapshot.get("reconcile_next_snapshot"):
         fail("NOT_READY", "等待本次连接的完整账户快照与执行许可")
-    if missing(acct.snapshot, kind):
+    if not gtc and missing(acct.snapshot, kind):
         fail("PENDING_EXPIRY_UNVERIFIED", "等待当前终端核实票据身份、成交归属与原生到期")
 
 

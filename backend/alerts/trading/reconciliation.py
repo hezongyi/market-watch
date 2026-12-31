@@ -211,7 +211,7 @@ def record_snapshot(db, acct, snapshot, *, check_protection=True):
                                         risk="fill_group_risk_unknown"
                                     else:
                                         group_risk=sum((amounts[k] for k in members), Decimal(0))
-                            if opening_revision.spec.get("split_entry"):
+                            if opening_revision.spec.get("split_entry") or opening.payload.get("gtc"):
                                 try:
                                     members = split_exposure_tickets(commands, snapshot)
                                     if any(member in unavailable for member in members):

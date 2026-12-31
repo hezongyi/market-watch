@@ -219,7 +219,7 @@ const server = http.createServer(async (req, res) => {
         rules:[{step_id:'profit',targets:1,ahead:1,commands:1,seconds:30,default_seconds:30,
           suggested_seconds:30,source:'composite',max_spread:'0.1',max_deviation:'0.2'}]}}:{}),
       review_digest: 'd'.repeat(64), immediate: ['entry'], ticket: '', lots: '', entry: '', initial_sl: '',
-      steps: [{step_id: 'entry', state: 'pending', module: 'entry', ...(savedPlan.spec.steps[0].condition?.capture ?
+      steps: [{step_id: 'entry', state: 'pending', module: 'entry', ...(process.env.MOBILE_TOUCH?{lots:'0.10',allocation:['0.03','0.03','0.04'],worst_risk:'32'}:{}), ...(savedPlan.spec.steps[0].condition?.capture ?
         {estimated_at:now, reference_end:now-3600000, lots:'0.020000000', worst_risk:'9.72500'}:{})}]});
   }
   if (url.pathname === '/api/trading/preview') {
@@ -271,6 +271,11 @@ const server = http.createServer(async (req, res) => {
       plan_id: 'hidden-direct-plan', version: 1, step_id: 'entry', state: 'accepted',
       payload: {action: 'open', symbol: body.symbol, order_type: body.order_type, sl: body.sl,
         max_loss_usd: body.risk_usd}, expires_at: now + 30000, updated_at: now, result: null};
+    if(process.env.MOBILE_TOUCH)command.entry_progress={
+      parts:3, planned:'0.07',filled:'0.02',pending:'0',unsent:'0.03',unknown:'0.02',triggered:true,verified_at:now,
+      orders:[{index:1,lots:'0.02',ticket:'fixture-1',status:'position',sl:'1.10100',price:'1.09990'},
+        {index:2,lots:'0.02',status:'unknown'},{index:3,lots:'0.03',status:'unsent'}],
+    };
     orders.set(body.idempotency_key, command);
     return loseReceipt ? json({}, 503) : json(command);
   }
@@ -485,6 +490,85 @@ const server = http.createServer(async (req, res) => {
       fs.mkdirSync(out,{recursive:true});
       await page.screenshot({animations:'disabled',path:path.join(out,name+'.png')});
     };
+    if(process.env.MOBILE_TOUCH){
+      account.touch_entry_v1=true;
+      account.opening_editor_v2=true;
+      account.blockers=[];
+      const parts=page.getByRole('textbox',{name:'下单份数',exact:true});
+      await newRulePlan();
+      await expect(parts).toHaveValue('3');
+      await expect(editor.locator('#plan-hours,#plan-days,[aria-label="触发方式"],[aria-label="错过入场"]')).toHaveCount(0);
+      await editor.getByLabel('挂单目标价',{exact:true}).fill('1.09800');
+      await editor.getByLabel('初始止损（必填）',{exact:true}).fill('1.10100');
+      await pick(editor.locator('#plan-sizing'),'固定手数');
+      await editor.locator('#plan-lots').fill('0.10');
+      await expect(editor).toContainText('0.03 + 0.03 + 0.04');
+      await parts.fill('11');
+      await expect(editor).toContainText('请输入 1–10 份');
+      await parts.fill('3');
+      await shot('touch-plan');
+      await moduleTrigger('add').click();
+      await editor.getByRole('button',{name:'盘中突破',exact:true}).click();
+      const scale=editor.locator('.scale-policy-fields');
+      await expect(scale.getByRole('textbox',{name:'下单份数'})).toHaveValue('3');
+      await expect(scale.getByLabel('周期回撤反转')).toHaveCount(0);
+      await expect(scale.getByText('越价允许补入')).toHaveCount(0);
+      await editor.getByRole('button',{name:'移除加仓'}).click();
+      await moduleTrigger('entry').click();
+      await reviewPlan().click();
+      await expect(editor).toHaveAccessibleName('审阅计划');
+      await expect(editor).toContainText('外部通知未配置');
+      await expect(editor).toContainText('实际 3 份');
+      await shot('touch-review');
+      const spec=savedPlan.spec;
+      assert.deepEqual(spec.entry_policy,{mode:'touch_v1',parts:3});
+      assert.equal(spec.management_end,'until_flat');
+      assert.equal(spec.expires_at,null);
+      for(const key of ['entry_deadline','entry_terms','opening_choice','opening_policy_v2','opening_policy_v3'])assert(!(key in spec));
+      assert(!requests.some(r=>r.path.endsWith('/opening-context')));
+      account.candle_stop_v1=true;
+      for(const mode of ['趋势线','回撤捕捉']){
+        await newRulePlan();
+        await entryMode(mode).click();
+        await expect(editor.locator('[aria-label="触发方式"],[aria-label="错过入场"]')).toHaveCount(0);
+        await parts.fill('4');
+        await saveDraft().click();
+        await expect(editor).toContainText('草稿已保存');
+        assert.deepEqual(savedPlan.spec.entry_policy,{mode:'touch_v1',parts:4});
+        assert.equal(savedPlan.spec.entry_draft_v1.onClose,false);
+        if(mode==='趋势线')assert.equal(savedPlan.spec.entry_draft_v1.trend_pending_v1.missed,'wait');
+        assert(!('entry_deadline' in savedPlan.spec));
+      }
+      account.plans=[];
+      account.snapshot.orders=[];
+      await page.reload();
+      await page.getByRole('tab',{name:'订单',exact:true}).click();
+      await page.getByRole('button',{name:'市价开仓',exact:true}).click();
+      const direct=page.getByRole('region',{name:'市价开仓'});
+      await expect(parts).toHaveValue('1');
+      await parts.fill('4');
+      await direct.getByRole('button',{name:'返回订单'}).click();
+      await page.getByRole('button',{name:'市价开仓',exact:true}).click();
+      await expect(parts).toHaveValue('1');
+      await direct.locator('.sell').first().click();
+      await direct.getByRole('textbox',{name:'止损价',exact:true}).fill('1.10100');
+      await parts.fill('3');
+      await expect(direct).toContainText('各份可能成交价不同');
+      await shot('touch-direct');
+      await direct.locator('.direct-open-submit').click();
+      await expect.poll(()=>requests.find(r=>r.path.endsWith('/direct-open')&&r.method==='POST')?.body.entry_policy).toEqual({mode:'manual_v1',parts:3});
+      const progress=direct.getByLabel('逐票进度');
+      await expect(progress).toContainText('未决 0.02 手');
+      await progress.locator('summary').click();
+      await expect(progress).toContainText('fixture-1');
+      await expect(progress).toContainText('第 3 份 · 0.03 手 · 未派发');
+      await expect(direct.locator('.direct-open-submit')).toBeDisabled();
+      await shot('touch-progress');
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+      assert.deepEqual(errors,[]);
+      console.log('Touch GTC, drafts, allocation and manual partial progress passed');
+      return;
+    }
     if(process.env.MOBILE_TREND_EDITOR){
       const line=page.locator('.trend-editor');
       const plot=line.locator('.trade-plot');

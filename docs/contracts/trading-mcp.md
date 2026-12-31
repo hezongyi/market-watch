@@ -303,3 +303,13 @@ consume another ladder step.
 ### K 线止损试算
 
 `trading_preview_entry_stop` 与手机端 `POST /api/trading/entry-stop` 共用计算。提交账户、品种、方向、绑定修订、initial_stop_v1 和可选 sizing。返回参考柱、止损、可用时的预算和预计风险。historical 仅供展示，不能用于派发或授权追入。budget_error 表示当前无法按输入试算。完整分批、开市和授权以实际计划审阅为准。此操作不保存、批准或派发计划。
+
+### 触价入场与分票（执行格式 12）
+
+账户能力 `touch_entry_v1` 表示已切换新版计划入口。新计划使用 `schema_version: 2`、`entry_policy: {"mode":"touch_v1","parts":3}`、`management_end: "until_flat"`，省略 `entry_deadline`，`expires_at` 为空。计划不接受市价、收盘确认、错过追入或自行指定券商到期。加仓份数按规则单独指定。旧批准版本继续按原授权执行，转换草稿须重新审阅。
+
+计划默认三份，订单页即时市价仅在明确传入 `entry_policy: {"mode":"manual_v1","parts":3}` 时选择三份，省略时一份。份数为 1 至 10 的整数，受券商最小量和步长限制。多份市价共用一次报价、授权期限与连接代次，重复请求沿用原幂等键。拒绝或不确定时不得发起替代请求。
+
+读取 `entry_progress` 时，`filled` 为累计成交量，`position` 为当前持仓量，`pending` 为券商挂单量，`active` 为在途量，`unknown` 为待核对量，`unsent` 为未发量。通过 `orders` 核对各份票号、手数和状态。首份已触发时其余挂单仍可能成交。仅撤余单使用 `cancel_entry`。多份市价需继续核对 `awaiting_snapshot` 和在途状态，首票成功不能代表整组成交。
+
+长期挂单要求当前网关格式 12、票据归属证据及 `pending_gtc_v1`、`file_pending_gtc_v1` 同时成立。指令本身仍有短期派发截止时间。关闭 `ALERTS_OMS_TOUCH_ACCOUNTS` 对应准入只阻止新版新增，保留新执行器核对既有票据、撤单与保护。禁止降低已写入的执行格式下限。

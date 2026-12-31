@@ -152,3 +152,11 @@ const fixedStop = show({state:'active',workflow:{phase:'fixed_stop',group:'watch
 assert.equal(fixedStop.group,'watch');
 assert.equal(fixedStop.label,'固定止损');
 assert.match(fixedStop.detail,/未设置动态管理/);
+const gtc={...spec,entry_policy:{mode:'touch_v1',parts:3},expires_at:null,management_end:'until_flat'};
+const offline={phase:'reconnecting',group:'watching',reconnecting:true,touch_progress:{verified_at:12345}};
+const reconnecting=show({state:'active',spec:gtc,approved_spec:gtc,workflow:offline});
+assert.equal(reconnecting.group,'watch');
+assert.equal(reconnecting.at,12345);
+assert.equal(reconnecting.detail,'连接中断，正在重连');
+assert.equal(show({workflow:offline,commands:[{...fill,state:'unknown'}]}).tone,'unknown');
+assert.equal(api.draftDeadline({...plan,state:'draft',approved_version:null,spec:gtc}),Infinity);

@@ -66,11 +66,14 @@ def check_pending_window(identity, payload, at, *, code="PENDING_WINDOW_SHORT"):
     return None
 
 
-def require_pending(db, acct, step, at):
+def require_pending(db, acct, step, at, *, gtc=False):
     """An expired price needs re-observation. Never downgrade to GTC."""
     kind = step.intent.order_type
     capability = "pending_expiry_v1" if kind == "sell_stop" else "split_pending_expiry_v1"
-    if not acct.snapshot.get(capability) or not acct.snapshot.get("pending_expiry_receipt_v1"):
+    if gtc:
+        from .touch import require_gtc
+        require_gtc(acct)
+    elif not acct.snapshot.get(capability) or not acct.snapshot.get("pending_expiry_receipt_v1"):
         fail("PENDING_EXPIRY_UNVERIFIED", "等待 MT4 确认原生挂单到期能力")
     if closed(db, acct, step, at):
         fail("MARKET_CLOSED", "等待开市")

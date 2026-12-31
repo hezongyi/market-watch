@@ -19,6 +19,29 @@ class PreconditionChanged(ValueError):
     """The command file has not been written and no broker call is possible."""
 
 
+PENDING_TYPES = ("buy_stop", "sell_stop", "buy_limit", "sell_limit")
+
+
+def check_gtc(frame, snapshot, order):
+    """Validate the explicit long-lived policy before any mailbox handoff."""
+    action = frame["payload"]
+    if "gtc" not in action:
+        return False
+    if (action["gtc"] is not True or snapshot.get("pending_gtc_v1") is not True
+            or action.get("pending_until") is not None or action.get("expected_expiration") is not None
+            or frame.get("opening_guard") is not None):
+        raise PreconditionChanged("GTC unavailable or conflicting execution policy")
+    if action["action"] == "open":
+        if action.get("order_type") not in PENDING_TYPES or action.get("ticket") is not None:
+            raise PreconditionChanged("GTC requires a pending order")
+    elif (action["action"] != "modify" or not order or order.get("status") != "pending"
+          or order.get("order_type") not in PENDING_TYPES or order.get("gtc") is not True
+          or order.get("expiration") is not None or not action.get("price")
+          or any(action.get(k) is not None for k in ("order_type", "lots", "sl", "tp"))):
+        raise PreconditionChanged("GTC pending ticket or expiration changed")
+    return True
+
+
 class FileTerminal:
     def __init__(self, directory, identity):
         self.root = Path(directory)
@@ -56,7 +79,8 @@ class FileTerminal:
             raise ValueError("MT4 terminal identity mismatch")
         if snap.get("opening_tapes"):
             snap["opening_agent_v2"] = True
-        snap["agent_build"] = "rolling-2"
+        snap["agent_build"] = "rolling-3"
+        snap["file_pending_gtc_v1"] = True
         snap["file_ticket_identity_v1"] = True
         return snap
 
@@ -72,6 +96,7 @@ class FileTerminal:
             raise PreconditionChanged("Terminal upgrade required for order identity")
         action = frame["payload"]
         order = next((o for o in snap["orders"] if o["ticket"] == action.get("ticket")), {})
+        gtc = check_gtc(frame, snap, order)
         if action["action"] != "open":
             from .journal import digest
             keys = ("ticket", "symbol", "order_type", "lots", "open_price", "sl", "tp", "status")
@@ -100,6 +125,12 @@ class FileTerminal:
             if not snap.get(capability) or not snap.get("pending_expiry_receipt_v1"):
                 raise ValueError("Terminal does not support verified native deadlines")
             fields.append(action["pending_until"] // 1000)
+        if gtc:
+            # Dedicated header and width keep a truncated record out of the legacy path.
+            fields[0] += "-gtc"
+            if action["action"] == "open":
+                fields.extend(["-", action["order_type"]])
+            fields.extend([0, "GTC"])
         if guard := frame.get("opening_guard"):
             tape = snap.get("opening_tapes", {}).get(action["symbol"])
             if (action["action"] != "open" or not tape or guard["epoch"] != tape["epoch"]

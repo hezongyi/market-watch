@@ -5,6 +5,7 @@ import sqlite3
 import time
 from decimal import Decimal
 
+from .files import check_gtc
 from .journal import canonical, digest
 
 
@@ -47,6 +48,7 @@ class MockTerminal:
                 raise ValueError("Expired command")
             payload = frame["payload"]
             target = next((o for o in snap["orders"] if o["ticket"] == payload.get("ticket")), None)
+            gtc = check_gtc(frame, snap, target)
             relation = {}
             if payload["action"] == "open":
                 # Use the full execution UUID as a synthetic ticket; no short wrapping IDs.
@@ -55,6 +57,8 @@ class MockTerminal:
                           "lots": payload["lots"], "open_price": payload["price"], "sl": payload["sl"],
                           "tp": payload.get("tp", "0"), "broker_time": self.broker_time, "commission": "0",
                           "swap": "0", "profit": "0", "status": "position" if payload["order_type"] in {"buy", "sell"} else "pending"}
+                if gtc:
+                    target["gtc"] = True
                 if payload.get("pending_until"):
                     target["expiration"] = int(payload["pending_until"]) // 1000 * 1000
                 snap["orders"].append(target)
@@ -69,6 +73,7 @@ class MockTerminal:
                     raise ValueError("Pending order already filled")
                 snap["orders"].remove(target)
                 target["status"] = "cancelled"
+                target.pop("gtc", None)
                 snap["history"].append(dict(target))
             elif payload["action"] == "close":
                 if target["status"] != "position":

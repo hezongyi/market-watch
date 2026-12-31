@@ -1,5 +1,5 @@
 """One reservation per confirmed condition, shared across defensive and target exits."""
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 
 from sqlalchemy import select
 
@@ -62,6 +62,65 @@ def quantities(lots, count, rule):
         amounts.append(amount)
         remaining -= amount
     return amounts
+
+
+def touch_exit(spec, step):
+    return spec.touch and step.module == "exit" and step.trigger == spec.steps[0].id
+
+
+def distribute(amount, balances, rule):
+    """Prefer earlier tickets, but only if the suffix can make up the exact difference."""
+    unit = Decimal(rule["lot_step"])
+    minimum = int((Decimal(rule["lot_min"]) / unit).to_integral_value(rounding=ROUND_CEILING))
+    maximum = int(Decimal(rule["lot_max"]) // unit)
+    if amount <= 0 or amount % unit:
+        fail("SHARE_UNEXECUTABLE", "合计退出量不符合手数步长")
+    # Legal quantities are zero, full close, or a partial close leaving at least one minimum.
+    # Keep intervals of reachable integer steps instead of enumerating every lot step.
+    choices = {}
+    reachable = [(0, 0)]
+    for pid, lots in reversed(list(balances.items())):
+        if lots < 0 or lots % unit:
+            fail("SHARE_UNEXECUTABLE", "持仓数量不符合手数步长")
+        size = int(lots // unit)
+        options = [(0, 0)]
+        if minimum <= size <= maximum:
+            options.append((size, size))
+        if min(maximum, size - minimum) >= minimum:
+            options.append((minimum, min(maximum, size - minimum)))
+        windows = [(lo + a, hi + b, hi, a) for lo, hi in options for a, b in reachable]
+        choices[pid] = windows
+        reachable = []
+        for lo, hi, _, _ in sorted(windows):
+            if reachable and lo <= reachable[-1][1] + 1:
+                reachable[-1] = (reachable[-1][0], max(hi, reachable[-1][1]))
+            else:
+                reachable.append((lo, hi))
+    left = int(amount // unit)
+    result = {}
+    for pid, lots in balances.items():
+        take = max((min(cap, left - floor) for lo, hi, cap, floor in choices[pid] if lo <= left <= hi), default=-1)
+        if take < 0:
+            fail("SHARE_UNEXECUTABLE", "无法按获批数量合法分配到各票")
+        if take:
+            result[pid] = fixed_lots(take * unit, lots, rule)
+            left -= take
+    if left:
+        fail("SHARE_UNEXECUTABLE", "退出数量超过可平仓位")
+    return result
+
+
+def touch_schedule(baseline, count, rule):
+    balances = {pid: Decimal(lots) for pid, lots in baseline.items()}
+    total = sum(balances.values(), Decimal(0))
+    schedule = {pid: [] for pid in balances}
+    for amount in quantities(total, count, {**rule, "lot_max": total}):
+        allocation = distribute(amount, balances, rule)
+        for pid in balances:
+            lots = allocation.get(pid, Decimal(0))
+            balances[pid] -= lots
+            schedule[pid].append(lots)
+    return schedule
 
 
 def _legacy_body(step, positions):
@@ -190,6 +249,14 @@ def reserve(db, acct, plan, spec, hits, at):
     members = sorted(positions.values())
     if len(set(members)) != len(members):
         fail("MANAGEMENT_CONFLICT", "重复分批持仓")
+    aggregate = touch_exit(spec, first)
+    if aggregate:
+        # A late fill must not create another first portion under a different membership hash.
+        for row in db.scalars(select(m.ConditionState).where(m.ConditionState.plan_id == plan.id,
+                m.ConditionState.version == plan.approved_version)):
+            prior = row.evidence.get("portion")
+            if prior and set(prior["baseline"]) != set(members):
+                fail("POSITION_CHANGED", "分批预留后首仓范围已改变，请核对余仓")
     root = digest(members)
     epoch, existing, retired = history(db, acct, root)
     scope = digest([root, epoch]) if epoch else root
@@ -201,14 +268,26 @@ def reserve(db, acct, plan, spec, hits, at):
     if len(existing) >= first.portions:
         return
     rule = contract(acct, first.intent)
-    baseline = existing[0]["baseline"] if existing else {}
-    for pid in members:
+    baseline = dict(existing[0]["baseline"]) if existing else {}
+    for pid in (positions.values() if aggregate else members):
         grant = owner(db, acct, pid)
         pos = db.get(m.Position, pid)
+        if aggregate and pos and pos.account_id == acct.id and pos.status == "closed":
+            baseline.setdefault(pid, "0")
+            continue
         if not grant or grant.plan_id != plan.id or grant.version != plan.approved_version or pos.status == "closed":
             fail("MANAGEMENT_CONFLICT", "须核实分批范围和管理权")
         baseline.setdefault(pid, approved[pid] or pos.remaining_lots)
-    schedule = {pid: quantities(Decimal(lots), first.portions, rule) for pid, lots in baseline.items()}
+    if aggregate:
+        if existing:
+            saved = existing[0].get("touch_schedule")
+            if not saved or set(saved) != set(members):
+                fail("SHARE_UNEXECUTABLE", "缺少原分批预留记录，请核对余仓")
+            schedule = {pid: list(map(Decimal, amounts)) for pid, amounts in saved.items()}
+        else:
+            schedule = touch_schedule(baseline, first.portions, rule)
+    else:
+        schedule = {pid: quantities(Decimal(lots), first.portions, rule) for pid, lots in baseline.items()}
     index = {s.id: i for i, s in enumerate(spec.steps)}
     for step, hit in sorted(hits, key=lambda pair: (
             pair[1]["observed_at"], index[pair[0].id], pair[0].rule_id)):
@@ -226,6 +305,9 @@ def reserve(db, acct, plan, spec, hits, at):
                       amounts={pid: str(parts[number-1]) for pid, parts in schedule.items()},
                       expected={pid: str(sum(parts[number-1:])) for pid, parts in schedule.items()},
                       verified_at=at, trigger={**hit, "execution_deadline":deadline}, rule_id=step.rule_id)
+        if aggregate:
+            ticket["amounts"] = {pid: amount for pid, amount in ticket["amounts"].items() if Decimal(amount)}
+            ticket["touch_schedule"] = {pid: list(map(str, parts)) for pid, parts in schedule.items()}
         event(db, acct, "portion_reserved", ticket, key=prefix+str(number), plan_id=plan.id)
         row = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
         if not row:
@@ -360,7 +442,7 @@ def collect(db, acct, plan, spec, at, quotes=None):
         if step.exit_window_seconds and (step.condition.source == "mt4_r_v1" or
                                          step.condition.kind in {"after_bars", "drawdown_r"}):
             ref = db.get(m.Position, bindings[alias]["position_id"])
-            if not ref or ref.status == "closed":
+            if not ref or (ref.status == "closed" and not touch_exit(spec, step)):
                 if fact.get("reason") != "REFERENCE_CLOSED":
                     remember(db, plan, step, reason="REFERENCE_CLOSED")
                 continue
@@ -595,9 +677,25 @@ def summary(db, acct, plan, steps, conditions, owned, review):
     first = candidates[0]
     states = {row.step_id:row.evidence for row in conditions}
     bindings = [states.get(alias,{}) for alias in first["targets"]]
+    touch = states.get(first.get("trigger"), {}).get("touch")
+    if touch:
+        by_command = {row["command_id"]: row for row in states.values()
+                      if row.get("command_id") and row.get("position_id")}
+        bindings = [by_command[p["cmd"]] for p in touch["parts"] if p.get("cmd") in by_command]
+        if not bindings:
+            return None
     if any(not row.get("position_id") for row in bindings):
         return None
     members = {row["position_id"]:row for row in bindings}
+    changed = False
+    if touch:
+        frozen = next((row["portion"]["baseline"] for row in states.values() if row.get("portion")), None)
+        if frozen and set(frozen) != set(members):
+            # A later fill changes the live group, not the history of an already reserved exit.
+            if not frozen.keys() <= members.keys():
+                return None
+            changed = True
+            members = {pid: members[pid] for pid in frozen}
     root = digest(sorted(members))
     count = first["portions"]
     current = {p.id:p for p in owned}
@@ -649,6 +747,16 @@ def summary(db, acct, plan, steps, conditions, owned, review):
                      if r["symbol"]==first["intent"]["symbol"] and r["version"]==first["intent"]["rule_version"]),None)
     complete = set()
     details = []
+    schedules = {}
+    if touch:
+        if parts:
+            schedules = parts[0].get("touch_schedule", {})
+        elif contract:
+            try:
+                schedules = touch_schedule({pid: row.get("portion_basis") or row["anchor"]["lots"]
+                                            for pid, row in members.items()}, count, contract)
+            except CapabilityError:
+                pass
     for pid,binding in members.items():
         position = current.get(pid) or db.get(m.Position,pid)
         if not position or position.account_id != acct.id:
@@ -678,7 +786,9 @@ def summary(db, acct, plan, steps, conditions, owned, review):
         for key,value in amounts.items():
             totals[key] += value
         schedule = []
-        if contract:
+        if touch:
+            schedule = list(map(str, schedules.get(pid, [])))
+        elif contract:
             try:
                 schedule = [str(value) for value in quantities(baseline,count,contract)]
             except CapabilityError:
@@ -686,7 +796,7 @@ def summary(db, acct, plan, steps, conditions, owned, review):
         details.append(dict(ticket=position.ticket,position_id=pid,sl=order["sl"] if order and verified else None,
                             verified=bool(verified and other>=0 and not pending),schedule=schedule,
                             **{k:str(v) for k,v in amounts.items()}))
-    finished = sum(all((part["number"],pid) in complete for pid in members) for part in parts)
+    finished = sum(all((part["number"],pid) in complete for pid in part["amounts"]) for part in parts)
     return dict(count=count,conditions=len(candidates),reserved=len(parts),completed=finished,
-                verified=all(item["verified"] for item in details),members=details,
+                verified=not changed and all(item["verified"] for item in details),members=details,
                 **{k:str(v) for k,v in totals.items()})

@@ -8,6 +8,7 @@ from sqlalchemy import select
 from ..capabilities.context import CapabilityError
 from ..storage import now_ms
 from . import models as m
+from . import scale_parts
 from . import scale_signals as sig
 from .candle_capture import capture_period
 from .domain import ACTIVE, FRESH_MS, digest, fail, order_hash
@@ -21,9 +22,10 @@ from .order_target import contract
 from .revisions import owner
 from .scale_calendar import periods
 from .scale_math import allocation, boundary, fmt
-from .scale_review import progress, source
+from .scale_review import parts, progress, source
 
 WAIT = {
+    "TOUCH_UNAVAILABLE",
     "QUOTE_STALE",
     "DEPENDENCY_PENDING",
     "ANALYSIS_INPUT_PENDING",
@@ -62,7 +64,9 @@ def store(db, acct, plan, step, state):
     if not row:
         row = m.ConditionState(plan_id=plan.id, version=plan.approved_version, step_id=step.id)
         db.add(row)
-    if partial := state.get("partial"):
+    if state.get("batch"):
+        state["reservation"] = scale_parts.reserve(state["batch"])
+    elif partial := state.get("partial"):
         state["reservation"] = dict(lots=partial["remaining"], risk=partial["risk"], count=0)
     elif request := state.get("request"):
         state["reservation"] = dict(lots=request["lots"], risk=request.get("risk"), count=1)
@@ -306,6 +310,14 @@ def observe(db, acct, plan, spec, step, state, at, cache):
         bars(db, step, "once", policy.once.timeframe, state, at, tick, cache)
     if policy.repeat:
         bars(db, step, "repeat", policy.repeat, state, at, tick, cache)
+    # A chart crossing alone is not a broker fill. Stop adding tickets and
+    # keep existing orders under supervision until positive broker evidence.
+    if state.get("batch") and state.get("pending"):
+        request = state["request"]
+        if crossed(step,request["kind"],quote,state["pending"]["price"]):
+            state["batch"]["hold"] = True
+        if state["batch"].get("hold"):
+            return
     candidate = sig.choose(state, step, at, spec.add_deadline)
     if candidate:
         if policy.initial_stop_v1:
@@ -321,6 +333,8 @@ def observe(db, acct, plan, spec, step, state, at, cache):
             candidate=dict(candidate,target=dict(candidate["target"],sl=root["sl"]),stop_evidence=root)
             if state.get("pending") and D(state["pending"]["sl"])!=D(root["sl"]):
                 state.setdefault("cancel","RESIZE")
+        if state.get("batch") and state.get("pending") and D(state["pending"]["sl"]) != D(candidate["target"]["sl"]):
+            state.setdefault("cancel", "RESIZE")
         state["candidate"] = candidate
         state["status"] = "ready"
     elif state.get("pending"):
@@ -359,20 +373,20 @@ def unresolved_quantity(db, acct):
         m.Plan.account_id == acct.id, m.Plan.approved_version == m.ConditionState.version,
         m.ConditionState.evidence["opening"].as_string().is_not(None))
     for row in db.scalars(active):
-        state = row.evidence
-        if state.get("partial"):
-            return True
-        opening = db.get(m.Command, state["opening"])
-        if not opening or opening.account_id != acct.id:
-            return True
-        if opening.state != "succeeded":
-            continue
-        original = opening.result["order"]
-        current = [o for o in acct.snapshot["orders"] if o["ticket"] == original["ticket"]]
-        if (len(current) != 1 or not matches(original, current[0], command_id=opening.id)
-                or D(current[0]["lots"]) != D(state["request"]["lots"])
-                or any(o["ticket"] == original["ticket"] for o in acct.snapshot.get("history", []))):
-            return True
+        for state in row.evidence.get("batch", {}).get("legs", [row.evidence]):
+            if state.get("partial"):
+                return True
+            opening = db.get(m.Command, state["opening"])
+            if not opening or opening.account_id != acct.id:
+                return True
+            if opening.state != "succeeded":
+                continue
+            original = opening.result["order"]
+            current = [o for o in acct.snapshot["orders"] if o["ticket"] == original["ticket"]]
+            if (len(current) != 1 or not matches(original, current[0], command_id=opening.id)
+                    or D(current[0]["lots"]) != D(state["request"]["lots"])
+                    or any(o["ticket"] == original["ticket"] for o in acct.snapshot.get("history", []))):
+                return True
     return False
 
 
@@ -469,6 +483,12 @@ def settle(db, acct, plan, step, state, at):
     mode = request["mode"]
     action = cmd.payload["action"]
     if cmd.state != "succeeded":
+        if (request.get("batch") and cmd.generation is None and
+                (action=="modify" or action=="cancel" and request.get("cancel") in {"BATCH_ENDED","RESIZE"})
+                and (cmd.result or {}).get("code") in {"DEPENDENCY_PENDING","ADD_LIMIT"}):
+            state["command"]=state["opening"]
+            state.pop("cancel",None)
+            return settle(db,acct,plan,step,state,at)
         state.pop("command")
         if (action == "modify" and cmd.generation is None and state.get("paused")
                 and state.get("pending") and state.get("opening")):
@@ -667,13 +687,14 @@ def validate(db, acct, plan, spec, step, state, request, payload, at):
 
     check_approval(db, spec.model_dump())
     check_pending_window(acct.identity, payload, at)
-    if step.condition.scale.initial_stop_v1:
-        from .candle_stop import check_distance, for_step
+    if step.condition.scale.initial_stop_v1 or request.get("batch"):
         if "resize_cursor" in request:
             from .candle_pending import verify_gap
             if request["kind"]=="market":
                 fail("CAPTURE_EVIDENCE_GAP","撤换过程中触发，需核对加仓")
             verify_gap(acct,payload,request["resize_cursor"],at)
+    if step.condition.scale.initial_stop_v1:
+        from .candle_stop import check_distance, for_step
         if request["kind"]!="market" and D(for_step(db,acct,step,at)["sl"])!=D(payload["sl"]):
             fail("PROTECTION_DISTANCE","加仓参考止损已变化")
         check_distance(step.condition.scale.initial_stop_v1,{**base(step),"order_type":step.intent.order_type,**payload},contract(acct,step.intent))
@@ -730,6 +751,7 @@ def validate(db, acct, plan, spec, step, state, request, payload, at):
         for p in members
     ):
         fail("MANAGEMENT_CONFLICT", "交易组持仓管理权限已变化")
+    reserved_risk = D(0)
     # Unknown disappearance is not released collateral, even across groups.
     for reservation in db.scalars(select(m.ConditionState).join(m.Plan,m.Plan.id==m.ConditionState.plan_id).where(
             m.Plan.account_id==acct.id,m.Plan.approved_version==m.ConditionState.version,
@@ -737,11 +759,14 @@ def validate(db, acct, plan, spec, step, state, request, payload, at):
         other=reservation.evidence
         if not other.get("command") or (reservation.plan_id, reservation.step_id)==(plan.id,step.id):
             continue
+        reserved_risk += D(other.get("reservation",{}).get("unsent_risk",0))
         ticket=(other.get("pending") or {}).get("ticket")
         if (group.id==other.get("group") or not ticket or
                 not any(o["ticket"]==ticket and o["status"]=="pending" for o in acct.snapshot["orders"])):
             fail("DEPENDENCY_PENDING","其他加仓单的预占尚未核实")
+    authorized = scale_parts.validate(db,acct,plan,spec,step,state,request,payload,rule,tickets)
     total, grouped = exposure(acct, tickets, at)
+    total += reserved_risk
     replacing = state.get("pending")
     if replacing:
         old = next((o for o in acct.snapshot["orders"] if o["ticket"] == replacing["ticket"]), None)
@@ -761,8 +786,8 @@ def validate(db, acct, plan, spec, step, state, request, payload, at):
     if (
         lots <= 0
         or not expected
-        or D(expected) != lots
-        or lots > D(sizes["available_lots"])
+        or D(expected) != authorized
+        or authorized > D(sizes["available_lots"])
         or not sizes["available_count"]
     ):
         fail("ADD_LIMIT", "档位或累计额度不足")
@@ -803,14 +828,16 @@ def validate(db, acct, plan, spec, step, state, request, payload, at):
         * usd_tick_value(acct, rule, at)
         / D(rule["tick_size"])
     )
+    incremental = scale_parts.incremental_lots(request,state)
     if policy.initial_stop_v1:
         from .opening_policy import commission_rate, fee_usd
         loss+=fee_usd(acct,{"fee_per_lot":commission_rate(acct,intent.symbol)},lots,at)
-        if D(rule["margin_per_lot"])<=0 or D(acct.snapshot["free_margin"])<lots*D(rule["margin_per_lot"]):
+        if D(rule["margin_per_lot"])<=0 or D(acct.snapshot["free_margin"])<incremental*D(rule["margin_per_lot"]):
             fail("MARGIN_LIMIT","加仓可用保证金不足")
-    if loss <= 0 or loss > D(intent.max_loss_usd):
+    if loss <= 0 or loss * authorized / lots > D(intent.max_loss_usd):
         fail("RISK_LIMIT", "加仓风险超出单笔授权")
-    if loss + grouped > D(spec.group_budget_usd) or loss + total > D(spec.max_account_risk_usd):
+    additional = loss * incremental / lots
+    if additional + grouped > D(spec.group_budget_usd) or additional + total > D(spec.max_account_risk_usd):
         fail("GROUP_RISK_LIMIT", "组或账户风险额度不足")
     if market_order:
         from .equity import check_change
@@ -911,14 +938,20 @@ def collect(db, acct, plans, at):
                                 reason=exc.code,
                             )
                             plan.state = "paused_entries"
-                settle(db, acct, plan, step, state, at)
+                if state.get("batch"):
+                    scale_parts.settle_all(db, acct, plan, step, state, at)
+                else:
+                    settle(db, acct, plan, step, state, at)
                 if (
                     state.get("pending")
                     or state.get("last_fill")
                     and state.get("last_result", {}).get("at") == at
                 ):
                     audit_exposure(db, acct, plan, spec, step, state, at)
-                if not state.get("stopped") and not state.get("interrupted"):
+                batch=state.get("batch",{})
+                if batch.get("triggered") or batch.get("sealed"):
+                    reference(db, acct, plan, step)
+                elif not state.get("stopped") and not state.get("interrupted"):
                     observe(db, acct, plan, spec, step, state, at, cache)
                 if reason and state.get("candidate"):
                     sig.finish(state, state["candidate"]["mode"], at, reason)
@@ -975,9 +1008,11 @@ def issue(db, acct, plan, spec, step, state, at):
     if pending and cancel:
         payload.update(action="cancel")
         request = dict(state["request"], cancel=cancel)
-        if step.condition.scale.initial_stop_v1 and cancel=="RESIZE":
+        if (step.condition.scale.initial_stop_v1 or request.get("batch")) and cancel=="RESIZE":
             from .candle_pending import cursor
-            state["resize_cursor"]=cursor(acct,step.intent.symbol)
+            state.setdefault("resize_cursor",cursor(acct,step.intent.symbol))
+            if request.get("batch"):
+                state.setdefault("resize_batch", request["batch"])
             state["resize_for"] = [request["mode"], request["opportunity"]]
         deadline = at + 30000
     else:
@@ -998,6 +1033,18 @@ def issue(db, acct, plan, spec, step, state, at):
             gap=sizes["gap"],
             lots=lots,
         )
+        if parts(spec,step.condition.scale):
+            batch_id=digest([acct.id,state["group"],plan.id,plan.approved_version,step.rule_id,
+                             mode,candidate["opportunity"],state.get("seq",0)])
+            if state.get("resize_for")==[mode,candidate["opportunity"]]:
+                batch_id=state.get("resize_batch",batch_id)
+            if not scale_parts.prepare(spec,step,state,request,contract(acct,step.intent),batch_id):
+                return
+            pending=state.get("pending")
+            lots=request["lots"]
+            if pending:
+                live=next(o for o in acct.snapshot["orders"] if o["ticket"]==pending["ticket"])
+                payload=dict(base(step),ticket=live["ticket"],expected_order_hash=order_hash(live))
         target = candidate["target"]
         price, sl = target["price"], target["sl"]
         deadline = candidate["deadline"]
@@ -1020,6 +1067,9 @@ def issue(db, acct, plan, spec, step, state, at):
                 order_type += "_" + candidate["kind"]
                 deadline = deadline // 60000 * 60000
                 if deadline <= at:
+                    if state.get("batch"):
+                        scale_parts.project(state,state["batch"]["legs"][0])
+                        state["cancel"]="EXPIRED"
                     sig.finish(state, mode, at, "EXPIRED")
                     return
                 payload["pending_until"] = deadline
@@ -1066,6 +1116,8 @@ def issue(db, acct, plan, spec, step, state, at):
         state["opening"] = cmd.id
         state.pop("resize_cursor",None)
         state.pop("resize_for", None)
+        state.pop("resize_batch", None)
+    scale_parts.save(state)
     return cmd
 
 
@@ -1083,6 +1135,7 @@ def send(db, acct, jobs):
         try:
             cmd = issue(db, acct, plan, spec, step, state, now_ms())
         except CapabilityError as error:
+            state = deepcopy(current)
             state["reason"] = error.code
             if error.code in LIMITS | {"CHASE_LIMIT"} and state.get("candidate"):
                 sig.finish(state, state["candidate"]["mode"], now_ms(), error.code)
@@ -1114,6 +1167,15 @@ def verify(db, acct, cmd, run):
     ):
         fail("MANAGEMENT_CONFLICT", "加仓机会已变更")
     state = row.evidence
+    if request.get("batch"):
+        batch = state.get("batch",{})
+        if batch.get("id") != request["batch"] or not any(
+            leg["command"]==cmd.id and leg["request"]==request and leg["opening"]==state["opening"]
+            for leg in batch.get("legs",[])
+        ):
+            fail("MANAGEMENT_CONFLICT","加仓分票归属已变化")
+        if cmd.payload["action"]!="cancel" or request.get("cancel") in {"BATCH_ENDED","RESIZE"}:
+            scale_parts.require_untriggered(db,acct,state)
     if cmd.payload.get("ticket"):
         opening = db.get(m.Command, state["opening"])
         if (
@@ -1155,6 +1217,9 @@ def dispatch(db, acct, cmd, spec):
 
 def expand(db, acct, plan, spec):
     """Materialize authorized child rules without mutating the signed revision."""
+    if spec.touch:
+        from .touch import expand as expand_touch
+        spec=expand_touch(db,plan,spec)
     parents = {s.id: s.condition.scale for s in spec.steps if s.condition.scale}
     if not any(p.protect or p.flatten for p in parents.values()):
         return spec
@@ -1273,6 +1338,7 @@ def audit_exposure(db, acct, plan, spec, step, state, at):
     }
     if pending:
         tickets.add(pending["ticket"])
+    tickets.update(x["pending"]["ticket"] for x in state.get("batch",{}).get("legs",[]) if x.get("pending"))
     total, grouped = exposure(acct, tickets, at)
     if total > D(spec.max_account_risk_usd) or grouped > D(spec.group_budget_usd):
         if pending:

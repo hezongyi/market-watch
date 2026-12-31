@@ -202,14 +202,19 @@ def prioritize(db,acct,plan,ready):
 
 def freeze(db,acct,plan,spec,step,observation=None):
     from .handoff import verified_order
+    from .portions import distribute, touch_exit
 
     def binding(alias):
         return db.get(m.ConditionState,(plan.id,plan.approved_version,alias))
+
+    aggregate = touch_exit(spec, step) and not step.intent.close_remaining
     anchor = binding(step.trigger)
     if not anchor or not anchor.evidence.get("position_id") or anchor.evidence.get("transferred_to"):
         return None
     pos = db.get(m.Position,anchor.evidence["position_id"])
-    if pos.status=="closed" and (not step.exit_scope or step.condition.source=="mt4_r_v1"):
+    if not pos or pos.account_id != acct.id:
+        fail("MANAGEMENT_CONFLICT", "触发仓已变化")
+    if pos.status=="closed" and not touch_exit(spec, step) and (not step.exit_scope or step.condition.source=="mt4_r_v1"):
         return None
     portion = None
     if step.portions:
@@ -237,12 +242,13 @@ def freeze(db,acct,plan,spec,step,observation=None):
     if pos.status != "closed":
         verified_order(db,acct,pos)
     members = []
+    originals = {}
     pending_entries = []
     entry_legs = {s.id: s for s in spec.steps[:2]} if spec.split_entry else {}
     for alias in step.targets:
         state = binding(alias)
         if not state or not state.evidence.get("position_id"):
-            if alias in spec.positions or alias in spec.external:
+            if aggregate or alias in spec.positions or alias in spec.external:
                 fail("MANAGEMENT_CONFLICT","组内缺少已批准的持仓")
             if step.intent.close_remaining and alias in entry_legs:
                 command = db.scalar(select(m.Command).where(m.Command.plan_id == plan.id,
@@ -258,6 +264,14 @@ def freeze(db,acct,plan,spec,step,observation=None):
                     skip_split_remainder(db, acct, plan, entry_legs[alias], "GROUP_EXIT_PRIORITY")
             continue
         member = db.get(m.Position,state.evidence["position_id"])
+        if aggregate:
+            if (not member or member.account_id != acct.id or member.group_id != pos.group_id
+                    or member.id in originals or state.evidence.get("transferred_to")):
+                fail("MANAGEMENT_CONFLICT", "首仓退出范围已变化")
+            originals[member.id] = Decimal(member.anchor["lots"])
+            if portion and (member.id not in portion["expected"] or
+                    Decimal(member.remaining_lots) != Decimal(portion["expected"][member.id])):
+                fail("POSITION_CHANGED", "分批余量已改变")
         if member.status=="closed":
             continue
         grant = owner(db,acct,member.id)
@@ -271,18 +285,37 @@ def freeze(db,acct,plan,spec,step,observation=None):
         if portion:
             if quantity != Decimal(portion["expected"][member.id]):
                 fail("POSITION_CHANGED", "分批余量已改变")
+            if aggregate and member.id not in portion["amounts"]:
+                continue
             quantity = fixed_lots(Decimal(portion["amounts"][member.id]), quantity, contract(acct, step.intent))
-        elif step.intent.original_fraction:
+        elif not aggregate and step.intent.original_fraction:
             quantity=fractional_lots(Decimal(member.anchor["lots"]),quantity,step.intent,contract(acct,step.intent))
-        elif alias in step.target_lots:
+        elif not aggregate and alias in step.target_lots:
             quantity = fixed_lots(Decimal(step.target_lots[alias]), quantity, contract(acct, step.intent))
         members.append(dict(close_lots=str(quantity),alias=alias,position_id=member.id,ticket=member.ticket,
                             lots=member.remaining_lots,generation=grant.generation,state="unsent"))
+    if aggregate and portion and set(originals) != set(portion["expected"]):
+        fail("POSITION_CHANGED", "首仓分批成员已变化")
+    if aggregate and members and not portion:
+        rule = contract(acct, step.intent)
+        balances = {item["position_id"]: Decimal(item["lots"]) for item in members}
+        if step.intent.original_fraction:
+            amount = fractional_lots(sum(originals.values()), sum(balances.values()), step.intent, rule)
+        elif step.target_lots and set(step.target_lots) == {step.trigger}:
+            amount = Decimal(step.target_lots[step.trigger])
+        elif step.intent.lots and not step.target_lots:
+            amount = Decimal(step.intent.lots)
+        else:
+            fail("GROUP_SCOPE", "首仓退出须明确一个合计数量")
+        allocation = distribute(amount, balances, rule)
+        members = [dict(item, close_lots=str(allocation[item["position_id"]]))
+                   for item in members if item["position_id"] in allocation]
     if portion and len(members) != len(portion["amounts"]):
         fail("POSITION_CHANGED", "缺少分批持仓")
     if not (members or pending_entries):
         return None
-    members.sort(key=lambda item:item["position_id"])
+    if not aggregate:
+        members.sort(key=lambda item:item["position_id"])
     for other in spec.steps:
         if other.id == step.id or other.condition.scale:
             continue
@@ -296,6 +329,8 @@ def freeze(db,acct,plan,spec,step,observation=None):
     if not spec.expires_at and not observation.get("execution_deadline"):
         observation=dict(observation,execution_deadline=now_ms()+30000)
     row.evidence = {**(row.evidence or {}), "trigger":observation, "targets":members, "exit_triggered":True}
+    if aggregate:
+        row.evidence = {**row.evidence, "aggregate_exit": True}
     if portion:
         row.evidence = {**row.evidence, "portion": portion}
     if pending_entries:
@@ -375,7 +410,7 @@ def advance(db,acct,plan,spec,step,row, *, reconcile_only=False):
         if pos.status=="closed":
             item["state"]="closed"
             save_progress()
-            if step.portions:
+            if step.portions or row.evidence.get("aggregate_exit"):
                 fail("POSITION_CHANGED", "持仓已由其他来源平仓，请核实余量后重分")
             continue
         if now_ms() >= deadline:
@@ -388,7 +423,9 @@ def advance(db,acct,plan,spec,step,row, *, reconcile_only=False):
                 Decimal(pos.remaining_lots)!=Decimal(item["lots"])):
             fail("MANAGEMENT_CONFLICT","逐笔退出范围已变化")
         updates = {"position_step": item["alias"]}
-        if step.portions:
+        if row.evidence.get("aggregate_exit"):
+            updates.update(lots=item["close_lots"], original_fraction=None)
+        elif step.portions:
             updates["lots"] = item["close_lots"]
         elif step.target_lots:
             updates["lots"] = step.target_lots[item["alias"]]

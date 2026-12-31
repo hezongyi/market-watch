@@ -294,7 +294,7 @@ export default function PlanAdjustment({ continuousAvailable, focusModule, foote
           <label>盈利达到多少 R<Input inputMode="decimal" placeholder="例如 2" value={exit} onChange={e => setExit(e.target.value)}/></label>
           <label>平原仓比例 %<Input inputMode="numeric" value={share} onChange={e => setShare(e.target.value)}/></label>
         </PlanModule>
-        <label>从现在起管理几小时<Input inputMode="decimal" value={hours} placeholder={baseSpec.management_end==="until_flat"?"留空则持续管理至全部平仓":"保留至 "+displayTime(baseSpec.expires_at)} onChange={e => setHours(e.target.value)}/></label>
+        {baseSpec.entry_policy?.mode==="touch_v1"?<p>长期有效（GTC） · 管理至全部平仓</p>:<label>从现在起管理几小时<Input inputMode="decimal" value={hours} placeholder={baseSpec.management_end==="until_flat"?"留空则持续管理至全部平仓":"保留至 "+displayTime(baseSpec.expires_at)} onChange={e => setHours(e.target.value)}/></label>}
       </section>
       {!template && <PlanTemplates accountId={accountId} disabled={blocked} apply={(source,rules)=>{
         setTemplate({source:{template_id:source.template_id,version:source.version},count:rules.length});

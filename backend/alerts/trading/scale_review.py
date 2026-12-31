@@ -24,6 +24,28 @@ def source(step, timeframe):
     )
 
 
+def first_opportunity_fill(db, cmd, run):
+    batch = (run.evidence.get("scale") or {}).get("batch")
+    if not batch:
+        return True
+    return db.scalar(select(m.Position.id).join(
+        m.RuleRun, m.RuleRun.command_id == m.Position.origin_key
+    ).where(
+        m.Position.account_id == cmd.account_id, m.Position.group_id == run.target_id,
+        m.RuleRun.account_id == cmd.account_id, m.RuleRun.plan_id == cmd.plan_id,
+        m.RuleRun.version == cmd.version, m.RuleRun.rule_id == run.rule_id,
+        m.RuleRun.evidence["scale"]["batch"].as_string() == batch,
+    ).limit(1)) is None
+
+
+def parts(spec, policy):
+    if not spec.touch and policy.parts is None:
+        return None
+    if policy.repeat or policy.once and (policy.once.confirmation != "intrabar" or policy.once.catch_up):
+        fail("INVALID_SCALE", "分票加仓只允许日线或盘中触价挂单，不支持追入")
+    return policy.parts or 3
+
+
 def progress(db, acct, group, anchor, d):
     """Reconstruct from actual opening facts, including closed and handed-off tickets."""
     last = D(anchor["open_price"])
@@ -42,8 +64,7 @@ def progress(db, acct, group, anchor, d):
             )
         )
     )
-    if len(positions) != group.adds:
-        fail("RECONCILIATION_REQUIRED", "加仓次数和成交记录不一致")
+    seen = set()
     index = 0
     once_used = False
     used = D(0)
@@ -52,14 +73,25 @@ def progress(db, acct, group, anchor, d):
         if d * (D(pos.anchor["open_price"]) - last) > 0:
             last = D(pos.anchor["open_price"])
         origin = run.evidence.get("scale", {})
+        key = (run.plan_id, run.version, run.rule_id, origin.get("batch") or pos.id)
+        if key in seen:
+            continue
+        seen.add(key)
         if origin.get("mode") == "once":
             once_used |= run.position_id == anchor.get("position_id")
         elif origin:
             index += 1
-    return dict(count=len(positions), used=used, index=index, once_used=once_used, last=last)
+    if len(seen) != group.adds:
+        fail("RECONCILIATION_REQUIRED", "加仓次数和成交记录不一致")
+    return dict(count=len(seen), used=used, index=index, once_used=once_used, last=last)
 
 
 def review(db, acct, spec, step, at, *, anchor=None):
+    part_count = parts(spec, step.condition.scale)
+    if part_count:
+        from .touch import enabled
+        if not enabled(acct):
+            fail("TOUCH_UNAVAILABLE", "当前账户尚未开放触价加仓")
     intent = step.intent
     policy = step.condition.scale
     d = 1 if intent.order_type == "buy" else -1
@@ -81,6 +113,10 @@ def review(db, acct, spec, step, at, *, anchor=None):
         if policy.once and policy.once.confirmation == "intrabar"
         else []
     ):
+        if part_count:
+            from .pending_capabilities import missing
+            if missing(acct.snapshot,pending):
+                fail("PENDING_EXPIRY_UNVERIFIED", "加仓需要终端、桥接均能核实票据身份、成交与原生到期")
         flag = "pending_expiry_v1" if pending == "sell_stop" else "split_pending_expiry_v1"
         if not acct.snapshot.get(flag) or not acct.snapshot.get("pending_expiry_receipt_v1"):
             fail("PENDING_EXPIRY_UNVERIFIED", "终端未证实支持原生到期和回执")
@@ -228,7 +264,10 @@ def estimate(db, acct, q):
         # No verified ticket yet: the broker snapshot cannot establish which
         # part of this reservation is already included in aggregate exposure.
         fail("RECONCILIATION_REQUIRED", "加仓指令仍在核对，暂不估算剩余额度")
-    if pending:
+    for leg in ((reserved.get("batch") or {}).get("legs", [reserved]) if reserved else []):
+        pending = leg.get("pending")
+        if not pending:
+            fail("RECONCILIATION_REQUIRED", "加仓分票待核实")
         actual = next(
             (
                 o
@@ -242,7 +281,15 @@ def estimate(db, acct, q):
             for key, field in (("lots", "lots"), ("open_price", "price"), ("sl", "sl"))
         ):
             fail("RECONCILIATION_REQUIRED", "等待核实原预占")
-        reserved_loss = exposure(acct, {actual["ticket"]}, at)[1]
+        reserved_loss += exposure(acct, {actual["ticket"]}, at)[1]
+    batch = (reserved or {}).get("batch", {})
+    if batch:
+        if any(
+            D(leg["pending"][key]) != D(pending[key])
+            for leg in batch["legs"] for key in ("price", "sl")
+        ):
+            fail("RECONCILIATION_REQUIRED", "分票改价中，等待核实各票预占")
+        pending = {**pending, "lots": reserved["reservation"]["lots"]}
     budget = min(D(q.group_budget_usd), D(q.max_account_risk_usd) - total + grouped + reserved_loss)
     tick = D(rule["tick_size"])
     price = stats["last"]
@@ -264,7 +311,8 @@ def estimate(db, acct, q):
         reservation=reserved.get("reservation") if reserved else None,
         pending_risk=fmt(reserved_loss),
         pending=pending,
-        available_risk=fmt(budget - grouped - reserved_loss),
+        available_risk=fmt(budget - grouped - reserved_loss
+                           - D((reserved or {}).get("reservation", {}).get("unsent_risk", 0))),
         bid=fmt(bid),
         ask=fmt(ask),
         group_risk=fmt(grouped),
@@ -340,11 +388,11 @@ def estimate(db, acct, q):
     if pending:
         after = dict(stats)
         after["last"] = D(pending["price"])
-        after["count"] += 1
+        after["count"] += int(not batch.get("triggered"))
         after["used"] += D(pending["lots"])
         if pending["mode"] == "once":
             after["once_used"] = True
-        else:
+        elif not batch.get("triggered"):
             after["index"] += 1
         result["allocation"] = allocation(
             policy, rule, D(ref["lots"]), q.max_adds, d,
@@ -373,7 +421,7 @@ def estimate(db, acct, q):
         if "atr" not in result:
             fail("ANALYSIS_INPUT_PENDING", "等待 ATR14")
         distance = D(q.atr_multiple) * D(result["atr"])
-    if reserved and (not pending or pending["mode"] != scenario):
+    if reserved and (not pending or pending["mode"] != scenario or batch.get("triggered")):
         result.update(simulate(orders, d, value, bid, ask, distance, [], budget))
         result["reason"] = "GROUP_RESERVED"
         return result

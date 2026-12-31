@@ -377,7 +377,7 @@ def test_rolling_supervision(database, account_id, monkeypatch, tmp_path, expire
 
     from adapters.mt4.agent.mock import MockTerminal
 
-    assert workflow_actions.WORKFLOW_FORMAT == 11
+    assert workflow_actions.WORKFLOW_FORMAT >= 11
     monkeypatch.setattr(settings, "oms_trend_pending_accounts", frozenset({account_id}))
     monkeypatch.setattr(entry_signal, "bind", lambda *a, **kw: None)
     monkeypatch.setattr(managed_exit, "verify_plan_trends", lambda *a, **kw: None)

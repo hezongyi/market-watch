@@ -449,6 +449,8 @@ def apply(db, acct, plan, q):
         fail("PLAN_NOT_AMENDABLE", "当前版本已经生效，请保存新草稿后再应用")
     from .entry_preparation import require_single_entry
     require_single_entry(PlanSpec.model_validate(revision.spec))
+    from .touch import admit
+    admit(acct, PlanSpec.model_validate(revision.spec))
     if revision.spec.get("management_end")=="until_flat":
         from .workflow_actions import require_capability
         require_capability(db)
@@ -527,7 +529,7 @@ def apply(db, acct, plan, q):
 def bind_run(db, acct, plan, step, cmd, evidence):
     if step.module=="entry":
         ordinal = 1
-        if step.condition.capture or managed_pending(step):
+        if step.condition.capture or managed_pending(step) or evidence.get("touch_part"):
             from sqlalchemy import func
             ordinal += db.scalar(select(func.max(m.RuleRun.ordinal)).where(m.RuleRun.account_id == acct.id,
                 m.RuleRun.rule_id == step.rule_id, m.RuleRun.target_id == plan.id)) or 0
@@ -577,6 +579,10 @@ def verify_run(db, acct, cmd):
                         and ((entry.result or {}).get("order") or {}).get("ticket") == cmd.payload.get("ticket")):
                     return
         fail("MANAGEMENT_CONFLICT", "该指令没有对应的已批准规则")
+    if run.evidence.get("touch_part"):
+        from .touch_execution import verify
+        verify(db,acct,cmd,run)
+        return
     if run.evidence.get("scale"):
         from .scale_engine import verify
         verify(db,acct,cmd,run)

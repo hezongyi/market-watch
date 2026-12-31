@@ -441,7 +441,7 @@ def can_reprice(acct, step, live, payload, at):
 
     if (
         not acct.snapshot.get("pending_modify_expiry_v1")
-        or acct.snapshot.get("agent_build") != "rolling-2"
+        or acct.snapshot.get("agent_build") not in {"rolling-2", "rolling-3"}
         or live["status"] != "pending"
         or live.get("expiration") != payload.get("pending_until")
         or any(D(live[k]) != D(payload.get(k) or 0) for k in ("sl", "tp", "lots"))

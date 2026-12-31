@@ -1,3 +1,5 @@
+import {OrderParts} from "./OrderParts";
+import {validParts,splitLots} from "./lotAllocation";
 import AtrFields, { AtrToggle } from "./AtrFields";
 import {CandleStopFields,defaultStop,shiftName,stopText,useStopPrice} from "./CandleStopFields";
 import type { CandleStop } from "./trading";
@@ -42,7 +44,7 @@ import { useEntryOffset } from "./useEntryOffset";
 import { fresh } from "./directOpenSizing";
 import "./plan-entry.css";
 
-function availableTemplate(item:Recipe){
+function supportedTemplate(item:Recipe){
   return item.body.steps[0]?.condition?.entry_shape?.basis!=="sma20_v1";
 }
 
@@ -105,6 +107,16 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
 }) {
   const instruments = (account.snapshot.instruments || []).filter(i => symbols.includes(i.symbol));
   const form = initialDraft?.spec.entry_draft_v1;
+  const [touchMode] = useState(account.touch_entry_v1===true || initialDraft?.spec.entry_policy?.mode==="touch_v1");
+  const [parts,setParts]=useState(String(initialDraft?.spec.entry_policy?.parts??3));
+  const [legacyConfirmed,setLegacyConfirmed]=useState(false);
+  const needsConversion=touchMode && !!initialDraft && !initialDraft.spec.entry_policy && !legacyConfirmed;
+  function availableTemplate(item:Recipe){
+    const first=item.body.steps[0], shape=first?.condition?.entry_shape;
+    return supportedTemplate(item)&&(!touchMode||first?.module!=="entry"||
+      (shape?.trigger!=="close"&&!["buy","sell"].includes(first.intent.order_type??"")
+        &&(!shape?.trend_pending_v1||shape.trend_pending_v1.missed==="wait")));
+  }
   const extended = !!account.entry_editor_v1;
   const restored = restoreEntry(initialDraft);
   const original = restored?.intent??initialDraft?.spec.pending_scale?.intent, signal = restored?.signal, captureRule = restored?.capture;
@@ -142,7 +154,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const [naming,setNaming]=useState(false);
   const [showTp,setShowTp]=useState(form?.showTp ?? (!!original?.tp));
   const [protectFill, setProtectFill] = useState(form?.protectFill ?? ((captureRule?.protect_fill) ?? (false)));
-  const rollingAvailable = !!account.trend_pending;
+  const rollingAvailable = touchMode || !!account.trend_pending;
   const [onClose, setOnClose] = useState(form?.onClose ?? (!!preset?.points && !rollingAvailable || ((restored ? captureRule?.trigger==="close" || (!!signal && !signal.trend_pending_v1 && !original?.order_type?.endsWith("_stop")) : undefined) ?? (false))));
   const savedBuffer=captureRule?.entry_offset_v1;
   const [captureOffset,setCaptureOffset]=useState(form?.captureOffset??savedBuffer?.enabled??true);
@@ -172,7 +184,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const [deviation, setDeviation] = useState(form?.deviation ?? ((original?.max_deviation) ?? (defaults[symbol]?.deviation || "")));
   const [rules, setRules] = useState<Rule[]>(form?.rules ?? (restored?.rules ?? draftRules?.rules ?? []));
   const continuousAvailable = account.identity.environment==="demo" && account.until_flat_available===true;
-  const days = chosenDays ?? (entryEnabled && rules.length && continuousAvailable ? "until_flat" : "30");
+  const days = touchMode && entryEnabled ? "until_flat" : chosenDays ?? (entryEnabled && rules.length && continuousAvailable ? "until_flat" : "30");
   const draftDays = Number(days) > 0 ? Number(days) : 30;
   const [scale, setScale] = useState<ScaleIn | undefined>(form?.scale ?? (restored?.scale??pendingScale(initialDraft?.spec)));
   const [stage, setStage] = useState<"form" | "review">("form");
@@ -216,7 +228,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   },[anchorKey]);
   const rolling = mode==="trend" && !onClose;
   const capability = account.trend_pending?.symbols?.[symbol];
-  const canChase = account.trend_pending?.current && capability?.can_chase;
+  const canChase = !touchMode && account.trend_pending?.current && capability?.can_chase;
   const savedRolling = form?.trend_pending_v1 ?? signal?.trend_pending_v1;
   const [missed,setMissed]=useState(savedRolling?.missed??"wait");
   const [maxR,setMaxR]=useState(savedRolling?.max_chase_r??"0.2");
@@ -231,7 +243,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   };
   const direction = rolling ? ((side==="buy") !== (pendingKind==="limit") ? "above" : "below") : compare || (side === "buy" ? "above" : "below");
   const lineSummary=rolling ? "滚动挂单 · 每根收盘重算" : mode==="trend"?`收盘${direction==="above"?"上穿":"下穿"}后市价${side==="buy"?"买入":"卖出"}`:undefined;
-  const eligible=!!account.opening_editor_v2 && (entryEnabled||editingEntry) && mode==="pending" && !onClose;
+  const eligible=!touchMode && !!account.opening_editor_v2 && (entryEnabled||editingEntry) && mode==="pending" && !onClose;
   const opening=useOpeningContext(account.id,symbol,eligible&&online&&!plan?.approved_version);
   const [choice,setChoice]=useState<OpeningChoice>((initialDraft?.spec.opening_policy_v3??initialDraft?.spec.opening_policy_v2)?.choice??{strategy:"original_only"});
   const [policyDirty,setPolicyDirty]=useState(false);
@@ -503,20 +515,36 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   }
 
   const needsVerification = plan?.spec.steps[0]?.condition?.signal?.quality?.policy==="unverified";
+  function checkTouch(){
+    if(!touchMode || !entryEnabled)return;
+    if(!account.touch_entry_v1)throw Error("当前账户未开放触价计划，请刷新后核对");
+    if(needsConversion||onClose||mode==="sma20_v1"||(rolling&&missed!=="wait"))
+      throw Error("请先确认切换到长期触价挂单");
+    if(!validParts(parts))throw Error("下单份数须为 1–10 的整数");
+    if(scale&&(!scale.policy||scale.policy.repeat||scale.policy.once?.catch_up||
+      scale.policy.once?.confirmation==="close"||!validParts(String(scale.policy.parts??""))))
+      throw Error("请重新选择触价加仓方式及下单份数");
+  }
+  const touchPolicy={mode:"touch_v1" as const,parts:Number(parts)};
   async function saveInputs() {
+    checkTouch();
     if (!extended || !entryEnabled || plan?.approved_version || mode==="sma20_v1") return saveDraft();
     if (!side || !symbol) throw new Error("请选择品种和持仓方向");
     if (plan && savedEdit.current === editVersion.current) return plan;
     return persist({schema_version:2, title:title.trim() || symbol+" · 入场计划", steps:[], expires_at:null,
-      max_account_risk_usd:risk, idea:initialDraft?.spec.idea, notify_ntfy:initialDraft?.spec.notify_ntfy ?? true, entry_draft_v1:{
+      ...(touchMode?{entry_policy:touchPolicy,management_end:"until_flat" as const}:{}),
+      max_account_risk_usd:risk, idea:initialDraft?.spec.idea, notify_ntfy:touchMode ? true : initialDraft?.spec.notify_ntfy ?? true, entry_draft_v1:{
         window_minutes:form?.window_minutes ?? signal?.window_minutes ?? 5,
         symbol,side,mode,timeframe,pendingKind,compare,onClose,...(rolling?{trend_pending_v1:rollingPolicy}:{}),offset,protectFill,captureOffset,capturePeriod,captureMultiple,budget,showTp,
-        initial_stop_v1:stopRule,capture_fixed:capture&&!legacy&&!stopRule||undefined,target,sl,tp,lots,loss,spread,deviation,chase,multiplier,atrPeriod,hours,days,
-        ...deadlines.current,points,source_revision:confirmedSource ?? source?.revision_id,rules,scale,recipe,
+        initial_stop_v1:stopRule,capture_fixed:capture&&!legacy&&!stopRule||undefined,target,sl,tp,lots,loss,spread,deviation,chase,multiplier,atrPeriod,hours:touchMode?"saved":hours,days,
+        ...(touchMode?{}:deadlines.current),points,source_revision:confirmedSource ?? source?.revision_id,rules,scale,recipe,
       }});
   }
 
   async function saveDraft(): Promise<Plan> {
+    checkTouch();
+    if(touchMode&&entryEnabled&&!budget&&instrument&&!splitLots(lots,parts,instrument).length)
+      throw Error("请核对总手数、每票最小量和手数步长");
     if (plan && savedEdit.current === editVersion.current) {
       if(!needsVerification && !plan.spec.entry_draft_v1)return plan;
       editVersion.current++;
@@ -576,7 +604,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     for (const [label, value] of [["单步风险上限", loss], ["账户累计风险上限", risk], ["最大点差", spread], ["最大成交偏离", deviation]])
       if (!(Number(value) > 0)) throw new Error(label + "须大于 0");
     if (!days) throw new Error("请重新选择管理期限，模板不会自动授权持续管理");
-    if ((!deadlines.current.entry && !(Number(hours) > 0)) || (days!=="until_flat" && !deadlines.current.management && !(Number(days) > 0))) throw new Error("有效期须大于 0");
+    if ((!touchMode && !deadlines.current.entry && !(Number(hours) > 0)) || (days!=="until_flat" && !deadlines.current.management && !(Number(days) > 0))) throw new Error("有效期须大于 0");
     const now = Date.now();
     const deadline = deadlines.current.entry ?? now + Number(hours) * 3600000;
     const until = days==="until_flat" ? null : deadlines.current.management ?? deadline + Number(days) * 86400000;
@@ -631,7 +659,11 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
         spec.template_source = { template_id: recipe.template_id, version: recipe.version, instances: [bound.map(s => s.id)] };
       }
     }
-    if(until===null) {
+    if(touchMode){
+      spec.entry_policy=touchPolicy;
+      spec.management_end="until_flat";
+      delete spec.entry_deadline;
+    } else if(until===null) {
       if(!spec.steps.some(s=>s.module==="exit" || s.module==="protection"))throw new Error("持续管理需要保护或平仓规则");
       spec.management_end="until_flat";
     }
@@ -648,6 +680,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       spec.notify_ntfy = restored.spec.notify_ntfy;
       spec.idea = restored.spec.idea;
     }
+    if(touchMode)spec.notify_ntfy=true;
     const selectable=eligible && opening?.status==="closed" && !opening.reason;
     if(eligible && !selectable && (policyDirty || (plan?.spec.opening_policy_v3??plan?.spec.opening_policy_v2) || choice.strategy!=="original_only"))
       throw new Error(opening?.reason||"开市策略待核验，请确认最新时段后再审阅");
@@ -696,6 +729,10 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       deadlines.current = {entry: saved.spec.entry_deadline ?? saved.spec.expires_at ?? undefined,
         management: saved.spec.entry_deadline ? saved.spec.expires_at ?? undefined : undefined};
     }
+    if(spec.entry_policy?.mode==="touch_v1" && (saved.spec.entry_policy?.mode!=="touch_v1" ||
+        saved.spec.entry_policy.parts!==spec.entry_policy.parts || saved.spec.management_end!=="until_flat" ||
+        saved.spec.entry_deadline!=null || saved.spec.expires_at!==null || saved.spec.opening_policy_v2 || saved.spec.opening_policy_v3))
+      throw Error("服务端返回的挂单授权不一致，请重新打开草稿核对");
     if(saved.spec.entry_draft_v1 && !spec.entry_draft_v1) throw new Error("请重新打开草稿核对");
     setPlan(saved);
     savedEdit.current = keys.current.version;
@@ -761,7 +798,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     }
     setActivation(preview.activation);
     setQueue(preview.exit_queue);
-    setEstimate(entryEstimate(preview));
+    setEstimate(entryEstimate(preview,saved.spec.entry_policy?.parts));
     setStage("review");
   }
 
@@ -927,7 +964,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       {plan.entry_summary && <p>{plan.entry_summary.text}</p>}
       {stopRule&&<p className="more-description">{stopText(stopRule,side==="buy")} · 上限 {lots} 手。{onClose?"信号确认后锁定止损。":"换柱可能增减手数，撤换期间可能错过触价。断连时原挂单仍可能按上次确认值成交。"}</p>}
       {estimate && <p>{estimate}</p>}
-      <p className="more-description">{budget?"按批准预算与手数上限动态计算":"固定手数"} · 执行前核验风险{!capture&&!onClose&&!(plan.spec.opening_policy_v3??plan.spec.opening_policy_v2)&&opening?.status!=="closed"?" · "+(opening?.reason??"仅挂单，越价需核对"):""}</p>
+      <p className="more-description">{budget?"按批准预算与手数上限动态计算":"固定手数"} · 执行前核验风险{!touchMode&&!capture&&!onClose&&!(plan.spec.opening_policy_v3??plan.spec.opening_policy_v2)&&opening?.status!=="closed"?" · "+(opening?.reason??"仅挂单，越价需核对"):""}</p>
       {eligible&&<OpeningReview noRiskUnit={stopRule?.shift===0} context={opening} policy={(plan.spec.opening_policy_v3??plan.spec.opening_policy_v2)}
         stop={!!plan.spec.steps[0]?.intent.order_type?.endsWith("_stop")} choice={choice} estimates={openingEstimates}
         disabled={busy||!!plan.approved_version} dirty={policyDirty} tp={!!tp}
@@ -1012,12 +1049,18 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
               <ToggleGroupItem value="trend" disabled={!signalSource||signalSource.composite_id.startsWith("mt4-btc:")}><Waypoints/>趋势线</ToggleGroupItem>
             </ToggleGroup>
             {mode==="sma20_v1"&&<p className="more-description">原计划 · SMA20 收盘确认</p>}
-            {(!curve||mode==="trend"&&rollingAvailable)&&(!recipe||capture)&&<ToggleGroup className="entry-segment" aria-label="触发方式" disabled={busy}
+            {needsConversion&&<div className="trading-review">
+              原版计划保留原授权。切换将移除收盘市价、追入、开市策略和原期限，请重新审阅。
+              <Button type="button" variant="outline" disabled={busy||mode==="sma20_v1"}
+                onClick={()=>{setOnClose(false);setMissed("wait");setRecipe(undefined);setLegacyConfirmed(true);touch();}}>改为长期触价挂单</Button>
+            </div>}
+            {!touchMode&&(!curve||mode==="trend"&&rollingAvailable)&&(!recipe||capture)&&<ToggleGroup className="entry-segment" aria-label="触发方式" disabled={busy}
               value={[onClose?"close":"touch"]} onValueChange={v=>{if(v.length)editEntry(setOnClose,v[0]==="close")}}>
               <ToggleGroupItem value="touch">{curve?"滚动挂单":"盘中触发"}</ToggleGroupItem>
               <ToggleGroupItem value="close">收盘确认</ToggleGroupItem>
             </ToggleGroup>}
-            {rolling&&<p className="more-description">{account.trend_pending && (!account.trend_pending.admitted||account.trend_pending.format<11)?"当前值守版本仅支持保存草稿。":""}换柱后重算目标，撤换期间可能错过成交。断线时原挂单仍可能成交。</p>}
+            {touchMode&&side&&<small>{side==="buy"?"买单看 Ask":"卖单看 Bid"} · {hasRecentQuote?side==="buy"?quote?.ask:quote?.bid:"等待有效报价"} · 图表仅供参考，成交以券商回执为准</small>}
+            {rolling&&<p className="more-description">{!touchMode&&account.trend_pending && (!account.trend_pending.admitted||account.trend_pending.format<11)?"当前值守版本仅支持保存草稿。":""}换柱后重算目标，撤换期间可能错过成交。断线时原挂单仍可能成交。</p>}
             {(capture||onClose||rolling)&&<div className="trading-field-pair">
               {rolling&&<MobileSelect label="挂单方式" disabled={busy||!side} value={pendingKind==="limit"?"limit":"stop"}
                 onChange={v=>editEntry(setPendingKind,v)} items={["stop","limit"].map(value=>({value,label:pendingSide[side+"_"+value]||value}))}/>}
@@ -1173,6 +1216,8 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                 {budget?amount("plan-lots","手数上限",lots,setLots,"手"):amount("plan-loss","允许亏损 USD",loss,setLoss,"USD")}
               </Field>
             </div>
+            {touchMode&&<OrderParts value={parts} change={v=>editEntry(setParts,v)} disabled={busy}
+              total={budget?preview.estimate?.lots:lots} rule={instrument}/>}
             <div className="entry-metrics">
               <span>预计手数<strong>{preview.estimate?.lots?preview.estimate.lots+" 手":"—"}</strong></span>
               <span>止损距离<strong>{preview.estimate?.gap??"—"}</strong></span>
@@ -1187,12 +1232,12 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
             账户剩余 {Number(root.budget.available).toFixed(2)} USD，最多 {Number(root.budget.lots)} 手</small>}
           {preview.estimate?.indicative && <small className="entry-reference">按单笔预算试算{preview.estimate.stamp ? " · 参考 "+displayTime(preview.estimate.stamp,true) : ""} · 执行前复核</small>}
           {rolling&&<TradingDisclosure title="错过入场与失效" meta={missed==="wait"?"等待重新满足":missed==="end"?"错过即结束":"有限追入"}>
-            <MobileSelect label="错过入场" disabled={busy} value={missed}
+            {!touchMode&&<MobileSelect label="错过入场" disabled={busy} value={missed}
               onChange={v=>editEntry(setMissed,v as typeof missed)}
               items={[{value:"wait",label:"等待重新满足"},{value:"end",label:"错过即结束"},
-                ...(pendingKind==="limit"||!canChase?[]:[{value:"chase",label:"允许有限追入"}])]}/>
-            {pendingKind!=="limit"&&!canChase&&<p role="status">有限追入不可用 · {capability?.chase_reason || "请核对当前连接及品种能力"}</p>}
-            {missed==="chase"&&<div className="trading-field-pair">
+                ...(pendingKind==="limit"||!canChase?[]:[{value:"chase",label:"允许有限追入"}])]}/>}
+            {!touchMode&&pendingKind!=="limit"&&!canChase&&<p role="status">有限追入不可用 · {capability?.chase_reason || "请核对当前连接及品种能力"}</p>}
+            {!touchMode&&missed==="chase"&&<div className="trading-field-pair">
               {field("trend-max-r","最大追入（R）",maxR,setMaxR)}
               {field("trend-window","追入窗口（分钟）",windowMinutes,setWindowMinutes)}
             </div>}
@@ -1206,15 +1251,15 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                 items={[{value:"touch",label:"盘中触价"},...["H1","H4","D1"].map(value=>({value,label:value+" 收盘"}))]}/>
             </div>}
           </TradingDisclosure>}
-          <TradingDisclosure title="有效期" meta={durationText}>
+          {touchMode?<p className="more-description">长期有效（GTC） · 成交后管理至全部平仓。部分成交后余单仍可能成交，不补单。</p>:<TradingDisclosure title="有效期" meta={durationText}>
           <div className="trading-field-pair">
             <Field><FieldLabel htmlFor="plan-hours">入场有效期</FieldLabel><MobileSelect id="plan-hours" disabled={busy} label="挂单有效小时"
               value={hours} onChange={v => { deadlines.current.entry = undefined; editEntry(setHours, v); }} items={[...(deadlines.current.entry ? [{value:"saved", label:displayTime(deadlines.current.entry)}] : []), ...hoursOptions.map(v => ({ value: v, label: Number(v)>=24?Number(v)/24+" 天":v+" 小时" }))]} /></Field>
             <Field><FieldLabel htmlFor="plan-days">{days==="saved"?"管理截止":"入场截止后管理"}</FieldLabel><MobileSelect id="plan-days" placeholder="请重新选择" disabled={busy} label="管理有效天数"
               value={days} onChange={v => { deadlines.current.management = undefined; edit(setDays, v); }} items={[...(deadlines.current.management ? [{value:"saved", label:displayTime(deadlines.current.management)}] : []), ...dayOptions.map(v => ({ value: v, label: v + " 天" })),...(continuousAvailable || days==="until_flat"?[{value:"until_flat",label:"至全部平仓"}]:[])]} /></Field>
           </div>
-          </TradingDisclosure>
-          <TradingDisclosure title="执行限制" meta={capture||onClose?"追入 "+chase+" ATR · 点差等":"提交点差 · 风险上限"}>
+          </TradingDisclosure>}
+          <TradingDisclosure title="执行限制" meta={!touchMode&&(capture||onClose)?"追入 "+chase+" ATR · 点差等":"提交点差 · 风险上限"}>
             {stopRule&&<div className="trading-field-pair">
               {field("plan-min-stop","最小止损距离（可选）",pipInput??stopRule.minimum_distance??"",v=>{
                 if(pipInput!==undefined){
@@ -1229,7 +1274,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                   value={pipInput===undefined?"price":"pip"} onChange={unit=>setPipInput(unit==="pip"?shiftDecimal(stopRule.minimum_distance??"",pipPlaces):undefined)}/>
               </Field>}
             </div>}
-            {(capture||onClose)&&field("plan-chase","最大追入距离（ATR 倍数）",chase,setChase)}
+            {!touchMode&&(capture||onClose)&&field("plan-chase","最大追入距离（ATR 倍数）",chase,setChase)}
             {account.identity.currency === "CHF" && symbol !== "BTCUSD" && <p className="more-description">风险上限以 USD 填写，按券商 USDCHF Bid 换算。</p>}
             <div className="trading-field-pair">
               {field("plan-risk", "账户累计风险上限 USD", risk, setRisk)}
@@ -1239,7 +1284,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
               {(capture||onClose||!!scale||rules.length>0)&&field("plan-deviation", "最大成交偏离", deviation, setDeviation)}
             </div>
             <small className="entry-reference">{["EURUSD","USDCAD"].includes(symbol) ?
-              "点差 "+Number((Number(spread)*10000).toFixed(2))+" pip"+(capture||onClose?" · 市价偏离 "+Number((Number(deviation)*10000).toFixed(2))+" pip":"")+" · 输入价格差" : "按品种价格差填写"}
+              "点差 "+Number((Number(spread)*10000).toFixed(2))+" pip"+(!touchMode&&(capture||onClose)?" · 市价偏离 "+Number((Number(deviation)*10000).toFixed(2))+" pip":"")+" · 输入价格差" : "按品种价格差填写"}
               {!capture&&!onClose&&(opening?.status==="closed"&&!opening.reason?" · 审阅时选择开市策略":opening?.status==="closed"?" · 休市，按原价挂单，越价需核对":" · 挂单越价不自动转市价")}
               {offset&&!onClose&&" · 自建与券商报价差不得超过 "+deviation}</small>
           </TradingDisclosure>
@@ -1260,7 +1305,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
           </Button>}
           {!side ?
             <p className="more-description">请先选择持仓方向。</p> :
-            <ScaleInRules limits={{candle:account.candle_stop_v1,account:account.id,tick:instrument?.tick_size,version:instrument?.version??"",spread,deviation,loss,risk,lots}} source={signalSource} key={symbol + side + String(!!scale)} order={{ symbol, order_type: side, open_price: target, position: { initial_sl: effectiveSL } }}
+            <ScaleInRules limits={{touch:touchMode,candle:account.candle_stop_v1,account:account.id,tick:instrument?.tick_size,version:instrument?.version??"",spread,deviation,loss,risk,lots}} source={signalSource} key={symbol + side + String(!!scale)} order={{ symbol, order_type: side, open_price: target, position: { initial_sl: effectiveSL } }}
               disabled={busy} valueAtStart={scale} change={editScale} />}
         </PlanModule>
         <PlanRuleModule name="exit" rules={rules} change={editRules}

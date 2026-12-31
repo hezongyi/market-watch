@@ -91,9 +91,26 @@ no comment matching or automatic position replacement is implemented.
 The Python agent owns `agent.lock` for its lifetime (Windows byte lock / Linux flock).
 Only one agent may write a terminal's lease or command file. Before handoff it verifies the
 current ticket hash against the approved dispatch. The EA retains the highest generation in
-`generation.txt` and checks a27-field TSV including cumulative USD risk and explicit SL-clear
+`generation.txt` and checks a versioned TSV including cumulative USD risk and explicit SL-clear
 policy. Backend checks broker-confirmed initial protection, actual price/quantity and filled
 risk again. This source review and Linux synthetic testing do not establish MQL4 compatibility.
+
+### GTC pending orders
+
+EA 1.116 reports `pending_gtc_v1` and agent rolling-3 reports `file_pending_gtc_v1`.
+Enable new GTC orders only after both appear on a fresh snapshot for this account.
+Upgrade compatible readers first. Legacy timed orders, ticket operations and approved
+market orders retain their original wire formats.
+
+A GTC open or price-only modification uses 31 fields. The protocol name in field 0
+ends in `-gtc`. Fields 27–30 (zero-based) carry the original open time (`-` on
+open), pending type, literal `0` and `GTC`. Field 4 still limits the command lifetime.
+The EA checks the pending side and distances before submission. A pending ticket
+with zero broker expiration carries `gtc: true` in snapshots and receipts. Missing
+expiration alone does not establish GTC. Immediate fills use position facts and
+the originating command comment. An imposed expiry leaves the command unknown.
+Reconcile the actual ticket before further action. Never replay the command or
+disable the compatible reader while a GTC ticket or uncertain receipt remains.
 
 Linux background management uses `python -m alerts.runtime --profile trading`; enable
 `ALERTS_TRADING_RUNTIME_ENABLED=true` on API/notification monitors when deploying that service.

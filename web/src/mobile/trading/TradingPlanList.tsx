@@ -64,6 +64,7 @@ export default function TradingPlanList({
       const side = step?.intent.order_type?.split("_")[0];
       const frame = step?.condition?.capture?.timeframe ?? step?.condition?.signal?.timeframe;
       const revision = versionNote(p);
+      const progress=p.entry_progress??p.workflow?.touch_progress;
       return (
         <Button variant="ghost" key={p.id} className="trading-plan-row" onClick={() => open(p)}>
           <span className="plan-line">
@@ -79,6 +80,7 @@ export default function TradingPlanList({
             <span>{row.detail}</span>
             {row.at ? <time>{displayTime(row.at, true)}</time> : row.risk && <span>风险上限 ${row.risk}</span>}
           </span>
+          {progress&&<span className="plan-supplement">{p.workflow?.reconnecting||p.workflow?.freshness==="stale"?"上次核实 · ":""}已成 {progress.filled} 手 · 已挂 {progress.pending} 手 · 未派发 {progress.unsent} 手</span>}
           {revision && <span>{revision}</span>}
           {(row.volume || row.note) && (
             <span className="plan-supplement">{[row.volume, row.note].filter(Boolean).join(" · ")}</span>

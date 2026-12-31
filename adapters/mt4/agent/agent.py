@@ -109,8 +109,11 @@ def run(config):
                                 ws.send(json.dumps({"type": "receipt", "body": result}))
                                 continue
                         # Existing uncertain handoffs are queried, never rewritten.
-                        result = terminal.query(frame["command_id"]) or {
-                            "command_id": frame["command_id"], "state": "executing", "evidence": {}}
+                        # A file preflight rejection exists only in SQLite. A duplicate frame
+                        # must not turn that durable refusal back into an executing command.
+                        key = frame["command_id"]
+                        result = terminal.query(key) or journal.result(key) or {
+                            "command_id": key, "state": "executing", "evidence": {}}
                         journal.save_result(frame["command_id"], result)
                         ws.send(json.dumps({"type": "receipt", "body": result}))
                     elif frame["type"] == "m1_request" and recover_m1:

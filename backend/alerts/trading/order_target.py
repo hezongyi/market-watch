@@ -74,6 +74,8 @@ def logical_entry(db, revision, cmd):
     if not steps:
         return False
     first = steps[0]
+    if revision.spec.get("entry_policy") and cmd.payload.get("gtc"):
+        return True
     if not tracked_entry(first):
         return first["id"] == cmd.step_id
     current = entry_command(db, cmd.plan_id, cmd.version, first["id"])
@@ -93,7 +95,7 @@ def entry_cost(db,acct,revision,cmd):
     if policy:
         return policy
     first=revision.spec["steps"][0]
-    if tracked_entry(first):
+    if tracked_entry(first) or cmd.payload.get("gtc"):
         from .opening_policy import commission_rate
         return {"fee_per_lot":str(commission_rate(acct,cmd.payload["symbol"]))}
     return None
@@ -142,7 +144,8 @@ def budget_entry(acct, spec, step, payload, at, *, replacing=None):
 
     intent = step.intent
     rule = contract(acct, intent)
-    total, replaced = exposure(acct, {replacing["ticket"]} if replacing else set(), at)
+    tickets = replacing if isinstance(replacing, set) else {replacing["ticket"]} if replacing else set()
+    total, replaced = exposure(acct, tickets, at)
     total -= replaced
     available = min(Decimal(intent.max_loss_usd), Decimal(spec.max_account_risk_usd) - total)
     if spec.group_budget_usd:
@@ -157,7 +160,7 @@ def budget_entry(acct, spec, step, payload, at, *, replacing=None):
     if rolling:
         from .candle_stop import check_distance
         check_distance(dynamic, {**intent.model_dump(exclude_none=True), **payload}, rule)
-        if replacing and intent.sizing == "risk_budget_usd_v1" and (
+        if isinstance(replacing, dict) and intent.sizing == "risk_budget_usd_v1" and (
             Decimal(payload["price"]) == Decimal(replacing["open_price"])
             and Decimal(payload["sl"]) == Decimal(replacing["sl"])
         ):
@@ -174,7 +177,7 @@ def budget_entry(acct, spec, step, payload, at, *, replacing=None):
                 worst+=sign*Decimal(terms["max_deviation"])
             if fill_violation(spec.opening_policy,terms,worst):
                 fail("PROTECTION_DISTANCE","动态止损不满足开市最低收益风险比")
-    if (rolling or spec.opening_policy or dynamic or getattr(step,"capture_fixed_sl",None)) and step.module=="entry":
+    if (getattr(spec,"touch",False) or rolling or spec.opening_policy or dynamic or getattr(step,"capture_fixed_sl",None)) and step.module=="entry":
         from .opening_policy import commission_rate, fee_usd
         fee=fee_usd(acct,spec.opening_policy or {"fee_per_lot":commission_rate(acct,intent.symbol)},1,at)
         unit+=fee

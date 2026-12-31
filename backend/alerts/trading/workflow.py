@@ -335,7 +335,9 @@ def decisions(w, row, spec, prep, enabled):
     if not spec.get("split_entry"):
         if row.state != "paused_entries":
             offer("pause_risk")
-        if prep and not w["positions"] and not w["entry_cancelled"]:
+        if prep and not w["entry_cancelled"] and (
+            not w["positions"] or Decimal((w.get("touch_progress") or {}).get("pending", "0")) > 0
+        ):
             offer("cancel_entry")
     if (
         row.state != "approved"

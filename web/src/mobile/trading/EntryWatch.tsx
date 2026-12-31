@@ -80,8 +80,8 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
   const preview = entryPreview({...inputs,sl:step.initial_stop_v1 ? root?.sl ?? "" : inputs.sl},bars);
   const px = (value?:number|string)=>Number(value)>0 ? Number(value).toFixed(preview.digits) : "—";
   const quote = preview.quote;
-  const ask = side==="buy" && !market && !capture;
-  const currentPrice = Number(ask ? quote?.ask : quote?.bid);
+  const ask = side==="buy" && !market && (!capture || spec.entry_policy?.mode==="touch_v1");
+  const currentPrice = live ? Number(ask ? quote?.ask : quote?.bid) : NaN;
   const distance = Math.abs(currentPrice-entry)/distanceSize(symbol);
   const line = trend ? trendAt(bars,points,bars.length-1) : undefined;
   const nextLine = trend && last ? trendAt(bars,points,bars.length) : undefined;
@@ -102,6 +102,12 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
   return <div className="oms-overview entry-watch" aria-label="入场值守">
     <section className="hero watch-card" aria-label="计划状态">
       {header}
+      {spec.entry_policy?.mode==="touch_v1"&&<div className="watch-line">
+        <span>长期有效（GTC） · 成交后管理至全部平仓</span>
+        {plan.workflow?.touch_update?.evaluated_at&&<span>上次评估 {displayTime(plan.workflow.touch_update.evaluated_at,true)}</span>}
+        {plan.workflow?.touch_update?.overdue_since?<span>自 {displayTime(plan.workflow.touch_update.overdue_since,true)} 起等待更新，旧挂单仍可能成交</span>:
+          plan.workflow?.touch_update?.next_due_at&&<span>下一次换柱 {displayTime(plan.workflow.touch_update.next_due_at,true)}</span>}
+      </div>}
       {rolling&&plan.watch?.ticket&&<div className="watch-block">
         <strong>{plan.watch.cancelling?"正在撤单":plan.watch.reprice_id?"正在改价":"券商挂单"} · {plan.watch.ticket}</strong>
         {broker ? <div className="watch-line"><span>已挂 {px(broker.price)}</span>
