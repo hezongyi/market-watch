@@ -58,14 +58,18 @@ async function build() {
   const css = ["plan-overview", "plan-versions", "plan-full-page", "plan-holdings", "order-parts"]
     .map((n) => read(path.join(trading, n + ".css")))
     .join("\n");
+  const tradingStyles = read(path.join(trading, "trading.css"));
+  const modules = tradingStyles.match(/\.plan-editor-modules\s*\{[\s\S]+?(?=\.trading-linked-plans\s*\{)/)?.[0];
+  if (!modules) throw new Error("Check the plan editor module styles");
+  const editorStyles = modules + "\n" + read(path.join(trading, "plan-entry.css"));
   fs.writeFileSync(
     process.argv[2] || "/out/index.html",
     `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="referrer" content="no-referrer"><meta name="robots" content="noindex,nofollow">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
-<title>个人盯盘助手 · MW-v2.14.0-OMS-WATCH · R3</title><link rel="icon" href="data:,">
-<style>${read("preview.css")}\n${css}\n${read("parity.css")}</style><body><div id="root"></div><script>${bundle.replace(/<\/script/gi, "<\\/script")}</script><!--${[...licenses].join("\n").replaceAll("-->", "-- >")}--></body></html>`,
+<title>个人盯盘助手 · MW-v2.14.0-OMS-WATCH · R4</title><link rel="icon" href="data:,">
+<style>${read("preview.css")}\n${css}\n:where(.plan-body:has(.plan-entry-page)) {${editorStyles}}\n${read("parity.css")}</style><body><div id="root"></div><script>${bundle.replace(/<\/script/gi, "<\\/script")}</script><!--${[...licenses].join("\n").replaceAll("-->", "-- >")}--></body></html>`,
   );
 }
 build().catch((err) => {

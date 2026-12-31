@@ -102,7 +102,7 @@ export function snapshot(p) {
       intent: { action: "modify", sl_policy: "entry_break_even_v1" },
     });
   const spec = {
-    title: p.symbol + " · 趋势线" + (p.buy ? "做多" : "做空"),
+    title: p.name?.trim() || p.symbol + " · 趋势线" + (p.buy ? "做多" : "做空"),
     management_end: "until_flat",
     steps,
     idea:

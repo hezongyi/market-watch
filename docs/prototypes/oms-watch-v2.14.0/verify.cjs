@@ -120,7 +120,39 @@ const assert = require("node:assert/strict");
               await label("返回").click();
             }
             if (s === "edit") {
-              await ui(".link").first().click();
+              assert.deepEqual(await ui(".plan-rule-copy strong").allTextContents(), [
+                "入场",
+                "保护",
+                "加仓",
+                "平仓",
+              ]);
+              assert.ok(await ui('[data-module="add"] button').isDisabled());
+              await text("暂不开放");
+              for (const [name, control] of [
+                ["保护", "到价移至保本"],
+                ["平仓", "固定止盈"],
+              ]) {
+                await click(name);
+                await text(control);
+                assert.equal(await ui("[role=switch]").getAttribute("aria-checked"), "false");
+                await click(control);
+                await check("展开" + name);
+                if (width === 390 && !big)
+                  await shot((name === "保护" ? "protect" : "exit") + (light ? "-light" : ""));
+              }
+              await click("入场");
+              await check("入场");
+              await text("下单份数");
+              await text("Sell Stop");
+              assert.equal(await ui(".plan-editor-trigger[aria-expanded=true]").count(), 1);
+              await click("执行限制");
+              await text("最大提交点差");
+              await check("执行限制");
+              assert.doesNotMatch(
+                await ui(".plan-editor").innerText(),
+                /回撤捕捉|指定价格|ATR|允许有限追入|收盘确认|套用模板|添加加仓/,
+              );
+              await label("调整锚点").click();
               await check("chart");
               if (width === 390 && !big && !light) await shot("chart");
               await click("使用这条趋势线");
@@ -142,6 +174,7 @@ const assert = require("node:assert/strict");
     await label("新建计划").click();
     await text("15.48 USD");
     assert.equal(await ui("[role=switch][aria-checked=true]").count(), 0);
+    await click("入场");
     await label("总手数").fill("0.02");
     await text("实际 2 份");
     await text("5.16 USD");
@@ -150,8 +183,12 @@ const assert = require("node:assert/strict");
     await label("初始止损").fill("1.05");
     assert.ok(await ui(".primary").isDisabled());
     await label("初始止损").fill("1.06500");
+    await click("平仓");
     await click("固定止盈");
+    await click("保护");
     await click("到价移至保本");
+    await click("入场");
+    assert.equal(await label("总手数").inputValue(), "0.05");
     await ui(".link").first().click();
     await click("H4");
     await label("锚点1").selectOption("13");
@@ -302,6 +339,7 @@ const assert = require("node:assert/strict");
     await click("全部 6");
     assert.equal(await ui(".plan").count(), 6);
     await scene("edit");
+    await click("入场");
     await label("减少下单份数").click();
     await text("0.03 + 0.03");
     await label("增加下单份数").click();
@@ -323,6 +361,44 @@ const assert = require("node:assert/strict");
     await text("等待保本");
     await page.goto(base + "?scene=waiting");
     await text("已确认 3 票");
+    await page.goto(base + "?scene=edit&module=entry");
+    await text("下单份数");
+    await shot("entry");
+    await label("编辑计划名称").click();
+    await label("计划名称").fill("伦敦时段空单");
+    await click("完成");
+    await label("总手数").fill("0.04");
+    await click("保护");
+    await click("到价移至保本");
+    await label("保本触发价").fill("1.05800");
+    await click("保存草稿");
+    await text("草稿已保存至本页");
+    await label("返回").click();
+    assert.equal(await ui(".plan").count(), 5);
+    await text("继续编辑草稿");
+    await label("新建计划").click();
+    await text("0.06 手");
+    await label("返回").click();
+    await click("继续编辑草稿");
+    await text("伦敦时段空单");
+    await text("0.04 手");
+    await text("1.05800");
+    await click("审阅计划");
+    await text("1.05800");
+    await text("伦敦时段空单");
+    await label("返回").click();
+    await click("保护");
+    await label("保本触发价").fill("1.08");
+    await click("入场");
+    await text("请核对");
+    assert.ok(await ui(".primary").isDisabled());
+    await click("保护");
+    await label("保本触发价").fill("1.05800");
+    await click("审阅计划");
+    await click("模拟批准并启动");
+    await label("返回").click();
+    assert.equal(await ui(".draft-link").count(), 0);
+    await text("伦敦时段空单");
     assert.deepEqual(errors, []);
     console.log("Passed", count, "scene checks plus flow, ticket, chart and desktop checks");
   } finally {

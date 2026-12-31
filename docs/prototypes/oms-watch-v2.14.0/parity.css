@@ -283,3 +283,165 @@ html:has(.mobile-app.big) {
 .device > article.big {
   font-size: 22.5px;
 }
+/* Host only the original new-plan modules, leaving review and detail views alone. */
+[data-screen="edit"] .trading-full-header {
+  position: relative;
+  padding-right: 52px !important;
+}
+.edit-name {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.plan-editor {
+  --button: var(--brand);
+  overflow-wrap: anywhere;
+}
+.plan-editor #plan-symbol {
+  width: 100%;
+  min-width: 0;
+  background: var(--card);
+  text-align: left;
+}
+.plan-editor .plan-editor-module[data-module="add"] {
+  background: transparent;
+  border: 1px dashed var(--line);
+}
+.plan-editor [data-module="add"] .plan-editor-trigger {
+  opacity: 1;
+  color: var(--dim);
+}
+.plan-editor [data-module="add"] .plan-rule-copy {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.plan-editor [data-module="add"] .trading-entry-chevron {
+  display: none;
+}
+.plan-editor [data-module="add"] small {
+  margin: 0;
+  font-size: 0.85em;
+}
+.plan-editor .trading-entry-chevron {
+  color: var(--dim);
+}
+.plan-editor .plan-rule-copy small {
+  white-space: pre-line;
+}
+.plan-editor .entry-editor .seg {
+  margin: 10px 0 0;
+}
+.plan-editor .entry-editor .seg button {
+  padding-inline: 0;
+}
+.plan-editor .entry-prices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.plan-editor .entry-prices .pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.plan-editor .entry-prices input,
+.plan-editor .name-field input {
+  width: 100%;
+  min-width: 0;
+  text-align: start;
+}
+.plan-editor .entry-editor .oms-parts {
+  margin: 0;
+}
+.plan-editor .entry-editor .oms-parts [role="group"] {
+  grid-template-columns: minmax(0, 1fr) 42px 56px 42px;
+}
+.plan-editor .entry-editor .oms-parts input {
+  max-width: 100%;
+}
+.plan-editor .entry-editor .chart-action,
+.plan-editor .trading-history summary,
+.name-field,
+.draft-link {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--blue);
+}
+.plan-editor .entry-editor .chart-action {
+  justify-content: center;
+  padding-top: 6px;
+  font-size: 0.91em;
+}
+.plan-editor .entry-editor .entry-chart-meta {
+  color: var(--dim);
+}
+.plan-editor .trading-history {
+  border-top: 1px solid var(--line);
+  margin: 8px 0 -8px;
+}
+.plan-editor .trading-history summary {
+  flex-wrap: wrap;
+  color: var(--ink);
+}
+.plan-editor .trading-history summary small {
+  margin-left: auto;
+}
+.plan-editor .trading-history svg {
+  width: 16px;
+  height: 16px;
+  color: var(--dim);
+}
+.plan-editor .trading-history[open] summary svg {
+  transform: rotate(90deg);
+}
+.name-field {
+  margin-bottom: 12px;
+}
+.name-field button {
+  flex: none;
+  padding-inline: 8px;
+}
+.plan-editor .entry-name {
+  word-break: break-all;
+}
+.draft-link {
+  margin: 8px 0;
+}
+.draft-link b {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  max-width: 45%;
+}
+.big .plan-editor .plan-editor-scope {
+  grid-template-columns: 1fr;
+}
+.big .plan-editor #plan-symbol {
+  font-size: 1em;
+}
+.big .plan-editor .entry-editor .oms-parts [role="group"] {
+  grid-template-columns: 1fr 64px 1fr;
+}
+.big .plan-editor .entry-editor .oms-parts [role="group"] span {
+  grid-column: 1/-1;
+}
+.big .plan-editor .entry-prices {
+  grid-template-columns: 1fr;
+}
+.big .plan-editor .plan-editor-trigger .entry-method {
+  font-size: 0.74em;
+  max-width: 50%;
+}
+.plan-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--dim);
+  font-size: 0.91em;
+}

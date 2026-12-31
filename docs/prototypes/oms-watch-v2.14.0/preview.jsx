@@ -1,8 +1,14 @@
+import { PlanModule } from "../../../web/src/mobile/trading/PlanModules";
+import TradingDisclosure from "../../../web/src/mobile/trading/TradingDisclosure";
+import { ToggleGroup, ToggleGroupItem } from "../../../web/src/mobile/components/ui/toggle-group";
 import * as Shared from "./shared";
 import { useState, useLayoutEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
+  ArrowDownRight,
+  ArrowUpRight,
+  Pencil,
   Bell,
   CircleHelp,
   RefreshCw,
@@ -30,7 +36,7 @@ import {
 } from "lucide-react";
 import { splitLots } from "../../../web/src/mobile/trading/lotAllocation";
 
-const version = "MW-v2.14.0-OMS-WATCH · R3";
+const version = "MW-v2.14.0-OMS-WATCH · R4";
 const scenes = [
   ["list", "计划总览", Layers],
   ["edit", "新建计划", Plus],
@@ -385,6 +391,7 @@ function Plan({ p, stale, onClick }) {
           <ChevronRight size={15} />
         </span>
       </div>
+      {p.name?.trim() && <div className="plan-name">{p.name}</div>}
       <div className="row numbers">
         <span>
           {old && !f.stale ? "上次 · " : ""}
@@ -767,38 +774,174 @@ function Frames({ p, patch }) {
     </div>
   );
 }
-function Edit({ p, patch, open, edit, manage, bad }) {
+function Editor({ p, patch, open, bad, section, expand, rename, naming, saved }) {
+  const parts = sizes(p),
+    error = issue(p),
+    order = p.buy ? "Buy Stop" : "Sell Stop";
+  const riskSection = error.startsWith("保本") ? "protection" : error.startsWith("止盈") ? "exit" : "entry";
+  const panel = (name, summary) => ({
+    name,
+    summary: error && riskSection === name ? "请核对 · " + summary : summary,
+    open: section === name,
+    onToggle: (shown) => expand(shown ? name : ""),
+  });
   function instrument(buy, symbol) {
     const next = defaults(buy, symbol);
     patch({ ...next, lots: p.lots, parts: p.parts, profit: p.profit, protect: p.protect });
+    expand("entry");
   }
   return (
-    <>
-      {edit && <p className="callout">当前 v{p.revision} 继续值守。审阅并确认后才应用调整。</p>}
-      <section>
-        {edit ? (
-          <Heading p={p} />
-        ) : (
-          <div className="row">
-            <select aria-label="品种" value={p.symbol} onChange={(e) => instrument(p.buy, e.target.value)}>
-              <option>EURUSD</option>
-              <option>USDCAD</option>
-            </select>
-            <div className="seg">
-              {[true, false].map((b) => (
-                <button
-                  key={String(b)}
-                  aria-pressed={b === p.buy}
-                  onClick={() => {
-                    if (b !== p.buy) instrument(b, p.symbol);
-                  }}
-                >
-                  {b ? "做多" : "做空"}
-                </button>
-              ))}
-            </div>
+    <div className="plan-entry-page">
+      <div className="plan-editor">
+        <div className="plan-editor-scope">
+          <select
+            id="plan-symbol"
+            aria-label="品种"
+            value={p.symbol}
+            onChange={(e) => instrument(p.buy, e.target.value)}
+          >
+            <option>EURUSD</option>
+            <option>USDCAD</option>
+          </select>
+          <ToggleGroup
+            className="entry-segment entry-side"
+            aria-label="持仓方向"
+            value={[p.buy ? "buy" : "sell"]}
+            onValueChange={(v) => {
+              if (v.length && (v[0] === "buy") !== p.buy) instrument(v[0] === "buy", p.symbol);
+            }}
+          >
+            <ToggleGroupItem value="buy">
+              <ArrowUpRight size={16} />
+              做多
+            </ToggleGroupItem>
+            <ToggleGroupItem value="sell">
+              <ArrowDownRight size={16} />
+              做空
+            </ToggleGroupItem>
+          </ToggleGroup>
+        </div>
+        {naming ? (
+          <div className="name-field">
+            <input
+              autoFocus
+              aria-label="计划名称"
+              maxLength={120}
+              placeholder="选填，留空自动命名"
+              value={p.name ?? ""}
+              onChange={(e) => patch({ name: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) rename(false);
+              }}
+            />
+            <button className="blue" onClick={() => rename(false)}>
+              完成
+            </button>
           </div>
+        ) : (
+          p.name?.trim() && (
+            <button className="entry-name" onClick={() => rename(true)}>
+              {p.name}
+            </button>
+          )
         )}
+        <div className="plan-editor-modules">
+          <PlanModule
+            {...panel(
+              "entry",
+              p.frame +
+                " 趋势线 · " +
+                order +
+                " · " +
+                price(target(p)) +
+                "\n" +
+                (parts.length ? p.lots + " 手 / " + parts.length + " 份" : "请核对手数与份数") +
+                " · 初始止损 " +
+                (p.sl || "待填"),
+            )}
+            badge="趋势线触价挂单"
+          >
+            <div className="entry-editor">
+              <Frames p={p} patch={patch} />
+              <button className="entry-chart link" onClick={open} aria-label="调整锚点">
+                <span className="entry-chart-meta">
+                  {side(p)} {price(quote(p))}
+                  <strong>
+                    {order} · {price(target(p))}
+                  </strong>
+                </span>
+                <Chart p={p} />
+                <span className="chart-action">
+                  <Waypoints size={15} />
+                  调整锚点
+                  <ChevronRight size={15} />
+                </span>
+              </button>
+              <div className="entry-prices">
+                <Input label="初始止损" value={p.sl} set={(sl) => patch({ sl })} />
+                <Input label="总手数" value={p.lots} set={(lots) => patch({ lots })} />
+              </div>
+              <Shared.OrderParts
+                value={p.parts}
+                change={(parts) => patch({ parts })}
+                total={p.lots}
+                rule={{ lot_min: "0.01", lot_step: "0.01", lot_max: "100" }}
+              />
+              <TradingDisclosure title="执行限制" meta="风险上限 · 点差">
+                <p>
+                  示例单步风险上限 30 USD，账户上限 50 USD。最大提交点差 {cad(p) ? "3.5" : "3"}{" "}
+                  pip。换柱复核，不追市价。
+                </p>
+                <p>切换品种或方向会重置示例价格，请重新核对趋势线和止损。</p>
+              </TradingDisclosure>
+            </div>
+          </PlanModule>
+          <PlanModule
+            {...panel(
+              "protection",
+              p.protect
+                ? (p.buy ? "Bid ≥ " : "Ask ≤ ") + (p.be || "待填") + " · 逐票移至保本"
+                : "仅初始止损 · 不自动移动",
+            )}
+            badge="可选"
+          >
+            <Toggle label="到价移至保本" on={p.protect} toggle={() => patch({ protect: !p.protect })} />
+            {p.protect && <Input label="保本触发价" value={p.be} set={(be) => patch({ be })} />}
+            <p>
+              {p.protect
+                ? (p.buy ? "Bid 上升" : "Ask 下降") + "至触发价后，逐票移至各自开仓价，不含费用。"
+                : "每票挂单均附初始止损。可在成交后再添加保本。"}
+            </p>
+          </PlanModule>
+          <PlanModule name="add" open={false} disabled summary="暂不开放" onToggle={() => {}} />
+          <PlanModule
+            {...panel("exit", p.profit ? "券商止盈 " + (p.tp || "待填") + " · 各票全部余仓" : "未设置止盈")}
+            badge="可选"
+          >
+            <Toggle label="固定止盈" on={p.profit} toggle={() => patch({ profit: !p.profit })} />
+            {p.profit && <Input label="券商止盈价" value={p.tp} set={(tp) => patch({ tp })} />}
+            <p>
+              {p.profit ? "挂单附带止盈，到价平掉本票全部余仓。" : "可保留止损并手动平仓，或设置固定券商止盈。"}
+            </p>
+          </PlanModule>
+        </div>
+        <p>长期有效（GTC） · 成交后持续管理至全部平仓</p>
+        <Notify bad={bad} />
+        {saved && (
+          <p role="status" className="green">
+            草稿已保存至本页，刷新后清除
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+function Edit({ p, patch, open, manage, bad }) {
+  return (
+    <>
+      <p className="callout">当前 v{p.revision} 继续值守。审阅并确认后才应用调整。</p>
+      <section>
+        <Heading p={p} />
         {!manage ? (
           <>
             <Frames p={p} patch={patch} />
@@ -816,24 +959,11 @@ function Edit({ p, patch, open, edit, manage, bad }) {
         ) : (
           <Pair k="实际入场价">{price(target(p))}</Pair>
         )}
-        {!edit && <p className="sub">演示切换品种或方向时重置示例价格，请重新核对。</p>}
       </section>
       <section>
-        {edit ? (
-          <Pair k={manage ? "本次在管" : "已定总量"}>
-            {p.lots} 手 · {p.parts} 票
-          </Pair>
-        ) : (
-          <>
-            <Input label="总手数" value={p.lots} set={(lots) => patch({ lots })} />
-            <Shared.OrderParts
-              value={p.parts}
-              change={(parts) => patch({ parts })}
-              total={p.lots}
-              rule={{ lot_min: "0.01", lot_step: "0.01", lot_max: "100" }}
-            />
-          </>
-        )}
+        <Pair k={manage ? "本次在管" : "已定总量"}>
+          {p.lots} 手 · {p.parts} 票
+        </Pair>
         {p.locked ? (
           <Pair k="已保本">保留现有止损</Pair>
         ) : (
@@ -866,6 +996,7 @@ function Review({ p, edit, manage, bad, previous }) {
     <>
       <section>
         <Heading p={p} />
+        {p.name?.trim() && <p>{p.name}</p>}
         <p>模拟账户 · {edit ? "调整至 v" + (p.revision + 1) + " · 原版仍生效" : "趋势线突破 · 长期挂单"}</p>
         {edit && (
           <details open>
@@ -1092,6 +1223,12 @@ function demos(p) {
   );
 }
 function App() {
+  const [section, expand] = useState(
+      params.get("scene") === "edit" && params.get("module") === "entry" ? "entry" : "",
+    ),
+    [naming, rename] = useState(false),
+    [saved, save] = useState(null);
+
   const [origin, from] = useState("timeline"),
     [event, selectEvent] = useState(""),
     [ticket, selectTicket] = useState(null),
@@ -1131,14 +1268,18 @@ function App() {
     ["已结束", ended],
   ];
   const patch = (values) => set({ ...draft, ...values });
-  function create() {
+  function create(resume = false) {
     editing(false);
-    set(model);
+    expand("");
+    rename(false);
+    set(resume ? saved : model);
     positions.current.clear();
     pos.current = pane.current.scrollTop;
     go("edit");
   }
   function navigate(s) {
+    expand("");
+    rename(false);
     filterTo("全部");
     if (s === "list") {
       go("list");
@@ -1178,6 +1319,7 @@ function App() {
     if (!edit) {
       filterTo("全部");
       positions.current.clear();
+      if (draft.localDraft) save(null);
       const p = fixture("sending", draft);
       setRows([p, ...rows]);
       pick(0);
@@ -1278,6 +1420,11 @@ function App() {
   };
   const build = ["edit", "review", "chart"].includes(screen);
 
+  const openChart = () => {
+    temp(draft);
+    which(0);
+    go("chart");
+  };
   const tools = (
     <div className="tools">
       <button aria-label="切换主题" onClick={() => theme(!light)}>
@@ -1293,6 +1440,9 @@ function App() {
           if (list) pane.current.scrollTop = 0;
           filterTo("全部");
           setRows(samples);
+          save(null);
+          expand("");
+          rename(false);
           setBad(false);
           pick(0);
           editing(false);
@@ -1332,7 +1482,7 @@ function App() {
       <div className="device">
         <div className="bar">
           <label>
-            预览 · v2.14.0 R3 <ChevronDown size={15} />
+            预览 · v2.14.0 R4 <ChevronDown size={15} />
             <select aria-label="预览场景" value={current} onChange={(e) => navigate(e.target.value)}>
               {scenes.map(([s, label]) => (
                 <option key={s} value={s}>
@@ -1358,7 +1508,7 @@ function App() {
                       <i /> MT4 模拟　USD　{offline ? "正在重连" : "示例快照 · UTC+8"}
                     </div>
                   </div>
-                  <button aria-label="新建计划" disabled={offline} onClick={create}>
+                  <button aria-label="新建计划" disabled={offline} onClick={() => create()}>
                     <Plus size={22} />
                   </button>
                 </header>
@@ -1377,6 +1527,13 @@ function App() {
                       <Bell size={16} />
                       外部通知不可用。站内仍记录事件，手机可能收不到告警。
                     </div>
+                  )}
+                  {saved && (
+                    <button className="pair draft-link" disabled={offline} onClick={() => create(true)}>
+                      <span>继续编辑草稿</span>
+                      <b>{saved.name?.trim() || saved.symbol + " · " + saved.frame}</b>
+                      <ChevronRight size={16} />
+                    </button>
                   )}
                   {groups.map(([name, filter]) => {
                     const all = rows.filter(filter);
@@ -1434,6 +1591,18 @@ function App() {
                 subtitle={
                   <>
                     MT4 模拟 · USD
+                    {screen === "edit" && !edit && (
+                      <button
+                        className="edit-name"
+                        aria-label="编辑计划名称"
+                        onClick={() => {
+                          rename(!naming);
+                          document.querySelector(".trading-plan-scroll").scrollTop = 0;
+                        }}
+                      >
+                        <Pencil size={18} />
+                      </button>
+                    )}
                     {(!build || edit) &&
                       " · " +
                         (f.open.length ? "持仓管理" : ended(active) ? "已结束" : "趋势线挂单") +
@@ -1444,20 +1613,22 @@ function App() {
                 manage={hasManage ? () => go("more") : undefined}
               >
                 <div className="plan-body">
-                  {screen === "edit" && (
-                    <Edit
-                      p={draft}
-                      edit={edit}
-                      manage={manage}
-                      bad={bad}
-                      patch={patch}
-                      open={() => {
-                        temp(draft);
-                        which(0);
-                        go("chart");
-                      }}
-                    />
-                  )}
+                  {screen === "edit" &&
+                    (edit ? (
+                      <Edit p={draft} manage={manage} bad={bad} patch={patch} open={openChart} />
+                    ) : (
+                      <Editor
+                        p={draft}
+                        patch={patch}
+                        bad={bad}
+                        open={openChart}
+                        section={section}
+                        expand={expand}
+                        naming={naming}
+                        rename={rename}
+                        saved={saved === draft}
+                      />
+                    ))}
                   {screen === "chart" && (
                     <section>
                       <Heading p={line} />
@@ -1599,16 +1770,30 @@ function App() {
                     <b>{usd(estimate(draft))}</b>
                   </div>
                 )}
-                <button
-                  className="primary"
-                  disabled={!!error}
-                  onClick={() => {
-                    go("review");
-                  }}
-                >
-                  {edit ? "审阅调整" : "审阅计划"}
-                  <ArrowRight size={18} />
-                </button>
+                <div className={edit ? "" : "actions"}>
+                  {!edit && (
+                    <button
+                      disabled={saved === draft}
+                      onClick={() => {
+                        const item = { ...draft, localDraft: true };
+                        set(item);
+                        save(item);
+                      }}
+                    >
+                      {saved === draft ? "已保存" : "保存草稿"}
+                    </button>
+                  )}
+                  <button
+                    className="primary"
+                    disabled={!!error}
+                    onClick={() => {
+                      go("review");
+                    }}
+                  >
+                    {edit ? "审阅调整" : "审阅计划"}
+                    {edit && <ArrowRight size={18} />}
+                  </button>
+                </div>
               </footer>
             )}
             {screen === "chart" && (
