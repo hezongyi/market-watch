@@ -186,18 +186,6 @@
   border: none;
   padding: 10px 14px;
 }
-.account {
-  font-size: 0.68em;
-  font-weight: 450;
-  color: var(--dim);
-  margin: 3px 0 0 4px;
-}
-.list-title {
-  font-size: 1.05em;
-  font-weight: 650;
-  border-bottom: 1px solid var(--line);
-  padding: 6px 3px 10px;
-}
 .scroll {
   padding-inline: 16px;
 }
@@ -349,8 +337,7 @@ html:has(.mobile-app.big) {
   padding: 0;
   border: 0;
 }
-.plan-editor .entry-prices input,
-.plan-editor .name-field input {
+.plan-editor .entry-prices input {
   width: 100%;
   min-width: 0;
   text-align: start;
@@ -366,7 +353,6 @@ html:has(.mobile-app.big) {
 }
 .plan-editor .entry-editor .chart-action,
 .plan-editor .trading-history summary,
-.name-field,
 .draft-link {
   display: flex;
   align-items: center;
@@ -399,13 +385,6 @@ html:has(.mobile-app.big) {
 }
 .plan-editor .trading-history[open] summary svg {
   transform: rotate(90deg);
-}
-.name-field {
-  margin-bottom: 12px;
-}
-.name-field button {
-  flex: none;
-  padding-inline: 8px;
 }
 .plan-editor .entry-name {
   word-break: break-all;
@@ -558,4 +537,107 @@ html:has(.mobile-app.big) {
 }
 .plan .avgs {
   line-height: 1.32;
+}
+
+/* Standalone host for the existing account label, menu rows and plan replay. */
+.device > article > header .trading-account-trigger {
+  min-width: 0;
+  width: auto;
+  flex: 1;
+  justify-content: start;
+  padding: 0 4px;
+}
+.trading-account-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.trading-account-trigger .trading-account-broker {
+  font-size: 1.25em;
+}
+.trading-account-login {
+  font-size: 0.78em;
+}
+.trading-account-tags [data-slot="badge"] {
+  font-size: 0.72em;
+}
+.trade-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--line);
+  padding-inline: 10px;
+}
+.trade-tabs button {
+  flex: 1;
+  min-height: 44px;
+  color: var(--dim);
+  font-size: 0.94em;
+}
+.trade-tabs [aria-current] {
+  color: var(--blue);
+  border-bottom: 2px solid var(--blue);
+  font-weight: 650;
+}
+.action-sheet {
+  position: fixed;
+  margin: 0;
+  inset: auto;
+  padding: 14px 16px max(22px, env(safe-area-inset-bottom));
+  border: 1px solid var(--line);
+  border-radius: 20px 20px 0 0;
+  color: var(--ink);
+  background: var(--bg);
+  overflow: auto;
+  max-width: 100vw;
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+.action-sheet[open] {
+  display: grid;
+  gap: 12px;
+}
+.action-sheet::backdrop {
+  background: #0007;
+}
+.action-sheet .row button {
+  width: 44px;
+  height: 44px;
+  color: var(--muted);
+}
+.action-sheet input {
+  text-align: start;
+  background: var(--card);
+  min-width: 0;
+  width: 100%;
+  padding: 12px;
+  border-radius: 12px;
+}
+.action-sheet .primary {
+  background: var(--brand);
+  color: white;
+  border-radius: 12px;
+  min-height: 48px;
+}
+.action-sheet p {
+  font-size: 0.94em;
+  color: var(--dim);
+}
+.action-sheet .trading-entry-row + .trading-entry-row {
+  border-top: 1px solid var(--line);
+}
+.action-sheet .trading-entry-copy strong {
+  font-size: 1.04em;
+}
+.action-sheet .trading-entry-copy small {
+  font-size: 0.86em;
+}
+.risk-actions :is(strong, .trading-entry-glyph) {
+  color: var(--red);
+}
+.plan-sheet .oms-overview .plan-replay button.plan-history-order {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.plan-replay .replay-summary {
+  background: var(--surface);
 }

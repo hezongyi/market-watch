@@ -1,5 +1,8 @@
 // Adapt a synthetic preview snapshot to existing read-only mobile component props.
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
+export { AccountIdentity } from "../../../web/src/mobile/trading/AccountIdentity";
+export { EntryGroup, EntryRow } from "../../../web/src/mobile/trading/EntryRows";
+import PlanReplay from "../../../web/src/mobile/trading/PlanReplay";
 import PlanFullPage from "../../../web/src/mobile/trading/PlanFullPage";
 import PlanVersions from "../../../web/src/mobile/trading/PlanVersions";
 import PlanWatchTimeline, { PlanEventDetail } from "../../../web/src/mobile/trading/PlanWatchTimeline";
@@ -186,6 +189,39 @@ export function Holdings({ p, show }) {
       currency="USD"
       disabled
       openOrder={(o) => show(o.index)}
+    />
+  );
+}
+
+// Only the fixed closed example has a complete fee and exit fixture.
+export function Replay({ p, show }) {
+  const closed = p.tickets.filter((t) => t.state === "closed");
+  const rows = closed.map((t) => ({
+    id: String(t.no),
+    ticket: String(70400 + t.no),
+    index: t.no,
+    symbol: p.symbol,
+    lots: t.lot,
+    ended: t.receipt?.ended,
+    close_price: t.receipt?.price,
+    net_complete: !!t.receipt,
+    net: t.receipt?.net,
+  }));
+  const complete = rows.length > 0 && rows.every((o) => o.net_complete);
+  return (
+    <PlanReplay
+      currency="USD"
+      select={(o) => show(o.index)}
+      plan={{
+        plan_id: "demo",
+        orders: rows,
+        order_count: rows.length,
+        traded: !!rows.length,
+        net_complete: complete,
+        net: complete
+          ? (rows.reduce((c, o) => c + Math.round(Number(o.net) * 100), 0) / 100).toFixed(2)
+          : undefined,
+      }}
     />
   );
 }

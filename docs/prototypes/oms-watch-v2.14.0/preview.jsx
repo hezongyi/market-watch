@@ -7,6 +7,10 @@ import { useState, useLayoutEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
+  X,
+  UserRoundCheck,
+  SquarePen,
+  CircleMinus,
   ArrowDownRight,
   ArrowUpRight,
   Pencil,
@@ -37,7 +41,7 @@ import {
 } from "lucide-react";
 import { splitLots } from "../../../web/src/mobile/trading/lotAllocation";
 
-const version = "MW-v2.14.0-OMS-WATCH · R5";
+const version = "MW-v2.14.0-OMS-WATCH · R6";
 const scenes = [
   ["list", "计划总览", Layers],
   ["edit", "新建计划", Plus],
@@ -220,7 +224,11 @@ function fixture(stage, p = { ...model, protect: true }) {
   if (stage === "offline") return record(q, stage, "账户连接中断，开始自动重连", 604);
   if (stage === "unknown") return record(q, stage, "保本修改已派发，未收到回执", 610);
   if (["safe", "closed"].includes(stage)) q = protect(q, 610);
-  if (stage === "closed") q = close(q, "手动平仓", 688);
+  if (stage === "closed") {
+    q = close(q, "手动平仓", 688);
+    // Example EURUSD short, 0.02 lots per ticket, $6 gross less $0.16 fees.
+    q.tickets = q.tickets.map((t) => ({ ...t, receipt: { price: "1.05950", ended: "11:28", net: "5.84" } }));
+  }
   return q;
 }
 function protect(p, at) {
@@ -290,7 +298,9 @@ function prices(rows) {
     entry: average(rows, "entry"),
     sl: missing.length ? "缺止损" : average(rows, "sl"),
     tp: average(targets, "tp"),
-    gap: missing.length ? missing.length + "/" + rows.length + " 票无止损 · " + volume(missing) + " 手" : null,
+    gap: missing.length
+      ? missing.length + "/" + rows.length + " 票无止损 · " + volume(missing) + " 手"
+      : null,
     coverage:
       targets.length && targets.length < rows.length
         ? "止盈覆盖 " + volume(targets) + " / " + volume(rows) + " 手"
@@ -445,20 +455,22 @@ function Heading({ p }) {
 }
 function Chart({ p, choose, live = false, large = false }) {
   const frame = { H1: 1, H4: 4, D1: 24 }[p.frame] * 3600000;
-  const bars = [28, 40, 35, 22, 10, 21, 31, 34, 50, 40, 28, 19, 11, 19, 28, 33, 40, 30, 35, 42].map((h, i) => {
-    const step = (p.buy ? -1 : 1) * 0.00003,
-      start = point(p, i),
-      other = start + (h + 12) * step;
-    const at = Date.UTC(2026, 11, 31, p.frame === "H1" ? 2 : 0) - (20 - i) * frame;
-    return {
-      start: at,
-      end: at + frame,
-      low: price(Math.min(start, other)),
-      high: price(Math.max(start, other)),
-      open: price(start + h * step),
-      close: price(start + (h + (i % 3 ? 9 : -8)) * step),
-    };
-  });
+  const bars = [28, 40, 35, 22, 10, 21, 31, 34, 50, 40, 28, 19, 11, 19, 28, 33, 40, 30, 35, 42].map(
+    (h, i) => {
+      const step = (p.buy ? -1 : 1) * 0.00003,
+        start = point(p, i),
+        other = start + (h + 12) * step;
+      const at = Date.UTC(2026, 11, 31, p.frame === "H1" ? 2 : 0) - (20 - i) * frame;
+      return {
+        start: at,
+        end: at + frame,
+        low: price(Math.min(start, other)),
+        high: price(Math.max(start, other)),
+        open: price(start + h * step),
+        close: price(start + (h + (i % 3 ? 9 : -8)) * step),
+      };
+    },
+  );
   const orders = live ? facts(p).orders : null;
   const pending = orders?.actual ? { entry: orders.actual } : null;
   const points = p.anchors.map((i) => ({ start: bars[i].start, price: price(point(p, i)) }));
@@ -651,7 +663,12 @@ function Rules({ p, f, go, old }) {
     </>
   );
 }
-function Classic({ p, bad, stale, go }) {
+function triggerDistance(p, actual) {
+  const gap = p.buy ? actual - quote(p) : quote(p) - actual;
+  if (!Number.isFinite(gap) || !(actual > 0)) return "待核实";
+  return gap <= 0 ? "报价已触及 · 待核实回执" : (gap * 10000).toFixed(1) + " pip";
+}
+function Classic({ p, bad, stale, go, showExit }) {
   const f = facts(p),
     old = stale && !ended(p),
     warn = f.warn || old;
@@ -757,12 +774,17 @@ function Classic({ p, bad, stale, go }) {
               {!f.orders.actual
                 ? "各票挂价及距离 ›"
                 : f.wait
-                  ? "距触发 " + (Math.abs(f.orders.actual - quote(p)) * 10000).toFixed(1) + " pip"
+                  ? "距触发 " + triggerDistance(p, f.orders.actual)
                   : "目标 " + price(target(p)) + " · 原挂 " + f.entry}
             </span>
           </button>
         )}
-        {ended(p) && <p>{f.next}</p>}
+        {ended(p) && (
+          <>
+            <p>{f.next}</p>
+            <Shared.Replay p={p} show={showExit} />
+          </>
+        )}
         {f.s === "missed" && (
           <section className="group">
             <h3>为什么没有成交</h3>
@@ -774,7 +796,9 @@ function Classic({ p, bad, stale, go }) {
             </p>
           </section>
         )}
-        {f.s === "checking" && <p>最新已核实至 08:00 · 正在补齐 09:00 收盘数据。未挂单，恢复后自动复核。</p>}
+        {f.s === "checking" && (
+          <p>EURUSD H1 最新核实至 08:00，正在补齐 09:00 收盘数据。尚未挂单，后台自动复核，无需操作。</p>
+        )}
         {f.unknown && <p>指令 #DEMO-07。请核对原票的实际止损，其他保护继续。</p>}
         {f.partial && <p>余单继续核对，不补挂、不自动撤销。后到票独立接管。</p>}
         {!ended(p) && <Rules p={p} f={f} old={old} go={go} />}
@@ -797,14 +821,14 @@ function Inspect({ p }) {
           <Pair k="挂单均价（仅汇总）">{f.entry}</Pair>
           {f.pending.map((t) => (
             <Pair key={t.no} k={"#" + (70400 + t.no) + " · " + t.lot + " 手"}>
-              {price(t.entry)} · 距触发 {(Math.abs(t.entry - quote(p)) * 10000).toFixed(1)} pip
+              {price(t.entry)} · 距触发 {triggerDistance(p, t.entry)}
             </Pair>
           ))}
         </>
       ) : (
         <>
           <Pair k="券商实际挂单价">{f.entry}</Pair>
-          <Pair k="距实际挂单触发">{(Math.abs(f.orders.actual - quote(p)) * 10000).toFixed(1)} pip</Pair>
+          <Pair k="距实际挂单触发">{triggerDistance(p, f.orders.actual)}</Pair>
         </>
       )}
       <Pair k="上次 / 下次复核">
@@ -853,10 +877,16 @@ function Health({ offline, bad, checking, attention, unconfirmed }) {
       {show && (
         <>
           <Pair k="账户桥接">{offline ? "正在重连" : "在线"}</Pair>
-          <Pair k="执行进程">正常 · 3 秒前</Pair>
+          <Pair k="执行进程">巡检完成 · 3 秒前</Pair>
           <Pair k="行情">{checking ? "EURUSD H1 待补齐" : offline ? "券商报价过期" : "更新正常"}</Pair>
           <Pair k="订单核对">
-            {offline ? "待重连后核实" : attention ? "存在待核对项" : unconfirmed ? "存在在途指令" : "快照完整"}
+            {offline
+              ? "待重连后核实"
+              : attention
+                ? "存在待核对项"
+                : unconfirmed
+                  ? "存在在途指令"
+                  : "快照完整"}
           </Pair>
           <Notify bad={bad} />
           <p>UTC+8 · 示例时钟。通道正常仅表示可用，不能证明手机已收到通知。</p>
@@ -904,7 +934,7 @@ function Frames({ p, patch }) {
     </div>
   );
 }
-function Editor({ p, patch, open, bad, section, expand, rename, naming, saved }) {
+function Editor({ p, patch, open, bad, section, expand, rename, saved }) {
   const parts = sizes(p),
     error = issue(p),
     order = p.buy ? "Buy Stop" : "Sell Stop";
@@ -951,29 +981,10 @@ function Editor({ p, patch, open, bad, section, expand, rename, naming, saved })
             </ToggleGroupItem>
           </ToggleGroup>
         </div>
-        {naming ? (
-          <div className="name-field">
-            <input
-              autoFocus
-              aria-label="计划名称"
-              maxLength={120}
-              placeholder="选填，留空自动命名"
-              value={p.name ?? ""}
-              onChange={(e) => patch({ name: e.target.value })}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) rename(false);
-              }}
-            />
-            <button className="blue" onClick={() => rename(false)}>
-              完成
-            </button>
-          </div>
-        ) : (
-          p.name?.trim() && (
-            <button className="entry-name" onClick={() => rename(true)}>
-              {p.name}
-            </button>
-          )
+        {p.name?.trim() && (
+          <button className="entry-name" onClick={() => rename(true)}>
+            {p.name}
+          </button>
         )}
         <div className="plan-editor-modules">
           <PlanModule
@@ -1051,7 +1062,9 @@ function Editor({ p, patch, open, bad, section, expand, rename, naming, saved })
             <Toggle label="固定止盈" on={p.profit} toggle={() => patch({ profit: !p.profit })} />
             {p.profit && <Input label="券商止盈价" value={p.tp} set={(tp) => patch({ tp })} />}
             <p>
-              {p.profit ? "挂单附带止盈，到价平掉本票全部余仓。" : "可保留止损并手动平仓，或设置固定券商止盈。"}
+              {p.profit
+                ? "挂单附带止盈，到价平掉本票全部余仓。"
+                : "可保留止损并手动平仓，或设置固定券商止盈。"}
             </p>
           </PlanModule>
         </div>
@@ -1215,13 +1228,19 @@ function Tickets({ p, stale, selected, show }) {
       {native && <Shared.Holdings p={p} show={show} />}
       {p.tickets
         .filter((t) => (selected ? t.no === selected : !native || t.state !== "open"))
+        .sort((a, b) => Number(b.state === "pending") - Number(a.state === "pending"))
         .map((t) => (
           <section key={t.no}>
+            {!selected && t === f.pending[0] && (
+              <h3>
+                活动挂单 · {f.pending.length} 票 · {volume(f.pending)} 手
+              </h3>
+            )}
             <div className="row">
               <b>
                 示例票{" "}
-                {t.state === "unsent" || t.state === "refused" ? "第 " + t.no + " 份" : "#" + (70400 + t.no)} ·{" "}
-                {t.lot} 手
+                {t.state === "unsent" || t.state === "refused" ? "第 " + t.no + " 份" : "#" + (70400 + t.no)}{" "}
+                · {t.lot} 手
               </b>
               <span className="blue">
                 {stale ? "上次 · " : ""}
@@ -1254,6 +1273,13 @@ function Tickets({ p, stale, selected, show }) {
                 {!t.safe && t.state === "open" && t.protect && !f.unknown && !stale && (
                   <p>本票独立等待保本条件 · {t.be}</p>
                 )}
+              </>
+            )}
+            {t.state === "closed" && (
+              <>
+                <Pair k="入场价">{price(t.entry)}</Pair>
+                <Pair k="平仓价">{t.receipt?.price ?? "待核对"}</Pair>
+                <Pair k="已实现净盈亏">{t.receipt ? usd(Number(t.receipt.net)) : "净额待核对"}</Pair>
               </>
             )}
             {t.state === "refused" && <p>券商拒绝 · 挂单距离不足</p>}
@@ -1373,7 +1399,73 @@ function demos(p) {
     }[p.stage] ?? []
   );
 }
+// A native modal keeps focus and Escape local to this offline device.
+function Sheet({ title, close, children }) {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const fit = () => {
+      const box = el.parentElement.getBoundingClientRect();
+      el.style.left = box.left + "px";
+      const bottom =
+        el.closest(".device").querySelector(".simulator")?.getBoundingClientRect().bottom ?? box.bottom;
+      el.style.bottom = window.innerHeight - bottom + "px";
+      el.style.width = box.width + "px";
+      el.style.maxHeight = box.height * 0.95 + "px";
+    };
+    fit();
+    el.showModal();
+    el.querySelector("input")?.focus();
+    window.addEventListener("resize", fit);
+    return () => {
+      window.removeEventListener("resize", fit);
+      el.close();
+    };
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      className="action-sheet"
+      aria-label={title}
+      onCancel={(e) => {
+        e.preventDefault();
+        close();
+      }}
+      onClick={(e) => {
+        if (e.target === ref.current) {
+          const rect = e.currentTarget.getBoundingClientRect();
+          if (
+            e.clientY < rect.top ||
+            e.clientY > rect.bottom ||
+            e.clientX < rect.left ||
+            e.clientX > rect.right
+          )
+            close();
+        }
+      }}
+    >
+      <div className="row">
+        <strong>{title}</strong>
+        <button aria-label="关闭" onClick={close}>
+          <X size={20} />
+        </button>
+      </div>
+      {children}
+    </dialog>
+  );
+}
+const exampleAccount = {
+  identity: { environment: "demo", broker: "模拟账户", login: "预览账户", currency: "USD" },
+};
 function App() {
+  const [sheet, showSheet] = useState("");
+  const [orderOrigin, returnTo] = useState("tickets");
+  function showOrder(id, origin) {
+    selectTicket(id);
+    returnTo(origin);
+    go("order");
+  }
+
   const [section, expand] = useState(
       params.get("scene") === "edit" && params.get("module") === "entry" ? "entry" : "",
     ),
@@ -1418,8 +1510,14 @@ function App() {
     ["正在值守", (p) => !processing(p) && !ended(p)],
     ["已结束", ended],
   ];
-  const patch = (values) => set({ ...draft, ...values });
+  const [dirty, markDirty] = useState(false);
+  const patch = (values) => {
+    markDirty(true);
+    set({ ...draft, ...values });
+  };
   function create(resume = false) {
+    showSheet("");
+    markDirty(false);
     editing(false);
     expand("");
     rename(false);
@@ -1429,6 +1527,7 @@ function App() {
     go("edit");
   }
   function navigate(s) {
+    markDirty(false);
     expand("");
     rename(false);
     filterTo("全部");
@@ -1451,6 +1550,8 @@ function App() {
     go(p.stage);
   }
   function begin() {
+    markDirty(false);
+    showSheet("");
     const held = f.open.length > 0,
       t = f.open[0];
     editing(true);
@@ -1529,13 +1630,13 @@ function App() {
         review: "edit",
         chart: "edit",
         tickets: active.stage,
-        order: "tickets",
+        order: orderOrigin,
         event: origin,
         versions: active.stage,
         timeline: active.stage,
         inspect: active.stage,
-        more: active.stage,
-        confirm: "more",
+
+        confirm: active.stage,
         edit: edit ? active.stage : "list",
       }[screen] ?? "list",
     );
@@ -1551,7 +1652,7 @@ function App() {
         versions: "交易思路与版本",
         timeline: "过程记录",
         inspect: "查看趋势线",
-        more: "更多操作",
+
         confirm: "确认操作",
       }[screen] ?? "计划详情");
   const controls = offline
@@ -1593,6 +1694,7 @@ function App() {
           filterTo("全部");
           setRows(samples);
           save(null);
+          markDirty(false);
           expand("");
           rename(false);
           setBad(false);
@@ -1634,7 +1736,7 @@ function App() {
       <div className="device">
         <div className="bar">
           <label>
-            预览 · v2.14.0 R5 <ChevronDown size={15} />
+            预览 · v2.14.0 R6 <ChevronDown size={15} />
             <select aria-label="预览场景" value={current} onChange={(e) => navigate(e.target.value)}>
               {scenes.map(([s, label]) => (
                 <option key={s} value={s}>
@@ -1654,18 +1756,40 @@ function App() {
             {list ? (
               <>
                 <header>
-                  <div className="title">
-                    模拟账户
-                    <div className={"account " + (offline ? "stale" : "")}>
-                      <i /> MT4 模拟　USD　{offline ? "正在重连" : "示例快照 · UTC+8"}
-                    </div>
-                  </div>
-                  <button aria-label="新建计划" disabled={offline} onClick={() => create()}>
+                  <button
+                    className="trading-account-trigger"
+                    aria-label="查看模拟账户"
+                    onClick={() => showSheet("account")}
+                  >
+                    <Shared.AccountIdentity
+                      account={exampleAccount}
+                      picker
+                      permission
+                      connection={{
+                        state: offline ? "disconnected" : "connected",
+                        label: offline ? "MT4 已断开" : "MT4 已连接",
+                      }}
+                    />
+                  </button>
+                  <button aria-label="计划状态说明" onClick={() => showSheet("help")}>
+                    <CircleHelp size={20} />
+                  </button>
+                  <button aria-label="新建计划" disabled={offline} onClick={() => showSheet("create")}>
                     <Plus size={22} />
                   </button>
                 </header>
+                <div className="trade-tabs" aria-label="交易视图">
+                  {["概览", "计划", "订单", "历史"].map((name) => (
+                    <button
+                      key={name}
+                      aria-current={name === "计划" ? "page" : undefined}
+                      onClick={() => (name === "计划" ? (pane.current.scrollTop = 0) : showSheet(name))}
+                    >
+                      {name}
+                    </button>
+                  ))}
+                </div>
                 <div ref={pane} className="scroll">
-                  <div className="list-title">交易计划</div>
                   <Health
                     key={screen}
                     offline={offline}
@@ -1739,7 +1863,7 @@ function App() {
                 title={detail ? <Heading p={active} /> : title}
                 positions={positions.current}
                 screen={screen}
-                back={back}
+                back={() => (screen === "edit" && dirty ? showSheet("discard") : back())}
                 subtitle={
                   <>
                     MT4 模拟 · USD
@@ -1748,8 +1872,7 @@ function App() {
                         className="edit-name"
                         aria-label="编辑计划名称"
                         onClick={() => {
-                          rename(!naming);
-                          document.querySelector(".trading-plan-scroll").scrollTop = 0;
+                          rename(true);
                         }}
                       >
                         <Pencil size={18} />
@@ -1762,7 +1885,7 @@ function App() {
                         active.revision}
                   </>
                 }
-                manage={hasManage ? () => go("more") : undefined}
+                manage={hasManage ? () => showSheet("more") : undefined}
               >
                 <div className="plan-body">
                   {screen === "edit" &&
@@ -1776,7 +1899,6 @@ function App() {
                         open={openChart}
                         section={section}
                         expand={expand}
-                        naming={naming}
                         rename={rename}
                         saved={saved === draft}
                       />
@@ -1838,7 +1960,15 @@ function App() {
                   {screen === "review" && (
                     <Review previous={active} p={draft} edit={edit} manage={manage} bad={bad} />
                   )}
-                  {detail && <Classic p={active} go={go} bad={bad} stale={offline} />}
+                  {detail && (
+                    <Classic
+                      p={active}
+                      go={go}
+                      bad={bad}
+                      stale={offline}
+                      showExit={(id) => showOrder(id, active.stage)}
+                    />
+                  )}
                   {screen === "inspect" && <Inspect p={active} />}
                   {["timeline", "versions", "event"].includes(screen) && (
                     <Shared.HistoryPage
@@ -1857,36 +1987,8 @@ function App() {
                       p={active}
                       stale={offline}
                       selected={screen === "order" ? ticket : null}
-                      show={(id) => {
-                        selectTicket(id);
-                        go("order");
-                      }}
+                      show={(id) => showOrder(id, "tickets")}
                     />
-                  )}
-                  {screen === "more" && (
-                    <section>
-                      <Heading p={active} />
-                      <p>{f.qty}</p>
-                      {canEdit && (
-                        <button className="pair" onClick={begin}>
-                          {f.open.length ? "调整保护" : "调整计划"}
-                          <ChevronRight size={16} />
-                        </button>
-                      )}
-                      {controls.map((key) => (
-                        <button
-                          className="pair red"
-                          key={key}
-                          onClick={() => {
-                            ask(key);
-                            go("confirm");
-                          }}
-                        >
-                          {actionText[key]}
-                          <ChevronRight size={16} />
-                        </button>
-                      ))}
-                    </section>
                   )}
                   {screen === "confirm" && (
                     <section>
@@ -1910,6 +2012,128 @@ function App() {
                 </div>
               </Shared.Page>
             )}
+            {sheet === "discard" && (
+              <Sheet title="放弃未保存的修改？" close={() => showSheet("")}>
+                <button className="primary" onClick={() => showSheet("")}>
+                  继续编辑
+                </button>
+                <button
+                  className="red"
+                  onClick={() => {
+                    markDirty(false);
+                    showSheet("");
+                    back();
+                  }}
+                >
+                  放弃修改
+                </button>
+              </Sheet>
+            )}
+            {sheet === "create" && (
+              <Sheet title="新建交易计划" close={() => showSheet("")}>
+                <Shared.EntryGroup>
+                  <Shared.EntryRow
+                    icon={Plus}
+                    title="新建计划"
+                    hint="趋势线触价挂单，可设置保本和止盈"
+                    onClick={() => create()}
+                  />
+                  <Shared.EntryRow
+                    icon={Layers}
+                    title="已有持仓"
+                    hint="选择未托管持仓，交给新计划或已有计划"
+                    onClick={() => showSheet("handoff")}
+                  />
+                </Shared.EntryGroup>
+              </Sheet>
+            )}
+            {sheet === "handoff" && (
+              <Sheet title="已有持仓" close={() => showSheet("")}>
+                <p>示例账户的持仓均已托管，没有可接管的持仓。</p>
+                <button className="blue" onClick={() => showSheet("create")}>
+                  返回新建菜单
+                </button>
+              </Sheet>
+            )}
+            {sheet === "account" && (
+              <Sheet title="模拟账户" close={() => showSheet("")}>
+                <Pair k="账户连接">{offline ? "MT4 已断开" : "MT4 已连接"}</Pair>
+                <p>预览只提供一个虚构的 USD 账户。连接、许可和订单均为示例，未接入交易账户。</p>
+              </Sheet>
+            )}
+            {sheet === "help" && (
+              <Sheet title="计划状态说明" close={() => showSheet("")}>
+                <p>需要处理 · 存在缺失止损、回执未知等需要本人核对的情况。</p>
+                <p>正在值守 · 后台继续管理，等待行情或重连时也会显示原因。</p>
+                <p>已结束 · 订单已核清，无余仓、余单或未决指令。</p>
+              </Sheet>
+            )}
+            {["概览", "订单", "历史"].includes(sheet) && (
+              <Sheet title={sheet} close={() => showSheet("")}>
+                <p>本次只预览交易页的「计划」分栏。「{sheet}」沿用当前页面。</p>
+              </Sheet>
+            )}
+            {naming && (
+              <Sheet title="计划名称" close={() => rename(false)}>
+                <input
+                  aria-label="计划名称"
+                  maxLength={120}
+                  placeholder="选填，留空自动命名"
+                  value={draft.name ?? ""}
+                  onChange={(e) => patch({ name: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing) rename(false);
+                  }}
+                />
+                <button className="primary" onClick={() => rename(false)}>
+                  完成
+                </button>
+              </Sheet>
+            )}
+            {sheet === "more" && (
+              <Sheet title="计划管理" close={() => showSheet("")}>
+                <p>
+                  {active.symbol} · v{active.revision} · {f.qty}
+                </p>
+                <Shared.EntryGroup>
+                  {active.tickets.length > 0 && (
+                    <Shared.EntryRow
+                      icon={UserRoundCheck}
+                      title={f.open.length ? "管理持仓" : "逐票核对"}
+                      onClick={() => {
+                        showSheet("");
+                        go("tickets");
+                      }}
+                    />
+                  )}
+                  {canEdit && (
+                    <Shared.EntryRow
+                      icon={SquarePen}
+                      title={f.open.length ? "调整保护" : "调整计划"}
+                      hint={f.partial ? "只调整当前持仓，余单按原规则执行" : undefined}
+                      onClick={begin}
+                    />
+                  )}
+                </Shared.EntryGroup>
+                <div className="risk-actions">
+                  <Shared.EntryGroup>
+                    {controls.map((key) => (
+                      <Shared.EntryRow
+                        key={key}
+                        icon={CircleMinus}
+                        title={actionText[key]}
+                        hint={key === "manual" ? "只平当前持仓" : "撤销确认前仍可能成交"}
+                        onClick={() => {
+                          showSheet("");
+                          ask(key);
+                          go("confirm");
+                        }}
+                      />
+                    ))}
+                  </Shared.EntryGroup>
+                </div>
+              </Sheet>
+            )}
             {screen === "edit" && (
               <footer>
                 {error ? (
@@ -1930,6 +2154,7 @@ function App() {
                         const item = { ...draft, localDraft: true };
                         set(item);
                         save(item);
+                        markDirty(false);
                       }}
                     >
                       {saved === draft ? "已保存" : "保存草稿"}
@@ -1953,6 +2178,7 @@ function App() {
                 <button
                   className="primary"
                   onClick={() => {
+                    if (line !== draft) markDirty(true);
                     set(line);
                     back();
                   }}
@@ -1970,7 +2196,14 @@ function App() {
             )}
             {screen === "confirm" && (
               <footer className="demo">
-                <button onClick={back}>返回</button>
+                <button
+                  onClick={() => {
+                    back();
+                    showSheet("more");
+                  }}
+                >
+                  返回
+                </button>
                 <button className="red" onClick={() => update(advance(active, action))}>
                   模拟确认{actionText[action]}
                 </button>

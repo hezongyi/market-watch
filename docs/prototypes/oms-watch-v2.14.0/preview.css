@@ -102,7 +102,6 @@ nav button,
 .pair,
 .scroll .group,
 .scroll .group span,
-.account,
 .hint,
 .status,
 .device > article > header,
@@ -217,25 +216,6 @@ nav button:hover,
   padding: 6px 12px;
   border-bottom: 1px solid var(--line);
   gap: 5px;
-}
-.title {
-  font-weight: 650;
-  font-size: 1.22em;
-  flex: 1;
-}
-.device > article > header .title:first-child {
-  padding-left: 6px;
-}
-.account {
-  gap: 7px;
-  font-size: 0.87em;
-}
-.account i {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--green);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--green) 16%, transparent);
 }
 .scroll {
   overflow-y: auto;
@@ -531,16 +511,6 @@ h3 {
   section.rows {
     padding: 0 12px;
   }
-  .big .title {
-    font-size: 1em;
-  }
-  .big .account {
-    font-size: 0.75em;
-  }
-}
-.account.stale i {
-  background: var(--amber);
-  box-shadow: none;
 }
 section.health {
   padding: 0 12px;

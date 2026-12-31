@@ -32,9 +32,16 @@ const assert = require("node:assert/strict");
     const label = (t) => page.locator(".device > article").getByLabel(t, { exact: true });
     const text = async (t) => assert.ok((await page.locator(".device > article").innerText()).includes(t), t);
     const check = async (name) => {
+      // The lamp draws an animated halo. Measure the enclosing heading for overflow.
       const overflow = await page.evaluate(() =>
         [...document.querySelectorAll("body,main,article,article *")]
-          .filter((el) => el.clientWidth && el.scrollWidth > el.clientWidth + 1 && el.tagName !== "INPUT")
+          .filter(
+            (el) =>
+              el.clientWidth &&
+              el.scrollWidth > el.clientWidth + 1 &&
+              el.tagName !== "INPUT" &&
+              !el.matches(".trading-connection-lamp"),
+          )
           .map((el) => [el.tagName, el.className, el.scrollWidth, el.clientWidth]),
       );
       assert.deepEqual(overflow, [], name + " " + JSON.stringify(overflow));
@@ -43,6 +50,10 @@ const assert = require("node:assert/strict");
       await click("过程记录");
       for (const fact of facts) await text(fact);
       await label("返回").click();
+    };
+    const startNew = async () => {
+      await label("新建计划").click();
+      await click("新建计划");
     };
     const checkClosedTickets = async () => {
       await click("查看订单");
@@ -111,6 +122,28 @@ const assert = require("node:assert/strict");
             if (summaries[s]) assert.deepEqual(await values(), summaries[s], s);
             if (s === "list") assert.deepEqual(await values(ui(".plan").nth(2)), summaries.weighted);
             if (width === 390 && !big) await shot(s + (light ? "-light" : ""));
+            if (s === "list") {
+              await text("MT4 模拟");
+              await label("新建计划").click();
+              await text("已有持仓");
+              assert.equal(await ui(".trading-entry-row").count(), 2);
+              await check("新建菜单");
+              if (width === 390 && !big && !light) await shot("create");
+              await click("已有持仓");
+              await text("没有可接管的持仓");
+              await click("返回新建菜单");
+              await label("关闭").click();
+              assert.equal(await ui(".plan").count(), 5);
+            }
+            if (s === "closed") {
+              await text("已实现净盈亏");
+              await text("17.52");
+              await ui(".plan-history-order").first().click();
+              await text("1.05950");
+              await check("平仓记录");
+              await label("返回").click();
+              await text("已实现净盈亏");
+            }
             if (["weighted", "missing", "coverage", "staggered", "partial"].includes(s)) {
               await ui(".totals").click();
               await check(s + "逐票");
@@ -156,12 +189,21 @@ const assert = require("node:assert/strict");
               await click("保护");
             }
             if (s === "waiting") {
+              await label("计划管理").click();
+              await check("计划管理抽屉");
+              if (width === 390 && !big && !light) await shot("more");
+              await label("关闭").click();
               await click("查看趋势线");
               await text("券商实际挂单价");
               await check("趋势线");
               await label("返回").click();
             }
             if (s === "edit") {
+              await label("编辑计划名称").click();
+              await check("名称抽屉");
+              if (width === 390 && !big && !light) await shot("name");
+              await page.keyboard.press("Escape");
+              assert.equal(await ui("dialog[open]").count(), 0);
               assert.deepEqual(await ui(".plan-rule-copy strong").allTextContents(), [
                 "入场",
                 "保护",
@@ -213,7 +255,7 @@ const assert = require("node:assert/strict");
     await text("账户桥接");
     await text("快照完整");
     await text("通道正常");
-    await label("新建计划").click();
+    await startNew();
     await text("15.48 USD");
     assert.equal(await ui("[role=switch][aria-checked=true]").count(), 0);
     await click("入场");
@@ -361,7 +403,7 @@ const assert = require("node:assert/strict");
     assert.equal(await ui(".plan").getByText("待重新核实").count(), 6);
     assert.ok(await label("新建计划").isDisabled());
     await scene("notice");
-    await label("新建计划").click();
+    await startNew();
     await click("审阅计划");
     await text("外部通知不可用");
     await click("模拟批准并启动");
@@ -409,7 +451,7 @@ const assert = require("node:assert/strict");
     await text("下单份数");
     await shot("entry");
     await label("编辑计划名称").click();
-    await label("计划名称").fill("伦敦时段空单");
+    await page.getByRole("textbox", { name: "计划名称", exact: true }).fill("伦敦时段空单");
     await click("完成");
     await label("总手数").fill("0.04");
     await click("保护");
@@ -420,9 +462,15 @@ const assert = require("node:assert/strict");
     await label("返回").click();
     assert.equal(await ui(".plan").count(), 5);
     await text("继续编辑草稿");
-    await label("新建计划").click();
+    await startNew();
     await text("0.06 手");
+    await click("入场");
+    await label("总手数").fill("0.03");
     await label("返回").click();
+    await click("继续编辑");
+    assert.equal(await label("总手数").inputValue(), "0.03");
+    await label("返回").click();
+    await click("放弃修改");
     await click("继续编辑草稿");
     await text("伦敦时段空单");
     await text("0.04 手");
