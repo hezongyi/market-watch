@@ -1,6 +1,7 @@
 """Bounded Demo computation. Never owns an account lock or submits a trade."""
 
 import logging
+import time
 
 from sqlalchemy import select
 
@@ -151,9 +152,16 @@ def release(db, queue, at):
 
 def advance(revision_id, frame, at):
     errors = []
-    if composite_aggregates.aggregate_tick(revision_id, frame, on_error=errors.append):
+    # Replay ordered history in bounded slices, yielding to other dependencies.
+    deadline = time.monotonic() + 0.5
+    for _ in range(16):
+        if not composite_aggregates.aggregate_tick(revision_id, frame, on_error=errors.append):
+            break
         if errors:
             raise RuntimeError(errors[0])
+        if time.monotonic() >= deadline:
+            return "aggregate"
+    else:
         return "aggregate"
     with transaction() as db:
         task = db.get(CompositeAggregateTask, (revision_id, frame))
@@ -191,6 +199,7 @@ def advance(revision_id, frame, at):
 def run(stop, wake):
     last = None
     review = cleanup = 0
+    busy = 0
     with dedicated_connection():
         while not stop.is_set():
             delay = 1
@@ -212,7 +221,10 @@ def run(stop, wake):
                     last = next((key for key in queue if last is None or key > last), queue[0])
                     phase = advance(*last[1:], now_ms())
                     if phase in ("aggregate", "indicator"):
-                        delay = 0.1
+                        busy = len(queue)
+                    if busy:
+                        busy -= 1
+                        delay = 0.05
                 runtime_health.progress(watermark={"dependencies": len(queue), "phase": phase})
             except runtime_health.RuntimeOwnershipLost:
                 raise
