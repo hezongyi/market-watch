@@ -377,7 +377,7 @@ def scan(db, acct, at):
         if gap:
             gaps[pid] = gap
         elif (old_gap := previous.get(pid)) and old_gap["version"] == version and (
-            (old_gap["reason"] in RECOVERABLE or old_gap["reason"] in {"PENDING_ENTRY", "BROKER_ACTION_BLOCKED"}) and w["group"] in ("watching", "ended")
+            (old_gap["reason"] in RECOVERABLE or old_gap["reason"] in {"PENDING_ENTRY", "BROKER_ACTION_BLOCKED", "CAPTURE_EVIDENCE_GAP"}) and w["group"] in ("watching", "ended")
         ):
             recovered[pid] = old_gap
         if touch and gap and gap["reason"] in RECOVERABLE:

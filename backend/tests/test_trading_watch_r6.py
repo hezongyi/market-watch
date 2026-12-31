@@ -72,6 +72,22 @@ def test_verified_stops_after_quote_gap(database, account_id, broker):
             return workflow.read(db, acct)[0]["workflow"]
         assert view()["phase"] == "fixed_stop"
         assert len(view()["watch_orders"]) == 3
+        from alerts.storage import Preference, now_ms
+        from alerts.trading import workflow_issues
+
+        pid = draft["id"]
+        inspected = db.get(Preference, f"supervision:{pid}:1").value["last_evaluated_at"]
+        gap = dict(version=1, id="gap", reason="CAPTURE_EVIDENCE_GAP", since=inspected-10000)
+        db.merge(Preference(key="oms.watch_gaps."+acct.id, value={pid: gap}))
+        db.flush()
+        assert view()["phase"] == "gap_review"
+        stored = db.get(Preference, "oms.watch_gaps."+acct.id)
+        stored.value = {pid: dict(gap, recovered_at=inspected-1)}
+        db.flush()
+        assert view()["phase"] == "fixed_stop"
+        workflow_issues.scan(db, acct, now_ms())
+        db.flush()
+        assert pid not in stored.value
         assert row.evidence["reason"] == "CAPTURE_EVIDENCE_GAP"
         row.evidence = dict(row.evidence, reason="TICKET_CONFLICT")
         db.flush()

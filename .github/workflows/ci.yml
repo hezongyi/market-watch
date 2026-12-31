@@ -356,6 +356,7 @@ jobs:
         run: |
           node tests/mobile-plan-presentation.cjs
           timeout 4m env MOBILE_PLAN_GROUPS=1 node tests/mobile-trading.browser.cjs
+          timeout 4m env MOBILE_WATCH_R6=1 node tests/mobile-trading.browser.cjs
           timeout 4m env MOBILE_CONNECTION_ONLY=1 node tests/mobile-trading.browser.cjs
           timeout 4m env MOBILE_PLAN_STATUS=1 node tests/mobile-trading.browser.cjs
 

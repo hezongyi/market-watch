@@ -797,6 +797,7 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
         if cancelled:
             results[pid] = "user_cancelled"
         classification = facts[pid]
+        complete_fill_verified = False
         reliable = bool(fresh and snap.get("ea_online") and snap.get("broker_online")
                         and not snap.get("errors") and len(orders) == len(snap.get("orders", [])))
         # A historical gap cannot invalidate a subsequently verified complete fill.
@@ -807,11 +808,13 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
             if (evidence.get("reason") == "CAPTURE_EVIDENCE_GAP"
                     and evidence.get("status") == "needs_review"
                     and progress["triggered"] and statuses == {"position"}
+                    and Decimal(progress["filled"]) == Decimal(progress["planned"])
                     and not progress.get("awaiting_snapshot")
                     and len(parts) == len(owned_tickets) == progress["parts"]
                     and {part.get("ticket") for part in parts} == owned_tickets
                     and not any(state in ACTIVE or state in {"unknown", "rejected", "failed"} for state in states)
                     and touch_stops(db, acct, p, current, positions, orders)):
+                complete_fill_verified = True
                 classification = {**classification, first: dict(evidence, status=None)}
         group, phase, action = classify(
             visible, spec, states, classification.values(), positions, pending, conflict,
@@ -901,6 +904,10 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
                 and pid not in prior_assignments and not interruption_reason and fresh and gap.get("recovered_at")
                 and (data.get("last_evaluated_at") or 0) > gap["recovered_at"]
                 and confirmed_prior_protection(db, acct, p, spec, current, facts[pid], positions, orders, gap["since"])):
+            gap = None
+        if (complete_fill_verified and gap and gap["reason"] == "CAPTURE_EVIDENCE_GAP"
+                and phase in {"fixed_stop", "managed"} and not interruption_reason
+                and gap.get("recovered_at") and (data.get("last_evaluated_at") or 0) > gap["recovered_at"]):
             gap = None
         if gap and gap["reason"] not in RECOVERABLE and group in ("watching", "ended"):
             group, phase, action = "processing", "gap_review", "track"

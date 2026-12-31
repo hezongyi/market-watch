@@ -85,6 +85,19 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
   const actual=plan.workflow?.watch_orders?.filter(o=>o.status==="pending")??[];
   const price=actual.length===1&&plan.workflow?.watch_reliable?Number(actual[0].open_price):NaN;
   const distance = (rolling?(ask?price-currentPrice:currentPrice-price):Math.abs(currentPrice-entry))/distanceSize(symbol);
+  const wf=plan.workflow;
+  const unknown=wf?.in_flight?.length||wf?.phase==="unknown"||Number(wf?.touch_progress?.unknown)>0;
+  const rejected=wf?.phase==="rejected"||Number(wf?.touch_progress?.rejected)>0;
+  const checked=live&&wf?.watch_reliable&&wf.watch_verified_at&&Date.now()-wf.watch_verified_at<15000;
+  const crossed=actual.some(o=>ask?currentPrice>=Number(o.open_price):currentPrice<=Number(o.open_price));
+  const reason=wf?.interruption||evidence?.input_waiting||wf?.reason_code;
+  const explanation=unknown?"有指令待确认，请先查原指令和券商票据，勿重复提交。":
+    rejected?"券商拒绝了入场，请在执行记录核对原因和剩余份额。":
+    !checked?"快照或归属待核实，暂不能确认当时是否挂出。":
+    !actual.length?"当前未核实到活动挂单。请核对上次评估、挂单距离和撤换记录。":
+    !Number.isFinite(currentPrice)?"触发侧报价已过期，无法据此判断穿线。":
+    crossed?"当前报价已触及至少一票挂价，成交回执待核对。":
+    "当前触发侧报价尚未到实挂价。历史是否触价需核对当时逐笔报价。";
   const line = trend ? trendAt(bars,points,bars.length-1) : undefined;
   const nextLine = trend && last ? trendAt(bars,points,bars.length) : undefined;
   const supervision = plan.supervision;
@@ -152,6 +165,16 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
       {!waiting && atr?.message && <p role="status">{atr.message}</p>}
       {waiting && <p role="status">{evidence.input_reason || reasons[waiting] || "等待行情核验"}</p>}
       {evidence?.skipped_close && <p>{displayTime(evidence.skipped_close,true)} 未执行 · {evidence.skipped_reason}</p>}
+      {account.watch_v1&&rolling&&<details className="watch-checks">
+        <summary>为什么没有成交</summary>
+        <p>{explanation}</p>
+        {reason&&reasons[reason]&&<p>{reasons[reason]}</p>}
+        <p>{frame} · {ask?"买入看 Ask":"卖出看 Bid"} · 图表穿线不代表券商已成交，不补追。</p>
+        {points.map((p,i)=><p key={i}>锚点 {i+1} · {displayTime(p.start,true)} · {px(p.price)}</p>)}
+        <p>最近投影 {px(wf?.touch_update?.target?.price)} · {wf?.touch_update?.evaluated_at?displayTime(wf.touch_update.evaluated_at,true):"评估时段待核实"}</p>
+        <p>{checked?"实挂":"上次快照"} · {actual.map(o=>"#"+o.ticket+" "+px(o.open_price)).join("、")||"无已确认票据"}</p>
+        <p>当前 Bid {px(live&&fresh(quote,Date.now())?quote?.bid:undefined)} · Ask {px(live&&fresh(quote,Date.now())?quote?.ask:undefined)}</p>
+      </details>}
       <details className="watch-checks">
         <summary><span>{live?"值守检查":"上次记录"}</span>
           <span>{timing ? title+" "+displayLocalTime(timing) : supervision?.last_checked_at ? "最近检查 "+displayLocalTime(supervision.last_checked_at) : ""}</span><ChevronRight size={16}/></summary>
