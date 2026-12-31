@@ -84,12 +84,13 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
   const currentPrice = live && fresh(quote,Date.now()) ? Number(ask ? quote?.ask : quote?.bid) : NaN;
   const actual=plan.workflow?.watch_orders?.filter(o=>o.status==="pending")??[];
   const price=actual.length===1&&plan.workflow?.watch_reliable?Number(actual[0].open_price):NaN;
-  const distance = (rolling?(ask?price-currentPrice:currentPrice-price):Math.abs(currentPrice-entry))/distanceSize(symbol);
+  const directionSign=(ask?1:-1)*(order.order_type?.endsWith("_limit")?-1:1);
+  const distance = (rolling?directionSign*(price-currentPrice):Math.abs(currentPrice-entry))/distanceSize(symbol);
   const wf=plan.workflow;
   const unknown=wf?.in_flight?.length||wf?.phase==="unknown"||Number(wf?.touch_progress?.unknown)>0;
   const rejected=wf?.phase==="rejected"||Number(wf?.touch_progress?.rejected)>0;
   const checked=live&&wf?.watch_reliable&&wf.watch_verified_at&&Date.now()-wf.watch_verified_at<15000;
-  const crossed=actual.some(o=>ask?currentPrice>=Number(o.open_price):currentPrice<=Number(o.open_price));
+  const crossed=actual.some(o=>directionSign*(Number(o.open_price)-currentPrice)<=0);
   const reason=wf?.interruption||evidence?.input_waiting||wf?.reason_code;
   const explanation=unknown?"有指令待确认，请先查原指令和券商票据，勿重复提交。":
     rejected?"券商拒绝了入场，请在执行记录核对原因和剩余份额。":
@@ -165,7 +166,7 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
       {!waiting && atr?.message && <p role="status">{atr.message}</p>}
       {waiting && <p role="status">{evidence.input_reason || reasons[waiting] || "等待行情核验"}</p>}
       {evidence?.skipped_close && <p>{displayTime(evidence.skipped_close,true)} 未执行 · {evidence.skipped_reason}</p>}
-      {account.watch_v1&&rolling&&<details className="watch-checks">
+      {account.watch_v1&&rolling&&order.order_type?.endsWith("_stop")&&<details className="watch-checks">
         <summary>为什么没有成交</summary>
         <p>{explanation}</p>
         {reason&&reasons[reason]&&<p>{reasons[reason]}</p>}
