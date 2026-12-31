@@ -1,3 +1,4 @@
+import { decimalUnits, fixedUnits } from "../../../web/src/mobile/decimalMath";
 import { PlanModule } from "../../../web/src/mobile/trading/PlanModules";
 import TradingDisclosure from "../../../web/src/mobile/trading/TradingDisclosure";
 import { ToggleGroup, ToggleGroupItem } from "../../../web/src/mobile/components/ui/toggle-group";
@@ -36,7 +37,7 @@ import {
 } from "lucide-react";
 import { splitLots } from "../../../web/src/mobile/trading/lotAllocation";
 
-const version = "MW-v2.14.0-OMS-WATCH · R4";
+const version = "MW-v2.14.0-OMS-WATCH · R5";
 const scenes = [
   ["list", "计划总览", Layers],
   ["edit", "新建计划", Plus],
@@ -46,6 +47,10 @@ const scenes = [
   ["rolling", "挂单改价中", RefreshCw],
   ["partial", "部分成交", Waypoints],
   ["refused", "拒单与未发", TriangleAlert],
+  ["weighted", "多票均价", Layers],
+  ["coverage", "部分止盈", ShieldCheck],
+  ["missing", "缺少止损", TriangleAlert],
+  ["staggered", "挂单异价", Waypoints],
   ["held", "持仓保护", ShieldCheck],
   ["safe", "已移至保本", Check],
   ["offline", "账户断线", WifiOff],
@@ -109,6 +114,10 @@ function issue(p) {
   return "";
 }
 const titleOf = {
+  weighted: "分层保护",
+  coverage: "部分设止盈",
+  missing: "缺少止损",
+  staggered: "分票改价中",
   checking: "等待行情核验",
   sending: "待券商确认",
   waiting: "等待突破",
@@ -144,6 +153,27 @@ const rowsFor = (p, state) =>
     tp: p.profit ? p.tp : null,
   }));
 function fixture(stage, p = { ...model, protect: true }) {
+  // Existing broker snapshots exercise aggregation without adding a layering option to new plans.
+  if (["weighted", "coverage", "missing", "staggered"].includes(stage)) {
+    const pending = stage === "staggered";
+    const base = fixture(pending ? "waiting" : "held", { ...model, lots: "0.10" });
+    const tickets = base.tickets.map((t, i) => ({
+      ...t,
+      lot: ["0.03", "0.03", "0.04"][i],
+      entry: pending ? [1.0627, 1.0625, 1.0625][i] : [1.0625, 1.0624, 1.0623][i],
+      sl: stage === "missing" && i === 1 ? null : !pending && !i ? "1.06250" : "1.06500",
+      safe: !pending && !i,
+      tp: pending || (stage === "coverage" && i === 2) ? null : ["1.06000", "1.05900", "1.05800"][i],
+    }));
+    const msg = {
+      weighted: "逐票核实分层止损和止盈",
+      coverage: "两票已设止盈，第三票未设",
+      missing: "第二票缺少止损，请核对",
+      staggered: "两票已改价，第一票仍按原价挂出",
+    }[stage];
+    const events = base.events.filter((e) => !pending || !e.msg.includes("换柱复核"));
+    return record({ ...base, tickets, events, legacy: !pending }, stage, msg, 605);
+  }
   const start = record(
     { ...p, events: [], tickets: [], revision: 1 },
     "sending",
@@ -166,7 +196,7 @@ function fixture(stage, p = { ...model, protect: true }) {
   );
   if (stage === "rolling")
     return record(
-      { ...q, tickets: q.tickets.map((t) => ({ ...t, entry: t.entry + 0.0002 })) },
+      { ...q, tickets: q.tickets.map((t) => ({ ...t, entry: +price(t.entry + 0.0002) })) },
       stage,
       "换柱后提交改价，等待券商确认",
       600,
@@ -221,7 +251,7 @@ function close(p, reason, at) {
 const samples = [
   fixture("waiting", { ...defaults(true, "USDCAD"), lots: "0.05", sl: "1.44340" }),
   fixture("held", { ...model, entry: 1.0619, sl: "1.06420", protect: true }),
-  fixture("held", { ...model, entry: 1.0582, lots: "0.05", sl: "1.06010" }),
+  fixture("weighted"),
   fixture("held", { ...model, entry: 1.0577, lots: "0.03", sl: "1.06050" }),
   fixture("safe", {
     ...model,
@@ -233,8 +263,80 @@ const samples = [
     protect: true,
   }),
 ];
+const scenePlans = (stage) => [
+  fixture(stage),
+  ...samples.filter((p) => stage !== "weighted" || p.stage !== "weighted"),
+];
 const ended = (p) => ["closed", "cancelled"].includes(p.stage);
-const processing = (p) => ["unknown", "refused"].includes(p.stage);
+const processing = (p) => ["unknown", "refused", "missing"].includes(p.stage);
+// Fixtures use hundredths of a lot and five price decimals. Round only the final quotient.
+function average(rows, key) {
+  let sum = 0n,
+    weight = 0n;
+  for (const t of rows) {
+    const lots = decimalUnits(t.lot, 2),
+      units = decimalUnits(String(t[key]), 5);
+    if (!lots || !units) return "待核实";
+    sum += lots * units;
+    weight += lots;
+  }
+  return weight ? fixedUnits((sum + weight / 2n) / weight, 5) : "—";
+}
+function prices(rows) {
+  if (!rows.length) return null;
+  const targets = rows.filter((t) => t.tp !== null && t.tp !== "0");
+  const missing = rows.filter((t) => t.sl === null || t.sl === "0");
+  return {
+    entry: average(rows, "entry"),
+    sl: missing.length ? "缺止损" : average(rows, "sl"),
+    tp: average(targets, "tp"),
+    gap: missing.length ? missing.length + "/" + rows.length + " 票无止损 · " + volume(missing) + " 手" : null,
+    coverage:
+      targets.length && targets.length < rows.length
+        ? "止盈覆盖 " + volume(targets) + " / " + volume(rows) + " 手"
+        : null,
+    actual: rows.every((t) => t.entry === rows[0].entry) ? rows[0].entry : null,
+    split: new Set(rows.map((t) => Number(t.sl))).size > 1,
+  };
+}
+function PriceRows({ f, stale }) {
+  if (stale || f.unknown) return null;
+  return (
+    <>
+      {[
+        ["入场均价", f.position],
+        ["挂单均价", f.orders],
+      ].map(
+        ([label, group]) =>
+          group && (
+            <div key={label} className="price-group">
+              {group.gap && (
+                <div className="gap-note">
+                  <TriangleAlert size={15} />
+                  {group.gap}
+                </div>
+              )}
+              <div className="avgs">
+                <span>
+                  <small>{label}</small>
+                  <b>{group.entry}</b>
+                </span>
+                <span>
+                  <small>止损均价</small>
+                  <b className={group.gap ? "amber" : ""}>{group.sl}</b>
+                </span>
+                <span>
+                  <small>止盈均价</small>
+                  <b>{group.tp}</b>
+                </span>
+              </div>
+              {group.coverage && <div className="coverage">{group.coverage}</div>}
+            </div>
+          ),
+      )}
+    </>
+  );
+}
 function facts(p) {
   const s = p.stage,
     open = p.tickets.filter((t) => t.state === "open"),
@@ -245,9 +347,10 @@ function facts(p) {
     wait = s === "waiting",
     partial = s === "partial";
   const differing = new Set(open.map((t) => (t.protect ? t.be : null))).size > 1;
-  const avg = open.reduce((v, t) => v + t.entry * Number(t.lot), 0) / total(open);
-  const entry = open.length ? price(avg) : price(pending[0]?.entry ?? target(p));
-  const sl = [...new Set([...open, ...pending].map((t) => t.sl))];
+  const position = prices(open),
+    orders = prices(pending);
+  const entry = (position ?? orders)?.entry;
+  const sl = (position ?? orders)?.sl;
   const qty = ended(p)
     ? "余仓 0 手 · 余单 0 票"
     : s === "sending"
@@ -263,6 +366,10 @@ function facts(p) {
               : "尚未挂单 · 目标 " + p.lots + " 手";
   const title = s === "held" ? (p.protect ? "等待保本" : "固定止损") : titleOf[s];
   const proof = {
+    weighted: "存量持仓 · 按各票实际止损及止盈管理",
+    coverage: "仅两票设有止盈",
+    missing: "示例票 #70402 未设置止损",
+    staggered: "改价尚未完成，各票按实际挂价触发",
     checking: "缺少最近一根 H1 收盘柱",
     sending: "指令已提交，挂单尚未核实",
     rolling: "原挂单仍可能成交",
@@ -280,6 +387,10 @@ function facts(p) {
     cancelled: "撤销已核实，无未决指令",
   }[s];
   const next = {
+    weighted: "按原规则逐票执行，均价仅作参考",
+    coverage: "止盈仅计已设置的手数",
+    missing: "请立即核对 #70402 的券商止损",
+    staggered: "原票仍可能成交，等待核实",
     checking: "行情补齐后自动复核，不追市价",
     sending: "等待原指令回执，禁止重复提交",
     waiting: p.frame + " 换柱复核 · " + due(p),
@@ -307,8 +418,10 @@ function facts(p) {
     pending,
     safe,
     entry,
-    sl: sl.length === 1 ? sl[0] : "逐票查看",
-    warn: !["waiting", "held", "safe", "closed", "cancelled"].includes(s),
+    sl,
+    position,
+    orders,
+    warn: !["weighted", "coverage", "waiting", "held", "safe", "closed", "cancelled"].includes(s),
     stale,
     unknown,
     partial,
@@ -346,7 +459,8 @@ function Chart({ p, choose, live = false, large = false }) {
       close: price(start + (h + (i % 3 ? 9 : -8)) * step),
     };
   });
-  const pending = live ? p.tickets.find((t) => t.state === "pending") : null;
+  const orders = live ? facts(p).orders : null;
+  const pending = orders?.actual ? { entry: orders.actual } : null;
   const points = p.anchors.map((i) => ({ start: bars[i].start, price: price(point(p, i)) }));
   const mismatch = pending && pending.entry !== target(p);
   return (
@@ -399,30 +513,23 @@ function Plan({ p, stale, onClick }) {
         </span>
         {normal && (f.wait ? <b className="blue">{due(p)} 复核</b> : <b>{Shared.net(p)}</b>)}
       </div>
-      <div className="hint">
-        {normal ? (
-          <>
-            {f.wait ? "挂单" : "入场"} {f.entry}　止损 {f.sl}
-          </>
-        ) : old ? (
-          "10:03 后未更新 · 当前状态未知"
-        ) : (
-          f.next
-        )}
-      </div>
+      <PriceRows f={f} stale={old} />
+      {!normal && <div className="hint">{old ? "10:03 后未更新 · 当前状态未知" : f.next}</div>}
     </button>
   );
 }
 function Rules({ p, f, go, old }) {
   const [show, expand] = useState("");
   const filled = f.open.length > 0,
-    ok = !old && !f.unknown;
+    ok = !old && !f.unknown && !f.position?.gap && !f.orders?.gap;
   const verified = ok && !!(filled || f.pending.length);
-  const mixed = new Set([...f.open, ...f.pending].map((t) => t.tp)).size > 1;
+  const active = [...f.open, ...f.pending];
+  const mixed = new Set(active.map((t) => t.tp)).size > 1;
+  const tp = active.length ? (mixed ? null : active[0].tp) : p.profit ? p.tp : null;
   const rows = {
     entry: [
       filled && !f.pending.length
-        ? f.entry + " · " + volume(f.open) + " 手"
+        ? "均价 " + f.entry + " · " + volume(f.open) + " 手"
         : p.frame + " 趋势线 · " + (p.buy ? "Buy Stop" : "Sell Stop"),
       old
         ? "上次记录"
@@ -446,36 +553,50 @@ function Rules({ p, f, go, old }) {
         ? "等待有效快照"
         : f.unknown
           ? "保本回执未核实"
-          : f.differing || (f.safe && f.pending.length)
-            ? "按原授权逐票执行"
-            : f.s === "safe"
-              ? "止损已移至各自开仓价"
-              : p.protect
-                ? (p.buy ? "Bid ≥ " : "Ask ≤ ") + p.be + " 时保本"
-                : filled
-                  ? "仅保留券商止损"
-                  : "初始止损随挂单提交",
-      !ok ? "待核对" : f.s === "safe" ? "已执行" : verified ? f.sl : "计划 " + p.sl,
-      ok
-        ? f.s === "safe"
-          ? "价格保本不含手续费、隔夜费及滑点。"
-          : p.protect
-            ? "每笔按各自实际成交价移动止损。"
-            : "固定止损，不自动移动。"
-        : "恢复后先对账，不重复发送指令。",
+          : f.s === "missing"
+            ? "缺止损，立即核对"
+            : p.legacy
+              ? "各票按实际止损执行"
+              : f.differing || (f.safe && f.pending.length)
+                ? "按原授权逐票执行"
+                : f.s === "safe"
+                  ? "止损已移至各自开仓价"
+                  : p.protect
+                    ? (p.buy ? "Bid ≥ " : "Ask ≤ ") + p.be + " 时保本"
+                    : filled
+                      ? "仅保留券商止损"
+                      : "初始止损随挂单提交",
+      !ok
+        ? "待核对"
+        : f.s === "safe"
+          ? "已执行"
+          : verified
+            ? f.position?.split || (f.position && f.orders)
+              ? "逐票查看"
+              : f.sl
+            : "计划 " + p.sl,
+      p.legacy
+        ? "核对每票止损，汇总均价不作为执行价。"
+        : ok
+          ? f.s === "safe"
+            ? "价格保本不含手续费、隔夜费及滑点。"
+            : p.protect
+              ? "每笔按各自实际成交价移动止损。"
+              : "固定止损，不自动移动。"
+          : "恢复后先对账，不重复发送指令。",
     ],
     exit: [
-      mixed ? "不同票止盈不同" : p.profit ? "券商 TP · 各票全部余仓" : "",
-      mixed ? "逐票查看" : p.profit ? p.tp : "未设置",
-      mixed
-        ? "按每票当前批准的范围核对。"
-        : p.profit
-          ? old
-            ? "上次记录，等待重连核实"
-            : f.open.length || f.pending.length
+      mixed ? "各票止盈设置不同" : tp ? "券商 TP · 各票全部余仓" : "",
+      mixed ? "逐票查看" : tp || "未设置",
+      old
+        ? "上次记录，等待重连核实"
+        : mixed
+          ? "按每票当前批准的范围核对。"
+          : tp
+            ? verified
               ? "券商止盈已核实。"
               : "所列为计划止盈，待券商确认。"
-          : "未设自动止盈。",
+            : "未设自动止盈。",
     ],
   };
   return (
@@ -499,7 +620,7 @@ function Rules({ p, f, go, old }) {
                     verified
                       ? key === "entry" && (f.wait || f.warn)
                         ? "waiting"
-                        : key === "exit" && !p.profit
+                        : key === "exit" && !tp
                           ? undefined
                           : "done"
                       : undefined
@@ -534,12 +655,13 @@ function Classic({ p, bad, stale, go }) {
   const f = facts(p),
     old = stale && !ended(p),
     warn = f.warn || old;
-  const live = (f.wait || f.s === "rolling") && !old,
+  const live = (f.wait || ["rolling", "staggered"].includes(f.s)) && !old,
     held = !!f.open.length,
     normal = held && !warn;
   const distance = (Math.abs(+f.sl - Number(f.entry)) * 10000).toFixed(1);
-  const line =
-    f.s === "safe"
+  const line = p.legacy
+    ? f.next
+    : f.s === "safe"
       ? "已移至各自开仓价 · 持续管理至全平"
       : !p.protect && Number.isFinite(+f.sl)
         ? (+f.sl > +f.entry ? "高于" : "低于") + "入场均价 " + distance + " pip · 不自动移动"
@@ -549,9 +671,7 @@ function Classic({ p, bad, stale, go }) {
     : f.wait
       ? "等待触价" + (p.buy ? "买入" : "卖出")
       : normal
-        ? f.sl === "逐票查看"
-          ? "逐票止损"
-          : "止损 " + f.sl
+        ? (f.position.split ? "止损均价 " : "止损 ") + f.sl
         : f.title;
   return (
     <div className="plan-sheet">
@@ -572,7 +692,9 @@ function Classic({ p, bad, stale, go }) {
               {old
                 ? "上次核实于 10:03，当前保护未知"
                 : f.wait
-                  ? side(p) + (p.buy ? " ≥ " : " ≤ ") + f.entry + " · 长期有效（GTC）"
+                  ? f.orders.actual
+                    ? side(p) + (p.buy ? " ≥ " : " ≤ ") + price(f.orders.actual) + " · 长期有效（GTC）"
+                    : "按各票实际挂价触发 · 长期有效（GTC）"
                   : normal
                     ? line
                     : f.proof}
@@ -590,23 +712,16 @@ function Classic({ p, bad, stale, go }) {
             )}
             {warn && !ended(p) && <p>{old ? "恢复后自动核对 · 保本可能延迟" : f.next}</p>}
           </div>
-          {(!warn || live) && !ended(p) ? (
-            <button className="metrics" onClick={() => go("tickets")}>
-              <span>
-                <small>
-                  {live ? "已挂 " + f.pending.length + " / " + sizes(p).length + " 票" : "持仓合计"}
-                </small>
-                <strong>{volume(live ? f.pending : f.open)} 手</strong>
-              </span>
-              <span>
-                <small>{live ? "有效止损" : "入场均价"}</small>
-                <strong>{live ? f.sl : f.entry}</strong>
-              </span>
-              <span>
-                <small>{live ? "已成交" : "净浮盈亏 · USD"}</small>
-                <strong>{live ? "0 手" : Shared.net(p)}</strong>
-              </span>
-              <ChevronRight size={15} />
+          {!old && !f.unknown && (f.position || f.orders) ? (
+            <button className="totals" onClick={() => go("tickets")}>
+              <div className="row">
+                <span>{live ? f.qty + " · 已成交 0 手" : f.qty}</span>
+                <b>
+                  {held && <>净浮盈亏 · USD　{Shared.net(p)}</>}
+                  <ChevronRight size={15} />
+                </b>
+              </div>
+              <PriceRows f={f} />
             </button>
           ) : (
             <div className="summary">
@@ -639,9 +754,11 @@ function Classic({ p, bad, stale, go }) {
               {side(p)} {price(quote(p))}
             </span>
             <span>
-              {f.wait
-                ? "距触发 " + (Math.abs(+f.entry - quote(p)) * 10000).toFixed(1) + " pip"
-                : "目标 " + price(target(p)) + " · 原挂 " + f.entry}
+              {!f.orders.actual
+                ? "各票挂价及距离 ›"
+                : f.wait
+                  ? "距触发 " + (Math.abs(f.orders.actual - quote(p)) * 10000).toFixed(1) + " pip"
+                  : "目标 " + price(target(p)) + " · 原挂 " + f.entry}
             </span>
           </button>
         )}
@@ -675,8 +792,21 @@ function Inspect({ p }) {
       <Chart p={p} live large />
       <Pair k={"当前 " + side(p)}>{price(quote(p))}</Pair>
       <Pair k="趋势线目标价">{price(target(p))}</Pair>
-      <Pair k="券商实际挂单价">{f.entry}</Pair>
-      <Pair k="距实际挂单触发">{(Math.abs(+f.entry - quote(p)) * 10000).toFixed(1)} pip</Pair>
+      {!f.orders.actual ? (
+        <>
+          <Pair k="挂单均价（仅汇总）">{f.entry}</Pair>
+          {f.pending.map((t) => (
+            <Pair key={t.no} k={"#" + (70400 + t.no) + " · " + t.lot + " 手"}>
+              {price(t.entry)} · 距触发 {(Math.abs(t.entry - quote(p)) * 10000).toFixed(1)} pip
+            </Pair>
+          ))}
+        </>
+      ) : (
+        <>
+          <Pair k="券商实际挂单价">{f.entry}</Pair>
+          <Pair k="距实际挂单触发">{(Math.abs(f.orders.actual - quote(p)) * 10000).toFixed(1)} pip</Pair>
+        </>
+      )}
       <Pair k="上次 / 下次复核">
         {p.frame === "H1" ? "10:00" : "08:00"} / {due(p)}
       </Pair>
@@ -1064,7 +1194,7 @@ function Review({ p, edit, manage, bad, previous }) {
   );
 }
 function Tickets({ p, stale, selected, show }) {
-  const native = !stale && !selected && p.stage !== "unknown" && facts(p).open.length > 0;
+  const native = !stale && !selected && !["unknown", "missing"].includes(p.stage) && facts(p).open.length > 0;
   const f = facts(p);
   return (
     <>
@@ -1074,6 +1204,10 @@ function Tickets({ p, stale, selected, show }) {
           {stale && !f.stale ? "上次 · " : ""}
           {f.qty} · {stale ? "待重新核实" : f.title}
         </p>
+        {!selected && <PriceRows f={f} stale={stale} />}
+        {!selected && !stale && !f.unknown && (f.position || f.orders) && (
+          <p>按各票剩余手数加权。实际触发和执行以每票价格为准。</p>
+        )}
         {f.unknown && (
           <div className="callout caution">保本指令 #DEMO-07 · 未收到回执，请核对原票。禁止重复提交。</div>
         )}
@@ -1107,7 +1241,15 @@ function Tickets({ p, stale, selected, show }) {
               <>
                 <Pair k="适用版本">v{t.revision}</Pair>
                 <Pair k={t.state === "open" ? "开仓价" : "挂单价"}>{price(t.entry)}</Pair>
-                <Pair k="当前止损">{stale || f.unknown ? "待核实" : t.sl + (t.safe ? " · 已保本" : "")}</Pair>
+                <Pair k="当前止损">
+                  {stale || f.unknown ? (
+                    "待核实"
+                  ) : !t.sl ? (
+                    <span className="amber">无止损</span>
+                  ) : (
+                    t.sl + (t.safe ? " · 已保本" : "")
+                  )}
+                </Pair>
                 <Pair k="券商止盈">{stale ? "待核实" : t.tp ? t.tp + " · 已核实" : "未设置"}</Pair>
                 {!t.safe && t.state === "open" && t.protect && !f.unknown && !stale && (
                   <p>本票独立等待保本条件 · {t.be}</p>
@@ -1126,6 +1268,7 @@ const labels = {
   roll: "改价确认",
   fill: "成交",
   later: "余单成交",
+  reduce: "部分平仓",
   protect: "保本",
   recover: "重连成功",
   check: "核实成功",
@@ -1145,6 +1288,12 @@ function advance(p, key, bad) {
         { ...p, tickets: rowsFor(p, "pending") },
         "waiting",
         "券商确认 " + sizes(p).length + " 票 GTC 挂单及止损" + (bad ? "，外部通知不可用" : "，通知已提交"),
+      );
+    case "reduce":
+      return withRows(
+        (t) => (t.no === 3 ? { ...t, lot: "0.02" } : t),
+        "weighted",
+        "第三票已平 0.02 手，按余仓重新汇总",
       );
     case "roll":
       return withRows(
@@ -1211,6 +1360,8 @@ function demos(p) {
       checking: ["restore"],
       sending: ["confirm"],
       rolling: ["roll"],
+      staggered: ["roll"],
+      weighted: p.tickets[2]?.lot === "0.04" ? ["reduce"] : [],
       waiting: ["fill"],
       partial: [...(movable ? ["protect"] : []), "later", "stop"],
       remainder: ["later"],
@@ -1241,7 +1392,7 @@ function App() {
     [bad, setBad] = useState(initial === "notice"),
     [draft, set] = useState(model),
     [edit, editing] = useState(false);
-  const [rows, setRows] = useState(() => (isCase(initial) ? [fixture(initial), ...samples] : samples));
+  const [rows, setRows] = useState(() => (isCase(initial) ? scenePlans(initial) : samples));
   const [index, pick] = useState(0),
     [line, temp] = useState(model),
     [anchor, which] = useState(0),
@@ -1291,7 +1442,7 @@ function App() {
     pos.current = 0;
     set(model);
     pick(0);
-    setRows(isCase(s) ? [fixture(s), ...samples] : samples);
+    setRows(isCase(s) ? scenePlans(s) : samples);
     go(s);
   }
   function update(p) {
@@ -1412,7 +1563,8 @@ function App() {
     !offline &&
     new Set(f.open.map((t) => t.entry)).size <= 1 &&
     ["waiting", "held", "safe", "checking", "partial", "missed"].includes(f.s);
-  const hasManage = detail && !offline && !ended(active) && !["sending", "rolling", "unknown"].includes(f.s);
+  const hasManage =
+    detail && !offline && !ended(active) && !["sending", "rolling", "staggered", "unknown"].includes(f.s);
   const filters = {
     全部: () => true,
     持仓: (p) => facts(p).open.length > 0,
@@ -1482,7 +1634,7 @@ function App() {
       <div className="device">
         <div className="bar">
           <label>
-            预览 · v2.14.0 R4 <ChevronDown size={15} />
+            预览 · v2.14.0 R5 <ChevronDown size={15} />
             <select aria-label="预览场景" value={current} onChange={(e) => navigate(e.target.value)}>
               {scenes.map(([s, label]) => (
                 <option key={s} value={s}>
@@ -1520,7 +1672,7 @@ function App() {
                     bad={bad}
                     checking={rows.some((p) => p.stage === "checking")}
                     attention={rows.some(processing)}
-                    unconfirmed={rows.some((p) => ["sending", "rolling"].includes(p.stage))}
+                    unconfirmed={rows.some((p) => ["sending", "rolling", "staggered"].includes(p.stage))}
                   />
                   {bad && (
                     <div className="callout caution">
@@ -1842,7 +1994,7 @@ function App() {
                                 : "查看订单"}
                     </button>
                   )}
-                  {!offline && (f.wait || f.s === "rolling") ? (
+                  {!offline && (f.wait || ["rolling", "staggered"].includes(f.s)) ? (
                     <button onClick={() => go("inspect")}>查看趋势线</button>
                   ) : canEdit ? (
                     <button onClick={begin}>调整计划</button>

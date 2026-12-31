@@ -68,7 +68,7 @@ async function build() {
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="referrer" content="no-referrer"><meta name="robots" content="noindex,nofollow">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
-<title>个人盯盘助手 · MW-v2.14.0-OMS-WATCH · R4</title><link rel="icon" href="data:,">
+<title>个人盯盘助手 · MW-v2.14.0-OMS-WATCH · R5</title><link rel="icon" href="data:,">
 <style>${read("preview.css")}\n${css}\n:where(.plan-body:has(.plan-entry-page)) {${editorStyles}}\n${read("parity.css")}</style><body><div id="root"></div><script>${bundle.replace(/<\/script/gi, "<\\/script")}</script><!--${[...licenses].join("\n").replaceAll("-->", "-- >")}--></body></html>`,
   );
 }

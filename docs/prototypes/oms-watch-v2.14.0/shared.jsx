@@ -105,10 +105,11 @@ export function snapshot(p) {
     title: p.name?.trim() || p.symbol + " · 趋势线" + (p.buy ? "做多" : "做空"),
     management_end: "until_flat",
     steps,
-    idea:
-      p.frame +
-      " 趋势线突破后入场，先核对每票止损。" +
-      (p.protect ? "到价后逐票移动保本。" : "固定止损，不自动移动。"),
+    idea: p.legacy
+      ? "存量分票持仓，按原授权逐票管理。"
+      : p.frame +
+        " 趋势线突破后入场，先核对每票止损。" +
+        (p.protect ? "到价后逐票移动保本。" : "固定止损，不自动移动。"),
   };
   let version = 1;
   return {
@@ -122,7 +123,7 @@ export function snapshot(p) {
     timeline: p.events.map(({ minute, msg, approval }, i) => {
       const approved = !!approval;
       if (i && approved) version++;
-      const warning = /中断|被拒|未收到|缺少|不足|不完整|不可用|未发现成交/.test(msg);
+      const warning = /缺少止损|中断|被拒|未收到|缺少|不足|不完整|不可用|未发现成交/.test(msg);
       return {
         id: String(i),
         observed_at: Date.UTC(2026, 11, 31, -8, minute),
@@ -162,7 +163,13 @@ export function HistoryPage({ p, view, id, open }) {
       <PlanVersions
         plan={plan}
         eventDetail={open}
-        summary={() => <p>{plan.timeline.findLast((event) => event.approval)?.approval}</p>}
+        summary={() => (
+          <p>
+            {p.legacy
+              ? "初始入场后已逐票调整，详见订单。"
+              : plan.timeline.findLast((event) => event.approval)?.approval}
+          </p>
+        )}
       />
     );
   return (

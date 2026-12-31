@@ -445,3 +445,117 @@ html:has(.mobile-app.big) {
   color: var(--dim);
   font-size: 0.91em;
 }
+
+/* The same price columns appear on the plan row, detail and ticket list. */
+.price-group {
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+.price-group + .price-group {
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px solid var(--line);
+}
+.avgs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  line-height: 1.4;
+}
+.avgs > span {
+  display: grid;
+  gap: 2px;
+}
+.avgs > span:nth-child(2) {
+  text-align: center;
+}
+.avgs > span:last-child {
+  text-align: right;
+}
+.avgs small,
+.plan-sheet .oms-overview .avgs small {
+  font-size: 0.79em;
+  color: var(--dim);
+}
+.avgs b {
+  font-size: 0.96em;
+  font-weight: 560;
+  color: var(--ink);
+}
+.avgs .amber,
+.gap-note {
+  color: var(--amber);
+}
+.gap-note,
+.coverage {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 0.86em;
+  margin-block: 5px;
+}
+.coverage {
+  color: var(--blue);
+  justify-content: flex-end;
+}
+.plan-sheet .oms-overview button.totals:not([data-slot]) {
+  display: block;
+  width: 100%;
+  padding: 12px 16px 14px;
+  border-top: 1px solid var(--line);
+}
+.plan-sheet .oms-overview .totals .row {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  font-size: 0.85em;
+  min-height: 0;
+  padding: 0 0 9px;
+  color: var(--dim);
+  gap: 4px;
+}
+.totals .row b {
+  margin-left: auto;
+}
+.big .avgs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.big .avgs > span {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+.plan .numbers {
+  margin: 3px 0 6px;
+}
+.plan .hint {
+  margin-top: 5px;
+}
+.totals .row b {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.totals .row svg {
+  color: var(--dim);
+}
+.plan {
+  padding-block: 9px;
+}
+.plan .numbers {
+  margin-block: 1px 4px;
+}
+.filters {
+  margin-top: 5px;
+}
+.scroll .group {
+  padding-top: 10px;
+}
+.plan .avgs {
+  line-height: 1.32;
+}

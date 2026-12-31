@@ -21,6 +21,7 @@ const assert = require("node:assert/strict");
     const ui = (s) => page.locator(".device > article " + s);
     const shot = async (name) => page.screenshot({ path: "/out/" + name + ".png" });
     const scene = async (s) => {
+      assert.deepEqual(errors, []);
       await page.locator(".bar select").selectOption(s);
       await page.locator('[data-screen="' + s + '"]').waitFor();
     };
@@ -70,11 +71,29 @@ const assert = require("node:assert/strict");
       review: "15.48 USD",
       waiting: "已确认 3 票",
       partial: "仍挂 0.04 手",
+      weighted: "止损均价 1.06425",
+      coverage: "止盈覆盖 0.06 / 0.10 手",
+      missing: "1/3 票无止损 · 0.03 手",
+      staggered: "分票改价中",
       held: "券商止损已核实",
       safe: "已移至各自开仓价",
       offline: "当前保护未知",
       unknown: "保本修改回执缺失",
       closed: "无未决指令",
+    };
+    const values = (root = page.locator(".device > article")) => root.locator(".avgs b").allTextContents();
+    const summaries = {
+      weighted: ["1.06239", "1.06425", "1.05890"],
+      coverage: ["1.06239", "1.06425", "1.05950"],
+      missing: ["1.06239", "缺止损", "1.05890"],
+      staggered: ["1.06256", "1.06500", "—"],
+      partial: ["1.06250", "1.06500", "—", "1.06250", "1.06500", "—"],
+      waiting: ["1.06250", "1.06500", "—"],
+      held: ["1.06250", "1.06500", "—"],
+      offline: [],
+      unknown: [],
+      closed: [],
+      checking: [],
     };
     let count = 0;
     for (const width of [390, 320, 375, 412])
@@ -89,7 +108,30 @@ const assert = require("node:assert/strict");
             await text(t);
             await check(s + " " + width + " " + big);
             count++;
+            if (summaries[s]) assert.deepEqual(await values(), summaries[s], s);
+            if (s === "list") assert.deepEqual(await values(ui(".plan").nth(2)), summaries.weighted);
             if (width === 390 && !big) await shot(s + (light ? "-light" : ""));
+            if (["weighted", "missing", "coverage", "staggered", "partial"].includes(s)) {
+              await ui(".totals").click();
+              await check(s + "逐票");
+              assert.deepEqual(await values(), summaries[s]);
+              await label("返回").click();
+              if (s === "staggered") {
+                await click("查看趋势线");
+                await check("异价挂单逐票距离");
+                await text("1.06270 · 距触发 11.0 pip");
+                await text("1.06250 · 距触发 13.0 pip");
+                await label("返回").click();
+              }
+              await label("返回").click();
+              await check(s + "列表");
+              assert.deepEqual(await values(ui(".plan").first()), summaries[s]);
+              if (s === "missing") {
+                await text("需要处理");
+                await text("1/3 票无止损");
+              }
+              if (s === "coverage") await text("止盈覆盖 0.06 / 0.10 手");
+            }
             if (s === "held") {
               for (const [link, sel, word] of [
                 ["过程记录", ".plan-event-row", "版本 1"],
@@ -246,6 +288,7 @@ const assert = require("node:assert/strict");
     await history("未收到回执", "核对原指令及最新");
     await scene("partial");
     await click("演示保本");
+    assert.deepEqual(await values(), ["1.06250", "1.06250", "—", "1.06250", "1.06500", "—"]);
     await click("演示余单成交");
     await text("1 笔已保本");
     await click("查看持仓 · 3");
@@ -351,6 +394,7 @@ const assert = require("node:assert/strict");
     await click("审阅调整");
     await text("不改余单");
     await click("模拟确认调整");
+    assert.deepEqual(await values(), ["1.06250", "1.06400", "—", "1.06250", "1.06500", "—"]);
     await click("逐票核对");
     await text("适用版本");
     await text("v1");
@@ -399,6 +443,34 @@ const assert = require("node:assert/strict");
     await label("返回").click();
     assert.equal(await ui(".draft-link").count(), 0);
     await text("伦敦时段空单");
+    await scene("weighted");
+    await click("演示部分平仓");
+    await text("持仓 0.08 手");
+    const reduced = ["1.06241", "1.06406", "1.05913"];
+    assert.deepEqual(await values(), reduced);
+    await ui(".totals").click();
+    assert.deepEqual(await values(), reduced);
+    await ui(".oms-holdings footer button").nth(2).click();
+    await text("#70403 · 0.02 手");
+    await text("1.05800 · 已核实");
+    await label("返回").click();
+    await label("返回").click();
+    await label("返回").click();
+    assert.deepEqual(await values(ui(".plan").first()), reduced);
+    await scene("staggered");
+    await click("演示改价确认");
+    assert.deepEqual(await values(), summaries.waiting);
+    await scene("partial");
+    await click("演示止损");
+    assert.deepEqual(await values(), summaries.waiting);
+    await scene("missing");
+    await ui(".totals").click();
+    await text("无止损");
+    await text("#70402");
+    await scene("coverage");
+    await ui(".totals").click();
+    await ui(".oms-holdings footer button").nth(2).click();
+    await text("未设置");
     assert.deepEqual(errors, []);
     console.log("Passed", count, "scene checks plus flow, ticket, chart and desktop checks");
   } finally {
