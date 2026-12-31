@@ -858,6 +858,12 @@ const server = http.createServer(async (req, res) => {
   if(process.env.MOBILE_WATCH_R6){
    const at=Date.now();
    account.watch_v1=true;
+   account.touch_entry_v1=true;
+   account.entry_editor_v1=true;
+   account.opening_editor_v2=true;
+   account.snapshot.instruments[0].trade_allowed=true;
+   account.trend_pending={current:true,format:13,gtc:{admitted:true,required:12,missing:[]},symbols:{EURUSD:{gtc:{can_submit:true,rolling:true,kinds:['buy_stop','sell_stop']}}}};
+   account.exit_sources={EURUSD:{composite_id:'test',revision_id:'R',mapping_id:'M',calendar:'ny17'}};
    account.watch_health={worker:at,notifications:'phone_topic_missing'};
    const orders=['1.06250','1.06240','1.06230'].map((open_price,i)=>({
      ticket:String(i+1),symbol:'EURUSD',status:'position',order_type:'sell',open_price,
@@ -886,6 +892,24 @@ const server = http.createServer(async (req, res) => {
      assert.ok(await card.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
      await page.screenshot({path:path.join(out,'watch-'+width+'-'+scheme+'-'+percent+'.png')});
    }
+   assert.deepEqual(errors,[]);
+   await page.evaluate(()=>document.documentElement.style.fontSize='100%');
+   await trade.getByRole('button',{name:'新建交易计划',exact:true}).click();
+   await expect(dialog().getByText('从模板创建')).toHaveCount(0);
+   await dialog().getByRole('button',{name:/^新建计划/}).click();
+   const form=page.locator('.plan-entry-page');
+   await expect(form.locator('.plan-editor-module')).toHaveCount(4);
+   await expect(form.locator('[data-module=add]')).toContainText('暂不开放');
+   await expect(form.locator('[data-module=add] button')).toHaveCount(0);
+   await form.locator('[data-module=entry] .plan-editor-trigger').click();
+   await expect(form.locator('#plan-lots')).toHaveValue('');
+   await expect(form.locator('#plan-sl')).toHaveValue('');
+   await expect(form.locator('#plan-loss')).toHaveValue('');
+   await expect(form.locator('#plan-risk')).toHaveValue('');
+   await form.locator('summary').filter({hasText:'执行限制'}).click();
+   await expect(form.locator('#plan-deviation')).toBeVisible();
+   await expect(form.locator('.entry-modes')).toHaveCount(0);
+   await page.screenshot({path:path.join(out,'watch-create.png')});
    assert.deepEqual(errors,[]);
    console.log('R6 watch route passed');
    return;

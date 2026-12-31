@@ -45,7 +45,7 @@ export function WatchCard({account,plan,stale,detail=false}:{account:Account;pla
       const pnl=summarizePnl(rows);
       const quote=account.snapshot.quotes?.[symbol];
       const missing=rows.filter(o=>!(Number(o.sl)>0));
-      return <span className="watch-block" key={status}>
+      return <span className="oms-ticket-block" key={status}>
         {!!missing.length&&<strong className="trade-loss">缺止损 {missing.length}/{rows.length} 票 · {total&&total.sl.missing} 手 · {missing.map(o=>"#"+o.ticket).join(" ")}</strong>}
         {!total||w.position_conflict?<span>归属、手数或保护待核对</span>:<>
           <span className="plan-line"><b>{position?"持仓":"已挂"} {total.lots} 手 · {rows.length} 票</b>

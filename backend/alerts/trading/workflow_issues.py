@@ -100,7 +100,13 @@ def touch_fill_notices(db, acct, workflow, specs, at):
     amount = defaultdict(Decimal)
     for part in orders:
         amount[part["status"]] += Decimal(part["lots"])
+    if watch:
+        for status in ("pending", "unsent", "cancelled", "rejected", "unknown", "position"):
+            amount[status] = Decimal(progress[status])
     summary = [f"{symbol} 成交 {filled}/{progress['parts']}，持仓 {workflow['remaining'] or '0'} 手"]
+    if watch:
+        summary[0] = f"{symbol} 已成 {progress['filled']} / {progress['planned']} 手，持仓 {workflow['remaining'] or '0'} 手"
+    complete = filled == progress["parts"] and (not watch or Decimal(progress["filled"]) == Decimal(progress["planned"]))
     for status, text in (("pending", "仍挂在券商，可能继续成交"), ("unsent", "未派发"),
                          ("cancelled", "已撤销"), ("rejected", "被拒"), ("unknown", "结果待核对")):
         if amount[status]:
@@ -111,9 +117,9 @@ def touch_fill_notices(db, acct, workflow, specs, at):
     elif amount["position"] and db.scalar(select(m.Event.id).where(
             m.Event.account_id == acct.id, m.Event.source_key == "touch:" + digest(remainder_key))):
         key, reason, title = [*base, "late", filled], "touch_late_fill", "余单已成交，请核对新持仓"
-    elif watch and filled == progress["parts"]:
+    elif watch and complete:
         key, reason, title = [*base, "filled"], "touch_filled", "首仓全部成交"
-    elif filled < progress["parts"]:
+    elif not complete:
         key, reason, title = [*base, "partial"], "touch_partial", "入场部分成交"
     else:
         return

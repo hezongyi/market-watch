@@ -346,6 +346,20 @@ def source_control(db, acct, pid):
                 control_seq=gate.sequence if gate else 0, add_control=gate.facts.get("add") if gate else None)
 
 
+def verify_inherited_add(db, source, spec, step, prior, selected):
+    original = db.get(m.Plan, source)
+    approved = PlanSpec.model_validate(db.get(m.Revision, (source, original.approved_version)).spec)
+    old = next((s for s in approved.steps if s.id == prior["step_id"]), None)
+    limits = ("max_adds", "add_deadline", "group_budget_usd", "max_account_risk_usd",
+              "expires_at", "management_end", "group_external")
+    if (not old or old.after != step.after or old.priority != step.priority
+            or old.intent != step.intent or old.condition != step.condition
+            or any(getattr(approved, k) != getattr(spec, k) for k in limits)
+            or any(item["from_plan"] != source for item in selected.values())
+            or (approved.positions and set(approved.positions.values()) != set(spec.positions.values()))):
+        fail("WATCH_POLICY", "转交不能改变原加仓范围、依赖、期限、次数或预算")
+
+
 def review_batch(db, acct, plan, spec, at, result):
     issues = result["issues"]
     result["group_external"] = spec.group_external
@@ -416,9 +430,12 @@ def review_batch(db, acct, plan, spec, at, result):
                 key = same_action(step, positions=spec.positions,
                                   for_management_rules=bool(spec.management_rules and not step.targets))
                 prior = previous.get(alias, {}).get(key)
-                if not prior or prior["state"] != "removed" or (step.targets and not step.exit_scope
+                allowed = {"removed"} if step.module == "add" or step.targets else {"removed", "completed"}
+                if not prior or prior["state"] not in allowed or (step.targets and not step.exit_scope
                         and len({item["from_plan"] for item in selected.values()}) != 1):
                     fail("WATCH_POLICY", "接管只可保留原有自动规则，请核对持仓和保护")
+                if step.module == "add":
+                    verify_inherited_add(db, selected[alias]["from_plan"], spec, step, prior, selected)
             if step.targets:
                 from .group_exit import preview
                 from .portions import changed_scope

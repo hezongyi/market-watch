@@ -232,6 +232,14 @@ def review(db, acct, row, *, estimate=True):
             first = spec.steps[0]
             estimate_row = result["steps"][0]
             from .watch_policy import enabled as watch_enabled
+            if watch_enabled(acct):
+                from .domain import FRESH_MS
+
+                quote = acct.snapshot.get("quotes", {}).get(first.intent.symbol) or {}
+                if (blockers(acct, at) or acct.snapshot.get("reconcile_next_snapshot")
+                        or not contract(acct, first.intent).get("trade_allowed")
+                        or not 0 <= at - quote.get("observed_at", 0) <= FRESH_MS):
+                    fail("REVIEW_CHANGED", "请等待账户、交易许可与当前品种报价核实后重新审阅")
             if watch_enabled(acct) and (estimate_row.get("estimate_unavailable")
                                         or not estimate_row.get("worst_risk") or not estimate_row.get("trend")):
                 fail("REVIEW_CHANGED", "当前投影或风险无法核实，请刷新后重新审阅")

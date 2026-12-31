@@ -148,6 +148,11 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
             auth = review["activation"]
             return schemas.ApproveAndStart(**request, token=auth["token"], expires=auth["expires"])
         q = preview()
+        quote = acct.snapshot["quotes"]["EURUSD"]
+        stamp = quote["observed_at"]
+        quote["observed_at"] -= 60000
+        assert "REVIEW_CHANGED" in workflow_actions.preview(db, acct, row, ctx)["issues"]
+        quote["observed_at"] = stamp
         line["reference_end"] = 2
         with pytest.raises(CapabilityError, match="重新审阅"):
             workflow_actions.start(db, acct, q, ctx)
@@ -183,3 +188,24 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
         fill(database, account_id, broker, index)
         tick(database, account_id)
     verify_notice("touch_filled")
+
+
+def test_partial_ticket_is_not_full_fill(monkeypatch):
+    from alerts.trading import workflow_issues
+
+    captured = []
+    monkeypatch.setattr(workflow_issues, "touch_notice",
+                        lambda *args, **kwargs: captured.append((args[5], kwargs["reason"])))
+    progress = dict(triggered=True, parts=1, orders=[dict(status="position", lots="0.02")],
+                    filled="0.01", planned="0.02", cancelled="0.01", position="0.01",
+                    pending="0", unsent="0", rejected="0", unknown="0")
+    wf = dict(plan_id="plan", approved_version=1, watch_grant=True, watch_reliable=True,
+              freshness="fresh", touch_progress=progress, in_flight=[], remaining="0.01", positions=1)
+    class Empty:
+        def scalar(self, query):
+            return None
+    from types import SimpleNamespace
+    workflow_issues.touch_fill_notices(Empty(), SimpleNamespace(id="demo"), wf,
+                                       {"plan": trend("sell_stop")}, 1000)
+    assert captured[0][1] == "touch_partial"
+    assert "0.01 / 0.02" in captured[0][0] and "0.01 手已撤销" in captured[0][0]

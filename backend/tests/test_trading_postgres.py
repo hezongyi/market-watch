@@ -1062,7 +1062,7 @@ def test_scale_workers_share_one_opportunity(pg,tmp_path,monkeypatch,groups,snap
 
         with factory.begin() as db:
             acct = service.account(db, aid)
-            assert exposure(acct, set(), now_ms())[0] == 6  # 86 - 6 = 80 USD available
+            assert exposure(acct, set(), now_ms())[0] == 10  # Two $3 stop risks plus two $2 commission reserves
             frame = bridge.dispatch(db, acct, 1)
         assert frame["payload"]["order_type"] == "sell_stop"
         receipt = s.Receipt.model_validate(terminal.execute(frame))
@@ -1088,7 +1088,7 @@ def test_scale_workers_share_one_opportunity(pg,tmp_path,monkeypatch,groups,snap
             acct = service.account(db, aid)
             quote(acct, "1.09700")
             management.tick(db, acct)
-            assert exposure(acct, set(), now_ms())[0] == 58  # one 52 USD pending order
+            assert exposure(acct, set(), now_ms())[0] == 62  # $10 existing plus one $52 pending order
             assert "GROUP_RISK_LIMIT" in reasons, reasons
             assert len(list(db.scalars(select(m.Command)))) == 1
     terminal.close()

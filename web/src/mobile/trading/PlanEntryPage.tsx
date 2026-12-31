@@ -939,7 +939,6 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     !!invalidPrice||missed!=="wait"||!entryFrames.includes(timeframe)||!!draftRules||needsConversion||
     rules.length>1||!!guard&&(guard.action!=="be"||guard.managed_kind||guard.unit!==(side==="buy"?"above":"below"))||(!showTp&&!!tp));
   const allocation=instrument?splitLots(lots,parts,instrument):[];
-  const notice=watch?<p className="more-description">执行通知 · {account.watch_health?.notifications??"尚未核实"}</p>:null;
   if(incompatible)return layout(<div className="mobile-trading"><p role="alert">原计划含当前未开放的规则或期限。保留原稿，请返回后新建趋势线触价计划。</p>
     {initialDraft&&<PlanSummary spec={initialDraft.spec}/>}</div>);
   if (choosingTemplate) {
@@ -992,7 +991,6 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       {estimate && <p>{estimate}</p>}
       {watch&&<p>外部通知 · {notificationStatus(account)}</p>}
       {watch&&<p>实际 {allocation.length} 份 · {allocation.join(" + ")} 手 · 固定止损 {sl} · 止盈 {tp||"未设置"}</p>}
-      {notice}
       <p className="more-description">{budget?"按批准预算与手数上限动态计算":"固定手数"} · 执行前核验风险{!touchMode&&!capture&&!onClose&&!(plan.spec.opening_policy_v3??plan.spec.opening_policy_v2)&&opening?.status!=="closed"?" · "+(opening?.reason??"仅挂单，越价需核对"):""}</p>
       {eligible&&<OpeningReview noRiskUnit={stopRule?.shift===0} context={opening} policy={(plan.spec.opening_policy_v3??plan.spec.opening_policy_v2)}
         stop={!!plan.spec.steps[0]?.intent.order_type?.endsWith("_stop")} choice={choice} estimates={openingEstimates}
@@ -1257,6 +1255,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                 {budget?amount("plan-lots","手数上限",lots,setLots,"手"):amount("plan-loss","允许亏损 USD",loss,setLoss,"USD")}
               </Field>
             </div>
+            {watch&&field("plan-risk", "账户累计风险上限 USD", risk, setRisk)}
             {touchMode&&<OrderParts value={parts} change={v=>editEntry(setParts,v)} disabled={busy}
               total={budget?preview.estimate?.lots:lots} rule={instrument}/>}
             <div className="entry-metrics">
@@ -1300,7 +1299,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
               value={days} onChange={v => { deadlines.current.management = undefined; edit(setDays, v); }} items={[...(deadlines.current.management ? [{value:"saved", label:displayTime(deadlines.current.management)}] : []), ...dayOptions.map(v => ({ value: v, label: v + " 天" })),...(continuousAvailable || days==="until_flat"?[{value:"until_flat",label:"至全部平仓"}]:[])]} /></Field>
           </div>
           </TradingDisclosure>}
-          <TradingDisclosure title="执行限制" meta={!touchMode&&(capture||onClose)?"追入 "+chase+" ATR · 点差等":"提交点差 · 风险上限"}>
+          <TradingDisclosure title="执行限制" meta={watch?"提交点差 · 成交偏离":!touchMode&&(capture||onClose)?"追入 "+chase+" ATR · 点差等":"提交点差 · 风险上限"}>
             {stopRule&&<div className="trading-field-pair">
               {field("plan-min-stop","最小止损距离（可选）",pipInput??stopRule.minimum_distance??"",v=>{
                 if(pipInput!==undefined){
@@ -1317,9 +1316,9 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
             </div>}
             {!touchMode&&(capture||onClose)&&field("plan-chase","最大追入距离（ATR 倍数）",chase,setChase)}
             {account.identity.currency === "CHF" && symbol !== "BTCUSD" && <p className="more-description">风险上限以 USD 填写，按券商 USDCHF Bid 换算。</p>}
-            <div className="trading-field-pair">
+            {!watch&&<div className="trading-field-pair">
               {field("plan-risk", "账户累计风险上限 USD", risk, setRisk)}
-            </div>
+            </div>}
             <div className="trading-field-pair">
               {field("plan-spread", capture||onClose?"最大点差":"最大提交点差", spread, setSpread)}
               {(watch||capture||onClose||!!scale||rules.length>0)&&field("plan-deviation", "最大成交偏离", deviation, setDeviation)}
@@ -1368,7 +1367,6 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
           context={{touchEntry:touchMode&&entryEnabled,accountId:account.id,tick:instrument?.tick_size,online,lotStep:instrument?.lot_step,lotMin:instrument?.lot_min,entryLots:entryEnabled && !budget?lots:undefined,unbound:!entryEnabled,symbol,side,indicators:account.stop_indicators?.[symbol],source:account.exit_sources?.[symbol],currency:account.identity.currency,legacyCapture:entryEnabled && capture}}
           open={openModule === "exit"} onToggle={moduleToggle("exit")} disabled={busy} /></>}
       </div>
-      {notice}
       {draftSaved && <p role="status" className="more-description">{needsVerification?"草稿已保存 · 行情待核验，恢复后请重新核验":"草稿已保存"}</p>}
       {error && <p role="alert" className="mobile-inline-error">{error}</p>}
     </form>
