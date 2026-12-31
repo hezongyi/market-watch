@@ -256,7 +256,8 @@ def test_frozen_revision_rejects_warm_shared_build_commit(database, monkeypatch)
 
 
 def test_terminal_capacity_recovers_only_after_all_live_revisions_confirm(database, monkeypatch):
-    from alerts.display_observations import _has_capacity
+    from alerts.display_observations import _has_capacity, reclaim_terminal
+    monkeypatch.setattr("alerts.display_observations.TERMINAL_LIMIT", 32)
     from alerts.storage import CompositePreparation, ObservedMinute, Preference, RealtimeMapping
 
     _, rid, seam = populated(database, monkeypatch)
@@ -275,9 +276,10 @@ def test_terminal_capacity_recovers_only_after_all_live_revisions_confirm(databa
         prep = CompositePreparation(revision_id=other.id, cursor=seam, cutoff=seam)
         db.add(prep)
         db.flush()
-        assert not _has_capacity(db, dataset, seam, terminal=True)
+        assert reclaim_terminal(db, dataset) == 32
         prep.state = {"revision_frozen": True}
         db.flush()
+        assert reclaim_terminal(db, dataset) == 0
         assert _has_capacity(db, dataset, seam, terminal=True)
         db.flush()
         assert not db.get(Preference, "display_capacity:" + dataset)

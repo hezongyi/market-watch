@@ -91,7 +91,7 @@ export type RuleFact = {exit_window_seconds?:number;exit_offset?:Step["exit_offs
 export type ManualImpact = {impact_digest?:string;manual_impacts?:{step_id:string;ticket:string;manager_title:string;version:number;skipped:{module:string}[]}[]};
 type EntrySummary = {text:string; basis:string; side:string; symbol:string; timeframe?:string|null; trigger:string; deadline?:number|null};
 type AllocationAmounts = { baseline:string; confirmed:string; pending:string; remaining:string; other_closed:string; verified:boolean };
-export type Workflow = { touch_progress?:EntryProgress; touch_update?:{evaluated_at?:number;next_due_at?:number;overdue_since?:number;last_confirmed_at?:number}; reconnecting?:boolean;
+export type Workflow = { minute_backlog?:{used:number;limit:number;checked_at:number}; touch_progress?:EntryProgress; touch_update?:{evaluated_at?:number;next_due_at?:number;overdue_since?:number;last_confirmed_at?:number}; reconnecting?:boolean;
   withdrawal_reason?:string|null; transfer_targets?:string[]; outcome_code?:string|null; position_conflict?:boolean; managing?:boolean; active_version?:number|null;freshness?:"fresh"|"stale";
   quality?:{reason:string;message:string;requires_review:boolean;checked_at?:number|null;next_check?:number|null;bar_start?:number|null;repair?:string|null};
   actions?:{action:string;available:boolean;reason:string;resolution:string;target:string}[];

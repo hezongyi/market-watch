@@ -166,3 +166,8 @@ for (const phase of ["unstable","recovering","reconnecting"]) {
   assert.equal(waiting.label,"等待行情核验");
   assert.match(waiting.detail,/尚未提交挂单/);
 }
+assert.equal(api.minuteWarning({}),undefined);
+assert.match(api.minuteWarning({minute_backlog:{used:30,limit:1440}}), /分钟行情积压.*30\/1440/);
+assert.match(api.minuteWarning({minute_backlog:{used:1440,limit:1440}}), /缓存已满/);
+assert.match(show({state:"active",spec:gtc,approved_spec:gtc,
+  workflow:{...offline,reason_code:"ANALYSIS_INPUT_PENDING",touch_progress:{pending:"0.05"}}}).detail,/已挂单/);

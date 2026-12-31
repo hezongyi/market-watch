@@ -185,3 +185,83 @@ def test_quote_retry_only_after_explicit_rollback(monkeypatch, code, failures, a
     else:
         assert worker._publish_quotes("demo") == (opened[-1], "demo")
     assert len(opened) == attempts and opened == fenced
+
+
+def test_capacity_patrol_preserves_unconfirmed_and_resolves_notices(database, monkeypatch):
+    exercise_capacity_patrol(database, monkeypatch)
+
+
+def exercise_capacity_patrol(database, monkeypatch):
+    from alerts import terminal_capacity as cap
+    from alerts.display_observations import _has_capacity
+    from alerts.storage import Notification, ObservedMinute, Outbox, Preference
+    from sqlalchemy import select
+
+    other = ready(database, monkeypatch)
+    with database.begin() as db:
+        start = db.get(CompositeRevision, other).seam
+        acct = Account(identity=dict(environment="demo", broker="Dukascopy", server="demo"),
+                       token_hash="demo", snapshot=dict(instruments=[dict(symbol="EURUSD", tick_size="0.00001")],
+                                                        quotes={"EURUSD": {}}))
+        db.add(acct)
+        db.flush()
+        composite = mt4_continuation.register(db, db.get(MarketDataset, identity().key), acct)
+        dataset = mt4_continuation.identity_for(acct.id, acct.identity, "EURUSD").key
+        spec = dict(steps=[dict(stop_source=dict(mapping_id=composite.mapping_id), initial_stop_v1=dict(timeframe="H4"))])
+        assert cap.TERMINAL_LIMIT == 1440
+        at = start + 120000
+        for i in range(1440):
+            db.add(ObservedMinute(dataset_id=dataset, start=start, epoch=i, observed_at=start,
+                                  sequence=1, content={}))
+            if i + 1 in (29, 30, 32, 1152, 1439, 1440):
+                db.flush()
+                assert _has_capacity(db, dataset, at, terminal=True) == (i < 1439)
+                db.flush()
+                assert dataset in cap.candidates(db)
+                for _ in range(2):
+                    cap.inspect_stream(db, dataset, at + i)
+                    db.flush()
+                status = cap.plan_backlogs(db, [spec])
+                assert bool(status) == (i >= 29)
+                if status:
+                    assert status[composite.mapping_id]["used"] == i + 1
+        assert db.get(Preference, "display_capacity:" + dataset)
+        notes = list(db.scalars(select(Notification).where(Notification.kind == "system")))
+        assert len(notes) == 3
+        assert sum(n.status == "pending" for n in notes) == 1
+        # Confirmation arrives without another quote. Patrol clears the old
+        # hard stop even if normal fan-out has already retired every fragment.
+        price = "1.10000"
+        save_minutes(db, acct.id, [[start, price, price, price, price]], at, "EURUSD")
+        db.flush()
+        from alerts.storage import LiveState
+        mt4_continuation.publish_minutes(db, db.get(LiveState, dataset),
+            mt4_continuation.identity_for(acct.id, acct.identity, "EURUSD"),
+            db.get(Preference, mt4_continuation.minute_key(acct.id, "EURUSD")))
+        db.flush()
+        assert dataset in cap.candidates(db)
+        cap.inspect_stream(db, dataset, at + 60000)
+        db.flush()
+        assert dataset not in cap.candidates(db)
+        assert not db.get(Preference, "display_capacity:" + dataset)
+        assert not cap.plan_backlogs(db, [spec])
+        assert all(n.payload.get("resolved_at") and not n.ack_at for n in notes)
+        assert all(t.status == "cancelled" for t in db.scalars(select(Outbox)))
+
+
+def test_capacity_worker_isolates_failing_streams(database, monkeypatch):
+    from alerts import terminal_capacity
+    from alerts.trading import worker
+
+    seen = []
+
+    def inspect(db, stream, at):
+        seen.append(stream)
+        if stream == "busy":
+            raise RuntimeError("busy")
+
+    monkeypatch.setattr(terminal_capacity, "candidates", lambda db: ["busy", "free"])
+    monkeypatch.setattr(terminal_capacity, "inspect_stream", inspect)
+    with pytest.raises(RuntimeError, match="inspection incomplete"):
+        worker._inspect_capacity()
+    assert seen == ["busy", "free"]

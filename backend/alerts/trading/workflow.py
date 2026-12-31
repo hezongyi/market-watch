@@ -663,6 +663,8 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
         for p in plans.values()
         if p.approved_version
     ]
+    from ..terminal_capacity import plan_backlogs
+    backlog = plan_backlogs(db, [r.spec for r in revs.values() if r.approved_at])
     issue_key = "oms.issues." + acct.id
     gap_key = "oms.watch_gaps." + acct.id
     from ..runtime_health import key as health_key
@@ -909,7 +911,10 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
                 stamp=signal.get("quality") or {}
                 if stamp.get("policy")=="unverified":
                     quality=describe({"quality_bar":stamp.get("bar_start"),"quality_reason":stamp.get("reason") or "QUALITY_UNVERIFIED","quality_review":True})
+        pressure = next((backlog[b["mapping_id"]] for b in bindings(spec)
+                         if b.get("mapping_id") in backlog), None) if running and backlog else None
         wf = dict(
+            **({"minute_backlog": pressure} if pressure else {}),
             **({"quality":quality} if quality else {}),
             **({"touch_progress": progress, "touch_update": update, "reconnecting": phase == "reconnecting"} if touch else {}),
             account_id=acct.id,

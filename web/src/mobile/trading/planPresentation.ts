@@ -323,6 +323,13 @@ export function versionNote(p: Plan) {
   );
 }
 
+export function minuteWarning(w?: Plan["workflow"]) {
+  const m = w?.minute_backlog;
+  if (!m) return;
+  const label = m.used >= m.limit ? "分钟缓存已满" : "分钟行情积压";
+  return label + " · " + m.used + "/" + m.limit + " 条，正在自动核对";
+}
+
 export function planPresentation(p: Plan): Presentation {
   const w = p.workflow;
   const base = legacyPresentation(p);
@@ -338,7 +345,9 @@ export function planPresentation(p: Plan): Presentation {
     return present("reconcile", "分组待确认，数量暂不完整");
   if (w && group === "watch" && w.reason_code === "ANALYSIS_INPUT_PENDING" &&
       ["unstable", "recovering", "reconnecting"].includes(phase ?? "")) {
-    const detail = p.commands?.length === 0 ? "尚未提交挂单，行情核验通过后自动重试" : "行情核验中，已有挂单仍可能成交";
+    const progress = w.touch_progress;
+    const detail = Number(progress?.pending) > 0 ? "已挂单，行情核验期间仍可能成交"
+      : p.commands?.length === 0 ? "尚未提交挂单，行情核验通过后自动重试" : "行情核验中，请核对逐票进度";
     return present("awaitingMarket", detail);
   }
   if (w && group==="watch" && (phase==="reconnecting"||w.reconnecting))

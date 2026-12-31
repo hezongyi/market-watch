@@ -34,7 +34,7 @@ import PlanAdjustment from "./PlanAdjustment";
 import { triggerNames } from "./PositionRules";
 import TradingDisclosure from "./TradingDisclosure";
 import PlanWatchTimeline, { PlanEventDetail } from "./PlanWatchTimeline";
-import { canArchiveExpiredPlan, draftDeadline, isDeferredEntryDraft, isMarketEntryDraft, isUnboundManagement, isUnapprovedDraft, planPresentation, singleEntryReceipt } from "./planPresentation";
+import { canArchiveExpiredPlan, draftDeadline, isDeferredEntryDraft, isMarketEntryDraft, isUnboundManagement, isUnapprovedDraft, minuteWarning, planPresentation, singleEntryReceipt } from "./planPresentation";
 import { actions, orderTypes, phases, trading, type CaptureSource, type Order, type Plan, type ReleaseReview, type Spec, type Step } from "./trading";
 
 const reasons: Record<string, string> = {
@@ -588,6 +588,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
         header={statusCard} summary={spec=><PlanSummary spec={spec} showTitle={false}/>}/> :
     <section className="oms-overview" aria-label="计划状态">{statusCard}</section>}
 
+    {plan.workflow?.minute_backlog && <p className="plan-supplement">{minuteWarning(plan.workflow)}</p>}
     {progress&&<OrderProgress progress={progress} offline={!!cached||!online||plan.workflow?.phase==="reconnecting"||plan.workflow?.freshness==="stale"}/>}
     <ScaleProgress plan={plan}/>
     {!terminal && (waitingForApproval ? plan.spec : plan.approved_spec)?.steps.filter(s=>s.condition?.scale).map(s=>{

@@ -14,6 +14,7 @@ from .storage import Audit, CompositeMinuteInput, ObservedMinute, Preference
 # silently evicting the oldest accepted candle. Quotes/alerts keep their own gate.
 MAX_MINUTES = 4096
 MAX_GLOBAL_MINUTES = 32768
+TERMINAL_LIMIT = 1440
 
 
 def admission_lock(db):
@@ -25,20 +26,10 @@ def _has_capacity(db, dataset_id, stamp, *, terminal=False):
     admission_lock(db)
     size = db.scalar(select(func.count()).select_from(ObservedMinute).where(
         ObservedMinute.dataset_id == dataset_id))
-    if terminal and size >= 32:
-        # Recheck only this stream's actual confirmations, never age out evidence.
-        from .storage import DatasetSource, SourceMinute
-        source = db.get(DatasetSource, dataset_id)
-        if source:
-            starts = list(db.scalars(select(ObservedMinute.start).where(
-                ObservedMinute.dataset_id == dataset_id,
-                exists(select(SourceMinute.start).where(SourceMinute.source_id == source.source_id,
-                                                        SourceMinute.start == ObservedMinute.start))
-            ).limit(32)))
-            if starts:
-                retire_confirmed(db, source.source_id, starts)
-                size = db.scalar(select(func.count()).select_from(ObservedMinute).where(
-                    ObservedMinute.dataset_id == dataset_id))
+    if terminal and size >= TERMINAL_LIMIT and not db.get(Preference, "display_capacity:" + dataset_id):
+        # A full scan runs once on saturation. Periodic maintenance retries
+        # independently so a blocked stream cannot force a scan on every tick.
+        size = reclaim_terminal(db, dataset_id)
     # Terminal inputs have a separate, bounded allocation per registered stream.
     # A saturated display feed or another account must not consume this allocation.
     from .storage import MarketDataset
@@ -47,10 +38,10 @@ def _has_capacity(db, dataset_id, stamp, *, terminal=False):
         .where(MarketDataset.identity["source"].as_string() != "mt4"))
     status_key = 'display_capacity:' + dataset_id
     exhausted = db.get(Preference, status_key)
-    if size >= (32 if terminal else MAX_MINUTES) or (not terminal and total >= MAX_GLOBAL_MINUTES):
+    if size >= (TERMINAL_LIMIT if terminal else MAX_MINUTES) or (not terminal and total >= MAX_GLOBAL_MINUTES):
         if not exhausted:
             db.add(Audit(kind='display_capacity_exhausted', details={
-                'dataset': dataset_id, 'limit': 32 if terminal else MAX_MINUTES, 'effective_at': stamp}))
+                'dataset': dataset_id, 'limit': TERMINAL_LIMIT if terminal else MAX_MINUTES, 'effective_at': stamp}))
             db.add(Preference(key=status_key, value={'at': stamp, 'reason': 'capacity_exhausted'}))
         return False
     if exhausted:
@@ -251,3 +242,20 @@ def retire_confirmed(db, source_id, starts):
         if safe:
             db.execute(delete(ObservedMinute).where(ObservedMinute.dataset_id == dataset.id,
                 ObservedMinute.start.in_(safe)))
+
+
+def reclaim_terminal(db, dataset_id):
+    """Caller holds admission_lock. Never expire observations by age."""
+    from .storage import DatasetSource, SourceMinute
+
+    source = db.get(DatasetSource, dataset_id)
+    if source:
+        starts = list(db.scalars(select(ObservedMinute.start).where(
+            ObservedMinute.dataset_id == dataset_id,
+            exists(select(SourceMinute.start).where(SourceMinute.source_id == source.source_id,
+                                                    SourceMinute.start == ObservedMinute.start))
+        ).distinct().order_by(ObservedMinute.start)))
+        for offset in range(0, len(starts), 400):
+            retire_confirmed(db, source.source_id, starts[offset:offset + 400])
+    return db.scalar(select(func.count()).select_from(ObservedMinute).where(
+        ObservedMinute.dataset_id == dataset_id))

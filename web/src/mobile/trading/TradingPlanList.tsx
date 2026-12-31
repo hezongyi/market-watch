@@ -3,7 +3,7 @@ import { logTradingReadFailure } from "./trading";
 import { StatusMark } from "./PlanStatusHelp";
 import { Button } from "../components/ui/button";
 import { displayTime } from "../displayTime";
-import { planPresentation, versionNote } from "./planPresentation";
+import { minuteWarning, planPresentation, versionNote } from "./planPresentation";
 import type { Plan } from "./trading";
 
 export default function TradingPlanList({
@@ -80,6 +80,7 @@ export default function TradingPlanList({
             <span>{row.detail}</span>
             {row.at ? <time>{displayTime(row.at, true)}</time> : row.risk && <span>风险上限 ${row.risk}</span>}
           </span>
+          {p.workflow?.minute_backlog && <span className="plan-supplement">{minuteWarning(p.workflow)}</span>}
           {progress&&<span className="plan-supplement">{p.workflow?.reconnecting||p.workflow?.freshness==="stale"?"上次核实 · ":""}已成 {progress.filled} 手 · 已挂 {progress.pending} 手 · 未派发 {progress.unsent} 手</span>}
           {revision && <span>{revision}</span>}
           {(row.volume || row.note) && (
