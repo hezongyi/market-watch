@@ -3,7 +3,7 @@
 from decimal import Decimal as D
 
 import pytest
-from alerts.config import settings
+from alerts.config import TicketTerms, settings
 from alerts.storage import now_ms
 from alerts.trading import bridge, management, service
 from alerts.trading import models as m
@@ -35,6 +35,8 @@ from adapters.mt4.agent.mock import MockTerminal
         (1, "disabled"),
         (1, "disable_before_dispatch"),
         (1, "quote"),
+        (3, "fees"),
+        (1, "capacity"),
     ],
 )
 def test_scale_batch(database, account_id, tmp_path, market, monkeypatch, sent, result):
@@ -48,7 +50,7 @@ def test_scale_batch(database, account_id, tmp_path, market, monkeypatch, sent, 
         from alerts.storage import Preference
 
         heartbeat = db.get(Preference, runtime_health.key("trading_management"))
-        heartbeat.value = {**heartbeat.value, "watermark": {"workflow": 12}}
+        heartbeat.value = {**heartbeat.value, "watermark": {"workflow": 13}}
         q = prepare(db, acct, rules(pos, parts=3), pid=target.plan_id, version=1)
         service.apply_plan(db, acct, q)
     day = now_ms() - 500
@@ -77,6 +79,18 @@ def test_scale_batch(database, account_id, tmp_path, market, monkeypatch, sent, 
             management.tick(db, acct)
             return engine.fact(db, plan, "pyramid").evidence
 
+    if result == "fees":
+        monkeypatch.setattr(
+            settings,
+            "oms_ticket_terms",
+            {account_id: TicketTerms(order_limit=4, minimum_fee={"EURUSD": "2"})},
+        )
+    if result == "capacity":
+        monkeypatch.setattr(settings, "oms_ticket_terms", {account_id: TicketTerms(order_limit=3)})
+        blocked = tick("1.09700")
+        assert blocked["reason"] == "ORDER_CAPACITY" and not blocked.get("command")
+        terminal.close()
+        return
     state = tick("1.09700")
     openings = []
     for i in range(sent):
@@ -84,6 +98,8 @@ def test_scale_batch(database, account_id, tmp_path, market, monkeypatch, sent, 
             state = tick("1.09700")
         assert state["status"] == "submitted", state
         assert D(state["reservation"]["lots"]) == D(".10")
+        if result == "fees":
+            assert D(state["reservation"]["risk"]) == 58
         assert tick("1.09700")["command"] == state["command"]
         openings.append(state["opening"])
         frame, _ = roundtrip(database, account_id, terminal)

@@ -391,7 +391,7 @@ def remember(db, plan, step, **fields):
 def collect(db, acct, plan, spec, at, quotes=None):
     """Observe every opted-in exit before account-level command serialization."""
     from ..capabilities.context import CapabilityError
-    from .group_exit import awaiting_tp_clearance, consume
+    from .group_exit import awaiting_tp_clearance, cancel_entry_on_exit, consume
     from .order_target import entry_command
 
     suspended = blocked(db, plan, spec)
@@ -465,6 +465,9 @@ def collect(db, acct, plan, spec, at, quotes=None):
             hit = {**hit, "execution_deadline":spec.bounded(deadline), "verified_at":at}
             if at >= hit["execution_deadline"]:
                 fail("EXIT_WINDOW_MISSED", "平仓信号已超窗")
+            if spec.touch and step.intent.close_remaining:
+                # An exit may wait behind another command. Never expand it to a later fill.
+                hit["exit_positions"] = {alias: item["position_id"] for alias, item in bindings.items()}
             if step.portions:
                 hits.append((step, hit))
             elif step.exit_window_seconds:
@@ -475,6 +478,7 @@ def collect(db, acct, plan, spec, at, quotes=None):
                 remember(db, plan, step, exit_signal=hit, waiting_reason=None, **scope)
             else:
                 remember(db, plan, step, flat_signal=hit)
+            cancel_entry_on_exit(db, plan, spec, step)
         except CapabilityError as error:
             if error.code == "EXIT_WINDOW_MISSED" and step.exit_window_seconds:
                 consume(db, acct, plan, step, error.code)

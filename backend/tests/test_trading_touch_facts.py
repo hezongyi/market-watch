@@ -182,3 +182,79 @@ def test_previous_version_unresolved_execution_and_duplicate_part_stay_unsettled
     plan.approved_version = 1
     data["parts"].append(dict(data["parts"][0]))
     assert [row[0] for row in touch.facts(db, acct, plan, data)] == ["unknown", "unknown"]
+
+
+def test_live_partial_fill_blocks_additions_only(entry):
+    from alerts.capabilities.context import CapabilityError
+    from alerts.trading import ticket_terms
+
+    db, acct, plan, opening, data, command = entry
+    order = acct.snapshot["orders"][0]
+    order.update(status="position", order_type="sell", lots="0.04")
+    positions.fill(db, opening, dict(order))
+    db.get(m.ConditionState, (plan.id, 1, "entry")).evidence = {
+        "touch": dict(data, worst_risk="20", target=dict(lots="0.10"))
+    }
+    db.flush()
+    assert touch.reserved(db, acct) == Decimal("12")
+    assert ticket_terms.reserved_slots(db, acct) == 1
+    with pytest.raises(CapabilityError, match="部分成交"):
+        touch.available_limit(db, acct, plan, {"action": "open"}, "50")
+    assert touch.available_limit(db, acct, plan, {"action": "cancel"}, "50") == "50"
+
+
+def test_actual_fee_and_verified_replacement():
+    from types import SimpleNamespace as NS
+
+    from alerts.trading.money import reserved_fee
+    from alerts.trading.reconciliation import carry_fees
+
+    source = dict(
+        ticket="a",
+        status="position",
+        lots=".10",
+        symbol="EURUSD",
+        order_type="buy",
+        open_price="1.1",
+        broker_time="12",
+    )
+    acct = NS(
+        identity=dict(currency="USD"), snapshot=dict(orders=[source], opening_fee_rates={"a": "20"})
+    )
+    assert Decimal(carry_fees(acct, dict(orders=[source], history=[]), [], {"a": "0"})["a"]) == 20
+    rest = dict(source, ticket="b", lots=".06", commission="-2.4")
+    cmd = NS(
+        id="close",
+        updated_at=1,
+        payload=dict(action="close", ticket="a"),
+        result=dict(broker_verified=True, closed_lots=".04", remaining_order=rest),
+    )
+    assert carry_fees(acct, dict(orders=[rest]), [cmd], {}) == {"b": "20"}
+    assert reserved_fee(acct, rest, 0) == Decimal("2.4")
+    assert not carry_fees(acct, dict(orders=[dict(rest, broker_time="other")]), [cmd], {})
+
+
+def test_closed_unknown_balance_not_counted_as_live_risk(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from alerts.trading import domain, group_risk, touch_execution
+
+    monkeypatch.setattr(domain, "blockers", lambda *_: [])
+
+    def exposure(acct, tickets, at):
+        assert tickets == {"live"}
+        return Decimal("50"), Decimal("50")
+
+    monkeypatch.setattr(group_risk, "exposure", exposure)
+    rows = [
+        ("pending", dict(ticket="live"), None),
+        ("unknown", dict(ticket="closed", position_lots="0", unknown_lots=".06"), None),
+    ]
+    result = touch_execution._breach(
+        NS(snapshot=dict(captured_at=1)),
+        NS(max_account_risk_usd="40", group_budget_usd=None),
+        NS(intent=NS(max_loss_usd="50")),
+        rows,
+        1,
+    )
+    assert result["reason"] == "ACCOUNT_RISK_LIMIT"

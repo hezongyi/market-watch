@@ -740,6 +740,7 @@ class Condition(Input):
 
 
 class Step(Input):
+    cancel_entry_remainder: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
     exit_offset: ExitOffset | None = Field(default=None, exclude_if=lambda v:v is None)
     # Presence opts into persistent, sample-timed exit observations.
     exit_window_seconds: int | None = Field(default=None, ge=1, le=86400, strict=True, exclude_if=lambda v: v is None)
@@ -887,7 +888,7 @@ def draft_scalars(obj, nested=()):
 
 def check_editor_shapes(draft):
     for rule in draft.rules:
-        draft_keys(rule, "exit_window_seconds exit_offset group_key templateFrame portions defensive "
+        draft_keys(rule, "exit_window_seconds exit_offset group_key templateFrame portions defensive cancel_entry_remainder "
                    "unit value action percent stop tp lots afterEntry managed_kind managed_exit "
                    "retain_broker_tp targetTicket targetLabel group triggerTicket groupTickets targetLots")
         draft_scalars(rule, ("managed_exit", "exit_offset", "groupTickets", "targetLots"))
@@ -1119,6 +1120,19 @@ class PlanSpec(Input):
 
     @model_validator(mode="after")
     def ordered_steps(self):
+        for step in self.steps:
+            if step.cancel_entry_remainder and not (
+                self.touch and step.module == "exit" and step.intent.action == "close"
+                and step.intent.close_remaining and not step.after and not step.portions
+                and step.trigger == self.steps[0].id and step.targets == [step.trigger]
+                and step.exit_scope == "selected_positions" and step.intent.position_step == step.trigger
+            ):
+                raise ValueError("联动撤销首仓余单只适用于明确绑定触价首仓的整组全平规则")
+        for rule in self.entry_draft_v1.rules if self.entry_draft_v1 else ():
+            if "cancel_entry_remainder" in rule and not (
+                rule["cancel_entry_remainder"] is True and self.touch and rule.get("action") == "all"
+            ):
+                raise ValueError("只有触价首仓全平规则可选择撤销余单")
         if self.touch:
             if (self.schema_version != 2 or self.management_end != "until_flat" or self.expires_at
                     or self.entry_deadline or self.opening_policy or self.split_entry):
@@ -1286,7 +1300,7 @@ class PlanSpec(Input):
                 if step.module == "add" and step.intent.order_type not in {"buy", "sell"}:
                     raise ValueError("Adds require a protected market order")
                 if step.exit_scope and (step.module != "exit" or len(set(step.targets)) < (
-                        1 if step.exit_window_seconds or step.portions or step.id in groups or step.condition.kind == "net_profit" else 2)):
+                        1 if step.exit_window_seconds or step.portions or step.cancel_entry_remainder or step.id in groups or step.condition.kind == "net_profit" else 2)):
                     raise ValueError("Selected-position exits need at least two distinct targets")
                 if step.target_lots and (not step.exit_scope or
                         set(step.target_lots) != set(step.targets) or

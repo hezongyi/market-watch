@@ -19,6 +19,15 @@ from .touch import allocate, enabled, facts, require_gtc, state
 
 
 def target(db, acct, plan, spec, step, at, tickets):
+    from .ticket_terms import capacity
+
+    payload, proof = _target(db, acct, plan, spec, step, at, tickets)
+    count = len(allocate(payload["lots"], spec.entry_policy.parts, contract(acct, step.intent)))
+    capacity(db, acct, count, plan=plan, replace=tickets)
+    return payload, proof
+
+
+def _target(db, acct, plan, spec, step, at, tickets):
     from .candle_capture import capture_period
     from .entry_session import require_pending
 
@@ -92,6 +101,8 @@ def _bound(part, payload):
     # Aggregate approval is shared across legs, including during a partial roll.
     from decimal import ROUND_DOWN
 
+    if part.get("limit_usd"):
+        return part["limit_usd"]
     limit = D(payload["max_loss_usd"]) * D(part["lots"]) / D(payload["lots"])
     return format(limit.quantize(D("0.0000000001"), rounding=ROUND_DOWN), "f")
 
@@ -176,14 +187,15 @@ def verify(db, acct, cmd, run):
     action = cmd.payload["action"]
     if action != "open" and (status != "pending" or order.get("ticket") != cmd.payload["ticket"]):
         fail("TICKET_CONFLICT", "挂单已成交或状态已变化")
-    if (
-        action == "cancel"
-        and not data["parts"][index].get("replace")
-        and not data["parts"][index].get("cleanup")
-    ):
-        return
     gate = db.get(m.PlanControl, plan.id)
-    if gate and gate.facts.get("cancel_entry") == cmd.version:
+    cancelled = bool(gate and gate.facts.get("cancel_entry") == cmd.version)
+    if action == "cancel":
+        part = data["parts"][index]
+        if part.get("cancel") != cmd.id or order_hash(order) != cmd.payload["expected_order_hash"]:
+            fail("TICKET_CONFLICT", "撤单依据已变化")
+        if cancelled or not (part.get("replace") or part.get("cleanup")):
+            return
+    if cancelled:
         fail("ENTRIES_PAUSED", "已取消本次入场")
     if (
         plan.state != "active"
@@ -193,8 +205,24 @@ def verify(db, acct, cmd, run):
     ):
         fail("CAPTURE_REQUOTE", "该次入场已触发或状态待确认")
     if action == "cancel":
-        if data["parts"][index].get("replace") and not enabled(acct):
-            fail("TOUCH_UNAVAILABLE", "已关闭撤换")
+        if data["parts"][index].get("replace"):
+            if not enabled(acct):
+                fail("TOUCH_UNAVAILABLE", "已关闭撤换")
+            current, _ = target(db, acct, plan, spec, step, now_ms(), _pending(rows))
+            amounts = allocate(
+                current["lots"], spec.entry_policy.parts, contract(acct, step.intent)
+            )
+            if (
+                amounts == [p["lots"] for p in data["parts"]]
+                and all(
+                    D(o[key]) == D(current.get(key) or 0)
+                    for s, o, _ in rows
+                    if s == "pending"
+                    for key in ("sl", "tp")
+                )
+                and all(s == "pending" for s, _, _ in rows)
+            ):
+                fail("CAPTURE_REQUOTE", "撤换依据已变化，保留原票")
         return
     at = now_ms()
     require_gtc(acct)
@@ -205,6 +233,9 @@ def verify(db, acct, cmd, run):
         or not at < cmd.expires_at <= proof["execution_deadline"]
     ):
         fail("CAPTURE_REQUOTE", "目标或风险额度变化")
+    from .ticket_terms import verify_limits
+
+    verify_limits(data["parts"], total, proof["budget"])
     if action == "open":
         if cmd.id != part.get("cmd") or _part_payload(total, part) != cmd.payload:
             fail("MANAGEMENT_CONFLICT", "分票状态不一致")
@@ -223,9 +254,44 @@ def verify(db, acct, cmd, run):
         fail("MANAGEMENT_CONFLICT", "未知分票动作")
 
 
-def _cancel(db, acct, plan, spec, step, data, at, rows, *, replace=False):
+def _breach(acct, spec, step, rows, at):
+    """Use the actual broker inventory, never a prospective replacement or a reservation."""
+    from .domain import blockers
+    from .group_risk import exposure
+
+    if blockers(acct, at) or acct.snapshot.get("reconcile_next_snapshot"):
+        return
+    tickets = {
+        o["ticket"]
+        for status, o, _ in rows
+        if status in ("position", "pending") or D(o.get("position_lots") or 0) > 0
+    }
+    total, entry = exposure(acct, tickets, at)
+    for kind, risk, limit in (
+        ("ACCOUNT_RISK_LIMIT", total, spec.max_account_risk_usd),
+        ("RISK_LIMIT", entry, step.intent.max_loss_usd),
+        ("GROUP_RISK_LIMIT", entry, spec.group_budget_usd),
+    ):
+        if limit and risk > D(limit):
+            return dict(
+                reason=kind,
+                actual_usd=str(risk),
+                limit_usd=str(limit),
+                at=at,
+                tickets=sorted(tickets),
+                captured_at=acct.snapshot["captured_at"],
+            )
+
+
+def _cancel(db, acct, plan, spec, step, data, at, rows, *, replace=False, cleanup=False, attempt=0):
+    refused = False
     for index, (status, order, _) in enumerate(rows):
         if status != "pending":
+            continue
+        part = data["parts"][index]
+        previous = db.get(m.Command, part["cancel"]) if part.get("cancel") else None
+        if previous and previous.state == "rejected" and part.get("attempt", 0) == attempt:
+            refused = True
             continue
         if replace and "cursor" not in data:
             point = cursor(acct, step.intent.symbol)
@@ -234,7 +300,8 @@ def _cancel(db, acct, plan, spec, step, data, at, rows, *, replace=False):
             data["cursor"] = point
         data["parts"][index].update(
             replace=replace,
-            cleanup=bool(data.get("refused") and not data["triggered"] and plan.state == "active"),
+            cleanup=cleanup,
+            attempt=attempt,
         )
         payload = _action_for_ticket(acct, step, order["ticket"], "cancel")
         return _enqueue(
@@ -250,8 +317,11 @@ def _cancel(db, acct, plan, spec, step, data, at, rows, *, replace=False):
             dict(execution_deadline=at + 30_000),
         )
 
+    if refused:
+        fail("CANCEL_FAILED", "券商拒绝撤单，请核对后重新确认撤销")
 
-def manage(db, acct, plan, spec, at):
+
+def manage(db, acct, plan, spec, at, *, safety_only=False):
     from .entry_preparation import prepared
     from .pending_entry import _state
     from .service import event
@@ -281,19 +351,49 @@ def manage(db, acct, plan, spec, at):
     invalid = (prep.value.get("invalidation") or {}).get("terminal") == "TREND_INVALIDATED"
     action = "manage" if data["triggered"] else "wait"
     try:
-        if any(s == "unknown" for s, _, _ in rows):
+        if cancelled or invalid:
+            data["withdrawn"] = True
+            save()
+        explicit = cancelled or invalid or plan.state == "paused_entries"
+        unknown = any(s == "unknown" for s, _, _ in rows)
+        if pending and not explicit and not data.get("breach"):
+            breach = _breach(acct, spec, step, rows, at)
+            if breach:
+                data["breach"] = breach
+                save(status="needs_review", reason=breach["reason"])
+                event(
+                    db,
+                    acct,
+                    "broker_action_blocked",
+                    dict(breach, action="withdraw_pending"),
+                    plan_id=plan.id,
+                    key=f"touch-risk:{plan.id}:{plan.approved_version}",
+                )
+        if pending and (explicit or data.get("breach")):
+            attempt = gate.facts.get("cancel_attempt", 0) if cancelled else 0
+            return _cancel(db, acct, plan, spec, step, data, at, rows, attempt=attempt)
+        if unknown:
             fail("RECONCILIATION_REQUIRED", "挂单事实待核实")
-        if latest and latest.state == "rejected" and latest.generation is not None:
-            if latest.payload["action"] == "cancel":
-                fail("CANCEL_FAILED", "券商未确认撤单")
-            if not data["triggered"] and latest.payload["action"] == "modify":
-                fail("TICKET_CONFLICT", "改价被拒，请核对原挂单")
-            if not data["triggered"]:
-                data["refused"] = True
-                save(status="needs_review", reason="entry_refused")
-        if cancelled or invalid or plan.state == "paused_entries" or data.get("refused"):
+        if not explicit and not data.get("breach") and latest and latest.state == "rejected":
+            if latest.generation is None and (latest.result or {}).get("code") in {
+                "MANAGEMENT_CONFLICT",
+                "TICKET_CONFLICT",
+                "NOT_APPROVED",
+                "STALE_EXECUTOR",
+                "INVALID_ARGUMENT",
+            }:
+                fail("TICKET_CONFLICT", "本地授权或票据核对失败，请核实")
+            if latest.generation is not None:
+                if latest.payload["action"] == "cancel" and not data.get("refused"):
+                    fail("CANCEL_FAILED", "券商未确认撤单")
+                if not data["triggered"] and latest.payload["action"] == "modify":
+                    fail("TICKET_CONFLICT", "改价被拒，请核对原挂单")
+                if not data["triggered"] and latest.payload["action"] == "open":
+                    data["refused"] = True
+                    save(status="needs_review", reason="entry_refused")
+        if explicit or data.get("refused") or data.get("breach"):
             if pending:
-                return _cancel(db, acct, plan, spec, step, data, at, rows)
+                return _cancel(db, acct, plan, spec, step, data, at, rows, cleanup=True)
             if not data["triggered"] and (cancelled or invalid):
                 plan.state = "expired"
                 save(consumed=True, confirmed=True, reason="entry_cancelled", status="completed")
@@ -310,6 +410,8 @@ def manage(db, acct, plan, spec, at):
                 )
             if not data["triggered"]:
                 return action
+        if safety_only:
+            return action
         if data["triggered"]:
             from .coordination import pending_risk
 
@@ -336,7 +438,12 @@ def manage(db, acct, plan, spec, at):
             fail("RECONCILIATION_REQUIRED", "券商已撤单，禁止自动补挂")
         if any(s == "active" for s, _, _ in rows):
             return action
-        if data.get("resizing") and pending:
+        if (
+            data.get("resizing")
+            and pending
+            and any(s == "unsent" and o.get("ticket") for s, o, _ in rows)
+        ):
+            target(db, acct, plan, spec, step, at, pending)
             return _cancel(db, acct, plan, spec, step, data, at, rows, replace=True)
         total, proof = target(db, acct, plan, spec, step, at, pending)
         if data.get("cursor"):
@@ -356,7 +463,12 @@ def manage(db, acct, plan, spec, at):
             return _cancel(db, acct, plan, spec, step, data, at, rows, replace=True)
         if not pending:
             data["parts"] = [dict(lots=lots) for lots in amounts]
-            data.pop("resizing", None)
+        elif data.get("resizing"):
+            data.pop("cursor", None)
+        data.pop("resizing", None)
+        from .ticket_terms import bind_limits
+
+        bind_limits(data["parts"], total, proof["budget"])
         data["target"] = total
         data["worst_risk"] = proof["budget"]["worst_risk"]
         if at - data.get("evaluated_at", 0) >= 5000 or not saved or saved.get("target") != total:

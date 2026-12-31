@@ -148,6 +148,19 @@ def review(db, acct, spec, step, at, *, anchor=None):
         anchor = {"open_price": first.price or "0", "lots": first.lots}
     stats = progress(db, acct, group, anchor, d)
     sizes = allocation(policy, rule, D(anchor["lots"]), spec.max_adds, d, **stats)
+    if part_count:
+        from .ticket_terms import capacity, minimum
+        from .touch import allocate
+        floor=minimum(acct,intent.symbol)
+        sizes["minimum_fee"]=str(floor)
+        for key in ("once","next_lots"):
+            if not D(sizes.get(key) or 0):
+                continue
+            amounts=allocate(sizes[key],part_count,rule)
+            capacity(db,acct,len(amounts),managed=len(spec.positions))
+            if floor and floor*len(amounts)*usd_rate(acct,at)>=min(D(intent.max_loss_usd),D(spec.group_budget_usd),D(spec.max_account_risk_usd)):
+                fail("RISK_LIMIT","加仓逐票最低费用已达风险上限")
+            sizes[key+"_allocation"]=amounts
     if not stats["last"]:
         # No hypothetical entry price for a future dynamic capture.
         sizes.update(spaces=None, paths=[], reachable=None)

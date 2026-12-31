@@ -701,6 +701,11 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
         # Unsent, time-limited dispatches are re-evaluated by the GTC engine.
         # A dispatched command without a result must always remain visible.
         if touch:
+            cancelled_tickets = {part.get("ticket") for part in parts if part["status"]=="cancelled" and part.get("ticket")}
+            for cmd in current:
+                if (cmd.state in {"expired","rejected"} and cmd.payload.get("ticket") in cancelled_tickets
+                    and (cmd.payload.get("action")=="cancel" or cmd.payload.get("gtc") and cmd.payload.get("action")=="modify")):
+                    resolved.add(cmd.id)
             rejected = {part.get("command_id") for part in parts if part["status"] == "rejected"}
             triggered = progress and progress["triggered"] and statuses.intersection({"position", "closed"})
             for cmd in current:
@@ -942,7 +947,11 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
             add_control=flags.get("add"),
             add_rules=flags.get("add_rules", {}),
             entry_cancelled=flags.get("cancel_entry") == p.approved_version
-            and bool(p.approved_version),
+            and bool(p.approved_version) and not (
+                touch and "pending" in statuses and any(
+                    f.get("reason")=="CANCEL_FAILED" for f in facts[pid].values()
+                )
+            ),
             controls_enabled=acct.identity.get("environment") == "demo",
             ended_at=ended.get(pid) if terminal else None,
             outcome=(outcomes.get(pid) or p.state) if terminal else None,

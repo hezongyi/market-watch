@@ -313,3 +313,11 @@ consume another ladder step.
 读取 `entry_progress` 时，`filled` 为累计成交量，`position` 为当前持仓量，`pending` 为券商挂单量，`active` 为在途量，`unknown` 为待核对量，`unsent` 为未发量。通过 `orders` 核对各份票号、手数和状态。首份已触发时其余挂单仍可能成交。仅撤余单使用 `cancel_entry`。多份市价需继续核对 `awaiting_snapshot` 和在途状态，首票成功不能代表整组成交。
 
 长期挂单要求当前网关格式 12、票据归属证据及 `pending_gtc_v1`、`file_pending_gtc_v1` 同时成立。指令本身仍有短期派发截止时间。关闭 `ALERTS_OMS_TOUCH_ACCOUNTS` 对应准入只阻止新版新增，保留新执行器核对既有票据、撤单与保护。禁止降低已写入的执行格式下限。
+
+### 格式 13 的增量要求
+
+触价计划、拆票加仓及手动多票的新审批要求值守进程支持格式 13。网关 12、13 均可报告 GTC 能力。使用 `trend_pending.gtc` 和各品种 `gtc` 核实长期挂单，旧限时证据继续单独返回。执行格式下限提升后不可直接降级。
+
+仅触价首仓的整组全平退出步骤可显式设置 `cancel_entry_remainder: true`，需要 `close_remaining`、`selected_positions` 及指向同一首仓的 trigger、targets 和 position_step。默认保留首仓余单。用户撤单和获批联动均须等券商核实，不能用请求已登记表示已撤。
+
+`ALERTS_OMS_TICKET_TERMS` 是按账户 ID 索引的 JSON 对象。可设置 `order_limit`（委托及持仓总数）、`managed_limit`（管理容量）和 `minimum_fee`（按品种指定的每票最低往返佣金，账户币种）。依据券商条款在 API、网关与 worker 一致配置。未设置时仅按系统容量和可观测佣金核算，无法证明券商未公布的限额或最低费。明确拒单后应核实原票。

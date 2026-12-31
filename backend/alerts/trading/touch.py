@@ -17,7 +17,7 @@ def enabled(acct):
 
 
 def require_gateway(acct):
-    if acct.snapshot.get("gateway_workflow") != 12:
+    if acct.snapshot.get("gateway_workflow") not in (12, 13):
         fail("CLIENT_UPDATE_REQUIRED", "等待支持分票的交易网关")
 
 
@@ -435,7 +435,9 @@ def reserved(db, acct, exclude=None):
             continue
         rows = facts(db, acct, plan, batch)
         stopped = (
-            batch.get("triggered")
+            batch.get("withdrawn")
+            or batch.get("breach")
+            or batch.get("triggered")
             or batch.get("refused")
             or any(
                 status in ("position", "closed") or order.get("filled_lots")
@@ -444,18 +446,55 @@ def reserved(db, acct, exclude=None):
         )
         live = {o["ticket"] for o in acct.snapshot["orders"]}
         for part, (status, order, cmd) in zip(batch["parts"], rows, strict=True):
-            if (status in ("active", "unknown") and order.get("ticket") not in live) or (
+            if status == "unknown" and order.get("unknown_lots"):
+                risk = (
+                    D(part["risk_usd"])
+                    if part.get("risk_usd")
+                    else D(batch["worst_risk"]) * D(part["lots"]) / D(batch["target"]["lots"])
+                )
+                total += risk * D(order["unknown_lots"]) / D(part["lots"])
+            elif (status in ("active", "unknown") and order.get("ticket") not in live) or (
                 not stopped
                 and plan.state == "active"
                 and (
                     status == "unsent" or (status == "rejected" and cmd and cmd.generation is None)
                 )
             ):
-                total += D(batch["worst_risk"]) * D(part["lots"]) / D(batch["target"]["lots"])
+                total += (
+                    D(part["risk_usd"])
+                    if part.get("risk_usd")
+                    else D(batch["worst_risk"]) * D(part["lots"]) / D(batch["target"]["lots"])
+                )
     return total
+
+
+def unresolved_fill(db, acct):
+    """A broker-confirmed partial execution is not evidence about the remaining lots."""
+    query = (
+        select(m.Plan, m.ConditionState)
+        .join(m.ConditionState, m.Plan.id == m.ConditionState.plan_id)
+        .where(
+            m.Plan.account_id == acct.id,
+            m.Plan.approved_version == m.ConditionState.version,
+            m.Plan.state.in_(("active", "paused_entries", "stopped")),
+            m.ConditionState.evidence["touch"].is_not(None),
+        )
+    )
+    for plan, row in db.execute(query):
+        batch = (row.evidence or {}).get("touch")
+        if batch and any(
+            status == "unknown" and o.get("unknown_lots")
+            for status, o, _ in facts(db, acct, plan, batch)
+        ):
+            return True
+    return False
 
 
 def available_limit(db, acct, plan, payload, limit):
     from .supervision import adds_risk
 
-    return D(limit) - reserved(db, acct, plan.id) if adds_risk(payload) else limit
+    if not adds_risk(payload):
+        return limit
+    if unresolved_fill(db, acct):
+        fail("RECONCILIATION_REQUIRED", "账户有部分成交余量待核实，暂停新增风险")
+    return D(limit) - reserved(db, acct, plan.id)

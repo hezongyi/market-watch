@@ -82,14 +82,14 @@ function conditionText(step: Spec["steps"][number]) {
 
 const triggers: Record<string, string> = { immediate: "立即执行", cross_above: "上穿", cross_below: "下穿", expiry: "到期", drawing_cross: "穿越画线" };
 
-function stepActionText({intent, condition}: Step) {
+function stepActionText({intent, condition, cancel_entry_remainder}: Step) {
   const policy = condition?.managed_exit?.protection;
   if (policy) return protectionName(policy);
   if (intent.action === "modify" && intent.tp != null) return Number(intent.tp) ? "设置券商止盈" : "清除券商止盈";
   if (intent.sl_policy === "confirmed_trail_v1") return "移动保护";
   if (intent.sl_policy === "entry_break_even_v1") return "移至保本";
   if (intent.original_fraction) return "部分平仓";
-  if (intent.close_remaining) return "平全部余仓";
+  if (intent.close_remaining) return cancel_entry_remainder?"平全部余仓并撤销首仓余单":"平全部余仓";
   return actions[intent.action];
 }
 
@@ -133,7 +133,8 @@ export function PlanSummary({ spec, remaining, showTitle = true }: { spec: Spec;
             `收盘${step.condition.signal.direction==="above"?"高于":"低于"} ${step.intent.price} 后市价执行 · ${step.condition.signal.window_minutes} 分钟内 · 最多追入 ${step.condition.signal.max_chase_atr} ATR14`}</dd></div>
         </>}
         {step.module==="add"&&<div><dt>同向加仓</dt><dd>{step.requires_break_even?"仅原仓保本后":"无需保本"} · {step.intent.sizing==="risk_budget_usd_v1"?"按风险计算，上限见数量":"固定手数"}</dd></div>}
-        {!!step.targets?.length&&<div><dt>退出范围</dt><dd>整组 · 最多 {step.targets.length} 笔</dd></div>}
+        {touch&&step.intent.close_remaining?<div><dt>首仓剩余挂单</dt><dd>{step.cancel_entry_remainder?"触发全平时同时请求撤单。撤单前新成交不追加平仓。":"不撤销，仍可能成交"}</dd></div>:
+          !!step.targets?.length&&<div><dt>退出范围</dt><dd>{touch?"首仓全部已成交票":"整组 · 最多 "+step.targets.length+" 笔"}</dd></div>}
         {!step.condition?.capture && step.intent.order_type && <div><dt>方向</dt><dd>{entryTypeLabel(step)}</dd></div>}
         <div><dt>{step.intent.sizing === "risk_budget_usd_v1" ? "手数上限" : "数量"}</dt><dd>{step.portions?`平 1 份 · 共 ${step.portions} 份 · 末份清余量`:step.intent.original_fraction?.includes("/")?"原仓 "+step.intent.original_fraction:step.intent.close_remaining ? "全部已核实余仓" : step.intent.original_fraction ? `原始仓位的 ${Number(step.intent.original_fraction) * 100}%（按最小步长向下取整）` : step.intent.lots ? `${step.intent.lots} 手` : "保持原数量"}</dd></div>
         {step.module === "protection" && step.intent.tp != null && <div><dt>券商止盈</dt><dd>{Number(step.intent.tp) ? `${step.intent.tp} · 整张票全部余仓` : "清除"} · 保留现有止损</dd></div>}

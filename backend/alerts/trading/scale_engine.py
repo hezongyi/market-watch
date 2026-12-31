@@ -26,6 +26,8 @@ from .scale_review import parts, progress, source
 
 WAIT = {
     "TOUCH_UNAVAILABLE",
+    "ORDER_CAPACITY",
+    "MANAGEMENT_CAPACITY",
     "QUOTE_STALE",
     "DEPENDENCY_PENDING",
     "ANALYSIS_INPUT_PENDING",
@@ -829,14 +831,18 @@ def validate(db, acct, plan, spec, step, state, request, payload, at):
         / D(rule["tick_size"])
     )
     incremental = scale_parts.incremental_lots(request,state)
-    if policy.initial_stop_v1:
-        from .opening_policy import commission_rate, fee_usd
-        loss+=fee_usd(acct,{"fee_per_lot":commission_rate(acct,intent.symbol)},lots,at)
+    if request.get("batch"):
+        loss,whole,additional=scale_parts.batch_costs(acct,request,state,intent.symbol,loss/lots,at)
+    else:
+        if policy.initial_stop_v1:
+            from .opening_policy import commission_rate, fee_usd
+            loss+=fee_usd(acct,{"fee_per_lot":commission_rate(acct,intent.symbol)},lots,at)
+        whole,additional=loss,loss
+    if policy.initial_stop_v1 or request.get("batch"):
         if D(rule["margin_per_lot"])<=0 or D(acct.snapshot["free_margin"])<incremental*D(rule["margin_per_lot"]):
             fail("MARGIN_LIMIT","加仓可用保证金不足")
-    if loss <= 0 or loss * authorized / lots > D(intent.max_loss_usd):
+    if loss <= 0 or whole > D(intent.max_loss_usd):
         fail("RISK_LIMIT", "加仓风险超出单笔授权")
-    additional = loss * incremental / lots
     if additional + grouped > D(spec.group_budget_usd) or additional + total > D(spec.max_account_risk_usd):
         fail("GROUP_RISK_LIMIT", "组或账户风险额度不足")
     if market_order:

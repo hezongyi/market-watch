@@ -200,6 +200,17 @@ def prioritize(db,acct,plan,ready):
     return [(s,c) for _,s,c in sorted(selected,key=lambda x:x[0])]
 
 
+def cancel_entry_on_exit(db, plan, spec, step):
+    """Mark the approved generation once. The entry reconciler owns all cancellation commands."""
+    if not (spec.touch and step.cancel_entry_remainder and step.intent.close_remaining):
+        return
+    from .workflow_actions import record
+
+    gate = db.get(m.PlanControl, plan.id)
+    if not gate or gate.facts.get("cancel_entry") != plan.approved_version:
+        record(db, plan, cancel_entry=plan.approved_version)
+
+
 def freeze(db,acct,plan,spec,step,observation=None):
     from .handoff import verified_order
     from .portions import distribute, touch_exit
@@ -245,8 +256,14 @@ def freeze(db,acct,plan,spec,step,observation=None):
     originals = {}
     pending_entries = []
     entry_legs = {s.id: s for s in spec.steps[:2]} if spec.split_entry else {}
+    frozen = observation.get("exit_positions") if spec.touch and step.intent.close_remaining else None
     for alias in step.targets:
         state = binding(alias)
+        if frozen is not None:
+            if alias not in frozen:
+                continue
+            if not state or state.evidence.get("position_id") != frozen[alias]:
+                fail("MANAGEMENT_CONFLICT", "全平信号触发时的持仓已变化")
         if not state or not state.evidence.get("position_id"):
             if aggregate or alias in spec.positions or alias in spec.external:
                 fail("MANAGEMENT_CONFLICT","组内缺少已批准的持仓")
@@ -312,7 +329,12 @@ def freeze(db,acct,plan,spec,step,observation=None):
                    for item in members if item["position_id"] in allocation]
     if portion and len(members) != len(portion["amounts"]):
         fail("POSITION_CHANGED", "缺少分批持仓")
+    if frozen is not None and not frozen.keys() <= set(step.targets):
+        fail("MANAGEMENT_CONFLICT", "全平信号触发时的持仓范围已变化")
+    cancel_entry_on_exit(db, plan, spec, step)
     if not (members or pending_entries):
+        if step.cancel_entry_remainder or frozen is not None:
+            consume(db, acct, plan, step, "NO_POSITION_AT_EXIT")
         return None
     if not aggregate:
         members.sort(key=lambda item:item["position_id"])
@@ -445,6 +467,15 @@ def advance(db,acct,plan,spec,step,row, *, reconcile_only=False):
     return False
 
 
+def interrupt_touch_exit(db, acct, plan, step, reason):
+    # Pausing entries would also cancel unrelated pending tickets. Stop only this rule.
+    from .portions import remember
+
+    remember(db, plan, step, consumed=True, exit_triggered=False, exit_interrupted=True, reason=reason)
+    event(db, acct, "management_blocked",
+          {"step_id": step.id, "reason": reason}, plan_id=plan.id)
+
+
 def process(db,acct,plan,spec, *, selected=None, observation=None, reconcile_only=False):
     def priority(step):
         state=db.get(m.ConditionState,(plan.id,plan.approved_version,step.id))
@@ -477,6 +508,9 @@ def process(db,acct,plan,spec, *, selected=None, observation=None, reconcile_onl
                     from .portions import suspend
                     suspend(db, acct, plan, step, error.code)
                     continue
+                if spec.touch and step.module == "exit":
+                    interrupt_touch_exit(db, acct, plan, step, error.code)
+                    return True
                 if row and step.exit_window_seconds:
                     row.evidence = {**row.evidence,"consumed":True,"exit_triggered":False,
                                     "exit_interrupted":True,"reason":error.code}

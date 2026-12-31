@@ -1,7 +1,16 @@
-from typing import Literal
+from decimal import Decimal
+from typing import Annotated, Literal
 
-from pydantic import Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class TicketTerms(BaseModel):
+    """Explicit account constraints. Fees are per ticket in deposit currency."""
+    model_config = ConfigDict(extra="forbid")
+    order_limit: int | None = Field(None, strict=True, ge=0)
+    managed_limit: int | None = Field(None, strict=True, ge=0)
+    minimum_fee: dict[Literal["EURUSD", "XAUUSD", "USDCAD", "BTCUSD"], Annotated[Decimal, Field(ge=0, decimal_places=10, max_digits=22)]] = Field(default_factory=dict)
 
 
 class Settings(BaseSettings):
@@ -18,6 +27,7 @@ class Settings(BaseSettings):
     oms_demo_baselines: frozenset[str] = frozenset()
     oms_compute_pairs: frozenset[str] = frozenset()
     oms_recovery_pairs: frozenset[str] = frozenset()
+    oms_ticket_terms: dict[str, TicketTerms] = Field(default_factory=dict)
     oms_touch_accounts: frozenset[str] = frozenset()
     oms_trend_pending_accounts: frozenset[str] = frozenset()
     oms_gateway_accounts: frozenset[str] = frozenset()

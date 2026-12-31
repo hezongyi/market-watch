@@ -48,7 +48,7 @@ def uses_stop(spec):
 
 def rule_format(spec):
     if getattr(spec, "touch", False) or any(s.condition.scale and s.condition.scale.parts for s in spec.steps):
-        return 12
+        return 13
     if any(s.condition.signal and s.condition.signal.trend_pending_v1 for s in spec.steps):
         return 11
     if any(s.condition.signal and s.condition.signal.points and s.condition.signal.multiplier
@@ -227,11 +227,21 @@ def review(db, acct, row, *, estimate=True):
                         or (step.intent.sl is not None and Decimal(step.intent.sl) <= 0)):
                     fail("UNSUPPORTED_RULE", "成交后规则须绑定本次入场并保留止损")
         if spec.touch and result["steps"]:
+            from .ticket_terms import capacity, minimum
             from .touch import allocate
             first = spec.steps[0]
             estimate_row = result["steps"][0]
             if lots := estimate_row.get("lots"):
                 estimate_row["allocation"] = allocate(lots, spec.entry_policy.parts, contract(acct, first.intent))
+                capacity(db,acct,len(estimate_row["allocation"]))
+            elif first.intent.sizing=="fixed_lots_v1":
+                capacity(db,acct,len(allocate(first.intent.lots,spec.entry_policy.parts,contract(acct,first.intent))))
+            else:
+                capacity(db,acct,1)
+            if floor:=minimum(acct,first.intent.symbol):
+                estimate_row["minimum_fee"]=str(floor)
+                if estimate_row.get("estimate_unavailable") in {"RISK_LIMIT","SHARE_UNEXECUTABLE"}:
+                    fail(estimate_row["estimate_unavailable"],"含逐票费用超出审批预算")
         if spec.opening_policy:
             from .opening_policy import estimates, verify
             verify(db, acct, spec, at)

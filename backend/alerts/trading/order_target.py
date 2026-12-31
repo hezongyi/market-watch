@@ -86,6 +86,16 @@ def logical_entry(db, revision, cmd):
 def entry_cost(db,acct,revision,cmd):
     if not revision:
         return None
+    from .ticket_terms import minimum
+    floor = minimum(acct,cmd.payload["symbol"])
+    steps = revision.spec.get("steps", [])
+    if floor or (getattr(cmd,"request_id",None) or "").startswith(("direct:", "direct-part:")) or any(
+        ((s.get("condition") or {}).get("scale") or {}).get("parts") for s in steps
+    ) or revision.spec.get("entry_policy"):
+        from .opening_policy import commission_rate
+        policy = revision.spec.get("opening_policy_v3") or revision.spec.get("opening_policy_v2") or {}
+        rate = max(commission_rate(acct,cmd.payload["symbol"]),Decimal(policy.get("fee_per_lot") or 0))
+        return {"minimum_fee":str(floor),"fee_per_lot":str(rate)}
     if not logical_entry(db,revision,cmd):
         from .opening_policy import commission_rate
         if any(((s.get("condition") or {}).get("scale") or {}).get("initial_stop_v1") for s in revision.spec.get("steps",[])):
@@ -190,6 +200,12 @@ def budget_entry(acct, spec, step, payload, at, *, replacing=None):
         elif cap*margin>free:
             fail("MARGIN_LIMIT","固定手数超过可用保证金")
     lots = size(rule, available, unit, cap, intent.sizing == "risk_budget_usd_v1")
+    charges = {}
+    if getattr(spec,"touch",False):
+        from .ticket_terms import minimum, size_with_fees
+        if minimum(acct,intent.symbol):
+            lots, charges = size_with_fees(acct,rule,spec.entry_policy.parts,lots,unit-fee,fee,available,at,
+                                            dynamic=intent.sizing=="risk_budget_usd_v1")
     if rolling:
         limits = {"account": Decimal(spec.max_account_risk_usd) - total,
                   "entry": Decimal(intent.max_loss_usd)}
@@ -205,4 +221,4 @@ def budget_entry(acct, spec, step, payload, at, *, replacing=None):
                        limiting_factor=min(limits, key=limits.get) if intent.sizing == "risk_budget_usd_v1" else "fixed")
     check_exit_sizes(spec, step.id, lots, rule)
     return {**details, **({"fee_usd":format(fee*lots,"f")} if fee else {}), "lots": format(lots, "f"), "worst_risk": format(unit * lots, "f"),
-            "available": format(available, "f"), "account_risk": format(total, "f")}
+            "available": format(available, "f"), "account_risk": format(total, "f"), **charges}

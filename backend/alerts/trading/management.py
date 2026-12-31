@@ -246,7 +246,7 @@ def tick(db, acct):
     from .capture_management import inherited_stop, observe_prepared
     from .commands import blocking
     from .entry_preparation import WAITABLE, expire_unsent, prepared
-    from .group_exit import awaiting_tp_clearance
+    from .group_exit import awaiting_tp_clearance, interrupt_touch_exit
     from .group_exit import consume as consume_group
     from .group_exit import process as process_group
     from .managed_exit import evaluate, submit_trail, trail_candidate
@@ -410,6 +410,11 @@ def tick(db, acct):
                     original = db.get(m.ConditionState,(plan.id,plan.approved_version,spec.steps[0].id))
                     inherited = not data and original and original.evidence.get("position_id")
                     if not inherited and (not data or not data.get("triggered")):
+                        if data and data.get("parts"):
+                            if manage_touch(db,acct,plan,spec,at,safety_only=True)=="sent":
+                                return
+                            if plan.state=="expired":
+                                continue
                         touch_entries.append((plan,spec))
                         continue
                     status=None if inherited else manage_touch(db,acct,plan,spec,at)
@@ -494,6 +499,8 @@ def tick(db, acct):
                 continue
             key = (plan.id, plan.approved_version, step.id)
             row = db.get(m.ConditionState, key)
+            if row and row.evidence.get("exit_interrupted"):
+                continue
             alias = step.trigger if step.module == "add" else step.intent.position_step
             if spec.schema_version == 2 and alias:
                 binding = db.get(m.ConditionState, (plan.id, plan.approved_version, alias))
@@ -528,6 +535,9 @@ def tick(db, acct):
                 if not dependency and not (inherited and inherited.evidence.get("confirmed")):
                     if (prerequisite and prerequisite.state in {"rejected", "expired"} and
                             prerequisite.payload["action"] == "modify" and prerequisite.payload.get("tp") == "0"):
+                        if spec.touch and step.module == "exit":
+                            interrupt_touch_exit(db, acct, plan, step, "BROKER_TP_CLEAR_FAILED")
+                            continue
                         plan.state = "stopped"
                         event(db, acct, "management_blocked", {"step_id": step.id, "reason": "BROKER_TP_CLEAR_FAILED"},
                               plan_id=plan.id)
@@ -539,6 +549,9 @@ def tick(db, acct):
                         waiting = "RECONCILIATION_REQUIRED"
                         continue
                 except CapabilityError as error:
+                    if spec.touch and step.module == "exit":
+                        interrupt_touch_exit(db, acct, plan, step, error.code)
+                        continue
                     plan.state = "stopped"
                     event(db, acct, "management_blocked", {"step_id": step.id, **error.result()}, plan_id=plan.id)
                     break
@@ -641,6 +654,9 @@ def tick(db, acct):
                     if step.id in rule_checks:
                         rule_checks[step.id]["waiting_reason"] = waiting
                     if waiting in {"EXIT_WINDOW_MISSED", "SOURCE_BINDING_CHANGED", "DRAWING_BINDING_CHANGED", "MANAGEMENT_CONFLICT"}:
+                        if spec.touch and step.module == "exit":
+                            interrupt_touch_exit(db, acct, plan, step, error.code)
+                            continue
                         plan.state = "stopped"
                         event(db, acct, "management_blocked", {"step_id": step.id, **error.result()}, plan_id=plan.id)
                         break
@@ -670,6 +686,9 @@ def tick(db, acct):
                         waiting = error.code
                         continue
                     if error.code != "DEPENDENCY_PENDING":
+                        if spec.touch and step.module == "exit":
+                            interrupt_touch_exit(db, acct, plan, step, error.code)
+                            continue
                         plan.state = "stopped"
                         event(db, acct, "management_blocked", error.result(), plan_id=plan.id)
                         break
@@ -685,6 +704,9 @@ def tick(db, acct):
                         continue
                     if error.code == "DEPENDENCY_PENDING":
                         continue
+                    if spec.touch and step.module == "exit":
+                        interrupt_touch_exit(db, acct, plan, step, error.code)
+                        continue
                     plan.state = "stopped"
                     event(db, acct, "management_blocked", error.result(), plan_id=plan.id)
                     break
@@ -692,6 +714,9 @@ def tick(db, acct):
                 stale = (now_ms() >= current["execution_deadline"] if "execution_deadline" in current
                          else not 0 <= now_ms() - current["observed_at"] <= 15_000)
                 if stale:
+                    if spec.touch and step.module == "exit":
+                        interrupt_touch_exit(db, acct, plan, step, "exit_signal_stale")
+                        continue
                     plan.state = "stopped"
                     event(db, acct, "management_blocked", {"reason": "exit_signal_stale", "step_id": step.id},
                           plan_id=plan.id)
@@ -776,6 +801,9 @@ def tick(db, acct):
                         event(db, acct, "protection_preserved", {"step_id": step.id}, plan_id=plan.id)
                         continue
                     if error.code in {"DEPENDENCY_PENDING", "POSITION_CLOSED"}:
+                        continue
+                    if spec.touch and step.module == "exit":
+                        interrupt_touch_exit(db, acct, plan, step, error.code)
                         continue
                     plan.state = "stopped"
                     event(db, acct, "management_blocked", error.result(), plan_id=plan.id)
@@ -949,6 +977,9 @@ def tick(db, acct):
                 continue
             if error.code in {"NOT_READY", "DEPENDENCY_PENDING", "ENTRIES_PAUSED", "POSITION_CLOSED", "EQUITY_PAUSED",
                                "EQUITY_LIMIT", "EQUITY_BASIS_PENDING", "ACCOUNT_RISK_UNKNOWN"}:
+                continue
+            if spec.touch and step.module == "exit" and step.intent.action == "close":
+                interrupt_touch_exit(db, acct, plan, step, error.code)
                 continue
             if step.exit_window_seconds and step.intent.action == "close":
                 consume_group(db, acct, plan, step, error.code)

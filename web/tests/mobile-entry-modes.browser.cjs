@@ -490,13 +490,32 @@ const server = http.createServer(async (req, res) => {
       fs.mkdirSync(out,{recursive:true});
       await page.screenshot({animations:'disabled',path:path.join(out,name+'.png')});
     };
-    if(process.env.MOBILE_TOUCH){
+    if(process.env.MOBILE_TOUCH || process.env.MOBILE_TOUCH_CAPS){
       account.touch_entry_v1=true;
+      const gtc={required:12,admitted:true,missing:[]};
+      const symbolCaps={gtc:{kinds:['buy_limit','sell_limit','buy_stop','sell_stop'],rolling:true,can_submit:true}};
+      account.trend_pending={format:12,required:11,current:true,admitted:true,
+        missing:{sell_stop:['pending_expiry_v1']},gtc,symbols:{EURUSD:symbolCaps}};
       account.opening_editor_v2=true;
       account.blockers=[];
       const parts=page.getByRole('textbox',{name:'下单份数',exact:true});
+      gtc.reason='请核对 MT4 终端和桥接的长期挂单及票据能力';
+      gtc.missing=['file_pending_gtc_v1'];
+      account.trend_pending.missing={sell_stop:[]};
+      await newRulePlan();
+      await editor.getByLabel('挂单目标价',{exact:true}).fill('1.09800');
+      await editor.getByLabel('初始止损（必填）',{exact:true}).fill('1.10100');
+      await expect(editor).toContainText('长期挂单及票据能力，可先保存草稿');
+      await reviewPlan().click();
+      await expect(editor).toHaveAccessibleName('审阅计划');
+      await expect(editor).toContainText('长期挂单及票据能力');
+      assert.equal(savedPlan.spec.steps.length,0);
+      delete gtc.reason;
+      gtc.missing=[];
+      account.trend_pending.missing={sell_stop:['pending_expiry_v1']};
       await newRulePlan();
       await expect(parts).toHaveValue('3');
+      await expect(editor).not.toContainText('可先保存草稿');
       await expect(editor.locator('#plan-hours,#plan-days,[aria-label="触发方式"],[aria-label="错过入场"]')).toHaveCount(0);
       await editor.getByLabel('挂单目标价',{exact:true}).fill('1.09800');
       await editor.getByLabel('初始止损（必填）',{exact:true}).fill('1.10100');
@@ -507,6 +526,22 @@ const server = http.createServer(async (req, res) => {
       await expect(editor).toContainText('请输入 1–10 份');
       await parts.fill('3');
       await shot('touch-plan');
+      if(process.env.MOBILE_TOUCH_CAPS){
+        await reviewPlan().click();
+        await expect(editor).toHaveAccessibleName('审阅计划');
+        assert.equal(savedPlan.spec.entry_policy.mode,'touch_v1');
+        assert.equal(savedPlan.spec.steps[0].intent.order_type,'sell_stop');
+        symbolCaps.gtc.rolling=false;
+        symbolCaps.gtc.rolling_reason='请核对趋势线账户准入和行情源';
+        await newRulePlan();
+        await entryMode('趋势线').click();
+        await expect(editor).toContainText('请核对趋势线账户准入和行情源，可先保存草稿');
+        await entryMode('指定价格').click();
+        await expect(editor).not.toContainText('可先保存草稿');
+        assert.deepEqual(errors,[]);
+        console.log('GTC and legacy deadline capabilities remain independent');
+        return;
+      }
       await moduleTrigger('add').click();
       await editor.getByRole('button',{name:'盘中突破',exact:true}).click();
       const scale=editor.locator('.scale-policy-fields');
@@ -514,11 +549,22 @@ const server = http.createServer(async (req, res) => {
       await expect(scale.getByLabel('周期回撤反转')).toHaveCount(0);
       await expect(scale.getByText('越价允许补入')).toHaveCount(0);
       await editor.getByRole('button',{name:'移除加仓'}).click();
+      await moduleTrigger('exit').click();
+      await editor.getByRole('button',{name:'添加平仓规则'}).click();
+      const cancelRemaining=editor.getByRole('checkbox',{name:'全平时撤销首仓剩余挂单'});
+      await expect(cancelRemaining).not.toBeChecked();
+      await cancelRemaining.click();
+      await expect(page.getByText(/撤单确认前仍可能成交，新成交不追加平仓/)).toBeVisible();
+      await page.getByLabel('触发值',{exact:true}).fill('3');
+      await editor.getByRole('button',{name:'完成',exact:true}).click();
       await moduleTrigger('entry').click();
       await reviewPlan().click();
       await expect(editor).toHaveAccessibleName('审阅计划');
       await expect(editor).toContainText('外部通知未配置');
       await expect(editor).toContainText('实际 3 份');
+      await expect(editor).toContainText('撤单前新成交不追加平仓');
+      assert.equal(savedPlan.spec.steps[1].cancel_entry_remainder,true);
+      assert.deepEqual(savedPlan.spec.steps[1].targets,['entry']);
       await shot('touch-review');
       const spec=savedPlan.spec;
       assert.deepEqual(spec.entry_policy,{mode:'touch_v1',parts:3});

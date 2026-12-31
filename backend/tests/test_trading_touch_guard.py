@@ -28,8 +28,8 @@ def test_two_touch_guards(capture_setup, tmp_path, monkeypatch, result):
     from alerts.storage import Preference
 
     heartbeat = db.get(Preference, runtime_health.key("trading_management"))
-    heartbeat.value = {**heartbeat.value, "watermark": {"workflow": 12}}
-    acct.snapshot = dict(acct.snapshot, gateway_workflow=12)
+    heartbeat.value = {**heartbeat.value, "watermark": {"workflow": 13}}
+    acct.snapshot = dict(acct.snapshot, gateway_workflow=13)
     body = deepcopy(prior["spec"])
     body.pop("entry_deadline")
     body.update(

@@ -44,7 +44,10 @@ def reserve(batch):
     if not batch.get("triggered") and not batch.get("sealed") and not batch.get("hold"):
         request = batch["legs"][-1]["request"]
         remaining = D(request["total_lots"]) - lots
-        unsent = remaining * D(request["risk"]) / D(request["lots"])
+        if risks := request.get("ticket_risks"):
+            unsent = sum(map(D, risks[len(batch["legs"]) :]), D(0))
+        else:
+            unsent = remaining * D(request["risk"]) / D(request["lots"])
         lots += remaining
     return dict(
         lots=fmt(lots),
@@ -222,6 +225,10 @@ def validate(db, acct, plan, spec, step, state, request, payload, rule, tickets)
             ):
                 fail("DEPENDENCY_PENDING", "其他加仓分票状态已变化")
             tickets.add(ticket)
+    from .ticket_terms import capacity
+
+    replace = {x["pending"]["ticket"] for x in (batch or {}).get("legs", []) if x.get("pending")}
+    capacity(db, acct, len(amounts), plan=plan, replace=replace)
     return D(request["total_lots"])
 
 
@@ -234,3 +241,24 @@ def incremental_lots(request, state):
         for x in state.get("batch", {}).get("legs", [])
         if x["request"]["part"] != request["part"]
     )
+
+
+def batch_costs(acct, request, state, symbol, unit, at):
+    from .money import usd_rate
+    from .opening_policy import commission_rate
+    from .ticket_terms import costs
+
+    rate = commission_rate(acct, symbol) * usd_rate(acct, at)
+    quote = costs(acct, symbol, request["amounts"], unit, rate, at)
+    risks = quote["ticket_risks"]
+    if "risk" not in request:
+        request["ticket_risks"] = risks
+    elif request.get("ticket_risks") and any(
+        D(a) != D(b) for a, b in zip(risks, request["ticket_risks"], strict=True)
+    ):
+        fail("RISK_LIMIT", "分票风险变化，请重新核实")
+    other = {leg["request"]["part"] for leg in state.get("batch", {}).get("legs", [])} - {
+        request["part"]
+    }
+    additional = sum(D(v) for i, v in enumerate(risks) if i not in other)
+    return D(risks[request["part"]]), D(quote["worst_risk"]), additional

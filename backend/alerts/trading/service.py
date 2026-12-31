@@ -107,6 +107,10 @@ def event(db, acct, kind, payload, *, plan_id=None, command_id=None, key=None, o
             command = db.get(m.Command, command_id)
             if command and command.payload.get("order_type") != "sell":
                 return
+        if kind == "management_blocked" and revision and revision.spec.get("entry_policy") and plan_row.state == "active":
+            labels[kind] = "模拟计划规则受阻，其他值守继续"
+        if kind == "broker_action_blocked" and payload.get("action") == "withdraw_pending":
+            labels[kind] = "已核实风险超限，正在撤销首仓挂单，请核对结果"
         if kind == "management_blocked" and plan_row and plan_row.state == "paused_entries":
             labels[kind] = "模拟计划已暂停入场，请核对依据"
         note = Notification(id=ident, kind="trading", signal_id=None, status="pending" if
@@ -170,6 +174,8 @@ def direct_entry_info(db, acct, at=None, *, include_exposure=False):
         try:
             from .group_risk import exposure
             current_risk, _ = exposure(acct, set(), at)
+            from .touch import reserved
+            current_risk += reserved(db,acct)
         except CapabilityError:
             risk_known = False
     result = {"enabled": limit > 0, "risk_usd": settings.direct_entry_risk_usd,
@@ -178,6 +184,12 @@ def direct_entry_info(db, acct, at=None, *, include_exposure=False):
             "reset_at": end}
     if include_exposure:
         result["current_risk_usd"] = format(current_risk, "f") if risk_known else None
+        from .opening_policy import commission_rate
+        from .ticket_terms import minimum, remaining_slots
+        result["remaining_slots"]=remaining_slots(db,acct)
+        result["fees"]={r["symbol"]:dict(minimum=format(minimum(acct,r["symbol"]),"f"),
+                per_lot=format(commission_rate(acct,r["symbol"]),"f"))
+                for r in acct.snapshot.get("instruments",[]) if r["symbol"] in DIRECT_LIMITS}
     return result
 
 
@@ -283,6 +295,18 @@ def direct_open(db, acct, q):
     lots = (min(available / unit, cap) / step).to_integral_value(rounding=ROUND_DOWN) * step
     if lots < Decimal(rule["lot_min"]):
         fail("SHARE_UNEXECUTABLE", "允许亏损不足以覆盖最小手数")
+    from .money import usd_rate
+    from .opening_policy import commission_rate
+    from .ticket_terms import capacity, minimum, size_with_fees
+    from .touch import allocate
+    parts = q.entry_policy.parts if q.entry_policy else 1
+    rate = commission_rate(acct,q.symbol)
+    if rate:
+        rate *= usd_rate(acct,at)
+    lots,budget=size_with_fees(acct,rule,parts,lots,unit,rate,available,at,dynamic=True)
+    if q.review and (minimum(acct,q.symbol) or rate or q.entry_policy) and Decimal(q.review.lots)!=lots:
+        fail("REVIEW_CHANGED","含逐票费用后可用手数变化，请重新确认")
+    capacity(db,acct,len(allocate(lots,parts,rule)))
     payload = {
         "action": "open", "symbol": q.symbol, "rule_version": rule["version"],
         "order_type": q.order_type, "lots": format(lots, "f"),
@@ -312,7 +336,7 @@ def direct_open(db, acct, q):
     db.flush()
     if q.entry_policy and q.entry_policy.parts>1:
         from .direct_parts import begin
-        return begin(db,acct,plan,PlanSpec.model_validate(spec),q,rule,at)
+        return begin(db,acct,plan,PlanSpec.model_validate(spec),q,rule,at,budget)
     from .schemas import SubmitCommand
     command = submit_command(db, acct, SubmitCommand(account_id=acct.id, plan_id=plan.id,
         version=1, step_id="entry",

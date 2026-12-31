@@ -202,6 +202,8 @@ def change(db, acct, q):
             ):
                 fail("PLAN_HAS_EXPOSURE", "已成交，请改为管理持仓")
             updates["cancel_entry"] = row.approved_version
+            if spec.touch:
+                updates["cancel_attempt"] = state.sequence + 1
         only_entry = action == "cancel_entry" and spec.touch
         entry_commands = set()
         if only_entry:
@@ -425,7 +427,7 @@ def confirmed_cancellation(db, acct, row, spec, commands):
     )
 
 
-WORKFLOW_FORMAT = 12
+WORKFLOW_FORMAT = 13
 MINIMUM_FORMAT_KEY = "oms.minimum_workflow_format"
 
 

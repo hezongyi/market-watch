@@ -17,12 +17,12 @@ import ExitLinePicker from "./ExitLinePicker";
 import TrendCard,{RuleFrame} from "./TrendCard";
 import type { CaptureSource, Intent, ManagedExitTrigger, Step } from "./trading";
 
-export type Rule = { exit_window_seconds?:number; exit_offset?:Step["exit_offset"]; group_key?:string; templateFrame?:"M1"|"H1"|"H4"|"D1"; portions?:number; defensive?:true; unit?: string; value?: string; action: string; percent: string; stop?:string; tp?:string; lots?:string; afterEntry?:boolean;
+export type Rule = { cancel_entry_remainder?:true; exit_window_seconds?:number; exit_offset?:Step["exit_offset"]; group_key?:string; templateFrame?:"M1"|"H1"|"H4"|"D1"; portions?:number; defensive?:true; unit?: string; value?: string; action: string; percent: string; stop?:string; tp?:string; lots?:string; afterEntry?:boolean;
   managed_kind?:string; managed_exit?:ManagedExitTrigger; retain_broker_tp?:boolean;
   targetTicket?:string; targetLabel?:string; group?:boolean; triggerTicket?:string; groupTickets?:string[]; targetLots?:Record<string,string> };
 export const referencesHolding = (rule:Rule) => rule.unit==="r" || ["after_bars","drawdown_r"].includes(rule.managed_kind??"");
 export const isProtectionRule = (rule: Rule) => !!rule.defensive || ["be","stop","trail"].includes(rule.action);
-export type RuleContext = { accountId?:string; tick?:string; online?:boolean; unbound?:boolean; indicators?:string[]; source?:CaptureSource; symbol?:string; side?:string; currency?:string; legacyCapture?:boolean; guardFrame?:string; demo?:boolean; inheritedGuard?:string; convertGuard?():void;
+export type RuleContext = { touchEntry?:boolean; accountId?:string; tick?:string; online?:boolean; unbound?:boolean; indicators?:string[]; source?:CaptureSource; symbol?:string; side?:string; currency?:string; legacyCapture?:boolean; guardFrame?:string; demo?:boolean; inheritedGuard?:string; convertGuard?():void;
   lotStep?:string;lotMin?:string;entryLots?:string;
   targets?: {value:string;label:string;lots?:string;open?:string}[] };
 
@@ -99,7 +99,8 @@ export function exitSteps(rules: Rule[], base: Pick<Intent, "symbol" | "rule_ver
       ...exitSettings(r),
       ...(r.defensive?{defensive:true as const}:{}),
       ...(r.action==="portion"?{portions:r.portions??3,trigger:position_step,targets:[position_step],exit_scope:"selected_positions" as const}:{}),
-      ...(r.afterEntry?{after:position_step}:{}),
+      ...(r.action==="all"&&r.cancel_entry_remainder?{cancel_entry_remainder:true as const, trigger:position_step,
+        targets:[position_step],exit_scope:"selected_positions" as const}:r.afterEntry?{after:position_step}:{}),
       ...(r.retain_broker_tp ? {retain_broker_tp:true} : {}),
       condition: r.managed_kind ? {kind:r.managed_kind, source:"managed_exit_v1",
         managed_exit:trigger ?? {}, ...(usesLevel(r.managed_kind) || (trigger?.protection && trigger.protection.start!=="immediate")?{threshold:r.value}:{})} :
@@ -206,7 +207,8 @@ export default function PositionRules({rules, change, disabled, fixed=false, mod
         {unit:"r",value:"2",action:"all",percent:""},
       ]); }} />}
     {rules.map((r, i) => {
-      const update = (patch: Partial<Rule>) => change(rules.map((old, j) => i === j ? {...old, ...patch} : old));
+      const update = (patch: Partial<Rule>) => change(rules.map((old, j) => i === j ? {...old, ...patch,
+        ...(patch.action&&patch.action!=="all"?{cancel_entry_remainder:undefined}:{})} : old));
       const trigger = r.managed_exit ?? {};
       const kind = r.managed_kind;
       const candle = trigger.candle;
@@ -393,6 +395,11 @@ export default function PositionRules({rules, change, disabled, fixed=false, mod
             pattern="[0-9]+([.][0-9]{1,10})?" value={r.stop??""} onChange={e=>update({stop:e.target.value})}/>}
           {r.action==="broker_tp" && <Input aria-label="券商止盈价" required placeholder="券商止盈价（整票余仓）" inputMode="decimal" disabled={disabled}
             pattern="[0-9]+([.][0-9]{1,10})?" value={r.tp??""} onChange={e=>update({tp:e.target.value})}/>}
+          {context?.touchEntry&&r.action==="all"&&<>
+            <RuleChoice disabled={disabled} checked={r.cancel_entry_remainder===true}
+              onChange={checked=>update({cancel_entry_remainder:checked?true:undefined})}>全平时撤销首仓剩余挂单</RuleChoice>
+            <small>{r.cancel_entry_remainder?"仅平触发时已确认的持仓。撤单确认前仍可能成交，新成交不追加平仓。":"未勾选时，首仓剩余挂单仍可能成交。"}</small>
+          </>}
           {r.action==="fixed" && (!r.group || !targets.length) && <Input aria-label="平仓手数" required placeholder="平仓手数" inputMode="decimal" disabled={disabled}
             pattern="[0-9]+([.][0-9]{1,10})?" value={r.lots??""} onChange={e=>update({lots:e.target.value})}/>}
           {r.action === "part" && <Input aria-label="原仓百分比" required placeholder="原仓 %" inputMode="numeric" pattern="[1-9][0-9]?" disabled={disabled}

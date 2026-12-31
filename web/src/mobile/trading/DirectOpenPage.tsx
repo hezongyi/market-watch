@@ -214,6 +214,7 @@ export default function DirectOpenPage({
           sl: prices.sl,
           tp: prices.tp,
           risk: allowedRisk,
+          parts: touchMode ? parts : undefined,
           now,
         })
       : undefined;
@@ -694,6 +695,7 @@ export default function DirectOpenPage({
               </div>
             </div>
             {touchMode&&<OrderParts value={parts} change={setParts} disabled={locked} total={estimate?.lots} rule={rule} manual/>}
+            {!!estimate?.commission && <small>预计止损风险已含 {estimate.commission.toFixed(2)} USD 往返佣金</small>}
             {group&&<OrderProgress progress={group} offline={!online||readFailed}/>}
             <div className="direct-open-detail-metrics">
               <span>

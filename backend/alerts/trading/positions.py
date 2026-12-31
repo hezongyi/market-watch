@@ -27,7 +27,11 @@ def fill(db, cmd, order, *, snapshot=None):
         return
     gate = db.get(m.PlanControl,cmd.plan_id)
     if gate and gate.facts.get("cancel_entry")==cmd.version:
-        gate.facts={**gate.facts,"cancel_entry":None,"filled_during_cancel":cmd.id}
+        # A racing fill settles this ticket only. Other touch tickets still need cancellation.
+        approved = db.get(m.Revision, (cmd.plan_id, cmd.version))
+        touch = approved and (approved.spec.get("entry_policy") or {}).get("mode") == "touch_v1"
+        gate.facts = {**gate.facts, "cancel_entry": cmd.version if touch else None,
+                      "filled_during_cancel": cmd.id}
         gate.sequence+=1
     run = db.scalar(select(m.RuleRun).where(m.RuleRun.account_id == cmd.account_id,m.RuleRun.command_id == cmd.id))
     from .order_target import verified_fill_time

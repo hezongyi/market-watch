@@ -470,6 +470,11 @@ def dispatch(db, acct, generation):
                       "ticket": cmd.payload["ticket"]}, command_id=cmd.id, plan_id=cmd.plan_id,
                       key=f"guard-wait:{cmd.id}:{error.code}")
             return None
+        if preparation and rev.spec.get("entry_policy") and error.code=="TREND_INVALIDATED":
+            # Other GTC tickets may already be live. The batch owns terminal settlement.
+            cmd.state, cmd.result, cmd.updated_at = "expired", error.result(), now_ms()
+            event(db, acct, "command_expired", error.result(), command_id=cmd.id, plan_id=cmd.plan_id)
+            return None
         if preparation and error.code in {"TREND_INVALIDATED", "TREND_MISSED"} and cmd.payload["action"] == "modify":
             preparation.value = {**preparation.value, "rolling_terminal": error.code}
             cmd.state, cmd.result, cmd.updated_at = "expired", error.result(), now_ms()

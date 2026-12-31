@@ -1,3 +1,4 @@
+import { splitLots, validParts } from "./lotAllocation";
 import type { DirectOpenState } from "./trading";
 
 export type Side = "buy" | "sell";
@@ -108,6 +109,7 @@ export function sizeOrder({
   sl,
   tp,
   risk,
+  parts,
   now,
 }: {
   state: DirectOpenState;
@@ -117,6 +119,7 @@ export function sizeOrder({
   sl: string;
   tp: string;
   risk: string;
+  parts?: string;
   now: number;
 }) {
   const rule = state.snapshot.instruments?.find(
@@ -163,17 +166,49 @@ export function sizeOrder({
   const steps = Math.floor(
     Math.min(available / unitRisk, lotMax) / lotStep + 1e-9,
   );
-  const lots = steps * lotStep;
+  const requested = parts ?? "1";
+  if (!validParts(requested)) return { error: "下单份数须为 1 至 10" };
+  const fees = state.direct_entry.fees?.[symbol];
+  const floor = Number(fees?.minimum ?? 0);
+  const rate = Number(fees?.per_lot ?? 0);
+  const fx = state.snapshot.usd_chf_quote;
+  if ((floor || rate) && currency === "CHF" && (!fx || !fresh(fx, now) || !(Number(fx.bid) > 0)))
+    return { error: "等待最新 USD/CHF 汇率" };
+  const feeFx = currency === "CHF" && fx ? 1 / Number(fx.bid) : 1;
+  const precision = decimalPlaces(rule.lot_step);
+  const quantities = (n: number) => splitLots((n * lotStep).toFixed(precision), requested, rule);
+  const charges = (n: number) => quantities(n).reduce(
+    (sum, qty) => sum + Math.max(floor, rate * Number(qty)) * feeFx, 0,
+  );
+  let best = steps;
+  if (floor || rate) {
+    if (!Number.isSafeInteger(steps)) return { error: "请核对手数步长与风险限额" };
+    let lo = Math.ceil(Number(rule.lot_min) / lotStep - 1e-9), hi = steps;
+    best = 0;
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (mid * lotStep * unitRisk + charges(mid) <= available + 1e-10) {
+        best = mid;
+        lo = mid + 1;
+      } else hi = mid - 1;
+    }
+  }
+  const lots = best * lotStep;
+  const commission = floor || rate ? charges(best) : 0;
+  const slots = state.direct_entry.remaining_slots;
+  if (slots != null && quantities(best).length > slots)
+    return { error: "账户订单或持仓容量不足，请核对份数" };
   if (lots + lotStep * 1e-7 < Number(rule.lot_min))
     return { error: "允许亏损不足以覆盖最小手数" };
   return {
     estimate: {
       lots: lots.toFixed(decimalPlaces(rule.lot_step)),
-      risk: lots * unitRisk,
+      risk: lots * unitRisk + commission,
+      commission,
       stop: basis == null ? undefined : direction * (basis - Number(sl)) / distanceSize(symbol),
       target: tp && basis != null ? direction * (Number(tp) - basis) / distanceSize(symbol) : undefined,
-      profit: tp ? (targetDistance / tick) * tickUsd * lots : undefined,
-      rewardR: tp ? ((targetDistance / tick) * tickUsd) / unitRisk : undefined,
+      profit: tp ? (targetDistance / tick) * tickUsd * lots - commission : undefined,
+      rewardR: tp ? ((targetDistance / tick) * tickUsd * lots - commission) / (unitRisk * lots + commission) : undefined,
       marginBlocked:
         Number(rule.margin_per_lot) * lots > Number(state.snapshot.free_margin),
     },

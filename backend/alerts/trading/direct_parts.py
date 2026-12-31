@@ -32,7 +32,7 @@ def view(db, acct, cmd):
     return result
 
 
-def begin(db, acct, plan, spec, q, rule, at):
+def begin(db, acct, plan, spec, q, rule, at, budget):
     if not enabled(acct) or not q.review:
         fail("MANUAL_REVIEW", "多份市价需要本次报价和下单确认")
     if blocking(db, acct.id):
@@ -42,7 +42,7 @@ def begin(db, acct, plan, spec, q, rule, at):
     from .workflow_actions import require_format
 
     require_gateway(acct)
-    require_format(db, 12)
+    require_format(db, 13)
     amounts = allocate(payload["lots"], q.entry_policy.parts, rule)
     if D(q.review.lots) != D(payload["lots"]):
         fail("REVIEW_CHANGED", "手数变化，请重新确认分配")
@@ -52,6 +52,9 @@ def begin(db, acct, plan, spec, q, rule, at):
         deadline=q.review.observed_at + 15_000,
         target=payload,
     )
+    from .ticket_terms import bind_limits
+
+    bind_limits(data["parts"], payload, budget)
     row = m.ConditionState(plan_id=plan.id, version=1, step_id="entry", evidence={})
     db.add(row)
     cmd = _submit(
@@ -67,6 +70,7 @@ def _submit(db, acct, plan, spec, row, data, index, at, key):
     payload = _part_payload(data["target"], part)
     if not at < data["deadline"] or data["generation"] != acct.generation or not enabled(acct):
         fail("MANUAL_REVIEW", "本次手动下单已失效，未发部分不再执行")
+    _check_remaining(db, acct, plan, data, index, at)
     cmd = register(
         db,
         acct,
@@ -121,9 +125,62 @@ def advance(db, acct, command_id):
         event(db, acct, "manual_parts_stopped", exc.result(), plan_id=plan.id, command_id=cmd.id)
 
 
+def _check_remaining(db, acct, plan, data, index, at):
+    from .group_risk import exposure
+    from .money import usd_rate, usd_tick_value
+    from .opening_policy import commission_rate
+    from .ticket_terms import capacity, costs
+    from .touch import reserved
+
+    payload = data["target"]
+    remaining = data["parts"][index:]
+    capacity(db, acct, len(remaining), plan=plan)
+    rule = next(
+        (
+            r
+            for r in acct.snapshot["instruments"]
+            if r["symbol"] == payload["symbol"] and r["version"] == payload["rule_version"]
+        ),
+        None,
+    )
+    if not rule:
+        fail("INSTRUMENT_CHANGED", "券商合约已变化")
+    unit = (
+        (abs(D(payload["price"]) - D(payload["sl"])) + D(payload["max_deviation"]))
+        * usd_tick_value(acct, rule, at)
+        / D(rule["tick_size"])
+    )
+    rate = commission_rate(acct, payload["symbol"])
+    if rate:
+        rate *= usd_rate(acct, at)
+    budget = costs(acct, payload["symbol"], [p["lots"] for p in remaining], unit, rate, at)
+    if any(
+        D(risk) > D(part.get("limit_usd", payload["max_loss_usd"]))
+        for part, risk in zip(remaining, budget["ticket_risks"], strict=True)
+    ):
+        fail("RISK_LIMIT", "剩余票含费用超过审批金额")
+    tickets = {db.get(m.Command, p["cmd"]).result["order"]["ticket"] for p in data["parts"][:index]}
+    total, filled = exposure(acct, tickets, at)
+    risk = D(budget["worst_risk"])
+    if risk + filled > D(payload["max_loss_usd"]):
+        fail("RISK_LIMIT", "整笔市价单含费用已超出预算")
+    rev = db.get(m.Revision, (plan.id, plan.approved_version))
+    if risk + total + reserved(db, acct, plan.id) > D(rev.spec["max_account_risk_usd"]):
+        fail("ACCOUNT_RISK_LIMIT", "账户额度不足以执行剩余票")
+
+
 def check(db, acct, cmd, plan):
     row = db.get(m.ConditionState, (plan.id, cmd.version, "entry"))
     if not row or not (data := row.evidence.get("touch")):
+        if cmd.payload["action"] == "open":
+            _check_remaining(
+                db,
+                acct,
+                plan,
+                dict(target=cmd.payload, parts=[dict(lots=cmd.payload["lots"])]),
+                0,
+                now_ms(),
+            )
         return
     if (
         not enabled(acct)
@@ -136,3 +193,6 @@ def check(db, acct, cmd, plan):
     for status, order, prior in facts(db, acct, plan, data):
         if prior and prior.id != cmd.id and not unchanged(status, order, prior):
             fail("MANUAL_REVIEW", "已成交份额发生变化")
+    _check_remaining(
+        db, acct, plan, data, sum(bool(p.get("cmd")) for p in data["parts"]) - 1, now_ms()
+    )

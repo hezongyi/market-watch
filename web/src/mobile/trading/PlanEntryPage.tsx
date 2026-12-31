@@ -254,6 +254,15 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     +quote.bid > 0 && +quote.ask >= +quote.bid ? quote : undefined;
   const derived = !side ? "" : rolling ? side+(pendingKind==="limit"?"_limit":"_stop") : onClose ? side : offset ? side + "_stop" : pendingKind === "auto" ? pendingType(side, target, referenceQuote)
     : `${side}_${pendingKind}`;
+  const gtc = account.trend_pending?.gtc;
+  const gtcKind = capture && side ? side+"_stop" : derived;
+  const gtcIssue = touchMode && (entryEnabled || editingEntry) ? (
+    gtc?.reason || (!gtc?.admitted || gtc.missing.length || !account.trend_pending?.current ||
+        account.trend_pending.format < gtc.required || !capability?.gtc
+      ? "等待核实当前连接的长期挂单能力"
+      : rolling && !capability.gtc.rolling ? capability.gtc.rolling_reason || "当前品种未开放长期滚动挂单"
+      : gtcKind && !capability.gtc.kinds.includes(gtcKind) ? "当前品种不支持此类长期挂单" : null)
+  ) : null;
   const phrase = !side ? "请选择持仓方向" : rolling ? `${timeframe} 趋势线滚动挂单 · ${pendingSide[derived]}` : curve ? `${timeframe} 收盘${direction==="above"?"上穿":"下穿"}${mode==="trend"?"趋势线":"SMA20"}后市价${side==="buy"?"买入":"卖出"}` : onClose ? `${timeframe} 收盘${direction === "above" ? "高于" : "低于"}门槛后市价${side === "buy" ? "买入" : "卖出"}`
     : offset ? "在基准价向突破方向偏移 ATR 后挂单" : pendingPhrase(derived, target);
   const source=capture?captureSource:signalSource;
@@ -731,6 +740,8 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     }
     if(spec.entry_policy?.mode==="touch_v1" && (saved.spec.entry_policy?.mode!=="touch_v1" ||
         saved.spec.entry_policy.parts!==spec.entry_policy.parts || saved.spec.management_end!=="until_flat" ||
+        spec.steps.length!==saved.spec.steps.length ||
+        spec.steps.some((s,i)=>!!s.cancel_entry_remainder!==!!saved.spec.steps[i].cancel_entry_remainder) ||
         saved.spec.entry_deadline!=null || saved.spec.expires_at!==null || saved.spec.opening_policy_v2 || saved.spec.opening_policy_v3))
       throw Error("服务端返回的挂单授权不一致，请重新打开草稿核对");
     if(saved.spec.entry_draft_v1 && !spec.entry_draft_v1) throw new Error("请重新打开草稿核对");
@@ -756,6 +767,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     if (extended && !plan?.approved_version && mode!=="sma20_v1") {
       const missing = [
         !instrument && "缺少券商合约",
+        gtcIssue,
         (capture || curve || onClose || offset) && !source && "等待自建行情源",
         sourceChanged && source && "行情版本已变更，请确认新版本",
         !capture && !derived && "请选择挂单方式",
@@ -1059,6 +1071,8 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
               <ToggleGroupItem value="touch">{curve?"滚动挂单":"盘中触发"}</ToggleGroupItem>
               <ToggleGroupItem value="close">收盘确认</ToggleGroupItem>
             </ToggleGroup>}
+            {gtcIssue ? <p role="status">{gtcIssue}，可先保存草稿。</p>
+              : touchMode && capability?.gtc?.reason && <p role="status">{capability.gtc.reason}，恢复后方可提交挂单。</p>}
             {touchMode&&side&&<small>{side==="buy"?"买单看 Ask":"卖单看 Bid"} · {hasRecentQuote?side==="buy"?quote?.ask:quote?.bid:"等待有效报价"} · 图表仅供参考，成交以券商回执为准</small>}
             {rolling&&<p className="more-description">{!touchMode&&account.trend_pending && (!account.trend_pending.admitted||account.trend_pending.format<11)?"当前值守版本仅支持保存草稿。":""}换柱后重算目标，撤换期间可能错过成交。断线时原挂单仍可能成交。</p>}
             {(capture||onClose||rolling)&&<div className="trading-field-pair">
@@ -1296,7 +1310,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
           }}>移除入场</Button>}
         </PlanModule>
         <PlanRuleModule name="protection" rules={rules} change={editRules}
-          context={{accountId:account.id,tick:instrument?.tick_size,online,unbound:!entryEnabled,symbol,side,indicators:account.stop_indicators?.[symbol],source:account.exit_sources?.[symbol],currency:account.identity.currency,legacyCapture:entryEnabled && capture,guardFrame:entryEnabled&&(capture||curve||onClose||offset)?timeframe:"H4",demo:account.identity.environment==="demo",inheritedGuard:entryEnabled&&capture&&protectFill?timeframe:undefined,convertGuard:()=>editEntry(setProtectFill,false)}}
+          context={{touchEntry:touchMode&&entryEnabled,accountId:account.id,tick:instrument?.tick_size,online,unbound:!entryEnabled,symbol,side,indicators:account.stop_indicators?.[symbol],source:account.exit_sources?.[symbol],currency:account.identity.currency,legacyCapture:entryEnabled && capture,guardFrame:entryEnabled&&(capture||curve||onClose||offset)?timeframe:"H4",demo:account.identity.environment==="demo",inheritedGuard:entryEnabled&&capture&&protectFill?timeframe:undefined,convertGuard:()=>editEntry(setProtectFill,false)}}
           open={openModule === "protection"} onToggle={moduleToggle("protection")} disabled={busy} />
         {rules.some(r=>r.portions) && <p className="more-description">{rules.filter(r=>r.portions).length} 条条件 · 先触发的 {rules.find(r=>r.portions)?.portions} 条各平 1 份</p>}
         <PlanModule name="add" summary={scaleSummary(scale)} open={openModule === "add"} onToggle={moduleToggle("add")} disabled={busy || !!draftRules}>
@@ -1309,7 +1323,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
               disabled={busy} valueAtStart={scale} change={editScale} />}
         </PlanModule>
         <PlanRuleModule name="exit" rules={rules} change={editRules}
-          context={{accountId:account.id,tick:instrument?.tick_size,online,lotStep:instrument?.lot_step,lotMin:instrument?.lot_min,entryLots:entryEnabled && !budget?lots:undefined,unbound:!entryEnabled,symbol,side,indicators:account.stop_indicators?.[symbol],source:account.exit_sources?.[symbol],currency:account.identity.currency,legacyCapture:entryEnabled && capture}}
+          context={{touchEntry:touchMode&&entryEnabled,accountId:account.id,tick:instrument?.tick_size,online,lotStep:instrument?.lot_step,lotMin:instrument?.lot_min,entryLots:entryEnabled && !budget?lots:undefined,unbound:!entryEnabled,symbol,side,indicators:account.stop_indicators?.[symbol],source:account.exit_sources?.[symbol],currency:account.identity.currency,legacyCapture:entryEnabled && capture}}
           open={openModule === "exit"} onToggle={moduleToggle("exit")} disabled={busy} />
       </div>
       {draftSaved && <p role="status" className="more-description">{needsVerification?"草稿已保存 · 行情待核验，恢复后请重新核验":"草稿已保存"}</p>}

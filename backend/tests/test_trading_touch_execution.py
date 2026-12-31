@@ -38,9 +38,9 @@ def broker(database, account_id, tmp_path, monkeypatch):
         from alerts.storage import Preference
 
         heartbeat = db.get(Preference, runtime_health.key("trading_management"))
-        heartbeat.value = {**heartbeat.value, "watermark": {"workflow": 12}}
+        heartbeat.value = {**heartbeat.value, "watermark": {"workflow": 13}}
         acct.snapshot = dict(
-            acct.snapshot, pending_gtc_v1=True, file_pending_gtc_v1=True, gateway_workflow=12
+            acct.snapshot, pending_gtc_v1=True, file_pending_gtc_v1=True, gateway_workflow=13
         )
         terminal = MockTerminal(
             tmp_path / "touch.db",
@@ -329,12 +329,12 @@ def test_competing_entries_reserve_whole_batch(pg, monkeypatch, tmp_path):
     with factory.begin() as db:
         db.merge(Preference(key="oms.minimum_workflow_format", value={"minimum": 1}))
         heartbeat = db.get(Preference, runtime_health.key("trading_management"))
-        heartbeat.value = {**heartbeat.value, "watermark": {"workflow": 12}}
+        heartbeat.value = {**heartbeat.value, "watermark": {"workflow": 13}}
         acct = m.Account(
             identity=snap.identity.model_dump(),
             token_hash=bridge.digest_token("fixture"),
             enabled=True,
-            snapshot=dict(raw, gateway_workflow=12),
+            snapshot=dict(raw, gateway_workflow=13),
             observed_at=snap.captured_at,
             generation=1,
             sequence=1,

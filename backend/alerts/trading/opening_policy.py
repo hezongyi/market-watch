@@ -476,5 +476,5 @@ def commission_rate(acct, symbol):
 def fee_usd(acct, policy, lots, at, charged="0"):
     from .money import usd_rate
 
-    native = max(D(policy.get("fee_per_lot", "0")) * D(lots), max(D(0), -D(charged or "0")))
+    native = max(D(policy.get("fee_per_lot", "0")) * D(lots), D(policy.get("minimum_fee", "0")), -D(charged or "0"))
     return native * usd_rate(acct, at) if native else D(0)
