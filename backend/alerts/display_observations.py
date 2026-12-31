@@ -218,13 +218,15 @@ def latest(db, dataset_id, revision_id, input_revision, start, end):
 
 
 def retire_confirmed(db, source_id, starts):
-    """Reclaim only after every matching composite can read the confirmation.
+    """Reclaim after every live consumer can read the confirmation.
 
     Display snapshots must copy their overlay content before returning a token;
     they may not reference these mutable rows after this transaction commits.
     """
+    from .composite_inputs import unfrozen
     from .storage import (
         CompositeMinute,
+        CompositePreparation,
         CompositeRevision,
         DatasetSource,
         MarketDataset,
@@ -235,9 +237,12 @@ def retire_confirmed(db, source_id, starts):
         DatasetSource, DatasetSource.dataset_id == MarketDataset.id
     ).where(DatasetSource.source_id == source_id)
     for dataset in db.scalars(datasets):
+        # A frozen revision never receives later confirmations from apply_minutes.
+        # Missing preparation metadata is not proof of a frozen revision.
         revisions = list(db.scalars(select(CompositeRevision).join(RealtimeMapping,
-            CompositeRevision.mapping_id == RealtimeMapping.id).where(
-                RealtimeMapping.target_dataset_id == dataset.id)))
+            CompositeRevision.mapping_id == RealtimeMapping.id).outerjoin(
+                CompositePreparation, CompositePreparation.revision_id == CompositeRevision.id
+            ).where(RealtimeMapping.target_dataset_id == dataset.id, unfrozen())))
         heads = set(db.execute(select(CompositeMinute.revision_id, CompositeMinute.start).where(
             CompositeMinute.revision_id.in_([revision.id for revision in revisions]),
             CompositeMinute.start.in_(starts))).all()) if revisions else set()

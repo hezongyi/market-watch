@@ -253,3 +253,32 @@ def test_frozen_revision_rejects_warm_shared_build_commit(database, monkeypatch)
     with database() as db:
         assert db.get(CompositeAggregateTask, (revision, "M1")).applied_input_revision == -1
     assert aggregates.claim(revision, "H1") is None
+
+
+def test_terminal_capacity_recovers_only_after_all_live_revisions_confirm(database, monkeypatch):
+    from alerts.display_observations import _has_capacity
+    from alerts.storage import CompositePreparation, ObservedMinute, Preference, RealtimeMapping
+
+    _, rid, seam = populated(database, monkeypatch)
+    with database.begin() as db:
+        rev = db.get(CompositeRevision, rid)
+        dataset = db.get(RealtimeMapping, rev.mapping_id).target_dataset_id
+        other = CompositeRevision(composite_id=rev.composite_id, history_version_id=rev.history_version_id,
+                                  mapping_id=rev.mapping_id, seam=seam, rules=rev.rules, request_id="other")
+        db.add(other)
+        db.flush()
+        for epoch in range(32):
+            db.add(ObservedMinute(dataset_id=dataset, start=seam, epoch=epoch, content={},
+                                  observed_at=seam, sequence=1))
+        db.flush()
+        assert not _has_capacity(db, dataset, seam, terminal=True)
+        prep = CompositePreparation(revision_id=other.id, cursor=seam, cutoff=seam)
+        db.add(prep)
+        db.flush()
+        assert not _has_capacity(db, dataset, seam, terminal=True)
+        prep.state = {"revision_frozen": True}
+        db.flush()
+        assert _has_capacity(db, dataset, seam, terminal=True)
+        db.flush()
+        assert not db.get(Preference, "display_capacity:" + dataset)
+        assert not db.scalar(select(ObservedMinute).where(ObservedMinute.dataset_id == dataset))

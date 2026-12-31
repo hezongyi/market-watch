@@ -5,6 +5,7 @@ type Definition = [StatusGroup, StatusTone, string, string, string];
 // Shared by compact labels, status sheets and the offline glossary.
 export const statuses = {
   unstable: ["watch", "waiting", "连接波动", "值守数据暂时不可用，系统正在重试。", "等待连接和计划检查恢复。"],
+  awaitingMarket: ["watch", "waiting", "等待行情核验", "行情数据暂不完整，系统正在自动重试。", "已有挂单仍可能成交，请勿重复下单。"],
   reconnecting: ["watch", "waiting", "正在重连", "连接中断，挂单仍可能按上次核实的价格成交。", "等待恢复后核对逐票进度，切勿重复下单。"],
   recovering: ["watch", "blocked", "正在恢复", "值守暂时受阻，尚未完成恢复核验。", "系统会自动重试，持续三分钟将提示处理。"],
   paused_managed: ["watch", "protect", "管理持仓", "入场已暂停，持仓管理继续执行。", "查看当前持仓和保护规则。"],

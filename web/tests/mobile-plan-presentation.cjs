@@ -160,3 +160,9 @@ assert.equal(reconnecting.at,12345);
 assert.equal(reconnecting.detail,'连接中断，正在重连');
 assert.equal(show({workflow:offline,commands:[{...fill,state:'unknown'}]}).tone,'unknown');
 assert.equal(api.draftDeadline({...plan,state:'draft',approved_version:null,spec:gtc}),Infinity);
+for (const phase of ["unstable","recovering","reconnecting"]) {
+  const waiting=show({state:"active",spec:gtc,approved_spec:gtc,commands:[],
+    workflow:{...offline,phase,reason_code:"ANALYSIS_INPUT_PENDING"}});
+  assert.equal(waiting.label,"等待行情核验");
+  assert.match(waiting.detail,/尚未提交挂单/);
+}

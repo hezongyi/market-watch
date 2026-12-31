@@ -336,6 +336,11 @@ export function planPresentation(p: Plan): Presentation {
     return present("unknown", base.tone === "unknown" ? base.detail : undefined);
   if (w && !["processing", "watching", "ended"].includes(w.group))
     return present("reconcile", "分组待确认，数量暂不完整");
+  if (w && group === "watch" && w.reason_code === "ANALYSIS_INPUT_PENDING" &&
+      ["unstable", "recovering", "reconnecting"].includes(phase ?? "")) {
+    const detail = p.commands?.length === 0 ? "尚未提交挂单，行情核验通过后自动重试" : "行情核验中，已有挂单仍可能成交";
+    return present("awaitingMarket", detail);
+  }
   if (w && group==="watch" && (phase==="reconnecting"||w.reconnecting))
     return {...present("reconnecting","连接中断，正在重连"), group, at:w.touch_progress?.verified_at??undefined};
   if (phase === "reconcile")
