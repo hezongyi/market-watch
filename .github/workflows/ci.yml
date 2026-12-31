@@ -250,6 +250,7 @@ jobs:
           node tests/mobile-chart-preparation.cjs
           node tests/mobile-alerts.cjs
           node tests/mobile-trading-format.cjs
+          node tests/mobile-watch-r6.cjs
 
       - name: Single application regressions
         working-directory: web

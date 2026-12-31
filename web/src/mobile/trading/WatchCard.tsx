@@ -11,18 +11,18 @@ function recent(at?:number|null,ttl=15000) {
 }
 export function notificationStatus(account:Account) {
   const h=account.watch_health;
-  return h?.notifications==="phone_topic_missing"?"未配置":h?.notifications==="phone_delivery_disabled"?"已关闭":
+  return h?.notifications==="delivery_error"?"最近投递失败":h?.notifications==="phone_topic_missing"?"未配置":h?.notifications==="phone_delivery_disabled"?"已关闭":
     h?.notifications==="configured"&&recent(h.checked_at,90000)?"已配置 · 设备实收待核实":"投递状态待核实";
 }
 export function WatchHealth({account,stale}:{account:Account;stale:boolean}) {
   const s=account.snapshot,h=account.watch_health;
-  const plans=account.plans.filter(p=>p.workflow?.running);
+  const plans=account.plans.filter(p=>p.workflow?.running||p.workflow?.position_conflict||p.workflow?.watch_orders?.length);
   const bridge=!stale&&recent(s.captured_at)&&s.ea_online&&s.broker_online;
   const symbols=new Set(plans.flatMap(p=>p.approved_spec?.steps.map(v=>v.intent.symbol)??[]));
   const missing=[...symbols].filter(v=>!fresh(s.quotes?.[v],Date.now()));
   const worker=recent(h?.worker);
   const market=!!symbols.size&&!missing.length&&plans.every(p=>!p.workflow?.interruption&&!p.workflow?.minute_backlog);
-  const verified=bridge&&s.complete&&!account.unknown_commands?.length&&plans.every(p=>p.workflow?.watch_reliable&&recent(p.workflow.watch_verified_at)&&!Number(p.workflow.in_flight_lots));
+  const verified=bridge&&s.complete&&!account.unknown_commands?.length&&plans.every(p=>!p.workflow?.position_conflict&&p.workflow?.watch_reliable&&recent(p.workflow.watch_verified_at)&&!Number(p.workflow.in_flight_lots));
   return <details className="watch-health"><summary>OMS · {bridge&&worker&&market&&verified&&!account.page?.group_cursors?.watching?"已核实":"部分待核实"} · {s.captured_at?displayTime(s.captured_at,true):"暂无快照"}</summary>
     <div>账户桥接 · {bridge?"在线":"待核实"}</div>
     <div>执行巡检 · {worker?displayTime(h!.worker!,true):"尚未核实"}</div>
@@ -34,8 +34,8 @@ export function WatchHealth({account,stale}:{account:Account;stale:boolean}) {
 export function WatchCard({account,plan,stale,detail=false}:{account:Account;plan:Plan;stale:boolean;detail?:boolean}) {
   const w=plan.workflow;
   if(!w?.watch_orders?.length||w.group==="ended")return null;
-  const live=!stale&&w.watch_reliable&&recent(w.watch_verified_at)&&!w.reconnecting;
-  return <span className="watch-card">
+  const live=!stale&&!w.position_conflict&&w.watch_reliable&&recent(w.watch_verified_at)&&!w.reconnecting;
+  return <span className="oms-ticket-card">
     {["position","pending"].map(status=>{
       const rows=w.watch_orders!.filter(o=>o.status===status);
       if(!rows.length)return null;

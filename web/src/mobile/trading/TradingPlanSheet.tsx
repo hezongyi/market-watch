@@ -670,12 +670,12 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
       {waitingForApproval&&blockedPolicy&&<p role="alert">{needsTouch?"旧版入场须明确改为长期触价挂单后重新审阅":"当前账户未开放触价计划"}</p>}
       {waitingForApproval && !blockedPolicy && deferredDraft && currentReview?.activation?.enabled && !reviewing &&
         <Button variant="outline" disabled={draftDisabled||busy||!currentReview.valid}
-          onClick={()=>void act("approveOnly",async key=>updated(await trading.approveEntry(accountId,plan,key)),true)}>仅批准</Button>}
+          onClick={()=>void act("approveOnly",async key=>updated(await trading.approveEntry(accountId,plan,key,account.watch_v1?currentReview?.activation:undefined)),true)}>仅批准</Button>}
       {waitingForApproval && !blockedPolicy && !plan.spec.split_entry && !reviewing && <Button disabled={(deferredDraft ? draftDisabled || !currentReview?.valid : disabled) || busy || (!deferredDraft && needsCheck)} onClick={() => void act("approve", async key => {
         if (deferredDraft) {
           updated(currentReview?.activation?.enabled
             ? await session.approveAndStart(accountId,plan,currentReview.activation)
-            : await trading.approveEntry(accountId, plan, key));
+            : await trading.approveEntry(accountId,plan,key,account.watch_v1?currentReview?.activation:undefined));
           return;
         }
         if(initial){

@@ -1662,6 +1662,8 @@ class RefreshEntry(PlanQuery):
 
 
 class ApprovePlan(PlanQuery):
+    review_expires: int | None = Field(default=None, gt=0, exclude_if=lambda v: v is None)
+    review_token: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$", exclude_if=lambda v: v is None)
     control_seq: int | None = Field(default=None,ge=0)
     impact_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     version: int = Field(gt=0)

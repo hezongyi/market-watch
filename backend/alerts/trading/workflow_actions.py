@@ -57,13 +57,24 @@ def signature(db, acct, ctx, row, spec_digest, deadline):
     return hmac.digest(acct.token_hash.encode(), content.encode(), "sha256").hex()
 
 
+def reviewed_terms(acct, result):
+    from .watch_policy import enabled
+
+    if not enabled(acct):
+        return result["digest"]
+    first = result["steps"][0]
+    keys = ("price", "trend", "stop", "tp", "lots", "allocation", "worst_risk",
+            "fee_basis", "fee_usd", "ticket_fees", "account_risk", "available")
+    return digest([result["digest"], {k: first.get(k) for k in keys}])
+
+
 def preview(db, acct, row, ctx):
     result = entry_preparation.review(db, acct, row)
     if ctx.workflow and not result["issues"] and acct.identity["environment"] == "demo":
         expiry = now_ms() + 300_000
         result["activation"] = {
             "expires": expiry,
-            "token": signature(db, acct, ctx, row, result["digest"], expiry),
+            "token": signature(db, acct, ctx, row, reviewed_terms(acct, result), expiry),
             "enabled": result["can_start"],
         }
     return result
@@ -76,9 +87,10 @@ def start(db, acct, q, ctx):
         fail("ACCOUNT_DISABLED", "交易已关闭，可选择仅批准")
     row = service.plan(db, acct, q.plan_id, lock=True)
     require_capability(db)
-    if q.expires <= now_ms() or not hmac.compare_digest(
+    from .watch_policy import enabled
+    if q.expires <= now_ms() or (not enabled(acct) and not hmac.compare_digest(
         q.token, signature(db, acct, ctx, row, q.digest, q.expires)
-    ):
+    )):
         fail("REVIEW_CHANGED", "审阅已失效，请重新审阅")
     service.ensure_mutable(db, acct)
     row = service.plan(db, acct, q.plan_id, lock=True)
@@ -98,7 +110,7 @@ def start(db, acct, q, ctx):
     ) or db.scalar(select(m.Assignment.position_id).where(m.Assignment.plan_id == row.id).limit(1)):
         fail("RECONCILIATION_REQUIRED", "请核对已有交易记录")
     require_runtime(db, revision.spec, acct.id)
-    entry_preparation.approve(db, acct, q)
+    entry_preparation.approve(db, acct, q, ctx=ctx)
     record(db, row, started_version=q.version)
     return entry_preparation.start(db, acct, row, spec, entry_preparation.prepared(db, row))
 

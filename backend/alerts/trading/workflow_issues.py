@@ -77,17 +77,26 @@ def touch_notice(db, acct, plans, specs, title, message, *, key, reason, at, sev
 def touch_fill_notices(db, acct, workflow, specs, at):
     """The broker snapshot is the boundary, not receipt ordering or chart touches."""
     progress = workflow["touch_progress"]
-    if not progress or not progress["triggered"] or workflow["freshness"] != "fresh":
+    watch = workflow.get("watch_grant")
+    if not progress or workflow["freshness"] != "fresh" or (watch and not workflow["watch_reliable"]):
+        return
+    if not progress["triggered"] and not watch:
         return
     orders = progress["orders"]
     if workflow["in_flight"] or any(part["status"] == "active" for part in orders):
         return
     filled = sum(part["status"] in {"position", "closed"} for part in orders)
-    if not filled:
-        return
     pid = workflow["plan_id"]
     symbol = specs[pid]["steps"][0]["intent"]["symbol"]
     base = [pid, workflow["approved_version"]]
+    if not filled:
+        if (watch and not progress["triggered"] and len(orders) == progress["parts"]
+                and len(workflow["watch_orders"]) == len(orders) and orders
+                and all(part["status"] == "pending" for part in orders)):
+            touch_notice(db, acct, [pid], specs, "首仓挂单已核实",
+                         f"{symbol} 已挂 {len(orders)} 票 · {progress['pending']} 手",
+                         key=[*base, "placed"], reason="touch_placed", at=at, severity="info")
+        return
     amount = defaultdict(Decimal)
     for part in orders:
         amount[part["status"]] += Decimal(part["lots"])
@@ -102,11 +111,16 @@ def touch_fill_notices(db, acct, workflow, specs, at):
     elif amount["position"] and db.scalar(select(m.Event.id).where(
             m.Event.account_id == acct.id, m.Event.source_key == "touch:" + digest(remainder_key))):
         key, reason, title = [*base, "late", filled], "touch_late_fill", "余单已成交，请核对新持仓"
+    elif watch and filled == progress["parts"]:
+        key, reason, title = [*base, "filled"], "touch_filled", "首仓全部成交"
     elif filled < progress["parts"]:
         key, reason, title = [*base, "partial"], "touch_partial", "入场部分成交"
     else:
         return
-    touch_notice(db, acct, [pid], specs, title, "；".join(summary), key=key, reason=reason, at=at)
+    if watch and reason == "touch_partial":
+        key.append([filled, *(str(amount[k]) for k in ("pending","unsent","cancelled","rejected","unknown"))])
+    touch_notice(db, acct, [pid], specs, title, "；".join(summary), key=key, reason=reason, at=at,
+                 severity="info" if reason == "touch_filled" else "warning")
 
 
 def touch_incidents(db, acct, groups, specs, prior, current, at):

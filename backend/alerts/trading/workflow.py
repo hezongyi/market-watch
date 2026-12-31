@@ -934,6 +934,7 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
                   "sl", "tp", "profit", "swap", "commission")
         selected = {pos.ticket for pos in positions} | {o["ticket"] for o in pending}
         wf = dict(
+            watch_grant=bool(touch and prep and prep.get("watch_v1")),
             watch_verified_at=snap.get("captured_at"),
             watch_reliable=reliable and not conflict,
             watch_orders=[{key: orders[t].get(key) for key in fields}

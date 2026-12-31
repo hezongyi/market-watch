@@ -2,7 +2,8 @@
 import pytest
 from alerts.capabilities.context import CapabilityError
 from alerts.config import settings
-from alerts.trading import models as m, schemas, service, touch, workflow
+from alerts.trading import models as m
+from alerts.trading import schemas, service, touch, workflow
 from test_trading_entry_modes import account_id as account_id
 from test_trading_entry_modes import prepare_deferred, start_deferred
 from test_trading_management import roundtrip
@@ -84,11 +85,12 @@ def test_verified_stops_after_quote_gap(database, account_id, broker):
 def test_preview_includes_each_minimum_fee(monkeypatch):
     from decimal import Decimal
     from types import SimpleNamespace
+
     from alerts.config import TicketTerms
     from alerts.storage import now_ms
     from alerts.trading import candle_stop
-    from test_trading_commands import snapshot
     from test_trading_candle_initial import POLICY
+    from test_trading_commands import snapshot
 
     snap = snapshot()
     acct = SimpleNamespace(id="demo", snapshot=snap.model_dump(), identity=snap.identity.model_dump())
@@ -105,3 +107,79 @@ def test_preview_includes_each_minimum_fee(monkeypatch):
     assert preview()["budget_reason"] == "RISK_LIMIT"
     q.sizing.parts = 1
     assert Decimal(preview()["budget"]["worst_risk"]) == Decimal("15.56")
+
+
+@pytest.mark.parametrize("frame", ["H1", "H4", "D1"])
+@pytest.mark.parametrize("buy", [True, False])
+def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, buy):
+    from types import SimpleNamespace
+
+    from alerts.trading import (
+        entry_preparation,
+        entry_signal,
+        managed_exit,
+        trend_pending,
+        workflow_actions,
+    )
+
+    for flag in ("oms_watch_accounts", "oms_trend_pending_accounts"):
+        monkeypatch.setattr(settings, flag, frozenset({account_id}))
+    monkeypatch.setattr(entry_signal, "bind", lambda *a, **kw: None)
+    monkeypatch.setattr(managed_exit, "verify_plan_trends", lambda *a, **kw: None)
+    monkeypatch.setattr(entry_signal, "verify_source", lambda *a: {"bid": "1.10000"})
+    line = {"price": "1.10200" if buy else "1.09800", "reference_end": 1}
+    monkeypatch.setattr(trend_pending, "projection", lambda *a: line.copy())
+    body = trend("buy_stop" if buy else "sell_stop")
+    first = body["steps"][0]
+    first["condition"]["signal"]["timeframe"] = frame
+    first["intent"].update(price=line["price"], sl="1.10000", tp="1.10800" if buy else "1.09200",
+                           max_loss_usd="40")
+    ctx = SimpleNamespace(session="isolated", workflow=True)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        draft = service.save_plan(db, acct, schemas.SavePlan(account_id=account_id, expected_version=0,
+            idempotency_key="draft", spec=body))
+        row = db.get(m.Plan, draft["id"])
+        request = dict(account_id=account_id, plan_id=row.id, version=1, digest=draft["digest"],
+                       idempotency_key="review")
+        def preview():
+            review = workflow_actions.preview(db, acct, row, ctx)
+            assert not review["issues"], review["issues"]
+            auth = review["activation"]
+            return schemas.ApproveAndStart(**request, token=auth["token"], expires=auth["expires"])
+        q = preview()
+        line["reference_end"] = 2
+        with pytest.raises(CapabilityError, match="重新审阅"):
+            workflow_actions.start(db, acct, q, ctx)
+        with pytest.raises(CapabilityError, match="重新审阅"):
+            entry_preparation.approve(db, acct, schemas.ApprovePlan(**request), ctx=ctx)
+        assert not db.query(m.Command).count()
+        workflow_actions.start(db, acct, preview(), ctx)
+    for expected in ("0.01", "0.02", "0.02"):
+        tick(database, account_id)
+        command, _ = roundtrip(database, account_id, broker)
+        terms = command["payload"]
+        assert terms["lots"] == expected and terms["gtc"] and terms["sl"] and terms["tp"]
+    def verify_notice(reason):
+        from alerts.storage import now_ms
+        from alerts.trading.workflow_issues import touch_fill_notices
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            plan = workflow.read(db, acct)[0]
+            for _ in range(2):
+                touch_fill_notices(db, acct, plan["workflow"], {plan["id"]: plan["approved_spec"]}, now_ms())
+            db.flush()
+            assert sum(e.payload.get("reason") == reason for e in db.query(m.Event)) == 1
+            assert service.watch_health(db, acct)["notifications"]
+    verify_notice("touch_placed")
+    fill(database, account_id, broker, 1)
+    tick(database, account_id)
+    verify_notice("touch_partial")
+    with database.begin() as db:
+        wf = workflow.read(db, service.account(db, account_id))[0]["workflow"]
+        assert sorted(o["status"] for o in wf["watch_orders"]) == ["pending", "pending", "position"]
+        assert db.query(m.Command).count() == 3
+    for index in (0, 2):
+        fill(database, account_id, broker, index)
+        tick(database, account_id)
+    verify_notice("touch_filled")

@@ -19,6 +19,10 @@ def validate(acct, spec, previous=None):
     changed = [s for s in spec.steps if s != old.get(s.id)]
     if spec.pending_scale and (not previous or previous.pending_scale != spec.pending_scale):
         fail("WATCH_POLICY", "新计划暂不开放自动加仓")
+    if (spec.positions or spec.external) and not spec.touch:
+        # Only the batch review has the verified old assignments, rule states
+        # and alias mapping needed to compare a handoff.
+        return
     if any(s.module == "add" or s.condition.scale for s in changed):
         fail("WATCH_POLICY", "暂不开放新增自动加仓")
     entries = [s for s in spec.steps if s.intent.action == "open" and s.module != "add"]

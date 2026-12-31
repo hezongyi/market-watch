@@ -822,7 +822,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
 
   async function approve() {
     if (!plan) return;
-    const approved = await trading.approveEntry(account.id, plan, keys.current.approve);
+    const approved = await trading.approveEntry(account.id, plan, keys.current.approve,watch?activation:undefined);
     setPlan(approved);
     changed();
   }
@@ -1322,7 +1322,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
             </div>
             <div className="trading-field-pair">
               {field("plan-spread", capture||onClose?"最大点差":"最大提交点差", spread, setSpread)}
-              {(capture||onClose||!!scale||rules.length>0)&&field("plan-deviation", "最大成交偏离", deviation, setDeviation)}
+              {(watch||capture||onClose||!!scale||rules.length>0)&&field("plan-deviation", "最大成交偏离", deviation, setDeviation)}
             </div>
             <small className="entry-reference">{["EURUSD","USDCAD"].includes(symbol) ?
               "点差 "+Number((Number(spread)*10000).toFixed(2))+" pip"+(!touchMode&&(capture||onClose)?" · 市价偏离 "+Number((Number(deviation)*10000).toFixed(2))+" pip":"")+" · 输入价格差" : "按品种价格差填写"}

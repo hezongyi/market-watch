@@ -445,8 +445,8 @@ export const trading = {
   openingContext:(account_id:string,symbol:string)=>api<import("./opening").OpeningContext>("/trading/opening-context",{account_id,symbol}),
   previewEntry: (account_id: string, plan_id: string) =>
     api<{opening_estimates?:import("./opening").OpeningEstimate[];waiting?:string[];activation?:Activation;exit_queue?:AmendmentReview["exit_queue"];plan_id: string; version: number; digest: string; issues: string[]; next_close?: number; split_budget?:SplitBudget; steps?: {allocation?:string[];trend?:{line:string;offset:string;price:string;reference_end:number};fee_usd?:string;limiting_factor?:string;stop_evidence?:{historical?:boolean;end:number};stop?:string;lots?:string; worst_risk?:string; estimated_at?:number; reference_end?:number; estimate_unavailable?:string; estimate_basis?:string; error?: {message: string}}[]}>("/trading/preview-entry", {account_id, plan_id}),
-  approveEntry: (account_id: string, p: Plan, idempotency_key: string) =>
-    planWrite("/trading/approve-entry", {control_seq:p.approved_version?p.workflow?.control_seq:undefined,account_id, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key}),
+  approveEntry: (account_id: string, p: Plan, idempotency_key: string, review?: Activation) =>
+    planWrite("/trading/approve-entry", {review_token:review?.token,review_expires:review?.expires,control_seq:p.approved_version?p.workflow?.control_seq:undefined,account_id, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key}),
   reviewPortion:(account_id:string,p:Plan,step_id:string,command_id:string)=>api<PortionReview>("/trading/portion-review",
     {account_id,plan_id:p.id,version:p.version,step_id,command_id}),
   retryPortion:(account_id:string,{plan_id,version,step_id,command_id,deadline,price,digest}:PortionReview,idempotency_key:string)=>

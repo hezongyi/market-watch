@@ -102,6 +102,18 @@ def event(db, acct, kind, payload, *, plan_id=None, command_id=None, key=None, o
                   "broker_action_blocked": "计划的券商操作受阻，请核对持仓或挂单"}
         plan_row = db.get(m.Plan, plan_id) if plan_id else None
         revision = db.get(m.Revision, (plan_id, plan_row.approved_version)) if plan_row and plan_row.approved_version else None
+        if revision and revision.spec.get("entry_policy") and kind in {"command_succeeded", "broker_entry_filled"}:
+            from .entry_preparation import prepared
+            grant = prepared(db, plan_row)
+            if grant and grant.value.get("watch_v1"):
+                # Keep every underlying event. Group success messages after reconciliation.
+                command = db.get(m.Command, command_id) if command_id else None
+                if kind == "broker_entry_filled" or (command and (
+                        command.payload.get("action") == "open" or
+                        (command.payload.get("action") == "modify" and command.payload.get("price")))):
+                    return
+                if command and command.payload.get("action") == "modify":
+                    labels[kind] = "模拟持仓保本回执 · #" + str(command.payload.get("ticket"))
         if kind == "command_succeeded" and revision and any(
                 s["condition"].get("capture") for s in revision.spec["steps"] if s.get("condition")):
             command = db.get(m.Command, command_id)
@@ -445,12 +457,20 @@ def capture_sources(db, symbols, *, calendars=("ny17", "utc")):
 
 
 def watch_health(db, acct):
-    from .. import runtime_health, notification_transport
+    from .. import notification_transport, runtime_health
 
     worker, delivery = runtime_health.summary(db, ("trading_management", "notification_delivery"))
     mark = worker.get("watermark") or {}
     last = (mark.get("last_ok") or {}).get(acct.id)
+    from ..storage import Notification
     reason = notification_transport.phone_reason(db)
+    last_delivery = db.scalar(select(Notification.status).where(
+        Notification.kind.in_(("trading", "test")),
+        Notification.status.in_(("server_accepted", "delivery_error")),
+        (Notification.kind == "test") | (Notification.payload["context"]["trading_account_id"].as_string() == acct.id)
+    ).order_by(Notification.created_at.desc()).limit(1))
+    if not reason and last_delivery == "delivery_error":
+        reason = "delivery_error"
     if not reason and delivery.get("state") not in {"idle", "running", "ok"}:
         reason = "delivery_unverified"
     return dict(worker=last if acct.id in mark.get("healthy", []) and worker.get("state") != "stale" else None,

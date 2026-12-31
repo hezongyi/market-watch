@@ -231,6 +231,10 @@ def review(db, acct, row, *, estimate=True):
             from .touch import allocate
             first = spec.steps[0]
             estimate_row = result["steps"][0]
+            from .watch_policy import enabled as watch_enabled
+            if watch_enabled(acct) and (estimate_row.get("estimate_unavailable")
+                                        or not estimate_row.get("worst_risk") or not estimate_row.get("trend")):
+                fail("REVIEW_CHANGED", "当前投影或风险无法核实，请刷新后重新审阅")
             if lots := estimate_row.get("lots"):
                 estimate_row["allocation"] = allocate(lots, spec.entry_policy.parts, contract(acct, first.intent))
                 capacity(db,acct,len(estimate_row["allocation"]))
@@ -343,7 +347,7 @@ def check_split_entry(db, acct, plan, spec, step_id, at):
                 fail("GROUP_RISK_LIMIT", "首张票现有风险与余量合计超过组限额")
 
 
-def approve(db, acct, q):
+def approve(db, acct, q, *, ctx=None):
     from .service import event, plan, plan_view
 
     row = plan(db, acct, q.plan_id, lock=True)
@@ -362,6 +366,16 @@ def approve(db, acct, q):
         error = check["steps"][-1]["error"]
         fail(check["issues"][0], error["message"])
     at = now_ms()
+    from .watch_policy import enabled as watch_enabled
+    if watch_enabled(acct):
+        import hmac
+
+        from .workflow_actions import reviewed_terms, signature
+        expires = getattr(q, "expires", None) or getattr(q, "review_expires", None)
+        token = getattr(q, "token", None) or getattr(q, "review_token", None)
+        if (not ctx or not expires or expires <= at or not token or not hmac.compare_digest(
+                token, signature(db, acct, ctx, row, reviewed_terms(acct, check), expires))):
+            fail("REVIEW_CHANGED", "目标价、分票或风险已变化，请重新审阅")
     if row.approved_version:
         from .schemas import ApproveAndStart
         marker=db.get(m.PlanControl,row.id)
@@ -384,7 +398,6 @@ def approve(db, acct, q):
                                        or spec.opening_policy_v3["choice"].get("dispatch_until") is not None):
             minimum = 7
         require_format(db, minimum)
-    from .watch_policy import enabled as watch_enabled
     revision.approved_at = at
     row.approved_version = row.version
     row.state = "approved"

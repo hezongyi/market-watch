@@ -407,7 +407,18 @@ def review_batch(db, acct, plan, spec, at, result):
                     fail("RECONCILIATION_REQUIRED", "原成交柱保护来源待核对")
                 inherited[alias] = cap.timeframe
         check_stop_account(acct,spec,inherited=inherited)
+        from .watch_policy import enabled as watch_enabled
         for step in spec.steps:
+            if watch_enabled(acct) and not (
+                step.condition.kind == "immediate" and step.intent.action in {"close", "modify", "cancel"}
+            ):
+                alias = step.trigger or step.intent.position_step
+                key = same_action(step, positions=spec.positions,
+                                  for_management_rules=bool(spec.management_rules and not step.targets))
+                prior = previous.get(alias, {}).get(key)
+                if not prior or prior["state"] != "removed" or (step.targets and not step.exit_scope
+                        and len({item["from_plan"] for item in selected.values()}) != 1):
+                    fail("WATCH_POLICY", "接管只可保留原有自动规则，请核对持仓和保护")
             if step.targets:
                 from .group_exit import preview
                 from .portions import changed_scope

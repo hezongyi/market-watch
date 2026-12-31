@@ -855,6 +855,41 @@ const server = http.createServer(async (req, res) => {
   },appearance);
  }
  try {
+  if(process.env.MOBILE_WATCH_R6){
+   const at=Date.now();
+   account.watch_v1=true;
+   account.watch_health={worker:at,notifications:'phone_topic_missing'};
+   const orders=['1.06250','1.06240','1.06230'].map((open_price,i)=>({
+     ticket:String(i+1),symbol:'EURUSD',status:'position',order_type:'sell',open_price,
+     lots:i===2?'0.04':'0.03',sl:i?'1.06500':'1.06250',tp:['1.06000','1.05900','1.05800'][i],
+     profit:'1',commission:'-0.1',swap:'0'}));
+   const wf={group:'watching',positions:3,pending:1,in_flight:[],next:[],as_of:at,phase:'managed',
+     running:true,managing:true,remaining:'0.10',freshness:'fresh',watch_verified_at:at,watch_reliable:true,
+     watch_orders:[...orders,{...orders[0],ticket:'4',status:'pending',order_type:'sell_stop',open_price:'1.06270'}]};
+   const active={...plan,approved_spec:spec,approved_version:1,state:'active',workflow:wf};
+   account.plans=[active,{...active,id:'missing',workflow:{...wf,group:'processing',phase:'reconcile',
+     position_conflict:true,watch_orders:[{...orders[0],sl:'0'}]}}];
+   await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+   await trade.getByRole('tab',{name:'计划',exact:true}).click();
+   const card=trade.locator('[data-trading-group=watch] .oms-ticket-card');
+   for(const text of ['1.06239','1.06425','1.05890','2.70 USD','1.06270'])await expect(card).toContainText(text);
+   await expect(trade.locator('.watch-health')).toContainText('未配置');
+   for(const name of ['持仓','挂单','全部']){
+     await trade.locator('.watch-filters').getByRole('button',{name,exact:true}).click();
+     await expect(card).toHaveCount(1);
+     await expect(trade.locator('[data-trading-group=attention]')).toContainText('缺止损');
+   }
+   for(const width of [320,375,390,412])for(const scheme of ['light','dark'])for(const percent of [100,150]){
+     await page.setViewportSize({width,height:700});
+     await page.emulateMedia({colorScheme:scheme});
+     await page.evaluate(p=>document.documentElement.style.fontSize=p+'%',percent);
+     assert.ok(await card.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+     await page.screenshot({path:path.join(out,'watch-'+width+'-'+scheme+'-'+percent+'.png')});
+   }
+   assert.deepEqual(errors,[]);
+   console.log('R6 watch route passed');
+   return;
+  }
   if(process.env.MOBILE_PLAN_GROUPS){
    dual=true;
    const at=Date.now();
