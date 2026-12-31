@@ -260,6 +260,10 @@ def tick(db, acct):
     blocked = execution_blocked or inflight_id is not None
     plans = list(db.scalars(select(m.Plan).where(m.Plan.account_id == acct.id,
         m.Plan.state.in_({"approved", "active", "paused_entries", "expiring", "expired"})).order_by(m.Plan.id)))
+    if not execution_blocked:
+        from .manual import settle_closes
+        settle_closes(db, acct, plans)
+        plans = [p for p in plans if p.state != "completed"]
     preparations = {}
     closed_entries = set()
     for plan in plans:

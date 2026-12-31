@@ -110,3 +110,54 @@ def record(db,acct,cmd):
                         "command_id":cmd.id,"confirmed":False,"exit_triggered":False}
     event(db,acct,"manual_confirmed",dict(item,remaining_ticket=pos.ticket,remaining_lots=pos.remaining_lots),
           command_id=cmd.id,plan_id=pid,key="manual-result:"+cmd.id)
+
+
+def settle_closes(db, acct, plans):
+    """A one-off close can run directly from approved without activation."""
+    from decimal import Decimal
+
+    from .reconciliation import matches
+    from .service import event
+
+    candidates = {p.id: p for p in plans if p.state == "approved" and p.version == p.approved_version}
+    snap = acct.snapshot
+    if not candidates or snap.get("reconcile_next_snapshot"):
+        return
+    live = {o["ticket"] for o in snap["orders"]}
+    history = {}
+    for order in snap["history"]:
+        if order["status"] == "closed":
+            history.setdefault(order["ticket"], []).append(order)
+    commands = {}
+    for cmd in db.scalars(select(m.Command).where(
+            m.Command.account_id == acct.id, m.Command.plan_id.in_(candidates))):
+        commands.setdefault(cmd.plan_id, []).append(cmd)
+    for pid, rows in commands.items():
+        if len(rows) != 1:
+            continue
+        cmd = rows[0]
+        plan = candidates[pid]
+        payload, result = cmd.payload, cmd.result or {}
+        ticket = payload.get("ticket")
+        fact = result.get("order") or {}
+        if (cmd.version != plan.version or cmd.state != "succeeded" or payload.get("action") != "close"
+                or not ticket or ticket in live or result.get("broker_verified") is not True
+                or result.get("remaining_ticket") or result.get("remaining_order")
+                or fact.get("status") != "closed" or fact.get("ticket") != ticket
+                or fact.get("symbol") != payload.get("symbol") or not payload.get("lots")
+                or order_hash(dict(fact, status="position")) != payload.get("expected_order_hash")
+                or Decimal(fact["lots"]) != Decimal(payload["lots"])):
+            continue
+        spec = db.get(m.Revision, (pid, plan.version)).spec
+        steps = spec["steps"]
+        if (len(steps) != 1 or steps[0]["id"] != cmd.step_id
+                or steps[0]["intent"].get("ticket") != ticket
+                or steps[0]["intent"]["action"] != "close"
+                or any(spec.get(k) for k in ("positions", "attached", "external", "management_rules"))):
+            continue
+        if not any(matches(fact, h) and h["broker_time"] == fact["broker_time"]
+                   and Decimal(h["lots"]) == Decimal(fact["lots"]) for h in history.get(ticket, [])):
+            continue
+        plan.state = "completed"
+        event(db, acct, "plan_completed", {"reason": "manual_close", "ticket": ticket},
+              plan_id=pid, command_id=cmd.id, key="manual-close:" + cmd.id)

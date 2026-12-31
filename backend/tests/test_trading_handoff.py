@@ -349,7 +349,8 @@ def test_rule_quotes_belong_to_each_live_holding(database, account_id):
         assert all(r["state"]=="stale" and "quote" not in r for r in stale["rules"])
 
 
-def test_manual_reduction_supersedes_triggered_exit_requires_impact(database,account_id,tmp_path):
+@pytest.mark.parametrize("full", [False, True])
+def test_manual_reduction_supersedes_triggered_exit_requires_impact(database,account_id,tmp_path,full):
     terminal=MockTerminal(tmp_path/"manual.db",snapshot().model_dump())
     _,target=handoff(database,account_id,terminal)
     with database.begin() as db:
@@ -357,7 +358,7 @@ def test_manual_reduction_supersedes_triggered_exit_requires_impact(database,acc
         quote(acct,"1.09400")
         order=acct.snapshot["orders"][0]
         intent=dict(action="close",symbol="EURUSD",rule_version="v1",ticket=order["ticket"],
-            expected_order_hash=order_hash(order),lots="0.05",max_spread="0.001",max_deviation="0.001",max_loss_usd="100")
+            expected_order_hash=order_hash(order),lots=order["lots"] if full else "0.05",max_spread="0.001",max_deviation="0.001",max_loss_usd="100")
         draft=service.save_plan(db,acct,s.SavePlan(account_id=acct.id,expected_version=0,idempotency_key="once",
             spec=dict(spec(),steps=[dict(id="manual",intent=intent)])))
         pid=draft["id"]
@@ -376,8 +377,32 @@ def test_manual_reduction_supersedes_triggered_exit_requires_impact(database,acc
     with database.begin() as db:
         from alerts.trading.handoff import verified_order
         acct=service.account(db,account_id)
+        if full:
+            from alerts.trading import workflow
+            from alerts.trading.manual import settle_closes
+
+            plan = db.get(m.Plan, pid)
+            original = acct.snapshot
+            closed = next(h for h in original["history"] if h["ticket"] == order["ticket"])
+            for overrides in (dict(history=[]), dict(orders=[order]),
+                              dict(history=[dict(closed, lots="0.01")]),
+                              dict(history=[dict(closed, open_time="2000.01.01 00:00:00")])):
+                acct.snapshot = {**original, **overrides}
+                settle_closes(db, acct, [plan])
+                assert plan.state == "approved"
+            acct.snapshot = original
+            management.tick(db, acct)
+            management.tick(db, acct)
+            db.flush()
+            assert plan.state == "completed"
+            assert workflow.read(db, acct, only=pid)[0]["workflow"]["group"] == "ended"
+            assert len(list(db.scalars(select(m.Event).where(
+                m.Event.plan_id == pid, m.Event.kind == "plan_completed")))) == 1
+            terminal.close()
+            return
         quote(acct,"1.09300")
         management.tick(db,acct)
+        assert db.get(m.Plan, pid).state != "completed"
         assert len(list(db.scalars(select(m.Command))))==3
         state=db.get(m.ConditionState,(target.plan_id,target.version,"half"))
         assert state.evidence["reason"]=="MANUAL_REDUCTION"
