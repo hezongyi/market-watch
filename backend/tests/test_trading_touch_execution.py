@@ -10,6 +10,7 @@ from sqlalchemy import select
 from test_trading_entry_modes import account_id as account_id
 from test_trading_entry_modes import pending_spec, prepare_deferred, start_deferred
 from test_trading_management import roundtrip
+from test_trading_postgres import pg as pg
 
 from adapters.mt4.agent.journal import canonical
 from adapters.mt4.agent.mock import MockTerminal
@@ -140,7 +141,8 @@ def test_market_parts(database, account_id, broker):
         assert not bridge.dispatch(db, acct, 1)
 
 
-def test_gtc_roll_then_fill(database, account_id, broker, monkeypatch):
+@pytest.mark.parametrize("offline", [False, True])
+def test_gtc_roll_then_fill(database, account_id, broker, monkeypatch, offline):
     from alerts.trading import entry_signal, managed_exit, trend_pending
     from test_trading_trend_pending import rolling_spec
 
@@ -169,12 +171,30 @@ def test_gtc_roll_then_fill(database, account_id, broker, monkeypatch):
         frame, _ = roundtrip(database, account_id, broker)
         assert frame["payload"]["action"] == "modify"
         tickets.remove(frame["payload"]["ticket"])
-    fill(database, account_id, broker, 1)
     line["price"] = "1.10220"
+    if offline:
+        snap = broker.snapshot()
+        order = snap["orders"][1]
+        order.update(status="position", order_type="sell")
+        order.pop("gtc")
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            acct.observed_at -= 9 * 3600_000
+            acct.token_hash = bridge.digest_token("fixture")
+            assert bridge.connect(db, acct, "fixture") == 2
+            assert not bridge.dispatch(db, acct, 2)
+            bridge.sync(db, acct, 2, s.Snapshot.model_validate(dict(snap, sequence=1)))
+    else:
+        fill(database, account_id, broker, 1)
     for i in range(3):
         tick(database, account_id)
     with database.begin() as db:
         assert len(list(db.scalars(select(m.Command)))) == 6
+        acct = service.account(db, account_id)
+        info = touch.progress(db, acct, db.get(m.Plan, draft["id"]))
+        assert info["triggered"] and Decimal(info["orders"][1]["price"]) == Decimal("1.10210")
+        assert Decimal(info["pending"]) == Decimal(".07")
+        assert len(list(db.scalars(select(m.Assignment)))) == 1
 
 
 def test_partial_cancel_keeps_management(database, account_id, broker):
@@ -289,3 +309,67 @@ def test_infeasible_ticket_exit():
             Decimal(".06"),
             dict(lot_min=".02", lot_step=".01", lot_max="10"),
         )
+
+
+def test_competing_entries_reserve_whole_batch(pg, monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from alerts import runtime_health
+    from alerts.storage import Base, Preference
+    from alerts.trading import touch_execution
+    from conftest import trading_heartbeats
+    from test_trading_commands import snapshot
+
+    engine, factory = pg
+    Base.metadata.create_all(engine)
+    trading_heartbeats(factory)
+    snap = snapshot()
+    raw = dict(snap.model_dump(), pending_gtc_v1=True, file_pending_gtc_v1=True)
+    with factory.begin() as db:
+        db.merge(Preference(key="oms.minimum_workflow_format", value={"minimum": 1}))
+        heartbeat = db.get(Preference, runtime_health.key("trading_management"))
+        heartbeat.value = {**heartbeat.value, "watermark": {"workflow": 12}}
+        acct = m.Account(
+            identity=snap.identity.model_dump(),
+            token_hash=bridge.digest_token("fixture"),
+            enabled=True,
+            snapshot=dict(raw, gateway_workflow=12),
+            observed_at=snap.captured_at,
+            generation=1,
+            sequence=1,
+        )
+        db.add(acct)
+        db.flush()
+        aid = acct.id
+        monkeypatch.setattr(settings, "oms_touch_accounts", frozenset({aid}))
+        plans = []
+        for index in range(2):
+            body = dict(spec(), title=f"compete-{index}", max_account_risk_usd="32")
+            draft = prepare_deferred(db, acct, body)
+            start_deferred(db, acct, draft)
+            plans.append(draft["id"])
+    barrier = Barrier(2, timeout=15)
+
+    def compete(pid):
+        barrier.wait()
+        with factory.begin() as db:
+            acct = service.account(db, aid)
+            plan = db.get(m.Plan, pid)
+            approved = s.PlanSpec.model_validate(db.get(m.Revision, (pid, 1)).spec)
+            return touch_execution.manage(db, acct, plan, approved, acct.observed_at)
+
+    terminal = MockTerminal(tmp_path / "race.db", raw)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert sorted(pool.map(compete, plans)) == ["sent", "wait"]
+        for i in range(3):
+            roundtrip(factory, aid, terminal)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(compete, plans))
+                assert results.count("sent") == int(i < 2)
+        with factory.begin() as db:
+            commands = list(db.scalars(select(m.Command)))
+            assert len(commands) == 3 and len({cmd.plan_id for cmd in commands}) == 1
+    finally:
+        terminal.close()

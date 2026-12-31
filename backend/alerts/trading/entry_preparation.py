@@ -47,7 +47,7 @@ def uses_stop(spec):
 
 
 def rule_format(spec):
-    if spec.touch or any(s.condition.scale and s.condition.scale.parts for s in spec.steps):
+    if getattr(spec, "touch", False) or any(s.condition.scale and s.condition.scale.parts for s in spec.steps):
         return 12
     if any(s.condition.signal and s.condition.signal.trend_pending_v1 for s in spec.steps):
         return 11

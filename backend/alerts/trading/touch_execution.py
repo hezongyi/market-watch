@@ -311,10 +311,13 @@ def manage(db, acct, plan, spec, at):
             if not data["triggered"]:
                 return action
         if data["triggered"]:
+            from .coordination import pending_risk
+
             if (
                 not pending
                 and rows
                 and all(s in {"closed", "cancelled", "unsent", "rejected"} for s, _, _ in rows)
+                and not pending_risk(db, acct, plan)
             ):
                 if not db.scalar(
                     select(m.Assignment.position_id).where(m.Assignment.plan_id == plan.id).limit(1)
