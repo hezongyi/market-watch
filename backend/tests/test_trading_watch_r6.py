@@ -127,7 +127,8 @@ def test_preview_includes_each_minimum_fee(monkeypatch):
 
 @pytest.mark.parametrize("frame", ["H1", "H4", "D1"])
 @pytest.mark.parametrize("buy", [True, False])
-def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, buy):
+@pytest.mark.parametrize("be,tp", [(False, False), (False, True), (True, False), (True, True)])
+def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, buy, be, tp):
     from types import SimpleNamespace
 
     from alerts.trading import (
@@ -150,6 +151,19 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
     first["condition"]["signal"]["timeframe"] = frame
     first["intent"].update(price=line["price"], sl="1.10000", tp="1.10800" if buy else "1.09200",
                            max_loss_usd="40")
+    if not tp:
+        first["intent"].pop("tp")
+    if be:
+        common = {key: first["intent"][key] for key in (
+            "symbol", "rule_version", "max_loss_usd", "max_spread", "max_deviation"
+        )}
+        body["steps"].append(dict(
+            id="protect", module="protection", after=first["id"],
+            condition=dict(kind="at_or_above" if buy else "at_or_below", source="mt4_exit_v1",
+                           threshold="1.10400" if buy else "1.09600"),
+            intent=dict(**common, action="modify", position_step=first["id"],
+                        sl_policy="entry_break_even_v1"),
+        ))
     ctx = SimpleNamespace(session="isolated", workflow=True)
     with database.begin() as db:
         acct = service.account(db, account_id)
@@ -180,7 +194,8 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
         tick(database, account_id)
         command, _ = roundtrip(database, account_id, broker)
         terms = command["payload"]
-        assert terms["lots"] == expected and terms["gtc"] and terms["sl"] and terms["tp"]
+        assert terms["lots"] == expected and terms["gtc"] and terms["sl"]
+        assert float(terms.get("tp") or 0) == float(first["intent"].get("tp") or 0)
     def verify_notice(reason):
         from alerts.storage import now_ms
         from alerts.trading.workflow_issues import touch_fill_notices
@@ -204,6 +219,30 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
         fill(database, account_id, broker, index)
         tick(database, account_id)
     verify_notice("touch_filled")
+    if be:
+        from alerts.storage import now_ms
+        from alerts.trading import bridge
+
+        from adapters.mt4.agent.journal import canonical
+
+        snap = broker.snapshot()
+        bid, ask = ("1.10500", "1.10510") if buy else ("1.09490", "1.09500")
+        snap["quotes"]["EURUSD"].update(bid=bid, ask=ask, observed_at=now_ms())
+        with broker.db:
+            broker.db.execute("UPDATE facts SET body=? WHERE key='snapshot'", (canonical(snap),))
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            bridge.sync(db, acct, 1, schemas.Snapshot.model_validate(dict(snap, sequence=acct.sequence+1)))
+        for _ in range(3):
+            tick(database, account_id)
+            command, _ = roundtrip(database, account_id, broker)
+            assert command["payload"]["action"] == "modify"
+        tick(database, account_id)
+        assert all(o["sl"] == line["price"] for o in broker.snapshot()["orders"])
+        assert all(float(o.get("tp") or 0) == float(first["intent"].get("tp") or 0)
+                   for o in broker.snapshot()["orders"])
+        with database.begin() as db:
+            assert db.query(m.Command).count() == 6
 
 
 def test_partial_ticket_is_not_full_fill(monkeypatch):
