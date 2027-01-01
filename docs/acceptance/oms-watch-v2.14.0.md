@@ -190,3 +190,14 @@ Web `6d3aad98` 已在 Ubuntu 持久开发实例 `mw-dev` 单独更新，后台�
 - 新构建隔离 Chromium 依次运行 MOBILE_WATCH_R6、MOBILE_PLAN_GROUPS、MOBILE_PLAN_STATUS 的 mobile-trading.browser.cjs 和 MOBILE_REOPEN_ENTRY_ONLY=1 MOBILE_START_RECOVERY=1 的 mobile-entry-modes.browser.cjs，均通过。确认丢失启动响应后刷新按原请求键核对。开发实例只读确认仅目标模拟账户启用新版准入，实盘执行与新版准入均关闭，交易网关报告格式 14。
 
 **本轮签收**。按原台账整项签收口径保留 A18，累计 1/22，其他各项以上述分项证据为准。S01–S04 均未完成全部隔离和终端双层签收。下个可交易窗口优先 A19 和 S01，按第 5 节确认本次模拟测试边界。以同一组计划、版本和原票串起改价、成交、保护、平仓及交易通知，撤单另取未成交样本。首个合格交易周开始逐日登记 A22。
+
+### 2027-01-01 · R7 开市前复验
+
+候选 `ea5e9ad6`。本次没有改变交易授权、入场和保护策略。以下结果补充前表，整项签收口径不变。
+
+- A11–A13 / S02–S04。普通计划与滚动挂单在 179999、180000、1979999、1980000 毫秒检查首报及持续提醒。跨三天休市、升级旧告警记录、恢复首轮又断线，均保留原中断起点。仅确认休市时暂停报价过期提醒，重新评估后一次解除。EURUSD、USDCAD 交错断线分别计时，未达到首报的计划不会继承别人的恢复通知。独立审查提出的两处缺陷已复测，另补旧通知收件计划核对。使用隔离数据库、虚拟时钟与通知队列，未实发。
+- A13。展开「入场依据与券商核对 → 为什么没有成交」查看应复核、实际评估、快照核实、下次复核及逐票记录。申请价和券商快照分列。浏览器核对本版改价及发送时间，排除其他版本。没有连续历史报价时不能认定当时已触价。
+- A16。隔离 Chromium 运行 MOBILE_TREND_EDITOR=1 MOBILE_WATCH_TIMING=1 的 mobile-entry-modes.browser.cjs。从已选品种图表确认两点、填写总手数、初始止损、允许亏损与账户风险上限到审阅 1670 ms，核对两锚点及默认三份。MOBILE_PLAN_GROUPS=1 的 mobile-trading.browser.cjs 从点计划页到九条分组和五条样本状态就绪 1821 ms。仅测自动化交互，模拟估算和审阅响应。本人 60 秒操作及 10 秒辨认下一步与待办仍待验。
+- A17。隔离后端 workflow、touch_*、watch_r6、entry_modes、agent_recovery、position_watch、minute_recovery 共 274 项通过。补升级兼容后重跑 touch_watch、workflow、watch_r6 共 116 项通过，含重复项。tsc、Vite、MOBILE_WATCH_R6、MOBILE_PLAN_GROUPS、MOBILE_PLAN_STATUS、MOBILE_TOUCH_CAPS 与 MOBILE_REOPEN_ENTRY_ONLY + MOBILE_START_RECOVERY 通过。未跑远程 CI。
+- mw-dev 已更新 Web 至 next-card-ea5e9ad6，API、交易、通知至 closed-ea5e9ad6。网关保持 watch-r6-c3bd8e6b。回退时先核对持久配置和运行镜像，仅还原上述四服务至 next-card-cfeed4bf 和 closed-e8ac94da，保留授权和交易数据。上线后 API 健康，交易心跳约 3 秒，交易及通知进程启动日志未发现报错。
+- 14:31 UTC 只读复核，模拟 3 笔值守、2 笔已结束，5 票均有 SL、无未知指令。390 像素宽下三张详情主卡均无横向溢出。EURUSD 空单仍按 V2 管理至平仓，4 条规则等待行情。两个品种最后报价仍在 12 月 31 日，日历受限，交易时段为 waiting。没有在开发实例发交易或测试通知。存量样本不能代替新版准入计划，A19–A22、S01–S04 的终端证据和两周观察仍待补齐。
