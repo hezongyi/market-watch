@@ -135,6 +135,7 @@ def inspect(db, acct, row, spec, at):
             orders = w.get("watch_orders") or []
             current["protected"] = sum(Decimal(o.get("sl") or "0") > 0 for o in orders)
             current["tickets"] = len(orders)
+            current["take_profit"] = sum(Decimal(o.get("tp") or "0") > 0 for o in orders)
             if current["protected"] < len(orders):
                 blockers_now.append("STOP_MISSING")
             if not w.get("watch_reliable") or w.get("interruption"):
@@ -189,14 +190,12 @@ def freeze(db, acct, q, *, at=None, namespace="", ownership=None):
         return data
     missing = data["missing"]
     snap = acct.snapshot
-    if not spec.steps or not spec.touch or not spec.steps[0].condition.signal:
-        missing.append("需要已绑定的触价趋势线计划")
+    if not spec.steps:
+        missing.append("计划没有可验证的规则")
         return data
     step = spec.steps[0]
-    signal = step.condition.signal
     symbol = step.intent.symbol
     contract = next((r for r in snap.get("instruments", []) if r["symbol"] == symbol), None)
-    quote = snap.get("quotes", {}).get(symbol)
     from .verdict import exclusions
 
     data["excluded"] = exclusions(
@@ -205,6 +204,18 @@ def freeze(db, acct, q, *, at=None, namespace="", ownership=None):
         check["workflow"] if q.origin == "current" else None,
         bool(q.candidate_version),
     )
+    if not spec.touch:
+        missing.append(
+            "当前版本仅管理持仓，未绑定原入场趋势线，无法模拟后续规则"
+            if spec.positions
+            else "旧版入场或分层退出规则暂不支持快速模拟"
+        )
+        return data
+    if not step.condition or not step.condition.signal:
+        missing.append("需要已绑定的触价趋势线计划")
+        return data
+    signal = step.condition.signal
+    quote = snap.get("quotes", {}).get(symbol)
     if not contract or not quote or not snap.get("complete"):
         missing.append("缺少完整合约、双边报价或账户快照")
         return data

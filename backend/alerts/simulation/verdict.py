@@ -82,7 +82,9 @@ def exclusions(spec, contract, workflow=None, candidate=False):
     if not candidate:
         if not any(s["intent"].get("sl_policy") == "entry_break_even_v1" for s in steps):
             result["Q05"] = "未设置保本"
-        if not any(Decimal(s["intent"].get("tp") or 0) for s in steps):
+        if not (workflow or {}).get("take_profit") and not any(
+            Decimal(s["intent"].get("tp") or 0) for s in steps
+        ):
             result["Q06"] = "未设置止盈"
     if (spec.get("entry_policy") or {}).get("parts") == 1 or (
         contract and entry.get("lots") and Decimal(entry["lots"]) < 2 * Decimal(contract["lot_min"])

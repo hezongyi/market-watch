@@ -120,3 +120,19 @@ def test_broker_quote_precedes_trading(monkeypatch):
         closed_market.window(
             None, acct, signal, data["bars"], dict(observed_at=START), check, START
         )
+
+
+def test_position_only_version_keeps_verified_ticket_targets():
+    from alerts.simulation.verdict import exclusions, missing_report
+
+    spec = dict(steps=[dict(intent=dict(action="modify", sl_policy="entry_break_even_v1"))])
+    workflow = dict(watch_reliable=True, positions=1, take_profit=1)
+    report = missing_report(
+        QUICK, dict(missing=["仅管理持仓"], excluded=exclusions(spec, None, workflow))
+    )
+    assert report["verdict"] == "unknown"
+    assert [c["code"] for c in report["cases"] if c["outcome"] == "unknown"] == [
+        "Q04",
+        "Q05",
+        "Q06",
+    ]
