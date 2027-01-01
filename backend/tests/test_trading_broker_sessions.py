@@ -191,5 +191,20 @@ def test_calendar_retry_after_and_backoff():
         response = httpx.Response(429, headers={"Retry-After": header}, request=httpx.Request("GET", holidays.URL))
         with pytest.raises(httpx.HTTPStatusError) as err:
             response.raise_for_status()
-        assert holidays.retry_time(at, err.value, 429, 0) == at + 2 * holidays.DAY
-    assert holidays.retry_time(at, ValueError(), 500, 1) == at + holidays.DAY // 2
+        assert holidays.retry_time(at, err.value, 429) == at + 2 * holidays.DAY
+    assert holidays.retry_time(at, ValueError(), 500) == at + holidays.DAY // 4
+
+def test_watch_halt_survives_quotes_until_broker_recovery(database):
+    at = ms("2027-01-01T02:00")
+    acct = SimpleNamespace(identity=DEMO, snapshot={
+        "captured_at": at,
+        "broker_halts": {"EURUSD": {"at": at - 10000}},
+        "quotes": {"EURUSD": {"observed_at": at}},
+        "broker_sessions": {"observed_at": at, "states": {
+            "EURUSD": {"phase": "open", "next_boundary": at + 3600000},
+        }},
+    })
+    with database.begin() as db:
+        assert holidays.market_health(db, acct, at)["states"]["EURUSD"] == {"phase": "halted", "until": None}
+        acct.snapshot.pop("broker_halts")
+        assert holidays.market_health(db, acct, at)["states"]["EURUSD"]["phase"] == "open"

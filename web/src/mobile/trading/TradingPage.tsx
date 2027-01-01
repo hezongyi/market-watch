@@ -598,7 +598,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
           {account.watch_v1&&<WatchHealth account={account} stale={stale}/>}
           {!account.plans.length && (account.archive_account_ids ? <p className="trading-empty">全部归档视图提供历史订单和盈亏统计。</p> :
             <div className="empty trading-plan-empty" role="status"><CircleCheck size={28} aria-hidden="true" /><h3>暂无交易计划</h3></div>)}
-          {!!account.plans.length && <TradingPlanList key={account.id} account={account} stale={stale} plans={account.plans} attentionPlanIds={protectionAttentionPlanIds}
+          {!!account.plans.length && <TradingPlanList key={account.id} refresh={refresh} online={online} account={account} stale={stale} plans={account.plans} attentionPlanIds={protectionAttentionPlanIds}
             cursors={account.page?.group_cursors} counts={account.page?.counts} countReady={planPagesCache.current?.accountId === account.id && planPagesCache.current.refresh === refresh}
             open={plan => pushPlan(plan.id, "main", undefined, plan)} />}
           {account.page?.cursor && <div ref={pageEnd} aria-hidden="true" />}

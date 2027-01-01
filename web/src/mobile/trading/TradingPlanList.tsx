@@ -11,14 +11,14 @@ import { minuteWarning, planPresentation, versionNote } from "./planPresentation
 import type { Plan } from "./trading";
 
 export default function TradingPlanList({
-  plans,account,stale=false,
+  plans,account,stale=false,refresh,online=true,
   counts,
   cursors,
   attentionPlanIds = new Set<string>(),
   countReady = true,
   open,
 }: {
-  plans: Plan[]; account?:import("./trading").Account;stale?:boolean;
+  plans: Plan[]; refresh?:number; online?:boolean; account?:import("./trading").Account;stale?:boolean;
   cursors?: Record<string, string | null>;
   counts?: Record<"processing" | "watching" | "ended", number>;
   attentionPlanIds?: Set<string>;
@@ -46,7 +46,7 @@ export default function TradingPlanList({
   const historyKey=JSON.stringify([historyAccount,rows.filter(r=>r.group==="ended").map(r=>r.plan.id)]);
   const [history,setHistory]=useState<{key:string;items:PlanHistory[]}>();
   useEffect(()=>{
-    if(!historyAccount)return;
+    if(!historyAccount||!online)return;
     const controller=new AbortController();
     const params=new URLSearchParams({account_id:historyAccount,cursor:"0",limit:"100"});
     void api<{items:PlanHistory[]}>("/trading/history/plans?"+params,undefined,controller.signal)
@@ -56,7 +56,7 @@ export default function TradingPlanList({
         if(!controller.signal.aborted)logTradingReadFailure("计划复盘","已结束计划净盈亏待核实");
       });
     return ()=>controller.abort();
-  },[historyAccount,historyKey]);
+  },[historyAccount,historyKey,refresh,online]);
   const invalid = rows.some(
     (row) => row.plan.workflow && !["processing", "watching", "ended"].includes(row.plan.workflow.group),
   );

@@ -975,6 +975,19 @@ const server = http.createServer(async (req, res) => {
      await page.screenshot({path:path.join(out,pending?'watch-pending.png':'watch-held.png')});
    }
    assert.deepEqual(errors,[]);
+   for(const [phase,expected] of [['halted','券商限制待核对'],['waiting','等待报价'],['expected','行情异常'],['closed','市场休市']]){
+     account.watch_health.market.states.EURUSD={phase};
+     account.watch_health.worker=Date.now();
+     if(phase!=='halted')delete account.snapshot.quotes.EURUSD;
+     await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+     await trade.getByRole('tab',{name:'计划',exact:true}).click();
+     const health=trade.locator('.watch-health');
+     await health.locator('summary').click();
+     await expect(health.locator('.watch-quotes')).toContainText(expected);
+     if(phase==='halted')await expect(health.locator('summary')).toContainText(expected);
+     if(phase==='waiting')await expect(health).toContainText('节假日日历限流');
+   }
+   assert.deepEqual(errors,[]);
    console.log('R6 watch route passed');
    return;
   }

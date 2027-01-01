@@ -31,7 +31,7 @@ export function WatchHealth({account,stale}:{account:Account;stale:boolean}) {
     const session=calendar?.states[symbol];
     const phase=session?.until && session.until<=now?"waiting":session?.phase;
     const quote=s.quotes?.[symbol];
-    const label=!bridge?"报价待核实":phase==="closed"?"市场休市":fresh(quote,now)?"更新正常":
+    const label=phase==="halted"?"券商限制待核对":!bridge?"报价待核实":phase==="closed"?"市场休市":fresh(quote,now)?"更新正常":
       (phase==="open"||phase==="expected")?"行情异常":"等待报价";
     return {symbol,label,at:quote?.observed_at};
   });
@@ -40,7 +40,8 @@ export function WatchHealth({account,stale}:{account:Account;stale:boolean}) {
   const offline=!s.ea_online||!s.broker_online;
   const waiting=quotes.filter(q=>q.label!=="更新正常");
   const market=!!quotes.length&&!waiting.length&&!interrupted;
-  const label=offline?"桥接离线":!bridge?"快照待核实":interrupted?"值守受阻":
+  const halted=waiting.some(q=>q.label==="券商限制待核对");
+  const label=halted?"券商限制待核对":offline?"桥接离线":!bridge?"快照待核实":interrupted?"值守受阻":
     !quotes.length?"暂无值守品种":waiting.length===0?"更新正常":
     waiting.length===quotes.length&&waiting.every(q=>q.label==="市场休市")?"市场休市":
     waiting.some(q=>q.label==="行情异常")?"行情异常":
@@ -49,7 +50,7 @@ export function WatchHealth({account,stale}:{account:Account;stale:boolean}) {
   const verified=bridge&&s.complete&&!account.unknown_commands?.length&&plans.every(p=>!p.workflow?.position_conflict&&p.workflow?.watch_reliable&&recent(p.workflow.watch_verified_at)&&!Number(p.workflow.in_flight_lots));
   const confirmed=bridge&&worker&&verified&&!account.page?.group_cursors?.watching;
   const ready=confirmed&&(market||closed);
-  const headline=offline?"桥接离线":interrupted?"值守受阻":label==="行情异常"?"行情异常":
+  const headline=halted?"券商限制待核对":offline?"桥接离线":interrupted?"值守受阻":label==="行情异常"?"行情异常":
     !confirmed?"部分待核实":ready?(closed?"休市值守":"值守正常"):label;
   return <details className="watch-health">
     <summary className={ready?"trade-gain":""}><Radio size={17}/><b>OMS {headline}</b><span>{s.captured_at?elapsed(s.captured_at)+"快照":"暂无快照"}</span><ChevronDown size={15}/></summary>

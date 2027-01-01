@@ -37,9 +37,9 @@ def parse(rows, at):
     return sorted(windows)
 
 
-def retry_time(at, error, code, failures):
+def retry_time(at, error, code):
     # Keep the provider cooldown even across restarts. Never shorten Retry-After.
-    delay = DAY if code in (403, 429) else min(DAY, (DAY // 4) * 2 ** min(2, failures))
+    delay = DAY if code in (403, 429) else DAY // 4
     until = at + delay
     if isinstance(error, httpx.HTTPStatusError):
         raw = error.response.headers.get("Retry-After", "").strip()
@@ -72,7 +72,7 @@ def market_health(db, acct, at):
         state = status(acct, symbol, at) or {}
         end = max((b for s, a, b in data.get("windows", []) if s == symbol and a <= at < b), default=None)
         halted = symbol in acct.snapshot.get("broker_halts", {})
-        phase = "closed" if end or halted else state.get("phase", "waiting")
+        phase = "closed" if end else state.get("phase", "waiting")
         # An expected quote stream is a diagnostic only, never permission to trade.
         if (phase == "waiting" and calendar == "current" and state.get("trade")
                 and state.get("quote") and 0 <= at - state["observed_at"] <= 7200000
@@ -81,7 +81,7 @@ def market_health(db, acct, at):
         boundary = end or state.get("next_boundary")
         if not end and state:
             boundary = min(boundary or at + DAY, state["observed_at"] + 7200000)
-        states[symbol] = dict(phase=phase, until=boundary)
+        states[symbol] = dict(phase="halted" if halted else phase, until=None if halted else boundary)
     return dict(calendar=calendar if supported else "unsupported", retry_at=data.get("retry_at") if data.get("error") else None, states=states)
 
 
@@ -126,8 +126,7 @@ def refresh():
             **old,
             "error": code,
             "attempt_at": at,
-            "failures": old.get("failures", 0) + 1,
-            "retry_at": retry_time(at, error, code, old.get("failures", 0)),
+            "retry_at": retry_time(at, error, code),
         }
         logging.getLogger(__name__).warning("broker_calendar_unavailable type=%s", code)
     with transaction() as db:
