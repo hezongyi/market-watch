@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from .. import storage as st
 from ..composite_series import period
@@ -15,16 +15,20 @@ FRAMES = ("H1", "H4", "D1")
 
 def catalog(db):
     query = (
-        select(st.HistoryVersion, st.Instrument)
+        select(st.HistoryVersion, st.MarketDataset.logical_symbol.label("symbol"))
         .join(st.MarketDataset, st.HistoryVersion.dataset_id == st.MarketDataset.id)
         .join(st.Instrument, st.MarketDataset.instrument_id == st.Instrument.id)
         .where(
-            st.Instrument.enabled.is_(True),
+            # Managed history instruments are created with realtime collection disabled.
+            # Access is scoped to public datasets and a still-published version.
+            st.MarketDataset.identity["source"].as_string() == st.Instrument.source,
+            st.MarketDataset.identity["provider_symbol"].as_string() == st.Instrument.symbol,
             st.MarketDataset.identity["account_scope"].as_string() == "public",
             st.MarketDataset.identity["source"].as_string().in_(["dukascopy", "fxcm"]),
             st.MarketDataset.identity["basis"].as_string() == "bid",
-            st.MarketDataset.logical_symbol == st.Instrument.symbol,
-            st.Instrument.symbol.in_(["EURUSD", "USDCAD"]),
+            st.MarketDataset.logical_symbol
+            == func.replace(func.replace(st.Instrument.symbol, "/", ""), "_", ""),
+            st.MarketDataset.logical_symbol.in_(["EURUSD", "USDCAD"]),
             st.Instrument.calendar == "ny17",
             st.Instrument.basis == "bid",
             st.HistoryVersion.status == "published",
@@ -38,9 +42,9 @@ def catalog(db):
 
 def home(db):
     sources = []
-    for v, i in db.execute(catalog(db).limit(40)):
+    for v, symbol in db.execute(catalog(db).limit(40)):
         sources.append(
-            dict(id=v.id, symbol=i.symbol, start=v.start, end=min(v.end, v.cursor, st.now_ms()))
+            dict(id=v.id, symbol=symbol, start=v.start, end=min(v.end, v.cursor, st.now_ms()))
         )
     sessions = []
     available = select(st.HistoryVersion.id).where(
@@ -67,7 +71,7 @@ def home(db):
 
 def verify(db, config):
     version = db.execute(catalog(db).where(st.HistoryVersion.id == config["source"])).first()
-    if not version or (config.get("symbol") and config["symbol"] != version[1].symbol):
+    if not version or (config.get("symbol") and config["symbol"] != version[1]):
         fail("NOT_FOUND", "原行情版本不可用，进度保留")
     return version
 
@@ -93,8 +97,8 @@ def prepare(db, q, view):
             fail("INVALID_ARGUMENT", "历史来源或时间无效")
     else:
         config = dict(view["playback"])
-    v, instrument = verify(db, config)
-    config.update(symbol=instrument.symbol, end=min(v.end, v.cursor, st.now_ms()))
+    v, symbol = verify(db, config)
+    config.update(symbol=symbol, end=min(v.end, v.cursor, st.now_ms()))
     if q.action == "advance":
         if p.get("unit") not in FRAMES:
             fail("INVALID_ARGUMENT", "请选择推进周期")
@@ -114,7 +118,7 @@ def prepare(db, q, view):
         fail("INVALID_ARGUMENT", "起点前七天无可用分钟柱")
     config["precision"] = "M1 Bid"
     config["last_bar"] = bars[-1]["end"] if bars else config.get("last_bar")
-    return config, dict(at=at, bars=bars, symbol=instrument.symbol, balance=config["balance"])
+    return config, dict(at=at, bars=bars, symbol=symbol, balance=config["balance"])
 
 
 def load_prefix(tape, page):

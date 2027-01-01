@@ -138,7 +138,7 @@ def freeze_replay(db, acct, q):
     instrument = db.get(st.Instrument, composite.instrument_id) if composite else None
     if (
         not instrument
-        or instrument.symbol != symbol
+        or instrument.symbol.replace("_", "").replace("/", "") != symbol
         or source.rules.get("symbol", symbol) != symbol
         or signal.get("mapping_id") not in (None, source.mapping_id)
         or signal.get("calendar") != source.rules.get("aggregation_calendar", instrument.calendar)

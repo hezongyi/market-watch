@@ -1419,10 +1419,10 @@ def test_practice_requires_public_source_on_every_read(pg, monkeypatch):
     monkeypatch.setattr(sessions, "transaction", factory.begin)
     sid = str(uuid.uuid4())
     with factory.begin() as db:
-        db.add(st.Instrument(id="test", symbol="EURUSD", label="test", calendar="ny17", precision=5))
+        db.add(st.Instrument(id="test", symbol="EUR/USD", label="test", calendar="ny17", precision=5, enabled=False))
         db.flush()
         db.add(st.MarketDataset(id="feed", instrument_id="test", logical_symbol="EURUSD",
-            identity={"source":"dukascopy","account_scope":"public","basis":"bid"},volume_kind="ticks"))
+            identity={"source":"dukascopy","account_scope":"public","basis":"bid","provider_symbol":"EUR/USD"},volume_kind="ticks"))
         db.flush()
         db.add(st.HistoryVersion(id="v", dataset_id="feed",start=1,end=100,cursor=100,
                                  status="published",published_at=100))
@@ -1434,17 +1434,19 @@ def test_practice_requires_public_source_on_every_read(pg, monkeypatch):
     assert sessions.run(None,req,practice=True)["at"]==60
     with factory.begin() as db:
         assert playback.home(db)["sessions"][0]["at"]==60
-        db.get(st.Instrument, "test").enabled = False
+        row = db.get(m.Simulation, sid)
+        row.view = {**row.view, "playback":{**row.view["playback"],"source":"missing"}}
         for name,scope in (("mt4","public"),("dukascopy","sha256:"+"0"*64)):
-            db.add(st.Instrument(id=name,symbol="EURUSD",label=name,calendar="ny17",precision=5))
+            db.add(st.Instrument(id=name,symbol="EURUSD",source=name,label=name,calendar="ny17",precision=5))
             db.flush()
             db.add(st.MarketDataset(id=name,instrument_id=name,logical_symbol="EURUSD",
-                identity={"source":name,"account_scope":scope,"basis":"bid"},volume_kind="ticks"))
+                identity={"source":name,"account_scope":scope,"basis":"bid","provider_symbol":"EURUSD"},volume_kind="ticks"))
             db.flush()
             db.add(st.HistoryVersion(id=name,dataset_id=name,start=1,end=100,cursor=100,
                                      status="published",published_at=100))
     with factory.begin() as db:
-        assert playback.home(db)=={"sessions":[],"sources":[]}
+        assert not playback.home(db)["sessions"]
+        assert [v["id"] for v in playback.home(db)["sources"]]==["v"]
         for source in ("mt4","dukascopy"):
             with pytest.raises(CapabilityError):
                 playback.verify(db,{"source":source})
