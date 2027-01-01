@@ -1,3 +1,4 @@
+import {TradingSnapshotStore} from "./tradingSnapshots";
 import { pendingSide } from "./opening";
 import { lastProfile, dropSnapshot, lastSnapshots, profileActive, readSnapshot, writeSnapshot, type Profile } from "../cache";
 import { api } from "../../api";
@@ -246,6 +247,7 @@ export class TradingSession {
   }
 
   denyAccounts() {
+    this.snapshots.clear();
     this.cacheAllowed = false;
     this.accounts = [];
     this.preferred = "";
@@ -286,7 +288,8 @@ export class TradingSession {
       throw new Error("启动结果待核对，请再次点击以核对原请求");
     }
   }
-  constructor(readonly profile?: Profile) {}
+  readonly snapshots: TradingSnapshotStore;
+  constructor(readonly profile?: Profile) {this.snapshots=new TradingSnapshotStore(profile);}
   readonly readings = new Map<string, EquityReading>();
   readonly pendingAmendments = new Map<string, PendingAmendment>();
   readonly planDetails = new Map<string, Plan>();
@@ -329,7 +332,6 @@ export class TradingSession {
   selected = "";
   readAt?: number;
   readonly events = new Map<string, { items: TradingEvent[]; next_cursor: string | null }>();
-  readonly histories = new Map<string, EquityHistory>();
 
   async restoreAccounts(active:()=>boolean) {
     if (!this.profile || !this.cacheAllowed) return false;

@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { SnapshotContext, useTradingSnapshot, type TradingSnapshotStore } from "./tradingSnapshots";
+import { useContext, useEffect, useState } from "react";
 import { api } from "../../api";
 import type { CaptureSource } from "./trading";
 import type { PlanBar as Bar } from "./PlanCandleChart";
@@ -22,11 +23,7 @@ export async function readBars(
     composite_id?: string;
     revision_id?: string;
     timeframe?: string;
-  }>(
-    `/market-data/composites/${encodeURIComponent(candle.composite_id)}/chart?${query}`,
-    undefined,
-    signal,
-  );
+  }>(`/market-data/composites/${encodeURIComponent(candle.composite_id)}/chart?${query}`, undefined, signal);
   if (
     (page.timeframe && page.timeframe !== candle.timeframe) ||
     (page.composite_id && page.composite_id !== candle.composite_id) ||
@@ -35,9 +32,26 @@ export async function readBars(
     throw Error("行情版本已变化，请重新读取");
   }
   return page.bars.filter(
-    (row) =>
-      row.source_confirmed && row.time_closed !== false && row.end <= before && row.start < row.end,
+    (row) => row.source_confirmed && row.time_closed !== false && row.end <= before && row.start < row.end,
   );
+}
+
+export function chartKey(account: string, source: CaptureSource, frame: string) {
+  return JSON.stringify(["chart", account, source.composite_id, source.revision_id, source.calendar, frame]);
+}
+export async function latestBars(
+  store: TradingSnapshotStore,
+  key: string,
+  source: CaptureSource,
+  frame: string,
+  compact = false,
+) {
+  const count = compact ? 96 : 512;
+  const bars = await store.request(key + ":" + count, (signal) =>
+    readBars({ ...source, timeframe: frame }, Date.now(), signal, count),
+  );
+  if (bars.length) store.put(key, bars, "chart");
+  return bars;
 }
 
 export function useEntryBars(
@@ -45,8 +59,13 @@ export function useEntryBars(
   timeframe: string,
   first?: number,
   enabled = true,
-  { keepPreview = false } = {},
+  { keepPreview = false, snapshot = false, displayOnly = false } = {},
 ) {
+  const scope = useContext(SnapshotContext);
+  const resource = snapshot && scope?.account && source ? chartKey(scope.account, source, timeframe) : "";
+  const { value: preview, store } = useTradingSnapshot<Bar[]>(resource);
+  const rangeKey = resource && first ? resource + ":" + first : "";
+  const { value: range } = useTradingSnapshot<Bar[]>(rangeKey);
   const [page, setPage] = useState<{
     key: string;
     bars: Bar[];
@@ -55,6 +74,7 @@ export function useEntryBars(
   }>();
   const [attempt, setAttempt] = useState(0);
   const key = JSON.stringify([
+    resource,
     source?.composite_id,
     source?.revision_id,
     source?.calendar,
@@ -81,16 +101,24 @@ export function useEntryBars(
       try {
         let before = Date.now();
         while (!controller.signal.aborted) {
-          const part = await readBars(
-            {
-              composite_id: id!,
-              revision_id: revision!,
-              calendar: calendar!,
-              timeframe,
-            },
-            before,
-            controller.signal,
-          );
+          const source = { composite_id: id!, revision_id: revision!, calendar: calendar! };
+          // A just-fetched display preview may be reused even during a market closure.
+          // Restored candles, entry calculations and price picking always require a fresh read.
+          const recent =
+            resource &&
+            store &&
+            displayOnly &&
+            !attempt &&
+            !bars.length &&
+            store.local(resource) &&
+            store.recent(resource, 30000)
+              ? store.get<Bar[]>(resource)
+              : undefined;
+          const part =
+            recent ??
+            (resource && store && !bars.length
+              ? await latestBars(store, resource, source, timeframe, displayOnly && !first)
+              : await readBars({ ...source, timeframe }, before, controller.signal));
           if (!part.length || part[0].start >= before) break;
           bars = part.concat(bars);
           before = part[0].start;
@@ -101,6 +129,7 @@ export function useEntryBars(
         bars = [];
       }
       if (controller.signal.aborted) return;
+      if (rangeKey && bars.length && bars[0].start <= first!) store?.put(rangeKey, bars, "chart");
       // On failure keep only an inert thumbnail. Never give it to price picking,
       // the full chart, ATR calculation or risk estimates as fresh bars.
       setPage((old) => ({
@@ -133,10 +162,10 @@ export function useEntryBars(
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [enabled, keepPreview, id, revision, calendar, timeframe, first, key, attempt]);
+  }, [store, resource, displayOnly, enabled, keepPreview, id, revision, calendar, timeframe, first, key, attempt]);
   return {
     bars: enabled && page?.key === key ? page.bars : undefined,
-    previous: enabled && page?.key === key ? page.previous : undefined,
+    previous: (enabled && page?.key === key ? page.previous : undefined) ?? range ?? preview,
     empty: enabled && page?.key === key && !page.failed && !page.bars.length,
     failed: enabled && page?.key === key && page.failed,
     retry: () => setAttempt((n) => n + 1),

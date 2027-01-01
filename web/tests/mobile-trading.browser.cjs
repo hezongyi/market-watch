@@ -683,7 +683,7 @@ const server = http.createServer(async (req, res) => {
  if (process.env.MOBILE_PLAN_UI_ONLY && url.pathname.startsWith('/api/trading/plans/'))
   return json([...account.plans, ...archived.plans].find(item=>item.id===url.pathname.split('/').at(-1)));
  if (url.pathname.startsWith('/api/trading/plans/')) {
-  if(statusDetailGate && url.pathname.endsWith('/plan-fixture')) await statusDetailGate;
+  if(statusDetailGate && /\/(plan-fixture|snapshot-fixture)$/.test(url.pathname)) await statusDetailGate;
   const item=account.plans.find(item=>item.id===url.pathname.split('/').at(-1));
   return url.searchParams.get('account_id')===account.id && item ? json({...item,account_id:account.id}) : json({detail:'Unknown plan on this account'},404);
  }
@@ -984,6 +984,8 @@ const server = http.createServer(async (req, res) => {
    const exits=uniform.map((o,i)=>({id:'exit'+i,module:'exit',intent:{...intent,action:'close',lots:['0.01','0.02','0.02'][i]},
      condition:{source:'mt4_r_v1',kind:'at_or_above',threshold:'2'}}));
    const saved={...active};
+   // Reserve a new identity for the first cold read, then reopen the same plan after a reload.
+   active.id='snapshot-fixture';
    const nextScenario=async (kind)=>{
      const now=Date.now();
      account.observed_at=account.snapshot.captured_at=account.watch_health.worker=now;
@@ -1001,11 +1003,17 @@ const server = http.createServer(async (req, res) => {
      await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
      await trade.getByRole('tab',{name:'计划',exact:true}).click();
      let release;
-     if(kind==='uniform') statusDetailGate=new Promise(resolve=>{release=resolve;});
+     if(kind==='uniform'||kind==='split') statusDetailGate=new Promise(resolve=>{release=resolve;});
      await trade.locator('[data-trading-group=watch] .oms-ticket-card').click();
      if(release){
-       await expect(dialog().locator('.plan-loading')).toBeVisible();
-       await expect(dialog().locator('.watch-card,.hero:not(.plan-loading)')).toHaveCount(0);
+       if(kind==='uniform'){
+         await expect(dialog().locator('.plan-loading')).toBeVisible();
+         await expect(dialog().locator('.watch-card,.hero:not(.plan-loading)')).toHaveCount(0);
+       }else{
+         await expect(dialog().locator('.plan-next-card .entry-plot')).toBeVisible();
+         await expect(dialog().locator('.plan-loading,.watch-card,.plan-next-card .track')).toHaveCount(0);
+         await expect(dialog().locator('.plan-next-card .next-chart')).toBeDisabled();
+       }
        release();
        statusDetailGate=undefined;
      }

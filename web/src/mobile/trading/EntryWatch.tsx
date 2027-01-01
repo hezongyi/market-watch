@@ -37,7 +37,7 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
   const source = signal ?? capture ?? step.stop_source ?? account.capture_sources?.[symbol];
   const frame = signal?.timeframe ?? capture?.timeframe ?? step.initial_stop_v1?.timeframe ?? "H4";
   const points = signal?.points ?? [];
-  const chart = useEntryBars(source, frame, points[0]?.start, live, {keepPreview:true});
+  const chart = useEntryBars(source, frame, points[0]?.start, live, {keepPreview:true,snapshot:true});
   const bars = chart.bars ?? [];
   const last = bars.at(-1);
   const buffer = capture?.entry_offset_v1;

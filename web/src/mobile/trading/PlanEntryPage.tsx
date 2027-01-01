@@ -1,3 +1,4 @@
+import {useTradingSnapshot} from "./tradingSnapshots";
 import WatchReview, {type EntryQuote} from "./WatchReview";
 import {notificationStatus} from "./WatchCard";
 import {OrderParts} from "./OrderParts";
@@ -134,6 +135,8 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const [choosingTemplate, setChoosingTemplate] = useState(!watch&&templateStart);
   const [editing, setEditing] = useState(!templateStart);
   const [discard, setDiscard] = useState(false);
+  const templateKey="templates:"+account.id;
+  const {value:previousTemplates}=useTradingSnapshot<Recipe[]>(templateKey,session.snapshots);
   const [templates, setTemplates] = useState<Recipe[]>();
   const [templateMessage, setTemplateMessage] = useState("");
   const [templateBusy, setTemplateBusy] = useState(false);
@@ -374,11 +377,13 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       const items:Recipe[]=[];
       let cursor:number|null=0;
       while(active && cursor!==null){
-        const page=await trading.templates(account.id,cursor);
+        const offset:number=cursor;
+        const page=await session.snapshots.request(templateKey+":"+offset,()=>trading.templates(account.id,offset));
         items.push(...page.items);
         cursor=page.next_cursor ?? null;
       }
       if(active){
+        session.snapshots.put(templateKey,items);
         setTemplates(items);
         setPickedTemplate(items.find(t=>availableTemplate(t)&&!templateNeedsBinding(t))?.template_id ?? items.find(availableTemplate)?.template_id ?? "");
       }
@@ -949,6 +954,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       <TemplateEditor account={account} item={editTemplate} online={online} busy={busy} setBusy={setBusy} back={back}
         done={(saved,archive)=>{
           const remaining=(templates??[]).filter(t=>t.template_id!==saved.template_id);
+          session.snapshots.put(templateKey,archive?remaining:[saved,...remaining]);
           setTemplates(archive?remaining:[saved,...remaining]);
           if(!archive || pickedTemplate===saved.template_id)setPickedTemplate(archive?remaining[0]?.template_id??"":saved.template_id);
           setTemplateMessage("");setLibrary("manage");
@@ -957,7 +963,10 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     const manage=library==="manage";
     return layout(<div className="template-library">
       {templateMessage && <p role="alert" className="mobile-inline-error">{templateMessage}</p>}
-      {templateBusy ? <p role="status">正在读取模板…</p> : !templates ?
+      {templateBusy && previousTemplates?.length ? <div inert aria-label="上次模板">
+        <TemplateList items={manage?previousTemplates:previousTemplates.filter(availableTemplate)} manage={manage}
+          select={()=>{}} open={()=>{}} manual={()=>{}}/>
+      </div> : templateBusy ? <p role="status">正在读取模板…</p> : !templates ?
         <Button variant="outline" onClick={()=>retry(n=>n+1)}>重新读取</Button> :
         <TemplateList items={manage?templates:selectable} selected={selectedTemplate} manage={manage}
           open={item=>{

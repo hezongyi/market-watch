@@ -1,3 +1,5 @@
+import {SnapshotContext} from "./tradingSnapshots";
+import {useWarmPlans} from "./warmPlans";
 import {PlanDiagnostics} from "./WatchCard";
 import {PlanHelpButton} from "./PlanStatusHelp";
 import {verifyChartIntent,type ChartPreset} from "./chartDraft";
@@ -129,7 +131,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const visibleAccountId = routeAccount ?? accountId;
   const account = visibleAccountId === ARCHIVE_ALL_ID ? archiveAggregate : accounts.find(a => a.id === visibleAccountId);
   const [pnlOpen, setPnlOpen] = useState(false), [orderSymbol, setOrderSymbol] = useState("");
-  const pnl = usePnlOrders(account, online && !directAccountId && (sheetOpen || !!planEditor || (route ? needsPlanOrders : tab === "orders")));
+  const pnl = usePnlOrders(account, online && !directAccountId && (sheetOpen || !!planEditor || (route ? needsPlanOrders : tab === "orders")),session.snapshots);
   const archived=account?.identity.environment==="archived";
   const [accountsOpen, setAccountsOpen] = useState(false);
   const [archiveAccountsExpanded, setArchiveAccountsExpanded] = useState(false);
@@ -224,7 +226,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
       setTab("plans");
     }
   }, [chartVisible, routeAccount, targetAccount, targetPlan, targetCommand, busy, dirty, planEditor, sheetOpen, accounts.length, navigate]);
-  const changed = () => { setRefresh(r => r + 1); };
+  const changed = () => { session.snapshots.invalidate(); setRefresh(r => r + 1); };
   const detail = usePlanRead(session, route, online, refresh);
   // List rows lack broker reconciliation. Never mount a detail layout from them while reading.
   const plan = detail.plan;
@@ -400,7 +402,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
         if ([401, 403].includes((e as {status?: number}).status ?? 0)) {
           stopStatus();
           setConnectionSamples({});
-          session.denyAccounts(); session.histories.clear(); session.events.clear(); session.planDetails.clear();
+          session.denyAccounts(); session.events.clear(); session.planDetails.clear();
           setAccounts([]); setVerifiedOrderAccount(undefined); setVerifiedRead(false); setSheetOpen(false);
         }
         if(pendingIntent.current){pendingIntent.current=undefined;rejectIntent("账户读取失败，请返回图表重新选择")}
@@ -541,13 +543,14 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const canDraft = !!account && !archived && online;
   const canReadCurrent = canDraft && !stale;
 
+  useWarmPlans(session,account,online && !stale && !route && tab==="plans" && !sheetOpen && !planEditor && !directAccountId);
   if(intentError||pendingIntent.current&&!planEditor)return <div className="mobile-controls mobile-trading"><p role="status">{intentError||"核对账户和图表行情…"}</p><Button variant="outline" onClick={()=>navigate(-1)}>返回图表</Button></div>;
   if (account && !archived && account.id === directAccountId) return <DirectOpenPage key={account.id}
     account={account} initialConnection={connectionSamples[account.id]} profileKey={JSON.stringify([session.profile?.origin, session.profile?.subject])} online={online} changed={changed}
     close={() => { setDirectAccountId(""); changed(); }}
     viewOrder={order => { setDirectAccountId(""); open({kind:"detail",order}); changed(); }} />;
 
-  if (account && !archived && planEditor?.accountId === account.id) return <div className="mobile-controls plan-entry-surface">
+  if (account && !archived && planEditor?.accountId === account.id) return <SnapshotContext.Provider value={{store:session.snapshots,account:account.id}}><div className="mobile-controls plan-entry-surface">
     <MobileOverlaysProvider>
     <PlanEntryPage session={session} key={account.id} account={account} identity={<AccountIdentity account={account} compact />}
       preset={planEditor.preset} templateStart={planEditor.templateStart} initialDraft={planEditor.draft} online={canDraft} changed={changed}
@@ -562,9 +565,9 @@ export default function TradingPage({ online, target, session, openChart }: { on
         : <div className="mobile-trading"><p role="status">{pnl.error || "正在核对其余持仓…"}</p>
           <Button variant="plain" onClick={() => composer.back(composer)}>返回新建计划</Button></div>} />
     </MobileOverlaysProvider>
-  </div>;
+  </div></SnapshotContext.Provider>;
 
-  return <section className="mobile-content mobile-controls mobile-trading trading-page" aria-label="交易">
+  return <SnapshotContext.Provider value={{store:session.snapshots,account:account?.id??""}}><section className="mobile-content mobile-controls mobile-trading trading-page" aria-label="交易">
     <MobileOverlaysProvider suspended={chartVisible || !!linked}>
     <ShowLinkedOrder.Provider value={setLinked}>
     <div className={route ? "trading-list-hidden" : "trading-list-surface"} inert={!!route}>
@@ -850,5 +853,5 @@ export default function TradingPage({ online, target, session, openChart }: { on
       <LinkedOrderSheet accountId={account.id} online={online} order={linked} close={()=>setLinked(undefined)}
         openChart={trade=>{historyReturnScroll.current=surface.current?.scrollTop??0;openChart(trade);}}/>}
     </MobileOverlaysProvider>
-  </section>;
+  </section></SnapshotContext.Provider>;
 }

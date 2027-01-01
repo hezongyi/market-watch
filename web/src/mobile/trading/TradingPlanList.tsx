@@ -1,3 +1,4 @@
+import {useTradingRead} from "./tradingSnapshots";
 import {api} from "../../api";
 import type {PlanHistory} from "./PlanHistoryPanel";
 import {money, price} from "./format";
@@ -65,19 +66,10 @@ export default function TradingPlanList({
   });
   const historyAccount=account?.watch_v1 && rows.some(r=>r.group==="ended"&&r.key==="closed") ? account.id : "";
   const historyKey=JSON.stringify([historyAccount,rows.filter(r=>r.group==="ended").map(r=>r.plan.id)]);
-  const [history,setHistory]=useState<{key:string;items:PlanHistory[]}>();
-  useEffect(()=>{
-    if(!historyAccount||!online)return;
-    const controller=new AbortController();
-    const params=new URLSearchParams({account_id:historyAccount,cursor:"0",limit:"100"});
-    void api<{items:PlanHistory[]}>("/trading/history/plans?"+params,undefined,controller.signal)
-      .then(page=>{
-        if(!controller.signal.aborted)setHistory({key:historyKey,items:page.items});
-      }).catch(()=>{
-        if(!controller.signal.aborted)logTradingReadFailure("计划复盘","已结束计划净盈亏待核实");
-      });
-    return ()=>controller.abort();
-  },[historyAccount,historyKey,refresh,online]);
+  const params=new URLSearchParams({account_id:historyAccount,cursor:"0",limit:"100"});
+  const path="/trading/history/plans?"+params;
+  const {value:history}=useTradingRead(path,!!historyAccount&&online,historyKey+refresh,
+    signal=>api<{items:PlanHistory[]}>(path,undefined,signal),e=>logTradingReadFailure("计划复盘",e));
   const invalid = rows.some(
     (row) => row.plan.workflow && !["processing", "watching", "ended"].includes(row.plan.workflow.group),
   );
@@ -108,7 +100,7 @@ export default function TradingPlanList({
       const compact=account?.watch_v1 && ["fixed_stop","managed","pending"].includes(row.key) && group==="watch" && !!p.workflow?.watch_orders?.length &&
         !p.workflow.position_conflict && !p.workflow.reconnecting;
       const closed=account?.watch_v1 && group==="ended" && row.key==="closed";
-      const record=closed && history?.key===historyKey ? history.items?.find(item=>item.plan_id===p.id) : undefined;
+      const record=closed && history ? history.items?.find(item=>item.plan_id===p.id) : undefined;
       const validRecord=record && !record.voided && record.orders?.every(o=>o.account_id===account?.id) ? record : undefined;
       const net=validRecord?.net_complete ? validRecord.net : null;
       const dated=account?.watch_v1 && (group==="watch"||group==="ended");

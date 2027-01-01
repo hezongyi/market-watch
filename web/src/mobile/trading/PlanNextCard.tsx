@@ -1,3 +1,4 @@
+import {chartSource} from "./warmPlans";
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { ChartCandlestick, ChevronRight, Maximize2 } from "lucide-react";
 import { useOverlayActive } from "../WatchOverlays";
@@ -31,16 +32,8 @@ function NextChart({
   cached,
   existing,
 }: { model: Model; existing?: ChartData } & Pick<NextProps, "account" | "plan" | "cached">) {
-  const { step, symbol, tick, levels, digits, held, comparable } = model;
-  const signal = step?.condition?.signal,
-    capture = step?.condition?.capture;
-  const entry = step?.intent.symbol === symbol;
-  const points = entry && !held && signal?.basis === "trend" ? signal.points : undefined;
-  const source =
-    (entry && (signal ?? capture ?? step?.stop_source)) ||
-    account.exit_sources?.[symbol] ||
-    account.capture_sources?.[symbol];
-  const frame = (entry && (signal?.timeframe ?? capture?.timeframe ?? step?.initial_stop_v1?.timeframe)) || "H4";
+  const { symbol, tick, levels, digits, comparable } = model;
+  const {source,frame,points}=chartSource(account,model);
   const [expanded, setExpanded] = useState(false);
   const active = useOverlayActive();
   const loaded = useEntryBars(
@@ -48,7 +41,7 @@ function NextChart({
     frame,
     points?.[0]?.start,
     !cached && comparable && (active || expanded),
-    { keepPreview: true },
+    { keepPreview: true, snapshot: true, displayOnly:true },
   );
   const chart = existing ?? loaded;
   const bars = chart.bars?.length ? chart.bars : chart.previous;
