@@ -989,6 +989,14 @@ const server = http.createServer(async (req, res) => {
      const rows=pending?wf.watch_orders.slice(3):orders;
      active.workflow={...wf,phase:pending?'pending':'fixed_stop',positions:pending?0:3,
        pending:pending?1:0,watch_orders:rows,watch_verified_at:Date.now()};
+     if(pending){
+       signed.steps[0].condition={kind:'price_signal',source:'price_signal_v1',signal:{
+         ...account.exit_sources.EURUSD,timeframe:'H4',basis:'trend',direction:'below',points:[1,2].map(i=>({start:at-(4-i)*14400000,field:'low',price:'1.06270'})),trend_pending_v1:{missed:'wait'}}};
+       active.workflow.touch_update={latest_due_at:at-60000,evaluated_at:at-30000,last_confirmed_at:at,next_due_at:at+60000};
+       active.commands=[1,2].map(version=>({id:'edit'+version,version,state:'succeeded',updated_at:at,
+         payload:{action:'modify',symbol:'EURUSD',ticket:'4',price:version===1?'1.06270':'1.09999'}}));
+       active.timeline=[{payload:{},kind:'command_dispatched',observed_at:at-1000,command_id:'edit1'}];
+     }
      active.broker_review.orders=rows;
      active.managed_positions=pending?[]:active.managed_positions;
      account.plans=[active];
@@ -1000,6 +1008,15 @@ const server = http.createServer(async (req, res) => {
        await expect(dialog().locator('.plan-next-card .focusTitle')).toHaveText('卖出 0.03 手');
        await expect(dialog().locator('.plan-next-card .focus')).toContainText('Bid ≤ 1.06270');
        await expect(dialog().locator('.plan-next-card .entry-plot')).toBeVisible();
+       await dialog().getByText('入场依据与券商核对',{exact:true}).click();
+       await dialog().getByText('为什么没有成交',{exact:true}).click();
+       await expect(dialog().getByText('最近应复核',{exact:true})).toBeVisible();
+       await dialog().getByText(/本版挂单与改撤记录 · 1/).click();
+       await expect(dialog().getByText(/改价 #4.*申请价 1.06270.*发送/)).toBeVisible();
+       await expect(dialog()).not.toContainText('1.09999');
+       delete signed.steps[0].condition;
+       active.commands=plan.commands;
+       active.timeline=plan.timeline;
        assert(await dialog().locator('.plan-next-card').evaluate(el=>el.querySelector('.focus').clientWidth>el.clientWidth*.9),'pending focus must span the card');
      }else{
        const hero=dialog().locator('.plan-next-card');
@@ -1202,11 +1219,16 @@ const server = http.createServer(async (req, res) => {
      row('handed','transferred','transferred',{group:'ended',outcome_code:'transferred',ended_at:at})];
    account.page={counts:{processing:3,watching:4,ended:2},plans_total:9,snapshot:'groups',group_cursors:{}};
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+   const opened=performance.now();
    await trade.getByRole('tab',{name:'计划',exact:true}).click();
    await expect(trade.locator('.trading-plan-row .plan-status')).toHaveText(['到期未成交','结局待核对','中断待核对','等待入场','连接波动','正在恢复','管理持仓','已平仓','已转交']);
    await expect(trade.getByRole('heading',{name:/需要处理/})).toContainText('3');
    await expect(trade.getByRole('heading',{name:/已结束/})).toContainText('2');
    await expect(trade.getByRole('heading',{name:/正在值守/})).toContainText('4');
+   const sample=trade.locator('.trading-plan-row').filter({hasText:/中断待核对|等待入场|连接波动|正在恢复|管理持仓/});
+   await expect(sample).toHaveCount(5);
+   await expect(sample.locator('.plan-status')).toHaveText(['中断待核对','等待入场','连接波动','正在恢复','管理持仓']);
+   console.log('九计划分组与五条样本状态就绪（自动化 ms）',Math.round(performance.now()-opened));
    await expect(trade.locator('.plan-status').filter({hasText:'正在恢复'})).toHaveAttribute('data-tone','blocked');
    await trade.locator('.trading-plan-row').filter({hasText:'中断待核对'}).click();
    await expect(planPage.getByRole('button',{name:'查看交易日志'})).toBeVisible();

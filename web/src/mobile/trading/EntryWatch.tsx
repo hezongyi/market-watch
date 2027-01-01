@@ -10,7 +10,7 @@ import { entryPreview, useEntryBars } from "./entryPreview";
 import { trendAt } from "./PlanCandleChart";
 import { modules } from "./PlanOverview";
 import { reasons } from "./planPresentation";
-import type { Account, Plan, Spec, Step } from "./trading";
+import { phases, type Account, type Plan, type Spec, type Step } from "./trading";
 import { useEntryOffset } from "./useEntryOffset";
 
 type Props = {
@@ -92,13 +92,24 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
   const directionSign=(ask?1:-1)*(order.order_type?.endsWith("_limit")?-1:1);
   const distance = (rolling?directionSign*(price-currentPrice):Math.abs(currentPrice-entry))/distanceSize(symbol);
   const wf=plan.workflow;
-  const unknown=wf?.in_flight?.length||wf?.phase==="unknown"||Number(wf?.touch_progress?.unknown)>0;
+  const update=wf?.touch_update;
+  const records=plan.commands.filter(c=>c.version===plan.approved_version && c.payload.symbol===symbol &&
+    (c.payload.action==="open" || c.payload.action==="cancel" || (c.payload.action==="modify" && c.payload.price)))
+    .sort((a,b)=>(b.updated_at??0)-(a.updated_at??0));
+  const unknown=wf?.in_flight?.length||wf?.phase==="unknown"||Number(wf?.touch_progress?.unknown)>0||
+    wf?.touch_progress?.awaiting_snapshot||plan.broker_review?.unresolved_commands?.length||
+    records.some(c=>["unknown","accepted","dispatched","executing"].includes(c.state));
+  const changing=plan.watch?.cancelling||plan.watch?.reprice_id;
+  const interruption=wf?.watch_gap;
+  const gapTime=interruption?.since ? displayTime(interruption.since,true) : undefined;
   const rejected=wf?.phase==="rejected"||Number(wf?.touch_progress?.rejected)>0;
-  const checked=live&&wf?.watch_reliable&&wf.watch_verified_at&&businessNow()-wf.watch_verified_at<15000;
+  const checked=live&&wf?.watch_reliable&&!wf.position_conflict&&wf.watch_verified_at&&businessNow()>=wf.watch_verified_at&&businessNow()-wf.watch_verified_at<15000;
   const crossed=actual.some(o=>directionSign*(Number(o.open_price)-currentPrice)<=0);
-  const reason=wf?.interruption||evidence?.input_waiting||wf?.reason_code;
+  const reason=wf?.interruption||update?.failure_reason||evidence?.input_waiting||wf?.reason_code;
   const explanation=unknown?"有指令待确认，请先查原指令和券商票据，勿重复提交。":
-    rejected?"券商拒绝了入场，请在执行记录核对原因和剩余份额。":
+    changing?"正在改撤挂单，原单仍可能成交。请先核对券商回执。":
+    wf?.touch_progress?.triggered?"已有触发记录，请核对逐票成交和剩余挂单。":
+    rejected?"部分或全部入场被拒，请核对逐票记录。":
     !checked?"快照或归属待核实，暂不能确认当时是否挂出。":
     !actual.length?"当前未核实到活动挂单。请核对上次评估、挂单距离和撤换记录。":
     !Number.isFinite(currentPrice)?"触发侧报价已过期，无法据此判断穿线。":
@@ -126,7 +137,7 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
       {spec.entry_policy?.mode==="touch_v1"&&<div className="watch-line">
         <span>长期有效（GTC） · 成交后管理至全部平仓</span>
         {plan.workflow?.touch_update?.evaluated_at&&<span>上次评估 {displayTime(plan.workflow.touch_update.evaluated_at,true)}</span>}
-        {plan.workflow?.touch_update?.overdue_since?<span>自 {displayTime(plan.workflow.touch_update.overdue_since,true)} 起等待更新，旧挂单仍可能成交</span>:
+        {update?.overdue_since&&!["MARKET_CLOSED","OPENING_WAIT"].includes(wf?.reason_code??"")?<span>自 {displayTime(update.overdue_since,true)} 起等待更新{actual.length?"，旧挂单仍可能成交":""}</span>:
           plan.workflow?.touch_update?.next_due_at&&<span>下一次换柱 {displayTime(plan.workflow.touch_update.next_due_at,true)}</span>}
       </div>}
       {rolling&&plan.watch?.ticket&&<div className="watch-block">
@@ -178,9 +189,29 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
         {reason&&reasons[reason]&&<p>{reasons[reason]}</p>}
         <p>{frame} · {ask?"买入看 Ask":"卖出看 Bid"} · 图表穿线不代表券商已成交，不补追。</p>
         {points.map((p,i)=><p key={i}>锚点 {i+1} · {displayTime(p.start,true)} · {px(p.price)}</p>)}
-        <p>最近投影 {px(wf?.touch_update?.target?.price)} · {wf?.touch_update?.evaluated_at?displayTime(wf.touch_update.evaluated_at,true):"评估时段待核实"}</p>
+        <p>最近投影 {px(update?.target?.price)}</p>
+        <dl>
+          {([["最近应复核",update?.latest_due_at],["实际评估",update?.evaluated_at],
+             ["券商快照核实",update?.last_confirmed_at],["下次应复核",update?.next_due_at]] as const)
+            .map(([label,stamp])=><div key={label}><dt>{label}</dt><dd>{stamp?displayTime(stamp,true):"尚未核实"}</dd></div>)}
+        </dl>
+        {gapTime&&<p>值守中断始于 {gapTime} · {interruption?.recovered_at?"连接已恢复，等待重新核验":"中断期间的报价覆盖待核实"}</p>}
         <p>{checked?"实挂":"上次快照"} · {actual.map(o=>"#"+o.ticket+" "+px(o.open_price)).join("、")||"无已确认票据"}</p>
         <p>当前 Bid {px(live&&fresh(quote,businessNow())?quote?.bid:undefined)} · Ask {px(live&&fresh(quote,businessNow())?quote?.ask:undefined)}</p>
+        <p>当前报价不能证明此前是否触价。缺少连续报价时，请结合成交历史和过程记录核对。</p>
+        {!!records.length&&<details><summary>本版挂单与改撤记录 · {records.length}</summary>
+          {records.map(c=>{
+            const sent=plan.timeline?.find(e=>e.command_id===c.id&&e.kind==="command_dispatched");
+            const ticket=c.payload.ticket || (c.result?.order as {ticket?:string}|undefined)?.ticket;
+            const why=String(c.result?.code??c.result?.reason??"");
+            return <p key={c.id}>{c.payload.action==="open"?"挂单":c.payload.action==="modify"?"改价":"撤单"}
+              {ticket&&" #"+ticket}{c.payload.price&&" · 申请价 "+px(c.payload.price)} · {phases[c.state]??"待核实"}
+              {why&&" · "+(reasons[why]??why)}
+              {sent&&<><br/>发送 {displayTime(sent.observed_at,true)}</>}
+              {c.updated_at&&<><br/>更新 {displayTime(c.updated_at,true)}</>}
+            </p>;
+          })}
+        </details>}
       </details>}
       <details className="watch-checks">
         <summary><span>{live?"值守检查":"上次记录"}</span>

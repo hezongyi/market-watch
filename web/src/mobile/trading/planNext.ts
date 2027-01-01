@@ -346,7 +346,8 @@ export function planNext(account: Account, plan: Plan, cached: boolean, now: num
   const due = w?.touch_update?.next_due_at ?? plan.watch?.next_at;
   if (!attention && !held && due && live && !progress?.triggered && due > now)
     action.lines.push("下次复核 " + displayTime(due, true));
-  if (w?.touch_update?.overdue_since) action.lines.push("等待更新，原挂单仍可能成交");
+  if (w?.touch_update?.overdue_since && !["MARKET_CLOSED", "OPENING_WAIT"].includes(w.reason_code ?? ""))
+    action.lines.push(pending.length ? "等待更新，原挂单仍可能成交" : "等待更新挂单目标");
   if (comparable) {
     const ruleQuote = groups.length === 1 && groups[0].side === side && groups[0].quote;
     if (ruleQuote) level(side, +ruleQuote, "text");

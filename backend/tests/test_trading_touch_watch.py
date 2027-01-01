@@ -19,14 +19,14 @@ def watch(database, monkeypatch):
         monkeypatch.setattr(workflow, "touch_progress", lambda db, acct, p: progress.get(p.id) or read_progress(db, acct, p))
         monkeypatch.setattr(supervision, "unavailable", lambda *_: None)
 
-        def add():
+        def add(symbol="EURUSD"):
             plan = m.Plan(account_id=acct.id, state="active", version=1, approved_version=1)
             db.add(plan)
             db.flush()
             spec = dict(title="touch", schema_version=2, expires_at=None, management_end="until_flat",
                         entry_policy=dict(mode="touch_v1", parts=3), notify_ntfy=True,
                         steps=[dict(id="first", module="entry", condition=dict(kind="immediate"),
-                                    intent=dict(action="open", symbol="EURUSD", order_type="sell_limit",
+                                    intent=dict(action="open", symbol=symbol, order_type="sell_limit",
                                                 price="1.1", sl="1.10300"))])
             db.add(m.Revision(plan_id=plan.id, version=1, account_id=acct.id, spec=spec,
                               approved_at=t, digest="d" * 64))
@@ -207,3 +207,81 @@ def test_touch_watch_survives_inspector_restart_postgres(pg, monkeypatch):
             assert w["watch_gap"]["since"] == t
             assert w["group"] == "watching"
             assert db.query(storage.Notification).count() == int(delta >= 180000)
+
+
+@pytest.mark.parametrize("rolling", [False, True])
+def test_weekend_gap_pause_restart_and_verified_recovery(watch, monkeypatch, rolling):
+    db, acct, start, add, scan, _ = watch
+    monkeypatch.setattr(storage.settings, "ntfy_topic", "fixture-no-transport")
+    monkeypatch.setattr(storage.settings, "delivery_enabled", True)
+    p = add()
+    pid = p.id
+    if not rolling:
+        rev = db.get(m.Revision, (pid, 1))
+        rev.spec = {k: v for k, v in rev.spec.items() if k != "entry_policy"}
+    at = start
+    monkeypatch.setattr(supervision, "now_ms", lambda: at)
+
+    def inspect(offset, reason):
+        nonlocal at
+        at = start + offset
+        supervision.record(db, p, reason=reason)
+        db.flush()
+        db.expire_all()
+        view = scan(at)[pid]
+        assert view["group"] == "watching" and view["running"]
+        return view
+
+    gap = inspect(0, "QUOTE_STALE")["watch_gap"]
+    for offset, count in [(179999, 0), (180000, 1), (1979999, 1), (1980000, 2)]:
+        inspect(offset, "QUOTE_STALE")
+        assert db.query(storage.Notification).count() == count
+    # Simulate an upgrade while an existing alert is active.
+    pending = db.get(storage.Preference, "oms.issues." + acct.id)
+    saved = db.get(storage.Preference, "oms.watch_gaps." + acct.id)
+    saved.value = {pid: gap}
+    omit = "gap_ids" if rolling else "sent_at"
+    pending.value = {k: {name: value for name, value in v.items() if name != omit}
+                     for k, v in pending.value.items()}
+    weekend = 3 * 86400000
+    for delta in (2000000, weekend):
+        assert inspect(delta, "MARKET_CLOSED")["watch_gap"]["id"] == gap["id"]
+        assert db.query(m.Event).filter_by(kind="workflow_recovered").count() == 0
+        assert not db.query(storage.Outbox).filter_by(status="pending").count()
+    assert inspect(weekend + 1, None)["watch_gap"]["recovered_at"]
+    assert inspect(weekend + 2, "QUOTE_STALE")["watch_gap"]["id"] == gap["id"]
+    assert db.query(storage.Notification).count() == 2
+    assert inspect(weekend + 5000, None)["watch_gap"]
+    assert db.query(m.Event).filter_by(kind="workflow_recovered").count() == 0
+    for offset in (10000, 15000):
+        assert not inspect(weekend + offset, None)["watch_gap"]
+    assert db.query(storage.Notification).count() == 3
+    assert db.query(storage.Outbox).filter_by(status="pending").count() == 1
+    assert db.query(m.Event).filter_by(kind="workflow_recovered", plan_id=pid).count() == 1
+    assert db.query(m.Command).count() == 0
+
+
+def test_staggered_quote_outages_do_not_share_unearned_recovery(watch, monkeypatch):
+    db, acct, t, add, scan, _ = watch
+    a, b = add(), add("USDCAD")
+    at = t
+    monkeypatch.setattr(supervision, "now_ms", lambda: at)
+
+    def check(offset, first, second):
+        nonlocal at
+        at = t + offset
+        for plan, stale in ((a, first), (b, second)):
+            supervision.record(db, plan, reason="QUOTE_STALE" if stale else None)
+        scan(at)
+        return db.query(storage.Notification).count()
+
+    assert check(0, True, False) == 0
+    assert check(180000, True, False) == 1
+    assert check(181000, True, True) == 1
+    assert check(185000, True, False) == 1
+    assert check(190000, True, False) == 1
+    assert check(195000, False, True) == 1
+    assert check(200000, False, True) == 2
+    assert check(374999, False, True) == 2
+    assert check(375000, False, True) == 3
+    assert db.query(m.Command).count() == 0
