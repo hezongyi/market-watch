@@ -47,6 +47,19 @@ def seed(db, count):
     return acct
 
 
+def test_plan_creation_time_survives_revision(database):
+    with database.begin() as db:
+        acct = seed(db, 1)
+        plan = db.query(m.Plan).filter_by(account_id=acct.id, state="draft").one()
+        first = db.get(m.Revision, (plan.id, 1))
+        first.created_at = 1700000000000
+        plan.version = 2
+        db.add(m.Revision(account_id=acct.id, plan_id=plan.id, version=2, digest="b" * 64,
+                          spec=first.spec, created_at=1700000100000))
+        db.flush()
+        assert workflow.page(db, acct)["plans"][0]["workflow"]["created_at"] == first.created_at
+
+
 @pytest.mark.parametrize("count", [20, 47, 500])
 def test_summary_paging(database, count):
     with database.begin() as db:

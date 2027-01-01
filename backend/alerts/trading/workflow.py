@@ -519,12 +519,15 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
             )
         )
     }
+    initial = m.Revision.__table__.alias("initial_revision")
     revs = {
         (r.plan_id, r.version): r
         for r in db.execute(
             select(m.Revision.plan_id, m.Revision.version, m.Revision.spec, m.Revision.digest,
-                   m.Revision.approved_at, m.Revision.created_at)
+                   m.Revision.approved_at, m.Revision.created_at, initial.c.created_at.label("plan_created_at"))
             .join(m.Plan, m.Plan.id == m.Revision.plan_id)
+            .outerjoin(initial, (initial.c.plan_id == m.Plan.id)
+                       & (initial.c.account_id == m.Plan.account_id) & (initial.c.version == 1))
             .where(
                 m.Revision.account_id == acct.id,
                 within(m.Revision.plan_id, ids),
@@ -1008,6 +1011,7 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
                 )
             ),
             controls_enabled=acct.identity.get("environment") == "demo",
+            created_at=rev.plan_created_at,
             ended_at=ended.get(pid) if terminal else None,
             outcome=(outcomes.get(pid) or p.state) if terminal else None,
             next=upcoming(spec, facts[pid], positions, {
