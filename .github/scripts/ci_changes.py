@@ -60,7 +60,8 @@ def classify(repo: Path, base: str, head: str, event: str) -> dict[str, bool]:
     paths = [name.decode("utf-8", errors="surrogateescape") for name in raw.split(b"\0") if name]
     backend = any(
         path.startswith(("backend/", "migrations/"))
-        or path in {"requirements.lock", "alembic.ini", "Dockerfile"}
+        or path in {"requirements.lock", "alembic.ini", "Dockerfile", ".github/workflows/ci.yml",
+                    ".github/scripts/ci_changes.py"}
         for path in paths
     )
     if "pyproject.toml" in paths:

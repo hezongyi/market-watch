@@ -43,13 +43,15 @@ jobs:
         run: python .github/scripts/ci_changes.py --base "$BASE_SHA" --head "$HEAD_SHA" --event "$EVENT_NAME"
 
   backend_checks:
-    name: Backend checks
+    name: Backend checks (${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
-    # The full PostgreSQL suite grows with the scale-in regression matrix and
-    # now needs more than the previous 45-minute ceiling on hosted runners.
-    # Keep room for dependency setup, compatibility checks and runner variance.
+    # Each runner owns its PostgreSQL service. Keep a single job for tooling-only changes.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.backend_changed == 'true' && '[1,2,3]' || '[1]') }}
     timeout-minutes: 60
     env:
       TEST_POSTGRES_URL: postgresql+psycopg://ci:ci@127.0.0.1:5432/ci
@@ -89,6 +91,7 @@ jobs:
           python -m pip install -e . --no-deps
 
       - name: Ubuntu tooling checks
+        if: matrix.shard == 1
         run: |
           python -m ruff check deploy/ubuntu/mw_docker.py deploy/ubuntu/mw_preview.py deploy/ubuntu/d1_seed.py deploy/ubuntu/runtime_preflight.py tests/ops/test_runtime_preflight.py tests/ops/test_preview.py .github/scripts/ci_changes.py tests/ops/test_ci_changes.py
           python -m ruff check scripts/runtime_market_baseline.py scripts/runtime_market_baseline_report.py scripts/runtime_market_inventory.py tests/ops/test_runtime_market_report.py
@@ -111,7 +114,7 @@ jobs:
               connection.execute(text("CREATE DATABASE trading_test"))
 
       - name: Ruff changed Python files
-        if: needs.changes.outputs.backend_changed == 'true'
+        if: matrix.shard == 1 && needs.changes.outputs.backend_changed == 'true'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -142,15 +145,18 @@ jobs:
         if: needs.changes.outputs.backend_changed == 'true'
         # Surface the first traceback before a later stalled test can consume
         # the job timeout and hide the original failures.
-        run: python -m pytest -q -x --tb=short -o faulthandler_timeout=60
+        run: >-
+          python -m pytest -q -x --tb=short -o faulthandler_timeout=60
+          --ci-shard=${{ matrix.shard }} --durations=15
 
       - name: Mapping PostgreSQL migration compatibility
-        if: needs.changes.outputs.backend_changed == 'true'
+        if: matrix.shard == 1 && needs.changes.outputs.backend_changed == 'true'
         env:
           CHART_ALERT_TEST_DATABASE_URL: ${{ env.TEST_POSTGRES_URL }}
         run: python -m pytest -q backend/tests/test_composite_mapping_postgres.py
 
       - name: Observed indicator PostgreSQL policy compatibility
+        if: matrix.shard == 1
         run: python -m pytest -q backend/tests/test_observed_indicators_postgres.py
 
       - name: Backend checks skipped

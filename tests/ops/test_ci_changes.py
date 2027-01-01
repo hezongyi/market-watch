@@ -1,6 +1,8 @@
 """Exercise CI decisions against real Git histories, not filename mocks."""
 
+import ast
 import importlib.util
+import json
 import os
 import subprocess
 import tempfile
@@ -70,6 +72,12 @@ class ChangeClassificationTests(unittest.TestCase):
                 head = self.commit({path: "new content"})
                 self.assertFalse(self.classify(head, base=base)["docs_only"])
 
+    def test_ci_workflow_and_classifier_exercise_full_backend(self):
+        for path in [".github/workflows/ci.yml", ".github/scripts/ci_changes.py"]:
+            with self.subTest(path=path):
+                base = self.git("rev-parse", "HEAD")
+                self.assertTrue(self.classify(self.commit({path: "change"}), base)["backend_changed"])
+
     def test_version_packaging_does_not_run_full_backend(self):
         head = self.commit({
             "pyproject.toml": PROJECT.replace('"1.25.8"', '"1.25.9"'),
@@ -133,6 +141,20 @@ class RequiredCheckTests(unittest.TestCase):
         for task in [":app:assembleDebug", ":app:lintDebug", ":app:testDebugUnitTest"]:
             self.assertIn(task, android)
         self.assertIn("npm run test:mobile-smoke", workflow)
+
+    def test_backend_matrix_covers_every_pytest_partition(self):
+        # The classification job runs without installing pytest or application dependencies.
+        tree = ast.parse((ROOT / "backend/tests/conftest.py").read_text())
+        bounds = next(ast.literal_eval(node.value) for node in tree.body
+                      if isinstance(node, ast.Assign) and
+                      any(getattr(t, "id", None) == "CI_BOUNDARIES" for t in node.targets))
+        self.assertEqual(list(bounds), sorted(set(bounds)))
+        shards = json.dumps(list(range(1, len(bounds) + 2)), separators=(",", ":"))
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        backend = workflow.split("  backend_checks:\n")[1].split("  web_checks:\n")[0]
+        self.assertIn(f"backend_changed == 'true' && '{shards}' || '[1]'", backend)
+        self.assertIn("--ci-shard=${{ matrix.shard }}", backend)
+        self.assertIn("fail-fast: false", backend)
 
     def test_offline_shell_is_built_in_mobile_job(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
