@@ -97,7 +97,7 @@ class Scenario(Runtime):
         self.terminal.db.deserialize(broker)
         self.trace = [deepcopy(frame)]
 
-    def initialize(self):
+    def initialize(self, *, pump=True, apply=True):
         st.bootstrap(self.engine)
         with self.factory.begin() as db:
             signal = self.spec["steps"][0]["condition"]["signal"]
@@ -116,13 +116,14 @@ class Scenario(Runtime):
 
                 db.get(m.Account, ACCOUNT).sequence = self.data["current"]["sequence"]
                 restore(db, self.data["current"], self.spec)
-                if self.data.get("candidate"):
+                if apply and self.data.get("candidate"):
                     from .candidate import apply_candidate
 
                     apply_candidate(db, self.data)
             else:
                 start(db, self.spec)
-        self.record()
+        if pump:
+            self.record()
 
     def record(self, *, disconnected=False):
         if disconnected:
@@ -203,15 +204,15 @@ class Scenario(Runtime):
         )
         return actions
 
-    def move(self, price, *, entry=False, delay=1000):
+    def move(self, price, *, entry=False, delay=1000, disconnected=False):
         q = self.tape.quotes[self.symbol]
         spread = Decimal(q["ask"]) - Decimal(q["bid"])
         bid = price - (spread if self.buy == entry else 0)
         self.tape.advance(self.tape.at + delay)
         self.tape.quote(self.symbol, str(bid), str(bid + spread))
-        return self.record()
+        return self.record(disconnected=disconnected)
 
-    def bar(self):
+    def bar(self, *, pump=True):
         end = period(self.tape.at, self.frame, "ny17")[1]
         q = self.tape.quotes[self.symbol]
         while self.tape.at < end:
@@ -220,7 +221,7 @@ class Scenario(Runtime):
                 st.instant(self.tape.at), Calendar.NY17, gold=self.symbol == "XAUUSD"
             ):
                 self.tape.quote(self.symbol, q["bid"], q["ask"])
-        return self.record()
+        return self.record() if pump else []
 
 
 @contextmanager
@@ -437,20 +438,22 @@ def exit_branch(run, code, result, filled):
     return result("passed", "逐票退出，系统核对平仓后结束")
 
 
-def quick(data):
+def quick(data, *, fault=False):
     # Reuse compiled statements, but each branch loads both isolated databases
     # from the same immutable pre-event snapshot. A failed seed cannot leak.
     engine = create_engine("sqlite://")
     try:
-        return run_cases(data, engine)
+        return run_cases(data, engine, fault=fault)
     finally:
         engine.dispose()
 
 
-def run_cases(data, engine):
+def run_cases(data, engine, *, fault=False):
+    from .faults import FAULTS, exercise_fault, interrupt_opening
+
     cases = []
     base = None
-    for code in SCENARIOS:
+    for code in SCENARIOS | FAULTS if fault else SCENARIOS:
         if data.get("missing"):
             cases.append(case(code, "unknown", "；".join(data["missing"])))
             continue
@@ -473,17 +476,27 @@ def run_cases(data, engine):
         else:
             try:
                 with scenario(data, engine) as run:
-                    if base is None:
+                    if code == "F05":
+                        cases.append(interrupt_opening(run))
+                        continue
+                    if code == "F12" and data.get("candidate"):
+                        engine.dispose()
+                        run.initialize(apply=False)
+                    elif base is None:
                         engine.dispose()
                         run.initialize()
                         base = run.baseline()
                     else:
                         run.load_baseline(base)
-                    cases.append(exercise(run, code))
+                    cases.append(
+                        exercise_fault(run, code) if code in FAULTS else exercise(run, code)
+                    )
             except CapabilityError as e:
                 cases.append(case(code, "unknown", e.code + " · " + e.message))
             except (ValueError, KeyError, ArithmeticError) as e:
                 cases.append(case(code, "unknown", "输入或执行证据不足 · " + type(e).__name__))
     for item in cases:
+        if item["code"] in FAULTS:
+            item["title"] = FAULTS[item["code"]]
         public_trace(item["evidence"])
     return summarize(cases)

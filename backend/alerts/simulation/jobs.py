@@ -44,7 +44,7 @@ class Request(Input):
     version: int | None = Field(None, gt=0)
     candidate_version: int | None = Field(None, gt=0)
     draft_spec: s.PlanSpec | None = None
-    mode: Literal["check", "quick"] = "quick"
+    mode: Literal["check", "quick", "fault", "account"] = "quick"
     origin: Literal["start", "current"] = "start"
     snapshot: Stamp | None = None
     idempotency_key: str = Field(min_length=1, max_length=100)
@@ -52,11 +52,22 @@ class Request(Input):
 
     @model_validator(mode="after")
     def scope(self):
+        if self.mode == "account":
+            if (
+                self.plan_id
+                or self.version
+                or self.candidate_version
+                or self.draft_spec
+                or self.origin != "start"
+                or bool(self.snapshot) == bool(self.source_run_id)
+            ):
+                raise ValueError("联合演练需要账户快照或原报告")
+            return self
         if sum(bool(x) for x in (self.plan_id, self.draft_spec, self.source_run_id)) != 1 or bool(
             self.plan_id
         ) != bool(self.version):
             raise ValueError("请选择一个计划版本、草稿或原报告")
-        if self.candidate_version and (self.mode != "quick" or self.origin != "current"):
+        if self.candidate_version and (self.mode == "check" or self.origin != "current"):
             raise ValueError("候选版本仅适用于当前状态演练")
         if self.source_run_id and (self.mode == "check" or self.snapshot or self.origin != "start"):
             raise ValueError("复现只接受原报告和对应模拟模式")
@@ -137,7 +148,11 @@ def public(job, query):
 
 
 def visible(job, account_id, ctx):
-    if not job or job.account_id != account_id or (not job.plan_id and job.owner != ctx.agent_id):
+    if (
+        not job
+        or job.account_id != account_id
+        or (not job.plan_id and job.mode != "account" and job.owner != ctx.agent_id)
+    ):
         fail("NOT_FOUND", "报告不可用")
     return job
 
@@ -154,7 +169,7 @@ def listing(ctx, q):
         table = m.Validation
         stmt = select(table).where(
             table.account_id == q.account_id,
-            (table.owner == ctx.agent_id) | table.plan_id.is_not(None),
+            (table.owner == ctx.agent_id) | table.plan_id.is_not(None) | (table.mode == "account"),
         )
         if q.plan_id:
             stmt = stmt.where(table.plan_id == q.plan_id)
@@ -181,15 +196,24 @@ def execute_job(ident, *, ctx):
             return
         row.status = "running"
         row.updated_at = now_ms()
+        joint = row.mode == "account"
+        fault = row.mode == "fault"
         frozen = row.frozen
     try:
+        from .faults import FAULTS
+        from .joint import DIRECTORY
+
+        directory = DIRECTORY if joint else SCENARIOS | FAULTS if fault else SCENARIOS
         if frozen["missing"]:
             result = summarize(
-                [case(k, "unknown", "；".join(frozen["missing"])) for k in SCENARIOS]
+                [
+                    dict(case(k, "unknown", "；".join(frozen["missing"])), title=title)
+                    for k, title in directory.items()
+                ]
             )
         else:
-            result = execute(dict(action="quick", frozen=frozen))
-        if "cases" not in result:
+            result = execute(dict(action="joint" if joint else "quick", frozen=frozen, fault=fault))
+        if [c["code"] for c in result.get("cases", [])] != list(directory):
             raise ValueError("Missing evidence")
         state = "completed"
     except Busy as e:
@@ -239,6 +263,10 @@ def submit(ctx, q):
                     ):
                         fail("NOT_FOUND", "原输入或程序版本不可用")
                     data = original.frozen
+                elif q.mode == "account":
+                    from .joint import capture_account
+
+                    data = jsonable_encoder(capture_account(db, acct, q))
                 else:
                     data = jsonable_encoder(freeze(db, acct, q))
                 if q.mode == "check":
@@ -272,7 +300,7 @@ def submit(ctx, q):
                 report.update(
                     {
                         k: data[k]
-                        for k in ("candidate_version", "affected", "excluded_pending")
+                        for k in ("candidate_version", "affected", "excluded_pending", "coverage")
                         if k in data
                     }
                 )
@@ -280,7 +308,12 @@ def submit(ctx, q):
                     build=build_info.read(),
                     scenario_version="R4",
                     broker_version=1,
-                    assumptions=["模拟开市", "固定起始点差", "零通信延迟", "其他计划占用冻结"],
+                    assumptions=[
+                        "模拟开市",
+                        "固定起始点差",
+                        "零通信延迟",
+                        "共享账户额度" if q.mode == "account" else "其他计划占用冻结",
+                    ],
                 )
                 job = table(
                     account_id=q.account_id,

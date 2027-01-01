@@ -97,26 +97,36 @@ def seed(
     at=START,
     composite="chart",
     revision="rev",
+    suffix="",
 ):
     rules = dict(aggregation_calendar="ny17", symbol=symbol)
     scope = "workspace:default"
     for row in (
         st.Instrument(
-            id="lab", label="Demo", source="isolated", symbol=symbol, calendar="ny17", precision=5
+            id="lab" + suffix,
+            label="Demo",
+            source="isolated",
+            symbol=symbol,
+            calendar="ny17",
+            precision=5,
         ),
         st.MarketDataset(
-            id="feed",
-            instrument_id="lab",
+            id="feed" + suffix,
+            instrument_id="lab" + suffix,
             logical_symbol=symbol,
             identity={"source": "isolated"},
             volume_kind="ticks",
         ),
         st.RealtimeMapping(
-            id="map", dataset_id="feed", target_dataset_id="feed", permission_scope=scope, match={}
+            id="map" + suffix,
+            dataset_id="feed" + suffix,
+            target_dataset_id="feed" + suffix,
+            permission_scope=scope,
+            match={},
         ),
         st.HistoryVersion(
-            id="past",
-            dataset_id="feed",
+            id="past" + suffix,
+            dataset_id="feed" + suffix,
             start=first,
             end=at,
             cursor=at,
@@ -124,9 +134,9 @@ def seed(
         ),
         st.MarketComposite(
             id=composite,
-            instrument_id="lab",
-            dataset_id="feed",
-            mapping_id="map",
+            instrument_id="lab" + suffix,
+            dataset_id="feed" + suffix,
+            mapping_id="map" + suffix,
             permission_scope=scope,
             rules=rules,
             active_revision_id=revision,
@@ -134,13 +144,19 @@ def seed(
         st.CompositeRevision(
             id=revision,
             composite_id=composite,
-            history_version_id="past",
-            mapping_id="map",
+            history_version_id="past" + suffix,
+            mapping_id="map" + suffix,
             seam=at,
             rules=rules,
-            request_id="initial",
+            request_id="initial" + suffix,
             activated_at=at,
         ),
+    ):
+        db.add(row)
+        db.flush()
+    if suffix:
+        return
+    db.add(
         m.Account(
             id=ACCOUNT,
             identity=snap["identity"],
@@ -150,10 +166,9 @@ def seed(
             generation=1,
             sequence=1,
             observed_at=at,
-        ),
-    ):
-        db.add(row)
-        db.flush()
+        )
+    )
+    db.flush()
     db.merge(st.Preference(key="oms.minimum_workflow_format", value={"minimum": 1}))
     heartbeat(db)
 
@@ -176,13 +191,15 @@ def heartbeat(db):
     db.flush()
 
 
-def start(db, spec):
+def start(db, spec, suffix=""):
     acct = service.account(db, ACCOUNT)
     ctx = SimpleNamespace(session="isolated", workflow=True)
     draft = service.save_plan(
         db,
         acct,
-        s.SavePlan(account_id=ACCOUNT, expected_version=0, idempotency_key="draft", spec=spec),
+        s.SavePlan(
+            account_id=ACCOUNT, expected_version=0, idempotency_key="draft" + suffix, spec=spec
+        ),
     )
     row = db.get(m.Plan, draft["id"])
     review = workflow_actions.preview(db, acct, row, ctx)
@@ -194,7 +211,7 @@ def start(db, spec):
         plan_id=row.id,
         version=1,
         digest=draft["digest"],
-        idempotency_key="review",
+        idempotency_key="review" + suffix,
         token=auth["token"],
         expires=auth["expires"],
     )
@@ -327,3 +344,38 @@ def verify(buy, trace, events):
     ] != (["broker_entry_filled"] * 3 + ["position_closed_by_broker"] * 3 + ["plan_completed"]):
         issues.append("lifecycle")
     return issues
+
+
+def validation_fixture(buy=True):
+    """An explicit fixed seed shared by the CLI and isolated regression tests."""
+    tape = Tape(START - 6 * HOUR)
+    for at in range(tape.at, START + 1, 60000):
+        tape.advance(at)
+        tape.quote("EURUSD", "1.10000", "1.10010")
+    snap = synthetic_snapshot(tape)
+    keys = (
+        "balance",
+        "equity",
+        "free_margin",
+        "pending_gtc_v1",
+        "file_pending_gtc_v1",
+        "ticket_identity_v1",
+        "file_ticket_identity_v1",
+        "pending_fill_identity_v1",
+        "trading_allowed",
+        "broker_credit",
+        "closed_net",
+        "pending_expiry_v1",
+        "split_pending_expiry_v1",
+        "pending_expiry_receipt_v1",
+    )
+    return dict(
+        at=START,
+        bars=tape.closed("EURUSD", "H1", START),
+        contract=snap["instruments"][0],
+        terms={},
+        spec=example(buy),
+        quote=tape.quotes["EURUSD"],
+        source={"timeframe": "H1"},
+        account={k: snap[k] for k in keys},
+    )

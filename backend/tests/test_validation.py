@@ -150,14 +150,15 @@ def check_job(monkeypatch, r, q):
     )
     with r.factory.begin() as db:
         from alerts.simulation import retention
-        row=db.get(m.Validation,run_id)
+
+        row = db.get(m.Validation, run_id)
         assert row.frozen
-        retention.collect(db,row.created_at+retention.INPUT_TTL)
+        retention.collect(db, row.created_at + retention.INPUT_TTL)
         assert not row.frozen and row.report["input_expired"]
         assert any(c["evidence"] for c in row.report["cases"])
-        retention.collect(db,row.created_at+retention.TRACE_TTL)
+        retention.collect(db, row.created_at + retention.TRACE_TTL)
         assert row.report["trace_expired"] and not any(c["evidence"] for c in row.report["cases"])
-        assert row.report["verdict"]=="passed"
+        assert row.report["verdict"] == "passed"
         assert db.query(m.Plan).one().state == "active"
         db.delete(db.get(m.Grant, (ctx.agent_id, q.account_id)))
     with pytest.raises(CapabilityError):
@@ -253,6 +254,12 @@ def check_candidate(r, q):
         )
         data = freeze(db, acct, q.model_copy(update={"candidate_version": 2}))
         assert not data["missing"]
+    from alerts.simulation.faults import exercise_fault
+
+    with scenario(data) as copied:
+        copied.initialize(apply=False)
+        result = exercise_fault(copied, "F12")
+        assert result["outcome"] == "passed", result
     with scenario(data) as copied:
         result = exercise(copied, "Q06")
         assert result["outcome"] == "passed", result
@@ -261,3 +268,44 @@ def check_candidate(r, q):
         assert db.get(m.Plan, q.plan_id).approved_version == 1
         assert not db.get(m.Revision, (q.plan_id, 2)).approved_at
         assert {o["tp"] for o in db.get(m.Account, q.account_id).snapshot["orders"]} == {"1.10800"}
+
+
+def test_fault_suite_reuses_isolated_runner():
+    from alerts.simulation.faults import FAULTS
+    from alerts.simulation.sandbox import execute
+    from alerts.simulation.verdict import SCENARIOS
+
+    from scripts.oms_validate import exit_code
+
+    report = execute(dict(action="fixture", buy=False, fault=True))
+    assert exit_code(report) == 0, [
+        (c["code"], c["reason"]) for c in report["cases"] if c["outcome"] != "passed"
+    ]
+    cases = {c["code"]: c for c in report["cases"]}
+    assert set(cases) == set(SCENARIOS) | set(FAULTS)
+    assert cases["F12"]["outcome"] == "excluded"
+    assert all(c["evidence"] for code, c in cases.items() if code != "F12")
+    assert exit_code(dict(report, verdict="failed")) == 1
+    assert exit_code(dict(report, verdict="unknown")) == 2
+
+
+def test_joint_competition_and_gap_are_separate():
+    from decimal import Decimal
+
+    from alerts.simulation.sandbox import execute
+
+    from scripts.oms_validate import exit_code
+
+    report = execute({"action": "joint_fixture"})
+    assert exit_code(report) == 1, report.get("error")
+    cases = {c["code"]: c for c in report["cases"]}
+    assert cases["L04"]["outcome"] == "passed"
+    assert cases["L05"]["outcome"] == "passed"
+    assert cases["L07"]["outcome"] == "failed"
+    rolled = cases["L04"]["evidence"][1]
+    assert len(rolled["plans"]) == 5 and len(rolled["orders"]) == 12
+    assert {o["symbol"] for o in rolled["orders"]} == {"EURUSD", "USDCAD"}
+    assert Decimal(rolled["risk"]) == Decimal("24.90")
+    assert Decimal(cases["L07"]["evidence"][-1]["risk"]) == Decimal("25.20")
+    assert cases["L05"]["evidence"][1]["unresolved"] == 1
+    assert cases["L05"]["evidence"][-1]["unresolved"] == 0

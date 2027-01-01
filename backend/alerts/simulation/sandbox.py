@@ -190,15 +190,25 @@ if __name__ == "__main__":
         from pydantic import ValidationError
 
         from ..capabilities.context import CapabilityError
+        from .example import validation_fixture
         from .interactive import handle
+        from .joint import fixture, run_joint
         from .scenarios import quick
 
+        if request.get("action") == "joint_fixture":
+            request = dict(action="joint", frozen=dict(fixture(), gap=request.get("gap", False)))
+        if request.get("action") == "fixture":
+            request = dict(
+                action="quick", fault=request["fault"], frozen=validation_fixture(request["buy"])
+            )
         try:
             print(
                 json.dumps(
                     jsonable_encoder(
-                        quick(request["frozen"])
+                        quick(request["frozen"], fault=request.get("fault", False))
                         if request.get("action") == "quick"
+                        else run_joint(request["frozen"])
+                        if request.get("action") == "joint"
                         else handle(request)
                     )
                 )

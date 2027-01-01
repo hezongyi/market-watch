@@ -42,7 +42,7 @@ previous_ticket remaining_ticket tickets pending_tickets expected_order_hash dir
 )
 
 
-def capture(db, acct, row, data):
+def capture(db, acct, row, data, *, namespace=""):
     positions = db.scalars(
         select(m.Position).where(
             m.Position.account_id == acct.id, m.Position.source_plan_id == row.id
@@ -110,7 +110,7 @@ def capture(db, acct, row, data):
         ),
         db.scalars(select(m.RuleRun).where(m.RuleRun.plan_id == row.id)),
     )
-    mapping = {t: f"virtual-{i + 1}" for i, t in enumerate(sorted(tickets))}
+    mapping = {t: f"virtual-{namespace}{i + 1}" for i, t in enumerate(sorted(tickets))}
     markers = {"MW:" + c.id[:20] for c in commands if c.payload.get("action") == "open"}
 
     def clean(x, key=None):

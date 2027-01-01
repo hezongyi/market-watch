@@ -147,8 +147,8 @@ def inspect(db, acct, row, spec, at):
     )
 
 
-def freeze(db, acct, q):
-    at = st.now_ms()
+def freeze(db, acct, q, *, at=None, namespace="", ownership=None):
+    at = st.now_ms() if at is None else at
     row, spec = identify(db, acct, q)
     if q.origin == "current":
         if (
@@ -210,7 +210,11 @@ def freeze(db, acct, q):
         if not check["workflow"].get("watch_reliable") or "STOP_MISSING" in check["blockers"]:
             missing.append("当前票据或保护证据不完整")
         else:
-            own = capture(db, acct, row, data)
+            own = capture(db, acct, row, data, namespace=namespace)
+            if ownership is not None and own:
+                if ownership.intersection(own):
+                    missing.append("同一券商票据被重复认领")
+                ownership.update(own)
             if q.candidate_version and not missing:
                 from .candidate import capture_candidate
 

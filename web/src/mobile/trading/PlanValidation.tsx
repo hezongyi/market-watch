@@ -55,7 +55,11 @@ type Frame = {
   bar?: PlanBar;
   target?: { price: string };
   bridge?: string;
+  fault?: string;
   at: number;
+  risk?: string;
+  unresolved?: number;
+  quotes?: Record<string, { bid: string; ask: string }>;
   quote: { bid: string; ask: string };
   state: string;
   actions: { action: string }[];
@@ -68,6 +72,7 @@ type Frame = {
   }[];
   orders: {
     ticket: string;
+    symbol?: string;
     status: string;
     lots: string;
     open_price: string;
@@ -78,6 +83,13 @@ type Frame = {
 };
 type Report = {
   run_id: string;
+  mode?: "quick" | "fault" | "account";
+  coverage?: {
+    plan_id: string;
+    version: number;
+    symbol: string;
+    missing: string[];
+  }[];
   replay_available?: boolean;
   trace_expired?: boolean;
   plan_id?: string;
@@ -172,27 +184,38 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
       if (!signal.aborted) lock(false);
     }
   }
-  function launch(original?: string) {
-    if (!original && !plan) return;
+  function launch(
+    original?: string,
+    mode: "quick" | "fault" | "account" = "quick",
+  ) {
+    if (!original && !plan && mode !== "account") return;
     const source = original
       ? { source_run_id: original }
-      : draft
-        ? { draft_spec: plan!.spec }
-        : {
-            plan_id: plan!.id,
-            version: current ? plan!.approved_version : plan!.version,
-            ...(candidate ? { candidate_version: plan!.version } : {}),
-            ...(current
-              ? {
-                  origin: "current",
-                  snapshot: {
-                    generation: account.generation,
-                    sequence: account.sequence,
-                    captured_at: account.snapshot.captured_at,
-                  },
-                }
-              : {}),
-          };
+      : mode === "account"
+        ? {
+            snapshot: {
+              generation: account.generation,
+              sequence: account.sequence,
+              captured_at: account.snapshot.captured_at,
+            },
+          }
+        : draft
+          ? { draft_spec: plan!.spec }
+          : {
+              plan_id: plan!.id,
+              version: current ? plan!.approved_version : plan!.version,
+              ...(candidate ? { candidate_version: plan!.version } : {}),
+              ...(current
+                ? {
+                    origin: "current",
+                    snapshot: {
+                      generation: account.generation,
+                      sequence: account.sequence,
+                      captured_at: account.snapshot.captured_at,
+                    },
+                  }
+                : {}),
+            };
     show(true);
     pick("");
     seek(0);
@@ -201,6 +224,7 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
       path,
       {
         ...source,
+        mode,
         account_id: account.id,
         idempotency_key: crypto.randomUUID(),
       },
@@ -286,6 +310,15 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
             {busy && <small role="status">正在读取…</small>}
             {!report && !busy && (
               <>
+                {!plan && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => launch(undefined, "account")}
+                  >
+                    账户联合演练
+                  </Button>
+                )}
                 {!rows.length && !error && <p>暂无验证记录</p>}
                 {rows.map((r) => (
                   <button
@@ -302,7 +335,11 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
                     {r.check.timeframe} · {title(r)}
                     <small>
                       {time(r.created_at)} ·{" "}
-                      {r.version ? "版本 " + r.version : "草稿"}
+                      {r.coverage
+                        ? r.coverage.length + " 份计划"
+                        : r.version
+                          ? "版本 " + r.version
+                          : "草稿"}
                     </small>
                   </button>
                 ))}
@@ -331,9 +368,19 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
                       <br />
                     </>
                   )}
-                  {report.version ? "版本 " + report.version : "草稿"} ·{" "}
-                  {report.origin === "current" ? "从当前状态" : "从启动开始"} ·{" "}
-                  {time(report.created_at)}
+                  {report.mode === "account"
+                    ? "账户联合演练"
+                    : report.mode === "fault"
+                      ? "异常演练"
+                      : "快速验证"}{" "}
+                  ·{" "}
+                  {report.coverage
+                    ? report.coverage.length + " 份计划"
+                    : report.version
+                      ? "版本 " + report.version
+                      : "草稿"}{" "}
+                  · {report.origin === "current" ? "从当前状态" : "从启动开始"}{" "}
+                  · {time(report.created_at)}
                 </small>
                 <p>
                   验证时检查 ·{" "}
@@ -351,6 +398,17 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
                     ? time(report.check.inspected_at)
                     : "待核实"}
                 </small>
+                {report.coverage && (
+                  <details>
+                    <summary>覆盖清单</summary>
+                    {report.coverage.map((p, i) => (
+                      <small key={p.plan_id}>
+                        {i + 1} · {p.symbol} v{p.version} ·{" "}
+                        {p.missing.join("、") || "已冻结"}
+                      </small>
+                    ))}
+                  </details>
+                )}
                 <small>{report.assumptions.join(" · ")}</small>
                 {cases.map((c) => (
                   <button
@@ -373,6 +431,16 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
                     {plan && (
                       <Button
                         type="button"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => launch(undefined, "fault")}
+                      >
+                        异常演练
+                      </Button>
+                    )}
+                    {plan && (
+                      <Button
+                        type="button"
                         disabled={busy}
                         onClick={() => launch()}
                       >
@@ -383,7 +451,7 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
                       type="button"
                       variant="outline"
                       disabled={busy || report.replay_available === false}
-                      onClick={() => launch(report.run_id)}
+                      onClick={() => launch(report.run_id, report.mode)}
                     >
                       {report.replay_available === false
                         ? "原输入或构建已不可用"
@@ -416,8 +484,25 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
                       {time(f.at)} · {f.state}
                     </summary>
                     <small>
-                      Bid {f.quote.bid} · Ask {f.quote.ask}
+                      {f.quotes ? (
+                        Object.entries(f.quotes).map(([k, v]) => (
+                          <span key={k}>
+                            {k} {v.bid} / {v.ask}
+                            <br />
+                          </span>
+                        ))
+                      ) : (
+                        <>
+                          Bid {f.quote.bid} · Ask {f.quote.ask}
+                        </>
+                      )}
+                      {f.risk && (
+                        <>
+                          合计风险 {f.risk} USD · 未决 {f.unresolved} 笔
+                        </>
+                      )}
                     </small>
+                    {f.fault && <strong>{f.fault}</strong>}
                     <small>{f.actions.map((a) => a.action).join(" · ")}</small>
                     {f.receipts?.map((receipt, j) => (
                       <small key={j}>
@@ -429,7 +514,7 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
                     ))}
                     {f.orders.map((o, j) => (
                       <p key={j}>
-                        #{o.ticket} · {o.status} · {o.lots} 手<br />
+                        {o.symbol} #{o.ticket} · {o.status} · {o.lots} 手<br />
                         {o.open_price} · SL {o.sl} · TP {o.tp || "—"}
                         {o.close_price && " · 平 " + o.close_price}
                       </p>

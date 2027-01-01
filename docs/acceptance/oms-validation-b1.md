@@ -38,3 +38,12 @@
 - 复用 CandleSurface 和页面时区显示逐事件轨迹，按票选择，报告时间轴可定位平仓。浏览器合成截图位于 artifacts/v215/out/check4/validation-chart.png。现况检查与模拟结论分列。
 - 独立审查反馈已处理过期版本、来源选择、券商限制、冻结字段及并发闸门。临时目录同用户最多同时运行两个隔离子进程。仅在读取或操作时检查闲置，30 分钟暂停。运行输入保存 7 天、完整轨迹 30 天，过期后按提交触发限量回收，保留结论和原因。执行前后均复核源账户授权。
 - 本机隔离回归 test_validation、test_oms_lab、test_simulation_sessions 合跑 13 项通过。新增过期回收和启动回执查询后，test_validation 与 test_simulation_sessions 复测 6 项通过。test_validation 与 test_trading_watch_r6 合跑 43 项通过。各轮有重叠，不累计作验收数。首次快速演练约 14 秒，复用首挂后账本快照后两次单测约 7.1、8.4 秒，仍超过预期，未作为开发实例 P95 签收。
+
+### B4 故障演练阶段证据
+
+2027-01-01，本机 Docker。通过报告二级操作选择「异常演练」，账户演练从计划验证记录进入。开发命令为 `python scripts/oms_validate.py --suite fault --side sell` 和 `python scripts/oms_validate.py --suite account`。默认不连接交易实例。回退前端和 API 即隐藏入口，保留验证表。
+
+- 本机 PostgreSQL 14.24 独立临时数据库上 test_trading_postgres.py 共 45 项通过，有 9 条 Alembic 配置警告。测试包含 bk72 迁移、并发槽位及过期回收。报告图表和原 R6 交易页浏览器测试再次通过。
+- 隔离多空样例覆盖 F02–F11、L06、L07 的主路径。F12 另用已持仓候选，审阅后外部平仓使候选失效。尚未逐项验证所有故障变体、运行性能和恢复通知。
+- 同一虚拟账户五计划、两个品种。五份各 6 USD，账户上限 25 USD。初始 12 张票共 24 USD，换柱 24.90 USD，逐档成交仍为 24.90 USD。独立跳价分支让三张 0.01 手挂单从 1.10200 越价到 1.10210，风险达到 25.20 USD。账户 CLI 应返回 1 并保留该异常，不能据此认定真实券商保证最大损失。另测未决一笔时阻塞派发，回执恢复后逐票核实归属。自动测试 test_joint_competition_and_gap_are_separate 通过。
+- 将五计划样例账户上限改为 400 USD，冻结已挂单状态，再恢复至另一份隔离账本。三项联合场景都可运行。证据在本机 artifacts/v215/restorejoint.log、levels.log、testjoint.log，尚未替代开发实例验收。
