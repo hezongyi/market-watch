@@ -463,8 +463,8 @@ def capture_sources(db, symbols, *, calendars=("ny17", "utc")):
 
 
 def watch_health(db, acct):
-    from .session_exceptions import market_health
     from .. import notification_transport, runtime_health
+    from .session_exceptions import market_health
 
     worker, delivery = runtime_health.summary(db, ("trading_management", "notification_delivery"))
     mark = worker.get("watermark") or {}

@@ -988,6 +988,36 @@ const server = http.createServer(async (req, res) => {
      if(phase==='waiting')await expect(health).toContainText('节假日日历限流');
    }
    assert.deepEqual(errors,[]);
+   // A slow detail read must not insert duplicate rows while verification expires.
+   active.workflow={...wf,phase:'fixed_stop',pending:0,watch_orders:orders,watch_verified_at:Date.now()};
+   account.watch_health.market.states.EURUSD={phase:'open'};
+   account.snapshot.quotes.EURUSD={bid:'1.06100',ask:'1.06110',observed_at:Date.now()};
+   account.watch_health.worker=Date.now();
+   await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+   await trade.getByRole('tab',{name:'计划',exact:true}).click();
+   const watchRow=trade.locator('[data-trading-group=watch] .trading-plan-row');
+   await expect(watchRow.locator('.plan-status')).toHaveText('固定止损');
+   const height=await watchRow.evaluate(e=>e.offsetHeight);
+   let release;
+   const delayed=new Promise(resolve=>{release=resolve});
+   const readPath=projected?'**/api/trading/state*':'**/api/trading/accounts';
+   await page.route(readPath,async route=>{await delayed;await route.continue()});
+   try {
+     await expect(watchRow.locator('.plan-status')).toHaveText('快照待核实',{timeout:20000});
+     assert.equal(await watchRow.evaluate(e=>e.offsetHeight),height);
+     await expect(watchRow.locator('.watch-time,.plan-detail')).toHaveCount(0);
+     active.workflow.watch_verified_at=Date.now();
+     account.snapshot.broker_online=false;
+   } finally { release(); }
+   await expect(trade.locator('.watch-health summary')).toContainText('桥接离线',{timeout:15000});
+   account.snapshot.broker_online=true;
+   active.workflow.watch_verified_at=Date.now();
+   account.snapshot.quotes.EURUSD.observed_at=Date.now();
+   account.watch_health.worker=Date.now();
+   await expect(trade.locator('.watch-health summary')).toContainText('值守正常',{timeout:15000});
+   await expect(watchRow.locator('.plan-status')).toHaveText('固定止损');
+   assert.equal(await watchRow.evaluate(e=>e.offsetHeight),height);
+   assert.deepEqual(errors,[]);
    console.log('R6 watch route passed');
    return;
   }
