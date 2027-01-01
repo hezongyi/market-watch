@@ -106,8 +106,8 @@ IDENTITY = dict(
 )
 
 
-def synthetic_snapshot(tape):
-    if "EURUSD" not in tape.quotes:
+def synthetic_snapshot(tape, *, practice=False):
+    if not practice and "EURUSD" not in tape.quotes:
         tape.quote("EURUSD", "1.10000", "1.10010")
     return Snapshot(
         ticket_identity_v1=True,

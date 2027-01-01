@@ -51,4 +51,50 @@
   flex-direction: column;
   overflow: hidden;
 }
-.simulation-body{--mobile-nav-height:0px}
+.simulation-body {
+  --mobile-nav-height: 0px;
+}
+.practice-home,
+.practice-chart {
+  padding: 16px;
+  font-size: 14px;
+  line-height: 1.6;
+  overflow: auto;
+}
+.practice-home {
+  display: grid;
+  gap: 12px;
+}
+.practice-home h2 {
+  font-size: 17px;
+  margin: 4px 0;
+}
+.practice-home label {
+  display: grid;
+  gap: 4px;
+}
+.practice-home :is(button, input, select, a) {
+  padding: 10px;
+  background: transparent;
+  color: inherit;
+  border: 1px solid #8886;
+  border-radius: 9px;
+  min-width: 0;
+  font: inherit;
+}
+.practice-chart .validation-plot {
+  height: 40dvh;
+}
+.practice-footer {
+  padding: 6px 12px calc(6px + env(safe-area-inset-bottom));
+}
+.mobile-app.practice-app {
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+  padding-top: 0;
+}
+.practice-app #mobile-main.simulation-workspace {
+  flex: none;
+  min-height: 0;
+}

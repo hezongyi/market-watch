@@ -1,3 +1,4 @@
+import PracticePage from "./simulation/PracticePage";
 import SimulationPage from "./simulation/SimulationPage";
 import { TradingSession } from "./trading/trading";
 import React from "react";
@@ -22,7 +23,8 @@ import "./trading/trading.css";
 const startup = location.pathname === "/m/trading"
   ? TradingSession.lastSession(location.origin).catch(()=>undefined) : undefined;
 const simulation = /^\/m\/simulation(?:\/([a-f0-9-]{36}))?(?:\/.*)?$/.exec(location.pathname);
-const router = simulation ? createBrowserRouter([{path:"*",element:<SimulationPage id={simulation[1]}/>}],{basename:"/m/simulation"+(simulation[1]?"/"+simulation[1]:"")}) : createBrowserRouter([{ path: "*", element: <MobileApp startup={startup} /> }], { basename: "/m" });
+const practice = /^\/m\/practice(?:\/([a-f0-9-]{36}))?(?:\/.*)?$/.exec(location.pathname);
+const router = practice ? createBrowserRouter([{path:"*",element:<PracticePage id={practice[1]}/>}],{basename:"/m/practice"+(practice[1]?"/"+practice[1]:"")}) : simulation ? createBrowserRouter([{path:"*",element:<SimulationPage id={simulation[1]}/>}],{basename:"/m/simulation"+(simulation[1]?"/"+simulation[1]:"")}) : createBrowserRouter([{ path: "*", element: <MobileApp startup={startup} /> }], { basename: "/m" });
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

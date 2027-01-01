@@ -1407,3 +1407,46 @@ def test_history_review_freezes_only_observed_events_and_never_dispatches(pg, mo
     assert "模拟开市" not in report["assumptions"]
     with factory.begin() as db:
         assert not db.query(m.Command).count()
+
+
+def test_practice_requires_public_source_on_every_read(pg, monkeypatch):
+    from alerts import storage as st
+    from alerts.capabilities.context import CapabilityError
+    from alerts.simulation import playback, sessions
+
+    engine, factory = pg
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(sessions, "transaction", factory.begin)
+    sid = str(uuid.uuid4())
+    with factory.begin() as db:
+        db.add(st.Instrument(id="test", symbol="EURUSD", label="test", calendar="ny17", precision=5))
+        db.flush()
+        db.add(st.MarketDataset(id="feed", instrument_id="test", logical_symbol="EURUSD",
+            identity={"source":"dukascopy","account_scope":"public","basis":"bid"},volume_kind="ticks"))
+        db.flush()
+        db.add(st.HistoryVersion(id="v", dataset_id="feed",start=1,end=100,cursor=100,
+                                 status="published",published_at=100))
+        db.add(m.Simulation(id=sid,owner="practice:mobile",version=1,status="active",
+            updated_at=st.now_ms(),checkpoint={},receipts={},
+            view={"at":60,"playback":{"at":10,"source":"v","symbol":"EURUSD"}}))
+    req = sessions.SimulationRequest(action="inspect",session_id=sid,account_id="sim-"+sid,
+                                     version=1,idempotency_key="read")
+    assert sessions.run(None,req,practice=True)["at"]==60
+    with factory.begin() as db:
+        assert playback.home(db)["sessions"][0]["at"]==60
+        db.get(st.Instrument, "test").enabled = False
+        for name,scope in (("mt4","public"),("dukascopy","sha256:"+"0"*64)):
+            db.add(st.Instrument(id=name,symbol="EURUSD",label=name,calendar="ny17",precision=5))
+            db.flush()
+            db.add(st.MarketDataset(id=name,instrument_id=name,logical_symbol="EURUSD",
+                identity={"source":name,"account_scope":scope,"basis":"bid"},volume_kind="ticks"))
+            db.flush()
+            db.add(st.HistoryVersion(id=name,dataset_id=name,start=1,end=100,cursor=100,
+                                     status="published",published_at=100))
+    with factory.begin() as db:
+        assert playback.home(db)=={"sessions":[],"sources":[]}
+        for source in ("mt4","dukascopy"):
+            with pytest.raises(CapabilityError):
+                playback.verify(db,{"source":source})
+    with pytest.raises(CapabilityError):
+        sessions.run(None,req,practice=True)

@@ -885,6 +885,7 @@ const Workspace = forwardRef<
             )}
             {panel === "more" && (
               <div className="lc-list">
+                <button className="lc-row" onClick={()=>window.location.assign("/m/practice?"+new URLSearchParams({symbol:page?.symbol||code||"",frame}))}>历史复盘</button>
                 <button
                   className="lc-row"
                   onClick={() => {

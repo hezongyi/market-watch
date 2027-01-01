@@ -7,7 +7,21 @@ import {
 import { readBarsWith } from "../trading/barsReader";
 import type { PlanBar } from "../trading/PlanCandleChart";
 
-type View = {
+export type Practice = {
+  source: string;
+  symbol: string;
+  frame: string;
+  balance: number;
+  end: number;
+  at: number;
+  last_bar: number;
+  tab?: string;
+  lines?: Record<string, import("../trading/trading").ExitLinePoint[]>;
+  parent?: string;
+};
+export type View = {
+  playback?: Practice;
+  archive?: unknown;
   session_id: string;
   account_id: string;
   version: number;
@@ -43,12 +57,13 @@ export class SimulationClient {
   constructor(
     readonly id: string,
     readonly changed: (v: View) => void,
+    readonly url = endpoint,
   ) {}
   get account() {
     return "sim-" + this.id;
   }
   async refresh() {
-    const v = await api<View>(endpoint, {
+    const v = await api<View>(this.url, {
       session_id: this.id,
       account_id: this.account,
       action: "inspect",
@@ -62,6 +77,11 @@ export class SimulationClient {
     )
       throw Error("会话标识不匹配");
     if (!this.closed && (!this.view || v.version > this.view.version)) {
+      if (v.playback) {
+        this.session.accounts = [structuredClone(v.state)];
+        this.session.selected = v.account_id;
+        this.session.readAt = v.at;
+      }
       this.view = v;
       this.changed(v);
     }
@@ -98,7 +118,7 @@ export class SimulationClient {
             ? action + "-" + params.idempotency_key
             : crypto.randomUUID(),
       };
-      const reply = await api<Reply>(endpoint, req);
+      const reply = await api<Reply>(this.url, req);
       if (readOnly) {
         if (this.closed || this.view?.version !== reply.version)
           throw Error("会话已变化，请重新审阅");
@@ -122,6 +142,12 @@ export class SimulationClient {
     if (id != null && id !== this.account) throw Error("无法跨账户操作");
     const state = this.view.state;
     if (!body) {
+      if (this.view.playback && this.view.archive) {
+        if (url === "/trading/archive/orders")
+          return structuredClone(this.view.archive) as T;
+        if (url === "/trading/archive/pnl") return { eligible: false } as T;
+        if (url === "/trading/archive/symbols") return { items: [] } as T;
+      }
       if (url === "/trading/history/plans")
         return structuredClone(this.view.history) as T;
       if (url === "/trading/events")
@@ -162,7 +188,7 @@ export class SimulationClient {
         typeof params.idempotency_key === "string"
       ) {
         const result = await api<{ found: boolean }>(
-          endpoint,
+          this.url,
           {
             action: "lookup",
             session_id: this.id,

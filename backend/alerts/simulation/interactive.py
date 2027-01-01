@@ -100,10 +100,31 @@ def handle(request):
     checkpoint = request.get("checkpoint")
     if (action == "create") != (checkpoint is None):
         raise ValueError("Checkpoint required")
-    with resume(checkpoint) as runtime:
+    with resume(checkpoint, request.get("page")) as runtime:
         params = request.get("params", {})
         trace = []
-        if action in ("advance", "target"):
+        if runtime.practice:
+            if action not in {
+                "create",
+                "advance",
+                "inspect",
+                "save",
+                "review",
+                "trend",
+                "entry_stop",
+            }:
+                raise ValueError("No verified historical trading quotes")
+            if action in ("create", "advance"):
+                from .example import heartbeat, sync
+
+                with runtime.factory.begin() as db:
+                    heartbeat(db)
+                    sync(db, runtime.terminal)
+                result = None
+            else:
+                result = operation(runtime, action, params)
+            actions = []
+        elif action in ("advance", "target"):
             actions, trace = (advance if action == "advance" else target)(runtime, params)
             result = None
         else:
@@ -121,12 +142,22 @@ def handle(request):
             history = plan_history.history(
                 db, acct, s.PlanHistoryQuery(account_id=ACCOUNT, limit=100)
             )
+            archive = {}
+            if runtime.practice:
+                from ..trading import archive_query
+
+                archive["archive"] = archive_query.orders(
+                    db, [acct], s.ArchiveQuery(account_id=ACCOUNT)
+                )
             events = service.list_events(db, acct, s.EventQuery(account_id=ACCOUNT))
         bars = {
-            frame: runtime.tape.closed("EURUSD", frame, runtime.tape.at)[-512:]
+            frame: runtime.tape.closed(
+                (runtime.practice or {}).get("symbol", "EURUSD"), frame, runtime.tape.at
+            )[-512:]
             for frame in ("H1", "H4", "D1")
         }
         return dict(
+            **archive,
             result=result,
             actions=actions,
             trace=trace,

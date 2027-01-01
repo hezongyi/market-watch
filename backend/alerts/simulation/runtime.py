@@ -32,8 +32,11 @@ def decode(value):
 
 
 class Runtime:
-    def __init__(self, checkpoint):
-        self.tape = Tape(START - 7 * 24 * HOUR)
+    def __init__(self, checkpoint, page=None):
+        self.practice = (checkpoint or {}).get("practice") or (
+            {k: page[k] for k in ("symbol", "balance")} if page else None
+        )
+        self.tape = Tape(0 if self.practice else START - 7 * 24 * HOUR)
         if checkpoint:
             if checkpoint["schema"] != 1:
                 raise ValueError("Incompatible checkpoint")
@@ -49,7 +52,7 @@ class Runtime:
                     }
                     for at, bar in minutes.items()
                 }
-        else:
+        elif not self.practice:
             for at in range(self.tape.at, START + 1, 60000):
                 self.tape.advance(at)
                 if scheduled_open(st.instant(at), Calendar.NY17):
@@ -62,7 +65,19 @@ class Runtime:
                     )
                     bid = Decimal("1.10000") + Decimal("0.00001") * ticks
                     self.tape.quote("EURUSD", str(bid), str(bid + Decimal("0.00010")))
-        snap = synthetic_snapshot(self.tape)
+        if page:
+            from .playback import load_prefix
+
+            load_prefix(self.tape, page)
+        snap = synthetic_snapshot(self.tape, practice=bool(self.practice))
+        if self.practice:
+            snap["instruments"][0].update(symbol=self.practice["symbol"], trade_allowed=False)
+            snap.update(
+                trading_allowed=False,
+                balance=str(self.practice["balance"]),
+                equity=str(self.practice["balance"]),
+                free_margin=str(self.practice["balance"]),
+            )
         self.terminal = VirtualTerminal(self.tape, snap, "broker")
         self.engine = create_engine("sqlite:///oms")
         self.factory = sessionmaker(
@@ -71,12 +86,19 @@ class Runtime:
         if not checkpoint:
             st.bootstrap(self.engine)
             with self.factory.begin() as db:
-                seed(db, snap, START - 7 * 24 * HOUR)
+                seed(
+                    db,
+                    snap,
+                    self.tape.at - 7 * 24 * HOUR,
+                    at=self.tape.at,
+                    symbol=(self.practice or {}).get("symbol", "EURUSD"),
+                )
                 db.add(m.Grant(agent_id="mobile-session", account_id=ACCOUNT, write=True))
 
     def checkpoint(self):
         return dict(
             schema=1,
+            practice=self.practice,
             at=self.tape.at,
             quotes=self.tape.quotes,
             minutes=encode(json.dumps(self.tape.minutes, default=str).encode()),
@@ -100,7 +122,7 @@ class Runtime:
 
 
 @contextmanager
-def resume(checkpoint):
+def resume(checkpoint, page=None):
     if settings.database_url != "sqlite://" or any(
         Path(name).exists() for name in ("broker", "oms")
     ):
@@ -110,7 +132,7 @@ def resume(checkpoint):
     settings.oms_trend_pending_accounts = frozenset({ACCOUNT})
     token = st._simulation_clock.set(Tape(START))
     try:
-        runtime = Runtime(checkpoint)
+        runtime = Runtime(checkpoint, page)
         st._simulation_clock.set(runtime.tape)
         local = st._local_session.set(runtime.factory)
         try:

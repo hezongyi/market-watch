@@ -74,7 +74,7 @@ function mergePlanPages(current: Account, cachedPlans: Plan[]): Account {
   return { ...current, plans: [...plans.values()], page: { ...current.page, next_plan_offset: null } };
 }
 
-export default function TradingPage({ online, target, session, openChart }: { online: boolean; target: URLSearchParams; session: TradingSession; openChart(t:ArchivedTrade):void }) {
+export default function TradingPage({ online, target, session, openChart, practice }: { practice?:{tab?:string;select:(tab:string)=>void;chart:React.ReactNode;result:React.ReactNode;block:(blocked:boolean)=>void}; online: boolean; target: URLSearchParams; session: TradingSession; openChart(t:ArchivedTrade):void }) {
   const { trading, now: businessNow, virtual, revision, readBars } = useTradingEnvironment();
   const navigate = useNavigate();
   const [linked,setLinked]=useState<LinkedOrder>();
@@ -111,7 +111,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const [archivePnlOpen, setArchivePnlOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false), [filterOpening, setFilterOpening] = useState(0);
   const [refresh, setRefresh] = useState(0), [readAt, setReadAt] = useState(session.readAt);
-  const [tab, setTab] = useState(target.get("tab")==="events"?"events":target.get("tab")==="plans"?"plans":"overview");
+  const [tab, setTab] = useState(practice?.tab??(target.get("tab")==="events"?"events":target.get("tab")==="plans"?"plans":"overview"));
   const [morePlans,showMorePlans]=useState(false);
   const [createMenu, setCreateMenu] = useState(false);
   const pendingCreate = useRef<"new" | "holding" | "template" | undefined>(undefined);
@@ -536,6 +536,8 @@ export default function TradingPage({ online, target, session, openChart }: { on
   if (sheet?.kind === "handoff") sheetTitle = sheet.draft ? "审阅交接" : sheet.manualOnly ? "托管已有持仓" : verifiedOrders.some(o=>o.ticket===sheet.ticket && o.position?.manager_plan_id) ? "转交管理" : "管理持仓";
   if (ticket) sheetTitle = historical ? "历史订单详情" : orderHeading(ticket,ticketStep);
   if (sheet?.kind === "order") sheetTitle = sheet.manage ? "持仓托管" : sheet.action === "open" ? "新建交易计划" : actions[sheet.action];
+  useEffect(()=>practice?.select(tab),[tab,practice?.select]);
+  useEffect(()=>practice?.block(!!route||!!planEditor||sheetOpen||dirty||busy||createMenu),[practice?.block,!!route,!!planEditor,sheetOpen,dirty,busy,createMenu]);
   const canDraft = !!account && !archived && online;
   const canReadCurrent = canDraft && !stale;
 
@@ -586,11 +588,11 @@ export default function TradingPage({ online, target, session, openChart }: { on
       </div>
     </header>
       <Tabs swipe value={tab} onValueChange={v => setTab(String(v))}>
-        {account && <div className="mobile-page-tabs-nav"><TabsList variant="line" aria-label="交易视图">{[["overview", "概览"], ["plans", "计划"], ["orders", "订单"], ["events", "历史"]].map(([value, label]) => <TabsTrigger value={value} key={value}>{label}</TabsTrigger>)}</TabsList></div>}
+        {account && <div className="mobile-page-tabs-nav"><TabsList variant="line" aria-label="交易视图">{[["overview", practice?"图表":"概览"], ["plans", "计划"], ["orders", "订单"], ["events", practice?"结果":"历史"]].map(([value, label]) => <TabsTrigger value={value} key={value}>{label}</TabsTrigger>)}</TabsList></div>}
         <div className="trading-panel-scroll" ref={surface}>
     <PagePullRefresh surface={surface} enabled={online && !route && !sheetOpen && !accountsOpen && !filtersOpen && !pnlOpen && !busy}
       scope={accountId + tab} refreshing={pulling} refresh={() => {setPulling(true); changed();}} />
-    {!online && tab !== "overview" && tab !== "plans" && <p className="trading-notice" role="status">当前离线，仅显示本次页面已读取的状态。交易操作已停用。</p>}
+    {!practice && !online && tab !== "overview" && tab !== "plans" && <p className="trading-notice" role="status">当前离线，仅显示本次页面已读取的状态。交易操作已停用。</p>}
     {targetCommand && targetAccount === account?.id && <p className="trading-hash">关联指令：{targetCommand}</p>}
     {!account ? <p className="trading-empty" role="status">{readAt ? "当前账户不可用。请核对账户授权。" : !online ? "尚无可显示的账户快照" : ""}</p> : <>
         {(tab==="overview"||tab==="orders"||tab==="plans") && account.unknown_commands?.map(c=>
@@ -599,7 +601,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
           </Button>)}
         <TabsPanels>
         <TabsContent value="overview">
-          <TradingOverview session={session} key={account.id} account={account} online={online} stale={stale} unavailable={stale} active={!route && tab === "overview"} refresh={refresh} changed={changed} openPlans={() => locate("plans", "watch")} openOrders={group => locate("orders", group)} openAttention={() => locate("plans", "attention")} openHistory={() => setTab("events")} verifiedRead={verifiedRead} selectMonth={value => {setMonthlySelection(value); setTab("events");}} />
+          {practice?practice.chart:<TradingOverview session={session} key={account.id} account={account} online={online} stale={stale} unavailable={stale} active={!route && tab === "overview"} refresh={refresh} changed={changed} openPlans={() => locate("plans", "watch")} openOrders={group => locate("orders", group)} openAttention={() => locate("plans", "attention")} openHistory={() => setTab("events")} verifiedRead={verifiedRead} selectMonth={value => {setMonthlySelection(value); setTab("events");}} />}
         </TabsContent>
         <TabsContent value="plans">
           {tab==="plans" && <PlanDiagnostics account={account} online={online} stale={stale}/>}
@@ -629,7 +631,8 @@ export default function TradingPage({ online, target, session, openChart }: { on
           </div>}
         </TabsContent>
         <TabsContent value="events">
-          <TradingHistoryPanel plans={historyPlans} setPlans={setHistoryPlans} openFilters={openFilters} key={account.id} account={account} filters={historyFilters} monthly={monthlySelection} clearMonth={() => setMonthlySelection(undefined)} clearSymbol={()=>setHistoryFilters(old=>({...old,symbol:""}))} active={!route && tab === "events" && !filtersOpen && !accountsOpen && !archivePnlOpen} surface={surface} refresh={refresh} online={online} openPlan={openPlanHistory} openChart={trade => {
+          {practice?.result}
+          <TradingHistoryPanel plans={historyPlans} setPlans={setHistoryPlans} openFilters={openFilters} key={account.id} account={account} filters={historyFilters} monthly={monthlySelection} clearMonth={() => setMonthlySelection(undefined)} clearSymbol={()=>setHistoryFilters(old=>({...old,symbol:""}))} active={!route && tab === "events" && !filtersOpen && !accountsOpen && !archivePnlOpen} surface={surface} refresh={refresh} online={online||!!practice} openPlan={openPlanHistory} openChart={trade => {
             historyReturnScroll.current = surface.current?.scrollTop ?? 0;
             openChart(trade);
           }}/>

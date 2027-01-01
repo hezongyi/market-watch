@@ -57,10 +57,11 @@ class SimulationRequest(Input):
         elif not self.session_id or self.account_id != "sim-" + str(self.session_id):
             raise ValueError("请核对模拟账户")
         fields = {
-            "create": {"sample"},
+            "create": {"sample", "source", "frame", "at", "balance", "parent"},
             "quote": {"bid", "ask"},
             "preview": {"plan_id"},
-            "advance": {"unit"},
+            "advance": {"unit", "layout"},
+            "pause": {"layout"},
             "target": {"ticket", "target"},
             "share": {"agent"},
         }
@@ -72,7 +73,7 @@ class SimulationRequest(Input):
             "sell",
         ):
             raise ValueError("未知样例")
-        if self.action in {"inspect", "pause", "resume", "end"} and self.params:
+        if self.action in {"inspect", "resume", "end"} and self.params:
             raise ValueError("请核对参数")
         if len(json.dumps(self.params)) > 65536 or "account_id" in self.params:
             raise ValueError("参数超出范围")
@@ -109,19 +110,48 @@ def digest_params(params):
     return hashlib.sha256(json.dumps(params, sort_keys=True).encode()).hexdigest()
 
 
-def run(ctx, q):
+def run(ctx, q, *, practice=False):
+    from . import playback
+
+    if practice and (
+        ctx is not None
+        or q.action
+        not in {
+            "create",
+            "inspect",
+            "pause",
+            "resume",
+            "end",
+            "advance",
+            "save",
+            "trend",
+            "review",
+            "entry_stop",
+        }
+    ):
+        reject("NO_QUOTE", "仅有分钟柱，可观察、画线和保存草稿，缺连续双边报价，无法模拟成交")
+    if not practice and q.action == "create" and set(q.params) - {"sample"}:
+        reject()
+    if not practice and "layout" in q.params:
+        reject()
+    page = config = None
     subject = "agent:" + ctx.agent_id if ctx else "mobile"
+    if practice:
+        subject = "practice:mobile"
     key = hashlib.sha256(json.dumps([subject, q.idempotency_key]).encode()).hexdigest()
     intent = hashlib.sha256(
         json.dumps(q.model_dump(mode="json"), sort_keys=True).encode()
     ).hexdigest()
     sid = str(q.session_id or uuid5(NAMESPACE_URL, "oms:" + key))
     with transaction() as db:
-        authorize(ctx, db)
+        if not practice:
+            authorize(ctx, db)
         row = db.get(Simulation, sid)
         if row:
             if subject not in {row.owner, row.view.get("shared")}:
                 reject()
+            if practice and q.action != "end":
+                playback.verify(db, row.view["playback"])
             if q.action == "share" and subject != row.owner:
                 reject()
             if q.action == "lookup":
@@ -164,6 +194,8 @@ def run(ctx, q):
             reject()
         else:
             checkpoint, receipts, view, owner = None, {}, {}, subject
+        if practice and q.action != "end":
+            config, page = playback.prepare(db, q, view)
     version = q.version + 1
     if q.action in ("pause", "resume", "end", "share"):
         if q.action == "share":
@@ -179,7 +211,14 @@ def run(ctx, q):
             checkpoint = {}
     else:
         try:
-            output = execute(dict(action=q.action, params=q.params, checkpoint=checkpoint))
+            output = execute(
+                dict(
+                    action=q.action,
+                    params=q.params,
+                    checkpoint=checkpoint,
+                    **({"page": page} if page else {}),
+                )
+            )
         except Busy as e:
             reject("BUSY", str(e))
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -188,7 +227,10 @@ def run(ctx, q):
             reject("SIMULATION_INVALID", output["error"])
         if q.action in ("preview", "review", "trend", "entry_stop"):
             with transaction() as db:
-                authorize(ctx, db)
+                if not practice:
+                    authorize(ctx, db)
+                if practice:
+                    playback.verify(db, config)
                 current = db.get(Simulation, sid)
                 if not current or current.version != q.version:
                     reject("VERSION_CONFLICT", "会话已变化，请重新审阅")
@@ -208,8 +250,12 @@ def run(ctx, q):
             at=checkpoint["at"],
             shared=view.get("shared"),
         )
+        if practice:
+            view["archive"] = output.pop("archive")
         response = output
     status = {"pause": "paused", "end": "ended"}.get(q.action, "active")
+    if config:
+        view["playback"] = config
     view = dict(view, session_id=sid, account_id="sim-" + sid, version=version, status=status)
     view["state"]["id"] = view["account_id"]
     view = bind_view(view, view["account_id"])
@@ -231,7 +277,10 @@ def run(ctx, q):
     )
     try:
         with transaction() as db:
-            authorize(ctx, db)
+            if not practice:
+                authorize(ctx, db)
+            if practice and config:
+                playback.verify(db, config)
             if q.action == "create":
                 db.add(Simulation(id=sid, **values))
             else:
@@ -265,6 +314,22 @@ CAPABILITY = Capability(
 
 
 def mount(routes):
+    @routes.get("/practice")
+    def practice_home(response: Response):
+        from .playback import home
+
+        response.headers["Cache-Control"] = "private, no-store"
+        with transaction() as db:
+            return home(db)
+
+    @routes.post("/practice")
+    def practice_session(q: SimulationRequest, response: Response):
+        response.headers["Cache-Control"] = "private, no-store"
+        try:
+            return run(None, q, practice=True)
+        except CapabilityError as e:
+            raise HTTPException(403 if e.code == "FORBIDDEN" else 409, e.result()) from None
+
     @routes.post("/simulations")
     def simulation(q: SimulationRequest, response: Response):
         response.headers["Cache-Control"] = "private, no-store"

@@ -44,3 +44,35 @@ def test_investigation_does_not_infer_fills_or_event_order():
     assert "顺序" in reason(kind="command_succeeded", unordered=True)[1]
     assert "触发侧" in reason(kind="command_succeeded", verified=True, status="pending")[1]
     assert diagnose([], [])[0] == "unknown"
+
+
+def test_practice_cursor_never_has_synthetic_quotes_or_orders():
+    import pytest
+    from alerts.capabilities.context import CapabilityError
+    from alerts.simulation.sessions import SimulationRequest, run
+
+    bar = dict(start=START - 60000, end=START, open="1.2", low="1.1", high="1.3", close="1.25")
+    page = dict(symbol="EURUSD", balance=4000, at=START, bars=[bar])
+    result = execute(dict(action="create", page=page))
+    assert "error" not in result
+    assert not result["state"]["snapshot"]["quotes"]
+    assert not result["actions"] and not result["state"]["snapshot"]["orders"]
+    assert result["bars"]["H1"][-1]["close"] == "1.25"
+    page.update(at=START + 3600000, bars=[])
+    advanced = execute(dict(action="advance", checkpoint=result["checkpoint"], page=page))
+    assert advanced["checkpoint"]["at"] == page["at"]
+    assert not advanced["state"]["snapshot"]["quotes"]
+    sid = "2084873e-4a0d-47b5-889a-6f0ab4361590"
+    for action in ["target", "quote", "activate", "manual", "approve", "share"]:
+        with pytest.raises(CapabilityError):
+            run(
+                None,
+                SimulationRequest(
+                    action=action,
+                    session_id=sid,
+                    account_id="sim-" + sid,
+                    idempotency_key=action,
+                    version=1,
+                ),
+                practice=True,
+            )
